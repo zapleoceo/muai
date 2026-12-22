@@ -26,7 +26,12 @@ from vera_shared.office.executors.broker_decline import (
     refusal_decline,
 )
 from vera_shared.office.executors.broker_evidence import DiscardEvidence, WorkspaceEvidenceSink
-from vera_shared.office.executors.broker_faults import WHOLE, FaultPauses, note_end
+from vera_shared.office.executors.broker_faults import (
+    WHOLE,
+    FaultPauses,
+    note_end,
+    note_refusal,
+)
 from vera_shared.office.executors.broker_port import BrokerJobs, BrokerRefused
 from vera_shared.office.executors.broker_repo import (
     OfferedTask,
@@ -220,7 +225,10 @@ class BrokerExecutor:
         w, h = self.worker, self._held()
         self._claim_at = 0.0
         result, run = await submit_run(h, w, self._broker, task, fencing, prior)
-        if run is not None:
+        if run is None:
+            await note_refusal(self._faults, h, task.room, task.task_id,
+                               project_key_or_none(task.project) or "", result)
+        else:
             self.runs[(task.room, task.task_id)] = run
             try:
                 await report(h, run, f"broker: прогон {run.run_id} поставлен ({w.capability})")

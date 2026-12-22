@@ -10,26 +10,34 @@ from datetime import UTC, datetime, timedelta
 
 from vera_shared.db.engine import get_session
 from vera_shared.office.dispatch import retry_repo
-from vera_shared.office.executors.broker_alerts import alert_pause
+from vera_shared.office.executors.broker_alerts import alert_pause, alert_refused
 from vera_shared.office.executors.broker_decline import quota_until
 from vera_shared.office.executors.broker_progress import QUOTA_EXHAUSTED, RunOutcome
 from vera_shared.office.executors.broker_run_state import ActiveRun, LeaseHolder
 
 DISK_FULL = "workspace_disk_full"
+#: 403 на постановку: ключ или модель исполнителя, а не карточка
+SUBMIT_DENIED = "submit_not_allowed"
+#: исход submit_run, после которого карточка этому исполнителю сама не вернётся → код сообщения
+_REFUSED = {"refused:not_allowed": SUBMIT_DENIED, "refused:no_repo": "submit_no_repo",
+            "policy_unavailable": "policy_unavailable"}
 #: следующий прогон этого исполнителя кончится так же, каким бы ни был проект
 EXECUTOR_FAULTS = frozenset({
     DISK_FULL, "sandbox_unavailable", "account_unavailable", "worker_lost", "route_disabled",
     "adapter_unavailable", "codex_auth_busy", "auth_failed", "service_unavailable",
-    "model_unavailable", "billing_mode_refused"})
+    "model_unavailable", "billing_mode_refused", SUBMIT_DENIED})
 #: сломан каталог или настройка одного проекта, остальные работают. settings_refused бывает из-за
-#: настроек агента, лежащих в репозитории
+#: настроек агента, лежащих в репозитории. workspace_busy: занятый проект заявка скрывает, поэтому
+#: после паузы он не должен повторяться
 PROJECT_FAULTS = frozenset({
     "workspace_sync_failed", "workspace_lost", "workspace_not_allowed", "workspace_unconfigured",
-    "settings_refused"})
+    "settings_refused", "workspace_busy"})
 #: прогон уже шёл и пропал: виновата может быть и сама карточка
 LOST = frozenset({"worker_lost", "workspace_lost"})
 #: сбоев сервера на одну карточку у всех исполнителей, пока её не вернёт человек
 FAULT_LIMIT = 3
+#: возвратов карточки из-за лимита подписки: сброс назван неверно, и новый прогон его не минует
+QUOTA_LIMIT = 5
 PAUSE_FIRST = timedelta(minutes=5)
 PAUSE_MAX = timedelta(hours=1)
 #: ключ паузы самого исполнителя; остальные ключи — проекты
@@ -83,27 +91,32 @@ class FaultPauses:
         return scope
 
 
+def card_limit(outcome: RunOutcome) -> int:
+    return QUOTA_LIMIT if outcome.out_of_quota else FAULT_LIMIT
+
+
 async def card_faults(run: ActiveRun, outcome: RunOutcome) -> int:
-    """Который это сбой сервера на карточке; 0 — это не сбой. Считаются возвраты всех исполнителей
-    из базы, без уже сделанной отметки о самом этом конце: завершение могло повториться."""
-    if fault_scope(outcome, run.project_key) is None:
+    """Который это сбой сервера или возврат по квоте; 0 — ни то ни другое. Считаются
+    возвраты всех исполнителей из базы, без уже сделанной отметки о самом этом
+    конце: завершение могло повториться."""
+    if not server_side(outcome, run.project_key):
         return 0
+    codes = ("quota",) if outcome.out_of_quota else ("host_fault", "run_lost")
     async with get_session() as s:
-        return 1 + await retry_repo.returned_times(s, run.room, run.task_id,
-                                                   ("host_fault", "run_lost"),
+        return 1 + await retry_repo.returned_times(s, run.room, run.task_id, codes,
                                                    besides=run.fencing)
 
 
 def temporary_return(run: ActiveRun, outcome: RunOutcome,
                      faults: int) -> tuple[str | None, str]:
     """(временная причина возврата или None, добавка к заметке) для карточки, идущей в open.
-    faults — ответ card_faults: с FAULT_LIMIT карточка ждёт человека."""
-    if outcome.out_of_quota:
-        return "quota", ""  # прогон кончился или отменён с подтверждением: второго рядом не будет
+    faults — ответ card_faults: с card_limit карточка ждёт человека."""
+    if outcome.out_of_quota:  # прогон кончился или отменён с подтверждением: второго рядом не будет
+        return "quota", "" if faults < QUOTA_LIMIT else (
+            f"; the subscription limit returned this card {faults} times: "
+            "it stays blocked until a person reopens it")
     if outcome.kind == "cancelled" and (run.adopted or run.cancelled or run.stop_asked):
         return "busy", ""  # отменил сам Офис: при остановке или потере аренды
-    if outcome.kind == "failed" and outcome.error_class == "workspace_busy":
-        return "busy", ""
     if not faults:
         return None, ""
     code = "run_lost" if outcome.error_class in LOST else "host_fault"
@@ -125,3 +138,17 @@ async def note_end(pauses: FaultPauses, who: LeaseHolder, run: ActiveRun) -> Non
     elif (scope := fault_scope(outcome, run.project_key)) is not None:
         await alert_pause(who, run, code, pauses.until(scope), now,
                           "" if scope == WHOLE else scope)
+
+
+async def note_refusal(pauses: FaultPauses, who: LeaseHolder, room: str, task_id: str,
+                       project: str, result: str) -> None:
+    """После отказа, который для карточки постоянный: сообщение, а на 403 ещё и пауза исполнителя,
+    иначе так же застряла бы каждая следующая карточка."""
+    if (code := _REFUSED.get(result)) is None:
+        return
+    now = datetime.now(UTC)
+    until: datetime | None = None
+    if code == SUBMIT_DENIED:
+        pauses.note(RunOutcome("failed", "", error_class=code), project, now)
+        until = pauses.until(WHOLE)
+    await alert_refused(who, room, task_id, project, code, now, until)

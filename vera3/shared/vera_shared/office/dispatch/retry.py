@@ -5,8 +5,8 @@
 брокера не взял её по временной причине, она предлагается снова новой эпохой: один офер,
 растущая пауза, не больше len(RETRY_DELAYS) попыток. Попытка тратится только на свободного
 исполнителя; пока слот или проект занят, карточка ждёт, но не дольше WAIT_LIMIT. На пределе в
-карточку один раз пишется причина. Проход ограничен числом карточек и временем: он идёт в одном
-цикле с живыми оферами; остальные карточки достаются следующим проходам.
+карточку один раз пишется причина, и о ней уходит одно сообщение. Проход ограничен числом карточек
+и временем: он идёт в одном цикле с живыми оферами; остальные карточки достаются следующим проходам.
 Аренду, как и раньше, даёт только office_accept, поэтому
 второй прогон из повтора не возникает: карточка с неясной судьбой прогона стоит в blocked."""
 from __future__ import annotations
@@ -25,6 +25,7 @@ from vera_shared.office.dispatch.canary import canary_projects, is_canary
 from vera_shared.office.dispatch.issue import awaits_executor, issue_offer, offer_deadline
 from vera_shared.office.dispatch.schedule import LAST_ROUND
 from vera_shared.office.dispatch.shadow import DISPATCHER_AGENT, ROOM, decide_bounded
+from vera_shared.office.executors.broker_alerts import alert_gave_up
 from vera_shared.office.ports.router import DEFAULT_TASK_TYPE, RouteContext, Router
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
@@ -128,6 +129,7 @@ async def retry_due(router: Router, room: str, task_id: str) -> int:
     if outcome.reason in ("router_timeout", "router_error"):
         return 0
     ranked = outcome.executor_ids if outcome.reason in ("picked", "ranked") else ()
+    why: str | None = None
     async with get_session() as s:
         row, now = await _locked(s, room, task_id), utc_naive_now()
         if row is None or row.project != project or await _plan(s, row, now) != plan:
@@ -135,15 +137,18 @@ async def retry_due(router: Router, room: str, task_id: str) -> int:
         target = await _free_target(s, row, ranked, plan, now)
         if plan.spent or (plan.overdue(now)
                           and (target is None or plan.tries >= len(RETRY_DELAYS))):
-            await _give_up(s, row, plan, now)
-            await s.commit()
+            why = await _give_up(s, row, plan, now)
+        elif target is None:
             return 0
-        if target is None:
-            return 0
-        epoch = offers_repo.advance_epoch(await offers_repo.dispatch_row(s, room, task_id), now)
-        await issue_offer(s, row, target, epoch, 1, now, now, retry=plan.tries + 1)
+        else:
+            epoch = offers_repo.advance_epoch(
+                await offers_repo.dispatch_row(s, room, task_id), now)
+            await issue_offer(s, row, target, epoch, 1, now, now, retry=plan.tries + 1)
         await s.commit()
-    return 1
+    if why is None:
+        return 1
+    await alert_gave_up(DISPATCHER_AGENT, room, task_id, plan.epoch, why)  # строка уже свободна
+    return 0
 
 
 async def _free_target(s: AsyncSession, row: RoomTaskRow, ranked: tuple[str, ...],
@@ -159,7 +164,8 @@ async def _free_target(s: AsyncSession, row: RoomTaskRow, ranked: tuple[str, ...
     return next((e for e in ranked if e not in offered), None)
 
 
-async def _give_up(s: AsyncSession, row: RoomTaskRow, plan: RetryPlan, now: datetime) -> None:
+async def _give_up(s: AsyncSession, row: RoomTaskRow, plan: RetryPlan, now: datetime) -> str:
+    """Пишет предел в карточку и возвращает причину."""
     waited = int((now - plan.since).total_seconds() // 3600)
     why = (f"повторных предложений: {plan.attempts}, исполнитель брокера каждый раз был "
            "без квоты, выключен или не ответил" if plan.spent
@@ -172,3 +178,4 @@ async def _give_up(s: AsyncSession, row: RoomTaskRow, plan: RetryPlan, now: date
                        fencing_token=row.fencing_token,
                        data={"action": retry_repo.EXHAUSTED, "attempts": plan.attempts,
                              "offer_epoch": plan.epoch})
+    return why

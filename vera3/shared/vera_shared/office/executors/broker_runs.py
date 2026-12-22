@@ -20,13 +20,14 @@ from vera_shared.office.dispatch import retry_repo
 from vera_shared.office.executors.broker_alerts import alert_stopped
 from vera_shared.office.executors.broker_branch import look_up_branch
 from vera_shared.office.executors.broker_evidence import WorkspaceEvidenceSink, evidence_from
-from vera_shared.office.executors.broker_faults import FAULT_LIMIT, card_faults, temporary_return
+from vera_shared.office.executors.broker_faults import card_faults, card_limit, temporary_return
 from vera_shared.office.executors.broker_guard import handover_problem
 from vera_shared.office.executors.broker_instructions import UNCHECKED
 from vera_shared.office.executors.broker_journal import journal
 from vera_shared.office.executors.broker_port import BrokerEvent, BrokerJobs, BrokerRefused
 from vera_shared.office.executors.broker_pr import PullRequest, open_pull_request
 from vera_shared.office.executors.broker_progress import (
+    QUOTA_EXHAUSTED,
     UNCONFIRMED,
     RunOutcome,
     full_sha,
@@ -51,6 +52,9 @@ log = logging.getLogger(__name__)
 
 LEASE_S = 900
 EXTEND_EVERY_S = LEASE_S / 3
+#: столько без единого ответа о событиях — прогон давно кончился по своему сроку (час,
+#: BrokerRunRequest.wall_timeout_s): аренда не продлевается, чтобы карточка не висела вечно
+UNREAD_MAX_S = 4500
 
 
 async def report(who: LeaseHolder, run: ActiveRun, text: str) -> None:
@@ -140,16 +144,16 @@ async def release_settled(who: LeaseHolder, run: ActiveRun, outcome: RunOutcome)
     """Освобождает карточку с итогом и только потом просит о выпуске: раньше её не взять."""
     status, note = settled(run, outcome)
     temporary: str | None = None
-    faults, why = 0, ""
+    faults, stopped, why = 0, False, ""
     if status == "open":
         faults = await card_faults(run, outcome)
         temporary, why = temporary_return(run, outcome, faults)
-    stopped = faults >= FAULT_LIMIT
+        stopped = faults >= card_limit(outcome)
     await journal(who, run, "settled")
     await release_run(who, run, "blocked" if stopped else status, note[:4000 - len(why)] + why,
                       temporary)
     if stopped:
-        await alert_stopped(who, run, str(outcome.error_class), faults)
+        await alert_stopped(who, run, outcome.error_class or QUOTA_EXHAUSTED, faults)
     if run.release_to is not None and run.pr is not None and run.pr.url:
         await request_release(owner=run.release_to, sender=who.principal, room=run.room,
                               task_id=run.task_id, run_id=run.run_id, pr_url=run.pr.url,
@@ -210,6 +214,18 @@ async def _report_quietly(who: LeaseHolder, run: ActiveRun,
         log.warning("report of run %s not written: %s", run.run_id, type(exc).__name__)
 
 
+async def _extend(who: LeaseHolder, run: ActiveRun) -> None:
+    now = time.monotonic()
+    if now - run.extended_at < EXTEND_EVERY_S:
+        return
+    if run.outcome is None and now - run.read_at >= UNREAD_MAX_S:
+        return
+    await task_lifecycle.update(room=run.room, task_id=run.task_id, agent=who.principal,
+                                fencing_token=run.fencing, extend_seconds=LEASE_S,
+                                instance=who.instance)
+    run.extended_at = now
+
+
 async def pump_run(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun,
                    evidence: WorkspaceEvidenceSink) -> bool:
     """Один шаг прогона; True — прогон для Офиса закончен (аренда отпущена или потеряна)."""
@@ -219,10 +235,13 @@ async def pump_run(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun,
     # Такой карточке офер не выдаётся; проверка — чтобы запрет записи не держал аренду вечно.
     attested = await is_attested(run.room, run.task_id)
     batch = None
-    if run.outcome is None:
-        batch = await broker.events(run.run_id, run.after_seq)
-        await _observe(who, run, batch.events, evidence)
     try:
+        if not attested:  # до чтения: молчание брокера не стоит живому прогону аренды
+            await _extend(who, run)
+        if run.outcome is None:
+            batch = await broker.events(run.run_id, run.after_seq)
+            run.read_at = time.monotonic()
+            await _observe(who, run, batch.events, evidence)
         if batch is not None:
             run.after_seq = batch.next_after_seq
             run.end(outcome_of(batch.events) or (
@@ -232,11 +251,6 @@ async def pump_run(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun,
         if attested and run.outcome is None:
             await _cancel_quietly(broker, run.run_id)
             run.outcome = RunOutcome("cancelled", "attested card: only dot may finish it")
-        if not attested and time.monotonic() - run.extended_at >= EXTEND_EVERY_S:
-            await task_lifecycle.update(room=run.room, task_id=run.task_id, agent=who.principal,
-                                        fencing_token=run.fencing, extend_seconds=LEASE_S,
-                                        instance=who.instance)
-            run.extended_at = time.monotonic()
         if run.outcome is not None:
             await _finish(who, broker, run, run.outcome)
             return True

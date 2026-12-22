@@ -23,6 +23,7 @@ from vera_shared.office.executors.broker_claim import NO_ROOM, NO_ROOM_AFTER, Em
 from vera_shared.office.executors.broker_faults import (
     FAULT_LIMIT,
     PAUSE_MAX,
+    QUOTA_LIMIT,
     WHOLE,
     FaultPauses,
     card_faults,
@@ -115,7 +116,7 @@ async def test_card_that_keeps_meeting_server_faults_waits_for_a_person(
     broker = FakeBroker()
     ex = await _ready(sqlite_db, broker)
     await _offered(sqlite_db, ex)
-    codes = ("worker_lost", "workspace_disk_full", "model_unavailable")
+    codes = ("worker_lost", "workspace_busy", "model_unavailable")
     assert len(codes) == FAULT_LIMIT
     for number, code in enumerate(codes, start=1):
         broker.emit(100 + number, "run.failed", error_class=code, message="m")
@@ -180,10 +181,104 @@ async def test_exhausted_subscription_pauses_until_the_named_reset(
     assert "лимит подписки исчерпан" in alert.body and "weekly limit" not in alert.body
 
 
+async def test_card_returned_by_the_quota_again_and_again_waits_for_a_person(
+        sqlite_db, env) -> None:  # noqa: F811
+    broker = FakeBroker()
+    ex = await _ready(sqlite_db, broker)
+    await _offered(sqlite_db, ex)
+    for number in range(1, QUOTA_LIMIT + 1):
+        broker.emit(100 + number, "run.failed", error_class="quota_exhausted", message="m",
+                    reset_at="2026-01-01T00:00:00Z")
+        await ex.tick()
+        assert ex._quota_until > datetime.now(UTC) and ex._claimed == frozenset()
+        assert await live.offer_due(router(), "main", "t1") == 0
+        await _due(sqlite_db)
+        ex._quota_until = None
+        await _after_the_pause(ex)
+        assert await retry.retry_pass(router()) == int(number < QUOTA_LIMIT)
+        await ex.tick()
+    assert len(broker.submitted) == QUOTA_LIMIT
+    task = await _row(sqlite_db, RoomTaskRow, KEY)
+    assert task.status == "blocked" and f"returned this card {QUOTA_LIMIT} times" in task.note
+    assert {o.reason for o in await _offers(sqlite_db)} == {"returned_quota"}
+    async with sqlite_db() as s:
+        (stopped,) = await s.scalars(select(RoomMessageRow).where(
+            RoomMessageRow.message_id.startswith("broker-stop:")))
+    assert "лимит подписки исчерпан" in stopped.body
+
+
+async def test_broker_outage_does_not_cost_a_live_run_its_lease(
+        sqlite_db, env) -> None:  # noqa: F811
+    from vera_shared.office.executors.broker_runs import EXTEND_EVERY_S, UNREAD_MAX_S
+
+    async def pass_time(seconds: float) -> datetime:
+        run.extended_at -= seconds
+        run.read_at -= seconds
+        async with sqlite_db() as s:
+            row = await s.get(RoomTaskRow, KEY)
+            until = row.lease_until = row.lease_until - timedelta(seconds=seconds)
+            await s.commit()
+            return until
+
+    broker = FakeBroker()
+    ex = await _ready(sqlite_db, broker)
+    await _offered(sqlite_db, ex)
+    run = ex.runs[KEY]
+    broker.events_refusal = "unavailable"
+    for _ in range(4):  # двадцать минут при аренде в пятнадцать
+        before = await pass_time(EXTEND_EVERY_S + 1)
+        await ex.tick()
+        assert (await _row(sqlite_db, RoomTaskRow, KEY)).lease_until > before
+    assert broker.cancelled == [] and ex.runs == {KEY: run}
+    run.read_at -= UNREAD_MAX_S  # прогон давно вышел из своего срока: аренда больше не растёт
+    before = await pass_time(EXTEND_EVERY_S + 1)
+    await ex.tick()
+    assert (await _row(sqlite_db, RoomTaskRow, KEY)).lease_until == before
+    broker.events_refusal = None
+    broker.emit(101, "run.completed", final_text="done")
+    await ex.tick()
+    assert (await _row(sqlite_db, RoomTaskRow, KEY)).status == "blocked"
+    assert broker.cancelled == [] and ex.runs == {}
+
+
+@pytest.mark.parametrize(("refusal", "code"), [
+    ("not_allowed", "submit_not_allowed"), ("no_repo", "submit_no_repo"),
+    (None, "policy_unavailable"),
+])
+async def test_refused_submission_is_told_and_only_403_pauses(
+        sqlite_db, env, monkeypatch, refusal, code) -> None:  # noqa: F811
+    from office_e4_synthetic import open_task
+    from vera_shared.inbox.policy import Policy
+    from vera_shared.office.executors import broker_submit
+
+    async def no_policy(*_) -> Policy:
+        return Policy(None, None, "", "")
+
+    if refusal is None:
+        monkeypatch.setattr(broker_submit, "load_policy", no_policy)
+    broker = FakeBroker()
+    broker.refuse_submit = refusal
+    ex = await _ready(sqlite_db, broker)
+    await _offered(sqlite_db, ex)
+    paused = refusal == "not_allowed"
+    assert (await _row(sqlite_db, RoomTaskRow, KEY)).status == "open"
+    assert (ex._faults.held(datetime.now(UTC)) == {WHOLE}) is paused
+    assert (ex._claimed == frozenset()) is paused
+    assert await live.offer_due(router(), "main", "t1") == 0  # сама карточка не повторяется
+    await open_task(sqlite_db, "t2")
+    assert await live.offer_due(router(), "main", "t2") == int(not paused)
+    await ex.tick()
+    (alert,) = await _alerts(sqlite_db)  # одно на причину, а не на карточку
+    assert alert.message_id.startswith(f"broker-alert:{code}:broker-claude:")
+    assert (alert.to_agent, alert.status, alert.task_id) == ("dot", "request", "t1")
+    assert ("на паузе до" in alert.body) is paused and broker.submitted == []
+
+
 async def test_scope_of_the_refused_settings_and_models() -> None:
     for code in ("model_unavailable", "billing_mode_refused"):
         assert fault_scope(_failed(code), "office") == WHOLE
-    assert fault_scope(_failed("settings_refused"), "office") == "office"
+    for code in ("settings_refused", "workspace_busy"):
+        assert fault_scope(_failed(code), "office") == "office"
     assert fault_scope(_failed("quota_exhausted"), "office") is None
 
 

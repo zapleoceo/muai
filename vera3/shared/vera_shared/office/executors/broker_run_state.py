@@ -44,6 +44,7 @@ class ActiveRun:
     mismatch: str | None = None
     after_seq: int = 0
     extended_at: float = field(default_factory=time.monotonic)
+    read_at: float = field(default_factory=time.monotonic)  # последний ответ брокера о событиях
     started: float = field(default_factory=time.monotonic)
     usage: dict[str, int] = field(default_factory=dict)
     usage_seq: int = -1

@@ -26,7 +26,11 @@ from test_office_broker_executor import (  # noqa: E402, F401
 from vera_shared.db.models_office_dispatch import OfficeTaskDispatchRow  # noqa: E402
 from vera_shared.db.models_office_offers import OfficeOfferRow  # noqa: E402
 from vera_shared.db.models_office_registry import OfficeExecutorRow  # noqa: E402
-from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow  # noqa: E402
+from vera_shared.db.models_room import (  # noqa: E402
+    RoomMessageRow,
+    RoomTaskEventRow,
+    RoomTaskRow,
+)
 from vera_shared.office.dispatch import live, retry, retry_repo  # noqa: E402
 
 pytestmark = pytest.mark.asyncio
@@ -58,6 +62,12 @@ async def _events(db, kind: str, **data: object) -> list[dict]:
         rows = await s.scalars(select(RoomTaskEventRow.data).where(
             RoomTaskEventRow.task_id == "t1", RoomTaskEventRow.kind == kind))
         return [d for d in rows if all((d or {}).get(k) == v for k, v in data.items())]
+
+
+async def _gave_up(db) -> list[RoomMessageRow]:
+    async with db() as s:
+        return list(await s.scalars(select(RoomMessageRow).where(
+            RoomMessageRow.message_id.startswith("broker-giveup:"))))
 
 
 async def _claim(ex, broker: FakeBroker, projects: frozenset[str]) -> None:
@@ -95,7 +105,7 @@ async def test_quota_pause_leaves_the_claim_empty_until_the_named_reset(
     now = datetime.now(UTC)
     for named in (timedelta(hours=1), timedelta(days=6)):  # недельный лимит не режется
         assert quota_until((now + named).isoformat(), now) == now + named
-    for unknown in (None, "soon", "2099-01-01T00:00:00"):
+    for unknown in (None, "soon", "2099-01-01T00:00:00", "2026-01-01T00:00:00"):
         assert quota_until(unknown, now) == now + QUOTA_RETRY
     broker = FakeBroker()
     ex = await _ready(sqlite_db, broker)
@@ -243,6 +253,10 @@ async def test_declines_are_repeated_with_growing_delay_up_to_the_limit(
     assert f"повторных предложений: {limit}" in task.note
     assert task.note.endswith("прежняя заметка " * 400)  # заметка владельца не обрезается
     assert len(await _events(sqlite_db, "watchdog_action", action=retry_repo.EXHAUSTED)) == 1
+    (alert,) = await _gave_up(sqlite_db)
+    assert (alert.to_agent, alert.task_id) == ("dot", "t1")
+    assert f"повторных предложений: {limit}" in alert.body
+    assert "прежняя заметка" not in alert.body
     assert broker.submitted == []
     async with sqlite_db() as s:
         (await s.get(RoomTaskRow, KEY)).status = "blocked"
@@ -368,16 +382,21 @@ async def test_expired_or_paused_broker_is_not_free(sqlite_db, env) -> None:  # 
         assert not await retry_repo.has_free_broker(s, "Office", now)
 
 
-async def test_long_wait_for_a_busy_project_ends_with_a_reason(sqlite_db, env) -> None:  # noqa: F811
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_long_wait_for_a_busy_project_ends_with_a_reason(
+        sqlite_db, env, monkeypatch, enabled) -> None:  # noqa: F811
     broker = FakeBroker()
     ex = await _ready(sqlite_db, broker)
     await _claim(ex, broker, NOTHING)
     await open_task(sqlite_db, "t1")
     assert await live.offer_due(router(), "main", "t1") == 0
+    if not enabled:
+        monkeypatch.setenv("OFFICE_BROKER_EXECUTORS", "")
     await _age(sqlite_db, retry.WAIT_LIMIT + timedelta(minutes=1))
     assert await retry.retry_pass(router()) == 0
     task = await _row(sqlite_db, RoomTaskRow, KEY)
     assert "свободного исполнителя брокера нет уже 24 ч" in task.note
+    assert len(await _gave_up(sqlite_db)) == int(enabled)
     await _claim(ex, broker, frozenset({"office"}))
     assert await retry.retry_pass(router()) == 0
 
