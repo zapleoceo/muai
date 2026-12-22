@@ -30,6 +30,8 @@ from dashboard.console.pm_brief_role import SOURCE
 from dashboard.console.studio_team import state as st
 
 QUESTION = "question"
+FAILURES = 3  # repeats of writing a ready answer, under two minutes with the pauses of the engine
+_DOWN = "PM недоступен, вопрос передан владельцу"
 PRIVATE_RECIPIENTS = {"claude-duet": "Дуэт", "dot": "DOT"}
 _FINAL = ("done", "cancelled")
 Row = dict[str, Any]
@@ -120,21 +122,22 @@ async def _pending(qid: int) -> tuple[Task, Question] | None:
         return (task, question) if task and task.status not in _FINAL else None
 
 
-def _to(qid: int, to: str, reason: str, *, owner_only: bool = False) -> roles.Done:
+def _to(qid: int, to: str, reason: str, *, owner_only: bool = False) -> roles.Fail:
+    """PM gives the question away: its event ends as failed with the reason."""
     async def effect() -> None:
         async with st._use() as db:
             if found := await _open(db, qid):
                 await _pass_on(db, found[1], to, owner_only=owner_only)
 
-    return roles.Done(reason, effect)
+    return roles.Fail(reason, effect)
 
 
-async def prepare(event: Row) -> roles.Request | roles.Done:
+async def prepare(event: Row) -> roles.Request | roles.Done | roles.Fail:
     qid = event["data"]["payload"]["qid"]
     if not (found := await _pending(qid)):
         return roles.Done("Вопрос уже не ждёт PM")
     if event.get("failures"):
-        return _to(qid, pm_role.OWNER, "PM недоступен, вопрос передан владельцу")
+        return _to(qid, pm_role.OWNER, f"{_DOWN}: {event['error']}")
     task, question = found
     if (to := _first(task, question)) != pm_role.PM:
         return _to(qid, to, "Вопрос не для PM")
@@ -146,11 +149,13 @@ async def prepare(event: Row) -> roles.Request | roles.Done:
     return pm_role.question_request(_card(task), question.question, earlier, policy.prompt)
 
 
-async def apply(event: Row, answer: roles.Answer) -> roles.Done:
+async def apply(event: Row, answer: roles.Answer) -> roles.Done | roles.Fail:
     qid = event["data"]["payload"]["qid"]
+    if event.get("failures", 0) >= FAILURES:
+        return _to(qid, pm_role.OWNER, f"{_DOWN}: {event['error']}")
     verdict = pm_role.question_verdict(answer.text)
     if verdict.to != pm_role.PM:
-        return _to(qid, verdict.to, "PM передал вопрос дальше", owner_only=True)
+        return _to(qid, verdict.to, f"PM передал вопрос дальше: {verdict.basis}", owner_only=True)
 
     async def effect() -> None:
         async with st._use() as db:

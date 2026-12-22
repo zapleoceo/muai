@@ -35,6 +35,7 @@ from dashboard.console.studio_team import state as st
 
 KIND = "office_pm"
 ACTIVE = ("queued", "running", "retry")
+FAILED = "failed"  # the role gave up: the reason stays visible until the owner sends the assignment again
 
 
 async def required(project: str, title: str, goal: str) -> bool:
@@ -78,6 +79,8 @@ async def enqueue(*, task_id: str, project: str, title: str, goal: str, event_id
                     other["sources"] = [*other["sources"], source]
                     await st.put(KIND, other["id"], other)
                 return other["id"]
+            if other["state"] == FAILED:
+                await st.put(KIND, other["id"], dict(other, state="replaced"))
         await st.put(KIND, task_id, {"project": project, "title": title, "goal": goal, "event_id": event_id,
                      "trusted": trusted, "priority": priority if priority is not None else 2,
                      "at": st.clock(), "attempts": 0, "sources": [source], "state": "queued", "reason": "Готовится ТЗ PM"})
@@ -228,6 +231,18 @@ async def issue(db, live: dict) -> None:
             label = "Прямое поручение" if live["trusted"] else "Внутренняя оценка"
             await st.put(repo.RECEIPT, source, dict(receipt, pm_preparing=False, reason=f"{label} · ТЗ готово"))
     await st.put(KIND, key, dict(live, state="ready", reason="ТЗ выдано", responsible=target))
+
+
+async def give_up(key: str, reason: str) -> None:
+    """No brief: the preparation stops and shows why. Joins the caller's `st.atomic()`."""
+    live = await st.require(KIND, key)
+    if live["state"] not in ACTIVE:
+        return
+    await st.put(KIND, key, dict(live, state=FAILED, reason=reason))
+    for source in live["sources"]:
+        receipt = await st.find(repo.RECEIPT, source)
+        if receipt and receipt.get("task_id") == key:
+            await st.put(repo.RECEIPT, source, dict(receipt, pm_preparing=False, reason=f"ТЗ не готово. {reason}"))
 
 
 async def _publish(row: dict) -> None:

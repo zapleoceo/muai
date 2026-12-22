@@ -34,13 +34,17 @@ def engine(monkeypatch):
         return events.setdefault((kind, external_id), {
             "id": external_id, "role": role, "kind": kind, "rank": rank, "data": {"payload": payload}})
 
+    async def require(key):
+        return {"state": "queued", "error": None, "due": None}
+
     monkeypatch.setattr(roles, "enqueue", enqueue)
+    monkeypatch.setattr(pm_brief_role.store, "require", require)
     monkeypatch.setenv("PM_ENGINE", "on")
     return events
 
 
-async def _finish(step):
-    assert isinstance(step, roles.Done), step
+async def _finish(step, kind=roles.Done):
+    assert isinstance(step, kind), step
     if step.effect:
         async with st.atomic():
             await step.effect()
@@ -120,7 +124,7 @@ async def test_other_verdicts_pass_the_question_on(sqlite_db, engine, monkeypatc
     subscription(monkeypatch)
     qid = await _ask()
     await pm_questions.intake()
-    await _finish(await _run(next(iter(engine.values())), answer))
+    await _finish(await _run(next(iter(engine.values())), answer), roles.Fail)
     assert await _state(qid) == state and await _answers() == []
     assert (await st.require(pm_engine.MARK, str(qid))).get("owner_only", False) == (state == "owner")
 
@@ -129,8 +133,8 @@ async def test_an_outage_passes_the_question_to_the_owner(sqlite_db, engine, mon
     subscription(monkeypatch)
     qid = await _ask()
     await pm_questions.intake()
-    event = next(iter(engine.values())) | {"failures": 1}
-    await _finish(await pm_server_role.prepare(event))
+    event = next(iter(engine.values())) | {"failures": 1, "error": "Лимит"}
+    await _finish(await pm_server_role.prepare(event), roles.Fail)
     assert await _state(qid) == "owner" and not (await st.require(pm_engine.MARK, str(qid)))["owner_only"]
 
 
@@ -139,7 +143,7 @@ async def test_no_project_rules_pass_the_question_to_the_owner(sqlite_db, engine
     office_pm._policy.return_value.allowed = False
     qid = await _ask()
     await pm_questions.intake()
-    await _finish(await pm_server_role.prepare(next(iter(engine.values()))))
+    await _finish(await pm_server_role.prepare(next(iter(engine.values()))), roles.Fail)
     assert await _state(qid) == "owner"
 
 
@@ -174,7 +178,7 @@ BRIEF = json.dumps({**dict.fromkeys(pm_brief.FIELDS, "Проверить пул�
 
 async def _card(**fields):
     row = {"id": "c", "state": "queued", "project": "Vera", "title": "Пульт", "goal": "Добавить поле", "event_id": None,
-           "trusted": False, "priority": 0, "sources": [], **fields}
+           "trusted": False, "priority": 0, "sources": [], "reason": "Готовится ТЗ PM", **fields}
     async with st.atomic():
         await st.put(office_pm.KIND, "c", row)
 
@@ -257,9 +261,11 @@ async def test_a_self_pickup_card_waits_for_nobody(sqlite_db, engine, monkeypatc
     assert (await _brief())["state"] == "ready"
 
 
-async def test_the_role_is_off_and_not_registered(monkeypatch):
+async def test_the_role_is_registered_and_off_by_default(monkeypatch):
+    import dashboard.app  # noqa: F401 - registers the roles
+
     monkeypatch.delenv("PM_ENGINE", raising=False)
-    assert not pm_server_role.ROLE.enabled() and pm_engine.PM not in roles.ROLES
+    assert roles.ROLES[pm_engine.PM] is pm_server_role.ROLE and not pm_server_role.ROLE.enabled()
 
 
 async def test_the_real_engine_takes_the_question_with_the_rank_of_the_card(sqlite_db, monkeypatch):
