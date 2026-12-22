@@ -9,7 +9,15 @@ from uuid import NAMESPACE_URL, uuid5
 from fastapi import HTTPException
 
 from dashboard.console import studio_broker
-from dashboard.console.department import decision, documents, economy, factories, listener, mcp, routing
+from dashboard.console.department import (
+    decision,
+    documents,
+    economy,
+    factories,
+    listener,
+    mcp,
+    routing,
+)
 from dashboard.console.studio_team import state as st
 
 log = logging.getLogger(__name__)

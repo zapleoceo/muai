@@ -9,7 +9,15 @@ import pytest
 import pytest_asyncio
 from console_kit import client, console_app
 from dashboard.console import studio_broker
-from dashboard.console.department import api, decision, documents, economy, factories, routing, worker
+from dashboard.console.department import (
+    api,
+    decision,
+    documents,
+    economy,
+    factories,
+    routing,
+    worker,
+)
 from dashboard.console.studio_team import state as st
 from fastapi import HTTPException
 from studio_kit import FakeBroker, install_staff, patch_broker

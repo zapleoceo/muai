@@ -8,7 +8,14 @@ from pydantic import Field, StringConstraints
 
 from dashboard.console import session, studio_broker
 from dashboard.console.actions import require_same_origin
-from dashboard.console.department import decision, documents, economy, factories, listener, routing
+from dashboard.console.department import (
+    decision,
+    documents,
+    economy,
+    factories,
+    listener,
+    routing,
+)
 from dashboard.console.studio_team import api as studio
 from dashboard.console.studio_team import plans, scheduler
 from dashboard.console.studio_team import state as st
