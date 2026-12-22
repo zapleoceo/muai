@@ -1,7 +1,7 @@
 /** Map and editor share identities. Keep each form under one stable parent across selections. */
 import { h } from "../dom.js";
 import { icon } from "../kit.js";
-import { developmentGroups, limits } from "./agent-accounts.js";
+import { developmentGroups, limits, missingLine } from "./agent-accounts.js";
 
 const responsibilities = {
   secretary:"Разбирает входящие и готовит ответы",
@@ -159,6 +159,7 @@ export function groupPassport(actor, data, choose, open, status) {
       button(a),
       h("small", {}, [status[p.status] || "На связи", p.model || "Модель не сообщена", p.effort].filter(Boolean).join(" · ")),
       h("small", {}, [p.runtime, p.machine].filter(Boolean).join(" · ") || "Окружение не указано"),
+      missingLine(p),
       h("small", {}, "Задач в работе · " + (p.cards_in_work ?? 0)),
       ...(p.work || []).map(t => h("button", {type:"button", class:"text", "data-key":JSON.stringify([t.room, t.task_id]),
         onclick:() => open("task", {room:t.room, taskId:t.task_id})}, t.title)));

@@ -19,6 +19,7 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
+from vera_shared.office.agent_names import agent_name
 from vera_shared.office.ports.executor_directory import ProjectAccess
 from vera_shared.office.registry.directory import NoVerifiedAccess
 
@@ -35,21 +36,8 @@ ACCESS_MODULE = "vera_shared.office.registry.pg_project_access"
 ACCESS_CLASS = "PgProjectAccess"
 #: допуски и результаты проверяющего имеют область room + project; оферы брокеру — из main
 ACCESS_ROOM = "main"
-
-
+#: место в имени и паспорте; в office_hello остаётся machine=server
 HOST_NAME = "Hetzner"
-
-
-def model_title(model: str) -> str:
-    """gpt-6.1-sol -> GPT-6.1 Sol, claude-opus-5-6 -> Claude Opus 5.6; иначе имя как есть."""
-    head, *rest = [part for part in model.split("-") if part] or [model]
-    if head == "gpt" and rest:
-        return " ".join([f"GPT-{rest[0]}", *(part.capitalize() for part in rest[1:])])
-    if head == "claude" and rest:
-        words = [part.capitalize() for part in rest if not part[0].isdigit()]
-        version = ".".join(part for part in rest if part[0].isdigit())
-        return " ".join(["Claude", *words, *([version] if version else [])])
-    return model
 
 
 @dataclass(frozen=True)
@@ -67,7 +55,7 @@ class BrokerWorker:
     @property
     def display_name(self) -> str:
         """Подпись для людей: модель и место. Права и допуски по-прежнему у principal."""
-        return f"{model_title(self.model)} · {HOST_NAME}"
+        return agent_name(None, self.model, HOST_NAME)
 
 
 def parse_workers(raw: str | None) -> tuple[BrokerWorker, ...]:

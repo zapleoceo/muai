@@ -19,7 +19,11 @@ from vera_shared.office.dispatch.accept import office_accept, office_decline
 from vera_shared.office.dispatch.canary import canary_projects
 from vera_shared.office.executors.broker_access import WorkspaceChecks
 from vera_shared.office.executors.broker_claim import CLOSED, NO_ROOM, EmptyClaim
-from vera_shared.office.executors.broker_config import BrokerWorker, configured_access
+from vera_shared.office.executors.broker_config import (
+    HOST_NAME,
+    BrokerWorker,
+    configured_access,
+)
 from vera_shared.office.executors.broker_decline import (
     capacity_decline,
     quota_until,
@@ -46,6 +50,7 @@ from vera_shared.office.executors.broker_submit import submit_run
 from vera_shared.office.ports.executor import DeclineReason, NotAllowed, OfferLost
 from vera_shared.office.registry import enrollment, probing
 from vera_shared.office.registry.directory import ProjectAccess
+from vera_shared.office.registry.passport import Profile
 from vera_shared.office.registry.refusals import HelloRequired
 from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.room.lease_instances import StaleInstance, register_instance
@@ -87,7 +92,8 @@ class BrokerExecutor:
         projects = self._claimed = await self._projects() if free is None else free
         self._claim_at = time.monotonic() + CLAIM_EVERY_S
         return await enrollment.office_hello(w.principal, h.instance, enrollment.HelloClaim(
-            w.runtime, MACHINE, w.account_id, tuple(sorted(projects)), w.max_parallel))
+            w.runtime, MACHINE, w.account_id, tuple(sorted(projects)), w.max_parallel,
+            profile=Profile(model={"declared": w.model}, hardware={"name": HOST_NAME})))
 
     def _held(self) -> LeaseHolder:
         if self.holder is None:

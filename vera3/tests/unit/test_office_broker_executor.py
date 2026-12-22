@@ -153,6 +153,8 @@ async def test_registration_uses_its_own_principal_and_tier(sqlite_db, env) -> N
     assert inst.label == ex.worker.display_name
     assert (out["status"], out["tier"], row.runtime, row.machine) == (
         "enrolling", "primary", "aibroker-claude", "server")
+    assert (row.model, row.hardware) == ({"declared": MODEL}, {"name": "Hetzner"})
+    assert row.account_label is None and row.limits is None  # сервер их не знает
     assert row.projects_available == ["office"]
 
 

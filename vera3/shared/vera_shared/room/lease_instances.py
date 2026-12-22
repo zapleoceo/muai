@@ -200,7 +200,7 @@ async def register_instance(*, principal: str, label: str | None = None,
                             resume: str | None = None,
                             check_display_name: bool = False,
                             session: str | None = None) -> dict[str, Any]:
-    """label — имя, которое владелец дал исполнителю; пульт показывает его вместо составного."""
+    """label — имя, которое владелец дал исполнителю; пульт добавляет к нему модель и место."""
     secret = secrets.token_urlsafe(24)
     now = utc_naive_now()
     async with get_session() as s:
