@@ -114,7 +114,7 @@ async def room_post(
             room=_room(room), message_id=message_id or f"{me}-{uuid.uuid4().hex[:12]}",
             from_agent=me, body=body, to_agent=to, task_id=task_id,
             in_reply_to=reply_id,
-            status=status, from_session=check_session(me, session),
+            status=status, from_session=check_session(me, session), instance=instance,
             validate_row=(lambda row: validate_runtime_publication(
                 row.body, datetime.now(UTC), created_at=row.created_at)) if runtime_snapshot else None)
     except messages.RequestTaskRequired as exc:
