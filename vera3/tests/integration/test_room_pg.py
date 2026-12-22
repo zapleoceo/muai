@@ -132,7 +132,7 @@ async def test_events_are_written_in_the_same_transaction(pg_db):
         await update(room="main", task_id="EV", agent="claude", fencing_token=99, note="x")
     async with get_session() as s:
         events = await list_events(s, room="main", task_id="EV")
-    assert [e["kind"] for e in events] == ["created", "claimed", "heartbeat", "progress"]
+    assert [e["kind"] for e in events] == ["created", "claimed", "progress"]
     assert events[1]["session"] == "s1" and events[1]["fencing_token"] == 1
 
 
@@ -157,7 +157,7 @@ async def test_progress_vs_heartbeat_on_postgres(pg_db):
                                         next_checkpoint_seconds=120)
     assert done["last_progress_at"] and done["next_checkpoint_at"]
     events = await task_progress.history(room="main", task_id="PG2", since_id=None, limit=10)
-    assert [e["kind"] for e in events] == ["created", "claimed", "heartbeat", "progress"]
+    assert [e["kind"] for e in events] == ["created", "claimed", "progress"]
 
 
 async def test_concurrent_claims_of_an_existing_open_task_have_one_winner(pg_db):
@@ -240,7 +240,7 @@ async def test_question_round_trip_on_postgres(pg_db):
     events = await task_progress.history(room="main", task_id="PGQ", since_id=None, limit=20)
     kinds = [e["kind"] for e in events]
     assert kinds[kinds.index("question"):] == [
-        "question", "heartbeat", "answered", "ack_answer", "unblocked"]
+        "question", "answered", "ack_answer", "unblocked"]
     msgs = await messages.history(room="main", limit=10, task_id="PGQ")
     assert [m["status"] for m in msgs] == ["question", "info"]
     assert msgs[1]["in_reply_to"] == msgs[0]["message_id"]

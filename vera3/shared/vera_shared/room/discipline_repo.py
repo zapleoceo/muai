@@ -24,9 +24,12 @@ async def candidate_ids(s: AsyncSession) -> list[tuple[str, str]]:
 
 
 async def last_attempt_at(s: AsyncSession, room: str, task_id: str) -> datetime | None:
-    ev = RoomTaskEventRow
-    return (await s.execute(select(func.max(ev.at)).where(
-        ev.room == room, ev.task_id == task_id, ev.kind.not_in(NOT_ATTEMPTS)))).scalar_one()
+    ev, task = RoomTaskEventRow, RoomTaskRow
+    written = await s.scalar(select(func.max(ev.at)).where(
+        ev.room == room, ev.task_id == task_id, ev.kind.not_in(NOT_ATTEMPTS)))
+    seen = await s.scalar(select(task.holder_seen_at).where(
+        task.room == room, task.task_id == task_id))
+    return max(filter(None, (written, seen)), default=None)
 
 
 async def done_steps(s: AsyncSession, room: str, task_id: str, rule: str,

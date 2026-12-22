@@ -202,7 +202,7 @@ email и провайдер. Если email или провайдер неизв
 |---|---|---|
 | `account` (= принципал) | обязательно, как в v2 | отказ `executor account unavailable`, как в v2 |
 | `runtime`, `machine` | обязательны, как в v1/v2 | схема MCP не примет вызов, как раньше |
-| `model.declared` | **обязательно** | регистрация принята, `passport_complete=false`; `office_wait` не выдаёт проб и оферов (`passport_incomplete=true`), статус `enrolling`, маршрутизатор исполнителя не видит |
+| `model.declared` | не нужно | `passport_complete=false` в ответе и `passport_incomplete=true` в `office_wait` как напоминание; пробы и оферы выдаются как обычно |
 | `provider_account.label` (email) | передать, если известен | без группировки по адресу |
 | `provider_account.provider` | не нужно | лимиты учитываются отдельно для каждой сессии |
 | `plan`, `model.effort` | не нужно | на столе нет строки |
@@ -210,9 +210,7 @@ email и провайдер. Если email или провайдер неизв
 | `limits` | не нужно | `limits=null`, `limits_source=unknown`, строк лимитов нет, замером это не считается |
 
 Неполный v3 дополняет паспорт через `office_report` (или новый `office_hello` v3), и
-следующий `office_wait` выдаёт пробу как обычно. Если `ready` исполнитель того же
-экземпляра присылает v3 с неполным паспортом, он снимается из `ready` (`enrolling`), а
-открытая проба не засчитывается (`passport incomplete`). Версию берём из последнего
+напоминание исчезает. На готовность паспорт не влияет: её даёт только проба. Версию берём из последнего
 события `hello`/`reconnect` (`registration_version` у v3).
 
 v1 и v2 не меняются: тот же ответ `office_hello` и `office_wait` (новые ключи
@@ -221,12 +219,12 @@ v1 и v2 не меняются: тот же ответ `office_hello` и `office
 master. Откат с v2/v3 на v1 у того же экземпляра по-прежнему отклоняется
 (`executor registration downgrade`).
 
-Тесты: `tests/unit/test_office_passport_gate.py` (пустой v3 без проб и назначений,
-полный v3 в маршрутизации, дозаполнение через `office_report`, снятие из `ready`,
+Тесты: `tests/unit/test_office_passport_gate.py` (пустой v3 с напоминанием
+и назначением, полный v3 в маршрутизации, дозаполнение через `office_report`,
 v1/v2 как на master), `test_v1_and_v2_clients_unchanged`,
 `test_v3_empty_passport_is_accepted_but_incomplete`.
 
-Код паспорта (готовность): `passport_complete`, `passport_missing`, `hold_not_ready` в
+Код напоминания: `passport_complete`, `passport_missing` в
 `passport.py`; `registration_version` в `registry_repo.py`.
 
 Код паспорта:
