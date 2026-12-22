@@ -13,7 +13,7 @@ from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.inbox.project_rules import inbox_project_key
-from vera_shared.office import device_route, pm_access, pm_models
+from vera_shared.office import device_route, pm_access, pm_models, pm_presence
 from vera_shared.office.dispatcher_names import DISPATCHERS
 from vera_shared.office.intake_common import office_room
 
@@ -33,14 +33,38 @@ def in_directory(principal: str, label: str | None) -> bool:
     return bool(label) and (DIRECTORY.get(label) == principal or (principal, label) == ("dot", "DOT"))
 
 
-DEVICE = ("В карточке названо устройство, поэтому общему пулу она не выдаётся: сессия может работать на другой машине. "
-          "Уточните в тексте, где выполнять, например «на ноутбуке Acer», или назначьте исполнителя.")
+DEVICE = ("В карточке названо устройство. Общему пулу она не выдаётся, потому что его сессия может работать на другой "
+          "машине. Её возьмёт своя сессия проекта из постоянного списка или исполнитель, которого назначит владелец.")
 
 
 async def device_closed(db: AsyncSession, project: str | None, *texts: str | None) -> bool:
     """A device in the text keeps a pool project's card with its own sessions. A grant has its own rules."""
     return (inbox_project_key(project) in PROJECTS and device_route.mentioned(*texts)
             and not await granted(db, project))
+
+
+async def card_closed(db: AsyncSession, task: Task) -> bool:
+    """The same for a card. Only the text of the request counts, see owner_text."""
+    return (inbox_project_key(task.project) in PROJECTS
+            and await device_closed(db, task.project, *await device_route.owner_text(db, task)))
+
+
+def _opted(inst: Instance) -> bool:
+    mark = (inst.client_info or {}).get(pm_presence.LISTENER)
+    return isinstance(mark, dict) and mark.get("epoch") == inst.epoch and mark.get("pool") is True
+
+
+async def device_refuses(db: AsyncSession, task: Task, principal: str, session: str | None,
+                         instance_id: str | None) -> bool:
+    """A pool session cannot take a device card in any way, with or without an open offer."""
+    if task.room != office_room():
+        return False
+    inst = await db.get(Instance, instance_id) if instance_id else None
+    label = _session(inst) if inst else session
+    if (in_directory(principal, label) or not (inst and _opted(inst) or await _guarded(db, task))
+            or label and label == task.responsible and await pm_models.owner_assigned(db, task)):
+        return False
+    return await card_closed(db, task)
 
 
 async def granted(db: AsyncSession, project: str | None) -> list[str]:
@@ -74,8 +98,6 @@ async def _permits(db: AsyncSession, task: Task, inst: Instance | None, principa
     if in_directory(principal, label) or (
             label and label == task.responsible and await pm_models.owner_assigned(db, task)):
         return True
-    if await device_closed(db, task.project, task.title, task.next_action):
-        return False
     if grants := await granted(db, task.project):
         if not inst:
             return False
@@ -101,11 +123,12 @@ async def permits(db: AsyncSession, task: Task, principal: str, session: str | N
 
 async def screen(db: AsyncSession, task: Task, ranked: Sequence[str], now: datetime) -> Sequence[str]:
     """The same rule for a ranked list of instances before an offer."""
-    if not await _guarded(db, task):
-        return ranked
+    guarded = await _guarded(db, task)
     allowed = []
     for ident in ranked:
         inst = await db.get(Instance, ident)
-        if inst and await _permits(db, task, inst, inst.principal, _session(inst), now):
+        if inst and await device_refuses(db, task, inst.principal, None, ident):
+            continue
+        if not guarded or inst and await _permits(db, task, inst, inst.principal, _session(inst), now):
             allowed.append(ident)
     return tuple(allowed)

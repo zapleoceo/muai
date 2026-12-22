@@ -165,6 +165,8 @@ async def refusal(db, task, now, agent, session, identity) -> str | None:
     # an explicit claim, handoff or an offer. A session name is not a grant.
     from vera_shared.office import common_pool
 
+    if await common_pool.device_refuses(db, task, agent, session, identity.instance_id if identity else None):
+        return "common_pool_closed: " + common_pool.DEVICE
     if not await common_pool.permits(db, task, agent, session, identity.instance_id if identity else None, now):
         return ("common_pool_closed: карточка больше не открыта для общего пула. "
                 "Нужен исполнитель проекта, допуск или назначение владельца.")

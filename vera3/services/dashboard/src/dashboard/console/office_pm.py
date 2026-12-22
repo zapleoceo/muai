@@ -260,7 +260,7 @@ async def _publish(row: dict) -> None:
         routes = await selection.pm_routes(db, utc_naive_now(), project, live["title"] + " " + live["goal"],
                                            access_required=required_access, private_pool=private,
                                            common_pool=bool(pool) and not device_route.mentioned(
-                                               row["title"], live["brief"]))
+                                               live["title"], live["goal"]))
         target = next((name for name in routes if name != selection.PM), None)
         if not target:
             raise _Waiting
@@ -289,6 +289,11 @@ async def _publish(row: dict) -> None:
                 label = "Прямое поручение" if row["trusted"] else "Внутренняя оценка"
                 await st.put(repo.RECEIPT, source, dict(receipt, pm_preparing=False, reason=f"{label} · ТЗ готово"))
         await st.put(KIND, key, dict(live, state="ready", reason="ТЗ выдано", responsible=target))
+
+
+# There is no Room card yet, so nobody can be assigned.
+_DEVICE = ("В поручении названо устройство, поэтому общему пулу оно не выдаётся. "
+           "Карточка появится, когда освободится своя сессия проекта из постоянного списка.")
 
 
 class _Waiting(Exception):
@@ -330,8 +335,8 @@ async def tick() -> bool:
             if row["trusted"]:
                 reason += " Требуется действующий доступ к проекту и его рабочему месту, если оно настроено."
             async with st._use() as db:
-                if await common_pool.device_closed(db, row["project"], row["title"], row["brief"]):
-                    reason += " " + common_pool.DEVICE
+                if await common_pool.device_closed(db, row["project"], row["title"], row["goal"]):
+                    reason += " " + _DEVICE
         else:
             log.warning("PM %s retry: %s", row["id"], type(exc).__name__)
         async with st.atomic():

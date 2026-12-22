@@ -145,6 +145,9 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
             raise TaskBusy("only the owner can move a personal or family card to another project")
         now = utc_naive_now()
         prev_status = row.status
+        # The first request must stay known: the choice of a device does not follow notes of the holder.
+        replaced = ({"before": {"next_action": row.next_action or ""}}
+                    if next_action is not None and next_action != row.next_action else {})
         metadata_changed = any(value is not None and value != getattr(row, key)
                                for key, value in (
                                    ("next_action", next_action), ("responsible", clean_resp),
@@ -197,6 +200,8 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
             data = {"metadata_changed": True}
         if auto_pickup is not None:
             data = {**(data or {}), "auto_pickup": auto_pickup}
+        if replaced:
+            data = {**(data or {}), **replaced}
         await record_event(s, room=room, task_id=task_id, kind=kind, agent=agent,
                            session=row.holder_session, account=row.holder_account,
                            fencing_token=fencing_token, text=note,
