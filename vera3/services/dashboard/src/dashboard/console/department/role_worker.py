@@ -115,10 +115,11 @@ async def _prepare(role: roles.Role, row: Row) -> None:
     except sending.Superseded:
         raise
     except Exception as exc:
-        last = await store.last_call(row["id"])
-        if last["state"] == "sent":
-            raise  # it may have reached the Broker: `recover` finds out
-        await store.save_call({**last, "state": "refused"})
+        async with st.atomic():
+            last = await store.last_call(row["id"])
+            if last["state"] == "sent":
+                raise  # it may have reached the Broker: `recover` finds out
+            await store.save_call({**last, "state": "refused"})
         await _refused(row, exc)
 
 
