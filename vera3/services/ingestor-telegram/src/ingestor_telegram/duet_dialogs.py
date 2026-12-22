@@ -70,7 +70,9 @@ async def search(pages: DialogPages, owner: int, grant: DuetGrant, query: str, c
 
 async def preview(client: TelegramClient, chat_id: int) -> dict[str, Any]:
     dialog = await _dialog(client, chat_id)
-    return {"chat_id": chat_id, "chat_title": dialog.name}
+    entity = getattr(dialog, "entity", None)
+    return {"chat_id": chat_id, "chat_title": dialog.name,
+            "to_bot": entity is None or bool(getattr(entity, "bot", False))}
 
 
 async def send_approved(client: TelegramClient, chat_id: int, text: str, reply_to: int | None,

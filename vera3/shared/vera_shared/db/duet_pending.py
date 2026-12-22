@@ -32,6 +32,8 @@ TTL = timedelta(minutes=10)
 # A coordinator checks on his next round, not on a phone: the wait is longer than the owner's.
 CHECK_TTL = timedelta(hours=24)
 CHECKING = "checking"
+# Hub and button sends, then the statuses of direct sends (duet_direct).
+UNCERTAIN = ("sending", "unknown", "direct_claimed", "direct_unknown")
 FINAL = ("sent", "cancelled", "expired", "unknown", "rejected", "failed", "revoked")
 
 
@@ -194,6 +196,17 @@ async def decide(pending_id: str, notice_message_id: int, approve: bool) -> str:
         outcome = "approved" if approve else "cancelled"
         moved = await _move(db, row, "pending", outcome, decided_at=utc_naive_now())
         return outcome if moved else "stale"
+
+
+async def uncertain(pending_id: str, chat_id: int, text: str) -> bool:
+    """The same text to the same chat already went out another time and its outcome is unknown."""
+    async with get_session() as db:
+        rows = await db.execute(select(
+            DuetPendingSend.id, DuetPendingSend.reply_to, DuetPendingSend.payload_hash).where(
+            DuetPendingSend.chat_id == chat_id, DuetPendingSend.id != pending_id,
+            DuetPendingSend.status.in_(UNCERTAIN)))
+        return any(hmac.compare_digest(r.payload_hash, payload_hash(chat_id, r.reply_to, text))
+                   for r in rows)
 
 
 async def approve_checked(pending_id: str) -> bool:
