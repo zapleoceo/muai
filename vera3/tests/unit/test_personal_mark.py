@@ -4,13 +4,17 @@ from datetime import timedelta
 import pytest
 from console_kit import client, console_app, seed_tasks
 from mcp.server.mcpserver.exceptions import ToolError
-from sqlalchemy import update
+from sqlalchemy import select, update
 from test_inbox_dispatch import add, event
 from test_open_pool import _join
 from test_room_inbox_event import ctx
 from vera_mcp import qa_tools, room_event_tools, room_question_tools
 from vera_mcp import room_tools as r
 from vera_mcp.room_admission import require_executor
+from vera_mcp.short_task_read import READ_TASK_TOOLS
+from vera_mcp.short_task_tools import WORK_TASK_TOOLS
+from vera_mcp.short_task_update import UPDATE_TASK_TOOLS
+from vera_mcp.short_tools import MESSAGE_TOOLS, own_cards
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_inbox import InboxItemRow
 from vera_shared.db.models_room import RoomTaskRow
@@ -30,6 +34,12 @@ NAMED = [(r.room_task_history, {}), (r.room_task_claim, {}), (r.room_history, {}
          (room_event_tools.room_task_personal, {"personal": False})]
 MARK = room_event_tools.room_task_personal
 EVENT = room_event_tools.room_inbox_event
+SHORT = {tool.__name__: tool for tool in (
+    *MESSAGE_TOOLS, *READ_TASK_TOOLS, *WORK_TASK_TOOLS, *UPDATE_TASK_TOOLS)}
+SHORT_NAMED = [
+    ("task_get", {}), ("task_claim", {}), ("ask_owner", {}), ("post", {"body": "note"}),
+    ("task_finish", {"fencing_token": 0}), ("task_update", {"fencing_token": 1, "progress": "x"}),
+    ("task_open", {"title": "x", "project": "Vera", "responsible": "editor", "next_action": "x"})]
 
 
 @pytest.fixture(autouse=True)
@@ -102,6 +112,49 @@ async def test_duet_and_dot_read_everything(sqlite_db, actor, session):
     assert (await _call(r.room_task_claim, joined, actor, task_id=CARD))["ok"]
 
 
+async def _short(name, joined, actor, **arguments):
+    return await SHORT[name](ctx=ctx(actor), instance=joined["instance"], **arguments)
+
+
+@pytest.mark.parametrize(("actor", "session"), [("claude", "Fresh"), ("dot", "Dev")])
+async def test_the_short_names_refuse_an_ordinary_agent_too(sqlite_db, actor, session):
+    message = await _world(sqlite_db)
+    joined = await _join(sqlite_db, actor, session)
+    for queue in ("open", "unclaimed", "all"):
+        seen = str(await _short("task_list", joined, actor, queue=queue))
+        assert "plain-card" in seen and CARD not in seen and TEXT not in seen, queue
+    seen = str(await _short("inbox", joined, actor))
+    assert "plain note" in seen and TEXT not in seen
+    for name, arguments in SHORT_NAMED:
+        with pytest.raises(ToolError, match="not_allowed"):
+            await _short(name, joined, actor, task_id=CARD, **arguments)
+    with pytest.raises(ValueError, match="not found"):
+        await _short("inbox", joined, actor, message_id=message)
+    with pytest.raises(ToolError, match="not_allowed"):
+        await _short("event_get", joined, actor, event_id=7)
+
+
+async def test_a_held_card_marked_personal_leaves_the_short_list_of_its_holder(sqlite_db):
+    fresh = await _join(sqlite_db, "claude", "Fresh")
+    await tasks.claim(room="main", task_id="held", agent="claude", lease_seconds=120,
+                      session="Fresh", instance=fresh["instance"])
+    assert "held" in str(await _short("task_list", fresh, "claude", queue="mine"))
+    await privacy.mark_card(room="main", task_id="held", personal=True, agent="owner")
+    assert (await _short("task_list", fresh, "claude", queue="mine"))["tasks"] == []
+    with privacy.reading_as(await privacy.reader("claude", fresh["instance"])):
+        assert await own_cards("claude", fresh["instance"], "Fresh") == []
+
+
+@pytest.mark.parametrize(("actor", "session"), [("claude-duet", "Duet"), ("dot", "DOT")])
+async def test_duet_and_dot_read_personal_cards_by_the_short_names(sqlite_db, actor, session):
+    message = await _world(sqlite_db)
+    joined = await _join(sqlite_db, actor, session)
+    assert TEXT in str(await _short("task_list", joined, actor))
+    assert TEXT in str(await _short("task_get", joined, actor, task_id=CARD))
+    assert TEXT in str(await _short("inbox", joined, actor, message_id=message))
+    assert TEXT in str(await _short("event_get", joined, actor, event_id=7))
+
+
 async def test_a_cleared_card_opens_and_its_incoming_item_opens_separately(sqlite_db):
     await _world(sqlite_db)
     duet, fresh = await _join(sqlite_db, "claude-duet", "Duet"), await _join(sqlite_db, "claude", "Fresh")
@@ -138,13 +191,29 @@ async def test_the_mark_names_one_existing_object(sqlite_db):
 
 
 @pytest.mark.parametrize(("item", "project", "expected"), [
-    (True, "Vera", True), (False, "personal", False), (None, "Vera", False), (None, "Семья", True)])
+    (True, "Vera", True), (False, "personal", False), (None, "Vera", False), (None, "Семья", True),
+    (None, None, True)])
 async def test_a_card_inherits_the_mark_of_its_item(sqlite_db, item, project, expected):
     async with sqlite_db() as db:
         db.add(InboxItemRow(source_kind="event", source_ref="7", status="new", personal=item))
     assert (await _open("from-ref", project, 7))["personal"] is expected
     assert (await _open("vera-inbox-7", project))["personal"] is expected
     assert (await _open("no-item", project, 8))["personal"] is (project != "Vera")
+
+
+async def test_closing_an_item_closes_every_card_made_from_it_and_no_other(sqlite_db):
+    async with sqlite_db() as db:
+        db.add(InboxItemRow(source_kind="event", source_ref="7", status="new", task_id="linked"))
+    for room, key, ref in (("main", "vera-inbox-7", None), ("main", "linked", None), ("main", "second", 7),
+                           ("main", "longer-number", 77), ("other", "linked", None), ("other", "vera-inbox-7", None)):
+        refs = [{"kind": "event", "ref": str(ref)}] if ref else None
+        await tasks.open_task(room=room, task_id=key, agent="office_dashboard", title="Plain", paths=None,
+                              project="Vera", refs=refs)
+    assert await privacy.mark_event(event_id=7, personal=True, agent="owner")
+    async with sqlite_db() as db:
+        closed = {(card.room, card.task_id) for card in await db.scalars(
+            select(RoomTaskRow).where(RoomTaskRow.personal.is_(True)))}
+    assert closed == {("main", "vera-inbox-7"), ("main", "linked"), ("main", "second")}
 
 
 async def test_a_card_without_a_mark_follows_its_project(sqlite_db):

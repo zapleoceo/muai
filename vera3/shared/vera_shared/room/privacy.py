@@ -10,13 +10,14 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
-from sqlalchemy import ColumnElement, and_, exists, func, or_, select, true, update
+from sqlalchemy import ColumnElement, String, and_, cast, exists, func, or_, select, true, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_inbox import InboxItemRow as Item
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.office.intake_common import office_room
 from vera_shared.room.lease_instances import instance_profile
 from vera_shared.room.personal import (
     PRIVATE_PROJECTS,
@@ -83,9 +84,13 @@ async def push_view(message: dict[str, Any]) -> dict[str, Any]:
     return {**message, "body": ""}
 
 
+def _ref_events(refs: list[Any] | None) -> set[str]:
+    return {str(ref.get("ref")) for ref in refs or [] if isinstance(ref, dict) and ref.get("kind") == "event"}
+
+
 def _event_ids(task_id: str, refs: list[Any] | None) -> set[str]:
     """The incoming items a card was made from."""
-    found = {str(ref.get("ref")) for ref in refs or [] if isinstance(ref, dict) and ref.get("kind") == "event"}
+    found = _ref_events(refs)
     if named := _INBOX_CARD.fullmatch(task_id):
         found.add(named[1])
     return {ident for ident in found if _EVENT_ID.fullmatch(ident)}
@@ -97,13 +102,17 @@ def _items(events: set[str]) -> ColumnElement[bool]:
 
 async def initial_mark(db: AsyncSession, project: str | None, task_id: str,
                        refs: list[Any] | None) -> bool:
-    """A new card takes the mark of its incoming items. Without one it follows the project."""
+    """A new card takes the mark of its incoming items. Without one it follows the project it was sorted into.
+
+    An item nobody has decided about and no project: the card stays closed."""
     if events := _event_ids(task_id, refs):
         marks = (await db.scalars(select(Item.personal).where(_items(events)))).all()
         if True in marks:
             return True
         if len(marks) == len(events) and None not in marks:
             return False
+        if not (project or "").strip():
+            return True
     return private_project(project)
 
 
@@ -133,6 +142,19 @@ async def mark_card(*, room: str, task_id: str, personal: bool, agent: str,
             await s.execute(update(Item).where(_items(events)).values(personal=True))
 
 
+async def _cards_of(db: AsyncSession, item: Item) -> list[Task]:
+    """Every card made from the item: the Office cards named after it and any card with it in refs."""
+    ident, office = item.source_ref, office_room()
+    named = {(office, f"vera-inbox-{ident}"), (office, item.task_id)}
+    # The text search only narrows the scan. The exact reference is compared below, then the cards are locked.
+    rows = await db.execute(select(Task.room, Task.task_id, Task.refs).where(or_(
+        and_(Task.room == office, Task.task_id.in_([key for _, key in named if key])),
+        cast(Task.refs, String).contains(ident))))
+    found = [(room, key) for room, key, refs in rows if (room, key) in named or ident in _ref_events(refs)]
+    cards = [await db.get(Task, key, with_for_update=True) for key in sorted(found)]
+    return [card for card in cards if card is not None]
+
+
 async def mark_event(*, event_id: int, personal: bool, agent: str, source_kind: str | None = None) -> bool:
     """The same for an incoming item. False means that there is no such item."""
     async with get_session() as s:
@@ -141,7 +163,6 @@ async def mark_event(*, event_id: int, personal: bool, agent: str, source_kind: 
             return False
         item.personal = personal
         if personal:
-            names = {f"vera-inbox-{event_id}", item.task_id or ""}
-            for card in await s.scalars(select(Task).where(Task.task_id.in_(names)).with_for_update()):
+            for card in await _cards_of(s, item):
                 await _mark(s, card, True, agent, source_kind)
         return True
