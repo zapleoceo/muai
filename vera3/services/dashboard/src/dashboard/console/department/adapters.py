@@ -10,6 +10,7 @@ from vera_shared.office.intake_common import office_room
 from dashboard.console import routes, studio_tasks
 from dashboard.console.areas import Area
 from dashboard.console.department import documents
+from dashboard.console.queue_view import queue_view
 from dashboard.console.studio_team import state as st
 from dashboard.console.studio_team.plans import Form
 
@@ -56,7 +57,7 @@ class SaveDocument(documents.Edit):
 
 
 async def queue(tab: str, area: Area | None, project: str | None) -> st.Row:
-    data = await routes.get_queue(tab, area=area, project=project)
+    data = await queue_view(tab, area=area, project=project, ignore_project_case=True)
     return data.model_dump(mode="json", include={
         "tab": True, "counts": True, "generated_at": True,
         "items": {"__all__": {"room", "task_id", "title", "project", "priority", "state",

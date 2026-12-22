@@ -49,7 +49,8 @@ async def test_work_and_visibility(sqlite_db):
 
 async def test_real_cards_idempotency_and_pending(sqlite_db, monkeypatch):
     await add(sqlite_db, event(1, source="whatsapp"), event(2, source="gmail"), event(3, at=utc_naive_now()-timedelta(days=8)),
-              event(4, status="processing"), event(5, action=False), event(6, source="manual"))
+              event(4, status="processing"), event(5, action=False, at=utc_naive_now() - timedelta(minutes=1)),
+              event(6, source="manual"))
     calls = []
 
     async def ask(**kw):

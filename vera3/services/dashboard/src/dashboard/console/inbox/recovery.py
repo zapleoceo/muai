@@ -248,10 +248,12 @@ async def recover_one() -> bool:
     if not cfg.get("enabled") or not cfg.get("fast_dispatch") or cfg.get("fast_paused"):
         return False
     async with get_session() as db:
-        if await db.scalar(select(Item.id).where(Item.kind == jobs.INPUT,
-                            Item.body["due"].as_string() <= jobs.stamp(now)).limit(1)):
-            return False
-    page = await backlog(marker.get("before", 0), historical=True)
+        busy = await db.scalar(select(Item.id).where(Item.kind == jobs.INPUT,
+                               Item.body["due"].as_string() <= jobs.stamp(now)).limit(1))
+    # A continuous stream may postpone archive replay, never the reconciliation of
+    # decisions that require no handler. Preserve the archive cursor while busy.
+    page = ({"items": [], "next": marker.get("before", 0)} if busy else
+            await backlog(marker.get("before", 0), historical=True))
     candidate = next(iter(page["items"]), None)
     cursor = candidate["event_id"] if candidate else page.get("next") or 0
     async with st.atomic():
@@ -259,7 +261,7 @@ async def recover_one() -> bool:
             return False
         settled = await settle_skipped(marker.get("settle_before", ""))
         await st.put("inbox", "recovery", {**marker, "before": cursor, "settle_before": settled,
-                     "next": jobs.stamp(now + timedelta(seconds=60 if cursor or settled else 600))})
+                     "next": jobs.stamp(now + timedelta(seconds=60 if busy or cursor or settled else 600))})
         if candidate:
             try:
                 await retry_one(cursor, tail=True)
