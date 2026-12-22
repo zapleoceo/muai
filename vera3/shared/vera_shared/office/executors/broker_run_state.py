@@ -1,0 +1,141 @@
+"""Состояние одного прогона брокера и то, с чем карточка освобождается после него.
+Без базы и сети: их вызывает broker_runs.py."""
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+from vera_shared.office.executors.broker_branch import BranchState
+from vera_shared.office.executors.broker_port import BrokerEvent
+from vera_shared.office.executors.broker_pr import PullRequest, github_repos
+from vera_shared.office.executors.broker_progress import (
+    UNCONFIRMED,
+    RunOutcome,
+    checkpoint_note,
+    publication_line,
+)
+
+#: completed — не done: ветка и PR ждут проверки DOT, слияние — отдельный шаг
+RELEASE_STATUS = {"completed": "blocked", "mismatch": "blocked"}
+#: выход для карточки, чей прогон Офис сверить не может (broker_close.py)
+CLOSE_HINT = "; once checked, the owner closes the run on the card page"
+
+
+@dataclass(frozen=True)
+class LeaseHolder:
+    principal: str
+    instance: str
+    instance_id: str
+    epoch: int
+    capability: str
+
+
+@dataclass
+class ActiveRun:
+    room: str
+    task_id: str
+    fencing: int
+    run_id: int
+    project_key: str = ""
+    key: str = ""
+    repo: str | None = None
+    adopted: bool = False
+    mismatch: str | None = None
+    after_seq: int = 0
+    extended_at: float = field(default_factory=time.monotonic)
+    started: float = field(default_factory=time.monotonic)
+    usage: dict[str, int] = field(default_factory=dict)
+    usage_seq: int = -1
+    base_branch: str = "master"
+    publishing: dict | None = None
+    published: dict | None = None
+    branch_state: BranchState | None = None
+    outcome: RunOutcome | None = None
+    cancelled: bool = False
+    stop_asked: bool = False
+    card: dict[str, Any] | None = None
+    retaken: bool = False
+    submitter: str | None = None  # чья это постановка, если её доводит другой исполнитель
+    pr: PullRequest | None = None
+    release_request: str | None = None
+    release_to: str | None = None
+
+    @property
+    def active(self) -> bool:
+        """The broker may still work on it: no terminal event, parked on quota, or a wrong repo."""
+        return self.outcome is None or (self.outcome.kind in ("quota", "mismatch")
+                                        and not self.cancelled)
+
+    @property
+    def publication(self) -> dict | None:
+        """Итог отправки ветки. Отправка началась, а итога нет — это «не подтверждено»."""
+        pub = self.published
+        if pub is None and self.publishing is not None:
+            pub = {**self.publishing, "error_class": UNCONFIRMED}
+        if pub and pub.get("error_class") == UNCONFIRMED and self.branch_state == "confirmed":
+            return {**pub, "error_class": None}
+        return pub
+
+    @property
+    def may_have_branch(self) -> bool:
+        pub = self.publication
+        return bool(pub and pub.get("branch")) and self.branch_state != "absent"
+
+    def end(self, outcome: RunOutcome | None) -> None:
+        self.outcome = RunOutcome("mismatch", self.mismatch) if self.mismatch else outcome
+
+    def _ready_problem(self, ready: dict) -> str | None:
+        """Каталог прогона против записи владельца и цели PR. Записи владельца нет — `repo` прогона
+        сверяется с целью PR; старые события брокера приходят без `repo`."""
+        if self.project_key and ready.get("project_key") != self.project_key:
+            return "каталог прогона — другого проекта"
+        used = str(ready.get("repo") or "").casefold()
+        checked = (self.repo or "").casefold()
+        target = github_repos().get(self.project_key, "").casefold()
+        if used and checked and used != checked:
+            return "репозиторий прогона не совпал с проверенным"
+        if checked and target and target != checked:
+            return "репозиторий для PR не совпал с проверенным"
+        if used and target and used != target:
+            return "репозиторий прогона не совпал с целью PR"
+        return None
+
+    def note(self, event: BrokerEvent) -> None:
+        if event.type == "usage":
+            self.add_usage(event.seq, event.payload)
+        elif event.type == "workspace.ready":
+            self.base_branch = str(event.payload.get("branch") or self.base_branch)
+            self.mismatch = self.mismatch or self._ready_problem(event.payload)
+        elif event.type == "workspace.publishing":
+            self.publishing = dict(event.payload)
+        elif event.type == "workspace.published":
+            self.published = dict(event.payload)
+
+    def add_usage(self, seq: int, payload: dict) -> None:
+        """A CLI may report several turns. A replayed page never adds the same turn twice."""
+        if seq <= self.usage_seq:
+            return
+        self.usage_seq = seq
+        for key, target in (("input_tokens", "tokens_in"), ("output_tokens", "tokens_out"),
+                            ("cache_read_tokens", "cache_read_tokens")):
+            value = payload.get(key)
+            if type(value) is int and value >= 0:
+                self.usage[target] = self.usage.get(target, 0) + value
+
+
+def with_publication(run: ActiveRun, kind: str, note: str) -> str:
+    """Заметка, где первой стоит судьба ветки, при любом конце прогона."""
+    reason = run.pr.reason if run.pr else None if kind == "completed" else f"run_{kind}"
+    line = publication_line(run.publication, run.pr.url if run.pr else None, reason,
+                            run.release_request, run.branch_state,
+                            run.pr.notice if run.pr else None)
+    return (f"{line} — {note}" if line else note)[:4000]
+
+
+def settled(run: ActiveRun, outcome: RunOutcome) -> tuple[str, str]:
+    """Статус и заметка, с которыми карточка освобождается после конца прогона.
+    Ветка, которая есть или может быть на GitHub, ждёт человека: повтор сделал бы вторую."""
+    note = checkpoint_note(run.run_id, run.after_seq, outcome)
+    status = "blocked" if run.may_have_branch else RELEASE_STATUS.get(outcome.kind, "open")
+    return status, with_publication(run, outcome.kind, note)

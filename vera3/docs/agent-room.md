@@ -741,6 +741,7 @@ pause / resume / wait-resolve / question close с причиной. Без ми�
 | `owner_question` | вопрос в `open` | отказ | отказ | отказ | **да** | да |
 | `answer_unacked` | вопрос в `answered` без `ack` | **проходит** | отказ | отказ | **да** | да |
 | `owner_wait` | `waiting_decision_owner` из `OWNER_LABELS` | отказ | отказ | отказ | **да** | да |
+| `broker_run_open` | прежний прогон брокера не закрыт (`broker_marks.open_mark`) | отказ | отказ (офер диспетчера, `broker_offer=True`, проходит) | отказ | **да** | да |
 | `attested`, `voice_hold` | как раньше | как раньше | как раньше | как раньше | как раньше | как раньше |
 
 `claim` отказывает `owner_question` любому агенту, включая задавшего вопрос, после истечения его аренды
@@ -772,10 +773,11 @@ pause / resume / wait-resolve / question close с причиной. Без ми�
 |---|---|---|
 | `POST /tasks/{room}/{task_id}/wait/resolve` (`task_wait_resolve`) | `reason` | `resolve_wait_by_owner`: снимает ожидание владельца, `wait_resolved{by:owner}`, статус не меняется; нет ожидания владельца — записи нет |
 | `POST …/questions/{qid}/close` (`task_question_close`) | `reason`, `expected_fencing_token` | `close_question_by_owner`: вопрос `withdrawn`, `ack_by=owner`, событие `question_closed`; текст и ответы целы, статус задачи не меняется; живая аренда любого держателя — 409; повтор — без записи |
+| `POST …/broker-run/close` (`task_broker_run_close`) | `reason`, `expected_fencing_token`, `run_ended` | `close_run_by_owner`: прогон брокера сверен, без `run_ended` незаконченный по записи Офиса — 409, событие `progress` с `broker_run.state=checked`; статус не меняется; живая аренда — 409; нет незакрытого прогона — записи нет ([office-broker-executors.md](./office-broker-executors.md)) |
 | `POST …/recover` (`task_recover`) | `expected_fencing_token`, `stop_source`, `effects`, `residual_risk_ack`, `run_ref?`, `stop_ref?` | `recovery.recover`: только для истёкшей аренды, `fencing+1`, `lease_*`/`holder_*`/`pending_handoff_to` обнуляются, `recovery_hold=true`, событие `recovered` (`source=manual_override`, `proof=owner_attested`, `external_effects_unverified`); статус, ожидание, вопросы, паузы и поля очереди не трогаются |
 | `POST …/start` (`task_start`) | `expected_fencing_token`, `status` keep/open, `clear_wait`, `auto_pickup` keep/on/off, `reason?` | `recovery.start`: снимает `recovery_hold`, меняет только отмеченное; события `start_approved` (+`wait_resolved` при `clear_wait` и наличии ожидания); `status=open` при вопросе `open`/`answered` — 422 `unresolved_question` (`UnresolvedQuestion`) |
 
-Сервис дашборда (`tasks_service`): `owner_resolve_wait`, `owner_close_question`, `owner_recover`,
+Сервис дашборда (`tasks_service`): `owner_resolve_wait`, `owner_close_question`, `owner_close_broker_run`, `owner_recover`,
 `owner_start` — тонкие обёртки над функциями выше; `clear_all_wait` (`owner_block.py`) обнуляет
 поля ожидания целиком и вызывается только событиями владельца (`wait/resolve`, `start`).
 
@@ -816,6 +818,8 @@ pause / resume / wait-resolve / question close с причиной. Без ми�
   аренда и текущий токен; ставит `pending_handoff_to`, пишет `handoff_offer` и в той же
   транзакции сообщение получателю (`add_message`, статус `request`). Аренда и токен остаются
   у отправителя. Второе предложение при висящем — `HandoffError`; себе передать нельзя.
+  Незакрытый прогон брокера (`broker_run_refusal`) отклоняет уже предложение: принять такую
+  карточку получатель не сможет.
 - `room_task_handoff_accept(task_id, lease_seconds, session, account)` → `handoff.accept`:
   принять может только `pending_handoff_to`, и только если проходят ворота `check_new_lease`
   (не `done`/`cancelled`, нет паузы, вопроса `open`/`answered`, ожидания владельца и

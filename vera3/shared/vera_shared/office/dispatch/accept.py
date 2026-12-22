@@ -28,6 +28,7 @@ from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office import pm_models
 from vera_shared.office.dispatch import offers_repo
 from vera_shared.office.dispatch.canary import is_canary
+from vera_shared.office.executors.broker_marks import BROKER_PREFIX, unresolved
 from vera_shared.office.pick.rank import limits_exhausted
 from vera_shared.office.ports.executor import Accepted, DeclineReason, NotAllowed, OfferLost
 from vera_shared.office.ports.router import DEFAULT_TASK_TYPE
@@ -75,6 +76,9 @@ async def office_accept(principal: str, instance: str, offer_id: str, offer_epoc
                               access or PgProjectAccess(task.room))
         if not await offers_repo.can_receive_offer(s, task, now, principal):
             raise OfferLost("task no longer eligible")
+        if (not principal.startswith(BROKER_PREFIX)
+                and await unresolved(s, task.room, task.task_id)):
+            raise OfferLost("an earlier broker run is unresolved")
         if reason := await pm_models.refusal(s, task, now, principal, None, ident):
             raise OfferLost(reason)
         apply_claim(task, agent=principal, now=now, lease_seconds=ACCEPT_LEASE_S,

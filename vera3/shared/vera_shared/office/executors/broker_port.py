@@ -12,15 +12,17 @@ from typing import Any, Literal, Protocol, runtime_checkable
 PROFILE = "agent-executor"
 TERMINAL_EVENTS = frozenset({"run.completed", "run.failed", "run.cancelled", "run.timed_out"})
 
-RefusalCode = Literal["busy", "quota", "not_allowed", "no_repo", "disabled", "unavailable"]
+RefusalCode = Literal["busy", "quota", "not_allowed", "no_repo", "disabled", "unavailable",
+                      "bad_request", "git_failed", "timeout"]
 
 
 class BrokerRefused(RuntimeError):
-    """Брокер не принял прогон; `code` — короткая причина без текста ответа."""
+    """Брокер не принял прогон; `code` — короткая причина без текста ответа.
+    retry_after_s — срок из Retry-After, если брокер его назвал."""
 
-    def __init__(self, code: RefusalCode) -> None:
+    def __init__(self, code: RefusalCode, retry_after_s: int | None = None) -> None:
         super().__init__(code)
-        self.code = code
+        self.code, self.retry_after_s = code, retry_after_s
 
 
 @dataclass(frozen=True)
@@ -62,6 +64,17 @@ class BrokerEvents:
     finished: bool
 
 
+@dataclass(frozen=True)
+class WorkspaceCheck:
+    """Что брокер увидел в каталоге проекта после обновления; nonce выдал Office."""
+    project_key: str
+    repo: str
+    branch: str
+    local_head: str
+    remote_head: str
+    nonce: str
+
+
 @runtime_checkable
 class BrokerJobs(Protocol):
     async def capacity(self, capability: str) -> BrokerCapacity: ...
@@ -71,3 +84,6 @@ class BrokerJobs(Protocol):
     async def events(self, run_id: int, after_seq: int) -> BrokerEvents: ...
 
     async def cancel(self, run_id: int) -> None: ...
+
+    async def workspace_check(self, capability: str, project_key: str,
+                              nonce: str) -> WorkspaceCheck: ...

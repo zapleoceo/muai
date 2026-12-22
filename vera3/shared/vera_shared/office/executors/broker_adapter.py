@@ -8,68 +8,66 @@ office_decline busy/quota. Доступ к проекту по-прежнему 
 (в проде NoVerifiedAccess — accept отвечает not_allowed)."""
 from __future__ import annotations
 
-import asyncio
 import logging
+import time
+from dataclasses import replace
+from datetime import UTC, datetime
 from typing import Any
 
 from vera_shared.db.engine import get_session
-from vera_shared.inbox.policy import load_policy
-from vera_shared.office.access_library import access_guide
 from vera_shared.office.dispatch.accept import office_accept, office_decline
+from vera_shared.office.dispatch.canary import canary_projects
+from vera_shared.office.executors.broker_access import WorkspaceChecks
+from vera_shared.office.executors.broker_claim import CLOSED, NO_ROOM, EmptyClaim
 from vera_shared.office.executors.broker_config import BrokerWorker, configured_access
-from vera_shared.office.executors.broker_decline import capacity_decline, refusal_decline
+from vera_shared.office.executors.broker_decline import (
+    capacity_decline,
+    quota_until,
+    refusal_decline,
+)
 from vera_shared.office.executors.broker_evidence import DiscardEvidence, WorkspaceEvidenceSink
-from vera_shared.office.executors.broker_port import (
-    BrokerJobs,
-    BrokerRefused,
-    BrokerRunRequest,
+from vera_shared.office.executors.broker_faults import WHOLE, FaultPauses, note_end
+from vera_shared.office.executors.broker_port import BrokerJobs, BrokerRefused
+from vera_shared.office.executors.broker_repo import (
+    OfferedTask,
+    Submission,
+    offered_task,
+    open_submission,
 )
-from vera_shared.office.executors.broker_repo import OfferedTask, offered_task
-from vera_shared.office.executors.broker_runs import (
-    ActiveRun,
-    LeaseHolder,
-    lease_held,
-    pump_run,
-    release_run,
-    report,
-)
-from vera_shared.office.ports.executor import NotAllowed, OfferLost
+from vera_shared.office.executors.broker_run_state import ActiveRun, LeaseHolder
+from vera_shared.office.executors.broker_runs import pump_run, release_run, report
+from vera_shared.office.executors.broker_stop import stop_runs
+from vera_shared.office.executors.broker_submit import submit_run
+from vera_shared.office.ports.executor import DeclineReason, NotAllowed, OfferLost
 from vera_shared.office.registry import enrollment, probing
 from vera_shared.office.registry.directory import ProjectAccess
 from vera_shared.office.registry.refusals import HelloRequired
 from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.room.lease_instances import StaleInstance, register_instance
-from vera_shared.room.task_errors import StaleLease
 
 log = logging.getLogger(__name__)
 
 MACHINE = "server"
-
-
-def publish_message(task: OfferedTask) -> str:
-    return " ".join(f"office {task.task_id}: {task.title or ''}".split())[:200]
-
-
-def task_prompt(task: OfferedTask) -> str:
-    guide = access_guide(task.project)
-    parts = [f"Office task {task.task_id} (project {task.project})",
-             f"Справочник доступов — {guide['url']}\n{guide['request']}", task.title or ""]
-    if task.next_action:
-        parts.append(task.next_action)
-    if task.note:
-        parts.append(task.note)
-    return "\n\n".join(p for p in parts if p)[:20_000]
+#: как часто сверяется список свободных проектов брокера; пишется он только при изменении
+CLAIM_EVERY_S = 10.0
 
 
 class BrokerExecutor:
     def __init__(self, worker: BrokerWorker, broker: BrokerJobs, *,
                  access: ProjectAccess | None = None,
-                 evidence: WorkspaceEvidenceSink | None = None) -> None:
+                 evidence: WorkspaceEvidenceSink | None = None,
+                 checks: WorkspaceChecks | None = None) -> None:
         self.worker, self._broker = worker, broker
         self._access = access if access is not None else configured_access()
         self._evidence = evidence or DiscardEvidence()
+        self._checks = checks
         self.holder: LeaseHolder | None = None
         self.runs: dict[tuple[str, str], ActiveRun] = {}
+        self._quota_until: datetime | None = None
+        self._faults = FaultPauses()
+        self._claimed: frozenset[str] = frozenset()
+        self._claim_at = 0.0
+        self._empty = EmptyClaim(worker.principal)
 
     async def register(self) -> dict[str, Any]:
         w = self.worker
@@ -79,9 +77,10 @@ class BrokerExecutor:
                                   issued["epoch"], w.capability)
         return await self._hello()
 
-    async def _hello(self) -> dict[str, Any]:
+    async def _hello(self, free: frozenset[str] | None = None) -> dict[str, Any]:
         w, h = self.worker, self._held()
-        projects = await self._projects()
+        projects = self._claimed = await self._projects() if free is None else free
+        self._claim_at = time.monotonic() + CLAIM_EVERY_S
         return await enrollment.office_hello(w.principal, h.instance, enrollment.HelloClaim(
             w.runtime, MACHINE, w.account_id, tuple(sorted(projects)), w.max_parallel))
 
@@ -90,11 +89,49 @@ class BrokerExecutor:
             raise HelloRequired
         return self.holder
 
+    async def _free(self) -> frozenset[str]:
+        """Незанятые проекты, по которым бывают оферы: заявка вмещает не больше 32. На паузе,
+        у выключенного профиля и без свободного слота — ни одного: диспетчер не тратит раунды и
+        повторы карточки. О заявке, долго пустой не из-за своих прогонов и пауз, узнаёт владелец."""
+        now = datetime.now(UTC)
+        held = self._faults.held(now)
+        if self._paused() or WHOLE in held or len(self.runs) >= self.worker.max_parallel:
+            await self._empty.note(None, now)
+            return frozenset()
+        try:
+            cap = await self._broker.capacity(self.worker.capability)
+        except BrokerRefused as exc:
+            await self._empty.note(exc.code, now)
+            if exc.code in CLOSED:
+                return frozenset()
+            raise
+        if not cap.enabled:
+            await self._empty.note("disabled", now)
+            return frozenset()
+        free = (cap.projects & canary_projects()) - held if cap.free > 0 else frozenset()
+        await self._empty.note(None if free or held or self.runs else NO_ROOM, now)
+        return free
+
+    def _paused(self) -> bool:
+        return self._quota_until is not None and datetime.now(UTC) < self._quota_until
+
     async def _projects(self) -> frozenset[str]:
         try:
-            return (await self._broker.capacity(self.worker.capability)).projects
+            return await self._free()
         except BrokerRefused:
             return frozenset()
+
+    async def _refresh_claim(self) -> None:
+        """Диспетчер не предлагает карточки занятого проекта, поэтому заявка должна быть свежей."""
+        if time.monotonic() < self._claim_at:
+            return
+        self._claim_at = time.monotonic() + CLAIM_EVERY_S
+        try:
+            free = await self._free()
+        except BrokerRefused:
+            return  # прежняя заявка: брокер не ответил, а не занял проекты
+        if free != self._claimed:
+            await self._hello(free)
 
     async def tick(self) -> dict[str, Any]:
         if self.holder is None:
@@ -107,11 +144,14 @@ class BrokerExecutor:
         except HelloRequired:
             await self._hello()
             return {"status": "rehello"}
+        if self._checks is not None:
+            self._checks.poke(self._held())
         for probe in waited["probes"]:
             await self._answer(probe)
         for offer in waited["offers"]:
             await self.consider(offer)
         await self.pump()
+        await self._refresh_claim()
         return waited
 
     async def _answer(self, probe: dict[str, Any]) -> None:
@@ -124,19 +164,33 @@ class BrokerExecutor:
         await probing.office_probe_result(self.worker.principal, self._held().instance,
                                           probe["probe_id"], probe["challenge"])
 
+    async def _decline(self, offer_id: str, epoch: int, reason: DeclineReason) -> str:
+        try:
+            await office_decline(self.worker.principal, self._held().instance, offer_id, epoch,
+                                 reason)
+        except OfferLost:  # брокер отвечал дольше срока офера: такт прогонов важнее
+            log.info("%s: offer %s expired before the decline", self.worker.principal, offer_id)
+        return reason
+
     async def consider(self, offer: dict[str, Any]) -> str:
         w, h = self.worker, self._held()
         offer_id, epoch = offer["offer_id"], offer["offer_epoch"]
+        if self._paused():
+            # an Office cancel frees the broker slot, so its capacity no longer shows the limit
+            return await self._decline(offer_id, epoch, "quota")
+        if WHOLE in (held := self._faults.held(datetime.now(UTC))):
+            return await self._decline(offer_id, epoch, "disabled")
         try:
             cap = await self._broker.capacity(w.capability)
-            reason = capacity_decline(cap, len(self.runs), w.max_parallel)
+            cap = replace(cap, projects=cap.projects - held)
+            reason = capacity_decline(cap, len(self.runs), w.max_parallel, canary_projects())
         except BrokerRefused as exc:
             log.warning("%s: capacity refused (%s), offer %s declined", w.principal,
                         exc.code, offer_id)
             reason = refusal_decline(exc.code)
         if reason is not None:
-            await office_decline(w.principal, h.instance, offer_id, epoch, reason)
-            return reason
+            self._claim_at = 0.0
+            return await self._decline(offer_id, epoch, reason)
         try:
             acc = await office_accept(w.principal, h.instance, offer_id, epoch,
                                       access=self._access)
@@ -145,46 +199,34 @@ class BrokerExecutor:
             return "lost"
         async with get_session() as s:  # задачу читаем только после подтверждённого accept
             task = await offered_task(s, h.instance_id, offer_id)
+            prior = await open_submission(s, task) if task is not None else None
         run = ActiveRun(task.room if task else "main", acc.task_id, acc.fencing_token, run_id=0)
-        if task is None or project_key_or_none(task.project) not in cap.projects:
-            await release_run(h, run, "open", "checkpoint: no broker workspace for the project")
+        # проект может быть занят прежним прогоном самой карточки: сначала разбирается он
+        if task is None or (prior is None
+                            and project_key_or_none(task.project) not in cap.projects):
+            self._claim_at = 0.0
+            await release_run(h, run, "open", "checkpoint: no broker workspace for the project",
+                              "busy")
             return "no_workspace"
         if (task.room != "main" or task.project != acc.project
                 or project_key_or_none(task.project) in {"personal", "family"}):
             await release_run(h, run, "blocked", "checkpoint: check broker project and room")
             return "out_of_scope"
-        if (task.room, task.task_id) in self.runs:
-            return "already_running"
-        return await self._submit(task, acc.fencing_token)
+        # прежняя аренда истекла, пока такт стоял: прогон доводится под новой
+        self.runs.pop((task.room, task.task_id), None)
+        return await self._submit(task, acc.fencing_token, prior)
 
-    async def _submit(self, task: OfferedTask, fencing: int) -> str:
+    async def _submit(self, task: OfferedTask, fencing: int, prior: Submission | None) -> str:
         w, h = self.worker, self._held()
-        run = ActiveRun(task.room, task.task_id, fencing, run_id=0, title=publish_message(task))
-        try:
-            policy = await load_policy(task.project, w.principal)
-            if not policy.allowed:
-                await release_run(h, run, "open", "checkpoint: project or agent rules unavailable")
-                return "policy_unavailable"
-            if not await lease_held(h, run):
-                return "lost"
-            run.run_id = await self._broker.submit(BrokerRunRequest(
-                capability=w.capability, account_id=w.account_id,
-                project_key=project_key_or_none(task.project) or "",
-                task_id=task.task_id, prompt=policy.prompt + "\n\n" + task_prompt(task),
-                idempotency_key=f"office:{task.room}:{task.task_id}:{fencing}",
-                publish_message=publish_message(task)))
-        except BrokerRefused as exc:
-            if exc.code == "unavailable":
-                await release_run(h, run, "blocked", "checkpoint: verify broker submission before retry")
-            else:
-                await release_run(h, run, "open", f"checkpoint: broker refused the run ({exc.code})")
-            return f"refused:{exc.code}"
-        except (Exception, asyncio.CancelledError):
-            await release_run(h, run, "blocked", "checkpoint: verify interrupted broker submission")
-            raise
-        self.runs[(task.room, task.task_id)] = run
-        await report(h, run, f"broker: прогон {run.run_id} поставлен ({w.capability})")
-        return "accepted"
+        self._claim_at = 0.0
+        result, run = await submit_run(h, w, self._broker, task, fencing, prior)
+        if run is not None:
+            self.runs[(task.room, task.task_id)] = run
+            try:
+                await report(h, run, f"broker: прогон {run.run_id} поставлен ({w.capability})")
+            except Exception as exc:  # прогон учтён: такт сам сверит аренду
+                log.warning("start of run %s not reported: %s", run.run_id, type(exc).__name__)
+        return result
 
     async def pump(self) -> None:
         h = self._held()
@@ -194,27 +236,26 @@ class BrokerExecutor:
             except BrokerRefused as exc:
                 log.warning("%s: events of run %s: %s", h.principal, run.run_id, exc.code)
                 continue
+            except Exception as exc:  # the run keeps its outcome; other runs still move
+                log.warning("%s: run %s not settled (%s), will retry", h.principal, run.run_id,
+                            type(exc).__name__)
+                continue
+            if run.outcome is not None and run.outcome.out_of_quota:
+                until = quota_until(run.outcome.not_before, datetime.now(UTC))
+                # соседний прогон без срока не сокращает уже названный
+                self._quota_until = max(until, self._quota_until or until)
             if done:
                 del self.runs[key]
+                self._claim_at = 0.0
+                await note_end(self._faults, h, run)
 
     async def stop(self) -> None:
-        """Отзыв или остановка: прогоны отменяются, задачи возвращаются с чекпоинтом."""
+        """Отзыв или остановка: прогоны отменяются и освобождаются с настоящим итогом."""
         if self.holder is None:
             return
+        if self._checks is not None:
+            await self._checks.close()
         h = self.holder
-        for run in list(self.runs.values()):
-            status, outcome = "open", "executor stopped"
-            try:
-                await self._broker.cancel(run.run_id)
-            except Exception as exc:
-                status, outcome = "blocked", "verify cancellation before retry"
-                log.warning("%s: cancel of run %s: %s", h.principal, run.run_id, type(exc).__name__)
-            try:
-                await release_run(h, run, status, f"checkpoint: broker run {run.run_id}, "
-                                  f"seq {run.after_seq}, {outcome}")
-            except StaleLease:
-                log.warning("%s: lease of %s already lost", h.principal, run.task_id)
-            except Exception as exc:  # still cancel remaining runs
-                log.warning("%s: release failed (%s)", h.principal, type(exc).__name__)
+        await stop_runs(h, self._broker, list(self.runs.values()))
         self.runs.clear()
         await enrollment.office_state(h.principal, h.instance, "offline", "ok", None)
