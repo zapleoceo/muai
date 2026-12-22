@@ -265,7 +265,8 @@ async def _answer_recipient(db: AsyncSession, row: Task, now: datetime, *,
         return None
     routes = await selection.pm_routes(
         db, now, row.project, row.title or "", skip_task=row.task_id,
-        manual=row.responsible if fixed else None, common_pool=bool(await delivery.shared(db, row)))
+        manual=row.responsible if fixed else None, common_pool=bool(await delivery.shared(db, row)),
+        account=(policy or {}).get("executor_principal"))
     for name in sorted(routes, key=lambda name: name == previous):
         route = routes[name]
         if not policy or not policy.get("executor_principal") or (

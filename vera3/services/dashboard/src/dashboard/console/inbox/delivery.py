@@ -53,16 +53,19 @@ CHECK = timedelta(seconds=3)
 PRINCIPALS = dict(common_pool.DIRECTORY)
 
 
-async def issue(db: AsyncSession, task: Task, attempt: int, *, reserve: bool = False, recipient: str | None = None) -> None:
+async def issue(db: AsyncSession, task: Task, attempt: int, *, reserve: bool = False, recipient: str | None = None) -> str:
+    """Return the account that the request went to. The ticket must name the same one."""
     target = task.responsible
     if reserve:
         target, _ = await coordinator.choose(db, utc_naive_now(), DISPATCHER)
     if not target or not recipient and target not in PRINCIPALS:
         raise ValueError("unknown delivery route")
+    recipient = recipient or await selection._account(db, task.room, target, utc_naive_now())
     payload = selection.pickup_request(
-        task.room, task.task_id, target, recipient or PRINCIPALS[target], attempt=attempt, reserve=reserve
+        task.room, task.task_id, target, recipient, attempt=attempt, reserve=reserve
     )
     await add_message(db, **payload)
+    return recipient
 
 
 async def _safe(db: AsyncSession, task: Task, *, known_intake_wait: bool = False) -> bool:
@@ -148,7 +151,7 @@ async def _accepted(db: AsyncSession, task: Task, now: datetime,
         policy = await pm_models.policy_for(db, task)
         principal = (policy["executor_principal"] if policy and policy.get("executor_principal")
                      and policy.get("responsible") == target else recipient or PRINCIPALS.get(target, target))
-        if task.lease_holder == principal or (target == "DOT" and task.lease_holder == "dot"):
+        if task.lease_holder == principal or target == "DOT" and common_pool.in_directory(task.lease_holder, target):
             return {"via": "lease"}
     return None
 
@@ -211,7 +214,8 @@ async def _deliver_pm(db, item, task, now, policy):
     pool = None if policy.get("manual") else await shared(db, task)
     routes = await selection.pm_routes(
         db, now, task.project, policy["title"] + " " + policy["goal"],
-        skip_task=task.task_id, manual=policy.get("manual"), common_pool=bool(pool), busy=busy)
+        skip_task=task.task_id, manual=policy.get("manual"), common_pool=bool(pool), busy=busy,
+        account=policy.get("executor_principal"))
     target = task.responsible
     deadline = datetime.fromisoformat(details["deadline"]) if details.get("deadline") else None
     missed = {
@@ -328,9 +332,9 @@ async def _reroute(db, item, task, now, policy) -> bool | None:
     task.next_checkpoint_at = now + ACK
     pm = await db.get(Item, ("office_pm", task.task_id))
     pm.body = {**policy, "responsible": target, "executor_model": known[target]}
-    await issue(db, task, attempt)
+    await issue(db, task, attempt, recipient=principal)
     item.body = {k: v for k, v in item.body.items() if k not in ("reason", "profile_lost")}
-    await _record_sent(db, item, task, now, attempt)
+    await _record_sent(db, item, task, now, attempt, recipient=principal)
     return False
 
 
@@ -503,9 +507,9 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime, *,
         # Keep distinct message IDs for the new request and its deadline escalation.
         attempt = details.get("attempt", 0) + 3
         await offers_repo.withdraw_open(db, task.room, task.task_id, now, "reassigned")
-        await issue(db, task, attempt)
+        recipient = await issue(db, task, attempt)
         task.next_checkpoint_at = now + ACK
-        await _record_sent(db, item, task, now, attempt)
+        await _record_sent(db, item, task, now, attempt, recipient=recipient)
         return False
     if not task.responsible:
         if not task.auto_pickup:
@@ -533,20 +537,16 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime, *,
         )
         return False
     if "sent_at" not in details:
-        prior = await db.scalar(
-            select(Message.id)
-            .where(
-                Message.room == task.room,
-                Message.task_id == task.task_id,
-                Message.status == "request",
-                Message.to_agent == PRINCIPALS[task.responsible],
-            )
-            .limit(1)
-        )
+        # The route handler may have sent this request already. Its message names the account.
         attempt = details.get("attempt", 0)
-        if not prior or attempt:
-            await issue(db, task, attempt)
-        await _record_sent(db, item, task, now, attempt)
+        request = selection.pickup_request(task.room, task.task_id, task.responsible, "", attempt=attempt)
+        recipient = await db.scalar(select(Message.to_agent).where(
+            Message.room == task.room, Message.message_id == request["message_id"]))
+        if recipient and not common_pool.in_directory(recipient, task.responsible):
+            # It went to the previous assignee. The new one needs a message of its own.
+            recipient, attempt = None, attempt + 3
+        recipient = recipient or await issue(db, task, attempt)
+        await _record_sent(db, item, task, now, attempt, recipient=recipient)
         return False
     deadline = datetime.fromisoformat(details["deadline"])
     if now < deadline:

@@ -114,17 +114,23 @@ def _ready_expired(reg: Registration, now: datetime) -> bool:
     return reg.status in {"ready", "busy"} and (not reg.ready_until or reg.ready_until <= now)
 
 
+def _name(principal: str, label: str) -> tuple[str, str]:
+    """DOT works under two accounts. One session in each is not a duplicate."""
+    name = label.casefold()
+    return name, principal if name == "dot" and pool_rules.in_directory(principal, "DOT") else ""
+
+
 async def _listeners(db, room, now, profiles, registrations):
     """Do not infer listening from a registration, passport update or task write.
 
     An expired v2 probe does not refute a live Room poll."""
     if not profiles:
         return {}
-    counts = Counter(label.casefold() for _, label, _ in profiles.values())
+    counts = Counter(_name(principal, label) for principal, label, _ in profiles.values())
     listeners = {}
     for inst in await db.scalars(select(Instance).where(Instance.instance_id.in_(list(profiles)))):
         principal, label, _ = profiles[inst.instance_id]
-        if counts[label.casefold()] != 1 or inst.principal != principal:
+        if counts[_name(principal, label)] != 1 or inst.principal != principal:
             continue
         reg = registrations.get(inst.instance_id)
         if reg and (reg.principal != principal or reg.paused_until and reg.paused_until > now
@@ -136,25 +142,37 @@ async def _listeners(db, room, now, profiles, registrations):
     return listeners
 
 
+async def _active(db, room: str, now: datetime) -> dict[str, str]:
+    """Known name -> account. A session that listens outranks one that only wrote, then the latest wins."""
+    rows = await db.execute(select(Message.from_session, Message.from_agent).where(
+        Message.room == room, Message.created_at >= now - timedelta(minutes=15),
+        Message.from_session.is_not(None)).order_by(Message.id))
+    active = {}
+    for session, principal in rows:
+        name = LABELS.get(session.casefold())
+        if name and (principal == "dot" or (name == "DOT" and principal == "codex")
+                     or (name == "PM_Astra_Cloud" and principal == "pm_astra_cloud")):
+            active[name.casefold()] = principal
+    registrations = {x.executor_id: x for x in await registry_repo.current_executors(db)}
+    listeners = await _listeners(db, room, now, await pm_models.profiles(db, now), registrations)
+    for session, principal in sorted(listeners, key=listeners.__getitem__):
+        name = LABELS.get(session.casefold())
+        if name and pool_rules.in_directory(principal, name):
+            active[name.casefold()] = principal
+    return active
+
+
+async def _account(db, room: str, label: str, now: datetime) -> str:
+    """The account that a request to this known name goes to."""
+    usual = pool_rules.DIRECTORY[label]
+    return (await _active(db, room, now)).get("dot", usual) if label == "DOT" else usual
+
+
 async def presence(now: datetime, *, skip_task=None) -> tuple[dict[str, str], Counter]:
     """Не доверяем имени сессии без подходящего принципала. Занятость считаем по живым данным."""
     room = office_room()
     async with get_session() as s:
-        rows = await s.execute(select(Message.from_session, Message.from_agent).where(
-            Message.room == room, Message.created_at >= now - timedelta(minutes=15),
-            Message.from_session.is_not(None)).order_by(Message.id))
-        active = {}
-        for session, principal in rows:
-            name = LABELS.get(session.casefold())
-            if name and (principal == "dot" or (name == "DOT" and principal == "codex")
-                         or (name == "PM_Astra_Cloud" and principal == "pm_astra_cloud")):
-                active[name.casefold()] = principal
-        registrations = {x.executor_id: x for x in await registry_repo.current_executors(s)}
-        listeners = await _listeners(s, room, now, await pm_models.profiles(s, now), registrations)
-        for session, principal in listeners:
-            name = LABELS.get(session.casefold())
-            if name and pool_rules.in_directory(principal, name):
-                active.setdefault(name.casefold(), principal)
+        active = await _active(s, room, now)
         tasks = await s.execute(select(Task.task_id, Task.holder_session, Task.lease_holder)
                                 .where(Task.room == room, Task.lease_holder.is_not(None),
                                        Task.lease_until > now))
@@ -166,10 +184,14 @@ async def presence(now: datetime, *, skip_task=None) -> tuple[dict[str, str], Co
 
 
 async def declared_models(db, now: datetime) -> dict[str, str]:
+    found = [(principal, session, model) for principal, session, model in (await pm_models.profiles(db, now)).values()
+             if pool_rules.in_directory(principal, session)]
+    if len({principal for principal, session, _ in found if session == "DOT"}) > 1:
+        account = await _account(db, office_room(), "DOT", now)
+        found = [entry for entry in found if entry[1] != "DOT" or entry[0] == account]
     by_session: dict[str, set[str]] = {}
-    for principal, session, model in (await pm_models.profiles(db, now)).values():
-        if pool_rules.in_directory(principal, session):
-            by_session.setdefault(session, set()).add(model)
+    for _, session, model in found:
+        by_session.setdefault(session, set()).add(model)
     return {s: options.pop() for s, options in by_session.items() if len(options) == 1}
 
 
@@ -183,11 +205,12 @@ class _Route:
 
 
 async def pm_routes(db, now, project, goal, *, skip_task=None, manual=None, specialist=None,
-                    standby=False, common_pool=False, busy: set[str] | None = None):
+                    standby=False, common_pool=False, busy: set[str] | None = None, account=None):
     """Live sessions that can take this card. The project's own executors come first.
 
     standby returns only the common pool. common_pool adds it after the project's own sessions.
-    busy collects suitable sessions that are left out only because of their load."""
+    busy collects suitable sessions that are left out only because of their load.
+    account is the one to keep for DOT while its sessions under both accounts listen."""
     room = office_room()
     private = pm_models.private_project(project)
     named = project_name(project)
@@ -219,12 +242,12 @@ async def pm_routes(db, now, project, goal, *, skip_task=None, manual=None, spec
             Task.holder_instance.is_(None), Task.holder_session.is_not(None))):
         if tid != skip_task:
             reservations[holder.casefold()] += 1
-    duplicates = Counter(label.casefold() for _, label, _ in profiles.values())
+    duplicates = Counter(_name(principal, label) for principal, label, _ in profiles.values())
     held = await pool_limits.closed(db, room, now, skip_task) if standby or common_pool else set()
     ranked = []
     for ident, (principal, label, model) in profiles.items():
         at = seen.get((label, principal))
-        if (not at or ident in declined or duplicates[label.casefold()] != 1
+        if (not at or ident in declined or duplicates[_name(principal, label)] != 1
                 or not re.fullmatch(r"[\w.-]{1,128}", label)
                 or label in {PM, "PM_Astra_Cloud"} or (
                     label in pool_rules.DIRECTORY and not pool_rules.in_directory(principal, label))
@@ -260,6 +283,11 @@ async def pm_routes(db, now, project, goal, *, skip_task=None, manual=None, spec
         price = price_class(reg.runtime) if reg else 0
         ranked.append((not own, pooled, quality, price, load / slots, now - at, label,
                        _Route(principal, model, at, ident, pooled)))
+    dots = [entry for entry in ranked if entry[-2].casefold() == "dot"]
+    if len(dots) > 1:
+        chosen = max(dots, key=lambda entry: ((entry[-2], entry[-1].principal) in listening,
+                                              entry[-1].principal == account, entry[-1].seen_at))
+        ranked = [entry for entry in ranked if entry is chosen or entry not in dots]
     return {label: route for *_, label, route in sorted(ranked)}
 
 

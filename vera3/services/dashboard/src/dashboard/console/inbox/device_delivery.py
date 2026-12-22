@@ -12,12 +12,18 @@ from dashboard.console.inbox import delivery, jobs, pickup_backoff, selection
 
 async def deliver_device(db, item, task, now, machine):
     busy: set[str] = set()
-    routes = await selection.pm_routes(db, now, task.project, task.title,
-                                       skip_task=task.task_id, busy=busy)
     profiles = await pm_models.profiles(db, now)
     regs = {reg.executor_id: reg for reg in await registry_repo.current_executors(db)}
     info = item.body
     previous = info.get("device_binding")
+    # DOT may listen on two machines under two accounts. Only the one on this device fits.
+    account = previous["recipient"] if previous else None
+    for ident, (principal, label, _) in profiles.items():
+        if (not account and label == "DOT" and (reg := regs.get(ident))
+                and await device_route.machine_access(db, task, machine, ident, reg.epoch, label, now)):
+            account = principal
+    routes = await selection.pm_routes(db, now, task.project, task.title,
+                                       skip_task=task.task_id, busy=busy, account=account)
     expired = info.get("deadline") and now >= datetime.fromisoformat(info["deadline"])
     # Old two-element entries have no expiry. Give them one bounded cooldown.
     retry_at = jobs.stamp(now + delivery.ACK)
@@ -77,4 +83,4 @@ async def deliver_device(db, item, task, now, machine):
                        agent="office_dashboard", source_kind="service",
                        data={**binding, "until": jobs.stamp(now + delivery.ACK)})
     item.body = {**item.body, "device_binding": binding, "reason": None}
-    await delivery._record_sent(db, item, task, now, attempt)
+    await delivery._record_sent(db, item, task, now, attempt, recipient=binding["recipient"])
