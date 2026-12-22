@@ -1,7 +1,8 @@
 """Финансист as an engine role: the model turns of the passes, one event per operation or inbox handoff.
 
 `prepare` and `apply` may repeat and write nothing. A proposal passes the same checks as before and is stored in
-`Done.effect` together with the review mark. The role is registered in a separate step.
+`Done.effect` together with the review mark. The role is private: the engine erases the texts at the end, and the
+outcome and the reasons written here name no person and no sum. The role is registered in a separate step.
 """
 from __future__ import annotations
 
@@ -29,13 +30,13 @@ from dashboard.console.financier import (
 )
 from dashboard.console.financier.deps import Unavailable
 from dashboard.console.financier.gate import rules_version
-from dashboard.console.financier.handoff import EVENT, ID
+from dashboard.console.financier.handoff import ATTEMPT, EVENT, ID
 
 Row = dict[str, Any]
 Effect = Callable[[], Awaitable[None]]
 GONE = "Операции больше нет в личном контуре"
 KNOWN = "Уже разобрано, модель не нужна"
-UNUSABLE = "Модель не дала пригодного ответа, попытка записана"
+UNUSABLE = "Модель не дала пригодного ответа"
 _next_pass = 0.0
 
 
@@ -98,7 +99,7 @@ async def _prepare_operation(row: Row, ctx: tools.Ctx) -> roles.Request | roles.
     return _request(data, [*messages, *memo["turns"]], memo)
 
 
-async def _unusable(tx: Row, memo: Row, reason: str = UNUSABLE) -> roles.Done:
+async def _unusable(tx: Row, memo: Row, reason: str = UNUSABLE) -> roles.Fail:
     """The attempt is counted where the passes look. They ask again or stop by the same rule as before."""
     group = memo.get("group")
     version = rules_version(await review.finance_policy()) if group else ""
@@ -107,10 +108,10 @@ async def _unusable(tx: Row, memo: Row, reason: str = UNUSABLE) -> roles.Done:
         await suggestions.remember(await suggestions.failure_subject(tx["id"]), review.tx_print(tx), "error")
         if group:
             await suggestions.remember(group, version, "error")
-    return roles.Done(reason, effect)
+    return roles.Fail(ATTEMPT + reason, effect)
 
 
-async def _apply_operation(row: Row, text: str, ctx: tools.Ctx) -> roles.Done | roles.Again:
+async def _apply_operation(row: Row, text: str, ctx: tools.Ctx) -> roles.Done | roles.Fail | roles.Again:
     memo = row["memo"]
     if (tx := await _operation(ctx, row["data"]["payload"]["tx_id"])) is None:
         return roles.Done(GONE)
@@ -125,7 +126,7 @@ async def _apply_operation(row: Row, text: str, ctx: tools.Ctx) -> roles.Done | 
             return await _unusable(tx, memo)
         return roles.Again(f"Инструмент {name if name in tools.BY_NAME else 'неизвестен'}",
                            memo={**memo, "turns": turns, "writes": writes})
-    if not (summary := agent.summary(reply)).strip():
+    if not agent.summary(reply).strip():
         return await _unusable(tx, memo)
     found = await review.assess(tx, ctx)
     if found.print != memo["print"]:
@@ -133,17 +134,18 @@ async def _apply_operation(row: Row, text: str, ctx: tools.Ctx) -> roles.Done | 
     if suggestions.settled(await suggestions.seen(f"tx:{tx['id']}"), found.print):
         return roles.Done(KNOWN)
     at = datetime.fromisoformat(memo["at"])
-    return roles.Done(summary, _reviewed(tx, found, f"m{rules_version(found.policy)}", at, memo))
+    return roles.Done(f"Разобрано. Предложений и вопросов: {len(memo['writes'])}",
+                      _reviewed(tx, found, f"m{rules_version(found.policy)}", at, memo))
 
 
 def _decided(now: event_review.Handover, result: tuple[str, str] | None,
-             reason: str = UNUSABLE) -> roles.Done:
+             reason: str = UNUSABLE) -> roles.Done | roles.Fail:
     async def effect() -> None:
         await event_review.save(now.row, now.policy, now.previous, result)
-    return roles.Done(event_review.LABELS[result[0]] if result else reason, effect)
+    return roles.Done(event_review.LABELS[result[0]], effect) if result else roles.Fail(ATTEMPT + reason, effect)
 
 
-async def _prepare_event(row: Row, ctx: tools.Ctx) -> roles.Request | roles.Done:
+async def _prepare_event(row: Row, ctx: tools.Ctx) -> roles.Request | roles.Done | roles.Fail:
     data = row["data"]["payload"]
     now = await event_review.handover(data["event_id"])
     if now is None or now.decided:
@@ -156,7 +158,7 @@ async def _prepare_event(row: Row, ctx: tools.Ctx) -> roles.Request | roles.Done
     return _request(data, asked, {"input": now.input})
 
 
-async def _apply_event(row: Row, text: str) -> roles.Done:
+async def _apply_event(row: Row, text: str) -> roles.Done | roles.Fail:
     now = await event_review.handover(row["data"]["payload"]["event_id"])
     if now is None or now.decided or now.input != row["memo"]["input"]:
         return roles.Done("Событие изменилось, проход поставит его заново")
@@ -166,9 +168,9 @@ async def _apply_event(row: Row, text: str) -> roles.Done:
         return _decided(now, None)
 
 
-async def _stop(row: Row, ctx: tools.Ctx) -> roles.Done:
+async def _stop(row: Row, ctx: tools.Ctx) -> roles.Done | roles.Fail:
     """The engine has no limit of repeats. The step ends here with its reason, the passes count the attempt."""
-    data, reason = row["data"]["payload"], f"Попытка остановлена. {row.get('error') or 'Причина не записана'}"
+    data, reason = row["data"]["payload"], row.get("error") or "Причина не записана"
     if row["kind"] == EVENT:
         now = await event_review.handover(data["event_id"])
         return roles.Done(KNOWN) if now is None or now.decided else _decided(now, None, reason)
@@ -193,4 +195,4 @@ async def apply(row: Row, answer: roles.Answer) -> Any:
 
 
 ROLE = roles.Role(id=ID, title=CATALOG[ID][0], queue=CATALOG[ID][2], prepare=prepare, apply=apply,
-                  enabled=flag.engine_on, intake=intake)
+                  enabled=flag.engine_on, intake=intake, private=True)

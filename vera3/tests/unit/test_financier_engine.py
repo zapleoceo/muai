@@ -191,7 +191,8 @@ async def test_failed_model_calls_stop_with_the_reason(sqlite_db, monkeypatch, b
         await _tick()
     events = await _events()
     assert len(broker.posts) == suggestions.MAX_ATTEMPTS == len(events)
-    assert all("Брокер не завершил запрос" in row["answer"] for row in events)
+    assert all("Брокер не завершил запрос" in row["error"] for row in events)
+    assert {row["state"] for row in events} == {"failed"}
 
 
 async def test_a_write_that_never_succeeds_stops_too(sqlite_db, monkeypatch, broker):
@@ -208,8 +209,39 @@ async def test_a_write_that_never_succeeds_stops_too(sqlite_db, monkeypatch, bro
         await store.save({**row, "due": None})
         await _tick()
     row, = await _events()
-    assert row["state"] == "done" and "RuntimeError" in row["answer"] and len(broker.posts) == 1
+    assert row["state"] == "failed" and "RuntimeError" in row["error"] and len(broker.posts) == 1
     assert (await suggestions.seen("tx:1"))["attempts"] == 1
+
+
+async def _engine_tables(db):
+    return json.dumps([[str(v) for v in row] for table in ("runs", "steps", "calls")
+                       for row in await sql(db, f"SELECT * FROM department_{table}")])
+
+
+NAMED = '{"tool":"owner.ask","args":{"question":"Is SIM client 777.125 a salary?"}}'
+
+
+@pytest.mark.parametrize("last", ['{"done":{"summary":"SIM client paid 777.125"}}', "SIM client 777.125"])
+async def test_a_finished_operation_leaves_no_names_or_sums(sqlite_db, monkeypatch, broker, last):
+    await _one_operation(sqlite_db, monkeypatch)
+    broker.replies = [NAMED, last]
+    await _tick(3, intake=True)
+    assert "SIM client" in await _engine_tables(sqlite_db)
+    await _tick()
+    row, = await _events()
+    assert row["state"] in ("done", "failed") and row["actions"] == [] and "memo" not in row
+    stored = await _engine_tables(sqlite_db)
+    assert "SIM" not in stored and "777.125" not in stored and "free-model" in stored
+
+
+async def test_a_finished_handoff_leaves_no_reason(sqlite_db, broker):
+    await _seed(sqlite_db)
+    broker.replies = ['{"decision":"include","reason":"Ivan paid 777.125"}']
+    await event_review.review_events(CTX, service._ask("chat:fast", "financier"), 5)
+    await _tick(2)
+    stored = await _engine_tables(sqlite_db)
+    assert "Ivan" not in stored and "777.125" not in stored
+    assert (await _body(sqlite_db))["reason"] .startswith("Ivan paid")
 
 
 async def test_a_step_limit_is_kept(sqlite_db, monkeypatch, broker):
