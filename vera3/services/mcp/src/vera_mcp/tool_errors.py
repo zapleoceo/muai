@@ -24,6 +24,8 @@ from vera_shared.room.owner_block import OwnerBlock
 from vera_shared.room.questions import QuestionNotFound, QuestionState
 from vera_shared.room.recovery import UnresolvedQuestion
 from vera_shared.room.task_errors import StaleLease, TaskBusy, TaskNotFound
+from vera_shared.room.task_fields import InvalidDependsOn
+from vera_shared.room.task_refs import InvalidRefs
 
 P = ParamSpec("P")
 R = TypeVar("R")
@@ -68,7 +70,8 @@ ROOM_REFUSALS: tuple[tuple[type[Exception], str], ...] = (
     (HandoffError, "handoff_refused"), (OwnerBlock, "owner_block"),
     (QuestionNotFound, "question_not_found"), (QuestionState, "question_state"),
     (UnresolvedQuestion, "question_unresolved"), (MessageConflict, "message_conflict"),
-    (RequestTaskRequired, "task_required"),
+    (RequestTaskRequired, "task_required"), (InvalidRefs, "invalid_refs"),
+    (InvalidDependsOn, "invalid_depends_on"),
 )
 ROOM_TEXT_CHARS = 500
 _ROOM_KINDS = tuple(kind for kind, _ in ROOM_REFUSALS)
