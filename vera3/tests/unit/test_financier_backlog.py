@@ -10,6 +10,7 @@ from dashboard.console.financier import (
     backlog,
     backlog_queue,
     card,
+    flag,
     gate,
     passes,
     resume,
@@ -47,6 +48,7 @@ def clock(monkeypatch):
     for module in (backlog, gate, review, suggestions, passes):
         monkeypatch.setattr(module, "utc_naive_now", clock)
     monkeypatch.setenv("FINANCIER", "on")
+    monkeypatch.setenv("FINANCIER_BACKLOG", "on")
     monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["telegram","me"]]')
     return clock
 
@@ -222,6 +224,8 @@ async def test_pending_job_resumes_and_group_does_not_submit_twice(queue, monkey
     state = await backlog.backlog_pass(CTX, ask)
     assert state["result"] == {"known_group": 1, "reviewed": 1} and state["left"] == 0
     submit.assert_awaited_once()
+    assert submit.await_args.args[2] == {"queue": "agent.office"}
+    assert submit.await_args.args[3]["key_tier"] == "free"
 
 
 async def test_dry_run_reports_without_writing(queue):
@@ -231,6 +235,25 @@ async def test_dry_run_reports_without_writing(queue):
     assert report["queue"] == 2 and report["outcome"] == {"group": 1, "no_data": 1} and report["groups"] == 1
     for table in ("financier_seen", "financier_suggestions", "financier_runs", "console_studio_items"):
         assert await sql(queue, f"SELECT count(*) FROM {table}") == [(0,)]
+
+
+@pytest.mark.parametrize("value", [None, "off", "yes"])
+async def test_switch_is_off_by_default_and_touches_nothing(queue, monkeypatch, value):
+    if value is None:
+        monkeypatch.delenv("FINANCIER_BACKLOG")
+    else:
+        monkeypatch.setenv("FINANCIER_BACKLOG", value)
+    await _add(queue, 1)
+    ask, calls = _model((DONE, {}))
+    await backlog.guarded(CTX, ask)
+    assert calls == [] and await backlog_queue.state() == {}
+    assert await sql(queue, "SELECT count(*) FROM financier_seen") == [(0,)]
+
+
+async def test_switch_needs_the_agent_itself(monkeypatch):
+    monkeypatch.setenv("FINANCIER_BACKLOG", "on")
+    monkeypatch.setenv("FINANCIER", "off")
+    assert flag.backlog_enabled() is False
 
 
 async def test_broken_queue_is_visible_and_does_not_stop_the_tick(queue, monkeypatch):

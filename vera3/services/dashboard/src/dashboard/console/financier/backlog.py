@@ -14,6 +14,7 @@ from dashboard.console.financier import (
     backlog_queue,
     deps_ledger,
     event_queue,
+    flag,
     resume,
     suggestions,
 )
@@ -78,7 +79,9 @@ async def backlog_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]
 
 
 async def guarded(ctx: Ctx, ask: agent.Ask) -> None:
-    """Сбой очереди виден в её состоянии и не мешает ночному проходу."""
+    """Сбой очереди виден в её состоянии и не мешает ночному проходу. Без FINANCIER_BACKLOG=on не делает ничего."""
+    if not flag.backlog_enabled():
+        return
     try:
         await backlog_pass(ctx, ask)
     except Exception as exc:  # noqa: BLE001

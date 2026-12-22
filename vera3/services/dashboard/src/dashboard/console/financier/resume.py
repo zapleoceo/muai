@@ -72,6 +72,8 @@ class Broker:
         options = {"agent": "finance", "messages": messages, "capability": self.capability,
                    "response_format": {"type": "json_object"}, "max_tokens": 800, "temperature": 0,
                    "workflow": self.workflow, "queue": "agent.office", "require_queue": True}
+        if self.workflow == BACKLOG:
+            options["free_only"] = True  # Брокер не возьмёт платный ключ ни на одном шаге и ни в одном повторе
         if not self.subject:
             return await self.send(**options)
         version = (await get_agent("finance", runtime=True))["version"]
