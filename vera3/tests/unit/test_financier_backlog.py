@@ -228,6 +228,32 @@ async def test_pending_job_resumes_and_group_does_not_submit_twice(queue, monkey
     assert submit.await_args.args[3]["key_tier"] == "free"
 
 
+@pytest.mark.parametrize("workflow", ["financier", "financier-nightly", None])
+async def test_expired_job_of_another_pass_is_resubmitted_on_free_keys(queue, monkeypatch, clock, workflow):
+    monkeypatch.setattr(resume, "utc_naive_now", clock)
+    await _add(queue, 1)
+    submit = AsyncMock(side_effect=[{"job_id": 50}, {"job_id": 51}])
+    poll = AsyncMock(side_effect=[BrokerJobPending(50, 1), BrokerJobPending(51, 1), (DONE, {})])
+    monkeypatch.setattr(broker_client, "_client", AsyncMock(return_value=None))
+    monkeypatch.setattr(broker_client, "_post", submit)
+    monkeypatch.setattr(broker_client, "_poll_job", poll)
+    await backlog.backlog_pass(CTX, agent.broker_ask("chat:smart", "financier"))
+    assert "key_tier" not in submit.await_args.args[3]
+    async with backlog_queue.get_session() as s:
+        saved = await repo.get_body(s, resume.KIND, "tx:1", lock=False)
+        saved = {**saved, "expired": True, "workflow": workflow}
+        if workflow is None:
+            del saved["workflow"]
+        await repo.upsert(s, resume.KIND, "tx:1", saved)
+        await s.commit()
+    ask = agent.broker_ask("chat:fast", resume.BACKLOG)
+    assert (await backlog.backlog_pass(CTX, ask))["result"] == {"pending": 1}
+    assert submit.await_count == 2 and submit.await_args.args[3]["key_tier"] == "free"
+    assert await resume.pending_transactions(resume.BACKLOG) == [1] and await resume.pending_transactions() == []
+    assert (await backlog.backlog_pass(CTX, ask))["result"] == {"reviewed": 1}
+    assert submit.await_count == 2
+
+
 async def test_dry_run_reports_without_writing(queue):
     await _add(queue, 1)
     await _add(queue, 2, name=None)

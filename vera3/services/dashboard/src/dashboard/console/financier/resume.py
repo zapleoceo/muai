@@ -143,8 +143,10 @@ async def checkpoint(ask: Any, subject: str, context: str):
     async with get_session() as db:
         saved = await repo.get_body(db, KIND, subject, lock=False) or {}
     # A nightly job can finish in the next daily pass. Keep its original queue parameters.
-    bound = Broker(ask.send, saved.get("capability", ask.capability), saved.get("workflow", ask.workflow),
-                   subject, context, saved.get("steps", []))
+    # The backlog never inherits another pass's job: it would lose free_only and leave the backlog's own queue.
+    job = {} if ask.workflow == BACKLOG and saved.get("workflow") != BACKLOG else saved
+    bound = Broker(ask.send, job.get("capability", ask.capability), job.get("workflow", ask.workflow),
+                   subject, context, job.get("steps", []))
     try:
         yield bound
     except (Deferred, _PollExpired):
