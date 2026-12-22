@@ -16,7 +16,14 @@ from vera_shared.office.intake_common import office_room
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.inbox import history_scope, jobs, repo
-from dashboard.console.inbox.policy import CHANNELS, Row, linked_history, visible, work
+from dashboard.console.inbox.policy import (
+    CHANNELS,
+    Row,
+    linked_history,
+    skip_outcome,
+    visible,
+    work,
+)
 from dashboard.console.prompt_feedback import note_edit
 from dashboard.console.studio_team import state as st
 
@@ -187,6 +194,24 @@ async def retry_one(event_id: int, *, tail: bool = False) -> Row:
     return {"queued": True}
 
 
+async def settle_skipped() -> None:
+    """Finish provisional receipts that no queue will revisit. No model call, no history replay."""
+    r, j = aliased(Item), aliased(Item)
+    query = (select(j.id).join(r, (r.kind == repo.RECEIPT) & (r.id == j.id))
+             .where(j.kind == jobs.INPUT, j.body["due"].as_string().is_(None),
+                    j.body["state"].as_string().in_(("specialist", "fallback", "excluded")),
+                    r.body["decision"].as_string() == "pending", r.body["task_id"].as_string().is_(None))
+             .order_by(j.id.desc()).limit(50))
+    async with st._use() as db:
+        ids = [int(key) for key in await db.scalars(query) if key.isdigit()]
+    if not ids:
+        return
+    chats = await repo.work_chats()
+    for row in await repo.events(ids=ids):
+        if outcome := skip_outcome(row, chats):
+            await jobs.settle(row["id"], outcome)
+
+
 async def recover_one() -> bool:
     """One common time slot across replicas. Live traffic keeps priority."""
     marker = await st.find("inbox", "recovery")
@@ -208,6 +233,7 @@ async def recover_one() -> bool:
             return False
         await st.put("inbox", "recovery", {**marker, "before": cursor,
                      "next": jobs.stamp(now + timedelta(seconds=60 if cursor else 600))})
+        await settle_skipped()
         if candidate:
             try:
                 await retry_one(cursor, tail=True)

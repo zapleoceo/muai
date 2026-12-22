@@ -66,6 +66,55 @@ async def test_cutover_never_replays_old_or_work_messages(sqlite_db):
     agent.assert_not_awaited()
 
 
+@pytest.mark.parametrize("seen", [False, True])
+async def test_skipped_input_never_keeps_a_provisional_receipt(sqlite_db, seen):
+    await configure()
+    await add(sqlite_db, event(1, source="slack"))
+    await st.put(repo.RECEIPT, "1", {"decision": "pending"})
+    agent = AsyncMock()
+    await rapid.process_event(await lease(1, rechecks=1) if seen else await lease(1), agent=agent)
+    agent.assert_not_awaited()
+    assert (await st.find(jobs.INPUT, "1"))["state"] == "excluded"
+    assert (await st.find(repo.RECEIPT, "1"))["decision"] == "work"
+
+
+async def test_an_empty_result_without_a_reason_is_rechecked_not_closed(sqlite_db):
+    await configure()
+    await add(sqlite_db, event(1))
+    await st.put(repo.RECEIPT, "1", {"decision": "pending"})
+    await rapid._commit(await lease(1), {"id": 1}, {})
+    job = await st.find(jobs.INPUT, "1")
+    assert job["state"] == "specialist" and job["due"]
+
+
+@pytest.mark.parametrize("state", ["excluded", "fallback"])
+async def test_recovery_settles_orphans_without_a_due(sqlite_db, state):
+    await configure()
+    now = utc_naive_now()
+    await st.put("inbox", "recovery", {"since": jobs.stamp(now)})
+    old = now - timedelta(days=1)
+    await add(sqlite_db, event(1, source="slack", received_at=old), event(2, received_at=old))
+    for ident in ("1", "2"):
+        await st.put(repo.RECEIPT, ident, {"decision": "pending"})
+    await st.put(jobs.INPUT, "1", {"state": state})
+    await st.put(jobs.INPUT, "2", {"state": "manual"})
+    await recovery.settle_skipped()
+    assert (await st.find(repo.RECEIPT, "1"))["decision"] == "work"
+    assert (await st.find(repo.RECEIPT, "2"))["decision"] == "pending"
+
+
+async def test_historical_payment_retry_is_not_delegated_to_a_handler_that_cannot_see_it(sqlite_db, monkeypatch):
+    await configure()
+    now = utc_naive_now()
+    await st.put("inbox", "recovery", {"since": jobs.stamp(now)})
+    await add(sqlite_db, event(1, received_at=now - timedelta(days=1)))
+    monkeypatch.setattr(rapid.payments, "payment_notice", lambda row: True)
+    await st.put(repo.RECEIPT, "1", {"decision": "pending"})
+    ticket = await lease(1, manual_retry=True, at=jobs.stamp(now))
+    await rapid.process_event(ticket, agent=AsyncMock(return_value={"route": "memory"}))
+    assert (await st.find(repo.RECEIPT, "1"))["decision"] == "memory"
+
+
 async def test_follow_up_notice_is_written_once_without_copying_the_message(sqlite_db):
     await configure()
     await add(sqlite_db, event(1), event(2))
