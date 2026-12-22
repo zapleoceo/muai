@@ -17,7 +17,7 @@ from vera_shared.db.models_room import (
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.office import pm_engine
 from vera_shared.room import owner_block, question_view, questions, tasks
-from vera_shared.room.answer_requeue import ANSWERED_PRIORITY
+from vera_shared.room.answer_requeue import ANSWERED_PRIORITY, requeue_after_answer
 from vera_shared.room.task_attention import attention_map
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help import hold
@@ -115,6 +115,18 @@ async def test_an_agent_answer_follows_the_rules_of_pm(sqlite_db):
     await _answer(qid, "owner")  # the same words, now a decision
     assert [a.answered_by for a in await _all(RoomTaskAnswerRow)] == ["claude-duet", "owner"]
     assert (await _all(RoomTaskRow))[0].priority == ANSWERED_PRIORITY
+
+
+@pytest.mark.parametrize("by,priority", [("pm", 2), ("claude-duet", 2), ("owner", ANSWERED_PRIORITY)])
+async def test_a_card_freed_later_remembers_who_answered(sqlite_db, by, priority):
+    qid = await _ask(expired=False)
+    await _answer(qid, by)
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, (R, T))
+        assert row.lease_holder  # the holder left without reading the answer
+        row.lease_until = utc_naive_now() - timedelta(minutes=1)
+        assert await requeue_after_answer(db, row, qid)
+        assert row.priority == priority and row.auto_pickup == (by == "owner")
 
 
 async def test_an_agent_does_not_lift_a_wait_for_the_owner(sqlite_db):

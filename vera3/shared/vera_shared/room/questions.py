@@ -175,7 +175,7 @@ async def _answer_in(s: AsyncSession, room: str, task_id: str, qid: int, text: s
                       body=(f"[ответ {instead} на вопрос #{qid} по {task_id}, не согласие владельца] {text}" if instead
                             else f"[ответ на вопрос #{qid} по {task_id}] {text}"))
     if task is not None and (by == OWNER or instead):
-        await requeue_after_answer(s, task, qid, by=by)
+        await requeue_after_answer(s, task, qid)
     await s.refresh(row)
     return question_dict(q, [*prior, row]), True
 

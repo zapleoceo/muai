@@ -11,7 +11,7 @@ from datetime import datetime
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskQuestionRow, RoomTaskRow
+from vera_shared.db.models_room import RoomTaskAnswerRow, RoomTaskEventRow, RoomTaskQuestionRow, RoomTaskRow
 from vera_shared.office import pm_engine, pm_models
 from vera_shared.room.owner_block import (
     ANSWER_REQUEUE,
@@ -65,9 +65,10 @@ async def _resolve_wait(s: AsyncSession, row: RoomTaskRow, qid: int, now: dateti
                        data={"by": BY_OWNER, "qid": qid}, source_kind=SERVICE)
 
 
-async def requeue_after_answer(s: AsyncSession, row: RoomTaskRow, qid: int, *,
-                               by: str = BY_OWNER) -> bool:
+async def requeue_after_answer(s: AsyncSession, row: RoomTaskRow, qid: int) -> bool:
     """True, если карточка вернулась в очередь. Живая аренда получает только приоритет.
+
+    Кто ответил, берётся из последнего ответа: поздний вызов не примет слова PM или агента за слово владельца.
 
     Приоритет 3 — пауза: по данным не видно, о ней ли был вопрос, поэтому она остаётся."""
     if row.priority >= PAUSE_PRIORITY or _unconfirmed_voice(row.refs):
@@ -75,7 +76,9 @@ async def requeue_after_answer(s: AsyncSession, row: RoomTaskRow, qid: int, *,
     if await attestation_for(s, row.room, row.task_id) or await _open_questions(s, row):
         return False
     now = utc_naive_now()
-    instead = pm_engine.stand_in(by)
+    answer = RoomTaskAnswerRow
+    instead = pm_engine.stand_in(await s.scalar(
+        select(answer.answered_by).where(answer.qid == qid).order_by(answer.id.desc()).limit(1)))
     if instead:
         if owner_wait(row):
             return False
