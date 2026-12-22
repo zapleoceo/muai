@@ -85,6 +85,42 @@ async def test_no_second_run_if_outcome_unknown(sqlite_db, enabled, mode):
     assert task.status == "blocked" and not task.lease_holder
 
 
+@pytest.mark.parametrize("error", [TimeoutError, asyncio.CancelledError])
+async def test_interrupted_submit_blocks_retry(sqlite_db, enabled, error):
+    from office_broker_fake import FakeBroker
+
+    broker = FakeBroker()
+    broker.submit = AsyncMock(side_effect=error)
+    executor = await _ready(sqlite_db, broker)
+    with pytest.raises(error):
+        await _offered(sqlite_db, executor)
+    task = await _row(sqlite_db, RoomTaskRow, ("main", "t1"))
+    assert task.status == "blocked" and not task.lease_holder
+    assert not executor.runs
+    broker.submit.assert_awaited_once()
+    await executor.stop()
+
+
+async def test_runner_isolates_errors_and_stops_every_worker_on_cancel(monkeypatch, caplog):
+    from vera_shared.office.executors import broker_runner
+
+    runner = broker_runner.BrokerExecutors(AsyncMock())
+    broken, healthy = AsyncMock(), AsyncMock()
+    broken.tick.side_effect = [TimeoutError("sensitive"), asyncio.CancelledError()]
+    broken.stop.side_effect = RuntimeError("sensitive")
+    runner.executors = {"broken": broken, "healthy": healthy}
+    monkeypatch.setattr(runner, "reconcile", AsyncMock(return_value=runner.executors))
+    monkeypatch.setattr(broker_runner, "TICK_S", 0)
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(runner.run_forever(), timeout=3)
+    healthy.tick.assert_awaited_once()
+    healthy.stop.assert_awaited_once()
+    broken.stop.assert_awaited_once()
+    assert not runner.executors
+    assert "tick failed" in caplog.text and "stop failed" in caplog.text
+    assert "sensitive" not in caplog.text
+
+
 async def test_one_broker_run_and_clean_shutdown(sqlite_db, enabled, monkeypatch):
     from office_broker_fake import FakeBroker
     from office_e4_synthetic import SyntheticAccess, open_task, router, set_policy
