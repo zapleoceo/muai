@@ -1,7 +1,7 @@
 """ОТК as an engine role: takes submissions with a green CI, asks the model, writes the verdict to the card.
 
 `prepare` and `apply` may repeat and write nothing: the card changes only in `intake` and in `Done.effect`.
-The role is not registered until the engine runs role events.
+`ROLE` is registered in `dashboard.app` and works only with OFFICE_QA_ENGINE=1.
 """
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import json
 import logging
 import time
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from vera_shared.room import qa, qa_broker, qa_source
@@ -16,7 +17,7 @@ from vera_shared.room.task_errors import TaskBusy
 
 from dashboard.console import office_qa as review
 from dashboard.console import office_qa_github as github
-from dashboard.console.department import roles
+from dashboard.console.department import roles, store
 from dashboard.console.studio_team import state as st
 
 log = logging.getLogger(__name__)
@@ -25,6 +26,8 @@ ID = "otk"
 ROOM = "main"
 POLL_S = 300
 RED = ("failure", "timed_out", "startup_failure")
+STUCK = {"muai": timedelta(minutes=90)}  # the CI of muai normally ends within an hour
+FAILURES = 6  # repeats in a row, about a quarter of an hour with the pauses of the engine
 ENDED = ("done", "failed", "cancelled")
 _next_poll: dict[str, float] = {}
 _turn = 0
@@ -67,7 +70,7 @@ async def _begin(item: Row, pull: Row, run: Row) -> None:
 
 async def _resume(item: Row) -> bool:
     """A review the engine already performs. If its event ended without a verdict, a person takes the card."""
-    if not (event := item["run"] and await st.find("dep_event", item["run"])):
+    if not (event := item["run"] and await store.find(item["run"])):
         return False
     if event["state"] in ENDED:
         async with st.atomic():
@@ -75,12 +78,22 @@ async def _resume(item: Row) -> bool:
     return True
 
 
+def _hangs(repo: str, run: Row) -> bool:
+    started = datetime.fromisoformat(run.get("run_started_at") or run["created_at"])
+    return repo in STUCK and datetime.now(UTC) - started > STUCK[repo]
+
+
 async def _take(item: Row, runs: list[Row]) -> None:
     run = qa_source.latest_run(item, runs)
-    if run is None or run["status"] != "completed":
+    if run is None:
+        return
+    if run["status"] != "completed":
+        if _hangs(item["repo"], run):
+            await qa.note_ci(item["room"], item["task_id"], item["revision"], run["id"],
+                             "Проверка не завершилась за 90 минут", stuck=True)
         return
     if run["conclusion"] in RED:
-        await qa.note_red_ci(item["room"], item["task_id"], item["revision"], run["id"], run["conclusion"])
+        await qa.note_ci(item["room"], item["task_id"], item["revision"], run["id"], f"Сейчас {run['conclusion']}")
     if run["conclusion"] != "success":
         return
     try:
@@ -156,6 +169,8 @@ async def _with_card(row: Row, step: Step) -> Any:
         if current is None:
             return roles.Done("Сдача больше не ждёт этой проверки")
         revision, data, goal = current
+        if row.get("failures", 0) >= FAILURES:
+            return _manual(item, revision, f"Проверка не удалась {row['failures']} раз подряд: {row.get('error')}")
         try:
             return await step(row, item | {"developer": data["developer"]}, revision, data, goal)
         except (github.Missing, review.Incomplete) as exc:
@@ -216,3 +231,6 @@ def _decide(answer: roles.Answer) -> Step:
 
 async def apply(row: Row, answer: roles.Answer) -> Any:
     return await _with_card(row, _decide(answer))
+
+
+ROLE = roles.Role(ID, "ОТК", qa_broker.QUEUE, prepare, apply, qa.engine_on, intake)

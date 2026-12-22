@@ -39,9 +39,9 @@ def verdict(body):
                                                  "provider": provider, "queue": QUEUE, "version": route["version"]}
 
 
-def question(policy_prompt, facts):
-    """The review turn: instruction, project rules and the change as data."""
-    return {"messages": [{"role": "system", "content": PROMPT + "\n" + policy_prompt},
+def question(rules, facts):
+    """The review turn: rules and the change as data. The agent instruction is added by the sender."""
+    return {"messages": [{"role": "system", "content": rules},
                          {"role": "user", "content": json.dumps(facts, ensure_ascii=False)}],
             "max_tokens": 1500, "temperature": 0, "response_format": {"type": "json_object"}}
 
@@ -73,7 +73,7 @@ async def check(room, task_id, revision, ci, base, tree, diff, *, verify=None):
                 ready = await client.get(f"/v1/queues/{QUEUE}/readiness", params={"require_subscription": "true"})
                 if ready.raise_for_status().json().get("ready") is not True:
                     raise ValueError("queue unavailable")
-                request = {**question(policy.prompt, {"goal": redact_view(goal), "sha": data["sha"],
+                request = {**question(f"{PROMPT}\n{policy.prompt}", {"goal": redact_view(goal), "sha": data["sha"],
                                                       "diff": redact_view(diff)}), "workflow": "office-qa"}
                 request = await prepare_payload("otk", request)
                 response = await client.post("/v1/jobs", params={"queue": QUEUE}, json=request,

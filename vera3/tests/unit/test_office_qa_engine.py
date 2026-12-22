@@ -1,15 +1,20 @@
-"""The reviewer role end to end: real cards and transactions, a stand-in for the engine, GitHub and the model."""
+"""The reviewer role end to end: real cards, transactions and engine. GitHub and the model are stand-ins."""
 from __future__ import annotations
 
 import json
 import time
-from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import httpx
 import pytest
-from dashboard.console import office_qa, office_qa_github, office_qa_role
-from dashboard.console.department import roles, routing
+from dashboard.console import (
+    office_qa,
+    office_qa_github,
+    office_qa_role,
+    studio_broker,
+)
+from dashboard.console.department import roles, routing, store, worker
 from dashboard.console.studio_team import state as st
 from sqlalchemy import select
 from test_office_qa_role import BASE, CHOICE, REPO, SHA, TREE, file, pull, run
@@ -19,13 +24,6 @@ from vera_shared.room.task_events import record_event
 
 pytestmark = pytest.mark.asyncio
 KEY = {"room": "main", "task_id": "code"}
-
-
-@dataclass(frozen=True)
-class Again:
-    """What the engine is asked for: `memo` replaces the kept one, None keeps it."""
-    reason: str
-    memo: dict | None = None
 
 
 class GitHub:
@@ -61,13 +59,12 @@ def github(monkeypatch):
 def engine(monkeypatch, sqlite_db, github):
     monkeypatch.setenv("OFFICE_QA_ENGINE", "1")
     monkeypatch.setattr(roles, "ROLES", {})
-    monkeypatch.setattr(roles, "Again", Again)
+    monkeypatch.setattr(studio_broker, "request", Model().request)
 
     async def policy(project):
         return SimpleNamespace(allowed=True, prompt="Правила", receipt={"v": 1})
     monkeypatch.setattr(qa_broker, "policy_for", policy)
-    roles.register(roles.Role("otk", "ОТК", qa_broker.QUEUE, office_qa_role.prepare, office_qa_role.apply,
-                              qa.engine_on, office_qa_role.intake))
+    roles.register(office_qa_role.ROLE)
     return sqlite_db
 
 
@@ -76,32 +73,48 @@ async def poll():
     await office_qa_role.intake()
 
 
-async def drive(replies, limit=30):
-    """The engine: keeps memo and answer in the row, repeats waits, writes the end and the effect together."""
-    asked, waits = [], []
-    row = next(r for r in await st.rows(routing.EVENT) if r["state"] == "queued")
-    memo, reply = {}, None
+class Model:
+    """The Broker: one job per key, replies in turn. A finished list of replies means the job never ends."""
+
+    def __init__(self):
+        self.replies, self.asked, self.bodies, self.jobs, self.keys = [], [], [], {}, {}
+
+    async def request(self, path, *, post=None, key=None, **params):
+        if path.startswith("queues/"):
+            return {"ready": True}
+        if path != "jobs":
+            return self.jobs[int(path.split("/")[1])]
+        assert params == {"queue": qa_broker.QUEUE}
+        if key not in self.keys:
+            number = self.keys[key] = len(self.keys) + 1
+            self.bodies.append(post)
+            self.asked.append(json.loads(post["messages"][1]["content"]))
+            job = {"job_id": number, "labels": post["labels"], "trace_id": post["trace_id"]}
+            reply = self.replies.pop(0) if self.replies else None
+            self.jobs[number] = job | ({"status": "done", "text": reply.text, **reply.job} if reply
+                                       else {"status": "running"})
+        return {"job_id": self.keys[key]}
+
+
+async def last_event():
+    return max(await store.rows(), key=lambda r: r["created"])
+
+
+async def drive(replies, limit=60):
+    """Tick the real engine until the review ends or waits twice. Pauses are skipped."""
+    model = studio_broker.request.__self__
+    model.replies, start, waits = replies, len(model.asked), []
     for _ in range(limit):
-        step = await (office_qa_role.apply(row | {"memo": memo}, reply) if reply
-                      else office_qa_role.prepare(row | {"memo": memo}))
-        if isinstance(step, roles.Request):
-            memo = json.loads(json.dumps(step.memo))  # survives a restart as JSON
-            asked.append(json.loads(step.messages[1]["content"]))
-            if not replies:
-                return asked, waits
-            reply = replies.pop(0)
-        elif isinstance(step, Again):
-            memo, reply = memo if step.memo is None else step.memo, None
-        elif isinstance(step, roles.Wait):
-            waits.append(step)
-            if len(waits) > 1:
-                return asked, waits
-        else:
-            async with st.atomic():
-                if step.effect:
-                    await step.effect()
-                await routing.record(row, "done", "result", "Готово", answer=step.answer)
-            return asked, waits
+        await worker.tick(schedule=False)
+        row = await last_event()
+        if row["state"] in office_qa_role.ENDED:
+            return model.asked[start:], waits
+        if row.get("due"):
+            if not row.get("error"):
+                waits.append((datetime.fromisoformat(row["due"]) - datetime.now(UTC)).total_seconds())
+                if len(waits) > 1:
+                    return model.asked[start:], waits
+            await store.save({**row, "due": None})
     raise AssertionError("the role does not finish")
 
 
@@ -143,7 +156,7 @@ async def test_green_ci_gives_one_look_and_a_verdict(engine, github):
     await submit()
     for _ in range(3):
         await poll()
-    assert await state() == "qa_running" and len(await st.rows(routing.EVENT)) == 1
+    assert await state() == "qa_running" and len(await store.rows()) == 1
     with pytest.raises(tasks.TaskBusy):  # a person cannot start the same submission in parallel
         await qa.take(**KEY, revision=(await events(engine, "qa_submitted"))[0].id, sha=SHA, reviewer="claude-duet")
     asked, waits = await drive([answer()])
@@ -157,7 +170,7 @@ async def test_green_ci_gives_one_look_and_a_verdict(engine, github):
 async def test_github_is_asked_only_for_waiting_cards_and_once_per_repository(engine, github):
     await office_qa_role.intake()
     assert github.calls == []
-    github.runs = [run(status="in_progress", conclusion=None)]
+    github.runs = [run(status="in_progress", conclusion=None, run_started_at=datetime.now(UTC).isoformat())]
     await card(engine)
     await submit()
     for _ in range(5):
@@ -165,6 +178,53 @@ async def test_github_is_asked_only_for_waiting_cards_and_once_per_repository(en
     assert github.calls == ["/actions/workflows/deploy.yml/runs"]
     assert await state() == "qa_submitted"
     assert next(iter(office_qa_role._next_poll.values())) > time.monotonic() + 290
+
+
+async def test_ci_of_muai_that_hangs_is_noted_once(engine, github):
+    def going(minutes, **changes):
+        started = (datetime.now(UTC) - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return [run(status="in_progress", conclusion=None, run_started_at=started, **changes)]
+    await card(engine)
+    await submit()
+    github.runs = going(85)
+    await poll()
+    assert not await events(engine, "ci_failed")
+    github.runs = going(95)
+    for _ in range(3):
+        await poll()
+    [note] = await events(engine, "ci_failed")
+    assert "90 минут" in note.text and "runs/29" in note.text and await state() == "qa_submitted"
+    github.runs = [run(conclusion="failure")]
+    await poll()  # a later red result is another fact
+    assert len(await events(engine, "ci_failed")) == 2
+
+
+async def test_model_reads_one_instruction(engine, github):
+    await card(engine)
+    await submit()
+    await poll()
+    await drive([answer()])
+    [body] = studio_broker.request.__self__.bodies
+    system = body["messages"][0]["content"]
+    assert system.count(qa_broker.PROMPT) == 1 and system.endswith(f"{qa_broker.PROMPT}\nПравила")
+    assert body["max_tokens"] == 1500 and body["workflow"] == "office-qa"
+
+
+@pytest.mark.parametrize("broken", ["model", "step"])
+async def test_constant_failure_is_given_to_a_person(engine, github, monkeypatch, broken):
+    await card(engine)
+    await submit()
+    await poll()
+    if broken == "step":
+        def fails(*_a):
+            raise RuntimeError
+        monkeypatch.setattr(office_qa_role.review, "still_current", fails)
+    asked, _ = await drive([answer(model_served=None) if broken == "model" else answer() for _ in range(20)])
+    assert len(asked) == (office_qa_role.FAILURES if broken == "model" else 1)
+    [fallback] = await events(engine, "qa_fallback")
+    assert fallback.data["recipient"] == "claude-duet" and f"{office_qa_role.FAILURES} раз подряд" in fallback.text
+    async with engine() as s:
+        assert [m.to_agent for m in await s.scalars(select(RoomMessageRow))] == ["claude-duet"]
 
 
 async def test_run_missing_from_the_list_is_read_by_sha(engine, github, monkeypatch):
@@ -209,7 +269,7 @@ async def test_github_limit_never_rejects(engine, github, status, headers, secon
     await poll()
     github.refuse = httpx.Response(status, headers=headers)
     _, waits = await drive([])
-    assert waits[0].seconds >= seconds - 60 and await state() == "qa_running"
+    assert waits[0] >= seconds - 60 and await state() == "qa_running"
     assert not await events(engine, "qa_rejected") and not await events(engine, "qa_fallback")
 
 
@@ -263,7 +323,7 @@ async def test_stale_submission_returns_to_the_developer(engine, github, change)
     await submit()
     github.pull = pull(**change)
     await poll()
-    assert await state() == "qa_rejected" and not await st.rows(routing.EVENT)
+    assert await state() == "qa_rejected" and not await store.rows()
 
 
 async def test_binary_file_goes_to_a_person(engine, github):
@@ -287,7 +347,7 @@ async def test_same_sha_of_a_new_holder_keeps_the_verdict(engine, github):
     await poll()
     first, carried = await events(engine, "qa_rejected")
     assert carried.data["developer"] == "codex" and carried.data["carried_from"] == first.id
-    assert "Ошибка в расчёте" in carried.text and len(await st.rows(routing.EVENT)) == 1
+    assert "Ошибка в расчёте" in carried.text and len(await store.rows()) == 1
 
 
 async def test_verdict_of_a_person_is_not_carried_to_that_person(engine, github):
@@ -311,7 +371,7 @@ async def test_failed_engine_event_is_given_to_a_person(engine, github):
     await card(engine)
     await submit()
     await poll()
-    [row] = await st.rows(routing.EVENT)
+    [row] = await store.rows()
     async with st.atomic():
         await routing.record(row, "failed", "error", "x", error="Лимит подписки исчерпан")
     await poll()
@@ -326,7 +386,7 @@ async def test_review_ends_quietly_when_the_card_moved_on(engine, github):
     await change_holder(engine, "codex")
     asked, _ = await drive([answer()])
     assert not asked and not await events(engine, "qa_passed")
-    assert (await st.rows(routing.EVENT))[0]["state"] == "done"
+    assert (await store.rows())[0]["state"] == "done"
 
 
 async def test_one_switch_keeps_a_single_reviewer(engine, github, monkeypatch):
@@ -351,7 +411,7 @@ async def test_one_switch_keeps_a_single_reviewer(engine, github, monkeypatch):
     monkeypatch.setenv("OFFICE_QA_ENGINE", "0")
     calls = len(github.calls)
     await poll()
-    assert len(github.calls) == calls and not await st.rows(routing.EVENT)
+    assert len(github.calls) == calls and not await store.rows()
     await qa_worker.review_pass(cutoff)
     assert len(checked) == 1
     # a job the worker had already sent is finished by the worker after the switch
@@ -359,7 +419,7 @@ async def test_one_switch_keeps_a_single_reviewer(engine, github, monkeypatch):
     await qa.remember_job("main", "code", started, 123, {"v": 1})
     monkeypatch.setenv("OFFICE_QA_ENGINE", "1")
     await poll()
-    assert not await st.rows(routing.EVENT)
+    assert not await store.rows()
     await qa_worker.review_pass()
     assert len(checked) == 2
 
@@ -371,7 +431,7 @@ async def test_start_lost_by_the_worker_is_taken_over(engine, github, monkeypatc
     await qa.start(**KEY, revision=rev, ci=None, base=BASE, tree=None)  # restarted before it sent the job
     monkeypatch.setenv("OFFICE_QA_ENGINE", "1")
     await poll()
-    assert not await st.rows(routing.EVENT)  # may still be working
+    assert not await store.rows()  # may still be working
     async with engine() as s:
         event = await s.scalar(select(RoomTaskEventRow).where(RoomTaskEventRow.kind == "qa_running"))
         event.at -= qa.timedelta(minutes=6)
@@ -380,6 +440,8 @@ async def test_start_lost_by_the_worker_is_taken_over(engine, github, monkeypatc
     assert await state() == "qa_passed"
 
 
-async def test_role_is_not_registered_yet():
-    assert "otk" not in roles.ROLES
+async def test_role_is_registered_and_off_by_default(monkeypatch):
+    from dashboard.app import app
+    monkeypatch.delenv("OFFICE_QA_ENGINE", raising=False)
+    assert app and roles.ROLES["otk"] is office_qa_role.ROLE and not office_qa_role.ROLE.enabled()
     assert office_qa.PART == 60_000

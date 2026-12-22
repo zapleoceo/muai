@@ -328,19 +328,20 @@ async def prior_verdict(room, task_id, repo, sha, developer):
     return None
 
 
-async def note_red_ci(room, task_id, revision, run, conclusion):
-    """Tell the developer once per SHA. The submission keeps waiting: a rerun of the CI may turn green."""
+async def note_ci(room, task_id, revision, run, conclusion, *, stuck=False):
+    """Tell the developer once per SHA and kind of trouble. The submission keeps waiting: a rerun may turn green."""
     async with get_session() as db:
         row, event = await _server(db, room, task_id, revision)
         sha = event.data["sha"]
         told = await db.scalars(select(Event.data).where(
             Event.room == room, Event.task_id == task_id, Event.kind == "ci_failed", Event.agent == WORKER))
-        if any((data or {}).get("sha") == sha for data in told):
+        if any((data or {}).get("sha") == sha and bool(data.get("stuck")) == stuck for data in told):
             return False
-        text = (f"ОТК ждёт зелёный CI для {sha}. Сейчас {conclusion}: "
+        text = (f"ОТК ждёт зелёный CI для {sha}. {conclusion}: "
                 f"https://github.com/zapleoceo/{event.data['repo']}/actions/runs/{run}. "
                 "Перезапустите CI или сдайте исправленный SHA.")
-        await _write(db, row, "ci_failed", {"sha": sha, "run_id": run, "repo": event.data["repo"]}, text,
+        await _write(db, row, "ci_failed", {"sha": sha, "run_id": run, "repo": event.data["repo"],
+                                             **({"stuck": True} if stuck else {})}, text,
                      to=event.data["developer"])
         return True
 
