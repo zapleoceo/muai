@@ -9,9 +9,11 @@ from fastapi import HTTPException
 from sqlalchemy import literal
 from test_inbox_dispatch import add, event
 from test_inbox_recovery import configure, lease
+from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow, ProjectMembershipRow
 from vera_shared.db.models_inbox import InboxItemRow
 from vera_shared.inbox import policy
+from vera_shared.inbox.clarification import answer_clarification, request_clarification
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -112,3 +114,20 @@ async def test_tail_rechecks_before_agent_and_write_without_changing_live_intake
         assert (await st.find(jobs.INPUT, ident))["manual_review"]
     await rapid.process_event(await lease(3), agent=agent)
     assert (await st.find(repo.RECEIPT, "3"))["decision"] == "memory"
+
+
+async def test_owner_answer_resumes_protected_tail_instead_of_parking_it(sqlite_db):
+    old = await _setup()
+    await add(sqlite_db, event(1, project="veranda", received_at=old))
+    await lease(1, tail=True, rechecks=2, manual_review=True)
+    await st.put(repo.RECEIPT, "1", {"decision": "memory", "review": True})
+    async with get_session() as db:
+        assert await request_clarification(db, 1, "Чей это заказ?", project="veranda")
+    async with get_session() as db:
+        assert await answer_clarification(db, 1, "Это Веранда, просто сохрани")
+    job = await st.find(jobs.INPUT, "1")
+    assert job["clarification"] and not job.get("tail") and not job.get("manual_review")
+    agent = AsyncMock(return_value={"route": "memory", "project": "veranda"})
+    await rapid.process_event(await lease(1, **{k: v for k, v in job.items() if k != "fence"}), agent=agent)
+    agent.assert_awaited_once()
+    assert (await st.find(jobs.INPUT, "1"))["state"] != "manual"
