@@ -12,7 +12,7 @@ from sqlalchemy.engine import make_url
 from vera_shared.db.engine import close_engine, get_session, init_engine
 from vera_shared.db.models import EventRow, ProjectMembershipRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
-from vera_shared.db.models_inbox import InboxItemRow  # noqa: F401 - the table must be known before the reset.
+from vera_shared.db.models_inbox import InboxItemRow  # noqa: F401 (table)
 from vera_shared.inbox import pool_evidence
 from vera_shared.timeutil import utc_naive_now
 

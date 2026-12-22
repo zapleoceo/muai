@@ -14,7 +14,12 @@ from vera_shared.db.models_inbox import InboxItemRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.inbox.clarification import KIND as CLARIFICATION
 from vera_shared.inbox.clarification import answer_clarification, request_clarification
-from vera_shared.inbox.policy import EVENT_KIND, SOURCE_KIND, record_answer, source_identity
+from vera_shared.inbox.policy import (
+    EVENT_KIND,
+    SOURCE_KIND,
+    record_answer,
+    source_identity,
+)
 from vera_shared.office import common_pool
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.pult_bridge import VIA_MCP
