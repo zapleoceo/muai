@@ -19,10 +19,19 @@ const close = button("Закрыть публичную ссылку", () => cha
 let people = [], relations = [], sources = new Map(), selected, graph, lastTree, sequence = 0, reviewed, shareEnabled;
 
 function personPhoto(person) {
-  return person.photo
-    ? h("img", { class: "ft-portrait", src: person.photo, loading: "lazy", alt: "Портрет: " + person.name })
+  return person.photos[0]
+    ? h("img", { class: "ft-portrait", src: person.photos[0], loading: "lazy", alt: "Портрет: " + person.name })
     : h("span", { class: "ft-initials", "aria-hidden": "true" },
       person.name.trim().split(/\s+/).slice(0, 2).map(value => value[0]).join("").toUpperCase());
+}
+
+function gallery(person) {
+  if (!person.photos.length) return null;
+  return h("details", { class: "ft-photo-gallery", open: person.photos.length > 1 },
+    h("summary", {}, "Фотографии (" + person.photos.length + ")"),
+    box("ft-photo-grid", ...person.photos.map((photo, index) => h("img", {
+      src: photo, loading: "lazy", alt: "Фотография " + (index + 1) + ": " + person.name
+    }))));
 }
 
 function sourceLinks(row) {
@@ -37,7 +46,6 @@ function evidence(row) {
   return box("ft-facts",
     row.confidence && h("span", { class: "ft-confidence" }, "Достоверность · " + row.confidence),
     row.notes && box("ft-copy", row.notes),
-    row.questions && box("ft-copy", h("strong", {}, "Открытые вопросы"), h("div", {}, row.questions)),
     ...sourceLinks(row));
 }
 
@@ -61,7 +69,7 @@ function selectPerson(id, { scroll = false } = {}) {
   profile.replaceChildren(box("ft-identity", personPhoto(person), h("h2", {}, person.name)),
     details.length ? h("dl", { class: "ft-details" }, ...details.map(([name, value]) =>
       box("ft-detail", h("dt", {}, name), h("dd", {}, value)))) : null,
-    person.photo_unavailable ? sub("Портрет недоступен в публичном виде.") : null,
+    person.photo_unavailable ? sub("Портрет недоступен в публичном виде.") : gallery(person),
     evidence(person), links.length ? h("h3", {}, "Родственные связи") : null, ...links);
   if (scroll && root.clientWidth < 760) profile.scrollIntoView({ block: "nearest" });
 }

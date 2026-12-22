@@ -68,9 +68,10 @@ async def family_public_preview_page() -> HTMLResponse:
 
 
 @router.get("/console/family-tree-preview/data", include_in_schema=False, dependencies=_OWNER)
-async def family_public_preview_data() -> dict[str, Any]:
+async def family_public_preview_data() -> JSONResponse:
     tree = await _current()
-    return {"tree": tree, "review": _review_digest(tree), "enabled": await _enabled()}
+    return JSONResponse({"tree": tree, "review": _review_digest(tree), "enabled": await _enabled()},
+                        headers=_HEADERS)
 
 
 class PublicFamilySetting(BaseModel):

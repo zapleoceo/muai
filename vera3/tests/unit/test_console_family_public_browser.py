@@ -12,7 +12,8 @@ async def test_public_family_live_tree_is_read_only(chromium, served, flag, widt
     flag["family_public_read"] = "1"
     saved = await family.save("people", {
         "name": "Тестовый корень", "birth": "1900",
-        "notes": "Тестовая биография\nФото профиля: data:image/jpeg;base64," + synthetic_photo(),
+        "notes": ("Тестовая биография\nФото профиля: data:image/jpeg;base64," + synthetic_photo() +
+                  "\nФото профиля: data:image/jpeg;base64," + synthetic_photo("coral")),
     }, actor="fixture")
     child = await family.save("people", {"name": "Тестовый потомок"}, actor="fixture")
     await family.save("relations", {"from_id": saved["id"], "to_id": child["id"], "kind": "parent"}, actor="fixture")
@@ -27,7 +28,10 @@ async def test_public_family_live_tree_is_read_only(chromium, served, flag, widt
         profile = page.get_by_role("complementary", name="Карточка человека")
         await profile.get_by_text("Тестовая биография", exact=True).wait_for()
         await profile.get_by_role("img", name="Портрет: Тестовый корень").wait_for()
-        await page.wait_for_function("document.querySelector('.ft-profile img').naturalWidth > 0")
+        await profile.get_by_role("img", name="Фотография 2: Тестовый корень").wait_for()
+        await page.wait_for_function(
+            "document.querySelector('.ft-photo-grid img:nth-child(2)').naturalWidth > 0"
+        )
         assert not await page.get_by_role("button", name="Изменить", exact=True).count()
         assert not await page.locator("form, dialog, .ft-edit").count()
         assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
