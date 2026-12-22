@@ -230,7 +230,7 @@ async def test_canary_off_blocks_accept_before_the_offer_expires(sqlite_db, cana
         await accept_offer(handle, offer)
 
 
-async def test_access_grant_capacity_and_epoch_are_rechecked(sqlite_db, canary) -> None:
+async def test_capacity_and_epoch_are_rechecked_and_a_grant_blocks_nobody(sqlite_db, canary) -> None:
     from vera_shared.office.dispatch.accept import office_accept
     from vera_shared.office.routing.grants_service import set_project_grants
 
@@ -238,17 +238,31 @@ async def test_access_grant_capacity_and_epoch_are_rechecked(sqlite_db, canary) 
     await open_task(sqlite_db, "a")
     await open_task(sqlite_db, "b")
     offer_a, offer_b = await offered(sqlite_db, "a"), await offered(sqlite_db, "b")
-    with pytest.raises(NotAllowed, match="none_eligible"):
-        await office_accept("claude", handle, offer_a.offer_id, offer_a.offer_epoch)
     with pytest.raises(OfferLost, match="epoch mismatch"):
         await accept_offer(handle, offer_a, epoch=offer_a.offer_epoch + 1)
-    await accept_offer(handle, offer_a)
+    await set_project_grants(room="main", project="office", principals=["dot"],
+                             changed_by="test", reason="другой список исполнителей")
+    await office_accept("claude", handle, offer_a.offer_id, offer_a.offer_epoch)  # доступ не доказан
     with pytest.raises(NotAllowed, match="none_eligible"):  # ёмкость 1 занята
         await accept_offer(handle, offer_b)
-    await set_project_grants(room="main", project="office", principals=["dot"],
+
+
+async def test_server_executor_needs_its_grant_and_proven_access(sqlite_db, canary, monkeypatch) -> None:
+    from vera_shared.office.dispatch.accept import office_accept
+    from vera_shared.office.routing.grants_service import set_project_grants
+
+    server = "broker-claude"
+    monkeypatch.setenv("OFFICE_EXECUTOR_TIERS", f"{server}:primary")
+    handle = await ready_executor(server)
+    await set_policy(sqlite_db, [server])
+    await open_task(sqlite_db, "t1")
+    offer = await offered(sqlite_db, "t1")
+    with pytest.raises(NotAllowed, match="none_eligible"):
+        await office_accept(server, handle, offer.offer_id, offer.offer_epoch)
+    await set_project_grants(room="main", project="office", principals=["claude"],
                              changed_by="test", reason="допуск снят")
-    with pytest.raises(NotAllowed):
-        await accept_offer(handle, offer_b)
+    with pytest.raises(NotAllowed, match="none_eligible"):
+        await accept_offer(handle, offer, server)
 
 
 async def test_foreign_offer_is_unknown(sqlite_db, canary) -> None:
@@ -312,8 +326,10 @@ async def test_accept_refusals_cross_the_tool_boundary_as_codes(sqlite_db, canar
     for tool in tools.EXECUTOR_TOOLS:
         server.tool()(tool)
     handle = await _ready(sqlite_db)
+    await open_task(sqlite_db, "t0")
     await open_task(sqlite_db, "t1")
-    offer = await offered(sqlite_db, "t1")
+    first, offer = await offered(sqlite_db, "t0"), await offered(sqlite_db, "t1")
+    await accept_offer(handle, first)  # ёмкость 1 занята
     for arguments, code in (
             ({"offer_id": "of_missing", "offer_epoch": 1}, "offer_lost:"),
             ({"offer_id": offer.offer_id, "offer_epoch": offer.offer_epoch}, "not_allowed:")):

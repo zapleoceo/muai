@@ -4,9 +4,9 @@
 (`_locked`, как в room_task_claim), затем офер и исполнитель FOR UPDATE. Под этими
 блокировками сервер заново проверяет всё, от чего зависит выдача: канарейку проекта,
 эпоху оферов, офер (свой, sent, не истёк), отсутствие живой аренды и запретов новой
-аренды, и через ту же чистую route() — допуск (текущая версия), правило, готовность
-текущей эпохи экземпляра, квоту, ёмкость и подтверждённый доступ к проекту. Только
-затем — аренда на (instance, epoch) и офер accepted с её fencing.
+аренды, и через ту же чистую route() — правило, готовность текущей эпохи экземпляра, квоту и
+ёмкость, а для серверного исполнителя ещё допуск и подтверждённый доступ к проекту.
+Только затем — аренда на (instance, epoch) и офер accepted с её fencing.
 
 Перепроверка сериализована с отзывом допуска, правила и доступа: разделяемая блокировка
 политики (policy_lock) держится до commit, а их запись берёт её исключительной (#8917).
@@ -25,7 +25,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_offers import OfficeOfferRow
 from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.office import pm_models
+from vera_shared.office import pm_access, pm_models
 from vera_shared.office.dispatch import offers_repo
 from vera_shared.office.dispatch.canary import is_canary
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX, unresolved
@@ -135,24 +135,28 @@ async def _check_eligible(s: AsyncSession, task: RoomTaskRow, executor: OfficeEx
     if (project is None or executor.principal != principal
             or executor.epoch != ident.epoch):
         raise NotAllowed("executor or project changed")
-    grant = await policy_repo.current_grant(s, task.room, project)
     rows = await policy_repo.active_rules(s, DEFAULT_TASK_TYPE)
     rules = tuple(rule_of(r.task_type, r.version, r.candidates) for r in rows)
     leases = await registry_repo.live_leases(s, [executor.executor_id], now)
     at = now.replace(tzinfo=UTC)
     if limits_exhausted(executor.quota_state, executor.limits or (), at):
         raise NotAllowed("none_eligible")
+    # Допуск и доказанный доступ обязательны только серверному исполнителю: он работает без человека.
+    allowed, projects = True, frozenset({project})
+    if pm_access.is_server(principal):
+        grant = await policy_repo.current_grant(s, task.room, project)
+        allowed = principal in policy_repo.principals_of(grant)
+        projects = frozenset(filter(None, map(project_key_or_none, await access.verified(
+            executor.executor_id, executor.epoch, at, session=s))))
     view = ExecutorSnapshot(
         executor_id=executor.executor_id, tier=tier_of(principal),
         status=executor.status,  # type: ignore[arg-type]
         quota_state=executor.quota_state,  # type: ignore[arg-type]
         ready_until=_aware(executor.ready_until), paused_until=_aware(executor.paused_until),
-        projects_available=frozenset(filter(None, map(project_key_or_none, await access.verified(
-            executor.executor_id, executor.epoch, at, session=s)))),
+        projects_available=projects,
         active_leases=leases.get(executor.executor_id, 0), max_parallel=executor.max_parallel)
-    authorized = (frozenset({executor.executor_id})
-                  if principal in policy_repo.principals_of(grant) else frozenset())
-    decision = route(RoutingInput(DEFAULT_TASK_TYPE, project, ident.epoch, authorized),
+    decision = route(RoutingInput(DEFAULT_TASK_TYPE, project, ident.epoch,
+                                  frozenset({executor.executor_id}) if allowed else frozenset()),
                      rules, (view,), now=at)
     if decision.reason != "ranked":
         raise NotAllowed(decision.reason)

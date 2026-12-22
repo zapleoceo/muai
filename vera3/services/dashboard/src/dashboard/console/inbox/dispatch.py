@@ -287,7 +287,7 @@ async def enqueue(ident: int, role: str = "ops", same: str | None = None, *, aut
                 return {"room": room, "task_id": prepared}
             queued = await gate.server_pickup(db, project)
         if queued:
-            target, recipient, why = SERVER_DISPATCHER, None, "Ожидает подбора исполнителя с доступом"
+            target, recipient, why = SERVER_DISPATCHER, None, "Ожидает подбора исполнителя"
         else:
             target, recipient, why = await selection.select_executor(project, role, goal, executor)
         title = f"{goal} · №{ident}" if goal else f"{ROLES[role]} · {source} · №{ident}"
