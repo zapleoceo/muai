@@ -12,17 +12,17 @@ def reply(**data):
     return json.dumps(data, ensure_ascii=False)
 
 
-@pytest.mark.parametrize("project,asker,to", [
-    ("Vera", "claude", "pm"), (None, "codex", "pm"), ("Семья", "claude", "private"),
-    ("personal", "dot", "private"), ("Vera", "vera", "owner"), ("personal", "vera", "owner")])
-def test_first_responder(project, asker, to):
-    assert pm_role.first_responder({**CARD, "project": project}, "Какое поле показать первым?", asker,
-                                   work=False, owner_wait=False) == to
+@pytest.mark.parametrize("private,asker,to", [
+    (False, "claude", "pm"), (True, "claude", "private"), (True, "dot", "private"),
+    (False, "vera", "owner"), (True, "vera", "owner")])
+def test_first_responder(private, asker, to):
+    assert pm_role.first_responder(CARD, "Какое поле показать первым?", asker,
+                                   work=False, private=private, owner_wait=False) == to
 
 
 @pytest.mark.parametrize("facts", [{"work": True, "owner_wait": False}, {"work": False, "owner_wait": True}])
 def test_work_contour_and_a_named_decision_of_the_owner_skip_pm(facts):
-    assert pm_role.first_responder(CARD, "Какое поле показать первым?", "claude", **facts) == "owner"
+    assert pm_role.first_responder(CARD, "Какое поле показать первым?", "claude", private=False, **facts) == "owner"
 
 
 @pytest.mark.parametrize("question", [
@@ -33,21 +33,21 @@ def test_work_contour_and_a_named_decision_of_the_owner_skip_pm(facts):
     "Можно ли продолжать?", "Дима, что выбрать?", "Подтвердите план", "Нужно согласие владельца?",
     "У\u200bдалить базу?", "УДАЛИТЬ\nвсё?"])
 def test_owner_topics_never_reach_the_model(question):
-    assert pm_role.first_responder(CARD, question, "claude", work=False, owner_wait=False) == "owner"
+    assert pm_role.first_responder(CARD, question, "claude", work=False, private=False, owner_wait=False) == "owner"
 
 
 @pytest.mark.parametrize("question", [
     "Какой формат даты взять в отчёте?", "В каком модуле хранить настройки экрана?",
     "Поле обязательное или нет?", "Какой заголовок поставить на экране?", "Which project does this belong to?"])
 def test_plain_project_questions_stay_with_pm(question):
-    assert pm_role.first_responder(CARD, question, "claude", work=False, owner_wait=False) == "pm"
+    assert pm_role.first_responder(CARD, question, "claude", work=False, private=False, owner_wait=False) == "pm"
 
 
 def test_a_short_question_is_read_with_the_next_step():
     card = {**CARD, "next_action": "Удалить архив писем"}
-    assert pm_role.first_responder(card, "Делаем?", "claude", work=False, owner_wait=False) == "owner"
+    assert pm_role.first_responder(card, "Делаем?", "claude", work=False, private=False, owner_wait=False) == "owner"
     assert pm_role.first_responder({**card, "title": "Оплата хостинга"}, "Какой цвет у новой кнопки на экране?",
-                                   "claude", work=False, owner_wait=False) == "owner"
+                                   "claude", work=False, private=False, owner_wait=False) == "owner"
 
 
 @pytest.mark.parametrize("text,basis", [("Да, удаляйте", "ТЗ"), ("Берите синий", "Владелец одобрил"),

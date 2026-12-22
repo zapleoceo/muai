@@ -8,6 +8,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import AwareDatetime, BaseModel, Field
 from vera_shared.events.schema import RawEvent
+from vera_shared.memory.remember import MEMORY_SOURCES
 
 from gateway.auth import check_internal_secret
 from gateway.events_repo import store_whatsapp_status
@@ -28,6 +29,9 @@ async def ingest_event(
         raise HTTPException(
             400, f"Path source '{source}' != event.source '{event.source}'"
         )
+    if event.source.lower() in MEMORY_SOURCES:
+        # Факты памяти пишет только remember_fact: там дедуп, обновление похожего и скрытие недоверенного.
+        raise HTTPException(400, f"source '{event.source}' is memory: use POST /v1/memory/remember")
     return await ingest_raw_event(event)
 
 

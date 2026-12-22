@@ -15,12 +15,16 @@ from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.db.models_voice import VoiceCommandRow
 from vera_shared.redact import redact_secrets
 from vera_shared.room.task_number import task_number
-from vera_shared.voice_commands import GUARD_VERSION
 from vera_shared.voice_help.delivery_claim import classify_send_error, settle
 from vera_shared.voice_help.fact_route import PREFIX as FRESH_PREFIX
 from vera_shared.voice_help.fact_route import external_facts, fresh_result
-from vera_shared.voice_help.hold import is_confirmed, lift_hold
-from vera_shared.voice_help.policy import help_room, source_uncertain
+from vera_shared.voice_help.hold import (
+    awaits_owner,
+    is_confirmed,
+    lift_hold,
+    take_details,
+)
+from vera_shared.voice_help.policy import help_room, source_trusted
 from vera_shared.voice_help.preliminary import (
     confirm_preliminary,
     confirmable,
@@ -70,13 +74,6 @@ Send = Callable[[str, str], Awaitable[int]]
 REPROMPT_TEXT = "Не расслышала поручение, повтори."
 
 
-def uncertain_source_text(instruction: str) -> str:
-    detail = " ".join(redact_secrets(instruction).split())
-    if len(detail) > 200:
-        detail = detail[:199].rstrip() + "…"
-    return f"Это твоё поручение? «{detail}» Если да, повтори его."
-
-
 async def say(send: Send, text: str) -> None:
     """Распознанная речь в тексте: «<» в ней сломал бы HTML."""
     await send(escape(text, quote=False), text)
@@ -120,10 +117,7 @@ async def deliver_result(send: Send, row: VoiceCommandRow, now: datetime) -> boo
     owner_result владелец получает нейтральную строку со ссылкой, ведь ответ ему обещан.
     Нет ни того, ни другого (или команда старше выкатки) — слать нечего, строка ждёт разбора.
     """
-    source = row.source or {}
-    uncertain = (source.get("guard_version") != GUARD_VERSION or source.get("guard") != "own"
-                 or source_uncertain(row.confidence, source.get("doubts") or []))
-    if uncertain:
+    if not source_trusted(row.confidence, row.source):
         async with get_session() as session:
             task = await session.get(RoomTaskRow, (help_room(), row.task_id))
         if task is None or not is_confirmed(task.refs):
@@ -219,6 +213,8 @@ async def _track_one(send: Send, row: VoiceCommandRow, now: datetime) -> str | N
     if row.instruction and await lift_hold(
             help_room(), row.task_id, normal_action(redact_secrets(row.instruction), reference_at=row.created_at)):
         log.info("help-worker: %s источник подтверждён владельцем", row.command_id)
+    if await take_details(help_room(), row.task_id):
+        log.info("help-worker: %s владелец уточнил поручение", row.command_id)
     holder, status = await task_holder(help_room(), row.task_id)
     elapsed = now - (row.task_opened_at or now)
     step = next_step(row.help_state, elapsed, holder, status)
@@ -228,6 +224,8 @@ async def _track_one(send: Send, row: VoiceCommandRow, now: datetime) -> str | N
         # Исполнитель виден в Офисе; не прерываем владельца служебным статусом.
         await mark_taken(row.command_id, holder, now)
     elif step == ESCALATE:
+        if await awaits_owner(help_room(), row.task_id):
+            return None
         await escalate(task_id=row.task_id)
         await mark_escalated(row.command_id, now)
     elif step == CLOSED:
@@ -264,10 +262,8 @@ async def failure_route(row: VoiceCommandRow) -> tuple[str, str]:
         return FAILED, ""
     async with get_session() as s:
         task = await s.get(RoomTaskRow, (help_room(), row.task_id))
-    source = row.source or {}
-    uncertain = (source.get("guard") != "own"
-                 or source_uncertain(row.confidence, source.get("doubts") or []))
-    if task is None or (uncertain and not is_confirmed(task.refs)):
+    if task is None or not (source_trusted(row.confidence, row.source)
+                            or is_confirmed(task.refs)):
         return FAILED, ""
     if holder:
         return ASSIGNED, holder

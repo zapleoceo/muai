@@ -19,6 +19,7 @@ from vera_shared.office.intake_common import office_room
 from vera_shared.room import questions
 from vera_shared.room.messages import add_message
 from vera_shared.room.owner_block import owner_wait
+from vera_shared.room.personal import is_personal
 from vera_shared.room.question_view import list_questions
 from vera_shared.room.task_store import _locked
 from vera_shared.timeutil import utc_naive_now
@@ -48,7 +49,7 @@ def _card(task: Task) -> Row:
 
 def _first(task: Task, question: Question) -> str:
     return pm_role.first_responder(_card(task), question.question, question.asked_by,
-                                   work=_work(task), owner_wait=owner_wait(task))
+                                   work=_work(task), private=is_personal(task), owner_wait=owner_wait(task))
 
 
 async def _mark(question: Question, state: str, **more: str | bool) -> None:

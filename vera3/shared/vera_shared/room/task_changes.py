@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
+from vera_shared.room.privacy import visible
 
 
 async def _writer_pending(db: AsyncSession) -> bool:
@@ -41,10 +42,11 @@ async def page(*, room: str, after_id: int | None, limit: int) -> dict[str, Any]
             return {**result, "retry": True}
         if after_id is None:
             return {**result, "next_after_id": high}
-        visible = or_(Event.kind != "heartbeat",
-                      Event.data["metadata_changed"].as_boolean().is_(True))
+        meaningful = or_(Event.kind != "heartbeat",
+                         Event.data["metadata_changed"].as_boolean().is_(True))
         query = (select(Event.task_id, Event.id, Event.kind)
-                 .where(*newer, Event.id <= high, visible)
+                 .where(*newer, Event.id <= high, meaningful,
+                        visible(Event.room, Event.task_id))
                  .order_by(Event.id).limit(limit + 1))
         rows = (await db.execute(query)).all()
     more = len(rows) > limit

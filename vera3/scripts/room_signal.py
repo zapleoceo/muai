@@ -20,7 +20,6 @@ BODY_CHARS = 1
 PAGE = 200
 #: Вид, которого не бывает: ответ несёт правила и курсор без единого сообщения.
 NO_MESSAGES = "none"
-PRIVATE_PROJECTS = frozenset({"personal", "family"})
 CLOSED = frozenset({"done", "cancelled"})
 #: Идентификатор попадает в задание хода, поэтому свободный текст в нём недопустим.
 SAFE_ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
@@ -154,9 +153,8 @@ class RoomView:
 
     @staticmethod
     def _work(card: dict[str, Any]) -> bool:
-        """Личная карточка слушателя не касается. Карточка без проекта личной не считается."""
-        project = str(card.get("project") or "").strip().casefold()
-        return project not in PRIVATE_PROJECTS and card.get("status") not in CLOSED
+        """Личная карточка слушателя не касается."""
+        return not card.get("personal") and card.get("status") not in CLOSED
 
     def page(self, after: int | None) -> dict[str, Any]:
         args = {**self._instance, "session": self._session, "exclude_system": True,

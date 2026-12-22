@@ -16,6 +16,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomCursorRow, RoomMessageRow, RoomTaskRow
 from vera_shared.room import block_review_reply
 from vera_shared.room.lease_instances import resolve_instance
+from vera_shared.room.privacy import visible
 from vera_shared.room.session_labels import _exclusive_labels
 from vera_shared.room.work_request import directed_work
 from vera_shared.timeutil import utc_naive_now
@@ -182,7 +183,7 @@ async def inbox(*, agent: str, room: str, consumer: str, limit: int,
                 RoomMessageRow.from_agent != agent,
                 and_(RoomMessageRow.from_session.is_not(None),
                      RoomMessageRow.from_session != session)),
-            or_(*recipients),
+            or_(*recipients), visible(RoomMessageRow.room, RoomMessageRow.task_id),
         )
         if to is not None:
             q = q.where(RoomMessageRow.to_agent == to)
@@ -202,7 +203,8 @@ async def history(*, room: str, limit: int, before_id: int | None = None,
                   to: str | None = None, kind: str | None = None,
                   exclude_system: bool = False,
                   ) -> list[dict[str, Any]]:
-    q = select(RoomMessageRow).where(RoomMessageRow.room == room)
+    q = select(RoomMessageRow).where(
+        RoomMessageRow.room == room, visible(RoomMessageRow.room, RoomMessageRow.task_id))
     if before_id is not None:
         q = q.where(RoomMessageRow.id < before_id)
     if after_id is not None:
@@ -226,8 +228,10 @@ async def get_message(*, room: str, id: int, task_id: str | None = None,
                       ) -> dict[str, Any] | None:
     """Read one full message, optionally bound to a task, without moving a cursor."""
     async with get_session() as s:
-        row = await s.get(RoomMessageRow, id)
-        if row is None or row.room != room or (task_id is not None and row.task_id != task_id):
+        row = await s.scalar(select(RoomMessageRow).where(
+            RoomMessageRow.id == id, RoomMessageRow.room == room,
+            visible(RoomMessageRow.room, RoomMessageRow.task_id)))
+        if row is None or (task_id is not None and row.task_id != task_id):
             return None
         return message_dict(row)
 

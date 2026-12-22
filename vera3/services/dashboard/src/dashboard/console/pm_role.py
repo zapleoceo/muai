@@ -8,7 +8,7 @@ import json
 from typing import Any, NamedTuple
 
 from vera_shared.llm.prompt_json import prompt_json
-from vera_shared.office import pm_engine, pm_models
+from vera_shared.office import pm_engine
 from vera_shared.redact_view import redact_view
 from vera_shared.room.questions import MAX_ANSWER_CHARS
 from vera_shared.voice_help.policy import AGENT as VOICE
@@ -17,7 +17,7 @@ from dashboard.console import pm_brief
 from dashboard.console.department.roles import Request
 from dashboard.console.pm_consent import needs_owner, question_needs_owner
 
-# Who has the question. PRIVATE is Duet or DOT, see pm_models.private_recipient.
+# Who has the question. PRIVATE is Duet or DOT, see room.personal.
 PM, PRIVATE, OWNER = pm_engine.WITH_PM, pm_engine.WITH_PRIVATE, pm_engine.WITH_OWNER
 TEMPERATURE = 0.1
 
@@ -37,16 +37,18 @@ class Verdict(NamedTuple):
     basis: str
 
 
-def first_responder(card: dict, question: str, asked_by: str, *, work: bool, owner_wait: bool) -> str:
+def first_responder(card: dict, question: str, asked_by: str, *, work: bool, private: bool,
+                    owner_wait: bool) -> str:
     """Known without a model. Only a plain project question reaches the PM model.
 
     work: the card belongs to the work contour, whose data stays out of Office.
+    private: the card has the «личное» mark.
     owner_wait: the executor has already named the owner as the one who decides.
     """
     if (asked_by == VOICE or work or owner_wait
             or question_needs_owner(question, card.get("title"), card.get("next_action"))):
         return OWNER
-    return PRIVATE if pm_models.private_project(card.get("project")) else PM
+    return PRIVATE if private else PM
 
 
 def brief_request(row: dict, prompt: str, basis: dict, related: list[dict]) -> Request:

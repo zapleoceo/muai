@@ -24,6 +24,7 @@ from vera_shared.hub.connector_reads import Observation, read_context
 from vera_shared.llm.client import LLMCallFailed, chat_async
 from vera_shared.llm.prompt_json import prompt_json
 from vera_shared.llm.templates_search import TEMPLATES
+from vera_shared.memory.judge import memory_queue
 from vera_shared.timeutil import utc_naive_now
 
 from brain_search.agent_tools import (
@@ -159,6 +160,7 @@ async def run_agent(
                 max_tokens=1200,
                 temperature=0.2,
                 workflow="agent_loop", agent="agent-loop", no_shell=bool(evidence.text),
+                queue=memory_queue(),
             ), timeout=AGENT_STEP_TIMEOUT_S)
             trace.provider_last = meta.get("provider")
             trace.cost_usd += float(meta.get("cost_usd") or 0)

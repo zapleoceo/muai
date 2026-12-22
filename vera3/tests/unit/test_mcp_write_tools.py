@@ -139,6 +139,24 @@ async def test_remember_semantic_duplicate_is_audited(sqlite_db):
     assert res["audit_id"] and res["similar_event_id"] == 2
 
 
+async def test_remember_update_of_a_similar_fact_is_undone_to_the_old_text(sqlite_db):
+    """План 6.3: похожая запись обновляется; журнал — update_event, undo возвращает текст."""
+    from vera_shared.events import edit as event_edit
+
+    await add_event(7, "office in Canggu", status="done")
+    async with get_session() as s:
+        before, after = await event_edit.update_event(s, 7, content_text="office moved to Ubud")
+    outcome = RememberOutcome(event_id=7, deduped=True, dedup_reason="updated",
+                              similar_event_id=7, similarity=0.95, before=before, after=after)
+    with patch("vera_mcp.write_tools.remember_fact", fake_remember(outcome)):
+        res = await w.remember("office moved to Ubud", ctx("codex"))
+    assert res["dedup_reason"] == "updated" and res["audit_id"]
+    (row,) = await audit_rows()
+    assert (row.tool, row.target_id, row.args["via"]) == ("update_event", 7, "remember")
+    await w.undo(res["audit_id"], ctx())
+    assert (await event(7)).content_text == "office in Canggu"
+
+
 # ─── update_event ────────────────────────────────────────────────────────────
 
 

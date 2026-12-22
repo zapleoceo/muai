@@ -21,7 +21,7 @@ from vera_shared.office.images import read_image
 from vera_shared.office.intake_input import IMAGE_MIMES
 from vera_shared.office.message_files import message_files
 from vera_shared.office.runtime_snapshot import PREFIX, validate_runtime_publication
-from vera_shared.room import messages, task_queue
+from vera_shared.room import messages, privacy, task_queue
 from vera_shared.room.office_room_attestation import (
     DESTINATION as CLOSURE_DESTINATION,
 )
@@ -121,7 +121,7 @@ async def room_post(
         raise ToolError(str(exc)) from exc
     view = message_view(msg)
     if not deduped:
-        room_push.schedule_push(view)
+        room_push.schedule_push(await privacy.push_view(view))
         await room_wake.bump()
     return {**hint, "ok": True, "deduped": deduped, "message": view}
 

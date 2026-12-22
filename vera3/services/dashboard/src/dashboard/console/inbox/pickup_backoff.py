@@ -12,8 +12,9 @@ from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
-from vera_shared.office import pm_models, pm_presence
+from vera_shared.office import pm_presence
 from vera_shared.room.messages import add_message
+from vera_shared.room.personal import is_personal
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.inbox import coordinator, jobs, selection
@@ -262,7 +263,7 @@ async def settle(db: AsyncSession, task: Task, body: Row, exhausted: list[str]) 
     misses = body[MISSES]
     fresh = [name for name in exhausted if not misses[name].get("notified")]
     # The coordinator shares the developer account. The owner sees the reason of a private card in Office.
-    if fresh and not pm_models.private_project(task.project):
+    if fresh and not is_personal(task):
         pick = await coordinator.choose(db, utc_naive_now(), selection.PM)
         request = selection.pickup_request(task.room, task.task_id, pick.name, pick.recipient,
                                            attempt=body.get("attempt", 0), reserve=True)

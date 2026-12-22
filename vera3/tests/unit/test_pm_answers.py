@@ -98,13 +98,16 @@ async def test_the_same_words_of_the_owner_are_a_new_answer(sqlite_db):
         assert not question_view.answered_instead(await question_view.list_questions(db, R, T))
 
 
-@pytest.mark.parametrize("by,lifted", [("pm", False), ("owner", True)])
-async def test_only_the_owner_confirms_a_voice_task(sqlite_db, by, lifted):
+@pytest.mark.parametrize("asked", [hold.UNCERTAIN_QUESTION, "Какой отчёт?"])
+@pytest.mark.parametrize("by,lifted", [("pm", False), ("claude-duet", False), ("owner", True)])
+async def test_only_the_owner_confirms_a_voice_task(sqlite_db, by, lifted, asked):
     qid = await _ask()
     async with get_session() as db:
-        (await db.get(Question, qid)).asked_by = hold.AGENT
+        question = await db.get(Question, qid)
+        question.asked_by, question.question, question.status = hold.AGENT, asked, "answered"
         db.add(RoomTaskAnswerRow(qid=qid, text="да", answered_by=by))
-    assert await hold.lift_hold(R, T, "Сделать") is lifted
+    step = hold.lift_hold(R, T, "Сделать") if asked == hold.UNCERTAIN_QUESTION else hold.take_details(R, T)
+    assert await step is lifted
 
 
 @pytest.mark.parametrize("by,label", [("pm", "PM ответил"), ("claude-duet", "claude-duet ответил"),

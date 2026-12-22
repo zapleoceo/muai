@@ -12,20 +12,15 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
+from vera_shared.listener_device import KIND, SIGNS, device_id
 
 from dashboard.console import session
 from dashboard.console.cf_routes import require_console_origin
 from dashboard.console.studio_team import state as st
 
-KIND = "listener_device"
 owner = APIRouter(prefix="/console/api/connectors/listener", dependencies=[
     Depends(session.require_console), Depends(require_console_origin)])
 signals = APIRouter()
-
-
-def device_id(code: str) -> str:
-    # Separate the approval code from the opaque UI key.
-    return hashlib.sha256(("listener-v1:" + code).encode()).hexdigest()[:32]
 
 
 class Label(BaseModel):
@@ -63,7 +58,8 @@ async def approve(body: Approval) -> dict:
         old = await st.find(KIND, uid)
         if old and old["enabled"]:
             raise HTTPException(409, "Устройство уже добавлено")
-        await st.put(KIND, uid, {"name": body.name, "model": body.model, "enabled": True,
+        await st.put(KIND, uid, {**({SIGNS: old[SIGNS]} if old and SIGNS in old else {}),
+                                 "name": body.name, "model": body.model, "enabled": True,
                                  "after": max((old or {}).get("after", 0), time.time_ns() // 1_000_000),
                                  "at": datetime.now(UTC).isoformat()})
     return {"id": uid}

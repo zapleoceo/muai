@@ -11,10 +11,11 @@ from vera_shared.db.models import EventRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
 from vera_shared.inbox import policy
 from vera_shared.inbox.clarification import owner_answer, request_clarification
-from vera_shared.office import pm_access, pm_models
+from vera_shared.office import pm_access
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.room.messages import add_message
+from vera_shared.room.personal import private_project
 from vera_shared.voice_help.attest_state import attestation_for
 
 from dashboard.console.inbox import markers
@@ -24,10 +25,6 @@ from dashboard.console.studio_team import state as st
 _URGENT = re.compile(
     r"^\s*(?:(?:это|задача|это задача|сделай|надо|нужно)\s+)?"
     r"(?:срочн(?:о|ая)|экстренно|urgent)(?=$|[\s!:,.—-])", re.I)
-
-
-def private_project(project: str) -> bool:
-    return pm_models.private_project(project)
 
 
 async def server_pickup(db: AsyncSession, project: str) -> bool:

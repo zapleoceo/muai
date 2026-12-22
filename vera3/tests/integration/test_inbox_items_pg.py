@@ -67,6 +67,7 @@ async def test_migration_mirror_and_parity(pg_schema_reset, monkeypatch):
         await conn.execute(_sql("091_inbox_items_mirror.sql"))
         await conn.execute(_sql("090_inbox_items.sql"))
         await conn.execute(_sql("091_inbox_items_mirror.sql"))
+        await conn.execute("ALTER TABLE inbox_items ADD personal boolean")  # 124
 
         first = await conn.fetchrow("SELECT * FROM inbox_items WHERE source_kind='event' AND source_ref=$1",
                                     str(e1))
@@ -173,6 +174,7 @@ async def test_migration_092_up_tolerant_down_restores_091(pg_schema_reset):
                            "DROP TABLE IF EXISTS inbox_items")
         await conn.execute(_sql("090_inbox_items.sql"))
         await conn.execute(_sql("091_inbox_items_mirror.sql"))
+        await conn.execute("ALTER TABLE inbox_items ADD personal boolean")  # 124
         derive = "SELECT pg_get_functiondef('inbox_items_derive(bigint)'::regprocedure)"
         before = await conn.fetchval(derive)
 

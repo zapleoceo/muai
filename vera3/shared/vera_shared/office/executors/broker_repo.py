@@ -31,6 +31,7 @@ class OfferedTask:
     title: str | None
     note: str | None
     next_action: str | None = None
+    personal: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -91,7 +92,7 @@ async def offered_task(s: AsyncSession, executor_id: str, offer_id: str) -> Offe
     row = (await s.execute(
         select(OfficeOfferRow.offer_epoch, OfficeOfferRow.room, OfficeOfferRow.task_id,
                RoomTaskRow.project, RoomTaskRow.title, RoomTaskRow.note,
-               RoomTaskRow.next_action)
+               RoomTaskRow.next_action, RoomTaskRow.personal)
         .join(RoomTaskRow, (RoomTaskRow.room == OfficeOfferRow.room)
               & (RoomTaskRow.task_id == OfficeOfferRow.task_id))
         .where(OfficeOfferRow.offer_id == offer_id,

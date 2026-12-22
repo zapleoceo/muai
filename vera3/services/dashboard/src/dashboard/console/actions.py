@@ -6,8 +6,10 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
+from vera_shared.room import privacy
 from vera_shared.room.handoff import HandoffError
 from vera_shared.room.questions import QuestionNotFound, QuestionState
+from vera_shared.room.source_kind import HUMAN
 from vera_shared.room.tasks import StaleLease, TaskBusy, TaskNotFound
 
 from dashboard.console import (
@@ -87,6 +89,10 @@ class GuardBody(ReasonBody):
     expected_version: int = Field(ge=0)
 
 
+class PersonalBody(BaseModel):
+    personal: bool = Field(strict=True)
+
+
 class RollbackBody(ReasonBody):
     to_version: int = Field(ge=1)
     expected_version: int = Field(ge=0)
@@ -126,6 +132,12 @@ async def answer(room: str, task_id: str, body: AnswerBody) -> dict[str, bool]:
 @router.post("/tasks/{room}/{task_id}/notes", dependencies=TASK_WRITE)
 async def add_note(room: str, task_id: str, body: task_notes.NoteBody) -> dict[str, bool]:
     return await _run(lambda: task_notes.append_note(room, task_id, body))
+
+
+@router.post("/tasks/{room}/{task_id}/personal")
+async def set_card_personal(room: str, task_id: str, body: PersonalBody) -> dict[str, bool]:
+    return await _run(lambda: privacy.mark_card(
+        room=room, task_id=task_id, personal=body.personal, agent="owner", source_kind=HUMAN))
 
 
 @router.put("/agents/dispatcher-mode")

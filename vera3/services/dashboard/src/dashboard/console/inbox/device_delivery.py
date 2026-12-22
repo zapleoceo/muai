@@ -5,6 +5,7 @@ from vera_shared.office import device_route, pm_models
 from vera_shared.office.dispatch import offers_repo
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.registry import registry_repo
+from vera_shared.room.personal import is_personal
 from vera_shared.room.task_events import record_event
 
 from dashboard.console.inbox import delivery, jobs, pickup_backoff, selection
@@ -22,7 +23,8 @@ async def deliver_device(db, item, task, now, machine):
                  and await device_route.machine_access(db, task, machine, ident, reg.epoch, label, now)]
     account = previous["recipient"] if previous else next(iter(here_dots), None)
     routes = await selection.pm_routes(db, now, task.project, task.title,
-                                       skip_task=task.task_id, busy=busy, account=account)
+                                       private=is_personal(task), skip_task=task.task_id, busy=busy,
+                                       account=account)
     expired = info.get("deadline") and now >= datetime.fromisoformat(info["deadline"])
     # Old two-element entries have no expiry. Give them one bounded cooldown.
     retry_at = jobs.stamp(now + delivery.ACK)
@@ -38,7 +40,8 @@ async def deliver_device(db, item, task, now, machine):
         if previous and expired else {}, now, dots=here_dots)
     if backoff.avoid:
         routes = await selection.pm_routes(db, now, task.project, task.title,
-                                           skip_task=task.task_id, busy=busy, avoid=backoff.avoid)
+                                           private=is_personal(task), skip_task=task.task_id, busy=busy,
+                                           avoid=backoff.avoid)
     ready, here = {}, set()
     for ident, (principal, label, _) in profiles.items():
         reg = regs.get(ident)

@@ -105,8 +105,9 @@ async def test_owner_matters_are_not_queued(sqlite_db, engine, fields):
     assert not engine and await _state(qid) == "owner"
 
 
-async def test_a_private_matter_goes_to_duet_and_dot_with_a_stored_deadline(sqlite_db, engine):
-    qid = await _ask("Какой цвет обложки выбрать?", project="Семья")
+@pytest.mark.parametrize("card", [{"project": "Семья"}, {"personal": True}])
+async def test_a_private_matter_goes_to_duet_and_dot_with_a_stored_deadline(sqlite_db, engine, card):
+    qid = await _ask("Какой цвет обложки выбрать?", **card)
     await pm_questions.intake()
     mark = await st.require(pm_engine.MARK, str(qid))
     left = st.datetime.fromisoformat(mark["until"]) - utc_naive_now()
