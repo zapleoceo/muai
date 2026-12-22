@@ -201,6 +201,14 @@ async def test_a_card_inherits_the_mark_of_its_item(sqlite_db, item, project, ex
     assert (await _open("no-item", project, 8))["personal"] is (project != "Vera")
 
 
+@pytest.mark.parametrize("bad_ref", ["bad", " 7 ", "007"])
+async def test_a_damaged_reference_closes_the_card(sqlite_db, bad_ref):
+    async with sqlite_db() as db:
+        db.add(InboxItemRow(source_kind="event", source_ref="7", status="new", personal=False))
+    assert (await _open("malformed-ref", "Vera", bad_ref))["personal"] is True
+    assert (await _open("vera-inbox-7", "Vera", bad_ref))["personal"] is True
+
+
 async def test_closing_an_item_closes_every_card_made_from_it_and_no_other(sqlite_db):
     async with sqlite_db() as db:
         db.add(InboxItemRow(source_kind="event", source_ref="7", status="new", task_id="linked"))
