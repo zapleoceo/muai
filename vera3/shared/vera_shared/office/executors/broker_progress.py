@@ -5,7 +5,9 @@
 отчёт не копируется целиком: итог обрезается."""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
+from typing import Any
 
 from vera_shared.office.executors.broker_port import TERMINAL_EVENTS, BrokerEvent
 
@@ -17,6 +19,7 @@ MAX_FINAL_CHARS = 1500
 class RunOutcome:
     kind: str
     detail: str
+    not_before: str | None = None
 
 
 def _line(e: BrokerEvent) -> str | None:
@@ -62,10 +65,33 @@ def outcome_of(events: tuple[BrokerEvent, ...] | list[BrokerEvent]) -> RunOutcom
                       "run.timed_out": f"limit={p.get('limit')}"}.get(e.type, "")
             return RunOutcome(e.type.removeprefix("run."), detail)
         if e.type == "run.waiting_quota":
-            return RunOutcome("quota", f"not_before={e.payload.get('not_before')}")
+            at = e.payload.get("not_before")
+            return RunOutcome("quota", f"not_before={at}", str(at) if at else None)
     return None
 
 
 def checkpoint_note(run_id: int, last_seq: int, outcome: RunOutcome) -> str:
     return (f"checkpoint: broker run {run_id}, seq {last_seq}, {outcome.kind}"
             + (f" — {outcome.detail}" if outcome.detail else ""))[:4000]
+
+
+def full_sha(published: dict[str, Any]) -> str | None:
+    sha = str(published.get("head_sha") or "")
+    return sha if re.fullmatch(r"[0-9a-f]{40}", sha) else None
+
+
+def publication_line(published: dict[str, Any] | None, pr_url: str | None,
+                     pr_reason: str | None, request: str | None) -> str | None:
+    """Что стало с правками завершённого прогона; None — брокер о ветке не сообщил."""
+    if published is None:
+        return None
+    if error := published.get("error_class"):
+        return (f"ПРАВКИ НЕ ОТПРАВЛЕНЫ в GitHub ({str(error)[:100]}): ветки и PR нет, "
+                "проверь рабочий каталог брокера")
+    if not published.get("branch"):
+        return "изменений в репозитории нет"
+    head = f"ветка {published['branch']}, SHA {full_sha(published) or 'неизвестен'}"
+    if pr_url:
+        sent = request or "Запрос на выпуск не отправлен: executor_stopped"
+        return f"PR {pr_url}, {head}. {sent}"
+    return f"PR не открыт ({pr_reason or 'executor_stopped'}), {head}"

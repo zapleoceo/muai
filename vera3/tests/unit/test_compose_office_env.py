@@ -25,7 +25,7 @@ def test_mcp_environment_has_office_vars() -> None:
 
 def test_broker_executor_settings_are_opt_in_and_only_on_bot():
     services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
-    for key in ("EXECUTORS", "PROJECT_ACCESS", "URL", "EXECUTOR_KEY"):
+    for key in ("EXECUTORS", "PROJECT_ACCESS", "URL", "EXECUTOR_KEY", "RELEASE_OWNER"):
         name = f"OFFICE_BROKER_{key}"
         default = "none" if key == "PROJECT_ACCESS" else ""
         assert services["bot-telegram"]["environment"][name] == "${" + name + ":-" + default + "}"

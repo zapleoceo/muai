@@ -40,6 +40,12 @@ async def test_disabled(enabled, monkeypatch, key, value):
     assert not service.configured()
 
 
+async def test_worker_without_a_model_is_reported_at_start(enabled, monkeypatch, caplog):
+    monkeypatch.setenv("OFFICE_BROKER_EXECUTORS", f"{PRINCIPAL}=claude@acc-main")
+    assert not service.configured()
+    assert "will not start" in caplog.text and "the model is required" in caplog.text
+
+
 async def test_election_and_no_grants(sqlite_db, enabled, monkeypatch):
     from office_e4_synthetic import set_policy
 

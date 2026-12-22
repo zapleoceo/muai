@@ -334,6 +334,7 @@ services:
       OFFICE_EXECUTOR_TIERS: ${OFFICE_EXECUTOR_TIERS:-}
       OFFICE_DISPATCH_CANARY: ${OFFICE_DISPATCH_CANARY:-}
       # Dedicated Office executor profile, disabled until explicitly provisioned.
+      # broker-claude=claude:<model>@<account>[/n]: the exact model is required.
       OFFICE_BROKER_EXECUTORS: ${OFFICE_BROKER_EXECUTORS:-}
       OFFICE_BROKER_PROJECT_ACCESS: ${OFFICE_BROKER_PROJECT_ACCESS:-none}
       OFFICE_BROKER_URL: ${OFFICE_BROKER_URL:-}
@@ -341,6 +342,8 @@ services:
       # PR for the branch the broker executor pushed (docs/office-broker-executors.md)
       OFFICE_BROKER_GITHUB_REPOS: ${OFFICE_BROKER_GITHUB_REPOS:-}
       OFFICE_GITHUB_TOKEN_FILE: ${OFFICE_GITHUB_TOKEN_FILE:-/run/secrets/vera/office-github-token}
+      # Room principal that gets the release request for that PR
+      OFFICE_BROKER_RELEASE_OWNER: ${OFFICE_BROKER_RELEASE_OWNER:-}
       # пульт зависших задач; включать только после миграции 063_stall_board
       STALL_BOARD_ENABLED: ${STALL_BOARD_ENABLED:-0}
     # aiogram, лонг-поллинг

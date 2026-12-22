@@ -10,20 +10,27 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import UTC, datetime
 from typing import Any
 
 from vera_shared.db.engine import get_session
 from vera_shared.inbox.policy import load_policy
 from vera_shared.office.access_library import access_guide
 from vera_shared.office.dispatch.accept import office_accept, office_decline
+from vera_shared.office.dispatch.canary import canary_projects
 from vera_shared.office.executors.broker_config import BrokerWorker, configured_access
-from vera_shared.office.executors.broker_decline import capacity_decline, refusal_decline
+from vera_shared.office.executors.broker_decline import (
+    capacity_decline,
+    quota_until,
+    refusal_decline,
+)
 from vera_shared.office.executors.broker_evidence import DiscardEvidence, WorkspaceEvidenceSink
 from vera_shared.office.executors.broker_port import (
     BrokerJobs,
     BrokerRefused,
     BrokerRunRequest,
 )
+from vera_shared.office.executors.broker_public import publish_message
 from vera_shared.office.executors.broker_repo import OfferedTask, offered_task
 from vera_shared.office.executors.broker_runs import (
     ActiveRun,
@@ -32,6 +39,7 @@ from vera_shared.office.executors.broker_runs import (
     pump_run,
     release_run,
     report,
+    settled,
 )
 from vera_shared.office.ports.executor import NotAllowed, OfferLost
 from vera_shared.office.registry import enrollment, probing
@@ -44,10 +52,6 @@ from vera_shared.room.task_errors import StaleLease
 log = logging.getLogger(__name__)
 
 MACHINE = "server"
-
-
-def publish_message(task: OfferedTask) -> str:
-    return " ".join(f"office {task.task_id}: {task.title or ''}".split())[:200]
 
 
 def task_prompt(task: OfferedTask) -> str:
@@ -70,6 +74,7 @@ class BrokerExecutor:
         self._evidence = evidence or DiscardEvidence()
         self.holder: LeaseHolder | None = None
         self.runs: dict[tuple[str, str], ActiveRun] = {}
+        self._quota_until: datetime | None = None
 
     async def register(self) -> dict[str, Any]:
         w = self.worker
@@ -127,9 +132,13 @@ class BrokerExecutor:
     async def consider(self, offer: dict[str, Any]) -> str:
         w, h = self.worker, self._held()
         offer_id, epoch = offer["offer_id"], offer["offer_epoch"]
+        if self._quota_until is not None and datetime.now(UTC) < self._quota_until:
+            # an Office cancel frees the broker slot, so its capacity no longer shows the limit
+            await office_decline(w.principal, h.instance, offer_id, epoch, "quota")
+            return "quota"
         try:
             cap = await self._broker.capacity(w.capability)
-            reason = capacity_decline(cap, len(self.runs), w.max_parallel)
+            reason = capacity_decline(cap, len(self.runs), w.max_parallel, canary_projects())
         except BrokerRefused as exc:
             log.warning("%s: capacity refused (%s), offer %s declined", w.principal,
                         exc.code, offer_id)
@@ -159,7 +168,7 @@ class BrokerExecutor:
 
     async def _submit(self, task: OfferedTask, fencing: int) -> str:
         w, h = self.worker, self._held()
-        run = ActiveRun(task.room, task.task_id, fencing, run_id=0, title=publish_message(task))
+        run = ActiveRun(task.room, task.task_id, fencing, run_id=0)
         try:
             policy = await load_policy(task.project, w.principal)
             if not policy.allowed:
@@ -172,7 +181,7 @@ class BrokerExecutor:
                 project_key=project_key_or_none(task.project) or "",
                 task_id=task.task_id, prompt=policy.prompt + "\n\n" + task_prompt(task),
                 idempotency_key=f"office:{task.room}:{task.task_id}:{fencing}",
-                publish_message=publish_message(task)))
+                model=w.model, publish_message=publish_message(task.task_id)))
         except BrokerRefused as exc:
             if exc.code == "unavailable":
                 await release_run(h, run, "blocked", "checkpoint: verify broker submission before retry")
@@ -194,24 +203,38 @@ class BrokerExecutor:
             except BrokerRefused as exc:
                 log.warning("%s: events of run %s: %s", h.principal, run.run_id, exc.code)
                 continue
+            except Exception as exc:  # the run keeps its outcome; other runs still move
+                log.warning("%s: run %s not settled (%s), will retry", h.principal, run.run_id,
+                            type(exc).__name__)
+                continue
+            if run.outcome is not None and run.outcome.kind == "quota":
+                self._quota_until = quota_until(run.outcome.not_before, datetime.now(UTC))
             if done:
                 del self.runs[key]
 
+    async def _interrupt(self, run: ActiveRun) -> tuple[str, str]:
+        status, outcome = "open", "executor stopped"
+        try:
+            await self._broker.cancel(run.run_id)
+        except Exception as exc:
+            status, outcome = "blocked", "verify cancellation before retry"
+            log.warning("%s: cancel of run %s: %s", self.worker.principal, run.run_id,
+                        type(exc).__name__)
+        return status, f"checkpoint: broker run {run.run_id}, seq {run.after_seq}, {outcome}"
+
     async def stop(self) -> None:
-        """Отзыв или остановка: прогоны отменяются, задачи возвращаются с чекпоинтом."""
+        """Отзыв или остановка: прогоны отменяются, задачи возвращаются с чекпоинтом.
+        Уже законченный прогон освобождается со своим итогом, а не как прерванный."""
         if self.holder is None:
             return
         h = self.holder
         for run in list(self.runs.values()):
-            status, outcome = "open", "executor stopped"
+            if run.outcome is not None and not run.active:
+                status, note = settled(run, run.outcome)
+            else:
+                status, note = await self._interrupt(run)
             try:
-                await self._broker.cancel(run.run_id)
-            except Exception as exc:
-                status, outcome = "blocked", "verify cancellation before retry"
-                log.warning("%s: cancel of run %s: %s", h.principal, run.run_id, type(exc).__name__)
-            try:
-                await release_run(h, run, status, f"checkpoint: broker run {run.run_id}, "
-                                  f"seq {run.after_seq}, {outcome}")
+                await release_run(h, run, status, note)
             except StaleLease:
                 log.warning("%s: lease of %s already lost", h.principal, run.task_id)
             except Exception as exc:  # still cancel remaining runs

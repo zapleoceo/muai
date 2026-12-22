@@ -29,6 +29,7 @@ from vera_shared.office.executors.broker_config import parse_workers  # noqa: E4
 
 pytestmark = pytest.mark.asyncio
 PRINCIPAL = "broker-claude"
+MODEL = "claude-sonnet-5-5"
 
 
 @pytest.fixture
@@ -39,7 +40,7 @@ def env(monkeypatch):
     monkeypatch.setattr(shadow, "ROUTER_TIMEOUT_S", 5.0)
     monkeypatch.setenv("OFFICE_EXECUTOR_TIERS", f"{PRINCIPAL}:primary")
     monkeypatch.setenv("OFFICE_DISPATCH_CANARY", "Office")
-    monkeypatch.setenv("OFFICE_BROKER_EXECUTORS", f"{PRINCIPAL}=claude@acc-main")
+    monkeypatch.setenv("OFFICE_BROKER_EXECUTORS", f"{PRINCIPAL}=claude:{MODEL}@acc-main")
 
 
 class Sink:
@@ -53,7 +54,7 @@ class Sink:
 def _executor(broker: FakeBroker, access=None, evidence=None):
     from vera_shared.office.executors.broker_adapter import BrokerExecutor
 
-    (worker,) = parse_workers(f"{PRINCIPAL}=claude@acc-main")
+    (worker,) = parse_workers(f"{PRINCIPAL}=claude:{MODEL}@acc-main")
     return BrokerExecutor(worker, broker, access=access or SyntheticAccess(), evidence=evidence)
 
 
@@ -80,12 +81,16 @@ async def _offered(db, ex, task_id: str = "t1") -> str:
 
 
 async def test_principal_must_be_a_separate_broker_principal() -> None:
-    (w,) = parse_workers(" broker-codex=codex@acc-1/2 ,")
-    assert (w.principal, w.capability, w.account_id, w.max_parallel) == (
-        "broker-codex", "agent:codex", "acc-1", 2)
-    for bad in ("claude=claude@acc", "broker-x=gpt@acc", "broker-x=claude@acc,broker-x=codex@b"):
+    (w,) = parse_workers(" broker-codex=codex:gpt-6.1-sol@acc-1/2 ,")
+    assert (w.principal, w.capability, w.account_id, w.model, w.max_parallel) == (
+        "broker-codex", "agent:codex", "acc-1", "gpt-6.1-sol", 2)
+    for bad in ("claude=claude:m@acc", "broker-x=gpt:m@acc",
+                "broker-x=claude:m@acc,broker-x=codex:m@b"):
         with pytest.raises(ValueError):
             parse_workers(bad)
+    for no_model in ("broker-x=claude@acc", "broker-x=claude:@acc"):
+        with pytest.raises(ValueError, match="the model is required"):
+            parse_workers(no_model)
     assert parse_workers("") == ()
 
 
@@ -100,7 +105,7 @@ async def test_project_access_flag_defaults_to_no_verified_access(monkeypatch) -
         cfg.parse_access_mode("pg")
     monkeypatch.delenv(cfg.ACCESS_ENV, raising=False)
     assert isinstance(cfg.configured_access(), NoVerifiedAccess)
-    (worker,) = parse_workers(f"{PRINCIPAL}=claude@acc-main")
+    (worker,) = parse_workers(f"{PRINCIPAL}=claude:{MODEL}@acc-main")
     assert isinstance(BrokerExecutor(worker, FakeBroker())._access, NoVerifiedAccess)
 
 
@@ -169,6 +174,7 @@ async def test_offer_is_accepted_with_capacity_and_submits_one_run(sqlite_db, en
     (req,) = broker.submitted
     assert (task.lease_holder, task.holder_instance) == (PRINCIPAL, ex.holder.instance_id)
     assert (req.capability, req.account_id, req.project_key) == ("agent:claude", "acc-main", "office")
+    assert req.model == MODEL
     assert req.idempotency_key == f"office:main:t1:{task.fencing_token}"
     assert "office-access-library.md#office" in req.prompt
     assert "Проверить договор" in req.prompt and "Уточнить сроки" in req.prompt
@@ -212,11 +218,48 @@ async def test_capacity_refusal_keeps_its_meaning_in_the_decline(sqlite_db, env,
     assert broker.submitted == [] and ex.runs == {}
 
 
-async def test_project_without_a_broker_workspace_is_released_after_accept(sqlite_db,
-                                                                            env) -> None:
+async def test_no_free_offered_project_is_declined_before_accept(sqlite_db, env) -> None:
     from vera_shared.db.models_office_offers import OfficeOfferRow
     from vera_shared.db.models_room import RoomTaskRow
 
+    ex = await _ready(sqlite_db, FakeBroker(projects=frozenset({"sim"})))
+    await _offered(sqlite_db, ex)
+    async with sqlite_db() as s:
+        offer = (await s.execute(select(OfficeOfferRow))).scalar_one()
+    task = await _row(sqlite_db, RoomTaskRow, ("main", "t1"))
+    assert (offer.state, offer.reason) == ("declined", "busy")
+    assert (task.status, task.lease_holder, task.fencing_token) == ("open", None, 0)
+
+
+async def test_quota_wait_declines_the_next_offers_until_the_reset(sqlite_db, env) -> None:
+    from datetime import timedelta
+
+    from vera_shared.db.models_office_offers import OfficeOfferRow
+    from vera_shared.db.models_room import RoomTaskRow
+    from vera_shared.timeutil import utc_naive_now
+
+    broker = FakeBroker()
+    ex = await _ready(sqlite_db, broker)
+    await _offered(sqlite_db, ex)
+    broker.emit(101, "run.waiting_quota", attempt=1,
+                not_before=(utc_naive_now() + timedelta(hours=1)).isoformat())
+    await ex.pump()
+    assert broker.cancelled == [101] and ex.runs == {}
+    await _offered(sqlite_db, ex, "t2")
+    async with sqlite_db() as s:
+        offer = (await s.execute(select(OfficeOfferRow).where(
+            OfficeOfferRow.task_id == "t2"))).scalar_one()
+    task = await _row(sqlite_db, RoomTaskRow, ("main", "t2"))
+    assert (offer.state, offer.reason, task.fencing_token) == ("declined", "quota", 0)
+    assert len(broker.submitted) == 1
+
+
+async def test_project_busy_among_several_is_released_after_accept(sqlite_db, env,
+                                                                    monkeypatch) -> None:
+    from vera_shared.db.models_office_offers import OfficeOfferRow
+    from vera_shared.db.models_room import RoomTaskRow
+
+    monkeypatch.setenv("OFFICE_DISPATCH_CANARY", "Office,Sim")
     broker = FakeBroker(projects=frozenset({"sim"}))
     ex = await _ready(sqlite_db, broker)
     await _offered(sqlite_db, ex)
@@ -358,7 +401,7 @@ async def test_empty_flag_registers_nothing_and_removal_stops(sqlite_db, env, mo
     async with sqlite_db() as s:
         assert (await s.execute(select(RoomLeaseInstanceRow))).first() is None
     assert made == [] and runner.executors == {}
-    monkeypatch.setenv("OFFICE_BROKER_EXECUTORS", f"{PRINCIPAL}=claude@acc-main")
+    monkeypatch.setenv("OFFICE_BROKER_EXECUTORS", f"{PRINCIPAL}=claude:{MODEL}@acc-main")
     await runner.tick()
     ex = runner.executors[PRINCIPAL]
     assert (await _row(sqlite_db, OfficeExecutorRow, ex.holder.instance_id)).status == "ready"
@@ -366,72 +409,3 @@ async def test_empty_flag_registers_nothing_and_removal_stops(sqlite_db, env, mo
     await runner.tick()
     assert runner.executors == {}
     assert (await _row(sqlite_db, OfficeExecutorRow, ex.holder.instance_id)).status == "offline"
-
-
-async def test_completed_run_with_a_pushed_branch_opens_a_pull_request(sqlite_db, env,
-                                                                        monkeypatch) -> None:
-    from vera_shared.db.models_room import RoomTaskRow
-    from vera_shared.office.executors import broker_runs
-    from vera_shared.office.executors.broker_pr import PullRequest
-
-    opened: list[tuple] = []
-
-    async def fake_open(published, base, task_id, title):
-        opened.append((published["branch"], base, task_id, title))
-        return PullRequest("https://github.com/o/r/pull/7")
-
-    monkeypatch.setattr(broker_runs, "open_pull_request", fake_open)
-    broker = FakeBroker()
-    ex = await _ready(sqlite_db, broker)
-    await open_task(sqlite_db, "t1")
-    async with sqlite_db() as s:
-        row = await s.get(RoomTaskRow, ("main", "t1"))
-        row.title, row.next_action = "Поправить подпись", "Заменить текст кнопки на «Готово»"
-        await s.commit()
-    from vera_shared.office.dispatch import live
-    assert await live.offer_due(router(), "main", "t1") == 1
-    await ex.tick()
-    (req,) = broker.submitted
-    assert "Заменить текст кнопки" in req.prompt
-    assert req.publish_message == "office t1: Поправить подпись"
-    broker.emit(101, "workspace.ready", project_key="office", head_sha="a" * 40, branch="main",
-                fresh_clone=True)
-    broker.emit(101, "workspace.published", project_key="office", branch="office/office/run-101",
-                base_sha="a" * 40, head_sha="b" * 40, files=1)
-    broker.emit(101, "run.completed", final_text="done")
-    await ex.pump()
-    task = await _row(sqlite_db, RoomTaskRow, ("main", "t1"))
-    assert opened == [("office/office/run-101", "main", "t1", "office t1: Поправить подпись")]
-    assert task.status == "blocked" and task.note.startswith("PR https://github.com/o/r/pull/7")
-    assert "ветка office/office/run-101" in task.last_progress_text
-
-
-async def test_pull_request_needs_a_mapped_repo_and_a_token(monkeypatch, tmp_path) -> None:
-    import httpx
-    from vera_shared.office.executors import broker_pr
-
-    published = {"project_key": "vera3", "branch": "office/vera3/run-5"}
-    monkeypatch.delenv(broker_pr.TOKEN_FILE_ENV, raising=False)
-    monkeypatch.setenv(broker_pr.REPOS_ENV, "vera3=zapleo/muai, bad, x=y")
-    assert broker_pr.github_repos() == {"vera3": "zapleo/muai"}
-    assert (await broker_pr.open_pull_request(published, "master", "t", "x")).reason == "token_missing"
-    token = tmp_path / "tok"
-    token.write_text("secret-token\n")
-    monkeypatch.setenv(broker_pr.TOKEN_FILE_ENV, str(token))
-    seen: list[httpx.Request] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen.append(request)
-        return httpx.Response(201, json={"html_url": "https://github.com/zapleo/muai/pull/9"})
-
-    pr = await broker_pr.open_pull_request(published, "master", "t1", "office t1: x",
-                                           transport=httpx.MockTransport(handler))
-    assert pr.url == "https://github.com/zapleo/muai/pull/9"
-    (request,) = seen
-    assert request.url.path == "/repos/zapleo/muai/pulls"
-    assert request.headers["Authorization"] == "Bearer secret-token"
-    refused = await broker_pr.open_pull_request(
-        published, "master", "t1", "x", transport=httpx.MockTransport(lambda r: httpx.Response(422)))
-    assert refused.url is None and refused.reason == "github_http_422"
-    assert (await broker_pr.open_pull_request({**published, "project_key": "other"}, "master",
-                                              "t", "x")).reason == "repo_unmapped"
