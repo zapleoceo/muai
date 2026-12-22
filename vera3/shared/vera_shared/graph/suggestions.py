@@ -5,7 +5,10 @@
 """
 from __future__ import annotations
 
+from collections.abc import Collection
+
 from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_graph import MergeSuggestionRow
@@ -52,6 +55,15 @@ async def reject_pair(entity_a: int, entity_b: int, reason: str) -> None:
                                      confidence=1.0, reason=reason, status="rejected"))
         else:
             row.status = "rejected"
+
+
+async def rejected_pairs(s: AsyncSession, ids: Collection[int]) -> set[tuple[int, int]]:
+    """Пары (a < b) среди `ids`, про которые решено «разные люди»."""
+    rows = (await s.execute(select(MergeSuggestionRow.entity_a, MergeSuggestionRow.entity_b)
+                            .where(MergeSuggestionRow.status == "rejected",
+                                   MergeSuggestionRow.entity_a.in_(ids),
+                                   MergeSuggestionRow.entity_b.in_(ids)))).all()
+    return {(a, b) for a, b in rows}
 
 
 async def list_decided_pairs() -> set[tuple[int, int]]:

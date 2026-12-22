@@ -14,6 +14,7 @@ from vera_shared.links.context import owner_entity_id
 from vera_shared.links.filters import FilterError, build_where, from_dict
 
 from brain_search.budget import DEFAULT, LIVE
+from brain_search.frequent_terms import drop_frequent_terms
 from brain_search.identifier_rows import has_exact_rows
 from brain_search.identifiers import (
     NO_EXACT_ANSWER,
@@ -140,6 +141,9 @@ async def run_search(query: SearchQuery) -> AnswerResponse:
     # «по проекту Itstep» → реальные ящики + рабочие чаты, не текст «itstep»
     project = resolve_project(query.q)
     ts, acc_words = query_terms(query.q, project)
+    if not (exact_ids or phrase):
+        # один раз для обеих веток: и основной выборки, и событий человека
+        ts = await drop_frequent_terms(ts)
     summary = False if exact_ids else is_summary_query(query.q)
     eff_limit = max(query.limit, SUMMARY_MIN_LIMIT) if summary else query.limit
 
@@ -161,7 +165,8 @@ async def run_search(query: SearchQuery) -> AnswerResponse:
         # человек из вопроса ищется параллельно: время — максимум двух, а не сумма
         found, pool = await asyncio.gather(
             candidates, person_pool(query.q, ts_query=ts, q_vec=q_vec,
-                                    project=project, time_range=time_range))
+                                    project=project, time_range=time_range,
+                                    budget=budget))
     focus = merge_focus(found, pool)
     refusal = _no_exact_hit(query.q, found, exact_ids=exact_ids, identifiers=identifiers,
                             title=title, time_range=time_range, phrase=phrase)

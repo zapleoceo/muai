@@ -7,12 +7,17 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from brain_search import person_search
-from brain_search.person_names import name_tokens, stem, stem_pattern
+from brain_search import person_scope, person_search, search_service
+from brain_search.budget import DEFAULT, LIVE
+from brain_search.context.deadline import Deadline
+from brain_search.models import SearchQuery
+from brain_search.person_names import name_pattern, name_tokens
 from brain_search.retrieval import Candidates
 from brain_search.rows import Candidate
 from brain_search.scoring import score_candidates
 from sqlalchemy.exc import OperationalError
+from vera_shared.db import vectors
+from vera_shared.graph.repo import PersonNamesRow
 
 NOW = datetime(2026, 12, 12, 12)
 
@@ -22,23 +27,49 @@ def _cand(event_id: int, days_ago: int, rank: float = 0.0) -> Candidate:
                      "text", None, None, rank, None)
 
 
+def _finds(word: str, name: str) -> bool:
+    return bool(re.search(rf"(?<!\w){name_pattern(word)}(?!\w)", name, re.IGNORECASE))
+
+
 def test_name_tokens_skip_the_first_word_and_short_words():
     assert name_tokens("Последний разговор с Ольгой Крячко") == ["Ольгой", "Крячко"]
     assert name_tokens("последние сообщения от Ли Визардиум") == ["Визардиум"]
     assert name_tokens("Hetzner invoice") == []
 
 
-def test_stems_drop_case_endings():
-    assert stem("Ольгой") == "ольг"
-    assert stem("Вадимом") == "вадим"
-    assert stem("Ли") == "ли"
+def test_one_name_in_two_cases_is_one_token():
+    assert name_tokens("что Ольга ответила Ольге") == ["Ольга"]
 
 
-def test_cyrillic_stem_also_matches_latin_spelling():
-    pattern = re.compile(stem_pattern("Кудрявцевым"), re.IGNORECASE)
-    assert pattern.search("Vadim Kudryavtsev")
-    assert pattern.search("Кудрявцев Вадим")
-    assert re.compile(stem_pattern("Нерозя"), re.IGNORECASE).search("Igor Nerozya")
+@pytest.mark.parametrize(("word", "name"), [
+    ("Ольгой", "Ольга"), ("Вадимом", "Вадим"), ("Сергеем", "Сергей"), ("Игорем", "Игорь"),
+    ("Павлом", "Павел"), ("Марией", "Мария"), ("Дмитрию", "Дмитрий"), ("Любовью", "Любовь"),
+    ("Кудрявцевой", "Кудрявцева"), ("Кудрявцевым", "Кудрявцев"), ("Корчевского", "Корчевский"),
+    ("Толстым", "Толстой"), ("Кравцом", "Кравец"), ("Шевченко", "Шевченко"),
+    # короткие имена
+    ("Оля", "Оля"), ("Оли", "Оля"), ("Олей", "Оля"), ("Анной", "Анна"), ("Анне", "Анна"),
+    ("Юлией", "Юлия"), ("Юлии", "Юлия"), ("Юлю", "Юля"),
+    # «ё» с любой стороны
+    ("Петром", "Пётр"), ("Пётр", "Петр"), ("Алёной", "Алена"), ("Соловьёвым", "Соловьев"),
+    ("Соловьевым", "Соловьёв"),
+    # латиница и украинская запись
+    ("Кудрявцевым", "Kudryavtsev"), ("Нерозя", "Nerozya"), ("Марией", "Maria"),
+    ("Дмитрием", "Dmitry"), ("Александром", "Alexandr"), ("Викторией", "Victoria"),
+    ("Сергеем", "Сергій"), ("Сергеем", "Serhii"), ("Корчевским", "Корчевський"),
+    ("Юлией", "Julia"),
+])
+def test_case_forms_find_the_name(word, name):
+    assert _finds(word, name)
+
+
+@pytest.mark.parametrize(("word", "name"), [
+    ("Слава", "Slack"), ("Slack", "Слава"), ("Slack", "Slava"), ("Мария", "Марк"),
+    ("Мария", "Марина"), ("Марией", "Марк"), ("Марк", "Мария"), ("Оля", "Олег"),
+    ("Олей", "Олег"), ("Олегом", "Оля"), ("Анна", "Анненков"), ("Анной", "Анненкова"),
+    ("Юлия", "Юлиан"), ("Юлией", "Юлиан"), ("Иван", "Иванов"), ("Кудрявцевым", "Кудряшов"),
+])
+def test_other_names_are_not_found(word, name):
+    assert not _finds(word, name)
 
 
 def test_focus_lifts_the_persons_events_and_keeps_freshness_to_them():
@@ -55,11 +86,117 @@ def test_without_focus_ranking_is_unchanged():
     assert plain == [1, 2]
 
 
+class _Session:
+    """Сессия без базы: считает запросы и отдаёт активность людей."""
+
+    def __init__(self, activity: dict[int, int] | None = None, error: Exception | None = None):
+        self.bind = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+        self.activity, self.error, self.statements = activity or {}, error, []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def execute(self, stmt, params=None):
+        self.statements.append(str(stmt))
+        if self.error:
+            raise self.error
+        rows = list(self.activity.items())
+        return SimpleNamespace(tuples=lambda: SimpleNamespace(all=lambda: rows))
+
+
+async def _resolve(monkeypatch, question: str, people: list[PersonNamesRow],
+                   rejected: set[tuple[int, int]] = frozenset()) -> list[int]:
+    monkeypatch.setenv("OWNER_TELEGRAM_ID", "18")
+    monkeypatch.setattr(person_scope, "find_people_by_name_pattern",
+                        AsyncMock(return_value=people))
+    monkeypatch.setattr(person_scope, "rejected_pairs", AsyncMock(return_value=rejected))
+    session = _Session({p.entity_id: 10 + p.entity_id for p in people})
+    return await person_scope.resolve_people(session, question, Deadline(1000))
+
+
+def _person(eid: int, *names: str, tg: str | None = None) -> PersonNamesRow:
+    return PersonNamesRow(eid, names, telegram_ids=frozenset({f"user:{tg}"} if tg else ()))
+
+
 @pytest.mark.asyncio
-async def test_lookup_failure_gives_no_focus(monkeypatch):
-    monkeypatch.setattr(person_search, "resolve_people",
-                        AsyncMock(side_effect=OperationalError("x", {}, Exception())))
-    assert await person_search.person_pool("с Ольгой Крячко", ts_query="", q_vec=None) == []
+@pytest.mark.parametrize(("question", "people", "expected"), [
+    # один человек в нескольких сущностях: транслит, уменьшительное, лишнее слово
+    ("что писал Вадим Ветров", [_person(1, "Вадим Ветров", tg="5"), _person(2, "Vadim Vetrov")], [2, 1]),
+    ("что писал Дмитрий Ветров", [_person(1, "Дмитрий Ветров"), _person(2, "Дмитрий", "Dima Vetrov", "Дмитрий Ветров")], [2, 1]),
+    ("письма от Ветрова", [_person(1, "Ветров"), _person(2, "Вадим Ветров")], [2, 1]),
+    # разные люди на том же слове
+    ("письма от Ветрова", [_person(1, "Олег Ветров"), _person(2, "Вадим Ветров")], []),
+    ("письма от Ветрова", [_person(1, "Олег Ветров"), _person(2, "Вадим Ветров"), _person(3, "Ветров")], []),
+    # тёзки с разными Telegram
+    ("что писал Вадим Ветров", [_person(1, "Вадим Ветров", tg="5"), _person(2, "Вадим Ветров", tg="6")], []),
+    # названы двое — это не неоднозначность
+    ("что решили Вадим Ветров и Олег Снегов", [_person(1, "Вадим Ветров"), _person(2, "Олег Снегов")], [2, 1]),
+    # владелец не считается
+    ("что писал Вадим Ветров", [_person(1, "Вадим Ветров", tg="18")], []),
+])
+async def test_only_an_unambiguous_person_is_taken(monkeypatch, question, people, expected):
+    assert await _resolve(monkeypatch, question, people) == expected
+
+
+@pytest.mark.asyncio
+async def test_pair_rejected_by_the_owner_is_two_people(monkeypatch):
+    people = [_person(1, "Вадим Ветров"), _person(2, "Vadim Vetrov")]
+    assert await _resolve(monkeypatch, "что писал Вадим Ветров", people, {(1, 2)}) == []
+
+
+@pytest.mark.asyncio
+async def test_lookup_failure_gives_no_focus_and_keeps_the_question_out_of_the_log(
+        monkeypatch, caplog):
+    error = OperationalError("SELECT", {"rx": "ветров"}, RuntimeError("ветров"))
+    monkeypatch.setattr(person_search, "get_session", lambda: _Session(error=error))
+    assert await person_search.person_pool("с Вадимом Ветровым", ts_query="", q_vec=None) == []
+    assert "people lookup failed (RuntimeError)" in caplog.text
+    assert "етров" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_person_statements_run_under_the_search_budget(monkeypatch):
+    session = _Session({7: 12})
+    monkeypatch.setattr(person_search, "get_session", lambda: session)
+    monkeypatch.setattr(person_scope, "find_people_by_name_pattern",
+                        AsyncMock(return_value=[_person(7, "Вадим Ветров")]))
+    seen: list[int] = []
+    monkeypatch.setattr(person_search, "Deadline", lambda ms: seen.append(ms) or Deadline(ms))
+    monkeypatch.setattr(person_search, "fetch_person_rows", AsyncMock(return_value=[]))
+    for budget in (LIVE, DEFAULT):
+        await person_search.person_pool("с Вадимом Ветровым", ts_query="", q_vec=None, budget=budget)
+    assert seen == [LIVE.fts_timeout_ms, vectors.ANN_STATEMENT_TIMEOUT_MS]
+    first = session.statements[:3]
+    assert "statement_timeout" in first[0] and "lock_timeout" in first[1]
+    assert sum("statement_timeout" in q for q in session.statements) == 6  # перед каждым из трёх
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("question", "error"), [
+    ("о чём договор аренды виллы", None),
+    ("о чём договор с Вадимом Ветровым", OperationalError("x", {}, RuntimeError("down"))),
+    ("о чём договор с Вадимом Ветровым", ConnectionRefusedError("down")),
+])
+async def test_run_search_without_a_person_is_unchanged(monkeypatch, question, error):
+    """Человека в вопросе нет или его поиск сломан — ответ побайтно тот же, что без этой ветки."""
+    rows = [_cand(1, 1, rank=0.3), _cand(2, 200, rank=0.2), _cand(3, 5)]
+    fetch = AsyncMock(side_effect=lambda **_: Candidates(list(rows), "fts"))
+    monkeypatch.setattr(search_service, "fetch_candidates", fetch)
+    monkeypatch.setattr(search_service, "drop_frequent_terms", AsyncMock(side_effect=lambda q: q))
+    monkeypatch.setattr(search_service, "embed_query", AsyncMock(return_value=None))
+    session = _Session(error=error)
+    monkeypatch.setattr(person_search, "get_session", lambda: session)
+    query = SearchQuery(q=question, retrieve_only=True)
+    got = await search_service.run_search(query)
+    monkeypatch.setattr(search_service, "person_pool", AsyncMock(return_value=[]))
+    before = await search_service.run_search(query)
+    assert [r.event_id for r in got.results] == [r.event_id for r in before.results] == [1, 2, 3]
+    assert [round(r.score, 3) for r in got.results] == [round(r.score, 3) for r in before.results]
+    assert fetch.await_args_list[0] == fetch.await_args_list[1]
+    assert bool(session.statements) == bool(error)
 
 
 def test_person_pool_goes_first_and_becomes_the_focus():
@@ -77,40 +214,6 @@ def test_person_sql_reads_only_the_persons_events():
     assert "entity_id IN" in sql and "ORDER BY lnk.event_id DESC" in sql
     assert "ts_rank" in sql and "embedding_vec" in sql
     assert "ts_rank" not in str(person_rows_sql(with_words=False, with_vec=False))
-
-
-@pytest.mark.asyncio
-async def test_people_lookup_goes_through_the_graph_repository(monkeypatch):
-    from brain_search import person_scope
-
-    seen: list[str] = []
-
-    async def fake(pattern: str) -> list[tuple[int, str]]:
-        seen.append(pattern)
-        return [(7, "Vadim Kudryavtsev vadim")]
-
-    async def owner() -> int:
-        return 18
-
-    monkeypatch.setattr(person_scope, "find_people_by_name_pattern", fake)
-    monkeypatch.setattr(person_scope, "owner_entity_id", owner)
-
-    class _Session:
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *exc):
-            return False
-
-        async def execute(self, *_a, **_k):
-            class _R:
-                def all(self):
-                    return [(7, 12)]
-            return _R()
-
-    monkeypatch.setattr(person_scope, "get_session", lambda: _Session())
-    assert await person_scope.resolve_people("о чём договорились с Вадимом Кудрявцевым") == [7]
-    assert seen and seen[0].startswith(r"\m(")
 
 
 def test_person_sql_applies_the_main_contract_before_the_limit():
@@ -135,6 +238,7 @@ async def test_person_pool_passes_project_and_window(monkeypatch):
         return []
 
     monkeypatch.setattr(person_search, "resolve_people", AsyncMock(return_value=[7]))
+    monkeypatch.setattr(person_search, "get_session", _Session)
     monkeypatch.setattr(person_search, "fetch_person_rows", fake_rows)
     project, window = SimpleNamespace(name="itstep"), (NOW - timedelta(days=7), NOW)
     await person_search.person_pool("с Ольгой Крячко", ts_query="", q_vec=None,

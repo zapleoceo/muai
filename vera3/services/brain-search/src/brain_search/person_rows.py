@@ -32,8 +32,10 @@ ROLES = ("author", "recipient", "participant")
 
 
 def person_rows_sql(*, with_words: bool, with_vec: bool, allowed: str = "TRUE") -> Any:
-    hits = (f"UNION SELECT ids.event_id FROM ids JOIN events ON events.id = ids.event_id "
-            f"WHERE {fts_match_sql()} LIMIT {HITS}") if with_words else ""
+    # скобки обязательны: без них LIMIT относится ко всему UNION и вытесняет свежие события
+    hits = (f"UNION (SELECT ids.event_id FROM ids JOIN events ON events.id = ids.event_id "
+            f"WHERE {fts_match_sql()} ORDER BY ids.event_id DESC LIMIT {HITS})"
+            ) if with_words else ""
     rank = fts_rank_sql() if with_words else "0.0"
     sim = vec_sim_column() if with_vec else ""
     join = "LEFT JOIN event_embeddings ee ON ee.event_id = events.id" if with_vec else ""

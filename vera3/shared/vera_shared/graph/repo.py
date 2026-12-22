@@ -51,13 +51,17 @@ from vera_shared.graph.repo_memberships import (
     list_members,
     upsert_membership,
 )
-from vera_shared.graph.repo_person_lookup import find_people_by_name_pattern
+from vera_shared.graph.repo_person_lookup import (
+    PersonNamesRow,
+    find_people_by_name_pattern,
+)
 from vera_shared.graph.repo_relationships import upsert_relationship
 from vera_shared.graph.repo_snapshot import GRAPH_MAX_NODES, graph_snapshot
 
 __all__ = [
     "GRAPH_MAX_NODES",
     "Person",
+    "PersonNamesRow",
     "author_of",
     "find_entity_by_alias",
     "find_entity_by_name",

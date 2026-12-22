@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import os
-from datetime import datetime
+import time
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
+from sqlalchemy import text
 
 TEST_DB_URL = os.environ.get(
     "TEST_DATABASE_URL", "postgresql+asyncpg://vera:test@localhost:5433/vera_test")
@@ -91,3 +93,100 @@ async def test_contract_applies_before_the_pool_limit(pg_db, monkeypatch):
     monkeypatch.setattr(person_rows, "SCAN", 1)
     monkeypatch.setattr(person_rows, "RECENT", 1)
     assert await _pool(pg_db, person, project=ITSTEP, time_range=WINDOW) == {ids["allowed"]}
+
+
+async def _person(get_session, name: str, texts: list[str], *, source: str = "telegram",
+                  identifier: str | None = None) -> tuple[int, list[int]]:
+    """Человек и его события; id растут по порядку — последнее самое свежее."""
+    from vera_shared.db.models import EventRow
+    from vera_shared.db.models_links import EventEntityRow
+    from vera_shared.graph import repo
+
+    person = await repo.upsert_entity(type="person", name=name, source=source,
+                                      identifier=identifier or f"user:{name}", attributes={})
+    ids = []
+    async with get_session() as s:
+        for i, content in enumerate(texts):
+            row = EventRow(source="telegram", source_event_id=f"{name}{source}{i}",
+                           content_text=content, entity_hints=[], triage_status="done",
+                           occurred_at=IN_RANGE + timedelta(hours=i))
+            s.add(row)
+            await s.flush()
+            s.add(EventEntityRow(event_id=row.id, entity_id=person, role="author",
+                                 source_of_link="test", confidence=1.0, scope_ok=True))
+            ids.append(row.id)
+    return person, ids
+
+
+async def test_word_hits_do_not_push_out_recent_events(pg_db, monkeypatch):
+    from brain_search import person_rows
+
+    person, ids = await _person(pg_db, "Лиза Ветрова", [
+        "договор старый", "договор новый", "привет", "спасибо", "пока"])
+    monkeypatch.setattr(person_rows, "RECENT", 3)
+    monkeypatch.setattr(person_rows, "HITS", 1)
+    async with pg_db() as s:
+        rows = await person_rows.fetch_person_rows(s, [person], ts_query="договор:*", q_vec=None)
+    # все три свежих и самое новое из совпавших по слову
+    assert {r.id for r in rows} == set(ids[1:])
+    assert {r.id for r in rows if r.rank} == {ids[1]}
+
+
+async def _resolve(get_session, question: str) -> list[int]:
+    from brain_search.context.deadline import Deadline
+    from brain_search.person_scope import resolve_people
+
+    async with get_session() as s:
+        return await resolve_people(s, question, Deadline(5000))
+
+
+async def test_names_are_matched_as_whole_words_in_postgres(pg_db):
+    three = ["раз", "два", "три"]
+    slava, _ = await _person(pg_db, "Слава Ветров", three)
+    await _person(pg_db, "Slack Vetrov", three)
+    fedor, _ = await _person(pg_db, "Фёдор Соловьёв", three)
+    oleg, _ = await _person(pg_db, "Oleg Snegov", three)
+    assert await _resolve(pg_db, "что писал Слава Ветров") == [slava]
+    assert await _resolve(pg_db, "о чём договорились со Славой Ветровым") == [slava]
+    assert await _resolve(pg_db, "письма от Федора Соловьева") == [fedor]
+    assert await _resolve(pg_db, "письма от Соловьёва") == [fedor]
+    assert await _resolve(pg_db, "что решили с Олегом Снеговым") == [oleg]
+    assert await _resolve(pg_db, "письма от Ветрова") == []         # подходят двое
+    assert await _resolve(pg_db, "письма от Соловьёвских") == []
+
+
+async def test_one_person_in_two_entities_and_namesakes(pg_db):
+    from vera_shared.graph.suggestions import reject_pair
+
+    three = ["раз", "два", "три"]
+    chat, _ = await _person(pg_db, "Вадим Ветров", three, identifier="user:5")
+    mail, _ = await _person(pg_db, "Vadim Vetrov", three, source="gmail",
+                            identifier="vadim@example.com")
+    assert set(await _resolve(pg_db, "что писал Вадим Ветров")) == {chat, mail}
+    await reject_pair(chat, mail, "разные люди")
+    assert await _resolve(pg_db, "что писал Вадим Ветров") == []
+
+    await _person(pg_db, "Анна Снегова", three, identifier="user:6")
+    await _person(pg_db, "Анна Снегова", three, identifier="user:7")
+    assert await _resolve(pg_db, "что писала Анна Снегова") == []
+
+
+@pytest.mark.parametrize("fts_timeout_ms", [200, None])
+async def test_locked_table_does_not_hold_the_search(pg_db, monkeypatch, fts_timeout_ms):
+    """Потолок живого вызова и lock_timeout обычного: поиск продолжается без человека."""
+    from brain_search.budget import SearchBudget
+    from brain_search.person_search import person_pool
+    from vera_shared.db import vectors
+
+    _, ids = await _person(pg_db, "Лиза Ветрова", ["раз", "два", "три"])
+    question = "что писала Лиза Ветрова"
+    budget = SearchBudget(fts_timeout_ms=fts_timeout_ms)
+    if fts_timeout_ms is None:
+        monkeypatch.setattr(vectors, "LOCK_TIMEOUT_MS", 200)
+    found = await person_pool(question, ts_query="", q_vec=None, budget=budget)
+    assert {r.id for r in found} == set(ids)
+    async with pg_db() as holder:
+        await holder.execute(text("LOCK TABLE event_entities IN ACCESS EXCLUSIVE MODE"))
+        started = time.monotonic()
+        assert await person_pool(question, ts_query="", q_vec=None, budget=budget) == []
+        assert time.monotonic() - started < 3
