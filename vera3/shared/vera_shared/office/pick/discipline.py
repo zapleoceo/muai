@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.pick.router import PickRouter, pick_executor
+from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.room import discipline_repo as repo
 from vera_shared.room.attention import UNASSIGNED
 from vera_shared.room.discipline_mode import discipline_mode
@@ -61,7 +62,8 @@ async def _check(router: PickRouter, room: str, task_id: str, now: datetime,
                  mode: str) -> list[str]:
     async with get_session() as s:
         row = await s.get(RoomTaskRow, (room, task_id), with_for_update=True)
-        if row is None or await attestation_for(s, room, task_id):
+        if (row is None or is_self_pickup(row.project)
+                or await attestation_for(s, room, task_id)):
             return []
         label = (await attention_map(s, [row], now))[(room, task_id)]
         if (label.owner_paused or row.waiting_decision_owner or row.pending_handoff_to

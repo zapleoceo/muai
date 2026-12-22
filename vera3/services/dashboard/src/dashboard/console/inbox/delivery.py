@@ -29,6 +29,7 @@ from vera_shared.office.intake_common import office_room
 from vera_shared.office.ports.router import DEFAULT_TASK_TYPE, RouteContext
 from vera_shared.office.registry.directory import PgExecutorDirectory
 from vera_shared.office.registry.pg_project_access import PgProjectAccess
+from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.room.claim_gate import check_new_lease
 from vera_shared.room.messages import add_message
 from vera_shared.room.review_guard import under_review
@@ -500,6 +501,10 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime, *,
             accepted_ms=jobs.elapsed(origin, now),
             **proof,
         )
+        return False
+    if is_self_pickup(task.project):
+        # Executors take the card from the queue themselves. "protected" lets a rollback re-arm the ticket.
+        jobs.finish(item, "protected")
         return False
     if not await _safe(db, task):
         jobs.finish(item, "protected")

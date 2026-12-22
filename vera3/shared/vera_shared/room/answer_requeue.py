@@ -91,3 +91,11 @@ async def requeue_after_answer(s: AsyncSession, row: RoomTaskRow, qid: int) -> b
                        data={"requeue": ANSWER_REQUEUE, "qid": qid, "was": prior},
                        source_kind=SERVICE)
     return True
+
+
+async def requeue_answered(s: AsyncSession, row: RoomTaskRow) -> bool:
+    """Аренда кончилась уже после ответа владельца: карточка уходит в очередь вместе с ответом."""
+    q = RoomTaskQuestionRow
+    qid = await s.scalar(select(func.max(q.qid)).where(
+        q.room == row.room, q.task_id == row.task_id, q.status == "answered"))
+    return qid is not None and await requeue_after_answer(s, row, qid)
