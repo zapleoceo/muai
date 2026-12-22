@@ -240,8 +240,9 @@ function agentFlow(data, active, now, open, reload, saved, registry) {
   const cards = list => {
     const groups = new Map();
     for (const p of list) {
-      const g = p.account?.key && ((p.account.provider && p.account.label) || p.account.broker_account)
-        ? p.account : { ...p.account };
+      const a = p.account;
+      const shared = (a?.provider && a.label && a.key!==null) || (a?.broker_account && a.key);
+      const g = shared ? a : { ...a };
       if (!groups.has(g)) groups.set(g, []);
       groups.get(g).push(p);
     }
