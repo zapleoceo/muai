@@ -1,0 +1,220 @@
+"""The twelve short Office tools over real MCP calls: same checks, short answers."""
+from __future__ import annotations
+
+import re
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import httpx
+import pytest
+from vera_mcp import office_rules, tool_names
+from vera_mcp.room_instructions import ROOM_INSTRUCTIONS
+from vera_mcp.server import build_app
+from vera_shared.room import questions, task_progress
+
+pytestmark = pytest.mark.asyncio
+TOKENS = {"claude": "room-claude-0123456789-0123456789", "codex": "room-codex-abcdefghij-abcdefghij"}
+SHORT = {"hello", "inbox", "post", "event_get", "task_open", "task_next", "task_claim", "task_get",
+         "task_list", "task_update", "task_finish", "ask_owner"}
+CARD = {"task_id": "short-1", "title": "Card", "project": "Vera", "responsible": "editor",
+        "next_action": "Review the draft"}
+
+
+class Office:
+    def __init__(self, client):
+        self.client = client
+
+    async def rpc(self, actor, method, params):
+        response = await self.client.post("/mcp", headers={
+            "Authorization": f"Bearer {TOKENS[actor]}",
+            "Accept": "application/json, text/event-stream",
+        }, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+        assert response.status_code == 200
+        return response.json()["result"]
+
+    async def call(self, actor, tool, **arguments):
+        result = await self.rpc(actor, "tools/call", {"name": tool, "arguments": arguments})
+        assert not result.get("isError"), result
+        return result["structuredContent"]
+
+    async def refused(self, actor, tool, **arguments):
+        result = await self.rpc(actor, "tools/call", {"name": tool, "arguments": arguments})
+        assert result.get("isError"), result
+        return result["content"][0]["text"]
+
+    async def enter(self, actor, **arguments):
+        return (await self.call(actor, "hello", model="fixture-1", **arguments))["instance"]
+
+
+@pytest.fixture
+def office(monkeypatch, sqlite_db):
+    monkeypatch.setenv("MCP_TOKENS", "claude:owner-token-0123456789-0123456789")
+    monkeypatch.setenv("ROOM_TOKENS", ",".join(f"{name}:{token}" for name, token in TOKENS.items()))
+
+    @asynccontextmanager
+    async def opened():
+        app = build_app()
+        async with (app.router.lifespan_context(app),
+                    httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                      base_url="http://t") as client):
+            yield Office(client)
+    return opened
+
+
+async def test_catalog_is_short_and_old_names_point_to_the_new_ones(office):
+    async with office() as o:
+        listed = (await o.rpc("codex", "tools/list", {}))["tools"]
+    tools = {tool["name"]: tool["description"] for tool in listed}
+    assert set(tools) >= SHORT
+    for name in SHORT:
+        assert len(re.findall(r"[.!?](?:\s|$)", tools[name])) <= 2, name
+    for old, new in tool_names.NEW_NAMES.items():
+        assert new in SHORT and tools[old].endswith(f"Короткая замена: {new}.")
+    assert "Короткая замена" not in tools["room_task_handoff"]
+    assert len(ROOM_INSTRUCTIONS) < 1500
+    assert all(f"{name}:" in ROOM_INSTRUCTIONS for name in SHORT)
+
+
+async def test_the_query_for_old_names_covers_every_replaced_tool():
+    path = Path(__file__).resolve().parents[2] / "scripts" / "office_old_tool_names.sql"
+    named = re.findall(r"'(room_\w+)'", path.read_text(encoding="utf-8"))
+    assert sorted(named) == sorted(tool_names.NEW_NAMES)
+
+
+async def test_registration_is_required_and_the_refusal_is_short(office):
+    async with office() as o:
+        for tool, arguments in (("task_list", {}), ("task_next", {}), ("inbox", {}),
+                                ("task_get", {"task_id": "short-1"})):
+            refusal = await o.call("codex", tool, **arguments)
+            assert refusal["ok"] is False and refusal["next"] == "hello"
+            assert set(refusal) == {"ok", "reason", "next"}
+
+
+async def test_messages_are_short_until_asked_in_full(office):
+    async with office() as o:
+        claude, codex = await o.enter("claude", session="Laptop"), await o.enter("codex")
+        body = "word " * 100
+        sent = await o.call("claude", "post", instance=claude, body=body, to="codex", message_id="m")
+        again = await o.call("claude", "post", instance=claude, body=body, to="codex", message_id="m")
+        assert again == {**sent, "repeated": True}
+        page = await o.call("codex", "inbox", instance=codex)
+        [message] = page["messages"]
+        assert (message["id"], message["from"], message["cut"]) == (sent["id"], "Laptop", True)
+        assert len(message["text"]) == 180 and "passport" not in page
+        full = await o.call("codex", "inbox", instance=codex, message_id=sent["id"])
+        assert full["message"]["body"] == body
+        assert (await o.call("codex", "inbox", instance=codex, ack=sent["id"]))["messages"] == []
+        waited = await o.call("codex", "inbox", instance=codex, wait_seconds=1)
+        assert waited["ok"] and waited["messages"] == []
+        text = await o.refused("claude", "post", instance=claude, body="do it", to="codex",
+                               status="request")
+        assert "task_required" in text and "через task_open" in text
+
+
+async def test_a_card_goes_from_the_queue_to_done(office):
+    async with office() as o:
+        me = {"instance": await o.enter("claude", session="Laptop", computer="Acer")}
+        opened = await o.call("claude", "task_open", **me, **CARD)
+        line = "short-1 | Card | open | свободна | Review the draft"
+        assert opened == {"ok": True, "created": True, "task": line}
+        assert (await o.call("claude", "task_list", **me))["tasks"] == [line]
+        assert (await o.call("claude", "task_list", **me, queue="all"))["tasks"] == [line]
+        assert (await o.call("claude", "task_list", **me, queue="mine"))["tasks"] == []
+        taken = await o.call("claude", "task_next", **me)
+        held = {**me, "task_id": "short-1", "fencing_token": taken["task"]["fencing_token"]}
+        assert taken["task"]["next_step"] == "Review the draft" and "note" not in taken["task"]
+        assert " | Laptop | " in (await o.call("claude", "task_list", **me, queue="mine"))["tasks"][0]
+
+        plain = await o.call("claude", "task_update", **held, progress="Read it")
+        assert plain["ok"] and "remaining_hours" in plain["estimate"]
+        await o.call("claude", "task_update", **held, estimate_hours=2)
+        done = await o.call("claude", "task_update", **held, progress="Half", remaining_hours=1.5,
+                            estimate_reason="tests", next_action="Finish", extend_seconds=3600)
+        assert "estimate" not in done and done["lease_until"] > plain["lease_until"]
+        waiting = await o.call("claude", "task_update", **held, wait_seconds=600, wait_reason="CI")
+        assert waiting["waiting_until"]
+        paused = await o.call("claude", "task_update", **held, state="review", note="Look at it")
+        assert paused["ok"]
+
+        log = await task_progress.history(room="main", task_id="short-1", since_id=None, limit=50)
+        reports = [event for event in log if event["kind"] == "progress"]
+        assert [event["data"].get("estimate_hours") for event in reports] == [None, 2, 1.5]
+        assert reports[1]["text"] == "Осталось работы: 2 ч"
+        assert reports[2]["data"]["estimate_reason"] == "tests"
+
+        full = await o.call("claude", "task_get", **me, task_id="short-1", events=2)
+        assert full["task"]["next_action"] == "Finish" and full["task"]["last_progress_text"] == "Half"
+        assert [event["kind"] for event in full["events"]] == ["waiting", "review"]
+        assert "questions" not in full
+        finished = await o.call("claude", "task_finish", **held, owner_result="Готово.", note="PR 1")
+        assert finished == {"ok": True, "status": "done", "next": "task_next"}
+        empty = await o.call("claude", "task_next", **me)
+        assert empty["task"] is None and empty["next"].startswith("inbox") and empty["reason"]
+        assert (await o.call("claude", "task_list", **me))["tasks"] == []
+        assert len((await o.call("claude", "task_list", **me, status="done"))["tasks"]) == 1
+
+
+async def test_only_the_holder_writes_and_half_filled_updates_are_refused(office):
+    async with office() as o:
+        claude, codex = await o.enter("claude"), await o.enter("codex")
+        await o.call("claude", "task_open", instance=claude, **CARD)
+        taken = await o.call("claude", "task_claim", instance=claude, task_id="short-1")
+        held = {"task_id": "short-1", "fencing_token": taken["task"]["fencing_token"]}
+        assert "task_busy" in await o.refused("codex", "task_claim", instance=codex, task_id="short-1")
+        for who, handle, token in (("codex", codex, held["fencing_token"]), ("claude", claude, 99)):
+            text = await o.refused(who, "task_update", instance=handle, task_id="short-1",
+                                   fencing_token=token, progress="mine")
+            assert "stale_lease" in text
+        for arguments in ({}, {"wait_seconds": 60}, {"state": "paused"}, {"estimate_reason": "why"}):
+            await o.refused("claude", "task_update", instance=claude, **held, **arguments)
+        assert "task_not_found" in await o.refused("claude", "task_get", instance=claude, task_id="no")
+        assert "not_allowed" in await o.refused("codex", "event_get", instance=codex, event_id=1)
+        await o.refused("claude", "task_finish", instance=claude, **held, status="cancelled")
+        dropped = await o.call("claude", "task_finish", instance=claude, **held, status="cancelled",
+                               note="not needed")
+        assert dropped["status"] == "cancelled"
+
+
+async def test_a_question_to_the_owner_and_its_answer(office):
+    async with office() as o:
+        me = {"instance": await o.enter("claude")}
+        await o.call("claude", "task_open", **me, **CARD)
+        taken = await o.call("claude", "task_claim", **me, task_id="short-1")
+        held = {**me, "task_id": "short-1", "fencing_token": taken["task"]["fencing_token"]}
+        release = await o.call("claude", "ask_owner", **held, question="Можно смержить PR?")
+        assert release["question"] is None and release["reason"]
+        asked = await o.call("claude", "ask_owner", **held, question="Red or blue?")
+        qid = asked["question"]["qid"]
+        await questions.answer(room="main", task_id="short-1", qid=qid, text="Blue")
+        listed = await o.call("claude", "ask_owner", **me, task_id="short-1")
+        assert listed["questions"] == [
+            {"qid": qid, "status": "answered", "question": "Red or blue?", "answers": ["Blue"]}]
+        await o.refused("claude", "ask_owner", **me, task_id="short-1", ack_qid=qid)
+        read = await o.call("claude", "ask_owner", **held, ack_qid=qid)
+        assert read["question"]["status"] == "acked"
+
+
+async def test_a_return_keeps_the_cards_and_skips_known_rules(office):
+    async with office() as o:
+        first = await o.call("claude", "hello", model="fixture-1", session="Laptop")
+        assert first["rules"] == office_rules.TEXT and first["my_tasks"] == []
+        old = first["instance"]
+        await o.call("claude", "task_open", instance=old, **CARD)
+        await o.call("claude", "task_claim", instance=old, task_id="short-1")
+        back = await o.call("claude", "hello", model="fixture-1", session="Laptop", resume=old)
+        assert "rules" not in back and back["next"].startswith("task_claim")
+        assert back["my_tasks"][0].startswith("short-1 | ")
+        text = await o.refused("claude", "task_list", instance=old)
+        assert "stale_instance" in text and "вызови hello" in text and "room_" not in text
+        again = await o.call("claude", "task_claim", instance=back["instance"], task_id="short-1")
+        assert again["task"]["fencing_token"] > 1
+
+
+async def test_new_rules_arrive_once_with_the_next_answer(office, monkeypatch):
+    async with office() as o:
+        me = {"instance": await o.enter("claude")}
+        monkeypatch.setattr(office_rules, "VERSION", office_rules.VERSION + 1)
+        told = await o.call("claude", "task_list", **me)
+        assert told["rules"] == office_rules.TEXT and "required" not in told
+        after = await o.call("claude", "task_list", **me)
+        assert after == {"ok": True, "tasks": []}

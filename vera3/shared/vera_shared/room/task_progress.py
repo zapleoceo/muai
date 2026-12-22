@@ -20,7 +20,9 @@ MIN_CHECKPOINT_S, MAX_CHECKPOINT_S = 60, 86_400
 
 async def progress(*, room: str, task_id: str, agent: str, fencing_token: int, result: str,
                    next_checkpoint_seconds: int | None = None,
-                   instance: str | None = None) -> dict[str, Any]:
+                   instance: str | None = None,
+                   remaining_hours: float | str | None = None,
+                   estimate_reason: str | None = None) -> dict[str, Any]:
     if next_checkpoint_seconds is not None and not (
             MIN_CHECKPOINT_S <= next_checkpoint_seconds <= MAX_CHECKPOINT_S):
         raise ValueError(f"next_checkpoint_seconds must be {MIN_CHECKPOINT_S}.."
@@ -34,10 +36,12 @@ async def progress(*, room: str, task_id: str, agent: str, fencing_token: int, r
         clear_holder_wait(row)  # результат закрывает ожидание держателя, не владельца
         if next_checkpoint_seconds is not None:
             row.next_checkpoint_at = now + timedelta(seconds=next_checkpoint_seconds)
+        estimated = {key: value for key, value in (
+            ("estimate_hours", remaining_hours), ("estimate_reason", estimate_reason)) if value is not None}
         await record_event(s, room=room, task_id=task_id, kind="progress", agent=agent,
                            session=row.holder_session, account=row.holder_account,
                            fencing_token=fencing_token, text=result,
-                           data={"next_checkpoint_seconds": next_checkpoint_seconds})
+                           data={"next_checkpoint_seconds": next_checkpoint_seconds, **estimated})
         await s.refresh(row)
         return task_dict(row)
 
