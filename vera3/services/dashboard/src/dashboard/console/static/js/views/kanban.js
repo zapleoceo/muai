@@ -2,7 +2,7 @@
  * Данные — ресурс `tasks` хранилища; сигнал меняет только карточки с другой подписью
  * (docs/console-live-store.md). */
 import { h } from "../dom.js";
-import { duration, parseUtc, when } from "../format.js";
+import { duration, hoursLabel, parseUtc, when } from "../format.js";
 import { reconcile } from "../keyed.js";
 import { taskKey } from "../store.js";
 import { actorName, checkpointText, firstSentence, GROUPS, statusPill, statusText, statusTitle } from "../ui.js";
@@ -27,7 +27,11 @@ function janitorLine(item) {
 
 // Возраст в подписи — уже округлённым текстом: секунды не должны трогать карточку.
 const cardSig = item => JSON.stringify([item.title, statusText(item), item.state_label, item.project, item.area,
-  item.holder, item.responsible, item.attention_reason, checkpointText(item), item.age_s == null ? null : duration(item.age_s), item.janitor]);
+  item.holder, item.responsible, item.attention_reason, checkpointText(item), item.age_s == null ? null : duration(item.age_s), item.janitor,
+  item.remaining_hours]);
+
+const remainingText = item => item.remaining_hours != null ? `Осталось ≈ ${hoursLabel(item.remaining_hours)}`
+  : item.holder ? "без оценки" : null;
 
 function card(item, open) {
   const go = () => open("task", { room: item.room, taskId: item.task_id });
@@ -40,6 +44,7 @@ function card(item, open) {
       : item.responsible ? h("span", {}, `Отвечает ${item.responsible}`) : null,
     checkpointText(item) && !item.holder && !item.responsible ? h("span", {}, "Ответственный не назначен") : null,
     checkpointText(item) ? h("span", {}, checkpointText(item)) : null,
+    remainingText(item) && h("span", {}, remainingText(item)),
     item.age_s != null ? h("span", { class: "age" }, duration(item.age_s)) : null,
   ];
   return h("li", {}, h("div", {

@@ -66,6 +66,8 @@ class QueueItem(BaseModel):
     holder: Holder | None
     responsible: str | None = None
     next_step: str | None
+    # последняя оценка остатка работы агента; у закрытых пусто
+    remaining_hours: float | None = None
     janitor: JanitorNote | None = None
     # Оба поля заполняют только доска и её дельта; в остальных ответах они пустые.
     waits_for: WaitsFor | None = None
@@ -134,12 +136,36 @@ class HandoffOptions(BaseModel):
     recipients: list[str]
 
 
+class EstimatePoint(BaseModel):
+    at: datetime
+    agent: str | None
+    hours: float
+    previous: float | None = None
+    reason: str | None = None
+
+
+class WaitTime(BaseModel):
+    kind: str
+    seconds: int
+
+
+class EstimateView(BaseModel):
+    """Оценка собственной работы агента (docs/agent-room.md). Ожидание — отдельно."""
+    closed: bool = False
+    first_hours: float | None = None
+    remaining_seconds: int | None = None
+    ready_at: datetime | None = None
+    waits: list[WaitTime] = []
+    history: list[EstimatePoint] = []
+
+
 class TaskCard(BaseModel):
     task_number: int | None = None
     performers: list[str] = []
     work_seconds: int | None = None
     tokens: int | None = None
     estimate_hours: float | None = None
+    estimate: EstimateView = EstimateView()
     handoff: HandoffOptions | None = None
     question_close_version: int | None = None
     item: QueueItem

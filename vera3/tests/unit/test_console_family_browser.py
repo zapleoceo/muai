@@ -179,3 +179,62 @@ async def test_family_union_branches_and_gender_legend(chromium, served, width):
         assert not problems
     finally:
         await page.context.close()
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_retracted_family_rows_are_hidden_without_changing_registry(chromium, served, width):
+    marker = "Отозвано владельцем 01.01.2026"
+    source = await family.save("sources", {"title": "Синтетический источник"}, actor="fixture")
+    people = [
+        await family.save("people", {"name": f"Тестовый узел {i}"}, actor="fixture")
+        for i in range(1, 5)
+    ]
+    a, b, c, d = (row["id"] for row in people)
+    for left, right, confidence in [(a, b, "Подтверждено"), (a, c, marker), (a, d, "")]:
+        await family.save(
+            "relations",
+            {"from_id": left, "to_id": right, "kind": "parent", "confidence": confidence},
+            actor="fixture",
+        )
+
+    page, problems = await open_console(chromium, served, width)
+    try:
+        await page.evaluate("location.hash='family-tree'")
+        panel = window(page, "vera").locator(".ft-page")
+        graph = panel.get_by_role("region", name="Схема семейного дерева")
+        selected = graph.get_by_role("button", name="Тестовый узел 4", exact=True)
+        await selected.click()
+        profile = panel.locator(".ft-profile")
+        await profile.get_by_role("heading", name="Тестовый узел 4").wait_for()
+        await panel.get_by_role("button", name="Ближайшие", exact=True).click()
+        branch = panel.locator(".ft-branch")
+        await branch.get_by_text("Тестовый узел 4", exact=True).wait_for()
+        await panel.get_by_role("button", name="Всё дерево", exact=True).click()
+        await profile.get_by_role("button", name="Изменить", exact=True).click()
+        editor = page.get_by_role("dialog", name="Человек", exact=True)
+        assert await editor.get_by_label("Имя", exact=True).input_value() == "Тестовый узел 4"
+
+        revoked = {k: v for k, v in people[3].items() if k not in {"actor", "updated_at"}}
+        revoked.update(confidence=marker, source_ids=[source["id"]])
+        await family.save("people", revoked, actor="fixture")
+        await panel.get_by_label("Обновить дерево").evaluate("button => button.click()")
+        await panel.get_by_text("Людей 3 · Связей 1 · Источников 1", exact=True).wait_for()
+        assert not await selected.count()
+        assert not await branch.get_by_text("Тестовый узел 4", exact=True).count()
+        assert not await editor.count()
+        assert not await profile.get_by_role("heading", name="Тестовый узел 4").count()
+        assert await graph.locator(".ft-graph-node").count() == 3
+        assert await graph.locator(".ft-edge").count() == 1
+        await graph.get_by_role("button", name="Тестовый узел 1", exact=True).click()
+        await profile.get_by_text("Ребёнок · Тестовый узел 2", exact=True).wait_for()
+        assert not await profile.get_by_text("Ребёнок · Тестовый узел 3", exact=True).count()
+        await panel.get_by_label("Поиск по семье").fill("Тестовый узел 4")
+        await panel.get_by_text("Совпадений нет").wait_for()
+
+        registry = await family.read_tree()
+        assert len(registry["people"]) == 4
+        assert len(registry["relations"]) == 3
+        assert [row["id"] for row in registry["sources"]] == [source["id"]]
+        assert not problems
+    finally:
+        await page.context.close()
