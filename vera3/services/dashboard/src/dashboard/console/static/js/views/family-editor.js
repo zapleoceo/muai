@@ -52,7 +52,7 @@ export function editFamily(type, item, data, focus, saved) {
     }
     if (!checks.length) fields.push(sub("Добавьте документ или рассказ во вкладке «Источники», затем отметьте здесь."));
   }
-  modal(titles[type], form("Сохранить в Вере", async close => {
+  const body = modal(titles[type], form("Сохранить в Вере", async close => {
     const payload = { rev: item.rev || 0 };
     if (item.id) payload.id = item.id;
     for (const [key, el] of Object.entries(controls)) payload[key] = el.value.trim();
@@ -62,4 +62,19 @@ export function editFamily(type, item, data, focus, saved) {
     close();
     saved(type, result);
   }, ...fields));
+  const dialog = body.closest("dialog");
+  const containsEditor = state => state.nodes.some(node => node === body || node.contains(body));
+  return {
+    isOpen: () => Boolean(dialog?.open && (dialog.contains(body) || dialog.trail?.some(containsEditor))),
+    invalidate: () => {
+      if (!dialog?.open) return;
+      if (dialog.contains(body)) {
+        dialog.close();
+        dialog.trail = [];
+        dialog.replaceChildren();
+      } else if (dialog.trail) {
+        dialog.trail = dialog.trail.filter(state => !containsEditor(state));
+      }
+    }
+  };
 }
