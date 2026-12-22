@@ -43,7 +43,7 @@ async def _step(sqlite_db, now, key="work"):
 
 
 def test_directory_covers_every_named_session():
-    assert selection.PROFILES <= set(common_pool.DIRECTORY)
+    assert set(common_pool.DIRECTORY) >= selection.PROFILES
     assert delivery.PRINCIPALS == common_pool.DIRECTORY
 
 
