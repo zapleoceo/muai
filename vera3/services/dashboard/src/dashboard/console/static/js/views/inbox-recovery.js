@@ -36,8 +36,24 @@ export function recovery(root, ctx) {
               refresh();
             }
           }}, entry.can_retry ? "Повторить разбор" : "Разбор приостановлен");
+        const close = h("button", {type: "button",
+          onclick: async () => {
+            if (busy) return;
+            close.disabled = busy = true;
+            try {
+              await api.closeInboxWithoutTask(entry.event_id);
+              status.textContent = "Входящее №" + entry.event_id + " закрыто без задачи";
+              row.remove();
+            } catch (error) {
+              status.textContent = error.message;
+              close.disabled = false;
+            } finally {
+              busy = false;
+              refresh();
+            }
+          }}, "Закрыть без задачи");
         const row = h("p", {}, h("a", {href: "#event:" + entry.event_id}, "№" + entry.event_id),
-          " · " + entry.reason + " ", !entry.final && action);
+          " · " + entry.reason + " ", !entry.final && action, entry.can_close && close);
         list.append(row);
       }
       if (cursor) list.append(h("button", {type: "button", onclick: () => {

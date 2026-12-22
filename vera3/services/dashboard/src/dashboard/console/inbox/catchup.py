@@ -100,6 +100,7 @@ async def loop() -> None:
     first = True
     cursor = ""
     pending = 0
+    closing = 0
     while True:
         try:
             if _since(await st.find("inbox", "config")):
@@ -111,6 +112,11 @@ async def loop() -> None:
                 pending = await continuity.restore_pending(pending)
         except Exception as exc:
             log.warning("pending inbox recovery unavailable: %s", type(exc).__name__)
+        try:
+            if _since(await st.find("inbox", "config")):
+                closing = await continuity.close_clear_answers(closing)
+        except Exception as exc:
+            log.warning("answered inbox closing unavailable: %s", type(exc).__name__)
         try:
             count = await recover_missing_jobs()
             if first or count:
