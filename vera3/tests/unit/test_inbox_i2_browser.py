@@ -291,11 +291,9 @@ async def test_i2_find_open_number_source_and_project(served, chromium, width):
                                 "url": served}])
     request_seen = []
     incoming = {
-        **row("office:main:vera-inbox-627542", "assign", False),
-        "source": "office", "event_number": "627542", "project": "veranda",
+        **row("627542", "needs_owner", True),
+        "source": "telegram", "event_number": "627542", "project": "veranda",
         "origin": {"channel": "telegram", "party": "Alex · Cafe", "url": "https://t.me/PublicExample/17"},
-        "task": {"task_id": "vera-inbox-627542", "room": "main", "group": "unclaimed", "state": "unassigned",
-                 "state_label": "Никто не взял", "next": "Найти контакты"},
     }
 
     async def inbox(route):
@@ -305,7 +303,7 @@ async def test_i2_find_open_number_source_and_project(served, chromium, width):
             "sources": [{"id": "telegram", "title": "Telegram"}], "projects": ["veranda", "other"], "next": None,
             "items": [incoming], "owners": {},
             "counts": {"pending": 0, "action": 0, "memory": 0, "noise": 0, "work": 0,
-                       "open": 1, "unclaimed": 1, "working": 0, "waiting": 0, "stuck": 0},
+                       "open": 1, "unclaimed": 1, "working": 0, "waiting": 0, "stuck": 0, "undecided": 1},
             "sla": SLA, "automation": {"enabled": True, "detail": ""},
         })
 
@@ -319,14 +317,13 @@ async def test_i2_find_open_number_source_and_project(served, chromium, width):
     await expect(card.get_by_text("№627542")).to_be_visible()
     async with page.expect_response(lambda r: parse_qs(urlsplit(r.url).query).get("q") == ["№627542"]):
         await view.get_by_role("searchbox").fill("№627542")
-    assert request_seen[-1]["decision"] == ["open"]
+    assert request_seen[-1]["decision"] == ["undecided"]
+    await expect(view.get_by_role("button", name="Ждут решения · 1", exact=True)).to_have_attribute("aria-pressed", "true")
     await view.get_by_role("button", name="Фильтры", exact=True).click()
     async with page.expect_response(lambda r: "oldest=1" in r.url):
         await view.get_by_label("Сортировка по дате").select_option("1")
     async with page.expect_response(lambda r: "project=veranda" in r.url):
         await view.get_by_label("Проект").select_option("veranda")
-    async with page.expect_response(lambda r: "decision=unclaimed" in r.url):
-        await view.get_by_role("button", name=re.compile("Без исполнителя")).click()
     await card.locator("summary").click()
     await expect(card.get_by_text("Источник: Telegram · Alex · Cafe")).to_be_visible()
     await expect(card.get_by_role("link", name="Открыть переписку")).to_have_attribute("href", "https://t.me/PublicExample/17")

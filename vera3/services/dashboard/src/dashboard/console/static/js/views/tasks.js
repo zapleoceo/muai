@@ -3,20 +3,32 @@
 import { api } from "../api.js";
 import { h } from "../dom.js";
 import { whenFree } from "../keyed.js";
+import { patchChildren } from "../patch.js";
 import { daySla, groupTasks, store, taskKey } from "../store.js";
+import { agentName } from "../ui.js";
 import { kanbanBoard } from "./kanban.js";
 import { projectFilter } from "./project-filter.js";
+
+/** Кто ведёт карточку: сессия исполнителя, иначе ответственный. Аренда Веры без сессии — это доставка. */
+function executorOf({ holder, responsible }) {
+  const held = holder && (holder.agent !== "vera" || holder.session) ? holder.session || holder.agent : "";
+  return held || responsible || "-";
+}
 
 export function tasksView(root, ctx) {
   const board = kanbanBoard({ firstColumn: ctx.params?.group ?? null, open: ctx.open, loadCompleted });
   const scope = projectFilter(reset);
-  const clearScope = () => { scope.reset(); reset(); };
+  // Архив «Готово» по исполнителю не делится: выбор действует на открытые карточки.
+  const executor = h("select", {class:"kexecutor", "aria-label":"Исполнитель", onchange:() => draw(store.get("tasks"))},
+    h("option", {value:""}, "Все исполнители"));
+  const filtered = () => scope.active() || Boolean(executor.value);
+  const clearScope = () => { scope.reset(); executor.value = ""; reset(); };
   const clear = h("button", {type:"button", class:"plain", hidden:true, onclick:clearScope}, "Сбросить");
   const hintText = h("span");
   const hintReset = h("button", {type:"button", class:"plain", onclick:clearScope}, "Сбросить фильтры");
   const hint = h("p", {class:"kfilter-hint muted", hidden:true}, hintText, " ", hintReset);
   const bar = board.root.querySelector(".kbar");
-  bar.prepend(h("div", {class:"kfilters"}, scope.area, scope.project, clear));
+  bar.prepend(h("div", {class:"kfilters"}, scope.area, scope.project, executor, clear));
   bar.after(hint);
   const completed = new Map();
   let generation = 0, filteredCount = null, observedCount = null;
@@ -48,6 +60,18 @@ export function tasksView(root, ctx) {
     draw(store.get("tasks"));
   }
 
+  function drawExecutors(items) {
+    const totals = new Map();
+    for (const item of items) totals.set(executorOf(item), (totals.get(executorOf(item)) || 0) + 1);
+    const selected = executor.value;
+    if (selected && !totals.has(selected)) totals.set(selected, 0);
+    const name = id => id === "-" ? "Не назначен" : agentName(id);
+    patchChildren(executor, [h("option", {value:""}, "Все исполнители · " + items.length),
+      ...[...totals].sort((a, b) => b[1] - a[1]).map(([id, count]) =>
+        h("option", {value:id}, name(id) + " · " + count))]);
+    if (executor.value !== selected) executor.value = selected;
+  }
+
   function draw(state) {
     if (state.error && !state.ready) {
       root.querySelector(":scope > .load-error")?.remove();
@@ -75,7 +99,9 @@ export function tasksView(root, ctx) {
       }
     }
     const active = [...state.items.values()];
-    const shownItems = active.filter(scope.matches);
+    const inScope = active.filter(scope.matches);
+    drawExecutors(inScope);
+    const shownItems = inScope.filter(item => !executor.value || executorOf(item) === executor.value);
     if (shownItems.length) {
       hint.hidden = true;
     } else {
@@ -84,7 +110,7 @@ export function tasksView(root, ctx) {
       if (hintText.textContent !== text) hintText.textContent = text;
       hintReset.hidden = !active.length;
     }
-    clear.hidden = !scope.active() || (!hint.hidden && !hintReset.hidden);
+    clear.hidden = !filtered() || (!hint.hidden && !hintReset.hidden);
     const groups = groupTasks(shownItems);
     groups.done = [...completed.values()];
     const canLoad = count > 0 && (!loaded || next !== null || (count !== requestedCount && count > completed.size));
