@@ -27,6 +27,8 @@ from dashboard.console.inbox.policy import (
 from dashboard.console.prompt_feedback import note_edit
 from dashboard.console.studio_team import state as st
 
+SETTLE_PAGE = 50
+
 
 def _eligible(row: Row, chats: set[str]) -> bool:
     return visible(row) and not work(row, chats) and not linked_history(row)
@@ -210,22 +212,30 @@ async def retry_one(event_id: int, *, tail: bool = False) -> Row:
     return {"queued": True}
 
 
-async def settle_skipped() -> None:
-    """Finish provisional receipts that no queue will revisit. No model call, no history replay."""
+async def settle_skipped(before: str = "") -> str:
+    """Finish provisional receipts that no queue will revisit. No model call, no history replay.
+
+    Returns the cursor of the next page, empty after the last one: rows that must stay pending
+    may fill a page and must not hide older ones."""
     r, j = aliased(Item), aliased(Item)
     query = (select(j.id).join(r, (r.kind == repo.RECEIPT) & (r.id == j.id))
              .where(j.kind == jobs.INPUT, j.body["due"].as_string().is_(None),
                     j.body["state"].as_string().in_(("specialist", "fallback", "excluded")),
                     r.body["decision"].as_string() == "pending", r.body["task_id"].as_string().is_(None))
-             .order_by(j.id.desc()).limit(50))
+             .order_by(j.id.desc()).limit(SETTLE_PAGE + 1))
+    if before:
+        query = query.where(j.id < before)
     async with st._use() as db:
-        ids = [int(key) for key in await db.scalars(query) if key.isdigit()]
-    if not ids:
-        return
-    chats = await repo.work_chats()
-    for row in await repo.events(ids=ids):
-        if outcome := skip_outcome(row, chats):
-            await jobs.settle(row["id"], outcome)
+        keys = list(await db.scalars(query))
+    page = keys[:SETTLE_PAGE]
+    ids = [int(key) for key in page if key.isdigit()]
+    if ids:
+        chats = await repo.work_chats()
+        rows = {row["id"]: row for row in await repo.events(ids=ids)}
+        for ident in ids:
+            if outcome := skip_outcome(rows.get(ident), chats):
+                await jobs.settle(ident, outcome)
+    return page[-1] if len(keys) > SETTLE_PAGE else ""
 
 
 async def recover_one() -> bool:
@@ -247,9 +257,9 @@ async def recover_one() -> bool:
     async with st.atomic():
         if marker != await st.find("inbox", "recovery"):
             return False
-        await st.put("inbox", "recovery", {**marker, "before": cursor,
-                     "next": jobs.stamp(now + timedelta(seconds=60 if cursor else 600))})
-        await settle_skipped()
+        settled = await settle_skipped(marker.get("settle_before", ""))
+        await st.put("inbox", "recovery", {**marker, "before": cursor, "settle_before": settled,
+                     "next": jobs.stamp(now + timedelta(seconds=60 if cursor or settled else 600))})
         if candidate:
             try:
                 await retry_one(cursor, tail=True)

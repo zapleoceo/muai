@@ -103,6 +103,25 @@ async def test_recovery_settles_orphans_without_a_due(sqlite_db, state):
     assert (await st.find(repo.RECEIPT, "2"))["decision"] == "pending"
 
 
+async def test_settling_reaches_old_orphans_behind_full_pages(sqlite_db, monkeypatch):
+    """Hidden rows get an outcome too; rows that must stay pending do not hide older ones."""
+    await configure()
+    monkeypatch.setattr(recovery, "SETTLE_PAGE", 2)
+    await st.put("inbox", "recovery", {"since": jobs.stamp(utc_naive_now())})
+    await add(sqlite_db, event(100, source="slack"), event(101, status="hidden"),
+              event(102), event(103), event(104))
+    for ident in range(100, 105):
+        await st.put(repo.RECEIPT, str(ident), {"decision": "pending"})
+        await st.put(jobs.INPUT, str(ident), {"state": "excluded"})
+    for _ in range(3):
+        await recovery.recover_one()
+        marker = await st.find("inbox", "recovery")
+        await st.put("inbox", "recovery", {**marker, "next": ""})
+    decided = {n: (await st.find(repo.RECEIPT, str(n)))["decision"] for n in range(100, 105)}
+    assert decided == {100: "work", 101: "memory", 102: "pending", 103: "pending", 104: "pending"}
+    assert marker["settle_before"] == ""
+
+
 async def test_historical_payment_retry_is_not_delegated_to_a_handler_that_cannot_see_it(sqlite_db, monkeypatch):
     await configure()
     now = utc_naive_now()
