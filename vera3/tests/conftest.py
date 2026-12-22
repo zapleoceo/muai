@@ -10,7 +10,6 @@ import os
 import pytest
 from ci_shard import assign, file_weights, load_timings, parse_shard
 
-
 # Прежние тесты разбора проверяют путь отката (docs/server-dispatcher.md). Тесты единого разбора
 # включают INBOX_TRIAGE=one сами: test_inbox_one_triage.py и test_inbox_one_triage_pg.py.
 os.environ.setdefault("INBOX_TRIAGE", "legacy")
