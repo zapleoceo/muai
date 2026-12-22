@@ -7,7 +7,8 @@ from datetime import datetime, timedelta
 import pytest
 from console_kit import client, console_app
 from dashboard.console import office_telemetry
-from dashboard.console.office_telemetry_repo import record_queue_sample
+from dashboard.console.office_telemetry_repo import _period_metrics, record_queue_sample
+from dashboard.console.office_telemetry_timing import at_iso
 from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
@@ -18,7 +19,6 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 
 PATH = "/console/api/office/telemetry"
 NOW = datetime(2026, 12, 23, 12, 0)
-pytestmark = pytest.mark.asyncio
 
 
 async def seed_telemetry(monkeypatch) -> None:
@@ -178,6 +178,7 @@ async def seed_telemetry(monkeypatch) -> None:
         await record_queue_sample(db, "main", NOW - timedelta(minutes=6))
 
 
+@pytest.mark.asyncio
 async def test_office_telemetry_only_observed_values(sqlite_db, monkeypatch):
     await seed_telemetry(monkeypatch)
     app = console_app()
@@ -207,6 +208,13 @@ async def test_office_telemetry_only_observed_values(sqlite_db, monkeypatch):
         ]
         assert [row["at"][11:16] for row in data["observations"]] == ["11:39", "11:54"]
         assert {(row["inbox"], row["tasks"]) for row in data["observations"]} == {(1, 5)}
+        metrics = data["period_metrics"]
+        assert metrics["coverage"] == "partial"
+        assert metrics["gaps"] == 1
+        assert metrics["first"] == data["observations"][0]["at"]
+        assert metrics["last"] == data["observations"][-1]["at"]
+        assert metrics["inbox"] == {"delta": 0, "arrived": 5}
+        assert metrics["tasks"] == {"delta": 0, "created": 7, "done": 1, "cancelled": 1}
         assert (
             "raw-" not in reply.text
             and "STP-1234" not in reply.text
@@ -238,3 +246,16 @@ async def test_office_telemetry_only_observed_values(sqlite_db, monkeypatch):
             )
         )
         assert len(ids) == 2
+
+def test_delta_requires_two_actual_samples_and_preserves_sign():
+    start = NOW - timedelta(hours=1)
+    rows = [
+        {"at": at_iso(start + timedelta(minutes=20)), "inbox": 2, "tasks": 9},
+        {"at": at_iso(NOW - timedelta(minutes=15)), "inbox": 7, "tasks": 5},
+    ]
+    for count, coverage in [(0, "none"), (1, "single"), (2, "partial")]:
+        metrics = _period_metrics(rows[:count], [], [], start, NOW, False)
+        assert metrics["coverage"] == coverage
+        assert metrics["inbox"]["delta"] == (5 if count == 2 else None)
+        assert metrics["tasks"]["delta"] == (-4 if count == 2 else None)
+    assert _period_metrics(rows, [], [], start, NOW, True)["flow_limited"] is True

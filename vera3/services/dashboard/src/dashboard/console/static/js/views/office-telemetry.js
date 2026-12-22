@@ -15,19 +15,39 @@ function stats(group, rows) {
     h("dt", {}, label), h("dd", {"data-state":id}, count(group[id])))));
 }
 
-function pane(title, group, keys, chart) {
+function periodMetrics(m, type) {
+  const row = m[type];
+  const delta = row.delta === null ? "—" : row.delta > 0 ? "+" + count(row.delta)
+    : row.delta < 0 ? "−" + count(-row.delta) : "0";
+  const cover = m.coverage === "none" ? "Нет сохранённых замеров"
+    : m.coverage === "single" ? "Один замер: " + local.format(new Date(m.first))
+    : (m.coverage === "partial" ? "Неполное покрытие · " : "Замеры · ")
+      + local.format(new Date(m.first)) + " — " + local.format(new Date(m.last))
+      + (m.gaps ? " · пропусков: " + count(m.gaps) : "");
+  const flow = n => (m.flow_limited ? "≥" : "") + count(n);
+  const metrics = type === "inbox"
+    ? [["Поступило", flow(row.arrived)], ["Закрыто", "—"]]
+    : [["Создано", flow(row.created)], ["Завершено", flow(row.done)], ["Отменено", flow(row.cancelled)]];
+  return box("od-period-summary", h("h3", {}, "Изменение очереди"),
+    h("strong", {"data-period-delta":type, class:"od-period-delta"}, delta),
+    sub(cover), h("dl", {class:"od-states"}, ...metrics.map(([label, value])=>box("od-stat-row",
+        h("dt", {}, label), h("dd", {}, value)))),
+    type === "inbox" ? sub("Для закрытий входящих нет отдельной отметки в журнале.") : null);
+}
+
+function pane(title, group, keys, chart, period) {
   return h("section", {class:"od-card od-flow"}, box("od-chart-main", h("h2", {}, title), chart),
     h("aside", {class:"od-side","aria-label":title+" сейчас"}, sub("Состояние сейчас"),
       h("strong", {class:"od-big","data-total":title}, count(group.total)),
-      stats(group.states,keys)));
+      stats(group.states,keys), period));
 }
 
-function priorityPane(group) {
+function priorityPane(group, period) {
   return box("od-side", sub("Состояние сейчас"),
     h("strong", {class:"od-big","data-total":"Задачи"}, count(group.total)),
     stats(group.states,TASKS), h("h3", {}, "Приоритеты отдельно от статусов"),
     stats(group.priorities, PRIORITIES.map(([id,label])=>[id,id+" · "+label])),
-    group.priorities.unknown ? sub("Неизвестный приоритет · "+count(group.priorities.unknown)) : null);
+    group.priorities.unknown ? sub("Неизвестный приоритет · "+count(group.priorities.unknown)) : null, period);
 }
 
 function questions(rows) {
@@ -64,9 +84,9 @@ export function telemetryView(root) {
       if (mine !== run) return;
       stamp.textContent = "Замер " + local.format(new Date(d.now)) + " · " + local.resolvedOptions().timeZone;
       body.replaceChildren(
-        pane("Входящие", d.current.inbox, INBOX, volumeChart(d,"inbox")),
+        pane("Входящие", d.current.inbox, INBOX, volumeChart(d,"inbox"), periodMetrics(d.period_metrics,"inbox")),
         h("section", {class:"od-card od-flow"}, box("od-chart-main", h("h2", {}, "Задачи"), volumeChart(d,"tasks")),
-          priorityPane(d.current.tasks)),
+          priorityPane(d.current.tasks, periodMetrics(d.period_metrics,"tasks"))),
         d.flow_truncated ? h("p", {class:"od-notice",role:"status"}, "Не весь поток поместился в выборку. Выберите меньший период.") : null,
         h("section", {class:"od-card od-gantt-card"}, box("od-section-title", h("h2", {}, "Гант исполнителей"),
           h("span", {class:"od-tag"}, "Только подтверждённая аренда")),

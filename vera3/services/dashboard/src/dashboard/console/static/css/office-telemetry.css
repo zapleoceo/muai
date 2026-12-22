@@ -70,3 +70,7 @@
   .od-axis { font-size:16px; }
   .od-gantt-ticks > small:nth-child(even) { display:none; }
 }
+
+.od-period-summary { border-top: 1px solid var(--border, #314152); margin-top: .95rem; padding-top: .6rem; }
+.od-period-summary h3 { margin: .2rem 0; }
+.od-period-delta { color: var(--s1, #85c9ff); font-size: 1.55rem; font-variant-numeric: tabular-nums; }

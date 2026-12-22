@@ -444,6 +444,37 @@ async def _leases(
     return {"spans": spans, "gaps": gaps, "truncated": False}
 
 
+def _period_metrics(
+    history: list[dict[str, Any]], inbox: list[dict[str, Any]],
+    task_flow: list[dict[str, Any]], start: datetime, now: datetime, limited: bool,
+) -> dict[str, Any]:
+    first, last = (history[0], history[-1]) if history else (None, None)
+    step = timedelta(seconds=SAMPLE_SECONDS * 1.5)
+    stamps = [datetime.fromisoformat(row["at"]).replace(tzinfo=None) for row in history]
+    gaps = sum(b - a > step for a, b in zip(stamps, stamps[1:], strict=False))
+    coverage = "none"
+    if len(stamps) == 1:
+        coverage = "single"
+    elif stamps:
+        coverage = ("continuous" if not gaps and stamps[0] - start <= step
+                    and now - stamps[-1] <= step else "partial")
+    tasks = Counter()
+    for row in task_flow:
+        tasks.update(row["counts"])
+    return {
+        "first": first["at"] if first else None, "last": last["at"] if last else None,
+        "gaps": gaps, "coverage": coverage, "flow_limited": limited,
+        "inbox": {
+            "delta": last["inbox"] - first["inbox"] if len(history) >= 2 else None,
+            "arrived": sum(sum(row["counts"].values()) for row in inbox),
+        },
+        "tasks": {
+            "delta": last["tasks"] - first["tasks"] if len(history) >= 2 else None,
+            "created": tasks["created"], "done": tasks["done"], "cancelled": tasks["cancelled"],
+        },
+    }
+
+
 async def office_telemetry_data(
     db: AsyncSession, room: str, start: datetime, now: datetime, hours: int
 ) -> dict[str, Any]:
@@ -459,6 +490,7 @@ async def office_telemetry_data(
         "sample_seconds": SAMPLE_SECONDS,
         "current": current,
         "observations": history,
+        "period_metrics": _period_metrics(history, inbox, task_flow, start, now, flow_limited),
         "inbox_flow": inbox,
         "task_flow": task_flow,
         "flow_truncated": flow_limited,

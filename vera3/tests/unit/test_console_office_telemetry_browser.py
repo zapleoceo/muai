@@ -17,6 +17,9 @@ async def test_office_telemetry_route(chromium, served, monkeypatch, width):
         await panel.get_by_role("heading", name="Дашборд Офиса").wait_for()
         await panel.get_by_role("heading", name="Гант исполнителей").wait_for()
         assert await panel.locator(".od-volume-svg").count() == 2
+        assert await panel.locator('[data-period-delta="inbox"]').text_content() == "0"
+        assert await panel.locator('[data-period-delta="tasks"]').text_content() == "0"
+        assert await panel.get_by_text("Неполное покрытие", exact=False).count() == 2
         assert (
             await panel.locator(".od-queue-line").count() == 0
         )  # the two snapshots are separated by a gap
