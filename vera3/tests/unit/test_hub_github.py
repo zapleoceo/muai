@@ -1,10 +1,10 @@
-"""Коннектор GitHub `vera/github` в хабе: чтение, запись, создание и удаление по «да» владельца.
+"""Коннектор GitHub `vera/github` в хабе: токен, ошибки, удаление по «да» владельца, путь через хаб.
 
-Карточка vera-hub-github-full-20261223: Duet и DOT через хаб читают diff PR muai, создают
-приватный репозиторий и удаляют его только после отдельного согласия владельца на этот репозиторий.
+Инструменты по темам — `test_hub_github_tools.py`, записи и слияние — `test_hub_github_writes.py`.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import os
@@ -14,24 +14,38 @@ from typing import Any
 
 import httpx
 import pytest
+from hub_github_support import (
+    EMAIL,
+    MUAI,
+    REPO,
+    SHA,
+    TOKEN,
+    FakeGithub,
+    call,
+    connector,
+    refused,
+)
 from hub_support import HUB_KEY, row
-from vera_hub import upstreams
+from vera_hub import github_mcp, upstreams
 from vera_hub.app import MCP_PATH, build_app
 from vera_hub.auth import AgentAuth
 from vera_hub.calls import drain_calls
-from vera_hub.github_mcp import DELETE_FLAG, TOKEN_ENV, GithubConnector, main
-from vera_hub.github_tools import DIFF, READ_TOOLS, WRITE_TOOLS
+from vera_hub.github_mcp import (
+    DELETE_FLAG,
+    TOKEN_ENV,
+    GithubConnector,
+    encode_line,
+    main,
+)
+from vera_hub.github_pr_tools import DIFF
+from vera_hub.github_tools import READ_TOOLS, WRITE_TOOLS
 from vera_hub.upstream_stdio import StdioUpstream
 from vera_hub.upstreams import Registry
 from vera_shared.db.models_hub import HubAgentRow
 from vera_shared.hub.secrets import seal
 
-TOKEN = "github_pat_" + "A1b2C3d4" * 8
-EMAIL = "owner@example.com"
-SHA = "a" * 40
 SRC = Path(__file__).resolve().parents[2] / "services" / "mcp-hub" / "src"
-REPO = "/repos/zapleoceo/muai"
-
+PROBE = "/repos/zapleoceo/vera-hub-probe"
 PR = {"number": 7, "title": "Hub: GitHub", "state": "open", "draft": False, "mergeable": True,
       "user": {"login": "duet", "email": EMAIL}, "head": {"ref": "feat/x", "sha": SHA,
       "repo": {"url": "https://api.github.com/x"}}, "base": {"ref": "master"},
@@ -43,52 +57,21 @@ FILE = {"type": "file", "name": "README.md", "path": "vera3/README.md", "size": 
         "download_url": "https://raw.githubusercontent.com/zapleoceo/muai/x?token=LEAK"}
 COMMIT = {"sha": SHA, "commit": {"message": "fix", "author": {"name": "D", "email": EMAIL,
                                                                "date": "2026-12-22T00:00:00Z"}}}
-NEW_REPO = {"name": "vera-hub-probe", "full_name": "zapleoceo/vera-hub-probe", "private": True,
-            "default_branch": "main", "owner": {"login": "zapleoceo", "email": EMAIL}}
 
 
-class FakeGithub:
-    def __init__(self, status: int = 200, body: Any = None,
-                 headers: dict[str, str] | None = None) -> None:
-        self.status, self.body, self.headers = status, body, headers or {}
-        self.requests: list[httpx.Request] = []
-
-    def __call__(self, request: httpx.Request) -> httpx.Response:
-        self.requests.append(request)
-        if self.status != 200 or self.body is not None:
-            return httpx.Response(self.status, json=self.body, headers=self.headers)
-        key = (request.method, request.url.path)
-        if key == ("GET", f"{REPO}/pulls/7"):
-            if request.headers["accept"] == DIFF:
-                return httpx.Response(200, text=DIFF_TEXT)
-            return httpx.Response(200, json=PR)
-        if key == ("GET", f"{REPO}/contents/vera3/README.md"):
-            return httpx.Response(200, json=FILE)
-        if key == ("GET", f"{REPO}/commits"):
-            return httpx.Response(200, json=[COMMIT])
-        if key == ("POST", "/orgs/zapleoceo/repos"):
-            return httpx.Response(201, json=NEW_REPO)
-        if key == ("DELETE", "/repos/zapleoceo/vera-hub-probe"):
-            return httpx.Response(204)
-        if key == ("PUT", f"{REPO}/pulls/7/merge"):
-            return httpx.Response(200, json={"merged": True, "sha": SHA, "message": "merged"})
-        return httpx.Response(404, json={"message": "Not Found"})
+def _pr(request: httpx.Request) -> httpx.Response:
+    if request.headers["accept"] == DIFF:
+        return httpx.Response(200, text=DIFF_TEXT)
+    return httpx.Response(200, json=PR)
 
 
-def connector(fake: FakeGithub, deletable: tuple[str, ...] = ()) -> GithubConnector:
-    return GithubConnector(TOKEN, deletable=deletable, transport=httpx.MockTransport(fake))
-
-
-async def call(conn: GithubConnector, name: str, args: dict[str, Any] | None = None) -> dict:
-    reply = await conn.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                               "params": {"name": name, "arguments": args or {}}})
-    assert reply is not None
-    return reply["result"]
+READS = {("GET", f"{REPO}/pulls/7"): _pr, ("GET", f"{REPO}/contents/vera3/README.md"): FILE,
+         ("GET", f"{REPO}/commits"): [COMMIT], ("GET", "/user/repos"): [MUAI]}
 
 
 @pytest.mark.asyncio
 async def test_reads_pr_diff_and_files_without_leaks():
-    fake = FakeGithub()
+    fake = FakeGithub(READS)
     conn = connector(fake)
     diff = await call(conn, "pr_diff", {"repo": "muai", "number": 7})
     pr = await call(conn, "pr_get", {"repo": "zapleoceo/muai", "number": 7})
@@ -112,43 +95,10 @@ async def test_reads_pr_diff_and_files_without_leaks():
 
 
 @pytest.mark.asyncio
-async def test_create_private_repo_and_merge_checked_head():
-    fake = FakeGithub()
-    conn = connector(fake)
-    created = await call(conn, "repo_create", {"name": "vera-hub-probe"})
-    assert created["structuredContent"]["full_name"] == "zapleoceo/vera-hub-probe"
-    assert json.loads(fake.requests[-1].content) == {"name": "vera-hub-probe", "private": True,
-                                                    "auto_init": True}
-    assert (await call(conn, "pr_merge", {"repo": "muai", "number": 7}))["isError"]  # sha обязателен
-    merged = await call(conn, "pr_merge", {"repo": "muai", "number": 7, "sha": SHA})
-    assert merged["structuredContent"]["merged"] is True
-    assert json.loads(fake.requests[-1].content) == {"merge_method": "squash", "sha": SHA}
-
-
-@pytest.mark.asyncio
-async def test_write_bodies_are_built_from_checked_arguments():
-    fake = FakeGithub()
-    conn = connector(fake)
-    await call(conn, "file_put", {"repo": "muai", "path": "docs/a b.md", "branch": "feat/x",
-                                  "message": "m", "content": "привет"})
-    put = fake.requests[-1]
-    assert put.method == "PUT" and put.url.raw_path.decode().endswith("/contents/docs/a%20b.md")
-    body = json.loads(put.content)
-    assert base64.b64decode(body["content"]).decode() == "привет" and "sha" not in body
-    await call(conn, "branch_create", {"repo": "muai", "branch": "feat/y", "from_sha": SHA})
-    assert json.loads(fake.requests[-1].content) == {"ref": "refs/heads/feat/y", "sha": SHA}
-    await call(conn, "pr_review", {"repo": "muai", "number": 7, "event": "APPROVE"})
-    assert json.loads(fake.requests[-1].content) == {"event": "APPROVE"}
-    assert (await call(conn, "pr_review", {"repo": "muai", "number": 7,
-                                           "event": "REQUEST_CHANGES"}))["isError"]
-
-
-@pytest.mark.asyncio
 async def test_delete_needs_owner_flag_for_that_repo_and_exact_confirm():
-    fake = FakeGithub()
+    fake = FakeGithub({("DELETE", PROBE): (204, None)})
     args = {"repo": "vera-hub-probe", "confirm": "zapleoceo/vera-hub-probe"}
-    refused = await call(connector(fake), "repo_delete", args)
-    assert refused["isError"] and DELETE_FLAG in refused["content"][0]["text"]
+    assert f"{DELETE_FLAG}=vera-hub-probe" in await refused(fake, "repo_delete", args)
     other = await call(connector(fake, ("other-repo",)), "repo_delete", args)
     assert other["isError"]
     approved = connector(fake, ("vera-hub-probe",))
@@ -156,10 +106,19 @@ async def test_delete_needs_owner_flag_for_that_repo_and_exact_confirm():
     assert wrong["isError"] and fake.requests == []
     done = await call(approved, "repo_delete", args)
     assert done["structuredContent"] == {"deleted": "zapleoceo/vera-hub-probe"}
-    assert [(r.method, r.url.path) for r in fake.requests] == [
-        ("DELETE", "/repos/zapleoceo/vera-hub-probe")]
+    assert fake.sent() == [("DELETE", PROBE)]
     again = await call(approved, "repo_delete", args)  # одно «да» — одно удаление
     assert again["isError"] and len(fake.requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_failed_delete_keeps_the_owner_yes():
+    fake = FakeGithub({("DELETE", PROBE): (403, {"message": "no"})})
+    conn = connector(fake, ("vera-hub-probe",))
+    args = {"repo": "vera-hub-probe", "confirm": "zapleoceo/vera-hub-probe"}
+    assert "Administration: write" in (await call(conn, "repo_delete", args))["content"][0]["text"]
+    fake.routes[("DELETE", PROBE)] = (204, None)
+    assert not (await call(conn, "repo_delete", args))["isError"]
 
 
 @pytest.mark.asyncio
@@ -167,50 +126,100 @@ async def test_delete_needs_owner_flag_for_that_repo_and_exact_confirm():
     ("repo_get", {"repo": "../x"}), ("repo_get", {"repo": "other/x"}), ("repo_get", {}),
     ("file_read", {"repo": "muai", "path": "../etc/passwd"}),
     ("file_read", {"repo": "muai", "path": "a//b"}), ("file_read", {"repo": "muai", "path": "/a"}),
+    ("file_read", {"repo": "muai", "path": "a", "offset": -1}),
     ("tree_list", {"repo": "muai", "ref": "-x"}), ("tree_list", {"repo": "muai", "ref": "a..b"}),
     ("pr_get", {"repo": "muai", "number": 0}), ("pr_get", {"repo": "muai", "number": True}),
     ("pr_list", {"repo": "muai", "state": "merged"}), ("repo_get", {"repo": "muai", "x": 1}),
+    ("pr_edit", {"repo": "muai", "number": 1}), ("issue_edit", {"repo": "muai", "number": 1}),
+    ("issue_edit", {"repo": "muai", "number": 1, "state_reason": "completed"}),
+    ("issue_create", {"repo": "muai", "title": "t", "labels": ["a,b"]}),
     ("repo_create", {"name": "x.git"}), ("repo_create", {"name": "p", "private": "no"}),
     ("branch_create", {"repo": "muai", "branch": "b", "from_sha": "master"}),
+    ("code_search", {"query": "token user:someone"}), ("code_search", {"query": "x -Repo:a/b"}),
+    ("workflow_dispatch", {"repo": "muai", "workflow": "../x.yml", "ref": "master"}),
+    ("workflow_dispatch", {"repo": "muai", "workflow": "x.yml", "ref": "m", "inputs": {"a": 1}}),
+    ("issue_comment", {"repo": "muai", "number": 1, "body": "\ud800"}),
     ("ci_jobs", {"repo": "muai", "run_id": -1}), ("nope", {})])
 async def test_bad_arguments_never_reach_github(name, args):
     fake = FakeGithub()
-    assert (await call(connector(fake), name, args))["isError"]
+    assert "Connector error" not in await refused(fake, name, args)
     assert fake.requests == []
 
 
 @pytest.mark.asyncio
 async def test_errors_are_own_text_and_never_echo_token():
-    forbidden = await call(connector(FakeGithub(403, {"message": "Resource not accessible"})),
-                           "repo_create", {"name": "p1"})
-    text = forbidden["content"][0]["text"]
-    assert forbidden["isError"] and "Administration: write" in text and "not accessible" in text
-    limited = await call(connector(FakeGithub(403, {"message": "x"},
-                                              {"x-ratelimit-remaining": "0"})), "repos_list")
-    assert "rate limit" in limited["content"][0]["text"]
-    moved = await call(connector(FakeGithub(301, {"url": "x"})), "repo_get", {"repo": "muai"})
-    assert "redirected" in moved["content"][0]["text"]
-    echo = await call(connector(FakeGithub(422, {"message": f"bad {TOKEN}"})), "repos_list")
-    assert echo["isError"] and TOKEN not in json.dumps(echo)
-    no_token = GithubConnector("short", transport=httpx.MockTransport(FakeGithub()))
-    assert TOKEN_ENV in (await call(no_token, "repos_list"))["content"][0]["text"]
+    create = {"repo": "muai", "title": "t"}
+    text = await refused(FakeGithub(always=(403, {"message": "Resource not accessible"})),
+                         "issue_create", create)
+    assert "Issues: write" in text and "not accessible" in text
+    limited = FakeGithub(always=(403, {"message": "x"}, {"x-ratelimit-remaining": "0"}))
+    assert "rate limit" in await refused(limited, "repos_list")
+    slowed = FakeGithub(always=(403, {"message": "x"}, {"retry-after": "60"}))
+    assert "rate limit" in await refused(slowed, "repos_list")
+    moved = FakeGithub(always=(301, {"url": "x"}))
+    assert "redirected" in await refused(moved, "repo_get", {"repo": "muai"})
+    assert len(moved.requests) == 1
+    invalid = FakeGithub(always=(422, {"message": "bad", "errors": [{"code": "missing"}, "text"]}))
+    assert '"problems":["missing","text"]' in await refused(invalid, "issue_create", create)
+    echo = FakeGithub(always=(422, {"message": f"bad {TOKEN}"}))
+    assert TOKEN not in await refused(echo, "repos_list")
 
     def down(_request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError("refused")
+        raise httpx.ConnectError(f"refused {TOKEN}")
 
-    conn = GithubConnector(TOKEN, transport=httpx.MockTransport(down))
-    assert "did not answer" in (await call(conn, "repos_list"))["content"][0]["text"]
+    read = await refused(FakeGithub(always=down), "repos_list")
+    assert "did not answer" in read and "applied" not in read and TOKEN not in read
+    assert "may have been applied" in await refused(FakeGithub(always=down), "issue_create", create)
 
 
 @pytest.mark.asyncio
-async def test_tool_annotations_mark_reads_writes_and_delete():
+async def test_missing_and_malformed_token_are_told_apart():
+    transport = httpx.MockTransport(FakeGithub(READS))
+    missing = await call(GithubConnector("", transport=transport), "repos_list")
+    broken = await call(GithubConnector("ghp bad token", transport=transport), "repos_list")
+    assert f"{TOKEN_ENV} is not set" in missing["content"][0]["text"]
+    assert "does not look like" in broken["content"][0]["text"]
+    assert "ghp" not in broken["content"][0]["text"]
+    dotted = GithubConnector("ghs_" + "a.b-" * 60, transport=transport)
+    assert not (await call(dotted, "repos_list"))["isError"]
+
+
+@pytest.mark.asyncio
+async def test_unexpected_failure_slow_github_and_huge_answer_still_get_a_reply(monkeypatch):
+    def broken(_request: httpx.Request) -> httpx.Response:
+        raise RuntimeError(f"secret {TOKEN}")
+
+    text = await refused(FakeGithub(always=broken), "repos_list")
+    assert "Connector error: RuntimeError" in text and TOKEN not in text
+    monkeypatch.setattr(github_mcp, "MAX_RESULT", 10)
+    assert "too large" in await refused(FakeGithub(READS), "repos_list")
+    monkeypatch.setattr(github_mcp, "DEADLINE_S", 0.05)
+
+    async def stuck(_request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(30)
+        return httpx.Response(200)
+
+    slow = await refused(FakeGithub(always=stuck), "issue_comment",
+                         {"repo": "muai", "number": 1, "body": "x"})
+    assert "too long" in slow and "may have been applied" in slow
+
+
+def test_broken_unicode_from_github_does_not_break_the_line():
+    assert json.loads(encode_line({"text": "Вера \ud800"})) == {"text": "Вера ?"}
+
+
+@pytest.mark.asyncio
+async def test_tool_annotations_mark_reads_writes_and_destructive():
     listed = await connector(FakeGithub()).handle({"jsonrpc": "2.0", "id": 1,
                                                    "method": "tools/list"})
     tools = {t["name"]: t["annotations"] for t in listed["result"]["tools"]}
-    assert set(tools) == {t.name for t in READ_TOOLS + WRITE_TOOLS}
+    assert len(tools) == len(READ_TOOLS + WRITE_TOOLS)
     assert all(tools[t.name]["readOnlyHint"] for t in READ_TOOLS)
     assert not any(tools[t.name]["readOnlyHint"] for t in WRITE_TOOLS)
-    assert [n for n, a in tools.items() if a["destructiveHint"]] == ["repo_delete"]
+    assert {n for n, a in tools.items() if a["destructiveHint"]} == {
+        "repo_delete", "branch_delete", "file_put", "file_delete", "commit_files", "pr_merge",
+        "ci_rerun", "workflow_dispatch"}
+    assert [t.name for t in WRITE_TOOLS if t.owner_gate] == ["repo_delete"]
 
 
 class _InProcess:
@@ -231,7 +240,7 @@ class _InProcess:
 async def test_duet_and_dot_use_github_through_hub(monkeypatch):
     """`*` у Duet и DOT открывает `vera/github`; агент без права его не видит и не зовёт."""
     monkeypatch.setenv("HUB_SECRET_KEY", HUB_KEY)
-    fake = FakeGithub()
+    fake = FakeGithub(READS)
     monkeypatch.setattr(upstreams, "_build", lambda up, http: _InProcess(connector(fake)))
     rows = [row(1, "vera", "github", "", transport="stdio", auth_kind="env",
                 auth_header=TOKEN_ENV, secret_enc=seal(TOKEN),
@@ -272,12 +281,16 @@ async def test_duet_and_dot_use_github_through_hub(monkeypatch):
 async def test_stdio_process_speaks_mcp_without_token():
     boot = f"import sys; sys.path.insert(0, {str(SRC)!r}); from vera_hub.github_mcp import main; main()"
     windows = {k: os.environ[k] for k in ("SYSTEMROOT",) if k in os.environ}
-    client = StdioUpstream([sys.executable, "-c", boot], windows)
+    # одной строкой, как легко вписать в форму хаба: коннектор всё равно должен подняться
+    client = StdioUpstream([sys.executable, "-c", boot, f"{DELETE_FLAG} vera-hub-probe"], windows)
     try:
         tools = (await client.request("tools/list", {}))["tools"]
         assert {t["name"] for t in tools} == {t.name for t in READ_TOOLS + WRITE_TOOLS}
         result = await client.request("tools/call", {"name": "repos_list", "arguments": {}})
         assert result["isError"] and TOKEN_ENV in result["content"][0]["text"]
+        broken = await client.request("tools/call", {"name": "repo_get",
+                                                     "arguments": {"repo": "\ud800"}})
+        assert "broken Unicode" in broken["content"][0]["text"]
     finally:
         await client.close()
 
@@ -291,7 +304,7 @@ def test_delete_flag_is_per_repo_and_validated(monkeypatch):
     monkeypatch.setattr("vera_hub.github_mcp.serve", fake_serve)
     monkeypatch.setenv(TOKEN_ENV, TOKEN)
     main([])
-    main([DELETE_FLAG, "vera-hub-probe", DELETE_FLAG, "zapleoceo/Other"])
-    assert "deletable=0" in repr(seen[0]) and "deletable=2" in repr(seen[1])
+    main([DELETE_FLAG, "vera-hub-probe", f"{DELETE_FLAG}=zapleoceo/Other", f"{DELETE_FLAG} third"])
+    assert "deletable=0" in repr(seen[0]) and "deletable=3" in repr(seen[1])
     with pytest.raises(SystemExit):
-        main([DELETE_FLAG, "../muai"])
+        main([f"{DELETE_FLAG}=../muai"])
