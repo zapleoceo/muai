@@ -29,6 +29,7 @@ from dashboard.console.inbox import (
     ci,
     delivery,
     dispatch,
+    handover,
     history_scope,
     jobs,
     markers,
@@ -39,6 +40,7 @@ from dashboard.console.inbox import (
     revisits,
     security,
     selection,
+    store,
 )
 from dashboard.console.inbox import (
     routing_gate as gate,
@@ -52,11 +54,16 @@ from dashboard.console.inbox.policy import (
     skip_outcome,
     veranda_mail,
 )
+from dashboard.console.inbox.triage_mode import unified
 from dashboard.console.studio_team import state as st
 
 MODEL_SECONDS = 6.0
 ANSWER_ATTEMPTS = 3
 MODEL_OUTAGE = "rule:model_unavailable"
+# The free fallback model has nobody stronger to ask, so the service looks again on the next checks.
+DOUBTS = ("rule:low_confidence", "rule:no_text")
+DOUBT_RECHECKS = 2
+WAITING_TEXT = ("pending", "processing", "media_pending")
 DecisionAgent = Callable[[Row, float], Awaitable[Row]]
 
 
@@ -112,6 +119,34 @@ async def _routing() -> Row:
     return {"recent": recent, "profiles": selection.SPECIALTIES, "configured_model": configured}
 
 
+async def _ci(row: Row) -> Row:
+    """The mail intake confirms a CI failure. Until then the job is only checked again."""
+    found = await ci.ci_result(row)
+    if found["decision"] == "pending":
+        return {"route": "specialist", "reaction": "ci"}
+    return {"route": "memory", "reaction": "ci", "_settled": found}
+
+
+def _textless(row: Row) -> Row | None:
+    """Wait while the media is being read. What stays empty and carries no signal needs nobody."""
+    if row.get("status") in WAITING_TEXT:
+        return {"route": "specialist", "reaction": "media"}
+    if (row.get("status") == "done" and not signals(row) and not row.get("owner_answer")
+            and (row.get("triage") or {}).get("needs_action") is not True):
+        return {"route": "memory", "reaction": "media"}
+    return None
+
+
+def _recheck(ticket: Row, result: Row, *, fallback: bool) -> Row:
+    """An outage says nothing about the input: look again later instead of asking the owner."""
+    audit = result.get("_dispatcher") or {}
+    doubt = fallback and audit.get("by") in DOUBTS and ticket.get("rechecks", 0) < DOUBT_RECHECKS
+    if audit.get("by") != MODEL_OUTAGE and not doubt:
+        return result
+    return {**result, "route": "fallback", "reaction": "verify_after_triage", "review": False, "question": None,
+            "_dispatcher": {**audit, "reaction": None}}
+
+
 async def _reaction(row: Row, budget: float, agent: DecisionAgent | None = None) -> Row:
     if veranda_mail(row):
         return {"route": "memory", "save": True, "project": "veranda", "project_rule": "veranda_mail"}
@@ -122,8 +157,9 @@ async def _reaction(row: Row, budget: float, agent: DecisionAgent | None = None)
     if key := (await repo.existing([row["id"]])).get(row["id"]):
         return {"route": "linked", "linked": key}
     if ci.ci_notice(row):
-        return {"route": "specialist", "reaction": "ci"}
-    if not row.get("owner_answer") and not row.get("_no_handler") and payments.payment_notice(row):
+        return await _ci(row) if unified() else {"route": "specialist", "reaction": "ci"}
+    if (not unified() and not row.get("owner_answer") and not row.get("_no_handler")
+            and payments.payment_notice(row)):
         meta = row.get("meta") or {}
         if meta.get("is_channel") is True and meta.get("is_group") is False:
             explicit = await gate.prepare(row)
@@ -138,11 +174,18 @@ async def _reaction(row: Row, budget: float, agent: DecisionAgent | None = None)
     ):
         return {"route": "memory", "reaction": "notice"}
     if not (row.get("content") or "").strip():
-        return {"route": "specialist", "reaction": "media"}
+        if not unified():
+            return {"route": "specialist", "reaction": "media"}
+        if waiting := _textless(row):
+            return waiting
     if row["project"] == "news" and not signals(row):
         return {"route": "noise", "reaction": "news"}
     if decision := await gate.prepare(row):
-        return decision
+        choice = row.get("_project_choice")
+        if not (unified() and agent is not None and decision.get("review") and choice and choice.question):
+            return decision
+        # An unknown project alone is not a question to the owner. The input is still read and judged.
+        row["_unplaced"] = True
     if budget <= 0:
         raise TimeoutError
     if agent is not None:
@@ -329,15 +372,31 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
         result["importance"] = (
             level if type(level) is int and 0 <= level <= 100 else row["importance"] or 0
         )
+        one = unified()
+        settled = result.get("_settled")
         check = result.get("own") or route in (*dispatch.ROLES, "to_finance") or (route == "linked" and row.get("_project_choice"))
+        if route == "to_finance" and row.get("_unplaced"):
+            check = False  # Finance finds the project of a payment itself.
         outdated = False
         if check and not await gate.current(db, row, result):
             outdated = await gate.changed(db, row)
-            result.update(review=True, question="Изменились правила или проект. Как поступить с входящим?")
-            route = "ask"
+            if one and outdated:
+                result.update(review=False, reaction="verify_after_triage", _dispatcher=None)
+                route = "fallback"
+            else:
+                result.update(review=True, question="Изменились правила или проект. Как поступить с входящим?")
+                route = "ask"
         if result.get("project") in {"itstep", "sinos"} and route in (*dispatch.ROLES, "linked", "to_finance"):
             route = "work"
-        if route == "to_finance":
+        hand = (await handover.outcome(db, ticket, row, result, route)
+                if one and not settled and not (route == "ask" and gate.routine(row)) else None)
+        if hand:
+            task = await handover.open_card(db, row, result, hand)
+            decision, reason, route = "action", handover.reason(hand), "ops"
+            result["review"] = False
+        elif settled:
+            decision, reason, task = settled["decision"], settled["reason"], settled.get("task_id")
+        elif route == "to_finance":
             decision, reason = "memory", "Передано Финансисту"
             result["reaction"] = "finance"
         elif route in dispatch.ROLES or route == "linked":
@@ -361,6 +420,10 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             fresh.project = "veranda"
             reason = VERANDA_REASON
         extra = {k: result[k] for k in ("policy", "evidence", "pm_preparing") if k in result}
+        if settled:
+            extra.update({k: settled[k] for k in ("ci_key", "task_ids") if k in settled})
+        if hand:
+            extra.update(handover.marks(hand))
         if result.get("pm_preparing"):
             reason = "Готовится ТЗ PM"
         if route == "memory" and result.get("dispatcher_reaction") == "reply_needed":
@@ -369,7 +432,15 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             extra.update(dispatcher_reaction="to_finance", summary=reason)
         if route == "ask" or result.get("review") or (route == "linked" and not task):
             decision = "memory"
-            if gate.routine(row):
+            unlinked = (await handover.outcome(db, ticket, row, result, "ask")
+                        if one and route == "linked" and not gate.routine(row) else None)
+            if unlinked:
+                # The named card is closed or belongs to another area. DOT and Duet decide where it goes.
+                result["linked"] = None
+                task = await handover.open_card(db, row, result, unlinked)
+                decision, reason, route = "action", handover.reason(unlinked), "ops"
+                extra.update(handover.marks(unlinked))
+            elif gate.routine(row):
                 reason = "Рассылка без поручения"
                 extra["dispatcher_reaction"] = "no_action"
             elif (route == "ask" and not _finance(result)
@@ -419,7 +490,7 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             extra["dispatcher_reaction"] = None
         if audit and audit.get("confidence") is not None:
             extra["confidence"] = audit["confidence"]
-        await st.put(
+        saved = await st.put(
             repo.RECEIPT,
             str(ident),
             {
@@ -452,6 +523,9 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
                 **extra,
             },
         )
+        await store.confirm(db, ident, saved)
+        if one and not ticket.get("second_pass"):
+            await handover.announce(db, row, result, task)
         if audit:
             await attempts.record_batch(db, audit["item_id"], audit["attempts"])
         state = (
@@ -476,6 +550,10 @@ async def process_event(ticket: Row, *, agent: DecisionAgent | None = None,
             if await history_scope.excluded(db, [ident]):
                 jobs.finish(item, "manual", manual_review=True)
                 return None
+    fallback = agent is None
+    if fallback and unified():
+        from dashboard.console.inbox.pult_agent import pult_agent
+        agent = pult_agent(ticket)
     rows = await repo.events(ident=ident)
     if skip := skip_outcome(rows[0] if rows else None, await repo.work_chats()):
         if ticket.get("revisit"):
@@ -519,11 +597,13 @@ async def process_event(ticket: Row, *, agent: DecisionAgent | None = None,
         row["_renew_budget"] = True
         age = 0
     budget = target_s - 3 - age
-    if agent is None:
+    if fallback:
         budget = min(MODEL_SECONDS, budget)
     try:
         async with asyncio.timeout(max(1, budget + 1)):
             result = await _reaction(row, budget, agent)
+            if unified():
+                result = _recheck(ticket, result, fallback=fallback)
     except Exception as exc:
         result = _fallback(row)
         result["_failure"] = type(exc).__name__

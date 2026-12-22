@@ -31,6 +31,7 @@ SERVICES = {"dashboard", "dispatcher", "gateway", "ingestor-whatsapp"}
         ["vera3/services/dashboard/src/dashboard/console/static/js/api.js"],
         {"dashboard", "dispatcher"},
     ),
+    (["vera3/services/dispatcher/src/server_dispatcher/decide.py"], {"dashboard", "dispatcher"}),
     (["vera3/services/ingestor-whatsapp/package-lock.json"], {"ingestor-whatsapp"}),
     (["vera3/shared/pyproject.toml"], SERVICES - {"ingestor-whatsapp"}),
 ])

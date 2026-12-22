@@ -28,6 +28,7 @@ CONTEXT_UNTIL_MS = 1_800
 MODEL_UNTIL_MS = SLA_MS - 3_000
 QUEUE_DEADLINE_S = 8.7
 MIN_MODEL_S = 0.5
+LOW_CONFIDENCE = "rule:low_confidence"
 
 
 class ContextPort(Protocol):
@@ -49,6 +50,8 @@ class Ports:
     owner_rules: Callable[[], Awaitable[OwnerRules]]
     clock: Callable[[], datetime] = utc_naive_now
     project_rules: Callable[[str], Awaitable[str | None]] | None = None
+    # A stronger model that looks again when the first one is not sure. None: no second look.
+    second: QueuePort | None = None
 
 
 @dataclass
@@ -100,10 +103,38 @@ async def _context(item: InboxItem, trace: Trace, ports: Ports) -> dict[str, Any
     return found.context
 
 
+def _sure(verdict: Verdict) -> bool:
+    return verdict.valid_confidence and verdict.confidence >= confidence_threshold()
+
+
+async def _second_look(ports: Ports, messages: list[dict[str, str]], left_s: float, idem_key: str, trace: Trace,
+                       attempts: list[dict[str, Any]], usage: list[dict[str, Any]],
+                       ) -> tuple[Verdict, QueueResult, str] | None:
+    """The same question to a stronger model. None: it is not sure either, or did not answer in time."""
+    if ports.second is None or left_s < MIN_MODEL_S:
+        trace.add("second_look", "skip", "no_time" if ports.second else "off")
+        return None
+    result = await ports.second.ask(messages, left_s, idem_key + "-second")
+    if result.usage.get("job_id"):
+        usage.append(result.usage)
+    attempts.extend(_attempts(ports.second.queue, result))
+    if result.outcome != "ok":
+        trace.add("second_look", "fail", result.outcome)
+        return None
+    try:
+        verdict = parse_verdict(result.text)
+    except BadVerdict as e:
+        trace.add("second_look", "fail", f"bad_json:{e}")
+        return None
+    sure = _sure(verdict)
+    trace.add("second_look", "ok" if sure else "fail", None if sure else "low_confidence")
+    return (verdict, result, ports.second.queue) if sure else None
+
+
 async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str, live: bool = False,
                  project: str | None = None, policy: Policy | None = None,
                  owner_answer: str | None = None, renew_budget: bool = False,
-                 related_example: dict | None = None) -> Decision:
+                 related_example: dict | None = None, unplaced: bool = False) -> Decision:
     received = item.received_at or item.occurred_at or ports.clock()
     trace = Trace(received_at=received, clock=ports.clock)
     budget = Trace(received_at=ports.clock(), clock=ports.clock) if renew_budget else trace
@@ -172,10 +203,17 @@ async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str, live: bool 
             return done(FALLBACK.reaction, f"rule:{FALLBACK.rule}", "breach_model",
                         rules_version=rules.version, attempts=attempts, served_model=result.served_model)
         trace.add("model", "ok", result.chosen.get("model"))
-        if live and (not verdict.valid_confidence or verdict.confidence < confidence_threshold()):
+        if live and not _sure(verdict):
             trace.add("model", "fail", "low_confidence")
-            return done("needs_owner", "rule:low_confidence", verdict=verdict,
-                        rules_version=rules.version, attempts=attempts, served_model=result.served_model)
+            look = await _second_look(ports, prompt.messages(), budget.left_s(MODEL_UNTIL_MS), idem_key,
+                                      trace, attempts, usage)
+            if look is None:
+                return done("needs_owner", LOW_CONFIDENCE, verdict=verdict,
+                            rules_version=rules.version, attempts=attempts, served_model=result.served_model)
+            verdict, result, queue = look
+        if unplaced:
+            # The project only lends its rules. The model may name another one, that is not a conflict.
+            break
         if project:
             task_project = inbox_project_key((verdict.task or {}).get("project"))
             if verdict.project not in (None, project) or task_project not in (None, project):

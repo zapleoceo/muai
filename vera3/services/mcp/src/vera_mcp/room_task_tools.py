@@ -9,6 +9,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 from vera_shared.office.access_library import assignment_view
 from vera_shared.room import (
+    estimate,
     office_notice,
     task_cancel,
     task_changes,
@@ -69,15 +70,18 @@ async def room_task_claim(
     session: Annotated[str | None, Field(max_length=128)] = None,
     account: Annotated[str | None, Field(max_length=64)] = None,
     instance: Instance = None, takeover: bool = False,
+    estimate_hours: float | str | None = None,
 ) -> dict[str, Any]:
-    """Захватить задачу в аренду; верни fencing_token (и instance, если он есть) во все последующие правки. Повтор тем же экземпляром продлевает аренду; после reconnect повторный claim новым handle переносит аренду (fencing растёт). takeover=true — забрать аренду у своего потерянного экземпляра. Claim a task lease."""
+    """Захватить задачу в аренду; верни fencing_token (и instance, если он есть) во все последующие правки. Повтор тем же экземпляром продлевает аренду; после reconnect повторный claim новым handle переносит аренду (fencing растёт). takeover=true — забрать аренду у своего потерянного экземпляра. estimate_hours — сколько часов твоей работы (не человека) нужно до готовности; можно указать позже. Claim a task lease."""
     if required := await registration_gate(client_of(ctx), instance):
         return required
     task = await tasks.claim(room=_room(room), task_id=task_id, agent=client_of(ctx),
                              lease_seconds=lease_seconds, title=title, paths=paths,
                              session=check_session(client_of(ctx), session), account=account,
-                             instance=instance, takeover=takeover)
-    return {"ok": True, "task": await assignment_view(task_view(task), client_of(ctx)), **rules_reminder()}
+                             instance=instance, takeover=takeover, estimate_hours=estimate_hours)
+    hint = estimate.hint_field(task.pop("estimate_hint", None))
+    return {"ok": True, "task": await assignment_view(task_view(task), client_of(ctx)), **hint,
+            **rules_reminder()}
 
 
 async def room_task_update(
@@ -124,13 +128,17 @@ async def room_task_progress(
     task_id: Ident, fencing_token: Annotated[int, Field(ge=1)], ctx: Context,
     result: Annotated[str, Field(min_length=1, max_length=4000)], room: Room = "main",
     next_checkpoint_seconds: Annotated[int | None, Field(ge=60, le=86_400)] = None,
+    remaining_hours: float | str | None = None,
+    estimate_reason: Annotated[str | None, Field(max_length=500)] = None,
     instance: Instance = None,
 ) -> dict[str, Any]:
-    """Содержательный прогресс (что сделано) — единственное, что двигает last_progress_at; продление аренды прогрессом не считается. next_checkpoint_seconds — когда ждать следующий отчёт. Report real progress, distinct from lease heartbeat."""
+    """Содержательный прогресс (что сделано) — единственное, что двигает last_progress_at; продление аренды прогрессом не считается. next_checkpoint_seconds — когда ждать следующий отчёт. remaining_hours — сколько твоей работы осталось (обновляй каждый раз); если оценка выросла, estimate_reason — одной строкой почему. Report real progress, distinct from lease heartbeat."""
     task = await task_progress.progress(
         room=_room(room), task_id=task_id, agent=client_of(ctx), fencing_token=fencing_token, instance=instance,
-        result=result, next_checkpoint_seconds=next_checkpoint_seconds)
-    return {"ok": True, "task": task_view(task), **await after_write(client_of(ctx), instance)}
+        result=result, next_checkpoint_seconds=next_checkpoint_seconds,
+        remaining_hours=remaining_hours, estimate_reason=estimate_reason)
+    hint = estimate.hint_field(task.pop("estimate_hint", None))
+    return {"ok": True, "task": task_view(task), **hint, **await after_write(client_of(ctx), instance)}
 
 
 async def room_task_state(
@@ -186,7 +194,9 @@ async def room_task_next(
             room=target_room, agent=actor, project=project, lease_seconds=lease_seconds,
             session=label, account=account, instance=instance)}
     task = await assignment_view(task_view(result["task"]), actor)
-    return {"ok": True, **result, "task": task, **rules_reminder()}
+    unestimated = task and task.get("estimate_hours") is None
+    hint = estimate.hint_field(estimate.HINT_TAKE if unestimated else None)
+    return {"ok": True, **result, "task": task, **hint, **rules_reminder()}
 
 
 async def room_task_history(

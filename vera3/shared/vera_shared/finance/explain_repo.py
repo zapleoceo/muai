@@ -235,3 +235,12 @@ async def rollback(run_id: str) -> int:
                                  {"r": run_id})
         await s.commit()
     return result.rowcount or 0
+
+
+async def owner_answer(tx_id: int) -> dict | None:
+    """Ручной ответ владельца в самой операции (лента F6)."""
+    async with get_session() as s:
+        row = (await s.execute(text(
+            f"SELECT t.status, t.explanation, t.explained_by FROM fin_transactions t WHERE t.id = :t AND {OWNER_ANSWER}"),
+            {"t": tx_id})).first()
+    return {**row._mapping, "rule": None} if row else None

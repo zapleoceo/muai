@@ -596,11 +596,13 @@ services:
       # Recompute the derived finance calendar after 02:00 ICT; 0 disables it.
       VERA_FINANCE_CALENDAR_NIGHTLY: "${VERA_FINANCE_CALENDAR_NIGHTLY:-1}"
       FINANCE_FEED: "${FINANCE_FEED:-off}"
-      # Входящие (docs/inbox-store.md): kv | tables — откуда экран читает решения.
+      # Входящие (docs/server-dispatcher.md): one — один разбор, legacy — откат на прежний пакетный.
+      INBOX_TRIAGE: "${INBOX_TRIAGE:-one}"
       OFFICE_ROOM: ${OFFICE_ROOM:-main}
       OFFICE_AUTO_PICKUP: ${OFFICE_AUTO_PICKUP:-1}
       DISPATCHER_NAME: ${DISPATCHER_NAME:-Acer_Dispatcher}
-      INBOX_STORE: "${INBOX_STORE:-kv}"
+      # Пусто — по INBOX_TRIAGE: one читает inbox_items, legacy читает KV (docs/inbox-store.md).
+      INBOX_STORE: "${INBOX_STORE:-}"
       DISPATCHER_MODE: "${DISPATCHER_MODE:-off}"
       # Финансы (docs/finance-store.md): service — синхронизация Mono/Bybit в vera3-finance, inproc — в пульте.
       FINANCE_SYNC: "${FINANCE_SYNC:-inproc}"
@@ -609,6 +611,7 @@ services:
       FINANCE_READ: "${FINANCE_READ:-kv}"
       FINANCE_INBOX: "${FINANCE_INBOX:-off}"
       FINANCIER: "${FINANCIER:-off}"
+      FINANCIER_BACKLOG: "${FINANCIER_BACKLOG:-off}"
       FINANCIER_NIGHT_HOUR: "${FINANCIER_NIGHT_HOUR:-3}"
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
@@ -679,6 +682,10 @@ services:
       DISPATCHER_MODE: "${DISPATCHER_MODE:-off}"
       # Единая очередь Офиса (B2, решение владельца #13630). Пока её нет на Брокере, диспетчер выключен.
       DISPATCHER_QUEUE: "${DISPATCHER_QUEUE:-agent.office}"
+      # Второй взгляд, когда первая модель не уверена; off — сразу DOT и Claude Duet.
+      DISPATCHER_SECOND_QUEUE: "${DISPATCHER_SECOND_QUEUE:-agent.office.qa}"
+      INBOX_TRIAGE: "${INBOX_TRIAGE:-one}"
+      INBOX_STORE: "${INBOX_STORE:-}"
       OFFICE_ROOM: ${OFFICE_ROOM:-main}
       OFFICE_AUTO_PICKUP: ${OFFICE_AUTO_PICKUP:-1}
       DISPATCHER_NAME: ${DISPATCHER_NAME:-Acer_Dispatcher}
@@ -715,6 +722,7 @@ services:
       FINANCE_SYNC: "${FINANCE_SYNC:-inproc}"
       FINANCE_BYBIT_BACKFILL_DAYS: ${FINANCE_BYBIT_BACKFILL_DAYS:-365}
       FINANCIER: "${FINANCIER:-off}"
+      FINANCIER_BACKLOG: "${FINANCIER_BACKLOG:-off}"
       FINANCIER_NIGHT_HOUR: "${FINANCIER_NIGHT_HOUR:-3}"
       BROKER_URL: ${BROKER_URL:-}
       BROKER_PROJECT_KEY: ${BROKER_PROJECT_KEY:-}
