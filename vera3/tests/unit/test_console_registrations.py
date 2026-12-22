@@ -81,7 +81,8 @@ async def test_lease_changed_after_read_only_hides_affected_environment(sqlite_d
         assert len(bindings) == 2
         async with client(console_app()) as api:
             snapshot = (await api.get("/console/api/overview")).json()
-        refs = {r["label"]: r["reference"] for r in snapshot["registrations"]}
+        refs = {r["raw_label"]: r["reference"] for r in snapshot["registrations"]}
+        assert {r["label"] for r in snapshot["registrations"]} == {"device · A", "device · B"}
         assert len(set(refs.values())) == 2
         assert {e["session"]: e["registration_reference"] for e in snapshot["executors"]} == refs
         await s.execute(update(RoomTaskRow).where(RoomTaskRow.room == "A").values(fencing_token=2)
@@ -93,10 +94,10 @@ async def test_unnamed_instance_gets_stable_readable_label(sqlite_db):
     bare = await register_instance(principal="fixture")
     named = await _enroll(None)
     async with sqlite_db() as s:
-        first = {r.label for r in await registrations(s, utc_naive_now())}
+        first = {r.raw_label for r in await registrations(s, utc_naive_now())}
     await register_instance(principal="fixture", resume=bare["instance"])
     async with sqlite_db() as s:
-        second = {r.label for r in await registrations(s, utc_naive_now())}
+        second = {r.raw_label for r in await registrations(s, utc_naive_now())}
     assert first == second and "Без имени" not in first
     assert {label.split(" · ")[0] for label in first} == {"fixture", "shell"}
     assert all(len(label.split(" · ")[1]) == 6 for label in first)

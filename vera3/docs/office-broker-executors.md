@@ -51,6 +51,53 @@
 
 ## Поток
 
+Имя в Офисе (`display_name`) — модель и место, например «GPT-6.1 Sol · Hetzner»: `agent_name`
+(`agent_names.py`) переводит модель из `OFFICE_BROKER_EXECUTORS`, поэтому имя меняется вместе с ней.
+Допуски, tier и аренды по-прежнему держатся на принципале `broker-*`.
+
+При каждом hello исполнитель сам заполняет паспорт: модель из настройки и компьютер Hetzner.
+`machine` остаётся `server`: на нём держатся проверки каталогов. Учётку и лимиты сообщает брокер,
+см. «Учётка и лимиты брокера». Email подписки сервер не знает и не выдумывает.
+
+## Учётка и лимиты брокера
+
+Брокер (AIbroker#314) отдаёт в `capacity` поле `account`:
+`null | {account_id, plan, quota_windows: [{window: "5h"|"week", percent_used, resets_at, measured_at}]}`.
+`parse_account` (`broker_http.py`) переводит его в `BrokerAccount` (`account_id`, `plan`,
+`quota_windows` — `BrokerQuotaWindow`, оба в `broker_port.py`) и кладёт в `BrokerCapacity.account`:
+
+- поля нет (старый брокер), `null`, не объект, `account_id` не в форме короткого имени
+  (`[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}`, как `<account>` в `OFFICE_BROKER_EXECUTORS`; email не
+  проходит) — `account=None`, остальная ёмкость читается как раньше;
+- `plan` не строка, пустой, длиннее 64 знаков или с непечатными знаками — `plan=None`;
+- окно с другим `window`, процентом не числом (или bool, меньше 0), временем без пояса или не
+  временем отбрасывается, остальные окна остаются. Времена переводятся в UTC (`QUOTA_WINDOWS` —
+  порядок окон; повтор окна — самый свежий `measured_at`).
+
+Исполнитель (`broker_adapter.py`) запоминает учётку из каждого ответа `capacity` (заявка, проба,
+офер). hello несёт `Profile(plan=account.plan, broker_account=account.account_id)`
+(`account_profile`). `BrokerExecutor.sync_account` на обычном опросе (`CLAIM_EVERY_S`; если на этом
+круге ёмкость не читалась — все слоты заняты или пауза — читает её сам) пишет `office_report` с
+`UsageReport.limits` (`account_limits`) и `limits_source="broker_spend"`
+(`LIMITS_SOURCE`). Пишет, когда изменились учётка, тариф, процент или срок сброса (`account_key`),
+а при тех же значениях — не чаще `ACCOUNT_REPORT_EVERY_S` (30 минут, как отчёт паспорта).
+Окон нет — один отчёт с `limits=None` (`limits_source="unknown"`): прежние значения не выдаются
+за свежие. Старый брокер без поля ничего не пишет. Брокер молчит — прежний отчёт остаётся.
+Ошибка записи отчёта не мешает такту и повторяется на следующем круге. Новая эпоха (`register`)
+начинает с пустых лимитов.
+
+Имя учётки хранится отдельно от email: `office_executors.broker_account` (миграция 121,
+`Profile.broker_account`). `account_label` по-прежнему принимает только email. Смена учётки брокера
+стирает лимиты прежней. В «Агентах» (`PassportView.broker_account`, `AccountGroup.broker_account`,
+проверка формы — `broker_account_name` в `passport_view.py`) серверные исполнители группируются
+по паре (среда, имя учётки): ключ группы `broker:<runtime>:<account_id>`, заголовок
+«Брокер · <account_id>». Исполнители с разными `account_id` — разные группы. Email в группе пуст;
+«Не заполнено: аккаунт» для них не пишется, если учётка брокера известна.
+
+Исчерпанный лимит (`percent_used >= 100`, `resets_at` в будущем) лежит в `office_executors.limits`
+в той же форме, что у сессий, поэтому `limits_exhausted` в подборе (`pick`), в `office_accept` и в
+выдаче с дашборда видит его так же.
+
 `BrokerExecutors` (`broker_runner.py`) — цикл: `reconcile` по флагу, затем `tick`
 каждого `BrokerExecutor` (`broker_adapter.py`). Всё — вызовы сервисов в процессе, без MCP:
 
@@ -274,7 +321,8 @@ WHERE r.idempotency_key = 'office:main:<task>:<fencing>';"
 одним коммитом. Там же перечислены файлы, из-за которых брокер не отправит ни одной правки.
 
 Репозиторий может быть публичным, поэтому сообщение коммита, заголовок и текст PR
-(`broker_public.py`: `publish_message`, `pull_request_body`) не содержат текста карточки.
+(`broker_public.py`: `publish_message`, `pull_request_body`) не содержат текста карточки и не
+называют проверяющего: запрос на выпуск получатель из `OFFICE_BROKER_RELEASE_OWNER` видит в Офисе.
 Номер карточки агенты выбирают сами, в нём может быть имя или личная тема. `public_ref`
 пропускает только номера, созданные Офисом (`vb-<uuid>`, `<uuid>`, `vera-inbox-<число>`), а
 остальные заменяет на `ref-<12 знаков sha256>`. Настоящий номер и ссылка на PR есть в карточке
@@ -358,7 +406,7 @@ GitHub», хотя сам прогон `completed`. Карточка остаё�
 ## Порт брокера
 
 `broker_port.py`: `BrokerJobs` (`capacity`, `submit`, `events`, `cancel`),
-`BrokerCapacity`, `BrokerRunRequest`, `BrokerEvent`, `BrokerEvents`, `BrokerRefused`
+`BrokerCapacity` (с `account: BrokerAccount | None`, см. «Учётка и лимиты брокера»), `BrokerRunRequest`, `BrokerEvent`, `BrokerEvents`, `BrokerRefused`
 (код busy/quota/not_allowed/no_repo/disabled/unavailable, у проверки доступа ещё
 bad_request/git_failed/timeout, и `retry_after_s` из `Retry-After`). `workspace_check`
 возвращает `WorkspaceCheck` — см. «Доказательство доступа к проекту».
@@ -537,3 +585,7 @@ progress и свидетельство рабочего каталога, пер
 просроченный nonce, отказ брокера, смена эпохи, допуска, workspace и машины.
 `tests/unit/test_office_broker_http.py` — HTTP-клиент на `httpx.MockTransport` и перевод
 событий.
+`tests/unit/test_office_broker_account.py` — поле `account`: полный ответ, `null`, старый брокер
+без поля, мусор в полях; hello и отчёт с тарифом, учёткой и окнами, частота отчёта, пропавшие окна,
+молчащий брокер, два исполнителя с разными учётками в разных группах «Агентов», исчерпанный лимит
+в подборе. Миграция 121 — `tests/integration/test_office_passport_pg.py`.

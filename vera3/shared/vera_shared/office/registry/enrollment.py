@@ -77,7 +77,7 @@ async def office_hello(principal: str, instance: str, claim: HelloClaim) -> dict
         elif ident.epoch != row.epoch:
             store_readiness(row, reconnect(readiness_of(row), ident.epoch))
             # A new epoch can use a different subscription. Never inherit its usage or identity.
-            row.account_provider = row.account_label = row.plan = None
+            row.account_provider = row.account_label = row.plan = row.broker_account = None
             row.limits = row.limits_source = row.limits_measured_at = row.work = None
             kind = "reconnect"
         elif checked and row.account != claim.account and not await repo.report_only(s, row):
@@ -86,8 +86,9 @@ async def office_hello(principal: str, instance: str, claim: HelloClaim) -> dict
         row.projects_available, row.max_parallel = projects, claim.max_parallel
         row.tier, row.last_seen_at = tier_of(principal), naive_at(now)
         complete = None
+        if claim.profile is not None:  # MCP передаёт паспорт только в v3, серверный исполнитель — и в v1
+            apply_profile(row, claim.profile)
         if claim.registration_version >= 3:
-            apply_profile(row, claim.profile or Profile())
             complete = passport_complete(row)
             if not complete:
                 hold_not_ready(row)

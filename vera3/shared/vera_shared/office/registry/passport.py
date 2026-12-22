@@ -10,7 +10,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_registry import OfficeExecutorRow
@@ -23,6 +25,17 @@ from vera_shared.room.passport_poll import schedule
 REPORT_RETENTION = timedelta(days=14)
 
 
+class RuntimeSettings(BaseModel):
+    """Client declaration of local controls, never an Office permission or write capability."""
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    client: Literal["codex-desktop", "codex-cli", "claude-code", "claude-desktop", "other"]
+    prompt: Literal["local", "unavailable", "unknown"] = "unknown"
+    tools: Literal["local", "unavailable", "unknown"] = "unknown"
+    connectors: Literal["local", "unavailable", "unknown"] = "unknown"
+
+
 @dataclass(frozen=True)
 class Profile:
     model: dict[str, Any] | None = None
@@ -30,6 +43,8 @@ class Profile:
     account_label: str | None = None
     account_provider: str | None = None
     hardware: dict[str, Any] | None = None
+    #: имя учётки AIbroker (owner, claude-2) у серверного исполнителя; не email
+    broker_account: str | None = None
 
 
 @dataclass(frozen=True)
@@ -38,6 +53,7 @@ class UsageReport:
     limits: list[dict[str, Any]] | None = None
     limits_source: str = "unknown"
     work: list[dict[str, Any]] = field(default_factory=list)
+    runtime_settings: RuntimeSettings | None = None
 
 
 def apply_profile(row: OfficeExecutorRow, profile: Profile) -> None:
@@ -53,6 +69,10 @@ def apply_profile(row: OfficeExecutorRow, profile: Profile) -> None:
         if (row.account_label, row.account_provider) != (profile.account_label, profile.account_provider):
             row.limits = row.limits_source = row.limits_measured_at = None
         row.account_label, row.account_provider = profile.account_label, profile.account_provider
+    if profile.broker_account is not None:
+        if row.broker_account != profile.broker_account:  # лимиты другой учётки не наследуются
+            row.limits = row.limits_source = row.limits_measured_at = None
+        row.broker_account = profile.broker_account
 
 
 def passport_complete(row: OfficeExecutorRow) -> bool:
@@ -92,6 +112,7 @@ def _snapshot(row: OfficeExecutorRow) -> dict[str, Any]:
     сложением предыдущих строк, а удаление старых строк её не портит."""
     return {"model": row.model, "plan": row.plan,
             "account": {"provider": row.account_provider, "label": row.account_label},
+            "broker_account": row.broker_account,
             "hardware": row.hardware, "limits": row.limits,
             "limits_source": row.limits_source, "work": row.work}
 
@@ -115,7 +136,7 @@ async def office_report(principal: str, instance: str, report: UsageReport, *,
             else:
                 row.epoch = ident.epoch
                 row.model = row.hardware = row.plan = None
-                row.account_label = row.account_provider = None
+                row.account_label = row.account_provider = row.broker_account = None
                 row.machine = ""
             repo.add_event(s, row.executor_id, "room_report", at, {"epoch": ident.epoch})
         if row.runtime == "Room MCP" and await repo.report_only(s, row):
@@ -127,7 +148,13 @@ async def office_report(principal: str, instance: str, report: UsageReport, *,
         row.limits, row.limits_source = report.limits, report.limits_source
         row.limits_measured_at = _measured_at(report.limits, now) if report.limits else None
         row.work, row.last_seen_at = report.work, at
-        private_report = repo.add_report(s, row.executor_id, at, _snapshot(row))
+        snapshot = _snapshot(row)
+        if room_only and report.runtime_settings is not None:
+            snapshot["runtime_settings"] = {
+                "epoch": ident.epoch,
+                "declaration": report.runtime_settings.model_dump(),
+            }
+        private_report = repo.add_report(s, row.executor_id, at, snapshot)
         await repo.prune_reports(s, row.executor_id, at - REPORT_RETENTION)
         info = ident.client_info or {}
         out: dict[str, Any] = {"executor_id": row.executor_id, "epoch": ident.epoch,

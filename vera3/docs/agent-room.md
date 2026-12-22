@@ -137,8 +137,9 @@ Console получает доступных адресатов и версию �
 | `room_ack` | Подтвердить обработку до `up_to_id` включительно. Курсор только растёт и не уходит дальше последнего сообщения комнаты |
 | `room_history` | По умолчанию полный прежний ответ. `compact=true` ограничивает текст 500 символами и скрывает runtime-снимки, если явно не указано `exclude_system=false`; фильтры `before_id`, `after_id`, `to`, `kind`, `task_id`. |
 | `room_message_get` | Полный текст одного сообщения по числовому id в разрешённой комнате, с прежней маскировкой секретов. |
+| `room_inbox_event` | Личное входящее по номеру из карточки `vera-inbox-NNN` (`room_event_tools.py`): текст, источник, отправитель, время и до 50 прежних сообщений того же диалога за 90 дней (`events/dialog.py`: `same_dialog`, `dialog_before`). Только чтение. Доступ по правилу личных карточек `private_recipient`: `claude-duet` и сессия `DOT`, имя которой берётся из проверенного instance. Остальным отказ `not_allowed`. Скрытое событие отвечает так же, как отсутствующее, секреты замаскированы. |
 | `room_task_intake` | Идемпотентный приём поручения из чата агента через office intake (`room_intake_tool.py`): создатель — сам актор комнаты, `client_task_id` — id исходного сообщения; повтор того же содержимого — `created=false`, другое — `payload_mismatch`. См. [office-intake.md](office-intake.md#приём-из-чата-dot-room_task_intake). |
-| `room_task_open` | Для новой карточки передайте project, responsible и next_action. Автоподбор включён по умолчанию. Для ручного назначения или ожидания укажите auto_pickup=false и waiting_reason. Повтор существующего ID возвращает исходную карточку. |
+| `room_task_open` | Для новой карточки передайте project, responsible и next_action. Автоподбор включён по умолчанию. Для ручного назначения или ожидания укажите auto_pickup=false и waiting_reason. Повтор существующего ID возвращает исходную карточку. Новую карточку IT STEP не заводит: отказ `jira_only` (см. «Задачи IT STEP только в Jira»). |
 | `room_instance_hello` | Регистрация экземпляра клиента: сервер выдаёт `instance_id` и handle `instance`; `resume=<handle>` после reconnect повышает epoch. См. [office-lease-identity.md](office-lease-identity.md) |
 | `room_task_claim` | Аренда задачи (60 с…4 ч, по умолчанию 15 мин). Возвращает `fencing_token`. С `instance` аренда привязана к экземпляру: продлевает только он, после reconnect повторный claim делает `rebind`, `takeover=true` забирает у своего потерянного экземпляра. Все fenced-инструменты принимают `instance` |
 | `room_task_update` | Статус in_progress/blocked, заметка, продление, `next_action`, `priority` (0..3, 0 срочнее, по умолчанию 2), `refs` — только с текущим `fencing_token` |
@@ -322,6 +323,22 @@ MCP-инструменты поверх журнала шага 1 (код — `v
   остаётся у вызывающего кода.
   Для активной подписки ready вместе с карточкой записывается одно событие created.
   При временном отказе получателя доставка повторяется с тем же идентификатором.
+- **Задачи IT STEP только в Jira** (правило владельца). Модуль
+  `vera_shared.room.jira_only`: `is_jira_only(project, task_id)`,
+  `require_not_jira_only(project, task_id)`, исключение `JiraOnly(ValueError)` с текстом
+  `JIRA_ONLY_TEXT` («Задачи IT STEP ведутся только в Jira. Работай по карточке Jira, в Офисе
+  её не заводи»), наборы `JIRA_ONLY_PROJECTS` и `JIRA_ONLY_TASK_PREFIXES`. Задача IT STEP —
+  проект (без учёта регистра и крайних пробелов) `itstep`, `it step`, `it-step`, `sinos`,
+  `sintos`, `sintegrum`, `sinhrm` либо `task_id`, начинающийся с `sinos-`, `sintos-`,
+  `sintegrum-`, `itstep-`. Заголовок не учитывается: карточка Vera про IT STEP CRM законна,
+  `LAM-315` проходит. Проверка стоит только при создании новой карточки —
+  `open_in_session` (а значит `room_task_open`, `open_task`) и ветка создания
+  `room_task_claim` — и при переносе карточки в проект IT STEP через `room_task_update`.
+  `room_task_metadata_correct` проект не меняет. Клиент MCP получает
+  `jira_only: <текст>` (`ROOM_REFUSALS` в `vera_mcp/tool_errors.py`); строка и событие не
+  пишутся. Старые карточки IT STEP читаются, захватываются, обновляются (смена проекта
+  внутри IT STEP допустима), отменяются и закрываются как раньше. Тесты:
+  `tests/unit/test_room_jira_only.py`.
   Уведомление и запись ответственного не подтверждают приём в работу.
   Для подтверждения диспетчер сверяет действующую аренду и сессию исполнителя.
 - Для `room_post` сервер всегда требует карточку этой комнаты у `request`.

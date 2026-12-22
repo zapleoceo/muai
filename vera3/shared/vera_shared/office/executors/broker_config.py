@@ -19,6 +19,7 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
+from vera_shared.office.agent_names import agent_name
 from vera_shared.office.ports.executor_directory import ProjectAccess
 from vera_shared.office.registry.directory import NoVerifiedAccess
 
@@ -35,6 +36,8 @@ ACCESS_MODULE = "vera_shared.office.registry.pg_project_access"
 ACCESS_CLASS = "PgProjectAccess"
 #: допуски и результаты проверяющего имеют область room + project; оферы брокеру — из main
 ACCESS_ROOM = "main"
+#: место в имени и паспорте; в office_hello остаётся machine=server
+HOST_NAME = "Hetzner"
 
 
 @dataclass(frozen=True)
@@ -48,6 +51,11 @@ class BrokerWorker:
     @property
     def runtime(self) -> str:
         return f"aibroker-{self.capability.removeprefix('agent:')}"
+
+    @property
+    def display_name(self) -> str:
+        """Подпись для людей: модель и место. Права и допуски по-прежнему у principal."""
+        return agent_name(None, self.model, HOST_NAME)
 
 
 def parse_workers(raw: str | None) -> tuple[BrokerWorker, ...]:

@@ -33,6 +33,11 @@ def brief(value: object) -> str:
     return value
 
 
+def outcome(value: object) -> str:
+    """Итог диспетчера для квитанции владельца. В общую карточку этот текст не попадает."""
+    return " ".join(redact_view(value).split())[:600] if isinstance(value, str) else ""
+
+
 def _reply_parent(row: Row, group: list[Row], rows: list[Row], chats: set[str]) -> int | None:
     meta = row["meta"] or {}
     reply = meta.get("reply_to_msg_id")

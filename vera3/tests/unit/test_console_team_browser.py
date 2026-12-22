@@ -29,7 +29,7 @@ async def test_registry_without_activity(served, chromium, monkeypatch, width):
     assert await content.locator("[data-registration]").count() == 2
     await content.get_by_label("Статус участника").select_option("offline")
     assert await content.locator("[data-registration]").count() == 1
-    await content.get_by_text("South", exact=True).click()
+    await content.get_by_text("desktop · South", exact=True).click()
     await panel.get_by_text("Паспорт экземпляра").wait_for()
     copy = await panel.inner_text()
     for expected in ("Самоотчёт сессии", "По отчёту на исходе", "Нет данных", "Sample", "Нет подтверждения"):

@@ -29,6 +29,16 @@ class JanitorNote(BaseModel):
     at: datetime
 
 
+class WaitsFor(BaseModel):
+    """Кого или чего ждёт карточка (docs/agents-now.md). Пустые поля: сервер этого не знает
+    или не вправе назвать, например карточку другой области."""
+    kind: Literal["owner", "agent", "task", "time"]
+    agent: str | None = None
+    session: str | None = None
+    task_id: str | None = None
+    since: datetime | None = None
+
+
 class QueueItem(BaseModel):
     room: str
     task_id: str
@@ -57,6 +67,10 @@ class QueueItem(BaseModel):
     responsible: str | None = None
     next_step: str | None
     janitor: JanitorNote | None = None
+    # Оба поля заполняют только доска и её дельта; в остальных ответах они пустые.
+    waits_for: WaitsFor | None = None
+    # когда карточку взял нынешний держатель
+    held_since: datetime | None = None
 
 
 class QueueView(BaseModel):

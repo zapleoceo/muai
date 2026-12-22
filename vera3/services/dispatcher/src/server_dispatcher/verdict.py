@@ -12,6 +12,7 @@ from vera_shared.inbox.project_rules import inbox_project_key
 SUMMARY_CHARS = 300
 REASON_CHARS = 300
 TASK_FIELD_CHARS = 120
+RESULT_CHARS = 600
 
 
 class BadVerdict(ValueError):
@@ -29,6 +30,8 @@ class Verdict:
     confidence: float
     project: str | None = None
     question: str | None = None
+    result: str | None = None
+    needs_executor: bool | None = None
     valid_confidence: bool = False
 
 
@@ -72,6 +75,7 @@ def parse_verdict(text: str) -> Verdict:
     if isinstance(data.get("confidence"), bool):
         confidence = 0.0
     question = data.get("question")
+    result, needs = data.get("result"), data.get("needs_executor")
     return Verdict(
         reaction=reaction,
         summary=str(data.get("summary") or "")[:SUMMARY_CHARS],
@@ -83,4 +87,6 @@ def parse_verdict(text: str) -> Verdict:
         valid_confidence=type(raw) in (int, float) and 0 <= raw <= 1,
         project=inbox_project_key(project),
         question=question.strip()[:300] if isinstance(question, str) else None,
+        result=(result.strip()[:RESULT_CHARS] or None) if isinstance(result, str) else None,
+        needs_executor=needs if isinstance(needs, bool) else None,
     )

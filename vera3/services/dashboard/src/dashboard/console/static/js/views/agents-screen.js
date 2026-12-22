@@ -11,7 +11,7 @@ import { liveView } from "../view.js";
 import { promptRegistry } from "./agent-prompts.js";
 import { staffRegistry } from "./agent-roles.js";
 import { connectorAccess } from "./agent-connectors.js";
-import { accountView } from "./agent-accounts.js";
+import { accountView, missingLine } from "./agent-accounts.js";
 import { groupPassport, mapData, revealSettings, settingsPanel, systemPassport, staffHeading } from "./agents-settings.js";
 import { agentMap } from "./agents-map.js";
 import { presenceClock, presenceDeadline } from "./agent-presence.js";
@@ -25,9 +25,6 @@ const STATUS = {
   ready: "Готов", busy: "Занят", sleeping: "Приостановлен", quota: "Пауза по квоте", offline: "Вне сети",
   enrolling: "Ожидает пробы", expired: "Проба устарела", reconnect: "Нужна повторная регистрация",
   instance_only: "Только в комнате", disabled: "Отключён", stale: "Отчёт устарел",
-};
-const MISSING = {
-  account: "аккаунт", plan: "тариф", model: "модель", hardware: "железо", limits: "лимиты", report: "самоотчёт",
 };
 const SOURCE = { get_usage: "Использовано по данным подписки", mixed: "Разные источники лимитов", broker_spend: "расход через Брокер", unknown: "источник неизвестен" };
 const ROUTE_PROBLEM = {
@@ -179,9 +176,12 @@ function roster({accounts, people, generated_at, pulse_ttl_s, pulseReceivedAt, s
   }))].sort((a, b) => a.label.localeCompare(b.label, "ru"));
 }
 
+// Учётка брокера — короткое имя, не email: подписывается отдельно, email не подставляется.
+const accountTitle = g => [g?.label, g?.provider, g?.broker_account && "Брокер · " + g.broker_account, g?.plan]
+  .filter(Boolean).join(" · ");
+
 function sessionCard(s, now, open) {
   const g = s.account;
-  const incomplete = (s.passport_missing || []).map(k => MISSING[k] || k).join(", ");
   const environment = [s.runtime, s.machine].filter(Boolean).join(" · ");
   return h("details", { class: "ag-node ag-session", "data-key": s.reference, "data-alive": String(s.alive) },
     h("summary", { class: "ag-node-head" }, face(s.reference),
@@ -199,7 +199,7 @@ function sessionCard(s, now, open) {
       ["Модель или версия клиента", s.model ? [s.model, s.effort].filter(Boolean).join(" · ") : "Не передана"],
       ["Машина", s.machine || "Не указана"],
       ["Среда", s.runtime || "Не указана"],
-      ["Аккаунт", [g?.label, g?.provider, g?.plan].filter(Boolean).join(" · ") || "Не подтверждён"],
+      ["Аккаунт", accountTitle(g) || "Не подтверждён"],
       ...(!g?.windows?.length ? [["Остаток лимита", "Нет данных"]] : []),
       ["Карточки в работе", String(s.cards_in_work ?? 0)],
       ...(s.room_at ? [["Активность в Офисе", ago(s.room_at, now)]] : []),
@@ -207,7 +207,7 @@ function sessionCard(s, now, open) {
     ]),
     s.work?.length ? h("ul", { class: "bare ag-work" }, ...s.work.map(t => h("li", { "data-key": `${t.room}:${t.task_id}` },
       h("button", { class: "text", type: "button", onclick: () => open("task", { room: t.room, taskId: t.task_id }) }, t.title)))) : null,
-    incomplete ? h("small", { class: "ag-incomplete" }, "В паспорте не указано: " + incomplete) : null));
+    missingLine(s)));
 }
 
 function routeNode(label, detail, symbol, open) {
@@ -240,13 +240,15 @@ function agentFlow(data, active, now, open, reload, saved, registry) {
   const cards = list => {
     const groups = new Map();
     for (const p of list) {
-      const g = p.account?.provider && p.account.label && p.account.key!==null ? p.account : { ...p.account };
+      const a = p.account;
+      const shared = (a?.provider && a.label && a.key!==null) || (a?.broker_account && a.key);
+      const g = shared ? a : { ...a };
       if (!groups.has(g)) groups.set(g, []);
       groups.get(g).push(p);
     }
     return h("div", { class: "ag-groups" }, ...Array.from(groups, ([g, members]) =>
       h("section", { class: "ag-group", "data-key": "group:"+members[0].reference },
-        h("h3", {}, [g?.label, g?.provider, g?.plan].filter(Boolean).join(" · ") || "Аккаунт не подтверждён"),
+        h("h3", {}, accountTitle(g) || "Аккаунт не подтверждён"),
         g?.limits_source && h("small", { class: "muted" }, SOURCE[g.limits_source] || g.limits_source),
         ...(g?.windows || []).map(bar),
         h("div", { class: "ag-people-grid" }, ...members.map(p => sessionCard(p, now, open))))));
@@ -279,8 +281,12 @@ function developerInfo(person, now, open) {
   const p=person, account=p.account;
   const report=p.reported_at && (p.stale ? "Устаревший отчёт · " : "Отчёт · ")+ago(p.reported_at,now);
   const brand={openai:"OpenAI",anthropic:"Anthropic",claude:"Claude",codex:"Codex",chatgpt:"ChatGPT"};
-  const accountLine=[brand[account?.provider?.toLowerCase()] || account?.provider,account?.plan,account?.label].filter(Boolean).join(" · ");
-  const missing=(p.passport_missing || []).map(k=>MISSING[k] || k).join(", ");
+  const accountLine=[brand[account?.provider?.toLowerCase()] || account?.provider,account?.plan,account?.label,
+    account?.broker_account && "Брокер · "+account.broker_account].filter(Boolean).join(" · ");
+  const runtime = p.stale ? null : p.runtime_settings;
+  const clients = {"codex-desktop":"Codex Desktop", "codex-cli":"Codex CLI", "claude-code":"Claude Code",
+    "claude-desktop":"Claude Desktop", other:"Другой клиент"};
+  const local = {local:"Настраивается в клиенте", unavailable:"Недоступно в клиенте", unknown:"Не сообщено"};
   return h("div",{class:"ag-settings","data-active":"true","data-key":"passport:"+p.reference},
     h("section",{class:"ag-session am-developer","data-key":p.reference},
       h("h3", {}, "Настройки сессии"),
@@ -292,7 +298,14 @@ function developerInfo(person, now, open) {
         ["Регистрация", p.reference],
       ]),
       h("div", {class:"stack"},
-        h("small", {}, "Промпт и подключения внешней сессии задаются в среде запуска."),
+        h("h3", {}, "Возможности внешней сессии"),
+        runtime ? facts([
+          ["Источник", "Самоотчёт · " + (clients[runtime.client] || "Клиент не указан")],
+          ["Промпт", local[runtime.prompt] || local.unknown],
+          ["Инструменты", local[runtime.tools] || local.unknown],
+          ["Коннекторы", local[runtime.connectors] || local.unknown],
+        ]) : h("small", {}, p.stale ? "Нет свежего отчёта о промпте, инструментах и коннекторах." : "Сессия не сообщила о промпте, инструментах и коннекторах."),
+        h("small", {}, "Пульт показывает отчёт сессии. Редактирование настроек внешнего клиента здесь недоступно."),
         h("button", {class:"text",type:"button",onclick:()=>open("people")}, "Управление регистрациями")),
       h("h3",{},accountLine || "Аккаунт не подтверждён"),
       ...(account?.windows?.length ? account.windows.map(bar) : [h("small",{},"Нет данных о лимитах")]),
@@ -305,7 +318,7 @@ function developerInfo(person, now, open) {
       p.room_at && h("small",{},"Активность в Офисе · "+ago(p.room_at,now)),
       report && h("small",{},report),
       !p.stale && p.subagents!=null && h("small",{},"Субагенты · "+p.subagents),
-      missing && h("small",{class:"ag-incomplete"},"В паспорте не указано: "+missing)));
+      missingLine(p)));
 }
 
 function selectedPassport(actor, data, open, choose, actors, items) {

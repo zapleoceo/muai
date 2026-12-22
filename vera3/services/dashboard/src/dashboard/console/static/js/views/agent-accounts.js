@@ -39,13 +39,20 @@ export function developmentGroups(people) {
   for (const actor of people) {
     const p = actor.person, a = p.account;
     const key = a?.provider && a.label && a.key!==null
-      ? JSON.stringify([a.provider.toLowerCase(),a.label,a.key]) : actor.id;
+      ? JSON.stringify([a.provider.toLowerCase(),a.label,a.key])
+      : a?.broker_account && a.key ? JSON.stringify(["broker",a.key]) : actor.id;
     if (!groups.has(key)) groups.set(key,{family:family(p),account:a,members:[]});
     groups.get(key).members.push(actor);
   }
   const order = ["OpenAI","Claude","Другие"];
   return [...groups.values()].sort((a,b)=>order.indexOf(a.family)-order.indexOf(b.family) ||
     (a.account?.label || "").localeCompare(b.account?.label || "","ru"));
+}
+
+const REQUIRED = {model:"модель",hardware:"компьютер",account:"аккаунт",limits:"лимиты"};
+export function missingLine(person) {
+  const missing = (person.passport_missing || []).map(k=>REQUIRED[k] || k).join(", ");
+  return missing ? h("small",{class:"ag-incomplete"},"Не заполнено: "+missing) : null;
 }
 
 export function limits(account) {
@@ -74,7 +81,8 @@ export function accountMap(nodes, make) {
     return node;
   }));
   return [make(center),...groups.map(({family,account,members})=>{
-    const label=account?.label || "Аккаунт не подтверждён";
+    const label=account?.label || (account?.broker_account && "Брокер · "+account.broker_account)
+      || "Аккаунт не подтверждён";
     return h("section",{class:"am-cluster","data-family":family,"data-key":"cluster:"+members[0].id,
       "aria-label":family+" · "+label},
       h("div",{class:"am-account-head"},h("strong",{},family),h("span",{},label)),

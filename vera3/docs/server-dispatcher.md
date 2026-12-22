@@ -97,6 +97,28 @@
 Выход модели — строгий JSON T1 §4.3; `parse_verdict` превращает его в `Verdict` или бросает
 `BadVerdict` (реакция вне списка, не JSON). Исполнителя модель не выбирает.
 
+### Кто завершает входящее
+
+Входящее завершает сам диспетчер, задача Офиса создаётся только для работы исполнителя. Модель
+возвращает `needs_executor` и `result` (до `RESULT_CHARS` знаков), указание хранит константа `OWN`
+в `prompt.py`. Решает `_own_result()` в `live.py`:
+
+- `assign` с `needs_executor=false` и непустым `result` закрывается без карточки, реакция
+  становится `no_action`. Если модель отметила `needs_reply`, реакция `reply_needed`: ответ ждёт владельца;
+- `reply_needed` остаётся во Входящих с черновиком ответа. Ответ отправляет владелец. При
+  `needs_executor=true` заводится карточка;
+- `no_action`, `expected` и `spam` сохраняют причину из `reason`;
+- типы `tech` и `finance` (`HANDOVER`), `needs_executor=true`, пустой результат или отсутствие признака ведут в Офис. Так
+  работа не теряется, если модель ответила не полностью;
+- `security_alert` и продолжение открытой карточки идут прежним путём.
+
+Итог проходит `context.outcome()` (маскирование и предел длины) и попадает только в квитанцию
+владельца в виде «Агент: …». В Room он не передаётся, внешних отправок и платежей нет.
+Резервный разбор Пульта применяет то же правило через `_finish_own()` в `dispatch.py`:
+ответ получает реакцию `reply_needed`, а сообщения с сигналом тревоги или письмом безопасности (`_alarming`)
+всегда ведёт исполнитель. Перед записью своего итога проект и правила сверяются ещё раз (признак `own`).
+При повторном разборе вопроса `closing()` в `revisits.py` сохраняет черновик и ожидание ответа.
+
 ### Очередь Брокера: один вызов, без обходов
 
 `QueueClient.ask` отправляет задание **ровно один раз**, с `Idempotency-Key =
@@ -180,7 +202,7 @@ id `rules`) → `INBOX_OWNER_RULES` → правило по умолчанию �
 ### Промпт
 
 `build_prompt(rules, item, context)` → `Prompt` (`stable`, `variable`; `messages()` — пара
-system/user). Неизменная часть идёт первой (цель, что есть, хороший результат, правила владельца)
+system/user). Неизменная часть идёт первой (цель, что есть, хороший результат, кто завершает, правила владельца)
 и дополняется только правилами определённого проекта. Провайдер может кешировать общий префикс.
 Изменчивое — источник, вид, суть входящего (`summary`), автор, до 8 сообщений переписки по 600
 знаков — в конце.
@@ -289,6 +311,9 @@ FROM dispatcher_shadow WHERE decided_at >= now() AT TIME ZONE 'UTC' - interval '
 `test_policy_or_budget_refusal_is_never_retried_elsewhere`,
 `test_budget_refusal_from_job_is_final`, `test_no_secrets_or_contents_in_logs`,
 `test_owner_rules_change_without_redeploy` и остальные проверки правил, промпта и разбора.
+
+`tests/unit/test_server_dispatcher_live.py`: `test_only_work_for_an_executor_becomes_an_office_task`.
+`tests/unit/test_inbox_own_result.py`: итог диспетчера закрывает входящее без карточки и сообщений.
 
 `tests/unit/test_server_dispatcher_shadow.py`: `test_shadow_writes_only_its_own_table` (снимок
 всех таблиц, кроме тени, до и после прохода), `test_shadow_idempotent_per_item`,

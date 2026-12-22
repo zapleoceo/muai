@@ -18,10 +18,11 @@ from vera_shared.office.acl import OfficePrincipal
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.task_intake import submit
+from vera_shared.room.jira_only import is_jira_only
 from vera_shared.room.messages import post_message
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.inbox import ci, context, repo, selection
+from dashboard.console.inbox import ci, context, repo, security, selection
 from dashboard.console.inbox import routing_gate as gate
 from dashboard.console.inbox.policy import (
     NAMES,
@@ -30,6 +31,7 @@ from dashboard.console.inbox.policy import (
     channel,
     classify,
     linked_history,
+    signals,
     veranda_mail,
     visible,
 )
@@ -43,9 +45,15 @@ from dashboard.console.studio_team import state as st
 ROLES = selection.ROLE_LABELS
 SKIP = {"work": "Рабочий контекст IT STEP · Jira", "memory": "Информация без открытого поручения",
         "noise": "Нет полезного действия · реклама, массовое уведомление или шум"}
+# Эти профили всегда ведёт исполнитель: код и деньги диспетчер сам не закрывает.
+HANDOVER = ("tech", "finance")
 ACTIONS = ("new_task", "fact_to_card", "ask_owner", "to_finance", *SKIP)
 DEFAULT_RULES = "Рабочие сообщения по SinOS и IT STEP: разбирать и показывать во Входящих, задачи в Офисе не создавать."
 PROMPT = TEMPLATES["legacy-dispatcher"]
+OWN = (" Для new_task добавь needs_executor (bool) и result. needs_executor=true, если нужен разработчик или исполнитель"
+       " с доступом к коду, серверу, внешним источникам либо напоминание владельцу к сроку. Если хватает ответа, справки"
+       " или вывода по переписке, поставь false и дай готовый результат в result до 600 символов. Для reply это черновик"
+       " ответа, отправит его владелец. Называй сделанным только то, что есть в result.")
 
 
 async def owner_rules() -> str:
@@ -125,6 +133,7 @@ async def _decide_project(rows: list[Row], prompt: str, job: int | str | None,
                " известен. Перескажи факты без контактов, ссылок, секретов и служебных номеров."
                " Вопрос должен быть понятен без перехода по ссылке и требовать конкретного выбора."
                " При сомнениях, выборе проекта, карточки или исполнителя этот признак запрещён.")
+    prompt += OWN
     if routing is not None:
         payload["routing"] = routing
         prompt += " Добавь importance (целое 0..100), save (bool). Приоритет — внутренние факты и сроки."
@@ -144,6 +153,7 @@ async def _decide_project(rows: list[Row], prompt: str, job: int | str | None,
     if len(items) != len(rows) or set(out) != {r["id"] for r in rows}:
         raise ValueError("Неполный разбор")
     inputs = {i["id"]: i for i in payload["inputs"]}
+    source = {row["id"]: row for row in rows}
     for item in items:
         if item.get("action") not in ACTIONS:
             raise ValueError("Неизвестное действие")
@@ -159,6 +169,7 @@ async def _decide_project(rows: list[Row], prompt: str, job: int | str | None,
         allowed = {c["card"] for c in own.get("candidates", ())}
         earlier = [i["id"] for i in payload["inputs"][:payload["inputs"].index(own)] if i["dialog"] == own["dialog"]]
         _target(item, allowed, {k: v for k, v in links.items() if v in allowed}, earlier)
+        _finish_own(item, source[item["id"]])
         if item.get("executor") not in ("dot", "pm_astra_cloud"):
             item["executor"] = "acer"
     return out
@@ -183,6 +194,26 @@ def _target(item: Row, allowed: set[str], links: dict[int, str], earlier: list[i
         item["route"] = "ops"
     item["route"] = {"fact_to_card": "linked", "ask_owner": "ask"}.get(action, item.get("route") if action == "new_task"
                                                                        else action)
+
+
+def _finish_own(item: Row, row: Row) -> None:
+    """Задача Офиса нужна для работы исполнителя. Готовый результат диспетчера остаётся во Входящих."""
+    for key in ("outcome", "own", "dispatcher_reaction"):
+        item.pop(key, None)
+    role = item["route"]
+    if role not in ROLES or role in HANDOVER or item.get("needs_executor") is not False:
+        return
+    if row["_project_choice"].project in {"itstep", "sinos"} or _alarming(row):
+        return
+    if done := context.outcome(item.get("result")):
+        item.update(action="memory", route="memory", reason=done, outcome=done, own=True)
+        if role == "reply":
+            item["dispatcher_reaction"] = "reply_needed"  # черновик готов, отправляет владелец
+
+
+def _alarming(row: Row) -> bool:
+    return security.notice(row) is not None or any(
+        s.get("type") in {"anomaly", "security_alert"} for s in signals(row))
 
 
 def _why(item: Row) -> str:
@@ -271,9 +302,9 @@ async def enqueue(ident: int, role: str = "ops", same: str | None = None, *, aut
             if await gate.prepare(row, automatic=automatic):
                 raise HTTPException(409, "Сначала уточните проект входящего")
             facts = await gate.stamped(row, {})
-        if facts.get("project") in ("itstep", "sinos"):
-            raise HTTPException(409, "Рабочее обращение без задачи Офиса")
         project = facts.get("project") or known_inbox_project(row) or row["project"]
+        if is_jira_only(project=project):
+            raise HTTPException(409, "Рабочее обращение без задачи Офиса")
         project = selection.PROJECTS.get(project, project)
         async with st.atomic(), st._use() as db:
             if not await gate.current(db, row, facts):
@@ -329,6 +360,7 @@ async def legacy_owns_event(ident: int, lock: str) -> bool:
 async def process(rows: list[Row], job: int | str | None = None, lock: str | None = None) -> None:
     decisions = await decide(rows, job)
     cards: dict[int, str] = {}
+    finished: set[int] = set()
     for row in rows:
         ident = row["id"]
         async with st.atomic():
@@ -339,7 +371,7 @@ async def process(rows: list[Row], job: int | str | None = None, lock: str | Non
             facts = {k: item[k] for k in ("project", "evidence", "policy") if k in item}
             if item.get("review"):
                 route = "ask"
-            if route in (*ROLES, "linked", "to_finance"):
+            if route in (*ROLES, "linked", "to_finance") or item.get("own"):
                 async with st._use() as db:
                     if not await gate.current(db, row, item):
                         route = "ask"
@@ -350,7 +382,13 @@ async def process(rows: list[Row], job: int | str | None = None, lock: str | Non
                 await save_decision(ident, "memory", "Передано Финансисту", reaction="finance",
                                     dispatcher_reaction="to_finance", summary="Передано Финансисту", **facts)
                 continue
+            if route == "linked" and item.get("same") in finished:
+                route = "memory"  # продолжение того, что диспетчер уже завершил сам
             if route in SKIP:
+                if route == "memory" and item.get("own"):
+                    finished.add(ident)
+                    if waits := item.get("dispatcher_reaction"):
+                        facts["dispatcher_reaction"] = waits
                 await save_decision(ident, route, f"Агент: {why}" if why else SKIP[route], **facts)
                 continue
             if route == "linked" and (card := item.get("linked") or cards.get(item.get("same"))):

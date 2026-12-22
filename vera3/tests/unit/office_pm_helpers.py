@@ -11,11 +11,14 @@ from vera_shared.room.lease_instances import register_instance
 from vera_shared.timeutil import utc_naive_now
 
 
-def listening(instance, at, room="main", pool=False):
-    """Mark a verified Room poll. A message alone does not make a session a listener."""
+def listening(instance, at, room="main", pool=False, poll_s=0):
+    """Mark a verified Room poll. A message alone does not make a session a listener.
+
+    poll_s is the declared interval between polls, 0 for a constant listener."""
     info = instance.client_info
     instance.client_info = {**info, pm_presence.LISTENER: {
-        "epoch": instance.epoch, "session": info["session"], "room": room, "at": at.isoformat(), "pool": pool}}
+        "epoch": instance.epoch, "session": info["session"], "room": room, "at": at.isoformat(), "pool": pool,
+        **({"poll_s": poll_s} if poll_s else {})}}
     return instance
 
 

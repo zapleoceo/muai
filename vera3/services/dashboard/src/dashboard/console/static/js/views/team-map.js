@@ -52,7 +52,7 @@ function registry(rows) {
 
 function directory(ctx, profiles, sessions, everything, now) {
   const prefs = ctx.directory ||= {};
-  const stale = everything.filter(r => archived(r.label, r.last_seen_at, now));
+  const stale = everything.filter(r => archived(r.raw_label || r.label, r.last_seen_at, now));
   const archive = h("label", { class: "row check" }, h("input", { type: "checkbox", checked: !!ctx.showArchive,
     onchange: e => { ctx.showArchive = e.target.checked; paint(); } }),
   "Показать архив · " + stale.length + " (тестовые и без отметок дольше " + ARCHIVE_DAYS + " дней)");
