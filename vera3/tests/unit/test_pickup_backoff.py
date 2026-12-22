@@ -16,7 +16,7 @@ from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTas
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import pm_presence
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
-from vera_shared.room import tasks
+from vera_shared.room import task_queue, tasks
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.timeutil import utc_naive_now
 
@@ -102,7 +102,7 @@ async def test_exhausted_card_has_one_reason_and_one_escalation(sqlite_db, proje
     assert card.attention_reason.startswith("Три запроса")
 
 
-async def test_excluded_session_is_asked_again_every_few_hours(sqlite_db):
+async def test_excluded_session_is_asked_again_after_the_retry_interval(sqlite_db):
     await _setup(sqlite_db)
     async with sqlite_db() as db:
         now = utc_naive_now()
@@ -185,7 +185,7 @@ async def test_claim_of_any_card_lifts_the_exclusion_after_the_pause(sqlite_db):
         item, row = await _load(db, now)
         at = await _exhaust(db, item, row, now)
         db.add(event("other", "claimed", agent="claude", session=NAME, at=at + SECOND))
-        resume = at + pickup_backoff.PAUSES[-1]
+        resume = at + pickup_backoff.PAUSES[0]
         assert await _step(db, item, row, resume - SECOND) == "waiting_executor"
         assert await _step(db, item, row, resume) == "sent"
 
@@ -207,10 +207,10 @@ async def test_manual_assignment_is_slowed_but_never_excluded(sqlite_db):
 CYCLE = timedelta(minutes=10)
 
 
-async def _poll(db, at, name, cycle=CYCLE):
-    """One return of a session that walks its work once per cycle and says so in room_inbox_wait."""
+async def _visit(db, at, name, poll_s=0):
+    """One visit of a session that walks its work once per cycle. poll_s only if it declares the interval."""
     inst = await db.scalar(select(Instance).where(Instance.label == name))
-    listening(inst, at, poll_s=int(cycle.total_seconds())).last_seen_at = at
+    listening(inst, at, poll_s=poll_s).last_seen_at = at
     await db.flush()
 
 
@@ -220,33 +220,104 @@ async def _tick(db, item, row, at):
     return item.body["state"]
 
 
+@pytest.mark.parametrize("poll_s", [0, 600])
 @pytest.mark.parametrize(("project", "principal", "name"), [("Vera", "claude", NAME), ("personal", "codex", "DOT")])
-async def test_ten_minute_cycle_is_not_paused_and_takes_the_card(sqlite_db, project, principal, name):
+async def test_three_ten_minute_cycles_never_pause_the_session(sqlite_db, project, principal, name, poll_s):
     await _setup(sqlite_db, project, principal, name)
+    async with sqlite_db() as db:
+        at = utc_naive_now()
+        item, row = await _load(db, at)
+        for _ in range(3):
+            await _visit(db, at, name, poll_s)
+            assert await _tick(db, item, row, at) == "sent" and row.responsible == name
+            assert item.body["deadline"] == jobs.stamp(at + delivery.ACK)
+            until = at + (CYCLE + pickup_backoff.MARGIN if poll_s else pickup_backoff.UNREAD)
+            # The fixed 2 minutes counted a miss here and three of them paused the session for hours.
+            for late in (delivery.ACK, delivery.ACK + delivery.HOLD_CHECK, CYCLE - SECOND):
+                assert await _tick(db, item, row, at + late) == "sent" and row.responsible == name
+                assert pickup_backoff.closes_at(item.body) == row.next_checkpoint_at == until
+            assert not item.body.get(pickup_backoff.MISSES) and pickup_backoff.EXHAUSTED not in item.body
+            at += CYCLE
+            await _visit(db, at, name, poll_s)
+            row.lease_holder, row.holder_session, row.lease_until = principal, name, at + timedelta(hours=1)
+            assert await _tick(db, item, row, at) == "accepted"
+            # The card returns to the queue for the next cycle.
+            row.lease_holder = row.holder_session = row.lease_until = None
+            row.responsible = SERVER_DISPATCHER
+            item.body = {"id": KEY, "room": "main", "task": KEY, "state": "queued", "at": jobs.stamp(at),
+                         "attempt": item.body["attempt"] + 3}
+        # One request per cycle, no repeats and no alert to the coordinator.
+        assert [m.to_agent for m in await db.scalars(select(RoomMessageRow))] == [principal] * 3
+
+
+async def test_visit_without_an_answer_is_a_miss(sqlite_db):
+    await _setup(sqlite_db)
     async with sqlite_db() as db:
         now = utc_naive_now()
         item, row = await _load(db, now)
-        await _poll(db, now, name)
-        assert await _tick(db, item, row, now) == "sent" and row.responsible == name
-        assert item.body["deadline"] == jobs.stamp(now + CYCLE + delivery.ACK)
-        assert row.next_checkpoint_at == now + CYCLE + delivery.ACK
-        # The fixed 2 minutes counted a miss here and three of them paused the session for hours.
-        for at in (now + delivery.ACK + SECOND, now + CYCLE - SECOND):
-            assert await _tick(db, item, row, at) == "sent" and row.responsible == name
-        assert not item.body.get(pickup_backoff.MISSES) and pickup_backoff.EXHAUSTED not in item.body
-        at = now + CYCLE
-        await _poll(db, at, name)
-        row.lease_holder, row.holder_session, row.lease_until = principal, name, at + timedelta(hours=1)
-        assert await _tick(db, item, row, at) == "accepted"
-        # One request, no repeats and no alert to the coordinator.
-        assert [m.to_agent for m in await db.scalars(select(RoomMessageRow))] == [principal]
+        await _visit(db, now, NAME)
+        assert await _tick(db, item, row, now) == "sent"
+        assert await _tick(db, item, row, now + delivery.ACK) == "sent"
+        await db.flush()
+        # The open request takes the slot of the session, but another one may already take the card.
+        late = now + delivery.ACK + SECOND
+        assert (await selection.reserved_slots(db, "main", late))[NAME.casefold()] == 1
+        assert not await task_queue._delivery_reserved(db, row, late, None)
+        await _visit(db, now + CYCLE, NAME)
+        end = now + pickup_backoff.UNREAD
+        assert await _tick(db, item, row, end - SECOND) == "sent"
+        assert await _tick(db, item, row, end) == "waiting_executor" and row.responsible == SERVER_DISPATCHER
+        assert item.body[pickup_backoff.MISSES][NAME]["count"] == 1 and pickup_backoff.WAIT not in item.body
+
+
+@pytest.mark.parametrize("delay", [delivery.ACK, timedelta(minutes=5)])
+async def test_unread_request_moves_to_another_listener_without_a_miss(sqlite_db, delay):
+    await _setup(sqlite_db)
+    await register_instance(principal="claude", label="Online", session="Online", client_info={"executor_model": SONNET})
+    async with sqlite_db() as db:
+        now = utc_naive_now()
+        item, row = await _load(db, now)
+        await _visit(db, now, NAME)
+        assert await _tick(db, item, row, now) == "sent" and row.responsible == NAME
+        if delay > delivery.ACK:
+            assert await _tick(db, item, row, now + delivery.ACK) == "sent" and row.responsible == NAME
+        await _visit(db, now + delay, "Online")
+        assert await _tick(db, item, row, now + delay) == "sent" and row.responsible == "Online"
+        assert item.body[pickup_backoff.MISSES][NAME]["count"] == 0 and pickup_backoff.WAIT not in item.body
+        # The first session is not asked again before its next visit.
+        found = await pickup_backoff.assess(db, row, item.body, {}, now + delay + pickup_backoff.PAUSES[0])
+        assert NAME in found.blocked
+        back = now + delay + pickup_backoff.PAUSES[0]
+        await _visit(db, back, NAME)
+        assert NAME not in (await pickup_backoff.assess(db, row, item.body, {}, back)).blocked
+
+
+@pytest.mark.parametrize(("proof", "lifted"), [("claim", True), ("ack", True), ("other_ack", False), ("poll", False)])
+async def test_proven_contact_shortens_the_pause(sqlite_db, proof, lifted):
+    joined = await _setup(sqlite_db)
+    async with sqlite_db() as db:
+        at = utc_naive_now()
+        row = await db.get(RoomTaskRow, ("main", KEY))
+        details = {pickup_backoff.MISSES: {NAME: {"count": 2, "at": jobs.stamp(at),
+                                                "binding": [joined["instance_id"], joined["epoch"]]}}}
+        later = at + pickup_backoff.PAUSES[0]
+        assert NAME in (await pickup_backoff.assess(db, row, details, {}, later)).blocked
+        if proof == "claim":
+            db.add(event("other", "claimed", agent="claude", session=NAME, at=at + SECOND))
+        elif proof == "poll":
+            await _visit(db, at + SECOND, NAME)
+        else:
+            db.add(RoomMessageRow(room="main", message_id="proof", from_agent="claude", from_session=NAME, body="ok",
+                                  task_id=KEY if proof == "ack" else "other", status="ack", created_at=at + SECOND))
+        await db.flush()
+        assert (NAME in (await pickup_backoff.assess(db, row, details, {}, later)).blocked) != lifted
 
 
 async def test_pause_after_a_miss_lasts_one_declared_cycle(sqlite_db):
     await _setup(sqlite_db, "personal", "codex", "DOT")
     async with sqlite_db() as db:
         at = utc_naive_now()
-        await _poll(db, at, "DOT")
+        await _visit(db, at, "DOT", 600)
         row = await db.get(RoomTaskRow, ("main", KEY))
         state = await pickup_backoff.assess(db, row, {}, {"DOT": at}, at)
         details = {pickup_backoff.MISSES: state.misses}

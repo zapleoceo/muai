@@ -69,11 +69,13 @@ def schedule(row: Client, now: datetime, *, reported: bool = False) -> None:
 
 
 async def listener_pulse(principal: str, instance: str, room: str, session: str, *,
-                         pool: bool = False, poll_s: int | None = None) -> None:
+                         pool: bool = False, poll_s: int | None = None,
+                         delivered: bool = False) -> None:
     """Persist only the authenticated, session-bound listener for this epoch.
 
-    poll_s is the declared interval between returns to room_inbox_wait. The dispatcher waits for
-    pickup at least that long. Without it the session counts as a constant listener."""
+    poll_s is the declared interval between returns to room_inbox_wait. If nobody else can take the
+    card, the dispatcher waits for that return. delivered records the poll at once, because its
+    answer carries messages."""
     if not is_executor(principal):
         return
     poll = min(poll_s, MAX_POLL_S) if poll_s and poll_s > 0 else 0
@@ -84,7 +86,7 @@ async def listener_pulse(principal: str, instance: str, room: str, session: str,
             return
         now = utc_naive_now()
         previous = listening_at(info, row.epoch, room, now)
-        if (previous and now - previous < timedelta(seconds=PULSE_INTERVAL_S)
+        if (not delivered and previous and now - previous < timedelta(seconds=PULSE_INTERVAL_S)
                 and bool(info[LISTENER].get("pool")) == pool
                 and declared_poll(info, row.epoch, room) == poll):
             return

@@ -42,7 +42,7 @@ async def room_inbox_wait(
     pool: bool = False,
     poll_interval_s: Annotated[int | None, Field(ge=0, le=MAX_POLL_S)] = None,
 ) -> dict[str, Any]:
-    """Как room_inbox, но ждёт до timeout_s (≤85), пока не появится непрочитанное; timed_out=true — ничего не пришло. after_id задаёт точку отсчёта вместо курсора. Курсор не двигает: после обработки room_ack. Если next_step=room_task_next, проверь выдачу со своим instance и session. Подсказка не даёт аренду. pool=true — сессия готова брать задачи общего пула, нужны instance и session; проверяющие и субагенты его не передают. poll_interval_s — через сколько секунд сессия вернётся сюда, если не держит ожидание постоянно (например 600 при обходе раз в 10 минут, не больше 1800); диспетчер ждёт приёма не меньше этого срока. Long-poll for unread messages."""
+    """Как room_inbox, но ждёт до timeout_s (≤85), пока не появится непрочитанное; timed_out=true — ничего не пришло. after_id задаёт точку отсчёта вместо курсора. Курсор не двигает: после обработки room_ack. Если next_step=room_task_next, проверь выдачу со своим instance и session. Подсказка не даёт аренду. pool=true — сессия готова брать задачи общего пула, нужны instance и session; проверяющие и субагенты его не передают. poll_interval_s — через сколько секунд сессия вернётся сюда, если не держит ожидание постоянно (например 600 при обходе раз в 10 минут, не больше 1800); если карточку больше некому отдать, диспетчер ждёт приёма до этого возврата. Long-poll for unread messages."""
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout_s
     pulse_due = loop.time()
@@ -51,11 +51,13 @@ async def room_inbox_wait(
         result = await room_inbox(ctx, room=room, consumer=consumer, limit=limit,
                                   after_id=after_id, session=session, to=to, instance=instance,
                                   exclude_system=exclude_system, max_body_chars=max_body_chars)
-        if instance and session and not result.get("rules_outdated") and loop.time() >= pulse_due:
+        delivered = bool(result["messages"])
+        # The client may start a long turn after this answer, so the dispatcher must know that it was read.
+        if instance and session and not result.get("rules_outdated") and (delivered or loop.time() >= pulse_due):
             principal = client_of(ctx)
             if to is None or to == principal:
                 await listener_pulse(principal, instance, room, session, pool=pool,
-                                     poll_s=poll_interval_s)
+                                     poll_s=poll_interval_s, delivered=delivered)
             pulse_due = loop.time() + PULSE_INTERVAL_S
         remaining = deadline - loop.time()
         ready = bool(result["messages"] or result.get("passport_request"))

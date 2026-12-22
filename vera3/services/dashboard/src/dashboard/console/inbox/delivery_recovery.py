@@ -75,8 +75,8 @@ async def _dispatch(db, job, task, now):
     offer = await delivery._advance(db, job, task, now, server_dispatcher=True)
     state = job.body["state"]
     due = now + (pickup_backoff.RETRY if job.body.get(pickup_backoff.EXHAUSTED) else timedelta(minutes=15))
-    if state == "sent" and job.body.get("deadline"):
-        due = datetime.fromisoformat(job.body["deadline"])
+    if state == "sent" and (closes := pickup_backoff.closes_at(job.body)):
+        due = closes
     if offer:
         jobs.finish(job, state, due=now)  # let the normal worker run post-commit offer recovery
     text = ("Подбор выполнен. Ожидается подтверждение приёма." if state == "sent" else
@@ -133,8 +133,8 @@ async def _resume(room: str, task_id: str, event_id: int, *, nudge=False, dispat
             body = job.body
             if dispatch and body.get("state") in {"sent", "queued", "waiting_model", "waiting_executor"}:
                 if (body.get("fence") or (body.get("room"), body.get("task")) != (room, task_id)
-                        or (body.get("state") == "sent" and (not body.get("deadline")
-                            or datetime.fromisoformat(body["deadline"]) > now))
+                        or (body.get("state") == "sent" and ((closes := pickup_backoff.closes_at(body)) is None
+                            or closes > now))
                         or not await delivery._safe(db, task)):
                     return False
                 return await _dispatch(db, job, task, now)
