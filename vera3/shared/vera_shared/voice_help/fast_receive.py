@@ -13,9 +13,8 @@ from vera_shared.room.handoff import HandoffError
 from vera_shared.room.messages import add_message
 from vera_shared.room.tasks import _unconfirmed_voice
 from vera_shared.timeutil import utc_naive_now
-from vera_shared.voice_commands import author_for
 from vera_shared.voice_help.attest_state import attestation_for
-from vera_shared.voice_help.policy import AGENT, ESCALATE_TO, help_room
+from vera_shared.voice_help.policy import AGENT, ESCALATE_TO, help_room, source_trusted
 
 State = Literal["waiting_for_dispatch", "waiting_for_offer", "offered", "already_taken",
                 "already_completed", "not_runnable"]
@@ -32,9 +31,7 @@ async def receive_state(*, room: str, task_id: str, actor: str) -> State:
                 != [command_id] or await attestation_for(s, room, task_id)):
             raise HandoffError("not an eligible addressed voice task")
         cmd = await s.get(VoiceCommandRow, command_id)
-        src = (cmd.source or {}) if cmd else {}
-        if not cmd or author_for(src.get("guard"), src.get("guard_version"), cmd.confidence,
-                                 src.get("doubts"))[0] != "self":
+        if not cmd or not source_trusted(cmd.confidence, cmd.source):
             raise HandoffError("voice origin not confirmed")
         if cmd.task_id is None:
             return "waiting_for_dispatch"  # ready hook can lead the inbox/queue commit

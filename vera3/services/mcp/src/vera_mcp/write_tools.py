@@ -52,12 +52,19 @@ async def remember(
     context: Annotated[str | None, Field(max_length=2000)] = None,
     tags: Annotated[list[str] | None, Field(max_length=10)] = None,
 ) -> dict[str, Any]:
-    """Запомнить факт/решение/задачу/предпочтение (с дедупом; audit_id=null при точном дубле — ничего не создано). Remember a self-contained fact; audit_id is null for an exact duplicate."""
+    """Запомнить факт/решение/задачу/предпочтение. Точный повтор не пишется (audit_id=null), похожая запись обновляется (dedup_reason=updated, undo вернёт прежний текст), иначе добавляется новая. Remember a self-contained fact; an exact repeat is skipped, a similar fact is updated."""
     result: dict[str, Any] = {"ok": True, "audit_id": None}
     args = {"text": text, "kind": kind, "context": context, "tags": tags}
 
     async def journal(s: AsyncSession, outcome: RememberOutcome) -> None:
-        # та же транзакция, что и вставка события (см. remember_fact)
+        # та же транзакция, что и запись факта (см. remember_fact)
+        if outcome.dedup_reason == "updated":
+            # Обновление похожей записи откатывается как update_event: undo вернёт прежний текст.
+            result["audit_id"] = await audit.record(
+                s, client=client_of(ctx), tool="update_event",
+                args={**args, "event_id": outcome.event_id, "via": "remember"}, kind="event",
+                target_id=outcome.event_id, before=outcome.before, after=outcome.after)
+            return
         result["audit_id"] = await audit.record(
             s, client=client_of(ctx), tool="remember", args=args, kind="event",
             target_id=outcome.event_id, before=None,

@@ -412,10 +412,12 @@ async def test_whatsapp_second_account_qr_revoke_and_history(served, chromium, s
     await section.get_by_role("button", name="Показать QR-код").click()
     await section.locator("canvas").wait_for()
     assert await section.locator("canvas").evaluate("el => el.toDataURL()") != shown
-    async with page.expect_response(re.compile("whatsapp/cancel")):
+    # Closing the form refreshes the statuses and rebuilds the rows. Wait for that before touching them.
+    async with page.expect_response(re.compile(r"api/connectors$")):
         await section.get_by_role("button", name="Отменить", exact=True).click()
-    # Revoking only the selected account (after the status refresh that follows closing the form).
-    await page.wait_for_load_state("networkidle")
+    busy = "[data-view='connectors']"
+    await page.locator(f"{busy}[aria-busy], {busy} [aria-busy]").wait_for(state="detached")
+    # Revoking only the selected account.
     row = panel.locator("details", has_text="Рабочий")
     await row.locator("summary").click()
     await row.get_by_role("button", name="Отключить", exact=True).click()

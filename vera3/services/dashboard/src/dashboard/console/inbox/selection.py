@@ -23,6 +23,7 @@ from vera_shared.office.intake_common import office_room
 from vera_shared.office.pick.rank import limits_exhausted, price_class
 from vera_shared.office.registry import registry_repo
 from vera_shared.room.messages import post_message
+from vera_shared.room.personal import private_project
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.areas import area_of, load_rules
@@ -208,7 +209,7 @@ class _Route:
     pooled: bool = False
 
 
-async def pm_routes(db, now, project, goal, *, skip_task=None, manual=None, specialist=None,
+async def pm_routes(db, now, project, goal, *, private=None, skip_task=None, manual=None, specialist=None,
                     standby=False, common_pool=False, busy: set[str] | None = None, account=None,
                     avoid: Collection[str] = ()):
     """Live sessions that can take this card. The project's own executors come first.
@@ -217,7 +218,7 @@ async def pm_routes(db, now, project, goal, *, skip_task=None, manual=None, spec
     busy collects suitable sessions that are left out only because of their load.
     account is the one to keep for DOT while its sessions under both accounts listen, avoid is left out."""
     room = office_room()
-    private = pm_models.private_project(project)
+    private = private_project(project) if private is None else private
     named = project_name(project)
     specialists = [name for name, pattern in SPECIALTIES.get(named, ()) if re.search(pattern, goal, re.I)]
     if specialist and specialist not in specialists:
@@ -297,17 +298,17 @@ async def pm_routes(db, now, project, goal, *, skip_task=None, manual=None, spec
 
 
 async def select_executor(project: str, role: str, goal: str, hint: str = "acer", *,
-                          require_profile=False, exclude=(), skip_task=None,
+                          private: bool | None = None, require_profile=False, exclude=(), skip_task=None,
                           inbox_specialist=False, busy: set[str] | None = None,
                           avoid: Collection[str] = ()) -> tuple[str, str | None, str]:
-    if pm_models.private_project(project):
+    if private_project(project) if private is None else private:
         async with get_session() as db:
-            routes = await pm_routes(db, utc_naive_now(), project, goal, skip_task=skip_task, busy=busy,
+            routes = await pm_routes(db, utc_naive_now(), project, goal, private=True, skip_task=skip_task, busy=busy,
                                      avoid=avoid)
         for name, route in routes.items():
             if name not in exclude:
                 return name, route.principal, "Подходит по профилю и загрузке"
-        return PM, None, pm_models.waiting(project)
+        return PM, None, pm_models.waiting(True)
     active, load = await presence(utc_naive_now(), skip_task=skip_task, avoid=avoid)
     named = project_name(project)
     candidates = [s for s, pattern in SPECIALTIES.get(named, ()) if re.search(pattern, goal, re.I)]

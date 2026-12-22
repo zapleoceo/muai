@@ -58,6 +58,8 @@ async def test_original_mail_link_is_delivery_only_and_replies_still_work(sqlite
     async with get_session() as db:
         db.add(EventRow(id=38, source="gmail", account="owner@example.invalid",
                         source_event_id="abcdef1234567890", occurred_at=utc_naive_now(), triage_status="done"))
+    await tasks.open_task(room="main", task_id="vera-inbox-38", agent="office_dashboard", title="Письмо",
+                          paths=None, project="Vera")
     asked = await ask("vera-inbox-38")
     sender = AsyncMock(return_value=101)
     assert await office.send_next(sender, OWNER, BOT)

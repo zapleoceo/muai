@@ -18,9 +18,8 @@ from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.events import edit as event_edit
-from vera_shared.events.visibility import HIDDEN_STATUS, hide_values
+from vera_shared.events.visibility import HIDDEN_STATUS
 from vera_shared.journal import audit
-from vera_shared.timeutil import utc_naive_now
 
 log = logging.getLogger(__name__)
 
@@ -33,26 +32,15 @@ PENDING_SCAN_LIMIT = 500
 
 
 async def write_agent_memory(fact: str, tags: list[str], confidence: float) -> int:
-    now = utc_naive_now()
-    status, triage_meta = hide_values("pending", None)
-    async with get_session() as s:
-        ev = EventRow(
-            source=AGENT_MEMORY_SOURCE,
-            source_event_id=f"memory:{now.timestamp()}",
-            account="vera",
-            category="fact",
-            content_text=fact,
-            occurred_at=now,
-            metadata_={"tags": tags, "confidence": confidence,
-                       "written_by": AGENT_WRITER, VERIFIED_KEY: False},
-            triage_status=status,
-            triage_metadata=triage_meta,
-        )
-        s.add(ev)
-        await s.flush()
-        event_id = ev.id
-    log.info("agent memory %s saved hidden until owner confirms", event_id)
-    return event_id
+    """Запись агента идёт через общий вход `remember_fact` как недоверенная:
+    точный повтор не пишется (вернётся id прежней записи), новая — скрыта."""
+    from vera_shared.memory.remember import remember_fact
+
+    outcome = await remember_fact(fact, "fact", tags=tags, trusted=False,
+                                  confidence=confidence)
+    if outcome.event_id is None:
+        raise RuntimeError("agent memory was not written")
+    return outcome.event_id
 
 
 def _awaits_review(row: EventRow) -> bool:

@@ -720,6 +720,7 @@ async def test_live_decision_uses_same_fence_and_receipt_as_legacy(pg_schema_res
         for name in ("087_inbox_dispatch.sql", "090_inbox_items.sql", "091_inbox_items_mirror.sql"):
             sql = (migrations / name).read_text(encoding="utf8")
             await conn.execute("\n".join(line for line in sql.splitlines() if not line.startswith("\\")))
+        await conn.execute("ALTER TABLE inbox_items ADD personal boolean")
         await worker.configure(True)
         assert await jobs.activate()
         ident = (await _event("live-dispatch-with-fence"))[0]["event_id"]
@@ -912,6 +913,7 @@ async def test_owner_pause_keeps_intake_and_delivery_running_and_resumes_d1(pg_s
         for name in ("087_inbox_dispatch.sql", "090_inbox_items.sql", "091_inbox_items_mirror.sql"):
             sql = (migrations / name).read_text(encoding="utf8")
             await conn.execute("\n".join(line for line in sql.splitlines() if not line.startswith("\\")))
+        await conn.execute("ALTER TABLE inbox_items ADD personal boolean")
         await worker.configure(True)
         assert await jobs.activate()
         monkeypatch.setattr(dispatch, "decide", fallback)
@@ -972,6 +974,7 @@ async def test_security_notice_live_route_to_owner_feed(pg_schema_reset, monkeyp
                      "092_owner_actions.sql"):
             body = (migrations / name).read_text(encoding="utf8")
             await conn.execute("\n".join(x for x in body.splitlines() if not x.startswith("\\")))
+        await conn.execute("ALTER TABLE inbox_items ADD personal boolean")
         assert await jobs.activate()
 
         async def model(rows, **kw):  # одна и та же модель решает оба письма
@@ -1044,6 +1047,7 @@ async def test_legacy_answer_after_d1_cutover(pg_schema_reset, monkeypatch, inbo
         for name in ("087_inbox_dispatch.sql", "090_inbox_items.sql", "091_inbox_items_mirror.sql"):
             sql = (migrations / name).read_text(encoding="utf8")
             await conn.execute("\n".join(line for line in sql.splitlines() if not line.startswith("\\")))
+        await conn.execute("ALTER TABLE inbox_items ADD personal boolean")
         await worker.configure(True)
         assert await jobs.activate()
         first = (await _event("legacy-late", triage_metadata={"needs_action": True}))[0]["event_id"]

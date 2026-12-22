@@ -20,7 +20,7 @@ from dashboard.console.inbox.policy import NAMES, Row, channel
 OWNER, ALARM, NO_DEPARTMENT = "owner", "alarm", "no_department"
 NOTE = "отдел не нашёлся"
 JIRA_ONLY = frozenset({"itstep", "sinos"})
-# Only DOT and Duet may take a card of this project (pm_models.private_recipient).
+# Only DOT and Duet may take a card of this project (room.personal.private_recipient).
 PRIVATE = "personal"
 ALARM_WINDOW = timedelta(days=1)
 _TITLES = {OWNER: "Нужно решение", ALARM: "Тревога", NO_DEPARTMENT: "Отдел не нашёлся"}

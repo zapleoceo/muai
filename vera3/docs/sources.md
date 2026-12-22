@@ -508,7 +508,8 @@ FROM sample
 
 ## vera_memory
 
-- Not an external source. The agent loop's `memory.remember(fact)` tool writes here when it derives a non-obvious truth.
+- Not an external source. The agent loop's `memory.remember(fact)` tool writes here when it derives a non-obvious truth, through `remember_fact(trusted=False)` (hidden until the owner confirms; see `memory-entry.md`).
+- `POST /event/vera_memory` and `POST /event/claude` are refused (400): memory facts are written only via `/v1/memory/remember`.
 
 ## perplexity (one-shot)
 

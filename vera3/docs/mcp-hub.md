@@ -332,20 +332,21 @@ stateless, JSON-ответы), за которым стоят все серве�
 
 - Вход (`BearerAuthMiddleware._telegram_hub`): сервисный токен `hub`. Хаб называет агента только в
   `tools/call`; `initialize`, `notifications/initialized` и `tools/list` каталога идут без
-  заголовка и проходят (они лишь открывают сессию и показывают пять инструментов), а вызов
+  заголовка и проходят (они лишь открывают сессию и показывают шесть инструментов), а вызов
   без `claude-duet` или `dot` отклоняет `telegram_hub_tools._call`. Если агент назван, при каждом
   запросе `hub_agent_may` читает базу (`connector_on` — выключатель): строка `personal/telegram` включена и указывает на
   `/mcp/telegram-hub` (это и есть выключатель коннектора), агент включён, его `allow` покрывает
   `personal/telegram` (`*` тоже). Снятие права, `enabled=false` у агента или у строки действует со
   следующего вызова; кэша нет. Остальные агенты — 403, OAuth-грант и токен комнаты — 401.
-- Инструменты (`register_telegram_hub_tools`, отдельный сервер, не общий с OAuth-коннектором): ровно пять —
+- Инструменты (`register_telegram_hub_tools`, отдельный сервер, не общий с OAuth-коннектором): ровно шесть —
   `telegram_chats`, `telegram_history`, `telegram_search`, `telegram_send_prepare`,
-  `telegram_send_status`. Прямой отправки (`telegram_send`) и правил (`telegram_rule_*`) нет.
+  `telegram_send_check`, `telegram_send_status`. Прямой отправки (`telegram_send`) и правил (`telegram_rule_*`) нет.
 - Внутренний путь `ingestor-telegram` `POST /hub/{operation}`: `X-Internal-Secret` и агент
   хаба; права читает `hub_grant` из тех же таблиц на каждой операции (`HubCaller` в `duet_usage`
   заменяет OAuth-токен, квоты и журнал те же, в `args` лишь имя агента, без текста).
   `telegram_send_status` видит отправку только того агента, что её подготовил.
-- Отправка только `prepare`: владелец жмёт «Отправить» в боте Веры. Ожидающая отправка живёт в
+- Отправка только через `prepare`: владелец жмёт «Отправить» в боте Веры, а сообщение по карточке, которую
+  поставил он сам, проверяет второй координатор (`telegram_send_check`, [office-outbound.md](office-outbound.md)). Ожидающая отправка живёт в
   семействе `hub:<агент>:<поколение строки>:<поколение агента>` (`hub_family`, `family_agent`).
   Поколение — столбец `access_generation` (миграция 109): у строки `hub_upstreams` его меняет
   триггер БД при смене `enabled`, `url` или `transport`, у `hub_agents` при смене `enabled` или

@@ -16,6 +16,7 @@ from vera_shared.office import device_route, pm_access, pm_models
 from vera_shared.office.agent_names import place_title
 from vera_shared.office.dispatcher_names import DISPATCHERS
 from vera_shared.office.intake_common import office_room
+from vera_shared.room.personal import is_personal, private_project
 
 # muai is the same project as vera, see inbox_project_key.
 _SAME = {"vera": ("vera", "muai")}
@@ -38,12 +39,12 @@ DEVICE = ("В карточке названо устройство. Общему
 
 def device_closed(project: str | None, *texts: str | None) -> bool:
     """A device in the text keeps the card with the project's own sessions."""
-    return not pm_models.private_project(project) and device_route.mentioned(*texts)
+    return not private_project(project) and device_route.mentioned(*texts)
 
 
 async def card_closed(db: AsyncSession, task: Task) -> bool:
     """The same for a card. Only the text of the request counts, see owner_text."""
-    return device_closed(task.project, *await device_route.owner_text(db, task))
+    return not is_personal(task) and device_route.mentioned(*await device_route.owner_text(db, task))
 
 
 def _holds(task: Task, principal: str, label: str | None, instance_id: str | None, now: datetime) -> bool:
@@ -93,9 +94,9 @@ async def own_executor(db: AsyncSession, project: str | None, instance_id: str, 
     return False
 
 
-def evidence(project: str | None, task_id: str) -> dict[str, Any] | None:
+def evidence(project: str | None, task_id: str, private: bool) -> dict[str, Any] | None:
     """Why the pool may take this card, or None for personal, family and voice cards."""
-    if pm_models.private_project(project) or task_id.startswith(_VOICE):
+    if private or task_id.startswith(_VOICE):
         return None
     return {"project": inbox_project_key(project)}
 

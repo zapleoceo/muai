@@ -16,9 +16,12 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from telethon import TelegramClient
 from vera_shared import telegram_duet as duet
 from vera_shared.db import duet_direct as notices
+from vera_shared.db import duet_pending as pending
 from vera_shared.db import duet_usage as usage
 from vera_shared.db.duet_grants import DuetGrant, family_may_send
 from vera_shared.db.engine import get_session
+from vera_shared.office import outbound
+from vera_shared.office.intake_common import office_room
 
 from ingestor_telegram import duet_dialogs as telegram
 
@@ -34,6 +37,8 @@ class SendDirect(BaseModel):
     text: Annotated[str, Field(min_length=1, max_length=4096)]
     reply_to: MessageId | None = None
     request_id: Annotated[str, Field(pattern=r"^[A-Za-z0-9_.:-]{8,64}$")]
+    # The Office card of this message: its journal gets who, to whom and when, never the text.
+    task_id: Annotated[str, Field(min_length=1, max_length=128)] | None = None
 
     @field_validator("text")
     @classmethod
@@ -78,6 +83,20 @@ async def _after_telegram(audit_id: int, key: str, title: str, message_id: int) 
     return recorded
 
 
+async def _journal(args: SendDirect, key: str, title: str, outcome: str,
+                   message_id: int | None = None) -> None:
+    if args.task_id is None:
+        return
+    try:
+        await outbound.record_direct(
+            office_room(), args.task_id, outbound.Message(
+                key, pending.payload_hash(args.chat_id, None, args.text), "telegram", title),
+            outbound.coordinator(duet.ACTOR), outcome,
+            outbound.telegram_link(args.chat_id, message_id))
+    except Exception:
+        log.exception("telegram_duet direct send %s: card journal failed", message_id)
+
+
 async def send_direct(client: TelegramClient, token: str, body: Any) -> dict[str, Any]:
     grant = await usage.check_scope(token, OPERATION)
     try:
@@ -86,6 +105,8 @@ async def send_direct(client: TelegramClient, token: str, body: Any) -> dict[str
         raise usage.Denied(422, "invalid_arguments") from None
     if not notices.configured():
         raise usage.Denied(503, "owner_notice_unconfigured")
+    if args.task_id and not await outbound.exists(office_room(), args.task_id):
+        raise usage.Denied(404, "task_not_found")
     claim = await notices.claim(grant.client_id, grant.family_id, args.request_id,
                                 args.chat_id, args.reply_to, args.text)
     if not claim.fresh:
@@ -107,8 +128,10 @@ async def send_direct(client: TelegramClient, token: str, body: Any) -> dict[str
     except Exception:
         await usage.finish(audit_id, "unknown")
         await notices.mark_unknown(claim.id)
+        await _journal(args, claim.id, "", outbound.UNKNOWN)
         raise usage.Denied(502, "telegram_unavailable_check_history") from None
     recorded = await _after_telegram(audit_id, claim.id, title, message_id)
+    await _journal(args, claim.id, title, outbound.SENT, message_id)
     # Sent to the recipient is final here; the owner's notice is only queued until the bot
     # shows it, which telegram_send_status(send_id) reports as owner_notice=delivered.
     return {"status": "sent", "chat_id": args.chat_id, "message_id": message_id,

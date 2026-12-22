@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 from dataclasses import replace
 from datetime import timedelta
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import Field
 from vera_shared.events import queries
@@ -24,6 +24,7 @@ from vera_shared.links.context import owner_entity_id
 from vera_shared.links.filters import to_dict
 from vera_shared.links.model import ROLES
 from vera_shared.links.read import entity_events, filtered_events
+from vera_shared.memory.find import find as memory_find
 from vera_shared.redact_view import redact_tree, redact_view
 from vera_shared.search_client import SearchUnavailable, search_brain
 from vera_shared.timeutil import parse_iso_naive, utc_naive_now
@@ -66,6 +67,23 @@ async def search(
         if r["event_id"] in around:
             r["context"] = redact_tree(around[r["event_id"]])
     return {"results": results[:limit], "count": min(len(results), limit),
+            "truncated": len(results) > limit}
+
+
+async def find(
+    query: Annotated[str, Field(min_length=1, max_length=500)],
+    limit: Annotated[int, Field(ge=1, le=50)] = 10,
+    mode: Literal["auto", "search", "answer"] = "auto",
+) -> dict[str, Any]:
+    """Найти в памяти одной командой: простой запрос — обычный поиск без модели (mode=search), сложный вопрос (почему/как/сколько/итог, длинная формулировка) — модель собирает контекст и отвечает (mode=answer); auto выбирает сам. One entry to Vera's memory; mode in the reply tells which path ran."""
+    url, secret = _search_conf()
+    try:
+        data = await memory_find(url, secret, query, limit, mode)
+    except SearchUnavailable as e:
+        raise RuntimeError(e.detail) from e
+    results = redact_tree(data.get("results") or [])
+    return {"mode": data["mode"], "answer": redact_view(data.get("answer") or ""),
+            "results": results[:limit], "count": min(len(results), limit),
             "truncated": len(results) > limit}
 
 
@@ -217,5 +235,5 @@ async def audit_log(
     return {"entries": redact_tree(await audit.list_entries(limit, client))}
 
 
-READ_TOOLS = (search, recent_events, get_event, list_sources, entity_find,
+READ_TOOLS = (search, find, recent_events, get_event, list_sources, entity_find,
               entity_context, graph_neighbours, timeline, sql_query, audit_log, *LINK_TOOLS)

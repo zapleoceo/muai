@@ -176,6 +176,7 @@ class TaskCard(BaseModel):
     created_at: datetime | None
     waiting_until: datetime | None
     waiting_reason: str | None
+    personal: bool = False
     actions: list[str]
     events: list[EventView]
     questions: list[QuestionView]
