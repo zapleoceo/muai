@@ -32,11 +32,13 @@ def _run(env: dict[str, str]) -> int:
         return None
     with patch.dict("os.environ", env, clear=False), \
          patch.object(worker, "_legacy", fake_legacy), \
+         patch.object(worker, "_watch", AsyncMock()), \
          patch("dashboard.console.inbox.server.serve", AsyncMock(side_effect=fake_serve)):
         asyncio.run(worker.loop())
     return len(started)
 
 
-def test_legacy_tick_on_by_default_and_off_by_one_flag():
-    assert _run({"INBOX_LEGACY_TICK": "on"}) == 1
-    assert _run({"INBOX_LEGACY_TICK": "off"}) == 0
+def test_old_batch_runs_only_after_a_rollback():
+    assert _run({"INBOX_TRIAGE": "", "INBOX_LEGACY_TICK": "on"}) == 0
+    assert _run({"INBOX_TRIAGE": "legacy", "INBOX_LEGACY_TICK": "on"}) == 1
+    assert _run({"INBOX_TRIAGE": "legacy", "INBOX_LEGACY_TICK": "off"}) == 0
