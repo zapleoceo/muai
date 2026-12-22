@@ -145,10 +145,11 @@ async def intake() -> None:
             log.warning("ОТК: %s, следующий опрос %s через %d с", exc.reason, repo, max(exc.seconds, POLL_S))
 
 
-def _manual(item: Row, revision: int, reason: str) -> roles.Done:
+def _manual(item: Row, revision: int, reason: str) -> roles.Fail:
+    """No verdict: the event fails with its reason and a person takes the card in the same transaction."""
     async def effect() -> None:
         await _finish(item, revision, None, reason)
-    return roles.Done(reason, effect)
+    return roles.Fail(reason, effect)
 
 
 def _refuse(item: Row, revision: int, reason: str) -> roles.Done:

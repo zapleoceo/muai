@@ -222,9 +222,22 @@ async def test_constant_failure_is_given_to_a_person(engine, github, monkeypatch
     asked, _ = await drive([answer(model_served=None) if broken == "model" else answer() for _ in range(20)])
     assert len(asked) == (office_qa_role.FAILURES if broken == "model" else 1)
     [fallback] = await events(engine, "qa_fallback")
+    assert (await last_event())["state"] == "failed"
     assert fallback.data["recipient"] == "claude-duet" and f"{office_qa_role.FAILURES} раз подряд" in fallback.text
     async with engine() as s:
         assert [m.to_agent for m in await s.scalars(select(RoomMessageRow))] == ["claude-duet"]
+
+
+async def test_broker_failures_hand_the_card_over(engine, github):
+    await card(engine)
+    await submit()
+    await poll()
+    broken = [SimpleNamespace(text="", job={"status": "error", "error_code": "timeout"}) for _ in range(9)]
+    asked, _ = await drive(broken)
+    assert len(asked) == 3 and (await last_event())["state"] == "failed"
+    await poll()
+    [fallback] = await events(engine, "qa_fallback")
+    assert "timeout" in fallback.text and fallback.data["recipient"] == "claude-duet"
 
 
 async def test_run_missing_from_the_list_is_read_by_sha(engine, github, monkeypatch):
