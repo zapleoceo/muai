@@ -117,13 +117,17 @@ async def done_since(s: AsyncSession, since: datetime) -> list[tuple[Actor | Non
 
 
 async def last_seen(s: AsyncSession, since: datetime) -> dict[Actor, datetime]:
-    e, m = RoomTaskEventRow, RoomMessageRow
+    e, m, t = RoomTaskEventRow, RoomMessageRow, RoomTaskRow
     events = (select(e.agent, e.session, func.max(e.at))
               .where(e.at >= since, e.agent.is_not(None)).group_by(e.agent, e.session))
     posts = (select(m.from_agent, m.from_session, func.max(m.created_at))
              .where(m.created_at >= since).group_by(m.from_agent, m.from_session))
+    # Empty lease renewals leave no event, only this mark of the current holder.
+    holders = (select(t.lease_holder, t.holder_session, func.max(t.holder_seen_at))
+               .where(t.holder_seen_at >= since, t.lease_holder.is_not(None))
+               .group_by(t.lease_holder, t.holder_session))
     seen: dict[Actor, datetime] = {}
-    for agent, session, at in await s.execute(events.union_all(posts)):
+    for agent, session, at in await s.execute(events.union_all(posts, holders)):
         key = actor(agent, session)
         seen[key] = max(seen.get(key, at), at)
     return seen

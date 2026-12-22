@@ -4,12 +4,14 @@
 Дорожка (lane) — пара агент+сессия. Событие без агента (`lease_expired`) закрывает все
 открытые дорожки. `claimed` и `handoff_accept` закрывают чужие открытые дорожки.
 Состояние меняют: claimed/resumed/unblocked/handoff_accept/ack_answer -> work;
-paused, review, blocked/question, waiting; progress/heartbeat лишь открывают work, если
+paused, review, blocked/question, waiting; progress/heartbeat/rebind лишь открывают work, если
 дорожка пуста или срок waiting истёк, и не выводят из паузы, проверки и блока. released/done/lease_expired закрывают.
 Конец открытого отрезка: аренда жива (`lease_until > now`) — `now`, иначе `lease_until`,
 если он позже начала, иначе последнее событие (нулевой отрезок отбрасывается). `waiting`
 режется по `until_seconds` из `data`; провал между этим сроком и следующим событием той же
 дорожки — `unknown` (единственное место, где он рисуется).
+Пустые продления аренды в журнал не пишутся, `heartbeat` есть только у продления, которое меняет
+сессию держателя или приходит первым после срока waiting (`task_lease.renewal_note`).
 """
 from __future__ import annotations
 
@@ -23,7 +25,7 @@ WORK, PAUSED, REVIEW, BLOCKED, WAITING, UNKNOWN = (
 SEGMENT_KINDS = (WORK, PAUSED, REVIEW, BLOCKED, WAITING, UNKNOWN)
 
 _TO_WORK = {"claimed", "resumed", "unblocked", "handoff_accept", "ack_answer"}
-_OPEN_WORK = {"progress", "heartbeat"}
+_OPEN_WORK = {"progress", "heartbeat", "rebind"}
 _STATE = {"paused": PAUSED, "review": REVIEW, "blocked": BLOCKED, "question": BLOCKED,
           "waiting": WAITING}
 _CLOSE = {"released", "done", "lease_expired"}

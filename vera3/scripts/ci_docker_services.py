@@ -72,6 +72,9 @@ def _selected_services(paths: list[str] | None, services: set[str]) -> set[str] 
         if service == "dashboard" and "dispatcher" in services:
             # Dispatcher builds with a copy of the Dashboard sources.
             selected.add("dispatcher")
+        if service == "dispatcher" and "dashboard" in services:
+            # The Dashboard runs the same triage code while the service does not answer.
+            selected.add("dashboard")
     return selected
 
 

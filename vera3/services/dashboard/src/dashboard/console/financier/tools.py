@@ -34,6 +34,7 @@ class Ctx:
     today: date
     tx_id: int | None = None  # текущая операция разбора: события читаются только для неё
     reconciliation: dict[str, Any] | None = None
+    similar: dict[str, Any] | None = None  # похожие операции, к которым относится тот же ответ
 
 
 Handler = Callable[[Ctx, dict[str, Any]], Awaitable[Any]]
@@ -131,7 +132,10 @@ async def _suggest_explanation(c: Ctx, a: dict[str, Any]) -> Any:
     tx = await _current(c)
     if isinstance(await deps_plan.rule_explanation(tx), dict):
         return {"skipped": "уже объяснена правилом владельца или F5"}
-    return await suggestions.suggest("explanation", str(tx["id"]), {"explanation": str(a["explanation"])[:2000]},
+    payload: dict[str, Any] = {"explanation": str(a["explanation"])[:2000]}
+    if c.similar:
+        payload["similar"] = c.similar
+    return await suggestions.suggest("explanation", str(tx["id"]), payload,
                                      tx_id=tx["id"], confidence=float(a.get("confidence") or 0.5))
 
 
@@ -149,6 +153,8 @@ async def _owner_ask(c: Ctx, a: dict[str, Any]) -> Any:
     payload: dict[str, Any] = {"question": question}
     if c.reconciliation:
         payload["vera_reconciliation"] = c.reconciliation
+    if c.similar:
+        payload["similar"] = c.similar
     return await suggestions.ask_owner(tx["id"], payload)
 
 

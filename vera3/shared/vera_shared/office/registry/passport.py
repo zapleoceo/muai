@@ -3,9 +3,8 @@
 Всё заявлено самой сессией: модель, тариф, аккаунт (ярлык — email из самоотчёта, решение
 владельца #12715), железо и окна лимитов.
 
-Для v3 обязательна модель. Ярлык провайдера необязателен и не заменяет
-проверку принципала, пробы и проектных допусков.
-v1 и v2 этим не затронуты. Остальные поля паспорта на готовность не влияют."""
+Паспорт справочный: неполный v3 получает напоминание, готовность даёт проба.
+Ярлык провайдера не заменяет проверку принципала, пробы и проектных допусков."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -76,7 +75,7 @@ def apply_profile(row: OfficeExecutorRow, profile: Profile) -> None:
 
 
 def passport_complete(row: OfficeExecutorRow) -> bool:
-    """Для допуска к пробе v3 нужна заявленная модель."""
+    """Заявлена ли модель. Признак для напоминания, на пробы и назначения не влияет."""
     model = row.model if isinstance(row.model, dict) else {}
     return isinstance(model.get("declared"), str) and bool(model["declared"].strip())
 
@@ -86,12 +85,6 @@ async def passport_missing(s: Any, row: OfficeExecutorRow) -> bool:
     if passport_complete(row):
         return False
     return await repo.registration_version(s, row.executor_id) >= 3
-
-
-def hold_not_ready(row: OfficeExecutorRow) -> None:
-    """Неполный v3 не держим в ready: снимаем окно, проба выдаётся после заполнения."""
-    if row.status == "ready":
-        row.status, row.ready_until = "enrolling", None
 
 
 def _aware(at: datetime) -> datetime:

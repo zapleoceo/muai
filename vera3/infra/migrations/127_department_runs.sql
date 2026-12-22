@@ -7,14 +7,30 @@
 --   department_prefetch — отпечаток данных, на которые модель уже ответила (dep_prefetch).
 --   department_cursors  — позиции слушателя (dep_cursor).
 -- Настройки dep_duty и dep_grant остаются на месте. Прежние строки копируются и не удаляются.
--- Повторный запуск не меняет уже перенесённое. Прежний код пишет в старое хранилище, поэтому накат и выкат идут
--- подряд; при незавершённых событиях миграция останавливается, иначе их продолжили бы оба хранилища.
--- Накат: scripts/apply_migration.sh infra/migrations/127_department_runs.sql
--- Откат: infra/migrations/rollback/127_department_runs.down.sql
+-- Повторный запуск не меняет уже перенесённое.
+-- Граница переноса: транзакция берёт блокировку Studio (studio_team/repo.LOCK_KEY) и закрывает таблицу для записи.
+-- После неё старое хранилище не принимает перенесённые виды: прежний код получает ошибку, а не теряет запись.
+--
+-- Накат:
+--   1. docker stop vera3-dashboard
+--   2. незавершённых событий нет (миграция проверяет это сама и иначе останавливается):
+--      SELECT id, body->>'state' FROM console_studio_items
+--      WHERE kind = 'dep_event' AND body->>'state' IN ('queued', 'sending', 'running', 'executing');
+--   3. bash scripts/apply_migration.sh infra/migrations/127_department_runs.sql
+--   4. сверить число строк, пары должны совпасть:
+--      SELECT kind, count(*) FROM console_studio_items
+--      WHERE kind IN ('dep_event', 'dep_memory', 'dep_prefetch', 'dep_cursor') GROUP BY kind;
+--      SELECT (SELECT count(*) FROM department_runs), (SELECT count(*) FROM department_memory),
+--             (SELECT count(*) FROM department_prefetch), (SELECT count(*) FROM department_cursors);
+--   5. запустить новую версию dashboard
+-- Откат: остановить dashboard, выполнить infra/migrations/rollback/127_department_runs.down.sql,
+-- запустить прежнюю версию.
 
 \set ON_ERROR_STOP on
 BEGIN;
 SET LOCAL lock_timeout = '5s';
+SELECT pg_advisory_xact_lock(24298469670013263);  -- studio_team/repo.LOCK_KEY
+LOCK TABLE console_studio_items IN SHARE ROW EXCLUSIVE MODE;
 
 CREATE TABLE IF NOT EXISTS department_runs (
     id          TEXT      PRIMARY KEY,
@@ -147,5 +163,13 @@ INSERT INTO department_cursors (id, last, high, after, wait)
 SELECT id, (body->>'last')::bigint, (body->>'high')::bigint, body->'after', body->'wait'
 FROM console_studio_items WHERE kind = 'dep_cursor'
 ON CONFLICT DO NOTHING;
+
+CREATE OR REPLACE FUNCTION department_old_store_closed() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION 'Вид % хранится в таблицах department_* (миграция 127), нужна новая версия dashboard', NEW.kind;
+END $$;
+CREATE OR REPLACE TRIGGER department_old_store_closed BEFORE INSERT OR UPDATE ON console_studio_items
+    FOR EACH ROW WHEN (NEW.kind IN ('dep_event', 'dep_memory', 'dep_prefetch', 'dep_cursor'))
+    EXECUTE FUNCTION department_old_store_closed();
 
 COMMIT;

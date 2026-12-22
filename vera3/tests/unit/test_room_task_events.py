@@ -1,8 +1,11 @@
 """Трекер задач, шаг 1: события пишутся в той же транзакции, heartbeat не двигает прогресс."""
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pytest
-from vera_shared.db.models_room import EVENT_KINDS, RoomTaskRow
+from sqlalchemy import select
+from vera_shared.db.models_room import EVENT_KINDS, RoomTaskEventRow, RoomTaskRow
 from vera_shared.room import tasks
 from vera_shared.room.task_events import list_events, record_event
 
@@ -30,18 +33,20 @@ async def test_claim_of_new_task_writes_created_and_claimed(sqlite_db):
     assert await kinds(sqlite_db) == ["created", "claimed"]
 
 
-async def test_reclaim_by_holder_is_heartbeat(sqlite_db):
+async def test_reclaim_by_holder_only_moves_the_mark(sqlite_db):
     await tasks.claim(room="main", task_id="T", agent="claude", lease_seconds=60)
     await tasks.claim(room="main", task_id="T", agent="claude", lease_seconds=120)
-    assert await kinds(sqlite_db) == ["created", "claimed", "heartbeat"]
+    assert await kinds(sqlite_db) == ["created", "claimed"]
+    assert (await row(sqlite_db)).holder_seen_at is not None
 
 
-async def test_extend_only_is_heartbeat_and_leaves_progress_untouched(sqlite_db):
+async def test_extend_only_writes_no_event_and_leaves_progress_untouched(sqlite_db):
     t = await tasks.claim(room="main", task_id="T", agent="claude", lease_seconds=60)
     await tasks.update(room="main", task_id="T", agent="claude",
                        fencing_token=t["fencing_token"], extend_seconds=300)
-    assert (await kinds(sqlite_db))[-1] == "heartbeat"
+    assert await kinds(sqlite_db) == ["created", "claimed"]
     r = await row(sqlite_db)
+    assert r.holder_seen_at == r.updated_at and r.lease_until.isoformat() > t["lease_until"]
     assert r.last_progress_at is None and r.last_progress_text is None
 
 
@@ -110,3 +115,44 @@ async def test_unknown_kind_rejected_and_all_kinds_accepted(sqlite_db):
         for kind in sorted(expected):
             await record_event(s, room="main", task_id="T", kind=kind)
     assert await kinds(sqlite_db) == sorted(expected)
+
+
+async def last_event(sqlite_db) -> RoomTaskEventRow:
+    async with sqlite_db() as s:
+        return (await s.scalars(
+            select(RoomTaskEventRow).order_by(RoomTaskEventRow.id.desc()).limit(1))).one()
+
+
+async def test_first_renewal_after_a_wait_is_recorded_once(sqlite_db):
+    held = {"room": "main", "task_id": "T", "agent": "claude"}
+    t = await tasks.claim(**held, lease_seconds=600)
+    async with sqlite_db() as s:
+        task = await s.get(RoomTaskRow, ("main", "T"))
+        now = task.holder_seen_at
+        task.holder_seen_at = now - timedelta(minutes=5)
+        task.waiting_until = now - timedelta(minutes=1)
+        await s.commit()
+    for _ in range(2):
+        await tasks.update(**held, fencing_token=t["fencing_token"], extend_seconds=600)
+        await tasks.claim(**held, lease_seconds=600)
+    assert await kinds(sqlite_db) == ["created", "claimed", "heartbeat"]
+    assert (await last_event(sqlite_db)).data == {"wait_over": True}
+
+
+async def test_renewal_with_another_session_is_recorded_once(sqlite_db):
+    held = {"room": "main", "task_id": "T", "agent": "claude", "lease_seconds": 600}
+    await tasks.claim(**held, session="one")
+    for session in ("two", "two", None):
+        await tasks.claim(**held, session=session)
+    assert await kinds(sqlite_db) == ["created", "claimed", "heartbeat"]
+    event = await last_event(sqlite_db)
+    assert event.session == "two" and event.data == {"holder_changed": True}
+
+
+async def test_metadata_edit_has_its_own_kind(sqlite_db):
+    t = await tasks.claim(room="main", task_id="T", agent="claude", lease_seconds=60)
+    await tasks.update(room="main", task_id="T", agent="claude", auto_pickup=True,
+                       next_action="check", fencing_token=t["fencing_token"])
+    assert await kinds(sqlite_db) == ["created", "claimed", "metadata_updated"]
+    assert (await last_event(sqlite_db)).data == {
+        "metadata_changed": True, "auto_pickup": True, "before": {"next_action": ""}}

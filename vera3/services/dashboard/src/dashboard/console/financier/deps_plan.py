@@ -49,14 +49,14 @@ async def owner_rules() -> list[Any]:
 
 
 async def rule_explanation(tx: dict[str, Any]) -> dict[str, Any] | None | Unavailable:
-    """Объяснение по коду F5: сначала правило владельца, затем подтверждённый перевод. Ничего не пишет."""
+    """Объяснение по коду F5: ответ владельца, правило владельца, затем подтверждённый перевод. Ничего не пишет."""
     rules_mod = module("vera_shared.finance.explain_rules")
     if rules_mod is None:
         return Unavailable("F5")
     repo = module("vera_shared.finance.explain_repo")
     if repo is not None and await has_table("fin_explanations"):
-        known = await repo.explanation_of(tx["id"])
-        if known:
+        known = await repo.owner_answer(tx["id"]) or await repo.explanation_of(tx["id"])
+        if known and known["status"] == "explained":
             return dict(known)
     at = tx["at"] if tx["at"].tzinfo else tx["at"].replace(tzinfo=UTC)
     found = rules_mod.explain(
