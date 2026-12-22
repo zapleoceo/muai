@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta
-from hashlib import sha256
 from typing import Any
 
 from sqlalchemy import case, select
@@ -16,6 +15,7 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import device_route, pm_access, pm_models
 from vera_shared.office.dispatcher_names import DISPATCHER
 from vera_shared.office.intake_common import office_room
+from vera_shared.room import block_review_reply
 from vera_shared.room.attention import Attention
 from vera_shared.room.claim_gate import check_new_lease
 from vera_shared.room.messages import add_message
@@ -146,8 +146,7 @@ def _due(row: Task, label: Attention, prior: dict[str, Any], now: datetime) -> d
     if row.waiting_until and row.waiting_until > now and label.state != "answered":
         return None
     if (_expired_block(row, label, prior, now)
-            and prior.get("action") == "pm_followup" and prior.get("state") == "blocked"
-            and not prior.get("block_review")):
+            and not (prior.get("block_review") and prior.get("checked_wait") == row.waiting_until.isoformat())):
         # A long reminder backoff must not postpone the first real review of an expired wait.
         return row.waiting_until
     if (row.waiting_until and row.waiting_until <= now and label.state in {"unassigned", "lease_expired"}
@@ -238,14 +237,14 @@ async def _request_review(db: AsyncSession, row: Task, now: datetime, external: 
 
 
 async def _answer_recipient(db: AsyncSession, row: Task, now: datetime, *,
-                            review=False, previous=None) -> tuple[str, str] | None:
+                            review=False, previous=None) -> tuple[str, str, str | None] | None:
     # The current holder can acknowledge directly. A replacement must make an explicit
     # claim, preserving the answer, lease fencing and all normal claim gates.
     if ((not review and (row.waiting_reason or row.waiting_until))
             or row.waiting_decision_owner or row.pending_handoff_to):
         return None
     if row.lease_holder and row.lease_until and row.lease_until > now:
-        return row.holder_session or row.lease_holder, row.lease_holder
+        return row.holder_session or row.lease_holder, row.lease_holder, row.holder_instance
     if (not row.project or not await pm_access.configured(db, row.project) or _unconfirmed_voice(row.refs)
             or not await _deps_done(db, row) or await under_review(db, row)):
         return None
@@ -263,7 +262,7 @@ async def _answer_recipient(db: AsyncSession, row: Task, now: datetime, *,
         route = routes[name]
         if not policy or not policy.get("executor_principal") or (
                 policy.get("responsible") == name and policy["executor_principal"] == route.principal):
-            return name, route.principal
+            return name, route.principal, route.instance_id
     return None
 
 
@@ -290,6 +289,9 @@ async def _signal(room: str, key: str, now: datetime) -> bool:
         review = _expired_block(row, label, prior, now)
         if review:
             due = now + timedelta(minutes=15)
+            if not external and await block_review_reply.acknowledged(db, row, prior):
+                row.next_checkpoint_at = due
+                return True
         if not row.responsible and not external and not recovered and label.state != "answered":
             row.responsible = _MANAGER
         # Do not renew a live lease, erase overdue progress or change an owner's decision.
@@ -317,7 +319,7 @@ async def _signal(room: str, key: str, now: datetime) -> bool:
             else:
                 reviewer = await _answer_recipient(db, row, now, review=True, previous=prior.get("reviewer"))
                 if reviewer:
-                    target, recipient = reviewer
+                    target, recipient, _ = reviewer
                     message_status = "request"
                     action = ("Проверь причину блокировки после истечения срока. Подтверди результат "
                               "в карточке или укажи препятствие и новый срок. Это только проверка. "
@@ -333,7 +335,7 @@ async def _signal(room: str, key: str, now: datetime) -> bool:
                       "Подключи разрешённый резерв или укажи причину простоя. Не меняй права доступа.")
         if stage == "answered" and not external:
             if addressed := await _answer_recipient(db, row, now):
-                target, recipient = addressed
+                target, recipient, _ = addressed
                 message_status = "request"
                 action = ("Владелец ответил. Проверь действующую аренду. Если она закончилась, "
                           "возьми карточку явно. Подтверди ответ в карточке и продолжи работу.")
@@ -348,14 +350,15 @@ async def _signal(room: str, key: str, now: datetime) -> bool:
             data["checked_wait"] = checked_wait.isoformat()
         if review:
             data.update(block_review=True, reviewer=reviewer[0] if reviewer else None)
+            if reviewer:
+                data.update(reviewer_principal=reviewer[1], reviewer_instance=reviewer[2])
             if not reviewer and not external:
                 body = action + f" Следующая проверка {due:%d.%m %H:%M} UTC."
         event = await record_event(db, room=room, task_id=key, kind="watchdog_action", agent="watchdog",
                                    source_kind=SERVICE, text=body, data=data, fencing_token=row.fencing_token)
         if review and not reviewer and not external:
             return True
-        digest = sha256(f"{room}:{key}:{event.id}".encode()).hexdigest()[:32]
-        await add_message(db, room=room, task_id=key, message_id=f"pm-check-{digest}",
+        await add_message(db, room=room, task_id=key, message_id=block_review_reply.request_id(room, key, event.id),
                           from_agent="watchdog", to_agent=recipient, body=body, status=message_status)
         return True
 

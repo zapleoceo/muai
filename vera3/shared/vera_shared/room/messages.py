@@ -14,6 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomCursorRow, RoomMessageRow, RoomTaskRow
+from vera_shared.room import block_review_reply
+from vera_shared.room.lease_instances import resolve_instance
 from vera_shared.room.session_labels import _exclusive_labels
 from vera_shared.room.work_request import directed_work
 from vera_shared.timeutil import utc_naive_now
@@ -89,7 +91,7 @@ def _same_payload(r: RoomMessageRow, payload: dict[str, Any]) -> bool:
 async def post_message(*, room: str, message_id: str, from_agent: str, body: str,
                        to_agent: str | None = None, task_id: str | None = None,
                        in_reply_to: str | None = None, status: str = "info",
-                       from_session: str | None = None,
+                       from_session: str | None = None, instance: str | None = None,
                        validate_row: Callable[[RoomMessageRow], None] | None = None,
                        ) -> tuple[dict[str, Any], bool]:
     """(сообщение, deduped). Повтор того же message_id с тем же содержимым — дубль, не ошибка."""
@@ -102,6 +104,10 @@ async def post_message(*, room: str, message_id: str, from_agent: str, body: str
                "task_id": task_id, "in_reply_to": in_reply_to, "status": status}
     try:
         async with get_session() as s:
+            review_reply = (status == "blocked" and task_id and instance and in_reply_to
+                            and in_reply_to.startswith(block_review_reply.REQUEST_PREFIX))
+            identity = await resolve_instance(s, from_agent, instance) if review_reply else None
+            task = None
             if task_id is not None:
                 task = await s.get(RoomTaskRow, (room, task_id), with_for_update=True)
                 if requires_task and task is None:
@@ -116,6 +122,8 @@ async def post_message(*, room: str, message_id: str, from_agent: str, body: str
             await s.refresh(row)
             if validate_row is not None:
                 validate_row(row)
+            if identity and task:
+                await block_review_reply.record_reply(s, task, row, identity)
             await _notify(s, room)
             return message_dict(row), False
     except IntegrityError:
