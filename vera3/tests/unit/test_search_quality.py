@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import brain_search.agent as agent
 import pytest
@@ -379,6 +379,11 @@ class _MemSession:
     async def flush(self):
         return None
 
+    async def execute(self, _stmt):
+        result = MagicMock()
+        result.all.return_value = []     # точного повтора нет
+        return result
+
     async def __aenter__(self):
         return self
 
@@ -388,9 +393,9 @@ class _MemSession:
 
 @pytest.mark.asyncio
 async def test_agent_memory_carries_provenance():
-    from vera_shared.memory import agent_memory
+    from vera_shared.memory import agent_memory, store
     s = _MemSession()
-    with patch.object(agent_memory, "get_session", lambda: s):
+    with patch.object(store, "get_session", lambda: s):
         obs = await agent_tools.execute_tool(
             MEMORY, {"fact": "X", "tags": ["a"], "confidence": 0.5})
     assert obs["saved"] and obs["event_id"] == 99 and obs["pending_owner_review"]

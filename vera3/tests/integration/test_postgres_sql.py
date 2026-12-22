@@ -573,8 +573,8 @@ async def test_nearest_neighbour_by_index_matches_python_cosine(pg_db):
     # та же величина, что дал бы питоновский перебор — знак не перепутан
     assert row[1] == pytest.approx(_cosine(query, corpus["почти то же"]), abs=1e-3)
     # и она проходит порог дедупа, ради которого всё это и считается
-    from vera_shared.memory.remember import SEMANTIC_DEDUP_THRESHOLD
-    assert row[1] >= SEMANTIC_DEDUP_THRESHOLD
+    from vera_shared.memory.remember import AMBIGUOUS_THRESHOLD
+    assert row[1] >= AMBIGUOUS_THRESHOLD
 
 
 def _backfill_module():
@@ -744,7 +744,7 @@ async def test_remember_dedup_uses_the_vector_branch(pg_db, monkeypatch):
     assert q_vec == [1.0, 0.0, 0.0]
     assert match is not None, "почти-дубль не найден через индекс"
     assert match[0] == near_id
-    assert match[1] >= gc.SEMANTIC_DEDUP_THRESHOLD
+    assert match[1] >= gc.AMBIGUOUS_THRESHOLD
 
 
 @pytest.mark.asyncio

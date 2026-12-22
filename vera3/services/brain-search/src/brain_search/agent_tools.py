@@ -16,7 +16,7 @@ from typing import Annotated, Any, Literal
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
-from vera_shared.memory.agent_memory import write_agent_memory
+from vera_shared.memory.remember import remember_fact
 from vera_shared.redact_view import redact_tree, redact_view
 from vera_shared.timeutil import utc_naive_now
 
@@ -211,8 +211,13 @@ async def _exec_search_events(args: SearchEventsArgs) -> dict[str, Any]:
 
 
 async def _exec_memory_remember(args: RememberArgs) -> dict[str, Any]:
-    event_id = await write_agent_memory(args.fact, args.tags, args.confidence)
-    return {"saved": True, "event_id": event_id, "pending_owner_review": True,
+    # Агент читает чужие письма и чаты: его запись недоверенная и скрыта до решения владельца.
+    outcome = await remember_fact(args.fact, "fact", tags=args.tags, trusted=False,
+                                  confidence=args.confidence)
+    if outcome.deduped:
+        return {"saved": False, "event_id": outcome.event_id, "already_known": True,
+                "note": "Already in memory; nothing new written."}
+    return {"saved": True, "event_id": outcome.event_id, "pending_owner_review": True,
             "note": "Saved for owner review; not used in answers until confirmed."}
 
 

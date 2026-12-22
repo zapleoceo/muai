@@ -48,6 +48,7 @@ CATALOG = {
     "search": ("Поиск по памяти", "search", None),
     "search-quick": ("Быстрый ответ", "search", None),
     "agent-loop": ("Поиск с уточнениями", "agent_loop", None),
+    "memory-judge": ("Сверка фактов памяти", "memory", "agent.memory"),
     "graph-clusters": ("Сообщества", "graph_clusters", None),
     "identity": ("Сопоставление людей", "identity", None),
     "pair-roles": ("Роли собеседников", "pair_roles", None),

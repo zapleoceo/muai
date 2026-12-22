@@ -16,7 +16,7 @@ const routes = new Map(Object.entries({
   "ОТК":["otk"], "Разработка":["office_executor"],
   "Входящие":["triage","triage-batch","legacy-dispatcher","telegram-react-draft"],
   "Медиа":["media-vision","media_transcribe","voice-session","voice-merge"],
-  "Память и поиск":["embedding","graph-clusters","identity","pair-roles","rel-extract","rel-verify","search","search-quick"],
+  "Память и поиск":["embedding","graph-clusters","identity","pair-roles","rel-extract","rel-verify","search","search-quick","memory-judge"],
   "Сессии":["session-parser","claude-session","claude-merge"],
   "Автоматизация":["studio","agent-loop"],
 }).flatMap(([group, keys]) => keys.map(key => [key,group])));
