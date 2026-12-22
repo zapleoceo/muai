@@ -166,6 +166,8 @@ async def refusal(db, task, now, agent, session, identity) -> str | None:
     from vera_shared.office import common_pool
 
     if not await common_pool.permits(db, task, agent, session, identity.instance_id if identity else None, now):
+        if await common_pool.unproven(db, task):
+            return "common_pool_closed: " + common_pool.UNPROVEN
         return ("common_pool_closed: карточка больше не открыта для общего пула. "
                 "Нужен исполнитель проекта, допуск или назначение владельца.")
     project = task.project or ""

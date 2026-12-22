@@ -191,8 +191,7 @@ async def issue_initial_pm(db: AsyncSession, task: Task, recipient: str, now: da
 
 
 async def _pooled(db: AsyncSession, task: Task) -> Row | None:
-    return None if task.owner else await common_pool.evidence(
-        db, task.project, task.task_id, task.refs or ())
+    return None if task.owner else await common_pool.card_evidence(db, task)
 
 
 async def _withdrawn(db: AsyncSession, task: Task, ticket: Row, *, configured: bool) -> bool:
@@ -273,6 +272,8 @@ async def _deliver_pm(db, item, task, now, policy):
             reason = pickup_backoff.reason(exhausted)
         if policy["access_required"]:
             reason += " Нужен действующий доступ к проекту."
+        if not policy.get("manual") and await common_pool.unproven(db, task):
+            reason += " " + common_pool.UNPROVEN
         if automatic:
             if target != SERVER_DISPATCHER:
                 task.responsible, task.updated_at = SERVER_DISPATCHER, now
@@ -427,6 +428,8 @@ async def _wait_with_server(db: AsyncSession, item: Item, task: Task, now: datet
         reason = pickup_backoff.reason(exhausted)
     if task.project and await pm_access.configured(db, task.project):
         reason += " Для этого проекта нужен действующий доступ."
+    if await common_pool.unproven(db, task):
+        reason += " " + common_pool.UNPROVEN
     if pm_models.private_project(task.project):
         prefix = (pickup_backoff.reason(exhausted) + " " if exhausted
                   else "Получатель не подтвердил приём. " if item.body.get("unanswered") else "")

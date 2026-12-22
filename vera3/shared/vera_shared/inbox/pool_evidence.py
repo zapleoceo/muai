@@ -1,7 +1,7 @@
 """Proof that every message behind a card is ordinary work of one project.
 
-Only the owner's answer, the owner's source rule or a chat assigned to the project count. A name found in
-the text, a default or a model guess never does. Anything missing or contradictory closes the card."""
+Only the owner's own answer about the message or a chat assigned to the project counts. A name found in the
+text, a default, a model guess or an agent's answer never does. Anything missing or contradictory closes the card."""
 
 from __future__ import annotations
 
@@ -14,9 +14,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models import EventRow, ProjectMembershipRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.db.models_inbox import InboxItemRow as Inbox
 from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.inbox.clarification import KIND as CLARIFICATION
-from vera_shared.inbox.policy import EVENT_KIND, resolve_project
+from vera_shared.inbox.policy import EVENT_KIND, SOURCE_KIND, resolve_project, source_identity
 from vera_shared.inbox.project_rules import inbox_project_key
 from vera_shared.projects.rules import chat_key
 
@@ -28,7 +29,18 @@ _MODEL_OUTAGE = "rule:model_unavailable"
 _RESTRICTED = frozenset({"sim", "veranda"})
 _NOTICE_FLAGS = ("bulk", "notification", "summary", "history", "from_me")
 _NOTICE_KINDS = frozenset({"notification", "digest", "summary", "service"})
-_FACT = re.compile(r"#event:([0-9]+)")
+# Triage cannot name Office, Vera or academy. "other" is its only answer that does not contradict them.
+_NEUTRAL = "other"
+# A link to a message in the panel, also in its encoded form. A link without a number cannot be resolved.
+_LINK = re.compile(r"(?:#|%23)(?:event|inbox)(?::|%3a)([0-9]*)", re.I)
+# A message in its own service. The number of our copy is unknown, so the card stays closed.
+_MESSENGER = re.compile(
+    r"^(?:tg|slack|whatsapp):|(?:^|//)(?:[\w-]+\.)*(?:t\.me|telegram\.(?:me|org)|wa\.me|whatsapp\.com|slack\.com"
+    r"|mail\.google\.com|outlook\.(?:com|live\.com|office\.com)|instagram\.com)(?:[:/?#]|$)", re.I)
+# Marks that the server itself writes to refs. They never name a message.
+_MARK = re.compile(r"(?:office|office_pm|owner_claim|owner_dispatch|dispatched|dispatch_attempts|dispatch_next_at"
+                   r"|handoff_offered|handoff_offer_id|offer_retry|result_recipient):")
+_UNRESOLVED = ""
 
 
 async def _body(db: AsyncSession, kind: str, ident: str) -> Body:
@@ -36,19 +48,40 @@ async def _body(db: AsyncSession, kind: str, ident: str) -> Body:
     return row.body if row else {}
 
 
-async def linked(db: AsyncSession, room: str, task_id: str, refs: Iterable[object]) -> set[int] | None:
+def _pointed(ref: object) -> list[str]:
+    """Numbers of the messages behind one reference. An empty string is a link that cannot be resolved."""
+    if not isinstance(ref, dict):
+        return [_UNRESOLVED]
+    kind, value = ref.get("kind"), str(ref.get("ref") or "")
+    if found := _LINK.findall(f"{value} {ref.get('excerpt') or ''}"):
+        return found
+    if kind in ("event", "voice_event"):
+        return [value]
+    ordinary = (kind == "jira" or (kind == "url" and not _MESSENGER.search(value))
+                or (kind == "source" and _MARK.match(value)))
+    return [] if ordinary else [_UNRESOLVED]
+
+
+async def linked(db: AsyncSession, room: str, task_id: str, refs: Iterable[object],
+                 texts: Iterable[str | None] = ()) -> set[int] | None:
     """Every message the server or an executor tied to this card. None if one cannot be identified."""
-    found = [str(ref.get("ref")) for ref in refs if isinstance(ref, dict) and ref.get("kind") == "event"]
+    found = [ident for ref in refs for ident in _pointed(ref)]
+    for text in texts:
+        found += _LINK.findall(text or "")
     if task_id.startswith("vera-inbox-"):
         found.append(task_id.removeprefix("vera-inbox-"))
     brief = await _body(db, "office_pm", task_id)
     found += [ref for ref in brief.get("sources", ()) if ref.isdecimal()]
-    found += await db.scalars(select(Item.id).where(
-        Item.kind == "inbox_receipt", Item.body["task_id"].as_string() == task_id))
+    # Migration 091 copies the card number of every receipt here in the same transaction. The column is indexed.
+    for kind, ref in await db.execute(select(Inbox.source_kind, Inbox.source_ref).where(Inbox.task_id == task_id)):
+        if kind == "event":
+            found.append(ref)
+        elif not ref.startswith("studio-"):  # The owner's own request from Studio has no message behind it.
+            found.append(_UNRESOLVED)
     for text in await db.scalars(select(Message.body).where(
             Message.room == room, Message.task_id == task_id, Message.from_agent == "office_dashboard",
             Message.message_id.startswith("inbox-fact-"))):
-        found += _FACT.findall(text) or [""]
+        found += _LINK.findall(text) or [_UNRESOLVED]
     if not all(re.fullmatch(r"[1-9][0-9]{0,17}", ref) for ref in found):
         return None
     return {int(ref) for ref in found}
@@ -79,14 +112,23 @@ async def _guessed_chat(db: AsyncSession, meta: Body, key: str) -> bool:
                    for project, source in rows)
 
 
+async def _by_owner(db: AsyncSession, kind: str, ident: str | None) -> bool:
+    """An agent can answer through the Pult tools. An answer of unknown origin does not count either."""
+    body = await _body(db, kind, ident) if ident else {}
+    if "via_mcp" in body:
+        return body["via_mcp"] is False
+    # Answers saved before the mark existed: their question keeps the origin.
+    return (await _body(db, CLARIFICATION, str(body.get("event_id")))).get("via_mcp") is False
+
+
 async def verified(db: AsyncSession, ident: int, key: str) -> list[str] | None:
     """What proves that this message is work of the project, or None."""
     event = await db.get(EventRow, ident)
     if not event or event.triage_status == "hidden":
         return None
-    meta, ref = event.metadata_ or {}, str(ident)
+    meta, triage, ref = event.metadata_ or {}, event.triage_metadata or {}, str(ident)
     receipt, job = await _body(db, "inbox_receipt", ref), await _body(db, "inbox_job", ref)
-    named = [body.get("project") for body in (meta, event.triage_metadata or {}, job)] + [event.project]
+    named = [body.get("project") for body in (meta, triage, job)] + [event.project]
     if (_notice(meta) or not _settled(receipt, key) or job.get("tail")
             or any(isinstance(name, str) and inbox_project_key(name) in _RESTRICTED for name in named)
             or (await _body(db, CLARIFICATION, ref)).get("status") == "open"):
@@ -95,10 +137,15 @@ async def verified(db: AsyncSession, ident: int, key: str) -> list[str] | None:
                                     "source": event.source}, session=db)
     if choice.reason != "verified" or choice.project != key:
         return None
-    # The owner answered about this very message. Every other proof needs triage to agree with it.
-    if EVENT_KIND not in choice.evidence and (
-            event.triage_status != "done" or inbox_project_key(event.project) != key):
+    answers = {EVENT_KIND: ref, SOURCE_KIND: source_identity(event.source, event.account or "", meta)}
+    proof = [name for name in choice.evidence if name not in answers or await _by_owner(db, name, answers[name])]
+    # The owner answered about this very message.
+    if EVENT_KIND in proof:
+        return proof
+    # Otherwise only an assigned chat counts. apply_project_override has already copied the chat's project to
+    # event.project, so a private message in a work chat is visible only in the original answer of triage.
+    if (event.triage_status != "done" or inbox_project_key(event.project) != key
+            or triage.get("project") != _NEUTRAL
+            or "chat:" + key not in proof or await _guessed_chat(db, meta, key)):
         return None
-    if choice.evidence == ["chat:" + key] and await _guessed_chat(db, meta, key):
-        return None
-    return choice.evidence
+    return proof

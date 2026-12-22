@@ -256,7 +256,7 @@ async def _publish(row: dict) -> None:
         configured = await pm_access.configured(db, project)
         private = routing_gate.private_project(project) and not configured
         required_access = live["trusted"] or configured or private
-        pool = await common_pool.evidence(db, project, key, refs)
+        pool = await common_pool.evidence(db, project, key, refs, (row["title"], live["brief"]))
         routes = await selection.pm_routes(db, utc_naive_now(), project, live["title"] + " " + live["goal"],
                                            access_required=required_access, private_pool=private,
                                            common_pool=bool(pool))

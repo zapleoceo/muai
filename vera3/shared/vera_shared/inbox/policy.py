@@ -21,6 +21,7 @@ from vera_shared.inbox.project_rules import PROJECT_RULES_KIND, inbox_project_ke
 from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.projects.rules import PROJECTS, chat_key
 from vera_shared.projects.source_identity import is_sepay_sender, is_veranda_mail
+from vera_shared.pult_bridge import VIA_MCP
 
 AGENT_RULES_KIND = "inbox_agent_rules"
 EVENT_KIND = "inbox_project_answer"
@@ -215,7 +216,11 @@ async def resolve_project(row: dict[str, Any], session: AsyncSession | None = No
 
 async def record_answer(db: AsyncSession, event_id: int, project: str | None, text: str,
                         question: str) -> str | None:
-    """Called only from an authenticated owner reply, in the same transaction."""
+    """Called only from an authenticated owner reply, in the same transaction.
+
+    An agent can deliver a reply through the Pult tools. The mark via_mcp keeps that origin."""
+    from vera_shared.inbox.clarification import KIND as CLARIFICATION
+
     del question  # The owner’s answer determines the project. Never infer it from the question.
     answer = text.strip().casefold().rstrip(".!")
     persistent = re.match(r"^(?:всегда|запомни|на будущее)\b[\s,:-]*", answer)
@@ -244,9 +249,12 @@ async def record_answer(db: AsyncSession, event_id: int, project: str | None, te
     docs = [(EVENT_KIND, str(event_id))]
     if persistent and identity:
         docs.append((SOURCE_KIND, identity))
+    # The Inbox worker saves a stored answer later, outside the call that delivered it.
+    asked = await db.get(Doc, (CLARIFICATION, str(event_id)))
+    stored = asked.body.get("via_mcp") if asked and asked.body.get("status") == "answered" else False
     insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
     for kind, ident in docs:
-        body = {"project": key, "event_id": event_id}
+        body = {"project": key, "event_id": event_id, "via_mcp": VIA_MCP.get() or stored}
         stmt = insert(Doc).values(kind=kind, id=ident, body=body)
         await db.execute(stmt.on_conflict_do_update(index_elements=[Doc.kind, Doc.id], set_={"body": body}))
     return key

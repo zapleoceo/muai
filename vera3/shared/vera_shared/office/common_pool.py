@@ -24,6 +24,9 @@ _SAME = {"vera": ("vera", "muai")}
 # Voice requests have their own intake and confirmation.
 _VOICE = "help-"
 _INCOMING = "vera-inbox-"
+UNPROVEN = ("Не подтверждено, что сообщение относится к обычной работе проекта. Карточка закрыта для общего пула: "
+            "обычная сессия не возьмёт её, в том числе повторно после потери аренды. "
+            "Нужны сессия постоянного списка, допуск к проекту или назначение владельца.")
 # Sessions with a known watcher. Everyone else can only join through the pool or a grant.
 DIRECTORY = dict.fromkeys({
     "Acer_Vera", "Acer_Office", "Acer_AIbroker", "Acer_Veranda", "Acer_SIM", "Acer_VeraAudio", "Acer_Inbox",
@@ -43,14 +46,15 @@ async def granted(db: AsyncSession, project: str | None) -> list[str]:
 
 
 async def evidence(db: AsyncSession, project: str | None, task_id: str,
-                   refs: Iterable[object] = ()) -> dict[str, Any] | None:
+                   refs: Iterable[object] = (), texts: Iterable[str | None] = ()) -> dict[str, Any] | None:
     """Why the pool may take this card, or None. Checked again on every use.
 
+    texts are the title and the next action: a link to a message there counts like a reference.
     Owner's decision of 2026-12-22: work messages are open too, but only with proof for each of them."""
     key = inbox_project_key(project)
     if key not in PROJECTS or task_id.startswith(_VOICE) or await granted(db, project):
         return None
-    idents = await pool_evidence.linked(db, office_room(), task_id, refs)
+    idents = await pool_evidence.linked(db, office_room(), task_id, refs, texts)
     if idents is None:
         return None
     events = {}
@@ -61,11 +65,25 @@ async def evidence(db: AsyncSession, project: str | None, task_id: str,
     return {"project": key, "events": events}
 
 
+async def card_evidence(db: AsyncSession, task: Task) -> dict[str, Any] | None:
+    return await evidence(db, task.project, task.task_id, task.refs or (), (task.title, task.next_action))
+
+
+def _incoming(task: Task) -> bool:
+    return (task.room == office_room() and task.task_id.startswith(_INCOMING)
+            and inbox_project_key(task.project) in PROJECTS)
+
+
+async def unproven(db: AsyncSession, task: Task) -> bool:
+    """An incoming card of a pool project that only its messages keep closed. A grant has its own rules."""
+    return _incoming(task) and not await granted(db, task.project) and await card_evidence(db, task) is None
+
+
 async def _guarded(db: AsyncSession, task: Task) -> bool:
-    """An incoming card or an open offer to a pool session. Other cards keep their previous claim rules."""
+    """An incoming card of a pool project or an open offer to a pool session. Others keep their claim rules."""
     if task.room != office_room() or pm_models.private_project(task.project):
         return False
-    if task.task_id.startswith(_INCOMING):
+    if _incoming(task):
         return True
     if not task.responsible:
         return False
@@ -88,7 +106,7 @@ async def _permits(db: AsyncSession, task: Task, inst: Instance | None, principa
             if not await pm_access.can_execute(db, name, inst.instance_id, now, trusted=True):
                 return False
         return True
-    return await evidence(db, task.project, task.task_id, task.refs or ()) is not None
+    return await card_evidence(db, task) is not None
 
 
 def _session(inst: Instance) -> str | None:
