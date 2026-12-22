@@ -222,7 +222,7 @@
   .inbox-meta, .inbox-clock { font-size:12px; }
 }
 @container (max-width:510px) {
-  .inbox-modes { flex:1; }
+  .inbox-modes { flex:1 1 100%; }
   .inbox-modes button { flex:auto; min-width:0; white-space:normal; padding-inline:6px; }
   .inbox-item > summary { grid-template-columns:minmax(0,1fr) minmax(0,40%) 14px; }
   .inbox-subject { -webkit-line-clamp:3; }
