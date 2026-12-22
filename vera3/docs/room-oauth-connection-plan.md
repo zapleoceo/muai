@@ -62,7 +62,7 @@ Sources: [OpenAI plugin authentication](https://developers.openai.com/plugins/bu
 claude.ai регистрируется через DCR **публичным клиентом** (`token_endpoint_auth_method:
 none`, callback `https://claude.ai/api/mcp/auth_callback`, PKCE S256 на каждом
 запросе). Публичный клиент разрешён только для хостов из `OAUTH_PUBLIC_CLIENT_HOSTS`
-(по умолчанию `claude.ai`); ChatGPT по-прежнему конфиденциальный. SDK объявляет только
+(по умолчанию `claude.ai,chatgpt.com`), PKCE S256 и согласие владельца обязательны для обоих. SDK объявляет только
 конфиденциальных клиентов, поэтому метаданные сервера и ресурс памяти отдаёт
 `oauth_discovery` (`authorization_server_metadata` добавляет `none`,
 `memory_resource_metadata`, `discovery_response`, `memory_challenge`). В `authorization_servers` ресурса памяти —
