@@ -1,0 +1,108 @@
+"""Repair pending inbox decisions that no longer have a scheduled attempt."""
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta
+
+from sqlalchemy import String, cast, or_, select
+from sqlalchemy.orm import aliased
+from vera_shared.db.engine import get_session
+from vera_shared.db.models import EventRow as Event
+from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.inbox.clarification import KIND
+from vera_shared.office.intake_common import office_room
+from vera_shared.timeutil import utc_naive_now
+
+from dashboard.console.inbox import jobs, recovery, repo
+from dashboard.console.inbox.policy import CHANNELS
+from dashboard.console.studio_team import state as st
+
+log = logging.getLogger(__name__)
+PAGE = 16
+GRACE = timedelta(minutes=2)
+
+
+def _answered(question, receipt, ident):
+    return (question.get("room") == office_room() and question.get("event_id") == ident
+            and question.get("status") == "answered" and question.get("answered_at")
+            and isinstance(question.get("answer"), str) and bool(question["answer"].strip())
+            and receipt.get("clarification") is True)
+
+
+async def _restore(ident, now):
+    key = str(ident)
+    async with st.atomic(), st._use() as db:
+        cfg = await st.find("inbox", "config") or {}
+        cutoff = (await st.find("inbox", "recovery") or {}).get("since")
+        if (not cutoff or not cfg.get("enabled") or not cfg.get("fast_dispatch") or cfg.get("fast_paused")
+                or (cfg.get("until") or "") > st.clock() or ident in (cfg.get("ids") or [])):
+            return False
+        # Follow the answer writer's lock order. Never overwrite a new attempt.
+        job = await st.find(jobs.INPUT, key) or {}
+        if (job.get("due") or job.get("fence") or job.get("revisit") or job.get("task")
+                or job.get("state") not in {None, "queued", "specialist", "fallback", "manual"}):
+            return False
+        event = await db.get(Event, ident, with_for_update=True)
+        if (not event or event.source not in CHANNELS or event.triage_status == "hidden"
+                or event.received_at > now - GRACE):
+            return False
+        question = await st.find(KIND, key) or {}
+        receipt = await st.find(repo.RECEIPT, key) or {}
+        if (receipt.get("decision") != "pending" or receipt.get("task_id") or receipt.get("pm_preparing")
+                or receipt.get("tx_id") is not None or receipt.get("owner_action_id")
+                or receipt.get("dispatcher_reaction") == "to_finance" or receipt.get("reaction") == "finance"
+                or receipt.get("review") or await db.scalar(select(recovery._protected(key)))
+                or await recovery._linked(db, ident)):
+            return False
+        answered = _answered(question, receipt, ident)
+        if not answered:
+            since = max(datetime.fromisoformat(cutoff),
+                        datetime.fromisoformat(cfg.get("unified_since") or cfg.get("since") or cutoff))
+            if (question or recovery._review(receipt) or receipt.get("clarification") or job.get("clarification")
+                    or job.get("tail") or job.get("manual_review") or job.get("state") == "manual"
+                    or event.received_at < since or event.occurred_at < now - timedelta(days=7)):
+                return False
+        elif (job.get("state") == "manual" or job.get("manual_review")) and not (
+                job.get("tail") and job.get("clarification")):
+            return False
+        stamp = jobs.stamp(now)
+        # Restore only the original event. Keep the answer in its private question row.
+        body = {"state": "queued", "at": jobs.stamp(event.received_at), "due": stamp,
+                "restored_at": stamp, "rechecks": max(1, job.get("rechecks", 0))}
+        if answered:
+            body["clarification"] = True
+        if job:
+            await st.put(jobs.INPUT, key, body)
+        else:
+            # Never upsert over an attempt created concurrently by the owner.
+            db.add(Item(kind=jobs.INPUT, id=key, body={**body, "id": key}))
+        return True
+
+
+async def restore_pending(after: int = 0) -> int:
+    """One bounded page independent of the archive and of the live queue's load."""
+    now = utc_naive_now()
+    receipt, job = aliased(Item), aliased(Item)
+    key = cast(Event.id, String)
+    async with get_session() as db:
+        ids = list(await db.scalars(
+            select(Event.id).join(receipt, (receipt.kind == repo.RECEIPT) & (receipt.id == key))
+            .outerjoin(job, (job.kind == jobs.INPUT) & (job.id == key))
+            .where(Event.id > after, Event.source.in_(CHANNELS), Event.triage_status != "hidden",
+                   Event.received_at <= now - GRACE, receipt.body["decision"].as_string() == "pending",
+                   receipt.body["task_id"].as_string().is_(None), job.body["due"].as_string().is_(None),
+                   or_(job.id.is_(None), job.body["state"].as_string().in_(("queued", "specialist", "fallback", "manual"))))
+            .order_by(Event.id).limit(PAGE)))
+    if ids:
+        linked = await repo.existing(ids)
+        chats = await repo.work_chats()
+        eligible = {r["id"] for r in await repo.events(ids=ids) if recovery._eligible(r, chats)}
+        for ident in ids:
+            if ident in linked or ident not in eligible:
+                continue
+            try:
+                if await _restore(ident, now):
+                    log.info("Restored an unscheduled inbox decision")
+            except Exception as exc:
+                log.warning("Pending decision deferred: %s", type(exc).__name__)
+    return ids[-1] if len(ids) == PAGE else 0
