@@ -1,45 +1,11 @@
 /* Window chrome and desktop. Keep scrolling rows on a single surface. */
 body {
-  --glass:var(--surface);
-  --glass-window:var(--bg);
-  --glass-blur:none;
-  --glass-edge:#ffffffcc;
-  --glass-shine:inset 0 1px 0 var(--glass-edge), inset 0 -1px 0 #1416210a;
-  --glass-rail:#20274406;
-  --glass-card:#ffffff97;
-  --glass-top:#ffffff42;
-  --glass-lamp:#cbc1ea;
-  --glass-sky:#d2e5f6;
-  --glass-track:#1818280c;
   font-optical-sizing:auto;
   background:
     radial-gradient(ellipse 68% 52% at 90% -9%,var(--glass-lamp),transparent),
     radial-gradient(ellipse 65% 73% at -8% 86%,var(--glow),transparent),
     radial-gradient(ellipse 41% 64% at 94% 109%,var(--glass-sky),transparent),
     var(--desktop);
-}
-body.dark {
-  --glass-edge:#ffffff24;
-  --glass-shine:inset 0 1px 0 var(--glass-edge), inset 0 -1px 0 #ffffff08;
-  --glass-rail:#00000028;
-  --glass-card:#ffffff0a;
-  --glass-top:#ffffff0d;
-  --glass-lamp:#353349;
-  --glass-sky:#192e37;
-  --glass-track:#ffffff0d;
-  --shadow:0 10px 34px #0004,0 1px 4px #0004;
-  --shadow-front:0 24px 72px #0008,0 4px 18px #0005;
-}
-@supports ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))) {
-  body {
-    --glass:#fafbffdb;
-    --glass-window:#f6f7fbe8;
-    --glass-blur:blur(24px) saturate(145%);
-  }
-  body.dark {
-    --glass:#111216db;
-    --glass-window:#0d0e12e0;
-  }
 }
 #bar, #dock, .win, #popover, #toast, .signin main, body>dialog,
 .desktop .desk-metrics, .desktop .now, .desktop .desk-timeline-panel, .desktop .desk-gantt,
@@ -142,17 +108,10 @@ body.dark .tabs button[aria-pressed=true] { background:var(--press); }
 }
 @media (prefers-reduced-transparency:reduce), (prefers-contrast:more), (forced-colors:active) {
   body,body.dark {
-    --glass:var(--surface);
-    --glass-window:var(--bg);
-    --glass-card:var(--surface);
-    --glass-blur:none;
-    --glass-shine:inset 0 0 transparent;
-    --glass-top:transparent;
     background:var(--desktop);
   }
 }
 @media (prefers-contrast:more) {
-  body,body.dark { --line:var(--line-strong); --text-3:var(--ink); --muted:var(--ink); }
   .content .tile, .plain, .tabs, .tabs button[aria-pressed=true] { border:1px solid var(--line); }
   .section-strip>aside .item.selected { box-shadow:inset 0 0 0 2px var(--accent); }
 }
