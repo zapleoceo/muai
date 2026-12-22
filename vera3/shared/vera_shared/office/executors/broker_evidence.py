@@ -33,8 +33,8 @@ class WorkspaceEvidence:
 
 
 def workspace_id_of(capability: str, project_key: str) -> str:
-    """Один каталог на (воркер брокера, проект): общий каталог между проектами запрещён."""
-    return f"aibroker:{capability}:{project_key}"
+    """Имя в форме WORKSPACE_RE; его же владелец берёт для записи access_workspaces_cli."""
+    return f"aibroker-{capability.removeprefix('agent:')}-{project_key}"
 
 
 def evidence_from(event: BrokerEvent, *, principal: str, instance_id: str, epoch: int,

@@ -2,7 +2,8 @@
 from datetime import timedelta
 
 import pytest
-from dashboard.console.inbox import delivery, jobs, selection
+from dashboard.console.inbox import delivery, jobs, pickup_backoff, selection
+from dashboard.console.project_catalog import GROUPS
 from office_pm_helpers import listening
 from sqlalchemy import select
 from test_device_delivery import _setup
@@ -20,7 +21,7 @@ from vera_shared.db.models_office_routing import OfficeProjectGrantRow as Grant
 from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
-from vera_shared.office import pm_presence
+from vera_shared.office import pm_models, pm_presence
 from vera_shared.room import task_queue
 from vera_shared.room.lease_instances import LeaseIdentity
 from vera_shared.timeutil import utc_naive_now
@@ -100,3 +101,36 @@ async def test_two_dots_are_one_executor(sqlite_db, project, both, chosen, other
         # An outstanding request stays with its account while both listen.
         assert routes["DOT"].principal == (other if both else chosen)
     assert (await _next(joined[chosen], chosen, "DOT"))["task_id"] == "work"
+
+
+@pytest.mark.parametrize("project", ["personal", "Vera"])
+async def test_misses_of_one_dot_do_not_hold_back_the_other(sqlite_db, project):
+    joined = {name: await _join(sqlite_db, name, "DOT") for name in ("codex", "dot")}
+    now, missed = utc_naive_now(), utc_naive_now() - timedelta(minutes=5)
+    row = task("work")
+    row.project, row.responsible = project, "Server_Dispatcher"
+    async with sqlite_db() as db:
+        found = (await pickup_backoff._bindings(db, ["DOT"]))["DOT"]
+        listening(await db.get(Instance, joined["dot"]["instance_id"]), now - timedelta(seconds=20), pool=True)
+    await add(sqlite_db, row, Item(kind=jobs.DELIVERY, id="work", body={
+        "id": "work", "room": "main", "task": "work", "state": "waiting_executor", "at": jobs.stamp(missed),
+        "target": "Server_Dispatcher", "unanswered": ["DOT"], "unanswered_at": {"DOT": jobs.stamp(missed)},
+        pickup_backoff.MISSES: {"DOT": {"count": 3, "at": jobs.stamp(missed), "accounts": ["codex"],
+                                        "binding": pickup_backoff._binding(found)}}}))
+    assert await _step(sqlite_db, utc_naive_now()) == ("DOT", "sent")
+    assert await _step(sqlite_db, utc_naive_now()) == ("DOT", "sent")
+    async with sqlite_db() as db:
+        assert (await db.scalars(select(Message.to_agent).where(Message.task_id == "work"))).all() == ["dot"]
+        body = (await db.get(Item, (jobs.DELIVERY, "work"))).body
+        card = await db.get(Task, ("main", "work"))
+        late = utc_naive_now()
+        # Once both have missed it, the common pause applies.
+        both = await pickup_backoff.assess(db, card, body, {"DOT": late}, late)
+        assert both.exhausted == ["DOT"] and not both.avoid
+
+
+async def test_private_projects_match_the_catalog():
+    names = {name.casefold() for group in GROUPS if group.key in {"personal", "family"}
+             for name in (group.key, group.label, *group.aliases)}
+    assert names == pm_models._PRIVATE
+    assert not any(pm_models.private_project(group.key) for group in GROUPS if group.key not in {"personal", "family"})

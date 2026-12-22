@@ -11,10 +11,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import secrets
+import time
 from collections.abc import Iterable
 from datetime import datetime, timedelta
-from typing import TypeGuard
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,8 +22,16 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_offers import OfficeOfferRow
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office import pm_models
-from vera_shared.office.dispatch import offers_repo
+from vera_shared.office.dispatch import offers_repo, retry_repo
 from vera_shared.office.dispatch.canary import canary_projects, is_canary
+from vera_shared.office.dispatch.issue import (
+    LAST_OFFER_TTL,
+    awaits_executor,
+    issue_offer,
+    offer_data,
+    offer_deadline,
+)
+from vera_shared.office.dispatch.retry import RETRY_EVERY_S, retry_pass
 from vera_shared.office.dispatch.schedule import LAST_ROUND, ROUND_OFFSETS_S, due_at
 from vera_shared.office.dispatch.shadow import (
     DISPATCHER_AGENT,
@@ -34,6 +41,7 @@ from vera_shared.office.dispatch.shadow import (
     shadow_pass,
 )
 from vera_shared.office.dispatch.shadow_repo import START_EPOCH
+from vera_shared.office.executors.broker_marks import unresolved
 from vera_shared.office.ports.router import DEFAULT_TASK_TYPE, RouteContext, Router
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_store import _locked
@@ -42,27 +50,14 @@ from vera_shared.timeutil import utc_naive_now
 log = logging.getLogger(__name__)
 
 BATCH = 50
-#: срок офера последнего раунда: дальше задачу ведёт сторож (E6)
-LAST_OFFER_TTL = timedelta(seconds=5)
-
-
-def _expires(created_at: datetime, round_no: int) -> datetime:
-    if round_no < LAST_ROUND:
-        return due_at(created_at, round_no + 1)
-    return due_at(created_at, round_no) + LAST_OFFER_TTL
 
 
 def current_round(created_at: datetime, now: datetime) -> int | None:
     """Раунд, в окне которого сейчас now; вне всех окон — None (пропущенный раунд не догоняют)."""
     for round_no in range(LAST_ROUND, 0, -1):
         if due_at(created_at, round_no) <= now:
-            return round_no if now < _expires(created_at, round_no) else None
+            return round_no if now < offer_deadline(created_at, round_no) else None
     return None
-
-
-def _waiting(row: RoomTaskRow | None, now: datetime) -> TypeGuard[RoomTaskRow]:
-    return bool(row is not None and row.status == "open"
-                and not (row.lease_until and row.lease_until > now))
 
 
 async def live_pass(router: Router, *, room: str = ROOM) -> int:
@@ -88,7 +83,7 @@ async def offer_due(router: Router, room: str, task_id: str) -> int:
     async with get_session() as s:
         row = await _locked(s, room, task_id)
         now = utc_naive_now()
-        if not _waiting(row, now) or not is_canary(row.project):
+        if not awaits_executor(row, now) or not is_canary(row.project):
             return 0
         dispatch = await offers_repo.dispatch_row(s, room, task_id)
         epoch = dispatch.offer_epoch
@@ -121,7 +116,7 @@ async def _send(room: str, task_id: str, epoch: int, round_no: int, start: datet
         row = await _locked(s, room, task_id)
         now = utc_naive_now()
         offers = await offers_repo.task_offers(s, room, task_id, epoch)
-        if (not _waiting(row, now) or not is_canary(row.project)
+        if (not awaits_executor(row, now) or not is_canary(row.project)
                 or row.project != project
                 or await offers_repo.dispatch_epoch(s, room, task_id, create=False) != epoch
                 or current_round(start, now) != round_no
@@ -129,14 +124,35 @@ async def _send(room: str, task_id: str, epoch: int, round_no: int, start: datet
             return 0  # пока решали: задачу взяли, канарейку сняли, окно раунда прошло
         # Кто уже принимал задачу и вернул её в open, в новой эпохе её не получает:
         # иначе тот же отказ (нет сессии, нет workspace) крутился бы каждый проход.
-        returned = await offers_repo.earlier_acceptors(s, room, task_id, epoch)
+        # Исполнителю брокера, вернувшему её по временной причине, она вернётся повтором.
+        # Возврат человеком снимает прежние отказы. Карточку с неразобранным прогоном получает
+        # только исполнитель брокера, хоть тот же самый: он прежний прогон доведёт или закроет.
+        past = await retry_repo.history(s, room, task_id)
+        pending = await unresolved(s, room, task_id)
+        returned = set() if pending else await offers_repo.earlier_acceptors(
+            s, room, task_id, epoch, after=past.reopened_epoch)
         ranked = await pm_models.eligible(s, row, now, ranked)
-        eligible = [e for e in ranked if e not in returned]
-        if not eligible or not await offers_repo.can_receive_offer(s, row, now, DISPATCHER_AGENT):
-            return 0
+        ranked, busy = await retry_repo.split_busy(s, row.project, ranked)
         tried = {o.executor_id for o in offers}
+        if pending or epoch in past.retry_epochs:
+            brokers = await retry_repo.free_projects(s, ranked)
+            ranked = tuple(e for e in ranked if e in brokers)
+        if pending:
+            ranked = await offers_repo.submitter_first(s, room, task_id, ranked)
+        if epoch in past.retry_epochs:  # повтор — только исполнителям брокера и по разу
+            eligible = [e for e in ranked if e not in past.barred and e not in tried]
+        else:
+            eligible = [e for e in ranked if e not in returned]
+        if not await offers_repo.can_receive_offer(s, row, now, DISPATCHER_AGENT):
+            return 0
+        skipped = [e for e in busy if e not in returned]
+        if skipped and epoch not in past.skipped_epochs | past.retry_epochs:
+            await retry_repo.record_busy(s, row, epoch, skipped)
+        if not eligible:
+            await s.commit()
+            return 0
         target = next((e for e in eligible if e not in tried), eligible[0])
-        await _issue(s, row, target, epoch, round_no, start, now)
+        await issue_offer(s, row, target, epoch, round_no, start, now)
         await s.commit()
     return 1
 
@@ -144,7 +160,7 @@ async def _send(room: str, task_id: str, epoch: int, round_no: int, start: datet
 async def reopen_offer(s: AsyncSession, task: RoomTaskRow, now: datetime, *,
                        previous_epoch: int | None, ranked: tuple[str, ...]) -> bool:
     """Offer a stalled delivery again while its still-unclaimed task row is locked."""
-    if not _waiting(task, now) or not is_canary(task.project):
+    if not awaits_executor(task, now) or not is_canary(task.project):
         return False
     room, task_id = task.room, task.task_id
     if await offers_repo.dispatch_epoch(s, room, task_id, create=False) != previous_epoch:
@@ -159,12 +175,17 @@ async def reopen_offer(s: AsyncSession, task: RoomTaskRow, now: datetime, *,
     tried = set(await s.scalars(select(OfficeOfferRow.executor_id).where(
         OfficeOfferRow.room == room, OfficeOfferRow.task_id == task_id).distinct()))
     ranked = await pm_models.eligible(s, task, now, ranked)
+    ranked, _ = await retry_repo.split_busy(s, task.project, ranked)
+    if await unresolved(s, room, task_id):
+        brokers = await retry_repo.free_projects(s, ranked)
+        ranked = await offers_repo.submitter_first(
+            s, room, task_id, tuple(e for e in ranked if e in brokers and e not in tried))
     target = next((executor_id for executor_id in ranked if executor_id not in tried), None)
     if target is None or not await offers_repo.can_receive_offer(s, task, now, DISPATCHER_AGENT):
         return False
     dispatch = await offers_repo.dispatch_row(s, room, task_id)
     epoch = offers_repo.advance_epoch(dispatch, now)
-    await _issue(s, task, target, epoch, 1, now, now)
+    await issue_offer(s, task, target, epoch, 1, now, now)
     return True
 
 
@@ -173,31 +194,20 @@ async def _expire(s: AsyncSession, offers: Iterable[OfficeOfferRow], now: dateti
         if offer.state == "sent" and offer.expires_at <= now:
             offer.state, offer.answered_at = "expired", now
             await record_event(s, room=offer.room, task_id=offer.task_id, kind="offer_expired",
-                               data=_data(offer))
-
-
-async def _issue(s: AsyncSession, task: RoomTaskRow, target: str, epoch: int,
-                 round_no: int, start: datetime, now: datetime) -> None:
-    offer = OfficeOfferRow(offer_id=f"of_{secrets.token_hex(12)}", room=task.room,
-                           task_id=task.task_id, executor_id=target, round=round_no,
-                           offer_epoch=epoch, state="sent", sent_at=now,
-                           expires_at=_expires(start, round_no))
-    s.add(offer)
-    await record_event(
-        s, room=task.room, task_id=task.task_id, kind="offer_sent", data=_data(offer)
-    )
-
-
-def _data(o: OfficeOfferRow) -> dict[str, object]:
-    return {"offer_id": o.offer_id, "offer_epoch": o.offer_epoch,
-            "executor_id": o.executor_id, "round": o.round}
+                               data=offer_data(offer))
 
 
 async def run_forever(router: Router) -> None:
-    """При OFFICE_DISPATCH=shadow (проверка — у вызывающего): тень каждый проход, оферы —
-    только при непустой канарейке. Сбой одного прохода не валит другой."""
+    """При OFFICE_DISPATCH=shadow (проверка — у вызывающего): тень каждый проход, оферы и
+    повторы (раз в RETRY_EVERY_S) — только при непустой канарейке. Сбой одного прохода не
+    валит другой."""
+    retry_at = time.monotonic()
     while True:
-        for name, one_pass in (("shadow", shadow_pass), ("live", live_pass)):
+        passes = [("shadow", shadow_pass), ("live", live_pass)]
+        if time.monotonic() >= retry_at:
+            passes.append(("retry", retry_pass))
+            retry_at = time.monotonic() + RETRY_EVERY_S
+        for name, one_pass in passes:
             try:
                 await one_pass(router)
             except asyncio.CancelledError:

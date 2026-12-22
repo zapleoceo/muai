@@ -201,3 +201,23 @@ async def test_manual_assignment_is_slowed_but_never_excluded(sqlite_db):
             at += pause
             assert not (await pickup_backoff.assess(db, row, details, {}, at, manual=True)).blocked
             at += delivery.ACK
+
+
+async def test_two_active_dots_share_one_count(sqlite_db):
+    joined = {name: await register_instance(principal=name, label="DOT", session="DOT") for name in ("codex", "dot")}
+    await add(sqlite_db, task(KEY))
+    details, at = {}, utc_naive_now()
+    for number, active in enumerate(("codex", "dot", "codex"), 1):
+        async with sqlite_db() as db:
+            at += timedelta(hours=1)
+            (await db.get(Instance, joined[active]["instance_id"])).last_seen_at = at
+            await db.flush()
+            row = await db.get(RoomTaskRow, ("main", KEY))
+            found = await pickup_backoff.assess(db, row, details, {"DOT": at}, at)
+            assert found.misses["DOT"]["count"] == number
+            details = {pickup_backoff.MISSES: found.misses}
+    assert found.exhausted == ["DOT"]
+    await register_instance(principal="dot", resume=joined["dot"]["instance"])
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, ("main", KEY))
+        assert not (await pickup_backoff.assess(db, row, details, {}, at)).exhausted

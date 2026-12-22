@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from functools import partial
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -212,10 +213,11 @@ async def _deliver_pm(db, item, task, now, policy):
     renewed = "deadline" in item.body and "deadline" not in details
     busy: set[str] = set()
     pool = None if policy.get("manual") else await shared(db, task)
-    routes = await selection.pm_routes(
-        db, now, task.project, policy["title"] + " " + policy["goal"],
+    find = partial(
+        selection.pm_routes, db, now, task.project, policy["title"] + " " + policy["goal"],
         skip_task=task.task_id, manual=policy.get("manual"), common_pool=bool(pool), busy=busy,
         account=policy.get("executor_principal"))
+    routes = await find()
     target = task.responsible
     deadline = datetime.fromisoformat(details["deadline"]) if details.get("deadline") else None
     missed = {
@@ -236,6 +238,11 @@ async def _deliver_pm(db, item, task, now, policy):
     # A live session can miss one delivery while it is busy. Let new activity
     # after the missed deadline re-enable it once its growing cooldown has elapsed.
     backoff = await pickup_backoff.assess(db, task, details, missed, now, manual=not automatic)
+    if backoff.avoid:
+        routes = await find(avoid=backoff.avoid)
+        current = routes.get(target)
+        unchanged = bool(unchanged and current and current.principal == policy.get("executor_principal"))
+        missed.pop("DOT", None)
     exhausted = pickup_backoff.unavailable(backoff, busy)
     details = item.body = {**details, pickup_backoff.MISSES: backoff.misses}
     missed = {
@@ -361,12 +368,16 @@ async def _retry_automatic(db, item, task, now, *, server_routing=False) -> bool
     ranked = grant or server_routing and pm_models.private_project(task.project)
     basis = await shared(db, task) if server_routing else None
     busy: set[str] = set()
-    routes = (await selection.pm_routes(db, now, task.project, goal, skip_task=task.task_id,
-                                        specialist=specialist, common_pool=bool(basis), busy=busy)
-              if ranked else {})
+    find = partial(selection.pm_routes, db, now, task.project, goal, skip_task=task.task_id, busy=busy)
+    routes = await find(specialist=specialist, common_pool=bool(basis)) if ranked else {}
+    avoid: frozenset[str] = frozenset()
     facts, backoff, pool = {}, None, None
     if server_routing:
         backoff = await pickup_backoff.assess(db, task, details, missed, now)
+        if avoid := backoff.avoid:
+            missed.pop("DOT", None)
+            if ranked:
+                routes = await find(specialist=specialist, common_pool=bool(basis), avoid=avoid)
         missed = {name: at for name, at in (missed | backoff.blocked).items()
                   if name in backoff.blocked or (
                       grant and (name not in routes or not routes[name].seen_at
@@ -381,10 +392,10 @@ async def _retry_automatic(db, item, task, now, *, server_routing=False) -> bool
     else:
         target, recipient, _ = await selection.select_executor(
             task.project, role, goal, exclude=missed, skip_task=task.task_id,
-            require_profile=server_routing, inbox_specialist=bool(specialist), busy=busy)
+            require_profile=server_routing, inbox_specialist=bool(specialist), busy=busy,
+            avoid=avoid)
         if basis and not recipient:
-            standby = await selection.pm_routes(
-                db, now, task.project, goal, skip_task=task.task_id, standby=True, busy=busy)
+            standby = await find(standby=True, avoid=avoid)
             for name, route in standby.items():
                 if name not in missed:
                     target, recipient, pool = name, route.principal, basis

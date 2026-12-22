@@ -17,11 +17,10 @@ async def deliver_device(db, item, task, now, machine):
     info = item.body
     previous = info.get("device_binding")
     # DOT may listen on two machines under two accounts. Only the one on this device fits.
-    account = previous["recipient"] if previous else None
-    for ident, (principal, label, _) in profiles.items():
-        if (not account and label == "DOT" and (reg := regs.get(ident))
-                and await device_route.machine_access(db, task, machine, ident, reg.epoch, label, now)):
-            account = principal
+    here_dots = [principal for ident, (principal, label, _) in profiles.items()
+                 if label == "DOT" and (reg := regs.get(ident))
+                 and await device_route.machine_access(db, task, machine, ident, reg.epoch, label, now)]
+    account = previous["recipient"] if previous else next(iter(here_dots), None)
     routes = await selection.pm_routes(db, now, task.project, task.title,
                                        skip_task=task.task_id, busy=busy, account=account)
     expired = info.get("deadline") and now >= datetime.fromisoformat(info["deadline"])
@@ -36,7 +35,10 @@ async def deliver_device(db, item, task, now, machine):
         missed[previous["instance"], previous["epoch"]] = retry_at
     backoff = await pickup_backoff.assess(
         db, task, info, {previous["responsible"]: datetime.fromisoformat(info["deadline"])}
-        if previous and expired else {}, now)
+        if previous and expired else {}, now, dots=here_dots)
+    if backoff.avoid:
+        routes = await selection.pm_routes(db, now, task.project, task.title,
+                                           skip_task=task.task_id, busy=busy, avoid=backoff.avoid)
     ready, here = {}, set()
     for ident, (principal, label, _) in profiles.items():
         reg = regs.get(ident)

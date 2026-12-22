@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -142,7 +143,7 @@ async def _listeners(db, room, now, profiles, registrations):
     return listeners
 
 
-async def _active(db, room: str, now: datetime) -> dict[str, str]:
+async def _active(db, room: str, now: datetime, avoid: Collection[str] = ()) -> dict[str, str]:
     """Known name -> account. A session that listens outranks one that only wrote, then the latest wins."""
     rows = await db.execute(select(Message.from_session, Message.from_agent).where(
         Message.room == room, Message.created_at >= now - timedelta(minutes=15),
@@ -151,13 +152,14 @@ async def _active(db, room: str, now: datetime) -> dict[str, str]:
     for session, principal in rows:
         name = LABELS.get(session.casefold())
         if name and (principal == "dot" or (name == "DOT" and principal == "codex")
-                     or (name == "PM_Astra_Cloud" and principal == "pm_astra_cloud")):
+                     or (name == "PM_Astra_Cloud" and principal == "pm_astra_cloud")) and not (
+                         name == "DOT" and principal in avoid):
             active[name.casefold()] = principal
     registrations = {x.executor_id: x for x in await registry_repo.current_executors(db)}
     listeners = await _listeners(db, room, now, await pm_models.profiles(db, now), registrations)
     for session, principal in sorted(listeners, key=listeners.__getitem__):
         name = LABELS.get(session.casefold())
-        if name and pool_rules.in_directory(principal, name):
+        if name and pool_rules.in_directory(principal, name) and not (name == "DOT" and principal in avoid):
             active[name.casefold()] = principal
     return active
 
@@ -168,11 +170,11 @@ async def _account(db, room: str, label: str, now: datetime) -> str:
     return (await _active(db, room, now)).get("dot", usual) if label == "DOT" else usual
 
 
-async def presence(now: datetime, *, skip_task=None) -> tuple[dict[str, str], Counter]:
+async def presence(now: datetime, *, skip_task=None, avoid: Collection[str] = ()) -> tuple[dict[str, str], Counter]:
     """Не доверяем имени сессии без подходящего принципала. Занятость считаем по живым данным."""
     room = office_room()
     async with get_session() as s:
-        active = await _active(s, room, now)
+        active = await _active(s, room, now, avoid)
         tasks = await s.execute(select(Task.task_id, Task.holder_session, Task.lease_holder)
                                 .where(Task.room == room, Task.lease_holder.is_not(None),
                                        Task.lease_until > now))
@@ -205,12 +207,13 @@ class _Route:
 
 
 async def pm_routes(db, now, project, goal, *, skip_task=None, manual=None, specialist=None,
-                    standby=False, common_pool=False, busy: set[str] | None = None, account=None):
+                    standby=False, common_pool=False, busy: set[str] | None = None, account=None,
+                    avoid: Collection[str] = ()):
     """Live sessions that can take this card. The project's own executors come first.
 
     standby returns only the common pool. common_pool adds it after the project's own sessions.
     busy collects suitable sessions that are left out only because of their load.
-    account is the one to keep for DOT while its sessions under both accounts listen."""
+    account is the one to keep for DOT while its sessions under both accounts listen, avoid is left out."""
     room = office_room()
     private = pm_models.private_project(project)
     named = project_name(project)
@@ -251,7 +254,7 @@ async def pm_routes(db, now, project, goal, *, skip_task=None, manual=None, spec
                 or not re.fullmatch(r"[\w.-]{1,128}", label)
                 or label in {PM, "PM_Astra_Cloud"} or (
                     label in pool_rules.DIRECTORY and not pool_rules.in_directory(principal, label))
-                or manual and label != manual):
+                or manual and label != manual or label == "DOT" and principal in avoid):
             continue
         heard = (label, principal) in listening
         if (private and not (heard and pm_models.private_recipient(principal, label))
@@ -293,15 +296,17 @@ async def pm_routes(db, now, project, goal, *, skip_task=None, manual=None, spec
 
 async def select_executor(project: str, role: str, goal: str, hint: str = "acer", *,
                           require_profile=False, exclude=(), skip_task=None,
-                          inbox_specialist=False, busy: set[str] | None = None) -> tuple[str, str | None, str]:
+                          inbox_specialist=False, busy: set[str] | None = None,
+                          avoid: Collection[str] = ()) -> tuple[str, str | None, str]:
     if pm_models.private_project(project):
         async with get_session() as db:
-            routes = await pm_routes(db, utc_naive_now(), project, goal, skip_task=skip_task, busy=busy)
+            routes = await pm_routes(db, utc_naive_now(), project, goal, skip_task=skip_task, busy=busy,
+                                     avoid=avoid)
         for name, route in routes.items():
             if name not in exclude:
                 return name, route.principal, "Подходит по профилю и загрузке"
         return PM, None, pm_models.waiting(project)
-    active, load = await presence(utc_naive_now(), skip_task=skip_task)
+    active, load = await presence(utc_naive_now(), skip_task=skip_task, avoid=avoid)
     named = project_name(project)
     candidates = [s for s, pattern in SPECIALTIES.get(named, ()) if re.search(pattern, goal, re.I)]
     if inbox_specialist or role in ("reply", "finance", "personal"):

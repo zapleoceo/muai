@@ -1,0 +1,96 @@
+"""След прогона брокера в журнале карточки (поле broker_run события progress): только чтение.
+Нужен исполнителю, диспетчеру и воротам аренды, поэтому здесь нет других модулей исполнителя.
+
+Правило «постановка не закрыта» одно на всех (`_last_open`). `refused` (брокер точно ничего не
+создал) и `checked` (прогон сверил владелец) закрывают её сами, `settled` — вместе с освобождением
+карточки той же арендой. `submitting` и `started` не закрывает ничто: прогон мог начаться."""
+from __future__ import annotations
+
+import json
+from hashlib import sha256
+from typing import Any
+
+from sqlalchemy import and_, exists, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
+
+from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+
+BROKER_PREFIX = "broker-"
+#: владелец сверил прогон у брокера и закрыл постановку (broker_close.py)
+CHECKED = "checked"
+_CLOSED = ("refused", CHECKED)
+_STATE = ("broker_run", "state")
+_KEY = ("broker_run", "key")
+
+
+def mark_state(event: Any) -> Any:
+    return event.data[_STATE].as_string()
+
+
+def card_sha(card: dict[str, Any] | None) -> str | None:
+    """Отпечаток текста карточки: сам текст лежит только в событии `submitting`."""
+    if card is None:
+        return None
+    return sha256(json.dumps(card, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def run_name(mark: RoomTaskEventRow) -> str:
+    run = (mark.data or {})["broker_run"]
+    if run.get("run_id"):
+        return f"broker run {run['run_id']}"
+    return f"broker submission {run['key']} (run number unknown)"
+
+
+def submitter_of(mark: RoomTaskEventRow) -> str | None:
+    """Кто поставил прогон первым: брокер узнаёт ключ только вместе с его профилем."""
+    return (mark.data or {})["broker_run"].get("principal") or mark.agent
+
+
+def unfinished(mark: RoomTaskEventRow) -> bool:
+    """Конца прогона Офис не видел, в том числе когда номер не записан: прогон с этим ключом мог
+    начаться. Запись могла устареть."""
+    return (mark.data or {})["broker_run"]["state"] != "settled"
+
+
+def _last_open(ev: Any) -> Any:
+    """SQL-условие: событие — последний след карточки, и постановка не закрыта."""
+    newer, freed = aliased(RoomTaskEventRow), aliased(RoomTaskEventRow)
+    is_newer = exists().where(
+        newer.room == ev.room, newer.task_id == ev.task_id, newer.id > ev.id,
+        newer.kind == "progress", mark_state(newer).is_not(None)).correlate(ev)
+    released = exists().where(
+        freed.room == ev.room, freed.task_id == ev.task_id, freed.id > ev.id,
+        freed.kind == "released", freed.fencing_token == ev.fencing_token).correlate(ev)
+    return and_(ev.kind == "progress", mark_state(ev).is_not(None),
+                mark_state(ev).not_in(_CLOSED),
+                or_(mark_state(ev) != "settled", ~released), ~is_newer)
+
+
+async def open_mark(s: AsyncSession, room: str, task_id: str) -> RoomTaskEventRow | None:
+    """Последняя постановка, не доведённая до карточки; None — новый прогон безопасен."""
+    ev = RoomTaskEventRow
+    return await s.scalar(select(ev).where(ev.room == room, ev.task_id == task_id,
+                                           _last_open(ev)))
+
+
+async def unresolved(s: AsyncSession, room: str, task_id: str) -> bool:
+    return await open_mark(s, room, task_id) is not None
+
+
+def has_live_mark() -> Any:
+    """То же правило условием для выборки карточек (RoomTaskRow)."""
+    ev = RoomTaskEventRow
+    return exists().where(ev.room == RoomTaskRow.room, ev.task_id == RoomTaskRow.task_id,
+                          _last_open(ev))
+
+
+async def submitted_card(s: AsyncSession, mark: RoomTaskEventRow) -> dict[str, Any] | None:
+    """Текст, с которым ставился прогон; None — его нет или он не тот, что записан в следе."""
+    run, ev = (mark.data or {})["broker_run"], RoomTaskEventRow
+    data = await s.scalar(select(ev.data).where(
+        ev.room == mark.room, ev.task_id == mark.task_id, ev.id <= mark.id,
+        ev.kind == "progress", mark_state(ev) == "submitting",
+        ev.data[_KEY].as_string() == run["key"]).order_by(ev.id.desc()).limit(1))
+    card = data["broker_run"].get("card") if data else None
+    return card if card_sha(card) == run.get("card_sha") else None

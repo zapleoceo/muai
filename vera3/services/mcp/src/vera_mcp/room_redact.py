@@ -56,6 +56,9 @@ def _data(data: Any) -> Any:
     for side in ("before", "after"):
         if isinstance(data.get(side), dict):
             out[side] = redact_fields(data[side], _DATA_TEXT)
+    run = data.get("broker_run")  # след прогона брокера: внутри — текст карточки
+    if isinstance(run, dict) and isinstance(run.get("card"), dict):
+        out["broker_run"] = {**run, "card": redact_fields(run["card"], _DATA_TEXT)}
     if "refs" in data:
         out["refs"] = _refs(data["refs"])
     return out
