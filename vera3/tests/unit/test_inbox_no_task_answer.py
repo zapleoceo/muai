@@ -52,6 +52,7 @@ async def _answered(sqlite_db, ident, answer, **kw):
         assert await answer_clarification(db, ident, answer)
 
 
+@pytest.mark.asyncio
 async def test_clear_answer_after_ask_is_applied(sqlite_db):
     await _answered(sqlite_db, 1, CLEAR, at=await setup_inbox())
     agent = AsyncMock(return_value={"route": "ask", "question": "Что сделать?"})
@@ -67,6 +68,7 @@ async def test_clear_answer_after_ask_is_applied(sqlite_db):
 
 
 @pytest.mark.parametrize("answer", ["не без задачи", UNCLEAR])
+@pytest.mark.asyncio
 async def test_unclear_answer_keeps_the_attempts(sqlite_db, answer):
     await _answered(sqlite_db, 1, answer, at=await setup_inbox())
     agent = AsyncMock(return_value={"route": "ask", "question": "Что сделать?"})
@@ -75,6 +77,7 @@ async def test_unclear_answer_keeps_the_attempts(sqlite_db, answer):
     assert receipt["decision"] == "pending" and job["answer_attempts"] == 1 and job["due"]
 
 
+@pytest.mark.asyncio
 async def test_clear_answer_does_not_close_a_payment(sqlite_db):
     await _answered(sqlite_db, 1, CLEAR, at=await setup_inbox())
     agent = AsyncMock(return_value={"route": "ask", "reaction": "payment_notice"})
@@ -101,6 +104,7 @@ def no_model(monkeypatch):
     return decide
 
 
+@pytest.mark.asyncio
 async def test_stuck_answers_closed_once_and_guards_kept(sqlite_db, no_model):
     at = await setup_inbox()
     await _stuck(sqlite_db, at, 1, CLEAR)
@@ -131,6 +135,7 @@ async def test_stuck_answers_closed_once_and_guards_kept(sqlite_db, no_model):
     no_model.assert_not_awaited()
 
 
+@pytest.mark.asyncio
 async def test_unclear_page_does_not_starve_a_clear_answer(sqlite_db, no_model):
     at = await setup_inbox()
     unclear = continuity.PAGE + 3
@@ -157,6 +162,7 @@ async def _exhausted(sqlite_db, answer):
     assert (await st.find(repo.RECEIPT, "1"))["answer_unresolved"]
 
 
+@pytest.mark.asyncio
 async def test_owner_closes_an_unclear_answer(sqlite_db, no_model):
     await _exhausted(sqlite_db, UNCLEAR)
     [item] = (await recovery.backlog())["items"]
@@ -176,6 +182,7 @@ async def test_owner_closes_an_unclear_answer(sqlite_db, no_model):
 
 @pytest.mark.parametrize("guard", [{"tx_id": 3}, {"reaction": "finance"}, {"owner_action_id": 2},
                                    "card", "busy", "resolved"])
+@pytest.mark.asyncio
 async def test_owner_close_keeps_protected_inputs(sqlite_db, guard):
     await _exhausted(sqlite_db, UNCLEAR)
     receipt = await st.find(repo.RECEIPT, "1")
