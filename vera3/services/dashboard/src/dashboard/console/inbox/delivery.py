@@ -39,7 +39,7 @@ from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
 from dashboard.console.areas import area_of, load_rules
-from dashboard.console.inbox import jobs, pickup_backoff, selection
+from dashboard.console.inbox import jobs, open_pool, pickup_backoff, selection
 from dashboard.console.inbox.policy import Row
 from dashboard.pm_recovery import recover as recover_wait
 
@@ -186,7 +186,8 @@ async def _deliver_pm(db, item, task, now, policy):
     routes = await selection.pm_routes(
         db, now, task.project, policy["title"] + " " + policy["goal"],
         access_required=policy["access_required"] or configured or private,
-        private_pool=private and not configured, skip_task=task.task_id, manual=policy.get("manual"))
+        private_pool=private and not configured, skip_task=task.task_id, manual=policy.get("manual"),
+        common_pool=open_pool.covers(task.project, task.task_id))
     target = task.responsible
     deadline = datetime.fromisoformat(details["deadline"]) if details.get("deadline") else None
     missed = {
@@ -346,8 +347,7 @@ async def _retry_automatic(db, item, task, now, *, server_routing=False) -> bool
             task.project, role, goal, exclude=missed, skip_task=task.task_id,
             require_profile=server_routing, inbox_specialist=bool(specialist))
         if (server_routing and not recipient and role == "tech" and not task.owner
-                and task.project.casefold() in {"office", "vera", "muai", "academy"}
-                and not task.task_id.startswith("vera-inbox-")):
+                and open_pool.covers(task.project, task.task_id)):
             standby = await selection.pm_routes(
                 db, now, task.project, goal, access_required=True, skip_task=task.task_id, standby=True)
             for name, route in standby.items():

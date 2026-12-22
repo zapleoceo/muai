@@ -11,6 +11,7 @@ from sqlalchemy import and_, func, or_, select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_office_offers import OfficeOfferRow as Offer
+from vera_shared.db.models_office_registry import OfficeExecutorRow as Registration
 from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
@@ -22,7 +23,7 @@ from vera_shared.room.messages import post_message
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.areas import area_of, load_rules
-from dashboard.console.inbox import jobs
+from dashboard.console.inbox import jobs, open_pool
 
 PM = "PM_Astra_Acer"
 ROLE_LABELS = {"tech": "Разработка", "ops": "Операции", "research": "Аналитика",
@@ -102,8 +103,15 @@ async def reserved_slots(db, room: str, now: datetime, skip_task: str | None = N
     return Counter(label.casefold() for _, label in await db.execute(query) if label)
 
 
-async def _listeners(db, room, now, profiles, registrations):
-    """Do not infer listening from a registration, passport update or task write."""
+def _ready_expired(reg: Registration, now: datetime) -> bool:
+    return reg.status in {"ready", "busy"} and (not reg.ready_until or reg.ready_until <= now)
+
+
+async def _listeners(db, room, now, profiles, registrations, *, private=False):
+    """Do not infer listening from a registration, passport update or task write.
+
+    An expired v2 probe does not refute a live Room poll. Private cards keep the stricter check:
+    who may receive them is decided separately."""
     if not profiles:
         return {}
     counts = Counter(label.casefold() for _, label, _ in profiles.values())
@@ -114,7 +122,7 @@ async def _listeners(db, room, now, profiles, registrations):
             continue
         reg = registrations.get(inst.instance_id)
         if reg and (reg.principal != principal or reg.paused_until and reg.paused_until > now
-                    or reg.status in {"ready", "busy"} and (not reg.ready_until or reg.ready_until <= now)
+                    or private and _ready_expired(reg, now)
                     or limits_exhausted(reg.quota_state, reg.limits or (), now.replace(tzinfo=UTC))):
             continue
         at = pm_presence.listening_at(inst.client_info or {}, inst.epoch, room, now)
@@ -172,8 +180,10 @@ class _Route:
 
 
 async def pm_routes(db, now, project, goal, *, access_required, skip_task=None, manual=None,
-                    specialist=None, standby=False, private_pool=False):
-    """Use live bindings only. Grant-backed routes can extend the fixed watcher directory."""
+                    specialist=None, standby=False, private_pool=False, common_pool=False):
+    """Use live bindings only. Grant-backed routes can extend the fixed watcher directory.
+
+    standby returns only the common pool. common_pool adds it after the project's own sessions."""
     from dashboard.console.inbox.delivery import PRINCIPALS
 
     room = office_room()
@@ -181,6 +191,8 @@ async def pm_routes(db, now, project, goal, *, access_required, skip_task=None, 
     access_required = access_required or private
     configured = access_required and await pm_access.configured(db, project)
     private_pool = private_pool or (private and not configured)
+    # Checked here even if the caller did not ask for access: a grant always decides who may join.
+    common_pool = common_pool and not private and not await pm_access.configured(db, project)
     specialists = [name for name, pattern in SPECIALTIES.get(project, ()) if re.search(pattern, goal, re.I)]
     if specialist and specialist not in specialists:
         specialists.append(specialist)
@@ -199,7 +211,7 @@ async def pm_routes(db, now, project, goal, *, access_required, skip_task=None, 
             Message.room == room, Message.created_at.between(now - timedelta(minutes=15), now),
             Message.from_session.is_not(None)).group_by(Message.from_session, Message.from_agent))}
     registrations = {x.executor_id: x for x in await registry_repo.current_executors(db)}
-    listening = await _listeners(db, room, now, profiles, registrations)
+    listening = await _listeners(db, room, now, profiles, registrations, private=private)
     for key, at in listening.items():
         seen[key] = max(at, seen.get(key, at))
     leases = await registry_repo.live_leases(db, list(profiles), now)
@@ -220,19 +232,15 @@ async def pm_routes(db, now, project, goal, *, access_required, skip_task=None, 
             continue
         if private and not pm_models.private_recipient(principal, label, configured=configured):
             continue
+        reserve = standby or common_pool and not manual and label not in fixed
         if private_pool:
             if ((label, principal) not in listening
                     or not (principal == "claude-duet" or (principal, label) == ("codex", "DOT"))):
                 continue
-        elif standby:
-            if (configured or manual or principal != "dot" or (label, principal) not in listening
-                    or label in PRINCIPALS or label.casefold().startswith(("pm_", "acer_inbox", "server_"))):
-                continue
-            inst = await db.get(Instance, ident)
-            info = inst.client_info or {}
-            poll = info.get(pm_presence.POLL_KEY) or {}
-            if (info.get("session") != label or not isinstance(poll, dict)
-                    or poll.get("epoch") != inst.epoch or poll.get("reported") is not True):
+        elif reserve:
+            # Never a private card, never a project with its own access policy.
+            if (private or configured or manual or label in PRINCIPALS or (label, principal) not in listening
+                    or not open_pool.admits(await db.get(Instance, ident), principal, label)):
                 continue
         elif label not in fixed and not manual:
             # Nobody watches Room for a session outside the fixed directory. A recent
@@ -244,7 +252,7 @@ async def pm_routes(db, now, project, goal, *, access_required, skip_task=None, 
                 continue
         reg = registrations.get(ident)
         if reg and (reg.principal != principal or reg.paused_until and reg.paused_until > now
-                    or reg.status in {"ready", "busy"} and (not reg.ready_until or reg.ready_until <= now)
+                    or _ready_expired(reg, now) and (private or (label, principal) not in listening)
                     or limits_exhausted(reg.quota_state, reg.limits or (), now.replace(tzinfo=UTC))):
             continue
         load = leases.get(ident, 0) + reservations[label.casefold()]
@@ -254,7 +262,7 @@ async def pm_routes(db, now, project, goal, *, access_required, skip_task=None, 
             continue
         quality = label not in specialists
         price = price_class(reg.runtime) if reg else 0
-        ranked.append((quality, price, load / slots, now - at, label, _Route(principal, model, at, ident)))
+        ranked.append((reserve, quality, price, load / slots, now - at, label, _Route(principal, model, at, ident)))
     return {label: route for *_, label, route in sorted(ranked)}
 
 

@@ -2,7 +2,8 @@
 from datetime import timedelta
 
 import pytest
-from dashboard.console.inbox import delivery
+from dashboard.console.inbox import delivery, pickup_backoff
+from office_pm_helpers import listening
 from sqlalchemy import select
 from test_office_workspace_revocation import accepted
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
@@ -103,6 +104,29 @@ async def test_missed_request_can_retry_after_fresh_poll(sqlite_db, monkeypatch)
         assert ticket.body["state"] == "sent" and not ticket.body["device_missed"]
         sent = await db.scalars(select(Message.message_id).where(Message.to_agent == "claude"))
         assert len(set(sent)) == 2
+
+
+async def test_device_requests_slow_down_for_a_silent_session(sqlite_db, monkeypatch):
+    key, ident, _, _, at = await _setup(sqlite_db, monkeypatch, "Acer")
+    ticket = Item(kind="inbox_delivery", id="slow", body={"at": at.isoformat()})
+    async with sqlite_db() as db:
+        task = await db.get(Task, ("main", key))
+
+        async def step(moment):
+            inst = await db.get(Instance, ident)
+            listening(inst, moment).last_seen_at = moment
+            await db.flush()
+            await delivery._advance(db, ticket, task, moment, server_dispatcher=True)
+            return ticket.body["state"]
+
+        assert await step(at) == "sent"
+        for pause in pickup_backoff.PAUSES[:2]:
+            at += delivery.ACK
+            assert await step(at) == "waiting_executor"
+            assert await step(at + pause - timedelta(seconds=1)) == "waiting_executor"
+            at += pause
+            assert await step(at) == "sent"
+        assert ticket.body[pickup_backoff.MISSES]["Local"]["count"] == 2
 
 
 @pytest.mark.parametrize("change", ["archive", "pause", "machine", "session", "revoke"])

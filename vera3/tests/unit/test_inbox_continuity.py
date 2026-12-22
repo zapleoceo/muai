@@ -68,9 +68,9 @@ async def test_old_answer_recovered_without_copying_answer(sqlite_db):
     assert (await st.find(KIND, "1"))["status"] == "answered"
 
 
-async def _question(sqlite_db, answer=True):
+async def _question(sqlite_db, answer=True, action=True):
     at = await setup_inbox()
-    await add(sqlite_db, event(1, received_at=at))
+    await add(sqlite_db, event(1, action=action, received_at=at))
     await st.put(repo.RECEIPT, "1", {"decision": "memory", "review": True,
                                       "dispatcher_reaction": "needs_owner", "question": "Проект?"})
     async with get_session() as db:
@@ -142,6 +142,17 @@ async def test_unusable_answer_ends_in_a_visible_state(sqlite_db):
     await continuity.restore_pending()
     assert await st.find(jobs.INPUT, "1") == job and await st.find(repo.RECEIPT, "1") == receipt
     assert (await st.find(KIND, "1"))["status"] == "answered"
+
+
+async def test_model_outage_does_not_spend_an_answer_attempt(sqlite_db):
+    await _question(sqlite_db, action=False)
+    failed = AsyncMock(side_effect=TimeoutError)
+    for rechecks in range(rapid.ANSWER_ATTEMPTS + 1):
+        await rapid.process_event(await lease(1, clarification=True, rechecks=rechecks), agent=failed, target_s=60)
+        job, receipt = await st.find(jobs.INPUT, "1"), await st.find(repo.RECEIPT, "1")
+        assert job["due"] and "answer_attempts" not in job
+        assert receipt["decision"] == "pending" and not receipt.get("answer_unresolved")
+    assert failed.await_count == rapid.ANSWER_ATTEMPTS + 1
 
 
 async def test_guards_and_rotation(sqlite_db, monkeypatch):

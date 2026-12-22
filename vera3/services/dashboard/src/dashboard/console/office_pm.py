@@ -27,7 +27,7 @@ from vera_shared.room.task_events import record_event
 from vera_shared.room.task_open import open_in_session
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.inbox import delivery, repo, routing_gate, selection
+from dashboard.console.inbox import delivery, open_pool, repo, routing_gate, selection
 from dashboard.console.studio_team import state as st
 
 KIND = "office_pm"
@@ -257,7 +257,8 @@ async def _publish(row: dict) -> None:
         private = routing_gate.private_project(project) and not configured
         required_access = live["trusted"] or configured or private
         routes = await selection.pm_routes(db, utc_naive_now(), project, live["title"] + " " + live["goal"],
-                                           access_required=required_access, private_pool=private)
+                                           access_required=required_access, private_pool=private,
+                                           common_pool=open_pool.covers(project, key))
         target = next((name for name in routes if name != selection.PM), None)
         if not target:
             raise _Waiting
