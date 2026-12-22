@@ -7,13 +7,14 @@ from dashboard.console import office_pm
 from dashboard.console.inbox import delivery, jobs
 from dashboard.console.studio_team import state as st
 from office_pm_helpers import subscription
+from sqlalchemy import select
 from test_device_delivery import _setup
 from test_inbox_delivery_recovery import task
 from test_inbox_dispatch import add
 from test_open_pool import _grant, _join
 from test_pool_rules import _claim, _step
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
-from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office import common_pool, device_route, task_intake
 from vera_shared.office.acl import OfficePrincipal
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
@@ -162,6 +163,34 @@ async def test_pool_session_cannot_take_a_device_request_in_any_way(sqlite_db, m
     async with sqlite_db() as db:
         inst = fresh["instance_id"]
         assert await common_pool.screen(db, await db.get(RoomTaskRow, ("main", key)), (inst,), utc_naive_now()) == ()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing", ["consent", "listener"])
+async def test_session_that_never_joined_the_pool_is_refused_too(sqlite_db, monkeypatch, missing):
+    fresh = await _join(sqlite_db, "claude", "Fresh", missing=missing)
+    key = await _intake(sqlite_db, monkeypatch, BODIES[0])
+    assert await _next(fresh, "claude", "Fresh") is None
+    with pytest.raises(TaskBusy, match="устройство"):
+        await _claim(fresh, key)
+
+
+@pytest.mark.asyncio
+async def test_holder_keeps_a_live_lease_after_reconnecting(sqlite_db, monkeypatch):
+    fresh = await _join(sqlite_db, "claude", "Fresh")
+    key = await _intake(sqlite_db, monkeypatch, "Проверь звук.")
+    assert (await _claim(fresh, key))["lease_holder"] == "claude"
+    async with sqlite_db() as db:
+        row, now = await db.get(RoomTaskRow, ("main", key)), utc_naive_now()
+        row.title = "Проверка звука на Acer"
+        for event in await db.scalars(select(RoomTaskEventRow).where(
+                RoomTaskEventRow.task_id == key, RoomTaskEventRow.kind == "created")):
+            event.text = row.title
+        await db.flush()
+        assert await common_pool.card_closed(db, row)
+        assert not await common_pool.device_refuses(db, row, "claude", "Fresh", None, now)
+        assert await common_pool.device_refuses(db, row, "claude", "Other", None, now)
+        assert await common_pool.device_refuses(db, row, "claude", "Fresh", None, row.lease_until)
 
 
 @pytest.mark.asyncio

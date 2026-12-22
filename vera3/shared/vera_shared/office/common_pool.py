@@ -13,7 +13,7 @@ from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.inbox.project_rules import inbox_project_key
-from vera_shared.office import device_route, pm_access, pm_models, pm_presence
+from vera_shared.office import device_route, pm_access, pm_models
 from vera_shared.office.dispatcher_names import DISPATCHERS
 from vera_shared.office.intake_common import office_room
 
@@ -49,19 +49,19 @@ async def card_closed(db: AsyncSession, task: Task) -> bool:
             and await device_closed(db, task.project, *await device_route.owner_text(db, task)))
 
 
-def _opted(inst: Instance) -> bool:
-    mark = (inst.client_info or {}).get(pm_presence.LISTENER)
-    return isinstance(mark, dict) and mark.get("epoch") == inst.epoch and mark.get("pool") is True
+def _holds(task: Task, principal: str, label: str | None, now: datetime) -> bool:
+    return bool(label and task.lease_holder == principal and task.holder_session == label
+                and task.lease_until and task.lease_until > now)
 
 
 async def device_refuses(db: AsyncSession, task: Task, principal: str, session: str | None,
-                         instance_id: str | None) -> bool:
-    """A pool session cannot take a device card in any way, with or without an open offer."""
+                         instance_id: str | None, now: datetime) -> bool:
+    """Only the project's own or an assigned session takes a device card. A holder keeps a live lease."""
     if task.room != office_room():
         return False
     inst = await db.get(Instance, instance_id) if instance_id else None
     label = _session(inst) if inst else session
-    if (in_directory(principal, label) or not (inst and _opted(inst) or await _guarded(db, task))
+    if (in_directory(principal, label) or _holds(task, principal, label, now)
             or label and label == task.responsible and await pm_models.owner_assigned(db, task)):
         return False
     return await card_closed(db, task)
@@ -127,7 +127,7 @@ async def screen(db: AsyncSession, task: Task, ranked: Sequence[str], now: datet
     allowed = []
     for ident in ranked:
         inst = await db.get(Instance, ident)
-        if inst and await device_refuses(db, task, inst.principal, None, ident):
+        if inst and await device_refuses(db, task, inst.principal, None, ident, now):
             continue
         if not guarded or inst and await _permits(db, task, inst, inst.principal, _session(inst), now):
             allowed.append(ident)
