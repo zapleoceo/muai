@@ -26,6 +26,18 @@ async def workspace(s: AsyncSession, workspace_id: str) -> OfficeAccessWorkspace
     return await s.get(OfficeAccessWorkspaceRow, workspace_id)
 
 
+async def live_workspace_id(s: AsyncSession, room: str, project: str, principal: str,
+                            instance_id: str) -> str | None:
+    """Единственная живая запись владельца для машины исполнителя; иначе None."""
+    row = OfficeAccessWorkspaceRow
+    found = (await s.execute(select(row.workspace_id).join(
+        OfficeExecutorRow, OfficeExecutorRow.machine == row.machine).where(
+        OfficeExecutorRow.executor_id == instance_id, row.room == room,
+        row.project_key == project, row.principal == principal, row.revoked_at.is_(None)
+    ))).scalars().all()
+    return found[0] if len(found) == 1 else None
+
+
 async def workspace_for_update(s: AsyncSession, workspace_id: str
                                ) -> OfficeAccessWorkspaceRow | None:
     return (await s.execute(select(OfficeAccessWorkspaceRow).where(
@@ -95,6 +107,13 @@ async def results_of(s: AsyncSession, room: str, instance_id: str, epoch: int, n
     if for_share:
         q = q.with_for_update(read=True)
     return (await s.execute(q)).scalars().all()
+
+
+async def forget_project_result(s: AsyncSession, room: str, instance_id: str,
+                                project: str) -> None:
+    await s.execute(delete(OfficeAccessResultRow).where(
+        OfficeAccessResultRow.room == room, OfficeAccessResultRow.instance_id == instance_id,
+        OfficeAccessResultRow.project_key == project))
 
 
 async def forget_workspace_results(s: AsyncSession, workspace_id: str) -> None:

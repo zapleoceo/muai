@@ -572,6 +572,7 @@ Bash monitor script reads them directly via `psql` on each tick.
 | `monitor_ok_streak` | 3 проверки | Сколько успехов ПОДРЯД до «восстановлено» (симметрично fail_streak; без него мигающая авария давала пару сообщений на каждый скачок) |
 | `monitor_tg_silence_h` | 3 ч | Окно тишины telegram до алерта «userbot отвалился» |
 | `monitor_backlog_enabled` | on | Whether to alert on triage backlog size at all (turn off during a known-large backfill) |
+| `office_waiting_signal` | on | Писать ли владельцу в Telegram о задачах Офиса, которые долго никто не берёт (см. `office-telegram-answers.md`) |
 | `triage_backlog_warn` / `_huge` | 5000 / 10000 | Pending-event thresholds for the two backlog alert levels |
 | `monitor_mem_warn_pct` / `_crit_pct` | 94 / 97 % | Пороги памяти хоста (по `MemAvailable`). До 03.09.2026 были 87/93 |
 | `monitor_swap_warn_pct` | 90 % | Порог занятости подкачки — настоящий предвестник глобального OOM |

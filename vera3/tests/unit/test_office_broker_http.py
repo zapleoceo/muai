@@ -33,7 +33,8 @@ async def test_submit_sends_the_profile_and_project_with_its_own_key(sqlite_db) 
         return httpx.Response(202, json={"run_id": 7, "status": "pending"})
 
     run_id = await _client(handler).submit(BrokerRunRequest(
-        "agent:claude", "acc", "office", "t1", "do it", "office:main:t1:3"))
+        "agent:claude", "acc", "office", "t1", "do it", "office:main:t1:3",
+        model="claude-sonnet-5-5"))
     body = json.loads(seen[0].content)
     assert seen[0].headers["X-Agent-Id"] == "office_executor"
     assert seen[0].headers["X-Prompt-Version"] == "0"
@@ -41,6 +42,7 @@ async def test_submit_sends_the_profile_and_project_with_its_own_key(sqlite_db) 
     assert run_id == 7 and seen[0].url.path == "/v1/agent/runs"
     assert (body["profile"], body["project_key"], body["idempotency_key"]) == (
         "agent-executor", "office", "office:main:t1:3")
+    assert body["model"] == "claude-sonnet-5-5"
     assert "allowed_tools" not in body and seen[0].headers["X-Project-Key"] == KEY
 
 
@@ -70,13 +72,66 @@ async def test_refusal_is_a_code_without_the_key_or_response_text(sqlite_db) -> 
         "not_allowed", "no_repo", "quota", "disabled", "unavailable"]
 
 
-async def test_capacity_503_is_disabled_and_declines_as_other_not_busy() -> None:
+async def test_capacity_503_is_disabled_and_not_busy() -> None:
     from vera_shared.office.executors.broker_decline import refusal_decline
 
     c = _client(lambda req: httpx.Response(503, text="profile disabled"))
     with pytest.raises(BrokerRefused) as caught:
         await c.capacity("agent:claude")
-    assert caught.value.code == "disabled" and refusal_decline(caught.value.code) == "other"
+    assert caught.value.code == "disabled" and refusal_decline(caught.value.code) == "disabled"
+
+
+async def test_workspace_check_sends_the_nonce_and_a_bad_body_is_a_refusal() -> None:
+    seen: list[httpx.Request] = []
+    reply = {"project_key": "office", "repo": "o/r", "branch": "master", "local_head": "a" * 40,
+             "remote_head": "a" * 40, "nonce": "n1"}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(req)
+        return httpx.Response(200, json=reply)
+
+    check = await _client(handler).workspace_check("agent:codex", "office", "n1")
+    assert (seen[0].method, seen[0].url.path) == ("POST", "/v1/agent/executor/workspace-check")
+    assert json.loads(seen[0].content) == {
+        "capability": "agent:codex", "project_key": "office", "nonce": "n1"}
+    assert (check.repo, check.local_head, check.nonce) == ("o/r", "a" * 40, "n1")
+    for response, code in ((httpx.Response(200, text="<html>"), "unavailable"),
+                           (httpx.Response(404), "unavailable"), (httpx.Response(409), "busy")):
+        with pytest.raises(BrokerRefused) as caught:
+            await _client(lambda req, r=response: r).workspace_check("agent:codex", "office", "n1")
+        assert caught.value.code == code
+
+
+@pytest.mark.parametrize(("status", "headers", "code", "after"), [
+    (422, {}, "bad_request", None), (429, {"Retry-After": "7"}, "quota", 7),
+    (429, {"Retry-After": "999999"}, "quota", 3600),
+    (429, {"Retry-After": "9" * 5000}, "quota", 3600),
+    (429, {"Retry-After": "soon"}, "quota", None), (502, {}, "git_failed", None),
+    (503, {}, "unavailable", None), (504, {}, "timeout", None),
+])
+async def test_workspace_check_refusals_keep_their_own_meaning(status, headers, code,
+                                                               after) -> None:
+    c = _client(lambda req: httpx.Response(status, headers=headers, text=KEY))
+    with pytest.raises(BrokerRefused) as caught:
+        await c.workspace_check("agent:codex", "office", "n1")
+    assert (caught.value.code, caught.value.retry_after_s) == (code, after)
+    assert KEY not in str(caught.value)
+
+
+async def test_publishing_is_progress_but_never_an_outcome() -> None:
+    made = {"branch": "office/office/run-5", "head_sha": "b" * 40, "files": 1}
+    events = [BrokerEvent(1, "workspace.publishing", made)]
+    assert "результата ещё нет" in (progress_text(events) or "")
+    assert outcome_of(events) is None
+    lost = BrokerEvent(2, "workspace.published",
+                       {**made, "error_class": "workspace_publish_unconfirmed"})
+    assert "неизвестно" in (progress_text([lost]) or "")
+
+
+async def test_terminal_event_wins_over_an_earlier_quota_wait() -> None:
+    out = outcome_of([BrokerEvent(1, "run.waiting_quota", {"not_before": "x"}),
+                      BrokerEvent(2, "run.completed", {"final_text": "done"})])
+    assert out is not None and out.kind == "completed"
 
 
 async def test_plain_http_or_missing_key_is_refused(monkeypatch) -> None:

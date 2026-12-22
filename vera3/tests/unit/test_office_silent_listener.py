@@ -39,7 +39,7 @@ async def _check(sqlite_db, now, *, listening):
     active, _ = await selection.presence(now)
     assert active == ({SESSION.casefold(): "dot"} if listening else {})
     async with sqlite_db() as db:
-        routes = await selection.pm_routes(db, now, "Vera", "Assess signal", access_required=False)
+        routes = await selection.pm_routes(db, now, "Vera", "Assess signal")
         assert list(routes) == ([SESSION] if listening else [])
         if listening:
             assert (routes[SESSION].principal, routes[SESSION].model) == ("dot", MODEL)
@@ -69,13 +69,13 @@ async def test_silent_listener_routes_ordinary_task(sqlite_db, monkeypatch):
         assert other != SESSION
 
 
-@pytest.mark.parametrize("session", ["DOT", "pm_astra_cloud"])
-async def test_silent_listener_cannot_claim_special_route(sqlite_db, monkeypatch, session):
+@pytest.mark.parametrize(("session", "listed"), [("DOT", {"dot": "dot"}), ("pm_astra_cloud", {})])
+async def test_special_route_needs_a_matching_account(sqlite_db, monkeypatch, session, listed):
     with writing_as(AGENT):
         handle = await _register(monkeypatch, session=session)
         await room_inbox_wait(ctx(), instance=handle, session=session, to="dot", timeout_s=1)
         active, _ = await selection.presence(utc_naive_now())
-        assert not active
+        assert active == listed
 
 
 async def test_listener_does_not_survive_new_epoch_or_forged_metadata():

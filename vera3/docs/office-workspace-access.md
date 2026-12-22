@@ -61,7 +61,8 @@ Dot (room #8826, #8939): проверка под учётными данными
 (`answer_access_probe`): шаги 1–3 одной функцией, наружу только код исхода (`ok`,
 код проверки вроде `wrong_remote`, `server_binding_mismatch`, `access_rejected:<причина>`,
 `stale_instance`, `hello_required`, `tools_disabled`, `tool_refused`). Встраивание в
-`office_session_wait.py` (#163) и в прогон брокера — следующими PR.
+`office_session_wait.py` (#163) — следующими PR. Исполнители брокера отвечают на пробу через
+`workspace-check` брокера: [office-broker-executors.md](./office-broker-executors.md).
 
 ## Снимок и отзыв
 
@@ -122,7 +123,7 @@ docker exec vera3-bot-telegram python -m vera_shared.office.registry.access_work
 (`OfficeAccessProbeRow`), `office_access_results` (`OfficeAccessResultRow`). SQL —
 `access_repo.py`: `workspace`, `workspace_for_update`, `all_workspaces`,
 `current_executor`, `grant_version`, `probe_for_update`, `sweep_probes`, `upsert_result`,
-`results_of`, `forget_workspace_results`. Вспомогательное: `binding_of`, `IssuedProbe`,
+`results_of`, `forget_workspace_results`, `live_workspace_id`, `forget_project_result`. Вспомогательное: `binding_of`, `IssuedProbe`,
 `ProbeAnswer`. Время в БД naive UTC.
 
 ## Выкатка

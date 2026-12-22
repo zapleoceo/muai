@@ -51,7 +51,7 @@ UTC time and its existing configured local offset for relative-date interpretati
 fetched live source. Its JSON requires answer, boolean available, timezone-aware
 checked_at, and (when available) as_of, HTTPS source_url and rate_type. Checks and data must
 be within 30 minutes **at delivery**, never future-dated. Only an explicit
-rate_type=official NBU with HTTPS hostname exactly bank.gov.ua permits a daily
+rate_type=official NBU with HTTPS hostname exactly bank.gov.ua allows a daily
 observation (up to 24 hours); cash/buy/sell and other sources do not get this exception.
 Unavailable sources use the executor’s explicit unavailable result, without substituting
 old memory. Telegram shows the answer and the validated source once; checking times

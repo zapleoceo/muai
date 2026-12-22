@@ -54,6 +54,8 @@ from dashboard.console.inbox.policy import (
 from dashboard.console.studio_team import state as st
 
 MODEL_SECONDS = 6.0
+ANSWER_ATTEMPTS = 3
+MODEL_OUTAGE = "rule:model_unavailable"
 DecisionAgent = Callable[[Row, float], Awaitable[Row]]
 
 
@@ -320,7 +322,9 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             level if type(level) is int and 0 <= level <= 100 else row["importance"] or 0
         )
         check = route in (*dispatch.ROLES, "to_finance") or (route == "linked" and row.get("_project_choice"))
+        outdated = False
         if check and not await gate.current(db, row, result):
+            outdated = await gate.changed(db, row)
             result.update(review=True, question="Изменились правила или проект. Как поступить с входящим?")
             route = "ask"
         if result.get("project") in {"itstep", "sinos"} and route in (*dispatch.ROLES, "linked", "to_finance"):
@@ -360,8 +364,23 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
                 choice = row.get("_project_choice")
                 detail = ("проект пока не определён" if choice and choice.question
                           else "диспетчер уточняет маршрут")
-                decision, reason = "pending", f"Ответ получен. Внутренняя проверка: {detail}."
-                extra.update(clarification=True, review=False)
+                # A model outage or a rule change says nothing about the answer. Only an unusable answer
+                # spends an attempt.
+                outage = (result.get("_dispatcher") or {}).get("by") == MODEL_OUTAGE
+                tried = job.body.get("answer_attempts", 0) + (not outage and not outdated)
+                if outage or outdated:
+                    cause = "Модель временно недоступна" if outage else "Правила или проект изменились"
+                    decision, reason = "pending", f"Ответ получен. {cause}, разбор повторится."
+                    extra.update(clarification=True, review=False)
+                elif tried < ANSWER_ATTEMPTS:
+                    job.body = {**job.body, "answer_attempts": tried}
+                    decision, reason = "pending", f"Ответ получен. Внутренняя проверка: {detail}."
+                    extra.update(clarification=True, review=False)
+                else:
+                    job.body = {**job.body, "answer_attempts": tried}
+                    reason = f"Ответ получен, но применить его не удалось: {detail}. Создайте карточку вручную."
+                    extra.update(clarification=True, review=True, answer_unresolved=True,
+                                 dispatcher_reaction="needs_owner")
             else:
                 extra.update(await gate.question(db, row, result))
                 reason = extra["reason"]

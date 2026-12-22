@@ -39,8 +39,9 @@ async def room_inbox_wait(
     instance: Instance = None, session: Ident | None = None, to: Agent | None = None,
     exclude_system: bool = True, limit: Annotated[int, Field(ge=1, le=200)] = 50,
     max_body_chars: Annotated[int, Field(ge=0, le=MAX_BODY_CHARS)] = 0,
+    pool: bool = False,
 ) -> dict[str, Any]:
-    """Как room_inbox, но ждёт до timeout_s (≤85), пока не появится непрочитанное; timed_out=true — ничего не пришло. after_id задаёт точку отсчёта вместо курсора. Курсор не двигает: после обработки room_ack. Если next_step=room_task_next, проверь выдачу со своим instance и session. Подсказка не даёт аренду. Long-poll for unread messages."""
+    """Как room_inbox, но ждёт до timeout_s (≤85), пока не появится непрочитанное; timed_out=true — ничего не пришло. after_id задаёт точку отсчёта вместо курсора. Курсор не двигает: после обработки room_ack. Если next_step=room_task_next, проверь выдачу со своим instance и session. Подсказка не даёт аренду. pool=true — сессия готова брать задачи общего пула, нужны instance и session; проверяющие и субагенты его не передают. Long-poll for unread messages."""
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout_s
     pulse_due = loop.time()
@@ -52,7 +53,7 @@ async def room_inbox_wait(
         if instance and session and not result.get("rules_outdated") and loop.time() >= pulse_due:
             principal = client_of(ctx)
             if to is None or to == principal:
-                await listener_pulse(principal, instance, room, session)
+                await listener_pulse(principal, instance, room, session, pool=pool)
             pulse_due = loop.time() + PULSE_INTERVAL_S
         remaining = deadline - loop.time()
         ready = bool(result["messages"] or result.get("passport_request"))

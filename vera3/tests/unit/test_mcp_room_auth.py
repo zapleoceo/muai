@@ -307,3 +307,66 @@ async def test_qa_worker_has_no_room_or_memory_access(room_client, monkeypatch):
         assert await _tool_names(c, token) == {"qa_pending", "qa_check", "qa_delivery"}
         assert "qa_delivery" not in await _tool_names(c, ROOM_CODEX)
         assert "qa_delivery" not in await _tool_names(c, OWNER_TOKEN)
+
+
+async def _call(c: httpx.AsyncClient, token: str, name: str, **arguments) -> dict:
+    r = await c.post("/mcp", json=_rpc("tools/call", {"name": name, "arguments": arguments}),
+                     headers=_auth(token))
+    assert r.status_code == 200
+    return r.json()["result"]
+
+
+@pytest.mark.asyncio
+async def test_room_refusals_tell_the_agent_why(room_client, monkeypatch):
+    from vera_shared.room import tasks
+
+    async with room_client() as c:
+        holder, other = (await enrolled_instance(c, ROOM_CLAUDE),
+                         await enrolled_instance(c, ROOM_CODEX))
+        await _call(c, ROOM_CLAUDE, "room_task_open", task_id="BUSY-1", title="x", instance=holder,
+                    **ROUTING)
+        held = await _call(c, ROOM_CLAUDE, "room_task_claim", task_id="BUSY-1", instance=holder)
+        assert held["structuredContent"]["ok"], held
+        busy = await _call(c, ROOM_CODEX, "room_task_claim", task_id="BUSY-1", instance=other)
+        assert busy["isError"]
+        assert "task_busy: held: task 'BUSY-1' is held by claude" in busy["content"][0]["text"]
+        stale = await _call(c, ROOM_CLAUDE, "room_task_progress", task_id="BUSY-1",
+                            fencing_token=99, result="x", instance=holder)
+        assert "stale_lease: " in stale["content"][0]["text"]
+        old = await _call(c, ROOM_CLAUDE, "room_task_claim", task_id="BUSY-1", instance="li_no~no")
+        assert "stale_instance: " in old["content"][0]["text"]
+
+        async def broken(**_):
+            raise RuntimeError("private detail")
+
+        monkeypatch.setattr(tasks, "claim", broken)
+        hidden = await _call(c, ROOM_CLAUDE, "room_task_claim", task_id="BUSY-1", instance=holder)
+        assert hidden["isError"] and "private detail" not in hidden["content"][0]["text"]
+
+
+@pytest.mark.asyncio
+async def test_invalid_refs_and_depends_on_name_the_rule_without_echo(room_client):
+    refs = (({"kind": "github", "ref": "private-x"}, "ref kind must be one of"),
+            ({"kind": "url", "ref": "private-x", "title": "t"}, "kind, ref, excerpt only"),
+            ({"kind": "url", "ref": "private-x" * 100}, "ref must be a string of 1..500 chars"),
+            ({"kind": "url", "ref": "x", "excerpt": "private-x" * 100},
+             "excerpt must be a string of at most 300 chars"))
+    async with room_client() as c:
+        me = await enrolled_instance(c, ROOM_CLAUDE)
+        tools = {"room_task_open": ROUTING, "room_task_update": {"fencing_token": 1},
+                 "room_task_ask": {"fencing_token": 1, "question": "?"}}
+        for name, extra in tools.items():
+            for ref, why in refs:
+                refused = await _call(c, ROOM_CLAUDE, name, task_id="REFS-1", instance=me,
+                                      refs=[ref], **extra)
+                text = refused["content"][0]["text"]
+                assert refused["isError"] and "invalid_refs: " in text and why in text, (name, text)
+                assert "private-x" not in text
+        for name in ("room_task_open", "room_task_update"):
+            for deps, why in ((["private-x", "private-x"], "must not contain duplicates"),
+                              (["DEPS-1"], "a task cannot depend on itself")):
+                refused = await _call(c, ROOM_CLAUDE, name, task_id="DEPS-1", instance=me,
+                                      depends_on=deps, **tools[name])
+                text = refused["content"][0]["text"]
+                assert refused["isError"] and "invalid_depends_on: " in text and why in text
+                assert "private-x" not in text

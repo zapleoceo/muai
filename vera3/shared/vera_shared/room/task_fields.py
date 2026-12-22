@@ -35,16 +35,20 @@ def clean_decision_owner(value: str | None) -> str | None:
     return text or None
 
 
+class InvalidDependsOn(ValueError):
+    """depends_on breaks the contract. The text goes to the client and never repeats the input."""
+
+
 def validate_depends_on(task_id: str, depends_on: list[str]) -> list[str]:
     if not isinstance(depends_on, list) or len(depends_on) > MAX_DEPENDS_ON:
-        raise ValueError(f"depends_on must be a list of at most {MAX_DEPENDS_ON} task_ids")
+        raise InvalidDependsOn(f"depends_on must be a list of at most {MAX_DEPENDS_ON} task_ids")
     for dep in depends_on:
         if not isinstance(dep, str) or not 1 <= len(dep) <= 128:
-            raise ValueError("depends_on items must be task_id strings of 1..128 chars")
+            raise InvalidDependsOn("depends_on items must be task_id strings of 1..128 chars")
     if task_id in depends_on:
-        raise ValueError("a task cannot depend on itself")
+        raise InvalidDependsOn("a task cannot depend on itself")
     if len(set(depends_on)) != len(depends_on):
-        raise ValueError("depends_on must not contain duplicates")
+        raise InvalidDependsOn("depends_on must not contain duplicates")
     return list(depends_on)
 
 

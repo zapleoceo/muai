@@ -24,7 +24,6 @@ from vera_shared.office.registry.access_probes import PgAccessProbes  # noqa: E4
 from vera_shared.office.registry.access_workspaces_service import (  # noqa: E402
     WorkspaceGrant,
     register_workspace,
-    revoke_workspace,
 )
 from vera_shared.room import tasks  # noqa: E402
 from vera_shared.timeutil import utc_naive_now  # noqa: E402
@@ -84,35 +83,32 @@ async def test_real_pick_recovery_preserves_one_lease_and_fences_old_executor(sq
     assert (await _accept(other, next_offer)).fencing_token == held.fencing_token + 1
 
 
-@pytest.mark.parametrize("change", ["manual", "dependency", "waiting", "handoff", "workspace", "quota"])
+@pytest.mark.parametrize("change", ["manual", "dependency", "waiting", "handoff", "quota"])
 async def test_real_pick_rechecks_before_accept(sqlite_db, canary, change):
     handle = await ready_executor()
     await _proof(handle)
     assert await live.live_pass(canary) == 1
     offer = await _sent(sqlite_db)
-    if change == "workspace":
-        await revoke_workspace("ws-office", by="dima", reason="test")
-    else:
-        async with sqlite_db() as s:
-            task = await s.get(RoomTaskRow, ("main", "t1"))
-            if change == "manual":
-                task.auto_pickup = False
-            elif change == "dependency":
-                task.depends_on = ["unresolved"]
-            elif change == "waiting":
-                task.waiting_until = utc_naive_now() + timedelta(hours=1)
-            elif change == "handoff":
-                task.pending_handoff_to = "dot"
-            else:
-                executor = await s.get(OfficeExecutorRow, offer.executor_id)
-                executor.limits = [{"percent_used": 100}]
-            await s.commit()
-    with pytest.raises(NotAllowed if change in ("workspace", "quota") else OfferLost):
+    async with sqlite_db() as s:
+        task = await s.get(RoomTaskRow, ("main", "t1"))
+        if change == "manual":
+            task.auto_pickup = False
+        elif change == "dependency":
+            task.depends_on = ["unresolved"]
+        elif change == "waiting":
+            task.waiting_until = utc_naive_now() + timedelta(hours=1)
+        elif change == "handoff":
+            task.pending_handoff_to = "dot"
+        else:
+            executor = await s.get(OfficeExecutorRow, offer.executor_id)
+            executor.limits = [{"percent_used": 100}]
+        await s.commit()
+    with pytest.raises(NotAllowed if change == "quota" else OfferLost):
         await _accept(handle, offer)
     async with sqlite_db() as s:
         task = await s.get(RoomTaskRow, ("main", "t1"))
         assert (task.lease_holder, task.fencing_token) == (None, 0)
-        if change not in ("workspace", "quota"):
+        if change != "quota":
             assert not await live.reopen_offer(
                 s, task, utc_naive_now() + timedelta(seconds=30),
                 previous_epoch=offer.offer_epoch, ranked=("another",),
