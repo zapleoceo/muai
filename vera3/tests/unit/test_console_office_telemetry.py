@@ -1,0 +1,210 @@
+"""Actual normalized fixtures, never raw production messages."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+
+import pytest
+from console_kit import client, console_app
+from dashboard.console import office_telemetry
+from dashboard.console.office_telemetry_repo import record_queue_sample
+from sqlalchemy import select
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.db.models_inbox import InboxItemRow as Inbox
+from vera_shared.db.models_room import RoomTaskEventRow as Event
+from vera_shared.db.models_room import RoomTaskQuestionRow as Question
+from vera_shared.db.models_room import RoomTaskRow as Task
+
+PATH = "/console/api/office/telemetry"
+NOW = datetime(2026, 12, 23, 12, 0)
+pytestmark = pytest.mark.asyncio
+
+
+async def seed_telemetry(monkeypatch) -> None:
+    monkeypatch.setattr(office_telemetry, "utc_naive_now", lambda: NOW)
+    td = Task(
+        room="main",
+        task_id="done-id",
+        title="raw-private-title",
+        created_by="vera",
+        status="done",
+        created_at=NOW - timedelta(hours=8),
+        updated_at=NOW - timedelta(hours=3),
+        fencing_token=1,
+    )
+    ta = Task(
+        room="main",
+        task_id="active-id",
+        title="raw-private-title",
+        created_by="vera",
+        status="in_progress",
+        priority=1,
+        created_at=NOW - timedelta(hours=5),
+        updated_at=NOW,
+        fencing_token=1,
+        lease_holder="dot",
+        lease_until=NOW + timedelta(hours=4),
+    )
+    tx = Task(
+        room="main",
+        task_id="unknown-end",
+        created_by="vera",
+        status="open",
+        created_at=NOW - timedelta(hours=7),
+        updated_at=NOW - timedelta(hours=2),
+        fencing_token=2,
+    )
+    te = Task(
+        room="main",
+        task_id="expired",
+        created_by="vera",
+        status="open",
+        created_at=NOW - timedelta(hours=8),
+        updated_at=NOW - timedelta(hours=1),
+        fencing_token=1,
+        lease_holder="codex",
+        lease_until=NOW - timedelta(hours=2),
+    )
+    foreign = Task(
+        room="main",
+        task_id="STP-1234",
+        created_by="vera",
+        status="open",
+        priority=0,
+        created_at=NOW - timedelta(hours=3),
+        updated_at=NOW,
+    )
+    async with get_session() as db:
+        db.add_all([td, ta, tx, te, foreign])
+        await db.flush()
+        db.add_all(
+            [
+                Inbox(
+                    source_kind="event",
+                    source_ref="event-1",
+                    source="telegram",
+                    status="new",
+                    received_at=NOW - timedelta(hours=3),
+                    task_id="done-id",
+                ),
+                Inbox(
+                    source_kind="event",
+                    source_ref="event-2",
+                    source="gmail",
+                    status="deciding",
+                    received_at=NOW - timedelta(hours=2),
+                    task_id="done-id",
+                ),
+                Inbox(
+                    source_kind="event",
+                    source_ref="event-3",
+                    source="gmail",
+                    status="decided",
+                    received_at=NOW - timedelta(hours=1),
+                ),
+                Question(
+                    room="main",
+                    task_id="active-id",
+                    asked_by="claude",
+                    question="raw-question",
+                    status="answered",
+                ),
+                Question(
+                    room="main",
+                    task_id="unknown-end",
+                    asked_by="dot",
+                    question="raw-question",
+                    status="open",
+                ),
+                Item(
+                    kind="inbox_clarification",
+                    id="event-4",
+                    body={"room": "main", "status": "open", "question": "raw-inbox"},
+                ),
+            ]
+        )
+        for task_id, kind, hours, actor, fence in [
+            ("done-id", "claimed", -6, "claude", 1),
+            ("done-id", "offer_accepted", -6, "claude", 1),
+            ("done-id", "heartbeat", -4, "claude", 1),
+            ("done-id", "done", -3, "claude", 1),
+            ("active-id", "claimed", -2, "dot", 1),
+            ("active-id", "heartbeat", -1, "dot", 1),
+            ("unknown-end", "claimed", -4, "codex", 1),
+            ("unknown-end", "lease_expired", -2, None, 1),
+            ("expired", "claimed", -5, "codex", 1),
+            ("expired", "lease_expired", -1, None, 1),
+            ("expired", "paused", -1, "owner", 1),
+        ]:
+            db.add(
+                Event(
+                    room="main",
+                    task_id=task_id,
+                    at=NOW + timedelta(hours=hours),
+                    kind=kind,
+                    agent=actor,
+                    fencing_token=fence,
+                    text="raw-private-log",
+                )
+            )
+        await db.flush()
+        await record_queue_sample(db, "main", NOW - timedelta(minutes=21))
+        await record_queue_sample(db, "main", NOW - timedelta(minutes=20, seconds=10))
+        await record_queue_sample(db, "main", NOW - timedelta(minutes=6))
+
+
+async def test_office_telemetry_only_observed_values(sqlite_db, monkeypatch):
+    await seed_telemetry(monkeypatch)
+    app = console_app()
+    async with client(app, signed_in=False) as anon, client(app) as owner:
+        assert (await anon.get(PATH)).status_code == 401
+        reply = await owner.get(PATH)
+        assert reply.status_code == 200
+        assert reply.headers["cache-control"] == "no-store"
+        data = reply.json()
+        assert data["current"]["tasks"]["total"] == 3
+        assert data["current"]["inbox"] == {
+            "total": 2,
+            "states": {"waiting": 1, "review": 1},
+        }
+        assert data["current"]["tasks"]["states"] == {
+            "owner": 1,
+            "answered": 1,
+            "paused": 1,
+        }
+        assert data["current"]["tasks"]["priorities"] == {"1": 1, "2": 2}
+        assert sorted(data["current"]["questions"], key=lambda x: x["agent"]) == [
+            {"agent": "Claude", "open": 0, "answered": 1},
+            {"agent": "DOT", "open": 1, "answered": 0},
+            {"agent": "Автор не зафиксирован", "open": 1, "answered": 0},
+        ]
+        assert [row["at"][11:16] for row in data["observations"]] == ["11:39", "11:54"]
+        assert (
+            "raw-" not in reply.text
+            and "STP-1234" not in reply.text
+            and "active-id" not in reply.text
+        )
+        spans = data["leases"]["spans"]
+        assert [
+            (s["agent"], s["start"][11:16], s["end"][11:16], s["end_kind"])
+            for s in spans
+        ] == [
+            ("Claude", "06:00", "09:00", "done"),
+            ("Codex", "07:00", "10:00", "lease_expired"),
+            ("DOT", "10:00", "12:00", "observed"),
+        ]
+        assert data["leases"]["gaps"] == 1
+        assert sum(row["counts"].get("created", 0) for row in data["task_flow"]) == 4
+        assert sum(row["counts"].get("done", 0) for row in data["task_flow"]) == 1
+        assert sum(row["counts"].get("email", 0) for row in data["inbox_flow"]) == 2
+        assert (await owner.get(PATH, params={"period": "7d"})).status_code == 200
+        assert (await owner.get(PATH, params={"period": "30d"})).status_code == 200
+        assert (await owner.get(PATH, params={"period": "invalid"})).status_code == 422
+    async with get_session() as db:
+        ids = list(
+            await db.scalars(
+                select(Item.id).where(Item.kind == "office_telemetry_snapshot")
+            )
+        )
+        assert len(ids) == 2

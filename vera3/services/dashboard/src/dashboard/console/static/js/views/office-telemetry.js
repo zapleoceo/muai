@@ -1,0 +1,89 @@
+import { api, box, button, h, sub, tool } from "../kit.js";
+import { ganttChart, volumeChart } from "./office-telemetry-charts.js";
+
+const fmt = new Intl.NumberFormat("ru-RU");
+const count = n => fmt.format(n || 0);
+const local = new Intl.DateTimeFormat("ru-RU", {day:"numeric", month:"short", hour:"2-digit", minute:"2-digit", second:"2-digit"});
+const INBOX = [["waiting","Ждут разбора"],["review","Разбираются"],["owner","Нужен ответ"],["answered","Ответ получен"]];
+const TASKS = [["waiting","Без взятия"],["working","В работе"],["blocked","Блокеры"],["owner","Ждут владельца"],
+  ["answered","Ответ получен"],["paused","Пауза / отсрочка"]];
+const PRIORITIES = [["0","Срочные"],["1","Высокий"],["2","Обычные"],["3","На паузе"]];
+const PERIODS = [["24h","24 ч"],["7d","7 дней"],["30d","30 дней"]];
+
+function stats(group, rows) {
+  return h("dl", {class:"od-states"}, ...rows.map(([id,label])=>box("od-stat-row",
+    h("dt", {}, label), h("dd", {"data-state":id}, count(group[id])))));
+}
+
+function pane(title, group, keys, chart) {
+  return h("section", {class:"od-card od-flow"}, box("od-chart-main", h("h2", {}, title), chart),
+    h("aside", {class:"od-side","aria-label":title+" сейчас"}, sub("Состояние сейчас"),
+      h("strong", {class:"od-big","data-total":title}, count(group.total)),
+      stats(group.states,keys)));
+}
+
+function priorityPane(group) {
+  return box("od-side", sub("Состояние сейчас"),
+    h("strong", {class:"od-big","data-total":"Задачи"}, count(group.total)),
+    stats(group.states,TASKS), h("h3", {}, "Приоритеты"),
+    stats(group.priorities, PRIORITIES.map(([id,label])=>[id,id+" · "+label])),
+    group.priorities.unknown ? sub("Неизвестный приоритет · "+count(group.priorities.unknown)) : null);
+}
+
+function questions(rows) {
+  const total = rows.reduce((a,r)=>a+r.open,0);
+  const pending = rows.reduce((a,r)=>a+r.answered,0);
+  return h("section", {class:"od-card od-question-card"},
+    box("od-section-title", h("h2", {}, "Вопросы к вам"),
+      h("span", {class:"od-tag"}, count(total)+" ждут ответа · "+count(pending)+" ждут продолжения")),
+    rows.length ? h("table", {class:"od-table"}, h("thead", {}, h("tr", {},
+      ...["Кто задал","Без ответа","Ответ получен"].map(label=>h("th", {scope:"col"}, label)))),
+    h("tbody", {}, ...rows.map(r=>h("tr", {}, h("th", {scope:"row"}, r.agent),
+      h("td", {}, count(r.open)), h("td", {}, count(r.answered)))))) : sub("Нет открытых или ожидающих продолжения вопросов."),
+    h("p", {class:"od-footnote"}, "Автор берётся из записи вопроса. Старые вопросы без автора показаны отдельно."));
+}
+
+export function telemetryView(root) {
+  let period = "24h", run = 0;
+  const body = box("od-body");
+  const stamp = h("p", {class:"od-meta",role:"status"});
+  const refreshButton = tool("Обновить дашборд", "refresh", refresh);
+  const periodControls = PERIODS.map(([id,label]) => button(label, () => {period=id; refresh();}));
+  root.replaceChildren(box("page od-page", box("od-hero",
+    box("od-head", sub("ОФИС / НАБЛЮДЕНИЕ"), h("h1", {}, "Дашборд Офиса"), stamp),
+    box("od-controls", h("div", {class:"od-periods",role:"group","aria-label":"Период"}, ...periodControls),
+      refreshButton)), body));
+
+  async function refresh() {
+    const mine = ++run;
+    refreshButton.disabled = true;
+    stamp.textContent = "Читаем фактические события…";
+    periodControls.forEach((b,i) => b.setAttribute("aria-pressed", String(PERIODS[i][0] === period)));
+    try {
+      const d = await api("office/telemetry?period="+period);
+      if (mine !== run) return;
+      stamp.textContent = "Замер " + local.format(new Date(d.now)) + " · " + local.resolvedOptions().timeZone;
+      body.replaceChildren(
+        pane("Входящие", d.current.inbox, INBOX, volumeChart(d,"inbox")),
+        h("section", {class:"od-card od-flow"}, box("od-chart-main", h("h2", {}, "Задачи"), volumeChart(d,"tasks")),
+          priorityPane(d.current.tasks)),
+        d.flow_truncated ? h("p", {class:"od-notice",role:"status"}, "Не весь поток поместился в выборку. Выберите меньший период.") : null,
+        h("section", {class:"od-card od-gantt-card"}, box("od-section-title", h("h2", {}, "Гант исполнителей"),
+          h("span", {class:"od-tag"}, "Только подтверждённая аренда")),
+          ganttChart(d), h("p", {class:"od-footnote"},
+            "Точки — фактическое время. Активная аренда показана только до замера, не до будущего срока.",
+            d.leases.gaps ? " Пропуски журнала: "+count(d.leases.gaps)+". Они не дорисованы." : "")),
+        questions(d.current.questions));
+    } catch {
+      if (mine !== run) return;
+      stamp.textContent = "Данные временно недоступны";
+      body.replaceChildren(box("od-card od-empty", h("p", {}, "Не удалось получить наблюдения Офиса."),
+        button("Повторить", refresh)));
+    } finally {
+      if (mine === run) refreshButton.disabled = false;
+    }
+  }
+
+  refresh();
+  return { refresh };
+}
