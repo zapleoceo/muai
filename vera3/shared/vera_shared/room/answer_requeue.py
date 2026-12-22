@@ -11,7 +11,12 @@ from datetime import datetime
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from vera_shared.db.models_room import RoomTaskAnswerRow, RoomTaskEventRow, RoomTaskQuestionRow, RoomTaskRow
+from vera_shared.db.models_room import (
+    RoomTaskAnswerRow,
+    RoomTaskEventRow,
+    RoomTaskQuestionRow,
+    RoomTaskRow,
+)
 from vera_shared.office import pm_engine, pm_models
 from vera_shared.room.owner_block import (
     ANSWER_REQUEUE,

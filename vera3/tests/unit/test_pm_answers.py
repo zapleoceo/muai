@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 import pytest
 from bot_telegram import office_questions as bot
 from dashboard.console import activity, writer_kind
+from dashboard.console.queue_view import board_view
 from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
@@ -184,8 +185,6 @@ async def test_one_question_with_the_owner_is_enough(sqlite_db, monkeypatch):
 
 @pytest.mark.parametrize("engine,signal,kind", [("on", None, "agent"), ("off", "question", "owner")])
 async def test_the_board_shows_the_holder(sqlite_db, monkeypatch, engine, signal, kind):
-    from dashboard.console.queue_view import board_view
-
     monkeypatch.setenv("PM_ENGINE", engine)
     await _mark(await _ask(), "pm")
     item, = (await board_view(utc_naive_now())).items
