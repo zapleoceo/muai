@@ -6,6 +6,7 @@ HTTP здесь нет: маршрут в app.py только проверяет
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime
 
@@ -13,6 +14,7 @@ from vera_shared.links.context import owner_entity_id
 from vera_shared.links.filters import FilterError, build_where, from_dict
 
 from brain_search.budget import DEFAULT, LIVE
+from brain_search.frequent_terms import drop_frequent_terms
 from brain_search.identifier_rows import has_exact_rows
 from brain_search.identifiers import (
     NO_EXACT_ANSWER,
@@ -20,6 +22,7 @@ from brain_search.identifiers import (
     is_identifier_only,
 )
 from brain_search.models import AnswerResponse, SearchQuery
+from brain_search.person_search import merge_focus, person_pool
 from brain_search.pipeline import embed_query, explicit_event_ids, query_terms
 from brain_search.query_parse import (
     explicit_title,
@@ -138,31 +141,45 @@ async def run_search(query: SearchQuery) -> AnswerResponse:
     # «по проекту Itstep» → реальные ящики + рабочие чаты, не текст «itstep»
     project = resolve_project(query.q)
     ts, acc_words = query_terms(query.q, project)
+    budget = LIVE if query.budget == "live" else DEFAULT
+    if not (exact_ids or phrase):
+        # один раз для обеих веток: и основной выборки, и событий человека
+        ts = await drop_frequent_terms(ts, budget)
     summary = False if exact_ids else is_summary_query(query.q)
     eff_limit = max(query.limit, SUMMARY_MIN_LIMIT) if summary else query.limit
 
     identifiers = exact_identifiers(query.q)
     title = explicit_title(query.q)
-    found = await fetch_candidates(
+    links = await link_scope(query)
+    candidates = fetch_candidates(
         ts_query=ts, acc_words=acc_words,
         time_range=None if exact_ids else time_range,
         project=None if exact_ids else project,
-        q_vec=q_vec, limit=eff_limit, links=await link_scope(query),
+        q_vec=q_vec, limit=eff_limit, links=links,
         exact_event_ids=exact_ids, tickets=identifiers,
-        title=title, phrase=phrase,
-        budget=LIVE if query.budget == "live" else DEFAULT,
+        title=title, phrase=phrase, budget=budget,
     )
+    if exact_ids or phrase or links:
+        found, pool = await candidates, []
+    else:
+        # человек из вопроса ищется параллельно: время — максимум двух, а не сумма
+        found, pool = await asyncio.gather(
+            candidates, person_pool(query.q, ts_query=ts, q_vec=q_vec,
+                                    project=project, time_range=time_range,
+                                    budget=budget))
+    focus = merge_focus(found, pool)
     refusal = _no_exact_hit(query.q, found, exact_ids=exact_ids, identifiers=identifiers,
                             title=title, time_range=time_range, phrase=phrase)
     if refusal is not None:
         return refusal
     if query.retrieve_only:
         return AnswerResponse(answer="", provider=None, cost_usd=0.0, results=ranked_results(
-            found.rows, q_vec, found.acc_words, eff_limit, recency=recency_weight(query.q)))
+            found.rows, q_vec, found.acc_words, eff_limit, recency=recency_weight(query.q),
+            focus=focus))
 
     return await synthesize(
         query.model_copy(update={"use_agent": False}) if phrase else query,
         found.rows, q_vec,
         acc_words=found.acc_words, summary=summary, eff_limit=eff_limit,
-        project=project.name if project and not exact_ids else None,
+        project=project.name if project and not exact_ids else None, focus=focus,
     )
