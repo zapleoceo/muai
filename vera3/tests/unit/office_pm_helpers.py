@@ -50,7 +50,7 @@ def subscription(monkeypatch, *, registered=True):
     monkeypatch.setattr(office_pm, "_policy", AsyncMock(return_value=SimpleNamespace(
         allowed=True, prompt="Проект и агент", receipt={"version": 1})))
     broker = AsyncMock(return_value=(json.dumps({
-        **{k: "Проверить пульт на телефоне" for k in pm_brief.FIELDS},
+        **dict.fromkeys(pm_brief.FIELDS, "Проверить пульт на телефоне"),
         "complexity": "standard", "model": "sonnet", "qa_required": True,
         "decision_reason": "Обычная доработка"}), {}))
     monkeypatch.setattr(office_pm, "chat_async_via_broker", broker)
