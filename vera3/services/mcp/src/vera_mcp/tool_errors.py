@@ -24,7 +24,12 @@ from vera_shared.room.messages import MessageConflict, RequestTaskRequired
 from vera_shared.room.owner_block import OwnerBlock
 from vera_shared.room.questions import QuestionNotFound, QuestionState
 from vera_shared.room.recovery import UnresolvedQuestion
-from vera_shared.room.task_errors import PersonalCard, StaleLease, TaskBusy, TaskNotFound
+from vera_shared.room.task_errors import (
+    PersonalCard,
+    StaleLease,
+    TaskBusy,
+    TaskNotFound,
+)
 from vera_shared.room.task_fields import InvalidDependsOn
 from vera_shared.room.task_refs import InvalidRefs
 
