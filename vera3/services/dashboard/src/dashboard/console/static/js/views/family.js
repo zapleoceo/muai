@@ -60,6 +60,7 @@ function initialPerson(people, relations) {
 export function familyView(root) {
   let data, focus, graph, graphKey, branchMode, sequence = 0;
   let people = new Map(), sources = new Map(), searchMatches = [];
+  const openEditors = new Set();
   const counts = h("small", { role: "status" });
   const notice = h("small", { role: "status", class: "ft-notice" });
   const branch = h("section", { class: "ft-branch", "aria-label": "Ближайшие родственники" });
@@ -93,12 +94,27 @@ export function familyView(root) {
   }
 
   function edit(type, item = {}) {
-    editFamily(type, item, data, focus, (key, saved) => {
+    for (const entry of openEditors) if (!entry.editor.isOpen()) openEditors.delete(entry);
+    const editor = editFamily(type, item, data, focus, (key, saved) => {
       if (key === "people") focus = saved.id;
       if (key === "relations" && ![saved.from_id, saved.to_id].includes(focus)) focus = saved.from_id;
       notice.textContent = "Сохранено в Вере";
       refresh();
     });
+    openEditors.add({ type, id: item.id, editor });
+  }
+
+  function invalidateHiddenEditors(next) {
+    const currentPeople = new Set(next.people.map(person => person.id));
+    const currentRelations = new Set(next.relations.map(edge => edge.id));
+    const removedPerson = data?.people.some(person => !currentPeople.has(person.id));
+    for (const entry of openEditors) {
+      const { type, id, editor } = entry;
+      const hidden = type === "people" && id && !currentPeople.has(id) ||
+        type === "relations" && (removedPerson || id && !currentRelations.has(id));
+      if (hidden) editor.invalidate();
+      if (hidden || !editor.isOpen()) openEditors.delete(entry);
+    }
   }
 
   function showSources() {
@@ -158,7 +174,10 @@ export function familyView(root) {
     near.setAttribute("aria-pressed", String(local));
     all.setAttribute("aria-pressed", String(!local));
     if (local) renderBranch();
-    else requestAnimationFrame(() => { if (!branchMode) graph?.fit(); });
+    else {
+      branch.replaceChildren();
+      requestAnimationFrame(() => { if (!branchMode) graph?.fit(); });
+    }
   }
 
   function renderBranch() {
@@ -283,6 +302,7 @@ export function familyView(root) {
       counts.textContent = "Людей " + next.people.length + " · Связей " + next.relations.length +
         " · Источников " + next.sources.length;
       if (JSON.stringify(data) === JSON.stringify(next)) return;
+      invalidateHiddenEditors(next);
       data = next;
       people = new Map(data.people.map(person => [person.id, person]));
       sources = new Map(data.sources.map(source => [source.id, source]));

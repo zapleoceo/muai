@@ -206,13 +206,22 @@ async def test_retracted_family_rows_are_hidden_without_changing_registry(chromi
         await selected.click()
         profile = panel.locator(".ft-profile")
         await profile.get_by_role("heading", name="Тестовый узел 4").wait_for()
+        await panel.get_by_role("button", name="Ближайшие", exact=True).click()
+        branch = panel.locator(".ft-branch")
+        await branch.get_by_text("Тестовый узел 4", exact=True).wait_for()
+        await panel.get_by_role("button", name="Всё дерево", exact=True).click()
+        await profile.get_by_role("button", name="Изменить", exact=True).click()
+        editor = page.get_by_role("dialog", name="Человек", exact=True)
+        assert await editor.get_by_label("Имя", exact=True).input_value() == "Тестовый узел 4"
 
         revoked = {k: v for k, v in people[3].items() if k not in {"actor", "updated_at"}}
         revoked.update(confidence=marker, source_ids=[source["id"]])
         await family.save("people", revoked, actor="fixture")
-        await panel.get_by_label("Обновить дерево").click()
+        await panel.get_by_label("Обновить дерево").evaluate("button => button.click()")
         await panel.get_by_text("Людей 3 · Связей 1 · Источников 1", exact=True).wait_for()
         assert not await selected.count()
+        assert not await branch.get_by_text("Тестовый узел 4", exact=True).count()
+        assert not await editor.count()
         assert not await profile.get_by_role("heading", name="Тестовый узел 4").count()
         assert await graph.locator(".ft-graph-node").count() == 3
         assert await graph.locator(".ft-edge").count() == 1
