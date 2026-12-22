@@ -104,6 +104,10 @@ async def _exercise(conn, monkeypatch):
         "PASS new Telegram event before triage, duplicate, two workers, atomic delivery", flush=True
     )
     key = receipt["task_id"]
+    # This test exercises ordinary PM pickup after an explicit owner release.
+    from vera_shared.room.privacy import mark_card
+
+    await mark_card(room=ROOM, task_id=key, personal=False, agent="owner")
     await claim(room=ROOM, task_id=key, agent="dot", session=selection.PM, lease_seconds=300)
     await _due(conn)
     assert await server.run_one(jobs.DELIVERY)
