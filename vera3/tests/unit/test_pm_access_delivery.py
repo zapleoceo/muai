@@ -3,7 +3,7 @@ from datetime import timedelta
 
 import pytest
 from dashboard.console import office_pm as pm
-from dashboard.console.inbox import delivery, selection
+from dashboard.console.inbox import delivery, pickup_backoff, selection
 from dashboard.console.studio_team import state as st
 from office_pm_helpers import listen, listening, subscription
 from sqlalchemy import select
@@ -198,17 +198,19 @@ async def test_server_retries_a_personal_card_when_dot_reconnects(sqlite_db):
         room="main", task_id=key, title="Личные дела · Telegram · №42", created_by="office_dashboard",
         project="personal", responsible=name, auto_pickup=True))
     now = utc_naive_now()
+    sent = now - pickup_backoff.UNREAD
     async with sqlite_db() as db:
         row = await db.get(RoomTaskRow, ("main", key))
+        # DOT never came for the request, even in the time of one visit.
         item = Item(kind="inbox_delivery", id=key, body={
-            "room": "main", "task": key, "at": (now - delivery.ACK).isoformat(),
-            "target": name, "state": "sent", "recipient": "dot",
-            "sent_at": (now - delivery.ACK).isoformat(), "deadline": now.isoformat(),
+            "room": "main", "task": key, "at": sent.isoformat(),
+            "target": name, "state": "sent", "recipient": "dot", "sent_at": sent.isoformat(),
+            "deadline": (sent + delivery.ACK).isoformat(), "wait_until": now.isoformat(),
         })
         db.add(item)
         await delivery._advance(db, item, row, now, server_dispatcher=True)
         assert item.body["state"] == "waiting_executor" and "не подтвердил" in item.body["reason"]
-        assert "deadline" not in item.body
+        assert "deadline" not in item.body and "wait_until" not in item.body
         await delivery._advance(db, item, row, now + delivery.ACK, server_dispatcher=True)
         assert item.body["state"] == "waiting_executor"
         fresh = here(name, "dot")
