@@ -32,6 +32,15 @@ function ask({ card, q }, reload) {
   return h("li", { class: "ask", "data-key": JSON.stringify([card.item.room, card.item.task_id, q.qid]) }, h("p", { class: "question" }, q.question), form);
 }
 
+/** Вопросы одного автора идут подряд под его именем. Список плоский: на нём держатся черновики. */
+function askRows(asks, reload) {
+  const authors = [...new Set(asks.map(({ q }) => q.asked_by))];
+  return authors.flatMap((author) => [
+    h("li", { class: "ask-author", "data-key": `author:${author}` }, h("h3", {}, agentName(author))),
+    ...asks.filter(({ q }) => q.asked_by === author).map((a) => ask(a, reload)),
+  ]);
+}
+
 /** «Неприменённые отмены: N» — решения об отмене, записанные в Room, но не исполненные; «Применить» отменяет их от имени владельца. */
 function pendingCancel(pending, reload) {
   if (!pending) return null;
@@ -127,7 +136,7 @@ export function homeView(root, ctx) {
       inboxFeedWidget(),
       asks.length > 0 && h("section", { class: "desk-actions", "data-key": "questions" },
         headline(asks),
-        h("ul", { class: "bare asks" }, ...asks.map((a) => ask(a, reload)))),
+        h("ul", { class: "bare asks" }, ...askRows(asks, reload))),
       pendingCancel(pending, reload))];
   });
 }
