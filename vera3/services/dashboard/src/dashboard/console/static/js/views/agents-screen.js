@@ -297,7 +297,7 @@ function developerInfo(person, now, open) {
           ["Промпт", local[runtime.prompt] || local.unknown],
           ["Инструменты", local[runtime.tools] || local.unknown],
           ["Коннекторы", local[runtime.connectors] || local.unknown],
-        ]) : h("small", {}, "Нет свежего отчёта о промпте, инструментах и коннекторах."),
+        ]) : h("small", {}, p.stale ? "Нет свежего отчёта о промпте, инструментах и коннекторах." : "Сессия не сообщила о промпте, инструментах и коннекторах."),
         h("small", {}, "Пульт показывает отчёт сессии. Редактирование настроек внешнего клиента здесь недоступно."),
         h("button", {class:"text",type:"button",onclick:()=>open("people")}, "Управление регистрациями")),
       h("h3",{},accountLine || "Аккаунт не подтверждён"),
