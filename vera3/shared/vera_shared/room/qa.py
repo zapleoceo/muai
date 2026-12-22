@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from contextlib import nullcontext
 from datetime import timedelta
 from typing import Any
 
@@ -22,6 +23,11 @@ from vera_shared.timeutil import utc_naive_now
 REVIEWERS = ("dot", "claude-duet")
 RESERVE = timedelta(minutes=20)
 LEASE = timedelta(minutes=90)
+
+
+def _session(db):
+    """The caller's open transaction, or an own one that commits on exit."""
+    return get_session() if db is None else nullcontext(db)
 
 
 def next_hour(at):
@@ -256,10 +262,10 @@ async def _server(db, room, task_id, revision):
     return row, old
 
 
-async def start(room, task_id, revision, ci, base, tree):
+async def start(room, task_id, revision, ci, base, tree, *, session=None):
     if not SHA.fullmatch(base) or (ci is not None and (ci <= 0 or not SHA.fullmatch(tree))):
         raise ValueError("Не подтверждена версия PR")
-    async with get_session() as db:
+    async with _session(session) as db:
         row, old = await _server(db, room, task_id, revision)
         if old.kind == "qa_running" and old.data.get("job"):
             return old.id, old.data, ""
@@ -273,9 +279,9 @@ async def start(room, task_id, revision, ci, base, tree):
         return event.id, data, f"{row.title}\n{row.next_action or ''}"
 
 
-async def reject_source(room, task_id, revision, reason):
+async def reject_source(room, task_id, revision, reason, *, session=None):
     """Return a submission whose exact code cannot be read, without inventing a review."""
-    async with get_session() as db:
+    async with _session(session) as db:
         row, old = await _server(db, room, task_id, revision)
         if old.data.get("job"):
             raise TaskBusy("ОТК уже проверяет версию")
@@ -305,8 +311,8 @@ async def instructions(room, tasks):
                 for e in events}
 
 
-async def finish(room, task_id, revision, approved, reason, *, reviewer=WORKER, evidence=None):
-    async with get_session() as db:
+async def finish(room, task_id, revision, approved, reason, *, reviewer=WORKER, evidence=None, session=None):
+    async with _session(session) as db:
         row, old = await _current(db, room, task_id, revision,
                                   ("qa_running",) if reviewer == WORKER else ("qa_fallback",))
         data = dict(old.data)
