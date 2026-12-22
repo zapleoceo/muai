@@ -30,6 +30,12 @@ async def configured(db: AsyncSession, project: str) -> bool:
     return bool(await policy_repo.current_grant(db, room, key) or await _workspace_policy(db, room, key))
 
 
+async def verifiable(db: AsyncSession, project: str) -> bool:
+    """A workspace proof can exist only with both a grant and a registered workspace."""
+    room, key = office_room(), project_key_or_none(project)
+    return bool(key and await policy_repo.current_grant(db, room, key) and await _workspace_policy(db, room, key))
+
+
 async def can_execute(db: AsyncSession, project: str, instance_id: str, now: datetime, *,
                       trusted: bool, workspace_id: str | None = None, bound: bool = True) -> bool:
     """A principal grant suffices unless this project requires a verified checkout."""

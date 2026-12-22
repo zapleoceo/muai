@@ -4,6 +4,7 @@ from datetime import timedelta
 import pytest
 from dashboard import pm_supervision as pm
 from dashboard.watchdog_blocked import dispatch_blocked
+from office_pm_helpers import coordinator_on, listen
 from sqlalchemy import select
 from test_inbox_dispatch import add
 from test_inbox_routing import here
@@ -58,7 +59,8 @@ async def test_owner_decisions_are_not_agent_timeouts(sqlite_db):
     assert await pm.reconcile_office(now) == ["agent"]
     assert not await pm.reconcile_office(now)
     after = set(await pm.reconcile_office(now + timedelta(hours=2)))
-    assert after == {"agent", "later", "review", "ask"}
+    # Nobody listens as a coordinator, so the first notice about "agent" is not repeated.
+    assert after == {"later", "review", "ask"}
 
 
 async def test_unassigned_expired_and_failed_signal_retry(sqlite_db, monkeypatch):
@@ -93,6 +95,7 @@ async def test_owner_review_repeats_without_reassigning_or_disclosing(sqlite_db)
     due = now + timedelta(hours=1, seconds=1)
     assert await pm.reconcile_office(due) == ["choice"]
     assert not await pm.reconcile_office(due + timedelta(hours=5))
+    await coordinator_on(sqlite_db, due + timedelta(hours=6))
     assert await pm.reconcile_office(due + timedelta(hours=6)) == ["choice"]
     async with get_session() as db:
         row = await db.get(RoomTaskRow, ("main", "choice"))
@@ -149,7 +152,9 @@ async def test_released_answer_is_addressed_to_a_free_granted_replacement(sqlite
     await add(sqlite_db, here(name), OfficeProjectGrantRow(
         room="main", project="vera", principals=["dot"], version=1,
         changed_by="owner", reason="synthetic"))
-    assert await pm.reconcile_office(utc_naive_now() + timedelta(minutes=3)) == [key]
+    later = utc_naive_now() + timedelta(minutes=3)
+    await listen(sqlite_db, name, later - timedelta(seconds=30))
+    assert await pm.reconcile_office(later) == [key]
     async with get_session() as db:
         msg = await db.scalar(select(RoomMessageRow).where(RoomMessageRow.from_agent == "watchdog"))
         row = await db.get(RoomTaskRow, ("main", key))

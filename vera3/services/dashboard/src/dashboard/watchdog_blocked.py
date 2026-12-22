@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.office import pm_models
 from vera_shared.office.dispatcher_names import DISPATCHER
 from vera_shared.office.intake_common import office_room
 from vera_shared.room.messages import add_message
@@ -19,10 +20,11 @@ from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
+from dashboard import pm_waiting
 from dashboard.console.areas import PERSONAL, area_of, load_rules
+from dashboard.console.inbox import coordinator
 from dashboard.pm_recovery import recover
 
-_DISPATCHER = DISPATCHER
 _GRACE = timedelta(minutes=1)
 _CONTROL = timedelta(minutes=15)
 _RESET = ("claimed", "unblocked", "resumed")
@@ -71,25 +73,34 @@ async def _send(room: str, key: str, now: datetime) -> bool:
             return False
         if await recover(db, row, label, now):
             return True
+        target, _ = await coordinator.choose(db, now, DISPATCHER)
         due = now + _CONTROL
         if not (row.responsible or "").strip():
-            row.responsible = _DISPATCHER
+            row.responsible = target
+        if pm_models.private_project(row.project):
+            # The coordinators share the developer account. The card keeps one visible reason instead.
+            await record_event(db, room=room, task_id=key, kind="watchdog_action", agent="watchdog",
+                               fencing_token=row.fencing_token, source_kind=SERVICE,
+                               text=pm_waiting.REASONS[pm_waiting.PRIVATE],
+                               data={"action": "blocked_dispatch", "state": "blocked", "due": due.isoformat(),
+                                     "parked": pm_waiting.PRIVATE, "responsible": row.responsible})
+            return True
         if not row.next_checkpoint_at or row.next_checkpoint_at <= now:
             row.next_checkpoint_at = due
         else:
             due = min(due, row.next_checkpoint_at)
         row.updated_at = now
-        body = (f"{_DISPATCHER}, до {due:%d.%m %H:%M} UTC проверь блокировку, "
+        body = (f"{target}, до {due:%d.%m %H:%M} UTC проверь блокировку, "
                 "помоги ответственному или передай задачу свободному исполнителю. "
                 "Запиши результат и следующий шаг в этой карточке.")
         await record_event(db, room=room, task_id=key, kind="watchdog_action", agent="watchdog",
                            fencing_token=row.fencing_token, source_kind=SERVICE, text=body,
-                           data={"action": "blocked_dispatch", "dispatcher": _DISPATCHER,
+                           data={"action": "blocked_dispatch", "dispatcher": target,
                                  "due": due.isoformat(), "responsible": row.responsible})
-        # dot is the Room agent. Acer uses status=blocked to deliver to its dispatcher.
+        # dot is the Room agent. Its watcher uses status=blocked to deliver to the coordinator.
         digest = sha256(f"{key}|{row.fencing_token}|{episode[0]}".encode()).hexdigest()[:32]
         await add_message(db, room=room, task_id=key, message_id=f"watchdog-block-{digest}",
-                          from_agent="watchdog", to_agent="dot", body=body, status="blocked")
+                          from_agent="watchdog", to_agent=coordinator.RECIPIENT, body=body, status="blocked")
         return True
 
 

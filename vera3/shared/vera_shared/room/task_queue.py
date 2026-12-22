@@ -224,7 +224,8 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
                         session=session, account=account, identity=identity)
             await record_event(s, room=room, task_id=task_id, kind="claimed", agent=agent,
                                session=session, account=account,
-                               fencing_token=row.fencing_token, data={"via": "next"})
+                               fencing_token=row.fencing_token,
+                               data={"via": "next", **({"instance_id": identity.instance_id} if identity else {})})
             await s.refresh(row)
             return task_dict(row)
     return None

@@ -151,6 +151,7 @@ services:
       OFFICE_SERVICE_TOKENS: ${OFFICE_SERVICE_TOKENS:-}
       OFFICE_ROOM: ${OFFICE_ROOM:-main}
       OFFICE_AUTO_PICKUP: ${OFFICE_AUTO_PICKUP:-1}
+      DISPATCHER_NAME: ${DISPATCHER_NAME:-Acer_Dispatcher}
       OWNER_TELEGRAM_ID: ${OWNER_TELEGRAM_ID:-0}
       OFFICE_OWNER_DISPATCH_CHATS: ${OFFICE_OWNER_DISPATCH_CHATS:--1002884053196}
       # sql_query: роль vera_ro (миграция 037), НЕ суперпользователь vera.
@@ -584,6 +585,7 @@ services:
       # Входящие (docs/inbox-store.md): kv | tables — откуда экран читает решения.
       OFFICE_ROOM: ${OFFICE_ROOM:-main}
       OFFICE_AUTO_PICKUP: ${OFFICE_AUTO_PICKUP:-1}
+      DISPATCHER_NAME: ${DISPATCHER_NAME:-Acer_Dispatcher}
       INBOX_STORE: "${INBOX_STORE:-kv}"
       DISPATCHER_MODE: "${DISPATCHER_MODE:-off}"
       # Финансы (docs/finance-store.md): service — синхронизация Mono/Bybit в vera3-finance, inproc — в пульте.
@@ -665,6 +667,7 @@ services:
       DISPATCHER_QUEUE: "${DISPATCHER_QUEUE:-agent.office}"
       OFFICE_ROOM: ${OFFICE_ROOM:-main}
       OFFICE_AUTO_PICKUP: ${OFFICE_AUTO_PICKUP:-1}
+      DISPATCHER_NAME: ${DISPATCHER_NAME:-Acer_Dispatcher}
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       BROKER_URL: ${BROKER_URL:-}
       # Ключ проекта Веры, общий лимит Веры (#13630). Тень тратит деньги на модели. Пусто = простой.

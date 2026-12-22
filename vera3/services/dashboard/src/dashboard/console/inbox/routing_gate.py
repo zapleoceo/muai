@@ -139,16 +139,31 @@ async def stamped(row: Row, result: Row) -> Row:
     return result
 
 
-async def current(db: AsyncSession, row: Row, item: Row) -> bool:
+async def _facts(db: AsyncSession, row: Row) -> tuple[policy.ProjectChoice, policy.Policy] | None:
     event = await db.get(EventRow, row["id"], with_for_update=True)
     if not event or event.triage_status == "hidden":
-        return False
+        return None
     fresh = {**row, "project": event.project, "meta": event.metadata_, "account": event.account,
              "source": event.source, "triage": event.triage_metadata, "content": (event.content_text or "")[:4000]}
     if not visible(fresh) or linked_history(fresh) or work(fresh, set()):
-        return False
+        return None
     choice = await policy.resolve_project(fresh, session=db)
-    rules = await policy.load_policy(choice.project, "dispatcher", session=db)
+    return choice, await policy.load_policy(choice.project, "dispatcher", session=db)
+
+
+async def changed(db: AsyncSession, row: Row) -> bool:
+    """The project or its rules moved on after this row was read, so the decision itself is outdated."""
+    choice, rules = row.get("_project_choice"), row.get("_policy")
+    facts = await _facts(db, row)
+    return bool(facts and choice and rules
+                and (facts[0].project != choice.project or facts[1].receipt != rules.receipt))
+
+
+async def current(db: AsyncSession, row: Row, item: Row) -> bool:
+    facts = await _facts(db, row)
+    if not facts:
+        return False
+    choice, rules = facts
     return bool(not choice.question and rules.allowed and choice.project == item.get("project")
                 and rules.receipt == item.get("policy"))
 

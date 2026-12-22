@@ -14,6 +14,7 @@ from vera_shared.room.claim_gate import answered_questions, check_new_lease
 from vera_shared.room.lease_instances import resolve_instance
 from vera_shared.room.office_report import owner_result_text
 from vera_shared.room.owner_block import OwnerBlock, owner_block
+from vera_shared.room.source_kind import HUMAN, current_source_kind
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_fields import clean_responsible, validate_depends_on, validate_project
@@ -99,9 +100,13 @@ def _claim_data(outcome: str, prev_instance: str | None, row: RoomTaskRow,
     if outcome in ("rebind", "takeover"):
         return {"mode": outcome, "from_instance": prev_instance,
                 "to_instance": row.holder_instance, "epoch": row.holder_epoch}
-    if outcome == "claimed" and answered:
-        return {"answered_qids": [a["qid"] for a in answered]}
-    return None
+    if outcome != "claimed":
+        return None
+    # The session name is optional in a claim, so the journal keeps the instance as well.
+    data: dict[str, Any] = {"answered_qids": [a["qid"] for a in answered]} if answered else {}
+    if row.holder_instance:
+        data["instance_id"] = row.holder_instance
+    return data or None
 
 
 async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
@@ -135,8 +140,14 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
         if status == "in_progress" and (await owner_block(s, row)).active:
             raise OwnerBlock(f"update: task {task_id!r} awaits the owner; "
                              "status in_progress needs the owner's resolution first")
+        if (clean_project is not None and pm_models.private_project(row.project)
+                and not pm_models.private_project(clean_project) and current_source_kind() != HUMAN):
+            raise TaskBusy("only the owner can move a personal or family card to another project")
         now = utc_naive_now()
         prev_status = row.status
+        # The first request must stay known: the choice of a device does not follow notes of the holder.
+        replaced = ({"before": {"next_action": row.next_action or ""}}
+                    if next_action is not None and next_action != row.next_action else {})
         metadata_changed = any(value is not None and value != getattr(row, key)
                                for key, value in (
                                    ("next_action", next_action), ("responsible", clean_resp),
@@ -189,6 +200,8 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
             data = {"metadata_changed": True}
         if auto_pickup is not None:
             data = {**(data or {}), "auto_pickup": auto_pickup}
+        if replaced:
+            data = {**(data or {}), **replaced}
         await record_event(s, room=room, task_id=task_id, kind=kind, agent=agent,
                            session=row.holder_session, account=row.holder_account,
                            fencing_token=fencing_token, text=note,
