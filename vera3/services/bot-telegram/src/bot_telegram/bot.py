@@ -235,6 +235,10 @@ async def main():
     if office_mode == "shadow":
         workers.append(asyncio.create_task(office_dispatch.run_forever(pick_router()),
                                            name="office-dispatch-shadow"))
+        from bot_telegram import office_broker
+
+        if office_broker.configured():
+            workers.append(asyncio.create_task(office_broker.run_forever(), name="office-broker"))
     if duet_approval.enabled():
         workers.append(asyncio.create_task(duet_approval.run_forever(bot, OWNER_ID),
                                            name="duet-approval"))

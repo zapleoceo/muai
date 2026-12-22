@@ -49,7 +49,7 @@ async def _repair_owner_wait(db, task):
                        data={"source": "owner_continue", "owner_event_id": continued.id, "wait_event_id": wait.id})
 
 
-async def _resume(room: str, task_id: str, event_id: int) -> bool:
+async def _resume(room: str, task_id: str, event_id: int, *, nudge=False) -> bool:
     async with get_session() as db:
         cfg = await repo.get_body(db, "inbox", "config", lock=False)
         if not cfg or not cfg.get("enabled") or not cfg.get("fast_dispatch") or cfg.get("fast_paused"):
@@ -80,6 +80,11 @@ async def _resume(room: str, task_id: str, event_id: int) -> bool:
             job = await db.get(Item, key)
         if job:
             body = job.body
+            if (nudge and (body.get("room"), body.get("task")) == (room, task_id)
+                    and body.get("state") in {"waiting_executor", "waiting_model"} and not body.get("fence")
+                    and task.auto_pickup and await delivery._safe(db, task)):
+                jobs.finish(job, body["state"], due=utc_naive_now())
+                return True
             if (body.get("state") not in RETURNED or body.get("due") or body.get("fence")
                     or (body.get("room"), body.get("task")) != (room, task_id)):
                 return False
@@ -102,6 +107,14 @@ async def _resume(room: str, task_id: str, event_id: int) -> bool:
         return True
 
 
+async def recheck_delivery(room: str, task_id: str) -> bool:
+    """Revisit one overdue PM ticket after releasing the task lock, preserving the job fence."""
+    async with get_session() as db:
+        ident = await db.scalar(select(func.min(Event.id)).where(
+            Event.room == room, Event.task_id == task_id, Event.kind == "created"))
+    return bool(ident and await _resume(room, task_id, ident, nudge=True))
+
+
 async def recover_deliveries(after: str = "") -> str:
     """Bounded keyset sweep. A protected first page must not starve later tasks."""
     room = office_room()
@@ -118,8 +131,7 @@ async def recover_deliveries(after: str = "") -> str:
                 Item, (Item.kind == jobs.DELIVERY) & (Item.id == cast(created, String))
             ).where(Task.room == room, Task.task_id > after, Task.status == "open",
                     eligible, Task.lease_holder.is_(None),
-                    or_(Task.waiting_until.is_(None),
-                        and_(Task.waiting_decision_owner == "owner", Task.waiting_until <= utc_naive_now())),
+                    or_(Task.waiting_until.is_(None), Task.waiting_until <= utc_naive_now()),
                     Task.pending_handoff_to.is_(None),
                     Task.recovery_hold.is_(False), ~review_condition(), created.is_not(None),
                     or_(Item.id.is_(None), Item.body["state"].as_string().in_(RETURNED)))

@@ -97,7 +97,12 @@ async def _cancel_quietly(broker: BrokerJobs, run_id: int) -> None:
 async def _finish(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun,
                   outcome: RunOutcome) -> None:
     if outcome.kind == "quota":
-        await _cancel_quietly(broker, run.run_id)  # задача уходит другому, а не ждёт сброса
+        try:
+            await broker.cancel(run.run_id)
+        except Exception:
+            await release_run(who, run, "blocked",
+                              f"checkpoint: verify cancellation of broker run {run.run_id}")
+            return
     if run.room == "main":
         await save_receipt("office-run", run.run_id,
                            {**run.usage, "latency_ms": round((time.monotonic() - run.started) * 1000)},

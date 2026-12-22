@@ -75,7 +75,7 @@ async def test_real_cards_idempotency_and_pending(sqlite_db, monkeypatch):
     assert (await dispatch.enqueue(1)) == task
     async with sqlite_db() as s:
         row = (await s.scalars(select(RoomTaskRow))).one()
-        assert row.responsible == "PM_Astra_Acer" and row.status == "open"
+        assert row.responsible == "Server_Dispatcher" and row.status == "open"
         assert "private" not in row.title + row.next_action
         assert {"kind": "event", "ref": "1", "excerpt": ""} in row.refs
         (await s.get(EventRow, 4)).triage_status = "done"
@@ -253,7 +253,8 @@ async def test_invalid_and_grouping(sqlite_db, monkeypatch):
 
 
 async def test_recipient_and_fallback(sqlite_db):
-    await add(sqlite_db, event(1), event(2), RoomMessageRow(room="main", message_id="here",
+    await add(sqlite_db, event(1, project="vera"), event(2, project="vera"),
+              RoomMessageRow(room="main", message_id="here",
               from_agent="codex", from_session="DOT", body="here", created_at=utc_naive_now()))
     for _ in range(2):
         await dispatch.enqueue(1, automatic=True, executor="dot")

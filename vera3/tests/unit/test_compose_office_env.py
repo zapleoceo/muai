@@ -23,6 +23,15 @@ def test_mcp_environment_has_office_vars() -> None:
     assert bot_env["OFFICE_OWNER_DISPATCH_CHATS"] == env["OFFICE_OWNER_DISPATCH_CHATS"]
 
 
+def test_broker_executor_settings_are_opt_in_and_only_on_bot():
+    services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
+    for key in ("EXECUTORS", "PROJECT_ACCESS", "URL", "EXECUTOR_KEY"):
+        name = f"OFFICE_BROKER_{key}"
+        default = "none" if key == "PROJECT_ACCESS" else ""
+        assert services["bot-telegram"]["environment"][name] == "${" + name + ":-" + default + "}"
+        assert all(name not in (s.get("environment") or {}) for k, s in services.items() if k != "bot-telegram")
+
+
 def test_single_file_probe_is_only_exposed_to_dashboard_and_defaults_off() -> None:
     services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
     flag = "OFFICE_DASHBOARD_FIXED_FILE_PROBE"

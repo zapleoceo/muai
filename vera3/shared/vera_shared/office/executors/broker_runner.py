@@ -50,10 +50,20 @@ class BrokerExecutors:
                 await ex.tick()
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                log.exception("broker executor %s: tick failed", principal)
+            except Exception as exc:
+                log.warning("broker executor %s: tick failed (%s)", principal, type(exc).__name__)
+
+    async def stop(self) -> None:
+        executors, self.executors = self.executors, {}
+        results = await asyncio.gather(*(ex.stop() for ex in executors.values()), return_exceptions=True)
+        for principal, result in zip(executors, results, strict=True):
+            if isinstance(result, BaseException):
+                log.warning("broker executor %s: stop failed (%s)", principal, type(result).__name__)
 
     async def run_forever(self) -> None:
-        while True:
-            await self.tick()
-            await asyncio.sleep(TICK_S)
+        try:
+            while True:
+                await self.tick()
+                await asyncio.sleep(TICK_S)
+        finally:
+            await self.stop()

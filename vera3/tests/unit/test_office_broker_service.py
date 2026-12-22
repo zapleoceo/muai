@@ -1,0 +1,113 @@
+"""Synthetic broker only. No credentials, requests or production database."""
+import asyncio
+from unittest.mock import AsyncMock
+
+import pytest
+from bot_telegram import office_broker as service
+from test_office_broker_executor import PRINCIPAL, _offered, _ready, _row, env  # noqa: F401
+from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.office.executors.broker_port import BrokerRefused
+
+pytestmark = pytest.mark.asyncio
+
+
+@pytest.fixture
+def enabled(env, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("OFFICE_DISPATCH", "shadow")
+    monkeypatch.setenv("OFFICE_ROOM", "main")
+    monkeypatch.setenv("OFFICE_BROKER_PROJECT_ACCESS", "attested")
+    monkeypatch.setenv("OFFICE_BROKER_URL", "https://broker.invalid")
+    monkeypatch.setenv("OFFICE_BROKER_EXECUTOR_KEY", "synthetic-test")
+    monkeypatch.delenv("BROKER_PROJECT_KEY", raising=False)
+
+
+@pytest.mark.parametrize(("key", "value"), [
+    ("OFFICE_BROKER_EXECUTORS", ""), ("OFFICE_BROKER_EXECUTORS", "invalid"),
+    ("OFFICE_BROKER_PROJECT_ACCESS", ""), ("OFFICE_DISPATCH", "old"),
+    ("OFFICE_DISPATCH_CANARY", ""), ("OFFICE_DISPATCH_CANARY", "family"),
+    ("OFFICE_EXECUTOR_TIERS", ""), ("OFFICE_BROKER_EXECUTOR_KEY", ""),
+    ("OFFICE_BROKER_URL", "http://broker.invalid"), ("BROKER_PROJECT_KEY", "synthetic-test"),
+])
+async def test_disabled(enabled, monkeypatch, key, value):
+    assert service.configured()
+    monkeypatch.setenv(key, value)
+    assert not service.configured()
+
+
+async def test_election_and_no_grants(sqlite_db, enabled, monkeypatch):
+    from office_e4_synthetic import set_policy
+
+    assert not await service._authorized()
+    await set_policy(sqlite_db, [PRINCIPAL])
+    assert await service._authorized()
+    connection = AsyncMock()
+    connection.scalar.return_value = False
+    monkeypatch.setattr(service, "BrokerExecutors", lambda factory: pytest.fail("second leader"))
+    await service._serve(connection)
+
+
+async def test_leader_shutdown(sqlite_db, enabled, monkeypatch):
+    from office_e4_synthetic import set_policy
+
+    await set_policy(sqlite_db, [PRINCIPAL])
+    connection = AsyncMock()
+    connection.invalidated = False
+    runner = AsyncMock()
+    runner.tick.side_effect = asyncio.CancelledError
+    monkeypatch.setattr(service, "BrokerExecutors", lambda factory: runner)
+    with pytest.raises(asyncio.CancelledError):
+        await service._serve(connection)
+    runner.tick.assert_awaited_once()
+    runner.stop.assert_awaited_once()
+
+
+@pytest.mark.parametrize("mode", ["submit", "cancel", "quota"])
+async def test_no_second_run_if_outcome_unknown(sqlite_db, enabled, mode):
+    from office_broker_fake import FakeBroker
+
+    broker = FakeBroker()
+    if mode == "submit":
+        broker.refuse_submit = "unavailable"
+    broker.cancel = AsyncMock(side_effect=BrokerRefused("unavailable"))
+    ex = await _ready(sqlite_db, broker)
+    await _offered(sqlite_db, ex)
+    if mode == "quota":
+        broker.emit(101, "run.waiting_quota", not_before="2026-12-13T10:00:00", attempt=1)
+        await ex.tick()
+    await ex.stop()
+    task = await _row(sqlite_db, RoomTaskRow, ("main", "t1"))
+    assert task.status == "blocked" and not task.lease_holder
+
+
+async def test_one_broker_run_and_clean_shutdown(sqlite_db, enabled, monkeypatch):
+    from office_broker_fake import FakeBroker
+    from office_e4_synthetic import SyntheticAccess, open_task, router, set_policy
+    from vera_shared.office.dispatch import live
+    from vera_shared.office.executors.broker_runner import BrokerExecutors
+
+    broker = FakeBroker()
+    await set_policy(sqlite_db, [PRINCIPAL])
+    await open_task(sqlite_db, "t1")
+    connection = AsyncMock()
+    connection.invalidated = False
+    runner = BrokerExecutors(lambda: broker, access=SyntheticAccess())
+    monkeypatch.setattr(service, "BrokerExecutors", lambda factory: runner)
+    steps = 0
+
+    async def after_tick():
+        nonlocal steps
+        await runner_tick()
+        steps += 1
+        if steps == 1:
+            assert await live.offer_due(router(), "main", "t1") == 1
+        if steps == 3:
+            connection.invalidated = True
+
+    runner_tick = runner.tick
+    monkeypatch.setattr(runner, "tick", after_tick)
+    monkeypatch.setattr(service, "TICK_S", 0)
+    await service._serve(connection)
+    assert len(broker.submitted) == 1 and broker.cancelled == [101]
+    task = await _row(sqlite_db, RoomTaskRow, ("main", "t1"))
+    assert task.status == "open" and not task.lease_holder
+    assert runner.executors == {}
