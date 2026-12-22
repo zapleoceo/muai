@@ -148,11 +148,12 @@ async def take_details(room: str, task_id: str) -> bool:
     q, a = RoomTaskQuestionRow, RoomTaskAnswerRow
     async with get_session() as s:
         task = await _locked(s, room, task_id)
-        if task is None or task.status in ("done", "cancelled") or task.auto_pickup:
+        if task is None or task.status in ("done", "cancelled"):
             return False
         answer = (await s.execute(
             select(a.text).join(q, q.qid == a.qid).where(
                 q.room == room, q.task_id == task_id, q.asked_by == AGENT,
+                q.status == "answered",  # после переноса вопрос закрыт, повтора нет
                 q.question != UNCERTAIN_QUESTION, a.answered_by == OWNER)
             .order_by(a.id.desc()).limit(1))).scalar_one_or_none()
         if answer is None:

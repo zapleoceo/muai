@@ -191,7 +191,7 @@ async def test_the_mark_names_one_existing_object(sqlite_db):
 
 
 @pytest.mark.parametrize(("item", "project", "expected"), [
-    (True, "Vera", True), (False, "personal", False), (None, "Vera", False), (None, "Семья", True),
+    (True, "Vera", True), (False, "personal", False), (None, "Vera", False), (None, "family", True),
     (None, None, True)])
 async def test_a_card_inherits_the_mark_of_its_item(sqlite_db, item, project, expected):
     async with sqlite_db() as db:

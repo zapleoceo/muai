@@ -66,7 +66,8 @@ def visible(room: Any, task_id: Any) -> ColumnElement[bool]:
 
 async def _hidden(room: str, task_id: str) -> bool:
     async with get_session() as s:
-        row = await s.get(Task, (room, task_id))
+        row = (await s.execute(select(Task.project, Task.personal).where(
+            Task.room == room, Task.task_id == task_id))).first()
         return row is not None and is_personal(row)
 
 
