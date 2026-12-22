@@ -19,14 +19,15 @@ class FactJournal:
     audit_id: int | None = None
 
     async def __call__(self, s: AsyncSession, outcome: RememberOutcome) -> None:
-        if outcome.dedup_reason == "updated":
-            # Обновление похожей записи откатывается как update_event: undo вернёт прежний текст.
-            self.audit_id = await audit.record(
-                s, client=self.client, tool="update_event",
-                args={**self.args, "event_id": outcome.event_id, "via": "remember"}, kind="event",
-                target_id=outcome.event_id, before=outcome.before, after=outcome.after)
-            return
+        # Правка прежней строки пишется именем инструмента, чей откат уже умеет `undo`:
+        # он вернёт прежний текст или скрытие и откажет, если строку с тех пор меняли.
+        tool = ("unhide_event" if outcome.unhidden
+                else "update_event" if outcome.dedup_reason == "updated" else "remember")
+        args, before, after = self.args, outcome.before, outcome.after
+        if tool == "remember":
+            after = {"content_text": self.args["text"].strip(), "deduped": outcome.deduped}
+        else:
+            args = {**args, "event_id": outcome.event_id, "via": "remember"}
         self.audit_id = await audit.record(
-            s, client=self.client, tool="remember", args=self.args, kind="event",
-            target_id=outcome.event_id, before=None,
-            after={"content_text": self.args["text"].strip(), "deduped": outcome.deduped})
+            s, client=self.client, tool=tool, args=args, kind="event",
+            target_id=outcome.event_id, before=before, after=after)

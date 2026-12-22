@@ -85,7 +85,7 @@ async def merge(keep: int, drops: list[int], reason: str, c, force: bool = False
 
 def fake_remember(outcome: RememberOutcome):
     """Как настоящая remember_fact: журнал зовётся из её транзакции, но не при точном дубле."""
-    async def _fake(text, kind, context, tags, *, on_written=None):
+    async def _fake(text, kind, context, tags, *, scope, on_written=None):
         if outcome.dedup_reason != "exact" and on_written is not None:
             async with get_session() as s:
                 await on_written(s, outcome)
@@ -589,11 +589,11 @@ async def test_merge_of_an_entity_with_identity_nodes_needs_force(sqlite_db):
 
 
 async def test_remember_after_undo_revives_the_hidden_event_and_audits_it(sqlite_db):
-    from vera_shared.memory.remember import _content_hash
+    from vera_shared.memory.store import content_hash
 
     text = "a fact that was undone"
     async with get_session() as s:
-        s.add(EventRow(id=3, source="claude", source_event_id=_content_hash(text),
+        s.add(EventRow(id=3, source="claude", source_event_id=content_hash(text), account="codex",
                        content_text=text, occurred_at=datetime(2026, 1, 1),
                        triage_status="hidden", triage_metadata={"hidden_prev_status": "done"}))
     res = await w.remember(text, ctx("codex"))
@@ -601,23 +601,23 @@ async def test_remember_after_undo_revives_the_hidden_event_and_audits_it(sqlite
     assert res["audit_id"]
     assert (await event(3)).triage_status == "done"                  # вернулся, не молчит
     (row,) = await audit_rows()
-    assert (row.tool, row.target_id, row.client) == ("remember", 3, "codex")
+    assert (row.tool, row.target_id, row.client) == ("unhide_event", 3, "codex")
 
     await w.undo(res["audit_id"], ctx())                             # откат снова скрывает
     assert (await event(3)).triage_status == "hidden"
-    again = await w.remember(text, ctx())
+    again = await w.remember(text, ctx("codex"))
     assert again["unhidden"] is True and (await event(3)).triage_status == "done"
 
 
 async def test_remember_exact_duplicate_of_a_visible_event_stays_a_noop(sqlite_db):
-    from vera_shared.memory.remember import _content_hash
+    from vera_shared.memory.store import content_hash
 
     text = "a visible fact"
     async with get_session() as s:
-        s.add(EventRow(id=4, source="claude", source_event_id=_content_hash(text),
+        s.add(EventRow(id=4, source="claude", source_event_id=content_hash(text), account="codex",
                        content_text=text, occurred_at=datetime(2026, 1, 1),
                        triage_status="done"))
-    res = await w.remember(text, ctx())
+    res = await w.remember(text, ctx("codex"))
     assert (res["deduped"], res["unhidden"], res["audit_id"]) == (True, False, None)
 
 

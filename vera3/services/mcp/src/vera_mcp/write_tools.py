@@ -54,9 +54,9 @@ async def remember(
     tags: Annotated[list[str] | None, Field(max_length=10)] = None,
 ) -> dict[str, Any]:
     """Запомнить факт/решение/задачу/предпочтение. Точный повтор не пишется (audit_id=null), похожая запись обновляется (dedup_reason=updated, undo вернёт прежний текст), иначе добавляется новая. Remember a self-contained fact; an exact repeat is skipped, a similar fact is updated."""
-    journal = FactJournal(client_of(ctx), {"text": text, "kind": kind, "context": context,
-                                           "tags": tags})
-    outcome = await remember_fact(text, kind, context, tags, on_written=journal)
+    client = client_of(ctx)
+    journal = FactJournal(client, {"text": text, "kind": kind, "context": context, "tags": tags})
+    outcome = await remember_fact(text, kind, context, tags, scope=client, on_written=journal)
     return {"ok": True, "audit_id": journal.audit_id,
             "event_id": outcome.event_id, "deduped": outcome.deduped,
             "dedup_reason": outcome.dedup_reason, "unhidden": outcome.unhidden,

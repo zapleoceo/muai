@@ -381,14 +381,15 @@ class _MemSession:
 
 @pytest.mark.asyncio
 async def test_agent_memory_carries_provenance():
-    from vera_shared.memory import agent_memory, store
-    insert = AsyncMock(return_value=(99, True))
-    with (patch.object(store, "get_session", _MemSession),
+    from vera_shared.memory import agent_memory, remember, store
+    insert = AsyncMock(return_value=99)
+    with (patch.object(remember, "get_session", _MemSession),
+          patch.object(remember, "lock_scope", AsyncMock()),
           patch.object(store, "insert_fact_row", insert)):
         obs = await agent_tools.execute_tool(
             MEMORY, {"fact": "X", "tags": ["a"], "confidence": 0.5})
     assert obs["saved"] and obs["event_id"] == 99 and obs["pending_owner_review"]
-    values = insert.await_args.args[3]
+    values = insert.await_args.args[1]
     meta = values["metadata_"]
     assert meta["written_by"] == agent_memory.AGENT_WRITER == "search_agent"
     assert meta["verified"] is False

@@ -61,7 +61,7 @@ async def remember(
     check_internal_secret(x_internal_secret)
     journal = FactJournal(AUDIT_CLIENT, body.model_dump())
     outcome = await remember_fact(body.text, body.kind, body.context, body.tags,
-                                  on_written=journal)
+                                  scope=AUDIT_CLIENT, on_written=journal)
     return RememberResponse(
         ok=True, event_id=outcome.event_id, deduped=outcome.deduped,
         dedup_reason=outcome.dedup_reason,
