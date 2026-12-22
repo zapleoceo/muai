@@ -159,6 +159,19 @@ async def _handle(ports: Ports, ticket: Row) -> tuple[rapid.DispatcherReceipt | 
     return receipt, completed, fault
 
 
+def _last_done(pulse: object) -> tuple[datetime | None, int | None]:
+    """The last finished input of the previous process, so a restart does not hide it."""
+    if not isinstance(pulse, dict):
+        return None, None
+    at, item = pulse.get("last_result_at"), pulse.get("last_item_id")
+    if not isinstance(at, str) or type(item) is not int:
+        return None, None
+    try:
+        return datetime.fromisoformat(at), item
+    except ValueError:
+        return None, None
+
+
 async def run_live(ports: Ports, stop: asyncio.Event, heartbeat: Path) -> None:
     last_pulse: datetime | None = None
     last_result: datetime | None = None
@@ -171,6 +184,8 @@ async def run_live(ports: Ports, stop: asyncio.Event, heartbeat: Path) -> None:
     waiting_stop = asyncio.create_task(stop.wait())
     processing: set[asyncio.Task] = set()
     try:
+        with suppress(Exception):
+            last_result, last_item_id = _last_done(await studio.find(live_dispatcher.KIND, live_dispatcher.KEY))
         while True:
             fault: str | None = None
             finished = {job for job in processing if job.done()}
