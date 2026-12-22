@@ -102,7 +102,8 @@ def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None,
 
 
 async def queue_view(tab: str, now: datetime | None = None,
-                     area: Area | None = None, project: str | None = None) -> QueueView:
+                     area: Area | None = None, project: str | None = None, *,
+                     ignore_project_case: bool = False) -> QueueView:
     """Оба фильтра применяются до обрезки. active объединяет me и work из одного чтения."""
     now = now or utc_naive_now()
     tab = tab if tab in (*TABS, "active") else "work"
@@ -110,8 +111,13 @@ async def queue_view(tab: str, now: datetime | None = None,
     async with get_session() as s:
         cursor = await live_repo.last_event_id(s)
 
+    project_filter = project.casefold() if ignore_project_case and project is not None else project
+
     def matches(item: TaskItem) -> bool:
-        return ((project is None or (item.row.project or "") == project)
+        item_project = item.row.project or ""
+        if ignore_project_case:
+            item_project = item_project.casefold()
+        return ((project_filter is None or item_project == project_filter)
                 and (area is None or area_of(item.row, rules) == area))
 
     tabs = await load_tabs(now)
