@@ -18,6 +18,16 @@ function portrait(person) {
 const searchKey = value => value.toLocaleLowerCase("ru-RU").replaceAll("ё", "е");
 const byline = row => row.actor && sub([row.actor, stamp(row.updated_at)].join(" · "));
 
+function visibleTree(tree) {
+  const revoked = row => typeof row.confidence === "string" && row.confidence.startsWith("Отозвано владельцем");
+  const hiddenIds = new Set(tree.people.filter(revoked).map(person => person.id));
+  return {
+    ...tree,
+    people: tree.people.filter(person => !hiddenIds.has(person.id)),
+    relations: tree.relations.filter(edge => !revoked(edge) && !hiddenIds.has(edge.from_id) && !hiddenIds.has(edge.to_id))
+  };
+}
+
 function sourceTitle({url, title}) {
   if (/^https?:\/\//i.test(url)) {
     try {
@@ -118,6 +128,7 @@ export function familyView(root) {
     const person = people.get(focus);
     if (!person) {
       profile.hidden = true;
+      profile.replaceChildren();
       return;
     }
     profile.hidden = false;
@@ -195,6 +206,7 @@ export function familyView(root) {
       graph = null;
       graphKey = "";
       modes.hidden = branch.hidden = true;
+      branch.replaceChildren();
       canvas.hidden = false;
       canvas.replaceChildren(box("ft-empty", h("h2", {}, "Добавьте первого человека")));
       renderProfile();
@@ -266,7 +278,7 @@ export function familyView(root) {
   async function refresh() {
     const mine = ++sequence;
     try {
-      const next = await api("family");
+      const next = visibleTree(await api("family"));
       if (mine !== sequence) return;
       counts.textContent = "Людей " + next.people.length + " · Связей " + next.relations.length +
         " · Источников " + next.sources.length;
@@ -276,6 +288,11 @@ export function familyView(root) {
       sources = new Map(data.sources.map(source => [source.id, source]));
       addPerson.disabled = library.disabled = search.disabled = false;
       renderGraph();
+      if (!results.hidden) renderSearch();
+      else {
+        searchMatches = [];
+        results.replaceChildren();
+      }
     } catch (err) {
       if (mine === sequence) counts.textContent = "Не удалось обновить дерево. " + err.message;
     }
