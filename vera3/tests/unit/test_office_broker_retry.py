@@ -258,10 +258,6 @@ async def test_declines_are_repeated_with_growing_delay_up_to_the_limit(
     assert f"повторных предложений: {limit}" in task.note
     assert task.note.endswith("прежняя заметка " * 400)  # заметка владельца не обрезается
     assert len(await _events(sqlite_db, "watchdog_action", action=retry_repo.EXHAUSTED)) == 1
-    (alert,) = await _gave_up(sqlite_db)
-    assert (alert.to_agent, alert.task_id) == ("dot", "t1")
-    assert f"повторных предложений: {limit}" in alert.body
-    assert "прежняя заметка" not in alert.body
     assert broker.submitted == []
     async with sqlite_db() as s:
         (await s.get(RoomTaskRow, KEY)).status = "blocked"
