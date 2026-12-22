@@ -17,7 +17,13 @@ from vera_shared.office.registry.access_contract import (
     RejectReason,
 )
 from vera_shared.office.registry.refusals import HelloRequired
+from vera_shared.room.handoff import HandoffError
 from vera_shared.room.lease_instances import RegistrationConflict, StaleInstance
+from vera_shared.room.messages import MessageConflict, RequestTaskRequired
+from vera_shared.room.owner_block import OwnerBlock
+from vera_shared.room.questions import QuestionNotFound, QuestionState
+from vera_shared.room.recovery import UnresolvedQuestion
+from vera_shared.room.task_errors import StaleLease, TaskBusy, TaskNotFound
 
 P = ParamSpec("P")
 R = TypeVar("R")
@@ -54,6 +60,18 @@ ACCESS_DISABLED = (
 #: отказ пробы доступа к проекту — фиксированный код на каждую причину контракта
 ACCESS_REFUSALS: dict[str, str] = {
     reason: f"access_rejected:{reason}" for reason in get_args(RejectReason)}
+#: Отказы самой комнаты. Эти классы поднимает только vera_shared.room со своим текстом (номер
+#: карточки, держатель, срок, пауза), поэтому текст уходит клиенту: без него занятая карточка,
+#: пауза владельца и сбой сервера выглядели одинаково.
+ROOM_REFUSALS: tuple[tuple[type[Exception], str], ...] = (
+    (TaskBusy, "task_busy"), (StaleLease, "stale_lease"), (TaskNotFound, "task_not_found"),
+    (HandoffError, "handoff_refused"), (OwnerBlock, "owner_block"),
+    (QuestionNotFound, "question_not_found"), (QuestionState, "question_state"),
+    (UnresolvedQuestion, "question_unresolved"), (MessageConflict, "message_conflict"),
+    (RequestTaskRequired, "task_required"),
+)
+ROOM_TEXT_CHARS = 500
+_ROOM_KINDS = tuple(kind for kind, _ in ROOM_REFUSALS)
 _KINDS = (*(kind for kind, _ in REFUSALS), AttestationRejected)
 
 
@@ -63,6 +81,25 @@ def refusal_text(exc: Exception) -> str:
     if isinstance(exc, AccessToolsDisabled):
         return ACCESS_DISABLED
     return next(text for kind, text in REFUSALS if isinstance(exc, kind))
+
+
+def room_refusal_text(exc: Exception) -> str:
+    code = next(code for kind, code in ROOM_REFUSALS if isinstance(exc, kind))
+    detail = str(exc) or "открой карточку через room_task_open и передай её task_id"
+    return f"{code}: {detail}"[:ROOM_TEXT_CHARS]
+
+
+def room_refusals(tool: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
+    """Внешняя обёртка инструментов комнаты: ловит и отказы допуска из require_executor."""
+    @functools.wraps(tool)
+    async def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+        try:
+            return await tool(*args, **kwargs)
+        except _KINDS as exc:  # раньше комнатных: StaleInstance наследует StaleLease
+            raise ToolError(refusal_text(exc)) from exc
+        except _ROOM_KINDS as exc:
+            raise ToolError(room_refusal_text(exc)) from exc
+    return wrapper
 
 
 def contract_refusals(tool: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
