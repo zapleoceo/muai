@@ -4,7 +4,13 @@ from unittest.mock import AsyncMock
 
 import pytest
 from bot_telegram import office_broker as service
-from test_office_broker_executor import PRINCIPAL, _offered, _ready, _row, env  # noqa: F401
+from test_office_broker_executor import (  # noqa: F401
+    PRINCIPAL,
+    _offered,
+    _ready,
+    _row,
+    env,
+)
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.executors.broker_port import BrokerRefused
 
