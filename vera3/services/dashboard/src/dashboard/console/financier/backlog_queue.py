@@ -6,27 +6,42 @@ receipt — подтверждён чек; document — в Вере появил
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import DateTime, Numeric, bindparam, text
+from sqlalchemy import BigInteger, DateTime, Numeric, bindparam, text
 from vera_shared.db.engine import get_session
 from vera_shared.events.visibility import not_hidden_sql
 from vera_shared.finance.explain_repo import OWNER_ANSWER
 from vera_shared.inbox.finance_source import POSTINGS
 from vera_shared.projects.source_identity import veranda_mail_pattern
 
-from dashboard.console.financier.deps import has_table, personal_event_sql, rows
+from dashboard.console.financier import deps_plan
+from dashboard.console.financier.deps import (
+    has_table,
+    module,
+    personal_event_sql,
+    rows,
+)
 from dashboard.console.financier.suggestions import (
-    EXPLAINED,
     MAX_ATTEMPTS,
     RETRY_AFTER,
+    GroupAnswer,
+    answer_key,
     fingerprint,
+    rejections,
 )
 from dashboard.console.studio_team import repo
 
 STATE = "finance_backlog"
 NEEDS = ("fin_transactions", "financier_seen", "financier_suggestions", "console_studio_items")
+_FROM = ("FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id"
+         " LEFT JOIN financier_seen s ON s.subject = 'tx:' || CAST(t.id AS TEXT)"
+         " WHERE a.provider_ref IN :refs AND t.op_type IN :kinds")
+# Номера операций подставляются прямо в запрос: их число не ограничено числом параметров драйвера.
+_LISTS = {"refs": {}, "kinds": {}, "ruled": {"type_": BigInteger(), "literal_execute": True},
+          "renewed": {"type_": BigInteger(), "literal_execute": True}}
 
 
 async def ready() -> bool:
@@ -46,24 +61,37 @@ async def save_state(body: dict[str, Any]) -> None:
         await s.commit()
 
 
-def _rule_sql(s: Any) -> str:
-    """Живое правило владельца, чья подстрока есть в операции."""
-    find = "instr" if s.get_bind().dialect.name == "sqlite" else "strpos"
-    return ("SELECT 1 FROM fin_explain_rules r WHERE NOT r.archived"
-            f" AND {find}(lower(coalesce(t.counterparty_raw, '') || ' ' || coalesce(t.description, '')),"
-            " lower(r.pattern)) > 0")
+async def _by_rules(refs: set[str]) -> dict[str, list[int]]:
+    """Операции под живыми правилами владельца: `ruled` — все, `renewed` — где правило новее разбора.
 
-
-async def _known(s: Any) -> str:
-    """Операция объяснена: ответом владельца, записью F5 или живым правилом, по которому её разобрал код.
-
-    При FINANCE_EXPLAIN=off записи F5 нет, есть отметка разбора. Правило сняли — операция снова без объяснения.
+    Правила применяет код F5, как и при самом разборе: своей копии условий у очереди нет.
     """
-    known = f"({OWNER_ANSWER})"
+    found: dict[str, list[int]] = {"ruled": [], "renewed": []}
+    rules_mod, rules = module("vera_shared.finance.explain_rules"), await deps_plan.owner_rules()
+    if rules_mod is None or not rules or not refs:
+        return found
+    async with get_session() as s:
+        created = dict((await s.execute(text("SELECT id, created_at FROM fin_explain_rules WHERE NOT archived")
+                                        .columns(created_at=DateTime()))).all())
+        stmt, params = _bound(
+            "SELECT t.id, t.account_id, t.at, t.amount, t.currency, t.counterparty_raw, t.description,"
+            f" s.updated_at AS seen_at {_FROM}", {"refs": sorted(refs), "kinds": list(POSTINGS)})
+        operations = rows(await s.execute(stmt.columns(
+            at=DateTime(timezone=True), amount=Numeric(38, 8), seen_at=DateTime()), params))
+    for tx in operations:
+        fits = [r for r in rules if deps_plan.by_rules(rules_mod, tx, [r])]
+        if fits:
+            found["ruled"].append(tx["id"])
+            if tx["seen_at"] and any(created.get(r.id) and created[r.id] > tx["seen_at"] for r in fits):
+                found["renewed"].append(tx["id"])
+    return found
+
+
+async def _known() -> str:
+    """Операция объяснена: ответом владельца, записью F5 или живым правилом (при FINANCE_EXPLAIN=off записей F5 нет)."""
+    known = f"({OWNER_ANSWER}) OR t.id IN :ruled"
     if await has_table("fin_explanations"):
         known += " OR EXISTS (SELECT 1 FROM fin_explanations y WHERE y.tx_id = t.id)"
-    if await has_table("fin_explain_rules"):
-        known += f" OR (s.outcome = 'done' AND s.fingerprint LIKE '{EXPLAINED}:%' AND EXISTS ({_rule_sql(s)}))"
     return f"CASE WHEN {known} THEN 1 ELSE 0 END AS known"
 
 
@@ -75,8 +103,7 @@ async def _due(s: Any) -> str:
     if await has_table("fin_explanations"):
         cases.append("WHEN EXISTS (SELECT 1 FROM fin_explanations x WHERE x.tx_id = t.id"
                      " AND x.explained_at > s.updated_at) THEN 'explained'")
-    if await has_table("fin_explain_rules"):
-        cases.append(f"WHEN EXISTS ({_rule_sql(s)} AND r.created_at > s.updated_at) THEN 'owner_rule'")
+    cases.append("WHEN t.id IN :renewed THEN 'owner_rule'")
     if await has_table("fin_tx_links"):
         cases.append("WHEN EXISTS (SELECT 1 FROM fin_tx_links l JOIN events e ON e.id = l.event_id"
                      f" WHERE l.tx_id = t.id AND l.kind = 'receipt' AND {visible} AND NOT EXISTS (SELECT 1"
@@ -89,23 +116,21 @@ async def _due(s: Any) -> str:
     cases.append("WHEN s.fingerprint LIKE 'm%' AND s.fingerprint NOT LIKE :version THEN 'rules'")
     return (
         "SELECT t.id, t.at, CASE " + " ".join(cases) + " END AS reason,"
-        f" {await _known(s)},"
+        f" {await _known()},"
         " CASE WHEN (s.outcome <> 'done' AND s.attempts >= :attempts AND s.updated_at > :retry)"
         " OR EXISTS (SELECT 1 FROM financier_seen f WHERE f.subject = 'retry:tx:' || CAST(t.id AS TEXT)"
         " AND f.outcome <> 'done' AND f.attempts >= :attempts AND f.updated_at > :retry) THEN 1 ELSE 0 END AS held"
-        " FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id"
-        " LEFT JOIN financier_seen s ON s.subject = 'tx:' || CAST(t.id AS TEXT)"
-        " WHERE a.provider_ref IN :refs AND t.op_type IN :kinds")
+        f" {_FROM}")
 
 
-def _params(refs: set[str], version: str, now: datetime) -> dict[str, Any]:
-    return {"refs": sorted(refs), "kinds": list(POSTINGS), "version": f"m{version}:%", "attempts": MAX_ATTEMPTS,
+async def _params(refs: set[str], version: str, now: datetime) -> dict[str, Any]:
+    return {**await _by_rules(refs), "refs": sorted(refs), "kinds": list(POSTINGS), "version": f"m{version}:%", "attempts": MAX_ATTEMPTS,
             "retry": now - RETRY_AFTER, "veranda_mail_pattern": veranda_mail_pattern()}
 
 
 def _bound(sql: str, params: dict[str, Any]) -> Any:
-    return text(sql).bindparams(bindparam("refs", expanding=True), bindparam("kinds", expanding=True)), {
-        k: v for k, v in params.items() if f":{k}" in sql}
+    used = {k: v for k, v in params.items() if f":{k}" in sql}
+    return text(sql).bindparams(*(bindparam(k, expanding=True, **_LISTS[k]) for k in used if k in _LISTS)), used
 
 
 async def due(refs: set[str], version: str, now: datetime, *, fresh: datetime, after: int = 0,
@@ -116,12 +141,13 @@ async def due(refs: set[str], version: str, now: datetime, *, fresh: datetime, a
     """
     if not refs:
         return []
+    base = await _params(refs, version, now)
     async with get_session() as s:
         stmt, params = _bound(
             f"SELECT id FROM ({await _due(s)}) q WHERE reason IS NOT NULL AND held = 0"
             " AND (reason NOT IN ('new', 'error') OR at < :fresh) AND id NOT IN :skip"
             " ORDER BY CASE WHEN id > :after THEN 0 ELSE 1 END, id LIMIT :limit",
-            {**_params(refs, version, now), "fresh": fresh, "after": after, "limit": limit, "skip": sorted(skip or ())})
+            {**base, "fresh": fresh, "after": after, "limit": limit, "skip": sorted(skip or ())})
         return list((await s.execute(stmt.bindparams(
             bindparam("fresh", type_=DateTime(timezone=True)), bindparam("skip", expanding=True)), params)).scalars())
 
@@ -130,11 +156,12 @@ async def progress(refs: set[str], version: str, now: datetime) -> dict[str, Any
     """`done` — объяснены, `unknown` — проверены, но объяснения нет, `left` — ждут разбора."""
     if not refs:
         return {"total": 0, "done": 0, "unknown": 0, "left": 0, "reasons": {}}
+    base = await _params(refs, version, now)
     async with get_session() as s:
         stmt, params = _bound(
             "SELECT CASE WHEN held = 1 AND reason IS NOT NULL THEN 'retry_later'"
             " WHEN reason IS NOT NULL THEN reason WHEN known = 1 THEN '' ELSE 'unknown' END AS why, count(*) AS n"
-            f" FROM ({await _due(s)}) q GROUP BY 1", _params(refs, version, now))
+            f" FROM ({await _due(s)}) q GROUP BY 1", base)
         found = {why: int(n) for why, n in await s.execute(stmt, params)}
     done, unknown = found.pop("", 0), found.pop("unknown", 0)
     left = sum(found.values())
@@ -154,14 +181,13 @@ async def _groups(refs: set[str]) -> dict[str, list[dict[str, Any]]]:
     """Операции по группам. Правило группы одно, `group_of`, SQL его не повторяет."""
     if not refs:
         return {}
+    ruled = await _by_rules(refs)
     async with get_session() as s:
         stmt, params = _bound(
             "SELECT t.id, t.day, t.amount, t.currency, t.counterparty_raw, t.explained_at,"
-            f" CASE WHEN {OWNER_ANSWER} THEN t.explanation END AS explanation, {await _known(s)}"
-            " FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id"
-            " LEFT JOIN financier_seen s ON s.subject = 'tx:' || CAST(t.id AS TEXT)"
-            " WHERE a.provider_ref IN :refs AND t.op_type IN :kinds AND t.counterparty_raw IS NOT NULL ORDER BY t.id",
-            {"refs": sorted(refs), "kinds": list(POSTINGS)})
+            f" CASE WHEN {OWNER_ANSWER} THEN t.explanation END AS explanation, {await _known()} {_FROM}"
+            " AND t.counterparty_raw IS NOT NULL ORDER BY t.id",
+            {"refs": sorted(refs), "kinds": list(POSTINGS), **ruled})
         found = rows(await s.execute(stmt.columns(amount=Numeric(38, 8), explained_at=DateTime()), params))
     groups: dict[str, list[dict[str, Any]]] = {}
     for row in found:
@@ -171,15 +197,18 @@ async def _groups(refs: set[str]) -> dict[str, list[dict[str, Any]]]:
     return groups
 
 
-async def answers(refs: set[str]) -> dict[str, tuple[dict[str, Any], dict[str, Any] | None]]:
-    """Группы, где владелец объяснил хотя бы одну операцию: последний ответ и сводка ещё не объяснённых. Только чтение."""
+async def answers(refs: set[str]) -> dict[str, GroupAnswer]:
+    """Группы, где владелец объяснил хотя бы одну операцию, с последним ответом и его отказом, если он был. Только чтение."""
     result = {}
     for group, found in (await _groups(refs)).items():
         given = [r for r in found if r["explanation"]]
         if given:
-            answer = max(given, key=lambda r: (r["explained_at"] or datetime.min, r["id"]))
-            result[group] = answer, _summary([r for r in found if not r["known"]])
-    return result
+            last = max(given, key=lambda r: (r["explained_at"] or datetime.min, r["id"]))
+            result[group] = GroupAnswer(last["id"], last["explanation"], [r["id"] for r in found],
+                                        _summary([r for r in found if not r["known"]]))
+    keys = {group: answer_key(group, a.explanation) for group, a in result.items()}
+    rejected = await rejections(list(keys.values()))
+    return {group: replace(a, rejected_at=rejected.get(keys[group])) for group, a in result.items()}
 
 
 async def similar(refs: set[str], tx: dict[str, Any]) -> dict[str, Any] | None:
