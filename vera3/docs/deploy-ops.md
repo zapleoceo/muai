@@ -858,7 +858,8 @@ Server `.env` at `/var/www/vera3/infra/.env` (mode 600):
 1. **Монитор, проверка 12** (`migrations_drift`): `scripts/check_migrations.sh`
    сверяет файлы `infra/migrations/*.sql` с `schema_migrations`. Алерт по
    обычной streak-логике, throttle 720 мин — долг, а не авария минуты, но
-   напоминает дважды в сутки, пока не закрыт.
+   напоминает дважды в сутки, пока не закрыт. Уходит координатору в Офис, а не
+   владельцу (`monitor-notifications.md`).
    Намеренно отложенная миграция (код уже выкачен, накат позже по регламенту)
    помечается в своём файле строкой `-- deferred-until: ГГГГ-ММ-ДД` — до этой даты
    включительно она не тревога (`deferred_until` в `check_migrations.sh`), после —
