@@ -1,7 +1,8 @@
 """Трекер задач, шаг 3: вопросы владельцу.
 
-ask блокирует задачу и ждёт владельца; answer (Пульт или Вера) статус не трогает:
-задача остаётся blocked, пока исполнитель не подтвердит ответ через ack.
+ask блокирует задачу и ждёт владельца. Ответ владельца (Пульт или бот) поднимает приоритет и
+возвращает карточку без живой аренды в очередь (`answer_requeue`); у держателя она остаётся
+blocked, пока он не подтвердит ответ через ack.
 Правка, событие журнала и сообщение комнаты — в одной транзакции.
 """
 from __future__ import annotations
@@ -20,6 +21,7 @@ from vera_shared.db.models_room import (
     RoomTaskRow,
 )
 from vera_shared.pult_bridge import VIA_MCP
+from vera_shared.room.answer_requeue import requeue_after_answer
 from vera_shared.room.lease_instances import resolve_instance
 from vera_shared.room.messages import add_message
 from vera_shared.room.owner_block import owner_block, unresolved_questions
@@ -124,9 +126,10 @@ async def ask(*, room: str, task_id: str, agent: str, fencing_token: int, questi
 
 async def answer(*, room: str, task_id: str, qid: int, text: str, by: str = OWNER,
                  s: AsyncSession | None = None, require_open: bool = False) -> tuple[dict[str, Any], bool]:
-    """(вопрос, changed). Дословный повтор последнего ответа — не запись. Статус задачи не меняется.
+    """(вопрос, changed). Дословный повтор последнего ответа — не запись.
 
-    С `s` все записи идут в сессии вызывающего и не фиксируются здесь: фиксирует вызывающий.
+    С `s` все записи идут в сессии вызывающего и не фиксируются здесь: он же заранее
+    блокирует строку задачи и сам фиксирует.
     """
     text = text.strip()
     if not text or len(text) > MAX_ANSWER_CHARS:
@@ -134,6 +137,7 @@ async def answer(*, room: str, task_id: str, qid: int, text: str, by: str = OWNE
     if s is not None:
         return await _answer_in(s, room, task_id, qid, text, by, require_open=require_open)
     async with get_session() as own:
+        await _locked(own, room, task_id)  # задача раньше вопроса, как в ask и ack
         return await _answer_in(own, room, task_id, qid, text, by, require_open=require_open)
 
 
@@ -160,6 +164,8 @@ async def _answer_in(s: AsyncSession, room: str, task_id: str, qid: int, text: s
                       to_agent=q.asked_by, task_id=task_id, status="info",
                       in_reply_to=question_message_id(qid),
                       body=f"[ответ на вопрос #{qid} по {task_id}] {text}")
+    if task is not None and by == OWNER:
+        await requeue_after_answer(s, task, qid)
     await s.refresh(row)
     return question_dict(q, [*prior, row]), True
 
@@ -200,7 +206,7 @@ async def _withdraw_released(s: AsyncSession, room: str, task_id: str, qid: int,
     """Only the authenticated instance that asked in this exact lease may retract."""
     identity = await resolve_instance(s, agent, instance)
     task = await _locked(s, room, task_id)
-    if (not identity or not task or task.status != "blocked" or task.recovery_hold
+    if (not identity or not task or task.status not in ("blocked", "open") or task.recovery_hold
             or task.pending_handoff_to or task.fencing_token != token
             or task.holder_instance != identity.instance_id or task.holder_epoch != identity.epoch
             or task.lease_holder not in (None, agent)
