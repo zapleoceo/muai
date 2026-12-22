@@ -46,9 +46,25 @@ BEGIN
     DELETE FROM fin_transactions WHERE kv_ref = ref AND NOT external_hash = ANY(kept);
 END $$;
 
--- Код мог выйти раньше наката: тексты из уже записанных документов переносятся сразу.
--- FOR SHARE: синхронизация не обновит документ, пока переносится его прочитанная версия.
-SELECT count(fin_mirror_mono_month(d.id, d.body))
-FROM (SELECT id, body FROM console_studio_items WHERE kind = 'finance_mono_month' ORDER BY id FOR SHARE) d;
+-- Код мог выйти раньше наката: тексты из уже записанных документов переносятся сразу, но только два
+-- текстовых поля у существующей операции того же счёта и того же месяца. Зеркало месяца здесь не
+-- вызывается: при разошедшихся данных оно правило бы суммы и баланс, вставляло и удаляло строки.
+-- FOR SHARE: синхронизация не перепишет документ, пока переносится его прочитанная версия.
+SELECT count(*) FROM (SELECT id FROM console_studio_items WHERE kind = 'finance_mono_month' ORDER BY id FOR SHARE) d;
+UPDATE fin_transactions t
+SET description = coalesce(src.description, t.description),
+    counterparty_raw = coalesce(src.counterparty, t.counterparty_raw),
+    updated_at = now() AT TIME ZONE 'UTC'
+FROM (
+    SELECT 'finance_mono_month/' || d.id AS ref, 'mono:' || split_part(d.id, ':', 1) AS account,
+           'mono:' || i.key AS hash, nullif(i.value->>'description', '') AS description,
+           nullif(i.value->>'counterparty', '') AS counterparty
+    FROM console_studio_items d CROSS JOIN LATERAL jsonb_each(fin_object(d.body->'items')) i
+    WHERE d.kind = 'finance_mono_month'
+) src
+JOIN fin_accounts a ON a.external_hash = src.account AND a.source = 'mono'
+WHERE t.external_hash = src.hash AND t.account_id = a.id AND t.kv_ref = src.ref AND t.op_type = 'statement'
+  AND (t.description, t.counterparty_raw) IS DISTINCT FROM
+      (coalesce(src.description, t.description), coalesce(src.counterparty, t.counterparty_raw));
 
 COMMIT;

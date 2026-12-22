@@ -66,3 +66,42 @@ async def test_texts_fill_the_same_row_and_touch_it_only_on_change(pg_schema_res
     finally:
         await conn.close()
         await close_engine()
+
+
+FACTS = ("id", "account_id", "at", "day", "amount", "currency", "balance_after", "raw", "kv_ref", "status")
+
+
+@pytest.mark.asyncio
+async def test_backfill_leaves_a_stale_mirror_as_it_is_and_adds_only_texts(pg_schema_reset):
+    conn = await _migrated(pg_schema_reset)
+    try:
+        await st.put("finance_mono_month", MONTH, _items(description="Крамниця", counterparty="ТОВ Зразок"))
+        await st.put("finance_mono_month", "k2:2026-12", {"items": {
+            "z1": {**_statement(1764547200, "2026-12-01", "-7.00", "3.00"), "description": "Чужий рахунок"}}})
+        # Зеркало разошлось с документом: другая сумма, лишняя строка, нет строки, операция у другого счёта.
+        await conn.execute("UPDATE fin_transactions SET amount=-11, balance_after=80 WHERE external_hash='mono:s1'")
+        await conn.execute("DELETE FROM fin_transactions WHERE external_hash='mono:s2'")
+        await conn.execute(
+            "INSERT INTO fin_transactions (account_id, external_hash, op_type, at, day, amount, currency, kv_ref)"
+            " SELECT account_id, 'mono:extra', op_type, at, day, 5, currency, kv_ref FROM fin_transactions"
+            " WHERE external_hash='mono:s1'")
+        await conn.execute("UPDATE fin_transactions SET account_id="
+                           "(SELECT account_id FROM fin_transactions WHERE external_hash='mono:s1')"
+                           " WHERE external_hash='mono:z1'")
+        await _age(conn)
+        before, accounts = await _rows(conn), await conn.fetch("SELECT * FROM fin_accounts ORDER BY id")
+
+        for _ in range(2):
+            await conn.execute(_sql("121_fin_mono_texts.sql"))
+
+        after = await _rows(conn)
+        assert set(after) == set(before) == {"mono:s1", "mono:extra", "mono:z1"}
+        for key, row in before.items():
+            assert [after[key][f] for f in FACTS] == [row[f] for f in FACTS]
+        assert await conn.fetch("SELECT * FROM fin_accounts ORDER BY id") == accounts
+        assert (after["mono:s1"]["description"], after["mono:s1"]["counterparty_raw"]) == ("Крамниця", "ТОВ Зразок")
+        assert after["mono:z1"]["description"] is None and after["mono:extra"]["description"] is None
+        assert {k for k, r in after.items() if r["touched"]} == {"mono:s1"}
+    finally:
+        await conn.close()
+        await close_engine()
