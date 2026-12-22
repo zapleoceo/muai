@@ -69,7 +69,8 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
                 raise TaskBusy(refusal.message)
             new_binding = (not own_live or row.holder_instance != (identity.instance_id if identity else None)
                            or session and session != row.holder_session)
-            if new_binding and (reason := await pm_models.refusal(s, row, now, agent, session, identity)):
+            if new_binding and (reason := await pm_models.refusal(
+                    s, row, now, agent, session, identity, explicit=True)):
                 raise TaskBusy(reason)
             answered = await answered_questions(s, row)
             prev_instance = row.holder_instance

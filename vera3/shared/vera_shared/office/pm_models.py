@@ -147,13 +147,14 @@ async def eligible(db, task, now, ranked):
     return tuple(result)
 
 
-async def refusal(db, task, now, agent, session, identity, *, chosen: bool = False) -> str | None:
+async def refusal(db, task, now, agent, session, identity, *, chosen: bool = False,
+                  explicit: bool = False) -> str | None:
     # The lease boundary, whether the worker used next, an explicit claim, handoff or an offer.
     from vera_shared.office import common_pool
 
-    # chosen: the owner handed the card over, which is an assignment.
+    # chosen: the owner handed the card over, which is an assignment. explicit: a claim by task_id.
     ident = identity.instance_id if identity else None
-    if not chosen and await common_pool.device_refuses(db, task, agent, session, ident, now):
+    if not chosen and await common_pool.device_refuses(db, task, agent, session, ident, now, explicit=explicit):
         return "common_pool_closed: " + common_pool.DEVICE
     if task.room == office_room() and await pm_access.server_barred(db, task.project, agent, ident, now):
         return "project_access_required: серверный исполнитель работает только в проектах, которые ему настроены."
