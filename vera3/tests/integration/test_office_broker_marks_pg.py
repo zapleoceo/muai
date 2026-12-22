@@ -41,6 +41,7 @@ async def pg_db(monkeypatch, pg_schema_reset):
     monkeypatch.setenv("DATABASE_URL", TEST_DB_URL)
     monkeypatch.setenv("OFFICE_EXECUTOR_TIERS", f"{BROKER}:primary,claude:primary")
     monkeypatch.setenv("OFFICE_DISPATCH_CANARY", "Office")
+    monkeypatch.setenv("OFFICE_SELF_PICKUP", "")  # здесь проверяется раздача оферами
     import vera_shared.db.engine as engine_mod
     from vera_shared.db.engine import close_engine, get_session, init_engine
 

@@ -268,9 +268,11 @@ async def test_red_ci_waits_and_is_told_once(engine, github):
 
 
 @pytest.mark.parametrize(("status", "headers", "seconds"), [
-    (403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": str(int(time.time()) + 1800)}, 1790),
+    (403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "in 1800 s"}, 1790),
     (429, {"retry-after": "900"}, 900), (403, {}, 300)])
 async def test_github_limit_never_rejects(engine, github, status, headers, seconds):
+    if "x-ratelimit-reset" in headers:  # counted from now, not from the collection of the tests
+        headers = headers | {"x-ratelimit-reset": str(int(time.time()) + 1800)}
     await card(engine)
     await submit()
     github.refuse = httpx.Response(status, headers=headers)

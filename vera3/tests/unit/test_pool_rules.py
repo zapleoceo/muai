@@ -60,7 +60,8 @@ async def test_every_spelling_prefers_the_projects_own_session(sqlite_db, projec
 
 
 @pytest.mark.parametrize(("card", "grant"), [("muai", "vera"), ("Vera", "muai")])
-async def test_grant_under_another_spelling_ranks_first(sqlite_db, card, grant):
+async def test_grant_under_another_spelling_ranks_first(sqlite_db, monkeypatch, card, grant):
+    monkeypatch.setenv("OFFICE_SELF_PICKUP", "")  # offers exist only on the hand-out path
     await _join(sqlite_db, "claude", "Fresh")
     await _join(sqlite_db, "codex", "Zeta")
     await add(sqlite_db, _grant(grant, "codex"))

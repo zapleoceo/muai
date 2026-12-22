@@ -18,7 +18,12 @@ from dashboard.approvals_routes import router as approvals_router
 from dashboard.assets_routes import router as assets_router
 from dashboard.auth_routes import router as auth_router
 from dashboard.connection_routes import router as connection_router
-from dashboard.console import office_pm, office_qa_role, prompt_nightly
+from dashboard.console import (
+    office_pm,
+    office_qa_role,
+    office_telemetry,
+    prompt_nightly,
+)
 from dashboard.console.department import roles
 from dashboard.console.finance import bybit_worker, fx_worker, mono_sync
 from dashboard.console.finance import service as finance_service
@@ -63,6 +68,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await init_engine()
     watchdog = start_watchdog()  # ссылка держится: иначе задачу собирает GC
     review_task = asyncio.create_task(prompt_nightly.loop(), name="prompt-nightly")
+    telemetry_task = asyncio.create_task(office_telemetry.office_telemetry_loop(), name="office-telemetry")
     pm_task = asyncio.create_task(office_pm.loop(), name="office-pm")
     inbox_task = asyncio.create_task(inbox_worker.loop(), name="inbox-worker")
     finance_inbox_task = asyncio.create_task(finance_inbox.loop(), name="finance-inbox")
@@ -81,6 +87,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        await stop_scheduler(telemetry_task)
         await stop_scheduler(review_task)
         await stop_scheduler(financier_task)
         await stop_scheduler(fx_task)

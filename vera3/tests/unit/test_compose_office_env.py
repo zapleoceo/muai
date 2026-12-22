@@ -51,3 +51,9 @@ def test_reviewer_switch_is_the_same_for_both_services_and_off_by_default() -> N
     users = {name for name, cfg in services.items() if "OFFICE_QA_ENGINE" in (cfg.get("environment") or {})}
     assert users == {"mcp", "dashboard"}
     assert {services[name]["environment"]["OFFICE_QA_ENGINE"] for name in users} == {"${OFFICE_QA_ENGINE:-0}"}
+
+
+def test_self_pickup_reaches_every_office_process_and_can_be_emptied() -> None:
+    services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
+    for name in ("mcp", "bot-telegram", "dashboard", "dispatcher"):
+        assert services[name]["environment"]["OFFICE_SELF_PICKUP"] == "${OFFICE_SELF_PICKUP-muai}"
