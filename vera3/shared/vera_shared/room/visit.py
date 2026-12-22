@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import UTC, timedelta
 
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_registry import OfficeExecutorRow
@@ -18,6 +20,8 @@ from vera_shared.room.lease_instances import LeaseIdentity, verified_for_update
 from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_view import task_dict
 from vera_shared.timeutil import utc_naive_now
+
+log = logging.getLogger(__name__)
 
 
 async def _held(s, room, agent, identity, project, now):
@@ -124,4 +128,8 @@ async def idle_hint(room, actor, instance, session, reported) -> bool:
                     return True
             return bool(visit.result and visit.result["action"] in {"accept_offer", "rebind"})
     except TimeoutError:
+        return False
+    except SQLAlchemyError as exc:
+        # A failed probe must not withhold messages that are already read for the caller.
+        log.warning("work hint probe failed: %s", type(exc).__name__)
         return False

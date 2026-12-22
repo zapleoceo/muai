@@ -36,7 +36,8 @@ def _arguments(after: int | None, wait_s: int, to: str | None) -> dict[str, Any]
 
 
 def poll(url: str, token: str, after: int | None, timeout: float, to: str | None = None,
-         *, instance: str, rules_path: Path, session: str | None = None, call: Call = call_tool, sleep: Callable[[float], None] = time.sleep,
+         *, instance: str, rules_path: Path, session: str | None = None, pool: bool = False,
+         body_chars: int = 0, call: Call = call_tool, sleep: Callable[[float], None] = time.sleep,
          clock: Callable[[], float] = time.monotonic) -> tuple[int, dict[str, Any] | None]:
     deadline = clock() + timeout
     failures = 0
@@ -46,6 +47,10 @@ def poll(url: str, token: str, after: int | None, timeout: float, to: str | None
             args = {**_arguments(after, wait_s, to), "instance": instance}
             if session:
                 args["session"] = session
+            if pool:  # согласие на общие карточки; без параметра сервер его снимает
+                args["pool"] = True
+            if body_chars:
+                args["max_body_chars"] = body_chars
             result = checked_call(
                 lambda name, body, seconds=wait_s: call(url, token, name, body, seconds + 20.0),
                 "room_inbox_wait", args, rules_path)
