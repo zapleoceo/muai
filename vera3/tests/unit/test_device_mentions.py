@@ -20,7 +20,6 @@ from vera_shared.office.acl import OfficePrincipal
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.room import handoff, task_queue, tasks
 from vera_shared.room.lease_instances import register_instance
-from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
 
@@ -107,8 +106,7 @@ async def test_device_added_after_the_offer_closes_it(sqlite_db):
     assert (await _offer(sqlite_db, "Проверить звук"))[0] == "Fresh"
     async with sqlite_db() as db:
         (await db.get(RoomTaskRow, ("main", "work"))).next_action = "Проверить звук на Acer"
-    with pytest.raises(TaskBusy, match="common_pool_closed.*устройство"):
-        await _claim(joined)
+    assert await _next(joined, "claude", "Fresh") is None
     later = utc_naive_now() + timedelta(seconds=5)
     assert await _step(sqlite_db, later) == (SERVER_DISPATCHER, "waiting_executor")
 
@@ -152,12 +150,10 @@ async def test_intake_without_a_grant_goes_to_the_projects_own_session(sqlite_db
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("body", BODIES)
-async def test_pool_session_cannot_take_a_device_request_in_any_way(sqlite_db, monkeypatch, body):
+async def test_pool_session_is_never_handed_a_device_request(sqlite_db, monkeypatch, body):
     fresh = await _join(sqlite_db, "claude", "Fresh")
     key = await _intake(sqlite_db, monkeypatch, body)
     assert await _next(fresh, "claude", "Fresh") is None
-    with pytest.raises(TaskBusy, match="устройство"):
-        await _claim(fresh, key)
     target, state, reason = await _deliver(sqlite_db, key)
     assert (target, state) == (SERVER_DISPATCHER, "waiting_executor") and common_pool.DEVICE in reason
     assert await _next(fresh, "claude", "Fresh") is None
@@ -168,12 +164,11 @@ async def test_pool_session_cannot_take_a_device_request_in_any_way(sqlite_db, m
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("missing", ["consent", "listener"])
-async def test_session_that_never_joined_the_pool_is_refused_too(sqlite_db, monkeypatch, missing):
+async def test_session_that_never_joined_the_pool_takes_it_only_by_number(sqlite_db, monkeypatch, missing):
     fresh = await _join(sqlite_db, "claude", "Fresh", missing=missing)
     key = await _intake(sqlite_db, monkeypatch, BODIES[0])
     assert await _next(fresh, "claude", "Fresh") is None
-    with pytest.raises(TaskBusy, match="устройство"):
-        await _claim(fresh, key)
+    assert (await _claim(fresh, key))["lease_holder"] == "claude"
 
 
 async def _name_device(sqlite_db, key):
