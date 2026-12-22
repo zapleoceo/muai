@@ -701,7 +701,7 @@ services:
       context: ..
       dockerfile: services/dashboard/Dockerfile
     container_name: vera3-finance
-    # Выключена до наката 094/095 и сверки: включение — COMPOSE_PROFILES=finance и FINANCE_SYNC=service.
+    # Выключена до наката 094/095 и сверки: порядок включения — docs/finance-store.md.
     profiles: ["finance"]
     command: ["python", "-m", "dashboard.console.finance.service"]
     depends_on:
@@ -710,6 +710,9 @@ services:
     environment:
       FINANCE_EXPLAIN: "${FINANCE_EXPLAIN:-off}"
       VERANDA_PAYMENT_MAILBOX: "${VERANDA_PAYMENT_MAILBOX:-}"
+      # Финансист: личные источники для поиска чека за период и комната его вопросов — как в пульте.
+      VERA_FINANCE_SOURCES: "${VERA_FINANCE_SOURCES:-}"
+      OFFICE_ROOM: ${OFFICE_ROOM:-main}
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       FINANCE_SYNC: "${FINANCE_SYNC:-inproc}"

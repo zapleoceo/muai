@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
+import yaml
 from dashboard import app
 from dashboard.console.finance import service
 
@@ -53,3 +54,14 @@ def test_compose_has_same_switches_for_both_processes():
         for switch in ('FINANCE_SYNC: "${FINANCE_SYNC:-inproc}"', 'FINANCIER: "${FINANCIER:-off}"',
                        'FINANCIER_NIGHT_HOUR: "${FINANCIER_NIGHT_HOUR:-3}"'):
             assert switch in block
+
+
+def test_compose_gives_the_service_the_same_finance_settings_as_the_console():
+    compose = Path(__file__).parents[2] / "infra/docker-compose.yml"
+    services = yaml.safe_load(compose.read_text(encoding="utf8"))["services"]
+    dashboard, finance = services["dashboard"]["environment"], services["finance"]["environment"]
+    # Источники — поиск чека за период, комната — вопросы Финансиста, остальное — сами циклы.
+    for name in ("VERA_FINANCE_SOURCES", "OFFICE_ROOM", "VERANDA_PAYMENT_MAILBOX", "TOKEN_SECRET", "DATABASE_URL",
+                 "FINANCE_SYNC", "FINANCE_EXPLAIN", "FINANCIER", "FINANCIER_NIGHT_HOUR", "BROKER_URL",
+                 "BROKER_PROJECT_KEY"):
+        assert finance[name] == dashboard[name], name

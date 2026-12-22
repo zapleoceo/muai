@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import logging
+import subprocess
+import sys
 
 import pytest
 from dashboard.console.studio_team import finance_read as fr
@@ -11,6 +13,7 @@ KV = [{"id": "a", "amount": "1"}, {"id": "b", "amount": "2"}]
 
 @pytest.fixture
 def stores(monkeypatch):
+    monkeypatch.setattr(fr, "_matched", fr.Matched())
     calls = {"kv": 0, "pg": 0}
 
     async def kv_rows(kind):
@@ -74,15 +77,51 @@ async def test_other_stores_stay_on_kv(monkeypatch, stores):
 
 
 @pytest.mark.asyncio
-async def test_shadow_returns_kv_and_logs_count_without_amounts(monkeypatch, stores, caplog):
+async def test_shadow_warns_about_differences_without_amounts(monkeypatch, stores, caplog):
     _, pg = stores
-    pg["rows"] = [{"id": "a", "amount": "999"}]
+    pg["rows"] = [{"id": "a", "amount": "999", "title": "Аптека"}]
     monkeypatch.setenv("FINANCE_READ", "shadow")
-    with caplog.at_level(logging.INFO, logger="dashboard.finance_read"):
-        assert await fr.rows("finance") == KV
-    text = caplog.text
-    assert "kv=2 pg=1 differ=2" in text
-    assert "999" not in text
+    assert await fr.rows("finance") == KV
+    assert await fr.find("finance", "a") == KV[0]
+    assert [(r.levelname, r.getMessage()) for r in caplog.records] == [
+        ("WARNING", "finance_read shadow store=finance kv=2 pg=1 differ=2"),
+        ("WARNING", "finance_read shadow store=finance key_differs=1"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_shadow_confirms_a_match_at_most_once_an_hour(monkeypatch, stores, caplog):
+    _, pg = stores
+    now = [1000.0]
+    monkeypatch.setattr(fr, "monotonic", lambda: now[0])
+    monkeypatch.setenv("FINANCE_READ", "shadow")
+    with caplog.at_level(logging.INFO):
+        await fr.rows("finance")
+        now[0] += fr.CONFIRM_EVERY - 1
+        await fr.rows("finance")
+        await fr.find("finance", "a")
+        assert [r.getMessage() for r in caplog.records] == ["finance_read shadow ok checks=1"]
+        now[0] += 1
+        await fr.rows("finance")
+        assert caplog.records[-1].getMessage() == "finance_read shadow ok checks=3"
+        assert len(caplog.records) == 2
+        now[0] += fr.CONFIRM_EVERY
+        pg["rows"] = []
+        await fr.rows("finance")
+    assert "differ=2" in caplog.records[-1].getMessage()
+    assert len(caplog.records) == 3
+
+
+def test_shadow_output_reaches_the_console_log():
+    """Пульт запускает uvicorn без своей настройки журнала: видно только то, что печатает этот запуск."""
+    code = ("import logging.config, uvicorn.config\n"
+            "logging.config.dictConfig(uvicorn.config.LOGGING_CONFIG)\n"
+            "from dashboard.console.studio_team import finance_read as fr\n"
+            "fr._report(0, 'finance_read shadow store=%s differ=%d', 'finance', 0)\n"
+            "fr._report(3, 'finance_read shadow store=%s differ=%d', 'finance', 3)\n")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120, check=True)
+    assert "finance_read shadow ok checks=1" in out.stderr
+    assert "finance_read shadow store=finance differ=3" in out.stderr
 
 
 @pytest.mark.asyncio
