@@ -58,7 +58,7 @@ async def device_refuses(db: AsyncSession, task: Task, principal: str, session: 
     """Only the project's own or an assigned session takes a device card. A holder keeps a live lease.
 
     A session on the named computer takes it too. An explicit claim by task_id also takes a card that only mentions
-    a device. A bound machine stays strict, and a server executor gets nothing from an explicit claim."""
+    a device. A bound machine stays strict. A server executor or a caller without a registration gets nothing from it."""
     if task.room != office_room() or task.task_id.startswith(_VOICE):
         return False
     inst = await db.get(Instance, instance_id) if instance_id else None
@@ -70,7 +70,7 @@ async def device_refuses(db: AsyncSession, task: Task, principal: str, session: 
         return False
     if inst and (await own_executor(db, task.project, inst.instance_id, now) or await _same_computer(db, task, inst)):
         return False
-    return (not explicit or pm_access.is_server(principal)
+    return (not explicit or inst is None or pm_access.is_server(principal)
             or bool(await device_route.requested_machine(db, task)))
 
 
