@@ -69,19 +69,20 @@ async def test_inbox_route_filter_and_enqueue(served, chromium, width):
     assert page.url.endswith("#inbox")
     assert await view.evaluate("el => el.scrollWidth <= el.clientWidth")
     await browser.shot(page, f"{width}-inbox")
-    assert calls[-1] == {"decision": ["open"]}
+    assert calls[-1] == {"decision": ["undecided"], "cards": ["0"]}
     assert not await view.get_by_role("heading", name="Источники за сутки").count()
     assert not await view.get_by_role("button", name="Коннекторы", exact=True).count()
     await view.get_by_role("button", name="Лента", exact=True).click()
     await view.get_by_role("button", name="Фильтры", exact=True).click()
     source = view.get_by_label("Источник входящих")
-    await source.select_option("office")
+    assert not await source.locator('option[value="office"]').count()
+    await source.select_option("telegram")
     await source.select_option("gmail")
     await view.locator('[data-filter="action"]').click()
     search = view.get_by_role("searchbox")
     async with page.expect_response(lambda r: "q=" in r.url and "/api/inbox" in r.url):
         await search.fill("запрос")
-    assert calls[-1] == {"source": ["gmail"], "decision": ["action"], "q": ["запрос"]}
+    assert calls[-1] == {"source": ["gmail"], "decision": ["action"], "q": ["запрос"], "cards": ["0"]}
     await view.get_by_role("button", name="Старее").click()
     await view.get_by_text("Старое сообщение", exact=True).first.wait_for()
     assert calls[-1]["before"] == ["cursor-1"]
@@ -114,29 +115,29 @@ async def test_inbox_route_filter_and_enqueue(served, chromium, width):
     await context.close()
 
 
-async def test_owner_task_in_real_inbox(served, chromium):
+async def test_office_card_is_on_the_board_not_in_real_inbox(served, chromium):
     page, errors = await browser.open_console(chromium, served, 375, "#inbox")
     page.set_default_timeout(5000)
     view = browser.view(page, "inbox")
-    row = view.locator('[data-id="office:main:T-free"]')
-    await row.locator("summary").wait_for()
+    await view.get_by_text("Сообщений без решения нет.", exact=True).wait_for()
+    await view.get_by_role("button", name="Ждут решения · 0", exact=True).wait_for()
     assert await view.evaluate("el => el.scrollWidth <= el.clientWidth")
-    await browser.shot(page, "375-inbox-office")
-    await view.get_by_role("button", name="Лента", exact=True).click()
-    await view.get_by_role("button", name="Фильтры", exact=True).click()
-    await view.get_by_label("Источник входящих").select_option("telegram")
-    await view.locator('[data-filter="unclaimed"]').click()
-    await row.locator("summary").click()
-    await row.get_by_text("Ответственный", exact=False).wait_for()
-    assert not await view.get_by_label("Источник входящих").is_visible()
-    await row.get_by_role("button", name="Открыть карточку").click()
+    await browser.shot(page, "375-inbox-empty")
+    for mode in ("Лента", "История"):
+        async with page.expect_response(INBOX_REQUESTS):
+            await view.get_by_role("button", name=mode, exact=True).click()
+        await view.get_by_text("Входящих пока нет.", exact=True).wait_for()
+        assert not await view.locator(".inbox-item").count()
+    await view.get_by_role("button", name="Открыть доску задач", exact=True).click()
+    board = browser.view(page, "tasks")
+    await board.locator('[data-task="T-free"]').click()
     await page.locator('[data-card="task:main:T-free"]').wait_for()
     assert not errors
     await page.context.close()
 
 
 @pytest.mark.parametrize("width", [375, 1280])
-async def test_delivery_not_acceptance_and_owner_filters(served, chromium, width):
+async def test_linked_messages_show_delivery_and_no_task_filters(served, chromium, width):
     ctx = await chromium.new_context(viewport={"width": width, "height": 870}, reduced_motion="reduce")
     await ctx.add_cookies([{"name": browser.session.CONSOLE_COOKIE, "value": browser.console_token(), "url": served}])
     calls = []
@@ -145,19 +146,18 @@ async def test_delivery_not_acceptance_and_owner_filters(served, chromium, width
         params = parse_qs(urlsplit(route.request.url).query)
         calls.append(params)
         data = payload(None, False)
-        data.update(owners={"Acer_Office": 1}, next=None)
-        data["counts"].update(working=1, waiting=0)
-        data["items"] = []
+        data.update(owners={"Acer_Office": 1}, next=None, items=[])
+        data["counts"].update(working=1, waiting=0, undecided=0)
         for group, title, extra in [
             ("unclaimed", "Проверить очередь входящих", {"delivery": True, "holder": "vera", "state": "waiting"}),
             ("stuck", "Показать вложения в карточке", {"holder": None, "state": "blocked",
                                                   "wait": "Нужен доступ к оригиналу файла"}),
             ("working", "Сверить расходы по карте", {"next": "Сопоставить операции с выпиской"}),
         ]:
-            if params.get("decision", ["open"])[0] not in ("open", group):
+            if params.get("decision") == ["undecided"]:
                 continue
             task = {**TASK, "group": group, "title": title, "responsible": "Acer_Office", **extra}
-            data["items"].append({**ITEM, "id": group, "task": task, "source": "office", "title": title})
+            data["items"].append({**ITEM, "id": group, "task": task, "title": title})
         await route.fulfill(json=data)
 
     await ctx.route(INBOX_REQUESTS, route_inbox)
@@ -166,24 +166,22 @@ async def test_delivery_not_acceptance_and_owner_filters(served, chromium, width
     try:
         await page.goto(f"{served}/console/#inbox")
         view = browser.view(page, "inbox")
+        await view.get_by_text("Сообщений без решения нет.", exact=True).wait_for()
+        assert not await view.locator(".inbox-item").count()
+        await view.get_by_role("button", name="Лента", exact=True).click()
         await view.get_by_text("Доставляется", exact=True).wait_for()
         assert "Принял Вера" not in await view.inner_text()
         await view.get_by_text("Ждём, когда Acer_Office подтвердит приём").wait_for()
         await browser.shot(page, f"{width}-feed")
-        await view.get_by_role("button", name="Очередь · 3").click()
         await view.get_by_role("button", name="Фильтры", exact=True).click()
-        await view.get_by_label("Исполнитель", exact=True).wait_for()
-        await browser.shot(page, f"{width}-active")
+        await view.get_by_label("Источник входящих").wait_for()
+        assert not await view.get_by_label("Исполнитель", exact=True).count()
+        for group in ("unclaimed", "working", "waiting", "stuck"):
+            assert not await view.locator(f'[data-filter="{group}"]').count()
         assert await view.evaluate("el => el.scrollWidth <= el.clientWidth")
-        await view.locator('[data-filter="stuck"]').click()
-        await view.locator('[data-id="unclaimed"]').wait_for(state="detached")
-        assert await view.locator(".inbox-item").count() == 1
-        async with page.expect_response(re.compile("owner=Acer_Office")):
-            await view.get_by_label("Исполнитель", exact=True).select_option("Acer_Office")
-        assert calls[-1]["decision"] == ["stuck"]
         async with page.expect_response(re.compile("decision=history")):
             await view.get_by_role("button", name="История", exact=True).click()
-        assert "owner" not in calls[-1]
+        assert not any("owner" in call for call in calls)
     finally:
         await ctx.close()
 

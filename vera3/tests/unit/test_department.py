@@ -9,7 +9,13 @@ import pytest
 import pytest_asyncio
 from console_kit import client, console_app
 from dashboard.console import studio_broker
-from dashboard.console.department import api, documents, routing, worker
+from dashboard.console.department import (
+    api,
+    documents,
+    routing,
+    store,
+    worker,
+)
 from dashboard.console.studio_team import scheduler
 from dashboard.console.studio_team import state as st
 from fastapi import HTTPException
@@ -130,7 +136,7 @@ async def test_plan_targets_only_its_agent_and_fires_once(broker):
     await scheduler.tick(schedule=True)
     await scheduler.tick(schedule=True)
     assert sorted(a["agent_def_id"] for a, _ in fake.calls) == ["staff-atlas", "staff-iris"]
-    assert len(await st.rows(routing.EVENT)) == 2
+    assert len(await store.rows()) == 2
     receipts = await st.scheduled_duty_runs(["t0", "t1"])
     assert receipts.keys() == {"t0", "t1"}
     assert all(r["started_at"] for r in receipts.values())
@@ -221,10 +227,10 @@ async def test_unconfirmed_write_is_not_replayed(broker):
     fake, _ = broker
     await api.save_duty("duty", api.Duty(**DUTY))
     event = await api.receive(api.Incoming(**EVENT))
-    row = await st.require(routing.EVENT, event["id"])
+    row = await store.require(event["id"])
     row.update(state="executing", actions=[{"tool": "office.create_task", "status": "executing"}],
                at=(datetime.now(UTC) - timedelta(minutes=4)).isoformat())
-    await st.put(routing.EVENT, event["id"], row)
+    await store.save(row)
     await worker.tick(schedule=False)
     await worker.tick(schedule=False)
     result = await api.event_detail(row["id"])

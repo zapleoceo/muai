@@ -93,8 +93,10 @@ async def test_misses_are_counted_for_the_account_until_it_accepts(sqlite_db):
 
 
 async def test_unanswered_offer_reaches_the_account_counter(sqlite_db):
-    await _join(sqlite_db, "claude", "Fresh")
+    joined = await _join(sqlite_db, "claude", "Fresh")
     assert await _offer(sqlite_db) == ("Fresh", "sent")
+    async with sqlite_db() as db:
+        listening(await db.get(Instance, joined["instance_id"]), utc_naive_now() + timedelta(seconds=1), pool=True)
     await _step(sqlite_db, utc_naive_now() + delivery.ACK + timedelta(seconds=1))
     async with sqlite_db() as db:
         assert (await db.get(Item, (pool_limits.KIND, "claude"))).body["count"] == 1

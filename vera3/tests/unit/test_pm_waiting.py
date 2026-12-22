@@ -6,13 +6,15 @@ from dashboard import pm_supervision as pm
 from dashboard.console.inbox import coordinator, selection
 from dashboard.console.queue_view import board_view
 from dashboard.watchdog_blocked import dispatch_blocked
-from office_pm_helpers import coordinator_on
+from office_pm_helpers import coordinator_on, listening
 from sqlalchemy import select
 from test_inbox_delivery_recovery import task
 from test_inbox_dispatch import add
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
+from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office.dispatcher_names import LEGACY_DISPATCHER, SERVER_DISPATCHER
 from vera_shared.room import task_progress, tasks
+from vera_shared.room.lease_instances import register_instance
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -95,7 +97,7 @@ async def test_listening_coordinator_is_chosen_by_name_and_presence(sqlite_db):
 
     async def choose(first):
         async with sqlite_db() as db:
-            return await coordinator.choose(db, now, first)
+            return (await coordinator.choose(db, now, first))[:2]
 
     assert await choose(selection.PM) == (selection.PM, False)
     # The queue name is never an addressee.
@@ -106,3 +108,22 @@ async def test_listening_coordinator_is_chosen_by_name_and_presence(sqlite_db):
     assert await choose(selection.PM) == (selection.PM, True)
     await coordinator_on(sqlite_db, now - timedelta(minutes=10))
     assert await choose(selection.PM) == (LEGACY_DISPATCHER, True)
+
+
+async def test_listening_duet_answers_for_an_absent_coordinator(sqlite_db):
+    await _blocked(sqlite_db)
+    now = utc_naive_now() + timedelta(minutes=3)
+    await register_instance(principal="claude-duet", label="duet-session", session="duet-session",
+                            client_info={"executor_model": "claude-opus-5-6"})
+    async with sqlite_db() as db:
+        inst = await db.scalar(select(Instance).where(Instance.label == "duet-session"))
+        listening(inst, now).last_seen_at = now
+    assert await dispatch_blocked(now) == [KEY]
+    messages, _ = await _journal(sqlite_db)
+    assert [m.to_agent for m in messages] == ["claude-duet"] and messages[0].body.startswith("duet-session")
+    async with sqlite_db() as db:
+        # A stand-in answers the reminder. The card does not become its assignment.
+        assert (await db.get(RoomTaskRow, ("main", KEY))).responsible == LEGACY_DISPATCHER
+    await coordinator_on(sqlite_db, now)
+    async with sqlite_db() as db:
+        assert (await coordinator.choose(db, now, selection.PM)).recipient == "dot"

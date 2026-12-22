@@ -56,9 +56,22 @@ async def _process(ticket: Row, agent: rapid.DecisionAgent) -> rapid.DispatcherR
         await asyncio.gather(work, keep, return_exceptions=True)
 
 
+def _own_result(decision: Decision) -> str:
+    """The outcome of an input that the dispatcher finishes itself. Empty means that an Office task is needed."""
+    verdict = decision.verdict
+    if verdict is None or verdict.needs_executor is True:
+        return ""
+    if decision.reaction == "reply_needed":
+        return dispatch.context.outcome(verdict.result or verdict.summary or verdict.reason)
+    if (decision.reaction != "assign" or verdict.needs_executor is not False
+            or (verdict.task or {}).get("type") in dispatch.HANDOVER):
+        return ""
+    return dispatch.context.outcome(verdict.result)
+
+
 def _route(decision: Decision) -> Row:
     reaction, verdict = decision.reaction, decision.verdict
-    linked = None
+    linked, outcome, own = None, "", False
     if reaction == "needs_owner":
         route = "memory"
     elif decision.project == "itstep" and decision.project_confirmed:
@@ -70,20 +83,29 @@ def _route(decision: Decision) -> Row:
             route, linked = "linked", decision.linked_task
         elif verdict and verdict.same_task_id:
             route, reaction = "memory", "needs_owner"
+        elif outcome := _own_result(decision):
+            # No second reader is needed: the receipt keeps the result, nothing goes to the Office.
+            # An answer that the owner still has to send keeps the input waiting.
+            route, own = "memory", True
+            reaction = "reply_needed" if verdict and verdict.needs_reply else "no_action"
         else:
             proposed = (verdict.task or {}).get("type") if verdict else None
             route = proposed if proposed in dispatch.ROLES else "ops"
+    elif reaction == "reply_needed" and (outcome := _own_result(decision)):
+        route = "memory"
     else:
         route = {"reply_needed": "reply", "spam": "noise", "security_alert": "ops",
                  "to_finance": "finance"}.get(reaction, "memory")
+        if route in dispatch.SKIP and verdict:
+            outcome = dispatch.context.outcome(verdict.reason)
     question = None
     if reaction == "needs_owner":
         question = (QUESTION if decision.decided_by in {"rule:unknown_project", "rule:project_conflict"}
                     else dispatch.context.brief(verdict.question if verdict else None)
                     or "Как поступить с этим сообщением?")
     brief = dispatch.context.brief((verdict.task or {}).get("title")) if verdict and reaction == "assign" else ""
-    return {"question": question, "brief": brief, "policy": decision.policy.receipt if decision.policy else None,
-            "route": route, "linked": linked, "review": reaction == "needs_owner", "save": reaction != "spam",
+    return {"question": question, "brief": brief, "outcome": outcome, "policy": decision.policy.receipt if decision.policy else None,
+            "route": route, "own": own, "linked": linked, "review": reaction == "needs_owner", "save": reaction != "spam",
             "project": decision.project,
             "_dispatcher": {"item_id": decision.item_id, "by": decision.decided_by,
                             "confidence": verdict.confidence if verdict else None,
@@ -159,6 +181,19 @@ async def _handle(ports: Ports, ticket: Row) -> tuple[rapid.DispatcherReceipt | 
     return receipt, completed, fault
 
 
+def _last_done(pulse: object) -> tuple[datetime | None, int | None]:
+    """The last finished input of the previous process, so a restart does not hide it."""
+    if not isinstance(pulse, dict):
+        return None, None
+    at, item = pulse.get("last_result_at"), pulse.get("last_item_id")
+    if not isinstance(at, str) or type(item) is not int:
+        return None, None
+    try:
+        return datetime.fromisoformat(at), item
+    except ValueError:
+        return None, None
+
+
 async def run_live(ports: Ports, stop: asyncio.Event, heartbeat: Path) -> None:
     last_pulse: datetime | None = None
     last_result: datetime | None = None
@@ -171,6 +206,8 @@ async def run_live(ports: Ports, stop: asyncio.Event, heartbeat: Path) -> None:
     waiting_stop = asyncio.create_task(stop.wait())
     processing: set[asyncio.Task] = set()
     try:
+        with suppress(Exception):
+            last_result, last_item_id = _last_done(await studio.find(live_dispatcher.KIND, live_dispatcher.KEY))
         while True:
             fault: str | None = None
             finished = {job for job in processing if job.done()}

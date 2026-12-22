@@ -286,6 +286,32 @@ async def test_live_reread_keeps_dispatcher_result_and_uses_audit_confidence(sql
     assert await reread.revisit_open() == {"queued": 0, "pending": 0, "skipped": 0}
 
 
+@pytest.mark.parametrize(("extra", "reaction", "expected", "reason"), [
+    ({"outcome": "Черновик: да"}, "reply_needed", "reply_needed", "Агент: Черновик: да"),
+    ({"outcome": "Перенесено", "own": True}, "no_action", "no_action", "Агент: Перенесено"),
+    ({"outcome": "Реклама"}, "no_action", "no_action", "Повторный разбор · действия не требуются"),
+])
+@pytest.mark.parametrize("batch", [True, False])
+async def test_reread_keeps_the_result_and_the_waiting_reply(sqlite_db, batch, extra, reaction, expected, reason):
+    await _enabled()
+    if batch:
+        target = await _seed(1)
+        assert (await reread.revisit_open())["queued"] == 1
+    else:
+        source, target = await _seed(1), await _seed(2)
+        assert (await clarifications.answer(source, {"answer": TEXT}))["revisiting"] == 1
+
+    async def decide(row, budget):
+        return {"route": "memory", "review": False, "project": "personal", **extra,
+                "_dispatcher": {"item_id": 501, "by": "test", "confidence": 0.99,
+                                "attempts": [], "reaction": reaction}}
+
+    await rapid.process_event(await _ticket(target), agent=decide)
+    async with get_session() as db:
+        body = (await db.get(Item, ("inbox_receipt", str(target)))).body
+    assert (body["dispatcher_reaction"], body["reason"]) == (expected, reason)
+
+
 async def test_reread_paused_dispatcher(sqlite_db):
     await _enabled()
     target = await _seed(1)

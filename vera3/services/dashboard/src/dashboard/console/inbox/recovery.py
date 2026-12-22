@@ -28,6 +28,7 @@ from dashboard.console.prompt_feedback import note_edit
 from dashboard.console.studio_team import state as st
 
 SETTLE_PAGE = 50
+OWNER_CLOSED = "Владелец закрыл входящее без задачи."
 
 
 def _eligible(row: Row, chats: set[str]) -> bool:
@@ -155,7 +156,7 @@ async def backlog(before: int = 0, *, historical: bool = False) -> Row:
             reason = _reason(row["received_at"], receipt or {}, job or {}, cutoff, row["status"])
             if reason:
                 final = bool((receipt or {}).get("answer_unresolved"))
-                items.append({"event_id": ident, "reason": reason, "final": final,
+                items.append({"event_id": ident, "reason": reason, "final": final, "can_close": final,
                               "received_at": row["received_at"].isoformat(),
                               "can_retry": bool(not final and cfg.get("enabled") and cfg.get("fast_dispatch")
                                                 and not cfg.get("fast_paused"))})
@@ -216,6 +217,48 @@ async def retry_one(event_id: int, *, tail: bool = False) -> Row:
         if not tail:
             await note_edit("retry", event_id=event_id)
     return {"queued": True}
+
+
+async def guarded(db, event_id: int, receipt: Row) -> bool:
+    """A card, a financial posting or an owner's resolution. Closing must not touch it."""
+    return bool(receipt.get("task_id") or receipt.get("pm_preparing")
+                or receipt.get("tx_id") is not None or receipt.get("owner_action_id")
+                or receipt.get("dispatcher_reaction") == "to_finance" or receipt.get("reaction") == "finance"
+                or await db.scalar(select(_protected(str(event_id))))
+                or await _linked(db, event_id))
+
+
+def closed(receipt: Row, reason: str, **fields) -> Row:
+    """The final "no task" receipt. The owner's answer stays only in its question row."""
+    dropped = {"answer_unresolved", "dispatcher_reaction", "question"}
+    clean = {k: v for k, v in receipt.items() if k not in dropped}
+    return {**clean, "decision": "memory", "reason": reason, "review": False, "clarification": True,
+            "reaction": "memory", "dispatcher_reaction": "no_action", **fields}
+
+
+async def close_without_task(event_id: int) -> Row:
+    """Owner's "Закрыть без задачи" for an input whose answer could not be applied. No model call."""
+    rows = await repo.events(ident=event_id)
+    if not rows or not _eligible(rows[0], await repo.work_chats()) or await repo.existing([event_id]):
+        raise HTTPException(404, "Входящее недоступно")
+    row, key = rows[0], str(event_id)
+    async with st.atomic(), st._use() as db:
+        cutoff = (await st.find("inbox", "recovery") or {}).get("since", "")
+        # Same lock order as the answer writer: job, event, question, receipt.
+        job = await st.find(jobs.INPUT, key) or {}
+        event = await db.get(E, event_id, with_for_update=True)
+        question = await st.find("inbox_clarification", key) or {}
+        receipt = await st.find(repo.RECEIPT, key) or {}
+        if receipt.get("owner_closed") and receipt.get("decision") == "memory":
+            return {"closed": True}
+        if (not event or event.triage_status == "hidden"
+                or job.get("due") or job.get("fence") or job.get("revisit")
+                or question.get("status") == "open" or not receipt.get("answer_unresolved")
+                or not _reason(row["received_at"], receipt, job, cutoff, row["status"])
+                or await guarded(db, event_id, receipt)):
+            raise HTTPException(409, "Закрыть без задачи нельзя")
+        await st.put(repo.RECEIPT, key, closed(receipt, OWNER_CLOSED, owner_closed=True))
+    return {"closed": True}
 
 
 async def settle_skipped(before: str = "") -> str:

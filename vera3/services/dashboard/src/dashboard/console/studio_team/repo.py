@@ -8,6 +8,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.db.models_department import DepartmentRunRow as Run
 from vera_shared.db.models_hub import HubAgentRow, HubCallRow, HubUpstreamRow
 
 # BEGIN IMMEDIATE of the old SQLite file serialised every Studio transaction; one advisory key
@@ -54,19 +55,13 @@ async def list_bodies(s: AsyncSession, kind: str, limit: int | None = None,
     return list((await s.execute(query)).scalars())
 
 
-async def department_runs(s: AsyncSession, duties: list[str]) -> dict[str, dict[str, Any]]:
+async def department_runs(s: AsyncSession, duties: list[str]) -> list[Any]:
     if not duties:
-        return {}
-    body = Item.body
-    duty = body["duty"].as_string()
-    ranked = select(
-        duty.label("duty"), body.label("receipt"),
-        func.row_number().over(
-            partition_by=duty, order_by=(body["created"].as_string().desc(), Item.id.desc()),
-        ).label("rank"),
-    ).where(Item.kind == "dep_event", body["source"].as_string() == "schedule",
-            body["jobs"][0].as_string().is_not(None), duty.in_(duties)).subquery()
-    return dict((await s.execute(select(ranked.c.duty, ranked.c.receipt).where(ranked.c.rank == 1))).all())
+        return []
+    ranked = select(Run.duty, Run.id, Run.state, Run.started_at, func.row_number().over(
+        partition_by=Run.duty, order_by=(Run.created_at.desc(), Run.id.desc())).label("rank"),
+    ).where(Run.source == "schedule", Run.started_at.is_not(None), Run.duty.in_(duties)).subquery()
+    return list((await s.execute(select(ranked).where(ranked.c.rank == 1))).all())
 
 
 async def studio_usage(s: AsyncSession) -> tuple[set[str], set[str]]:

@@ -12,6 +12,7 @@ from dashboard.console.areas import load_rules
 from dashboard.console.contracts import QueueChanges
 from dashboard.console.live import LOOKBACK
 from dashboard.console.queue_view import DONE_DAY, done_day, done_projects, queue_item
+from dashboard.console.waits import board_waits
 from dashboard.tasks_service import (
     classify,
     completed_count,
@@ -35,12 +36,14 @@ async def queue_changes(since: int, now: datetime | None = None, *, active_only:
     if active_only:
         items = [item for item in items if classify(item.attention) != "done"]
     notes = await janitor_notes([(i.row.room, i.row.task_id) for i in items], now)
+    waits = await board_waits(items, now, rules)
     found = {(i.row.room, i.row.task_id) for i in items}
     recent = await load_recent_done(now, now - DONE_DAY)
     projects = done_projects(recent, now, rules)
     return QueueChanges(
         generated_at=now, cursor=cursor,
-        items=[queue_item(i, now, rules, notes.get((i.row.room, i.row.task_id))) for i in items],
+        items=[queue_item(i, now, rules, notes.get((i.row.room, i.row.task_id)), waits)
+               for i in items],
         removed=[[room, task_id] for room, task_id in keys if (room, task_id) not in found],
         done_day=done_day(projects), done_projects=projects,
         completed_count=await completed_count(recent) if active_only else None)

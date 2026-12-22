@@ -13,6 +13,7 @@ from vera_shared.timeutil import utc_naive_now
 
 REACTIONS = ("assign", "reply_needed", "no_action", "spam", "expected", "security_alert", "to_finance", "needs_owner")
 WAITING = ("needs_owner", "reply_needed", "security_alert")
+UNDECIDED_LIMIT = 1000
 _EVENT_REACTION = case(
     (Item.reaction.in_(("expected", "security_alert")), Item.reaction),
     (Item.source_kind == "event",
@@ -48,6 +49,29 @@ async def marks(event_ids: list[int]) -> dict[int, dict]:
     return {int(ref): {"item_id": item, "system": source, "account": account, "reaction": reaction, "status": status, "decision_ms": ms, "sla_state": sla,
                        "decided_by": by, "tx_id": tx, "expected": action is not None}
             for ref, item, source, account, reaction, status, ms, sla, by, tx, action in rows}
+
+
+async def undecided_ids(asked: set[int]) -> set[int]:
+    """Сообщения без окончательного решения: разбор не завершён либо решение за владельцем.
+
+    `asked` — события с открытым вопросом или из остатка разбора: им достаточно не быть закрытыми.
+    Закрытое и связанное с карточкой сообщение решено всегда.
+    """
+    event = Item.source_kind == "event"
+    outcome = Item.kv_receipt["decision"].as_string()
+    linked = func.coalesce(Item.task_id, Item.kv_receipt["task_id"].as_string(), "") != ""
+    settled = or_(Item.status == "closed", linked)
+    waiting = or_(outcome == "pending", outcome.is_(None) & Item.status.in_(("new", "deciding")),
+                  _EVENT_REACTION.in_(WAITING))
+    async with get_session() as s:
+        refs = await s.scalars(select(Item.source_ref).where(event, ~settled, waiting)
+                               .order_by(Item.id.desc()).limit(UNDECIDED_LIMIT))
+        found = {int(ref) for ref in refs}
+        if asked:
+            done = await s.scalars(select(Item.source_ref).where(
+                event, settled, Item.source_ref.in_([str(i) for i in asked])))
+            found |= asked - {int(ref) for ref in done}
+    return found
 
 
 async def decision_samples(s, since, now):

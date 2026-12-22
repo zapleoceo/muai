@@ -171,7 +171,7 @@ async def room_task_next(
     instance: Instance = None,
     additional: bool = False,
 ) -> dict[str, Any]:
-    """После отчёта продолжи свою задачу или прими новую. Для action=accept_offer вызови office_accept с offer_id и offer_epoch. При wait ожидай через room_inbox_wait. additional=true только для явной параллельной работы. Отбор: open, без живой аренды, auto_pickup, все depends_on done, нет вопроса владельцу в open и ответа без ack (answered-unacked: такую задачу берут только явным room_task_claim), нет recovery_hold после recover владельца, нет ожидания владельца, не на паузе; сперва priority (0 срочнее), затем created_at. task=null, если подходящей нет. Claim the next eligible task."""
+    """После отчёта продолжи свою задачу или прими новую. Для action=accept_offer вызови office_accept с offer_id и offer_epoch. При wait ожидай через room_inbox_wait. additional=true только для явной параллельной работы. Отбор: open, без живой аренды, auto_pickup, все depends_on done, нет вопроса владельцу в open; карточка с ответом владельца без ack выдаётся, если её вернул в очередь сам ответ (прочти answered_questions и подтверди через room_task_answer_ack), иначе только явным room_task_claim, нет recovery_hold после recover владельца, нет ожидания владельца, не на паузе; сперва priority (0 срочнее), затем created_at. task=null, если подходящей нет. Claim the next eligible task."""
     if required := await registration_gate(client_of(ctx), instance):
         return required
     actor = client_of(ctx)
@@ -213,7 +213,8 @@ async def room_task_release(
 ) -> dict[str, Any]:
     """Отпустить задачу. Для done напишите owner_result своими словами в 1–3 предложениях.
     Что изменилось, где и зачем? Как проверить — только если это сложно. Технические
-    доказательства, версии, ссылки и номера CI оставьте в note. Само закрытие ничего не рассылает.
+    доказательства, версии, ссылки и номера CI оставьте в note. Само закрытие ничего не рассылает,
+    кроме голосовой просьбы (help-…): её owner_result бот отправит владельцу ответом.
     blocked — нужна помощь, open — вернуть в общий пул. Release a task you hold.
     """
     task = await tasks.release(room=_room(room), task_id=task_id, agent=client_of(ctx),

@@ -64,6 +64,8 @@ class PassportView(BaseModel):
     account_key: str | None = None
     account_label: str | None = None
     account_provider: str | None = None
+    #: имя учётки AIbroker у серверного исполнителя (owner, claude-2); не email
+    broker_account: str | None = None
     plan: str | None = None
     declared_model: str | None = None
     model_effort: str | None = None

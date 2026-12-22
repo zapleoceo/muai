@@ -46,7 +46,7 @@ async def test_batch_beyond_four_without_shared_account(sqlite_db):
                    for r in await db.scalars(select(RoomTaskRow)))
 
 
-@pytest.mark.parametrize("mode", ["expired", "fenced", "early", "paused", "manual", "dependency"])
+@pytest.mark.parametrize("mode", ["expired", "fenced", "early", "held", "paused", "manual", "dependency"])
 async def test_direct_dispatch_rechecks_guards(sqlite_db, mode):
     await configure()
     now = utc_naive_now()
@@ -61,6 +61,8 @@ async def test_direct_dispatch_rechecks_guards(sqlite_db, mode):
     deadline = now + timedelta(minutes=1 if mode == "early" else -1)
     body = {"room": "main", "task": "verify", "at": jobs.stamp(now - timedelta(minutes=4)),
             "state": "sent", "target": row.responsible, "deadline": jobs.stamp(deadline)}
+    if mode == "held":
+        body["wait_until"] = jobs.stamp(now + timedelta(minutes=5))
     if mode == "fenced":
         body["fence"] = "live"
     if mode == "paused":
@@ -81,7 +83,7 @@ async def test_direct_dispatch_rechecks_guards(sqlite_db, mode):
             assert ticket.body == body
 
 
-@pytest.mark.parametrize(("misses", "pause"), [(1, timedelta(minutes=15)), (3, timedelta(hours=2))])
+@pytest.mark.parametrize(("misses", "pause"), [(1, timedelta(minutes=15)), (3, pickup_backoff.RETRY)])
 async def test_exhausted_card_is_reviewed_less_often(sqlite_db, misses, pause):
     await configure()
     name = "Silent"

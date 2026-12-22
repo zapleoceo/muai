@@ -321,7 +321,7 @@ async def test_multiple_whatsapp_accounts(served, chromium, sqlite_db, monkeypat
         "whatsapp_slot": accounts[1]["id"], "whatsapp_label": "Рабочий", "history": True}))
     await page.goto(f"{served}/console/#inbox")
     inbox = view(page, "inbox")
-    # The inbox opens on the task queue; WhatsApp accounts are filtered in the feed.
+    # The inbox opens on undecided messages; WhatsApp accounts are filtered in the feed.
     await inbox.get_by_role("button", name="Лента", exact=True).click()
     await inbox.get_by_role("button", name="Фильтры", exact=True).click()
     await inbox.get_by_label("Источник входящих", exact=True).select_option("whatsapp")
@@ -427,7 +427,7 @@ async def test_whatsapp_second_account_qr_revoke_and_history(served, chromium, s
     # Inbox keeps account selection and the revoked account's history, without its file.
     await page.goto(f"{served}/console/#inbox")
     inbox = view(page, "inbox")
-    # The inbox opens on the task queue; WhatsApp accounts are filtered in the feed.
+    # The inbox opens on undecided messages; WhatsApp accounts are filtered in the feed.
     await inbox.get_by_role("button", name="Лента", exact=True).click()
     await inbox.get_by_role("button", name="Фильтры", exact=True).click()
     await inbox.get_by_label("Источник входящих", exact=True).select_option("whatsapp")
@@ -845,6 +845,30 @@ async def test_board_done_has_no_daily_filter(served, chromium, sqlite_db):
         "done-ui-2", "done-ui-0", "done-ui-1",
     ]
     assert not problems
+
+
+async def test_summary_groups_questions_by_author(served, chromium):
+    for task_id, agent in (("T-codex-1", "codex"), ("T-claude-2", "claude"), ("T-codex-2", "codex")):
+        token = (await tasks.claim(room="main", task_id=task_id, agent=agent, lease_seconds=900,
+                                   title=task_id))["fencing_token"]
+        await questions.ask(room="main", task_id=task_id, agent=agent, fencing_token=token,
+                            question=f"Вопрос {task_id}")
+    page, problems = await open_console(chromium, served, 1280)
+    summary = view(page, "summary")
+    await summary.get_by_role("heading", name="Тебя ждут 4 вопроса").wait_for()
+    rows = await summary.locator(".asks > li").evaluate_all(
+        "xs => xs.map(x => [x.className, x.querySelector('h3, label').textContent.trim()])")
+    groups: dict[str, int] = {}
+    for kind, text in rows:
+        if kind == "ask-author":
+            assert text not in groups  # один автор — одна группа
+            groups[text] = 0
+        else:
+            author = list(groups)[-1]
+            assert text.startswith(f"{author} · ")
+            groups[author] += 1
+    assert groups == {"Claude": 2, "Codex": 2}
+    assert problems == []
 
 
 async def test_answer_in_the_summary_clears_the_question(served, chromium):

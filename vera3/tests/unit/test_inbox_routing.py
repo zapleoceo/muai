@@ -9,6 +9,7 @@ import pytest
 from dashboard.console import office_pm, studio_tasks
 from dashboard.console.inbox import dispatch, feed, repo, selection, worker
 from dashboard.console.studio_team import state as st
+from fastapi import HTTPException
 from office_pm_helpers import subscription
 from sqlalchemy import select
 from test_inbox_dispatch import add, event
@@ -102,6 +103,17 @@ async def test_direct_repeat_real_claim_and_close(sqlite_db, monkeypatch):
     for ch in "ab":
         replay = await studio_tasks.create_office_task(studio_tasks.NewTask(**data, client_id=ch * 32))
         assert not replay["created"] and replay["task_id"] == a["task_id"]
+
+
+@pytest.mark.parametrize("project", ["SinOS", "sintegrum", "ITSTEP"])
+async def test_manual_it_step_task_is_refused_without_card(sqlite_db, project):
+    with pytest.raises(HTTPException) as refused:
+        await studio_tasks.create_office_task(studio_tasks.NewTask(
+            title="Отчёт", goal="Собрать", project=project, client_id="d" * 32))
+    assert refused.value.status_code == 409 and "только в Jira" in refused.value.detail
+    async with sqlite_db() as db:
+        assert not (await db.scalars(select(Task))).all()
+    assert not await st.find(repo.RECEIPT, "studio-" + "d" * 32)
 
 
 async def test_manual_task_allows_work_mentions(sqlite_db):

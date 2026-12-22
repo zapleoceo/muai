@@ -11,6 +11,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office import pm_models
 from vera_shared.room.claim_gate import answered_questions, check_new_lease
+from vera_shared.room.jira_only import JiraOnly, is_jira_only, require_not_jira_only
 from vera_shared.room.lease_instances import resolve_instance
 from vera_shared.room.office_report import owner_result_text
 from vera_shared.room.owner_block import OwnerBlock, owner_block
@@ -48,6 +49,7 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
             # время — после блокировки строки: ожидание лока могло длиться дольше аренды
             now = utc_naive_now()
             if row is None:
+                require_not_jira_only(task_id=task_id)
                 row = RoomTaskRow(room=room, task_id=task_id, title=title, created_by=agent,
                                   status="open", fencing_token=0, paths=paths or [])
                 s.add(row)
@@ -69,7 +71,8 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
                 raise TaskBusy(refusal.message)
             new_binding = (not own_live or row.holder_instance != (identity.instance_id if identity else None)
                            or session and session != row.holder_session)
-            if new_binding and (reason := await pm_models.refusal(s, row, now, agent, session, identity)):
+            if new_binding and (reason := await pm_models.refusal(
+                    s, row, now, agent, session, identity, explicit=True)):
                 raise TaskBusy(reason)
             answered = await answered_questions(s, row)
             prev_instance = row.holder_instance
@@ -143,6 +146,9 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
         if (clean_project is not None and pm_models.private_project(row.project)
                 and not pm_models.private_project(clean_project) and current_source_kind() != HUMAN):
             raise TaskBusy("only the owner can move a personal or family card to another project")
+        if (clean_project is not None and is_jira_only(project=clean_project)
+                and not is_jira_only(project=row.project)):
+            raise JiraOnly()  # перенос в IT STEP; старая карточка IT STEP живёт как раньше
         now = utc_naive_now()
         prev_status = row.status
         # The first request must stay known: the choice of a device does not follow notes of the holder.

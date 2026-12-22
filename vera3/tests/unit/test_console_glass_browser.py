@@ -48,7 +48,7 @@ async def test_glass_window_theme_and_readability(served, chromium, width, sqlit
         await shared.view(page, "summary").get_by_role("heading", name="Тебя ждёт 1 вопрос").wait_for()
         toggle = page.get_by_role("button", name="Тёмная тема")
         dark = await page.evaluate(_PROBE)
-        assert dark["scheme"] == "dark" and dark["theme"] == "#08090c"
+        assert dark["scheme"] == "dark" and dark["theme"] == "#001a44"
         assert not dark["overflow"] and "blur" in dark["dock"]
         assert dark["motion"] == "0s"
         assert dark["min"] >= 4.5 and dark["focus"] >= 3, dark
@@ -63,7 +63,7 @@ async def test_glass_window_theme_and_readability(served, chromium, width, sqlit
         await page.reload()
         await shared.view(page, "tasks").locator(".kcard").first.wait_for()
         light = await page.evaluate(_PROBE)
-        assert light["scheme"] == "light" and light["theme"] == "#e4e8f0"
+        assert light["scheme"] == "light" and light["theme"] == "#001a44"
         assert light["min"] >= 4.5 and light["focus"] >= 3, light
         assert await toggle.get_attribute("aria-pressed") == "false"
         await shared.shot(page, f"light-{width}")

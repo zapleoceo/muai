@@ -216,7 +216,8 @@ _STEPS = {
 async def _request_review(db: AsyncSession, row: Task, now: datetime, external: bool,
                           prior: dict[str, Any]) -> bool:
     """Ask for a decision review without granting authority or changing the lease."""
-    target, live = await coordinator.choose(db, now, _MANAGER)
+    pick = await coordinator.choose(db, now, _MANAGER)
+    target, live = pick.name, pick.live
     checked, (_, changed) = prior.get("checked"), prior.get("change", (None, None))
     if checked and not live and not (changed and changed > checked):
         # The first request still waits in Room and the owner sees the question itself.
@@ -241,7 +242,7 @@ async def _request_review(db: AsyncSession, row: Task, now: datetime, external: 
                                text=body, data={"action": "owner_question_review", "checked_at": now.isoformat(),
                                                 "open": opened, "answered": answered, "dispatcher": target})
     await add_message(db, room=row.room, task_id=row.task_id, message_id=f"pm-owner-review-{event.id}",
-                      from_agent="watchdog", to_agent=coordinator.RECIPIENT, body=body, status="request")
+                      from_agent="watchdog", to_agent=pick.recipient, body=body, status="request")
     return True
 
 
@@ -305,9 +306,10 @@ async def _signal(room: str, key: str, now: datetime) -> bool:
                       and not row.waiting_until and not row.waiting_decision_owner and not row.waiting_reason
                       and not row.pending_handoff_to and not prior.get("stage_at") and await _deps_done(db, row)
                       and not await pm_models.owner_assigned(db, row))
-        target, live = await coordinator.choose(db, now, _MANAGER if pickup or attempt == 1 else DISPATCHER)
+        pick = await coordinator.choose(db, now, _MANAGER if pickup or attempt == 1 else DISPATCHER)
+        target, live = pick.name, pick.live
         if not row.responsible and not external and not recovered and label.state != "answered":
-            row.responsible = target
+            row.responsible = pick.owner
         parked = reviewer = None
         private = (row.status == "blocked" and stage == "blocked" and not external
                    and pm_models.private_project(row.project))
@@ -332,7 +334,7 @@ async def _signal(room: str, key: str, now: datetime) -> bool:
                 action = f"{recovered}. Карточка открыта. Проверь подбор или согласуй передачу."
             elif stage in _STEPS:
                 action = _STEPS[stage] + " Сохрани исходную карточку и действующую аренду."
-        recipient, message_status = coordinator.RECIPIENT, "blocked"
+        recipient, message_status = pick.recipient, "blocked"
         addressed = None
         if reviewer:
             target, recipient, _ = reviewer

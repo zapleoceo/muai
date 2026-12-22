@@ -97,6 +97,13 @@ GitHub. Копия письма с тем же ключом даёт `duplicate`
 карточку ведёт обычная очередь Офиса: сейчас тень диспетчера, реестр — когда включат.
 Следующее падение того же PR найдёт её по ссылке на PR.
 
+Если проект или `task_id` новой карточки относится к IT STEP (`vera_shared.room.jira_only.is_jira_only`),
+`open_card` возвращает `None` и карточку не заводит: задачи IT STEP ведутся только в Jira.
+Проход записывает `decision = ignored`, `reason = jira_only` (`ci_service.JIRA_ONLY_REASON`),
+без события и побудки, и двигает курсор — письмо обработано без ошибки. Сухой прогон в этом
+случае тоже пишет `ignored`/`jira_only`, а не `would_open_card`. Существующие карточки
+будятся как раньше. Тесты: `tests/unit/test_office_mail_ci_jira_only.py`.
+
 Исходящих писем и автоответов нет. Карточки не захватываются, поля чужих карточек не меняются.
 
 ## Таблицы и видимость (миграция 086)
@@ -124,7 +131,7 @@ GitHub. Копия письма с тем же ключом даёт `duplicate`
   `project_of`, `task_id_for`, `summary`, `card_title`, `card_refs`.
 - `repository.py` — `cursor`, `lock_cursor`, `set_cursor`, `newest_event_id`, `Mail`, `events_after`, `mail_text`, `seen`,
   `add_item`, `live_cards`, `lock_card`, `mark_failure`, `open_card`.
-- `ci_service.py` — `Verified`, `mode`, `run_once`.
+- `ci_service.py` — `Verified`, `mode`, `run_once`, `JIRA_ONLY_REASON`.
 - `dashboard/watchdog_loop.py` — `mail_intake_pass`: сбой приёма логируется и не трогает
   сторожа.
 

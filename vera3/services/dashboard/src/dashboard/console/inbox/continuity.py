@@ -9,6 +9,8 @@ from sqlalchemy.orm import aliased
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow as Event
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.inbox import policy
+from vera_shared.inbox.answer_intent import NO_TASK_REASON, is_no_task_answer
 from vera_shared.inbox.clarification import KIND, is_answered
 from vera_shared.office.intake_common import office_room
 from vera_shared.timeutil import utc_naive_now
@@ -132,4 +134,58 @@ async def restore_pending(after: int = 0) -> int:
                     log.info("Restored an unscheduled inbox decision")
             except Exception as exc:
                 log.warning("Pending decision deferred: %s", type(exc).__name__)
+    return ids[-1] if len(ids) == PAGE else 0
+
+
+async def _close(ident: int) -> bool:
+    key = str(ident)
+    async with st.atomic(), st._use() as db:
+        cfg = await st.find("inbox", "config") or {}
+        if (not cfg.get("enabled") or cfg.get("fast_paused")
+                or (cfg.get("until") or "") > st.clock() or ident in (cfg.get("ids") or [])):
+            return False
+        # Same lock order as _restore and the answer writer. Never overwrite a new attempt.
+        job = await st.find(jobs.INPUT, key) or {}
+        if job.get("due") or job.get("fence") or job.get("revisit"):
+            return False
+        event = await db.get(Event, ident, with_for_update=True)
+        if not event or event.source not in CHANNELS or event.triage_status == "hidden":
+            return False
+        question = await st.find(KIND, key) or {}
+        receipt = await st.find(repo.RECEIPT, key) or {}
+        if (not receipt.get("answer_unresolved") or not is_answered(question, ident)
+                or not is_no_task_answer(question["answer"])
+                or receipt.get("reaction") == "payment_notice"
+                or await recovery.guarded(db, ident, receipt)):
+            return False
+        project = await policy.record_answer(db, ident, None, question["answer"], "")
+        await st.put(repo.RECEIPT, key, recovery.closed(
+            receipt, NO_TASK_REASON, **({"project": project} if project else {})))
+        return True
+
+
+async def close_clear_answers(after: int = 0) -> int:
+    """One-off repair: an exhausted answer that plainly says "no task" closes without the model.
+
+    Pages of PAGE answered rows with answer_unresolved. Unclear answers stay as they are,
+    the returned cursor moves past them so they cannot starve later rows."""
+    receipt, question = aliased(Item), aliased(Item)
+    key = cast(Event.id, String)
+    answered = ((question.body["room"].as_string() == office_room())
+                & (question.body["status"].as_string() == "answered")
+                & (question.body["answer"].as_string() != ""))
+    async with get_session() as db:
+        ids = list(await db.scalars(
+            select(Event.id).join(receipt, (receipt.kind == repo.RECEIPT) & (receipt.id == key))
+            .join(question, (question.kind == KIND) & (question.id == key))
+            .where(Event.id > after, Event.source.in_(CHANNELS), Event.triage_status != "hidden",
+                   receipt.body["answer_unresolved"].as_boolean().is_(True),
+                   receipt.body["task_id"].as_string().is_(None), answered)
+            .order_by(Event.id).limit(PAGE)))
+    for ident in ids:
+        try:
+            if await _close(ident):
+                log.info("Closed an answered inbox input without a task")
+        except Exception as exc:
+            log.warning("Answered input left unresolved: %s", type(exc).__name__)
     return ids[-1] if len(ids) == PAGE else 0

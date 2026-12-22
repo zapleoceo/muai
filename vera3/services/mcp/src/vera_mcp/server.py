@@ -47,6 +47,7 @@ from vera_mcp.read_tools import READ_TOOLS
 from vera_mcp.request_log import RequestLogMiddleware
 from vera_mcp.room_admission import require_executor
 from vera_mcp.room_attest_tools import ATTEST_TOOLS
+from vera_mcp.room_event_tools import EVENT_TOOLS
 from vera_mcp.room_handoff_tools import HANDOFF_TOOLS
 from vera_mcp.room_inbox_wait import WAIT_TOOLS
 from vera_mcp.room_instance_tools import INSTANCE_TOOLS
@@ -139,9 +140,10 @@ def build_room_mcp(oauth: RoomOAuthProvider | None = None) -> MCPServer:
                    if oauth else {})
     mcp = _server("vera-room", ROOM_INSTRUCTIONS, **auth_kwargs)
     for tool in (*ROOM_TOOLS, *QA_ROOM_TOOLS, *WAIT_TOOLS, *QUESTION_TOOLS, *HANDOFF_TOOLS, *ATTEST_TOOLS,
-                 *INTAKE_TOOLS, *INSTANCE_TOOLS, *GUARD_TOOLS):
+                 *INTAKE_TOOLS, *INSTANCE_TOOLS, *GUARD_TOOLS, *EVENT_TOOLS):
         protected = (tool.__name__.startswith("room_task") and tool.__name__ != "room_task_intake") or (
-            tool.__name__ in {"room_inbox", "room_inbox_wait", "room_post", "room_history", "room_message_get"})
+            tool.__name__ in {"room_inbox", "room_inbox_wait", "room_post", "room_history", "room_message_get",
+                               "room_inbox_event"})
         mcp.tool()(room_refusals(require_executor(tool) if protected else tool))
     mcp.tool()(room_refusals(require_executor(room_closure_notice)))
     mcp.tool()(room_family_add)
