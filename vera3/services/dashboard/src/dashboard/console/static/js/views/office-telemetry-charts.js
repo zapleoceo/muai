@@ -82,7 +82,7 @@ export function volumeChart(data, type) {
   }
   line.push(svg("circle", {cx:x(end),cy:sy(current.total),r:5,class:"od-current-point"},
     title(timeLabel(current.at)+" · сейчас "+current.total)));
-  const label = type === "inbox" ? "Поступившие входящие по каналу" : "Создание и завершение задач";
+  const label = type === "inbox" ? "Поступления по каналу, включая связанные с задачами" : "Создание и завершение задач";
   const chart = svg("svg", {viewBox:"0 0 888 252", role:"img","aria-label":label+" и фактические замеры очереди",
     class:"od-volume-svg"}, ...axis(x,start,end,flowMax,sizeMax), ...plotted, ...line);
   const legend = box("od-legend", ...volumes.map(([, [label, token]]) =>

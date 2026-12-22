@@ -165,7 +165,7 @@ def _inbox_state(row: Any, questions: dict[str, str]) -> str | None:
 
 async def _paused(
     db: AsyncSession, room: str, now: datetime, active: set[str]
-) -> set[str]:
+) -> tuple[set[str], set[str]]:
     events = (
         await db.execute(
             select(
@@ -195,21 +195,38 @@ async def _paused(
             snoozed.add(task_id)
         else:
             snoozed.discard(task_id)
-    return {task_id for task_id, enabled in flags.items() if enabled} | snoozed
+    return {task_id for task_id, enabled in flags.items() if enabled}, snoozed
 
 
-def _task_state(row: Any, now: datetime, questions: set[str], paused: bool) -> str:
+def _task_state(
+    row: Any, now: datetime, questions: set[str], paused: bool, snoozed: bool
+) -> str:
     if "open" in questions or row.waiting_decision_owner or row.recovery_hold:
         return "owner"
     if "answered" in questions:
         return "answered"
     if row.status == "blocked":
         return "blocked"
-    if paused or row.priority == 3 or (row.waiting_until and row.waiting_until > now):
+    if paused:
         return "paused"
+    if snoozed or (row.waiting_until and row.waiting_until > now):
+        return "deferred"
     if row.holder and row.until and row.until > now:
         return "working"
     return "waiting"
+
+
+async def _task_origins(db: AsyncSession, room: str) -> set[str]:
+    """Recovery also recognizes both the generated identifier and an explicit event ref."""
+    rows = await db.execute(select(Task.task_id, Task.refs).where(Task.room == room))
+    origins = set()
+    for task_id, refs in rows:
+        if task_id.startswith("vera-inbox-"):
+            origins.add(task_id.removeprefix("vera-inbox-"))
+        for ref in refs or []:
+            if isinstance(ref, dict) and ref.get("kind") == "event" and ref.get("ref") is not None:
+                origins.add(str(ref["ref"]))
+    return origins
 
 
 async def _current(
@@ -218,7 +235,8 @@ async def _current(
     active = [task for task in tasks if task.status not in _FINAL]
     active_ids = {task.task_id for task in active}
     task_questions, room_groups = await _questions(db, room, active_ids)
-    paused = await _paused(db, room, now, active_ids)
+    paused, snoozed = await _paused(db, room, now, active_ids)
+    origins = await _task_origins(db, room)
     inbox_questions, inbox_groups = await _clarifications(db, room)
     inbox_rows = (
         await db.execute(
@@ -228,6 +246,7 @@ async def _current(
                 Inbox.status,
                 Inbox.reaction,
                 Inbox.decision,
+                Inbox.task_id,
             ).where(
                 or_(
                     Inbox.status.in_(("new", "deciding")),
@@ -239,11 +258,19 @@ async def _current(
             )
         )
     ).all()
+    # The receipt remains in the flow, but a linked task owns the obligation.
+    # The mirror's unique (source_kind, source_ref) is the stable receipt key.
     inbox = Counter(
-        state for row in inbox_rows if (state := _inbox_state(row, inbox_questions))
+        state
+        for row in inbox_rows
+        if not row.task_id
+        and not (row.source_kind == "event" and row.source_ref in origins)
+        and (state := _inbox_state(row, inbox_questions))
     )
     task_states = Counter(
-        _task_state(t, now, task_questions.get(t.task_id, set()), t.task_id in paused)
+        _task_state(
+            t, now, task_questions.get(t.task_id, set()), t.task_id in paused, t.task_id in snoozed
+        )
         for t in active
     )
     priority = Counter(
@@ -320,7 +347,7 @@ async def _flow(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bool]:
     incoming = (
         await db.execute(
-            select(Inbox.received_at, Inbox.source, Inbox.source_kind)
+            select(Inbox.received_at, Inbox.source, Inbox.source_kind, Inbox.source_ref)
             .where(Inbox.received_at.between(start, now))
             .order_by(Inbox.received_at.desc(), Inbox.id.desc())
             .limit(_MAX_FLOW + 1)
@@ -339,9 +366,12 @@ async def _flow(
             .limit(_MAX_FLOW + 1)
         )
     ).all()
+    # An intake receipt is not a second queued obligation. Every stable
+    # source may contribute one arrival, even when it later becomes a task.
+    by_origin = {(kind, ref): (at, source) for at, source, kind, ref in incoming[:_MAX_FLOW]}
     detected = [
         (at, INBOX_SOURCE.get((source or kind).lower(), "other"))
-        for at, source, kind in incoming[:_MAX_FLOW]
+        for (kind, _ref), (at, source) in by_origin.items()
     ]
     task_events = [
         (t.created_at, "created")

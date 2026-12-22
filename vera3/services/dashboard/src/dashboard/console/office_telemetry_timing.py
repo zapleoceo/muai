@@ -118,7 +118,7 @@ def lease_spans(
             held.pop(event.task_id)
             end = (
                 event.at
-                if event.kind in {"done", "released"}
+                if event.kind in {"done", "released", "cancelled"}
                 else _expiry(event, current, now)
             )
             finish(old, end, event.kind)

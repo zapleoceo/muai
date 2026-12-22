@@ -63,8 +63,22 @@ async def seed_telemetry(monkeypatch) -> None:
         created_at=NOW - timedelta(hours=8),
         updated_at=NOW - timedelta(hours=1),
         fencing_token=1,
+        refs=[{"kind": "event", "ref": "event-5"}],
         lease_holder="codex",
         lease_until=NOW - timedelta(hours=2),
+    )
+    cancelled = Task(
+        room="main", task_id="cancelled-id", created_by="vera", status="cancelled",
+        created_at=NOW - timedelta(hours=8), updated_at=NOW - timedelta(hours=3), fencing_token=2,
+    )
+    regular_priority_three = Task(
+        room="main", task_id="priority-three", created_by="vera", status="open", priority=3,
+        created_at=NOW - timedelta(hours=3), updated_at=NOW,
+    )
+    deferred = Task(
+        room="main", task_id="deferred", created_by="vera", status="open", priority=2,
+        created_at=NOW - timedelta(hours=3), updated_at=NOW,
+        waiting_until=NOW + timedelta(hours=3),
     )
     foreign = Task(
         room="main",
@@ -76,7 +90,7 @@ async def seed_telemetry(monkeypatch) -> None:
         updated_at=NOW,
     )
     async with get_session() as db:
-        db.add_all([td, ta, tx, te, foreign])
+        db.add_all([td, ta, tx, te, cancelled, regular_priority_three, deferred, foreign])
         await db.flush()
         db.add_all(
             [
@@ -101,6 +115,14 @@ async def seed_telemetry(monkeypatch) -> None:
                     source_ref="event-3",
                     source="gmail",
                     status="decided",
+                    received_at=NOW - timedelta(hours=1),
+                ),
+                Inbox(
+                    source_kind="event", source_ref="event-5", source="telegram", status="new",
+                    received_at=NOW - timedelta(hours=1), decision="pending",
+                ),
+                Inbox(
+                    source_kind="event", source_ref="event-6", source="telegram", status="new",
                     received_at=NOW - timedelta(hours=1),
                 ),
                 Question(
@@ -129,6 +151,8 @@ async def seed_telemetry(monkeypatch) -> None:
             ("done-id", "offer_accepted", -6, "claude", 1),
             ("done-id", "heartbeat", -4, "claude", 1),
             ("done-id", "done", -3, "claude", 1),
+            ("cancelled-id", "claimed", -7, "vera", 2),
+            ("cancelled-id", "cancelled", -3, "vera", 2),
             ("active-id", "claimed", -2, "dot", 1),
             ("active-id", "heartbeat", -1, "dot", 1),
             ("unknown-end", "claimed", -4, "codex", 1),
@@ -163,23 +187,26 @@ async def test_office_telemetry_only_observed_values(sqlite_db, monkeypatch):
         assert reply.status_code == 200
         assert reply.headers["cache-control"] == "no-store"
         data = reply.json()
-        assert data["current"]["tasks"]["total"] == 3
+        assert data["current"]["tasks"]["total"] == 5
         assert data["current"]["inbox"] == {
-            "total": 2,
-            "states": {"waiting": 1, "review": 1},
+            "total": 1,
+            "states": {"waiting": 1},
         }
         assert data["current"]["tasks"]["states"] == {
             "owner": 1,
             "answered": 1,
             "paused": 1,
+            "deferred": 1,
+            "waiting": 1,
         }
-        assert data["current"]["tasks"]["priorities"] == {"1": 1, "2": 2}
+        assert data["current"]["tasks"]["priorities"] == {"1": 1, "2": 3, "3": 1}
         assert sorted(data["current"]["questions"], key=lambda x: x["agent"]) == [
             {"agent": "Claude", "open": 0, "answered": 1},
             {"agent": "DOT", "open": 1, "answered": 0},
             {"agent": "Автор не зафиксирован", "open": 1, "answered": 0},
         ]
         assert [row["at"][11:16] for row in data["observations"]] == ["11:39", "11:54"]
+        assert {(row["inbox"], row["tasks"]) for row in data["observations"]} == {(1, 5)}
         assert (
             "raw-" not in reply.text
             and "STP-1234" not in reply.text
@@ -193,11 +220,14 @@ async def test_office_telemetry_only_observed_values(sqlite_db, monkeypatch):
             ("Claude", "06:00", "09:00", "done"),
             ("Codex", "07:00", "10:00", "lease_expired"),
             ("DOT", "10:00", "12:00", "observed"),
+            ("Вера", "05:00", "09:00", "cancelled"),
         ]
         assert data["leases"]["gaps"] == 1
-        assert sum(row["counts"].get("created", 0) for row in data["task_flow"]) == 4
+        assert sum(row["counts"].get("created", 0) for row in data["task_flow"]) == 7
         assert sum(row["counts"].get("done", 0) for row in data["task_flow"]) == 1
         assert sum(row["counts"].get("email", 0) for row in data["inbox_flow"]) == 2
+        assert sum(row["counts"].get("telegram", 0) for row in data["inbox_flow"]) == 3
+        assert sum(row["counts"].get("cancelled", 0) for row in data["task_flow"]) == 1
         assert (await owner.get(PATH, params={"period": "7d"})).status_code == 200
         assert (await owner.get(PATH, params={"period": "30d"})).status_code == 200
         assert (await owner.get(PATH, params={"period": "invalid"})).status_code == 422
