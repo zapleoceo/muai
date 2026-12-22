@@ -276,6 +276,10 @@ function developerInfo(person, now, open) {
   const report=p.reported_at && (p.stale ? "Устаревший отчёт · " : "Отчёт · ")+ago(p.reported_at,now);
   const brand={openai:"OpenAI",anthropic:"Anthropic",claude:"Claude",codex:"Codex",chatgpt:"ChatGPT"};
   const accountLine=[brand[account?.provider?.toLowerCase()] || account?.provider,account?.plan,account?.label].filter(Boolean).join(" · ");
+  const runtime = p.stale ? null : p.runtime_settings;
+  const clients = {"codex-desktop":"Codex Desktop", "codex-cli":"Codex CLI", "claude-code":"Claude Code",
+    "claude-desktop":"Claude Desktop", other:"Другой клиент"};
+  const local = {local:"Настраивается в клиенте", unavailable:"Недоступно в клиенте", unknown:"Не сообщено"};
   return h("div",{class:"ag-settings","data-active":"true","data-key":"passport:"+p.reference},
     h("section",{class:"ag-session am-developer","data-key":p.reference},
       h("h3", {}, "Настройки сессии"),
@@ -287,7 +291,14 @@ function developerInfo(person, now, open) {
         ["Регистрация", p.reference],
       ]),
       h("div", {class:"stack"},
-        h("small", {}, "Промпт и подключения внешней сессии задаются в среде запуска."),
+        h("h3", {}, "Возможности внешней сессии"),
+        runtime ? facts([
+          ["Источник", "Самоотчёт · " + (clients[runtime.client] || "Клиент не указан")],
+          ["Промпт", local[runtime.prompt] || local.unknown],
+          ["Инструменты", local[runtime.tools] || local.unknown],
+          ["Коннекторы", local[runtime.connectors] || local.unknown],
+        ]) : h("small", {}, p.stale ? "Нет свежего отчёта о промпте, инструментах и коннекторах." : "Сессия не сообщила о промпте, инструментах и коннекторах."),
+        h("small", {}, "Пульт показывает отчёт сессии. Редактирование настроек внешнего клиента здесь недоступно."),
         h("button", {class:"text",type:"button",onclick:()=>open("people")}, "Управление регистрациями")),
       h("h3",{},accountLine || "Аккаунт не подтверждён"),
       ...(account?.windows?.length ? account.windows.map(bar) : [h("small",{},"Нет данных о лимитах")]),

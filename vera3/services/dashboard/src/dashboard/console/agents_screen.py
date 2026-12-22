@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote
 
+from pydantic import ValidationError
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
@@ -24,6 +25,7 @@ from vera_shared.llm.queue_route import (
 )
 from vera_shared.office import pm_presence
 from vera_shared.office.intake_common import office_room
+from vera_shared.office.registry.passport import RuntimeSettings
 from vera_shared.room.qa_broker import QUEUE as OFFICE_QA_QUEUE
 from vera_shared.timeutil import utc_naive_now
 
@@ -67,7 +69,8 @@ def missing_passport(r: RegisteredExecutor) -> list[str]:
 
 
 def _session(r: RegisteredExecutor, work: Any, reported_at: datetime | None,
-             now: datetime, leases: list[RoomTaskRow] | None = None) -> AgentSession:
+             now: datetime, leases: list[RoomTaskRow] | None = None,
+             runtime_settings: RuntimeSettings | None = None) -> AgentSession:
     stale = reported_at is None or not 0 <= (now - reported_at).total_seconds() <= STALE_AFTER_S
     # устаревший самоотчёт: «в работе» из него не считаем, иначе сессия вечно «занята»
     cards, subagents = (0, 0) if stale else _count(work)
@@ -83,7 +86,7 @@ def _session(r: RegisteredExecutor, work: Any, reported_at: datetime | None,
         reference=r.reference, label=r.label, session_name=r.session_name, machine=r.machine, runtime=r.runtime,
         model=r.passport.declared_model or r.configured_model, effort=r.passport.model_effort,
         status=status, alive=alive, active_until=active_until, next_sync_at=r.next_sync_at,
-        reported_at=reported_at,
+        reported_at=reported_at, runtime_settings=None if stale else runtime_settings,
         stale=stale, cards_in_work=cards, current_task=task_brief(leases[0]) if leases else None,
         subagents=subagents, passport_complete=not missing,
         passport_missing=missing)
@@ -140,7 +143,8 @@ def _public_key(group: GroupId) -> str | None:
 
 def build_groups(rows: list[RegisteredExecutor], work: dict[str, Any],
                  reported: dict[str, datetime], now: datetime,
-                 leases: dict[str, list[RoomTaskRow]] | None = None) -> list[AccountGroup]:
+                 leases: dict[str, list[RoomTaskRow]] | None = None,
+                 settings: dict[str, RuntimeSettings] | None = None) -> list[AccountGroup]:
     grouped: dict[GroupId, list[RegisteredExecutor]] = {}
     heads: dict[GroupId, tuple[str | None, str | None]] = {}
     for r in rows:
@@ -149,7 +153,8 @@ def build_groups(rows: list[RegisteredExecutor], work: dict[str, Any],
         heads.setdefault(key, (label, provider))
     groups = []
     for key, members in grouped.items():
-        sessions = sorted((_session(r, work.get(r.reference), reported.get(r.reference), now, (leases or {}).get(r.reference))
+        sessions = sorted((_session(r, work.get(r.reference), reported.get(r.reference), now,
+                                    (leases or {}).get(r.reference), (settings or {}).get(r.reference))
                            for r in members), key=lambda x: (not x.alive, x.label))
         sources = {r.passport.limits_source for r in members if r.passport.limits_source}
         plans = sorted({r.passport.plan for r in members if r.passport.plan})
@@ -175,26 +180,32 @@ async def _registration_starts(s: AsyncSession) -> dict[str, datetime]:
     return starts
 
 
-async def _self_reports(s: AsyncSession) -> tuple[dict[str, Any], dict[str, datetime]]:
+async def _self_reports(s: AsyncSession) -> tuple[dict[str, Any], dict[str, datetime], dict[str, RuntimeSettings]]:
     """work и время последнего самоотчёта по ссылке экземпляра (хэш id и эпохи, как в реестре).
 
     Считаются только отчёты не раньше начала текущей регистрации. Нет надёжной привязки
     (события регистрации нет) или после неё отчёта не было — «нет данных»: ни время, ни work
     прежнего подключения не наследуются."""
     starts = await _registration_starts(s)
-    last: dict[str, datetime] = {}
-    for executor_id, at in (await s.execute(select(Report.executor_id, Report.at))).all():
-        if executor_id in starts and at >= starts[executor_id]:
-            last[executor_id] = max(at, last.get(executor_id, at))
+    latest = (select(Report.id).where(Report.executor_id == Reg.executor_id)
+              .order_by(Report.at.desc(), Report.id.desc()).limit(1).correlate(Reg).scalar_subquery())
+    query = (select(Reg.executor_id, Reg.epoch, Reg.work, Report.at, Report.body["runtime_settings"])
+             .join(Report, Report.id == latest))
     work: dict[str, Any] = {}
     reported: dict[str, datetime] = {}
-    for executor_id, epoch, raw in (await s.execute(select(Reg.executor_id, Reg.epoch, Reg.work))).all():
-        if executor_id not in last:
+    settings: dict[str, RuntimeSettings] = {}
+    for executor_id, epoch, raw, at, declaration in await s.execute(query):
+        if executor_id not in starts or at < starts[executor_id]:
             continue
         ref = registration_reference(executor_id, epoch)
         work[ref] = raw
-        reported[ref] = last[executor_id]
-    return work, reported
+        reported[ref] = at
+        if isinstance(declaration, dict) and declaration.get("epoch") == epoch:
+            try:
+                settings[ref] = RuntimeSettings.model_validate(declaration.get("declaration"))
+            except ValidationError:
+                continue
+    return work, reported, settings
 
 
 async def _live_tasks(s: AsyncSession, now: datetime) -> dict[str, list[RoomTaskRow]]:
@@ -258,11 +269,11 @@ async def agents_screen() -> AgentsScreen:
     now = utc_naive_now()
     async with get_session() as s:
         rows = await registrations(s, now)
-        work, reported = await _self_reports(s)
+        work, reported, settings = await _self_reports(s)
         leases = await _live_tasks(s, now)
         cards = await _unassigned(s, now)
         dispatcher = await _dispatcher(s, now)
-    groups = build_groups(rows, work, reported, now, leases)
+    groups = build_groups(rows, work, reported, now, leases, settings)
     sessions = [x for g in groups for x in g.sessions]
     counters = AgentCounters(
         total=len(sessions), alive=sum(x.alive for x in sessions),
