@@ -20,6 +20,7 @@ from vera_shared.office import pm_engine
 from vera_shared.room import owner_block, question_view, questions, tasks
 from vera_shared.room.answer_requeue import ANSWERED_PRIORITY, requeue_after_answer
 from vera_shared.room.task_attention import attention_map
+from vera_shared.room.task_fields import ASSIGNED
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help import hold
 
@@ -61,6 +62,16 @@ async def test_pm_returns_the_card_without_the_rights_of_the_owner(sqlite_db):
     async with get_session() as db:
         assert await db.scalar(select(owner_block.answer_requeued(RoomTaskRow.room, RoomTaskRow.task_id)))
         assert question_view.answered_instead(await question_view.list_questions(db, R, T)) == "PM"
+
+
+@pytest.mark.parametrize("by", ["pm", "claude-duet"])
+@pytest.mark.parametrize("fields,free", [
+    ({"project": "muai"}, True), ({"project": "vera"}, False),
+    ({"project": "muai", "responsible": "claude-1", "waiting_reason": ASSIGNED}, False)])
+async def test_a_muai_card_is_free_after_the_answer_unless_the_owner_assigned_it(sqlite_db, by, fields, free):
+    await _answer(await _ask(**fields), by)
+    row, = await _all(RoomTaskRow)
+    assert row.status == "open" and row.priority == 2 and row.auto_pickup == free
 
 
 async def test_the_owner_still_raises_the_card(sqlite_db):
