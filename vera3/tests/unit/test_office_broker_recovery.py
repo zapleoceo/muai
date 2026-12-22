@@ -110,6 +110,7 @@ async def _next_executor(db, broker):
 
 async def _offer_to_new(db, broker, *, taken: str | None = None):
     """taken — какой проект один остался свободным между офером и accept."""
+    from office_access_kit import prove_access
     from office_e4_synthetic import router
     from test_office_broker_executor import _executor
     from vera_shared.office.dispatch import live
@@ -118,6 +119,7 @@ async def _offer_to_new(db, broker, *, taken: str | None = None):
     await ex.register()
     await ex.tick()
     assert await live.offer_due(router(), "main", "t1") == 1
+    await prove_access(db)
     if taken is not None:
         broker.projects = frozenset({taken})
     await ex.tick()

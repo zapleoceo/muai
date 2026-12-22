@@ -11,6 +11,7 @@ from sqlalchemy import select
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from office_access_kit import prove_access  # noqa: E402
 from office_broker_fake import FakeBroker  # noqa: E402
 from office_e4_synthetic import (  # noqa: E402
     SyntheticAccess,
@@ -77,6 +78,7 @@ async def _offered(db, ex, task_id: str = "t1") -> str:
 
     await open_task(db, task_id)
     assert await live.offer_due(router(), "main", task_id) == 1
+    await prove_access(db)
     await ex.tick()
     return task_id
 
