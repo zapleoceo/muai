@@ -50,6 +50,7 @@ async def prepare(source: str, kind: str) -> None:
 def _payload(source: str, kind: str, row: st.Row) -> st.Row | None:
     body = {k: v.isoformat() if isinstance(v, datetime) else v for k, v in row.items() if k != "id"}
     if source == "vera":
+        body["event_id"] = row["id"]  # vera.event opens the full text
         sender, chat, title, channel, channel_kind = (
             str(body.pop(k) or "") for k in
             ("sender_username", "chat_username", "chat_title", "channel_name", "channel_kind"))

@@ -61,6 +61,20 @@ function brokerChain(queues, name) {
     [s.provider, s.model, s.tier === "free" ? "free" : s.tier === "paid" ? "paid" : ""].filter(Boolean).join(" · "));
 }
 
+// Модель ступени — это запрос. Ответившей считается только подтверждённая провайдером.
+// Имя с поставщиком и без него — одна модель; у двух полных имён сверяется и поставщик.
+function sameModel(asked, served) {
+  const a = asked.toLowerCase(), b = served.toLowerCase();
+  return a === b || a.endsWith("/" + b) || b.endsWith("/" + a);
+}
+function modelEvidence(d, time = "") {
+  if (!d.model_served) {
+    return d.model ? ["Запрошенная модель", `${d.model}${time} · провайдер не подтвердил модель ответа`] : null;
+  }
+  const asked = d.model && !sameModel(d.model, d.model_served) ? ` · запрошена ${d.model}` : "";
+  return ["Модель ответа", d.model_served + time + asked];
+}
+
 export function dispatcherCard(d, now, chain = null) {
   const state = d.alive === true ? "Связь подтверждена" : d.alive === false ? "Пульс не подтверждён" : "Пульса нет";
   const title = d.name || "Диспетчер";
@@ -72,7 +86,6 @@ export function dispatcherCard(d, now, chain = null) {
   if (!d.available) return h("div", { class: "ag-dispatcher ag-node", "data-key": "dispatcher" }, summary);
   const activity = d.pulse_source === "inbox_attempts" ? "последняя попытка" : "последняя проверка";
   const miss = Object.entries(d.misses).map(([k, n]) => `${k}: ${n}`).join(", ");
-  const model = d.model_served || d.model;
   const modelAt = d.model_served ? d.last_result_at : d.model_at;
   const time = modelAt ? ` · ${when(modelAt)}` : "";
   const evidence = facts([
@@ -81,8 +94,7 @@ export function dispatcherCard(d, now, chain = null) {
     ["Где запущен", d.host || "Не подтверждено"],
     ["Пульс", d.pulse_at ? `${activity} ${ago(d.pulse_at, now)}` : "Нет отметки"],
     ["Связь с Room", d.room_status === "ready" ? "Запись карточки подтверждена" : "Нет подтверждённой записи"],
-    [d.model_served ? "Модель ответа" : "Модель выбранной ступени",
-      model ? model + time : "Для последнего решения модель не подтверждена"],
+    modelEvidence(d, time) || ["Модель ответа", "Для последнего решения модель не подтверждена"],
     ["Последнее решение", d.last_result_at ? when(d.last_result_at) : "Нет отметки"],
     ["Очередь", d.queue_name ? `${d.queue_name} · ждут обработки ${d.queue}` : `Ждут обработки ${d.queue}`],
     ["Цепочка Брокера", chain?.length ? h("ol", {class:"ag-chain"}, ...chain.map(step => h("li", {}, step)))
@@ -324,7 +336,7 @@ function selectedPassport(actor, data, open, choose, actors, items) {
       presenceClock(person, true)));
   return h("div", {class:"am-passport"},
     facts([["Сервер", d.name || "Не подтверждён"], ["Режим", MODE[d.mode] || "Режим неизвестен"],
-      [d.model_served ? "Модель ответа" : "Модель выбранной ступени", d.model_served || d.model || "Не подтверждена"]]));
+      modelEvidence(d) || ["Модель ответа", "Не подтверждена"]]));
 }
 
 export function agentsView(root, ctx) {

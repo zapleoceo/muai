@@ -2,7 +2,8 @@
 from datetime import timedelta
 
 import pytest
-from dashboard.console.inbox import delivery
+from dashboard.console.inbox import delivery, pickup_backoff
+from office_pm_helpers import listening
 from sqlalchemy import select
 from test_office_workspace_revocation import accepted
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
@@ -15,6 +16,7 @@ from vera_shared.office.acl import OfficePrincipal
 from vera_shared.office.registry.access_workspaces_service import revoke_workspace
 from vera_shared.room import tasks
 from vera_shared.room.lease_instances import LeaseIdentity
+from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_queue import next_task
 from vera_shared.timeutil import utc_naive_now
@@ -105,6 +107,29 @@ async def test_missed_request_can_retry_after_fresh_poll(sqlite_db, monkeypatch)
         assert len(set(sent)) == 2
 
 
+async def test_device_requests_slow_down_for_a_silent_session(sqlite_db, monkeypatch):
+    key, ident, _, _, at = await _setup(sqlite_db, monkeypatch, "Acer")
+    ticket = Item(kind="inbox_delivery", id="slow", body={"at": at.isoformat()})
+    async with sqlite_db() as db:
+        task = await db.get(Task, ("main", key))
+
+        async def step(moment):
+            inst = await db.get(Instance, ident)
+            listening(inst, moment).last_seen_at = moment
+            await db.flush()
+            await delivery._advance(db, ticket, task, moment, server_dispatcher=True)
+            return ticket.body["state"]
+
+        assert await step(at) == "sent"
+        for pause in pickup_backoff.PAUSES[:2]:
+            at += delivery.ACK
+            assert await step(at) == "waiting_executor"
+            assert await step(at + pause - timedelta(seconds=1)) == "waiting_executor"
+            at += pause
+            assert await step(at) == "sent"
+        assert ticket.body[pickup_backoff.MISSES]["Local"]["count"] == 2
+
+
 @pytest.mark.parametrize("change", ["archive", "pause", "machine", "session", "revoke"])
 async def test_recheck_after_send(sqlite_db, monkeypatch, change):
     key, ident, handle, epoch, now = await _setup(sqlite_db, monkeypatch, "Acer")
@@ -189,9 +214,21 @@ async def test_recent_message_without_listener_cannot_route(sqlite_db, monkeypat
         assert not await db.scalar(select(Message).where(Message.to_agent.is_not(None)))
 
 
-async def test_unrelated_room_task_with_device_text_is_unchanged(sqlite_db, monkeypatch):
+async def test_unrelated_room_task_with_device_text_needs_a_known_session(sqlite_db, monkeypatch):
     monkeypatch.setenv("OFFICE_ROOM", "main")
     await tasks.open_task(room="main", task_id="plain", agent="vera", project="Vera",
                           title="На ноутбуке Acer", paths=None, priority=1, auto_pickup=True)
-    held = await tasks.claim(room="main", task_id="plain", agent="vera", lease_seconds=60)
+    with pytest.raises(TaskBusy, match="устройство"):
+        await tasks.claim(room="main", task_id="plain", agent="vera", lease_seconds=60)
+    held = await tasks.claim(room="main", task_id="plain", agent="dot", session="Acer_Vera", lease_seconds=60)
     assert held["status"] == "in_progress"
+
+
+async def test_voice_request_with_a_device_still_reaches_the_voice_dispatcher(sqlite_db, monkeypatch):
+    monkeypatch.setenv("OFFICE_ROOM", "main")
+    await tasks.open_task(room="main", task_id="help-vc-1", agent="vera", project="Vera",
+                          title="Проверь звук на Acer", paths=None, priority=1, auto_pickup=True)
+    held = await next_task(room="main", agent="vera", project="Vera", session=None, account=None, lease_seconds=60,
+                           created_by="vera", skip_origin=("office_dashboard", "vera-inbox-"),
+                           skip_office_intake=True)
+    assert held and held["task_id"] == "help-vc-1"

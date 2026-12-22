@@ -5,6 +5,7 @@ import pytest
 from console_kit import client, console_app
 from dashboard.console import live_repo, live_topics
 from dashboard.console.inbox import dispatch, live_feed
+from dashboard.console.inbox.served_model import confirmed_model
 from dashboard.console.studio_team import state as studio
 from test_inbox_dispatch import event
 from vera_shared.db.engine import get_session
@@ -63,6 +64,50 @@ async def test_deciding_item_with_model_attempt(sqlite_db):
     assert states(row) == {"received": "done", "triage": "done", "dispatch": "done", "decided": "pending"}
     assert "gpt-x" in row["steps"][2]["detail"]
     assert row["steps"][2]["ms"] == 2100
+
+
+@pytest.mark.parametrize(("served", "expected"), [
+    (None, "запрошена gemini/gemini-2.5-flash/gemini, провайдер не подтвердил модель ответа"),
+    ("gemini-3.5-flash-lite", "ответила gemini-3.5-flash-lite, запрошена gemini/gemini-2.5-flash/gemini"),
+    ("gemini-2.5-flash", "gemini/gemini-2.5-flash/gemini, шаг 1"),
+])
+async def test_dispatch_step_never_shows_requested_model_as_served(sqlite_db, served, expected):
+    receipt = {"dispatcher_model_served": served} if served else {}
+    item = await put(source_ref="30", status="decided", decision="noise", decided_at=utc_naive_now(),
+                     kv_receipt=receipt)
+    await inbox_attempts.add_attempt(item, queue="agent.office", step=1, provider="gemini",
+                                     model="gemini/gemini-2.5-flash", ms=900, outcome="ok")
+    detail = (await live_feed.feed())["items"][0]["steps"][2]["detail"]
+    assert detail.startswith(expected)
+
+
+async def _step_detail(ref: str, served: str, model: str | None, *, decided_ago: int = 0) -> str:
+    item = await put(source_ref=ref, status="decided", decision="noise",
+                     decided_at=utc_naive_now() - timedelta(seconds=decided_ago),
+                     kv_receipt={"dispatcher_model_served": served})
+    await inbox_attempts.add_attempt(item, queue="agent.office", step=1, provider="p", model=model,
+                                     ms=900, outcome="ok")
+    return (await live_feed.feed())["items"][0]["steps"][2]["detail"]
+
+
+async def test_known_answer_is_shown_even_when_the_request_is_unknown(sqlite_db):
+    assert (await _step_detail("31", "model-x", None)).startswith("ответила model-x,")
+
+
+async def test_same_short_name_of_two_vendors_is_a_mismatch(sqlite_db):
+    detail = await _step_detail("32", "vendor-b/generic", "vendor-a/generic")
+    assert detail.startswith("ответила vendor-b/generic, запрошена vendor-a/generic")
+
+
+async def test_reread_attempt_does_not_borrow_the_old_receipts_model(sqlite_db):
+    detail = await _step_detail("33", "model-old", "model-new", decided_ago=3)
+    assert "model-old" not in detail and "не подтвердил" in detail
+
+
+def test_served_model_needs_both_dates():
+    now = utc_naive_now()
+    assert confirmed_model("m", now, now) == "m"
+    assert confirmed_model("m", now, None) is None and confirmed_model("m", None, now) is None
 
 
 async def test_failed_attempt_on_deciding_item_stays_active(sqlite_db):

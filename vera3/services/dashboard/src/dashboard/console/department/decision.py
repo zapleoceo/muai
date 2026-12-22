@@ -77,6 +77,8 @@ async def submit(row: st.Row) -> int:
                "tools": tools, "history": row["actions"]}
     if thread := memory_key(row):
         context["conversation"] = (await st.find("dep_memory", thread) or {}).get("answer")
+    if problem := row.get("correction"):
+        context["correction"] = f"Прошлый ответ не принят: {problem}. Действия из него не выполнялись, ответь заново."
     agent = {**agent, "persona": (agent["persona"] or "") + "\n" + _PROTOCOL}
     prompt = row["prompt"] + "\n" + json.dumps(context, ensure_ascii=False, default=str)
     ticket = str(uuid5(NAMESPACE_URL, f"department:{row['id']}:{len(row['jobs'])}"))
@@ -87,12 +89,11 @@ async def submit(row: st.Row) -> int:
 
 def validate_actions(reply: Decision, grants: st.Row, row: st.Row) -> list[st.Row]:
     actions = []
-    writes = {t["id"] for f in factories.catalog() for t in f["tools"] if t["write"]}
     for action in reply.actions:
         if action.tool not in grants["tools"]:
             raise HTTPException(403, "Инструмент не назначен этому агенту")
         args = factories.validate(action.tool, action.args, document_ids=grants["documents"])
-        if action.tool in writes and any(a["tool"] == action.tool and a["args"] == args
+        if factories.is_write(action.tool) and any(a["tool"] == action.tool and a["args"] == args
                                         for a in [*row["actions"], *actions]):
             raise HTTPException(409, "Агент повторил ту же операцию. Повтор не отправлен")
         actions.append({"tool": action.tool, "args": args})
