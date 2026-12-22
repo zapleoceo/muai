@@ -191,3 +191,29 @@ async def test_night_pause_and_switch_keep_silent(sqlite_db):
         (await db.get(AppControlRow, OFFICE_WAITING_SIGNAL)).value = "1"
     assert await signal.send_waiting(send, NOW + 3 * HOUR)
     assert "Офиса: 1" in send.await_args.args[1]
+
+
+async def test_self_pickup_card_is_announced_once_after_fifteen_minutes(sqlite_db):
+    await _add(sqlite_db, _card("new", hours=0.2, project="muai"), _card("old", hours=0.3, project="muai"),
+               _card("named", hours=0.3, project="muai", auto_pickup=False, responsible="Acer_Panel"),
+               _card("other", hours=3))
+    send = AsyncMock(return_value=11)
+    assert await signal.send_waiting(send, NOW)
+    assert set((await _state(sqlite_db))["cards"]) == {"old", "named"}
+    # The next free card does not wait for the two hours between general messages.
+    assert await signal.send_waiting(send, NOW + timedelta(minutes=10))
+    assert set((await _state(sqlite_db))["cards"]) == {"old", "named", "new"}
+    assert not await signal.send_waiting(send, NOW + timedelta(minutes=30))
+    assert send.await_count == 2
+
+
+async def test_brief_returns_of_a_server_executor_are_not_announced_again(sqlite_db):
+    await _add(sqlite_db, _card("c", project="muai", fencing_token=2),
+               RoomTaskEventRow(room="main", task_id="c", kind="claimed", at=NOW - 2 * HOUR,
+                                fencing_token=2, data={}))
+    async with sqlite_db() as db:
+        assert (await waiting_cards(db, "main", NOW, told={"c": 1}))[0]
+        db.add(RoomTaskEventRow(room="main", task_id="c", kind="watchdog_action", at=NOW - 2 * HOUR,
+                                fencing_token=2, data={"action": "broker_returned", "code": "busy"}))
+        await db.flush()
+        assert not (await waiting_cards(db, "main", NOW, told={"c": 1}))[0]

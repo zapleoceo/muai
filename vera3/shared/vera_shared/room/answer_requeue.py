@@ -2,7 +2,7 @@
 
 Зовётся из `questions.answer` в той же транзакции, под блокировкой строки задачи.
 Новых карточек не создаёт; паузу, отсрочку и чужое ожидание владельца не снимает.
-Ответ PM или агента только возвращает карточку в очередь: приоритет, автоподбор и ожидание владельца меняет лишь владелец.
+Ответ PM или агента возвращает карточку в очередь, но приоритет и ожидание владельца меняет лишь владелец.
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from vera_shared.db.models_room import (
     RoomTaskRow,
 )
 from vera_shared.office import pm_engine, pm_models
-from vera_shared.office.routing.project_key import project_key_or_none
+from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.room.owner_block import (
     ANSWER_REQUEUE,
     BY_OWNER,
@@ -34,7 +34,6 @@ from vera_shared.room.task_lease import _unconfirmed_voice
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
-SELF_PICKUP_PROJECT = "muai"
 ANSWERED_PRIORITY = 1
 PAUSE_PRIORITY = 3
 ACTOR = "office_dashboard"
@@ -102,8 +101,8 @@ async def requeue_after_answer(s: AsyncSession, row: RoomTaskRow, qid: int) -> b
     prior = row.status
     row.status, row.owner, row.updated_at = "open", None, now
     row.lease_holder, row.lease_until, row.pending_handoff_to = None, None, None
-    # в muai карточки никто не раздаёт: без автоподбора после ответа PM её не возьмут
-    if not instead or project_key_or_none(row.project) == SELF_PICKUP_PROJECT:
+    # при самоподборе карточки никто не раздаёт: без автоподбора после ответа PM её не возьмут
+    if not instead or is_self_pickup(row.project):
         row.auto_pickup = row.auto_pickup or not await pm_models.owner_assigned(s, row)
     await record_event(s, room=row.room, task_id=row.task_id, kind="unblocked", agent=ACTOR,
                        fencing_token=row.fencing_token,
@@ -111,3 +110,11 @@ async def requeue_after_answer(s: AsyncSession, row: RoomTaskRow, qid: int) -> b
                        data={"requeue": PM_REQUEUE if instead else ANSWER_REQUEUE, "qid": qid, "was": prior},
                        source_kind=SERVICE)
     return True
+
+
+async def requeue_answered(s: AsyncSession, row: RoomTaskRow) -> bool:
+    """Аренда кончилась уже после ответа владельца: карточка уходит в очередь вместе с ответом."""
+    q = RoomTaskQuestionRow
+    qid = await s.scalar(select(func.max(q.qid)).where(
+        q.room == row.room, q.task_id == row.task_id, q.status == "answered"))
+    return qid is not None and await requeue_after_answer(s, row, qid)

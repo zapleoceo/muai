@@ -1,0 +1,125 @@
+"""Самоподбор серверного исполнителя: та же очередь, что у room_task_next, без офера.
+
+Свободный исполнитель сам берёт следующую подходящую карточку проектов OFFICE_SELF_PICKUP. Под
+блокировкой строки действуют те же проверки, что и в office_accept: допуск и доказанный доступ к
+проекту, готовность, ёмкость, устройство, личный контур. Вторая сессия ту же строку не получит.
+Карточку с незакрытым прогоном берёт тот, кто его ставил: прогон доводится, а не ставится заново."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from sqlalchemy import or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.office import pm_models
+from vera_shared.office.dispatch import offers_repo
+from vera_shared.office.dispatch.accept import ACCEPT_LEASE_S, _check_eligible
+from vera_shared.office.executors.broker_marks import has_live_mark, unresolved
+from vera_shared.office.executors.broker_repo import OfferedTask, Submission, open_submission
+from vera_shared.office.executors.broker_returns import pickup_returns
+from vera_shared.office.executors.broker_run_state import LeaseHolder
+from vera_shared.office.ports.executor import NotAllowed
+from vera_shared.office.registry import registry_repo
+from vera_shared.office.registry.directory import ProjectAccess
+from vera_shared.office.routing import policy_repo
+from vera_shared.office.routing.policy_lock import hold_policy
+from vera_shared.office.routing.project_key import project_key_or_none
+from vera_shared.office.self_pickup import in_self_pickup, is_self_pickup, self_pickup_projects
+from vera_shared.room.lease_instances import LeaseIdentity, resolve_instance
+from vera_shared.room.review_guard import review_condition
+from vera_shared.room.task_events import record_event
+from vera_shared.room.task_lease import apply_claim
+from vera_shared.timeutil import utc_naive_now
+
+PRIVATE = frozenset({"personal", "family"})
+
+
+@dataclass(frozen=True)
+class PickedTask:
+    task: OfferedTask
+    fencing: int
+    prior: Submission | None
+
+
+async def _granted(s: AsyncSession, room: str, principal: str) -> frozenset[str]:
+    """Проекты без допуска отсекаются до карточек: broker-codex в чужую очередь не смотрит."""
+    found = set()
+    for key in self_pickup_projects() - PRIVATE:
+        grant = await policy_repo.current_grant(s, room, key)
+        if principal in policy_repo.principals_of(grant):
+            found.add(key)
+    return frozenset(found)
+
+
+async def _candidates(s: AsyncSession, room: str, granted: frozenset[str],
+                      free: frozenset[str]) -> list[str]:
+    task, now = RoomTaskRow, utc_naive_now()
+    rows = await s.execute(select(task.task_id, task.project, has_live_mark()).where(
+        task.room == room, task.status == "open", task.auto_pickup.is_(True),
+        in_self_pickup(task.project), ~review_condition(), task.recovery_hold.is_(False),
+        task.pending_handoff_to.is_(None),
+        or_(task.lease_until.is_(None), task.lease_until <= now),
+        or_(task.waiting_until.is_(None), task.waiting_until <= now),
+    ).order_by(task.priority, task.created_at, task.task_id))
+    # каталог проекта может быть занят прежним прогоном самой карточки: её это не останавливает
+    return [key for key, project, open_run in rows
+            if (name := project_key_or_none(project)) in granted and (open_run or name in free)]
+
+
+async def _suits(s: AsyncSession, task: RoomTaskRow, who: LeaseHolder, ident: LeaseIdentity,
+                 free: frozenset[str], access: ProjectAccess) -> bool:
+    await hold_policy(s, exclusive=False)
+    executor = await registry_repo.executor_for_update(s, ident.instance_id)
+    now = utc_naive_now()  # после блокировок: ожидание лока могло быть долгим
+    if (executor is None or not is_self_pickup(task.project)
+            or not await offers_repo.can_receive_offer(s, task, now, who.principal)
+            or await pm_models.owner_assigned(s, task)):
+        return False
+    if await unresolved(s, task.room, task.task_id):
+        if not await offers_repo.submitter_first(s, task.room, task.task_id, (ident.instance_id,)):
+            return False
+    elif (project_key_or_none(task.project) not in free
+          or (await pickup_returns(s, task.room, task.task_id)).refuses(who.principal, now)):
+        return False
+    try:
+        await _check_eligible(s, task, executor, who.principal, ident, now, access)
+    except NotAllowed:
+        return False
+    return not await pm_models.refusal(s, task, now, who.principal, None, ident)
+
+
+async def _take(room: str, task_id: str, who: LeaseHolder, free: frozenset[str],
+                access: ProjectAccess) -> PickedTask | None:
+    async with get_session() as s:
+        ident = await resolve_instance(s, who.principal, who.instance)
+        task = await s.scalar(select(RoomTaskRow).where(
+            RoomTaskRow.room == room, RoomTaskRow.task_id == task_id,
+        ).with_for_update(skip_locked=True))
+        if ident is None or task is None or not await _suits(s, task, who, ident, free, access):
+            return None
+        apply_claim(task, agent=who.principal, now=utc_naive_now(), lease_seconds=ACCEPT_LEASE_S,
+                    session=None, account=None, identity=ident)
+        await record_event(s, room=room, task_id=task_id, kind="claimed", agent=who.principal,
+                           fencing_token=task.fencing_token,
+                           data={"via": "next", "instance_id": ident.instance_id})
+        picked = OfferedTask("", 0, room, task_id, task.project, task.title, task.note,
+                             task.next_action)
+        prior = await open_submission(s, picked)
+        fencing = task.fencing_token
+        await s.commit()
+        return PickedTask(picked, fencing, prior)
+
+
+async def pick_task(who: LeaseHolder, free: frozenset[str], access: ProjectAccess, *,
+                    room: str = "main") -> PickedTask | None:
+    """Первая по приоритету карточка, которую этот исполнитель вправе вести прямо сейчас.
+    free — проекты, чей каталог у брокера свободен."""
+    async with get_session() as s:
+        granted = await _granted(s, room, who.principal)
+        waiting = await _candidates(s, room, granted, free) if granted else []
+    for task_id in waiting:
+        if (picked := await _take(room, task_id, who, free, access)) is not None:
+            return picked
+    return None

@@ -77,6 +77,8 @@ async def _restore(ident, now):
         # Restore only the original event. Keep the answer in its private question row.
         body = {"state": "queued", "at": jobs.stamp(event.received_at), "due": stamp,
                 "restored_at": stamp, "rechecks": max(1, job.get("rechecks", 0))}
+        if job.get("second_pass"):
+            body["second_pass"] = job["second_pass"]
         if answered:
             body["clarification"] = True
         if repeated or job.get("answer_repaired"):

@@ -13,7 +13,6 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.dispatch.delivery import deliverable_offers
 from vera_shared.office.pm_presence import PULSE_INTERVAL_S, listening_at
-from vera_shared.office.registry.passport import passport_missing
 from vera_shared.office.registry.rows import readiness_of
 from vera_shared.room import attention, task_queue
 from vera_shared.room.claim_gate import answered_questions
@@ -55,8 +54,7 @@ async def _held(s, room, agent, identity, project, now):
 async def _offer(s, room, identity, now):
     executor = await s.get(OfficeExecutorRow, identity.instance_id)
     if (not executor or executor.epoch != identity.epoch
-            or not readiness_of(executor).is_ready(now.replace(tzinfo=UTC))
-            or await passport_missing(s, executor)):
+            or not readiness_of(executor).is_ready(now.replace(tzinfo=UTC))):
         return None
     offers = await deliverable_offers(s, identity.instance_id, now, room=room)
     if offers:
@@ -110,7 +108,7 @@ async def visit_work(*, room: str, agent: str, instance: str, project: str | Non
     return {"action": "wait", "task": None, "reason": reason}
 
 
-async def idle_hint(room, actor, instance, session, reported) -> bool:
+async def idle_hint(room, actor, instance, session) -> bool:
     """At most one bounded, non-claiming probe per listener pulse, even across replicas."""
     visit = Visit(room, actor, instance, None)
     try:
@@ -119,7 +117,7 @@ async def idle_hint(room, actor, instance, session, reported) -> bool:
                 row = await verified_for_update(db, actor, instance)
                 info = row.client_info or {}
                 now = utc_naive_now()
-                if (info.get("session") != session or not reported({**info, "epoch": row.epoch})
+                if (info.get("session") != session
                         or not listening_at(info, row.epoch, room, now)):
                     return False
                 previous = info.get("_work_probe")

@@ -59,6 +59,8 @@ const sitesView = lazy(() => import("./views/sites.js"), "sitesView");
 const slaView = lazy(() => import("./views/sla.js"), "slaView");
 const projectsView = lazy(() => import("./views/office-projects.js"), "projectsView", "office-projects");
 const tasksView = lazy(() => import("./views/tasks.js"), "tasksView", "kanban");
+const telemetryView = lazy(() => import("./views/office-telemetry.js"), "telemetryView", "office-telemetry");
+const officeJournalView = lazy(() => import("./views/office-journal.js"), "officeJournalView", "office-journal");
 const financeView = lazy(() => import("./views/finance.js"), "financeView", "finance");
 const teamView = async (...args) => {
   const [mod] = await Promise.all([import("./views/staff.js"), style("agents")]);
@@ -94,6 +96,8 @@ export const APPS = {
       ["prompt-proposals", "Предложения правил", "edit", proposalsView],
       ["connectors", "Коннекторы", "links", connectorsView],
       ["sla", "SLA", "gauge", slaView],
+      ["office-telemetry", "Дашборд", "gauge", telemetryView],
+      ["office-journal", "Журнал работы", "clock", officeJournalView],
       ["events", "Журнал правил", "jobs", guardLogView],
       ["sites", "Сайты", "globe", sitesView],
     ],

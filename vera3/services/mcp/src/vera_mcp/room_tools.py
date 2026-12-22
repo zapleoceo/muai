@@ -155,7 +155,8 @@ async def room_inbox(
                    not any(item["truncated"] for item in viewed))
     policy = await onboarding(me, instance)
     policy.update(await request_due(me, instance))
-    if include_rules or (not instance and not cursor and since_id is None and after_id is None):
+    first_read = not instance and not cursor and since_id is None and after_id is None
+    if include_rules or first_read or policy.get("rules_outdated"):
         policy["rules"] = office_rules.snapshot()
     return {"agent": me, "consumer": consumer, "room": room, **policy,
             **({"development_qa": qa, "qa_instruction": (

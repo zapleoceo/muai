@@ -213,8 +213,8 @@ async def _mark(qid, state, **body):
         await db.merge(Item(kind=pm_engine.MARK, id=str(qid), body={"state": state, **body}))
 
 
-async def _sent():
-    return await bot.send_next(AsyncMock(return_value=5), 7, 8)
+async def _sent(message_id=5):
+    return await bot.send_next(AsyncMock(return_value=message_id), 7, 8)
 
 
 async def test_with_off_the_bot_sends_at_once_and_ignores_marks(sqlite_db, monkeypatch):
@@ -238,6 +238,18 @@ async def test_with_on_a_passed_question_goes_at_once(sqlite_db, monkeypatch):
     monkeypatch.setenv("PM_ENGINE", "on")
     await _mark(await _ask(), "owner")
     assert await _sent()
+
+
+async def test_with_on_the_owner_still_gets_one_reminder_after_a_day(sqlite_db, monkeypatch):
+    monkeypatch.setenv("PM_ENGINE", "on")
+    monkeypatch.setattr(bot, "awake", lambda now: True)
+    qid = await _ask(project="muai")
+    await _mark(qid, "private", until=pm_engine.private_until(utc_naive_now()))
+    await _old(qid, 25 * 60)
+    assert not await _sent()  # Duet and DOT have it, the owner was not asked yet
+    await _mark(qid, "owner")
+    assert await _sent() and await _sent(6)
+    assert not await _sent()
 
 
 async def test_a_private_question_waits_ten_minutes_by_the_stored_deadline(sqlite_db, monkeypatch):

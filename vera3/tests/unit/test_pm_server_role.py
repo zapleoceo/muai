@@ -1,6 +1,7 @@
 """PM steps with a stand-in for the engine: it runs prepare, apply and the effect in one transaction."""
 import json
 from datetime import timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 from dashboard.console import (
@@ -18,6 +19,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskAnswerRow, RoomTaskRow
 from vera_shared.office import pm_engine
+from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.room import questions, tasks
 from vera_shared.timeutil import utc_naive_now
 
@@ -233,6 +235,26 @@ async def test_bad_brief_changed_rules_and_no_executor(sqlite_db, engine, monkey
     assert isinstance(await pm_server_role.apply(event, roles.Answer(BRIEF, {})), roles.Again)
     office_pm._policy.return_value.allowed = False
     assert isinstance(await pm_server_role.prepare(event), roles.Wait)
+
+
+@pytest.mark.parametrize("projects,taken", [("muai", True), ("", False)])
+async def test_a_self_pickup_card_waits_for_nobody(sqlite_db, engine, monkeypatch, projects, taken):
+    monkeypatch.setenv("OFFICE_SELF_PICKUP", projects)
+    subscription(monkeypatch)
+    routes = AsyncMock(return_value={})  # nobody is free
+    monkeypatch.setattr(office_pm.selection, "pm_routes", routes)
+    await _card(project="muai")
+    await pm_brief_role.intake()
+    answer = await _run(next(iter(engine.values())), BRIEF)
+    assert isinstance(answer, roles.Done if taken else roles.Wait) and routes.called != taken
+    if not taken:
+        return
+    await _finish(answer)
+    async with get_session() as db:
+        card = await db.scalar(select(RoomTaskRow))
+        assert (card.responsible, card.auto_pickup, card.next_checkpoint_at) == (SERVER_DISPATCHER, True, None)
+        assert not list(await db.scalars(select(RoomMessageRow)))
+    assert (await _brief())["state"] == "ready"
 
 
 async def test_the_role_is_off_and_not_registered(monkeypatch):

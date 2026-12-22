@@ -255,3 +255,25 @@ async def test_reply_to_visible_number_after_ambiguous_delivery(sqlite_db):
     message.reply_to_message.text = unescape(re.sub(r"</?a(?: [^>]+)?>", "", send.await_args.args[0]))
     assert await office.handle_reply(message, OWNER, BOT)
     assert (await questions.questions_of("main", "order"))[0]["status"] == "answered"
+
+
+async def test_question_open_for_a_day_gets_one_reminder(sqlite_db, monkeypatch):
+    monkeypatch.setattr(office, "awake", lambda now: True)
+    asked = {project: await ask(project) for project in ("muai", "Vera")}
+    sender = AsyncMock(side_effect=[101, 102, 103])
+    assert await office.send_next(sender, OWNER, BOT) and await office.send_next(sender, OWNER, BOT)
+    assert not await office.send_next(sender, OWNER, BOT)
+    async with get_session() as db:
+        for project, info in asked.items():
+            (await db.get(RoomTaskRow, ("main", project))).project = project
+            question = await db.get(office.Question, info["qid"])
+            question.asked_at = question.asked_at - office.REMIND_AFTER
+    monkeypatch.setattr(office, "awake", lambda now: False)
+    assert not await office.send_next(sender, OWNER, BOT)
+    monkeypatch.setattr(office, "awake", lambda now: True)
+    assert await office.send_next(sender, OWNER, BOT)
+    assert not await office.send_next(sender, OWNER, BOT)
+    _, plain = sender.await_args.args
+    assert plain.startswith(f"Вопрос Офиса №{asked['muai']['qid']} ") and "Напоминание" in plain
+    assert await office.handle_reply(reply(103, "Готово"), OWNER, BOT)
+    assert (await questions.questions_of("main", "muai"))[0]["status"] == "answered"

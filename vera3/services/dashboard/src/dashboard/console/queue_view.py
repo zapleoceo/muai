@@ -26,7 +26,7 @@ from vera_shared.room.owner_block import BY_OWNER, pause_state
 from vera_shared.room.task_number import task_number
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console import live_repo, pm_handoff, task_effort
+from dashboard.console import live_repo, pm_handoff, task_effort, task_estimate
 from dashboard.console.areas import Area, AreaRules, area_of, load_rules
 from dashboard.console.contracts import (
     AnswerView,
@@ -102,6 +102,7 @@ def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None,
         progress_text=_text(row.last_progress_text),
         progress_age_s=_age(row.last_progress_at, now),
         holder=holder, responsible=_text(row.responsible), next_step=_text(row.next_action),
+        remaining_hours=None if row.status in (DONE, CANCELLED) else row.estimate_hours,
         janitor=JanitorNote(**{**janitor, "reason": redact_view(janitor["reason"])})
         if janitor else None,
         waits_for=waits.waits_for.get((row.room, row.task_id)) if waits else None,
@@ -265,12 +266,13 @@ async def task_card(room: str, task_id: str, now: datetime | None = None) -> Tas
         owner_paused = (await pause_state(s, room, task_id))[BY_OWNER]
         number = await task_number(s, room, task_id)
         effort = await task_effort.task_effort(s, room, task_id, now)
+        estimate = await task_estimate.task_estimate(s, row, now)
     notes = await janitor_notes([(room, task_id)], now)
     live = row.lease_holder and row.lease_until and row.lease_until > now
     can_close = not live and row.status not in (DONE, CANCELLED)
     return TaskCard(
         task_number=number, **effort,
-        estimate_hours=row.estimate_hours,
+        estimate_hours=row.estimate_hours, estimate=estimate,
         handoff=None if item.attention.owner_paused or any(q.status in ("open", "answered") for q, _ in questions)
         else pm_handoff.options(row, now),
         question_close_version=row.fencing_token if can_close else None,

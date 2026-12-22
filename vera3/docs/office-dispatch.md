@@ -164,6 +164,8 @@ aware-времени в `route()` не ослаблена.
 владельцем 13.12: канарейка — клиент на машине с живой сессией Claude; основной путь —
 исполнители брокера на сервере. Контракт — [office-ports.md](./office-ports.md#executor--исполнитель-экземпляр).
 
+Проекты из `OFFICE_SELF_PICKUP` оферов не получают: [office-self-pickup.md](./office-self-pickup.md).
+
 **Флаг.** `OFFICE_DISPATCH_CANARY` — канонические ключи проектов через запятую
 (`canary_projects`, `is_canary`, `office/dispatch/canary.py`). Флаг читается из окружения
 процесса на каждом проходе, в каждом `office_wait` и в каждом `office_accept`. Пусто — ни

@@ -20,7 +20,9 @@ from vera_shared.llm.broker_client import (
 )
 from vera_shared.llm.templates_dashboard import TEMPLATES
 from vera_shared.office import common_pool, pm_engine, pm_models
+from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.intake_common import office_room
+from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.redact_view import redact_view
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_open import open_in_session
@@ -178,7 +180,11 @@ async def _held(row: dict) -> dict | None:
 
 
 async def executor(db, live: dict) -> tuple[str, Any, dict | None] | None:
-    """The session that can take this brief now: its name, its route and the reason for the common pool."""
+    """Who gets this brief now: the name, the route and the reason for the common pool.
+
+    In a self-pickup project the card goes to the queue at once: no route, nobody to wait for."""
+    if is_self_pickup(live["project"]):
+        return SERVER_DISPATCHER, None, None
     project, goal = live["project"], live["title"] + " " + live["goal"]
     pool = (None if common_pool.device_closed(project, live["title"], live["goal"])
             else common_pool.evidence(project, live["id"]))
@@ -196,8 +202,8 @@ async def issue(db, live: dict) -> None:
     if not (found := await executor(db, live)):
         raise Waiting
     target, route, pool = found
-    live = dict(live, executor_model=route.model, executor_principal=route.principal,
-                access_required=live["trusted"])
+    live = dict(live, executor_model=route.model if route else None,
+                executor_principal=route.principal if route else None, access_required=live["trusted"])
     _, created = await open_in_session(db, room=room, task_id=key, agent="office_dashboard",
         title=live["title"], project=live["project"], priority=live["priority"], auto_pickup=True,
         responsible=target, next_action=live["brief"], refs=refs)
@@ -208,9 +214,10 @@ async def issue(db, live: dict) -> None:
         await record_event(db, room=room, task_id=key, kind="qa_required", agent="office_dashboard",
                            source_kind="service", data={"role": "developer", **{k: live[k] for k in (
                                "complexity", "models", "qa_required", "decision_reason", "executor_model")}})
-    now = utc_naive_now()
-    task.next_checkpoint_at = now + delivery.ACK
-    await delivery.issue_initial_pm(db, task, route.principal, now, pool=pool)
+    if route:
+        now = utc_naive_now()
+        task.next_checkpoint_at = now + delivery.ACK
+        await delivery.issue_initial_pm(db, task, route.principal, now, pool=pool)
     for source in live["sources"]:
         receipt = await st.find(repo.RECEIPT, source)
         if receipt and receipt.get("task_id") == key:

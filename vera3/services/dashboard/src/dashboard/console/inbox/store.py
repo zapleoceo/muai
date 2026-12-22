@@ -1,7 +1,7 @@
-"""Откуда экран читает решение и состояние разбора: KV (по умолчанию) или inbox_items (INBOX_STORE=tables).
+"""Откуда экран и разбор читают решение: inbox_items (tables) при едином разборе, KV при INBOX_TRIAGE=legacy.
 
-Запись в обоих режимах идёт в KV, копию в inbox_items делает триггер миграции 091,
-поэтому переключение чтения не меняет ни данных, ни ответа экрана (T1 §10).
+INBOX_STORE задаёт источник явно. Документ KV и строку inbox_items пишет одна транзакция (триггер
+миграции 091), поэтому переключение чтения не меняет ни данных, ни ответа экрана (T1 §10).
 """
 from __future__ import annotations
 
@@ -10,11 +10,14 @@ from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy import String, and_, cast, select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql import ColumnElement
 from vera_shared.db.models import EventRow as E
 from vera_shared.db.models_console import ConsoleStudioItemRow as Kv
 from vera_shared.db.models_inbox import InboxItemRow as Table
+
+from dashboard.console.inbox.triage_mode import unified
 
 RECEIPT = "inbox_receipt"
 JOB = "inbox_job"
@@ -22,11 +25,26 @@ MODES = ("kv", "tables")
 DELEGATED = ("specialist", "fallback")
 
 
+class MirrorGap(RuntimeError):
+    """The decision did not reach inbox_items, so it must not be committed anywhere."""
+
+
 def mode() -> str:
-    value = os.getenv("INBOX_STORE", "kv").strip().lower() or "kv"
+    value = os.getenv("INBOX_STORE", "").strip().lower() or ("tables" if unified() else "kv")
     if value not in MODES:
         raise ValueError(f"INBOX_STORE={value!r}: ожидается kv или tables")
     return value
+
+
+async def confirm(db: AsyncSession, ident: int, receipt: dict[str, Any]) -> None:
+    """The 091 trigger only warns when it fails. Here a decision without its row in inbox_items is refused."""
+    if not unified() or mode() != "tables":
+        return
+    await db.flush()
+    kept = await db.scalar(select(Table.kv_receipt).where(
+        Table.source_kind == "event", Table.source_ref == str(ident)))
+    if not kept or any(kept.get(key) != receipt.get(key) for key in ("decision", "at", "task_id")):
+        raise MirrorGap
 
 
 @dataclass(frozen=True)

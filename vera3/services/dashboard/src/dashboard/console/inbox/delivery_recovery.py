@@ -16,6 +16,7 @@ from vera_shared.inbox import live_dispatcher
 from vera_shared.office import pm_models
 from vera_shared.office.dispatcher_names import DISPATCHERS
 from vera_shared.office.intake_common import auto_pickup, office_room
+from vera_shared.office.self_pickup import in_self_pickup, is_self_pickup
 from vera_shared.office.task_intake import MANUAL
 from vera_shared.room.owner_block import (
     clear_all_wait,
@@ -104,7 +105,7 @@ async def _resume(room: str, task_id: str, event_id: int, *, nudge=False, dispat
         key = (jobs.DELIVERY, str(event_id))
         job = await db.get(Item, key, with_for_update=True)
         task = await db.get(Task, (room, task_id), with_for_update={"skip_locked": True})
-        if not task or area_of(task, load_rules()) != PERSONAL:
+        if not task or is_self_pickup(task.project) or area_of(task, load_rules()) != PERSONAL:
             return False
         now = utc_naive_now()
         if dispatch and (not task.auto_pickup or task.waiting_until or task.waiting_reason
@@ -194,6 +195,7 @@ async def recover_deliveries(after: str = "") -> str:
             select(Task.task_id, created).outerjoin(
                 Item, (Item.kind == jobs.DELIVERY) & (Item.id == cast(created, String))
             ).where(Task.room == room, Task.task_id > after, Task.status == "open",
+                    ~in_self_pickup(Task.project),
                     eligible, Task.lease_holder.is_(None),
                     or_(Task.waiting_until.is_(None), Task.waiting_until <= utc_naive_now()),
                     Task.pending_handoff_to.is_(None),

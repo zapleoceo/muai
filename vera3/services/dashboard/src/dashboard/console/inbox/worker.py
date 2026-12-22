@@ -18,6 +18,7 @@ from dashboard.console.inbox import (
     dispatch,
     jobs,
     markers,
+    mirror,
     repo,
     security,
     selection,
@@ -36,6 +37,7 @@ from dashboard.console.inbox.project_sources import (
     is_veranda_sepay,
     known_inbox_project,
 )
+from dashboard.console.inbox.triage_mode import unified
 from dashboard.console.studio_team import state as st
 
 log = logging.getLogger(__name__)
@@ -192,10 +194,27 @@ async def _legacy() -> None:
         await asyncio.sleep(delay)
 
 
+async def _watch() -> None:
+    """Keeps the pulse of the fallback and compares the mirror with inbox_items. Decides nothing."""
+    compared = None
+    while True:
+        try:
+            await mirror.pulse()
+            now = utc_naive_now()
+            if compared is None or now - compared >= mirror.EVERY:
+                compared = now
+                await mirror.compare()
+        except Exception as exc:
+            log.warning("inbox watch: %s", type(exc).__name__)
+        await asyncio.sleep(30)
+
+
 async def loop() -> None:
     from dashboard.console.inbox.server import serve
 
     async with asyncio.TaskGroup() as group:
         group.create_task(serve())
-        if os.environ.get("INBOX_LEGACY_TICK", "on").lower() not in OFF:
+        if unified():
+            group.create_task(_watch())
+        elif os.environ.get("INBOX_LEGACY_TICK", "on").lower() not in OFF:
             group.create_task(_legacy())

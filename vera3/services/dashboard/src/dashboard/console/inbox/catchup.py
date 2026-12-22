@@ -17,6 +17,7 @@ from dashboard.console.inbox import (
     jobs,
     recovery,
     repo,
+    second_pass,
 )
 from dashboard.console.inbox.policy import Row, linked_history, visible, work
 from dashboard.console.studio_team import state as st
@@ -109,6 +110,7 @@ async def loop() -> None:
     replies = ""
     pending = 0
     closing = 0
+    again = 0
     while True:
         try:
             if _since(await st.find("inbox", "config")):
@@ -130,6 +132,11 @@ async def loop() -> None:
                 replies = await answered.settle_answered(replies)
         except Exception as exc:
             log.warning("answered inbox replies unavailable: %s", type(exc).__name__)
+        try:
+            if _since(await st.find("inbox", "config")):
+                again = await second_pass.requeue_old(again)
+        except Exception as exc:
+            log.warning("inbox second pass unavailable: %s", type(exc).__name__)
         try:
             count = await recover_missing_jobs()
             if first or count:

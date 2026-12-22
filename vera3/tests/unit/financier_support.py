@@ -131,8 +131,12 @@ def fake_f5(rules: list[Rule] | None = None, known: dict[int, dict[str, Any]] | 
     async def explanation_of(tx_id: int) -> dict[str, Any] | None:
         return (known or {}).get(tx_id)
 
+    async def owner_answer(tx_id: int) -> dict[str, Any] | None:
+        return None
+
     return {"vera_shared.finance.explain_rules": SimpleNamespace(Tx=FTx, explain=explain),
-            "vera_shared.finance.explain_repo": SimpleNamespace(rules=owner_rules, explanation_of=explanation_of)}
+            "vera_shared.finance.explain_repo": SimpleNamespace(rules=owner_rules, explanation_of=explanation_of,
+                                                                owner_answer=owner_answer)}
 
 
 def install(monkeypatch: Any, f7: FakeF7 | None = None, f5: dict[str, Any] | None = None) -> None:

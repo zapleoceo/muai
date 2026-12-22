@@ -21,7 +21,8 @@ from vera_shared.room.owner_block import (
 )
 
 
-def _work(events, lease_until: datetime | None, now: datetime) -> tuple[list[str], int | None]:
+def timeline(events, lease_until: datetime | None, now: datetime) -> tuple[list, list]:
+    """Executor segments and the owner's holds that stop the clock for all of them."""
     # Owner actions affect every lane. In particular, a resume by the owner
     # cannot start another executor lane or override an executor's own pause.
     lanes, holds = [], []
@@ -48,25 +49,49 @@ def _work(events, lease_until: datetime | None, now: datetime) -> tuple[list[str
     if snooze:
         holds.append(snooze)
     holds.sort()
+    return build_segments(lanes, now=now, lease_until=lease_until), holds
 
+
+def active_time(span, holds, since: datetime | None = None) -> timedelta:
+    cursor = max(span.start, since) if since else span.start
+    active = max(span.end - cursor, timedelta())
+    for start, end in holds:
+        if start >= span.end:
+            break
+        left, right = max(start, cursor), min(end, span.end)
+        if right > left:
+            active -= right - left
+            cursor = right
+    return active
+
+
+def _work(events, lease_until: datetime | None, now: datetime) -> tuple[list[str], int | None]:
     performers = {}
     elapsed = timedelta()
-    for span in build_segments(lanes, now=now, lease_until=lease_until):
+    segments, holds = timeline(events, lease_until, now)
+    for span in segments:
         if span.kind != WORK:
             continue
-        cursor = span.start
-        active = span.end - span.start
-        for start, end in holds:
-            if start >= span.end:
-                break
-            left, right = max(start, cursor), min(end, span.end)
-            if right > left:
-                active -= right - left
-                cursor = right
+        active = active_time(span, holds)
         if active:
             performers[span.session or span.agent] = None
             elapsed += active
     return list(performers), int(elapsed.total_seconds()) if performers else None
+
+
+async def load_events(db: AsyncSession, room: str, task_id: str, now: datetime):
+    return await db.execute(
+        select(
+            Event.agent, Event.session, Event.kind, Event.at,
+            Event.data["by"].as_string().label("by"),
+            Event.data["action"].as_string().label("action"),
+            Event.data["until"].as_string().label("until"),
+            Event.data["until_seconds"].label("wait_s"),
+            Event.data["estimate_hours"].label("estimate_hours"),
+            Event.data["previous_estimate_hours"].label("previous_hours"),
+            Event.data["estimate_reason"].as_string().label("estimate_reason"),
+        ).where(Event.room == room, Event.task_id == task_id, Event.at <= now).order_by(Event.id)
+    )
 
 
 async def _tokens(db: AsyncSession, room: str, task_id: str, now: datetime) -> int | None:
@@ -107,14 +132,6 @@ async def task_effort(db: AsyncSession, room: str, task_id: str, now: datetime) 
     )).one_or_none()
     if task is None:
         return {"performers": [], "work_seconds": None, "tokens": None}
-    events = await db.execute(
-        select(
-            Event.agent, Event.session, Event.kind, Event.at,
-            Event.data["by"].as_string().label("by"),
-            Event.data["action"].as_string().label("action"),
-            Event.data["until"].as_string().label("until"),
-            Event.data["until_seconds"].label("wait_s"),
-        ).where(Event.room == room, Event.task_id == task_id, Event.at <= now).order_by(Event.id)
-    )
+    events = await load_events(db, room, task_id, now)
     performers, seconds = _work(events, task.lease_until, now)
     return {"performers": performers, "work_seconds": seconds, "tokens": await _tokens(db, room, task_id, now)}

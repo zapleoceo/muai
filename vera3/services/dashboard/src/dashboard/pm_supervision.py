@@ -15,6 +15,7 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import device_route, pm_models
 from vera_shared.office.dispatcher_names import DISPATCHER
 from vera_shared.office.intake_common import office_room
+from vera_shared.office.self_pickup import in_self_pickup, is_self_pickup
 from vera_shared.room import block_review_reply
 from vera_shared.room.attention import Attention
 from vera_shared.room.claim_gate import answered_questions, check_new_lease
@@ -33,6 +34,7 @@ from dashboard import pm_review_wait, pm_waiting
 from dashboard.console.areas import PERSONAL, area_of, load_rules
 from dashboard.console.inbox import coordinator, delivery, delivery_recovery, selection
 from dashboard.pm_recovery import recover
+from dashboard.pm_self_pickup import free_ready_cards
 
 log = logging.getLogger(__name__)
 _MANAGER = selection.PM
@@ -219,7 +221,7 @@ _STEPS = {
     "qa_rejected": "Проверь возврат разработчику замечаний ОТК и срок нового SHA.",
     "qa_deployed": "Проверь отчёт о выпуске и попроси исполнителя завершить карточку.",
     "handoff_pending": "Получи подтверждение приёма передачи или подбери замену.",
-    "answered": "Проверь, что исполнитель подтвердил полученный ответ.",
+    "answered": "Проверь, что исполнитель подтвердил ответ владельца.",
 }
 
 
@@ -289,7 +291,7 @@ async def _answer_recipient(db: AsyncSession, row: Task, now: datetime, *,
 async def _signal(room: str, key: str, now: datetime) -> bool:
     async with get_session() as db:
         row = await db.get(Task, (room, key), with_for_update=True)
-        if not row or row.status in _TERMINAL:
+        if not row or row.status in _TERMINAL or is_self_pickup(row.project):
             return False
         label = (await attention_map(db, [row], now))[room, key]
         prior = (await _signals(db, room, [key])).get(key, {})
@@ -356,8 +358,10 @@ async def _signal(room: str, key: str, now: datetime) -> bool:
             message_status = "request"
             action = ("Повторный подбор без подтверждения. Проверь связь исполнителя и лимиты. "
                       "Подключи разрешённый резерв или укажи причину простоя. Не меняй права доступа.")
+        instead = answered_instead(await answered_questions(db, row)) if stage == "answered" else None
+        if instead:
+            action = action.replace("ответ владельца", f"ответ {instead}")
         if stage == "answered" and not external:
-            instead = answered_instead(await answered_questions(db, row))
             if addressed := await _answer_recipient(db, row, now):
                 target, recipient, _ = addressed
                 message_status = "request"
@@ -400,8 +404,10 @@ async def _signal(room: str, key: str, now: datetime) -> bool:
 async def reconcile_office(now: datetime | None = None) -> list[str]:
     now = now or utc_naive_now()
     room = office_room()
+    await free_ready_cards(now)
     async with get_session() as db:
-        rows = list(await db.scalars(select(Task).where(Task.room == room, Task.status.not_in(_TERMINAL))))
+        rows = list(await db.scalars(select(Task).where(
+            Task.room == room, Task.status.not_in(_TERMINAL), ~in_self_pickup(Task.project))))
         if not rows:
             _rounds.pop(room, None)
             return []

@@ -29,7 +29,6 @@ async def test_returning_developer_finishes_before_next_pickup(sqlite_db):
         handle = card["instance"]
         accepted = await entry.room_rules_ack(ctx, handle, rules["version"], rules["sha256"])
         assert accepted["next_step"] == "room_executor_report"
-        assert (await pickup(ctx=ctx, instance=handle))["required"] == "room_executor_report"
         result = await room_executor_report(ctx=ctx, instance=handle)
         assert result["next_step"] == "room_task_next" and result["pm_briefing"]
         return card
