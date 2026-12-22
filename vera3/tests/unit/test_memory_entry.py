@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 os.environ.setdefault("INTERNAL_SECRET", "test-internal-secret")
 os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
 
 import pytest  # noqa: E402
+import yaml  # noqa: E402
 from fastapi import HTTPException  # noqa: E402
 from vera_shared.llm.client import LLMCallFailed  # noqa: E402
 from vera_shared.memory import find as mf  # noqa: E402
@@ -299,3 +301,10 @@ def test_no_other_writer_creates_memory_rows():
         if rel not in allowed and pattern.search(path.read_text(encoding="utf-8")):
             offenders.append(rel)
     assert offenders == []
+
+
+def test_every_service_that_remembers_gets_the_model_switch():
+    compose = Path(__file__).resolve().parents[2] / "infra" / "docker-compose.yml"
+    services = yaml.safe_load(compose.read_text(encoding="utf-8"))["services"]
+    for name in ("gateway", "mcp", "brain-search"):
+        assert services[name]["environment"]["MEMORY_MODELS"] == "${MEMORY_MODELS:-off}", name
