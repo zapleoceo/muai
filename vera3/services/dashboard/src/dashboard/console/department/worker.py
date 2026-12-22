@@ -16,7 +16,10 @@ from dashboard.console.department import (
     factories,
     listener,
     mcp,
+    role_worker,
     routing,
+    sending,
+    store,
 )
 from dashboard.console.studio_team import state as st
 
@@ -26,23 +29,9 @@ BROKER_ERRORS = {"quota_exhausted": "Лимит подписки этой мод
 ACTIVE = ("queued", "sending", "running", "executing")
 
 
-async def _current(row: st.Row) -> st.Row | None:
-    other = await st.require(routing.EVENT, row["id"])
-    if (other["state"], other["jobs"], len(other["trace"])) == (row["state"], row["jobs"], len(row["trace"])):
-        return other
-    return None
-
-
 async def _send(row: st.Row) -> None:
-    async with st.atomic():
-        if not await _current(row):
-            return
-        row = await routing.record(row, "sending", "agent", "Передача запроса Брокеру")
-    job = await decision.submit(row)
-    async with st.atomic():
-        if await _current(row):
-            await routing.record(row, "running", "agent", f"Запрос №{job}", jobs=[*row["jobs"], job],
-                                 started_at=row.get("started_at") or st.clock())
+    row, call = await sending.reserve(row)
+    await sending.deliver(call, lambda: decision.submit(row, call))
 
 
 async def _call(action: st.Row, ticket: str, grants: st.Row) -> tuple[st.Row, str]:
@@ -60,7 +49,7 @@ async def _call(action: st.Row, ticket: str, grants: st.Row) -> tuple[st.Row, st
 async def _prefetch(row: st.Row) -> None:
     """Economy mode: the server runs the granted reads before the first model turn."""
     async with st.atomic():
-        if not await _current(row):
+        if not await store.current(row):
             return
         grants = await decision.permissions(row)
         actions = economy.reads(grants.get("prefetch") or [], grants)
@@ -73,10 +62,10 @@ async def _compare(row: st.Row) -> None:
     """Unchanged data finishes the run without a model call or a limit slot."""
     grants = await decision.permissions(row)
     digest = economy.fingerprint(row, await documents.context(grants["documents"]))
-    last = await st.find(economy.MEMO, economy.memo_key(row))
-    if last and last["digest"] == digest:
+    last = await store.prefetched(economy.memo_key(row))
+    if last and last[0] == digest:
         await routing.record(row, "done", "result", "Без изменений · модель не вызывалась",
-                             answer=economy.UNCHANGED, unchanged=True, same_as=last["event"],
+                             answer=economy.UNCHANGED, unchanged=True, same_as=last[1],
                              fingerprint=digest)
         return
     await routing.record(row, "queued", "agent", "Данные собраны сервером, нужен один запрос к модели",
@@ -86,7 +75,7 @@ async def _compare(row: st.Row) -> None:
 async def _execute(row: st.Row, actions: list[st.Row], *, prefetch: bool = False) -> None:
     for action in actions:
         async with st.atomic():
-            if not await _current(row):
+            if not await store.current(row):
                 return
             grants = await decision.permissions(row)
             receipt = {**action, "status": "executing", **({"prefetch": True} if prefetch else {})}
@@ -95,13 +84,13 @@ async def _execute(row: st.Row, actions: list[st.Row], *, prefetch: bool = False
                                        actions=[*row["actions"], receipt])
         outcome, note = await _call(action, ticket, grants)
         async with st.atomic():
-            if not await _current(row):
+            if not await store.current(row):
                 return
             receipt = {**receipt, **outcome}
             row = await routing.record(row, "executing", "tool", f"{action['tool']} · {note}",
                                        actions=[*row["actions"][:-1], receipt])
     async with st.atomic():
-        if not (current := await _current(row)):
+        if not (current := await store.current(row)):
             return
         if prefetch:
             await _compare(current)
@@ -112,12 +101,13 @@ async def _execute(row: st.Row, actions: list[st.Row], *, prefetch: bool = False
 async def _poll(row: st.Row) -> None:
     result = await studio_broker.job_detail(row["jobs"][-1])
     if result.get("status") in ("cancelled", "error", "failed"):
+        await sending.close(row, "error", result)
         code = result.get("error_code")
         raise HTTPException(409, BROKER_ERRORS.get(code) or "Брокер не завершил запрос" + (f" ({code})" if code else ""))
-    if result.get("status") != "done":
+    if result.get("status") != "done" or not (row := await sending.close(row, "done", result)):
         return
     async with st.atomic():
-        if not await _current(row):
+        if not await store.current(row):
             return
         if result.get("agent") and result["agent"] != row["agent"]:
             raise HTTPException(409, "Ответ Брокера получен от другого агента")
@@ -135,11 +125,10 @@ async def _poll(row: st.Row) -> None:
         row = {**row, "correction": None}
         if not actions:
             if thread := decision.memory_key(row):
-                await st.put("dep_memory", thread, {"at": st.clock(), "answer": reply.answer})
+                await store.remember(thread, reply.answer)
             if row.get("fingerprint"):
                 # Only a finished model answer makes the data "seen"; a failed run is asked again.
-                await st.put(economy.MEMO, economy.memo_key(row),
-                             {"at": st.clock(), "digest": row["fingerprint"], "event": row["id"]})
+                await store.save_prefetched(economy.memo_key(row), row["fingerprint"], row["id"])
             await routing.record(row, "done", "result", "Обработка завершена", answer=reply.answer)
             return
         extra: st.Row = {}
@@ -154,7 +143,7 @@ async def _poll(row: st.Row) -> None:
 
 async def _fail(key: str, message: str) -> None:
     async with st.atomic():
-        current = await st.require(routing.EVENT, key)
+        current = await store.require(key)
         if current["state"] not in ACTIVE:
             return
         for a in current["actions"]:
@@ -164,12 +153,21 @@ async def _fail(key: str, message: str) -> None:
 
 
 async def _step(row: st.Row) -> None:
-    if row["state"] == "queued":
+    if row.get("role"):
+        await role_worker.step(row)
+    elif row["state"] == "queued":
         await (_prefetch(row) if row.get("economy") and not row.get("prefetched") else _send(row))
     elif row["state"] == "running":
         await _poll(row)
+    elif row["state"] == "sending":
+        await sending.recover(row, decision.permissions)
     elif datetime.now(UTC) - datetime.fromisoformat(row["at"]) > timedelta(minutes=3):
         await _fail(row["id"], "После прерывания нет подтверждения операции. Проверьте журнал и источник")
+
+
+def _order(row: st.Row) -> tuple[int, str]:
+    """Events of a role go by urgency, then by age. Other agents work by age alone."""
+    return (row["rank"] if row.get("role") else 0, row["created"])
 
 
 async def tick(*, schedule: bool) -> None:
@@ -184,13 +182,16 @@ async def tick(*, schedule: bool) -> None:
                 await listener.poll(pairs, routing.accept)
     except Exception as exc:
         log.warning("Department listener: %s", type(exc).__name__)
+    await role_worker.intake()
+    rows = sorted(await store.rows(states=ACTIVE), key=_order)
     # Finish one exchange before the next event of the same conversation reads its memory.
-    rows = sorted(await st.rows(routing.EVENT, states=ACTIVE), key=lambda r: r["created"])
     ready = {}
     for row in rows:
-        ready.setdefault(decision.memory_key(row) or row["id"], row)
+        ready.setdefault((not row.get("role") and decision.memory_key(row)) or row["id"], row)
     agents: dict[str, list[st.Row]] = {}
     for row in ready.values():
+        if (row.get("due") or "") > st.clock():
+            continue
         agents.setdefault(row["agent"], []).append(row)
     await asyncio.gather(*(_advance(batch) for batch in agents.values()))
 
@@ -199,9 +200,11 @@ async def _advance(batch: list[st.Row]) -> None:
     for row in batch:
         try:
             await _step(row)
+        except sending.Superseded:
+            continue
         except Exception as exc:
             # A transient poll failure cannot have caused a side effect. The next tick can poll again.
-            current = await st.require(routing.EVENT, row["id"])
+            current = await store.require(row["id"])
             if current["state"] == "running" and isinstance(exc, HTTPException) and exc.status_code >= 500:
                 continue
             await _fail(row["id"], str(exc.detail) if isinstance(exc, HTTPException)

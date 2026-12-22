@@ -9,7 +9,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from dashboard.console.department import routing
+from dashboard.console.department import routing, store
 from dashboard.console.studio_team import state as st
 
 Row = dict[str, Any]
@@ -17,7 +17,12 @@ Row = dict[str, Any]
 
 @dataclass(frozen=True)
 class Request:
-    """One model turn. `memo` returns to `apply` in `row["memo"]`, the Broker never sees it."""
+    """One model turn. The Broker never sees `memo`.
+
+    The engine puts the agent instruction (saved text and version from the registry) before the first system
+    message. The role supplies only project rules, protocol and data; a copy of the instruction is refused.
+    `memo` replaces `row["memo"]`, an empty one keeps what is there.
+    """
 
     messages: list[Row]
     options: Row = field(default_factory=dict)  # Broker fields: max_tokens, temperature, response_format, no_shell
@@ -34,7 +39,9 @@ class Answer:
 class Done:
     """The event is finished. `effect` runs in the same transaction as the final state, so exactly once.
 
-    Write through the open transaction (`st.put`, `st._use()`), without network calls.
+    Write through the open transaction (`st.put`, `st._use()`), without network calls. If it raises, nothing is
+    written, the answer is kept and `apply` runs again later without a model call. `row["failures"]` and
+    `row["error"]` show the repeats and the reason.
     """
 
     answer: str
@@ -43,9 +50,15 @@ class Done:
 
 @dataclass(frozen=True)
 class Again:
-    """The answer is unusable or outdated: build a new request and ask the model again."""
+    """Ask the model again with a new request.
+
+    Without `memo` the answer is unusable or outdated: `row["correction"]` gives `prepare` the reason, the repeat
+    counts as a failure and waits for a pause. With `memo` it is the normal next turn: `prepare` runs at once and
+    sees the value in `row["memo"]`. Any given value replaces the previous one, {} included.
+    """
 
     reason: str
+    memo: Row | None = None
 
 
 @dataclass(frozen=True)
@@ -77,14 +90,15 @@ def register(role: Role) -> Role:
 
 
 async def enqueue(role: str, source: str, kind: str, external_id: str, payload: Row, *,
-                  priority: str = "batch") -> Row:
-    """Add one event to the role. Joins the caller's `st.atomic()`; a repeated external id returns the first receipt.
+                  priority: str = "batch", rank: int = store.RANK) -> Row:
+    """Add one event to the role. It ends as `done`, `failed` or `cancelled`; the reason is in `row["error"]`. Joins the caller's `st.atomic()`; a repeated external id returns the first receipt.
 
-    The payload is available to the role as `row["data"]["payload"]`.
+    The payload is available to the role as `row["data"]["payload"]`. `priority` is the Broker lane. Events of one
+    role start by `rank` (0 is the most urgent), then by age.
     """
     target = ROLES[role]
     async with st.atomic():
         row, fresh = await routing.receive(source, kind, external_id, {"payload": payload}, priority)
         if not fresh:
             return row
-        return await routing.record({**row, "agent": role, "role": role, "duty": None}, "queued", "route", target.title)
+        return await routing.record({**row, "agent": role, "role": role, "rank": rank}, "queued", "route", target.title)
