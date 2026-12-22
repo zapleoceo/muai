@@ -186,20 +186,19 @@ async def _self_reports(s: AsyncSession) -> tuple[dict[str, Any], dict[str, date
     (события регистрации нет) или после неё отчёта не было — «нет данных»: ни время, ни work
     прежнего подключения не наследуются."""
     starts = await _registration_starts(s)
-    last: dict[str, tuple[datetime, Any]] = {}
-    query = select(Report.executor_id, Report.at, Report.body["runtime_settings"]).order_by(Report.at, Report.id)
-    for executor_id, at, declaration in await s.execute(query):
-        if executor_id in starts and at >= starts[executor_id]:
-            last[executor_id] = at, declaration
+    latest = (select(Report.id).where(Report.executor_id == Reg.executor_id)
+              .order_by(Report.at.desc(), Report.id.desc()).limit(1).correlate(Reg).scalar_subquery())
+    query = (select(Reg.executor_id, Reg.epoch, Reg.work, Report.at, Report.body["runtime_settings"])
+             .join(Report, Report.id == latest))
     work: dict[str, Any] = {}
     reported: dict[str, datetime] = {}
     settings: dict[str, RuntimeSettings] = {}
-    for executor_id, epoch, raw in (await s.execute(select(Reg.executor_id, Reg.epoch, Reg.work))).all():
-        if executor_id not in last:
+    for executor_id, epoch, raw, at, declaration in await s.execute(query):
+        if executor_id not in starts or at < starts[executor_id]:
             continue
         ref = registration_reference(executor_id, epoch)
         work[ref] = raw
-        reported[ref], declaration = last[executor_id]
+        reported[ref] = at
         if isinstance(declaration, dict) and declaration.get("epoch") == epoch:
             try:
                 settings[ref] = RuntimeSettings.model_validate(declaration.get("declaration"))
