@@ -20,12 +20,11 @@ from vera_shared.office.acl import OfficePrincipal
 from vera_shared.office.owner_routing import is_owner_message
 from vera_shared.pult_bridge import VIA_MCP
 from vera_shared.room.source_kind import SERVICE
-from vera_shared.voice_commands import GUARD_VERSION
 from vera_shared.voice_help.policy import (
     AGENT,
     SOURCE_CONFIRMED,
     help_task_id,
-    source_uncertain,
+    source_trusted,
 )
 
 CONSOLE = "office_dashboard"
@@ -76,9 +75,9 @@ async def _voice(db: AsyncSession, row: RoomTaskRow) -> str | None:
     command = await db.get(VoiceCommandRow, row.task_id.removeprefix(prefix))
     if command is None:
         return None
-    source = command.source or {}
-    sure = (source.get("guard_version") == GUARD_VERSION and source.get("guard") == "own"
-            and not source_uncertain(command.confidence, source.get("doubts") or []))
+    # Отправка наружу строже карточки: сомнение в полноте текста тоже требует ответа владельца.
+    sure = (source_trusted(command.confidence, command.source)
+            and not (command.source or {}).get("doubts"))
     if not sure and not await _voice_confirmed(db, row):
         return None
     return command.instruction

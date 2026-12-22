@@ -72,14 +72,14 @@ async def journal(task_id):
         return [r for r in rows if (r.data or {}).get("send")]
 
 
-async def voice(suffix, *, confidence=0.99, guard="own"):
+async def voice(suffix, *, confidence=0.99, guard="own", **source):
     task_id = f"help-{suffix}"
     await tasks.open_task(room=ROOM, task_id=task_id, agent="vera", title="Голос", project="Vera",
                           paths=None)
     async with get_session() as db:
         db.add(VoiceCommandRow(command_id=suffix, task_id=task_id, instruction=BODY,
                                spoken_at=utc_naive_now(), confidence=confidence,
-                               source={"guard": guard, "guard_version": 2}))
+                               source={"guard": guard, "guard_version": 2, **source}))
     return task_id
 
 
@@ -101,9 +101,11 @@ async def test_other_cards_need_the_owner():
                           ("veranda_bot", "Veranda"), {**telegram, "reply_to": "6"})
     await tasks.open_task(room=ROOM, task_id="own", agent="dot", title="Своя", project="Vera", paths=None)
     unsure = await voice("unsure", confidence=0.2)
+    device = await voice("device", device={"state": "rejected"})
+    cut = await voice("cut", doubts=["short"], device={"state": "trusted"})
     fake = "help-nobody"
     await tasks.open_task(room=ROOM, task_id=fake, agent="vera", title="x", project="Vera", paths=None)
-    for task_id in (by_agent, incoming, stranger, "own", unsure, fake, "missing"):
+    for task_id in (by_agent, incoming, stranger, "own", unsure, device, cut, fake, "missing"):
         assert await outbound.words_of(ROOM, task_id) is None, task_id
 
 
