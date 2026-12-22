@@ -63,7 +63,7 @@ async def rejected_pairs(s: AsyncSession, ids: Collection[int]) -> set[tuple[int
                             .where(MergeSuggestionRow.status == "rejected",
                                    MergeSuggestionRow.entity_a.in_(ids),
                                    MergeSuggestionRow.entity_b.in_(ids)))).all()
-    return {(a, b) for a, b in rows}
+    return {(row.entity_a, row.entity_b) for row in rows}
 
 
 async def list_decided_pairs() -> set[tuple[int, int]]:

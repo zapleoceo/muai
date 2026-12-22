@@ -93,7 +93,7 @@ async def resolve_people(s: AsyncSession, question: str, deadline: Deadline) -> 
         return []
     ids = [p.entity_id for p in named]
     await deadline.limit(s)
-    activity = dict((await s.execute(_ACTIVITY, {"ids": ids})).tuples().all())
+    activity: dict[int, int] = dict((await s.execute(_ACTIVITY, {"ids": ids})).tuples().all())
     active = [p for p in named if activity.get(p.entity_id, 0) >= MIN_EVENTS]
     if len(active) > 1:
         await deadline.limit(s)
