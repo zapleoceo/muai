@@ -4,7 +4,7 @@ import { bars } from "../charts.js";
 import { agentColor, agentName, executorName } from "../ui.js";
 import { passportFacts } from "../shell/accounts.js";
 import { parseUtc } from "../format.js";
-import { box, button, h, icon, modal, span, stamp, sub } from "../kit.js";
+import { api, box, button, form, h, icon, modal, span, stamp, sub, toast } from "../kit.js";
 
 export function placement(session) {
   if (session.machine) return session.machine;
@@ -79,6 +79,17 @@ export function registrationNode(r) {
   icon("next", 14));
 }
 
+/** Владелец освобождает имя, если сессия потеряла свой instance и не может войти сама. */
+function freeSession(r) {
+  const lease = h("input", { type: "checkbox" });
+  modal("Освободить имя сессии", form("Освободить имя", async close => {
+    await api("registrations/free-session", { reference: r.reference, confirmed: true, live_lease_confirmed: lease.checked });
+    if (close()) toast("Имя свободно. Сессия может зарегистрироваться заново.");
+  }, h("p", {}, `Сессия ${r.session_name || r.label} (${agentName(r.principal)}) потеряет текущий вход. `
+    + "Имя и права этого имени получит первая сессия той же учётной записи, которая с ним зарегистрируется."),
+  h("label", {}, lease, " Освободить, даже если сессия держит задачу. Аренда закончится в свой срок.")));
+}
+
 export function registrationPassport(r) {
   const { model, served } = details(r);
   const status = registryStatus[r.status] || "Нет данных";
@@ -96,7 +107,8 @@ export function registrationPassport(r) {
       h("h3", {}, "Проекты"),
       facts([["Заявлены сессией", r.claimed_projects.join(", ") || "Нет заявок"],
         ["Доступ подтверждён", r.verified_projects.join(", ") || "Нет подтверждения"]]),
-      sub("Готовность и доступ проверяются отдельно. Назначения и аренды видны в активности Офиса.")));
+      sub("Готовность и доступ проверяются отдельно. Назначения и аренды видны в активности Офиса."),
+      r.session_name && button("Освободить имя сессии", () => freeSession(r), "plain")));
 }
 
 export function sessionNode(ctx, e, grouped = false) {
