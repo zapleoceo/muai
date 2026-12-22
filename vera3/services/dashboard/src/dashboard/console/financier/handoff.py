@@ -30,7 +30,8 @@ class Handoff:
 
         An event the engine could not finish has none: its Broker job may be unconfirmed.
         """
-        from dashboard.console.department import roles  # needs the dashboard login settings, vera3-finance has none
+        # Not at the top: this import loads the whole console, `vera3-finance` must start without it.
+        from dashboard.console.department import roles
 
         key = f"{'backlog' if self.backlog else 'review'}:{key}"
         ref, payload = key, {**payload, "backlog": self.backlog}
