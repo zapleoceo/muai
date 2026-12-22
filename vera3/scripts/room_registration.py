@@ -4,12 +4,13 @@ from __future__ import annotations
 import hashlib
 import os
 import platform
+import secrets
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from executor_state import StateFile
+from executor_state import StateFile, read_private, write_private
 from room_env import require
 from room_mcp_client import ToolError, call_tool
 
@@ -76,27 +77,72 @@ def send_passport(call: Call, instance: str) -> dict[str, Any]:
     return receipt
 
 
-def register_listener(url: str, token: str, session: str | None = None) -> tuple[str, Path]:
+def _journal(url: str, session: str) -> Path:
+    return session_file(url, session, ".registration.json")
+
+
+def bound_session(url: str, session: str) -> str:
+    """The label that the server knows this listener by. It differs only after a lost reply."""
+    return read_private(_journal(url, session)).get("session") or session
+
+
+def _register(call: Call, model: str, requested: str, session: str,
+              resume: str | None) -> dict[str, Any]:
+    name = (os.getenv("ROOM_EXECUTOR_LABEL") or session) if session == requested else session
+    args = {"model": model, "label": name, "session": session}
+    try:
+        return call("room_executor_register", {**args, "resume": resume})
+    except ToolError as exc:
+        if not resume or "stale_instance" not in str(exc):
+            raise
+        return call("room_executor_register", args)
+
+
+def _register_after_loss(call: Call, model: str, requested: str, resume: str | None,
+                         journal: Path) -> dict[str, Any]:
+    """The server binds a label to one handle for good. If our own reply was lost, so was the
+    handle: continue under a new label. Without a lost reply the label belongs to someone else."""
+    past = read_private(journal)
+    session = past.get("session") or requested
+    write_private(journal, {"session": session, "pending": True})
+    try:
+        return _register(call, model, requested, session, resume)
+    except ToolError as exc:
+        if "registration_conflict" not in str(exc):
+            raise
+        if past.get("pending") is not True:
+            write_private(journal, {"session": session, "pending": False})
+            raise
+    session = f"{requested[:120]}-{secrets.token_hex(3)}"
+    write_private(journal, {"session": session, "pending": True})
+    return _register(call, model, requested, session, None)
+
+
+def register_listener(url: str, token: str, session: str | None = None, *, recover: bool = False,
+                      refuse: frozenset[str] = frozenset()) -> tuple[str, Path]:
+    """recover: survive a lost registration reply, then read the label from bound_session.
+    refuse: principals (lower case) that must not run a listener."""
     session = session or require("ROOM_EXECUTOR_SESSION")
     model = require("ROOM_EXECUTOR_MODEL")
     path = session_file(url, session, ".md")
+    journal = _journal(url, session)
 
     def call(name: str, args: dict[str, Any]) -> dict[str, Any]:
         return call_tool(url, token, name, args)
 
     with StateFile(session_file(url, session, ".json")) as state:
-        args = {"model": model, "label": os.getenv("ROOM_EXECUTOR_LABEL") or session, "session": session}
         resume = state.load()
-        try:
-            result = call("room_executor_register", {**args, "resume": resume})
-        except ToolError as exc:
-            if not resume or "stale_instance" not in str(exc):
-                raise
-            result = call("room_executor_register", args)
+        result = (_register_after_loss(call, model, session, resume, journal) if recover
+                  else _register(call, model, session, session, resume))
         if result.get("ok") is not True or not result.get("instance"):
             raise RegistrationError("registration failed")
         instance = result["instance"]
         state.save(instance)
+        if recover:
+            write_private(journal, {**read_private(journal), "pending": False})
+        principal = result.get("principal")
+        if refuse and (not isinstance(principal, str) or principal.casefold() in refuse):
+            raise RegistrationError("this principal must not run a listener")
         save_and_ack(call, instance, result.get("rules"), path)
         if send_passport(call, instance).get("rules_version") != result["rules"]["version"]:
             raise RegistrationError("private passport was not confirmed")

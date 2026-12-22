@@ -1,6 +1,6 @@
 ﻿# Автозапуск слушателя Офиса: задача VeraRoomListener, при входе и раз в час.
 #
-#   install-room-listener.ps1 [-EnvFile путь] [-TaskName имя]
+#   install-room-listener.ps1 [-EnvFile путь] [-TaskName имя] [-Python путь]
 #   install-room-listener.ps1 -Uninstall [-TaskName имя]
 #
 # Второй экземпляр не запускается (IgnoreNew и блокировка в room_supervisor.py),
@@ -13,6 +13,7 @@
 param(
     [string]$TaskName = "VeraRoomListener",
     [string]$EnvFile = (Join-Path $env:USERPROFILE ".vera\room.env"),
+    [string]$Python = "",
     [switch]$Uninstall
 )
 
@@ -33,13 +34,24 @@ if (-not (Select-String -Path $EnvFile -Pattern '^\s*ROOM_LISTENER\s*=\s*"?on"?\
 }
 $EnvFile = (Resolve-Path $EnvFile).Path
 
-$python = Get-Command pythonw.exe -ErrorAction SilentlyContinue
-if (-not $python) { $python = Get-Command python.exe -ErrorAction SilentlyContinue }
-if (-not $python) { throw "Не нашёл Python в PATH" }
+# WindowsApps\python.exe часто лишь заглушка: открывает Microsoft Store и ничего не запускает.
+function Find-RealPython([string]$Name) {
+    Get-Command $Name -CommandType Application -All -ErrorAction SilentlyContinue |
+        Where-Object { $_.Source -notlike "*\Microsoft\WindowsApps\*" } | Select-Object -First 1
+}
+if ($Python) {
+    if (-not (Test-Path $Python -PathType Leaf)) { throw "Нет $Python" }
+    $interpreter = (Resolve-Path $Python).Path
+} else {
+    $found = Find-RealPython "pythonw.exe"
+    if (-not $found) { $found = Find-RealPython "python.exe" }
+    if (-not $found) { throw "Не нашёл Python в PATH (заглушка Microsoft Store не подходит). Укажите -Python путь" }
+    $interpreter = $found.Source
+}
 
 $escape = { param($text) [Security.SecurityElement]::Escape($text) }
 $user = & $escape "$env:USERDOMAIN\$env:USERNAME"
-$command = & $escape $python.Source
+$command = & $escape $interpreter
 $arguments = & $escape "`"$script`" --env-file `"$EnvFile`""
 $folder = & $escape (Split-Path -Parent $script)
 $start = (Get-Date).Date.AddDays(-1).ToString("yyyy-MM-ddTHH:mm:ss")

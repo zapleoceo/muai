@@ -301,3 +301,90 @@ def test_post_retry_is_bounded_and_keeps_id(tmp_path):
     with pytest.raises(reg.RegistrationError):
         reg.checked_call(wire, "room_post", {"instance": "s", "message_id": "one"}, tmp_path / "rules.md")
     assert len(calls) == 3 and calls[0] == calls[2]
+
+
+def test_body_limit_is_sent_only_when_asked() -> None:
+    for limit in (0, 1):
+        clock, calls = Clock(), []
+        rp.poll(URL, "t", None, 80, instance="mine", rules_path=Path("unused"), body_chars=limit,
+                call=_script([], clock, calls), sleep=clock.sleep, clock=clock)
+        assert [call.get("max_body_chars") for call in calls] == [limit or None]
+
+
+class Registry:
+    """Сервер, который навсегда связывает метку с первым handle."""
+
+    def __init__(self) -> None:
+        self.owners: dict[str, str] = {}
+        self.principal: str | None = "claude"
+        self.lose_reply = False
+        self.issued = 0
+
+    def __call__(self, _url, _token, name, args, timeout=None):
+        if name == "room_rules_ack":
+            return {"ok": True, "version": 7}
+        if name == "room_executor_report":
+            return {"ok": True, "passport_receipt": {"recorded": True, "rules_version": 7}}
+        assert name == "room_executor_register"
+        session, resume = args["session"], args.get("resume")
+        if resume and self.owners.get(session) != resume:
+            raise client.ToolError("stale_instance: synthetic")
+        if not resume and session in self.owners:
+            raise client.ToolError("registration_conflict: synthetic")
+        self.issued += 1
+        self.owners[session] = f"li~{self.issued}"
+        if self.lose_reply:
+            self.lose_reply = False
+            raise TimeoutError
+        return {"ok": True, "instance": self.owners[session], "principal": self.principal,
+                "rules": _rules(7)}
+
+
+@pytest.fixture
+def registry(tmp_path, monkeypatch) -> Registry:
+    monkeypatch.setenv("ROOM_EXECUTOR_SESSION", "Acer_Tests")
+    monkeypatch.setenv("ROOM_EXECUTOR_MODEL", "test-model-1")
+    monkeypatch.delenv("ROOM_EXECUTOR_LABEL", raising=False)
+    monkeypatch.setattr(reg.Path, "home", lambda: tmp_path)
+    server = Registry()
+    monkeypatch.setattr(reg, "call_tool", server)
+    return server
+
+
+@pytest.mark.parametrize("registered_before", [False, True])
+def test_lost_registration_reply_continues_under_a_new_label(registry, registered_before) -> None:
+    if registered_before:
+        reg.register_listener(URL, "t", recover=True)
+    registry.lose_reply = True
+    with pytest.raises(TimeoutError):
+        reg.register_listener(URL, "t", recover=True)
+    instance, _path = reg.register_listener(URL, "t", recover=True)
+    label = reg.bound_session(URL, "Acer_Tests")
+    assert label.startswith("Acer_Tests-") and registry.owners[label] == instance
+    # Следующий запуск продолжает новую метку, а не заводит ещё одну.
+    reg.register_listener(URL, "t", recover=True)
+    assert reg.bound_session(URL, "Acer_Tests") == label and len(registry.owners) == 2
+
+
+def test_label_of_another_owner_is_not_replaced(registry) -> None:
+    registry.owners["Acer_Tests"] = "li~foreign"
+    for _ in range(2):
+        with pytest.raises(client.ToolError, match="registration_conflict"):
+            reg.register_listener(URL, "t", recover=True)
+    assert reg.bound_session(URL, "Acer_Tests") == "Acer_Tests" and len(registry.owners) == 1
+
+
+@pytest.mark.parametrize("principal", ["dot", "DOT", None])
+def test_listener_refuses_the_shared_personal_principal(registry, principal) -> None:
+    registry.principal = principal
+    with pytest.raises(reg.RegistrationError, match="principal"):
+        reg.register_listener(URL, "t", recover=True, refuse=frozenset({"dot"}))
+    reg.register_listener(URL, "t", recover=True)  # открытой сессии отказ не касается
+
+
+def test_installer_skips_the_store_alias() -> None:
+    script = Path(__file__).resolve().parents[2] / "scripts" / "install-room-listener.ps1"
+    raw = script.read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf")
+    text = raw.decode("utf-8-sig")
+    assert '-notlike "*\\Microsoft\\WindowsApps\\*"' in text and "[string]$Python" in text

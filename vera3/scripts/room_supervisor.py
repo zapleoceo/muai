@@ -9,13 +9,17 @@
   ROOM_LISTENER_WORKSPACE       рабочая папка хода
   ROOM_LISTENER_TURN_S          предел одного хода в секундах, по умолчанию 7200
   ROOM_LISTENER_POOL=on         согласие брать карточки из общей очереди, по умолчанию выключено
+  ROOM_LISTENER_MAX_HOUR        предел ходов за час, по умолчанию 6
+  ROOM_LISTENER_MAX_DAY         предел ходов за сутки, по умолчанию 40
   ROOM_MCP_TOKEN, ROOM_EXECUTOR_MODEL, ROOM_EXECUTOR_SESSION — как у room_push_listener
 
 Регистрация одна на весь срок процесса: новый resume сменил бы эпоху и оторвал аренды,
-взятые прошлым ходом. Пока ход идёт, опроса нет, и через 180 с Офис перестаёт считать
-сессию слушающей: занятому исполнителю адресовать нечего.
+взятые прошлым ходом. Пока идёт ход или исчерпан предел, опроса нет, и через 180 с Офис
+перестаёт считать сессию слушающей: занятому исполнителю адресовать нечего.
+Обработанное, сбои и пределы хранит room_listener_state, перезапуск их не обнуляет.
 Коды выхода: 0 — выключен, 2 — отказ регистрации или токена, 3 — уже запущен, 4 — ходы падают,
-5 — ROOM_LISTENER_POOL=on, а сервер не знает параметра pool.
+5 — ROOM_LISTENER_POOL=on, а сервер не знает параметра pool, 6 — нельзя гарантировать
+остановку прошлого хода или сохранить состояние.
 """
 from __future__ import annotations
 
@@ -33,25 +37,33 @@ from typing import Any, TypeVar
 
 from executor_state import StateBusy, StateFile
 from room_env import load_env, require
+from room_guard import GuardError, adopt_children, identify, reap
+from room_listener_state import MAX_FAILURES, Limits, ListenerState
 from room_mcp_client import ToolError, call_tool, tool_parameters
 from room_poll import BACKOFF_S, EXIT_AUTH, EXIT_OK, poll
 from room_registration import (
     RegistrationError,
+    bound_session,
     checked_call,
     register_listener,
     send_passport,
     session_file,
 )
+from room_signal import BODY_CHARS, RoomView, Signal
 from room_turn import COMMANDS, Wake, build_argv, build_prompt, run_turn
 
 DEFAULT_MCP_URL = "https://dima.veranda.my/mcp"
-EXIT_BUSY, EXIT_TURNS, EXIT_POOL = 3, 4, 5
+EXIT_BUSY, EXIT_TURNS, EXIT_POOL, EXIT_GUARD = 3, 4, 5, 6
 POLL_ROUND_S = 3600.0
 DEFAULT_TURN_S = 7200.0
 #: Каждый ход тратит подписку, поэтому сбойный ход повторяется редко и конечное число раз.
 TURN_BACKOFF_S = (30.0, 120.0, 600.0, 1800.0)
-#: Подсказка без сообщений приходит на каждом таймауте, пока свободная карточка не взята.
-HINT_PAUSE_S = (300.0, 900.0, 1800.0)
+#: Длинное ожидание идёт короткими шагами: сон ноутбука не должен его растягивать.
+SLEEP_STEP_S = 300.0
+#: Столько сообщений перечисляет одно задание.
+BATCH = 50
+#: К учётной записи dot приходят личные уведомления владельца, а под ней работают и разработчики.
+REFUSED = frozenset({"dot"})
 STALE_MARK = "stale_instance"
 
 log = logging.getLogger("room_supervisor")
@@ -65,65 +77,84 @@ class PoolUnsupported(RuntimeError):
     """Согласие включено, но сервер не принимает pool. Не ToolError: иначе poll повторял бы вечно."""
 
 
+class InstanceReplaced(RegistrationError):
+    """Handle вытеснен другим подключением с той же меткой."""
+
+
 class Supervisor:
     def __init__(self, *, wait: Wait, turn: Callable[[Wake], int], report: Callable[[], None],
-                 sleep: Callable[[float], None] = time.sleep,
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 room: RoomView, state: ListenerState,
+                 sleep: Callable[[float], None] = time.sleep) -> None:
         self._wait, self._turn, self._report = wait, turn, report
-        self._sleep, self._clock = sleep, clock
-        self._after: int | None = None
-        self._since: int | None = None
-        self._work = False
-        self._hints = 0
-        self._hint_due = 0.0
+        self._room, self._state, self._sleep = room, state, sleep
+        self._read = state.after
 
     def run(self) -> int:
         while True:
-            code, result = self._wait(self._after)
+            self._hold()
+            code, result = self._wait(self._read)
             if code == EXIT_AUTH:
+                log.error("Room refused the token, the registration or the rules")
                 return EXIT_AUTH
             if code != EXIT_OK or result is None:
                 continue
             if result.get("passport_request"):
                 self._report()
-            wake = self._collect(result)
-            if wake is not None and not self._deliver(wake):
+            if not self._handle(result):
                 return EXIT_TURNS
 
-    def _collect(self, result: dict[str, Any]) -> Wake | None:
-        """Накопленные страницы дают один ход. Общие объявления ход не запускают."""
-        messages = result.get("messages") or []
-        if messages:
-            self._after = messages[-1]["id"]
-            addressed = [message["id"] for message in messages if message.get("to")]
-            if addressed and self._since is None:
-                self._since = addressed[0] - 1
-        self._work = self._work or bool(result.get("work_hint"))
-        if messages and result.get("more"):
-            return None
-        since, work = self._since, self._work
-        self._since, self._work = None, False
-        if since is not None:
-            self._hints = 0
-            self._hint_due = 0.0
-            return Wake(since)
-        if not work or self._clock() < self._hint_due:
-            return None
-        return Wake()
+    def _hold(self) -> None:
+        """Пока ход запрещён пределом, не опрашивать: Офис не должен считать сессию свободной."""
+        if (left := self._state.wait_s()) > SLEEP_STEP_S:
+            log.warning("turn limit reached, pause %.0f s", left)
+        while left > 0:
+            self._sleep(min(left, SLEEP_STEP_S))
+            left = self._state.wait_s()
+
+    def _handle(self, result: dict[str, Any]) -> bool:
+        """Все накопленные страницы читаются сразу. False — ходы падают, пора остановиться."""
+        signals: list[Signal] = []
+        page = result
+        while messages := page.get("messages") or []:
+            signals += self._room.select(messages)
+            self._read = self._state.seen = messages[-1]["id"]
+            if not page.get("more"):
+                break
+            page = self._room.page(self._read)
+        for start in range(0, len(signals), BATCH):
+            batch = tuple(signals[start:start + BATCH])
+            if not self._deliver(Wake(batch)):
+                return False
+            self._state.move(batch[-1].id)
+        if self._read is not None:
+            self._state.move(self._read)
+        # Ход по сообщению сам вызывает room_task_next, отдельный ход по подсказке не нужен.
+        if result.get("work_hint") and not signals and self._state.hint_ready():
+            return self._deliver(Wake())
+        return True
 
     def _deliver(self, wake: Wake) -> bool:
-        for pause in (*TURN_BACKOFF_S, None):
+        while True:
+            self._hold()
+            before = self._room.trace()
+            self._state.begin()
             code = self._turn(wake)
-            log.info("turn finished code=%s", code)
-            if code == 0:
-                if wake.after_id is None:
-                    pause_s = HINT_PAUSE_S[min(self._hints, len(HINT_PAUSE_S) - 1)]
-                    self._hint_due = self._clock() + pause_s
-                    self._hints += 1
+            worked = code == 0 and bool(self._room.trace() - before)
+            log.info("turn finished code=%s messages=%d worked=%s", code, len(wake.signals), worked)
+            if worked or (code == 0 and self._accepted(wake)):
+                self._state.succeed()
+                if worked or not wake.signals:
+                    self._state.hint_done(worked)
                 return True
-            if pause is not None:
-                self._sleep(pause)
-        return False
+            if self._state.failures >= MAX_FAILURES:
+                if self._state.park():
+                    log.error("messages up to #%s dropped after repeated failures", self._state.after)
+                return False
+            self._sleep(TURN_BACKOFF_S[min(self._state.failures, len(TURN_BACKOFF_S)) - 1])
+
+    def _accepted(self, wake: Wake) -> bool:
+        """Код 0 сам по себе ничего не доказывает: CLI мог не дойти до Room."""
+        return not wake.signals or self._room.acknowledged() >= wake.signals[-1].id
 
 
 def guarded_call(url: str, token: str, name: str, args: dict[str, Any],
@@ -133,7 +164,8 @@ def guarded_call(url: str, token: str, name: str, args: dict[str, Any],
         return call_tool(url, token, name, args, timeout)
     except ToolError as exc:
         if STALE_MARK in str(exc):
-            raise RegistrationError("instance was replaced") from exc
+            log.error("instance was replaced")
+            raise InstanceReplaced("instance was replaced") from exc
         raise
 
 
@@ -171,32 +203,113 @@ def until_online(action: Callable[[], T], sleep: Callable[[float], None] = time.
         sleep(BACKOFF_S[min(failures, len(BACKOFF_S)) - 1])
 
 
+def steady(action: Callable[[], T], sleep: Callable[[float], None] = time.sleep) -> T:
+    """Короткий сбой не должен стоить регистрации. Долгий завершает процесс, состояние уже на диске."""
+    reason = ""
+    for pause in (*BACKOFF_S, None):
+        try:
+            return action()
+        except urllib.error.HTTPError as exc:
+            if exc.code in (401, 403):
+                raise RegistrationError(f"HTTP {exc.code}") from exc
+            reason = f"HTTP {exc.code}"
+        except (OSError, http.client.HTTPException, ToolError, ValueError) as exc:
+            reason = type(exc).__name__
+        if pause is not None:
+            sleep(pause)
+    raise RegistrationError(f"Room is unavailable: {reason}")
+
+
 def enroll(url: str, token: str, sleep: Callable[[float], None] = time.sleep) -> tuple[str, Path]:
-    return until_online(lambda: register_listener(url, token), sleep)
+    return until_online(lambda: register_listener(url, token, recover=True, refuse=REFUSED), sleep)
+
+
+def _view(url: str, token: str, instance: str, rules: Path, session: str) -> RoomView:
+    def call(name: str, args: dict[str, Any]) -> dict[str, Any]:
+        return steady(lambda: checked_call(
+            lambda n, a: guarded_call(url, token, n, a), name, args, rules))
+
+    return RoomView(call, instance, session)
+
+
+def _has_news(room: RoomView, seen: int | None) -> bool:
+    """Пришло ли после остановки сообщение для этой сессии. Чтение не делает её слушающей."""
+    after = seen
+    while after is not None:
+        page = room.page(after)
+        messages = page.get("messages") or []
+        if room.select(messages):
+            return True
+        if not messages or not page.get("more"):
+            return False
+        after = messages[-1]["id"]
+    return False
+
+
+def may_start(url: str, token: str, session: str, state: ListenerState) -> bool:
+    """После кода 4 часовой запуск ходов не даёт: нужно новое сообщение или конец паузы."""
+    if state.parked():
+        handle = StateFile(session_file(url, session, ".json")).load()
+        if handle is None:
+            return False
+        room = _view(url, token, handle, session_file(url, session, ".md"), bound_session(url, session))
+        try:
+            if not _has_news(room, state.seen):
+                return False
+        except RegistrationError as exc:
+            log.warning("still stopped: %s", exc)
+            return False
+    elif state.failures >= MAX_FAILURES and not state.parked_until:
+        state.park()  # авария случилась между последним сбоем и записью остановки
+        return False
+    state.unpark()
+    return True
 
 
 def supervise(url: str, token: str, client: str, workspace: Path, turn_s: float,
-              pool: bool = False) -> int:
-    session = require("ROOM_EXECUTOR_SESSION")
+              pool: bool = False, limits: Limits | None = None) -> int:
+    requested = require("ROOM_EXECUTOR_SESSION")
     argv = build_argv(client)
+    state = ListenerState(session_file(url, requested, ".listener.json"), limits or Limits())
+    adopt_children()
+    if reap(state.child):
+        log.warning("a turn of the previous listener was stopped")
+    if state.child:
+        state.remember(None)
+    if not may_start(url, token, requested, state):
+        log.error("stopped after failed turns, waiting for a new message or the end of the pause")
+        return EXIT_TURNS
     if pool:
         until_online(lambda: ensure_pool(url, token))
     instance, rules = enroll(url, token)
+    session = bound_session(url, requested)
+    if session != requested:
+        log.warning("a registration reply was lost, the label is now %s", session)
+    room = _view(url, token, instance, rules, session)
+    if state.after is None:
+        state.move(room.tail())
     log.info("listening client=%s pool=%s", client, "on" if pool else "off")
 
     def report() -> None:
         try:
             send_passport(lambda name, args: checked_call(
                 lambda n, a: guarded_call(url, token, n, a), name, args, rules), instance)
-        except (OSError, http.client.HTTPException, ToolError, ValueError) as exc:
+        except InstanceReplaced:
+            raise
+        except (OSError, http.client.HTTPException, ToolError, RegistrationError, ValueError) as exc:
             log.warning("passport skipped: %s", type(exc).__name__)
+
+    def turn(wake: Wake) -> int:
+        code = run_turn(argv, build_prompt(instance, session, room.consumer, wake), workspace, turn_s,
+                        lambda pid: state.remember(identify(pid)))
+        state.remember(None)
+        return code
 
     return Supervisor(
         wait=lambda after: poll(url, token, after, POLL_ROUND_S, instance=instance,
                                 rules_path=rules, session=session, pool=pool,
-                                call=pool_call),
-        turn=lambda wake: run_turn(argv, build_prompt(instance, session, wake), workspace, turn_s),
-        report=report,
+                                body_chars=BODY_CHARS, call=pool_call),
+        turn=turn, report=report, room=room, state=state,
     ).run()
 
 
@@ -223,6 +336,35 @@ def _pool_enabled() -> bool:
     return value == "on"
 
 
+def _limits() -> Limits:
+    values = {}
+    for name, field, top in (("ROOM_LISTENER_MAX_HOUR", "hour", 60), ("ROOM_LISTENER_MAX_DAY", "day", 500)):
+        text = os.environ.get(name, "").strip()
+        if not text:
+            continue
+        if not (text.isascii() and text.isdigit() and 1 <= int(text) <= top):
+            raise SystemExit(f"{name} must be a whole number from 1 to {top}")
+        values[field] = int(text)
+    return Limits(**values)
+
+
+def _start_log(url: str, session: str) -> None:
+    """pythonw из планировщика не имеет stderr, поэтому причина остановки остаётся в файле."""
+    path = session_file(url, session, ".log")
+    if not session:
+        path = path.with_name("listener-setup.log")
+    handler = RotatingFileHandler(path, maxBytes=200_000, backupCount=1, encoding="utf-8")
+    logging.basicConfig(level=logging.INFO, handlers=[handler],
+                        format="%(asctime)s %(levelname)s %(message)s")
+
+
+def _reason(exc: Exception) -> str:
+    """Текст ToolError пришёл с сервера и может содержать лишнее: пишем только вид отказа."""
+    if "registration_conflict" in str(exc):
+        return "registration_conflict"
+    return str(exc) if isinstance(exc, RegistrationError | GuardError) else type(exc).__name__
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="room_supervisor")
     parser.add_argument("--env-file", type=Path, default=None)
@@ -231,18 +373,19 @@ def main(argv: list[str] | None = None) -> int:
     if os.environ.get("ROOM_LISTENER", "").strip().lower() != "on":
         print("room supervisor is off: set ROOM_LISTENER=on")
         return 0
-    client, workspace, turn_s = _settings()
-    pool = _pool_enabled()
-    url, token = os.environ.get("VERA_MCP_URL", DEFAULT_MCP_URL), require("ROOM_MCP_TOKEN")
-    session = require("ROOM_EXECUTOR_SESSION")
-    # pythonw из планировщика не имеет stderr, поэтому причина остановки остаётся в файле.
-    handler = RotatingFileHandler(session_file(url, session, ".log"), maxBytes=200_000,
-                                  backupCount=1, encoding="utf-8")
-    logging.basicConfig(level=logging.INFO, handlers=[handler],
-                        format="%(asctime)s %(levelname)s %(message)s")
+    url = os.environ.get("VERA_MCP_URL", DEFAULT_MCP_URL)
+    _start_log(url, os.environ.get("ROOM_EXECUTOR_SESSION", ""))
+    try:
+        client, workspace, turn_s = _settings()
+        pool, limits = _pool_enabled(), _limits()
+        token, session = require("ROOM_MCP_TOKEN"), require("ROOM_EXECUTOR_SESSION")
+        require("ROOM_EXECUTOR_MODEL")
+    except SystemExit as exc:
+        log.error("settings: %s", exc)  # в тексте только имена ключей
+        raise
     try:
         with StateFile(session_file(url, session, ".supervisor.json")):
-            code = supervise(url, token, client, workspace, turn_s, pool)
+            code = supervise(url, token, client, workspace, turn_s, pool, limits)
     except StateBusy:
         log.warning("already running")
         return EXIT_BUSY
@@ -255,11 +398,16 @@ def main(argv: list[str] | None = None) -> int:
               file=sys.stderr)
         return EXIT_POOL
     except (RegistrationError, ToolError, FileNotFoundError) as exc:
-        # Текст ToolError пришёл с сервера и может содержать лишнее: пишем только вид отказа.
-        reason = "registration_conflict" if "registration_conflict" in str(exc) else type(exc).__name__
-        log.error("stopped: %s", reason)
-        print(f"room supervisor stopped: {reason}", file=sys.stderr)
+        log.error("stopped: %s", _reason(exc))
+        print(f"room supervisor stopped: {_reason(exc)}", file=sys.stderr)
         return EXIT_AUTH
+    except (GuardError, OSError) as exc:
+        log.error("stopped: %s", _reason(exc))
+        print(f"room supervisor stopped: {_reason(exc)}", file=sys.stderr)
+        return EXIT_GUARD
+    except Exception as exc:
+        log.error("crashed: %s", type(exc).__name__)
+        raise
     log.error("stopped with code %s", code)
     return code
 
