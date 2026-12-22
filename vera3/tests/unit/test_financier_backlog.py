@@ -10,6 +10,7 @@ from dashboard.console.financier import (
     backlog,
     backlog_queue,
     card,
+    event_review,
     flag,
     gate,
     passes,
@@ -18,8 +19,10 @@ from dashboard.console.financier import (
     suggestions,
 )
 from dashboard.console.studio_team import repo
-from financier_support import NOW, sql
+from financier_support import NOW, Rule, create_tables, fake_f5, install, sql
+from test_financier_events import _body, _seed
 from test_financier_passes import CTX, _sim
+from vera_shared.finance import explain_repo
 from vera_shared.llm import broker_client
 from vera_shared.llm.broker_errors import BrokerJobPending
 
@@ -32,7 +35,9 @@ COLUMNS = ("ALTER TABLE fin_transactions ADD COLUMN updated_at TIMESTAMP",
            "ALTER TABLE fin_explain_rules ADD COLUMN created_at TIMESTAMP",
            "ALTER TABLE fin_explain_rules ADD COLUMN pattern TEXT",
            "ALTER TABLE fin_transactions ADD COLUMN status TEXT",
-           "ALTER TABLE fin_transactions ADD COLUMN explained_by TEXT")
+           "ALTER TABLE fin_transactions ADD COLUMN explained_by TEXT",
+           "ALTER TABLE fin_transactions ADD COLUMN explanation TEXT",
+           "ALTER TABLE fin_transactions ADD COLUMN explained_at TIMESTAMP")
 
 
 class Clock:
@@ -45,7 +50,7 @@ class Clock:
 @pytest.fixture
 def clock(monkeypatch):
     clock = Clock()
-    for module in (backlog, gate, review, suggestions, passes):
+    for module in (backlog, event_review, gate, review, suggestions, passes):
         monkeypatch.setattr(module, "utc_naive_now", clock)
     monkeypatch.setenv("FINANCIER", "on")
     monkeypatch.setenv("FINANCIER_BACKLOG", "on")
@@ -252,6 +257,136 @@ async def test_expired_job_of_another_pass_is_resubmitted_on_free_keys(queue, mo
     assert await resume.pending_transactions(resume.BACKLOG) == [1] and await resume.pending_transactions() == []
     assert (await backlog.backlog_pass(CTX, ask))["result"] == {"reviewed": 1}
     assert submit.await_count == 2
+
+
+async def _answer(db, ident, text, at):
+    await sql(db, "UPDATE fin_transactions SET status='explained', explained_by='owner', explanation=:e,"
+                  " explained_at=:at, updated_at=:at WHERE id=:i", {"e": text, "at": at, "i": ident})
+
+
+@pytest.fixture
+def owner_answers(monkeypatch, queue):
+    fakes = fake_f5()
+    fakes["vera_shared.finance.explain_repo"].owner_answer = explain_repo.owner_answer
+    install(monkeypatch, None, fakes)
+
+
+async def test_owner_answer_reaches_the_rest_of_the_group(queue, clock, owner_answers):
+    for ident in range(1, 4):
+        await _add(queue, ident)
+    await _add(queue, 9, name="Other")
+    ask, calls = _model(json.dumps({"tool": "owner.ask", "args": {"question": "Что за магазин?"}}), DONE)
+    await backlog.backlog_pass(CTX, ask)
+    asked = len(calls)
+
+    async def shared():
+        return [r["payload"] for r in await suggestions.open_list() if r["payload"].get("source") == "owner_answer"]
+
+    assert await shared() == []
+    clock.now = NOW + timedelta(hours=1)
+    await _answer(queue, 1, "Продукты", clock.now)
+    clock.now = NOW + timedelta(hours=2)
+    await _add(queue, 4)  # новая операция группы: владелец уже ответил, модель не нужна
+    state = await backlog.backlog_pass(CTX, ask)
+    assert state["result"] == {"explained": 1, "group_answer": 1} and len(calls) == asked
+    offer, = await shared()
+    assert (offer["explanation"], offer["answered_tx_id"], offer["similar"]["tx_ids"]) == ("Продукты", 1, [2, 3, 4])
+    await backlog.backlog_pass(CTX, ask)
+    assert await shared() == [offer]
+    # сами проводки меняет только владелец
+    assert await sql(queue, "SELECT id FROM fin_transactions WHERE status IS NOT NULL") == [(1,)]
+    await _answer(queue, 2, "Подарки", NOW + timedelta(hours=3))
+    await backlog.backlog_pass(CTX, ask)
+    offer, = await shared()  # новый ответ заменяет прежнее предложение
+    assert (offer["explanation"], offer["similar"]["tx_ids"]) == ("Подарки", [3, 4])
+    ident = next(r["id"] for r in await suggestions.open_list() if r["payload"].get("source") == "owner_answer")
+    assert await suggestions.reject(ident)
+    await backlog.backlog_pass(CTX, ask)
+    assert await shared() == []  # отклонённое не возвращается
+    await _answer(queue, 3, "Дом", NOW + timedelta(hours=4))
+    await backlog.backlog_pass(CTX, ask)
+    assert (await shared())[0]["similar"]["tx_ids"] == [4]
+    await _answer(queue, 4, "Дом", NOW + timedelta(hours=5))
+    await backlog.backlog_pass(CTX, ask)
+    assert await shared() == []  # объяснять больше нечего
+
+
+async def test_model_failure_keeps_jobs_already_sent(queue, monkeypatch, clock):
+    monkeypatch.setattr(resume, "utc_naive_now", clock)
+    for ident, name in enumerate(("Alpha", "Beta", "Gamma"), start=1):
+        await _add(queue, ident, name=name)
+    submit = AsyncMock(side_effect=[{"job_id": n} for n in range(51, 59)])
+    pending = [BrokerJobPending(n, 1) for n in (51, 52, 53)]
+    poll = AsyncMock(side_effect=[*pending, TimeoutError(), BrokerJobPending(54, 1), (DONE, {}), (DONE, {})])
+    monkeypatch.setattr(broker_client, "_client", AsyncMock(return_value=None))
+    monkeypatch.setattr(broker_client, "_post", submit)
+    monkeypatch.setattr(broker_client, "_poll_job", poll)
+    ask = agent.broker_ask("chat:fast", resume.BACKLOG)
+    assert (await backlog.backlog_pass(CTX, ask))["result"] == {"pending": 3}
+    assert (await backlog.backlog_pass(CTX, ask))["result"] == {"failed": 1, "wait": 2}
+    assert await resume.pending_transactions(resume.BACKLOG) == [2, 3] and submit.await_count == 3
+    monkeypatch.setattr(backlog, "MODEL_REVIEWS", 0)  # предел новых разборов не останавливает уже отправленные
+    poll.side_effect = [(DONE, {}), (DONE, {})]
+    assert (await backlog.backlog_pass(CTX, ask))["result"] == {"reviewed": 2, "wait": 1}
+    assert submit.await_count == 3
+
+
+async def test_live_rule_counts_as_explained_until_it_is_removed(queue, monkeypatch):
+    await _add(queue, 1, name="Alpha")
+    await _add(queue, 2, name=None)
+    install(monkeypatch, None, fake_f5([Rule(1, "alpha", "Подписка")]))
+    await sql(queue, "INSERT INTO fin_explain_rules (id, pattern, created_at) VALUES (1, 'alpha', '2026-12-01')")
+    ask, _ = _model(DONE)
+    state = await backlog.backlog_pass(CTX, ask)
+    assert state["result"] == {"explained": 1, "no_data": 1} and (state["done"], state["unknown"]) == (1, 1)
+    await sql(queue, "UPDATE fin_explain_rules SET archived = 1")
+    state = await backlog.backlog_pass(CTX, ask)
+    assert (state["done"], state["unknown"]) == (0, 2)
+
+
+@pytest.mark.parametrize("switch", ["off", "on"])
+async def test_tired_event_returns_only_with_the_switch_and_on_free_keys(sqlite_db, monkeypatch, clock, switch):
+    monkeypatch.setenv("FINANCIER_BACKLOG", switch)
+    await _seed(sqlite_db)
+    await create_tables()
+    for statement in COLUMNS:
+        if "fin_transactions" in statement:
+            await sql(sqlite_db, statement)
+    submit = AsyncMock(side_effect=[{"job_id": n} for n in range(51, 59)])
+    poll = AsyncMock(side_effect=TimeoutError)
+    monkeypatch.setattr(broker_client, "_client", AsyncMock(return_value=None))
+    monkeypatch.setattr(broker_client, "_post", submit)
+    monkeypatch.setattr(broker_client, "_poll_job", poll)
+
+    async def cycle():
+        await passes.daily_pass(CTX, agent.broker_ask("chat:fast", "financier"))
+        await backlog.guarded(CTX, agent.broker_ask("chat:fast", resume.BACKLOG))
+
+    for _ in range(5):
+        await cycle()
+    assert submit.await_count == 3 and (await _body(sqlite_db))["attempts"] == 3
+    assert all("key_tier" not in call.args[3] for call in submit.await_args_list)
+    clock.now = NOW + timedelta(hours=25)
+    poll.side_effect = [('{"decision":"include","reason":"Оплата проекта"}', {})]
+    await cycle()
+    if switch == "off":
+        assert submit.await_count == 3 and "decision" not in await _body(sqlite_db)
+        return
+    assert submit.await_count == 4 and submit.await_args.args[3]["key_tier"] == "free"
+    assert (await _body(sqlite_db))["decision"] == "include"
+    assert (await backlog_queue.state())["events"] == {
+        "total": 1, "done": 1, "waiting_owner": 0, "left": 0, "retried": 1, "failed": 0}
+
+
+async def test_dry_run_waits_for_sources_and_sees_answers(queue, monkeypatch, owner_answers):
+    await _add(queue, 1)
+    await _add(queue, 2)
+    await _add(queue, 3, name=None)
+    await _answer(queue, 1, "Продукты", NOW)
+    assert (await backlog.dry_run(CTX, NOW))["outcome"] == {"explained": 1, "group_answer": 1, "no_data": 1}
+    monkeypatch.delenv("VERA_FINANCE_SOURCES")
+    assert (await backlog.dry_run(CTX, NOW))["outcome"] == {"explained": 1, "wait": 2}
+    assert await sql(queue, "SELECT count(*) FROM financier_suggestions") == [(0,)]
 
 
 async def test_dry_run_reports_without_writing(queue):

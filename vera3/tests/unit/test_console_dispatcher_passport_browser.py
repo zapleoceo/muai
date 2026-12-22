@@ -63,6 +63,30 @@ async def test_owner_switch_reports_saved_mode_and_keeps_broker_available(served
 
 
 @pytest.mark.asyncio
+async def test_backlog_failure_is_visible_before_the_first_finished_pass(served, chromium):
+    context = await chromium.new_context(viewport={"width": 375, "height": 830})
+    await context.add_cookies([{"name": browser.session.CONSOLE_COOKIE, "value": browser.console_token(),
+                               "url": served}])
+    await context.route(re.compile(r"/console/api/agents$"), lambda route: route.fulfill(json={
+        "generated_at": "2026-12-20T03:20:00", "dispatcher": BASE, "counters": {"unassigned_cards": 0}, "accounts": []}))
+    await context.route(re.compile(r"/console/api/finance/financier$"), lambda route: route.fulfill(json={
+        "enabled": True, "available": True, "alive": True, "queue": 0, "open_suggestions": 0,
+        "backlog": {"failed_at": "2026-12-20T03:19:58", "error_kind": "TimeoutError"}}))
+    await context.route("**/console/api/agents/roles", lambda route: route.fulfill(json={"items": []}))
+    page = await context.new_page()
+    page.set_default_timeout(8000)
+    try:
+        await page.goto(f"{served}/console/#agents-live")
+        await page.locator('[data-key="financier"] > summary').click()
+        facts = page.locator('[data-key="financier"] .ag-facts')
+        await expect(facts).to_contain_text("Сбой очереди")
+        await expect(facts).to_contain_text("TimeoutError")
+        await expect(facts).not_to_contain_text("undefined")
+    finally:
+        await context.close()
+
+
+@pytest.mark.asyncio
 async def test_agent_presence_clock_expires_and_resets_on_fresh_pulse(served, chromium):
     context = await chromium.new_context(viewport={"width": 1280, "height": 800})
     await context.add_cookies([{"name": browser.session.CONSOLE_COOKIE, "value": browser.console_token(),

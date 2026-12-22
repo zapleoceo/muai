@@ -14,12 +14,13 @@ from dashboard.console.financier import (
     backlog_queue,
     deps_ledger,
     event_queue,
+    event_review,
     flag,
     resume,
     suggestions,
 )
 from dashboard.console.financier.backlog_queue import group_of
-from dashboard.console.financier.gate import NO_DATA, Gate, rules_version
+from dashboard.console.financier.gate import WAIT, Gate, by_code, rules_version
 from dashboard.console.financier.review import assess, review_tx, tx_print
 from dashboard.console.financier.tools import Ctx
 
@@ -36,12 +37,15 @@ async def _one(ctx: Ctx, tx_id: int) -> dict[str, Any] | None:
 
 
 async def _step(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | None, gate: Gate) -> str:
+    out = None
     try:
         context = suggestions.fingerprint(sorted(ctx.refs), tx_print(tx))
         async with resume.checkpoint(ask, f"tx:{tx['id']}", context) as bound:
             out = await review_tx(tx, ctx, bound, gate)
+            if out["reason"] == WAIT:
+                raise resume.Deferred  # разбор отложен, номер уже отправленного задания Брокера сохраняется
     except resume.Deferred:
-        return "pending"
+        return out["reason"] if out else "pending"
     except Exception as exc:  # noqa: BLE001 — одна операция не роняет проход; тип ошибки — в журнал
         log.warning("financier backlog: tx %s: %s", tx["id"], type(exc).__name__)
         subject = f"tx:{tx['id']}"
@@ -53,6 +57,22 @@ async def _step(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | None, gate: Gate)
     return "unchanged" if out["skipped"] else out["reason"] or ("explained" if out["explained"] else "reviewed")
 
 
+async def _share_answers(refs: set[str]) -> set[str]:
+    """Ответ владельца по одной операции доходит до остальной группы одним предложением. Проводки не меняются."""
+    found = await backlog_queue.answers(refs)
+    for group, (answer, rest) in found.items():
+        await suggestions.share_answer(group, answer, rest)
+    return set(found)
+
+
+async def _retry_events(ctx: Ctx, ask: agent.Ask | None, gate: Gate) -> dict[str, int]:
+    """События, у которых кончились попытки дневного прохода, — на бесплатных ключах и в остатке предела разборов."""
+    if ask is None or gate.failed or gate.left <= 0:
+        return {"retried": 0, "failed": 0}
+    handled, failed = await event_review.review_events(ctx, ask, gate.left, retry=True)
+    return {"retried": handled, "failed": failed}
+
+
 async def backlog_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any] | None:
     """Одна пачка. Курсор хранится в базе: перезапуск продолжает круг, ни одна запись из очереди не выпадает."""
     if not await backlog_queue.ready():
@@ -60,7 +80,7 @@ async def backlog_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]
     now = utc_naive_now()
     policy = await load_policy("personal", "finance")
     version, before = rules_version(policy), await backlog_queue.state()
-    cursor, gate = int(before.get("cursor") or 0), Gate(MODEL_REVIEWS)
+    cursor, gate = int(before.get("cursor") or 0), Gate(MODEL_REVIEWS, await _share_answers(ctx.refs))
     waiting = await resume.pending_transactions(resume.BACKLOG)
     elsewhere = set(await resume.pending_transactions())
     queue = await backlog_queue.due(ctx.refs, version, now, fresh=(now - FRESH).replace(tzinfo=UTC), after=cursor,
@@ -72,8 +92,9 @@ async def backlog_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]
         tx = await _one(ctx, tx_id)
         if tx is not None:
             result[await _step(tx, ctx, ask, gate)] += 1
+    events = await _retry_events(ctx, ask, gate)
     body = {"at": now.isoformat(), "cursor": cursor, "rules_version": version, "result": dict(sorted(result.items())),
-            **await backlog_queue.progress(ctx.refs, version, utc_naive_now()), "events": await event_queue.progress()}
+            **await backlog_queue.progress(ctx.refs, version, utc_naive_now()), "events": {**await event_queue.progress(), **events}}
     await backlog_queue.save_state(body)
     return body
 
@@ -96,21 +117,22 @@ async def dry_run(ctx: Ctx, now: datetime) -> dict[str, Any]:
     version = rules_version(await load_policy("personal", "finance"))
     outcome: Counter[str] = Counter()
     groups: set[str] = set()
+    answered = set(await backlog_queue.answers(ctx.refs))
     ids = await backlog_queue.due(ctx.refs, version, now, fresh=now.replace(tzinfo=UTC), limit=100_000)
     for tx_id in ids:
         tx = await _one(ctx, tx_id)
         if tx is None:
             continue
         found = await assess(tx, ctx)
-        group = group_of(tx)
+        decision, group = by_code(tx, found, answered), group_of(tx)
         if found.out["explained"]:
             outcome["explained"] += 1
         elif found.evidence:
             outcome["plan" if found.item else "receipt" if found.linked else f"vera_{found.vera['status']}"] += 1
+        elif decision:
+            outcome[decision] += 1
         elif group:
             outcome["group"] += 1
             groups.add(group)
-        else:
-            outcome[NO_DATA] += 1
     return {"queue": len(ids), "outcome": dict(sorted(outcome.items())), "groups": len(groups),
             **await backlog_queue.progress(ctx.refs, version, now)}

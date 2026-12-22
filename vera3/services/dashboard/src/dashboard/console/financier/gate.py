@@ -11,7 +11,7 @@ from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.financier import backlog_queue, resume, suggestions
 
-MODEL, KNOWN, NO_DATA, WAIT = "model", "known_group", "no_data", "wait"
+MODEL, KNOWN, ANSWERED, NO_DATA, WAIT = "model", "known_group", "group_answer", "no_data", "wait"
 
 
 def rules_version(policy: Policy) -> str:
@@ -24,26 +24,41 @@ def exhausted(memory: dict[str, Any] | None) -> bool:
             and utc_naive_now() - memory["updated_at"] < suggestions.RETRY_AFTER)
 
 
+def by_code(tx: dict[str, Any], found: Any, answered: set[str]) -> str | None:
+    """Решение без модели и без памяти о группах, либо None. Одно и то же для прохода и для отчёта `dry_run`."""
+    if found.evidence:
+        return None
+    if not found.searched:
+        return WAIT  # источник чеков недоступен: «нет данных» ещё не установлено
+    group = backlog_queue.group_of(tx)
+    if group is None:
+        return NO_DATA
+    return ANSWERED if group in answered else None
+
+
 @dataclass
 class Gate:
     left: int  # сколько разборов моделью ещё можно начать за проход
+    answered: set[str] = field(default_factory=set)  # группы, где владелец уже ответил: их операции в общем предложении
+    failed: bool = False  # модель недоступна или ответила негодно: в этом проходе больше не тратим попытки
     busy: set[str] = field(default_factory=set)  # группы, чей разбор уже ждёт ответа Брокера
     group: str | None = None
 
-    async def decide(self, tx: dict[str, Any], refs: set[str], found: Any) -> tuple[str, dict[str, Any] | None]:
+    async def decide(self, tx: dict[str, Any], refs: set[str], found: Any, *,
+                     resumed: bool = False) -> tuple[str, dict[str, Any] | None]:
+        """`resumed` — задание уже у Брокера: предел новых разборов его не останавливает, сбой модели откладывает."""
         # Своё основание у операции (платёж плана, чек, кандидат) — разбирается отдельно, не как часть группы.
         self.group = None if found.evidence else backlog_queue.group_of(tx)
-        if not found.evidence and not found.searched:
-            return WAIT, None  # источник чеков недоступен: «нет данных» ещё не установлено
-        if self.group is None and not found.evidence:
-            return NO_DATA, None
+        decision = by_code(tx, found, self.answered)
+        if decision:
+            return decision, None
         if self.group:
             memory = await suggestions.seen(self.group)
             if memory and memory["outcome"] == "done" and memory["fingerprint"] == rules_version(found.policy):
                 return KNOWN, await backlog_queue.similar(refs, tx)
             if self.group in self.busy or exhausted(memory):
                 return WAIT, None
-        if self.left <= 0:
+        if self.failed or (self.left <= 0 and not resumed):
             return WAIT, None
         return MODEL, await backlog_queue.similar(refs, tx) if self.group else None
 
@@ -58,7 +73,7 @@ class Gate:
                 self.busy.add(group)
             raise
         except Exception:
-            self.left = 0  # модель недоступна или ответила негодно: в этом проходе больше не тратим попытки
+            self.failed = True
             if group:
                 await suggestions.remember(group, rules_version(found.policy), "error")
             raise

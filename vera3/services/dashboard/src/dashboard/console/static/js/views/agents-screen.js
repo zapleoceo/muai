@@ -114,19 +114,20 @@ const facts = rows => h("dl", { class: "ag-facts" }, ...rows.flatMap(([k, v]) =>
 
 const BACKLOG_WHY = {new:"ещё не разбирались", error:"повтор после сбоя", retry_later:"пауза после сбоев", changed:"изменились данные",
   explained:"появилось объяснение", owner_rule:"новое правило", receipt:"подтверждён чек", document:"новый документ", rules:"сменились правила"};
-const BACKLOG_RESULT = {reviewed:"разобрано моделью", known_group:"по известной группе", no_data:"нет данных для вывода", explained:"объяснены",
+const BACKLOG_RESULT = {reviewed:"разобрано моделью", known_group:"по известной группе", group_answer:"предложены по вашему ответу", no_data:"нет данных для вывода", explained:"объяснены",
   unchanged:"без изменений", pending:"ждут ответа модели", wait:"отложены до следующего прохода", failed:"сбой"};
 const counts = (names, values) => Object.entries(values || {}).map(([k, n]) => `${names[k] || k}: ${n}`).join(", ");
 
 function backlogFacts(b) {
-  if (!b?.at) return [];
+  const failure = b?.failed_at ? [["Сбой очереди", `${when(b.failed_at)} · ${b.error_kind}`]] : [];
+  if (!b?.at) return failure;
   return [["Объяснено операций", `${b.done} из ${b.total}`],
     ["Проверено, объяснения нет", String(b.unknown ?? 0)],
     ["Осталось", b.left ? `${b.left} · ${counts(BACKLOG_WHY, b.reasons)}` : "0"],
     ["Последний проход очереди", `${when(b.at)} · ${counts(BACKLOG_RESULT, b.result) || "нечего разбирать"}`],
     ...(b.events?.total ? [["Финансовые события", `решено ${b.events.done} из ${b.events.total} · ждут вашего ответа ${b.events.waiting_owner} · осталось ${b.events.left}`]] : []),
     ["Версия правил", b.rules_version],
-    ...(b.failed_at ? [["Сбой очереди", `${when(b.failed_at)} · ${b.error_kind}`]] : [])];
+    ...failure];
 }
 
 function financierCard(financier, open, saved, inline = false) {

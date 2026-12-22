@@ -18,7 +18,7 @@ TABLES = """
 CREATE TABLE fin_accounts (id bigint PRIMARY KEY, provider_ref text);
 CREATE TABLE fin_transactions (id bigint PRIMARY KEY, account_id bigint, op_type varchar(32), at timestamptz, day date,
   amount numeric(38, 8), currency varchar(16), counterparty_raw text, description text, updated_at timestamp,
-  status text, explained_by text);
+  status text, explained_by text, explanation text, explained_at timestamp);
 CREATE TABLE events (id bigint PRIMARY KEY, triage_status text, source text, account text, metadata jsonb);
 CREATE TABLE event_money (id bigint PRIMARY KEY, event_id bigint, amount numeric(20, 2), currency varchar(8),
   created_at timestamp);
@@ -68,6 +68,15 @@ async def test_queue_selection_on_postgres(db, monkeypatch):  # noqa: F811
         assert 8 in await backlog_queue.due(REFS, "aaaaaaaa", NOW + timedelta(days=2), fresh=fresh)
         found = await backlog_queue.similar(REFS, {"amount": "-1", "currency": "UAH", "counterparty_raw": "магазин "})
         assert found["count"] == 2 and found["tx_ids"] == [1, 2] and found["amount_max"] == 2
+        assert await backlog_queue.answers(REFS) == {}
+        await conn.execute("UPDATE fin_transactions SET status = 'explained', explained_by = 'owner', explanation = 'Продукты',"
+                           " explained_at = '2026-12-21' WHERE id = 1")
+        (answer, rest), = (await backlog_queue.answers(REFS)).values()
+        assert (answer["id"], answer["explanation"], rest["tx_ids"]) == (1, "Продукты", [2])
+        await conn.execute("UPDATE financier_seen SET fingerprint = 'e:x' WHERE subject = 'tx:2'")  # разобрано живым правилом
+        (_, rest), = (await backlog_queue.answers(REFS)).values()
+        assert rest is None
+        await conn.execute("UPDATE fin_transactions SET status = NULL WHERE id = 1")
         await conn.execute("UPDATE fin_transactions SET status = 'explained', explained_by = 'owner' WHERE id = 7")
         after = await backlog_queue.progress(REFS, "aaaaaaaa", NOW)
         assert (after["done"], after["unknown"]) == (1, 0)

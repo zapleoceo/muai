@@ -10,7 +10,7 @@ import json
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import insert, select, update
+from sqlalchemy import delete, insert, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from vera_shared.db.engine import get_session
@@ -22,6 +22,7 @@ from dashboard.console.financier.tables import seen_table, suggestions_table
 KINDS = ("plan_paid", "event_link", "explanation", "obligation", "question")
 MAX_ATTEMPTS = 3
 RETRY_AFTER = timedelta(hours=24)
+EXPLAINED = "e"  # отметка разбора: операцию объяснил код
 NO_JOURNAL = Unavailable("F8", "миграция 108 не накатана")
 
 
@@ -90,6 +91,29 @@ async def widen_group(similar: dict[str, Any]) -> None:
         await s.commit()
 
 
+async def share_answer(group: str, answer: dict[str, Any], similar: dict[str, Any] | None) -> None:
+    """Одно общее предложение: ответ владельца по одной операции — основание для остальных той же группы.
+
+    Новый ответ заменяет прежнее открытое предложение группы, без оставшихся операций (`similar=None`) оно
+    снимается. Отклонённое владельцем с тем же текстом не создаётся снова.
+    """
+    if not await has_table("financier_suggestions"):
+        return
+    t, key = suggestions_table.c, f"{group}:{fingerprint(answer['explanation'])}"
+    async with get_session() as s:
+        await s.execute(delete(suggestions_table).where(
+            t.kind == "explanation", t.status == "open", t.key.like(f"{group}:%"),
+            t.key != key if similar else t.key.is_not(None)))
+        if similar:
+            payload = json.loads(json.dumps({"explanation": answer["explanation"], "source": "owner_answer",
+                                             "answered_tx_id": answer["id"], "similar": similar}, default=str))
+            stmt = _insert(s).values(kind="explanation", key=key, payload=payload, status="open",
+                                     created_at=utc_naive_now())
+            await s.execute(stmt.on_conflict_do_update(
+                index_elements=["kind", "key"], set_={"payload": stmt.excluded.payload}, where=t.status == "open"))
+        await s.commit()
+
+
 async def remember_receipts(tx_id: int, event_ids: set[int], print_: str) -> None:
     if not event_ids or not await has_table("financier_seen"):
         return
@@ -126,7 +150,7 @@ async def seen(subject: str) -> dict[str, Any] | None:
 
 
 def _core(print_: str) -> str:
-    # Перед отпечатком может стоять отметка способа разбора (`d:` или `m<версия правил>:`), вход она не меняет.
+    # Перед отпечатком может стоять отметка способа разбора (`d:`, `e:` или `m<версия правил>:`), вход она не меняет.
     return print_.rsplit(":", 1)[-1]
 
 

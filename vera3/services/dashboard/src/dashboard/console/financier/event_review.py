@@ -86,15 +86,22 @@ def _same(row: dict, policy: Policy, old: dict) -> bool:
     return old.get("revision") == row["revision"] and old.get("policy") == policy.receipt
 
 
-def _resting(old: dict) -> bool:
-    """После предела попыток событие ждёт паузу и возвращается в очередь: отказ модели его не теряет."""
-    at = old.get("at")
-    return (old.get("attempts", 0) >= MAX_ATTEMPTS and bool(at)
-            and utc_naive_now() - datetime.fromisoformat(at) < RETRY_AFTER)
+def _wanted(row: dict, policy: Policy, old: dict, retry: bool) -> bool:
+    """Дневной проход берёт события до предела попыток, очередь старых (`retry`) — те, что исчерпали его сутки назад."""
+    same = _same(row, policy, old)
+    if same and old.get("decision"):
+        return False
+    if not same or old.get("attempts", 0) < MAX_ATTEMPTS:
+        return not retry
+    return retry and utc_naive_now() - datetime.fromisoformat(old["at"]) >= RETRY_AFTER
 
 
-async def review_events(ctx: Ctx, ask: agent.Ask, limit: int, waiting: set[int] | None = None) -> tuple[int, int]:
-    """Scan in pages so a delayed receipt or a retry below the bank cursor is still processed."""
+async def review_events(ctx: Ctx, ask: agent.Ask, limit: int, waiting: set[int] | None = None, *,
+                        retry: bool = False) -> tuple[int, int]:
+    """Scan in pages so a delayed receipt or a retry below the bank cursor is still processed.
+
+    `retry` serves the backlog: only events that ran out of attempts, and the first failure ends the pass.
+    """
     handled = failed = 0
     waiting = waiting if waiting is not None else set()
     before = None
@@ -119,7 +126,7 @@ async def review_events(ctx: Ctx, ask: agent.Ask, limit: int, waiting: set[int] 
                 policies[project] = await load_policy(project, "finance")
             policy = policies[project]
             old = docs.get(row["event_id"], {})
-            if _same(row, policy, old) and (old.get("decision") or _resting(old)):
+            if not _wanted(row, policy, old, retry):
                 continue
             try:
                 key = f"event:{row['event_id']}"
@@ -134,6 +141,8 @@ async def review_events(ctx: Ctx, ask: agent.Ask, limit: int, waiting: set[int] 
                 log.warning("financier: event %s: %s", row["event_id"], type(exc).__name__)
                 await _store(row, policy, old, None)
                 failed += 1
+                if retry:
+                    return handled, failed
             if handled + failed + len(waiting) >= limit:
                 break
     return handled, failed
