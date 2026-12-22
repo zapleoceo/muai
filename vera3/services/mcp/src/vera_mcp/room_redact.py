@@ -12,7 +12,8 @@ _TASK_TEXT = ("title", "note", "next_action", "last_progress_text", "waiting_rea
 _EVENT_TEXT = ("text",)
 _QUESTION_TEXT = ("question",)
 # Свободный текст внутри event.data: до/после правки метаданных, заметка, причина, передача.
-_DATA_TEXT = ("next_action", "title", "note", "reason", "result", "question", "text")
+_DATA_TEXT = ("next_action", "title", "note", "reason", "result", "question", "text",
+              "estimate_reason")
 
 
 def _refs(refs: Any) -> Any:
