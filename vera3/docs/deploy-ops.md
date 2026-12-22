@@ -69,7 +69,7 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
 
 **A job hit its time limit.** Every job has its own `timeout-minutes` in
 `deploy.yml` (`docs` 3, `quality` 10, `test-shard` 15, `test` 10,
-`console-e2e` 10, `deploy` 25), and a job that reaches it ends as `cancelled`,
+`console-e2e` 20, `deploy` 25), and a job that reaches it ends as `cancelled`,
 not `failure` — this is not a failing test. `deploy` then does not run, so the
 new version does NOT reach production even if the PR is already merged. Open
 the job log and confirm the test step was cut off rather than failed, rerun only
