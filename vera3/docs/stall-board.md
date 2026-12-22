@@ -75,6 +75,8 @@ release - для него не существовали. На 11.11.2026 так�
 
 В карточке задачи - кнопки владельца (`office_owner_actions_view.owner_actions_bar`):
 Продолжить, Ждать 3 дня, Пауза или Снять паузу, Отменить (с подтверждением).
+Если прогон брокера не закрыт, есть ещё «Прогон сверен, закрыть» с причиной
+([office-broker-executors.md](./office-broker-executors.md), «Один прогон на карточку»).
 Формы шлют POST на `/tasks/{room}/{task_id}/move/{continue|snooze|cancel}`
 (маршрут `task_move`, сервис `owner_move`) и на прежние `/pause` и `/resume`,
 все за `owner_post_gate`. Скрипт страницы отправляет форму без ухода со

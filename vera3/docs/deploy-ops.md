@@ -67,6 +67,18 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    non-PR run, DMs the owner via the bot (`TELEGRAM_BOT_TOKEN_VERA`,
    `OWNER_TELEGRAM_ID`) with the names of the failed jobs.
 
+**A job hit its time limit.** Every job has its own `timeout-minutes` in
+`deploy.yml` (`docs` 3, `quality` 10, `test-shard` 15, `test` 10,
+`console-e2e` 20, `deploy` 25), and a job that reaches it ends as `cancelled`,
+not `failure` — this is not a failing test. `deploy` then does not run, so the
+new version does NOT reach production even if the PR is already merged. Open
+the job log and confirm the test step was cut off rather than failed, rerun only
+the unsuccessful jobs with `gh run rerun <run-id> --failed`, and count the
+release as done only when the `deploy` log shows `deployed-sha:` with the right
+commit. If the limit trips again, look for what slowed the job down instead of
+raising the limit right away. Example: on 22.12.2026 the PR #472 rollout was cut
+off at `console-e2e (2)`, and a rerun fixed it.
+
 Shared CI plumbing lives in two scripts so it exists once:
 `vera3/scripts/ci_install.sh lint|monitor|test|report|typecheck|e2e` (the ONLY dependency list — add a new
 service package there) and `vera3/scripts/ci_diff_base.sh` (diff base for
@@ -572,6 +584,7 @@ Bash monitor script reads them directly via `psql` on each tick.
 | `monitor_ok_streak` | 3 проверки | Сколько успехов ПОДРЯД до «восстановлено» (симметрично fail_streak; без него мигающая авария давала пару сообщений на каждый скачок) |
 | `monitor_tg_silence_h` | 3 ч | Окно тишины telegram до алерта «userbot отвалился» |
 | `monitor_backlog_enabled` | on | Whether to alert on triage backlog size at all (turn off during a known-large backfill) |
+| `office_waiting_signal` | on | Писать ли владельцу в Telegram о задачах Офиса, которые долго никто не берёт (см. `office-telegram-answers.md`) |
 | `triage_backlog_warn` / `_huge` | 5000 / 10000 | Pending-event thresholds for the two backlog alert levels |
 | `monitor_mem_warn_pct` / `_crit_pct` | 94 / 97 % | Пороги памяти хоста (по `MemAvailable`). До 03.09.2026 были 87/93 |
 | `monitor_swap_warn_pct` | 90 % | Порог занятости подкачки — настоящий предвестник глобального OOM |

@@ -145,12 +145,13 @@ services:
       MEMORY_OAUTH_ACTORS: ${MEMORY_OAUTH_ACTORS:-}
       TELEGRAM_DUET_SETUP: ${TELEGRAM_DUET_SETUP:-0}
       TELEGRAM_DUET_CLIENT_ID: ${TELEGRAM_DUET_CLIENT_ID:-}
-      # Callback-хосты, которым можно регистрироваться публичным клиентом (claude.ai так делает).
-      OAUTH_PUBLIC_CLIENT_HOSTS: ${OAUTH_PUBLIC_CLIENT_HOSTS:-claude.ai}
+      # Callback-хосты, которым можно регистрироваться публичным клиентом (так делают claude.ai и ChatGPT).
+      OAUTH_PUBLIC_CLIENT_HOSTS: ${OAUTH_PUBLIC_CLIENT_HOSTS:-claude.ai,chatgpt.com}
       # office intake (docs/office-intake.md): "имя:проект:токен,…"; пусто = реестр пуст, /office/v1 отвечает 401
       OFFICE_SERVICE_TOKENS: ${OFFICE_SERVICE_TOKENS:-}
       OFFICE_ROOM: ${OFFICE_ROOM:-main}
       OFFICE_AUTO_PICKUP: ${OFFICE_AUTO_PICKUP:-1}
+      DISPATCHER_NAME: ${DISPATCHER_NAME:-Acer_Dispatcher}
       OWNER_TELEGRAM_ID: ${OWNER_TELEGRAM_ID:-0}
       OFFICE_OWNER_DISPATCH_CHATS: ${OFFICE_OWNER_DISPATCH_CHATS:--1002884053196}
       # sql_query: роль vera_ro (миграция 037), НЕ суперпользователь vera.
@@ -334,14 +335,28 @@ services:
       OFFICE_EXECUTOR_TIERS: ${OFFICE_EXECUTOR_TIERS:-}
       OFFICE_DISPATCH_CANARY: ${OFFICE_DISPATCH_CANARY:-}
       # Dedicated Office executor profile, disabled until explicitly provisioned.
+      # broker-claude=claude:<model>@<account>[/n]: the exact model is required.
       OFFICE_BROKER_EXECUTORS: ${OFFICE_BROKER_EXECUTORS:-}
       OFFICE_BROKER_PROJECT_ACCESS: ${OFFICE_BROKER_PROJECT_ACCESS:-none}
       OFFICE_BROKER_URL: ${OFFICE_BROKER_URL:-}
       OFFICE_BROKER_EXECUTOR_KEY: ${OFFICE_BROKER_EXECUTOR_KEY:-}
+      # PR for the branch the broker executor pushed (docs/office-broker-executors.md)
+      OFFICE_BROKER_GITHUB_REPOS: ${OFFICE_BROKER_GITHUB_REPOS:-}
+      OFFICE_GITHUB_TOKEN_FILE: ${OFFICE_GITHUB_TOKEN_FILE:-/run/secrets/vera/office-github-token}
+      # Room principal that gets the release request for that PR
+      OFFICE_BROKER_RELEASE_OWNER: ${OFFICE_BROKER_RELEASE_OWNER:-}
       # пульт зависших задач; включать только после миграции 063_stall_board
       STALL_BOARD_ENABLED: ${STALL_BOARD_ENABLED:-0}
     # aiogram, лонг-поллинг
+    volumes:
+      # office-github-token (0400, uid of the bot user): PR of the broker executor branch.
+      # Outside vera3/: deploy.sh runs rsync --delete over that tree and would wipe the token.
+      - ${OFFICE_SECRETS_HOST_DIR:-/var/www/vera3-secrets}:/run/secrets/vera:ro
     mem_limit: 448m  # импорт 169 МБ (aiogram) — было 160m, ниже импорта
+    # Исполнитель брокера при остановке отменяет прогоны, дочитывает их конец (до 25 с,
+    # broker_stop.py) и освобождает карточки. Дефолт docker — 10 с, затем SIGKILL.
+    stop_signal: SIGTERM
+    stop_grace_period: 45s
     restart: unless-stopped
     logging: *default-logging
 
@@ -584,6 +599,7 @@ services:
       # Входящие (docs/inbox-store.md): kv | tables — откуда экран читает решения.
       OFFICE_ROOM: ${OFFICE_ROOM:-main}
       OFFICE_AUTO_PICKUP: ${OFFICE_AUTO_PICKUP:-1}
+      DISPATCHER_NAME: ${DISPATCHER_NAME:-Acer_Dispatcher}
       INBOX_STORE: "${INBOX_STORE:-kv}"
       DISPATCHER_MODE: "${DISPATCHER_MODE:-off}"
       # Финансы (docs/finance-store.md): service — синхронизация Mono/Bybit в vera3-finance, inproc — в пульте.
@@ -665,6 +681,7 @@ services:
       DISPATCHER_QUEUE: "${DISPATCHER_QUEUE:-agent.office}"
       OFFICE_ROOM: ${OFFICE_ROOM:-main}
       OFFICE_AUTO_PICKUP: ${OFFICE_AUTO_PICKUP:-1}
+      DISPATCHER_NAME: ${DISPATCHER_NAME:-Acer_Dispatcher}
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       BROKER_URL: ${BROKER_URL:-}
       # Ключ проекта Веры, общий лимит Веры (#13630). Тень тратит деньги на модели. Пусто = простой.

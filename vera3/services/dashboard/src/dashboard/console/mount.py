@@ -21,6 +21,7 @@ from dashboard.console import (
     listener_devices,
     prefs,
     routes,
+    session_release,
     sniffer,
     sniffer_connectors,
     studio,
@@ -57,7 +58,7 @@ def mount_console(app: FastAPI) -> None:
                    cf_routes.router, studio.api, studio_team.router, studio_tasks.router, broker_management.router, broker_queues.router,
                    broker_observability.router, broker_projects.router, broker_resources.router,
                    department.router, documents.router, inbox.router, connectors.router,
-                   listener_devices.owner, listener_devices.signals, whatsapp.router, finance.router,
+                   session_release.router, listener_devices.owner, listener_devices.signals, whatsapp.router, finance.router,
                    prefs.router, family_api.router, hub_api.router, sniffer.router, sniffer_connectors.router, *vera_routers):
         app.include_router(router)
     app.mount("/console/static", StaticFiles(directory=STATIC_DIR), name="console-static")

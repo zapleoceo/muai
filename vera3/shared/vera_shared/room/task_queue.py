@@ -78,7 +78,8 @@ async def _deps_done(s: AsyncSession, row: RoomTaskRow) -> bool:
     return len(set(done)) == len(deps)
 
 
-async def _still_eligible(s: AsyncSession, row: RoomTaskRow, now: Any, agent: str) -> bool:
+async def _still_eligible(s: AsyncSession, row: RoomTaskRow, now: Any, agent: str, *,
+                          broker_offer: bool = False) -> bool:
     if await attestation_for(s, row.room, row.task_id):
         return False
     if _unconfirmed_voice(row.refs):
@@ -92,7 +93,8 @@ async def _still_eligible(s: AsyncSession, row: RoomTaskRow, now: Any, agent: st
     if not await _deps_done(s, row):
         return False
     # ворота §3 под блокировкой: recovery_hold, паузы, вопрос open/answered, ожидание владельца
-    return await check_new_lease(s, row, now, agent=agent, via="next") is None
+    return await check_new_lease(s, row, now, agent=agent, via="next",
+                                 broker_offer=broker_offer) is None
 
 
 async def _delivery_reserved(s, row, now, identity) -> bool:
@@ -224,7 +226,8 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
                         session=session, account=account, identity=identity)
             await record_event(s, room=room, task_id=task_id, kind="claimed", agent=agent,
                                session=session, account=account,
-                               fencing_token=row.fencing_token, data={"via": "next"})
+                               fencing_token=row.fencing_token,
+                               data={"via": "next", **({"instance_id": identity.instance_id} if identity else {})})
             await s.refresh(row)
             return task_dict(row)
     return None

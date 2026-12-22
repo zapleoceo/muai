@@ -31,6 +31,10 @@ def configured() -> bool:
         return False
     try:
         workers = config.configured_workers()
+    except ValueError as exc:
+        log.error("Office broker executors will not start: %s", exc)
+        return False
+    try:
         projects = canary_projects()
         url = urlsplit(os.getenv(URL_ENV, ""))
         key = os.getenv(KEY_ENV, "").strip()

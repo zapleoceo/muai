@@ -25,6 +25,11 @@ from vera_mcp.room_tools import room_inbox
 MAX_WAIT_S = 85
 #: Подстраховка, если LISTEN-соединение молча умерло: перечитать БД хотя бы так часто.
 RECHECK_S = 15.0
+#: Один текст для всех: ни карточки, ни проекта, ни причины отказа в подсказке нет.
+WORK_HINT = (
+    "Проверь выдачу через room_task_next со своим instance и session. "
+    "Начинай работу только после подтверждения аренды. При wait вернись в room_inbox_wait."
+)
 
 
 async def room_inbox_wait(
@@ -34,8 +39,9 @@ async def room_inbox_wait(
     instance: Instance = None, session: Ident | None = None, to: Agent | None = None,
     exclude_system: bool = True, limit: Annotated[int, Field(ge=1, le=200)] = 50,
     max_body_chars: Annotated[int, Field(ge=0, le=MAX_BODY_CHARS)] = 0,
+    pool: bool = False,
 ) -> dict[str, Any]:
-    """Как room_inbox, но ждёт до timeout_s (≤85), пока не появится непрочитанное; timed_out=true — ничего не пришло. after_id задаёт точку отсчёта вместо курсора. Курсор не двигает: после обработки room_ack. Если next_step=room_task_next, проверь выдачу со своим instance и session. Подсказка не даёт аренду. Long-poll for unread messages."""
+    """Как room_inbox, но ждёт до timeout_s (≤85), пока не появится непрочитанное; timed_out=true — ничего не пришло. after_id задаёт точку отсчёта вместо курсора. Курсор не двигает: после обработки room_ack. Если next_step=room_task_next, проверь выдачу со своим instance и session. Подсказка не даёт аренду. pool=true — сессия готова брать задачи общего пула, нужны instance и session; проверяющие и субагенты его не передают. Long-poll for unread messages."""
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout_s
     pulse_due = loop.time()
@@ -47,24 +53,27 @@ async def room_inbox_wait(
         if instance and session and not result.get("rules_outdated") and loop.time() >= pulse_due:
             principal = client_of(ctx)
             if to is None or to == principal:
-                await listener_pulse(principal, instance, room, session)
+                await listener_pulse(principal, instance, room, session, pool=pool)
             pulse_due = loop.time() + PULSE_INTERVAL_S
         remaining = deadline - loop.time()
         ready = bool(result["messages"] or result.get("passport_request"))
-        if not ready and remaining <= 0 and instance and session and not result.get("rules_outdated"):
-            actor = client_of(ctx)
-            if room == office_room() and to in (None, actor) and is_executor(actor):
-                from vera_shared.room.visit import idle_hint
-
-                if await idle_hint(room, actor, instance, session, reported):
-                    result.update(next_step="room_task_next", work_hint=(
-                        "Проверь выдачу через room_task_next со своим instance и session. "
-                        "Начинай работу только после подтверждения аренды. При wait вернись в room_inbox_wait."
-                    ))
-                    ready = True
+        # Поток сообщений не должен заслонять свободную работу: ответ с ними не доживает до таймаута.
+        if ((result["messages"] or (not ready and remaining <= 0))
+                and instance and session and not result.get("rules_outdated")
+                and await _work_available(client_of(ctx), room, to, instance, session)):
+            result.update(next_step="room_task_next", work_hint=WORK_HINT)
+            ready = True
         if ready or remaining <= 0:
             return {**result, "timed_out": not ready}
         await room_wake.wait_since(seen, min(remaining, RECHECK_S))
+
+
+async def _work_available(actor: str, room: str, to: str | None, instance: str, session: str) -> bool:
+    if room != office_room() or to not in (None, actor) or not is_executor(actor):
+        return False
+    from vera_shared.room.visit import idle_hint
+
+    return await idle_hint(room, actor, instance, session, reported)
 
 
 WAIT_TOOLS = (room_inbox_wait,)

@@ -39,12 +39,10 @@ async def test_protected_first_pickup(sqlite_db, project, fast):
         assert not await db.scalar(select(RoomMessageRow).where(RoomMessageRow.task_id == task.task_id))
 
 
-@pytest.mark.parametrize("project", ["personal", "family", "vera"])
-async def test_untrusted_pm_brief_waits_for_authorized_executor(sqlite_db, monkeypatch, project):
+@pytest.mark.parametrize("project", ["personal", "family"])
+async def test_private_pm_brief_waits_for_a_listening_recipient(sqlite_db, monkeypatch, project):
     subscription(monkeypatch, registered=False)
     await add(sqlite_db, _profile("DOT", SONNET, "codex"), here("DOT", "codex"))
-    if project == "vera":
-        await add(sqlite_db, _grant(1, "other"))
     key = await office_pm.enqueue(task_id="vera-inbox-1", project=project, title="Оценка", goal="Проверка",
                                   event_id=1, trusted=False)
     assert await office_pm.tick()
@@ -55,11 +53,11 @@ async def test_untrusted_pm_brief_waits_for_authorized_executor(sqlite_db, monke
 
 
 @pytest.mark.parametrize("project", ["family", "vera"])
-async def test_authorized_first_pm_delivery(sqlite_db, monkeypatch, project):
+async def test_first_pm_delivery(sqlite_db, monkeypatch, project):
     subscription(monkeypatch, registered=False)
     await add(sqlite_db, _profile("DOT", SONNET, "codex"))
     if project == "vera":
-        await add(sqlite_db, _grant(1, "codex"), here("DOT", "codex"))
+        await add(sqlite_db, _grant(1, "other"), here("DOT", "codex"))
     else:
         listeners = AsyncMock(return_value={("DOT", "codex"): utc_naive_now()})
         monkeypatch.setattr(selection, "_listeners", listeners)
@@ -67,7 +65,7 @@ async def test_authorized_first_pm_delivery(sqlite_db, monkeypatch, project):
                                   event_id=1, trusted=False)
     assert await office_pm.tick()
     job = await st.find(office_pm.KIND, key)
-    assert job["state"] == "ready" and job["access_required"] and not job["trusted"]
+    assert job["state"] == "ready" and not job["access_required"] and not job["trusted"]
     async with sqlite_db() as db:
         task = await db.get(RoomTaskRow, ("main", key))
         assert task.responsible == "DOT" and task.next_checkpoint_at

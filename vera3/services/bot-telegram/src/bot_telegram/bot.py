@@ -26,6 +26,7 @@ from bot_telegram import (
     duet_approval,
     office_notice_worker,
     office_questions,
+    office_waiting,
     react_loop,
     stall_worker,
     voice_worker,
@@ -229,6 +230,8 @@ async def main():
         sender = partial(send_to_owner, question=True)
         workers.append(asyncio.create_task(office_questions.run_forever(sender, OWNER_ID, bot.id),
                                            name="office-questions"))
+        workers.append(asyncio.create_task(office_waiting.waiting_loop(send_to_owner),
+                                           name="office-waiting-cards"))
     if OWNER_ID and (since := office_notice_worker.notice_cutover()) is not None:
         workers.append(asyncio.create_task(office_notice_worker.notice_loop(send_to_owner, since),
                                            name="office-closure-notices"))

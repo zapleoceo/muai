@@ -28,6 +28,9 @@ CASES = {
     "close": (f"{BASE}/questions/7/close",
               {"reason": "держатель умер", "expected_fencing_token": "3"},
               "owner_close_question"),
+    "broker_run": (f"{BASE}/broker-run/close",
+                   {"reason": "у брокера прогона нет", "expected_fencing_token": "3"},
+                   "owner_close_broker_run"),
     "recover": (f"{BASE}/recover",
                 {"expected_fencing_token": "3", "stop_source": "process_absent_observed",
                  "effects": "none_known", "residual_risk_ack": "on"}, "owner_recover"),
@@ -95,6 +98,13 @@ def test_wait_resolve_and_close_pass_arguments():
                                    AsyncMock(return_value=None)):
         post("close", headers=SAME, cookies=cookie())
         op.assert_awaited_once_with("main", "T-1", 7, "держатель умер", 3)
+    with svc("broker_run") as op, patch("dashboard.tasks_routes.load_detail",
+                                        AsyncMock(return_value=None)):
+        post("broker_run", headers=SAME, cookies=cookie())
+        op.assert_awaited_once_with("main", "T-1", "у брокера прогона нет", 3, run_ended=False)
+        post("broker_run", headers=SAME, cookies=cookie(),
+             data={**CASES["broker_run"][1], "run_ended": "on"})
+        assert op.await_args.kwargs == {"run_ended": True}
 
 
 def test_recover_passes_checkbox_and_optional_fields():

@@ -8,6 +8,7 @@ from dashboard.console.inbox import delivery_recovery as dr
 from dashboard.console.inbox import jobs, recovery
 from dashboard.console.studio_team import state as st
 from fastapi import HTTPException
+from office_pm_helpers import listen
 from sqlalchemy import select
 from test_inbox_delivery_recovery import event as created
 from test_inbox_delivery_recovery import task
@@ -105,6 +106,7 @@ async def test_overdue_block_requests_evidence_only(sqlite_db, mode):
         for name in ("FirstReview", "SecondReview"):
             await register_instance(principal="dot", label=name, session=name,
                                     client_info={"executor_model": "gpt-6.2-sol"})
+            await listen(sqlite_db, name)
             ping = here(name)
             ping.message_id = name
             ping.created_at = now - timedelta(seconds=1)

@@ -48,6 +48,12 @@ export function developmentGroups(people) {
     (a.account?.label || "").localeCompare(b.account?.label || "","ru"));
 }
 
+const REQUIRED = {model:"модель",hardware:"компьютер",account:"аккаунт",limits:"лимиты"};
+export function missingLine(person) {
+  const missing = (person.passport_missing || []).map(k=>REQUIRED[k] || k).join(", ");
+  return missing ? h("small",{class:"ag-incomplete"},"Не заполнено: "+missing) : null;
+}
+
 export function limits(account) {
   return (account?.windows || []).map(w=>{
     const left = w.percent_used == null ? null : Math.min(100,Math.max(0,100-Math.round(w.percent_used)));

@@ -48,8 +48,8 @@ def actors_for(realm: str) -> frozenset[str]:
 
 def public_client_hosts() -> frozenset[str]:
     """Хосты callback, которым можно регистрироваться без секрета (PKCE обязателен).
-    claude.ai регистрирует себя через DCR публичным клиентом."""
-    return frozenset(h.lower() for h in _names("OAUTH_PUBLIC_CLIENT_HOSTS", "claude.ai"))
+    claude.ai и ChatGPT регистрируют себя через DCR публичным клиентом."""
+    return frozenset(h.lower() for h in _names("OAUTH_PUBLIC_CLIENT_HOSTS", "claude.ai,chatgpt.com"))
 
 
 def realm_of_resource(resource: str | None) -> str | None:

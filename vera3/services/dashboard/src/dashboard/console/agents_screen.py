@@ -59,11 +59,12 @@ def _count(raw: Any) -> tuple[int, int]:
                            and w["subagents"] > 0)
 
 
-def missing_passport(r: RegisteredExecutor, reported: bool) -> list[str]:
-    """Чего не хватает в паспорте v3; пустой паспорт — все пять пунктов."""
+def missing_passport(r: RegisteredExecutor) -> list[str]:
+    """Каких обязательных данных нет: модель, компьютер, аккаунт подписки, лимиты."""
     p = r.passport
-    checks = {"plan": p.plan, "model": p.declared_model,
-              "hardware": p.hardware, "limits": p.limits, "report": reported or None}
+    checks = {"model": p.declared_model or r.configured_model,
+              "hardware": p.hardware.get("name") or r.machine,
+              "account": p.account_label, "limits": p.limits}
     return [name for name, value in checks.items() if not value]
 
 
@@ -80,7 +81,7 @@ def _session(r: RegisteredExecutor, work: Any, reported_at: datetime | None,
     active_until = pm_presence.active_until(r.status, r.last_seen_at, now, r.ready_until, r.next_sync_at)
     alive = active_until is not None
     status = "busy" if alive and cards and r.status in ("enrolling", "instance_only", "ready") else r.status
-    missing = missing_passport(r, reported_at is not None)
+    missing = missing_passport(r)
     return AgentSession(
         reference=r.reference, label=r.label, session_name=r.session_name, machine=r.machine, runtime=r.runtime,
         model=r.passport.declared_model or r.configured_model, effort=r.passport.model_effort,

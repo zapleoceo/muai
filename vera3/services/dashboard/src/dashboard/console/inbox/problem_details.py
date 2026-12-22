@@ -14,6 +14,8 @@ from vera_shared.redact_view import redact_view
 
 _KINDS = ("blocked", "unblocked", "released", "claimed", "handoff_accept",
           "lease_expired", "recovered", "start_approved", "resumed")
+_CHANGES = ("waiting", "wait_resolved", "question", "answered", "ack_answer", "paused", "handoff_offer")
+_PARKABLE = {"blocked", "unassigned", "answered", "lease_expired", "stale_progress", "handoff_pending"}
 _NO_ACK = {"получатель не подтвердил получение", "получатель не принял передачу задачи"}
 
 
@@ -101,6 +103,18 @@ async def _recent_events(db, keys):
     return grouped
 
 
+async def _parked_reasons(db, keys) -> dict[tuple[str, str], str]:
+    """A watchdog check that found nobody to ask keeps its reason until the card changes."""
+    if not keys:
+        return {}
+    ids = select(func.max(Event.id)).where(
+        tuple_(Event.room, Event.task_id).in_(keys), Event.kind.in_((*_KINDS, *_CHANGES, "watchdog_action"))
+    ).group_by(Event.room, Event.task_id)
+    return {(event.room, event.task_id): redact_view(event.text)[:1600]
+            for event in await db.scalars(select(Event).where(Event.id.in_(ids)))
+            if event.text and (event.data or {}).get("parked")}
+
+
 async def active_reasons(db, labels) -> dict[tuple[str, str], str]:
     """Current reason for the board and Inbox, with no per-task database reads."""
     blocked = [key for key, label in labels.items() if label.state == "blocked"]
@@ -118,4 +132,10 @@ async def active_reasons(db, labels) -> dict[tuple[str, str], str]:
             body["state"].as_string().in_(("waiting_executor", "waiting_model")),
         ).order_by(body["at"].as_string()))
         reasons.update({(r, k): redact_view(reason)[:1600] for r, k, reason in rows if reason})
+    for key, reason in (await _parked_reasons(
+            db, [key for key, label in labels.items() if label.state in _PARKABLE])).items():
+        if key in blocked:
+            reasons[key] = f"{reasons[key]} {reason}"
+        else:
+            reasons.setdefault(key, reason)
     return reasons

@@ -123,7 +123,7 @@ async def test_settings_and_team_flag(sqlite_db, monkeypatch):
     monkeypatch.setattr(control, "set_control", setter)
     monkeypatch.delenv(scheduler.FLAG, raising=False)
     async with client(console_app()) as c:
-        assert len((await c.get(ROOT + "/settings")).json()) == 8
+        assert len((await c.get(ROOT + "/settings")).json()) == 9
         for key in ("unknown", "monitor_backlog_enabled"):
             assert (await c.post(ROOT + "/settings/" + key, json={"value": 2})).status_code == 422
         assert (await c.post(ROOT + "/settings/monitor_fail_streak", json={"value": 3})).status_code == 200

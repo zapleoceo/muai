@@ -65,7 +65,8 @@ def schedule(row: Client, now: datetime, *, reported: bool = False) -> None:
         "reported": reported or already_reported}}
 
 
-async def listener_pulse(principal: str, instance: str, room: str, session: str) -> None:
+async def listener_pulse(principal: str, instance: str, room: str, session: str, *,
+                         pool: bool = False) -> None:
     """Persist only the authenticated, session-bound listener for this epoch."""
     if not is_executor(principal):
         return
@@ -76,10 +77,11 @@ async def listener_pulse(principal: str, instance: str, room: str, session: str)
             return
         now = utc_naive_now()
         previous = listening_at(info, row.epoch, room, now)
-        if previous and now - previous < timedelta(seconds=PULSE_INTERVAL_S):
+        if (previous and now - previous < timedelta(seconds=PULSE_INTERVAL_S)
+                and bool(info[LISTENER].get("pool")) == pool):
             return
         row.client_info = {**info, LISTENER: {
-            "epoch": row.epoch, "session": session, "room": room, "at": now.isoformat()}}
+            "epoch": row.epoch, "session": session, "room": room, "at": now.isoformat(), "pool": pool}}
         await db.commit()
 
 

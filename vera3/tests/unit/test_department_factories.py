@@ -89,6 +89,9 @@ async def test_office_execution(sqlite_db):
     assert conflict.value.status_code == 409
     data = await factories.execute("office.queue", {"project": "Office"}, "queue")
     assert [t["task_id"] for t in data["items"]] == [task["task_id"]]
+    for project in ("office", "oFfIcE"):
+        matching = await factories.execute("office.queue", {"project": project}, "queue")
+        assert matching["items"] == data["items"] and matching["counts"] == data["counts"]
     card = await factories.execute("office.task", {"task_id": "T-held"}, "card")
     assert "abcdef123456" not in json.dumps(card) and "session" not in card["item"]["holder"]
     assert "data" not in card["events"][0] and card["questions"]

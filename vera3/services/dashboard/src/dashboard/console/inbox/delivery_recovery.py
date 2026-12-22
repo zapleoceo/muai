@@ -6,8 +6,10 @@ import logging
 from datetime import datetime, timedelta
 
 from sqlalchemy import String, and_, cast, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox import live_dispatcher
@@ -25,7 +27,7 @@ from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.areas import PERSONAL, area_of, load_rules
-from dashboard.console.inbox import delivery, history_scope, jobs
+from dashboard.console.inbox import delivery, history_scope, jobs, pickup_backoff
 from dashboard.console.studio_team import repo
 
 PAGE = 16
@@ -54,21 +56,39 @@ async def _repair_owner_wait(db, task):
                        data={"source": "owner_continue", "owner_event_id": continued.id, "wait_event_id": wait.id})
 
 
+async def _issued(db: AsyncSession, job: Item, task: Task) -> bool:
+    """Trigger 087 creates a ticket for every new card. Only a request or an acceptance proves that
+    the card was issued live, so that re-arming it does not replay history."""
+    body = job.body
+    if (body.get("room"), body.get("task")) != (task.room, task.task_id):
+        return False
+    if body.get("issued") or body.get("sent_at") or body.get("accepted_at"):
+        return True
+    return bool(await db.scalar(select(Message.id).where(
+        Message.room == task.room, Message.task_id == task.task_id, Message.from_agent == "office_dashboard",
+        Message.status == "request", Message.message_id.startswith("inbox-issue-")).limit(1)))
+
+
 async def _dispatch(db, job, task, now):
     # Same ticket and task locks as D1. No second issue or artificial claim.
     await db.flush()
     offer = await delivery._advance(db, job, task, now, server_dispatcher=True)
     state = job.body["state"]
-    due = now + timedelta(minutes=15)
+    due = now + (timedelta(hours=2) if job.body.get(pickup_backoff.EXHAUSTED) else timedelta(minutes=15))
     if state == "sent" and job.body.get("deadline"):
         due = datetime.fromisoformat(job.body["deadline"])
     if offer:
         jobs.finish(job, state, due=now)  # let the normal worker run post-commit offer recovery
+    text = ("Подбор выполнен. Ожидается подтверждение приёма." if state == "sent" else
+            job.body.get("reason") or "Проверен маршрут выдачи задачи.")
+    last = await db.scalar(select(Event).where(
+        Event.room == task.room, Event.task_id == task.task_id, Event.kind == "watchdog_action"
+    ).order_by(Event.id.desc()).limit(1))
+    if state != "sent" and last and last.text == text and (last.data or {}).get("delivery") == state:
+        return True  # The card already shows this result. The worker keeps looking for an executor.
     await record_event(
         db, room=task.room, task_id=task.task_id, kind="watchdog_action", agent="watchdog",
-        source_kind="service", fencing_token=task.fencing_token,
-        text=("Подбор выполнен. Ожидается подтверждение приёма." if state == "sent" else
-              job.body.get("reason") or "Проверен маршрут выдачи задачи."),
+        source_kind="service", fencing_token=task.fencing_token, text=text,
         data={"action": "pm_followup", "state": "unassigned", "dispatcher": "Server_Dispatcher",
               "delivery": state, "responsible": task.responsible, "due": due.isoformat()})
     return True
@@ -97,17 +117,18 @@ async def _resume(room: str, task_id: str, event_id: int, *, nudge=False, dispat
                                   for ref in task.refs or [] if isinstance(ref, dict)))
         if not (task.auto_pickup or legacy_default) or await pm_models.owner_assigned(db, task):
             return False
-        if history_scope.protected_facts({"project": task.project}):
+        if not job:
+            job = await db.get(Item, key)
+        issued = bool(job and await _issued(db, job, task))
+        if not issued and history_scope.protected_facts({"project": task.project}):
             return False
         refs = {str(ref.get("ref")) for ref in task.refs or [] if isinstance(ref, dict) and ref.get("kind") == "event"}
         if task_id.startswith("vera-inbox-"):
             refs.add(task_id.removeprefix("vera-inbox-"))
         if refs:
             ids = [int(ref) for ref in refs if ref.isdecimal() and len(ref) < 20 and int(ref) < 2**63]
-            if len(ids) != len(refs) or await history_scope.excluded(db, ids):
+            if len(ids) != len(refs) or not issued and await history_scope.excluded(db, ids):
                 return False
-        if not job:
-            job = await db.get(Item, key)
         if job:
             body = job.body
             if dispatch and body.get("state") in {"sent", "queued", "waiting_model", "waiting_executor"}:
@@ -138,7 +159,11 @@ async def _resume(room: str, task_id: str, event_id: int, *, nudge=False, dispat
             db.add(job)
         # Attempts n, n+1 and n+2 belong to the old delivery. Reusing a message ID
         # would silently deduplicate the new pickup against the previous executor.
-        job.body = {"id": key[1], "room": room, "task": task_id, "at": jobs.stamp(task.created_at),
+        # An accepted card starts a new series. After a pause the unanswered one continues.
+        kept = {"issued": True} if issued else {}
+        if job.body.get("state") != "accepted" and pickup_backoff.MISSES in job.body:
+            kept[pickup_backoff.MISSES] = job.body[pickup_backoff.MISSES]
+        job.body = {**kept, "id": key[1], "room": room, "task": task_id, "at": jobs.stamp(task.created_at),
                     "attempt": job.body.get("attempt", 0) + 3}
         jobs.finish(job, "queued", due=utc_naive_now())
         if dispatch:

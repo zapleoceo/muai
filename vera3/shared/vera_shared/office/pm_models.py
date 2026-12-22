@@ -1,4 +1,4 @@
-"""Resolve registered PM executors and enforce project access at claim time."""
+"""Resolve registered PM executors and keep private work with Duet and DOT."""
 from __future__ import annotations
 
 import re
@@ -12,9 +12,7 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import device_route, pm_access, pm_presence
-from vera_shared.office.dispatcher_names import DISPATCHERS
 from vera_shared.office.intake_common import office_room
-from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.room.task_fields import ASSIGNED
 
 CLASSES = {
@@ -104,42 +102,37 @@ async def owner_assigned(db, task) -> bool:
     return initial == task.responsible
 
 
-def waiting() -> str:
+def waiting(project: str | None = None) -> str:
+    if private_project(project):
+        return "Личные и семейные карточки берут только Дуэт и DOT. Нужна их свободная сессия, которая слушает Room."
     return "Нужен свободный зарегистрированный исполнитель. Подбор повторится автоматически."
 
 
-async def _allowed(db, task, policy, instance_id, now, *, bound):
-    if not policy.get("access_required"):
-        return True
-    project = policy.get("project")
-    if (not isinstance(project, str)
-            or project_key_or_none(task.project) != project_key_or_none(project)):
-        return False
-    return await pm_access.can_execute(db, project, instance_id, now, trusted=True,
-                                       workspace_id=policy.get("workspace_id"), bound=bound)
+# The names under "Личные дела" and "Семья" in the project catalog of the console. A test keeps them equal.
+# They have no canonical key. The pool takes unknown projects, so they must be known here.
+_PRIVATE = frozenset({"personal", "личные дела", "личное", "личные проекты", "личные интеграции", "устройства",
+                      "personal-travel", "dot-pc", "family", "семья"})
 
 
 def private_project(project: str | None) -> bool:
-    return project_key_or_none(project) in {"personal", "family"}
+    return (project or "").strip().casefold() in _PRIVATE
 
 
-def private_recipient(principal: str, session: str | None, *, configured: bool) -> bool:
-    """A grant may authorize a dedicated principal, never the shared developer account."""
-    if not principal or principal.casefold() == "dot":
-        return False
-    if principal == "codex":
-        return session == "DOT"
-    return principal == "claude-duet" or configured
+def private_recipient(principal: str, session: str | None) -> bool:
+    """The owner's division of work: Duet and DOT handle personal notices. A grant neither adds nor blocks."""
+    return principal == "claude-duet" or session == "DOT" and principal in {"codex", "dot"}
 
 
 async def eligible(db, task, now, ranked):
+    from vera_shared.office import common_pool
+
     if await device_route.requested_machine(db, task):
         return ()
+    ranked = await common_pool.screen(db, task, ranked, now)
     policy = await policy_for(db, task)
     private = private_project(task.project)
     if not policy and not private:
         return ranked
-    configured = private and await pm_access.configured(db, task.project)
     known = await profiles(db, now)
     manual = (policy or {}).get("manual")
     result = []
@@ -147,35 +140,30 @@ async def eligible(db, task, now, ranked):
         if ident not in known:
             continue
         principal, label, _ = known[ident]
-        if private and not private_recipient(principal, label, configured=configured):
+        if private and not private_recipient(principal, label):
             continue
-        if configured and not await pm_access.can_execute(db, task.project, ident, now, trusted=True):
-            continue
-        if (not manual or label == manual) and (not policy or await _allowed(
-                db, task, policy, ident, now, bound=True)):
+        if not manual or label == manual:
             result.append(ident)
     return tuple(result)
 
 
-async def refusal(db, task, now, agent, session, identity) -> str | None:
-    # Recheck the pool at the lease boundary, whether the worker used next,
-    # an explicit claim, handoff or an offer. A session name is not a grant.
-    project = task.project or ""
-    private = private_project(project)
-    if task.room == office_room() and task.auto_pickup and project and (
-            private or task.responsible in DISPATCHERS or task.task_id.startswith("vera-inbox-")):
-        configured = await pm_access.configured(db, project)
-        if private:
-            label = session
-            if agent == "codex":
-                binding = await db.get(Instance, identity.instance_id) if identity else None
-                label = ((binding.client_info or {}).get("session") if binding and binding.principal == agent
-                         and binding.epoch == identity.epoch and session in (None, "DOT") else None)
-            if not private_recipient(agent, label, configured=configured):
-                return "Личный контур: нужен Дуэт, DOT или отдельный исполнитель с допуском."
-        if configured and (not identity or not await pm_access.can_execute(
-                db, project, identity.instance_id, now, trusted=True)):
-            return "project_access_required: нужен действующий доступ к проекту."
+async def refusal(db, task, now, agent, session, identity, *, chosen: bool = False) -> str | None:
+    # The lease boundary, whether the worker used next, an explicit claim, handoff or an offer.
+    from vera_shared.office import common_pool
+
+    # chosen: the owner handed the card over, which is an assignment.
+    ident = identity.instance_id if identity else None
+    if not chosen and await common_pool.device_refuses(db, task, agent, session, ident, now):
+        return "common_pool_closed: " + common_pool.DEVICE
+    if task.room == office_room() and await pm_access.server_barred(db, task.project, agent, ident, now):
+        return "project_access_required: серверный исполнитель работает только в проектах, которые ему настроены."
+    if private_project(task.project) and task.room == office_room() and task.auto_pickup:
+        # The account is shared, so the session name comes from the verified instance, not from the request.
+        inst = await db.get(Instance, ident) if ident else None
+        label = ((inst.client_info or {}).get("session") if inst and inst.principal == agent
+                 and inst.epoch == identity.epoch and session in (None, "DOT") else None)
+        if not private_recipient(agent, label):
+            return "Личный контур: такие карточки берут только Дуэт и DOT."
     if machine := await device_route.requested_machine(db, task):
         binding = await device_route.current_binding(db, task)
         if (not identity or not binding or binding["device_route"] != machine
@@ -191,34 +179,15 @@ async def refusal(db, task, now, agent, session, identity) -> str | None:
             return "Нужен назначенный исполнитель и действующий доступ к устройству."
     policy = await policy_for(db, task)
     if not policy:
-        if not task.responsible:
-            return None
-        body = Item.body
-        delivery = await db.scalar(select(body).where(
-            Item.kind == "inbox_delivery", body["room"].as_string() == task.room,
-            body["task"].as_string() == task.task_id, body["state"].as_string() == "sent",
-            body["target"].as_string() == task.responsible, body["verify_access"].as_boolean().is_(True),
-        ).order_by(body["sent_at"].as_string().desc()).limit(1))
-        if not delivery:
-            return None
-        policy = {"access_required": True, "project": task.project, "manual": task.responsible}
-        if (delivery["recipient"] != agent or identity is None
-                or not await pm_access.configured(db, task.project)):
-            return "Назначение ожидает подтверждения сессией с действующим допуском к проекту."
+        return None
     known = await profiles(db, now)
     manual = policy.get("manual")
     choices = [ident for ident, (principal, label, _) in known.items()
                if principal == agent and (identity is None or identity.instance_id == ident)
                and (session == label or (identity is not None and not session))
                and (not manual or label == manual)]
-    if manual and not choices:
+    if choices:
+        return None
+    if manual:
         return f"Владелец назначил {manual}. Подтвердите сессию через room_executor_register."
-    if not choices:
-        return "Подтвердите сессию через room_executor_register или office_report."
-    # A matching session label establishes registration. Workspace access is checked separately.
-    for ident in choices:
-        if await _allowed(db, task, policy, ident, now, bound=identity is not None):
-            return None
-    return ("project_access_required: нет действующего допуска проекта "
-            "или подтверждения рабочего места. Проверьте доступ текущего экземпляра. "
-            "Задача остаётся закреплена за держателем либо остаётся доступна для подбора.")
+    return "Подтвердите сессию через room_executor_register или office_report."

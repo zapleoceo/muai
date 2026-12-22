@@ -52,6 +52,8 @@ def _reason(received: datetime, receipt: Row, job: Row, cutoff: str, status: str
         return ""
     if job.get("fence") and job.get("due", "") > jobs.stamp(utc_naive_now()):
         return ""
+    if receipt.get("answer_unresolved"):
+        return "Ответ получен, но применить его не удалось. Откройте входящее и создайте карточку"
     if (cutoff and received < datetime.fromisoformat(cutoff) and _review(receipt)
             and not receipt.get("clarification") and not job.get("tail") and not job.get("due")):
         return "Вопрос старого диспетчера остался без ответа"
@@ -99,6 +101,8 @@ async def backlog(before: int = 0, *, historical: bool = False) -> Row:
     key = cast(E.id, String)
     review = or_(r.body["review"].as_boolean().is_(True),
                  r.body["dispatcher_reaction"].as_string() == "needs_owner")
+    # The attempts are spent and nothing is scheduled. Only the owner can finish such an input.
+    unresolved = r.body["answer_unresolved"].as_boolean().is_(True)
     boundary = datetime.fromisoformat(cutoff or start)
     stop = utc_naive_now() - timedelta(minutes=2)
     candidates = _candidates(datetime.fromisoformat(start), boundary if historical or not cutoff else max(boundary, stop))
@@ -108,9 +112,10 @@ async def backlog(before: int = 0, *, historical: bool = False) -> Row:
              .outerjoin(j, (j.kind == jobs.INPUT) & (j.id == key))
              .where(E.source.in_(CHANNELS), E.triage_status != "hidden",
                     ~_protected(key), r.body["task_id"].as_string().is_(None),
-                    ~select(Item.id).where(Item.kind == "inbox_clarification", Item.id == key).exists(),
+                    or_(unresolved,
+                        ~select(Item.id).where(Item.kind == "inbox_clarification", Item.id == key).exists()),
                     or_(r.id.is_(None), r.body["decision"].as_string() == "pending", review),
-                    or_(j.body["manual_review"].as_boolean().is_(True),
+                    or_(unresolved, j.body["manual_review"].as_boolean().is_(True),
                         (E.received_at >= boundary) & (E.received_at < stop)
                         & (E.occurred_at >= stop - timedelta(days=7))
                         & r.id.is_(None) & j.id.is_(None),
@@ -149,9 +154,10 @@ async def backlog(before: int = 0, *, historical: bool = False) -> Row:
                 continue
             reason = _reason(row["received_at"], receipt or {}, job or {}, cutoff, row["status"])
             if reason:
-                items.append({"event_id": ident, "reason": reason,
+                final = bool((receipt or {}).get("answer_unresolved"))
+                items.append({"event_id": ident, "reason": reason, "final": final,
                               "received_at": row["received_at"].isoformat(),
-                              "can_retry": bool(cfg.get("enabled") and cfg.get("fast_dispatch")
+                              "can_retry": bool(not final and cfg.get("enabled") and cfg.get("fast_dispatch")
                                                 and not cfg.get("fast_paused"))})
     return {"since": cutoff, "items": items, "more": len(page) > 50,
             "next": page[49][0] if len(page) > 50 else None}
@@ -248,10 +254,12 @@ async def recover_one() -> bool:
     if not cfg.get("enabled") or not cfg.get("fast_dispatch") or cfg.get("fast_paused"):
         return False
     async with get_session() as db:
-        if await db.scalar(select(Item.id).where(Item.kind == jobs.INPUT,
-                            Item.body["due"].as_string() <= jobs.stamp(now)).limit(1)):
-            return False
-    page = await backlog(marker.get("before", 0), historical=True)
+        busy = await db.scalar(select(Item.id).where(Item.kind == jobs.INPUT,
+                               Item.body["due"].as_string() <= jobs.stamp(now)).limit(1))
+    # A continuous stream may postpone archive replay, never the reconciliation of
+    # decisions that require no handler. Preserve the archive cursor while busy.
+    page = ({"items": [], "next": marker.get("before", 0)} if busy else
+            await backlog(marker.get("before", 0), historical=True))
     candidate = next(iter(page["items"]), None)
     cursor = candidate["event_id"] if candidate else page.get("next") or 0
     async with st.atomic():
@@ -259,7 +267,7 @@ async def recover_one() -> bool:
             return False
         settled = await settle_skipped(marker.get("settle_before", ""))
         await st.put("inbox", "recovery", {**marker, "before": cursor, "settle_before": settled,
-                     "next": jobs.stamp(now + timedelta(seconds=60 if cursor or settled else 600))})
+                     "next": jobs.stamp(now + timedelta(seconds=60 if busy or cursor or settled else 600))})
         if candidate:
             try:
                 await retry_one(cursor, tail=True)

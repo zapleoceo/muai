@@ -231,7 +231,7 @@ MCP-инструменты поверх журнала шага 1 (код — `v
 - `room_task_update` принимает ещё `next_action`, `priority` (0..3) и `refs` — список
   `{kind, ref, excerpt}`: `kind` из `REF_KINDS` (jira, url, event, chunk; voice_event, voice_command, source — срочная просьба голосом, см. voice-commands.md), `ref` 1..500,
   `excerpt` ≤ 300 символов, не более `MAX_REFS`=20; `validate_refs` отвергает всё
-  остальное. Refs — только указатели: по ним ничего не читается из памяти и журналов.
+  остальное (`InvalidRefs`, клиенту — `invalid_refs: <правило>` без повтора переданного значения). Refs — только указатели: по ним ничего не читается из памяти и журналов.
   Правка этих полей без `note`/`status` остаётся `heartbeat`.
 - `room_task_history(task_id, since_id=None, limit=100)` — события задачи по возрастанию
   id (`list_events(since_id=…)`); имя выбрано вместо `room_task_events`, чтобы не
@@ -304,7 +304,8 @@ MCP-инструменты поверх журнала шага 1 (код — `v
   `room_task_progress`, `room_task_update` с `note`/`status`, `release` и новый захват.
 - `room_task_update` принимает `project` (`[A-Za-z0-9_.-]{1,64}`), `depends_on` (до 20
   `task_id`, без самой задачи и повторов) и `auto_pickup`; проверка — `validate_project`,
-  `validate_depends_on`. `room_task_open` принимает те же `project`, `depends_on`,
+  `validate_depends_on` (отказ — `InvalidDependsOn`, клиенту `invalid_depends_on: <правило>`).
+  `room_task_open` принимает те же `project`, `depends_on`,
   `auto_pickup` и ещё `priority`, `next_action`, `refs` (проверка `validate_open_fields`
   при приёме). Для нового ID обязательны проект, ответственный и непустое описание
   следующего действия. Автоподбор включается явно. Если он выключен или пропущен,
@@ -388,6 +389,41 @@ MCP-инструменты поверх журнала шага 1 (код — `v
 ответа пауза сбрасывается. Сессия Claude Code запускает `poll` фоновой командой и
 просыпается на её выходе. После обработки — `room_ack` (или следующий `poll --after N`),
 иначе следующий `poll` сразу вернёт те же сообщения.
+
+### Постоянный слушатель (`room_supervisor.py`)
+
+`poll` будит уже открытую сессию. [`room_supervisor.py`](../scripts/room_supervisor.py)
+работает без неё: держит тот же `poll` и на адресное сообщение или подсказку о работе
+запускает один ход `claude -p` или `codex exec` (`room_turn.py`). По умолчанию выключен,
+включается ключом `ROOM_LISTENER=on` в локальном `room.env`. Установка и ограничения —
+[`scripts/ROOM_LISTENER.md`](../scripts/ROOM_LISTENER.md).
+
+- Один процесс на метку сессии (`StateFile`). Регистрация с `resume` одна на весь срок
+  процесса, поэтому аренды, взятые прошлым ходом, остаются у той же эпохи.
+- Ход получает instance и задание через stdin. Текст сообщений в задание не входит.
+  Токен слушателя и ключи API в окружение хода не передаются.
+- Ход запускают сообщения на метку сессии, на её рабочую карточку и предложения передать карточку,
+  в том числе кнопкой владельца (`RoomView` в `room_signal.py`). Проверка идёт по метаданным. Что ход не
+  запускает, перечислено в `ROOM_LISTENER.md`.
+- Успех подтверждает только сдвиг курсора сессии через `room_ack`. Сбойный ход повторяется с
+  паузами до 30 минут, после пятого сбоя слушатель выходит с кодом 4 и ждёт нового сообщения или
+  12 часов. Пустые подсказки запускают ход всё реже, до раза в 3 часа.
+- Сообщение пропускается, только если слушатель трижды остановился на нём одном, а проверочный ход CLI
+  прошёл. Отправитель получает отчёт. При неработающем CLI сообщения ждут (`room_loop.py`).
+- `ListenerState` хранит номер, сбои и пределы ходов (`ROOM_LISTENER_MAX_HOUR`,
+  `ROOM_LISTENER_MAX_DAY`) между перезапусками. Потерянную позицию восстанавливает курсор на сервере.
+  `room_guard.py` и `room_leash.py` не дают прошлому ходу работать рядом с новым.
+- Лимит подписки (`find_limit` в `room_limits.py`) не считается сбоем: согласие `pool` снимается, ходов
+  нет до названного CLI срока или 3 часа. После четырёх таких пауз подряд слушатель выходит с кодом 7.
+  Паузу снимает `--resume`.
+- Одну рабочую папку занимает один слушатель.
+- Учётную запись `dot` слушатель не принимает.
+- Пока идёт ход или исчерпан предел, опроса нет: через 180 с сессия перестаёт считаться слушающей.
+- Если handle вытеснен другим подключением с той же меткой, слушатель останавливается.
+- `ROOM_LISTENER_POOL=on` (по умолчанию выключено) добавляет `pool=true` в каждый опрос:
+  согласие брать карточки из общей очереди. Опрос без параметра снимает согласие. Если в схеме
+  сервера нет `pool`, слушатель выходит с кодом 5 и причиной `pool_unsupported`. Ревьюерам и
+  субагентам ключ не включают.
 
 ## Push-доставка сообщений (`ROOM_PUSH_TARGETS`)
 
@@ -741,6 +777,7 @@ pause / resume / wait-resolve / question close с причиной. Без ми�
 | `owner_question` | вопрос в `open` | отказ | отказ | отказ | **да** | да |
 | `answer_unacked` | вопрос в `answered` без `ack` | **проходит** | отказ | отказ | **да** | да |
 | `owner_wait` | `waiting_decision_owner` из `OWNER_LABELS` | отказ | отказ | отказ | **да** | да |
+| `broker_run_open` | прежний прогон брокера не закрыт (`broker_marks.open_mark`) | отказ | отказ (офер диспетчера, `broker_offer=True`, проходит) | отказ | **да** | да |
 | `attested`, `voice_hold` | как раньше | как раньше | как раньше | как раньше | как раньше | как раньше |
 
 `claim` отказывает `owner_question` любому агенту, включая задавшего вопрос, после истечения его аренды
@@ -772,10 +809,11 @@ pause / resume / wait-resolve / question close с причиной. Без ми�
 |---|---|---|
 | `POST /tasks/{room}/{task_id}/wait/resolve` (`task_wait_resolve`) | `reason` | `resolve_wait_by_owner`: снимает ожидание владельца, `wait_resolved{by:owner}`, статус не меняется; нет ожидания владельца — записи нет |
 | `POST …/questions/{qid}/close` (`task_question_close`) | `reason`, `expected_fencing_token` | `close_question_by_owner`: вопрос `withdrawn`, `ack_by=owner`, событие `question_closed`; текст и ответы целы, статус задачи не меняется; живая аренда любого держателя — 409; повтор — без записи |
+| `POST …/broker-run/close` (`task_broker_run_close`) | `reason`, `expected_fencing_token`, `run_ended` | `close_run_by_owner`: прогон брокера сверен, без `run_ended` незаконченный по записи Офиса — 409, событие `progress` с `broker_run.state=checked`; статус не меняется; живая аренда — 409; нет незакрытого прогона — записи нет ([office-broker-executors.md](./office-broker-executors.md)) |
 | `POST …/recover` (`task_recover`) | `expected_fencing_token`, `stop_source`, `effects`, `residual_risk_ack`, `run_ref?`, `stop_ref?` | `recovery.recover`: только для истёкшей аренды, `fencing+1`, `lease_*`/`holder_*`/`pending_handoff_to` обнуляются, `recovery_hold=true`, событие `recovered` (`source=manual_override`, `proof=owner_attested`, `external_effects_unverified`); статус, ожидание, вопросы, паузы и поля очереди не трогаются |
 | `POST …/start` (`task_start`) | `expected_fencing_token`, `status` keep/open, `clear_wait`, `auto_pickup` keep/on/off, `reason?` | `recovery.start`: снимает `recovery_hold`, меняет только отмеченное; события `start_approved` (+`wait_resolved` при `clear_wait` и наличии ожидания); `status=open` при вопросе `open`/`answered` — 422 `unresolved_question` (`UnresolvedQuestion`) |
 
-Сервис дашборда (`tasks_service`): `owner_resolve_wait`, `owner_close_question`, `owner_recover`,
+Сервис дашборда (`tasks_service`): `owner_resolve_wait`, `owner_close_question`, `owner_close_broker_run`, `owner_recover`,
 `owner_start` — тонкие обёртки над функциями выше; `clear_all_wait` (`owner_block.py`) обнуляет
 поля ожидания целиком и вызывается только событиями владельца (`wait/resolve`, `start`).
 
@@ -816,6 +854,8 @@ pause / resume / wait-resolve / question close с причиной. Без ми�
   аренда и текущий токен; ставит `pending_handoff_to`, пишет `handoff_offer` и в той же
   транзакции сообщение получателю (`add_message`, статус `request`). Аренда и токен остаются
   у отправителя. Второе предложение при висящем — `HandoffError`; себе передать нельзя.
+  Незакрытый прогон брокера (`broker_run_refusal`) отклоняет уже предложение: принять такую
+  карточку получатель не сможет.
 - `room_task_handoff_accept(task_id, lease_seconds, session, account)` → `handoff.accept`:
   принять может только `pending_handoff_to`, и только если проходят ворота `check_new_lease`
   (не `done`/`cancelled`, нет паузы, вопроса `open`/`answered`, ожидания владельца и

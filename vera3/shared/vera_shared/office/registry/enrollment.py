@@ -86,8 +86,9 @@ async def office_hello(principal: str, instance: str, claim: HelloClaim) -> dict
         row.projects_available, row.max_parallel = projects, claim.max_parallel
         row.tier, row.last_seen_at = tier_of(principal), naive_at(now)
         complete = None
+        if claim.profile is not None:  # MCP передаёт паспорт только в v3, серверный исполнитель — и в v1
+            apply_profile(row, claim.profile)
         if claim.registration_version >= 3:
-            apply_profile(row, claim.profile or Profile())
             complete = passport_complete(row)
             if not complete:
                 hold_not_ready(row)

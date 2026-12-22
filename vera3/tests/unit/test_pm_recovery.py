@@ -4,6 +4,7 @@ from datetime import timedelta
 import pytest
 from dashboard import pm_supervision as pm
 from dashboard.watchdog_blocked import dispatch_blocked
+from office_pm_helpers import coordinator_on
 from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
@@ -90,6 +91,8 @@ async def test_review_followup_then_dispatch_no_reissue(sqlite_db, stage):
     assert not await pm.reconcile_office(start + MIN)
     assert await pm.reconcile_office(start + 16 * MIN) == ["work"]
     assert not await pm.reconcile_office(start + 17 * MIN)
+    # A reminder is repeated only while a coordinator listens.
+    await coordinator_on(sqlite_db, start + 32 * MIN, DISPATCHER)
     assert await pm.reconcile_office(start + 32 * MIN) == ["work"]
     async with get_session() as db:
         notices = list(await db.scalars(select(RoomMessageRow).order_by(RoomMessageRow.id)))

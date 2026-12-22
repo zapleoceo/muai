@@ -11,7 +11,7 @@ import { liveView } from "../view.js";
 import { promptRegistry } from "./agent-prompts.js";
 import { staffRegistry } from "./agent-roles.js";
 import { connectorAccess } from "./agent-connectors.js";
-import { accountView } from "./agent-accounts.js";
+import { accountView, missingLine } from "./agent-accounts.js";
 import { groupPassport, mapData, revealSettings, settingsPanel, systemPassport, staffHeading } from "./agents-settings.js";
 import { agentMap } from "./agents-map.js";
 import { presenceClock, presenceDeadline } from "./agent-presence.js";
@@ -25,9 +25,6 @@ const STATUS = {
   ready: "Готов", busy: "Занят", sleeping: "Приостановлен", quota: "Пауза по квоте", offline: "Вне сети",
   enrolling: "Ожидает пробы", expired: "Проба устарела", reconnect: "Нужна повторная регистрация",
   instance_only: "Только в комнате", disabled: "Отключён", stale: "Отчёт устарел",
-};
-const MISSING = {
-  account: "аккаунт", plan: "тариф", model: "модель", hardware: "железо", limits: "лимиты", report: "самоотчёт",
 };
 const SOURCE = { get_usage: "Использовано по данным подписки", mixed: "Разные источники лимитов", broker_spend: "расход через Брокер", unknown: "источник неизвестен" };
 const ROUTE_PROBLEM = {
@@ -181,7 +178,6 @@ function roster({accounts, people, generated_at, pulse_ttl_s, pulseReceivedAt, s
 
 function sessionCard(s, now, open) {
   const g = s.account;
-  const incomplete = (s.passport_missing || []).map(k => MISSING[k] || k).join(", ");
   const environment = [s.runtime, s.machine].filter(Boolean).join(" · ");
   return h("details", { class: "ag-node ag-session", "data-key": s.reference, "data-alive": String(s.alive) },
     h("summary", { class: "ag-node-head" }, face(s.reference),
@@ -207,7 +203,7 @@ function sessionCard(s, now, open) {
     ]),
     s.work?.length ? h("ul", { class: "bare ag-work" }, ...s.work.map(t => h("li", { "data-key": `${t.room}:${t.task_id}` },
       h("button", { class: "text", type: "button", onclick: () => open("task", { room: t.room, taskId: t.task_id }) }, t.title)))) : null,
-    incomplete ? h("small", { class: "ag-incomplete" }, "В паспорте не указано: " + incomplete) : null));
+    missingLine(s)));
 }
 
 function routeNode(label, detail, symbol, open) {
@@ -280,7 +276,6 @@ function developerInfo(person, now, open) {
   const report=p.reported_at && (p.stale ? "Устаревший отчёт · " : "Отчёт · ")+ago(p.reported_at,now);
   const brand={openai:"OpenAI",anthropic:"Anthropic",claude:"Claude",codex:"Codex",chatgpt:"ChatGPT"};
   const accountLine=[brand[account?.provider?.toLowerCase()] || account?.provider,account?.plan,account?.label].filter(Boolean).join(" · ");
-  const missing=(p.passport_missing || []).map(k=>MISSING[k] || k).join(", ");
   const runtime = p.stale ? null : p.runtime_settings;
   const clients = {"codex-desktop":"Codex Desktop", "codex-cli":"Codex CLI", "claude-code":"Claude Code",
     "claude-desktop":"Claude Desktop", other:"Другой клиент"};
@@ -316,7 +311,7 @@ function developerInfo(person, now, open) {
       p.room_at && h("small",{},"Активность в Офисе · "+ago(p.room_at,now)),
       report && h("small",{},report),
       !p.stale && p.subagents!=null && h("small",{},"Субагенты · "+p.subagents),
-      missing && h("small",{class:"ag-incomplete"},"В паспорте не указано: "+missing)));
+      missingLine(p)));
 }
 
 function selectedPassport(actor, data, open, choose, actors, items) {

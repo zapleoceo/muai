@@ -2,26 +2,35 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sqlalchemy import and_, exists, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_office_dispatch import OfficeTaskDispatchRow
 from vera_shared.db.models_office_offers import OfficeOfferRow
+from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.dispatch.canary import canary_projects
 from vera_shared.office.dispatch.shadow_repo import START_EPOCH
+from vera_shared.office.executors.broker_marks import open_mark, submitter_of
 from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.room.review_guard import review_condition
 from vera_shared.room.task_queue import _still_eligible
+from vera_shared.timeutil import utc_naive_now
+
+#: столько же живёт готовность исполнителя (enrollment.READY_TTL_S): дольше молчит — его нет
+SUBMITTER_SILENT = timedelta(minutes=3)
+_GONE = ("offline", "disabled", "archived")
 
 
 async def can_receive_offer(s: AsyncSession, task: RoomTaskRow, now: datetime, agent: str) -> bool:
-    """Apply Room's automatic-pickup rules to the locked task at issue and acceptance."""
+    """Apply Room's automatic-pickup rules to the locked task at issue and acceptance.
+    A card with an unfinished broker run stays eligible here: live, retry and office_accept
+    themselves limit it to broker executors."""
     if task.pending_handoff_to or (task.waiting_until and task.waiting_until > now):
         return False
-    return await _still_eligible(s, task, now, agent)
+    return await _still_eligible(s, task, now, agent, broker_offer=True)
 
 
 async def dispatch_row(s: AsyncSession, room: str, task_id: str) -> OfficeTaskDispatchRow:
@@ -90,10 +99,29 @@ async def task_offers(s: AsyncSession, room: str, task_id: str,
         .with_for_update())).scalars().all()
 
 
-async def earlier_acceptors(s: AsyncSession, room: str, task_id: str, epoch: int) -> set[str]:
+async def submitter_first(s: AsyncSession, room: str, task_id: str,
+                          ranked: tuple[str, ...]) -> tuple[str, ...]:
+    """Карточка с незакрытой постановкой: пока на связи тот, кто её ставил, она идёт только ему.
+    Другому исполнителю брокер на тот же ключ ответит 409, и карточка встанет до сверки. Прежний
+    занят или на паузе — пусто: карточка ждёт его."""
+    if (mark := await open_mark(s, room, task_id)) is None:
+        return ranked
+    ex = OfficeExecutorRow
+    own = {ident: ex_status not in _GONE and seen > utc_naive_now() - SUBMITTER_SILENT
+           for ident, ex_status, seen in await s.execute(
+               select(ex.executor_id, ex.status, ex.last_seen_at).where(
+                   ex.principal == submitter_of(mark)))}
+    first = tuple(e for e in ranked if e in own)
+    return first or (() if any(own.values()) else ranked)
+
+
+async def earlier_acceptors(s: AsyncSession, room: str, task_id: str, epoch: int, *,
+                            after: int = 0) -> set[str]:
+    """after — эпоха, после которой человек вернул карточку: прежние возвраты уже не в счёт."""
     return set((await s.execute(select(OfficeOfferRow.executor_id).where(
         OfficeOfferRow.room == room, OfficeOfferRow.task_id == task_id,
-        OfficeOfferRow.offer_epoch < epoch, OfficeOfferRow.state == "accepted"))).scalars())
+        OfficeOfferRow.offer_epoch < epoch, OfficeOfferRow.offer_epoch > after,
+        OfficeOfferRow.state == "accepted"))).scalars())
 
 
 async def offer_address(s: AsyncSession, offer_id: str) -> tuple[str, str, str] | None:

@@ -18,7 +18,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office import pm_models
 from vera_shared.room import estimate
-from vera_shared.room.claim_gate import check_new_lease
+from vera_shared.room.claim_gate import broker_run_refusal, check_new_lease
 from vera_shared.room.lease_instances import resolve_instance
 from vera_shared.room.messages import add_message
 from vera_shared.room.task_events import record_event
@@ -80,6 +80,8 @@ async def offer(*, room: str, task_id: str, agent: str, fencing_token: int, to_a
                                f"{row.pending_handoff_to}; cancel first")
         if owner_check:
             owner_check(row)
+        elif refusal := await broker_run_refusal(s, row):
+            raise HandoffError(refusal.message)  # получатель всё равно не смог бы принять
         proposed = row.estimate_hours if estimate_hours is None else estimate.hours(estimate_hours)
         offer_id = f"handoff-{uuid.uuid4().hex}"
         data: dict[str, Any] = {"action": "offer", "to": to_agent, "offer_id": offer_id}
@@ -125,7 +127,8 @@ async def accept(*, room: str, task_id: str, agent: str, session: str | None = N
         if (refusal := await check_new_lease(s, row, now, agent=agent, via="accept",
                                              sender=sender)) is not None:
             raise HandoffError(refusal.message)
-        if reason := await pm_models.refusal(s, row, now, agent, session, identity):
+        if reason := await pm_models.refusal(s, row, now, agent, session, identity,
+                                             chosen=proposal.get("initiated_by") == "owner"):
             raise HandoffError(reason)
         row.lease_holder, row.lease_until = agent, now + timedelta(seconds=lease_seconds)
         row.fencing_token = (row.fencing_token or 0) + 1
@@ -138,6 +141,8 @@ async def accept(*, room: str, task_id: str, agent: str, session: str | None = N
         clear_holder_wait(row)
         row.updated_at = now
         data: dict[str, Any] = {"from": sender, "offer_id": current}
+        if identity:
+            data["instance_id"] = identity.instance_id
         proposed = proposal.get("estimate_hours")
         if proposed is not None and proposed != row.estimate_hours:
             data.update(previous_estimate_hours=row.estimate_hours, estimate_hours=proposed)

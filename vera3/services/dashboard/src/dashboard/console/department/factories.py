@@ -12,7 +12,7 @@ from vera_shared.redact_view import redact_tree
 
 from dashboard.console import routes, studio, studio_broker
 from dashboard.console.department import adapters as ops
-from dashboard.console.department import reads
+from dashboard.console.department import memory, reads
 from dashboard.console.studio_team import sources
 from dashboard.console.studio_team.plans import Form
 
@@ -38,6 +38,8 @@ _TOOLS = {
     "office.guards": Tool("Правила Офиса, изменения и срабатывания", reads.guards),
     "office.sites": Tool("Аналитика сайта", reads.analytics, reads.SiteQuery),
     "office.cloudflare": Tool("Состояние подключения Cloudflare", reads.cloudflare),
+    "vera.search": Tool("Поиск по памяти Веры", memory.search, memory.Search),
+    "vera.event": Tool("Полный текст события по event_id", memory.event, memory.Event),
     "vera.sources": Tool("Состояние источников", sources.runtime),
     "vera.hub": Tool("Подключения хаба", sources.access),
     "vera.settings": Tool("Параметры обработки", studio.studio_settings),
@@ -67,6 +69,10 @@ def catalog() -> list[Row]:
             for key, tool in _TOOLS.items() if key.startswith(source + ".")
         ]} for source, title in _SERVICES.items()
     ]
+
+
+def is_write(tool: str) -> bool:
+    return _TOOLS[tool].write
 
 
 def _public(data: Any) -> Any:
