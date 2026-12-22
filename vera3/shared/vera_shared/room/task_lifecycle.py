@@ -10,6 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office import pm_models
+from vera_shared.room import estimate
 from vera_shared.room.claim_gate import answered_questions, check_new_lease
 from vera_shared.room.jira_only import JiraOnly, is_jira_only, require_not_jira_only
 from vera_shared.room.lease_instances import resolve_instance
@@ -41,6 +42,7 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
                 title: str | None = None, paths: list[str] | None = None,
                 session: str | None = None, account: str | None = None,
                 instance: str | None = None, takeover: bool = False,
+                estimate_hours: float | str | None = None,
                 ) -> dict[str, Any]:
     try:
         async with get_session() as s:
@@ -89,16 +91,23 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
                 row.title = title
             if paths is not None:
                 row.paths = paths
-            data = (renewal if outcome == "heartbeat"
-                    else _claim_data(outcome, prev_instance, row, answered))
-            if outcome != "heartbeat" or renewal:
-                await record_event(s, room=room, task_id=task_id, kind=claim_event(outcome),
-                                   agent=agent, session=row.holder_session,
-                                   account=row.holder_account,
-                                   fencing_token=row.fencing_token, data=data)
+            estimated = {} if attested else estimate.record(row, estimate_hours)
+            events: list[tuple[str, dict[str, Any] | None]]
+            if outcome == "heartbeat":
+                events = [("metadata_updated", {"metadata_changed": True, **estimated} if estimated else None),
+                          ("heartbeat", renewal)]
+            else:
+                data = _claim_data(outcome, prev_instance, row, answered)
+                events = [(claim_event(outcome), {**(data or {}), **estimated})]
+            for kind, data in events:
+                if data or outcome != "heartbeat":
+                    await record_event(s, room=room, task_id=task_id, kind=kind, agent=agent,
+                                       session=row.holder_session, account=row.holder_account,
+                                       fencing_token=row.fencing_token, data=data or None)
             await s.flush()  # an empty renewal writes no event, so nothing else flushes it
             await s.refresh(row)
-            return {**task_dict(row), **({"answered_questions": answered} if answered else {})}
+            return {**task_dict(row), **({"answered_questions": answered} if answered else {}),
+                    **estimate.hint_field(estimate.claim_hint(row, estimate_hours, estimated))}
     except IntegrityError:
         raise TaskBusy(f"task {task_id!r} was created concurrently; retry the claim"
                        ) from None

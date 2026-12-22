@@ -54,9 +54,9 @@ def _same_principal_mode(row: RoomTaskRow, identity: LeaseIdentity | None,
 
 
 def renewal_note(row: RoomTaskRow, now: datetime, *, session: str | None = None,
-                 account: str | None = None) -> dict[str, bool] | None:
+                 account: str | None = None) -> dict[str, Any] | None:
     """Продление остаётся в журнале, только если меняет учёт работы; пустое — None."""
-    note = {}
+    note: dict[str, Any] = {}
     if session and session != row.holder_session or account and account != row.holder_account:
         note["holder_changed"] = True
     if (row.waiting_until and row.waiting_until <= now
