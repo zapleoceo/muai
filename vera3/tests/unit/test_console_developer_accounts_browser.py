@@ -80,3 +80,48 @@ async def test_developer_accounts(served, chromium):
         assert not errors
     finally:
         await page.context.close()
+
+
+@pytest.mark.asyncio
+async def test_seven_separate_developers_fit_on_map(served, chromium):
+    page, errors = await browser.open_console(chromium, served, 1280)
+    page.set_default_timeout(6000)
+    names = ["Asus astra", "Asus Office Intake QA", "Asus Office Status", "Сессия 1",
+             "Сессия 2", "Проверка интерфейса", "Поддержка"]
+    accounts = [{"key": None, "provider": None, "label": None, "windows": [], "sessions": [{
+        "reference": f"member-{i}", "label": name, "model": "GPT-6", "machine": "Asus",
+        "alive": True, "status": "ready", "stale": False, "cards_in_work": int(i == 2),
+        "current_task": {"room": "main", "task_id": "sample", "label": "Исправить остановку обхода",
+                         "lease_until": "2026-12-20T03:30:00"} if i == 2 else None,
+        "runtime": "Windows", "reported_at": "2026-12-20T03:18:15"}]} for i, name in enumerate(names)]
+    try:
+        await page.route("**/api/agents", lambda r: r.fulfill(json={
+            "generated_at": "2026-12-20T03:20:00", "dispatcher": BASE, "accounts": accounts,
+            "counters": {"unassigned_cards": 0}}))
+        await page.route("**/api/overview", lambda r: r.fulfill(json={
+            "executors": [], "registrations": [], "flow": [], "sla_days": [],
+            "generated_at": "2026-12-20T03:20:00"}))
+        await page.reload()
+        await page.evaluate("location.hash='agents-live'")
+        graph = page.locator(".am-shell")
+        await graph.locator('.am-node[aria-label="Разработка"]').click()
+        cards = graph.locator(".am-cluster[data-family]")
+        await expect(cards).to_have_count(7)
+        await browser.shot(page, "compact-map")
+        assert await graph.locator(".am-scroll").evaluate("""el=>{
+          const cards=[...el.querySelectorAll('.am-cluster[data-family]')];
+          return el.scrollHeight<=el.clientHeight+1 && el.scrollWidth<=el.clientWidth+1 &&
+            new Set(cards.map(c=>c.offsetLeft)).size>=2;
+        }""")
+        await page.set_viewport_size({"width": 1920, "height": 1050})
+        await graph.evaluate("el=>el.style.gridTemplateColumns='940px minmax(0,1fr)'")
+        await expect(cards.first).to_be_visible()
+        assert await cards.evaluate_all("els=>new Set(els.map(el=>el.getBoundingClientRect().left)).size>=3")
+        await browser.shot(page, "compact-map-wide")
+        await graph.evaluate("el=>el.style.removeProperty('grid-template-columns')")
+        await page.set_viewport_size({"width": 1280, "height": 800})
+        await cards.nth(2).locator(".am-node").click()
+        await expect(cards.nth(2).locator(".am-node")).to_have_attribute("aria-pressed", "true")
+        assert not errors
+    finally:
+        await page.context.close()
