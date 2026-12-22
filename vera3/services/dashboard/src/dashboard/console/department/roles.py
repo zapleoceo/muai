@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from dashboard.console.department import routing, store
 from dashboard.console.studio_team import state as st
@@ -49,6 +49,14 @@ class Done:
 
 
 @dataclass(frozen=True)
+class Fail:
+    """The event ends as `failed` with this reason, without a new model call. `effect` works as in `Done`."""
+
+    reason: str
+    effect: Callable[[], Awaitable[object]] | None = None
+
+
+@dataclass(frozen=True)
 class Again:
     """Ask the model again with a new request.
 
@@ -74,10 +82,13 @@ class Role:
     id: str  # agent id in `vera_shared.llm.agent_registry`, its instruction and version come from there
     title: str
     queue: str  # Broker queue; its chain of models is edited in the settings
-    prepare: Callable[[Row], Awaitable[Request | Done | Wait]]
-    apply: Callable[[Row, Answer], Awaitable[Done | Again | Wait]]  # may repeat: put every write into `Done.effect`
+    prepare: Callable[[Row], Awaitable[Request | Done | Fail | Wait]]
+    apply: Callable[[Row, Answer], Awaitable[Done | Fail | Again | Wait]]  # may repeat: put every write into `effect`
     enabled: Callable[[], bool] = lambda: True  # off: the engine leaves the role's events in the queue
     intake: Callable[[], Awaitable[object]] | None = None  # called on every tick to `enqueue` new work
+    # "subscription": the queue must have a subscription step. "free": the Broker uses free keys only.
+    # There is no value for paid runs. What the Broker really guarantees is in docs/ai-department.md.
+    billing: Literal["subscription", "free"] = "subscription"
 
 
 ROLES: dict[str, Role] = {}
