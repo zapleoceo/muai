@@ -41,13 +41,16 @@ async def _again(row: Row, reason: str, *, failure: bool = True, **updates: obje
                                  due=sending.after(_pause(failures)) if failure else None, **updates)
 
 
-async def _finish(row: Row, done: roles.Done) -> None:
+async def _finish(row: Row, end: roles.Done | roles.Fail) -> None:
     async with st.atomic():
         if not (current := await store.current(row)):
             return
-        if done.effect:
-            await done.effect()
-        await routing.record(current, "done", "result", "Обработка завершена", answer=done.answer,
+        if end.effect:
+            await end.effect()
+        if isinstance(end, roles.Fail):
+            await routing.record(current, "failed", "error", end.reason, error=end.reason, due=None)
+            return
+        await routing.record(current, "done", "result", "Обработка завершена", answer=end.answer,
                              due=None, error=None, correction=None, failures=0)
 
 
@@ -60,14 +63,19 @@ async def payload(role: roles.Role, row: Row, request: roles.Request, ticket: st
     if template in first["content"]:
         raise ValueError("The engine adds the agent instruction, the role must not")
     messages = [{**first, "content": f"{template}\n{first['content']}"}, *rest]
+    options = dict(request.options)
+    if options.get("key_tier", "free") != "free":
+        raise ValueError("A role never asks for a paid key")
+    if role.billing == "free":
+        options["key_tier"] = "free"
     return await prepare_payload(role.id, {
-        "workflow": CATALOG[role.id][1], **request.options, "messages": messages, "priority": row["priority"],
+        "workflow": CATALOG[role.id][1], **options, "messages": messages, "priority": row["priority"],
         "trace_id": ticket, "labels": {"source": studio_broker.SOURCE}})
 
 
-async def _ready(queue: str) -> bool:
+async def _ready(role: roles.Role) -> bool:
     try:
-        return await studio_broker.queue_ready(queue)
+        return await studio_broker.queue_ready(role.queue, subscription=role.billing == "subscription")
     except studio_broker.BrokerError:
         return False
 
@@ -85,13 +93,13 @@ async def _refused(row: Row, exc: Exception) -> None:
 
 async def _prepare(role: roles.Role, row: Row) -> None:
     outcome = await role.prepare(row)
-    if isinstance(outcome, roles.Done):
+    if isinstance(outcome, (roles.Done, roles.Fail)):
         await _finish(row, outcome)
         return
     if isinstance(outcome, roles.Wait):
         await sending.postpone(row, outcome.reason, outcome.seconds, error=None)
         return
-    if not await _ready(role.queue):
+    if not await _ready(role):
         await sending.postpone(row, f"Очередь {role.queue} пока не готова", sending.PAUSE, error=None)
         return
     row, call = await sending.reserve(row, memo=outcome.memo or row.get("memo") or {})
@@ -114,6 +122,20 @@ async def _prepare(role: roles.Role, row: Row) -> None:
         await _refused(row, exc)
 
 
+async def _broken(row: Row, job: Row) -> None:
+    """The Broker itself says the turn has failed. It is repeated a few times, a cancelled one never."""
+    code = job.get("error_code")
+    broken = row.get("broken", 0) + 1
+    if job["status"] != "cancelled" and broken <= sending.REPAIRS:
+        await _again(row, "Брокер не завершил запрос" + (f" ({code})" if code else ""), broken=broken)
+        return
+    state, message = (("cancelled", "Запуск отменён у Брокера") if job["status"] == "cancelled" else
+                      ("failed", f"Брокер не завершил запрос {broken} раза подряд" + (f" ({code})" if code else "")))
+    async with st.atomic():
+        if current := await store.current(row):
+            await routing.record(current, state, "error", message, error=message, broken=broken)
+
+
 async def _answer(role: roles.Role, row: Row) -> tuple[Row, Row] | None:
     """The stored reply of the turn. The Broker is asked only until the reply is saved."""
     call = await store.last_call(row["id"])
@@ -123,12 +145,13 @@ async def _answer(role: roles.Role, row: Row) -> tuple[Row, Row] | None:
         job = await studio_broker.job(call["job_id"])
     except studio_broker.BrokerError as exc:
         if exc.status == 404:
-            await _again(row, "Брокер уже удалил этот запуск, нужен новый запрос")
-        return None  # otherwise a transient failure: the next tick asks again
+            await sending.lost(row, f"Результат запуска №{call['job_id']} недоступен. Сверьте его вручную")
+        else:
+            await sending.postpone(row, "Брокер не отдаёт результат, запрос состояния повторяется", sending.PAUSE)
+        return None
     if job.get("status") in ("error", "cancelled", "failed"):
         if closed := await sending.close(row, "error", job):
-            code = job.get("error_code")
-            await _again(closed, "Брокер не завершил запрос" + (f" ({code})" if code else ""))
+            await _broken(closed, job)
         return None
     if job.get("status") != "done" or not (closed := await sending.close(row, "done", job, reply=job)):
         return None
@@ -141,7 +164,7 @@ async def _apply(role: roles.Role, row: Row) -> None:
         return
     row, job = received
     outcome = await role.apply(row, roles.Answer(job.get("text") or "", job))
-    if isinstance(outcome, roles.Done):
+    if isinstance(outcome, (roles.Done, roles.Fail)):
         await _finish(row, outcome)
     elif isinstance(outcome, roles.Wait):
         await sending.postpone(row, outcome.reason, outcome.seconds, error=None)

@@ -2,6 +2,7 @@
 and the rollback returns everything the previous code needs."""
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import uuid
@@ -13,7 +14,9 @@ import asyncpg
 import pytest
 import pytest_asyncio
 from dashboard.console.department import store
+from dashboard.console.studio_team import repo
 from dashboard.console.studio_team import state as st
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from vera_shared.db.models_department import DepartmentRunRow
 
@@ -124,6 +127,86 @@ async def test_127_waits_for_unfinished_events(db):
     await _put(conn, "dep_event", {**EVENT, "state": "running"})
     with pytest.raises(asyncpg.RaiseError, match="незавершённые"):
         await conn.execute(_sql(UP, schema))
+    await conn.execute("ROLLBACK")
+    assert await conn.fetchval("SELECT to_regclass('department_runs')") is None
+
+
+MOVED = ("dep_event", "dep_memory", "dep_prefetch", "dep_cursor")
+
+
+async def _waiting(conn, schema: str) -> None:
+    """Until another connection is blocked on the old table."""
+    for _ in range(80):
+        if await conn.fetchval("SELECT count(*) FROM pg_locks WHERE NOT granted AND relation = to_regclass($1)",
+                               f"{schema}.console_studio_items"):
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("nobody waits for the lock")
+
+
+async def _late(kind: str) -> None:
+    await st.put(kind, "late", {**EVENT, "last": 1})
+
+
+async def _late_atomic(kind: str) -> None:
+    async with st.atomic():
+        await _late(kind)
+
+
+async def test_127_refuses_a_writer_that_waited_for_the_move(db):
+    conn, schema = db
+    await _fill(conn)
+    head, end = _sql(UP, schema).rsplit("COMMIT;", 1)
+    await conn.execute(head)
+    writers = [asyncio.create_task(_late(kind)) for kind in (*MOVED, "plan", "inbox_job", "office_pm")]
+    await _waiting(conn, schema)
+    await conn.execute("COMMIT;" + end)
+    results = await asyncio.gather(*writers, return_exceptions=True)
+    assert all("127" in str(r) for r in results[:4]) and results[4:] == [None, None, None]
+    assert await conn.fetchval("SELECT count(*) FROM console_studio_items WHERE id = 'late'") == 3
+    with pytest.raises(DBAPIError, match="127"):
+        await _late_atomic("dep_event")
+    with pytest.raises(asyncpg.RaiseError, match="127"):
+        await conn.execute("UPDATE console_studio_items SET body = body WHERE kind = 'dep_cursor'")
+    await st.put("dep_grant", "staff-iris", {"rev": 2})
+    await conn.execute(_sql(DOWN, schema))
+    for kind in MOVED:
+        await _late_atomic(kind)
+
+
+async def test_127_takes_the_studio_lock_first(db):
+    conn, schema = db
+    await _fill(conn)
+    other = await asyncpg.connect(os.environ["TEST_DATABASE_URL"].replace("postgresql+asyncpg:", "postgresql:"))
+    try:
+        await other.execute(f"SET search_path TO {schema}")
+        await other.execute("BEGIN")
+        await other.execute("SELECT pg_advisory_xact_lock($1)", repo.LOCK_KEY)
+        move = asyncio.create_task(conn.execute(_sql(UP, schema)))
+        await asyncio.sleep(0.5)
+        assert not move.done()
+        await _put(other, "dep_event", {**UNMATCHED, "id": "e3"})
+        await other.execute("COMMIT")
+        await move
+    finally:
+        await other.close()
+    assert (await store.require("e3"))["state"] == "unmatched"  # written before the border, so moved
+
+
+async def test_127_sees_an_unfinished_event_of_the_writer_it_waited_for(db):
+    conn, schema = db
+    other = await asyncpg.connect(os.environ["TEST_DATABASE_URL"].replace("postgresql+asyncpg:", "postgresql:"))
+    try:
+        await other.execute(f"SET search_path TO {schema}")
+        await other.execute("BEGIN")
+        await _put(other, "dep_event", {**EVENT, "state": "queued"})
+        move = asyncio.create_task(conn.execute(_sql(UP, schema)))
+        await _waiting(other, schema)
+        await other.execute("COMMIT")
+        with pytest.raises(asyncpg.RaiseError, match="незавершённые"):
+            await move
+    finally:
+        await other.close()
     await conn.execute("ROLLBACK")
     assert await conn.fetchval("SELECT to_regclass('department_runs')") is None
 
