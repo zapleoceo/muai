@@ -67,7 +67,7 @@ SnifferBot использует поле «Инструкция для поис�
 действуют на подключения. Для системных исполнителей в этом окне доступны настройки
 цепочки Брокера.
 
-Внешние клиенты могут добавить к `room_executor_report` объект `runtime_settings`: тип
+Внешние клиенты могут добавить к `room_executor_report` объект `runtime_settings` (`RuntimeSettings`): тип
 `client` (`codex-desktop`, `codex-cli`, `claude-code`, `claude-desktop`, `other`) и состояния
 `prompt`, `tools`, `connectors` (`local`, `unavailable`, `unknown`). Принимаются только эти значения,
 без содержимого промпта, конфигурации или секретов. Пульт показывает владельцу декларацию из
