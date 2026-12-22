@@ -96,6 +96,7 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
                                    agent=agent, session=row.holder_session,
                                    account=row.holder_account,
                                    fencing_token=row.fencing_token, data=data)
+            await s.flush()  # an empty renewal writes no event, so nothing else flushes it
             await s.refresh(row)
             return {**task_dict(row), **({"answered_questions": answered} if answered else {})}
     except IntegrityError:
@@ -221,6 +222,7 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
             await record_event(s, room=room, task_id=task_id, kind="heartbeat", agent=agent,
                                session=row.holder_session, account=row.holder_account,
                                fencing_token=fencing_token, data=renewal)
+        await s.flush()
         await s.refresh(row)
         return task_dict(row)
 

@@ -46,7 +46,7 @@ async def test_extend_only_writes_no_event_and_leaves_progress_untouched(sqlite_
                        fencing_token=t["fencing_token"], extend_seconds=300)
     assert await kinds(sqlite_db) == ["created", "claimed"]
     r = await row(sqlite_db)
-    assert r.holder_seen_at == r.updated_at
+    assert r.holder_seen_at == r.updated_at and r.lease_until.isoformat() > t["lease_until"]
     assert r.last_progress_at is None and r.last_progress_text is None
 
 
