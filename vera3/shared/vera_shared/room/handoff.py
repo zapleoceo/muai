@@ -125,7 +125,8 @@ async def accept(*, room: str, task_id: str, agent: str, session: str | None = N
         if (refusal := await check_new_lease(s, row, now, agent=agent, via="accept",
                                              sender=sender)) is not None:
             raise HandoffError(refusal.message)
-        if reason := await pm_models.refusal(s, row, now, agent, session, identity):
+        if reason := await pm_models.refusal(s, row, now, agent, session, identity,
+                                             chosen=proposal.get("initiated_by") == "owner"):
             raise HandoffError(reason)
         row.lease_holder, row.lease_until = agent, now + timedelta(seconds=lease_seconds)
         row.fencing_token = (row.fencing_token or 0) + 1

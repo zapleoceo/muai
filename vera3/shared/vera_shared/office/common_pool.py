@@ -21,7 +21,8 @@ from vera_shared.office.intake_common import office_room
 PROJECTS = frozenset({"office", "vera", "academy"})
 _SAME = {"vera": ("vera", "muai")}
 # Voice requests have their own intake and confirmation. Incoming messages are not open yet.
-_CLOSED = ("help-", "vera-inbox-")
+_VOICE = "help-"
+_CLOSED = (_VOICE, "vera-inbox-")
 # Sessions with a known watcher. Everyone else can only join through the pool or a grant.
 DIRECTORY = dict.fromkeys({
     "Acer_Vera", "Acer_Office", "Acer_AIbroker", "Acer_Veranda", "Acer_SIM", "Acer_VeraAudio", "Acer_Inbox",
@@ -49,19 +50,21 @@ async def card_closed(db: AsyncSession, task: Task) -> bool:
             and await device_closed(db, task.project, *await device_route.owner_text(db, task)))
 
 
-def _holds(task: Task, principal: str, label: str | None, now: datetime) -> bool:
-    return bool(label and task.lease_holder == principal and task.holder_session == label
-                and task.lease_until and task.lease_until > now)
+def _holds(task: Task, principal: str, label: str | None, instance_id: str | None, now: datetime) -> bool:
+    # The session name is optional in a claim, so the instance counts as well.
+    return bool(task.lease_holder == principal and task.lease_until and task.lease_until > now
+                and (label and task.holder_session == label
+                     or instance_id and task.holder_instance == instance_id))
 
 
 async def device_refuses(db: AsyncSession, task: Task, principal: str, session: str | None,
                          instance_id: str | None, now: datetime) -> bool:
     """Only the project's own or an assigned session takes a device card. A holder keeps a live lease."""
-    if task.room != office_room():
+    if task.room != office_room() or task.task_id.startswith(_VOICE):
         return False
     inst = await db.get(Instance, instance_id) if instance_id else None
     label = _session(inst) if inst else session
-    if (in_directory(principal, label) or _holds(task, principal, label, now)
+    if (in_directory(principal, label) or _holds(task, principal, label, instance_id, now)
             or label and label == task.responsible and await pm_models.owner_assigned(db, task)):
         return False
     return await card_closed(db, task)

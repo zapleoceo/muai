@@ -18,7 +18,8 @@ from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office import common_pool, device_route, task_intake
 from vera_shared.office.acl import OfficePrincipal
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
-from vera_shared.room import task_queue, tasks
+from vera_shared.room import handoff, task_queue, tasks
+from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
@@ -175,22 +176,48 @@ async def test_session_that_never_joined_the_pool_is_refused_too(sqlite_db, monk
         await _claim(fresh, key)
 
 
-@pytest.mark.asyncio
-async def test_holder_keeps_a_live_lease_after_reconnecting(sqlite_db, monkeypatch):
-    fresh = await _join(sqlite_db, "claude", "Fresh")
-    key = await _intake(sqlite_db, monkeypatch, "Проверь звук.")
-    assert (await _claim(fresh, key))["lease_holder"] == "claude"
+async def _name_device(sqlite_db, key):
     async with sqlite_db() as db:
-        row, now = await db.get(RoomTaskRow, ("main", key)), utc_naive_now()
+        row = await db.get(RoomTaskRow, ("main", key))
         row.title = "Проверка звука на Acer"
         for event in await db.scalars(select(RoomTaskEventRow).where(
                 RoomTaskEventRow.task_id == key, RoomTaskEventRow.kind == "created")):
             event.text = row.title
-        await db.flush()
+        await db.commit()
         assert await common_pool.card_closed(db, row)
-        assert not await common_pool.device_refuses(db, row, "claude", "Fresh", None, now)
-        assert await common_pool.device_refuses(db, row, "claude", "Other", None, now)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("session", ["Fresh", None])
+async def test_holder_keeps_a_live_lease_after_reconnecting(sqlite_db, monkeypatch, session):
+    fresh = await _join(sqlite_db, "claude", "Fresh")
+    key = await _intake(sqlite_db, monkeypatch, "Проверь звук.")
+    assert (await _claim(fresh, key, session=session))["lease_holder"] == "claude"
+    await _name_device(sqlite_db, key)
+    again = await register_instance(principal="claude", label="Fresh", session="Fresh", resume=fresh["instance"])
+    assert (await _claim(again, key))["lease_holder"] == "claude"
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, ("main", key))
+        assert await common_pool.device_refuses(db, row, "claude", "Other", None, utc_naive_now())
         assert await common_pool.device_refuses(db, row, "claude", "Fresh", None, row.lease_until)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("by_owner", [True, False])
+async def test_handoff_of_a_device_card_needs_the_owner(sqlite_db, monkeypatch, by_owner):
+    own = await _join(sqlite_db, "dot", "Acer_Vera")
+    fresh = await _join(sqlite_db, "claude", "Fresh")
+    key = await _intake(sqlite_db, monkeypatch, BODIES[0])
+    held = await _claim(own, key, "dot", "Acer_Vera")
+    await handoff.offer(room="main", task_id=key, agent="dot", fencing_token=held["fencing_token"],
+                        to_agent="claude", instance=own["instance"],
+                        owner_check=(lambda row: None) if by_owner else None)
+    accept = {"room": "main", "task_id": key, "agent": "claude", "session": "Fresh", "instance": fresh["instance"]}
+    if by_owner:
+        assert (await handoff.accept(**accept))["lease_holder"] == "claude"
+        return
+    with pytest.raises(handoff.HandoffError, match="устройство"):
+        await handoff.accept(**accept)
 
 
 @pytest.mark.asyncio

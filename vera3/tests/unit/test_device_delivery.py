@@ -16,6 +16,7 @@ from vera_shared.office.acl import OfficePrincipal
 from vera_shared.office.registry.access_workspaces_service import revoke_workspace
 from vera_shared.room import tasks
 from vera_shared.room.lease_instances import LeaseIdentity
+from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_queue import next_task
 from vera_shared.timeutil import utc_naive_now
@@ -213,9 +214,21 @@ async def test_recent_message_without_listener_cannot_route(sqlite_db, monkeypat
         assert not await db.scalar(select(Message).where(Message.to_agent.is_not(None)))
 
 
-async def test_unrelated_room_task_with_device_text_is_unchanged(sqlite_db, monkeypatch):
+async def test_unrelated_room_task_with_device_text_needs_a_known_session(sqlite_db, monkeypatch):
     monkeypatch.setenv("OFFICE_ROOM", "main")
     await tasks.open_task(room="main", task_id="plain", agent="vera", project="Vera",
                           title="На ноутбуке Acer", paths=None, priority=1, auto_pickup=True)
-    held = await tasks.claim(room="main", task_id="plain", agent="vera", lease_seconds=60)
+    with pytest.raises(TaskBusy, match="устройство"):
+        await tasks.claim(room="main", task_id="plain", agent="vera", lease_seconds=60)
+    held = await tasks.claim(room="main", task_id="plain", agent="dot", session="Acer_Vera", lease_seconds=60)
     assert held["status"] == "in_progress"
+
+
+async def test_voice_request_with_a_device_still_reaches_the_voice_dispatcher(sqlite_db, monkeypatch):
+    monkeypatch.setenv("OFFICE_ROOM", "main")
+    await tasks.open_task(room="main", task_id="help-vc-1", agent="vera", project="Vera",
+                          title="Проверь звук на Acer", paths=None, priority=1, auto_pickup=True)
+    held = await next_task(room="main", agent="vera", project="Vera", session=None, account=None, lease_seconds=60,
+                           created_by="vera", skip_origin=("office_dashboard", "vera-inbox-"),
+                           skip_office_intake=True)
+    assert held and held["task_id"] == "help-vc-1"

@@ -160,14 +160,16 @@ async def eligible(db, task, now, ranked):
     return tuple(result)
 
 
-async def refusal(db, task, now, agent, session, identity) -> str | None:
+async def refusal(db, task, now, agent, session, identity, *, chosen: bool = False) -> str | None:
     # Recheck the pool at the lease boundary, whether the worker used next,
     # an explicit claim, handoff or an offer. A session name is not a grant.
     from vera_shared.office import common_pool
 
-    if await common_pool.device_refuses(db, task, agent, session, identity.instance_id if identity else None, now):
+    # chosen: the owner handed the card over, which is an assignment.
+    ident = identity.instance_id if identity else None
+    if not chosen and await common_pool.device_refuses(db, task, agent, session, ident, now):
         return "common_pool_closed: " + common_pool.DEVICE
-    if not await common_pool.permits(db, task, agent, session, identity.instance_id if identity else None, now):
+    if not await common_pool.permits(db, task, agent, session, ident, now):
         return ("common_pool_closed: карточка больше не открыта для общего пула. "
                 "Нужен исполнитель проекта, допуск или назначение владельца.")
     project = task.project or ""
