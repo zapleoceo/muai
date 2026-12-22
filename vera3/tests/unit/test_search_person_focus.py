@@ -10,6 +10,7 @@ import pytest
 from brain_search import person_scope, person_search, search_service
 from brain_search.budget import DEFAULT, LIVE
 from brain_search.context.deadline import Deadline
+from brain_search.identifier_rows import IDENTIFIER_RANK
 from brain_search.models import SearchQuery
 from brain_search.person_names import name_pattern, name_tokens
 from brain_search.retrieval import Candidates
@@ -62,10 +63,30 @@ def test_case_forms_find_the_name(word, name):
     assert _finds(word, name)
 
 
+@pytest.mark.parametrize("forms", [
+    "Дмитрий Дмитрия Дмитрию Дмитрием Дмитрии", "Юрий Юрия Юрию Юрием Юрии",
+    "Евгений Евгения Евгению Евгением Евгении", "Сергей Сергея Сергею Сергеем Сергее",
+    "Андрей Андрея Андрею Андреем Андрее", "Николай Николая Николаю Николаем Николае",
+    "Александр Александра Александру Александром Александре",
+    "Александра Александры Александре Александру Александрой",
+    "Евгения Евгении Евгению Евгенией", "Валентин Валентина Валентину Валентином Валентине",
+    "Валентина Валентины Валентине Валентину Валентиной",
+    "Павел Павла Павлу Павлом Павле", "Лев Льва Льву Львом Льве", "Илья Ильи Илье Илью Ильёй",
+    "Игорь Игоря Игорю Игорем Игоре", "Наталья Натальи Наталье Наталью Натальей",
+    "Петров Петрова Петрову Петровым Петрове", "Петрова Петровой Петрову",
+    "Корчевский Корчевского Корчевскому Корчевским Корчевском", "Корчевская Корчевской Корчевскую",
+    "Коломоец Коломойца Коломойцу Коломойцем", "Соловей Соловья Соловью Соловьём Соловье",
+    "Сергій Сергія Сергію Сергієм Сергієві", "Дмитро Дмитра Дмитру Дмитром Дмитрові",
+])
+def test_every_case_leads_to_the_nominative(forms):
+    name, *cases = forms.split()
+    assert [word for word in cases if not _finds(word, name)] == []
+
+
 @pytest.mark.parametrize(("word", "name"), [
     ("Слава", "Slack"), ("Slack", "Слава"), ("Slack", "Slava"), ("Мария", "Марк"),
     ("Мария", "Марина"), ("Марией", "Марк"), ("Марк", "Мария"), ("Оля", "Олег"),
-    ("Олей", "Олег"), ("Олегом", "Оля"), ("Анна", "Анненков"), ("Анной", "Анненкова"),
+    ("Олей", "Олег"), ("Олегом", "Оля"), ("Ольгу", "Олег"), ("Максима", "Макс"), ("Анна", "Анненков"), ("Анной", "Анненкова"),
     ("Юлия", "Юлиан"), ("Юлией", "Юлиан"), ("Иван", "Иванов"), ("Кудрявцевым", "Кудряшов"),
 ])
 def test_other_names_are_not_found(word, name):
@@ -126,10 +147,20 @@ def _person(eid: int, *names: str, tg: str | None = None) -> PersonNamesRow:
     # один человек в нескольких сущностях: транслит, уменьшительное, лишнее слово
     ("что писал Вадим Ветров", [_person(1, "Вадим Ветров", tg="5"), _person(2, "Vadim Vetrov")], [2, 1]),
     ("что писал Дмитрий Ветров", [_person(1, "Дмитрий Ветров"), _person(2, "Дмитрий", "Dima Vetrov", "Дмитрий Ветров")], [2, 1]),
-    ("письма от Ветрова", [_person(1, "Ветров"), _person(2, "Вадим Ветров")], [2, 1]),
+    ("что писал Вадим Ветров", [_person(1, "Ветров Вадим"), _person(2, "Вадим Ветров Олегович")], [2, 1]),
     # разные люди на том же слове
     ("письма от Ветрова", [_person(1, "Олег Ветров"), _person(2, "Вадим Ветров")], []),
     ("письма от Ветрова", [_person(1, "Олег Ветров"), _person(2, "Вадим Ветров"), _person(3, "Ветров")], []),
+    # одиночное имя в графе не доказывает, что это тот же человек
+    ("письма от Дмитрия", [_person(1, "Дмитрий"), _person(2, "Дмитрий Ветров")], []),
+    ("что писал Вадим Ветров", [_person(1, "Вадим Олегович Ветров"), _person(2, "Вадим Ильич Ветров")], []),
+    # мужское и женское имя с общей формой; однозначная форма выбирает
+    ("что известно о Евгении Петрове", [_person(1, "Евгений Петров"), _person(2, "Евгения Петрова")], []),
+    ("что известно о Евгении Петрове", [_person(1, "Евгений Петров")], [1]),
+    ("договор для Александра Шевченко", [_person(1, "Александр Шевченко"), _person(2, "Александра Шевченко")], []),
+    ("письмо Валентину Шевченко", [_person(1, "Валентин Шевченко"), _person(2, "Валентина Шевченко")], []),
+    ("что решили с Валентином Шевченко", [_person(1, "Валентин Шевченко"), _person(2, "Валентина Шевченко")], [1]),
+    ("что решили с Александрой Шевченко", [_person(1, "Александр Шевченко"), _person(2, "Александра Шевченко")], [2]),
     # тёзки с разными Telegram
     ("что писал Вадим Ветров", [_person(1, "Вадим Ветров", tg="5"), _person(2, "Вадим Ветров", tg="6")], []),
     # названы двое — это не неоднозначность
@@ -185,7 +216,7 @@ async def test_run_search_without_a_person_is_unchanged(monkeypatch, question, e
     rows = [_cand(1, 1, rank=0.3), _cand(2, 200, rank=0.2), _cand(3, 5)]
     fetch = AsyncMock(side_effect=lambda **_: Candidates(list(rows), "fts"))
     monkeypatch.setattr(search_service, "fetch_candidates", fetch)
-    monkeypatch.setattr(search_service, "drop_frequent_terms", AsyncMock(side_effect=lambda q: q))
+    monkeypatch.setattr(search_service, "drop_frequent_terms", AsyncMock(side_effect=lambda q, _: q))
     monkeypatch.setattr(search_service, "embed_query", AsyncMock(return_value=None))
     session = _Session(error=error)
     monkeypatch.setattr(person_search, "get_session", lambda: session)
@@ -205,6 +236,24 @@ def test_person_pool_goes_first_and_becomes_the_focus():
     assert focus == frozenset({2, 9})
     assert [c.id for c in found.rows] == [2, 9, 1]
     assert person_search.merge_focus(found, []) == frozenset()
+
+
+def test_exact_ticket_hit_keeps_its_rank_inside_the_focus():
+    """«что писал Вадим про SIN-4905»: его сообщение с тикетом есть в обеих выборках."""
+    his, other = _cand(1, 3, rank=IDENTIFIER_RANK), _cand(2, 4, rank=IDENTIFIER_RANK)
+    found = Candidates([other, his._replace(vec_sim=0.2), _cand(3, 1, rank=0.5)], "fts+ticket")
+    focus = person_search.merge_focus(found, [_cand(1, 3, rank=0.1)._replace(vec_sim=0.6), _cand(4, 1)])
+    assert focus == {1, 4}
+    merged = {c.id: c for c in found.rows}
+    assert (merged[1].rank, merged[1].vec_sim) == (IDENTIFIER_RANK, 0.6)
+    ranked = [c.id for _, c in score_candidates(found.rows, None, [], recency=0.5, now=NOW, focus=focus)]
+    assert ranked[:2] == [1, 2]
+
+
+def test_merge_keeps_the_better_of_rank_and_similarity_or_none():
+    found = Candidates([_cand(1, 1, rank=None), _cand(2, 1, rank=0.2)], "fts")
+    person_search.merge_focus(found, [_cand(1, 1, rank=None), _cand(2, 1, rank=0.7)._replace(vec_sim=0.4)])
+    assert [(c.rank, c.vec_sim) for c in found.rows] == [(None, None), (0.7, 0.4)]
 
 
 def test_person_sql_reads_only_the_persons_events():

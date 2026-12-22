@@ -41,10 +41,11 @@ def _is_owner(person: PersonNamesRow) -> bool:
 
 
 def _name_keys(person: PersonNamesRow) -> list[frozenset[object]]:
-    """Слова каждого имени; имя из одного слова — улика, только если полного нет."""
+    """Слова каждого полного имени. Одиночное («Дмитрий») — слишком слабая улика: оно
+    входит в имя любого Дмитрия (так же решает `dupe_keys.name_key`)."""
     keys = [frozenset(w if (g := name_group(w)) is None else g for w in name_words(name))
             for name in person.names]
-    return [k for k in keys if len(k) > 1] or [k for k in keys if k]
+    return [k for k in keys if len(k) > 1]
 
 
 def same_person(a: PersonNamesRow, b: PersonNamesRow,
@@ -78,16 +79,16 @@ async def resolve_people(s: AsyncSession, question: str, deadline: Deadline) -> 
     tokens = name_tokens(question)
     if not tokens or (len(tokens) == 1 and len(tokens[0]) < MIN_SINGLE_NAME_LEN):
         return []
+    needed = min(len(tokens), 2)
     bodies = [name_pattern(t) for t in tokens]
     patterns = [re.compile(rf"(?<![^\W\d_]){b}(?![^\W\d_])", re.IGNORECASE) for b in bodies]
     await deadline.limit(s)
     await s.execute(vectors.LOCK_TIMEOUT_SQL, vectors.lock_timeout_params())
     found = await find_people_by_name_pattern(
-        s, f"(?<![[:alpha:]])({'|'.join(bodies)})(?![[:alpha:]])")
+        s, [f"(?<![[:alpha:]]){b}(?![[:alpha:]])" for b in bodies], needed)
     hits = {p.entity_id: frozenset(
         i for i, rx in enumerate(patterns)
         if any(rx.search(n) for n in (*p.names, p.username or ""))) for p in found}
-    needed = min(len(tokens), 2)
     named = [p for p in found if len(hits[p.entity_id]) >= needed and not _is_owner(p)]
     if not named:
         return []

@@ -190,3 +190,58 @@ async def test_locked_table_does_not_hold_the_search(pg_db, monkeypatch, fts_tim
         started = time.monotonic()
         assert await person_pool(question, ts_query="", q_vec=None, budget=budget) == []
         assert time.monotonic() - started < 3
+
+
+async def test_common_first_name_does_not_fill_the_row_limit(pg_db, monkeypatch):
+    """Потолок строк — после проверки обоих слов; полный потолок — список неполон, никого."""
+    from vera_shared.graph import repo_person_lookup
+
+    three = ["раз", "два", "три"]
+    wanted, _ = await _person(pg_db, "Вадим Ветров", three)
+    for i in range(4):
+        await _person(pg_db, f"Вадим Снегов{i}", three)
+    monkeypatch.setattr(repo_person_lookup, "_PEOPLE_BY_NAME", text(
+        repo_person_lookup._PEOPLE_BY_NAME.text.replace("LIMIT 200", "LIMIT 2")))
+    monkeypatch.setattr(repo_person_lookup, "MAX_PEOPLE_ROWS", 2)
+    assert await _resolve(pg_db, "что писал Вадим Ветров") == [wanted]
+    await _person(pg_db, "Вадим Ветров", three, identifier="user:77")
+    assert await _resolve(pg_db, "что писал Вадим Ветров") == []
+    assert await _resolve(pg_db, "письма от Вадима") == []
+
+
+async def test_shared_case_form_of_two_names_gives_nobody(pg_db):
+    three = ["раз", "два", "три"]
+    man, _ = await _person(pg_db, "Евгений Петров", three)
+    assert await _resolve(pg_db, "что известно о Евгении Петрове") == [man]
+    await _person(pg_db, "Евгения Петрова", three)
+    assert await _resolve(pg_db, "что известно о Евгении Петрове") == []
+    assert await _resolve(pg_db, "что решили с Евгением Петровым") == [man]
+
+
+async def test_locked_events_do_not_hold_the_term_estimate(pg_db):
+    from brain_search.budget import SearchBudget
+    from brain_search.frequent_terms import drop_frequent_terms
+
+    async with pg_db() as holder:
+        await holder.execute(text("LOCK TABLE events IN ACCESS EXCLUSIVE MODE"))
+        started = time.monotonic()
+        query = "договор:* | аренда:*"
+        assert await drop_frequent_terms(query, SearchBudget(fts_timeout_ms=200)) == query
+        assert time.monotonic() - started < 3
+
+
+async def test_pool_with_a_query_vector(pg_db, monkeypatch):
+    from brain_search.person_rows import fetch_person_rows
+    from vera_shared.db import vectors
+
+    monkeypatch.setattr(vectors, "VEC_DIMS", 3)     # размерность колонки в conftest
+    person, ids = await _person(pg_db, "Лиза Ветрова", ["договор", "привет"])
+    async with pg_db() as s:
+        has_vectors = (await s.execute(text(
+            "SELECT 1 FROM information_schema.columns WHERE table_name = 'event_embeddings'"
+            " AND column_name = 'embedding_vec'"))).scalar()
+    if not has_vectors:
+        pytest.skip("в этой сборке Postgres нет pgvector")
+    async with pg_db() as s:
+        rows = await fetch_person_rows(s, [person], ts_query="договор:*", q_vec=[1.0, 0.0, 0.0])
+    assert {r.id for r in rows} == set(ids)

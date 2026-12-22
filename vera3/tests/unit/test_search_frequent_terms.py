@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from brain_search import frequent_terms, pipeline, retrieval, search_service
+from brain_search.budget import DEFAULT, LIVE
 from brain_search.frequent_terms import drop_frequent_terms, informative_terms
 from brain_search.models import SearchQuery
 from sqlalchemy.exc import OperationalError
@@ -34,10 +35,14 @@ class _Session:
         self.bind = SimpleNamespace(dialect=SimpleNamespace(name=dialect))
         self.fail = fail
         self.terms: list[str] = []
+        self.limits: list = []
 
     async def execute(self, stmt, params=None):
         if self.fail:
             raise OperationalError("EXPLAIN", {}, RuntimeError("down"))
+        if "set_config" in str(stmt):
+            self.limits.append((str(stmt), params))
+            return None
         if "reltuples" in str(stmt):
             return _Scalar(CORPUS)
         self.terms.append(params["term"])
@@ -106,6 +111,16 @@ async def test_failed_estimate_keeps_the_query(monkeypatch, caplog):
     assert "оценка частоты слов не удалась" in caplog.text
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("budget", [LIVE, DEFAULT])
+async def test_estimate_runs_under_the_search_budget(monkeypatch, budget):
+    s = _use(monkeypatch, _Session({"a:*": 1, "b:*": 2}))
+    await drop_frequent_terms("a:* | b:*", budget)
+    statement = [int(p["ms"]) for sql, p in s.limits if "statement_timeout" in sql]
+    assert len(statement) == 3 and 0 < max(statement) <= budget.side_step_ms   # статистика и каждое слово
+    assert sum("lock_timeout" in sql for sql, _ in s.limits) == 1
+
+
 QUESTION = "о чём договор аренды виллы"
 
 
@@ -126,8 +141,9 @@ async def test_run_search_prunes_once_for_both_branches(monkeypatch, pruned):
     drop, fetch = pruned
     pool = AsyncMock(return_value=[])
     monkeypatch.setattr(search_service, "person_pool", pool)
-    await search_service.run_search(SearchQuery(q=QUESTION, retrieve_only=True))
+    await search_service.run_search(SearchQuery(q=QUESTION, retrieve_only=True, budget="live"))
     drop.assert_awaited_once()
+    assert drop.await_args.args[1] is LIVE
     assert fetch.await_args.kwargs["ts_query"] == "виллы:*"
     assert pool.await_args.kwargs["ts_query"] == "виллы:*"
 

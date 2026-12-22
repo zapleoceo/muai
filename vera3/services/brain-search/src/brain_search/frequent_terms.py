@@ -21,7 +21,11 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
+from vera_shared.db import vectors
 from vera_shared.db.engine import get_session
+
+from brain_search.budget import DEFAULT, SearchBudget
+from brain_search.context.deadline import Deadline
 
 __all__ = ["FREQUENT_TERM_SHARE", "drop_frequent_terms", "informative_terms"]
 
@@ -55,27 +59,35 @@ def _plan_rows(raw: Any) -> float:
     return float(plan[0]["Plan"]["Plan Rows"])
 
 
-async def _estimates(s: AsyncSession, terms: list[str]) -> tuple[list[float], float]:
+async def _estimates(s: AsyncSession, terms: list[str],
+                     budget: SearchBudget) -> tuple[list[float], float]:
+    """EXPLAIN ждёт блокировку таблицы, как и сам запрос: без потолка он держал бы поиск."""
+    deadline = Deadline(budget.side_step_ms)
+    await deadline.limit(s)
+    await s.execute(vectors.LOCK_TIMEOUT_SQL, vectors.lock_timeout_params())
     corpus = float((await s.execute(_CORPUS_SQL)).scalar_one())
-    rows = [_plan_rows((await s.execute(_PLAN_SQL, {"term": t})).scalar_one())
-            for t in terms]
+    rows = []
+    for term in terms:
+        await deadline.limit(s)
+        rows.append(_plan_rows((await s.execute(_PLAN_SQL, {"term": term})).scalar_one()))
     return rows, corpus
 
 
-async def drop_frequent_terms(ts_query: str) -> str:
-    """`w1:* | w2:*` без слов, которые есть в ≥5% событий (см. модуль)."""
+async def drop_frequent_terms(ts_query: str, budget: SearchBudget = DEFAULT) -> str:
+    """`w1:* | w2:*` без слов, которые есть в ≥5% событий (см. модуль). Не уложились в
+    бюджет или база отказала — запрос без изменений."""
     terms = ts_query.split(_TERM_SEP) if ts_query else []
     if len(terms) < 2:
         return ts_query
-    async with get_session() as s:
-        if s.bind.dialect.name != "postgresql":
-            return ts_query
-        try:
-            estimates, corpus = await _estimates(s, terms)
-        except DBAPIError as e:
-            log.warning("fts: оценка частоты слов не удалась (%s) — запрос без изменений",
-                        type(e.orig or e).__name__)
-            return ts_query
+    try:
+        async with get_session() as s:
+            if s.bind.dialect.name != "postgresql":
+                return ts_query
+            estimates, corpus = await _estimates(s, terms, budget)
+    except DBAPIError as e:
+        log.warning("fts: оценка частоты слов не удалась (%s) — запрос без изменений",
+                    type(e.orig or e).__name__)
+        return ts_query
     kept = informative_terms(terms, estimates, corpus)
     if len(kept) < len(terms):
         log.info("fts: частые слова вне полнотекста: %d из %d", len(terms) - len(kept),

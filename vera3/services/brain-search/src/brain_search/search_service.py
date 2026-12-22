@@ -141,16 +141,16 @@ async def run_search(query: SearchQuery) -> AnswerResponse:
     # «по проекту Itstep» → реальные ящики + рабочие чаты, не текст «itstep»
     project = resolve_project(query.q)
     ts, acc_words = query_terms(query.q, project)
+    budget = LIVE if query.budget == "live" else DEFAULT
     if not (exact_ids or phrase):
         # один раз для обеих веток: и основной выборки, и событий человека
-        ts = await drop_frequent_terms(ts)
+        ts = await drop_frequent_terms(ts, budget)
     summary = False if exact_ids else is_summary_query(query.q)
     eff_limit = max(query.limit, SUMMARY_MIN_LIMIT) if summary else query.limit
 
     identifiers = exact_identifiers(query.q)
     title = explicit_title(query.q)
     links = await link_scope(query)
-    budget = LIVE if query.budget == "live" else DEFAULT
     candidates = fetch_candidates(
         ts_query=ts, acc_words=acc_words,
         time_range=None if exact_ids else time_range,

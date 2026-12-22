@@ -13,7 +13,6 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
-from vera_shared.db import vectors
 from vera_shared.db.engine import get_session
 
 from brain_search.ann import _db_error_name
@@ -34,8 +33,7 @@ async def person_pool(question: str, *, ts_query: str, q_vec: list[float] | None
     """События человека из вопроса; пусто — человека нет или запрос не удался."""
     try:
         async with get_session() as s:
-            # без потолка полнотекста (обычный поиск) — предел смыслового шага, такой же добавки
-            deadline = Deadline(budget.fts_timeout_ms or vectors.ANN_STATEMENT_TIMEOUT_MS)
+            deadline = Deadline(budget.side_step_ms)
             people = await resolve_people(s, question, deadline)
             if not people:
                 return []
@@ -50,11 +48,23 @@ async def person_pool(question: str, *, ts_query: str, q_vec: list[float] | None
         return []
 
 
+def _larger(a: float | None, b: float | None) -> float | None:
+    return max((float(v) for v in (a, b) if v is not None), default=None)
+
+
 def merge_focus(found: Candidates, pool: list[Candidate]) -> frozenset[int]:
-    """Пул человека — в начало кандидатов; возвращает id фокуса."""
+    """Пул человека — в начало кандидатов; возвращает id фокуса. Событие из обеих выборок
+    сохраняет лучшие ранг и косинус: точный тикет или тема письма — это ранг основной."""
     if not pool:
         return frozenset()
     focus = {c.id: c for c in pool}
-    found.rows = [*focus.values(), *(c for c in found.rows if c.id not in focus)]
+    rest: list[Candidate] = []
+    for row in map(Candidate.of, found.rows):
+        if own := focus.get(row.id):
+            focus[row.id] = row._replace(rank=_larger(row.rank, own.rank),
+                                         vec_sim=_larger(row.vec_sim, own.vec_sim))
+        else:
+            rest.append(row)
+    found.rows = [*focus.values(), *rest]
     found.mode += "+person"
     return frozenset(focus)
