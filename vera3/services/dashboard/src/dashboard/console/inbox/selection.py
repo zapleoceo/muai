@@ -176,7 +176,10 @@ async def pm_routes(db, now, project, goal, *, access_required, skip_task=None, 
     from dashboard.console.inbox.delivery import PRINCIPALS
 
     room = office_room()
+    private = pm_models.private_project(project)
+    access_required = access_required or private
     configured = access_required and await pm_access.configured(db, project)
+    private_pool = private_pool or (private and not configured)
     specialists = [name for name, pattern in SPECIALTIES.get(project, ()) if re.search(pattern, goal, re.I)]
     if specialist and specialist not in specialists:
         specialists.append(specialist)
@@ -213,6 +216,8 @@ async def pm_routes(db, now, project, goal, *, access_required, skip_task=None, 
                 or not re.fullmatch(r"[\w.-]{1,128}", label)
                 or label in {PM, "PM_Astra_Cloud"} or label in PRINCIPALS and PRINCIPALS[label] != principal
                 or manual and label != manual):
+            continue
+        if private and not pm_models.private_recipient(principal, label, configured=configured):
             continue
         if private_pool:
             if ((label, principal) not in listening
@@ -253,7 +258,7 @@ async def pm_routes(db, now, project, goal, *, access_required, skip_task=None, 
 async def select_executor(project: str, role: str, goal: str, hint: str = "acer", *,
                           require_profile=False, exclude=(), skip_task=None,
                           access_required=None, inbox_specialist=False) -> tuple[str, str | None, str]:
-    if access_required is not None:
+    if access_required is not None or pm_models.private_project(project):
         async with get_session() as db:
             routes = await pm_routes(db, utc_naive_now(), project, goal,
                                      access_required=access_required, skip_task=skip_task)

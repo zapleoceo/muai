@@ -15,7 +15,8 @@ from vera_shared.db.models_office_offers import OfficeOfferRow as Offer
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_office_routing import OfficeProjectGrantRow as Grant
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.room import task_queue
+from vera_shared.office import pm_models
+from vera_shared.room import task_queue, tasks
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.timeutil import utc_naive_now
 
@@ -29,6 +30,39 @@ def _grant(version, *names):
 
 def _reg(name, runtime="Room MCP"):
     return Reg(executor_id=name, principal="dot", epoch=1, runtime=runtime, machine="Acer")
+
+
+@pytest.mark.parametrize(("project", "principal", "name"), [
+    ("personal", "dot", "Dev_Terra"), ("family", "dot", "Acer_Inbox"),
+    ("family", "codex", "Developer"), ("personal", "dot", "DOT"),
+])
+async def test_shared_grant_never_makes_a_developer_private(sqlite_db, project, principal, name):
+    key = "private-test"
+    instance = await register_instance(principal=principal, label=name, session=name,
+                                       client_info={"executor_model": SONNET})
+    await add(sqlite_db, Grant(room="main", project=project, principals=[principal], version=1,
+                              changed_by="owner", reason="synthetic"),
+              here(name, principal), RoomTaskRow(room="main", task_id=key, project=project,
+              responsible=name, created_by="office_dashboard", auto_pickup=True))
+    now = utc_naive_now()
+    async with sqlite_db() as db:
+        task = await db.get(RoomTaskRow, ("main", key))
+        item = Item(kind="inbox_delivery", id=key, body={
+            "room": "main", "task": key, "at": now.isoformat(), "target": name, "state": "sent",
+            "sent_at": now.isoformat(), "recipient": principal, "verify_access": True,
+            "deadline": (now + delivery.ACK).isoformat()})
+        db.add(item)
+        assert not await selection.pm_routes(db, now, project, "test", access_required=True, skip_task=key)
+        assert not await pm_models.eligible(db, task, now, [instance["instance_id"]])
+        await delivery._advance(db, item, task, now, server_dispatcher=True)
+        assert item.body["state"] == "waiting_executor" and "deadline" not in item.body
+        assert task.responsible == "Server_Dispatcher" and not task.lease_holder
+        await db.commit()
+    args = {"room": "main", "agent": principal, "session": name, "instance": instance["instance"],
+            "lease_seconds": 120}
+    assert not await task_queue.next_task(**args, project=project, account=None)
+    with pytest.raises(tasks.TaskBusy, match="Личный контур"):
+        await tasks.claim(**args, task_id=key)
 
 
 async def test_project_grant_reroutes_without_waking_old_sessions(sqlite_db, monkeypatch):
