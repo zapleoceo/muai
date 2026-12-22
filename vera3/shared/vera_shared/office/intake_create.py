@@ -37,10 +37,13 @@ from vera_shared.office.intake_input import (
     payload_hash,
 )
 from vera_shared.redact import redact_secrets
+from vera_shared.room.jira_only import is_jira_only
 from vera_shared.room.messages import post_message
 from vera_shared.room.tasks import open_task
 
 BODY_ACTION_CHARS = 1500
+#: status ответа приёма, когда вход относится к IT STEP и карточка не заводится
+JIRA_ONLY_STATUS = "jira_only"
 NEXT_ACTION_MAX = 2000
 
 
@@ -134,6 +137,10 @@ async def create_task(principal: OfficePrincipal, client_task_id: str, title: st
     ctx, files = clean_context(context), clean_attachments(attachments)
     digest = payload_hash(title, body, origin, recipient, ctx, files)
     room = office_room()
+    if is_jira_only(principal.project, task_id):
+        # IT STEP ведётся только в Jira: вход принят и обработан, карточки и origin нет.
+        return {"task_id": None, "client_task_id": client_task_id, "status": JIRA_ONLY_STATUS,
+                "revision": 0, "created": False}
     async with get_session() as s:
         known = await repo.origin_by_client(s, principal.name, client_task_id)
     if known is not None:

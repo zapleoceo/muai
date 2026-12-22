@@ -14,6 +14,14 @@ MCP `room_task_intake` (Duet, Dot, сессии Claude/Codex), `POST /office/v1/
 задач владельца до `dot` по `origin.from_id` снято (правило владельца #12650).
 Тесты: `tests/unit/test_task_intake_channels.py`.
 
+**IT STEP — только Jira.** Если проект принципала или переданный `task_id` относится к IT STEP
+(`vera_shared.room.jira_only.is_jira_only`, см.
+[agent-room.md](agent-room.md)), `create_task` после проверки входа не пишет ни
+`room_task_origin`, ни карточку, ни сообщение и не поднимает ошибку. Ответ:
+`{"task_id": null, "client_task_id": …, "status": "jira_only", "revision": 0,
+"created": false}` (`intake_create.JIRA_ONLY_STATUS`); повтор даёт тот же ответ, вход
+считается обработанным. Тесты: `tests/unit/test_room_jira_only.py`.
+
 Общий протокол ответственности, решений и проверки результата:
 [coordination-protocol.md](coordination-protocol.md). `delivered_revision` подтверждает
 получение ревизии источником; факт отправки пользователю проверяется отдельно.

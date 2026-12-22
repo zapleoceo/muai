@@ -18,6 +18,7 @@ from vera_shared.office.registry.access_contract import (
 )
 from vera_shared.office.registry.refusals import HelloRequired
 from vera_shared.room.handoff import HandoffError
+from vera_shared.room.jira_only import JiraOnly
 from vera_shared.room.lease_instances import RegistrationConflict, StaleInstance
 from vera_shared.room.messages import MessageConflict, RequestTaskRequired
 from vera_shared.room.owner_block import OwnerBlock
@@ -74,7 +75,7 @@ ROOM_REFUSALS: tuple[tuple[type[Exception], str], ...] = (
     (QuestionNotFound, "question_not_found"), (QuestionState, "question_state"),
     (UnresolvedQuestion, "question_unresolved"), (MessageConflict, "message_conflict"),
     (RequestTaskRequired, "task_required"), (InvalidRefs, "invalid_refs"),
-    (InvalidDependsOn, "invalid_depends_on"),
+    (InvalidDependsOn, "invalid_depends_on"), (JiraOnly, "jira_only"),
 )
 ROOM_TEXT_CHARS = 500
 _ROOM_KINDS = tuple(kind for kind, _ in ROOM_REFUSALS)
