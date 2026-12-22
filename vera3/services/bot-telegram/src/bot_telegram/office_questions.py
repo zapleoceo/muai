@@ -4,15 +4,18 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from datetime import timedelta
 from html import escape
 
 from aiogram.types import Message
 from sqlalchemy import String, and_, cast, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.intake_common import office_room
+from vera_shared.office.self_pickup import in_self_pickup
 from vera_shared.redact_view import redact_view
 from vera_shared.room.office_source import task_original_link
 from vera_shared.room.task_number import task_number
@@ -31,13 +34,16 @@ from bot_telegram.office_receipts import (
     reserve,
     settle,
 )
+from bot_telegram.office_waiting import awake
 
 log = logging.getLogger(__name__)
 CLOSED = ("done", "cancelled")
+REMIND_AFTER = timedelta(days=1)
+REMINDED = "reminded_at"
 Send = Callable[[str, str], Awaitable[int]]
 
 
-def _body(question: Question, title: str | None) -> str:
+def _body(question: Question, title: str | None, *, reminder: bool = False) -> str:
     subject = " ".join(redact_view(title).split()) if title and title != question.task_id else ""
     if len(subject) > 84:
         subject = subject[:83].rstrip() + "…"
@@ -45,7 +51,8 @@ def _body(question: Question, title: str | None) -> str:
     prompt = " ".join(redact_view(question.question).split())
     if len(prompt) > 320:
         prompt = prompt[:176].rstrip() + " … " + prompt[-140:].lstrip()
-    return f"{heading}\n\n{prompt}"
+    note = "Напоминание: вопрос ждёт ответа больше суток.\n\n" if reminder else ""
+    return f"{heading}\n\n{note}{prompt}"
 
 
 async def _claim() -> Delivery | None:
@@ -61,23 +68,51 @@ async def _claim() -> Delivery | None:
     async with get_session() as db:
         found = (await db.execute(query)).first()
         if not found:
-            return await claim_incoming(db, now)
+            return await _claim_reminder(db) or await claim_incoming(db, now)
         question, title, refs, claim = found
-        original = await task_original_link(db, question.room, question.task_id, refs)
         if claim is None:
             claim = Item(kind=KIND, id=str(question.qid), body={})
             db.add(claim)
+        reminded = claim.body.get(REMINDED)
         claim.body = {"room": question.room, "task_id": question.task_id, "state": "sending",
-                      "at": now, "attempts": claim.body.get("attempts", 0)}
-        number = await task_number(db, question.room, question.task_id)
-        if not number:
-            # Legacy imports without history retain the original deep link.
-            from vera_shared.room.office_report import task_link
-            message = _body(question, title) + "\n\n" + task_link(question.task_id, question.room)
-            return reserve(claim, message + (f"\nИсходное сообщение {original}" if original else ""))
-        html, plain, visible = numbered_message(_body(question, title), question.room, question.task_id,
-                                                number, original)
-        return reserve(claim, plain, html=html, visible=visible)
+                      "at": now, "attempts": claim.body.get("attempts", 0),
+                      **({REMINDED: reminded} if reminded else {})}
+        return await _compose(db, question, title, refs, claim, reminder=bool(reminded))
+
+
+async def _claim_reminder(db: AsyncSession) -> Delivery | None:
+    """Self-pickup projects: one more message about a question that is open for a day."""
+    now = utc_naive_now()
+    if not awake(now):
+        return None
+    found = (await db.execute(
+        select(Question, Task.title, Task.refs, Item)
+        .join(Task, and_(Task.room == Question.room, Task.task_id == Question.task_id))
+        .join(Item, and_(Item.kind == KIND, Item.id == cast(Question.qid, String)))
+        .where(Question.room == office_room(), Question.status == "open", Task.status.not_in(CLOSED),
+               in_self_pickup(Task.project), Question.asked_at <= now - REMIND_AFTER,
+               Item.body["state"].as_string().in_(("sent", "unknown")), Item.body[REMINDED].as_string().is_(None))
+        .order_by(Question.qid).limit(1).with_for_update(of=Question, skip_locked=True))).first()
+    if not found:
+        return None
+    question, title, refs, claim = found
+    # Marked before sending, so an unknown outcome never makes a second reminder.
+    claim.body = {**claim.body, REMINDED: now.isoformat(), "attempts": 0}
+    return await _compose(db, question, title, refs, claim, reminder=True)
+
+
+async def _compose(db: AsyncSession, question: Question, title: str | None, refs: list | None,
+                   claim: Item, *, reminder: bool) -> Delivery:
+    body = _body(question, title, reminder=reminder)
+    original = await task_original_link(db, question.room, question.task_id, refs)
+    number = await task_number(db, question.room, question.task_id)
+    if not number:
+        # Legacy imports without history retain the original deep link.
+        from vera_shared.room.office_report import task_link
+        message = body + "\n\n" + task_link(question.task_id, question.room)
+        return reserve(claim, message + (f"\nИсходное сообщение {original}" if original else ""))
+    html, plain, visible = numbered_message(body, question.room, question.task_id, number, original)
+    return reserve(claim, plain, html=html, visible=visible)
 
 
 async def send_next(send: Send, owner: int, bot: int) -> bool:
