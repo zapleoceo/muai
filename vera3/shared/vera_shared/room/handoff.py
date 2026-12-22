@@ -139,7 +139,7 @@ async def accept(*, room: str, task_id: str, agent: str, session: str | None = N
         if row.status == "open":  # blocked остаётся blocked (S6)
             row.status = "in_progress"
         clear_holder_wait(row)
-        row.updated_at = now
+        row.updated_at = row.holder_seen_at = now
         data: dict[str, Any] = {"from": sender, "offer_id": current}
         if identity:
             data["instance_id"] = identity.instance_id

@@ -82,7 +82,7 @@ async def listener_pulse(principal: str, instance: str, room: str, session: str,
     async with get_session() as db:
         row = await verified_for_update(db, principal, instance)
         info = row.client_info or {}
-        if session != info.get("session") or info.get("rules_epoch") != row.epoch:
+        if session != info.get("session") or not info.get("executor_model"):
             return
         now = utc_naive_now()
         previous = listening_at(info, row.epoch, room, now)

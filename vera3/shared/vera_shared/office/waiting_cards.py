@@ -5,16 +5,19 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, exists, func, not_, or_, select
+from sqlalchemy import and_, exists, func, not_, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office import device_route, pm_models
+from vera_shared.office import device_route
+from vera_shared.office.executors.broker_returns import RETURNED
+from vera_shared.office.self_pickup import in_self_pickup, is_self_pickup
 from vera_shared.room.claim_gate import broker_run_refusal, check_new_lease
 from vera_shared.room.owner_block import snooze_until
+from vera_shared.room.personal import is_personal
 from vera_shared.room.review_guard import under_review
 from vera_shared.room.stall_scope import excluded_projects, off_board
 from vera_shared.room.task_fields import ASSIGNED
@@ -25,6 +28,7 @@ from vera_shared.voice_help.attest_state import attestation_for
 # Three unanswered requests with their pauses take about 20 minutes, a slow retry comes after 3 hours.
 # Office gets the time to solve it alone before it disturbs the owner.
 URGENT_AFTER, NORMAL_AFTER = timedelta(hours=1), timedelta(hours=4)
+SELF_PICKUP_AFTER = timedelta(minutes=15)  # nobody hands these cards out, so there is nothing to wait for
 _URGENT = 1
 PER_PASS = 50  # each card takes several queries
 # After these the card is free again. Updates of the row do not count: every pickup request makes one.
@@ -97,12 +101,29 @@ async def _reason(db: AsyncSession, task: Task, answered: bool) -> str | None:
     return None
 
 
+def _patience(task: Task) -> timedelta:
+    if is_self_pickup(task.project):
+        return SELF_PICKUP_AFTER
+    return URGENT_AFTER if task.priority <= _URGENT else NORMAL_AFTER
+
+
+async def _same_free_period(db: AsyncSession, task: Task, fence: int | None) -> bool:
+    """Since the announcement only server executors held the card, and each gave it back at once."""
+    if fence is None or not is_self_pickup(task.project):
+        return False
+    own = (Event.room == task.room, Event.task_id == task.task_id, Event.fencing_token > fence)
+    taken = set(await db.scalars(select(Event.fencing_token).where(*own, Event.kind == "claimed")))
+    returned = set(await db.scalars(select(Event.fencing_token).where(
+        *own, Event.kind == "watchdog_action", Event.data["action"].as_string() == RETURNED)))
+    return taken <= returned
+
+
 def _question(status: str):
     return exists().where(Question.room == Task.room, Question.task_id == Task.task_id, Question.status == status)
 
 
 async def waiting_cards(db: AsyncSession, room: str, now: datetime, *, told: Mapping[str, int] | None = None,
-                        after: str = "") -> tuple[list[WaitingCard], str]:
+                        after: str = "", self_pickup_only: bool = False) -> tuple[list[WaitingCard], str]:
     """Urgent cards first, then the longest wait. Work that is run in Jira is left out, as on the stall board.
 
     told holds the fences of announced cards. One pass checks PER_PASS cards with an id above after and
@@ -112,10 +133,13 @@ async def waiting_cards(db: AsyncSession, room: str, now: datetime, *, told: Map
         Task.room == room, Task.task_id > after, Task.recovery_hold.is_(False), _no_live_lease(now),
         # An answered question keeps its card blocked until an executor confirms the answer.
         or_(Task.status == "open", and_(Task.status == "blocked", answered)), not_(_question("open")),
-        or_(Task.auto_pickup.is_(True), Task.waiting_reason == ASSIGNED, answered),
+        or_(Task.auto_pickup.is_(True), Task.waiting_reason == ASSIGNED, answered,
+            and_(in_self_pickup(Task.project), Task.responsible.is_not(None), Task.waiting_reason.is_(None))),
         Task.waiting_decision_owner.is_(None), Task.pending_handoff_to.is_(None),
+        in_self_pickup(Task.project) if self_pickup_only else true(),
         or_(Task.waiting_until.is_(None), Task.waiting_until <= now),
         or_(Task.created_at <= now - NORMAL_AFTER,
+            and_(in_self_pickup(Task.project), Task.created_at <= now - SELF_PICKUP_AFTER),
             and_(Task.priority <= _URGENT, Task.created_at <= now - URGENT_AFTER))).order_by(Task.task_id))
     fresh = [(key, replied) for key, fence, replied in rows if told.get(key) != fence]
     projects, found = excluded_projects(), []
@@ -124,10 +148,10 @@ async def waiting_cards(db: AsyncSession, room: str, now: datetime, *, told: Map
         if off_board(key, task.project, task.refs, projects) or not await _free(db, task, now):
             continue
         since = await _available_since(db, task)
-        if now - since < (URGENT_AFTER if task.priority <= _URGENT else NORMAL_AFTER):
+        if now - since < _patience(task) or await _same_free_period(db, task, told.get(key)):
             continue
         found.append((task.priority > _URGENT, since, WaitingCard(
-            key, task.fencing_token, _title(task), pm_models.private_project(task.project),
+            key, task.fencing_token, _title(task), is_personal(task),
             since, await _reason(db, task, replied))))
     cards = [card for *_, card in sorted(found, key=lambda entry: entry[:2])]
     return cards, fresh[PER_PASS - 1][0] if len(fresh) > PER_PASS else ""

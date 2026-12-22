@@ -132,3 +132,22 @@ def test_fast_implies_partial(repo: Path, stub_py: Path) -> None:
     r = _run(repo, stub_py, "--fast")
     assert "RESULT: PARTIAL" in r.stdout
     assert "RESULT: PASS" not in r.stdout
+
+
+def test_quick_runs_the_gates_without_pytest(repo: Path, stub_py: Path) -> None:
+    done = _run(repo, stub_py, "--quick")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "RESULT: QUICK" in done.stdout
+    assert "=== pytest" not in done.stdout
+
+
+def test_quick_fails_on_a_symbol_missing_from_docs(repo: Path, stub_py: Path) -> None:
+    code = repo / "vera3" / "shared" / "pkg"
+    code.mkdir(parents=True)
+    (code / "new.py").write_text("class Backoff:\n    pass\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "symbol")
+    done = _run(repo, stub_py, "--quick")
+    assert done.returncode == 1
+    assert "'Backoff' not mentioned" in done.stdout
+    assert "RESULT: FAIL" in done.stdout

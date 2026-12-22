@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 from sqlalchemy import text
 from vera_shared.db.engine import get_engine, get_session
-from vera_shared.office.dispatch.canary import canary_projects
+from vera_shared.office.dispatch.canary import executor_projects
 from vera_shared.office.dispatch.mode import dispatch_mode
 from vera_shared.office.executors import broker_config as config
 from vera_shared.office.executors.broker_http import KEY_ENV, URL_ENV, HttpBrokerJobs
@@ -35,7 +35,7 @@ def configured() -> bool:
         log.error("Office broker executors will not start: %s", exc)
         return False
     try:
-        projects = canary_projects()
+        projects = executor_projects()
         url = urlsplit(os.getenv(URL_ENV, ""))
         key = os.getenv(KEY_ENV, "").strip()
         return bool(
@@ -60,7 +60,7 @@ async def _authorized() -> bool:
             return False
         rule = rule_of(DEFAULT_TASK_TYPE, rules[0].version, rules[0].candidates)
         allowed: set[str] = set()
-        for project in canary_projects():
+        for project in executor_projects():
             grant = await policy_repo.current_grant(db, config.ACCESS_ROOM, project)
             allowed.update(policy_repo.principals_of(grant))
         return all(w.principal in allowed and tier_of(w.principal) in rule.tiers

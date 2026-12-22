@@ -30,11 +30,21 @@ POLL_S = 1.0
 REPORT_EVERY = timedelta(minutes=10)
 # Решение владельца #13630: ключ проекта Веры и общий лимит Веры, отдельного проекта Брокера нет.
 REQUIRED = ("BROKER_URL", "BROKER_PROJECT_KEY", "SEARCH_URL", "INTERNAL_SECRET")
+# The strongest chain that Vera already has in the Broker.
+SECOND_QUEUE = "agent.office.qa"
 
 
 def missing_config() -> list[str]:
     """Имена незаданных переменных (значения не читаются в журнал)."""
     return [name for name in REQUIRED if not os.environ.get(name)]
+
+
+def _second(broker: httpx.AsyncClient) -> QueueClient | None:
+    """The second look. Its queue is a setting until the role "агент Веры" gets a chain of its own."""
+    name = os.environ.get("DISPATCHER_SECOND_QUEUE", "").strip() or SECOND_QUEUE
+    if dispatcher_mode() != "live" or name == "off":
+        return None
+    return QueueClient(broker, os.environ["BROKER_URL"], name, cancel_pending=True)
 
 
 def build_ports(search: httpx.AsyncClient, broker: httpx.AsyncClient) -> Ports:
@@ -46,6 +56,7 @@ def build_ports(search: httpx.AsyncClient, broker: httpx.AsyncClient) -> Ports:
                           cancel_pending=dispatcher_mode() == "live"),
         owner_rules=load_owner_rules,
         project_rules=load_project_rules,
+        second=_second(broker),
     )
 
 

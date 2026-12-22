@@ -16,7 +16,8 @@ from vera_shared.room.jira_only import JiraOnly, is_jira_only, require_not_jira_
 from vera_shared.room.lease_instances import resolve_instance
 from vera_shared.room.office_report import owner_result_text
 from vera_shared.room.owner_block import OwnerBlock, owner_block
-from vera_shared.room.source_kind import HUMAN, current_source_kind
+from vera_shared.room.personal import is_personal
+from vera_shared.room.privacy import initial_mark
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_fields import clean_responsible, validate_depends_on, validate_project
@@ -28,6 +29,7 @@ from vera_shared.room.task_lease import (
     claim_event,
     clear_holder_wait,
     held_row,
+    renewal_note,
     require_instance_if_canary,
 )
 from vera_shared.room.task_refs import validate_refs
@@ -53,7 +55,8 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
             if row is None:
                 require_not_jira_only(task_id=task_id)
                 row = RoomTaskRow(room=room, task_id=task_id, title=title, created_by=agent,
-                                  status="open", fencing_token=0, paths=paths or [])
+                                  status="open", fencing_token=0, paths=paths or [],
+                                  personal=await initial_mark(s, None, task_id, None))
                 s.add(row)
                 await record_event(s, room=room, task_id=task_id, kind="created",
                                    agent=agent, text=title)
@@ -79,6 +82,7 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
             answered = await answered_questions(s, row)
             prev_instance = row.holder_instance
             previous_until = row.lease_until
+            renewal = renewal_note(row, now, session=session, account=account)
             outcome = apply_claim(row, agent=agent, now=now, lease_seconds=lease_seconds,
                                   session=session, account=account, identity=identity,
                                   takeover=takeover)
@@ -90,11 +94,19 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
             if paths is not None:
                 row.paths = paths
             estimated = {} if attested else estimate.record(row, estimate_hours)
-            data = _claim_data(outcome, prev_instance, row, answered)
-            await record_event(s, room=room, task_id=task_id, kind=claim_event(outcome),
-                               agent=agent, session=session, account=account,
-                               fencing_token=row.fencing_token,
-                               data={**(data or {}), **estimated} if estimated else data)
+            events: list[tuple[str, dict[str, Any] | None]]
+            if outcome == "heartbeat":
+                events = [("metadata_updated", {"metadata_changed": True, **estimated} if estimated else None),
+                          ("heartbeat", renewal)]
+            else:
+                data = _claim_data(outcome, prev_instance, row, answered)
+                events = [(claim_event(outcome), {**(data or {}), **estimated})]
+            for kind, data in events:
+                if data or outcome != "heartbeat":
+                    await record_event(s, room=room, task_id=task_id, kind=kind, agent=agent,
+                                       session=row.holder_session, account=row.holder_account,
+                                       fencing_token=row.fencing_token, data=data or None)
+            await s.flush()  # an empty renewal writes no event, so nothing else flushes it
             await s.refresh(row)
             return {**task_dict(row), **({"answered_questions": answered} if answered else {}),
                     **estimate.hint_field(estimate.claim_hint(row, estimate_hours, estimated))}
@@ -108,8 +120,6 @@ def _claim_data(outcome: str, prev_instance: str | None, row: RoomTaskRow,
     if outcome in ("rebind", "takeover"):
         return {"mode": outcome, "from_instance": prev_instance,
                 "to_instance": row.holder_instance, "epoch": row.holder_epoch}
-    if outcome != "claimed":
-        return None
     # The session name is optional in a claim, so the journal keeps the instance as well.
     data: dict[str, Any] = {"answered_qids": [a["qid"] for a in answered]} if answered else {}
     if row.holder_instance:
@@ -148,14 +158,12 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
         if status == "in_progress" and (await owner_block(s, row)).active:
             raise OwnerBlock(f"update: task {task_id!r} awaits the owner; "
                              "status in_progress needs the owner's resolution first")
-        if (clean_project is not None and pm_models.private_project(row.project)
-                and not pm_models.private_project(clean_project) and current_source_kind() != HUMAN):
-            raise TaskBusy("only the owner can move a personal or family card to another project")
         if (clean_project is not None and is_jira_only(project=clean_project)
                 and not is_jira_only(project=row.project)):
             raise JiraOnly()  # перенос в IT STEP; старая карточка IT STEP живёт как раньше
         now = utc_naive_now()
         prev_status = row.status
+        renewal = renewal_note(row, now)
         # The first request must stay known: the choice of a device does not follow notes of the holder.
         replaced = ({"before": {"next_action": row.next_action or ""}}
                     if next_action is not None and next_action != row.next_action else {})
@@ -180,7 +188,9 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
             row.priority = priority
         if clean_refs is not None:
             row.refs = clean_refs
-        if clean_project is not None:
+        if clean_project is not None and clean_project != row.project:
+            # A move never opens a card. The mark is cleared on its own, see privacy.mark_card.
+            row.personal = is_personal(row)
             row.project = clean_project
         if clean_deps is not None:
             row.depends_on = clean_deps
@@ -188,7 +198,7 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
             row.auto_pickup = auto_pickup
         if clean_resp is not None:
             row.responsible = clean_resp
-        row.updated_at = now
+        row.updated_at = row.holder_seen_at = now
         if status is not None or note is not None:
             # Only substantive progress can clear a wait or advance last_progress_at.
             row.last_progress_at = now
@@ -205,18 +215,24 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
                                    fencing_token=fencing_token, text=note if flip == "blocked" else None,
                                    data={"status": status})
         else:
-            kind = "heartbeat"
+            kind = "metadata_updated"
         data: dict[str, Any] | None = {"status": status} if status is not None else None
-        if kind == "heartbeat" and metadata_changed:
+        if kind == "metadata_updated":
             data = {"metadata_changed": True}
         if auto_pickup is not None:
             data = {**(data or {}), "auto_pickup": auto_pickup}
         if replaced:
             data = {**(data or {}), **replaced}
-        await record_event(s, room=room, task_id=task_id, kind=kind, agent=agent,
-                           session=row.holder_session, account=row.holder_account,
-                           fencing_token=fencing_token, text=note,
-                           data=data)
+        if kind == "progress" or metadata_changed:
+            await record_event(s, room=room, task_id=task_id, kind=kind, agent=agent,
+                               session=row.holder_session, account=row.holder_account,
+                               fencing_token=fencing_token, text=note,
+                               data=data)
+        if kind != "progress" and renewal:
+            await record_event(s, room=room, task_id=task_id, kind="heartbeat", agent=agent,
+                               session=row.holder_session, account=row.holder_account,
+                               fencing_token=fencing_token, data=renewal)
+        await s.flush()
         await s.refresh(row)
         return task_dict(row)
 

@@ -141,6 +141,8 @@ services:
       OFFICE_PROBE_BINDING: ${OFFICE_PROBE_BINDING:-}
       OFFICE_EXECUTOR_TIERS: ${OFFICE_EXECUTOR_TIERS:-}
       OFFICE_DISPATCH_CANARY: ${OFFICE_DISPATCH_CANARY:-}
+      # projects whose executors take cards themselves; an empty value returns the old hand-out
+      OFFICE_SELF_PICKUP: ${OFFICE_SELF_PICKUP-muai}
       ROOM_OAUTH_REDIRECT_HOSTS: ${ROOM_OAUTH_REDIRECT_HOSTS:-chatgpt.com}
       ROOM_OAUTH_KEY: ${ROOM_OAUTH_KEY:-}
       # Кому владелец может выдать ЛИЧНУЮ ПАМЯТЬ по OAuth (ресурс /mcp/memory). Пусто — никому.
@@ -337,6 +339,8 @@ services:
       OFFICE_DISPATCH: ${OFFICE_DISPATCH:-old}
       OFFICE_EXECUTOR_TIERS: ${OFFICE_EXECUTOR_TIERS:-}
       OFFICE_DISPATCH_CANARY: ${OFFICE_DISPATCH_CANARY:-}
+      # projects whose executors take cards themselves; an empty value returns the old hand-out
+      OFFICE_SELF_PICKUP: ${OFFICE_SELF_PICKUP-muai}
       # Dedicated Office executor profile, disabled until explicitly provisioned.
       # broker-claude=claude:<model>@<account>[/n]: the exact model is required.
       OFFICE_BROKER_EXECUTORS: ${OFFICE_BROKER_EXECUTORS:-}
@@ -419,6 +423,9 @@ services:
       TELEGRAM_DUET_DIRECT_PER_DAY: ${TELEGRAM_DUET_DIRECT_PER_DAY:-100}
       ROOM_OAUTH_ENABLED: ${ROOM_OAUTH_ENABLED:-0}
       OWNER_TELEGRAM_ID: ${OWNER_TELEGRAM_ID:-0}
+      # Чья карточка: отправка по карточке владельца идёт после проверки DOT или Дуэта (docs/office-outbound.md)
+      OFFICE_OWNER_DISPATCH_CHATS: ${OFFICE_OWNER_DISPATCH_CHATS:--1002884053196}
+      OFFICE_ROOM: ${OFFICE_ROOM:-main}
     volumes:
       - vera3_tg_sessions:/sessions
     expose:
@@ -599,11 +606,13 @@ services:
       # Recompute the derived finance calendar after 02:00 ICT; 0 disables it.
       VERA_FINANCE_CALENDAR_NIGHTLY: "${VERA_FINANCE_CALENDAR_NIGHTLY:-1}"
       FINANCE_FEED: "${FINANCE_FEED:-off}"
-      # Входящие (docs/inbox-store.md): kv | tables — откуда экран читает решения.
+      # Входящие (docs/server-dispatcher.md): one — один разбор, legacy — откат на прежний пакетный.
+      INBOX_TRIAGE: "${INBOX_TRIAGE:-one}"
       OFFICE_ROOM: ${OFFICE_ROOM:-main}
       OFFICE_AUTO_PICKUP: ${OFFICE_AUTO_PICKUP:-1}
       DISPATCHER_NAME: ${DISPATCHER_NAME:-Acer_Dispatcher}
-      INBOX_STORE: "${INBOX_STORE:-kv}"
+      # Пусто — по INBOX_TRIAGE: one читает inbox_items, legacy читает KV (docs/inbox-store.md).
+      INBOX_STORE: "${INBOX_STORE:-}"
       DISPATCHER_MODE: "${DISPATCHER_MODE:-off}"
       # Финансы (docs/finance-store.md): service — синхронизация Mono/Bybit в vera3-finance, inproc — в пульте.
       FINANCE_SYNC: "${FINANCE_SYNC:-inproc}"
@@ -612,6 +621,7 @@ services:
       FINANCE_READ: "${FINANCE_READ:-kv}"
       FINANCE_INBOX: "${FINANCE_INBOX:-off}"
       FINANCIER: "${FINANCIER:-off}"
+      FINANCIER_BACKLOG: "${FINANCIER_BACKLOG:-off}"
       FINANCIER_NIGHT_HOUR: "${FINANCIER_NIGHT_HOUR:-3}"
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
@@ -630,6 +640,8 @@ services:
       ROOM_OAUTH_INTERNAL_URL: http://mcp:8000
       OFFICE_EXECUTOR_TIERS: ${OFFICE_EXECUTOR_TIERS:-}
       OFFICE_DISPATCH_CANARY: ${OFFICE_DISPATCH_CANARY:-}
+      # projects whose executors take cards themselves; an empty value returns the old hand-out
+      OFFICE_SELF_PICKUP: ${OFFICE_SELF_PICKUP-muai}
       GMAIL_CLIENT_ID: ${GMAIL_CLIENT_ID}
       GMAIL_CLIENT_SECRET: ${GMAIL_CLIENT_SECRET}
       DASHBOARD_BASE_URL: https://dima.veranda.my
@@ -682,8 +694,13 @@ services:
       DISPATCHER_MODE: "${DISPATCHER_MODE:-off}"
       # Единая очередь Офиса (B2, решение владельца #13630). Пока её нет на Брокере, диспетчер выключен.
       DISPATCHER_QUEUE: "${DISPATCHER_QUEUE:-agent.office}"
+      # Второй взгляд, когда первая модель не уверена; off — сразу DOT и Claude Duet.
+      DISPATCHER_SECOND_QUEUE: "${DISPATCHER_SECOND_QUEUE:-agent.office.qa}"
+      INBOX_TRIAGE: "${INBOX_TRIAGE:-one}"
+      INBOX_STORE: "${INBOX_STORE:-}"
       OFFICE_ROOM: ${OFFICE_ROOM:-main}
       OFFICE_AUTO_PICKUP: ${OFFICE_AUTO_PICKUP:-1}
+      OFFICE_SELF_PICKUP: ${OFFICE_SELF_PICKUP-muai}
       DISPATCHER_NAME: ${DISPATCHER_NAME:-Acer_Dispatcher}
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       BROKER_URL: ${BROKER_URL:-}
@@ -718,6 +735,7 @@ services:
       FINANCE_SYNC: "${FINANCE_SYNC:-inproc}"
       FINANCE_BYBIT_BACKFILL_DAYS: ${FINANCE_BYBIT_BACKFILL_DAYS:-365}
       FINANCIER: "${FINANCIER:-off}"
+      FINANCIER_BACKLOG: "${FINANCIER_BACKLOG:-off}"
       FINANCIER_NIGHT_HOUR: "${FINANCIER_NIGHT_HOUR:-3}"
       BROKER_URL: ${BROKER_URL:-}
       BROKER_PROJECT_KEY: ${BROKER_PROJECT_KEY:-}

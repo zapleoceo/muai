@@ -21,7 +21,7 @@ from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import common_pool
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.room import task_lifecycle, task_queue, tasks
-from vera_shared.room.source_kind import AGENT, HUMAN, writing_as
+from vera_shared.room.source_kind import AGENT, writing_as
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.timeutil import utc_naive_now
 
@@ -60,7 +60,8 @@ async def test_every_spelling_prefers_the_projects_own_session(sqlite_db, projec
 
 
 @pytest.mark.parametrize(("card", "grant"), [("muai", "vera"), ("Vera", "muai")])
-async def test_grant_under_another_spelling_ranks_first(sqlite_db, card, grant):
+async def test_grant_under_another_spelling_ranks_first(sqlite_db, monkeypatch, card, grant):
+    monkeypatch.setenv("OFFICE_SELF_PICKUP", "")  # offers exist only on the hand-out path
     await _join(sqlite_db, "claude", "Fresh")
     await _join(sqlite_db, "codex", "Zeta")
     await add(sqlite_db, _grant(grant, "codex"))
@@ -167,20 +168,14 @@ async def test_consent_ends_with_the_next_ordinary_poll(sqlite_db, monkeypatch):
     assert await _offer(sqlite_db) == (SERVER_DISPATCHER, "waiting_executor")
 
 
-@pytest.mark.parametrize(("kind", "target", "allowed"), [
-    (AGENT, "Vera", False), (AGENT, "family", True), (HUMAN, "Vera", True)])
-async def test_only_the_owner_moves_a_private_card_to_work(sqlite_db, kind, target, allowed):
+async def test_a_moved_private_card_stays_personal(sqlite_db):
     held = await tasks.claim(room="main", task_id="own", agent="dot", lease_seconds=120)
     async with sqlite_db() as db:
         (await db.get(RoomTaskRow, ("main", "own"))).project = "personal"
-    change = {"room": "main", "task_id": "own", "agent": "dot", "fencing_token": held["fencing_token"],
-              "project": target}
-    with writing_as(kind):
-        if allowed:
-            assert (await task_lifecycle.update(**change))["project"] == target
-        else:
-            with pytest.raises(TaskBusy, match="only the owner"):
-                await task_lifecycle.update(**change)
+    with writing_as(AGENT):
+        moved = await task_lifecycle.update(room="main", task_id="own", agent="dot", project="Vera",
+                                            fencing_token=held["fencing_token"])
+    assert (moved["project"], moved["personal"]) == ("Vera", True)
 
 
 async def test_poll_without_consent_still_serves_the_directory(sqlite_db):

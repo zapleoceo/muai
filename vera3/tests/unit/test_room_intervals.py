@@ -38,6 +38,17 @@ def test_claim_progress_release():
     assert spans(segs) == [("work", 0, 30)]
 
 
+def test_rebind_opens_the_lane_of_the_new_session():
+    segs = build_segments([ev(0, "claimed"), ev(10, "rebind", session="s2"),
+                           ev(30, "released", session="s2")], now=NOW)
+    assert ("work", 10, 30) in spans([s for s in segs if s.session == "s2"])
+
+
+def test_metadata_edit_does_not_open_work():
+    events = [ev(0, "claimed"), ev(10, "released"), ev(20, "metadata_updated")]
+    assert spans(build_segments(events, now=NOW)) == [("work", 0, 10)]
+
+
 def test_pause_resume():
     segs = build_segments([ev(0, "claimed"), ev(10, "paused"), ev(20, "progress"),
                            ev(30, "resumed"), ev(40, "done")], now=NOW)

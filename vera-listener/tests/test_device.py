@@ -72,3 +72,40 @@ def test_empty_service_signal_before_approval(tmp_path, monkeypatch):
     signed.return_value = nullcontext()
     device.report(tmp_path, stop, config)
     assert signed.call_count == 1 and not connection.called
+
+
+def test_command_is_signed_over_its_exact_bytes(tmp_path, monkeypatch):
+    from vera_listener import sender
+    from vera_listener.command_outbox import gateway_post
+
+    sent = []
+
+    class Reply(nullcontext):
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def read(self):
+            return b"{}"
+
+    def capture(req, timeout):
+        sent.append(req)
+        return Reply()
+
+    monkeypatch.setattr(sender.urllib.request, "urlopen", capture)
+    post = gateway_post("https://gateway.invalid", "fixture", tmp_path)
+    assert post({"command_id": "vc-1", "instruction": "проверь отчёт"})[0]
+    assert sent[0].get_header("X-listener-device") is None     # установка без ключа — как раньше
+    code = device.approval_code(tmp_path)
+    assert post({"command_id": "vc-1", "instruction": "проверь отчёт"})[0]
+    public, stamp, signature = sent[1].get_header("X-listener-device").split(".")
+    assert hashlib.sha256(bytes.fromhex(public)).hexdigest()[:32] == code.replace("-", "")
+    message = f"vera-listener-command/v1|{stamp}|{hashlib.sha256(sent[1].data).hexdigest()}"
+    Ed25519PublicKey.from_public_bytes(bytes.fromhex(public)).verify(
+        bytes.fromhex(signature), message.encode())
+
+
+def test_broken_key_does_not_stop_delivery(tmp_path):
+    (tmp_path / "device-v1.bin").write_bytes(b"broken")
+    assert device.command_proof(tmp_path, b"{}") == {}

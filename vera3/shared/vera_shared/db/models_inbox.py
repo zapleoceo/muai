@@ -1,4 +1,4 @@
-"""Таблицы Входящих (миграции 090, 091): элемент очереди и попытки разбора."""
+"""Таблицы Входящих (миграции 090, 091, 124): элемент очереди и попытки разбора."""
 
 from __future__ import annotations
 
@@ -55,6 +55,8 @@ class InboxItemRow(Base):
     steps: Mapped[list[dict[str, Any]]] = mapped_column(JsonType, nullable=False, default=list)
     kv_receipt: Mapped[dict[str, Any] | None] = mapped_column(JsonType)
     kv_job: Mapped[dict[str, Any] | None] = mapped_column(JsonType)
+    # миграция 124; NULL — ещё не решено и читается как личное, False ставит только явное снятие
+    personal: Mapped[bool | None] = mapped_column(Boolean)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now()
     )

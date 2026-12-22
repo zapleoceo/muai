@@ -35,7 +35,8 @@ NOW = datetime(2026, 10, 3, 5, 0)
 
 
 @pytest.mark.parametrize("word", ["bagaimana", "який", "who", "what", "кто",
-                                  "сколько", "yang", "WHERE", "скільки"])
+                                  "сколько", "yang", "WHERE", "скільки", "такое",
+                                  "Такой", "таке"])
 def test_question_words_of_every_language_are_stopwords(word):
     assert is_stopword(word)
 
@@ -45,6 +46,7 @@ def test_content_words_keep_meaning_across_languages():
     assert content_words("який графік занять у нових груп") == ["графік", "занять", "нових", "груп"]
     assert content_words("who is responsible for CRM reports") == ["responsible", "CRM", "reports"]
     assert content_words("а б Иван") == ["Иван"]
+    assert content_words("Что такое Wizardium?") == ["Wizardium"]
 
 
 def test_project_trigger_words_leave_the_query():

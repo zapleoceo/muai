@@ -11,6 +11,7 @@ from collections.abc import Awaitable, Callable
 from typing import ParamSpec, TypeVar, get_args
 
 from mcp.server.mcpserver.exceptions import ToolError
+from vera_shared.office.outbound import SendRefused
 from vera_shared.office.ports.executor import NotAllowed, OfferLost
 from vera_shared.office.registry.access_contract import (
     AttestationRejected,
@@ -24,7 +25,12 @@ from vera_shared.room.messages import MessageConflict, RequestTaskRequired
 from vera_shared.room.owner_block import OwnerBlock
 from vera_shared.room.questions import QuestionNotFound, QuestionState
 from vera_shared.room.recovery import UnresolvedQuestion
-from vera_shared.room.task_errors import StaleLease, TaskBusy, TaskNotFound
+from vera_shared.room.task_errors import (
+    PersonalCard,
+    StaleLease,
+    TaskBusy,
+    TaskNotFound,
+)
 from vera_shared.room.task_fields import InvalidDependsOn
 from vera_shared.room.task_refs import InvalidRefs
 
@@ -70,12 +76,14 @@ ACCESS_REFUSALS: dict[str, str] = {
 #: карточки, держатель, срок, пауза), поэтому текст уходит клиенту: без него занятая карточка,
 #: пауза владельца и сбой сервера выглядели одинаково.
 ROOM_REFUSALS: tuple[tuple[type[Exception], str], ...] = (
-    (TaskBusy, "task_busy"), (StaleLease, "stale_lease"), (TaskNotFound, "task_not_found"),
+    (PersonalCard, "not_allowed"), (TaskBusy, "task_busy"), (StaleLease, "stale_lease"),
+    (TaskNotFound, "task_not_found"),
     (HandoffError, "handoff_refused"), (OwnerBlock, "owner_block"),
     (QuestionNotFound, "question_not_found"), (QuestionState, "question_state"),
     (UnresolvedQuestion, "question_unresolved"), (MessageConflict, "message_conflict"),
     (RequestTaskRequired, "task_required"), (InvalidRefs, "invalid_refs"),
     (InvalidDependsOn, "invalid_depends_on"), (JiraOnly, "jira_only"),
+    (SendRefused, "send_refused"),
 )
 ROOM_TEXT_CHARS = 500
 _ROOM_KINDS = tuple(kind for kind, _ in ROOM_REFUSALS)

@@ -264,3 +264,14 @@ async def test_shadow_steps_never_suppress_the_real_action_after_switching_on(sq
     assert [m[0] for m in await _messages("M1")] == ["claude", None]
     assert [(s, m) for _, s, m, _ in await _log("M1")] == [
         ("remind", "shadow"), ("release", "shadow"), ("remind", "on"), ("release", "on")]
+
+
+@pytest.mark.asyncio
+async def test_empty_renewal_moves_the_anchor(sqlite_db, monkeypatch):
+    monkeypatch.setenv("OFFICE_DISCIPLINE", "on")
+    await tasks.claim(room="main", task_id="R1", agent="claude", lease_seconds=14400)
+    now = utc_naive_now()
+    async with get_session() as s:
+        row = await s.get(RoomTaskRow, ("main", "R1"))
+        row.holder_seen_at = now + 25 * MIN
+    assert await discipline.discipline_pass(Router(), now + 40 * MIN) == []

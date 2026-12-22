@@ -7,9 +7,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import insert, select, update
+from sqlalchemy import delete, insert, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from vera_shared.db.engine import get_session
@@ -20,6 +21,8 @@ from dashboard.console.financier.tables import seen_table, suggestions_table
 
 KINDS = ("plan_paid", "event_link", "explanation", "obligation", "question")
 MAX_ATTEMPTS = 3
+RETRY_AFTER = timedelta(hours=24)
+EXPLAINED = "e"  # отметка разбора: операцию объяснил код
 NO_JOURNAL = Unavailable("F8", "миграция 108 не накатана")
 
 
@@ -73,6 +76,44 @@ async def ask_owner(tx_id: int, payload: dict[str, Any]) -> bool | Unavailable:
         return bool(result.rowcount)
 
 
+async def widen_group(similar: dict[str, Any]) -> None:
+    """Новая операция группы входит в уже открытый вопрос или объяснение: решение владельца относится и к ней."""
+    if not await has_table("financier_suggestions"):
+        return
+    t = suggestions_table.c
+    async with get_session() as s:
+        open_rows = (await s.execute(select(t.id, t.payload).where(
+            t.status == "open", t.kind.in_(("question", "explanation")), t.tx_id.in_(similar["tx_ids"])))).all()
+        for ident, payload in open_rows:
+            if "similar" in payload:
+                await s.execute(update(suggestions_table).where(t.id == ident, t.status == "open").values(
+                    payload={**payload, "similar": json.loads(json.dumps(similar, default=str))}))
+        await s.commit()
+
+
+async def share_answer(group: str, answer: dict[str, Any], similar: dict[str, Any] | None) -> None:
+    """Одно общее предложение: ответ владельца по одной операции — основание для остальных той же группы.
+
+    Новый ответ заменяет прежнее открытое предложение группы, без оставшихся операций (`similar=None`) оно
+    снимается. Отклонённое владельцем с тем же текстом не создаётся снова.
+    """
+    if not await has_table("financier_suggestions"):
+        return
+    t, key = suggestions_table.c, f"{group}:{fingerprint(answer['explanation'])}"
+    async with get_session() as s:
+        await s.execute(delete(suggestions_table).where(
+            t.kind == "explanation", t.status == "open", t.key.like(f"{group}:%"),
+            t.key != key if similar else t.key.is_not(None)))
+        if similar:
+            payload = json.loads(json.dumps({"explanation": answer["explanation"], "source": "owner_answer",
+                                             "answered_tx_id": answer["id"], "similar": similar}, default=str))
+            stmt = _insert(s).values(kind="explanation", key=key, payload=payload, status="open",
+                                     created_at=utc_naive_now())
+            await s.execute(stmt.on_conflict_do_update(
+                index_elements=["kind", "key"], set_={"payload": stmt.excluded.payload}, where=t.status == "open"))
+        await s.commit()
+
+
 async def remember_receipts(tx_id: int, event_ids: set[int], print_: str) -> None:
     if not event_ids or not await has_table("financier_seen"):
         return
@@ -108,19 +149,26 @@ async def seen(subject: str) -> dict[str, Any] | None:
     return dict(row) if row else None
 
 
+def _core(print_: str) -> str:
+    # Перед отпечатком может стоять отметка способа разбора (`d:`, `e:` или `m<версия правил>:`), вход она не меняет.
+    return print_.rsplit(":", 1)[-1]
+
+
 def settled(memory: dict[str, Any] | None, print_: str) -> bool:
     """Разбирать снова не нужно: тот же вход уже разобран, или сбоев с ним больше предела."""
-    if memory is None or memory["fingerprint"] != print_:
+    if memory is None or _core(memory["fingerprint"]) != _core(print_):
         return False
     return memory["outcome"] == "done" or memory["attempts"] >= MAX_ATTEMPTS
 
 
-async def remember(subject: str, print_: str, outcome: str) -> None:
+async def remember(subject: str, print_: str, outcome: str, *, at: datetime | None = None) -> None:
+    """`at` — начало разбора: сведения, пришедшие во время него, остаются поводом для пересмотра."""
     if not await has_table("financier_seen"):
         return
     before = await seen(subject)
     attempts = 0 if outcome == "done" else (before["attempts"] if before and before["fingerprint"] == print_ else 0) + 1
-    values = {"fingerprint": print_, "attempts": attempts, "outcome": outcome, "updated_at": utc_naive_now()}
+    values = {"fingerprint": print_, "attempts": attempts, "outcome": outcome,
+              "updated_at": at or utc_naive_now()}
     async with get_session() as s:
         if before is None:
             await s.execute(insert(seen_table).values(subject=subject, **values))

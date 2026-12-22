@@ -20,6 +20,7 @@ from dashboard.console.financier.suggestions import fingerprint
 from dashboard.console.studio_team import repo
 
 KIND = "finance_broker_job"
+BACKLOG = "financier-backlog"
 TIMEOUT = timedelta(minutes=30)
 POLL_SECONDS = 15
 _CLOCK = re.compile(r"^Сейчас \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00\.\n(?=Событие \()")
@@ -38,10 +39,12 @@ async def _forget(subject: str) -> None:
         await db.execute(delete(Doc).where(Doc.kind == KIND, Doc.id == subject))
 
 
-async def pending_transactions() -> list[int]:
+async def pending_transactions(workflow: str | None = None) -> list[int]:
+    """Незавершённые операции очереди старых (`workflow=BACKLOG`) либо всех остальных проходов."""
     async with get_session() as db:
         rows = await db.execute(select(Doc.id, Doc.body).where(Doc.kind == KIND, Doc.id.like("tx:%")))
-        return [int(key[3:]) for key, body in rows if key[3:].isdecimal() and not body.get("expired")]
+        return [int(key[3:]) for key, body in rows if key[3:].isdecimal() and not body.get("expired")
+                and (body.get("workflow") == BACKLOG) == (workflow == BACKLOG)]
 
 
 def _stable(messages: list[dict]) -> list[dict]:
@@ -69,6 +72,8 @@ class Broker:
         options = {"agent": "finance", "messages": messages, "capability": self.capability,
                    "response_format": {"type": "json_object"}, "max_tokens": 800, "temperature": 0,
                    "workflow": self.workflow, "queue": "agent.office", "require_queue": True}
+        if self.workflow == BACKLOG:
+            options["free_only"] = True  # Брокер не возьмёт платный ключ ни на одном шаге и ни в одном повторе
         if not self.subject:
             return await self.send(**options)
         version = (await get_agent("finance", runtime=True))["version"]
@@ -138,8 +143,10 @@ async def checkpoint(ask: Any, subject: str, context: str):
     async with get_session() as db:
         saved = await repo.get_body(db, KIND, subject, lock=False) or {}
     # A nightly job can finish in the next daily pass. Keep its original queue parameters.
-    bound = Broker(ask.send, saved.get("capability", ask.capability), saved.get("workflow", ask.workflow),
-                   subject, context, saved.get("steps", []))
+    # The backlog never inherits another pass's job: it would lose free_only and leave the backlog's own queue.
+    job = {} if ask.workflow == BACKLOG and saved.get("workflow") != BACKLOG else saved
+    bound = Broker(ask.send, job.get("capability", ask.capability), job.get("workflow", ask.workflow),
+                   subject, context, job.get("steps", []))
     try:
         yield bound
     except (Deferred, _PollExpired):

@@ -10,10 +10,12 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from dashboard.console.inbox import dispatch, jobs, rapid, server
+from dashboard.console.inbox.handover import JIRA_ONLY, PRIVATE
 from dashboard.console.inbox.policy import Row
 from dashboard.console.studio_team import state as studio
 from vera_shared.inbox import live_dispatcher, repo
 from vera_shared.inbox.policy import QUESTION, load_policy, resolve_project
+from vera_shared.inbox.project_rules import inbox_project_key
 from vera_shared.llm.usage_receipts import save_receipt
 from vera_shared.timeutil import utc_naive_now
 
@@ -113,6 +115,22 @@ def _route(decision: Decision) -> Row:
                             "served_model": decision.served_model}}
 
 
+def _route_unplaced(decision: Decision) -> Row:
+    """No project is known. What needs nobody is closed, a payment goes to finance, the rest needs a department."""
+    result = _route(decision)
+    # The rules were borrowed, so the receipt must not name their project.
+    for key in ("project", "policy"):
+        result.pop(key)
+    result["own"] = False
+    if result["route"] in ("memory", "noise") and not result["review"] or decision.reaction == "to_finance":
+        return result
+    result.update(route="memory", linked=None, review=True)
+    named = inbox_project_key(decision.verdict.project) if decision.verdict else None
+    if named in JIRA_ONLY:
+        result["project"] = named
+    return result
+
+
 async def _pulse(ports: Ports, last_result: datetime | None, last_item_id: int | None,
                  room_status: str | None, error: str | None) -> None:
     paused = error == OWNER_PAUSED
@@ -127,6 +145,35 @@ async def _pulse(ports: Ports, last_result: datetime | None, last_item_id: int |
     })
 
 
+async def decide_row(ports: Ports, ticket: Row, row: Row, budget: float) -> tuple[Row, Decision | None]:
+    """The only triage of an input. This service and the fallback in the Pult call the same function."""
+    async with asyncio.timeout(budget):
+        item = await repo.get("event", str(row["id"]))
+        if item is None:
+            raise LookupError("inbox_item_missing")
+        choice = row.get("_project_choice") or await resolve_project(row)
+        unplaced = bool(choice.question and row.get("_unplaced"))
+        if choice.question and not unplaced:
+            return {"route": "memory", "review": True, "save": True, "question": choice.question,
+                    "project": choice.project, "evidence": choice.evidence}, None
+        project = PRIVATE if unplaced else choice.project
+        policy = (None if unplaced else row.get("_policy")) or await load_policy(project, "dispatcher")
+        answer = row.get("owner_answer")
+        prefix = "d1-live"
+        if answer or row.get("_renew_budget"):
+            revision = (answer, ticket.get("clarification"), ticket.get("manual_retry"),
+                        ticket.get("rechecks"), policy.receipt, ticket.get("second_pass"))
+            prefix += "-" + hashlib.sha256(str(revision).encode()).hexdigest()[:16]
+        extra = {}
+        if example := row.get("_related_example"):
+            prefix += "-related-" + ticket["revisit"]["key"][:16]
+            extra["related_example"] = example
+        decision = await decide(item, ports, idem_prefix=prefix, live=True, project=project, unplaced=unplaced,
+                                policy=policy, owner_answer=answer, renew_budget=bool(row.get("_renew_budget")), **extra)
+    route = _route_unplaced if unplaced else _route
+    return {**route(decision), "evidence": choice.evidence}, decision
+
+
 async def _handle(ports: Ports, ticket: Row) -> tuple[rapid.DispatcherReceipt | None, datetime, str | None]:
     fault: str | None = None
     usage: list[Row] = []
@@ -134,34 +181,18 @@ async def _handle(ports: Ports, ticket: Row) -> tuple[rapid.DispatcherReceipt | 
     async def agent(row: Row, budget: float) -> Row:
         nonlocal fault, usage
         try:
-            async with asyncio.timeout(budget):
-                item = await repo.get("event", str(row["id"]))
-                if item is None:
-                    raise LookupError("inbox_item_missing")
-                choice = row.get("_project_choice") or await resolve_project(row)
-                if choice.question:
-                    return {"route": "memory", "review": True, "save": True, "question": choice.question,
-                            "project": choice.project, "evidence": choice.evidence}
-                policy = row.get("_policy") or await load_policy(choice.project, "dispatcher")
-                answer = row.get("owner_answer")
-                prefix = "d1-live"
-                if answer or row.get("_renew_budget"):
-                    revision = (answer, ticket.get("clarification"), ticket.get("manual_retry"),
-                                ticket.get("rechecks"), policy.receipt)
-                    prefix += "-" + hashlib.sha256(str(revision).encode()).hexdigest()[:16]
-                extra = {}
-                if example := row.get("_related_example"):
-                    prefix += "-related-" + ticket["revisit"]["key"][:16]
-                    extra["related_example"] = example
-                decision = await decide(item, ports, idem_prefix=prefix, live=True, project=choice.project,
-                                        policy=policy, owner_answer=answer, renew_budget=bool(row.get("_renew_budget")), **extra)
+            result, decision = await decide_row(ports, ticket, row, budget)
         except Exception as exc:
             fault = type(exc).__name__
             raise
-        if any(a.get("outcome") == "queue_absent" for a in decision.attempts):
+        if decision is None:
+            return result
+        # Without the second queue the service still works: such inputs go to DOT and Duet.
+        if any(a.get("outcome") == "queue_absent" and a.get("queue") == ports.queue.queue
+               for a in decision.attempts):
             fault = "queue_absent"
         usage = decision.usage
-        return {**_route(decision), "evidence": choice.evidence}
+        return result
 
     try:
         async with asyncio.timeout(TARGET_S + 1):

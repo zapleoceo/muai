@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -21,13 +22,14 @@ from sqlalchemy import select
 from vera_mcp import events_deliver, events_net, room_tools
 from vera_mcp.events_catalog import is_stale_event
 from vera_mcp.events_deliver import MAX_ATTEMPTS, backoff_delay, deliver_due
+from vera_shared.crypto import encrypt
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow
 from vera_shared.db.models_room_events import (
     RoomEventOutboxRow,
     RoomEventSubscriptionRow,
 )
-from vera_shared.room import task_events, tasks
+from vera_shared.room import privacy, task_events, tasks
 from vera_shared.room.event_outbox import enqueue_task_event
 from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
@@ -263,3 +265,35 @@ def test_backoff_is_bounded_and_jittered():
     delays = [backoff_delay(n, rand=lambda: 0.0) for n in range(1, 12)]
     assert delays == sorted(delays) and max(delays) <= events_deliver.MAX_DELAY_S
     assert backoff_delay(3, rand=lambda: 1.0) == 2 * backoff_delay(3, rand=lambda: 0.0)
+
+
+async def _subscription(principal: str, secret: str) -> None:
+    async with get_session() as s:
+        s.add(RoomEventSubscriptionRow(
+            id=f"sub_{principal}", principal=principal, room="main", event_name="ready", kinds=[],
+            callback_url=f"https://hooks.example.test/{principal}",
+            encrypted_secret=encrypt(secret, secret=os.environ["ROOM_OAUTH_KEY"]),
+            expires_at=utc_naive_now() + LATER))
+
+
+async def test_only_duet_is_notified_about_a_personal_card(receiver, monkeypatch):
+    monkeypatch.setenv("ROOM_TOKENS", "claude:room-claude-0123456789-0123456789,"
+                                      "claude-duet:room-duet-0123456789-0123456789-0")
+    for principal in ("claude", "claude-duet"):
+        await _subscription(principal, receiver.secret)
+    await tasks.open_task(room="main", task_id="closed", agent="codex", title=None, paths=None,
+                          project="personal")
+    assert [r.subscription_id for r in await rows()] == ["sub_claude-duet"]
+    await new_task("later")
+    await privacy.mark_card(room="main", task_id="later", personal=True, agent="owner")
+    await new_task("plain")
+    await deliver_due()
+    assert {(r.subscription_id, r.task_id): (r.status, r.last_error) for r in await rows()} == {
+        ("sub_claude-duet", "closed"): ("delivered", None),
+        ("sub_claude-duet", "later"): ("delivered", None),
+        ("sub_claude", "later"): ("dropped", "personal_card"),
+        ("sub_claude-duet", "plain"): ("delivered", None),
+        ("sub_claude", "plain"): ("delivered", None)}
+    told = [r["json"]["data"]["task_id"] for r in receiver.events
+            if r["headers"]["x-mcp-subscription-id"] == "sub_claude"]
+    assert told == ["plain"]

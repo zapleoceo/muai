@@ -35,6 +35,7 @@ from vera_shared.office.executors.broker_progress import (
     progress_text,
 )
 from vera_shared.office.executors.broker_release import release_target, request_release
+from vera_shared.office.executors.broker_returns import record_return
 from vera_shared.office.executors.broker_run_state import (
     CLOSE_HINT,
     ActiveRun,
@@ -66,8 +67,9 @@ async def _mark_temporary(who: LeaseHolder, run: ActiveRun, code: str) -> None:
     """До release: проход диспетчера сразу после него уже видит причину возврата."""
     try:
         async with get_session() as s:
-            await retry_repo.mark_returned(s, run.room, run.task_id, who.instance_id,
-                                           run.fencing, code)
+            if not await retry_repo.mark_returned(s, run.room, run.task_id, who.instance_id,
+                                                  run.fencing, code):
+                await record_return(s, run.room, run.task_id, who.principal, run.fencing, code)
             await s.commit()
     except Exception as exc:  # без пометки возврат постоянный, но аренду отпустить надо
         log.warning("return of %s not marked: %s", run.task_id, type(exc).__name__)

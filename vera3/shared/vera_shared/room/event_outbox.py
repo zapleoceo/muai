@@ -9,8 +9,9 @@ from typing import Any
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from vera_shared.db.models_room import RoomTaskEventRow
+from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_room_events import RoomEventOutboxRow, RoomEventSubscriptionRow
+from vera_shared.room.personal import is_personal, private_recipient
 from vera_shared.timeutil import utc_naive_now
 
 EVENT_NAMESPACE = uuid.UUID("6f1c3a52-0b7e-5d4f-9a31-7e2b8c4d1f90")
@@ -41,6 +42,14 @@ def build_body(*, event_id: str, name: str, row: RoomTaskEventRow, revision: int
 def _matches(sub: RoomEventSubscriptionRow, row: RoomTaskEventRow) -> bool:
     return ((sub.task_id is None or sub.task_id == row.task_id)
             and (not sub.kinds or row.kind in sub.kinds))
+
+
+async def may_notify(db: AsyncSession, principal: str, room: str, task_id: str) -> bool:
+    """Подписка принадлежит учётке, а не сессии: о личной карточке узнаёт только Дуэт."""
+    if private_recipient(principal, None):
+        return True
+    card = await db.get(RoomTaskRow, (room, task_id))
+    return card is None or not is_personal(card)
 
 
 async def _previous(db: AsyncSession, sub_id: str, task_id: str) -> RoomEventOutboxRow | None:
@@ -74,6 +83,8 @@ async def enqueue_task_event(db: AsyncSession, row: RoomTaskEventRow) -> list[Ro
     queued: list[RoomEventOutboxRow] = []
     for sub in (await db.execute(q)).scalars():
         if not _matches(sub, row) or await _exists(db, sub.id, event_id):
+            continue
+        if not await may_notify(db, sub.principal, row.room, row.task_id):
             continue
         prev = await _previous(db, sub.id, row.task_id) if sub.principal == actor else None
         if prev is not None and prev.event_name == name:

@@ -120,12 +120,13 @@ async def test_listener_does_not_survive_new_epoch_or_forged_metadata():
     assert listening_at({**info, LISTENER: {**mark, "at": "bad"}}, 1, "main", now) is None
 
 
-async def test_unacknowledged_listener_is_ineligible(sqlite_db, monkeypatch):
+async def test_unacknowledged_listener_still_counts(sqlite_db, monkeypatch):
     with writing_as(AGENT):
         handle = await _register(monkeypatch, acknowledge=False)
         reply = await room_inbox_wait(ctx(), instance=handle, session=SESSION, timeout_s=1)
         assert reply["rules_outdated"] and not reply["messages"]
-        await _check(sqlite_db, utc_naive_now(), listening=False)
+        assert "required" not in reply
+        await _check(sqlite_db, utc_naive_now(), listening=True)
 
 
 @pytest.mark.parametrize("filters", [

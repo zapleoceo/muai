@@ -4,6 +4,7 @@ from datetime import timedelta
 import pytest
 from dashboard import pm_supervision as pm
 from dashboard.console.inbox import delivery
+from dashboard.pm_recovery import _scheduled_return
 from test_office_silent_listener import _register
 from test_room_passport_poll import ctx
 from vera_mcp.room_inbox_wait import room_inbox_wait
@@ -77,3 +78,19 @@ async def test_dispatch_to_live_session(sqlite_db, monkeypatch, project):
                 item = await db.get(Item, ("inbox_delivery", "1"))
                 await delivery._advance(db, item, task, utc_naive_now(), server_dispatcher=True)
                 assert item.body["state"] == "accepted"
+
+
+async def test_renewal_after_the_wait_cancels_the_timed_return(sqlite_db):
+    held = {"room": "main", "task_id": "timer", "agent": "dot", "fencing_token": 1}
+    with writing_as(AGENT):
+        await tasks.open_task(room="main", task_id="timer", agent="claude", title="Review",
+                              paths=[], project="Vera")
+        await tasks.claim(room="main", task_id="timer", agent="dot", session="Review",
+                          lease_seconds=600)
+        await task_wait.wait(**held, until_seconds=120, reason="collect metrics")
+    async with sqlite_db() as db:
+        row = await db.get(Task, ("main", "timer"))
+        row.responsible, row.lease_holder = "Review", None
+        assert await _scheduled_return(db, row)
+        row.holder_seen_at = utc_naive_now() + timedelta(seconds=1)
+        assert not await _scheduled_return(db, row)

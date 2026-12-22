@@ -15,10 +15,12 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import device_route, pm_models
 from vera_shared.office.dispatcher_names import DISPATCHER
 from vera_shared.office.intake_common import office_room
+from vera_shared.office.self_pickup import in_self_pickup, is_self_pickup
 from vera_shared.room import block_review_reply
 from vera_shared.room.attention import Attention
 from vera_shared.room.claim_gate import check_new_lease
 from vera_shared.room.messages import add_message
+from vera_shared.room.personal import is_personal
 from vera_shared.room.qa import RESERVE, next_hour
 from vera_shared.room.review_guard import REVIEW_END, SUBMISSIONS, under_review
 from vera_shared.room.source_kind import SERVICE
@@ -33,6 +35,7 @@ from dashboard import pm_waiting
 from dashboard.console.areas import PERSONAL, area_of, load_rules
 from dashboard.console.inbox import coordinator, delivery, delivery_recovery, selection
 from dashboard.pm_recovery import recover
+from dashboard.pm_self_pickup import free_ready_cards
 
 log = logging.getLogger(__name__)
 _MANAGER = selection.PM
@@ -266,6 +269,7 @@ async def _answer_recipient(db: AsyncSession, row: Task, now: datetime, *,
         return None
     routes = await selection.pm_routes(
         db, now, row.project, row.title or "", skip_task=row.task_id,
+        private=is_personal(row),
         manual=row.responsible if fixed else None, common_pool=bool(await delivery.shared(db, row)),
         account=(policy or {}).get("executor_principal"))
     for name in sorted(routes, key=lambda name: name == previous):
@@ -279,7 +283,7 @@ async def _answer_recipient(db: AsyncSession, row: Task, now: datetime, *,
 async def _signal(room: str, key: str, now: datetime) -> bool:
     async with get_session() as db:
         row = await db.get(Task, (room, key), with_for_update=True)
-        if not row or row.status in _TERMINAL:
+        if not row or row.status in _TERMINAL or is_self_pickup(row.project):
             return False
         label = (await attention_map(db, [row], now))[room, key]
         prior = (await _signals(db, room, [key])).get(key, {})
@@ -312,11 +316,11 @@ async def _signal(room: str, key: str, now: datetime) -> bool:
             row.responsible = pick.owner
         parked = reviewer = None
         private = (row.status == "blocked" and stage == "blocked" and not external
-                   and pm_models.private_project(row.project))
+                   and is_personal(row))
         if private or review and not external:
             if review and not await _deps_done(db, row):
                 parked = pm_waiting.DEPENDENCIES
-            elif private or pm_models.private_project(row.project):
+            elif private or is_personal(row):
                 parked = pm_waiting.PRIVATE
             else:
                 reviewer = await _answer_recipient(db, row, now, review=True, previous=prior.get("reviewer"))
@@ -389,8 +393,10 @@ async def _signal(room: str, key: str, now: datetime) -> bool:
 async def reconcile_office(now: datetime | None = None) -> list[str]:
     now = now or utc_naive_now()
     room = office_room()
+    await free_ready_cards(now)
     async with get_session() as db:
-        rows = list(await db.scalars(select(Task).where(Task.room == room, Task.status.not_in(_TERMINAL))))
+        rows = list(await db.scalars(select(Task).where(
+            Task.room == room, Task.status.not_in(_TERMINAL), ~in_self_pickup(Task.project))))
         if not rows:
             _rounds.pop(room, None)
             return []

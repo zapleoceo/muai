@@ -388,3 +388,21 @@ def test_installer_skips_the_store_alias() -> None:
     assert raw.startswith(b"\xef\xbb\xbf")
     text = raw.decode("utf-8-sig")
     assert '-notlike "*\\Microsoft\\WindowsApps\\*"' in text and "[string]$Python" in text
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_outdated_rules_never_withhold_the_answer(tmp_path, capsys, valid):
+    calls = []
+    rules = _rules(8) if valid else {"text": "broken"}
+
+    def wire(name, args):
+        calls.append(name)
+        if name == "room_rules_ack":
+            return {"ok": True, "version": args["version"]}
+        return {"messages": [{"id": 9}], "rules_outdated": True, "rules": rules}
+
+    result = reg.checked_call(wire, "room_inbox_wait", {"instance": "mine"},
+                              tmp_path / "rules.md")
+    assert result["messages"] == [{"id": 9}]
+    assert calls == ["room_inbox_wait"] + (["room_rules_ack"] if valid else [])
+    assert ("rules not acknowledged" in capsys.readouterr().err) is not valid

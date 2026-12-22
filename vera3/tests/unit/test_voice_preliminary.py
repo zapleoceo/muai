@@ -187,7 +187,7 @@ async def test_uncertain_source_gets_no_preliminary():
     quick.assert_not_awaited()
     memory.assert_not_awaited()
     assert "preliminary" not in (await queue_row("vc-q1")).source
-    assert len(rec.sent) == 1 and "17" in rec.sent[0] and "289" not in rec.sent[0]
+    assert rec.sent == []  # вопрос об авторстве доставляет Офис
 
 
 @uses_db

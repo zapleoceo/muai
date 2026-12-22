@@ -18,7 +18,6 @@ from vera_shared.room.passport_poll import is_executor, listener_pulse
 from vera_mcp import room_wake
 from vera_mcp.auth import client_of
 from vera_mcp.room_common import MAX_BODY_CHARS, Agent, Consumer, Ident, Instance, Room
-from vera_mcp.room_enrollment import reported
 from vera_mcp.room_tools import room_inbox
 
 #: Cloudflare рвёт ответ без данных на 100 с — держим запрос заметно меньше.
@@ -53,7 +52,7 @@ async def room_inbox_wait(
                                   exclude_system=exclude_system, max_body_chars=max_body_chars)
         delivered = bool(result["messages"])
         # The client may start a long turn after this answer, so the dispatcher must know that it was read.
-        if instance and session and not result.get("rules_outdated") and (delivered or loop.time() >= pulse_due):
+        if instance and session and not result.get("required") and (delivered or loop.time() >= pulse_due):
             principal = client_of(ctx)
             if to is None or to == principal:
                 await listener_pulse(principal, instance, room, session, pool=pool,
@@ -63,7 +62,7 @@ async def room_inbox_wait(
         ready = bool(result["messages"] or result.get("passport_request"))
         # Поток сообщений не должен заслонять свободную работу: ответ с ними не доживает до таймаута.
         if ((result["messages"] or (not ready and remaining <= 0))
-                and instance and session and not result.get("rules_outdated")
+                and instance and session and not result.get("required")
                 and await _work_available(client_of(ctx), room, to, instance, session)):
             result.update(next_step="room_task_next", work_hint=WORK_HINT)
             ready = True
@@ -77,7 +76,7 @@ async def _work_available(actor: str, room: str, to: str | None, instance: str, 
         return False
     from vera_shared.room.visit import idle_hint
 
-    return await idle_hint(room, actor, instance, session, reported)
+    return await idle_hint(room, actor, instance, session)
 
 
 WAIT_TOOLS = (room_inbox_wait,)

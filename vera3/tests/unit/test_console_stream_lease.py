@@ -12,6 +12,7 @@ from sqlalchemy import func, select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.room import tasks
+from vera_shared.room.task_events import record_event
 
 pytestmark = pytest.mark.asyncio
 
@@ -44,8 +45,14 @@ async def claim(task_id: str, lease_seconds: int = 900) -> int:
 
 
 async def beat(task_id: str, token: int, **fields) -> None:
-    await tasks.update(room="main", task_id=task_id, agent="claude", fencing_token=token,
-                       extend_seconds=900, **fields)
+    """A renewal as the journal kept it before migration 123. A field edit is a real update."""
+    if fields:
+        await tasks.update(room="main", task_id=task_id, agent="claude",
+                           fencing_token=token, extend_seconds=900, **fields)
+        return
+    async with get_session() as s:
+        await record_event(s, room="main", task_id=task_id, kind="heartbeat",
+                           agent="claude", fencing_token=token)
 
 
 async def progress(task_id: str, token: int) -> None:
@@ -126,7 +133,10 @@ async def test_reconnect_after_heartbeats_resumes_without_replay_or_loss(sqlite_
 
 async def test_renewed_lease_without_field_changes_is_not_shown_as_lost(sqlite_db):
     token = await claim("T-1", lease_seconds=60)
-    await beat("T-1", token)
+    base = await top()
+    await tasks.update(room="main", task_id="T-1", agent="claude", fencing_token=token,
+                       extend_seconds=900)
+    assert await top() == base
     async with get_session() as s:
         row = (await s.execute(select(RoomTaskRow).where(RoomTaskRow.task_id == "T-1"))).scalar_one()
     # экран читает срок из базы в момент чтения: после исходных 60 с задача всё ещё в работе

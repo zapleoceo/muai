@@ -1,4 +1,4 @@
-"""Agent room: messages, leased tasks, and read cursors (migrations 047, 049, 067, 079)."""
+"""Agent room: messages, leased tasks, and read cursors (migrations 047, 049, 067, 079, 124)."""
 from __future__ import annotations
 
 from datetime import datetime
@@ -19,10 +19,11 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, validates
 
 from vera_shared.db.engine import Base
 from vera_shared.db.models import BigIntPk, JsonType
+from vera_shared.room.personal import private_project
 from vera_shared.room.source_kind import SOURCE_KINDS
 
 
@@ -99,6 +100,17 @@ class RoomTaskRow(Base):
     # экземпляр и эпоха держателя (миграция 067); NULL — аренда старого клиента без instance
     holder_instance: Mapped[str | None] = mapped_column(String(64), nullable=True)
     holder_epoch: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # последнее обращение держателя (миграция 123): продления аренды в журнал не пишутся
+    holder_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # видят только владелец, Дуэт и DOT (миграция 124); NULL — строка старого кода, решает проект
+    personal: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=False)
+
+    @validates("project")
+    def _private_project_marks(self, _key: str, project: str | None) -> str | None:
+        """Попадание в личный проект ставит отметку. Уход из него отметку не снимает."""
+        if private_project(project):
+            self.personal = True
+        return project
 
 
 class RoomSingletonRow(Base):
