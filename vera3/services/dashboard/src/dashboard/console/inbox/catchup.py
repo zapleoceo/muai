@@ -10,7 +10,14 @@ from sqlalchemy import text
 from vera_shared.office.intake_common import office_room
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.inbox import continuity, delivery_recovery, jobs, recovery, repo
+from dashboard.console.inbox import (
+    answered,
+    continuity,
+    delivery_recovery,
+    jobs,
+    recovery,
+    repo,
+)
 from dashboard.console.inbox.policy import Row, linked_history, visible, work
 from dashboard.console.studio_team import state as st
 
@@ -99,6 +106,7 @@ async def recover_missing_jobs() -> int:
 async def loop() -> None:
     first = True
     cursor = ""
+    replies = ""
     pending = 0
     closing = 0
     while True:
@@ -117,6 +125,11 @@ async def loop() -> None:
                 closing = await continuity.close_clear_answers(closing)
         except Exception as exc:
             log.warning("answered inbox closing unavailable: %s", type(exc).__name__)
+        try:
+            if _since(await st.find("inbox", "config")):
+                replies = await answered.settle_answered(replies)
+        except Exception as exc:
+            log.warning("answered inbox replies unavailable: %s", type(exc).__name__)
         try:
             count = await recover_missing_jobs()
             if first or count:

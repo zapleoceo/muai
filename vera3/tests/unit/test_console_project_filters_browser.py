@@ -55,7 +55,7 @@ async def test_type_and_project_across_windows(chromium, served, width):
                 await lane.get_by_role("button", name="Загрузить", exact=True).click()
                 await lane.locator("[data-task='T-3']").wait_for()
             else:
-                await view.get_by_text("Часть рабочих задач скрыта", exact=False).wait_for()
+                await view.get_by_text("Нет входящих по выбранным условиям.", exact=True).wait_for()
                 await page.wait_for_timeout(300)
             endpoint = "completed" if name == "tasks" else "inbox"
             assert any(path == endpoint and p.get("area") == ["work"] and p.get("project") == ["sim"]

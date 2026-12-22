@@ -321,7 +321,7 @@ async def test_multiple_whatsapp_accounts(served, chromium, sqlite_db, monkeypat
         "whatsapp_slot": accounts[1]["id"], "whatsapp_label": "Рабочий", "history": True}))
     await page.goto(f"{served}/console/#inbox")
     inbox = view(page, "inbox")
-    # The inbox opens on the task queue; WhatsApp accounts are filtered in the feed.
+    # The inbox opens on undecided messages; WhatsApp accounts are filtered in the feed.
     await inbox.get_by_role("button", name="Лента", exact=True).click()
     await inbox.get_by_role("button", name="Фильтры", exact=True).click()
     await inbox.get_by_label("Источник входящих", exact=True).select_option("whatsapp")
@@ -427,7 +427,7 @@ async def test_whatsapp_second_account_qr_revoke_and_history(served, chromium, s
     # Inbox keeps account selection and the revoked account's history, without its file.
     await page.goto(f"{served}/console/#inbox")
     inbox = view(page, "inbox")
-    # The inbox opens on the task queue; WhatsApp accounts are filtered in the feed.
+    # The inbox opens on undecided messages; WhatsApp accounts are filtered in the feed.
     await inbox.get_by_role("button", name="Лента", exact=True).click()
     await inbox.get_by_role("button", name="Фильтры", exact=True).click()
     await inbox.get_by_label("Источник входящих", exact=True).select_option("whatsapp")

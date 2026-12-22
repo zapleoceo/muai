@@ -43,6 +43,7 @@
   .kbar { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; }
   .kbar .kfilters { grid-column:1/-1; display:grid; grid-template-columns:1fr 1fr; }
   .ov .kbar .kfilters select { width:100%; max-width:100%; }
+  .kfilters .kexecutor { grid-column:1/-1; }
   .kfilters button { grid-column:1/-1; justify-self:start; }
   .ksla-slot { justify-self:start; }
   .kbar [data-new-task] { justify-self:end; }

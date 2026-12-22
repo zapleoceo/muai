@@ -37,6 +37,7 @@ const ROUTE_PROBLEM = {
   preflight_unavailable: "Проверка маршрута Брокера недоступна",
   queue_unready: "Готовность маршрута не подтверждена",
   queue_disabled: "Автоматический разбор Входящих выключен",
+  dispatcher_pulse_lost: "Серверный диспетчер не отвечает, работает запасной разбор",
 };
 
 const age = (iso, now) => (iso ? Math.max(0, (now - parseUtc(iso)) / 1000) : null);
@@ -348,7 +349,7 @@ function selectedPassport(actor, data, open, choose, actors, items) {
       person.next_sync_at && h("div", {}, h("small", {}, "Плановый отчёт · " + when(person.next_sync_at))),
       presenceClock(person, true)));
   return h("div", {class:"am-passport"},
-    facts([["Сервер", d.name || "Не подтверждён"], ["Режим", MODE[d.mode] || "Режим неизвестен"],
+    facts([["Имя", d.name || "Не подтверждён"], ["Сервер", d.host || "Не подтверждён"], ["Режим", MODE[d.mode] || "Режим неизвестен"],
       modelEvidence(d) || ["Модель ответа", "Не подтверждена"]]));
 }
 
