@@ -133,7 +133,7 @@ async def test_empty_passport_is_shown_as_incomplete(sqlite_db):
     assert group["key"] is None and group["windows"] == []
     row, = group["sessions"]
     assert row["passport_complete"] is False and row["stale"] is True and row["reported_at"] is None
-    assert row["passport_missing"] == ["plan", "model", "hardware", "limits", "report"]
+    assert row["passport_missing"] == ["model", "hardware", "account", "limits"]
     assert row["model"] is None and row["cards_in_work"] == 0
 
 
@@ -339,7 +339,7 @@ async def test_reregistration_does_not_inherit_report_of_previous_registration(s
     # реестр и экземпляр на одной эпохе, но отчёт был до новой регистрации
     assert after["reported_at"] is None and after["stale"] is True
     assert after["cards_in_work"] == 0 and after["subagents"] == 0
-    assert "report" in after["passport_missing"] and after["passport_complete"] is False
+    assert after["passport_missing"] == ["limits"] and after["passport_complete"] is False
     await tools.office_report(
         _ctx("claude"), resumed["instance"], limits_source="get_usage",
         limits=[LimitWindow(window="5-hour limit", percent_used=5, measured_at=datetime.now(UTC))],

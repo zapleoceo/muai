@@ -194,6 +194,29 @@ async def test_a_renamed_chat_replaces_the_old_name_on_the_next_entry(sqlite_db)
     assert names["dot", "PM_Astra_Acer"] == "Astra · менеджер"
 
 
+@pytest.mark.asyncio
+async def test_console_adds_model_and_place_but_keeps_the_stored_label(sqlite_db, monkeypatch):
+    from vera_mcp.office_passport_types import Hardware, ModelClaim
+    from vera_shared.room import messages
+
+    monkeypatch.setenv(tools.ENV, "dot")
+    issued = await room_enrollment.room_executor_register(
+        _ctx("dot"), model="gpt-6.1-sol", label="Asus · ревью Офиса", session="review")
+    await tools.office_hello(
+        _ctx("dot"), issued["instance"], "codex", "DESKTOP-1", account="dot",
+        registration_version=3, model=ModelClaim(declared="gpt-6.1-sol"),
+        hardware=Hardware(name="ASUS ZenBook DESKTOP-1"))
+    await messages.post_message(room="main", message_id="review", from_agent="dot",
+                                from_session="review", body="synthetic")
+    async with client(console_app()) as c:
+        data = (await c.get("/console/api/overview")).json()
+    row, = data["registrations"]
+    person, = data["executors"]
+    assert row["label"] == person["name"] == "GPT-6.1 Sol · Asus · ревью Офиса"
+    assert row["raw_label"] == "Asus · ревью Офиса"
+    assert (await _row(sqlite_db, issued["instance_id"])).label == "Asus · ревью Офиса"
+
+
 def test_rules_ask_every_executor_to_check_its_chat_name_on_entry():
     from vera_mcp import office_rules
 

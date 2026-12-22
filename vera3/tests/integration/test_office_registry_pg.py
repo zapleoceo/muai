@@ -166,7 +166,7 @@ async def test_two_sessions_one_account_epoch_and_project_proof(pg_db, monkeypat
 
     async def registry(at=None):
         async with pg_db() as s:
-            return {r.label: r for r in await registrations(s, (at or now()).replace(tzinfo=None))}
+            return {r.raw_label: r for r in await registrations(s, (at or now()).replace(tzinfo=None))}
 
     async def ready(handle):
         probe = (await probing.office_wait("claude", handle))["probes"][0]

@@ -59,7 +59,7 @@ export const agentName = (agent) => NAMES[agent] ?? agent;
 export const actorName = ({ agent, session }) => session && session.toLowerCase() !== agent.toLowerCase()
   ? `${session} (${agentName(agent)})` : agentName(agent);
 
-/** Имя, которое владелец дал исполнителю; составное — только если имя не передано при входе. */
+/** Имя с сервера: модель · место · подпись. Без подписи при входе — метка сессии. Для сверок не годится. */
 export const executorName = (e) => e.name || e.session || e.label || agentName(e.agent);
 
 export function executorLabels(executors) {

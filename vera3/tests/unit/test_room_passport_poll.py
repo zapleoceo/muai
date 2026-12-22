@@ -105,7 +105,7 @@ async def test_room_report_is_not_admission(sqlite_db):
             await enrollment.office_state("dot", handle, "busy", None, None)
         screen = await agents_screen()
         row = screen.accounts[0].sessions[0]
-        assert row.reported_at and row.model == "Test 2" and "account" not in row.passport_missing
+        assert row.reported_at and row.model == "Test 2" and row.passport_missing == ["account"]
         resumed = await room_instance_tools.room_instance_hello(ctx(), resume=handle)
         await room_passport.room_executor_report(ctx(), resumed["instance"], hardware=Hardware(name="Asus"))
         async with sqlite_db() as db:
