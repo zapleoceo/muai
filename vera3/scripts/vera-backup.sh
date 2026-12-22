@@ -40,8 +40,11 @@ WWW_ROOT=${WWW_ROOT:-/var/www}              # корень .env проектов
 TODAY=$(date +%F)
 
 dump() {  # container db user outdir [pg_dump extra args...]
-  local container=$1 db=$2 user=$3 outdir=$4; shift 4
-  if docker ps --format '{{.Names}}' | grep -qx "$container"; then
+  local container=$1 db=$2 user=$3 outdir=$4 running; shift 4
+  # Не конвейером: grep -q выходит на первом совпадении, docker ps ловит SIGPIPE,
+  # и с pipefail работающий контейнер изредка считался бы остановленным.
+  running=$(docker ps --format '{{.Names}}') || running=""
+  if grep -qx "$container" <<< "$running"; then
     docker exec "$container" pg_dump -U "$user" -d "$db" -Fc "$@" \
       > "$outdir/$db.dump"
     echo "  dumped $db → $outdir ($(du -h "$outdir/$db.dump" | cut -f1))"
