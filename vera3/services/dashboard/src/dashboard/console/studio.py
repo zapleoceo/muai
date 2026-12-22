@@ -122,7 +122,8 @@ api.add_api_route("/pool", studio_broker.pool, methods=["GET"])
 EDITABLE = {control.MONITOR_THROTTLE_MIN, control.MONITOR_FAIL_STREAK,
             control.MONITOR_OK_STREAK, control.MONITOR_TG_SILENCE_H,
             control.MONITOR_BACKLOG_ENABLED, control.BACKFILL_MAX_PER_HOUR,
-            control.NO_PROVIDER_COOLDOWN_MIN, control.BUDGET_CAP_COOLDOWN_MIN}
+            control.NO_PROVIDER_COOLDOWN_MIN, control.BUDGET_CAP_COOLDOWN_MIN,
+            control.OFFICE_WAITING_SIGNAL}
 OPTIONS = {s.key: s for s in control.SETTINGS if s.key in EDITABLE}
 
 

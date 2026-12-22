@@ -34,22 +34,33 @@ class _Backoff:
     exhausted: list[str]
 
 
-async def _bindings(db: AsyncSession, labels: Collection[str]) -> dict[str, Instance]:
+async def _bindings(db: AsyncSession, labels: Collection[str]) -> dict[str, list[Instance]]:
+    """The latest instance of a session under each account. DOT works under two of them at once."""
     session = Instance.client_info["session"].as_string()
     rows = await db.scalars(select(Instance).where(or_(
         session.in_(labels), and_(session.is_(None), Instance.label.in_(labels))
     )).order_by(Instance.last_seen_at))
-    return {(row.client_info or {}).get("session") or row.label: row for row in rows}
+    latest: dict[str, dict[str, Instance]] = {}
+    for row in rows:
+        latest.setdefault((row.client_info or {}).get("session") or row.label, {})[row.principal] = row
+    return {label: [found[name] for name in sorted(found)] for label, found in latest.items()}
 
 
-async def _claimed_since(db: AsyncSession, room: str, label: str, inst: Instance | None,
+def _binding(insts: list[Instance]) -> list:
+    """Changes on a new registration, not when another account of the same session becomes more active."""
+    pairs = [[inst.instance_id, inst.epoch] for inst in insts]
+    return pairs[0] if len(pairs) == 1 else pairs
+
+
+async def _claimed_since(db: AsyncSession, room: str, label: str, insts: list[Instance],
                          since: datetime) -> bool:
-    if not inst:
+    if not insts:
         return False
+    idents = [inst.instance_id for inst in insts]
     # An accepted offer names only the instance. A claim may omit the session.
-    author = or_(and_(Event.session == label, Event.agent == inst.principal),
-                 Event.data["executor_id"].as_string() == inst.instance_id,
-                 Event.data["instance_id"].as_string() == inst.instance_id)
+    author = or_(and_(Event.session == label, Event.agent.in_([inst.principal for inst in insts])),
+                 Event.data["executor_id"].as_string().in_(idents),
+                 Event.data["instance_id"].as_string().in_(idents))
     return bool(await db.scalar(select(Event.id).where(
         Event.room == room, Event.kind.in_(_CLAIMS), Event.at > since, author).limit(1)))
 
@@ -80,13 +91,13 @@ def forget(details: Row, label: str, since: datetime) -> Row:
     return kept
 
 
-async def _next(db: AsyncSession, room: str, label: str, inst: Instance | None, record: Row | None,
+async def _next(db: AsyncSession, room: str, label: str, insts: list[Instance], record: Row | None,
                 binding: list | None, at: datetime, manual: bool) -> Row:
     fresh = {"count": 1, "at": jobs.stamp(at), "binding": binding}
     if not record or record["binding"] != binding:
         return fresh
     if (record["count"] >= LIMIT and not manual
-            and await _claimed_since(db, room, label, inst, datetime.fromisoformat(record["at"]))):
+            and await _claimed_since(db, room, label, insts, datetime.fromisoformat(record["at"]))):
         return fresh
     # A missed slow retry continues the same exclusion, so its alert is not repeated.
     return {**record, **fresh, "count": min(record["count"] + 1, LIMIT)}
@@ -109,16 +120,16 @@ async def assess(db: AsyncSession, task: Task, details: Row, missed: Mapping[str
     excluded = []
     cooling = False
     for label in labels:
-        record, inst = previous.get(label), bound.get(label)
-        binding = [inst.instance_id, inst.epoch] if inst else record and record["binding"]
+        record, insts = previous.get(label), bound.get(label, [])
+        binding = _binding(insts) if insts else record and record["binding"]
         at = missed.get(label)
         if at and (not record or jobs.stamp(at) > record["at"]):
-            record = await _next(db, task.room, label, inst, record, binding, at, manual)
+            record = await _next(db, task.room, label, insts, record, binding, at, manual)
         misses[label] = record
         since = datetime.fromisoformat(record["at"])
         renewed = record["binding"] != binding
         out = (record["count"] >= LIMIT and not renewed and not manual
-               and not await _claimed_since(db, task.room, label, inst, since))
+               and not await _claimed_since(db, task.room, label, insts, since))
         pause = RETRY if out else PAUSES[0] if renewed else PAUSES[min(record["count"], LIMIT) - 1]
         if out:
             excluded.append(label)
