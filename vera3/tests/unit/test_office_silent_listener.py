@@ -59,6 +59,17 @@ async def test_silent_listener_presence_expires(sqlite_db, monkeypatch):
         await _check(sqlite_db, now + timedelta(seconds=180), listening=False)
 
 
+async def test_declared_poll_cycle_keeps_the_listener_until_its_next_return(sqlite_db, monkeypatch):
+    """A session that walks its work once per 10 minutes stays a listener between its polls."""
+    with writing_as(AGENT):
+        handle = await _register(monkeypatch)
+        now = utc_naive_now()
+        monkeypatch.setattr(poll, "utc_naive_now", lambda: now)
+        await room_inbox_wait(ctx(), instance=handle, session=SESSION, timeout_s=1, poll_interval_s=600)
+        await _check(sqlite_db, now + timedelta(seconds=600 + 179), listening=True)
+        await _check(sqlite_db, now + timedelta(seconds=600 + 180), listening=False)
+
+
 async def test_silent_listener_routes_ordinary_task(sqlite_db, monkeypatch):
     with writing_as(AGENT):
         handle = await _register(monkeypatch)

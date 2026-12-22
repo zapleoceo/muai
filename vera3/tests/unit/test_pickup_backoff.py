@@ -14,6 +14,7 @@ from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_office_routing import OfficeProjectGrantRow as Grant
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
+from vera_shared.office import pm_presence
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.room import tasks
 from vera_shared.room.lease_instances import register_instance
@@ -84,7 +85,7 @@ async def test_exhausted_card_has_one_reason_and_one_escalation(sqlite_db, proje
         now = utc_naive_now()
         item, row = await _load(db, now)
         at = await _exhaust(db, item, row, now, name)
-        for minutes in (1, 31, 120):
+        for minutes in (1, 15, pickup_backoff.RETRY // timedelta(minutes=1) - 1):
             assert await _step(db, item, row, at + timedelta(minutes=minutes), (name,)) == "waiting_executor"
         assert item.body["reason"].startswith("Три запроса") and name in item.body["reason"]
         assert row.responsible == SERVER_DISPATCHER and not row.lease_holder
@@ -201,6 +202,73 @@ async def test_manual_assignment_is_slowed_but_never_excluded(sqlite_db):
             at += pause
             assert not (await pickup_backoff.assess(db, row, details, {}, at, manual=True)).blocked
             at += delivery.ACK
+
+
+CYCLE = timedelta(minutes=10)
+
+
+async def _poll(db, at, name, cycle=CYCLE):
+    """One return of a session that walks its work once per cycle and says so in room_inbox_wait."""
+    inst = await db.scalar(select(Instance).where(Instance.label == name))
+    listening(inst, at, poll_s=int(cycle.total_seconds())).last_seen_at = at
+    await db.flush()
+
+
+async def _tick(db, item, row, at):
+    """The dispatcher pass alone. The session does not poll in between."""
+    await delivery._advance(db, item, row, at, server_dispatcher=True)
+    return item.body["state"]
+
+
+@pytest.mark.parametrize(("project", "principal", "name"), [("Vera", "claude", NAME), ("personal", "codex", "DOT")])
+async def test_ten_minute_cycle_is_not_paused_and_takes_the_card(sqlite_db, project, principal, name):
+    await _setup(sqlite_db, project, principal, name)
+    async with sqlite_db() as db:
+        now = utc_naive_now()
+        item, row = await _load(db, now)
+        await _poll(db, now, name)
+        assert await _tick(db, item, row, now) == "sent" and row.responsible == name
+        assert item.body["deadline"] == jobs.stamp(now + CYCLE + delivery.ACK)
+        assert row.next_checkpoint_at == now + CYCLE + delivery.ACK
+        # The fixed 2 minutes counted a miss here and three of them paused the session for hours.
+        for at in (now + delivery.ACK + SECOND, now + CYCLE - SECOND):
+            assert await _tick(db, item, row, at) == "sent" and row.responsible == name
+        assert not item.body.get(pickup_backoff.MISSES) and pickup_backoff.EXHAUSTED not in item.body
+        at = now + CYCLE
+        await _poll(db, at, name)
+        row.lease_holder, row.holder_session, row.lease_until = principal, name, at + timedelta(hours=1)
+        assert await _tick(db, item, row, at) == "accepted"
+        # One request, no repeats and no alert to the coordinator.
+        assert [m.to_agent for m in await db.scalars(select(RoomMessageRow))] == [principal]
+
+
+async def test_pause_after_a_miss_lasts_one_declared_cycle(sqlite_db):
+    await _setup(sqlite_db, "personal", "codex", "DOT")
+    async with sqlite_db() as db:
+        at = utc_naive_now()
+        await _poll(db, at, "DOT")
+        row = await db.get(RoomTaskRow, ("main", KEY))
+        state = await pickup_backoff.assess(db, row, {}, {"DOT": at}, at)
+        details = {pickup_backoff.MISSES: state.misses}
+        # No request between two polls: the 2 minute pause grows to the cycle.
+        for later, blocked in ((pickup_backoff.PAUSES[0], True), (CYCLE - SECOND, True), (CYCLE, False)):
+            found = await pickup_backoff.assess(db, row, details, {}, at + later)
+            assert ("DOT" in found.blocked) == blocked
+    # An exclusion is short. Nobody is held for hours.
+    assert pickup_backoff.RETRY <= timedelta(minutes=30)
+    assert "30 мин" in pickup_backoff.reason(["DOT"])
+
+
+async def test_declared_cycle_is_bounded_and_typed():
+    now = utc_naive_now()
+    mark = {"epoch": 1, "session": "S", "room": "main", "at": now.isoformat(), "poll_s": 600}
+    info = {"session": "S", pm_presence.LISTENER: mark}
+    ttl = timedelta(seconds=pm_presence.PULSE_TTL_S)
+    assert pm_presence.listening_at(info, 1, "main", now + CYCLE + ttl - SECOND) == now
+    assert pm_presence.listening_at(info, 1, "main", now + CYCLE + ttl) is None
+    for value, expected in ((99999, pm_presence.MAX_POLL_S), (True, 0), ("600", 0), (-5, 0), (None, 0)):
+        assert pm_presence.declared_poll({**info, pm_presence.LISTENER: {**mark, "poll_s": value}}, 1, "main") == expected
+    assert pm_presence.declared_poll(info, 2, "main") == 0  # a new registration starts without a cycle
 
 
 async def test_two_active_dots_share_one_count(sqlite_db):

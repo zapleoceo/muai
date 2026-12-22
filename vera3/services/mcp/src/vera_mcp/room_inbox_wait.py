@@ -11,7 +11,7 @@ from typing import Annotated, Any
 from mcp.server.mcpserver import Context
 from pydantic import Field
 from vera_shared.office.intake_common import office_room
-from vera_shared.office.pm_presence import PULSE_INTERVAL_S
+from vera_shared.office.pm_presence import MAX_POLL_S, PULSE_INTERVAL_S
 from vera_shared.room import messages
 from vera_shared.room.passport_poll import is_executor, listener_pulse
 
@@ -40,8 +40,9 @@ async def room_inbox_wait(
     exclude_system: bool = True, limit: Annotated[int, Field(ge=1, le=200)] = 50,
     max_body_chars: Annotated[int, Field(ge=0, le=MAX_BODY_CHARS)] = 0,
     pool: bool = False,
+    poll_interval_s: Annotated[int | None, Field(ge=0, le=MAX_POLL_S)] = None,
 ) -> dict[str, Any]:
-    """Как room_inbox, но ждёт до timeout_s (≤85), пока не появится непрочитанное; timed_out=true — ничего не пришло. after_id задаёт точку отсчёта вместо курсора. Курсор не двигает: после обработки room_ack. Если next_step=room_task_next, проверь выдачу со своим instance и session. Подсказка не даёт аренду. pool=true — сессия готова брать задачи общего пула, нужны instance и session; проверяющие и субагенты его не передают. Long-poll for unread messages."""
+    """Как room_inbox, но ждёт до timeout_s (≤85), пока не появится непрочитанное; timed_out=true — ничего не пришло. after_id задаёт точку отсчёта вместо курсора. Курсор не двигает: после обработки room_ack. Если next_step=room_task_next, проверь выдачу со своим instance и session. Подсказка не даёт аренду. pool=true — сессия готова брать задачи общего пула, нужны instance и session; проверяющие и субагенты его не передают. poll_interval_s — через сколько секунд сессия вернётся сюда, если не держит ожидание постоянно (например 600 при обходе раз в 10 минут, не больше 1800); диспетчер ждёт приёма не меньше этого срока. Long-poll for unread messages."""
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout_s
     pulse_due = loop.time()
@@ -53,7 +54,8 @@ async def room_inbox_wait(
         if instance and session and not result.get("rules_outdated") and loop.time() >= pulse_due:
             principal = client_of(ctx)
             if to is None or to == principal:
-                await listener_pulse(principal, instance, room, session, pool=pool)
+                await listener_pulse(principal, instance, room, session, pool=pool,
+                                     poll_s=poll_interval_s)
             pulse_due = loop.time() + PULSE_INTERVAL_S
         remaining = deadline - loop.time()
         ready = bool(result["messages"] or result.get("passport_request"))

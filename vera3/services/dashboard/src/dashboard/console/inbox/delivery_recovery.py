@@ -74,7 +74,7 @@ async def _dispatch(db, job, task, now):
     await db.flush()
     offer = await delivery._advance(db, job, task, now, server_dispatcher=True)
     state = job.body["state"]
-    due = now + (timedelta(hours=2) if job.body.get(pickup_backoff.EXHAUSTED) else timedelta(minutes=15))
+    due = now + (pickup_backoff.RETRY if job.body.get(pickup_backoff.EXHAUSTED) else timedelta(minutes=15))
     if state == "sent" and job.body.get("deadline"):
         due = datetime.fromisoformat(job.body["deadline"])
     if offer:

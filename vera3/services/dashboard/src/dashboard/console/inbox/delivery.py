@@ -159,8 +159,12 @@ async def _accepted(db: AsyncSession, task: Task, now: datetime,
 
 async def _record_sent(db: AsyncSession, item: Item, task: Task, now: datetime, attempt: int,
                        *, recipient: str | None = None, pool: Row | None = None) -> None:
-    deadline = now + ACK
-    if not task.next_checkpoint_at or task.next_checkpoint_at > deadline:
+    # A session that polls once per cycle gets its cycle to answer, not the fixed ACK.
+    deadline = now + await pickup_backoff.ack_window(db, task.room, task.responsible, ACK)
+    # The default ACK checkpoint set just before this request moves with the longer window.
+    extended = deadline > now + ACK
+    if (not task.next_checkpoint_at or task.next_checkpoint_at > deadline
+            or extended and task.next_checkpoint_at <= now + ACK):
         task.next_checkpoint_at = deadline
     await record_event(
         db, room=task.room, task_id=task.task_id, kind="metadata_updated",

@@ -12,9 +12,11 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Client
 from vera_shared.office.pm_presence import (
     LISTENER,
+    MAX_POLL_S,
     POLL_KEY,
     PULSE_INTERVAL_S,
     REPORT_INTERVAL,
+    declared_poll,
     listening_at,
 )
 from vera_shared.room.lease_instances import StaleInstance, verified_for_update
@@ -67,10 +69,14 @@ def schedule(row: Client, now: datetime, *, reported: bool = False) -> None:
 
 
 async def listener_pulse(principal: str, instance: str, room: str, session: str, *,
-                         pool: bool = False) -> None:
-    """Persist only the authenticated, session-bound listener for this epoch."""
+                         pool: bool = False, poll_s: int | None = None) -> None:
+    """Persist only the authenticated, session-bound listener for this epoch.
+
+    poll_s is the declared interval between returns to room_inbox_wait. The dispatcher waits for
+    pickup at least that long. Without it the session counts as a constant listener."""
     if not is_executor(principal):
         return
+    poll = min(poll_s, MAX_POLL_S) if poll_s and poll_s > 0 else 0
     async with get_session() as db:
         row = await verified_for_update(db, principal, instance)
         info = row.client_info or {}
@@ -79,10 +85,12 @@ async def listener_pulse(principal: str, instance: str, room: str, session: str,
         now = utc_naive_now()
         previous = listening_at(info, row.epoch, room, now)
         if (previous and now - previous < timedelta(seconds=PULSE_INTERVAL_S)
-                and bool(info[LISTENER].get("pool")) == pool):
+                and bool(info[LISTENER].get("pool")) == pool
+                and declared_poll(info, row.epoch, room) == poll):
             return
         row.client_info = {**info, LISTENER: {
-            "epoch": row.epoch, "session": session, "room": room, "at": now.isoformat(), "pool": pool}}
+            "epoch": row.epoch, "session": session, "room": room, "at": now.isoformat(),
+            "pool": pool, **({"poll_s": poll} if poll else {})}}
         await db.commit()
 
 

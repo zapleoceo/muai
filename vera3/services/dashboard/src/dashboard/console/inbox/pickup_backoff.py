@@ -23,7 +23,9 @@ MISSES = "pickup_misses"
 EXHAUSTED = "exhausted"
 PAUSES = (timedelta(minutes=2), timedelta(minutes=10), timedelta(minutes=30))
 LIMIT = len(PAUSES)
-RETRY = timedelta(hours=3)
+#: An excluded session is asked again this often. Short on purpose: an exclusion must not hold a
+#: live executor for hours. A session with a longer declared poll interval waits one interval.
+RETRY = timedelta(minutes=30)
 _CLAIMS = ("claimed", "handoff_accept", "offer_accepted")
 
 
@@ -45,6 +47,19 @@ async def _bindings(db: AsyncSession, labels: Collection[str]) -> dict[str, list
     for row in rows:
         latest.setdefault((row.client_info or {}).get("session") or row.label, {})[row.principal] = row
     return {label: [found[name] for name in sorted(found)] for label, found in latest.items()}
+
+
+def _poll(insts: list[Instance], room: str) -> timedelta:
+    """The longest poll interval that the session declared under any of its accounts."""
+    return timedelta(seconds=max(
+        (pm_presence.declared_poll(inst.client_info or {}, inst.epoch, room) for inst in insts), default=0))
+
+
+async def ack_window(db: AsyncSession, room: str, label: str | None, base: timedelta) -> timedelta:
+    """How long to wait for pickup: base for a constant listener, plus one declared poll interval."""
+    if not label:
+        return base
+    return base + _poll((await _bindings(db, [label])).get(label, []), room)
 
 
 def _binding(insts: list[Instance]) -> list:
@@ -120,7 +135,8 @@ async def assess(db: AsyncSession, task: Task, details: Row, missed: Mapping[str
     """Count each missed deadline once. Return the sessions that must not be asked yet.
 
     A third miss excludes the session until it registers again or claims any task. Until then it is
-    asked once per RETRY, because it may be the only suitable one. An owner's manual choice has no
+    asked once per RETRY, because it may be the only suitable one. No pause is shorter than the poll
+    interval that the session declared. An owner's manual choice has no
     alternative recipient, so it is only slowed down.
 
     DOT keeps one count, but a pause does not hold back its other account that was not asked yet.
@@ -148,6 +164,8 @@ async def assess(db: AsyncSession, task: Task, details: Row, missed: Mapping[str
         out = (record["count"] >= LIMIT and not renewed and not manual
                and not await _claimed_since(db, task.room, label, insts, since))
         pause = RETRY if out else PAUSES[0] if renewed else PAUSES[min(record["count"], LIMIT) - 1]
+        # Proportional to the declared cycle: the next request lands after the next poll, never hours later.
+        pause = max(pause, _poll(insts, task.room))
         if now < since + pause and (asked := _asked(label, record, insts, task.room, now, dots)):
             avoid = asked
             continue
@@ -168,8 +186,8 @@ def unavailable(backoff: _Backoff, busy: Collection[str]) -> list[str]:
 
 def reason(names: Collection[str]) -> str:
     return (f"Три запроса подряд остались без ответа: {', '.join(names)}. Следующий запрос им не раньше чем "
-            f"через {RETRY // timedelta(hours=1)} ч, если они на связи. Новая регистрация или взятая задача снимает "
-            "паузу раньше. Нужен другой исполнитель на связи.")
+            f"через {RETRY // timedelta(minutes=1)} мин, если они на связи. Новая регистрация или взятая задача "
+            "снимает паузу раньше. Нужен другой исполнитель на связи.")
 
 
 async def settle(db: AsyncSession, task: Task, body: Row, exhausted: list[str]) -> Row:

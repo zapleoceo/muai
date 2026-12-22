@@ -81,7 +81,7 @@ async def test_direct_dispatch_rechecks_guards(sqlite_db, mode):
             assert ticket.body == body
 
 
-@pytest.mark.parametrize(("misses", "pause"), [(1, timedelta(minutes=15)), (3, timedelta(hours=2))])
+@pytest.mark.parametrize(("misses", "pause"), [(1, timedelta(minutes=15)), (3, pickup_backoff.RETRY)])
 async def test_exhausted_card_is_reviewed_less_often(sqlite_db, misses, pause):
     await configure()
     name = "Silent"
