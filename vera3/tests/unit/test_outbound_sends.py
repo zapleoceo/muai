@@ -9,11 +9,12 @@ from types import SimpleNamespace
 import pytest
 from dashboard.console import activity_repo
 from dashboard.console import office_pm as pm
+from dashboard.console import studio_tasks
+from dashboard.console.department import adapters
 from office_pm_helpers import subscription
 from sqlalchemy import select, update
 from test_inbox_dispatch import add
 from test_inbox_routing import here
-from test_office_pm import submit as submit_from_console
 from vera_mcp import room_outgoing_tool
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
@@ -21,7 +22,7 @@ from vera_shared.db.models_voice import VoiceCommandRow
 from vera_shared.office import outbound, task_intake
 from vera_shared.office.acl import OfficePrincipal
 from vera_shared.office.outbound import DOT, DUET, Actor, Message, SendRefused
-from vera_shared.office.owner_task import console_origin
+from vera_shared.office.owner_task import console_origin, owner_acts
 from vera_shared.pult_bridge import VIA_MCP
 from vera_shared.room import tasks
 from vera_shared.room.task_errors import TaskNotFound
@@ -56,9 +57,11 @@ def through_pult_mcp():
 
 
 async def card(key="c1", origin=None, principal=("office_dashboard", "Vera"), recipient=None):
+    with owner_acts():
+        origin = origin or console_origin()
     made = await task_intake.submit(
         OfficePrincipal(*principal), key=key, title="Встреча", body=BODY,
-        origin=origin or console_origin(), result_recipient=recipient or {"channel": "console"})
+        origin=origin, result_recipient=recipient or {"channel": "console"})
     return made["task_id"]
 
 
@@ -121,12 +124,24 @@ async def test_an_unsure_voice_counts_after_the_owner_himself_confirms_it():
 async def test_a_console_card_prepared_by_the_pm(sqlite_db, monkeypatch):
     subscription(monkeypatch)
     await add(sqlite_db, here("Acer_Panel"))
-    key = (await submit_from_console())["task_id"]
+    key = (await studio_tasks.create_owner_task(studio_tasks.NewTask(
+        title="Исправить пульт", goal="Проверить на телефоне", project="Vera",
+        client_id="a" * 32)))["task_id"]
     assert await pm.tick()
     assert "Исправить пульт" in await outbound.words_of(ROOM, key)
     item = await pm.st.require(pm.KIND, key)
     await pm.st.put(pm.KIND, key, {**item, "by_owner": False})
     assert await outbound.words_of(ROOM, key) is None
+
+
+async def test_a_department_agent_does_not_speak_for_the_owner(sqlite_db, monkeypatch):
+    subscription(monkeypatch)
+    await add(sqlite_db, here("Acer_Panel"))
+    key = (await adapters.create_task(request_id="r1", title="Исправить пульт", project="Vera",
+                                      goal="Проверить на телефоне"))["task_id"]
+    assert await pm.tick()
+    assert await outbound.words_of(ROOM, key) is None
+    assert "from_id" not in console_origin()
 
 
 async def test_one_check_by_the_other_coordinator_allows_one_send():

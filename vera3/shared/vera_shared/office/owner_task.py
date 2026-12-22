@@ -5,6 +5,10 @@
 """
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,9 +34,22 @@ OWNER = "owner"
 MAX_WORDS = 4000
 
 
+_owner_acts: ContextVar[bool] = ContextVar("owner_acts", default=False)
+
+
+@contextmanager
+def owner_acts() -> Iterator[None]:
+    """Действие из формы пульта. Ставит только её маршрут: агенты отдела зовут те же функции."""
+    marker = _owner_acts.set(True)
+    try:
+        yield
+    finally:
+        _owner_acts.reset(marker)
+
+
 def by_owner() -> bool:
-    """Пульт открыт самим владельцем, а не агентом через `pult_call`."""
-    return not VIA_MCP.get()
+    """Форму пульта отправил сам владелец, а не агент через `pult_call`."""
+    return _owner_acts.get() and not VIA_MCP.get()
 
 
 def console_origin() -> dict[str, str]:

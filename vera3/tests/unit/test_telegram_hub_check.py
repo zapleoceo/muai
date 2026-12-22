@@ -13,7 +13,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow
 from vera_shared.office import outbound, task_intake
 from vera_shared.office.acl import OfficePrincipal
-from vera_shared.office.owner_task import console_origin
+from vera_shared.office.owner_task import console_origin, owner_acts
 from vera_shared.room import tasks
 
 pytestmark = pytest.mark.asyncio
@@ -21,9 +21,11 @@ OTHER = "claude-duet"
 
 
 async def owner_card():
+    with owner_acts():
+        origin = console_origin()
     made = await task_intake.submit(
         OfficePrincipal("office_dashboard", "Vera"), key="c1", title="Встреча", body="Напиши в чат",
-        origin=console_origin(), result_recipient={"channel": "console"})
+        origin=origin, result_recipient={"channel": "console"})
     return made["task_id"]
 
 
