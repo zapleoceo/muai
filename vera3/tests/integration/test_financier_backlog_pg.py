@@ -17,7 +17,8 @@ REFS = {"mono:mine"}
 TABLES = """
 CREATE TABLE fin_accounts (id bigint PRIMARY KEY, provider_ref text);
 CREATE TABLE fin_transactions (id bigint PRIMARY KEY, account_id bigint, op_type varchar(32), at timestamptz, day date,
-  amount numeric(38, 8), currency varchar(16), counterparty_raw text, description text, updated_at timestamp);
+  amount numeric(38, 8), currency varchar(16), counterparty_raw text, description text, updated_at timestamp,
+  status text, explained_by text);
 CREATE TABLE events (id bigint PRIMARY KEY, triage_status text, source text, account text, metadata jsonb);
 CREATE TABLE event_money (id bigint PRIMARY KEY, event_id bigint, amount numeric(20, 2), currency varchar(8),
   created_at timestamp);
@@ -58,13 +59,17 @@ async def test_queue_selection_on_postgres(db, monkeypatch):  # noqa: F811
             "INSERT INTO fin_explain_rules VALUES (1, 'МАГАЗИН', false, '2026-12-19');"
             "UPDATE fin_transactions SET updated_at = '2026-12-21' WHERE id = 6")
         assert await due() == [2, 3, 4, 5, 6]
+        assert await due(limit=2, skip={2, 3}) == [4, 5]
         assert await backlog_queue.progress(REFS, "aaaaaaaa", NOW) == {
-            "total": 8, "done": 2, "left": 6,
+            "total": 8, "done": 0, "unknown": 2, "left": 6,
             "reasons": {"changed": 1, "document": 1, "explained": 1, "receipt": 1, "retry_later": 1, "rules": 1}}
         await conn.execute("UPDATE fin_explain_rules SET created_at = '2026-12-21'")
         assert (await backlog_queue.progress(REFS, "aaaaaaaa", NOW))["reasons"]["owner_rule"] == 2
         assert 8 in await backlog_queue.due(REFS, "aaaaaaaa", NOW + timedelta(days=2), fresh=fresh)
         found = await backlog_queue.similar(REFS, {"amount": "-1", "currency": "UAH", "counterparty_raw": "магазин "})
         assert found["count"] == 2 and found["tx_ids"] == [1, 2] and found["amount_max"] == 2
+        await conn.execute("UPDATE fin_transactions SET status = 'explained', explained_by = 'owner' WHERE id = 7")
+        after = await backlog_queue.progress(REFS, "aaaaaaaa", NOW)
+        assert (after["done"], after["unknown"]) == (1, 1)
     finally:
         await engine.dispose()

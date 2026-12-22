@@ -75,6 +75,21 @@ async def ask_owner(tx_id: int, payload: dict[str, Any]) -> bool | Unavailable:
         return bool(result.rowcount)
 
 
+async def widen_group(similar: dict[str, Any]) -> None:
+    """Новая операция группы входит в уже открытый вопрос или объяснение: решение владельца относится и к ней."""
+    if not await has_table("financier_suggestions"):
+        return
+    t = suggestions_table.c
+    async with get_session() as s:
+        open_rows = (await s.execute(select(t.id, t.payload).where(
+            t.status == "open", t.kind.in_(("question", "explanation")), t.tx_id.in_(similar["tx_ids"])))).all()
+        for ident, payload in open_rows:
+            if "similar" in payload:
+                await s.execute(update(suggestions_table).where(t.id == ident, t.status == "open").values(
+                    payload={**payload, "similar": json.loads(json.dumps(similar, default=str))}))
+        await s.commit()
+
+
 async def remember_receipts(tx_id: int, event_ids: set[int], print_: str) -> None:
     if not event_ids or not await has_table("financier_seen"):
         return

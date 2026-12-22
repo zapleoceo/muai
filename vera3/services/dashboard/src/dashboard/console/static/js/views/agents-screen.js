@@ -123,7 +123,8 @@ const counts = (names, values) => Object.entries(values || {}).map(([k, n]) => `
 
 function backlogFacts(b) {
   if (!b?.at) return [];
-  return [["Разобрано операций", `${b.done} из ${b.total}`],
+  return [["Объяснено операций", `${b.done} из ${b.total}`],
+    ["Проверено, объяснения нет", String(b.unknown ?? 0)],
     ["Осталось", b.left ? `${b.left} · ${counts(BACKLOG_WHY, b.reasons)}` : "0"],
     ["Последний проход очереди", `${when(b.at)} · ${counts(BACKLOG_RESULT, b.result) || "нечего разбирать"}`],
     ...(b.events?.total ? [["Финансовые события", `решено ${b.events.done} из ${b.events.total} · ждут вашего ответа ${b.events.waiting_owner} · осталось ${b.events.left}`]] : []),

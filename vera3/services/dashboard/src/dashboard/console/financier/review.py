@@ -186,6 +186,8 @@ async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | None = None,
                     await _judge(tx, ctx, ask, found, similar)
             else:
                 await _judge(tx, ctx, ask, found, similar)
+        if decision == KNOWN and similar:
+            await suggestions.widen_group(similar)
         if decision in (MODEL, KNOWN):
             mark = f"m{rules_version(found.policy)}"
     print_ = f"{mark}:{found.print}"

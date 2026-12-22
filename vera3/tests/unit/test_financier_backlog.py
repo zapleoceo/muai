@@ -29,7 +29,9 @@ COLUMNS = ("ALTER TABLE fin_transactions ADD COLUMN updated_at TIMESTAMP",
            "ALTER TABLE fin_explanations ADD COLUMN explained_at TIMESTAMP",
            "ALTER TABLE fin_explain_rules ADD COLUMN archived BOOLEAN DEFAULT 0",
            "ALTER TABLE fin_explain_rules ADD COLUMN created_at TIMESTAMP",
-           "ALTER TABLE fin_explain_rules ADD COLUMN pattern TEXT")
+           "ALTER TABLE fin_explain_rules ADD COLUMN pattern TEXT",
+           "ALTER TABLE fin_transactions ADD COLUMN status TEXT",
+           "ALTER TABLE fin_transactions ADD COLUMN explained_by TEXT")
 
 
 class Clock:
@@ -83,12 +85,14 @@ async def test_old_operations_reach_review_and_repeat_changes_nothing(queue):
         await _add(queue, ident, name=None, amount=f"-{ident}")
     ask, calls = _model(DONE)
     first = await backlog.backlog_pass(CTX, ask)
-    assert (first["total"], first["done"], first["left"]) == (3, 3, 0)
+    assert (first["total"], first["done"], first["unknown"], first["left"]) == (3, 0, 3, 0)
     assert first["result"] == {"no_data": 3} and not calls  # модели не из чего решать — она не зовётся
     assert first["rules_version"] and first["cursor"] == 3
     again = await backlog.backlog_pass(CTX, ask)
     assert again["result"] == {} and await suggestions.count() == 0
-    assert (await card.financier_card(NOW)).backlog["done"] == 3
+    assert (await card.financier_card(NOW)).backlog["unknown"] == 3
+    await sql(queue, "UPDATE fin_transactions SET status='explained', explained_by='owner' WHERE id = 2")
+    assert (await backlog.backlog_pass(CTX, ask))["done"] == 1
 
 
 async def test_missing_receipt_source_keeps_operations_waiting(queue, monkeypatch):
@@ -97,7 +101,7 @@ async def test_missing_receipt_source_keeps_operations_waiting(queue, monkeypatc
     await _add(queue, 2)
     ask, calls = _model(DONE)
     state = await backlog.backlog_pass(CTX, ask)
-    assert state["result"] == {"wait": 2} and (state["done"], state["left"]) == (0, 2) and not calls
+    assert state["result"] == {"wait": 2} and (state["unknown"], state["left"]) == (0, 2) and not calls
     monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["telegram","me"]]')
     assert (await backlog.backlog_pass(CTX, ask))["result"] == {"no_data": 1, "reviewed": 1}
 
@@ -116,6 +120,27 @@ async def test_group_takes_one_model_call_and_one_question(queue):
     assert asked["payload"]["similar"]["tx_ids"] == [1, 2, 3, 4]
     await _add(queue, 6)  # новая операция того же контрагента: ответ уже спрошен
     assert (await backlog.backlog_pass(CTX, ask))["result"] == {"known_group": 1} and len(calls) == 3
+    asked, = await suggestions.open_list()
+    assert asked["payload"]["similar"]["tx_ids"] == [1, 2, 3, 4, 6]  # и вошла в открытый вопрос
+
+
+async def test_group_ignores_case_and_spaces_of_any_alphabet(queue):
+    for ident, name in enumerate(("Кафе  Ёлка", "кафе ёлка ", "КАФЕ\tЁЛКА", "Кафе Елка"), start=1):
+        await _add(queue, ident, name=name)
+    ask, calls = _model(json.dumps({"tool": "owner.ask", "args": {"question": "Что это?"}}), DONE, DONE)
+    state = await backlog.backlog_pass(CTX, ask)
+    assert state["result"] == {"known_group": 2, "reviewed": 2} and len(calls) == 3
+    asked, = await suggestions.open_list()
+    assert asked["payload"]["similar"]["tx_ids"] == [1, 2, 3]
+
+
+async def test_operations_waiting_elsewhere_do_not_block_the_page(queue, monkeypatch):
+    for ident in range(1, 56):
+        await _add(queue, ident, name=None)
+    busy = list(range(1, 51))  # вся первая пачка ждёт ответа модели в дневном проходе
+    monkeypatch.setattr(resume, "pending_transactions", AsyncMock(side_effect=lambda flow=None: [] if flow else busy))
+    state = await backlog.backlog_pass(CTX, _model(DONE)[0])
+    assert state["result"] == {"no_data": 5} and state["cursor"] == 55 and state["left"] == 50
 
 
 async def test_batch_continues_after_restart_and_new_rows_do_not_shift_it(queue, monkeypatch):
@@ -147,7 +172,7 @@ async def test_model_failure_keeps_record_and_retries_after_rest(queue, clock):
     clock.now = NOW + timedelta(hours=25)
     for _ in range(2):
         state = await backlog.backlog_pass(CTX, ask)
-    assert state["left"] == 0 and state["done"] == 2
+    assert state["left"] == 0 and state["unknown"] == 2
 
 
 @pytest.mark.parametrize("change,reason", [

@@ -17,7 +17,8 @@ from dashboard.console.financier import (
     resume,
     suggestions,
 )
-from dashboard.console.financier.gate import NO_DATA, Gate, group_of, rules_version
+from dashboard.console.financier.backlog_queue import group_of
+from dashboard.console.financier.gate import NO_DATA, Gate, rules_version
 from dashboard.console.financier.review import assess, review_tx, tx_print
 from dashboard.console.financier.tools import Ctx
 
@@ -62,15 +63,14 @@ async def backlog_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]
     waiting = await resume.pending_transactions(resume.BACKLOG)
     elsewhere = set(await resume.pending_transactions())
     queue = await backlog_queue.due(ctx.refs, version, now, fresh=(now - FRESH).replace(tzinfo=UTC), after=cursor,
-                                    limit=BATCH)
+                                    limit=BATCH, skip=elsewhere.union(waiting))
     result: Counter[str] = Counter()
-    for tx_id in [*waiting, *(i for i in queue if i not in waiting and i not in elsewhere)]:
-        tx = await _one(ctx, tx_id)
-        if tx is None:
-            continue
-        result[await _step(tx, ctx, ask, gate)] += 1
+    for tx_id in [*waiting, *queue]:
         if tx_id in queue:
             cursor = tx_id
+        tx = await _one(ctx, tx_id)
+        if tx is not None:
+            result[await _step(tx, ctx, ask, gate)] += 1
     body = {"at": now.isoformat(), "cursor": cursor, "rules_version": version, "result": dict(sorted(result.items())),
             **await backlog_queue.progress(ctx.refs, version, utc_naive_now()), "events": await event_queue.progress()}
     await backlog_queue.save_state(body)

@@ -18,15 +18,6 @@ def rules_version(policy: Policy) -> str:
     return suggestions.fingerprint(policy.receipt)[:8]
 
 
-def group_of(tx: dict[str, Any]) -> str | None:
-    """Похожие — тот же контрагент, валюта и направление. Без контрагента группы нет."""
-    name = " ".join((tx.get("counterparty_raw") or "").split()).casefold()
-    if not name:
-        return None
-    side = "in" if float(tx["amount"]) > 0 else "out"
-    return f"group:{suggestions.fingerprint(name, side, (tx.get('currency') or '').upper())}"
-
-
 def exhausted(memory: dict[str, Any] | None) -> bool:
     """Предел попыток исчерпан, пауза ещё не прошла. Запись остаётся в очереди."""
     return (memory is not None and memory["outcome"] == "error" and memory["attempts"] >= suggestions.MAX_ATTEMPTS
@@ -41,7 +32,7 @@ class Gate:
 
     async def decide(self, tx: dict[str, Any], refs: set[str], found: Any) -> tuple[str, dict[str, Any] | None]:
         # Своё основание у операции (платёж плана, чек, кандидат) — разбирается отдельно, не как часть группы.
-        self.group = None if found.evidence else group_of(tx)
+        self.group = None if found.evidence else backlog_queue.group_of(tx)
         if not found.evidence and not found.searched:
             return WAIT, None  # источник чеков недоступен: «нет данных» ещё не установлено
         if self.group is None and not found.evidence:
@@ -49,7 +40,7 @@ class Gate:
         if self.group:
             memory = await suggestions.seen(self.group)
             if memory and memory["outcome"] == "done" and memory["fingerprint"] == rules_version(found.policy):
-                return KNOWN, None
+                return KNOWN, await backlog_queue.similar(refs, tx)
             if self.group in self.busy or exhausted(memory):
                 return WAIT, None
         if self.left <= 0:
