@@ -44,6 +44,11 @@ def of_owner() -> ColumnElement[bool]:
     return func.coalesce(EventRow.account, "").in_(OWNER_ACCOUNTS)
 
 
+def is_owner_fact(row: EventRow, sources: Sequence[str]) -> bool:
+    """То же условие для строки под блокировкой: её могли переклассифицировать после чтения."""
+    return row.source in sources and (row.account or "") in OWNER_ACCOUNTS
+
+
 async def lock_facts(s: AsyncSession) -> None:
     """Записи фактов идут по очереди до конца транзакции: сверка точного
     повтора и вставка неделимы, два одинаковых факта одновременно не появятся."""

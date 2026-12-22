@@ -69,4 +69,6 @@ def _words(text: str) -> list[str]:
 
 async def is_same(text: str, neighbour: Neighbour) -> bool:
     # Близкий вектор не доказывает тождество: «телефон Анны» и «телефон Ольги» почти совпадают.
-    return _words(neighbour.text) == _words(text) or await judge.same_fact(text, neighbour.text) is True
+    if _words(neighbour.text) == _words(text):
+        return True
+    return judge.models_enabled() and await judge.same_fact(text, neighbour.text) is True

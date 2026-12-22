@@ -28,7 +28,7 @@ def _near(similarity, text="старый факт"):
     return Neighbour(5, similarity, text)
 
 
-def _flow(*, exact=None, neighbour=None, verdict=None, unchanged=True):
+def _flow(*, exact=None, neighbour=None, verdict=None, models=True, unchanged=True):
     """Подменяет SQL и модель; возвращает моки записи для проверки решения."""
     insert = AsyncMock(return_value=rem.RememberOutcome(10, False))
     update = AsyncMock(return_value=rem.RememberOutcome(5, True, "updated", 5, 0.95))
@@ -41,6 +41,7 @@ def _flow(*, exact=None, neighbour=None, verdict=None, unchanged=True):
         patch.object(rem, "lock_facts", AsyncMock()),
         patch.object(rem, "find_neighbour", embed_search),
         patch.object(rem, "_unchanged", AsyncMock(return_value=unchanged)),
+        patch.object(judge, "models_enabled", lambda: models),
         patch.object(judge, "same_fact", same),
         patch.object(rem, "_insert", insert),
         patch.object(rem, "_update", update),
@@ -158,6 +159,14 @@ async def test_trusted_repeat_of_hidden_own_fact_unhides_it():
 
 
 @pytest.mark.asyncio
+async def test_model_is_not_called_while_memory_models_are_off():
+    _outcome, m = await _run(neighbour=_near(0.9), verdict=True, models=False)
+    m["judge"].assert_not_awaited()
+    m["update"].assert_not_awaited()
+    m["insert"].assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_candidate_changed_while_the_model_was_thinking_is_not_overwritten():
     _outcome, m = await _run(neighbour=_near(0.9), verdict=True, unchanged=False)
     m["update"].assert_not_awaited()
@@ -197,11 +206,24 @@ def test_memory_queue_defaults_from_settings(monkeypatch):
 # ─── find ──────────────────────────────────────────────────────────────────
 
 
+@pytest.fixture
+def memory_models_on(monkeypatch):
+    monkeypatch.setenv("MEMORY_MODELS", "on")
+
+
+@pytest.mark.parametrize("mode", ["auto", "answer"])
+def test_find_never_calls_the_model_while_memory_models_are_off(monkeypatch, mode):
+    monkeypatch.delenv("MEMORY_MODELS", raising=False)
+    assert mf.resolve_mode("почему отменили встречу", mode) == "search"
+
+
+@pytest.mark.usefixtures("memory_models_on")
 @pytest.mark.parametrize("query", ["телефон Анны", "договор аренды виллы", "Bali visa", "какой пароль wifi"])
 def test_simple_lookups_skip_the_model(query):
     assert mf.resolve_mode(query) == "search"
 
 
+@pytest.mark.usefixtures("memory_models_on")
 @pytest.mark.parametrize("query", [
     "почему отменили встречу с Игорем", "как мы решили вопрос с арендой",
     "сколько мы заплатили за визу", "сравни предложения двух подрядчиков",
@@ -210,11 +232,13 @@ def test_complex_questions_go_to_the_model(query):
     assert mf.resolve_mode(query) == "answer"
 
 
+@pytest.mark.usefixtures("memory_models_on")
 def test_explicit_mode_wins():
     assert mf.resolve_mode("почему", "search") == "search"
     assert mf.resolve_mode("телефон", "answer") == "answer"
 
 
+@pytest.mark.usefixtures("memory_models_on")
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("query", "agent", "retrieve"), [
     ("телефон Анны", False, True), ("почему отменили встречу", True, False)])

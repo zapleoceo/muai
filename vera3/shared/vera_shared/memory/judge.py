@@ -21,6 +21,11 @@ DEFAULT_QUEUE = "agent.memory"
 PROMPT = TEMPLATES[AGENT]
 
 
+def models_enabled() -> bool:
+    """Модели памяти (сверка фактов и ответ «найди») работают только при `MEMORY_MODELS=on`."""
+    return os.environ.get("MEMORY_MODELS", "off").strip().lower() == "on"
+
+
 def memory_queue() -> str:
     """Имя очереди Брокера для моделей памяти — из настроек сервиса."""
     return os.environ.get("MEMORY_AGENT_QUEUE", "").strip() or DEFAULT_QUEUE

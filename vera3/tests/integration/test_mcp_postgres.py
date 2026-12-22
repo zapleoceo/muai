@@ -372,6 +372,7 @@ async def test_remember_fact_inserts_dedups_exactly_and_semantically(pg_db, monk
 
     monkeypatch.setattr(neighbour, "embed", fake_embed)
     monkeypatch.setattr(judge, "same_fact", same)
+    monkeypatch.setenv("MEMORY_MODELS", "on")
     first = await rem.remember_fact("Дима выбрал вариант A", "decision", "ctx", ["t"])
     assert first.deduped is False and first.event_id
 
@@ -405,6 +406,7 @@ async def test_remember_dedups_against_old_and_agent_facts(pg_db, monkeypatch):
 
     monkeypatch.setattr(neighbour, "embed", fake_embed)
     monkeypatch.setattr(judge, "same_fact", same)
+    monkeypatch.setenv("MEMORY_MODELS", "on")
     old = await rem.remember_fact("Виза Димы до марта")
     async with get_session() as s:
         await s.execute(text(
@@ -431,6 +433,7 @@ async def test_mcp_remember_update_is_undone_to_the_previous_text(pg_db, monkeyp
 
     monkeypatch.setattr(neighbour, "embed", fake_embed)
     monkeypatch.setattr(judge, "same_fact", same)
+    monkeypatch.setenv("MEMORY_MODELS", "on")
     first = await write_tools.remember("Офис на Бали в Чангу", _Ctx())
     moved = await write_tools.remember("Офис на Бали переехал в Убуд", _Ctx())
     assert moved["dedup_reason"] == "updated" and moved["event_id"] == first["event_id"]
@@ -455,6 +458,7 @@ def every_fact_is_same(monkeypatch):
 
     monkeypatch.setattr(neighbour, "embed", fake_embed)
     monkeypatch.setattr(judge, "same_fact", same)
+    monkeypatch.setenv("MEMORY_MODELS", "on")
     return rem
 
 
@@ -558,7 +562,8 @@ async def test_parallel_same_fact_is_written_and_journaled_once(pg_db, monkeypat
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("change", ["content_text = 'правка владельца'",
-                                    "triage_status = 'hidden'"])
+                                    "triage_status = 'hidden'", "account = 'someone'",
+                                    "source = 'notes'"])
 async def test_owner_change_during_the_model_check_is_kept(pg_db, every_fact_is_same,
                                                            monkeypatch, change):
     from vera_shared.memory import judge
@@ -577,7 +582,8 @@ async def test_owner_change_during_the_model_check_is_kept(pg_db, every_fact_is_
     new = await rem.remember_fact("Офис в Убуде")
     assert new.event_id != first.event_id and not new.deduped
     kept = "правка владельца" if "content_text" in change else "Офис в Чангу"
-    assert await _texts(pg_db, "claude") == [kept, "Офис в Убуде"]
+    texts = await _texts(pg_db, "notes") + await _texts(pg_db, "claude")
+    assert texts == [kept, "Офис в Убуде"]
 
 
 @pytest.mark.asyncio
@@ -652,3 +658,23 @@ async def test_confirmed_facts_of_the_owner_are_compared(pg_db, every_fact_is_sa
     assert (await rem.remember_fact("Офис в Чангу")).dedup_reason == "exact"
     moved = await rem.remember_fact("Офис в Убуде")
     assert (moved.event_id, moved.dedup_reason) == (old.event_id, "updated")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["account = 'someone'", "content_text = 'другое'"])
+async def test_row_changed_before_the_lock_is_not_revived(pg_db, change):
+    from vera_shared.memory import remember as rem
+
+    fact = "Офис в Чангу"
+    async with pg_db() as s:
+        event_id = (await s.execute(text(
+            "INSERT INTO events (source, source_event_id, content_text, category, entity_hints, "
+            "occurred_at, triage_status) VALUES ('claude', 'k', :t, 'fact', '[]', now(), 'hidden') "
+            "RETURNING id"), {"t": fact})).scalar_one()
+        await s.execute(text(f"UPDATE events SET {change} WHERE id = :i"), {"i": event_id})
+        await s.commit()
+    async with pg_db() as s:
+        assert await rem._revive(s, event_id, fact, None) is None
+        status = await s.execute(text("SELECT triage_status FROM events WHERE id = :i"),
+                                 {"i": event_id})
+        assert status.scalar_one() == "hidden"

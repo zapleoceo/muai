@@ -45,6 +45,7 @@ from vera_shared.memory.store import (
     find_exact,
     insert_fact_row,
     insert_hidden,
+    is_owner_fact,
     lock_facts,
 )
 from vera_shared.timeutil import utc_naive_now
@@ -138,9 +139,9 @@ async def _revive(s: AsyncSession, event_id: int, text: str,
                   on_written: WrittenHook | None) -> RememberOutcome | None:
     """Повторный remember текста, который скрыли (в т.ч. откатом remember):
     без этого он молча ничего не делал бы. Возврат из скрытия — тоже в журнал.
-    None — пока ждали строку, её текст поправили: это уже не повтор."""
+    None — пока ждали строку, её поправили или передали: это уже не повтор."""
     row = await event_edit.load_row(s, event_id)
-    if row.content_text != text:
+    if row.content_text != text or not is_owner_fact(row, (CLAUDE_SOURCE,)):
         return None
     if row.triage_status != HIDDEN_STATUS:
         return RememberOutcome(event_id, True, "exact")
@@ -159,7 +160,8 @@ async def _unchanged(s: AsyncSession, neighbour: Neighbour) -> bool:
         row = await event_edit.load_row(s, neighbour.event_id)
     except event_edit.EventNotFound:
         return False
-    return row.content_text == neighbour.text and row.triage_status not in SKIPPED_STATUSES
+    return (row.content_text == neighbour.text and row.triage_status not in SKIPPED_STATUSES
+            and is_owner_fact(row, MEMORY_SOURCES))
 
 
 async def _update(s: AsyncSession, neighbour: Neighbour, text: str, meta: dict[str, Any],
