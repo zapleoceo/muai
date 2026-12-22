@@ -128,6 +128,16 @@ def _review_due(row: Task, label: Attention, prior: dict[str, Any], now: datetim
     return due if due <= now else None
 
 
+def _expired_block(row: Task, label: Attention, prior: dict[str, Any], now: datetime) -> bool:
+    # A blocked row can retain its previous holder after the lease expires.
+    # This authorizes a review only. The lease, holder and fencing token stay intact.
+    return bool(row.status == "blocked" and label.state == "blocked"
+                and row.waiting_until and row.waiting_until <= now
+                and not row.waiting_decision_owner and not row.pending_handoff_to
+                and not prior.get("stage_at")
+                and (not row.lease_holder or row.lease_until and row.lease_until <= now))
+
+
 def _due(row: Task, label: Attention, prior: dict[str, Any], now: datetime) -> datetime | None:
     if row.status in _TERMINAL or row.recovery_hold or label.owner_paused:
         return None
@@ -135,9 +145,7 @@ def _due(row: Task, label: Attention, prior: dict[str, Any], now: datetime) -> d
         return _review_due(row, label, prior, now)
     if row.waiting_until and row.waiting_until > now and label.state != "answered":
         return None
-    if (label.state == "blocked" and row.waiting_until and row.waiting_until <= now
-            and not row.waiting_decision_owner and not row.lease_holder
-            and not row.pending_handoff_to and not prior.get("stage_at")
+    if (_expired_block(row, label, prior, now)
             and prior.get("action") == "pm_followup" and prior.get("state") == "blocked"
             and not prior.get("block_review")):
         # A long reminder backoff must not postpone the first real review of an expired wait.
@@ -279,9 +287,7 @@ async def _signal(room: str, key: str, now: datetime) -> bool:
             return True
         checked_wait = row.waiting_until if row.waiting_until and row.waiting_until <= now else None
         recovered = None if external else await recover(db, row, label, now)
-        review = bool(checked_wait and row.status == "blocked" and label.state == "blocked"
-                      and not row.waiting_decision_owner and not row.lease_holder
-                      and not row.pending_handoff_to and not prior.get("stage_at"))
+        review = _expired_block(row, label, prior, now)
         if review:
             due = now + timedelta(minutes=15)
         if not row.responsible and not external and not recovered and label.state != "answered":
