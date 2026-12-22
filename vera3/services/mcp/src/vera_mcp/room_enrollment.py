@@ -19,6 +19,10 @@ Model = Annotated[
     Field(min_length=2, max_length=100, pattern=r"^[A-Za-z0-9][A-Za-z0-9 ./_:+-]*$"),
 ]
 Handle = Annotated[str, Field(min_length=1, max_length=200)]
+RULES_HINT = (
+    "Прочти памятку через room_inbox(include_rules=true) и подтверди room_rules_ack. "
+    "Работу это не останавливает."
+)
 
 
 def _strict(actor: str) -> bool:
@@ -125,24 +129,22 @@ async def registration_gate(actor: str, instance: str | None) -> dict[str, Any]:
     }
 
 
-async def onboarding(actor: str, instance: str | None, *, taking_work: bool = False) -> dict[str, Any]:
-    """Hint for room_inbox: missing registration or an outdated rules ack."""
+async def onboarding(actor: str, instance: str | None) -> dict[str, Any]:
+    """Refusal for a session without registration, a plain hint for an outdated rules ack."""
     registered, info = await _registered(actor, instance)
+    if not registered:
+        return {
+            "rules_outdated": True,
+            "rules": office_rules.snapshot(),
+            "required": "room_executor_register",
+        }
     if (
-        registered
-        and info.get("rules_version") == office_rules.VERSION
+        info.get("rules_version") == office_rules.VERSION
         and info.get("rules_digest") == office_rules.DIGEST
         and info.get("rules_epoch") == info["epoch"]
     ):
-        if taking_work and not reported(info):
-            return {"required": "room_executor_report", "next_step": "room_executor_report",
-                    "passport_request": passport_request()}
         return {}
-    return {
-        "rules_outdated": True,
-        "rules": office_rules.snapshot(),
-        "required": "room_rules_ack" if registered else "room_executor_register",
-    }
+    return {"rules_outdated": True, "rules_version": office_rules.VERSION, "rules_hint": RULES_HINT}
 
 
 def rules_reminder() -> dict[str, Any]:

@@ -195,6 +195,6 @@ async def test_live_holder_extension_during_owner_pause_keeps_fencing_and_status
     assert again["fencing_token"] == first["fencing_token"]
     assert again["status"] == first["status"] == "in_progress"
     assert again["lease_until"] >= first["lease_until"]
-    assert (await kinds())[-1] == "heartbeat"
+    assert "heartbeat" not in await kinds()
     with pytest.raises(tasks.TaskBusy):  # чужой живой держатель по-прежнему получает отказ
         await claim("codex")

@@ -55,7 +55,9 @@ inbox_items_mirror_ins|_upd|_del ON console_studio_items` и `INBOX_STORE=kv`.
 
 ## Чтение экрана: флаг `INBOX_STORE`
 
-`INBOX_STORE=kv` (по умолчанию) или `tables`. Переключает только источник
+По умолчанию источник следует за `INBOX_TRIAGE` ([server-dispatcher.md](server-dispatcher.md)):
+`one` читает `tables`, `legacy` читает `kv`. Явный `INBOX_STORE=kv` или
+`tables` важнее. Переключает только источник
 чтения в `dashboard/console/inbox/repo.py` через `console/inbox/store.py`:
 `mode()`, `receipt_join()` (решение по событию, `ReceiptJoin`),
 `job_holds_event()` (выборка для быстрого разбора), `direct_receipts()`
@@ -64,6 +66,20 @@ inbox_items_mirror_ins|_upd|_del ON console_studio_items` и `INBOX_STORE=kv`.
 одинаков (тесты `test_inbox_store.py`, `test_inbox_items_pg.py`). Порядок
 включения по T1 §10: двойная запись → сравнение сутки → `tables` → неделя →
 снятие KV отдельной карточкой.
+
+При едином разборе истина одна: `inbox_items`. `store.confirm()` проверяет, что
+решение попало в строку входящего, иначе `MirrorGap` откатывает всю
+транзакцию и задание повторяется. Документ KV остаётся копией для отката на неделю.
+
+**Сверка.** `parity.mismatches()` одним запросом сравнивает оба хранилища, `mirror.compare()`
+раз в 10 минут пишет в журнал пульта `inbox parity: N mismatches` и ключи
+нескольких документов, без содержимого. Последний итог:
+
+```sql
+SELECT body FROM console_studio_items WHERE kind='inbox' AND id='parity';
+```
+
+Ожидается 0. Если не 0, `SELECT inbox_items_resync();` приводит `inbox_items` к документам KV.
 
 ## Репозиторий `vera_shared.inbox`
 

@@ -51,6 +51,18 @@ async def test_estimate_on_claim(sqlite_db):
     assert (await log())[-1]["data"]["estimate_hours"] == 2
     again = await tasks.claim(**KEY, agent="dot", lease_seconds=600, estimate_hours=1e9)
     assert again["estimate_hours"] == 2 and again["estimate_hint"] == estimate.HINT_BAD
+    assert [e["kind"] for e in await log()] == ["created", "claimed"]
+
+
+async def test_estimate_on_a_renewing_claim_is_kept_in_the_journal(sqlite_db):
+    held = {**KEY, "agent": "dot", "lease_seconds": 600}
+    await tasks.claim(**held, estimate_hours=2)
+    assert (await tasks.claim(**held, estimate_hours=5))["estimate_hours"] == 5
+    await tasks.claim(**held)
+    events = await log()
+    assert [e["kind"] for e in events] == ["created", "claimed", "metadata_updated"]
+    assert events[-1]["data"] == {"metadata_changed": True, "estimate_hours": 5,
+                                  "previous_estimate_hours": 2}
 
 
 def card(status="in_progress", hours=1.0, **extra):

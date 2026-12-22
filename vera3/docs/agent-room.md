@@ -128,7 +128,8 @@ Console получает доступных адресатов и версию �
   показывает «без оценки».
 
 `estimate.record` пишет значение в карточку и в `data` события (`estimate_hours`,
-`previous_estimate_hours`, `estimate_reason`), это и есть история. `estimate.claim_hint`,
+`previous_estimate_hours`, `estimate_reason`), это и есть история. Оценка при
+продлении своей аренды через `room_task_claim` пишется событием `metadata_updated`. `estimate.claim_hint`,
 `estimate.progress_hint` и `estimate.hint_field` готовят подсказку.
 
 Пульт (`task_estimate`, поле `TaskCard.estimate`: `EstimateView`, `EstimatePoint`, `WaitTime`)
@@ -231,8 +232,16 @@ Console получает доступных адресатов и версию �
 Шаг 1 пишет: `created` (`open_task` или первый `claim`), `claimed` (новый захват),
 `heartbeat`, `progress`, `released` и `done` (по статусу `release`).
 
-**heartbeat ≠ progress.** `update` только с `extend_seconds` и повторный `claim`
-своей живой аренды — `heartbeat`: аренда продлена, `last_progress_at` не меняется.
+**Продление аренды ≠ progress.** `update` только с `extend_seconds` и повторный `claim`
+своей живой аренды двигают `lease_until` и отметку `room_tasks.holder_seen_at` (миграция 123).
+Строка в журнал не пишется, `last_progress_at` не меняется. Событие `heartbeat` остаётся
+только у продления, которое важно для учёта работы (`task_lease.renewal_note`): сменилась
+сессия или аккаунт держателя (`data.holder_changed`) либо это первое обращение после срока
+ожидания (`data.wait_over`). Старые строки `heartbeat` читаются по-прежнему. Когда держателя
+видели последний раз, показывают события вместе с `holder_seen_at`: так считают `last_seen`
+в Пульте, `last_attempt_at` в дисциплине и возврат карточки после ожидания в `pm_recovery`.
+Перед выкладкой кода применить
+`scripts/apply_migration.sh infra/migrations/123_room_task_holder_seen.sql`.
 `update` с `note` или `status` — `progress`: ставит `last_progress_at` и
 `last_progress_text` (заметка либо `status: …`). «Давно ли задача реально
 двигается» читается только из `last_progress_at`.
@@ -255,7 +264,8 @@ MCP-инструменты поверх журнала шага 1 (код — `v
   `{kind, ref, excerpt}`: `kind` из `REF_KINDS` (jira, url, event, chunk; voice_event, voice_command, source — срочная просьба голосом, см. voice-commands.md), `ref` 1..500,
   `excerpt` ≤ 300 символов, не более `MAX_REFS`=20; `validate_refs` отвергает всё
   остальное (`InvalidRefs`, клиенту — `invalid_refs: <правило>` без повтора переданного значения). Refs — только указатели: по ним ничего не читается из памяти и журналов.
-  Правка этих полей без `note`/`status` остаётся `heartbeat`.
+  Правка этих полей без `note`/`status` пишет `metadata_updated` с `data.metadata_changed=true`.
+  В строках до миграции 123 такая правка записана как `heartbeat` с тем же признаком.
 - `room_task_history(task_id, since_id=None, limit=100)` — события задачи по возрастанию
   id (`list_events(since_id=…)`); имя выбрано вместо `room_task_events`, чтобы не
   путаться с таблицей `room_task_events` (по аналогии с `room_history`).
@@ -685,7 +695,7 @@ lease_until=)` → список `Segment` (agent, session, kind, start, end); в
 `WORK`, `PAUSED`, `REVIEW`, `BLOCKED`, `WAITING`, `UNKNOWN`. Дорожка — агент+сессия. Берутся только
 метки событий, `lease_until` и `now`, прошлое не достраивается. Правила: `claimed`/`resumed`/
 `unblocked`/`handoff_accept`/`ack_answer` → работа; `paused`, `review`, `blocked`/`question`,
-`waiting` → свои виды; `progress`/`heartbeat` открывают работу только на пустой дорожке (или после
+`waiting` → свои виды; `progress`/`heartbeat`/`rebind` открывают работу только на пустой дорожке (или после
 срока `waiting`) и не выводят из паузы/проверки/блока; `released`/`done`/`lease_expired` закрывают
 (`lease_expired` без агента — все дорожки); `claimed` и `handoff_accept` закрывают чужие открытые
 дорожки. Открытый отрезок: аренда жива — до `now`, иначе до `lease_until`, иначе до последнего
@@ -1145,8 +1155,10 @@ VARCHAR(16)` NULL без DEFAULT (правка каталога; старые с
 3. `require_executor` охраняет публичный MCP перед чтением задач, входящих, сообщений,
    истории, публикацией и приёмом `office_accept`. Передавайте личный `instance`
    во всех этих запросах. При `ok=false` и `required=room_executor_register`
-   пройдите регистрацию. При `required=room_rules_ack` повторите шаг 2 с полученными
-   правилами. До успешного подтверждения данные задач недоступны. Создание заявки
+   пройдите регистрацию: без неё данные задач недоступны. Неподтверждённые правила
+   и незаполненный паспорт работу не останавливают. Ответ приходит полностью, рядом
+   с ним `rules_outdated=true`, `rules_version` и `rules_hint`, а `room_inbox` отдаёт
+   и сам текст в `rules`. Повторите шаг 2, когда удобно. Создание заявки
    владельца через `room_task_intake` доступно до назначения исполнителя.
    `office_hello` и `office_wait` допускают технические пробы без принятия заданий.
 4. В `room_task_progress.result` и итоговый `note` записывайте модель и расход за период

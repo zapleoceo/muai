@@ -6,7 +6,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 from vera_mcp import room_tools as r
+from vera_shared.db.engine import get_session
 from vera_shared.room import handoff, task_changes, task_progress, tasks
+from vera_shared.room.task_events import record_event
 
 pytestmark = pytest.mark.asyncio
 
@@ -26,8 +28,7 @@ async def test_tail_heartbeat_and_blocker(sqlite_db, monkeypatch) -> None:
     await tasks.update(room="main", task_id="one", agent="claude", fencing_token=1,
                        extend_seconds=300)
     empty = await r.room_task_changes(after_id=start["next_after_id"])
-    assert not empty["changes"] and empty["next_after_id"] > start["next_after_id"]
-    assert await r.room_task_changes(after_id=empty["next_after_id"]) == empty
+    assert not empty["changes"] and empty["next_after_id"] == start["next_after_id"]
     await task_progress.set_state(room="main", task_id="one", agent="claude",
                                   fencing_token=1, state="blocked", reason="Sensitive content")
     page = await r.room_task_changes(after_id=empty["next_after_id"])
@@ -71,8 +72,20 @@ async def test_metadata_without_progress_and_blocked_release(sqlite_db) -> None:
     out = await r.room_task_changes(after_id=cursor)
     assert [e["kind"] for e in out["changes"]] == ["metadata_updated", "released"]
     history = (await r.room_task_history("A", since_id=cursor))["events"]
-    assert [e["kind"] for e in history] == ["heartbeat", "heartbeat", "released"]
+    assert [e["kind"] for e in history] == ["metadata_updated", "released"]
     assert history[-1]["data"]["status"] == "blocked"
+
+
+async def test_old_heartbeat_rows_are_still_read(sqlite_db) -> None:
+    await _claim("A")
+    cursor = (await r.room_task_changes())["next_after_id"]
+    async with get_session() as s:
+        for data in (None, {"metadata_changed": True}):
+            await record_event(s, room="main", task_id="A", kind="heartbeat",
+                               agent="claude", data=data)
+    out = await r.room_task_changes(after_id=cursor)
+    assert [e["kind"] for e in out["changes"]] == ["metadata_updated"]
+    assert out["next_after_id"] == cursor + 2
 
 
 async def test_defer_until_concurrent_writer_finishes(sqlite_db, monkeypatch) -> None:

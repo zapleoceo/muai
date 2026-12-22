@@ -116,7 +116,7 @@ async def test_second_tab_of_same_token_cannot_renew_or_write(pg_db):
                      instance=tab2["instance"])
     renewed = await _claim(tab1["instance"])
     assert renewed["fencing_token"] == held["fencing_token"]
-    assert await _events(pg_db, "heartbeat") == 1
+    assert await _events(pg_db, "heartbeat") == 0
 
 
 async def test_reconnect_rebinds_lease_and_fences_the_old_connection(pg_db):

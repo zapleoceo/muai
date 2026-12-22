@@ -24,6 +24,7 @@ from vera_shared.voice_help.result_state import log_delivery_mode
 from bot_telegram import (
     dispatcher,
     duet_approval,
+    office_alarms,
     office_notice_worker,
     office_questions,
     office_waiting,
@@ -232,6 +233,7 @@ async def main():
                                            name="office-questions"))
         workers.append(asyncio.create_task(office_waiting.waiting_loop(send_to_owner),
                                            name="office-waiting-cards"))
+        workers.append(asyncio.create_task(office_alarms.alarm_loop(send_to_owner), name="office-alarms"))
     if OWNER_ID and (since := office_notice_worker.notice_cutover()) is not None:
         workers.append(asyncio.create_task(office_notice_worker.notice_loop(send_to_owner, since),
                                            name="office-closure-notices"))
