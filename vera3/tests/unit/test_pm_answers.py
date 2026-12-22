@@ -53,9 +53,9 @@ async def test_pm_returns_the_card_without_the_rights_of_the_owner(sqlite_db):
     await _answer(await _ask(), "pm")
     row, = await _all(RoomTaskRow)
     assert row.status == "open" and row.priority == 2 and not row.auto_pickup
-    back, = [e for e in await _all(RoomTaskEventRow) if (e.data or {}).get("requeue")]
+    back, = (e for e in await _all(RoomTaskEventRow) if (e.data or {}).get("requeue"))
     assert back.data["requeue"] == owner_block.PM_REQUEUE and back.text.startswith("PM ответил")
-    answered, = [e for e in await _all(RoomTaskEventRow) if e.kind == "answered"]
+    answered, = (e for e in await _all(RoomTaskEventRow) if e.kind == "answered")
     assert answered.agent == "pm" and answered.source_kind == "service"
     note = (await _all(RoomMessageRow))[-1]
     assert "не согласие владельца" in note.body and note.from_agent == "pm"
@@ -119,7 +119,7 @@ async def test_an_agent_answer_follows_the_rules_of_pm(sqlite_db):
     await _answer(qid, "claude-duet")
     row, = await _all(RoomTaskRow)
     assert row.status == "open" and row.priority == 2 and not row.auto_pickup
-    answered, = [e for e in await _all(RoomTaskEventRow) if e.kind == "answered"]
+    answered, = (e for e in await _all(RoomTaskEventRow) if e.kind == "answered")
     assert answered.agent == "claude-duet" and answered.source_kind == "agent"
     assert "не согласие владельца" in (await _all(RoomMessageRow))[-1].body
     with pytest.raises(questions.QuestionState):
