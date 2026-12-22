@@ -181,7 +181,7 @@ async def _deliver_pm(db, item, task, now, policy):
     """Recheck project access and presence under the task lock before every new delivery."""
     details = item.body
     configured = await pm_access.configured(db, task.project)
-    private = (task.project or "").casefold() in {"personal", "family"}
+    private = pm_models.private_project(task.project)
     routes = await selection.pm_routes(
         db, now, task.project, policy["title"] + " " + policy["goal"],
         access_required=policy["access_required"] or configured or private,
@@ -290,7 +290,7 @@ async def _retry_automatic(db, item, task, now, *, server_routing=False) -> bool
     role = profile or selection.direct_role(goal)
     specialist = "Acer_Inbox" if profile in {"ops", "personal", "reply", "finance"} else None
     access_required = server_routing and await pm_access.configured(db, task.project)
-    private_pool = server_routing and not access_required and task.project.casefold() in {"personal", "family"}
+    private_pool = server_routing and not access_required and pm_models.private_project(task.project)
     routes = (await selection.pm_routes(db, now, task.project, goal,
                                         access_required=True, skip_task=task.task_id,
                                         specialist=specialist, private_pool=private_pool)
@@ -335,8 +335,8 @@ async def _wait_with_server(db: AsyncSession, item: Item, task: Task, now: datet
               "Сейчас нет свободного исполнителя на связи. Диспетчер повторит подбор.")
     if task.project and await pm_access.configured(db, task.project):
         reason += " Для этого проекта нужен действующий доступ."
-    elif (task.project or "").casefold() in {"personal", "family"}:
-        reason += " Нужен Дуэт или DOT на связи либо явный допуск к проекту."
+    if pm_models.private_project(task.project):
+        reason += " Нужен Дуэт, DOT или отдельный исполнитель с допуском. Общая учётная запись dot не подходит."
     if task.responsible != SERVER_DISPATCHER or item.body.get("reason") != reason:
         task.responsible, task.updated_at = SERVER_DISPATCHER, now
         await record_event(
@@ -390,7 +390,7 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime, *,
     # Server_Dispatcher is a queue, never a recipient. A dashboard worker
     # inheriting a ticket must keep the same access checks and ACK clock.
     automatic = not policy and task.auto_pickup and not await pm_models.owner_assigned(db, task)
-    private = (task.project or "").casefold() in {"personal", "family"}
+    private = pm_models.private_project(task.project)
     grant = bool(automatic and task.project and await pm_access.configured(db, task.project))
     server_routing = automatic and (server_dispatcher or private or grant or details.get("verify_access")
                                     or task.responsible == SERVER_DISPATCHER)
@@ -406,8 +406,8 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime, *,
     addressed = bool(recipient and details.get("sent_at") and details.get("deadline"))
     if grant or details.get("verify_access"):
         addressed = addressed and grant and details.get("verify_access")
-    elif private:
-        addressed = addressed and (recipient == "claude-duet" or (recipient, task.responsible) == ("codex", "DOT"))
+    if private:
+        addressed = addressed and pm_models.private_recipient(recipient, task.responsible, configured=grant)
     if server_routing and (not task.responsible or task.responsible in DISPATCHERS
                            or (private or grant or details.get("verify_access")) and not addressed):
         if await _retry_automatic(db, item, task, now, server_routing=True):

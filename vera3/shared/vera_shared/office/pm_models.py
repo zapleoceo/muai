@@ -119,21 +119,40 @@ async def _allowed(db, task, policy, instance_id, now, *, bound):
                                        workspace_id=policy.get("workspace_id"), bound=bound)
 
 
+def private_project(project: str | None) -> bool:
+    return project_key_or_none(project) in {"personal", "family"}
+
+
+def private_recipient(principal: str, session: str | None, *, configured: bool) -> bool:
+    """A grant may authorize a dedicated principal, never the shared developer account."""
+    if not principal or principal.casefold() == "dot":
+        return False
+    if principal == "codex":
+        return session == "DOT"
+    return principal == "claude-duet" or configured
+
+
 async def eligible(db, task, now, ranked):
     if await device_route.requested_machine(db, task):
         return ()
     policy = await policy_for(db, task)
-    if not policy:
+    private = private_project(task.project)
+    if not policy and not private:
         return ranked
+    configured = private and await pm_access.configured(db, task.project)
     known = await profiles(db, now)
-    manual = policy.get("manual")
+    manual = (policy or {}).get("manual")
     result = []
     for ident in ranked:
         if ident not in known:
             continue
-        _, label, _ = known[ident]
-        if (not manual or label == manual) and await _allowed(
-                db, task, policy, ident, now, bound=True):
+        principal, label, _ = known[ident]
+        if private and not private_recipient(principal, label, configured=configured):
+            continue
+        if configured and not await pm_access.can_execute(db, task.project, ident, now, trusted=True):
+            continue
+        if (not manual or label == manual) and (not policy or await _allowed(
+                db, task, policy, ident, now, bound=True)):
             result.append(ident)
     return tuple(result)
 
@@ -142,18 +161,21 @@ async def refusal(db, task, now, agent, session, identity) -> str | None:
     # Recheck the pool at the lease boundary, whether the worker used next,
     # an explicit claim, handoff or an offer. A session name is not a grant.
     project = task.project or ""
-    private = project.casefold() in {"personal", "family"}
+    private = private_project(project)
     if task.room == office_room() and task.auto_pickup and project and (
             private or task.responsible in DISPATCHERS or task.task_id.startswith("vera-inbox-")):
-        if await pm_access.configured(db, project):
-            if not identity or not await pm_access.can_execute(
-                    db, project, identity.instance_id, now, trusted=True):
-                return "project_access_required: нужен действующий доступ к проекту."
-        elif private and agent != "claude-duet":
-            binding = await db.get(Instance, identity.instance_id) if identity and agent == "codex" else None
-            if (not binding or binding.principal != agent or binding.epoch != identity.epoch
-                    or session not in (None, "DOT") or (binding.client_info or {}).get("session") != "DOT"):
-                return "Личный контур: требуется Дуэт, DOT или явный допуск к проекту."
+        configured = await pm_access.configured(db, project)
+        if private:
+            label = session
+            if agent == "codex":
+                binding = await db.get(Instance, identity.instance_id) if identity else None
+                label = ((binding.client_info or {}).get("session") if binding and binding.principal == agent
+                         and binding.epoch == identity.epoch and session in (None, "DOT") else None)
+            if not private_recipient(agent, label, configured=configured):
+                return "Личный контур: нужен Дуэт, DOT или отдельный исполнитель с допуском."
+        if configured and (not identity or not await pm_access.can_execute(
+                db, project, identity.instance_id, now, trusted=True)):
+            return "project_access_required: нужен действующий доступ к проекту."
     if machine := await device_route.requested_machine(db, task):
         binding = await device_route.current_binding(db, task)
         if (not identity or not binding or binding["device_route"] != machine
