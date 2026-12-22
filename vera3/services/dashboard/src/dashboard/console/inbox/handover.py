@@ -6,6 +6,7 @@ from datetime import timedelta
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.inbox.alarm import raise_alarm
+from vera_shared.inbox.answer_intent import is_no_task_answer
 from vera_shared.inbox.clarification import KIND as QUESTION
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.intake_common import office_room
@@ -41,14 +42,16 @@ def is_alarm(result: Row) -> bool:
 
 async def outcome(db: AsyncSession, ticket: Row, row: Row, result: Row, route: str) -> str | None:
     """Why DOT and Duet get this input, or None when the ordinary route stays."""
-    if result.get("project") in JIRA_ONLY or route == "work" or ticket.get("revisit") or row.get("owner_answer"):
+    if (result.get("project") in JIRA_ONLY or route == "work" or ticket.get("revisit")
+            or is_no_task_answer(row.get("owner_answer"))):
         return None
     if is_alarm(result) and route != "linked":
         return ALARM
-    if route != "ask" or await db.get(Item, (QUESTION, str(row["id"]))):
+    # An open question still waits for the owner. After an answer nobody asks the owner again.
+    if route != "ask" or not row.get("owner_answer") and await db.get(Item, (QUESTION, str(row["id"]))):
         return None
     choice = row.get("_project_choice")
-    unknown = ((result.get("_dispatcher") or {}).get("by") == _NO_PROJECT
+    unknown = (row.get("_unplaced") or (result.get("_dispatcher") or {}).get("by") == _NO_PROJECT
                or bool(choice) and choice.reason == "unknown_project")
     return NO_DEPARTMENT if unknown else OWNER
 
@@ -62,6 +65,8 @@ async def open_card(db: AsyncSession, row: Row, result: Row, kind: str) -> str:
     step = f"{_STEPS[kind]} Источник: https://my.zapleo.com/#event:{ident}."
     if project and project != PRIVATE:
         step += f" Проект: {project}."
+    if row.get("owner_answer"):
+        step += " Владелец уже ответил, ответ записан во входящем."
     if brief and kind != ALARM:
         step += f" Суть: {brief}"
     card, created = await task_open.open_in_session(

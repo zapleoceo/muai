@@ -134,7 +134,7 @@ async def _second_look(ports: Ports, messages: list[dict[str, str]], left_s: flo
 async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str, live: bool = False,
                  project: str | None = None, policy: Policy | None = None,
                  owner_answer: str | None = None, renew_budget: bool = False,
-                 related_example: dict | None = None) -> Decision:
+                 related_example: dict | None = None, unplaced: bool = False) -> Decision:
     received = item.received_at or item.occurred_at or ports.clock()
     trace = Trace(received_at=received, clock=ports.clock)
     budget = Trace(received_at=ports.clock(), clock=ports.clock) if renew_budget else trace
@@ -211,6 +211,9 @@ async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str, live: bool 
                 return done("needs_owner", LOW_CONFIDENCE, verdict=verdict,
                             rules_version=rules.version, attempts=attempts, served_model=result.served_model)
             verdict, result, queue = look
+        if unplaced:
+            # The project only lends its rules. The model may name another one, that is not a conflict.
+            break
         if project:
             task_project = inbox_project_key((verdict.task or {}).get("project"))
             if verdict.project not in (None, project) or task_project not in (None, project):

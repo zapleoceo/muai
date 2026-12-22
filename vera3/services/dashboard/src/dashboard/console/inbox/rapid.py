@@ -181,7 +181,11 @@ async def _reaction(row: Row, budget: float, agent: DecisionAgent | None = None)
     if row["project"] == "news" and not signals(row):
         return {"route": "noise", "reaction": "news"}
     if decision := await gate.prepare(row):
-        return decision
+        choice = row.get("_project_choice")
+        if not (unified() and agent is not None and decision.get("review") and choice and choice.question):
+            return decision
+        # An unknown project alone is not a question to the owner. The input is still read and judged.
+        row["_unplaced"] = True
     if budget <= 0:
         raise TimeoutError
     if agent is not None:
@@ -371,6 +375,8 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
         one = unified()
         settled = result.get("_settled")
         check = result.get("own") or route in (*dispatch.ROLES, "to_finance") or (route == "linked" and row.get("_project_choice"))
+        if route == "to_finance" and row.get("_unplaced"):
+            check = False  # Finance finds the project of a payment itself.
         outdated = False
         if check and not await gate.current(db, row, result):
             outdated = await gate.changed(db, row)
@@ -518,7 +524,7 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             },
         )
         await store.confirm(db, ident, saved)
-        if one:
+        if one and not ticket.get("second_pass"):
             await handover.announce(db, row, result, task)
         if audit:
             await attempts.record_batch(db, audit["item_id"], audit["attempts"])
