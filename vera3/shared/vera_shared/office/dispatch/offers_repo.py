@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sqlalchemy import and_, exists, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,6 +17,11 @@ from vera_shared.office.executors.broker_marks import open_mark, submitter_of
 from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.room.review_guard import review_condition
 from vera_shared.room.task_queue import _still_eligible
+from vera_shared.timeutil import utc_naive_now
+
+#: столько же живёт готовность исполнителя (enrollment.READY_TTL_S): дольше молчит — его нет
+SUBMITTER_SILENT = timedelta(minutes=3)
+_GONE = ("offline", "disabled", "archived")
 
 
 async def can_receive_offer(s: AsyncSession, task: RoomTaskRow, now: datetime, agent: str) -> bool:
@@ -96,14 +101,18 @@ async def task_offers(s: AsyncSession, room: str, task_id: str,
 
 async def submitter_first(s: AsyncSession, room: str, task_id: str,
                           ranked: tuple[str, ...]) -> tuple[str, ...]:
-    """Карточка с незакрытой постановкой: пока доступен тот, кто её ставил, она идёт только ему.
-    Другому исполнителю брокер на тот же ключ ответит 409, и карточка встанет до сверки."""
+    """Карточка с незакрытой постановкой: пока на связи тот, кто её ставил, она идёт только ему.
+    Другому исполнителю брокер на тот же ключ ответит 409, и карточка встанет до сверки. Прежний
+    занят или на паузе — пусто: карточка ждёт его."""
     if (mark := await open_mark(s, room, task_id)) is None:
         return ranked
-    own = set(await s.scalars(select(OfficeExecutorRow.executor_id).where(
-        OfficeExecutorRow.executor_id.in_(ranked),
-        OfficeExecutorRow.principal == submitter_of(mark))))
-    return tuple(e for e in ranked if e in own) or ranked
+    ex = OfficeExecutorRow
+    own = {ident: ex_status not in _GONE and seen > utc_naive_now() - SUBMITTER_SILENT
+           for ident, ex_status, seen in await s.execute(
+               select(ex.executor_id, ex.status, ex.last_seen_at).where(
+                   ex.principal == submitter_of(mark)))}
+    first = tuple(e for e in ranked if e in own)
+    return first or (() if any(own.values()) else ranked)
 
 
 async def earlier_acceptors(s: AsyncSession, room: str, task_id: str, epoch: int, *,

@@ -6,12 +6,13 @@ from datetime import UTC, datetime, timedelta
 from vera_shared.office.executors.broker_port import BrokerCapacity, RefusalCode
 from vera_shared.office.ports.executor import DeclineReason
 
-#: 503 (`disabled`) — не «занят», но и не навсегда: профиль включат, и карточку предложат снова
+#: 503 (`disabled`) и 403 (`not_allowed`) — о профиле и ключе, а не о карточке: их исправят, и
+#: карточку предложат снова
 _REFUSAL_DECLINES: dict[RefusalCode, DeclineReason] = {
-    "disabled": "disabled", "not_allowed": "other", "quota": "quota"}
+    "disabled": "disabled", "not_allowed": "disabled", "quota": "quota"}
 QUOTA_RETRY = timedelta(minutes=15)
-#: чуть дольше пятичасового окна подписки: неверная дата не выключит исполнителя надолго
-QUOTA_MAX = timedelta(hours=6)
+#: самый длинный лимит подписки недельный, дальше брокер сброс тоже не подтверждает: дата неверна
+QUOTA_MAX = timedelta(days=8)
 
 
 def capacity_decline(cap: BrokerCapacity, active: int,
@@ -32,13 +33,14 @@ def capacity_decline(cap: BrokerCapacity, active: int,
 
 
 def quota_until(not_before: str | None, now: datetime) -> datetime:
-    """Срок из run.waiting_quota (без зоны — UTC), не дальше QUOTA_MAX; непонятный — короткая
-    пауза."""
+    """Названный брокером сброс лимита (без зоны — UTC). Срока нет, он непонятен или дальше
+    QUOTA_MAX — короткая пауза."""
     try:
         at = datetime.fromisoformat(not_before or "")
     except ValueError:
         return now + QUOTA_RETRY
-    return min(at if at.tzinfo else at.replace(tzinfo=UTC), now + QUOTA_MAX)
+    at = at if at.tzinfo else at.replace(tzinfo=UTC)
+    return at if at <= now + QUOTA_MAX else now + QUOTA_RETRY
 
 
 def refusal_decline(code: RefusalCode) -> DeclineReason:

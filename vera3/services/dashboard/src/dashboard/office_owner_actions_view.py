@@ -30,8 +30,9 @@ def _run_form(base: str, run: str, fencing: int, unfinished: bool) -> str:
     ask = (f"Проверили у брокера, что {run} больше не работает? Закрытие прогон не останавливает: "
            "если он идёт, сначала отмените его у брокера. После закрытия карточку можно взять "
            "снова, и рядом может пойти второй прогон.")
-    ended = ('<label><input type="checkbox" name="run_ended"> У брокера прогон уже закончен или '
-             'отменён (запись Офиса может отставать)</label> ' if unfinished else "")
+    ended = ('<label><input type="checkbox" name="run_ended"> У брокера прогон уже закончен, '
+             'отменён или его там нет (запись Офиса может отставать)</label> '
+             if unfinished else "")
     return (f'<form class="kb-act" method="post" action="{esc(base)}/broker-run/close" '
             f'data-owner-action data-confirm="{esc(ask)}">'
             f'<input type="hidden" name="expected_fencing_token" value="{fencing}">'

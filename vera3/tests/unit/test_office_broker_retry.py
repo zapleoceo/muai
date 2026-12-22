@@ -86,15 +86,17 @@ async def test_claim_follows_the_broker_and_survives_its_silence(sqlite_db, env)
     assert await claimed() == ["office"]
 
 
-async def test_quota_pause_leaves_the_claim_empty_and_is_capped(
+async def test_quota_pause_leaves_the_claim_empty_until_the_named_reset(
         sqlite_db, env) -> None:  # noqa: F811
     from datetime import UTC, datetime
 
-    from vera_shared.office.executors.broker_decline import QUOTA_MAX, quota_until
+    from vera_shared.office.executors.broker_decline import QUOTA_RETRY, quota_until
 
     now = datetime.now(UTC)
-    assert quota_until("2099-01-01T00:00:00", now) == now + QUOTA_MAX
-    assert quota_until((now + timedelta(hours=1)).isoformat(), now) == now + timedelta(hours=1)
+    for named in (timedelta(hours=1), timedelta(days=6)):  # недельный лимит не режется
+        assert quota_until((now + named).isoformat(), now) == now + named
+    for unknown in (None, "soon", "2099-01-01T00:00:00"):
+        assert quota_until(unknown, now) == now + QUOTA_RETRY
     broker = FakeBroker()
     ex = await _ready(sqlite_db, broker)
     await _offered(sqlite_db, ex)

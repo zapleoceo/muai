@@ -15,6 +15,7 @@ from typing import Any
 
 import httpx
 
+from vera_shared.office.executors.broker_instructions import UNCHECKED, review_notice
 from vera_shared.office.executors.broker_public import (
     public_ref,
     publish_message,
@@ -35,8 +36,10 @@ LOOKUP_REASONS = frozenset({"github_unavailable", "github_bad_answer", "github_h
 
 @dataclass(frozen=True)
 class PullRequest:
+    """notice — what a person must read before the merge (broker_instructions.py)."""
     url: str | None
     reason: str | None = None
+    notice: str | None = None
 
 
 def github_repos(raw: str | None = None) -> dict[str, str]:
@@ -102,22 +105,24 @@ async def open_pull_request(published: dict, base_branch: str, task_id: str,
     if not branch:
         return PullRequest(None, "no_branch")
     if repo is None:
-        return PullRequest(None, "repo_unmapped")
+        return PullRequest(None, "repo_unmapped", UNCHECKED)
     if token is None:
-        return PullRequest(None, "token_missing")
-    body = {"title": publish_message(task_id), "head": branch, "base": base_branch,
-            "body": pull_request_body(task_id), "draft": False}
+        return PullRequest(None, "token_missing", UNCHECKED)
     pr = PullRequest(None, "github_unavailable")
+    notice: str | None = UNCHECKED
     try:
         async with httpx.AsyncClient(timeout=TIMEOUT_S, transport=transport,
                                      headers=github_headers(token),
                                      follow_redirects=False) as client:
-            pr = await _create(client, repo, body)
+            notice = await review_notice(client, f"{API}/repos/{repo}", published)
+            pr = await _create(client, repo, {
+                "title": publish_message(task_id), "head": branch, "base": base_branch,
+                "body": pull_request_body(task_id, notice), "draft": False})
             if pr.url is None and pr.reason in LOOKUP_REASONS:
                 pr = PullRequest(await _find_open(client, repo, str(branch)), pr.reason)
     except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
         log.warning("office PR lookup failed: %s", type(exc).__name__)
     if pr.url:
-        return PullRequest(pr.url)
+        return PullRequest(pr.url, notice=notice)
     log.warning("office PR for %s not opened: %s", public_ref(task_id), pr.reason)
-    return pr
+    return PullRequest(None, pr.reason, notice)

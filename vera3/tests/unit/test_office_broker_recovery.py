@@ -153,9 +153,27 @@ async def test_crash_before_the_run_number_was_stored_reuses_the_key(
 
 async def test_dead_run_without_a_branch_allows_a_new_one(sqlite_db, env) -> None:  # noqa: F811
     _, broker = await _running(sqlite_db)
-    broker.emit(101, "run.failed", error_class="worker_lost", message="m")
+    broker.emit(101, "run.failed", error_class="adapter_error", message="m")
     ex = await _next_executor(sqlite_db, broker)
     assert len(broker.submitted) == 2 and ex.runs[("main", "t1")].run_id == 102
+
+
+@pytest.mark.parametrize(("code", "reason"), [
+    ("worker_lost", "returned_run_lost"), ("workspace_disk_full", "returned_host_fault"),
+    ("quota_exhausted", "returned_quota"),
+])
+async def test_server_fault_of_a_dead_earlier_run_is_counted_and_pauses(
+        sqlite_db, env, code, reason) -> None:  # noqa: F811
+    _, broker = await _running(sqlite_db)
+    broker.emit(101, "run.failed", error_class=code, message="m")
+    ex = await _next_executor(sqlite_db, broker)
+    task = await _task(sqlite_db)
+    assert (task.status, task.lease_holder, ex.runs) == ("open", None, {})
+    assert len(broker.submitted) == 1 and ex._claimed == frozenset()
+    async with sqlite_db() as s:
+        reasons = list(await s.scalars(select(OfficeOfferRow.reason).order_by(
+            OfficeOfferRow.offer_epoch)))
+    assert reasons == [None, reason]
 
 
 async def test_unreadable_earlier_run_starts_nothing(sqlite_db, env) -> None:  # noqa: F811

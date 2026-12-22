@@ -60,15 +60,16 @@ async def release_target(project: str) -> tuple[str | None, str]:
 
 
 async def request_release(*, owner: str, sender: str, room: str, task_id: str, run_id: int,
-                          pr_url: str, sha: str | None) -> bool:
+                          pr_url: str, sha: str | None, notice: str | None = None) -> bool:
     """The message id is fixed per run, so a repeat never posts twice."""
+    first = f" {notice}." if notice else ""
     try:
         await post_message(
             room=room, message_id=f"office-release:{run_id}", from_agent=sender,
             to_agent=owner, task_id=task_id, status="request",
-            body=f"Запрос на выпуск. Карточка {task_id}, PR {pr_url}, SHA {sha or 'неизвестен'}. "
-                 "Возьми карточку через room_task_claim, сдай PR в ОТК через room_task_qa_submit "
-                 "и сливай только после вердикта.")
+            body=f"Запрос на выпуск. Карточка {task_id}, PR {pr_url}, SHA {sha or 'неизвестен'}."
+                 f"{first} Возьми карточку через room_task_claim, сдай PR в ОТК через "
+                 "room_task_qa_submit и сливай только после вердикта.")
     except Exception as exc:
         log.warning("release request of broker run %s: %s", run_id, type(exc).__name__)
         await _say_unsent(room, task_id, f"Запрос на выпуск для {owner} не подтверждён")

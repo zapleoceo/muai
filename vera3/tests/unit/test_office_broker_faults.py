@@ -19,13 +19,18 @@ from test_office_broker_retry import (  # noqa: F401
 )
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
 from vera_shared.office.dispatch import live, retry
+from vera_shared.office.executors.broker_claim import NO_ROOM, NO_ROOM_AFTER, EmptyClaim
 from vera_shared.office.executors.broker_faults import (
-    LOST_LIMIT,
+    FAULT_LIMIT,
     PAUSE_MAX,
     WHOLE,
     FaultPauses,
+    card_faults,
+    fault_scope,
+    note_end,
 )
 from vera_shared.office.executors.broker_progress import RunOutcome
+from vera_shared.office.executors.broker_run_state import ActiveRun, LeaseHolder
 
 pytestmark = pytest.mark.asyncio
 
@@ -59,7 +64,8 @@ async def test_full_disk_pauses_the_executor_and_returns_the_card(sqlite_db, env
     assert ex._claimed == frozenset()
     (alert,) = await _alerts(sqlite_db)
     assert (alert.to_agent, alert.status, alert.task_id) == ("dot", "request", "t1")
-    assert "кончилось место" in alert.body and "12 MB free" in alert.body
+    assert "кончилось место" in alert.body and "код workspace_disk_full" in alert.body
+    assert "12 MB" not in alert.body  # текст брокера в комнату не идёт
     assert await live.offer_due(router(), "main", "t1") == 0
     await _due(sqlite_db)
     assert await retry.retry_pass(router()) == 0  # пауза повторов не тратит

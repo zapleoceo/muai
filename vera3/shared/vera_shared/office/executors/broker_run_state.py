@@ -128,7 +128,8 @@ def with_publication(run: ActiveRun, kind: str, note: str) -> str:
     """Заметка, где первой стоит судьба ветки, при любом конце прогона."""
     reason = run.pr.reason if run.pr else None if kind == "completed" else f"run_{kind}"
     line = publication_line(run.publication, run.pr.url if run.pr else None, reason,
-                            run.release_request, run.branch_state)
+                            run.release_request, run.branch_state,
+                            run.pr.notice if run.pr else None)
     return (f"{line} — {note}" if line else note)[:4000]
 
 

@@ -48,10 +48,11 @@ async def close_run_by_owner(*, room: str, task_id: str, reason: str,
             return {**task_dict(row), "changed": False}
         run = mark.data["broker_run"]
         if unfinished(mark) and not run_ended:
+            name = run["run_id"] if run.get("run_id") else f"с ключом {run['key']}"
             raise TaskBusy(
-                f"По последней записи Офиса прогон {run['run_id']} не закончен, а закрытие его не "
-                "останавливает. Отмените прогон у брокера. Если у брокера он уже закончен или "
-                "отменён, отметьте это рядом с причиной и закройте ещё раз")
+                f"По последней записи Офиса прогон {name} не закончен, а закрытие его не "
+                "останавливает. Отмените прогон у брокера. Если у брокера он уже закончен, "
+                "отменён или его там нет, отметьте это рядом с причиной и закройте ещё раз")
         row.updated_at = now
         await record_event(s, room=room, task_id=task_id, kind="progress", agent=OWNER_AGENT,
                            fencing_token=row.fencing_token,

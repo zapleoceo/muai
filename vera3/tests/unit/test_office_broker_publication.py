@@ -28,6 +28,10 @@ from vera_shared.office.executors import (  # noqa: E402
     broker_release,
     broker_runs,
 )
+from vera_shared.office.executors.broker_instructions import (  # noqa: E402
+    UNCHECKED,
+    read_first,
+)
 from vera_shared.office.executors.broker_pr import PullRequest  # noqa: E402
 from vera_shared.office.executors.broker_public import (  # noqa: E402
     public_ref,
@@ -348,7 +352,8 @@ async def test_existing_pull_request_is_found_by_its_branch(github, first) -> No
             raise httpx.ReadTimeout("slow", request=request)
         return httpx.Response(201, text="<html>") if first == "bad_json" else httpx.Response(first)
 
-    assert await _open(handler) == PullRequest("https://github.com/zapleo/muai/pull/9")
+    assert await _open(handler) == PullRequest("https://github.com/zapleo/muai/pull/9",
+                                               notice=UNCHECKED)
 
 
 @pytest.mark.parametrize(("status", "lookup", "reason", "calls"), [
@@ -363,8 +368,59 @@ async def test_reason_of_the_refusal_survives_the_lookup(github, status, lookup,
         seen.append(request.method)
         return httpx.Response(200, text=lookup) if request.method == "GET" else httpx.Response(status)
 
-    assert await _open(handler) == PullRequest(None, reason)
+    assert await _open(handler) == PullRequest(None, reason, UNCHECKED)
     assert len(seen) == calls
+
+
+@pytest.mark.parametrize(("answer", "notice"), [
+    ((200, {"files": [{"filename": "src/a.py"}]}), None),
+    ((200, {"files": [{"filename": "VERA.md"}, {"filename": "vera3/tests/conftest.py"}]}),
+     read_first(["VERA.md", "conftest.py"])),
+    ((200, {"files": [{"filename": "docs/old.md",
+                       "previous_filename": "vera3/docs/conventions.md"}]}),
+     read_first(["conventions.md"])),
+    ((200, {"files": [{"filename": f"src/{n}.py"} for n in range(300)]}), UNCHECKED),
+    ((200, {"files": []}), UNCHECKED), ((200, []), UNCHECKED), ((404, {}), UNCHECKED),
+    ("timeout", UNCHECKED),
+])
+async def test_changed_instructions_are_named_in_the_pull_request(github, answer, notice) -> None:
+    import json
+
+    bodies: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            bodies.append(json.loads(request.content)["body"])
+            return httpx.Response(201, json={"html_url": PR_URL})
+        assert request.url.path == f"/repos/zapleo/muai/compare/{'a' * 40}...{SHA}"
+        if answer == "timeout":
+            raise httpx.ReadTimeout("slow", request=request)
+        return httpx.Response(answer[0], json=answer[1])
+
+    pr = await broker_pr.open_pull_request(
+        {**PUBLISHED, "base_sha": "a" * 40, "head_sha": SHA}, "master", "t1",
+        transport=httpx.MockTransport(handler))
+    assert pr == PullRequest(PR_URL, notice=notice)
+    (body,) = bodies
+    assert body == pull_request_body("t1", notice)
+    assert ("инструкции для агентов" in body) is (notice is not None)
+
+
+async def test_card_and_release_request_name_the_changed_instructions(
+        sqlite_db, env, monkeypatch) -> None:  # noqa: F811
+    notice = read_first(["VERA.md"])
+
+    async def with_notice(*_) -> PullRequest:
+        return PullRequest(PR_URL, notice=notice)
+
+    await _owner_online(monkeypatch)
+    monkeypatch.setattr(broker_runs, "open_pull_request", with_notice)
+    ex, _ = await _completed(sqlite_db)
+    await ex.pump()
+    assert (await _task(sqlite_db)).note.startswith(
+        f"PR {PR_URL}, ветка {BRANCH}, SHA {SHA}. {notice}. ")
+    (msg,) = await _requests(sqlite_db)
+    assert notice in msg.body
 
 UNCONFIRMED = "workspace_publish_unconfirmed"
 

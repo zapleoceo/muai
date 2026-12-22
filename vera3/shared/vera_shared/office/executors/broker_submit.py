@@ -14,6 +14,7 @@ from dataclasses import replace
 
 from vera_shared.inbox.policy import load_policy
 from vera_shared.office.executors.broker_config import BrokerWorker
+from vera_shared.office.executors.broker_faults import server_side
 from vera_shared.office.executors.broker_guard import registered_repo
 from vera_shared.office.executors.broker_journal import journal, read_rest
 from vera_shared.office.executors.broker_port import BrokerJobs, BrokerRefused, BrokerRunRequest
@@ -95,6 +96,8 @@ async def _settle_earlier(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun,
         old.note(event)
     old.end(outcome_of(events))
     if old.outcome is not None and old.outcome.kind in DEAD and not old.may_have_branch:
+        if server_side(old.outcome, old.project_key):
+            return "adopted", old  # первый же такт вернёт карточку, учтёт сбой и начнёт паузу
         await journal(who, old, "settled")
         return None
     if prior.changed or prior.retaken:

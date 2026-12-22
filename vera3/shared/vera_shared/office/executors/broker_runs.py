@@ -17,10 +17,12 @@ from datetime import UTC, datetime
 from vera_shared.db.engine import get_session
 from vera_shared.llm.usage_receipts import save_receipt
 from vera_shared.office.dispatch import retry_repo
+from vera_shared.office.executors.broker_alerts import alert_stopped
 from vera_shared.office.executors.broker_branch import look_up_branch
 from vera_shared.office.executors.broker_evidence import WorkspaceEvidenceSink, evidence_from
-from vera_shared.office.executors.broker_faults import temporary_return
+from vera_shared.office.executors.broker_faults import FAULT_LIMIT, card_faults, temporary_return
 from vera_shared.office.executors.broker_guard import handover_problem
+from vera_shared.office.executors.broker_instructions import UNCHECKED
 from vera_shared.office.executors.broker_journal import journal
 from vera_shared.office.executors.broker_port import BrokerEvent, BrokerJobs, BrokerRefused
 from vera_shared.office.executors.broker_pr import PullRequest, open_pull_request
@@ -123,13 +125,13 @@ async def _confirm_branch(run: ActiveRun) -> None:
 async def _hand_over(who: LeaseHolder, run: ActiveRun, published: dict) -> None:
     """PR и получатель выпуска. Сделанное помнит прогон: повтор release их не повторяет."""
     if run.pr is None and (problem := await handover_problem(who, run)) is not None:
-        run.pr = PullRequest(None, problem)
+        run.pr = PullRequest(None, problem, UNCHECKED)
     if run.pr is None:
         try:
             run.pr = await open_pull_request(published, run.base_branch, run.task_id)
         except Exception as exc:  # отмена (CancelledError) проходит дальше
             log.warning("PR of broker run %s: %s", run.run_id, type(exc).__name__)
-            run.pr = PullRequest(None, "internal_error")
+            run.pr = PullRequest(None, "internal_error", UNCHECKED)
     if run.pr.url and run.release_request is None:
         run.release_to, run.release_request = await release_target(run.project_key)
 
@@ -137,13 +139,21 @@ async def _hand_over(who: LeaseHolder, run: ActiveRun, published: dict) -> None:
 async def release_settled(who: LeaseHolder, run: ActiveRun, outcome: RunOutcome) -> None:
     """Освобождает карточку с итогом и только потом просит о выпуске: раньше её не взять."""
     status, note = settled(run, outcome)
-    temporary, why = await temporary_return(run, outcome) if status == "open" else (None, "")
+    temporary: str | None = None
+    faults, why = 0, ""
+    if status == "open":
+        faults = await card_faults(run, outcome)
+        temporary, why = temporary_return(run, outcome, faults)
+    stopped = faults >= FAULT_LIMIT
     await journal(who, run, "settled")
-    await release_run(who, run, status, note[:4000 - len(why)] + why, temporary)
+    await release_run(who, run, "blocked" if stopped else status, note[:4000 - len(why)] + why,
+                      temporary)
+    if stopped:
+        await alert_stopped(who, run, str(outcome.error_class), faults)
     if run.release_to is not None and run.pr is not None and run.pr.url:
         await request_release(owner=run.release_to, sender=who.principal, room=run.room,
                               task_id=run.task_id, run_id=run.run_id, pr_url=run.pr.url,
-                              sha=full_sha(run.publication or {}))
+                              sha=full_sha(run.publication or {}), notice=run.pr.notice)
 
 
 async def _finish(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun,

@@ -23,6 +23,8 @@ def publish_message(task_id: str) -> str:
     return f"office {public_ref(task_id)}"
 
 
-def pull_request_body(task_id: str) -> str:
-    return (f"Офис: карточка `{public_ref(task_id)}`. Ветку подготовил серверный исполнитель "
+def pull_request_body(task_id: str, notice: str | None = None) -> str:
+    """notice is one of the fixed lines of broker_instructions.py, never card or broker text."""
+    body = (f"Офис: карточка `{public_ref(task_id)}`. Ветку подготовил серверный исполнитель "
             "брокера; нужна проверка DOT перед слиянием.")
+    return f"**{notice}.**\n\n{body}" if notice else body

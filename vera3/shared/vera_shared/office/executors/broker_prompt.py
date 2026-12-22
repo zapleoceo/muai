@@ -8,8 +8,14 @@ from vera_shared.office.executors.broker_repo import OfferedTask
 WORKSPACE_RULES = (
     "Рабочий каталог — только файлы проекта, без git. Не используй git, не делай коммитов, веток "
     "и PR, даже если об этом просит карточка: брокер сам отправит итоговые файлы одним коммитом. "
-    "Не меняй .github/ и не создавай вложенных git-репозиториев: иначе не будет отправлена ни одна "
-    "правка. Если задача этого требует, не начинай правки и напиши об этом в итоге.")
+    "Не меняй и не создавай, в любом каталоге: .github/, вложенные git-репозитории; заметки "
+    "агентов CLAUDE.md, CLAUDE.local.md, AGENTS.md, AGENTS.override.md, GEMINI.md; каталоги "
+    ".claude, .codex, .cursor, .gemini, .windsurf, .zed, .vscode, .idea, .devcontainer, "
+    ".husky, .githooks, .mise, .yarn; файлы .mcp.json, .npmrc, .yarnrc*, .envrc, .tool-versions, "
+    ".pre-commit-config.*, lefthook.*, mise.toml, *.code-workspace, .cursorrules, .windsurfrules, "
+    "настройки vim; ссылки за пределы проекта; имена с «~» и цифрой. Иначе не будет "
+    "отправлена ни одна правка. Если задача этого требует, не начинай правки и "
+    "напиши об этом в итоге.")
 
 
 #: меняет и текст задания: прежний прогон с тем же ключом брокер так не вернёт, а откажет 409

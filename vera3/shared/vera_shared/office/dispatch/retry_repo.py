@@ -170,12 +170,15 @@ async def history(s: AsyncSession, room: str, task_id: str) -> RetryHistory:
                         frozenset(skipped), frozenset(barred), ended, reopened_epoch)
 
 
-async def returned_times(s: AsyncSession, room: str, task_id: str, code: str) -> int:
-    """Сколько раз карточка возвращалась по этой причине с тех пор, как её вернул человек."""
+async def returned_times(s: AsyncSession, room: str, task_id: str, codes: Iterable[str], *,
+                         besides: int) -> int:
+    """Сколько раз карточка возвращалась по этим причинам с тех пор, как её вернул человек.
+    besides — fencing аренды, которая сейчас завершается: её возврат ещё не прошлый."""
     past, offer = await history(s, room, task_id), OfficeOfferRow
     return len((await s.scalars(select(offer.offer_id).where(
-        offer.room == room, offer.task_id == task_id, offer.reason == f"returned_{code}",
-        offer.offer_epoch > past.reopened_epoch))).all())
+        offer.room == room, offer.task_id == task_id, offer.state == "accepted",
+        offer.reason.in_([f"returned_{code}" for code in codes]),
+        offer.accepted_fencing != besides, offer.offer_epoch > past.reopened_epoch))).all())
 
 
 async def epoch_start(s: AsyncSession, task: RoomTaskRow) -> tuple[int, datetime] | None:

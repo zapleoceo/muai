@@ -48,9 +48,9 @@ def submitter_of(mark: RoomTaskEventRow) -> str | None:
 
 
 def unfinished(mark: RoomTaskEventRow) -> bool:
-    """Номер прогона известен, а конца Офис не видел. Запись могла устареть."""
-    run = (mark.data or {})["broker_run"]
-    return bool(run.get("run_id")) and run["state"] == "started"
+    """Конца прогона Офис не видел, в том числе когда номер не записан: прогон с этим ключом мог
+    начаться. Запись могла устареть."""
+    return (mark.data or {})["broker_run"]["state"] != "settled"
 
 
 def _last_open(ev: Any) -> Any:

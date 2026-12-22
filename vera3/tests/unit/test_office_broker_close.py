@@ -123,7 +123,12 @@ async def test_submission_without_a_run_number_is_closed_by_its_key(
     task = await _task(sqlite_db)
     assert task.status == "blocked" and "key office:main:t1:1" in task.note
     assert "the owner closes the run on the card page" in task.note
-    closed = await close_run_by_owner(room="main", task_id="t1", reason="сверено",
+    with pytest.raises(tasks.TaskBusy, match="прогон с ключом office:main:t1:1 не закончен"):
+        await close_run_by_owner(room="main", task_id="t1", reason="сверено",
+                                 expected_fencing_token=task.fencing_token)
+    async with owner_client() as c:
+        assert 'name="run_ended"' in (await c.get("/office/hourly/detail/main/t1")).text
+    closed = await close_run_by_owner(room="main", task_id="t1", reason="сверено", run_ended=True,
                                       expected_fencing_token=task.fencing_token)
     assert closed["changed"] and await _open_by_both_rules(sqlite_db) == (False, False)
 

@@ -206,7 +206,7 @@ async def test_offer_without_capacity_is_declined(sqlite_db, env, state, reason)
 
 
 @pytest.mark.parametrize(("code", "reason"), [
-    ("disabled", "disabled"), ("not_allowed", "other"), ("quota", "quota"),
+    ("disabled", "disabled"), ("not_allowed", "disabled"), ("quota", "quota"),
     ("unavailable", "busy"),
 ])
 async def test_capacity_refusal_keeps_its_meaning_in_the_decline(sqlite_db, env, code,

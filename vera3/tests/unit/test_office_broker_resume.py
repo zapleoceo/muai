@@ -7,6 +7,7 @@ from sqlalchemy import select
 from test_office_broker_publication import PRINCIPAL, _grant, _task, env  # noqa: F401
 from test_office_broker_recovery import _crash, _reopen
 from vera_shared.db.models_office_offers import OfficeOfferRow
+from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.office.dispatch import live, offers_repo
 
 pytestmark = pytest.mark.asyncio
@@ -47,8 +48,8 @@ async def test_the_submitter_gets_the_card_first(
     ex, broker = await _unclear(sqlite_db, monkeypatch)
     other = await _other(broker)
     first, second = ex.holder.instance_id, other.holder.instance_id
-    async with sqlite_db() as s:
-        for ranked, expected in (((second, first), (first,)), ((second,), (second,))):
+    async with sqlite_db() as s:  # прежний на связи, но занят: карточка ждёт его
+        for ranked, expected in (((second, first), (first,)), ((second,), ())):
             assert await offers_repo.submitter_first(s, "main", "t1", ranked) == expected
     await _reopen(sqlite_db)
     assert await live.offer_due(router(), "main", "t1") == 1
@@ -57,6 +58,24 @@ async def test_the_submitter_gets_the_card_first(
             OfficeOfferRow.state == "sent")) == first
     await ex.tick()
     assert len(broker.submitted) == 1 and ex.runs[("main", "t1")].run_id == 101
+
+
+async def test_paused_submitter_keeps_the_card_until_it_falls_silent(
+        sqlite_db, env, monkeypatch) -> None:  # noqa: F811
+    from office_e4_synthetic import router
+
+    ex, broker = await _unclear(sqlite_db, monkeypatch)
+    other = await _other(broker)
+    await _reopen(sqlite_db)
+    await ex._hello(frozenset())  # пауза: заявка пуста, исполнитель на связи
+    assert await live.offer_due(router(), "main", "t1") == 0
+    assert len(broker.submitted) == 1
+    async with sqlite_db() as s:  # процесс умер, статус остался прежним
+        row = await s.get(OfficeExecutorRow, ex.holder.instance_id)
+        row.last_seen_at -= offers_repo.SUBMITTER_SILENT
+        await s.commit()
+        second = (other.holder.instance_id,)
+        assert await offers_repo.submitter_first(s, "main", "t1", second) == second
 
 
 async def test_the_other_executor_names_the_missing_submitter(

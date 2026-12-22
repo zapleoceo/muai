@@ -17,6 +17,8 @@ MAX_FINAL_CHARS = 1500
 MAX_BROKER_SAID = 300
 PATH_REFUSED = "workspace_path_refused"
 UNCONFIRMED = "workspace_publish_unconfirmed"
+#: прогон кончился на лимите подписки, до сброса которого брокер ждать не стал
+QUOTA_EXHAUSTED = "quota_exhausted"
 _PR_REFUSED = {
     "grant_revoked": "допуск исполнителя к проекту отозван",
     "workspace_revoked": "запись владельца о рабочей папке отозвана",
@@ -34,8 +36,12 @@ _LOOKED_UP = {
 class RunOutcome:
     kind: str
     detail: str
-    not_before: str | None = None
+    not_before: str | None = None  # сброс лимита, если брокер его назвал
     error_class: str | None = None
+
+    @property
+    def out_of_quota(self) -> bool:
+        return self.kind == "quota" or self.error_class == QUOTA_EXHAUSTED
 
 
 def _line(e: BrokerEvent) -> str | None:
@@ -85,9 +91,10 @@ def outcome_of(events: tuple[BrokerEvent, ...] | list[BrokerEvent]) -> RunOutcom
             detail = {"run.completed": str(p.get("final_text") or "")[:MAX_FINAL_CHARS],
                       "run.failed": f"{p.get('error_class')}: {str(p.get('message') or '')[:300]}",
                       "run.timed_out": f"limit={p.get('limit')}"}.get(e.type, "")
-            failed = e.type == "run.failed" and p.get("error_class")
+            error = str(p.get("error_class") or "") if e.type == "run.failed" else ""
+            reset = p.get("reset_at") if error == QUOTA_EXHAUSTED else None
             return RunOutcome(e.type.removeprefix("run."), detail,
-                              error_class=str(failed) if failed else None)
+                              str(reset) if reset else None, error or None)
         if e.type == "run.waiting_quota":
             at = e.payload.get("not_before")
             return RunOutcome("quota", f"not_before={at}", str(at) if at else None)
@@ -114,9 +121,10 @@ def _broker_said(published: dict[str, Any]) -> str:
 
 def publication_line(published: dict[str, Any] | None, pr_url: str | None,
                      pr_reason: str | None, request: str | None,
-                     looked_up: str | None = None) -> str | None:
+                     looked_up: str | None = None, notice: str | None = None) -> str | None:
     """Что стало с правками прогона; None — брокер о ветке не сообщил.
-    looked_up — что показал GitHub о неподтверждённой ветке (broker_branch.BranchState)."""
+    looked_up — что показал GitHub о неподтверждённой ветке (broker_branch.BranchState),
+    notice — что человек должен прочитать до слияния (broker_instructions.py)."""
     if published is None:
         return None
     if published.get("error_class") == UNCONFIRMED:
@@ -125,7 +133,8 @@ def publication_line(published: dict[str, Any] | None, pr_url: str | None,
                 f"SHA {full_sha(published) or 'неизвестен'}. Итог: {found}. PR не открыт")
     if error := published.get("error_class"):
         why = (" Брокер отказал: правки затронули служебные файлы (.github/, .claude/, .codex/, "
-               ".vscode/, git hooks и подобные) или создали вложенный git-репозиторий."
+               ".vscode/, git hooks и подобные), инструкции агентов (CLAUDE.md, AGENTS.md, "
+               "GEMINI.md) или создали вложенный git-репозиторий."
                if error == PATH_REFUSED else "")
         return (f"ПРАВКИ НЕ ОТПРАВЛЕНЫ в GitHub ({str(error)[:100]}): ветки и PR нет.{why}"
                 f"{_broker_said(published)} "
@@ -133,6 +142,8 @@ def publication_line(published: dict[str, Any] | None, pr_url: str | None,
     if not published.get("branch"):
         return "изменений в репозитории нет"
     head = f"ветка {published['branch']}, SHA {full_sha(published) or 'неизвестен'}"
+    if notice:
+        head = f"{head}. {notice}"
     if pr_url:
         sent = request or "Запрос на выпуск не отправлен: executor_stopped"
         return f"PR {pr_url}, {head}. {sent}"

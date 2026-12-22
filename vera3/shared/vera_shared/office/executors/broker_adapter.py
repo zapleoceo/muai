@@ -18,6 +18,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.office.dispatch.accept import office_accept, office_decline
 from vera_shared.office.dispatch.canary import canary_projects
 from vera_shared.office.executors.broker_access import WorkspaceChecks
+from vera_shared.office.executors.broker_claim import CLOSED, NO_ROOM, EmptyClaim
 from vera_shared.office.executors.broker_config import BrokerWorker, configured_access
 from vera_shared.office.executors.broker_decline import (
     capacity_decline,
@@ -66,6 +67,7 @@ class BrokerExecutor:
         self._faults = FaultPauses()
         self._claimed: frozenset[str] = frozenset()
         self._claim_at = 0.0
+        self._empty = EmptyClaim(worker.principal)
 
     async def register(self) -> dict[str, Any]:
         w = self.worker
@@ -90,14 +92,25 @@ class BrokerExecutor:
     async def _free(self) -> frozenset[str]:
         """Незанятые проекты, по которым бывают оферы: заявка вмещает не больше 32. На паузе,
         у выключенного профиля и без свободного слота — ни одного: диспетчер не тратит раунды и
-        повторы карточки."""
-        held = self._faults.held(datetime.now(UTC))
+        повторы карточки. О заявке, долго пустой не из-за своих прогонов и пауз, узнаёт владелец."""
+        now = datetime.now(UTC)
+        held = self._faults.held(now)
         if self._paused() or WHOLE in held or len(self.runs) >= self.worker.max_parallel:
+            await self._empty.note(None, now)
             return frozenset()
-        cap = await self._broker.capacity(self.worker.capability)
-        if not cap.enabled or cap.free <= 0:
+        try:
+            cap = await self._broker.capacity(self.worker.capability)
+        except BrokerRefused as exc:
+            await self._empty.note(exc.code, now)
+            if exc.code in CLOSED:
+                return frozenset()
+            raise
+        if not cap.enabled:
+            await self._empty.note("disabled", now)
             return frozenset()
-        return (cap.projects & canary_projects()) - held
+        free = (cap.projects & canary_projects()) - held if cap.free > 0 else frozenset()
+        await self._empty.note(None if free or held or self.runs else NO_ROOM, now)
+        return free
 
     def _paused(self) -> bool:
         return self._quota_until is not None and datetime.now(UTC) < self._quota_until
@@ -115,10 +128,8 @@ class BrokerExecutor:
         self._claim_at = time.monotonic() + CLAIM_EVERY_S
         try:
             free = await self._free()
-        except BrokerRefused as exc:
-            if exc.code != "disabled":
-                return  # прежняя заявка: брокер не ответил, а не занял проекты
-            free = frozenset()
+        except BrokerRefused:
+            return  # прежняя заявка: брокер не ответил, а не занял проекты
         if free != self._claimed:
             await self._hello(free)
 
@@ -229,8 +240,10 @@ class BrokerExecutor:
                 log.warning("%s: run %s not settled (%s), will retry", h.principal, run.run_id,
                             type(exc).__name__)
                 continue
-            if run.outcome is not None and run.outcome.kind == "quota":
-                self._quota_until = quota_until(run.outcome.not_before, datetime.now(UTC))
+            if run.outcome is not None and run.outcome.out_of_quota:
+                until = quota_until(run.outcome.not_before, datetime.now(UTC))
+                # соседний прогон без срока не сокращает уже названный
+                self._quota_until = max(until, self._quota_until or until)
             if done:
                 del self.runs[key]
                 self._claim_at = 0.0
