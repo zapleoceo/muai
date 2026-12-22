@@ -22,6 +22,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_voice import VoiceCommandRow
 from vera_shared.redact import MASK
 from vera_shared.voice_commands import help_state_for
+from vera_shared.voice_help import completeness
 from vera_shared.voice_help.policy import (
     SAFETY_NOTE,
     UNCERTAIN_NOTE,
@@ -51,6 +52,8 @@ def uses_db(test):
 @pytest.fixture(autouse=True)
 def _test_room(monkeypatch):
     monkeypatch.setenv("VOICE_HELP_ROOM", ROOM)
+    # Разбор обрывков проверяет `test_voice_trusted_intake`; здесь модель всегда видит поручение.
+    monkeypatch.setattr(completeness, "judge", AsyncMock(return_value=completeness.Verdict("task")))
 
 
 async def _run(send, times: int = 1, brain: AsyncMock | None = None) -> list[bool]:
@@ -98,7 +101,7 @@ async def test_uncertain_source_is_marked_and_nothing_is_executed(why):
     await accept_voice_command(help_cmd("vc-u", **why), x_internal_secret=SECRET)
     rec = Recorder()
     brain = AsyncMock(return_value=answer())
-    assert await _run(rec, 2, brain) == [True, False]
+    assert await _run(rec, 3, brain) == [True, why == {"doubts": ["mid_sentence"]}, False]
     brain.assert_not_awaited()
     [task] = await tasks_in(ROOM)
     assert task.task_id == "help-vc-u" and task.priority == 0
