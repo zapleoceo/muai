@@ -373,6 +373,11 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
         if "_issued" in result:
             facts["delivery_ms"] = jobs.elapsed(fresh.received_at, result["_issued"])
         audit = result.get("_dispatcher")
+        if (audit and audit.get("reaction") == "needs_owner" and decision == "pending"
+                and row.get("owner_answer")):
+            # The model requested clarification again. Keep the attempt for audit,
+            # but this event already has an answer and a scheduled internal retry.
+            extra["dispatcher_reaction"] = None
         if audit and audit.get("confidence") is not None:
             extra["confidence"] = audit["confidence"]
         await st.put(

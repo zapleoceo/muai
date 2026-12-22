@@ -8,6 +8,7 @@ import os
 from fastapi import HTTPException
 from vera_shared.db.models import EventRow
 from vera_shared.inbox import live_dispatcher
+from vera_shared.inbox.clarification import KIND as CLARIFICATION
 from vera_shared.inbox.policy import confidence_threshold
 from vera_shared.llm.client import chat_async
 from vera_shared.llm.prompt_json import prompt_json
@@ -209,6 +210,13 @@ async def save_decision(ident: int, decision: str, reason: str, task_id: str | N
         previous = await st.find(repo.RECEIPT, str(ident))
         if previous and (previous.get("task_id") or (not task_id and
                         (previous["decision"] != "pending" or decision == "pending"))):
+            return previous
+        if (previous and previous.get("clarification") and not task_id and facts.get("review")
+                and (question := await st.find(CLARIFICATION, str(ident)))
+                and question.get("room") == office_room() and question.get("event_id") == ident
+                and question.get("status") == "answered" and question.get("answer")):
+            # The batch worker cannot turn an answered fast retry into a final question.
+            # Its scheduled attempt (or pending recovery) still owns this decision.
             return previous
         timing = {k: previous[k] for k in ("decision_ms", "late", "at", "reaction", "fallback", "security")
                   if previous and k in previous}
