@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
+from typing import Any
 
 from vera_shared.office.executors.broker_branch import BranchState
 from vera_shared.office.executors.broker_port import BrokerEvent
@@ -50,6 +51,9 @@ class ActiveRun:
     branch_state: BranchState | None = None
     outcome: RunOutcome | None = None
     cancelled: bool = False
+    stop_asked: bool = False
+    card: dict[str, Any] | None = None
+    retaken: bool = False
     pr: PullRequest | None = None
     release_request: str | None = None
     release_to: str | None = None

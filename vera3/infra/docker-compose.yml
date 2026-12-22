@@ -352,6 +352,10 @@ services:
       # Outside vera3/: deploy.sh runs rsync --delete over that tree and would wipe the token.
       - ${OFFICE_SECRETS_HOST_DIR:-/var/www/vera3-secrets}:/run/secrets/vera:ro
     mem_limit: 448m  # импорт 169 МБ (aiogram) — было 160m, ниже импорта
+    # Исполнитель брокера при остановке отменяет прогоны, дочитывает их конец (до 25 с,
+    # broker_stop.py) и освобождает карточки. Дефолт docker — 10 с, затем SIGKILL.
+    stop_signal: SIGTERM
+    stop_grace_period: 45s
     restart: unless-stopped
     logging: *default-logging
 

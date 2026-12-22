@@ -2,7 +2,10 @@
 PR не открывается без допуска или в чужой репозиторий, выпуск просят после освобождения."""
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pytest
+from sqlalchemy import select, update
 from test_office_broker_publication import (  # noqa: F401
     BRANCH,
     OWNER,
@@ -20,14 +23,17 @@ from test_office_broker_publication import (  # noqa: F401
     env,
     opened,
 )
+from vera_shared.db.models_office_offers import OfficeOfferRow
+from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.executors import (
-    broker_adapter,
     broker_pr,
     broker_release,
     broker_runs,
+    broker_stop,
     broker_submit,
 )
+from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
 
@@ -61,7 +67,7 @@ async def test_cancel_during_the_push_keeps_the_branch(
 @pytest.mark.parametrize("unread", [False, True])
 async def test_stop_without_a_seen_end_blocks_the_card(
         sqlite_db, env, monkeypatch, unread) -> None:  # noqa: F811
-    monkeypatch.setattr(broker_adapter, "STOP_WAIT_S", 0)
+    monkeypatch.setattr(broker_stop, "STOP_WAIT_S", 0)
     ex, broker = await _running(sqlite_db)
     broker.ends_on_cancel = False
     broker.events_refusal = "unavailable" if unread else None
@@ -70,28 +76,57 @@ async def test_stop_without_a_seen_end_blocks_the_card(
     assert task.status == "blocked" and "its end was not seen" in task.note
 
 
+async def _reopen(db) -> None:
+    """Штатный возврат: просроченную аренду снимает сторож, blocked — владелец («Продолжить»)."""
+    from vera_shared.room import watchdog
+    from vera_shared.room.owner_task_actions import continue_by_owner
+
+    if (await _task(db)).status == "blocked":
+        await continue_by_owner(room="main", task_id="t1", reason="Сверено")
+    else:
+        await watchdog.check_task("main", "t1", utc_naive_now() + timedelta(hours=6))
+    task = await _task(db)
+    assert (task.status, task.lease_holder) == ("open", None)
+
+
+async def _crash(db) -> None:
+    async with db() as s:
+        await s.execute(update(OfficeExecutorRow).values(status="offline"))
+        await s.commit()
+
+
+async def _edit(db, **values) -> None:
+    async with db() as s:
+        await s.execute(update(RoomTaskRow).where(RoomTaskRow.task_id == "t1").values(**values))
+        await s.commit()
+
+
 async def _next_executor(db, broker):
-    """Карточка снова open без освобождения (так её возвращает сторож), её берёт новый экземпляр."""
+    """Прежний процесс умер, карточку вернули штатно, её берёт новый экземпляр."""
+    await _crash(db)
+    await _reopen(db)
+    return await _offer_to_new(db, broker)
+
+
+async def _offer_to_new(db, broker, *, taken: str | None = None):
+    """taken — какой проект один остался свободным между офером и accept."""
     from office_e4_synthetic import router
     from test_office_broker_executor import _executor
     from vera_shared.office.dispatch import live
 
-    async with db() as s:
-        row = await s.get(RoomTaskRow, ("main", "t1"))
-        row.status, row.lease_holder, row.lease_until = "open", None, None
-        await s.commit()
     ex = _executor(broker)
     await ex.register()
     await ex.tick()
     assert await live.offer_due(router(), "main", "t1") == 1
+    if taken is not None:
+        broker.projects = frozenset({taken})
     await ex.tick()
     return ex
 
 
 @pytest.mark.parametrize("finished", [True, False])
 async def test_crash_does_not_start_a_second_run(
-        sqlite_db, env, opened, monkeypatch, finished) -> None:  # noqa: F811
-    monkeypatch.setattr(broker_adapter, "STOP_WAIT_S", 0)
+        sqlite_db, env, opened, finished) -> None:  # noqa: F811
     _, broker = await (_completed(sqlite_db) if finished else _running(sqlite_db))
     broker.projects = frozenset({"office"})
     ex = await _next_executor(sqlite_db, broker)
@@ -128,8 +163,130 @@ async def test_unreadable_earlier_run_starts_nothing(sqlite_db, env) -> None:  #
     broker.events_refusal = "unavailable"
     ex = await _next_executor(sqlite_db, broker)
     task = await _task(sqlite_db)
-    assert (task.status, ex.runs, len(broker.submitted)) == ("open", {}, 1)
-    assert "no new run started" in task.note
+    assert (task.status, ex.runs, len(broker.submitted)) == ("blocked", {}, 1)
+    assert "earlier broker run 101 not read" in task.note
+    broker.events_refusal = None  # владелец вернул карточку: доводится тот же прогон
+    ex = await _next_executor(sqlite_db, broker)
+    assert len(broker.submitted) == 1 and ex.runs[("main", "t1")].run_id == 101
+
+
+@pytest.mark.parametrize("cause", ["policy", "project"])
+async def test_live_run_is_found_before_other_checks(
+        sqlite_db, env, monkeypatch, cause) -> None:  # noqa: F811
+    _, broker = await _running(sqlite_db)
+    if cause == "policy":
+        async def broken(*_):
+            raise AssertionError("rules are not needed to adopt a run")
+
+        monkeypatch.setattr(broker_submit, "load_policy", broken)
+    else:  # проект занят самим прежним прогоном, свободен только другой
+        monkeypatch.setenv("OFFICE_DISPATCH_CANARY", "Office,Sim")
+    await _crash(sqlite_db)
+    await _reopen(sqlite_db)
+    ex = await _offer_to_new(sqlite_db, broker, taken="sim" if cause == "project" else None)
+    assert (len(broker.submitted), ex.runs[("main", "t1")].run_id) == (1, 101)
+    assert (await _task(sqlite_db)).lease_holder == PRINCIPAL
+
+
+@pytest.mark.parametrize("created", [True, False])
+async def test_unclear_submission_keeps_its_key_after_reopening(
+        sqlite_db, env, created) -> None:  # noqa: F811
+    from test_office_broker_executor import FakeBroker, _offered, _ready
+
+    broker = FakeBroker()
+    broker.lose_answer, broker.refuse_submit = created, None if created else "unavailable"
+    ex = await _ready(sqlite_db, broker)
+    await _offered(sqlite_db, ex)
+    assert (await _task(sqlite_db)).status == "blocked"
+    broker.lose_answer, broker.refuse_submit = False, None
+    ex = await _next_executor(sqlite_db, broker)
+    (req,) = broker.submitted
+    assert req.idempotency_key == "office:main:t1:1" and ex.runs[("main", "t1")].run_id == 101
+    assert "checkpoint" not in req.prompt
+
+
+async def test_unclear_submission_of_an_edited_card_never_adopts_the_run(
+        sqlite_db, env) -> None:  # noqa: F811
+    from test_office_broker_executor import FakeBroker, _offered, _ready
+
+    broker = FakeBroker()
+    broker.lose_answer = True
+    ex = await _ready(sqlite_db, broker)
+    await _offered(sqlite_db, ex)
+    broker.lose_answer = False
+    await _edit(sqlite_db, next_action="Другое задание")
+    ex = await _next_executor(sqlite_db, broker)
+    task = await _task(sqlite_db)
+    assert (task.status, ex.runs, len(broker.submitted)) == ("blocked", {}, 1)
+    assert "verify key office:main:t1:1" in task.note
+
+
+async def test_definite_refusal_frees_the_card_for_everyone(sqlite_db, env) -> None:  # noqa: F811
+    from test_office_broker_executor import FakeBroker, _offered, _ready
+    from vera_shared.office.executors.broker_marks import unresolved
+
+    broker = FakeBroker()
+    broker.refuse_submit = "no_repo"
+    ex = await _ready(sqlite_db, broker)
+    await _offered(sqlite_db, ex)
+    async with sqlite_db() as s:
+        assert not await unresolved(s, "main", "t1")
+    assert (await _task(sqlite_db)).status == "open"
+
+
+@pytest.mark.parametrize(("change", "line"), [
+    ("text", "текст карточки после постановки прогона изменился"),
+    ("holder", "после прогона карточку брал другой исполнитель"),
+])
+async def test_finished_run_of_a_changed_card_is_named_but_not_adopted(
+        sqlite_db, env, opened, change, line) -> None:  # noqa: F811
+    from vera_shared.room import tasks
+
+    _, broker = await _completed(sqlite_db)
+    await _crash(sqlite_db)
+    await _reopen(sqlite_db)
+    if change == "text":
+        await _edit(sqlite_db, note="Теперь иначе")
+    else:
+        taken = await tasks.claim(room="main", task_id="t1", agent="claude", lease_seconds=600)
+        await tasks.release(room="main", task_id="t1", agent="claude", status="open",
+                            fencing_token=taken["fencing_token"])
+    ex = await _offer_to_new(sqlite_db, broker)
+    task = await _task(sqlite_db)
+    assert (task.status, ex.runs, opened, len(broker.submitted)) == ("blocked", {}, [], 1)
+    assert "101" in task.note and BRANCH in task.note and line in task.note
+    await _next_executor(sqlite_db, broker)  # итог сверен человеком: дальше — новый прогон
+    assert len(broker.submitted) == 2
+
+
+async def test_card_with_a_live_run_is_not_given_to_an_ordinary_executor(
+        sqlite_db, env, monkeypatch) -> None:  # noqa: F811
+    from office_e4_synthetic import accept_offer, ready_executor, router
+    from vera_shared.office.dispatch import live
+    from vera_shared.office.ports.executor import OfferLost
+
+    monkeypatch.setenv("OFFICE_EXECUTOR_TIERS", f"{PRINCIPAL}:primary,claude:primary")
+    await _running(sqlite_db)
+    await _grant(PRINCIPAL, "claude")
+    handle = await ready_executor()
+    await _crash(sqlite_db)
+    async with sqlite_db() as s:
+        await s.execute(update(OfficeExecutorRow).where(
+            OfficeExecutorRow.principal == "claude").values(status="ready"))
+        await s.commit()
+    await _reopen(sqlite_db)
+    assert await live.offer_due(router(), "main", "t1") == 0
+
+    async def resolved(*_) -> bool:
+        return False
+
+    with monkeypatch.context() as patched:  # офер выдан до того, как след стал виден
+        patched.setattr(live, "unresolved", resolved)
+        assert await live.offer_due(router(), "main", "t1") == 1
+    async with sqlite_db() as s:
+        offer = await s.scalar(select(OfficeOfferRow).where(OfficeOfferRow.state == "sent"))
+    with pytest.raises(OfferLost, match="unresolved"):
+        await accept_offer(handle, offer)
 
 
 async def test_card_reopened_by_a_person_gets_a_new_run(

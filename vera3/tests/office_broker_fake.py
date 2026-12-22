@@ -28,7 +28,8 @@ class FakeBroker:
         self.check_retry_after: int | None = None
         self.events_refusal: str | None = None
         self.ends_on_cancel = True
-        self._keys: dict[str, int] = {}
+        self.lose_answer = False
+        self._keys: dict[str, tuple[int, BrokerRunRequest]] = {}
         self.checkout: dict[str, str] = {}
 
     async def capacity(self, capability: str) -> BrokerCapacity:
@@ -42,11 +43,17 @@ class FakeBroker:
     async def submit(self, req: BrokerRunRequest) -> int:
         if self.refuse_submit:
             raise BrokerRefused(self.refuse_submit)  # type: ignore[arg-type]
-        if req.idempotency_key in self._keys:  # как брокер: тот же ключ — тот же прогон
-            return self._keys[req.idempotency_key]
+        if req.idempotency_key in self._keys:  # как брокер: тот же ключ и текст — тот же прогон
+            run_id, first = self._keys[req.idempotency_key]
+            if req != first:
+                raise BrokerRefused("busy")  # 409: ключ уже занят другим заданием
+            return run_id
         self.submitted.append(req)
-        run_id = self._keys[req.idempotency_key] = 100 + len(self.submitted)
+        run_id = 100 + len(self.submitted)
+        self._keys[req.idempotency_key] = (run_id, req)
         self.queued[run_id], self._seq[run_id] = [], 0
+        if self.lose_answer:
+            raise BrokerRefused("unavailable")
         return run_id
 
     def emit(self, run_id: int, type_: str, **payload: object) -> None:

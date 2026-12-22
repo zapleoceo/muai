@@ -104,6 +104,8 @@ async def test_workspace_check_sends_the_nonce_and_a_bad_body_is_a_refusal() -> 
 
 @pytest.mark.parametrize(("status", "headers", "code", "after"), [
     (422, {}, "bad_request", None), (429, {"Retry-After": "7"}, "quota", 7),
+    (429, {"Retry-After": "999999"}, "quota", 3600),
+    (429, {"Retry-After": "9" * 5000}, "quota", 3600),
     (429, {"Retry-After": "soon"}, "quota", None), (502, {}, "git_failed", None),
     (503, {}, "unavailable", None), (504, {}, "timeout", None),
 ])

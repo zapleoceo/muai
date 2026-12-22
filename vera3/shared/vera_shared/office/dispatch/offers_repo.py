@@ -90,10 +90,13 @@ async def task_offers(s: AsyncSession, room: str, task_id: str,
         .with_for_update())).scalars().all()
 
 
-async def earlier_acceptors(s: AsyncSession, room: str, task_id: str, epoch: int) -> set[str]:
+async def earlier_acceptors(s: AsyncSession, room: str, task_id: str, epoch: int, *,
+                            after: int = 0) -> set[str]:
+    """after — эпоха, после которой человек вернул карточку: прежние возвраты уже не в счёт."""
     return set((await s.execute(select(OfficeOfferRow.executor_id).where(
         OfficeOfferRow.room == room, OfficeOfferRow.task_id == task_id,
-        OfficeOfferRow.offer_epoch < epoch, OfficeOfferRow.state == "accepted"))).scalars())
+        OfficeOfferRow.offer_epoch < epoch, OfficeOfferRow.offer_epoch > after,
+        OfficeOfferRow.state == "accepted"))).scalars())
 
 
 async def offer_address(s: AsyncSession, offer_id: str) -> tuple[str, str, str] | None:

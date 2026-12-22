@@ -1,7 +1,8 @@
 """След прогона брокера вне памяти процесса: событие progress с полем broker_run.
 
-`submitting` пишется до постановки, `started` — с номером прогона, `settled` — перед
-освобождением карточки с итогом. После аварии или потери аренды следующий исполнитель находит
+`submitting` пишется до постановки, `refused` — если брокер точно ничего не создал, `started` —
+с номером прогона, `settled` — перед освобождением карточки с итогом. Рядом хранится текст
+карточки, с которым ставился прогон. После аварии или потери аренды следующий исполнитель находит
 прежний прогон (broker_repo.open_submission) и не ставит второй."""
 from __future__ import annotations
 
@@ -21,12 +22,13 @@ log = logging.getLogger(__name__)
 
 MAX_PAGES = 100
 STOP_POLL_S = 0.5
-_TEXT = {"submitting": "broker: ставлю прогон", "started": "broker: прогон {} записан",
+_TEXT = {"submitting": "broker: ставлю прогон", "refused": "broker: брокер отказал, прогона нет",
+         "started": "broker: прогон {} записан",
          "settled": "broker: итог прогона {} получен"}
 
 
 async def journal(who: LeaseHolder, run: ActiveRun,
-                  state: Literal["submitting", "started", "settled"]) -> None:
+                  state: Literal["submitting", "refused", "started", "settled"]) -> None:
     """Под арендой: чужая аренда даёт StaleLease, и постановки не будет."""
     async with get_session() as s:
         await held_row(s, run.room, run.task_id, who.principal, run.fencing, who.instance)
@@ -34,7 +36,8 @@ async def journal(who: LeaseHolder, run: ActiveRun,
                            agent=who.principal, fencing_token=run.fencing,
                            text=_TEXT[state].format(run.run_id),
                            data={"broker_run": {"state": state, "key": run.key,
-                                                "run_id": run.run_id or None, "repo": run.repo}})
+                                                "run_id": run.run_id or None, "repo": run.repo,
+                                                "card": run.card, "retaken": run.retaken}})
         await s.commit()
 
 
@@ -67,8 +70,7 @@ async def await_ends(broker: BrokerJobs, runs: list[ActiveRun], wait_s: float) -
     начатую отправку ветки она не прерывает, поэтому итог известен только из событий."""
     deadline = time.monotonic() + wait_s
     while runs:
-        for run in runs:
-            await _catch_up(broker, run)
+        await asyncio.gather(*(_catch_up(broker, run) for run in runs))
         runs = [run for run in runs if run.outcome is None]
         if not runs or time.monotonic() >= deadline:
             return

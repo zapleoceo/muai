@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from bot_telegram import office_broker as service
+from sqlalchemy import select
 from test_office_broker_executor import (  # noqa: F401
     PRINCIPAL,
     _offered,
@@ -11,6 +12,7 @@ from test_office_broker_executor import (  # noqa: F401
     _row,
     env,
 )
+from vera_shared.db.models_office_offers import OfficeOfferRow
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.executors.broker_port import BrokerRefused
 
@@ -19,9 +21,9 @@ pytestmark = pytest.mark.asyncio
 
 @pytest.fixture
 def enabled(env, monkeypatch):  # noqa: F811
-    from vera_shared.office.executors import broker_adapter
+    from vera_shared.office.executors import broker_stop
 
-    monkeypatch.setattr(broker_adapter, "STOP_WAIT_S", 0)
+    monkeypatch.setattr(broker_stop, "STOP_WAIT_S", 0)
     monkeypatch.setenv("OFFICE_DISPATCH", "shadow")
     monkeypatch.setenv("OFFICE_ROOM", "main")
     monkeypatch.setenv("OFFICE_BROKER_PROJECT_ACCESS", "attested")
@@ -161,4 +163,7 @@ async def test_one_broker_run_and_clean_shutdown(sqlite_db, enabled, monkeypatch
     assert len(broker.submitted) == 1 and broker.cancelled == [101]
     task = await _row(sqlite_db, RoomTaskRow, ("main", "t1"))
     assert task.status == "open" and not task.lease_holder
+    async with sqlite_db() as s:
+        (offer,) = await s.scalars(select(OfficeOfferRow))
+    assert offer.reason == "returned_busy"  # отменил сам Офис: карточка вернётся повтором
     assert runner.executors == {}

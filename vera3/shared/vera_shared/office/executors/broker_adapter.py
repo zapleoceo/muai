@@ -8,7 +8,6 @@ office_decline busy/quota. Доступ к проекту по-прежнему 
 (в проде NoVerifiedAccess — accept отвечает not_allowed)."""
 from __future__ import annotations
 
-import asyncio
 import logging
 import time
 from datetime import UTC, datetime
@@ -25,20 +24,16 @@ from vera_shared.office.executors.broker_decline import (
     refusal_decline,
 )
 from vera_shared.office.executors.broker_evidence import DiscardEvidence, WorkspaceEvidenceSink
-from vera_shared.office.executors.broker_journal import await_ends
 from vera_shared.office.executors.broker_port import BrokerJobs, BrokerRefused
-from vera_shared.office.executors.broker_repo import OfferedTask, offered_task
-from vera_shared.office.executors.broker_run_state import (
-    ActiveRun,
-    LeaseHolder,
-    with_publication,
+from vera_shared.office.executors.broker_repo import (
+    OfferedTask,
+    Submission,
+    offered_task,
+    open_submission,
 )
-from vera_shared.office.executors.broker_runs import (
-    pump_run,
-    release_run,
-    release_settled,
-    report,
-)
+from vera_shared.office.executors.broker_run_state import ActiveRun, LeaseHolder
+from vera_shared.office.executors.broker_runs import pump_run, release_run, report
+from vera_shared.office.executors.broker_stop import stop_runs
 from vera_shared.office.executors.broker_submit import submit_run
 from vera_shared.office.ports.executor import DeclineReason, NotAllowed, OfferLost
 from vera_shared.office.registry import enrollment, probing
@@ -46,15 +41,12 @@ from vera_shared.office.registry.directory import ProjectAccess
 from vera_shared.office.registry.refusals import HelloRequired
 from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.room.lease_instances import StaleInstance, register_instance
-from vera_shared.room.task_errors import StaleLease
 
 log = logging.getLogger(__name__)
 
 MACHINE = "server"
 #: как часто сверяется список свободных проектов брокера; пишется он только при изменении
 CLAIM_EVERY_S = 10.0
-#: сколько при остановке ждать конца отменённых прогонов
-STOP_WAIT_S = 5.0
 
 
 class BrokerExecutor:
@@ -94,10 +86,11 @@ class BrokerExecutor:
 
     async def _free(self) -> frozenset[str]:
         """Незанятые проекты, по которым бывают оферы: заявка вмещает не больше 32. На паузе
-        квоты — ни одного: диспетчер не тратит на неё раунды и повторы карточки."""
-        if self._paused():
+        квоты и без свободного слота — ни одного: диспетчер не тратит раунды и повторы карточки."""
+        if self._paused() or len(self.runs) >= self.worker.max_parallel:
             return frozenset()
-        return (await self._broker.capacity(self.worker.capability)).projects & canary_projects()
+        cap = await self._broker.capacity(self.worker.capability)
+        return cap.projects & canary_projects() if cap.free > 0 else frozenset()
 
     def _paused(self) -> bool:
         return self._quota_until is not None and datetime.now(UTC) < self._quota_until
@@ -173,6 +166,7 @@ class BrokerExecutor:
                         exc.code, offer_id)
             reason = refusal_decline(exc.code)
         if reason is not None:
+            self._claim_at = 0.0
             return await self._decline(offer_id, epoch, reason)
         try:
             acc = await office_accept(w.principal, h.instance, offer_id, epoch,
@@ -182,8 +176,11 @@ class BrokerExecutor:
             return "lost"
         async with get_session() as s:  # задачу читаем только после подтверждённого accept
             task = await offered_task(s, h.instance_id, offer_id)
+            prior = await open_submission(s, task) if task is not None else None
         run = ActiveRun(task.room if task else "main", acc.task_id, acc.fencing_token, run_id=0)
-        if task is None or project_key_or_none(task.project) not in cap.projects:
+        # проект может быть занят прежним прогоном самой карточки: сначала разбирается он
+        if task is None or (prior is None
+                            and project_key_or_none(task.project) not in cap.projects):
             self._claim_at = 0.0
             await release_run(h, run, "open", "checkpoint: no broker workspace for the project",
                               "busy")
@@ -192,14 +189,14 @@ class BrokerExecutor:
                 or project_key_or_none(task.project) in {"personal", "family"}):
             await release_run(h, run, "blocked", "checkpoint: check broker project and room")
             return "out_of_scope"
-        if (task.room, task.task_id) in self.runs:
-            return "already_running"
-        return await self._submit(task, acc.fencing_token)
+        # прежняя аренда истекла, пока такт стоял: прогон доводится под новой
+        self.runs.pop((task.room, task.task_id), None)
+        return await self._submit(task, acc.fencing_token, prior)
 
-    async def _submit(self, task: OfferedTask, fencing: int) -> str:
+    async def _submit(self, task: OfferedTask, fencing: int, prior: Submission | None) -> str:
         w, h = self.worker, self._held()
         self._claim_at = 0.0
-        result, run = await submit_run(h, w, self._broker, task, fencing)
+        result, run = await submit_run(h, w, self._broker, task, fencing, prior)
         if run is not None:
             self.runs[(task.room, task.task_id)] = run
             try:
@@ -226,40 +223,13 @@ class BrokerExecutor:
                 del self.runs[key]
                 self._claim_at = 0.0
 
-    async def _cancel(self, run: ActiveRun) -> None:
-        try:
-            await self._broker.cancel(run.run_id)
-            run.cancelled = True
-        except Exception as exc:
-            log.warning("%s: cancel of run %s: %s", self.worker.principal, run.run_id,
-                        type(exc).__name__)
-
-    async def _release_stopped(self, h: LeaseHolder, run: ActiveRun) -> None:
-        if run.outcome is not None and not run.active:
-            await release_settled(h, run, run.outcome)
-            return
-        unsure = ("cancelled, but its end was not seen: verify" if run.cancelled
-                  else "verify cancellation before retry")
-        note = f"checkpoint: broker run {run.run_id}, seq {run.after_seq}, {unsure}"
-        await release_run(h, run, "blocked", with_publication(run, "cancelled", note))
-
     async def stop(self) -> None:
-        """Отзыв или остановка: прогоны отменяются, затем дочитываются и освобождаются с
-        настоящим итогом. Конец прогона не виден — карточка blocked, а не повтор работы."""
+        """Отзыв или остановка: прогоны отменяются и освобождаются с настоящим итогом."""
         if self.holder is None:
             return
         if self._checks is not None:
             await self._checks.close()
-        h, runs = self.holder, list(self.runs.values())
-        going = [run for run in runs if run.active]
-        await asyncio.gather(*(self._cancel(run) for run in going))
-        await await_ends(self._broker, going, STOP_WAIT_S)
-        for run in runs:
-            try:
-                await self._release_stopped(h, run)
-            except StaleLease:
-                log.warning("%s: lease of %s already lost", h.principal, run.task_id)
-            except Exception as exc:  # still release the remaining runs
-                log.warning("%s: release failed (%s)", h.principal, type(exc).__name__)
+        h = self.holder
+        await stop_runs(h, self._broker, list(self.runs.values()))
         self.runs.clear()
         await enrollment.office_state(h.principal, h.instance, "offline", "ok", None)

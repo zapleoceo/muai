@@ -182,22 +182,24 @@ async def test_offer_is_accepted_with_capacity_and_submits_one_run(sqlite_db, en
     assert "прогон 101" in task.last_progress_text
 
 
-@pytest.mark.parametrize(("broker", "reason"), [
-    (FakeBroker(free=0), "busy"),
-    (FakeBroker(free=0, waiting_quota=1), "quota"),
-    (FakeBroker(free=0, enabled=False), "other"),  # agent:claude у брокера сейчас выключен
+@pytest.mark.parametrize(("state", "reason"), [
+    ({}, "busy"),
+    ({"waiting_quota": 1}, "quota"),
+    ({"enabled": False}, "other"),  # agent:claude у брокера сейчас выключен
 ])
-async def test_offer_without_capacity_is_declined(sqlite_db, env, broker, reason) -> None:
+async def test_offer_without_capacity_is_declined(sqlite_db, env, state, reason) -> None:
     from vera_shared.db.models_office_offers import OfficeOfferRow
     from vera_shared.db.models_room import RoomTaskRow
 
+    broker = FakeBroker()
     ex = await _ready(sqlite_db, broker)
+    vars(broker).update(free=0, **state)  # слот заняли после последней заявки
     await _offered(sqlite_db, ex)
     async with sqlite_db() as s:
         offer = (await s.execute(select(OfficeOfferRow))).scalar_one()
     task = await _row(sqlite_db, RoomTaskRow, ("main", "t1"))
     assert (offer.state, offer.reason, task.lease_holder) == ("declined", reason, None)
-    assert broker.submitted == []
+    assert broker.submitted == [] and ex._claimed == frozenset()
     await ex.tick()
     async with sqlite_db() as s:
         assert len((await s.execute(select(OfficeOfferRow))).all()) == 1
@@ -252,6 +254,7 @@ async def test_quota_wait_declines_the_next_offers_until_the_reset(sqlite_db, en
                 not_before=(utc_naive_now() + timedelta(hours=1)).isoformat())
     await ex.pump()
     assert broker.cancelled == [101] and ex.runs == {}
+    await ex._hello(frozenset({"office"}))  # офер по заявке, которая не успела обновиться
     await _offered(sqlite_db, ex, "t2")
     async with sqlite_db() as s:
         offer = (await s.execute(select(OfficeOfferRow).where(

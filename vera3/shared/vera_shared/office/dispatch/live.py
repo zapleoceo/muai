@@ -41,6 +41,7 @@ from vera_shared.office.dispatch.shadow import (
     shadow_pass,
 )
 from vera_shared.office.dispatch.shadow_repo import START_EPOCH
+from vera_shared.office.executors.broker_marks import unresolved
 from vera_shared.office.ports.router import DEFAULT_TASK_TYPE, RouteContext, Router
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_store import _locked
@@ -124,15 +125,20 @@ async def _send(room: str, task_id: str, epoch: int, round_no: int, start: datet
         # Кто уже принимал задачу и вернул её в open, в новой эпохе её не получает:
         # иначе тот же отказ (нет сессии, нет workspace) крутился бы каждый проход.
         # Исполнителю брокера, вернувшему её по временной причине, она вернётся повтором.
-        returned = await offers_repo.earlier_acceptors(s, room, task_id, epoch)
+        # Возврат человеком снимает прежние отказы. Карточку с неразобранным прогоном получает
+        # только исполнитель брокера, хоть тот же самый: он прежний прогон доведёт или закроет.
+        past = await retry_repo.history(s, room, task_id)
+        pending = await unresolved(s, room, task_id)
+        returned = set() if pending else await offers_repo.earlier_acceptors(
+            s, room, task_id, epoch, after=past.reopened_epoch)
         ranked = await pm_models.eligible(s, row, now, ranked)
         ranked, busy = await retry_repo.split_busy(s, row.project, ranked)
-        past = await retry_repo.history(s, room, task_id)
         tried = {o.executor_id for o in offers}
-        if epoch in past.retry_epochs:  # повтор — только исполнителям брокера и по разу
+        if pending or epoch in past.retry_epochs:
             brokers = await retry_repo.free_projects(s, ranked)
-            eligible = [e for e in ranked
-                        if e in brokers and e not in past.barred and e not in tried]
+            ranked = tuple(e for e in ranked if e in brokers)
+        if epoch in past.retry_epochs:  # повтор — только исполнителям брокера и по разу
+            eligible = [e for e in ranked if e not in past.barred and e not in tried]
         else:
             eligible = [e for e in ranked if e not in returned]
         if not await offers_repo.can_receive_offer(s, row, now, DISPATCHER_AGENT):
@@ -168,6 +174,9 @@ async def reopen_offer(s: AsyncSession, task: RoomTaskRow, now: datetime, *,
         OfficeOfferRow.room == room, OfficeOfferRow.task_id == task_id).distinct()))
     ranked = await pm_models.eligible(s, task, now, ranked)
     ranked, _ = await retry_repo.split_busy(s, task.project, ranked)
+    if await unresolved(s, room, task_id):
+        brokers = await retry_repo.free_projects(s, ranked)
+        ranked = tuple(e for e in ranked if e in brokers)
     target = next((executor_id for executor_id in ranked if executor_id not in tried), None)
     if target is None or not await offers_repo.can_receive_offer(s, task, now, DISPATCHER_AGENT):
         return False

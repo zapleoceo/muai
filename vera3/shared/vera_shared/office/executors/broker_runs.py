@@ -138,7 +138,8 @@ async def release_settled(who: LeaseHolder, run: ActiveRun, outcome: RunOutcome)
     temporary: tuple[str, ...] = ()
     if status == "open" and outcome.kind == "quota":
         temporary = ("quota",)  # прогон отменён с подтверждением: второго рядом не будет
-    elif status == "open" and outcome.kind == "cancelled" and run.adopted:
+    elif status == "open" and outcome.kind == "cancelled" and (
+            run.adopted or run.cancelled or run.stop_asked):
         temporary = ("busy",)  # отменил сам Офис: при остановке или потере аренды
     await journal(who, run, "settled")
     await release_run(who, run, status, note, *temporary)

@@ -31,6 +31,8 @@ KEY_ENV = "OFFICE_BROKER_EXECUTOR_KEY"
 TIMEOUT_S = 20.0
 #: брокер обновляет каталог из GitHub; nonce Office живёт 60 секунд
 CHECK_TIMEOUT_S = 50.0
+#: неверный Retry-After не должен выключать проверку доступа на дни
+MAX_RETRY_AFTER_S = 3600
 _REFUSALS: dict[int, RefusalCode] = {403: "not_allowed", 409: "busy", 422: "no_repo",
                                      429: "quota", 503: "disabled"}
 #: у workspace-check те же коды значат другое: 422 — форма nonce, 503 — воркер недоступен
@@ -44,7 +46,9 @@ def refusal_for(status: int, codes: Mapping[int, RefusalCode] = _REFUSALS) -> Re
 
 def _retry_after(r: httpx.Response) -> int | None:
     raw = r.headers.get("Retry-After", "")
-    return int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= 6 else None
+    if not (raw.isascii() and raw.isdigit()):
+        return None
+    return MAX_RETRY_AFTER_S if len(raw) > 6 else min(int(raw), MAX_RETRY_AFTER_S)
 
 
 class HttpBrokerJobs:
