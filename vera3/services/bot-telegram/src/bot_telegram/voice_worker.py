@@ -32,11 +32,12 @@ from vera_shared.voice_commands import (
 )
 from vera_shared.voice_help.completeness import (
     CLARIFY,
-    CONTEXT,
-    Verdict,
+    decision,
     resolve,
+    undecided,
+    waited,
 )
-from vera_shared.voice_help.policy import help_room, source_trusted, text_incomplete
+from vera_shared.voice_help.policy import help_room, source_trusted
 from vera_shared.voice_help.preliminary import PRELIMINARY_KEY, preliminary_note
 from vera_shared.voice_help.queue_state import (
     WATCHED,
@@ -101,8 +102,8 @@ def _ms(since: datetime | None, now: datetime) -> str:
 
 
 async def open_and_notify(send: Send, row: VoiceCommandRow, now: datetime,
-                          owner_id: int = 0) -> str | None:
-    """→ task_id; None — поручения в обрывке нет, он сохранён как информация.
+                          owner_id: int = 0) -> str:
+    """→ task_id. Обрывок сюда приходит уже разобранным (`completeness.resolve`).
 
     Подтверждённый источник: предварительный ответ Веры, затем задача на проверку.
     Если не хватает содержания — задача с одним вопросом о нём.
@@ -112,11 +113,7 @@ async def open_and_notify(send: Send, row: VoiceCommandRow, now: datetime,
     """
     source = row.source or {}
     uncertain = not source_trusted(row.confidence, source)
-    verdict, instruction = Verdict("task"), row.instruction
-    if text_incomplete(source) and not row.task_id:
-        verdict, instruction = await resolve(row, now)
-    if verdict.kind == CONTEXT:
-        return None
+    verdict, instruction = decision(row), row.instruction
     question = verdict.question if verdict.kind == CLARIFY and not uncertain else ""
     prelim = source.get(PRELIMINARY_KEY)
     if not uncertain and not question and not row.task_id and (prelim is None or prelim.get("state") == "error"):
@@ -135,8 +132,21 @@ async def open_and_notify(send: Send, row: VoiceCommandRow, now: datetime,
     return task_id
 
 
-async def process_one(send: Send, owner_id: int) -> bool:
-    """Claim one command; hold help for executor final, process ordinary memory normally."""
+async def _resolve(row: VoiceCommandRow) -> None:
+    try:
+        await resolve(row, utc_naive_now())
+    except Exception as e:                                  # noqa: BLE001
+        # Сбой БД: строку вернёт в очередь `revive_stale`, попытки уже обнулены.
+        log.warning("voice-worker: разбор обрывка %s прерван (%s)",
+                    row.command_id, type(e).__name__)
+
+
+async def process_one(send: Send, owner_id: int,
+                      resolving: set[asyncio.Task[None]] | None = None) -> bool:
+    """Claim one command; hold help for executor final, process ordinary memory normally.
+
+    `resolving` — фоновые разборы обрывков: молчащая модель не держит полные команды.
+    """
     row = await claim_command()
     if row is None:
         return False
@@ -144,8 +154,16 @@ async def process_one(send: Send, owner_id: int) -> bool:
         now = utc_naive_now()
         held = row.help_state in WATCHED
         age = now - row.spoken_at
-        if row.help_state and age > MAX_AGE and not row.task_id:
+        if row.help_state and age > MAX_AGE and not row.task_id and not waited(row):
             await review_result(row.command_id, "stale_unopened", now)
+            return True
+        if undecided(row):
+            if resolving is None:
+                await _resolve(row)
+            else:
+                task = asyncio.create_task(_resolve(row))
+                resolving.add(task)
+                task.add_done_callback(resolving.discard)
             return True
         if row.help_state and row.answered_at is not None:
             await hold_command(row.command_id, now)
@@ -161,8 +179,8 @@ async def process_one(send: Send, owner_id: int) -> bool:
         elif row.answered_at is None:
             if row.help_state in HELP_TO_OPEN:
                 held = True
-                if await open_and_notify(send, row, now, owner_id):
-                    await hold_command(row.command_id, now)
+                await open_and_notify(send, row, now, owner_id)
+                await hold_command(row.command_id, now)
                 return True
             if row.help_state:
                 # Help has one final owner, including after restart/legacy intake.
@@ -238,12 +256,13 @@ async def run_forever(send: Send, owner_id: int) -> None:
         log.error("voice-worker: OWNER_TELEGRAM_ID не задан — поручения не исполняю")
         return
     log.info("voice-worker: запущен")
+    resolving: set[asyncio.Task[None]] = set()
     while True:
         try:
             await revive_stale()
             await notify_failed(send)
             await track_help(send, utc_naive_now())
-            busy = await process_one(send, owner_id)
+            busy = await process_one(send, owner_id, resolving)
         except asyncio.CancelledError:
             raise
         except Exception:

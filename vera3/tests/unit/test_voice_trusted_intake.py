@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import time
@@ -25,10 +26,13 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.db.models_room import RoomTaskQuestionRow
+from vera_shared.db.models_voice import VoiceCommandRow
 from vera_shared.listener_device import KIND, SIGNS, command_message, device_id
 from vera_shared.llm.client import LLMCallFailed
 from vera_shared.room import questions
 from vera_shared.room.task_queue import next_task
+from vera_shared.timeutil import utc_naive_now
+from vera_shared.voice_commands import STALE_MINUTES, revive_stale
 from vera_shared.voice_help import completeness
 from vera_shared.voice_help.policy import (
     SAFETY_NOTE,
@@ -242,14 +246,194 @@ async def test_missing_parameter_is_one_question_about_content(model):
     assert await owner_questions() == [ask]
 
 
-async def test_model_outage_never_loses_a_request(model):
+async def _hang(**_):
+    await asyncio.sleep(60)
+
+
+FAILURES = {
+    "timeout": {"side_effect": _hang},
+    "call": {"side_effect": LLMCallFailed("не расслышала: " + FULL)},
+    "unexpected": {"side_effect": RuntimeError("обрыв")},
+    "garbage": {"return_value": ("не знаю", {})},
+    "cut": {"return_value": ('{"kind":"ta', {})},
+    "kind": {"return_value": says("maybe")},
+    "empty": {"return_value": ("", {})},
+}
+
+
+def _set(model, side_effect=None, return_value=None):
+    model.side_effect, model.return_value = side_effect, return_value
+
+
+async def due(command_id: str, **values) -> None:
+    """Пауза прошла."""
+    async with get_session() as s:
+        row = await s.get(VoiceCommandRow, command_id)
+        row.next_attempt_at = utc_naive_now() - timedelta(seconds=1)
+        for key, value in values.items():
+            setattr(row, key, value)
+
+
+async def _silent_wait(rec: Recorder, command_id: str, instruction: str) -> VoiceCommandRow:
+    """Строка ждёт, наружу ничего не вышло."""
+    assert await help_worker.track_help(rec, utc_naive_now() + timedelta(hours=5)) == 0
+    assert await voice_worker.notify_failed(rec) == 0
+    assert await tasks_in(ROOM) == [] and await messages_in(ROOM) == []
+    assert await owner_questions() == [] and rec.sent == []
+    row = await queue_row(command_id)
+    assert (row.status, row.help_state, row.attempts, row.task_id) == ("pending", "ready", 0, None)
+    assert row.instruction == instruction and row.next_attempt_at is not None
+    return row
+
+
+@pytest.mark.parametrize("failure", FAILURES)
+@pytest.mark.parametrize(("outcome", "cards"), [("task", 1), ("context", 0)])
+async def test_model_failure_is_not_a_decision(model, monkeypatch, caplog, failure, outcome, cards):
+    monkeypatch.setattr(completeness, "DEADLINE_S", -1.95)
     key = Ed25519PrivateKey.generate()
     await pair(key)
-    model.side_effect = LLMCallFailed("down")
-    await send("vc-o", key, instruction=FULL, doubts=["mid_sentence"])
+    _set(model, **FAILURES[failure])
+    await send("vc-w", key, instruction=FULL, doubts=["mid_sentence"])
+    rec = Recorder()
+    with caplog.at_level("INFO"):
+        pauses = []
+        for _ in range(8):  # больше любого числа попыток
+            before = utc_naive_now()
+            await run(rec)
+            row = await _silent_wait(rec, "vc-w", FULL)
+            pauses.append((row.next_attempt_at - before).total_seconds())
+            await due("vc-w", spoken_at=before - timedelta(hours=9))  # сбой длится часами
+    assert model.await_count == 8
+    assert pauses[:3] == pytest.approx([30, 60, 120], abs=5) and pauses[-1] == pytest.approx(900, abs=5)
+    assert [r for r in caplog.records if r.levelname == "WARNING" and "vc-w ждёт разбора" in r.getMessage()]
+    assert "отчёт по складу" not in caplog.text
+    _set(model, return_value=says(outcome))
+    await run(rec)
+    await run(rec)
+    assert len(await tasks_in(ROOM)) == cards == len(rec.sent) and model.await_count == 9
+    if cards:
+        assert (await pick())["task_id"] == "help-vc-w"
+    else:
+        assert (await queue_row("vc-w")).help_state == "context"
+
+
+async def test_long_outage_does_not_overflow_the_pause(model):
+    _set(model, side_effect=LLMCallFailed("down"))
+    await send("vc-w", instruction=FULL, doubts=["mid_sentence"])
+    row = await queue_row("vc-w")
+    await due("vc-w", source={**row.source, completeness.WAIT: {"tries": 5000}})
+    await run(Recorder())
+    row = await queue_row("vc-w")
+    assert row.next_attempt_at < utc_naive_now() + timedelta(minutes=16)
+
+
+async def test_restart_in_the_middle_of_judging_keeps_waiting(model):
+    key = Ed25519PrivateKey.generate()
+    await pair(key)
+    await send("vc-w", key, instruction=FULL, doubts=["mid_sentence"])
+    rec = Recorder()
+    for _ in range(5):  # процесс убит во время вызова, строка осталась в processing
+        _set(model, side_effect=asyncio.CancelledError())
+        with pytest.raises(asyncio.CancelledError):
+            await run(rec)
+        row = await queue_row("vc-w")
+        assert (row.status, row.attempts) == ("processing", 0)
+        await due("vc-w", updated_at=utc_naive_now() - timedelta(minutes=STALE_MINUTES + 1),
+                  spoken_at=utc_naive_now() - timedelta(hours=2))
+        assert await revive_stale() == 0
+        await _silent_wait(rec, "vc-w", FULL)
+        await due("vc-w")
+    _set(model, return_value=says("task"))
+    await run(rec)
+    assert len(await tasks_in(ROOM)) == 1 and len(rec.sent) == 1
+
+
+async def test_neighbours_wait_in_order_during_outage(model):
+    key = Ed25519PrivateKey.generate()
+    await pair(key)
+    _set(model, side_effect=LLMCallFailed("down"))
+    first, second = "отчёт по складу за ноябрь", "проверь и пришли расхождения"
+    rec = Recorder()
+    await send("vc-1", key, instruction=first, doubts=["mid_sentence"], at=(10, 14))
+    await run(rec)
+    await send("vc-2", key, instruction=second, doubts=["mid_sentence"], at=(15, 19))
+    await run(rec)
+    assert model.await_count == 1  # второй ждёт первого и один к модели не идёт
+    one = await _silent_wait(rec, "vc-1", first)
+    two = await _silent_wait(rec, "vc-2", second)
+    assert two.next_attempt_at > one.next_attempt_at
+    # второй проснулся раньше — всё равно ждёт, даже когда модель уже отвечает
+    _set(model, side_effect=[says("context"), says("task")])
+    await due("vc-2")
+    await run(rec)
+    assert model.await_count == 1
+    await due("vc-1")
+    await run(rec)
+    await due("vc-2")
+    await run(rec)
+    asked = [c.kwargs["messages"][1]["content"] for c in model.await_args_list[1:]]
+    assert first in asked[0] and second not in asked[0] and f"{first} {second}" in asked[1]
+    [task] = await tasks_in(ROOM)
+    assert task.task_id == "help-vc-2" and f"{first} {second}" in task.next_action
+    assert len(rec.sent) == 1 and (await queue_row("vc-1")).help_state == "joined"
+
+
+async def test_neighbours_delivered_out_of_order_are_judged_in_speech_order(model):
+    key = Ed25519PrivateKey.generate()
+    await pair(key)
+    _set(model, side_effect=LLMCallFailed("down"))
+    await send("vc-2", key, instruction="и пришли", doubts=["mid_sentence"], at=(15, 19))
+    await run(Recorder())
+    await send("vc-1", key, instruction="проверь отчёт", doubts=["mid_sentence"], at=(10, 14))
+    _set(model, side_effect=[says("context"), says("task")])
+    await due("vc-2")
+    await run(Recorder())
+    await due("vc-2")
     await run(Recorder())
     [task] = await tasks_in(ROOM)
-    assert task.auto_pickup is True
+    assert "проверь отчёт и пришли" in task.next_action
+
+
+async def test_untrusted_waiting_fragment_does_not_hold_the_owner(model):
+    _set(model, side_effect=LLMCallFailed("down"))
+    await send("vc-x", instruction="чужое", doubts=["mid_sentence"], at=(10, 14))
+    await run(Recorder())
+    key = Ed25519PrivateKey.generate()
+    await pair(key)
+    _set(model, return_value=says("task"))
+    await send("vc-y", key, instruction=FULL, doubts=["mid_sentence"], at=(15, 19))
+    await run(Recorder())
+    assert [t.task_id for t in await tasks_in(ROOM)] == ["help-vc-y"]
+
+
+async def test_hanging_model_does_not_delay_a_full_command(model, monkeypatch):
+    """Настоящий цикл: разбор висит, полная команда получает карточку сразу."""
+    monkeypatch.setattr(voice_worker, "POLL_S", 0.01)
+    started = asyncio.Event()
+
+    async def hang(**_):
+        started.set()
+        await asyncio.sleep(60)
+
+    _set(model, side_effect=hang)
+    key = Ed25519PrivateKey.generate()
+    await pair(key)
+    await send("vc-frag", key, instruction="ну и вот", doubts=["mid_sentence"], at=(1, 4))
+    rec = Recorder()
+    with patch.object(voice_worker, "ask_brain", AsyncMock()), \
+         patch.object(voice_worker, "save_event", AsyncMock()):
+        loop = asyncio.create_task(voice_worker.run_forever(rec, OWNER))
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            await send("vc-now", key, instruction=FULL)
+            async with asyncio.timeout(5):
+                while not await tasks_in(ROOM):
+                    await asyncio.sleep(0.02)
+        finally:
+            loop.cancel()
+            await asyncio.gather(loop, return_exceptions=True)
+    assert [t.task_id for t in await tasks_in(ROOM)] == ["help-vc-now"]
+    assert model.await_count == 1 and (await queue_row("vc-frag")).status == "processing"
 
 
 async def test_retry_after_crash_keeps_the_first_decision(model):
