@@ -28,6 +28,7 @@ from brain_search.budget import (
     SearchBudget,
     is_canceled,
 )
+from brain_search.frequent_terms import drop_frequent_terms
 from brain_search.fts import fts_match_sql, fts_phrase_match_sql, fts_rank_sql
 from brain_search.identifier_rows import (
     IDENTIFIER_RANK,
@@ -151,6 +152,7 @@ async def fetch_candidates(
             rows = await _phrase_rows(s, phrase, source, links,
                                       time_range=time_range, project=project)
             return Candidates([Candidate.of(row) for row in rows], "phrase")
+    ts_query = await drop_frequent_terms(ts_query)
     found = await _primary_and_semantic(
         budget, q_vec, ts_query=ts_query, acc_words=acc_words, time_range=time_range,
         project=project, limit=limit, source=source, links=links)

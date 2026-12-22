@@ -17,7 +17,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_room import RoomTaskQuestionRow, RoomTaskRow
 from vera_shared.office.executors.broker_marks import open_mark, run_name
-from vera_shared.room.owner_block import BY_HOLDER, BY_OWNER, owner_wait, pause_state, snooze_until
+from vera_shared.room.owner_block import (
+    BY_HOLDER,
+    BY_OWNER,
+    answer_was_requeued,
+    owner_wait,
+    pause_state,
+    snooze_until,
+)
 from vera_shared.room.question_view import load_questions, question_dict
 from vera_shared.room.single_executor import Mode, single_executor_mode
 
@@ -110,7 +117,9 @@ async def check_new_lease(s: AsyncSession, row: RoomTaskRow, now: datetime, *, a
     states = await _question_states(s, row)
     if "open" in states:
         return GateRefusal("owner_question", f"task {tid!r} has a question awaiting the owner")
-    if "answered" in states and via != "claim":
+    # next отдаёт ответ вместе с карточкой; офер и передача текста ответа не несут
+    if "answered" in states and via != "claim" and (
+            via == "accept" or broker_offer or not await answer_was_requeued(s, row)):
         return GateRefusal("answer_unacked", f"task {tid!r} has an answer not yet acked by "
                            "the executor; only an explicit claim continues it")
     if owner_wait(row):
@@ -120,7 +129,7 @@ async def check_new_lease(s: AsyncSession, row: RoomTaskRow, now: datetime, *, a
 
 
 async def answered_questions(s: AsyncSession, row: RoomTaskRow) -> list[dict[str, Any]]:
-    """Вопросы в `answered` с ответами — отдаются в выдаче `claim` (§2.8)."""
+    """Вопросы в `answered` с ответами — отдаются в выдаче `claim` и `next` (§2.8)."""
     return [{"qid": q.qid, "question": q.question,
              "answers": question_dict(q, answers)["answers"]}
             for q, answers in await load_questions(s, row.room, row.task_id)

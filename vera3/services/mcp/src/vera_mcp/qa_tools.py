@@ -55,6 +55,14 @@ async def room_task_qa_verdict(task_id: Ident, revision: Positive, sha: Sha, ci:
     return await qa.finish(room, task_id, revision, approved, reason, reviewer=reviewer, evidence=evidence)
 
 
+async def room_task_qa_no_code(task_id: Ident, reason: Annotated[str, Field(min_length=1, max_length=1500)],
+                               ctx: Context, room: Room = "main", instance: Instance = None) -> dict[str, Any]:
+    """Dot/Duet — подтвердить, что чужая задача с qa_required выполнена без изменения кода и PR.
+    reason — что проверено. После сдачи PR недоступно, нужен обычный ОТК."""
+    return await qa.confirm_no_code(room=_room(room), task_id=task_id, reviewer=client_of(ctx),
+                                    reason=reason, instance=instance)
+
+
 async def qa_pending(after: int = 0) -> dict[str, Any]:
     """Read pending versioned reviews in the main room."""
     return {"items": await qa.pending(_room("main"), after)}
@@ -72,5 +80,6 @@ async def qa_delivery(task_id: Ident, revision: Positive, sha: Sha, merge: Sha, 
     return await qa.delivery(_room("main"), task_id, revision, sha, merge, tree, ci, deploy, probe)
 
 
-QA_ROOM_TOOLS = (room_task_qa_submit, room_task_qa_available, room_task_qa_take, room_task_qa_verdict)
+QA_ROOM_TOOLS = (room_task_qa_submit, room_task_qa_available, room_task_qa_take, room_task_qa_verdict,
+                 room_task_qa_no_code)
 QA_WORKER_TOOLS = (qa_pending, qa_check, qa_delivery)

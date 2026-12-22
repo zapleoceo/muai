@@ -10,7 +10,9 @@ from sqlalchemy.exc import IntegrityError
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office import pm_models
+from vera_shared.room import estimate
 from vera_shared.room.claim_gate import answered_questions, check_new_lease
+from vera_shared.room.jira_only import JiraOnly, is_jira_only, require_not_jira_only
 from vera_shared.room.lease_instances import resolve_instance
 from vera_shared.room.office_report import owner_result_text
 from vera_shared.room.owner_block import OwnerBlock, owner_block
@@ -39,6 +41,7 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
                 title: str | None = None, paths: list[str] | None = None,
                 session: str | None = None, account: str | None = None,
                 instance: str | None = None, takeover: bool = False,
+                estimate_hours: float | str | None = None,
                 ) -> dict[str, Any]:
     try:
         async with get_session() as s:
@@ -48,6 +51,7 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
             # время — после блокировки строки: ожидание лока могло длиться дольше аренды
             now = utc_naive_now()
             if row is None:
+                require_not_jira_only(task_id=task_id)
                 row = RoomTaskRow(room=room, task_id=task_id, title=title, created_by=agent,
                                   status="open", fencing_token=0, paths=paths or [])
                 s.add(row)
@@ -69,7 +73,8 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
                 raise TaskBusy(refusal.message)
             new_binding = (not own_live or row.holder_instance != (identity.instance_id if identity else None)
                            or session and session != row.holder_session)
-            if new_binding and (reason := await pm_models.refusal(s, row, now, agent, session, identity)):
+            if new_binding and (reason := await pm_models.refusal(
+                    s, row, now, agent, session, identity, explicit=True)):
                 raise TaskBusy(reason)
             answered = await answered_questions(s, row)
             prev_instance = row.holder_instance
@@ -84,12 +89,15 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
                 row.title = title
             if paths is not None:
                 row.paths = paths
+            estimated = {} if attested else estimate.record(row, estimate_hours)
+            data = _claim_data(outcome, prev_instance, row, answered)
             await record_event(s, room=room, task_id=task_id, kind=claim_event(outcome),
                                agent=agent, session=session, account=account,
                                fencing_token=row.fencing_token,
-                               data=_claim_data(outcome, prev_instance, row, answered))
+                               data={**(data or {}), **estimated} if estimated else data)
             await s.refresh(row)
-            return {**task_dict(row), **({"answered_questions": answered} if answered else {})}
+            return {**task_dict(row), **({"answered_questions": answered} if answered else {}),
+                    **estimate.hint_field(estimate.claim_hint(row, estimate_hours, estimated))}
     except IntegrityError:
         raise TaskBusy(f"task {task_id!r} was created concurrently; retry the claim"
                        ) from None
@@ -143,6 +151,9 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
         if (clean_project is not None and pm_models.private_project(row.project)
                 and not pm_models.private_project(clean_project) and current_source_kind() != HUMAN):
             raise TaskBusy("only the owner can move a personal or family card to another project")
+        if (clean_project is not None and is_jira_only(project=clean_project)
+                and not is_jira_only(project=row.project)):
+            raise JiraOnly()  # перенос в IT STEP; старая карточка IT STEP живёт как раньше
         now = utc_naive_now()
         prev_status = row.status
         # The first request must stay known: the choice of a device does not follow notes of the holder.

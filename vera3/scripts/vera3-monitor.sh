@@ -1,6 +1,7 @@
 #!/bin/bash
 # vera3-monitor: каждые 5 минут проверяет состояние стека и шлёт алерт в
 #                Telegram при поломке. Throttle: один alert per key per 30 min.
+#                Расхождение миграций — техническое: идёт в Офис (post_office).
 #
 # Установка — крон зовёт ЭТОТ файл прямо из развёрнутого дерева:
 #   crontab -e → */5 * * * * bash /var/www/vera3/scripts/vera3-monitor.sh >> /var/log/vera3-monitor.log 2>&1
@@ -192,6 +193,18 @@ post_telegram() {
          -o /dev/null || true
 }
 
+# ─── post_office(key, событие, текст) ───────────────────────────────────────
+# Чисто техническое расхождение разбирает координатор, а не владелец: сообщение
+# уходит в комнату Офиса для dot (vera_shared.office.monitor_notice). Повтор с тем
+# же ключом, событием и часом второго сообщения не создаёт. Не 0 — не доставлено:
+# состояние не меняем, следующий запуск монитора повторит.
+post_office() {
+    docker exec vera3-bot-telegram python -m vera_shared.office.monitor_notice \
+        "monitor:$1:$2:$(date -u +%Y%m%d%H)" "$3" >/dev/null 2>&1 && return 0
+    logger -t "$LOG_TAG" "OFFICE not delivered ($1), will retry: $3"
+    return 1
+}
+
 # ─── alert(key, message, [throttle_min], [min_streak]) ──────────────────────
 # Молчит пока провалов подряд меньше min_streak, и пока с прошлого алерта по
 # этому key не прошло throttle минут.
@@ -225,16 +238,20 @@ alert() {
             read -r sent_at < "$state_file.last"
             if [[ "$sent_at" =~ ^[0-9]+$ ]] && (( now - sent_at < 3600 )); then return; fi
         fi
+        if [ "$key" = migrations_drift ]; then
+            post_office "$key" "$(head -c 16 "$state_file.signature")" "$msg" || return
+        fi
         echo "$now" > "$state_file.last"
     fi
     echo "$now" > "$state_file"
     if [ "$key" = migrations_drift ]; then
-        # A -> B -> A during one deploy must not page the owner a third time.
+        # A -> B -> A during one deploy must not send a third notice.
         printf '%s %s\n' "$now" "$(cat "$state_file.signature")" >> "$state_file.history"
         awk -v cut="$((now - 43200))" '$1 > cut' "$state_file.history" > "$state_file.history.tmp" &&
             mv "$state_file.history.tmp" "$state_file.history"
     fi
     logger -t "$LOG_TAG" "ALERT $key: $msg"
+    [ "$key" = migrations_drift ] && return
     post_telegram "⚠️ <b>Вера</b>" "$msg"
 }
 
@@ -254,6 +271,10 @@ recover() {
     if [ "$ok" -lt "$OK_STREAK" ]; then
         logger -t "$LOG_TAG" "RECOVER held ($key, ok $ok/$OK_STREAK): $msg"
         return
+    fi
+    if [ "$key" = migrations_drift ]; then
+        post_office "$key" ok "$msg" || return
+        quiet=quiet
     fi
     rm -f "$state_file"; clear_ok "$key"
     logger -t "$LOG_TAG" "RECOVER $key: $msg"

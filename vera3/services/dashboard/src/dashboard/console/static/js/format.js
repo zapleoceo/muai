@@ -32,3 +32,13 @@ export function usd(value) {
   if (n > 0 && n < 0.0001) return "< 0,0001 $";
   return (Math.abs(n) >= 1 ? cents : fractions).format(n) + " $";
 }
+
+export const hoursLabel = (n) => n.toLocaleString("ru-RU", { maximumFractionDigits: 2 }) + `${NBSP}ч`;
+
+/** Длительность без округления до целых часов: «1 ч 30 мин». */
+export function spell(seconds) {
+  if (seconds < 60) return `${Math.round(seconds)}${NBSP}с`;
+  const minutes = Math.floor(seconds / 60) % 60;
+  const hours = Math.floor(seconds / 3600);
+  return [hours && `${hours}${NBSP}ч`, minutes && `${minutes}${NBSP}мин`].filter(Boolean).join(" ");
+}

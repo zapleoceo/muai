@@ -26,6 +26,23 @@ class BrokerRefused(RuntimeError):
 
 
 @dataclass(frozen=True)
+class BrokerQuotaWindow:
+    """Окно лимита учётки брокера; времена — ISO 8601 в UTC."""
+    window: Literal["5h", "week"]
+    percent_used: float
+    resets_at: str
+    measured_at: str
+
+
+@dataclass(frozen=True)
+class BrokerAccount:
+    """Учётка брокера из capacity: короткое имя (owner, claude-2), не email."""
+    account_id: str
+    plan: str | None = None
+    quota_windows: tuple[BrokerQuotaWindow, ...] = ()
+
+
+@dataclass(frozen=True)
 class BrokerCapacity:
     capability: str
     enabled: bool
@@ -34,6 +51,8 @@ class BrokerCapacity:
     waiting_quota: int
     free: int
     projects: frozenset[str]
+    #: None — брокер поля не прислал (старая версия), прислал null или неверный вид
+    account: BrokerAccount | None = None
 
 
 @dataclass(frozen=True)

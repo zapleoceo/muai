@@ -63,6 +63,30 @@ async def test_owner_switch_reports_saved_mode_and_keeps_broker_available(served
 
 
 @pytest.mark.asyncio
+async def test_backlog_failure_is_visible_before_the_first_finished_pass(served, chromium):
+    context = await chromium.new_context(viewport={"width": 375, "height": 830})
+    await context.add_cookies([{"name": browser.session.CONSOLE_COOKIE, "value": browser.console_token(),
+                               "url": served}])
+    await context.route(re.compile(r"/console/api/agents$"), lambda route: route.fulfill(json={
+        "generated_at": "2026-12-20T03:20:00", "dispatcher": BASE, "counters": {"unassigned_cards": 0}, "accounts": []}))
+    await context.route(re.compile(r"/console/api/finance/financier$"), lambda route: route.fulfill(json={
+        "enabled": True, "available": True, "alive": True, "queue": 0, "open_suggestions": 0,
+        "backlog": {"failed_at": "2026-12-20T03:19:58", "error_kind": "TimeoutError"}}))
+    await context.route("**/console/api/agents/roles", lambda route: route.fulfill(json={"items": []}))
+    page = await context.new_page()
+    page.set_default_timeout(8000)
+    try:
+        await page.goto(f"{served}/console/#agents-live")
+        await page.locator('[data-key="financier"] > summary').click()
+        facts = page.locator('[data-key="financier"] .ag-facts')
+        await expect(facts).to_contain_text("Сбой очереди")
+        await expect(facts).to_contain_text("TimeoutError")
+        await expect(facts).not_to_contain_text("undefined")
+    finally:
+        await context.close()
+
+
+@pytest.mark.asyncio
 async def test_agent_presence_clock_expires_and_resets_on_fresh_pulse(served, chromium):
     context = await chromium.new_context(viewport={"width": 1280, "height": 800})
     await context.add_cookies([{"name": browser.session.CONSOLE_COOKIE, "value": browser.console_token(),
@@ -133,7 +157,9 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
                                                    "session_name": "acer-office-session",
                                                    "alive": True, "machine": "Acer", "runtime": "Windows",
                                                    "model": "codex-fixture", "subagents": 3, "cards_in_work": 1,
-                                                   "stale": False, "reported_at": "2026-12-20T03:15:00"},
+                                                   "stale": False, "reported_at": "2026-12-20T03:15:00",
+                                                   "runtime_settings": {"client": "codex-desktop", "prompt": "local",
+                                                                        "tools": "unavailable", "connectors": "unknown"}},
                                                   {"reference": "acer_alt", "label": "Acer Backup", "status": "ready",
                                                    "alive": True, "machine": "Acer", "runtime": "Windows",
                                                    "model": "backup-fixture", "cards_in_work": 0,
@@ -168,7 +194,11 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
 
     async def financier(route):
         await route.fulfill(json={"enabled": True, "available": True, "alive": True, "model": "finance-fixture",
-                                  "queue": 3, "open_suggestions": 2, "last_daily_at": "2026-12-20T03:19:57"})
+                                  "queue": 3, "open_suggestions": 2, "last_daily_at": "2026-12-20T03:19:57",
+                                  "backlog": {"at": "2026-12-20T03:19:58", "total": 83, "done": 4, "unknown": 74, "left": 5,
+                                              "reasons": {"new": 3, "rules": 2}, "result": {"no_data": 74},
+                                              "rules_version": "0a1b2c3d",
+                                              "events": {"total": 42, "done": 0, "waiting_owner": 42, "left": 0}}})
 
     vera = {"agent": "vera", "session": None}
     dispatcher = {"agent": "dispatcher", "session": None}
@@ -361,6 +391,11 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         await expect(identity.locator('dt:text-is("Модель или версия клиента") + dd')).to_have_text("codex-fixture")
         await expect(identity.locator('dt:text-is("Машина") + dd')).to_have_text("Acer")
         await expect(identity.locator('dt:text-is("Среда") + dd')).to_have_text("Windows")
+        await expect(identity.get_by_text("Самоотчёт · Codex Desktop")).to_be_visible()
+        await expect(identity.locator('dt:text-is("Промпт") + dd')).to_have_text("Настраивается в клиенте")
+        await expect(identity.locator('dt:text-is("Инструменты") + dd')).to_have_text("Недоступно в клиенте")
+        await expect(identity.locator('dt:text-is("Коннекторы") + dd')).to_have_text("Не сообщено")
+        await expect(identity.get_by_text("Редактирование настроек внешнего клиента здесь недоступно", exact=False)).to_be_visible()
         await expect(mapped_acer).to_have_attribute("aria-pressed", "true")
         await expect(panel.locator(".ag-session:visible")).to_contain_text("Синтетическая проверка")
         await expect(graph.get_by_role("region", name="Выбранный участник")).to_contain_text("codex-fixture")
@@ -396,6 +431,9 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         await expect(finance_card.get_by_text("Финансист", exact=True)).to_be_visible()
         await finance_card.locator(":scope > summary").click()
         await expect(finance_card.get_by_text("finance-fixture", exact=True)).to_be_visible()
+        for fact in ("4 из 83", "74", "5 · ещё не разбирались: 3, сменились правила: 2", "0a1b2c3d"):
+            await expect(finance_card.get_by_text(fact, exact=True)).to_be_visible()
+        await expect(finance_card.get_by_text("нет данных для вывода: 74", exact=False)).to_be_visible()
         await expect(finance_card.get_by_role("button", name="Открыть Финансы")).to_be_visible()
         await finance_card.locator(":scope > summary").click()
         assert not await page.locator("[data-section=department], [data-section=duties]").count()

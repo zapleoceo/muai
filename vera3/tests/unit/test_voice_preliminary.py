@@ -69,10 +69,11 @@ async def _open(instruction: str = QUESTION, quick: AsyncMock | None = None,
     return rec, quick, memory
 
 
-async def _done(note: str) -> None:
+async def _done(note: str, owner_result: str | None = None) -> None:
     held = await tasks.claim(room=ROOM, task_id=TASK, agent="dot", lease_seconds=900)
     await tasks.release(room=ROOM, task_id=TASK, agent="dot",
-                        fencing_token=held["fencing_token"], status="done", note=note)
+                        fencing_token=held["fencing_token"], status="done", note=note,
+                        owner_result=owner_result)
 
 
 @pytest.mark.parametrize(("text", "quick"), [
@@ -99,6 +100,8 @@ def test_markers():
     assert not confirmable({"preliminary": {**sent, "kind": HANDOFF}})
     assert not confirmable({"preliminary": {**sent, "state": "unknown"}})
     assert CONFIRM_MARK in preliminary_note(sent) and "289" in preliminary_note(sent)
+    assert "owner_result" in preliminary_note(sent)
+    assert "owner_result" in preliminary_note({**sent, "kind": HANDOFF})
     assert "не годится" in preliminary_note({**sent, "state": "unknown"})
     assert preliminary_note(None) == ""
 
@@ -142,12 +145,12 @@ async def test_confirmation_closes_without_second_message():
 @uses_db
 async def test_supplement_is_one_more_message():
     await _open()
-    await _done("Дополнение: 17³ = 4913.")
+    await _done("Сверил калькулятором", owner_result="Дополнение: 17³ = 4913.")
     out = Recorder()
     row = await queue_row("vc-q1")
     await help_worker.track_help(out, row.task_opened_at + timedelta(minutes=1))
     await help_worker.track_help(out, row.task_opened_at + timedelta(minutes=2))
-    assert out.sent == ["Дополнение: 17³ = 4913."]
+    assert len(out.sent) == 1 and out.sent[0].startswith("✅ Дополнение: 17³ = 4913.\n\n№")
     row = await queue_row("vc-q1")
     assert row.help_state == "closed" and row.source["delivery"]["state"] == "sent"
 

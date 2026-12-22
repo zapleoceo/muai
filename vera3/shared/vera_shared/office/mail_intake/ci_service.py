@@ -25,6 +25,7 @@ from vera_shared.office.mail_intake import ci_github, ci_rules, trust
 from vera_shared.office.mail_intake import repository as repo
 from vera_shared.office.mail_intake.ci_github import GithubRateLimited, GithubUnavailable, RunFacts
 from vera_shared.office.mail_intake.ci_mail import CiMail, failure_repo, run_from_text
+from vera_shared.room.jira_only import is_jira_only
 from vera_shared.timeutil import utc_naive_now
 
 log = logging.getLogger(__name__)
@@ -33,6 +34,7 @@ BATCH = 20
 MAX_CARDS = 5
 MAX_ATTEMPTS = 3
 NEXT_ACTION = "Разобрать падение CI по ссылке на прогон и починить."
+JIRA_ONLY_REASON = "jira_only"
 _attempts: dict[int, int] = {}  # письмо → неудачные сверки; сбрасывается рестартом, не копится
 
 
@@ -73,8 +75,12 @@ async def _route(s: AsyncSession, v: Verified, key: str, now: datetime, dry: boo
     wanted = ci_rules.targets(v.run, v.prs)
     hits = [c.task_id for c in await repo.live_cards(s) if ci_rules.refers_to(c.refs, wanted)]
     if dry:
-        return ("would_notify", hits[:MAX_CARDS], None) if hits else \
-            ("would_open_card", [ci_rules.task_id_for(v.run, v.prs)], None)
+        if hits:
+            return "would_notify", hits[:MAX_CARDS], None
+        new_id = ci_rules.task_id_for(v.run, v.prs)
+        if is_jira_only(ci_rules.project_of(v.run.repo), new_id):
+            return "ignored", [], JIRA_ONLY_REASON
+        return "would_open_card", [new_id], None
     touched: list[str] = []
     for task_id in hits[:MAX_CARDS]:
         row = await repo.lock_card(s, task_id)
@@ -90,6 +96,8 @@ async def _route(s: AsyncSession, v: Verified, key: str, now: datetime, dry: boo
         s, task_id=ci_rules.task_id_for(v.run, v.prs), title=ci_rules.card_title(v.run, v.prs),
         project=ci_rules.project_of(v.run.repo), refs=ci_rules.card_refs(v.run, v.prs),
         next_action=NEXT_ACTION, now=now)
+    if row is None:  # IT STEP ведётся только в Jira: письмо обработано без карточки
+        return "ignored", [], JIRA_ONLY_REASON
     await repo.mark_failure(s, row, key=key, text=text, data=data, to_agent=None)
     return "card_opened", [row.task_id], None
 

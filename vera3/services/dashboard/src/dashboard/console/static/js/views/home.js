@@ -2,6 +2,7 @@
 import { api } from "../api.js";
 import { areaSwitch, inArea, loadArea, saveArea } from "../area.js";
 import { h } from "../dom.js";
+import { hoursLabel } from "../format.js";
 import { icon, svg } from "../kit.js";
 import { inboxFeedWidget } from "./inbox-feed.js";
 import { invalidate, pendingCancelData, snapshot, stuckData, taskData } from "../store.js";
@@ -30,6 +31,15 @@ function ask({ card, q }, reload) {
     await reload();
   }, { caption: `${agentName(q.asked_by)} · ${card.item.title}`, hint: "Твой ответ" });
   return h("li", { class: "ask", "data-key": JSON.stringify([card.item.room, card.item.task_id, q.qid]) }, h("p", { class: "question" }, q.question), form);
+}
+
+/** Вопросы одного автора идут подряд под его именем. Список плоский: на нём держатся черновики. */
+function askRows(asks, reload) {
+  const authors = [...new Set(asks.map(({ q }) => q.asked_by))];
+  return authors.flatMap((author) => [
+    h("li", { class: "ask-author", "data-key": `author:${author}` }, h("h3", {}, agentName(author))),
+    ...asks.filter(({ q }) => q.asked_by === author).map((a) => ask(a, reload)),
+  ]);
 }
 
 /** «Неприменённые отмены: N» — решения об отмене, записанные в Room, но не исполненные; «Применить» отменяет их от имени владельца. */
@@ -92,7 +102,8 @@ function board(groups, closed, open, area, stuck) {
         return h("button", { class: "ticket", type: "button", title: item.title,
           "data-key": JSON.stringify([item.room, item.task_id]), onclick: () =>
             open("task", { room: item.room, taskId: item.task_id }) },
-          h("small", {}, [item.project, owner].filter(Boolean).join(" · ") || "Без исполнителя"),
+          h("small", {}, [item.project, owner, item.remaining_hours != null && "осталось ≈ " + hoursLabel(item.remaining_hours)]
+            .filter(Boolean).join(" · ") || "Без исполнителя"),
           h("span", {}, item.title || item.task_id));
       }),
       total > 2 && h("button", { class: "lane-more", type: "button", onclick: go }, "Ещё " + (total - 2)),
@@ -127,7 +138,7 @@ export function homeView(root, ctx) {
       inboxFeedWidget(),
       asks.length > 0 && h("section", { class: "desk-actions", "data-key": "questions" },
         headline(asks),
-        h("ul", { class: "bare asks" }, ...asks.map((a) => ask(a, reload)))),
+        h("ul", { class: "bare asks" }, ...askRows(asks, reload))),
       pendingCancel(pending, reload))];
   });
 }

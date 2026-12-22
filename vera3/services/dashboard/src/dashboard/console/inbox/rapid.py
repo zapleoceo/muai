@@ -15,6 +15,7 @@ from vera_shared.db.models import EventRow
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.inbox import attempts, policy
+from vera_shared.inbox.answer_intent import NO_TASK_REASON, is_no_task_answer
 from vera_shared.inbox.clarification import owner_answer
 from vera_shared.inbox.sla import DECISION_SLA_MS
 from vera_shared.office.intake_common import office_room
@@ -154,7 +155,8 @@ async def _reaction(row: Row, budget: float, agent: DecisionAgent | None = None)
     return {
         key: item[key]
         for key in ("route", "linked", "importance", "save", "executor", "question", "brief",
-                    "review", "project", "policy", "evidence", "owner_decision", "owner_context", "confidence")
+                    "review", "project", "policy", "evidence", "owner_decision", "owner_context", "confidence", "outcome",
+                    "own", "dispatcher_reaction")
         if key in item
     }
 
@@ -187,6 +189,12 @@ async def _prepare(row: Row, result: Row) -> None:
         project, result["route"], goal, result.get("executor", "acer")
     )
     result.update(target=target)
+
+
+def _finance(result: Row) -> bool:
+    # A payment stays with its handler even after a "no task" answer.
+    return (result.get("reaction") in ("finance", "payment_notice")
+            or (result.get("_dispatcher") or {}).get("reaction") == "to_finance")
 
 
 def _corresponds(task: Task, ident: int) -> bool:
@@ -324,7 +332,7 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
         result["importance"] = (
             level if type(level) is int and 0 <= level <= 100 else row["importance"] or 0
         )
-        check = route in (*dispatch.ROLES, "to_finance") or (route == "linked" and row.get("_project_choice"))
+        check = result.get("own") or route in (*dispatch.ROLES, "to_finance") or (route == "linked" and row.get("_project_choice"))
         outdated = False
         if check and not await gate.current(db, row, result):
             outdated = await gate.changed(db, row)
@@ -341,6 +349,8 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             reason = "Проверка в Офисе" if task else "Проверить связь с карточкой"
         elif route in dispatch.SKIP:
             decision, reason = route, dispatch.SKIP[route]
+            if result.get("outcome"):
+                reason = "Агент: " + result["outcome"]
             if result.get("reaction") == "owner_memory":
                 if project := await policy.record_answer(db, ident, None, row["owner_answer"], ""):
                     result["project"] = project
@@ -356,6 +366,8 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
         extra = {k: result[k] for k in ("policy", "evidence", "pm_preparing") if k in result}
         if result.get("pm_preparing"):
             reason = "Готовится ТЗ PM"
+        if route == "memory" and result.get("dispatcher_reaction") == "reply_needed":
+            extra["dispatcher_reaction"] = "reply_needed"
         if route == "to_finance":
             extra.update(dispatcher_reaction="to_finance", summary=reason)
         if route == "ask" or result.get("review") or (route == "linked" and not task):
@@ -363,6 +375,14 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             if gate.routine(row):
                 reason = "Рассылка без поручения"
                 extra["dispatcher_reaction"] = "no_action"
+            elif (route == "ask" and not _finance(result)
+                  and is_no_task_answer(row.get("owner_answer"))):
+                # The owner already said there is nothing to do. Another question or card would
+                # only repeat it. Same path as owner_memory, the answer stays in its question row.
+                if project := await policy.record_answer(db, ident, None, row["owner_answer"], ""):
+                    result["project"] = project
+                route, reason = "memory", NO_TASK_REASON
+                extra.update(clarification=True, review=False, dispatcher_reaction="no_action")
             elif row.get("owner_answer"):
                 choice = row.get("_project_choice")
                 detail = ("проект пока не определён" if choice and choice.question

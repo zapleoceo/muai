@@ -141,7 +141,7 @@
             обрывок без поручения: help_state=context, только событие
    строка очереди status=opened ─claim/accept─▶ taken (без сообщения)
           ─5 мин без claim─▶ room_post to=dot без сообщения владельцу (escalated)
-          ─результат исполнителя─▶ отправка ─▶ квитанция Telegram ─▶ closed
+          ─owner_result исполнителя (не note)─▶ отправка ─▶ квитанция Telegram ─▶ closed
           ─VERA_PRELIMINARY_CONFIRMED─▶ closed без второго сообщения
    reprompt ─▶ «Не расслышала поручение, повтори.»
 ```

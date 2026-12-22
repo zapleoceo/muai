@@ -78,8 +78,8 @@ async def test_wait_status_is_consistent_and_uses_browser_timezone(served, chrom
             await expect(detail.locator(".status")).to_have_text(label)
         await page.goto(f"{served}/console/#inbox")
         inbox = browser.view(page, "inbox")
-        for name, label in labels.items():
-            row = inbox.locator(f'[data-id="office:main:{name}"]')
-            await expect(row.locator(".inbox-stage")).to_have_text(label)
+        await expect(inbox.get_by_role("button", name="Ждут решения · 0", exact=True)).to_be_visible()
+        await expect(inbox.get_by_text("Сообщений без решения нет.", exact=True)).to_be_visible()
+        await expect(inbox.locator(".inbox-item")).to_have_count(0)
     finally:
         await context.close()

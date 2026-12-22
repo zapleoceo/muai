@@ -54,10 +54,12 @@ const proposalsView = lazy(() => import("./views/prompt-proposals.js"), "proposa
 const guardLogView = lazy(() => import("./views/settings.js"), "guardLogView");
 const agentUsageView = lazy(() => import("./views/agent-usage.js"), "agentUsage", "agent-usage");
 const agentsScreenView = lazy(() => import("./views/agents-screen.js"), "agentsView", ["agents-screen", "agents-orbit", "agents-settings"]);
+const agentsNowView = lazy(() => import("./views/agents-now.js"), "agentsNowView", "agents-now");
 const sitesView = lazy(() => import("./views/sites.js"), "sitesView");
 const slaView = lazy(() => import("./views/sla.js"), "slaView");
 const projectsView = lazy(() => import("./views/office-projects.js"), "projectsView", "office-projects");
 const tasksView = lazy(() => import("./views/tasks.js"), "tasksView", "kanban");
+const officeJournalView = lazy(() => import("./views/office-journal.js"), "officeJournalView", "office-journal");
 const financeView = lazy(() => import("./views/finance.js"), "financeView", "finance");
 const teamView = async (...args) => {
   const [mod] = await Promise.all([import("./views/staff.js"), style("agents")]);
@@ -88,10 +90,12 @@ export const APPS = {
     sections: [
       ["inbox", "Входящие", "jobs", inboxView],
       ["tasks", "Задачи", "tasks", tasksView],
+      ["agents-now", "Сейчас", "gauge", agentsNowView],
       ["projects", "Проекты", "zones", projectsView],
       ["prompt-proposals", "Предложения правил", "edit", proposalsView],
       ["connectors", "Коннекторы", "links", connectorsView],
       ["sla", "SLA", "gauge", slaView],
+      ["office-journal", "Журнал работы", "clock", officeJournalView],
       ["events", "Журнал правил", "jobs", guardLogView],
       ["sites", "Сайты", "globe", sitesView],
     ],

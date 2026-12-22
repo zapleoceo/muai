@@ -8,10 +8,12 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.inbox.project_rules import inbox_project_key
 from vera_shared.office import device_route, pm_access, pm_models
+from vera_shared.office.agent_names import place_title
 from vera_shared.office.dispatcher_names import DISPATCHERS
 from vera_shared.office.intake_common import office_room
 
@@ -31,7 +33,7 @@ def in_directory(principal: str, label: str | None) -> bool:
 
 
 DEVICE = ("В карточке названо устройство. Общему пулу она не выдаётся, потому что его сессия может работать на другой "
-          "машине. Её возьмёт своя сессия проекта или исполнитель, которого назначит владелец.")
+          "машине. Её возьмёт своя сессия проекта, сессия на названном компьютере или назначенный владельцем исполнитель.")
 
 
 def device_closed(project: str | None, *texts: str | None) -> bool:
@@ -52,8 +54,11 @@ def _holds(task: Task, principal: str, label: str | None, instance_id: str | Non
 
 
 async def device_refuses(db: AsyncSession, task: Task, principal: str, session: str | None,
-                         instance_id: str | None, now: datetime) -> bool:
-    """Only the project's own or an assigned session takes a device card. A holder keeps a live lease."""
+                         instance_id: str | None, now: datetime, *, explicit: bool = False) -> bool:
+    """Only the project's own or an assigned session takes a device card. A holder keeps a live lease.
+
+    A session on the named computer takes it too. An explicit claim by task_id also takes a card that only mentions
+    a device. A bound machine stays strict. A server executor or a caller without a registration gets nothing from it."""
     if task.room != office_room() or task.task_id.startswith(_VOICE):
         return False
     inst = await db.get(Instance, instance_id) if instance_id else None
@@ -61,8 +66,22 @@ async def device_refuses(db: AsyncSession, task: Task, principal: str, session: 
     if (in_directory(principal, label) or _holds(task, principal, label, instance_id, now)
             or label and label == task.responsible and await pm_models.owner_assigned(db, task)):
         return False
-    return await card_closed(db, task) and not (
-        inst and await own_executor(db, task.project, inst.instance_id, now))
+    if not await card_closed(db, task):
+        return False
+    if inst and (await own_executor(db, task.project, inst.instance_id, now) or await _same_computer(db, task, inst)):
+        return False
+    return (not explicit or inst is None or pm_access.is_server(principal)
+            or bool(await device_route.requested_machine(db, task)))
+
+
+async def _same_computer(db: AsyncSession, task: Task, inst: Instance) -> bool:
+    """The passport of this registration names the one computer of the card."""
+    reg = await db.get(Reg, inst.instance_id)
+    if not reg or reg.epoch != inst.epoch or reg.principal != inst.principal:
+        return False
+    computer = place_title((reg.hardware or {}).get("name"))
+    named = {place_title(name).casefold() for name in device_route.devices(*await device_route.owner_text(db, task))}
+    return bool(computer) and named == {computer.casefold()}
 
 
 async def own_executor(db: AsyncSession, project: str | None, instance_id: str, now: datetime) -> bool:

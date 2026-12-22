@@ -36,7 +36,12 @@ from vera_shared.office.executors.broker_faults import (
     note_end,
     note_refusal,
 )
-from vera_shared.office.executors.broker_port import BrokerJobs, BrokerRefused
+from vera_shared.office.executors.broker_port import (
+    BrokerAccount,
+    BrokerCapacity,
+    BrokerJobs,
+    BrokerRefused,
+)
 from vera_shared.office.executors.broker_repo import (
     OfferedTask,
     Submission,
@@ -50,7 +55,7 @@ from vera_shared.office.executors.broker_submit import submit_run
 from vera_shared.office.ports.executor import DeclineReason, NotAllowed, OfferLost
 from vera_shared.office.registry import enrollment, probing
 from vera_shared.office.registry.directory import ProjectAccess
-from vera_shared.office.registry.passport import Profile
+from vera_shared.office.registry.passport import Profile, UsageReport, office_report
 from vera_shared.office.registry.refusals import HelloRequired
 from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.room.lease_instances import StaleInstance, register_instance
@@ -60,6 +65,34 @@ log = logging.getLogger(__name__)
 MACHINE = "server"
 #: как часто сверяется список свободных проектов брокера; пишется он только при изменении
 CLAIM_EVERY_S = 10.0
+#: лимиты учётки брокера пишутся не чаще отчёта паспорта, если процент не менялся
+ACCOUNT_REPORT_EVERY_S = 30 * 60.0
+LIMITS_SOURCE = "broker_spend"
+
+AccountKey = tuple[str, str | None, tuple[tuple[str, float, str], ...]]
+
+
+def account_key(account: BrokerAccount | None) -> AccountKey | None:
+    """Что меняет отчёт сразу: учётка, тариф, процент и срок сброса окон."""
+    if account is None:
+        return None
+    return (account.account_id, account.plan,
+            tuple((w.window, w.percent_used, w.resets_at) for w in account.quota_windows))
+
+
+def account_limits(account: BrokerAccount | None) -> list[dict[str, Any]] | None:
+    """Окна для UsageReport.limits в форме самоотчёта сессии; окон нет — None."""
+    if account is None or not account.quota_windows:
+        return None
+    return [{"window": w.window, "percent_used": w.percent_used, "resets_at": w.resets_at,
+             "measured_at": w.measured_at} for w in account.quota_windows]
+
+
+def account_profile(worker: BrokerWorker, account: BrokerAccount | None) -> Profile:
+    """Профиль hello и отчёта: тариф и имя учётки — из брокера, email не заполняется."""
+    return Profile(model={"declared": worker.model}, hardware={"name": HOST_NAME},
+                   plan=account.plan if account else None,
+                   broker_account=account.account_id if account else None)
 
 
 class BrokerExecutor:
@@ -78,6 +111,15 @@ class BrokerExecutor:
         self._claimed: frozenset[str] = frozenset()
         self._claim_at = 0.0
         self._empty = EmptyClaim(worker.principal)
+        self._account: BrokerAccount | None = None
+        self._account_at = float("-inf")
+        self._reported: AccountKey | None = None
+        self._reported_at = float("-inf")
+
+    def _seen(self, cap: BrokerCapacity) -> BrokerCapacity:
+        """Каждый ответ capacity обновляет учётку: брокер без поля даёт None."""
+        self._account, self._account_at = cap.account, time.monotonic()
+        return cap
 
     async def register(self) -> dict[str, Any]:
         w = self.worker
@@ -85,6 +127,7 @@ class BrokerExecutor:
                                          client_info={"runtime": w.runtime, "account": w.account_id})
         self.holder = LeaseHolder(w.principal, issued["instance"], issued["instance_id"],
                                   issued["epoch"], w.capability)
+        self._reported, self._reported_at = None, float("-inf")  # новая эпоха — лимиты пусты
         return await self._hello()
 
     async def _hello(self, free: frozenset[str] | None = None) -> dict[str, Any]:
@@ -93,7 +136,37 @@ class BrokerExecutor:
         self._claim_at = time.monotonic() + CLAIM_EVERY_S
         return await enrollment.office_hello(w.principal, h.instance, enrollment.HelloClaim(
             w.runtime, MACHINE, w.account_id, tuple(sorted(projects)), w.max_parallel,
-            profile=Profile(model={"declared": w.model}, hardware={"name": HOST_NAME})))
+            profile=account_profile(w, self._account)))
+
+    async def sync_account(self) -> bool:
+        """Учётка и окна лимитов брокера → office_report (limits_source=broker_spend).
+
+        Пишется при смене учётки, тарифа, процента или срока сброса, а при тех же значениях —
+        не чаще ACCOUNT_REPORT_EVERY_S. Брокер без поля account ничего не пишет; пропавшие окна
+        пишутся один раз как limits=None, чтобы прежние значения не выглядели свежими.
+        Ёмкость читается сама, если на этом круге её не читали (все слоты заняты, пауза).
+        True — отчёт записан."""
+        now = time.monotonic()
+        if now - self._account_at >= CLAIM_EVERY_S:
+            try:
+                self._seen(await self._broker.capacity(self.worker.capability))
+            except BrokerRefused:
+                return False  # брокер молчит: прежний отчёт остаётся, новых сведений нет
+        key = account_key(self._account)
+        changed = key != self._reported
+        if not changed and (key is None or not key[2]
+                            or now - self._reported_at < ACCOUNT_REPORT_EVERY_S):
+            return False
+        h, limits = self._held(), account_limits(self._account)
+        try:
+            await office_report(h.principal, h.instance, UsageReport(
+                profile=account_profile(self.worker, self._account), limits=limits,
+                limits_source=LIMITS_SOURCE if limits else "unknown"))
+        except Exception as exc:  # отчёт — справка: такт прогонов важнее, повтор на следующем
+            log.warning("%s: broker account not reported: %s", h.principal, type(exc).__name__)
+            return False
+        self._reported, self._reported_at = key, now
+        return True
 
     def _held(self) -> LeaseHolder:
         if self.holder is None:
@@ -110,7 +183,7 @@ class BrokerExecutor:
             await self._empty.note(None, now)
             return frozenset()
         try:
-            cap = await self._broker.capacity(self.worker.capability)
+            cap = self._seen(await self._broker.capacity(self.worker.capability))
         except BrokerRefused as exc:
             await self._empty.note(exc.code, now)
             if exc.code in CLOSED:
@@ -143,6 +216,7 @@ class BrokerExecutor:
             return  # прежняя заявка: брокер не ответил, а не занял проекты
         if free != self._claimed:
             await self._hello(free)
+        await self.sync_account()
 
     async def tick(self) -> dict[str, Any]:
         if self.holder is None:
@@ -167,7 +241,7 @@ class BrokerExecutor:
 
     async def _answer(self, probe: dict[str, Any]) -> None:
         try:
-            await self._broker.capacity(self.worker.capability)
+            self._seen(await self._broker.capacity(self.worker.capability))
         except BrokerRefused as exc:
             log.warning("%s: broker capacity refused (%s), probe left to expire",
                         self.worker.principal, exc.code)
@@ -192,7 +266,7 @@ class BrokerExecutor:
         if WHOLE in (held := self._faults.held(datetime.now(UTC))):
             return await self._decline(offer_id, epoch, "disabled")
         try:
-            cap = await self._broker.capacity(w.capability)
+            cap = self._seen(await self._broker.capacity(w.capability))
             cap = replace(cap, projects=cap.projects - held)
             reason = capacity_decline(cap, len(self.runs), w.max_parallel, canary_projects())
         except BrokerRefused as exc:

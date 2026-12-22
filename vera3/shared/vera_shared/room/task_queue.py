@@ -4,7 +4,7 @@ from __future__ import annotations
 from hashlib import sha256
 from typing import Any, Literal
 
-from sqlalchemy import String, cast, exists, or_, select, tuple_
+from sqlalchemy import String, and_, cast, exists, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
@@ -13,8 +13,9 @@ from vera_shared.db.models_office import RoomTaskOriginRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskQuestionRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 from vera_shared.office import pm_models
-from vera_shared.room.claim_gate import check_new_lease
+from vera_shared.room.claim_gate import answered_questions, check_new_lease
 from vera_shared.room.lease_instances import resolve_instance
+from vera_shared.room.owner_block import answer_requeued
 from vera_shared.room.review_guard import review_condition, under_review
 from vera_shared.room.task_attention import tasks_with_attention
 from vera_shared.room.task_events import record_event
@@ -36,10 +37,14 @@ FINAL_STATUSES = ("done", "cancelled")
 
 
 def _unresolved_question() -> Any:
-    """Вопрос в open (ждёт владельца) или answered (ждёт ack): такую задачу `next` не берёт."""
-    return exists().where(RoomTaskQuestionRow.room == RoomTaskRow.room,
-                          RoomTaskQuestionRow.task_id == RoomTaskRow.task_id,
-                          RoomTaskQuestionRow.status.in_(("open", "answered")))
+    """Вопрос в open (ждёт владельца) или answered (ждёт ack): такую задачу `next` не берёт.
+    Исключение — карточка, которую в очередь вернул сам ответ владельца."""
+    def has(status: str) -> Any:
+        return exists().where(RoomTaskQuestionRow.room == RoomTaskRow.room,
+                              RoomTaskQuestionRow.task_id == RoomTaskRow.task_id,
+                              RoomTaskQuestionRow.status == status)
+    return or_(has("open"), and_(has("answered"),
+                                 ~answer_requeued(RoomTaskRow.room, RoomTaskRow.task_id)))
 
 
 async def list_tasks(*, room: str, status: str | None, limit: int,
@@ -92,7 +97,7 @@ async def _still_eligible(s: AsyncSession, row: RoomTaskRow, now: Any, agent: st
         return False
     if not await _deps_done(s, row):
         return False
-    # ворота §3 под блокировкой: recovery_hold, паузы, вопрос open/answered, ожидание владельца
+    # ворота §3 под блокировкой: recovery_hold, паузы, вопрос, ответ без ack, ожидание владельца
     return await check_new_lease(s, row, now, agent=agent, via="next",
                                  broker_offer=broker_offer) is None
 
@@ -222,12 +227,15 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
                 continue
             if probe_only:
                 return {"available": True}
+            answered = await answered_questions(s, row)
             apply_claim(row, agent=agent, now=now, lease_seconds=lease_seconds,
                         session=session, account=account, identity=identity)
             await record_event(s, room=room, task_id=task_id, kind="claimed", agent=agent,
                                session=session, account=account,
                                fencing_token=row.fencing_token,
-                               data={"via": "next", **({"instance_id": identity.instance_id} if identity else {})})
+                               data={"via": "next", **({"instance_id": identity.instance_id} if identity else {}),
+                                     **({"answered_qids": [a["qid"] for a in answered]}
+                                        if answered else {})})
             await s.refresh(row)
-            return task_dict(row)
+            return {**task_dict(row), **({"answered_questions": answered} if answered else {})}
     return None

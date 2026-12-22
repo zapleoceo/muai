@@ -14,6 +14,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.db.models_voice import VoiceCommandRow
 from vera_shared.redact import redact_secrets
+from vera_shared.room.task_number import task_number
 from vera_shared.voice_help.delivery_claim import classify_send_error, settle
 from vera_shared.voice_help.fact_route import PREFIX as FRESH_PREFIX
 from vera_shared.voice_help.fact_route import external_facts, fresh_result
@@ -64,6 +65,7 @@ from vera_shared.voice_help.tracking import (
 )
 
 from bot_telegram.formatting import TELEGRAM_MAX_CHARS
+from bot_telegram.office_links import numbered_message
 
 log = logging.getLogger(__name__)
 
@@ -82,6 +84,23 @@ def result_text(text: str) -> str:
     return body if len(body) <= TELEGRAM_MAX_CHARS else body[:TELEGRAM_MAX_CHARS - 1] + "…"
 
 
+async def _closure_message(task_id: str, owner_result: str) -> tuple[str, str]:
+    """HTML и простой текст. Без owner_result — только заголовок и ссылка: note владельцу не показываем.
+
+    Вид тот же, что у отчёта Офиса о закрытии: разбор входящих узнаёт по нему эхо своего бота."""
+    async with get_session() as session:
+        task = await session.get(RoomTaskRow, (help_room(), task_id))
+        number = await task_number(session, help_room(), task_id)
+    body = owner_result
+    if not body:
+        title = " ".join(redact_secrets((task.title if task else None) or "").split())
+        title = title.removeprefix("Срочно: ")
+        body = f"Просьба «{title}» закрыта. Подробности в карточке." if title else "Просьба закрыта. Подробности в карточке."
+    # Номер — первое событие карточки; у закрытой карточки событие есть всегда.
+    html, plain, _ = numbered_message("✅ " + redact_secrets(body), help_room(), task_id, number or 0, None)
+    return html, plain
+
+
 async def _result_unknown(command_id: str, why: str, now: datetime) -> None:
     """Исход отправки неизвестен: не повторяем, строка не закрывается."""
     await settle(command_id, "executor", "unknown")
@@ -94,7 +113,9 @@ async def deliver_result(send: Send, row: VoiceCommandRow, now: datetime) -> boo
     """Результат исполнителя → владельцу. → True, если строку можно закрывать.
 
     Двухфазно (см. result_state): намерение пишется ДО отправки; квитанция — после.
-    Нет текста (или он старше выкатки) — слать нечего, закрываем как раньше.
+    Уходит owner_result либо проверенный ответ FRESH_FACTS_V1. Сырой note не уходит: без
+    owner_result владелец получает нейтральную строку со ссылкой, ведь ответ ему обещан.
+    Нет ни того, ни другого (или команда старше выкатки) — слать нечего, строка ждёт разбора.
     """
     if not source_trusted(row.confidence, row.source):
         async with get_session() as session:
@@ -110,7 +131,7 @@ async def deliver_result(send: Send, row: VoiceCommandRow, now: datetime) -> boo
     if found is None:
         await review_result(row.command_id, "missing_final_text", now)
         return False
-    body = found[1]
+    _, body, owner_result = found
     if confirms_preliminary(body):
         # «Подтверждаю» без второго сообщения — только поверх доставленного ответа по сути.
         if not confirmable(row.source):
@@ -119,27 +140,32 @@ async def deliver_result(send: Send, row: VoiceCommandRow, now: datetime) -> boo
         return await confirm_preliminary(row.command_id, row.help_state or "", now)
     # Контракт FRESH_FACTS_V1 узнаём по самому телу: шаблоны external_facts не ловят
     # всё (06.12.2026 «что сегодня на веранде» ушло владельцу сырым JSON).
-    if body.startswith(FRESH_PREFIX) or external_facts(row.instruction):
+    fresh = body.startswith(FRESH_PREFIX) or external_facts(row.instruction)
+    if fresh:
         checked = fresh_result(body, now)
         if checked is None:
             await review_result(row.command_id, "unverified_external_result", now)
             return False
         body = checked
-    if internal_marker(body):
+    if internal_marker(f"{body}\n{owner_result}"):
         # Последний рубеж до заявки: после reserve_result review уже не сработал бы.
         await review_result(row.command_id, "internal_marker_in_result", now)
         return False
     errors = result_errors(row)
     if errors >= RESULT_MAX_ERRORS:
         return False
+    if fresh:
+        text = result_text(body)
+        html = escape(text, quote=False)
+    else:
+        html, text = await _closure_message(row.task_id or "", owner_result)
     held = await reserve_result(row.command_id, now)
     if held is not None:
         if held.get("owner") == "brain":
             await review_result(row.command_id, "legacy_brain_final", now)
         return False
-    text = result_text(body)
     try:
-        message_id = await send(escape(text, quote=False), text)
+        message_id = await send(html, text)
     except Exception as e:
         # send_to_owner без OWNER_TELEGRAM_ID бросает — это и есть fail-closed.
         if classify_send_error(e) == "error":
