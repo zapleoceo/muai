@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta
 
 from sqlalchemy import String, and_, cast, func, or_, select
@@ -28,6 +29,7 @@ from dashboard.console.inbox import delivery, history_scope, jobs
 from dashboard.console.studio_team import repo
 
 PAGE = 16
+log = logging.getLogger(__name__)
 RETURNED = ("accepted", "protected", "reassigned")
 
 
@@ -175,5 +177,9 @@ async def recover_deliveries(after: str = "") -> str:
             .order_by(Task.task_id).limit(PAGE)
         )).all()
     for task_id, ident in rows:
-        await _resume(room, task_id, ident)
+        try:
+            await _resume(room, task_id, ident)
+        except Exception as exc:
+            # Each attempt owns a separate transaction. Revisit failures after wraparound.
+            log.warning("Office delivery recovery deferred event=%s error=%s", ident, type(exc).__name__)
     return rows[-1][0] if len(rows) == PAGE else ""
