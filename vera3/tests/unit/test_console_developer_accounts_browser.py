@@ -14,7 +14,9 @@ async def test_developer_accounts(served, chromium):
     page.set_default_timeout(6000)
 
     def member(ref, name, model="GPT-5", machine="Acer"):
-        return {"reference": ref, "label": name, "model": model, "alive": True, "status": "ready",
+        task = {"room": "main", "task_id": "sample", "label": "Сверка карточек Офиса",
+                "lease_until": "2026-12-20T03:30:00"} if ref == "a" else None
+        return {"reference": ref, "label": name, "model": model, "alive": True, "status": "ready", "current_task": task,
                 "machine": machine, "runtime": "Windows", "stale": False, "cards_in_work": 0,
                 "reported_at": "2026-12-20T03:18:15"}
 
@@ -54,7 +56,8 @@ async def test_developer_accounts(served, chromium):
         await expect(account).to_contain_text(email)
         await expect(account).to_contain_text("В работе · 1")
         await expect(stage).not_to_contain_text("undefined")
-        await expect(account).to_contain_text("Проверить карточку проекта")
+        await expect(account.locator('.am-node[aria-label="Аналитика"]')).to_contain_text("Сверка карточек Офиса")
+        await expect(account.locator('.am-node[aria-label="Интерфейс"]')).not_to_contain_text("Сверка карточек Офиса")
         await expect(account.locator("progress")).to_have_count(2)
         assert await account.locator("progress").last.evaluate("p=>p.value") == 69
         assert "private-key" not in await graph.inner_html()
@@ -70,6 +73,7 @@ async def test_developer_accounts(served, chromium):
             await account.locator('.am-node[aria-label="Аналитика"]').click()
             panel = graph.locator(".am-panel")
             await expect(panel.locator(".ag-window:visible")).to_have_count(2)
+            await expect(panel.get_by_role("button", name="Сверка карточек Офиса", exact=True)).to_be_visible()
             await expect(panel.locator(".ag-session:visible")).to_contain_text("Проверить карточку проекта")
             await expect(panel.locator(".ag-session:visible")).to_contain_text(email)
             await browser.shot(page, f"developer-profile-{width}")

@@ -38,6 +38,7 @@ from dashboard.console.agents_contracts import (
 )
 from dashboard.console.agents_dispatcher import dispatcher_card
 from dashboard.console.overview_contracts import RegisteredExecutor
+from dashboard.console.overview_repo import task_brief
 from dashboard.console.registrations import registration_reference, registrations
 
 PULSE_TTL_S = pm_presence.PULSE_TTL_S
@@ -65,14 +66,14 @@ def missing_passport(r: RegisteredExecutor, reported: bool) -> list[str]:
 
 
 def _session(r: RegisteredExecutor, work: Any, reported_at: datetime | None,
-             now: datetime, leases: set[str] | None = None) -> AgentSession:
+             now: datetime, leases: list[RoomTaskRow] | None = None) -> AgentSession:
     stale = reported_at is None or not 0 <= (now - reported_at).total_seconds() <= STALE_AFTER_S
     # устаревший самоотчёт: «в работе» из него не считаем, иначе сессия вечно «занята»
     cards, subagents = (0, 0) if stale else _count(work)
     if leases:
         reported = {w.get("task_id") for w in work if isinstance(w, dict) and isinstance(w.get("task_id"), str)} \
             if not stale and isinstance(work, list) else set()
-        cards += len(leases - reported)
+        cards += len({task.task_id for task in leases} - reported)
     active_until = pm_presence.active_until(r.status, r.last_seen_at, now, r.ready_until, r.next_sync_at)
     alive = active_until is not None
     status = "busy" if alive and cards and r.status in ("enrolling", "instance_only", "ready") else r.status
@@ -82,7 +83,8 @@ def _session(r: RegisteredExecutor, work: Any, reported_at: datetime | None,
         model=r.passport.declared_model or r.configured_model, effort=r.passport.model_effort,
         status=status, alive=alive, active_until=active_until, next_sync_at=r.next_sync_at,
         reported_at=reported_at,
-        stale=stale, cards_in_work=cards, subagents=subagents, passport_complete=not missing,
+        stale=stale, cards_in_work=cards, current_task=task_brief(leases[0]) if leases else None,
+        subagents=subagents, passport_complete=not missing,
         passport_missing=missing)
 
 
@@ -137,7 +139,7 @@ def _public_key(group: GroupId) -> str | None:
 
 def build_groups(rows: list[RegisteredExecutor], work: dict[str, Any],
                  reported: dict[str, datetime], now: datetime,
-                 leases: dict[str, set[str]] | None = None) -> list[AccountGroup]:
+                 leases: dict[str, list[RoomTaskRow]] | None = None) -> list[AccountGroup]:
     grouped: dict[GroupId, list[RegisteredExecutor]] = {}
     heads: dict[GroupId, tuple[str | None, str | None]] = {}
     for r in rows:
@@ -194,7 +196,7 @@ async def _self_reports(s: AsyncSession) -> tuple[dict[str, Any], dict[str, date
     return work, reported
 
 
-async def _live_tasks(s: AsyncSession, now: datetime) -> dict[str, set[str]]:
+async def _live_tasks(s: AsyncSession, now: datetime) -> dict[str, list[RoomTaskRow]]:
     """Only a live lease bound to this authenticated instance or its explicit Room session."""
     task = RoomTaskRow
     binding = or_(
@@ -202,12 +204,18 @@ async def _live_tasks(s: AsyncSession, now: datetime) -> dict[str, set[str]]:
         and_(task.holder_instance.is_(None), task.holder_session.is_not(None),
              task.holder_session == Instance.client_info["session"].as_string(),
              Instance.created_at <= task.updated_at))
-    query = select(Instance.instance_id, Instance.epoch, task.task_id).join(
+    query = select(Instance.instance_id, Instance.epoch, task).join(
         task, and_(task.lease_holder == Instance.principal, binding)).where(
-            task.room == office_room(), task.status.in_(("in_progress", "blocked")), task.lease_until > now)
-    leases: dict[str, set[str]] = {}
-    for ident, epoch, key in await s.execute(query):
-        leases.setdefault(registration_reference(ident, epoch), set()).add(key)
+            task.room == office_room(), task.status.in_(("in_progress", "blocked")), task.lease_until > now
+        ).order_by(task.updated_at.desc(), task.task_id)
+    matches: dict[str, list[tuple[str, RoomTaskRow]]] = {}
+    for ident, epoch, row in await s.execute(query):
+        matches.setdefault(row.task_id, []).append((registration_reference(ident, epoch), row))
+    leases: dict[str, list[RoomTaskRow]] = {}
+    for bindings in matches.values():
+        if len(bindings) == 1:
+            reference, row = bindings[0]
+            leases.setdefault(reference, []).append(row)
     return leases
 
 

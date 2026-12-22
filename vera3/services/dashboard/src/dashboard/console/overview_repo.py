@@ -9,10 +9,28 @@ from sqlalchemy.orm import load_only
 from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
+from vera_shared.redact_view import redact_view
 from vera_shared.room.lease_instances import SESSION_KEY
 from vera_shared.timeutil import utc_naive_now
 
+from dashboard.console.overview_contracts import TaskBrief
 from dashboard.console.registrations import display_text, registration_reference
+
+
+def task_brief(row: RoomTaskRow) -> TaskBrief | None:
+    if row.lease_until is None or row.status not in {"in_progress", "blocked"}:
+        return None
+    project = (row.project or "").casefold()
+    if project in {"office", "vera", "muai", "academy"}:
+        title = redact_view(row.title or "")
+        prefix, _, subject = title.partition(" · ")
+        if subject and prefix.casefold() in {"офис", "вера", "vera", "office", "muai"}:
+            title = subject
+        words = [word for word in title.split() if word.strip("·–—-:,.")]
+        label = " ".join(words[:3]) or "Задача Офиса"
+    else:
+        label = {"personal": "Личная задача", "family": "Семейная задача"}.get(project, "Задача проекта")
+    return TaskBrief(room=row.room, task_id=row.task_id, label=label, lease_until=row.lease_until)
 
 
 async def created_since(s: AsyncSession, since: datetime) -> list[datetime]:

@@ -78,6 +78,10 @@
   text-overflow:clip; overflow-wrap:anywhere; white-space:normal; line-height:1.25;
 }
 .am-orbit .am-node[aria-pressed=true] .am-node-label { background:var(--tint); color:var(--accent); }
+.am-orbit .am-node .am-work-brief {
+  max-width:100%; color:var(--muted); font-size:10px; overflow:hidden;
+  display:block; white-space:nowrap; text-overflow:ellipsis;
+}
 .am-size {
   position:absolute; right:-8px; top:-5px; min-width:18px; line-height:16px;
   font-size:11px; font-variant-numeric:tabular-nums; padding-inline:3px;

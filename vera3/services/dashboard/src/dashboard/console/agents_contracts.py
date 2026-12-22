@@ -7,6 +7,8 @@ from typing import Literal
 from pydantic import BaseModel
 from vera_shared.inbox.sla import DECISION_SLA_MS
 
+from dashboard.console.overview_contracts import TaskBrief
+
 DispatcherMode = Literal["live", "paused"]
 
 
@@ -74,6 +76,7 @@ class AgentSession(BaseModel):
     reported_at: datetime | None = None
     stale: bool = True
     cards_in_work: int = 0
+    current_task: TaskBrief | None = None
     subagents: int = 0
     passport_complete: bool = False
     passport_missing: list[str] = []

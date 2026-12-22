@@ -170,7 +170,8 @@ function nodeButton(actor, selected, choose, centerId) {
     onclick:() => choose(actor.id) },
   h("span", { class:"am-node-icon" }, icon(actor.symbol || "team", center ? 25 : 19),
     size != null && h("small", { class:"am-size" }, String(size)), presenceClock(actor.person)),
-  h("span", { class:"am-node-label" }, actor.label));
+  h("span", { class:"am-node-label" }, actor.label),
+  actor.person?.currentTask && h("small", {class:"am-work-brief"}, actor.person.currentTask.label));
 }
 
 function journal(items, actors, selected, data, open) {
