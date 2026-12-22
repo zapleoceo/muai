@@ -87,6 +87,8 @@ class AccountGroup(BaseModel):
     key: str | None = None
     label: str | None = None
     provider: str | None = None
+    #: имя учётки AIbroker у группы серверных исполнителей; label (email) у неё пуст
+    broker_account: str | None = None
     plan: str | None = None
     limits_source: str | None = None
     windows: list[LimitBar] = []
