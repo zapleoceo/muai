@@ -59,6 +59,7 @@ from vera_mcp.room_tools import ROOM_TOOLS, room_task_metadata_correct
 from vera_mcp.telegram_hub_tools import register_telegram_hub_tools
 from vera_mcp.telegram_rules_tools import register_rules_tools
 from vera_mcp.telegram_tools import register_telegram_tools
+from vera_mcp.tool_errors import room_refusals
 from vera_mcp.write_tools import WRITE_TOOLS
 
 INSTRUCTIONS = (
@@ -141,8 +142,8 @@ def build_room_mcp(oauth: RoomOAuthProvider | None = None) -> MCPServer:
                  *INTAKE_TOOLS, *INSTANCE_TOOLS, *GUARD_TOOLS):
         protected = (tool.__name__.startswith("room_task") and tool.__name__ != "room_task_intake") or (
             tool.__name__ in {"room_inbox", "room_inbox_wait", "room_post", "room_history", "room_message_get"})
-        mcp.tool()(require_executor(tool) if protected else tool)
-    mcp.tool()(require_executor(room_closure_notice))
+        mcp.tool()(room_refusals(require_executor(tool) if protected else tool))
+    mcp.tool()(room_refusals(require_executor(room_closure_notice)))
     mcp.tool()(room_family_add)
     scope = probe_binding()
     if scope and scope.principal in (executor_principals() | access_principals()):
@@ -156,7 +157,7 @@ def build_room_mcp(oauth: RoomOAuthProvider | None = None) -> MCPServer:
         for tool in ACCESS_TOOLS:
             mcp.tool()(tool)
     if os.environ.get("ROOM_METADATA_ENABLED", "").strip() == "1":
-        mcp.tool()(require_executor(room_task_metadata_correct))
+        mcp.tool()(room_refusals(require_executor(room_task_metadata_correct)))
     register_events(mcp)
     if oauth:
         @mcp.custom_route("/oauth/internal/consent", methods=["GET", "POST"])

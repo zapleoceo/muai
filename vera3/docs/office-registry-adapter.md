@@ -321,7 +321,12 @@ python vera3/scripts/office_executor_client.py once --projects Vera --machine AC
   `contract_refusals` (`refusal_text`) на `room_instance_hello` и инструментах исполнителя.
   С E4 к ним добавлены `offer_lost` (`OfferLost`) и `not_allowed` (`NotAllowed`) у
   `office_accept`/`office_decline` — тоже кодом, без причины отказа.
-  Текст исключения наружу не идёт. Всё остальное, включая `ValueError`, `LookupError`
+  Инструменты комнаты дополнительно объясняют свои отказы: `room_refusals` отдаёт код из
+  `ROOM_REFUSALS` и текст самой комнаты (`room_refusal_text`), например
+  `task_busy: paused: task '…' is paused by the owner`. Эти классы поднимает только
+  `vera_shared.room`. Так же объясняются неверные `refs` и `depends_on`: `invalid_refs`
+  (`InvalidRefs`) и `invalid_depends_on` (`InvalidDependsOn`) называют нарушенное правило, но не
+  повторяют переданное значение. Для остального текст исключения наружу не идёт. Всё прочее, включая обычные `ValueError`, `LookupError`
   и `PermissionError` из зависимостей, остаётся непрозрачным: mcp 2.x отдаёт
   «Error executing tool X» без причины. Клиент на такой отказ отвечает выходом без
   нового экземпляра (`tool_refused`). Без явных кодов клиент не узнавал устаревший handle
