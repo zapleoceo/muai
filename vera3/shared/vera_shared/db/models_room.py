@@ -99,6 +99,8 @@ class RoomTaskRow(Base):
     # экземпляр и эпоха держателя (миграция 067); NULL — аренда старого клиента без instance
     holder_instance: Mapped[str | None] = mapped_column(String(64), nullable=True)
     holder_epoch: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # последнее обращение держателя (миграция 123): продления аренды в журнал не пишутся
+    holder_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
 class RoomSingletonRow(Base):

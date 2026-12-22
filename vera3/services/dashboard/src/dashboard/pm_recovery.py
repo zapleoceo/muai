@@ -1,7 +1,7 @@
 """Evidence-based PM recovery. Caller holds the task lock throughout."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -49,7 +49,9 @@ async def _scheduled_return(db, row):
     if (not isinstance(seconds, int) or not 60 <= seconds <= 604800
             or wait.session != row.holder_session or wait.fencing_token != row.fencing_token
             or wait.text != row.waiting_reason
-            or abs((row.waiting_until - wait.at).total_seconds() - seconds) > 5):
+            or abs((row.waiting_until - wait.at).total_seconds() - seconds) > 5
+            or (row.holder_seen_at is not None  # the holder came back after the wait
+                and row.holder_seen_at > row.waiting_until - timedelta(seconds=seconds))):
         return False
     for event in await db.scalars(events):
         data = event.data or {}

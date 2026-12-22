@@ -18,7 +18,6 @@ from vera_shared.office.registry import registry_repo as repo
 from vera_shared.office.registry.passport import (
     Profile,
     apply_profile,
-    hold_not_ready,
     passport_complete,
 )
 from vera_shared.office.registry.readiness import reconnect, self_report
@@ -90,8 +89,6 @@ async def office_hello(principal: str, instance: str, claim: HelloClaim) -> dict
             apply_profile(row, claim.profile)
         if claim.registration_version >= 3:
             complete = passport_complete(row)
-            if not complete:
-                hold_not_ready(row)
         await s.flush()
         data = {"epoch": ident.epoch, "runtime": claim.runtime,
                 "claimed_projects": projects, "account_checked": checked}
