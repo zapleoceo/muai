@@ -1,6 +1,9 @@
-"""Save Dmytro's career facts from CVs (CTO HTML + IT Director PDF)."""
+"""Save Dmytro's career facts from CVs (CTO HTML + IT Director PDF).
+
+Пишет через единый вход памяти `/v1/memory/remember`: повтор не создаёт дубль,
+похожий факт обновляется. Прямой `/event/vera_memory` шлюз больше не принимает.
+"""
 import asyncio
-import hashlib
 import os
 
 import httpx
@@ -58,13 +61,9 @@ async def main():
     sent = 0
     async with httpx.AsyncClient(timeout=15) as c:
         for tags, text in FACTS:
-            sig = f"{','.join(tags)}|{text[:120]}"
-            eid = "fact:" + hashlib.sha1(sig.encode()).hexdigest()[:16]
-            r = await c.post("http://gateway:8000/event/vera_memory",
-                json={"source":"vera_memory","source_event_id":eid,"account":"vera","category":"fact",
-                      "content_text":text[:8000],"occurred_at":"2026-06-20T02:00:00",
-                      "metadata":{"tags":tags,"confidence":0.98}},
-                headers={"X-Internal-Secret":secret})
+            r = await c.post("http://gateway:8000/v1/memory/remember",
+                json={"text": text[:8000], "kind": "fact", "tags": tags},
+                headers={"X-Internal-Secret": secret})
             ok = r.status_code < 400
             sent += ok
             print(f"{'✓' if ok else '✗'} {'/'.join(tags):40} {text[:55]}…")

@@ -1,4 +1,4 @@
-"""gateway.claude — /v1/claude/remember endpoint (exact + semantic dedup)."""
+"""gateway.claude — /v1/memory/remember (= /v1/claude/remember): exact + semantic dedup."""
 # ruff: noqa: I001  # imports intentionally split around env setup
 from __future__ import annotations
 
@@ -17,8 +17,8 @@ from gateway.auth import check_internal_secret  # noqa: E402
 from gateway.claude import RememberRequest  # noqa: E402
 from vera_shared.llm.client import LLMCallFailed  # noqa: E402
 from vera_shared.memory.remember import (  # noqa: E402
+    AMBIGUOUS_THRESHOLD,
     SEMANTIC_DEDUP_THRESHOLD,
-    SEMANTIC_LOOKBACK_DAYS,
     _content_hash,
     _find_semantic_neighbour,
 )
@@ -201,5 +201,24 @@ def test_dedup_threshold_is_strict():
     assert 0.85 <= SEMANTIC_DEDUP_THRESHOLD <= 0.99
 
 
-def test_lookback_window_one_week():
-    assert SEMANTIC_LOOKBACK_DAYS == 7
+def test_grey_zone_sits_below_the_update_threshold():
+    assert 0.5 < AMBIGUOUS_THRESHOLD < SEMANTIC_DEDUP_THRESHOLD
+
+
+@pytest.mark.asyncio
+async def test_neighbour_in_grey_zone_is_returned_for_the_judge():
+    _q, match = await _neighbour(_db_session((3, 0.85)))
+    assert match == (3, pytest.approx(0.85))
+
+
+@pytest.mark.asyncio
+async def test_similar_facts_are_searched_among_all_memory_without_a_time_limit():
+    """Похожее ищем среди всех фактов памяти (claude и vera_memory), без срока,
+    и мимо общего ANN-индекса: он отфильтровал бы факты памяти до пустоты."""
+    session = _db_session(None)
+    await _neighbour(session)
+    sql = str(session.execute.await_args_list[0].args[0])
+    assert "'claude', 'vera_memory'" in sql
+    assert "received_at" not in sql and ":since" not in sql
+    assert "'hidden', 'superseded'" in sql
+    assert ") + 0" in sql

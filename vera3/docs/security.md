@@ -120,8 +120,10 @@ source=`monitor` or `vera_memory`.
   Неразрушительные и обратимые правки (`remember`, `update_event`,
   `entity_rename`, `relationship_set`, `entity_unmerge`, `unhide_event`) идут
   как прежде.
-- **Факты агента поиска.** `memory.remember` агента пишет через
-  `memory.agent_memory.write_agent_memory`: событие `vera_memory` сразу
+- **Факты агента поиска.** `memory.remember` агента пишет через единый вход
+  `memory.remember.remember_fact(trusted=False)` ([memory-entry.md](memory-entry.md));
+  недоверенная запись не обновляет видимые факты и не зовёт модель, точный
+  повтор не пишется. Событие `vera_memory` сразу
   скрыто (`hidden`, прежний статус `pending`), `metadata.written_by =
   "search_agent"`, `metadata.verified=false`. Скрытое событие не видит ни
   один путь поиска и ни один воркер, поэтому письмо «запомни, что …» не

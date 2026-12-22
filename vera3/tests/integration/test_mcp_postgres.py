@@ -371,10 +371,55 @@ async def test_remember_fact_inserts_dedups_exactly_and_semantically(pg_db, monk
     exact = await rem.remember_fact("  Дима выбрал вариант A  ")
     assert (exact.deduped, exact.dedup_reason, exact.event_id) == (True, "exact", first.event_id)
 
-    # вектор первого факта уже записан самой remember_fact (закрывает «слепое окно»)
+    # вектор первого факта уже записан самой remember_fact (закрывает «слепое окно»);
+    # похожий факт обновляет ту же запись, а не копит рядом вторую
     near = await rem.remember_fact("Дима остановился на варианте A")
-    assert near.dedup_reason == "semantic" and near.similar_event_id == first.event_id
+    assert near.dedup_reason == "updated" and near.event_id == first.event_id
+    assert near.before["content_text"] == "Дима выбрал вариант A"
     async with get_session() as s:
-        status = (await s.execute(text(
-            "SELECT triage_status FROM events WHERE id = :i"), {"i": near.event_id})).scalar_one()
-    assert status == "superseded"
+        rows = (await s.execute(text(
+            "SELECT id, content_text FROM events WHERE source = 'claude'"))).all()
+    assert [(r[0], r[1]) for r in rows] == [(first.event_id, "Дима остановился на варианте A")]
+
+
+@pytest.mark.asyncio
+async def test_remember_dedups_against_old_and_agent_facts(pg_db, monkeypatch):
+    """Без срока давности: факт месячной давности и подтверждённый факт агента
+    тоже находятся; скрытый факт агента видимую запись не подменяет."""
+    from vera_shared.db.engine import get_session
+    from vera_shared.memory import remember as rem
+
+    async def fake_embed(_text):
+        return [[1.0, 0.0, 0.0]]
+
+    monkeypatch.setattr(rem, "embed", fake_embed)
+    old = await rem.remember_fact("Виза Димы до марта")
+    async with get_session() as s:
+        await s.execute(text(
+            "UPDATE events SET received_at = now() - interval '60 days' WHERE id = :i"),
+            {"i": old.event_id})
+    hidden = await rem.remember_fact("Виза Димы до апреля", trusted=False)
+    assert hidden.hidden and hidden.event_id != old.event_id
+    updated = await rem.remember_fact("Виза Димы продлена до мая")
+    assert updated.dedup_reason == "updated" and updated.event_id == old.event_id
+    again = await rem.remember_fact("Виза Димы до апреля", trusted=False)
+    assert again.dedup_reason == "exact" and again.event_id == hidden.event_id
+
+
+@pytest.mark.asyncio
+async def test_mcp_remember_update_is_undone_to_the_previous_text(pg_db, monkeypatch):
+    from vera_mcp import write_tools
+    from vera_shared.memory import remember as rem
+
+    async def fake_embed(_text):
+        return [[1.0, 0.0, 0.0]]
+
+    monkeypatch.setattr(rem, "embed", fake_embed)
+    first = await write_tools.remember("Офис на Бали в Чангу", _Ctx())
+    moved = await write_tools.remember("Офис на Бали переехал в Убуд", _Ctx())
+    assert moved["dedup_reason"] == "updated" and moved["event_id"] == first["event_id"]
+    await write_tools.undo(moved["audit_id"], _Ctx())
+    async with pg_db() as s:
+        current = (await s.execute(text("SELECT content_text FROM events WHERE id = :i"),
+                                   {"i": first["event_id"]})).scalar_one()
+    assert current == "Офис на Бали в Чангу"
