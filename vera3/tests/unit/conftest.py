@@ -60,6 +60,7 @@ async def sqlite_db(tmp_path):
     import vera_shared.db.engine as engine_mod
     from vera_shared.db import (  # noqa: F401
         models,
+        models_department,
         models_duet_pending,
         models_graph,
         models_inbox,

@@ -7,7 +7,14 @@ from uuid import NAMESPACE_URL, uuid5
 from fastapi import HTTPException
 from pydantic import Field, ValidationError
 
-from dashboard.console.department import documents, economy, factories, routing
+from dashboard.console.department import (
+    documents,
+    economy,
+    factories,
+    routing,
+    sending,
+    store,
+)
 from dashboard.console.studio_team import engine, plans
 from dashboard.console.studio_team import state as st
 
@@ -69,7 +76,7 @@ def memory_key(row: st.Row) -> str | None:
     return None
 
 
-async def submit(row: st.Row) -> int:
+async def submit(row: st.Row, call: st.Row) -> st.Row:
     grants = await permissions(row)
     tools = [t for f in factories.catalog() for t in f["tools"] if t["id"] in grants["tools"]]
     agent = await plans.current(row["agent"])
@@ -81,15 +88,13 @@ async def submit(row: st.Row) -> int:
     context = {"event": row["data"], "documents": await documents.context(grants["documents"]),
                "tools": tools, "history": row["actions"], **extra}
     if thread := memory_key(row):
-        context["conversation"] = (await st.find("dep_memory", thread) or {}).get("answer")
+        context["conversation"] = await store.memory(thread)
     if problem := row.get("correction"):
         context["correction"] = f"Прошлый ответ не принят: {problem}. Действия из него не выполнялись, ответь заново."
     agent = {**agent, "persona": (agent["persona"] or "") + "\n" + _PROTOCOL}
     prompt = row["prompt"] + "\n" + json.dumps(context, ensure_ascii=False, default=str)
-    ticket = str(uuid5(NAMESPACE_URL, f"department:{row['id']}:{len(row['jobs'])}"))
-    job = await engine.send(agent, prompt, row["priority"], ticket, revision=row["policy_rev"],
-                            before_submit=lambda: permissions(row))
-    return job["job_id"]
+    return await engine.send(agent, prompt, row["priority"], call["ticket"], revision=row["policy_rev"],
+                             before_submit=lambda: permissions(row), before_post=sending.hold(call))
 
 
 def validate_actions(reply: Decision, grants: st.Row, row: st.Row) -> list[st.Row]:

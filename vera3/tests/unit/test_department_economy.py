@@ -16,11 +16,14 @@ from dashboard.console.department import (
     economy,
     factories,
     routing,
+    store,
     worker,
 )
 from dashboard.console.studio_team import state as st
 from fastapi import HTTPException
+from sqlalchemy import select
 from studio_kit import FakeBroker, install_staff, patch_broker
+from vera_shared.db.models_department import DepartmentPrefetchRow
 
 pytestmark = pytest.mark.asyncio
 AGENT = "staff-pulse"
@@ -47,6 +50,11 @@ async def broker(sqlite_db, monkeypatch):
     return fake, answers
 
 
+async def seen() -> list[str]:
+    async with st._use() as s:
+        return list(await s.scalars(select(DepartmentPrefetchRow.id)))
+
+
 async def grant(prefetch: list[dict] | None, rev: int = 0) -> st.Row:
     items = None if prefetch is None else [decision.Action(**p) for p in prefetch]
     return await api.save_grants(AGENT, api.Grants(rev=rev, tools=TOOLS, documents=["notes"], prefetch=items))
@@ -59,7 +67,7 @@ async def fire() -> st.Row:
     await st.put(routing.DUTY, "pulse", {**duty, "next": due})
     for _ in range(8):
         await worker.tick(schedule=True)
-    return sorted(await st.rows(routing.EVENT), key=lambda r: r["created"])[-1]
+    return sorted(await store.rows(), key=lambda r: r["created"])[-1]
 
 
 async def test_reads_run_before_the_first_and_only_model_call(broker):
@@ -105,7 +113,7 @@ async def test_failed_model_run_does_not_mark_data_as_seen(broker, monkeypatch):
         return {"agent": AGENT, "status": "error", "error_code": "cli_failed"}
     monkeypatch.setattr(studio_broker, "job_detail", failed)
     assert (await fire())["state"] == "failed"
-    assert not await st.rows(economy.MEMO)
+    assert not await seen()
     monkeypatch.setattr(studio_broker, "job_detail", answering)
     assert (await fire())["state"] == "done" and len(fake.calls) == 2
 
@@ -183,7 +191,7 @@ async def test_agent_without_list_keeps_the_old_loop(broker):
     assert '"prefetch"' not in fake.calls[0][1] and '"economy"' not in fake.calls[0][1]
     second = await fire()
     # Same data an hour later: without a list the model is still asked.
-    assert second["state"] == "done" and len(fake.calls) == 3 and not await st.rows(economy.MEMO)
+    assert second["state"] == "done" and len(fake.calls) == 3 and not await seen()
 
 
 async def test_form_without_list_keeps_it_and_tool_removal_drops_it(broker):
