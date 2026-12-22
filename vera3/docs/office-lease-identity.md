@@ -81,7 +81,7 @@ handle отвечает `stale_instance`, новая регистрация с �
 | Живая аренда | Кто просит | Исход | fencing |
 |---|---|---|---|
 | нет | любой | `claimed` | +1 |
-| тот же principal, тот же instance и epoch (или оба legacy) | | `heartbeat` (продление) | = |
+| тот же principal, тот же instance и epoch (или оба legacy) | | `heartbeat` (продление, пустое в журнал не пишется) | = |
 | тот же principal, тот же instance, epoch новее | после reconnect | `rebind` | +1 |
 | тот же principal, другой instance / legacy↔instance | `takeover=false` | `TaskBusy` «held by another instance» | — |
 | тот же principal, другой instance | `takeover=true` и есть instance | `takeover` (в журнале `rebind`, `data.mode=takeover`) | +1 |

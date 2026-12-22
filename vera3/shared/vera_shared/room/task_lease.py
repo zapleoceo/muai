@@ -53,6 +53,18 @@ def _same_principal_mode(row: RoomTaskRow, identity: LeaseIdentity | None,
                    "a lost instance's lease is taken with takeover=true")
 
 
+def renewal_note(row: RoomTaskRow, now: datetime, *, session: str | None = None,
+                 account: str | None = None) -> dict[str, bool] | None:
+    """Продление остаётся в журнале, только если меняет учёт работы; пустое — None."""
+    note = {}
+    if session and session != row.holder_session or account and account != row.holder_account:
+        note["holder_changed"] = True
+    if (row.waiting_until and row.waiting_until <= now
+            and (row.holder_seen_at is None or row.holder_seen_at < row.waiting_until)):
+        note["wait_over"] = True
+    return note or None
+
+
 def apply_claim(row: RoomTaskRow, *, agent: str, now: datetime, lease_seconds: int,
                 session: str | None, account: str | None,
                 identity: LeaseIdentity | None = None,
@@ -83,7 +95,7 @@ def apply_claim(row: RoomTaskRow, *, agent: str, now: datetime, lease_seconds: i
         if row.status == "open":
             row.status = "in_progress"
     row.lease_until = now + timedelta(seconds=lease_seconds)
-    row.updated_at = now
+    row.updated_at = row.holder_seen_at = now
     return outcome
 
 
