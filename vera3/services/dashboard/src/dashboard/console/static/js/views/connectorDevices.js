@@ -61,6 +61,7 @@ export function deviceForm(view) {
     approve && muted("На своём ноутбуке откройте PowerShell. Если Listener установлен в стандартную папку, выполните команду ниже."),
     approve && h("code", {}, '& "$HOME\\.vera\\listener\\venv\\Scripts\\python.exe" -m vera_listener --device-code'),
     approve && muted("Введите код только со своего компьютера. Не отправляйте его в чат."),
+    approve && muted("Голосовые поручения с этого компьютера Вера будет принимать как ваши, без вопроса об авторстве."),
     approve && h("label", {}, "Код установки", code),
     !disable && h("label", {}, "Имя устройства", name),
     !disable && h("label", {}, "Модель (необязательно)", model),

@@ -4,8 +4,8 @@
 ответственный Claude) и пост-request; подтверждения кнопкой нет. Владелец
 подтверждён — задача «Срочно: …» и ответ мозга. Сомнение или низкая
 уверенность — задача с пометкой «источник не подтверждён» и
-предупреждением первой строкой, и ничего не исполняется. Повтор и рестарт —
-одна задача и одно «Открыл»; секреты в комнату не попадают; боевая `main`
+предупреждением первой строкой, один вопрос владельцу, и ничего не исполняется. Повтор и рестарт —
+одна задача и один вопрос; секреты в комнату не попадают; боевая `main`
 в тестах не трогается.
 """
 from __future__ import annotations
@@ -114,21 +114,19 @@ async def test_uncertain_source_is_marked_and_nothing_is_executed(why):
     post, question = await messages_in(ROOM)
     assert post.body.splitlines()[0] == UNCERTAIN_NOTE
     assert question.status == "question"
-    [linked] = await tasks_in(ROOM)
-    link = f"https://my.zapleo.com/#task:{ROOM}:{linked.task_id}"
-    assert rec.sent == [help_worker.uncertain_source_text(INSTRUCTION) + "\n" + link]
-    assert "повтори" in rec.sent[0] and "help-vc" not in rec.sent[0].splitlines()[0]
+    assert rec.sent == []  # один вопрос, его доставляет `office_questions`
     row = await queue_row("vc-u")
     assert (row.status, row.help_state) == ("opened", "opened")
 
 
 @uses_db
-async def test_repeat_and_bot_restart_give_one_task_and_one_notice():
+async def test_repeat_and_bot_restart_give_one_task_and_one_question():
     for _ in range(2):
         await accept_voice_command(help_cmd(doubts=["blind"]), x_internal_secret=SECRET)
     rec = Recorder()
-    crashed = AsyncMock(side_effect=ConnectionRefusedError("бот упал до «Открыл»"))
-    assert await _run(crashed) == [True]
+    with patch.object(voice_worker, "hold_command",
+                      AsyncMock(side_effect=ConnectionRefusedError("бот упал до «Открыл»"))):
+        assert await _run(rec) == [True]
     row = await queue_row("vc-help1")
     assert (row.status, row.help_state) == ("pending", "opened")
     async with get_session() as s:
@@ -136,9 +134,7 @@ async def test_repeat_and_bot_restart_give_one_task_and_one_notice():
     assert await _run(rec, 2) == [True, False]
     # пост-request и один вопрос владельцу — повтор не задаёт второй
     assert len(await tasks_in(ROOM)) == 1 and len(await messages_in(ROOM)) == 2
-    [linked] = await tasks_in(ROOM)
-    link = f"https://my.zapleo.com/#task:{ROOM}:{linked.task_id}"
-    assert rec.sent == [help_worker.uncertain_source_text(INSTRUCTION) + "\n" + link]
+    assert rec.sent == []  # один вопрос, его доставляет `office_questions`
 
 
 @uses_db
@@ -147,7 +143,7 @@ async def test_owner_notice_goes_without_keyboard(monkeypatch):
     sent = AsyncMock(return_value=SimpleNamespace(message_id=1))
     monkeypatch.setattr(bot_mod, "OWNER_ID", OWNER)
     monkeypatch.setattr(bot_mod.bot, "send_message", sent)
-    await accept_voice_command(help_cmd("vc-k", doubts=["blind"]), x_internal_secret=SECRET)
+    await accept_voice_command(help_cmd("vc-k"), x_internal_secret=SECRET)
     await _run(bot_mod.send_to_owner)
     assert sent.await_count == 1
     for call in sent.await_args_list:
@@ -263,9 +259,7 @@ async def test_non_own_guard_never_opens_owner_task(guard):
     assert task.auto_pickup is False
     assert len(_uncertain_refs(task)) == 1
     assert len(await messages_in(ROOM)) == 2  # request and owner question
-    [linked] = await tasks_in(ROOM)
-    link = f"https://my.zapleo.com/#task:{ROOM}:{linked.task_id}"
-    assert rec.sent == [help_worker.uncertain_source_text(INSTRUCTION) + "\n" + link]
+    assert rec.sent == []  # один вопрос, его доставляет `office_questions`
 
 
 @pytest.mark.parametrize("version", [None, 1, 3])
@@ -281,6 +275,4 @@ async def test_legacy_guard_version_cannot_open_owner_task(version):
     assert task.title.startswith(UNCERTAIN_TITLE)
     assert task.auto_pickup is False
     assert len(_uncertain_refs(task)) == 1
-    [linked] = await tasks_in(ROOM)
-    link = f"https://my.zapleo.com/#task:{ROOM}:{linked.task_id}"
-    assert rec.sent == [help_worker.uncertain_source_text(INSTRUCTION) + "\n" + link]
+    assert rec.sent == []  # один вопрос, его доставляет `office_questions`

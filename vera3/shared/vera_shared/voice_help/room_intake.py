@@ -5,7 +5,7 @@
 id с тем же телом — дубль. Повтор слушателя, ретрай бота, перезапуск —
 одна задача и один пост. Поэтому тело поста детерминировано: без времени.
 
-Неподтверждённый источник (`policy.source_uncertain`) — та же задача, но с
+Неподтверждённый источник (не `policy.source_trusted`) — та же задача, но с
 пометкой в заголовке, первой строкой-предупреждением и ref `source_uncertain`:
 это непроверенное входящее, а не поручение владельца. Плюс вопрос владельцу
 «Это ты сказал?» (`voice_help.hold`): пока он открыт, `room_task_next` задачу
@@ -93,12 +93,14 @@ def help_texts(clean: str, *, uncertain: bool, doubts: str,
 async def open_help_task(*, command_id: str, event_id: int | None, instruction: str,
                          source: dict[str, Any] | None, uncertain: bool = False,
                          reference_at: datetime | None = None,
-                         preliminary: str = "",
+                         preliminary: str = "", question: str = "",
                          ) -> str:
     """→ task_id. Повторный вызов ничего не создаёт и не публикует второй раз.
 
     `preliminary` — `preliminary.preliminary_note`: что владелец уже получил от Веры
-    и как исполнителю подтвердить или дополнить (только подтверждённый источник)."""
+    и как исполнителю подтвердить или дополнить (только подтверждённый источник).
+    `question` — чего не хватает в поручении: задача ждёт ответа владельца
+    (`hold.take_details`). Неподтверждённому источнику вопрос только один — об авторстве."""
     room, task_id = help_room(), help_task_id(command_id)
     clean = redact_secrets(instruction)
     src = source or {}
@@ -127,12 +129,14 @@ async def open_help_task(*, command_id: str, event_id: int | None, instruction: 
     await open_task(
         room=room, task_id=task_id, agent=AGENT, title=title, paths=None,
         project=project_for(src.get("app"), src.get("window_title")),
-        priority=0, auto_pickup=not uncertain, responsible=RESPONSIBLE,
+        priority=0, auto_pickup=not uncertain and not question, responsible=RESPONSIBLE,
         next_action=action, refs=refs)
     await post_message(room=room, message_id=task_id, from_agent=AGENT,
                        task_id=task_id, status="request", body=body)
     if uncertain:
         await ask_owner_once(room, task_id)
+    elif question:
+        await ask_owner_once(room, task_id, redact_secrets(question))
     return task_id
 
 

@@ -118,6 +118,9 @@ async def _reaction(row: Row, budget: float, agent: DecisionAgent | None = None)
         return {"route": "memory", "reaction": "notice"}
     if project_sources.is_veranda_sepay(row):
         return {"route": "memory", "save": True, "project": "veranda", "project_rule": "veranda_sepay"}
+    if row["source"] == "voice_command" and await repo.voice_owned(row["id"]):
+        # Своя карточка и вопрос у голосовой очереди: второй вопрос о том же событии не нужен.
+        return {"route": "memory", "save": True}
     if key := (await repo.existing([row["id"]])).get(row["id"]):
         return {"route": "linked", "linked": key}
     if ci.ci_notice(row):

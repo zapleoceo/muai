@@ -179,6 +179,13 @@ async def existing(ids: list[int]) -> dict[int, str]:
     return {**{n: next(iter(items)) for n, items in refs.items() if len(items) == 1}, **linked}
 
 
+async def voice_owned(ident: int) -> bool:
+    """Поручение ведёт голосовая очередь: она сама открывает карточку и спрашивает владельца."""
+    async with get_session() as s:
+        return await s.scalar(select(Voice.command_id).where(
+            Voice.event_id == ident, Voice.help_state.is_not(None)).limit(1)) is not None
+
+
 async def available(now: datetime) -> dict[str, str]:
     """Присутствие подтверждается недавним сообщением самой сессии с маршрутом обратной связи."""
     active, load = await presence(now)

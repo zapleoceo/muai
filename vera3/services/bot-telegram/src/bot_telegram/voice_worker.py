@@ -20,7 +20,6 @@ from vera_shared.redact import redact_secrets
 from vera_shared.room.office_report import task_link
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_commands import (
-    GUARD_VERSION,
     claim_command,
     fail_command,
     finish_command,
@@ -31,8 +30,13 @@ from vera_shared.voice_commands import (
     pending_notifications,
     revive_stale,
 )
-from vera_shared.voice_help.delivery_claim import claim, classify_send_error, settle
-from vera_shared.voice_help.policy import help_room, source_uncertain
+from vera_shared.voice_help.completeness import (
+    CLARIFY,
+    CONTEXT,
+    Verdict,
+    resolve,
+)
+from vera_shared.voice_help.policy import help_room, source_trusted, text_incomplete
 from vera_shared.voice_help.preliminary import PRELIMINARY_KEY, preliminary_note
 from vera_shared.voice_help.queue_state import (
     WATCHED,
@@ -52,7 +56,6 @@ from bot_telegram.help_worker import (
     failure_route,
     say,
     track_help,
-    uncertain_source_text,
 )
 from bot_telegram.preliminary import send_preliminary
 
@@ -98,44 +101,38 @@ def _ms(since: datetime | None, now: datetime) -> str:
 
 
 async def open_and_notify(send: Send, row: VoiceCommandRow, now: datetime,
-                          owner_id: int = 0) -> bool:
-    """Подтверждённый источник: предварительный ответ Веры, затем задача на проверку.
+                          owner_id: int = 0) -> str | None:
+    """→ task_id; None — поручения в обрывке нет, он сохранён как информация.
 
-    Неподтверждённый источник — только задача с пометкой и уведомление:
-    ответ мозга не запускается, ничего не исполняется.
+    Подтверждённый источник: предварительный ответ Веры, затем задача на проверку.
+    Если не хватает содержания — задача с одним вопросом о нём.
+    Неподтверждённый источник — только задача с пометкой и вопросом об авторстве:
+    ответ мозга не запускается, ничего не исполняется. Вопрос владельцу доставляет
+    `office_questions`, второго сообщения о том же отсюда нет.
     """
     source = row.source or {}
-    uncertain = (source.get("guard_version") != GUARD_VERSION
-                 or source.get("guard") != "own"
-                 or source_uncertain(row.confidence, source.get("doubts") or []))
+    uncertain = not source_trusted(row.confidence, source)
+    verdict, instruction = Verdict("task"), row.instruction
+    if text_incomplete(source) and not row.task_id:
+        verdict, instruction = await resolve(row, now)
+    if verdict.kind == CONTEXT:
+        return None
+    question = verdict.question if verdict.kind == CLARIFY and not uncertain else ""
     prelim = source.get(PRELIMINARY_KEY)
-    if not uncertain and not row.task_id and (prelim is None or prelim.get("state") == "error"):
-        prelim = await send_preliminary(send, row.command_id, owner_id, row.instruction, now)
+    if not uncertain and not question and not row.task_id and (prelim is None or prelim.get("state") == "error"):
+        prelim = await send_preliminary(send, row.command_id, owner_id, instruction, now)
     task_id = await open_help_task(
         command_id=row.command_id, event_id=row.event_id,
-        instruction=row.instruction, source=row.source, uncertain=uncertain,
-        reference_at=row.created_at,
+        instruction=instruction, source=row.source, uncertain=uncertain,
+        reference_at=row.created_at, question=question,
         preliminary="" if uncertain else preliminary_note(prelim))
     if row.help_state != "opened":
         await mark_opened(row.command_id, task_id, now)
     opened = utc_naive_now()
-    if uncertain and row.acked_at is None:
-        held = await claim(row.command_id, "intake", now, "intake_notice")
-        if held is None:
-            text = uncertain_source_text(row.instruction) + "\n" + task_link(task_id, help_room())
-            try:
-                msg_id = await send(escape(text, quote=False), text)
-            except Exception as exc:
-                await settle(row.command_id, "intake", classify_send_error(exc), key="intake_notice")
-                raise
-            await settle(row.command_id, "intake", "sent" if msg_id else "unknown",
-                         msg_id, key="intake_notice")
-            if msg_id:
-                await mark_acked(row.command_id)
     log.info("voice-worker: %s очередь→задача %s мс%s",
              row.command_id, _ms(row.created_at, opened),
              " (источник не подтверждён)" if uncertain else "")
-    return uncertain
+    return task_id
 
 
 async def process_one(send: Send, owner_id: int) -> bool:
@@ -164,8 +161,8 @@ async def process_one(send: Send, owner_id: int) -> bool:
         elif row.answered_at is None:
             if row.help_state in HELP_TO_OPEN:
                 held = True
-                await open_and_notify(send, row, now, owner_id)
-                await hold_command(row.command_id, now)
+                if await open_and_notify(send, row, now, owner_id):
+                    await hold_command(row.command_id, now)
                 return True
             if row.help_state:
                 # Help has one final owner, including after restart/legacy intake.

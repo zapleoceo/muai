@@ -24,7 +24,7 @@ from vera_shared.db.models import EventRow
 from vera_shared.db.models_voice import VoiceCommandRow
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_command_audio import AUDIO_KEY
-from vera_shared.voice_help.policy import source_uncertain
+from vera_shared.voice_help.policy import source_trusted
 
 log = logging.getLogger(__name__)
 
@@ -38,36 +38,29 @@ RETRY_BASE_S = 30
 STALE_MINUTES = 10
 
 
+#: Начало текста события; дальше — поручение дословно.
+EVENT_PREFIX = "Голосовое поручение Вере: "
+
+
 def event_text(instruction: str) -> str:
     if not instruction:
         return "Голосовое обращение к Вере: поручение не расслышано"
-    return f"Голосовое поручение Вере: {instruction}"
+    return f"{EVENT_PREFIX}{instruction}"
 
 
-#: Версия протокола guard, с которой `guard` — настоящий вердикт. Старые
-#: слушатели слали литерал "own" для любой команды, включая слепые.
-GUARD_VERSION = 2
-
-
-def author_for(guard: str | None, guard_version: int | None,
-               confidence: float | None,
-               doubts: list[str] | None) -> tuple[str, str]:
-    """(author_role, author_label) события. «Я» — только голос, который
-    слушатель сам признал владельцем (`guard="own"`) без единого сомнения и
-    с уверенностью не ниже порога. Всё остальное — в том числе старый
-    слушатель без `guard` — не подтверждено: подписать чужой голос из
-    динамиков именем владельца значит выдать его за владельца в истории."""
-    if (guard == "own" and guard_version == GUARD_VERSION
-            and not source_uncertain(confidence, list(doubts or []))):
-        return "self", "Я"
-    return "unverified", "не подтверждено"
+def author_for(confidence: float | None, source: dict[str, Any] | None) -> tuple[str, str]:
+    """(author_role, author_label) события. «Я» — только `policy.source_trusted`:
+    подписать чужой голос из динамиков или чужое устройство именем владельца
+    значит выдать их за владельца в истории."""
+    return ("self", "Я") if source_trusted(confidence, source) else (
+        "unverified", "не подтверждено")
 
 
 def help_state_for(kind: str, confidence: float | None) -> str | None:
     """Куда идёт просьба: None — только ответ мозга (переспрос или старый
     слушатель без уверенности), ready — сразу срочная задача в комнате.
     Сомнения (`doubts`) маршрут не меняют: они помечают задачу при открытии
-    (`policy.source_uncertain`), подтверждения кнопкой нет."""
+    (`policy.source_trusted`), подтверждения кнопкой нет."""
     if kind != "command" or confidence is None:
         return None
     return "ready"
@@ -82,6 +75,7 @@ async def create_command(command_id: str, instruction: str, spoken_at: datetime,
                          source: dict[str, Any] | None = None,
                          fragment: list[dict[str, Any]] | None = None,
                          audio: dict[str, Any] | None = None,
+                         device: dict[str, str] | None = None,
                          ) -> tuple[int | None, bool]:
     """→ (event_id, повтор ли это). Повтор той же команды ничего не пишет."""
     async with get_session() as s:
@@ -91,7 +85,12 @@ async def create_command(command_id: str, instruction: str, spoken_at: datetime,
         )).first()
         if existing is not None:
             return existing[0], True
-        role, label = author_for(guard, guard_version, confidence, doubts)
+        full_source = {**(source or {}), "app": app, "window_title": window_title,
+                       "doubts": list(doubts or []), "guard": guard,
+                       "guard_version": guard_version,
+                       **({"device": device} if device else {}),
+                       **({AUDIO_KEY: audio} if audio else {})}
+        role, label = author_for(confidence, full_source)
         event = EventRow(
             source=SOURCE, source_event_id=command_id, account="laptop",
             category="command", content_text=event_text(instruction),
@@ -110,12 +109,7 @@ async def create_command(command_id: str, instruction: str, spoken_at: datetime,
             s.add(VoiceCommandRow(command_id=command_id, event_id=event.id,
                                   instruction=instruction, spoken_at=spoken_at,
                                   status="pending", kind=kind, confidence=confidence,
-                                  source={**(source or {}), "app": app,
-                                          "window_title": window_title,
-                                          "doubts": list(doubts or []),
-                                          "guard": guard,
-                                          "guard_version": guard_version,
-                                          **({AUDIO_KEY: audio} if audio else {})},
+                                  source=full_source,
                                   help_state=help_state_for(kind, confidence)))
             await s.flush()
         except IntegrityError:
