@@ -207,6 +207,14 @@ async def test_mixed_visible_and_missing_input_refs_remain_private(sqlite_db):
     assert (await _open("vera-inbox-7", "Vera", 8))["personal"] is True
 
 
+@pytest.mark.parametrize("bad_ref", ["bad", " 7 ", "007"])
+async def test_malformed_input_refs_remain_private_even_if_other_ref_is_open(sqlite_db, bad_ref):
+    async with sqlite_db() as db:
+        db.add(InboxItemRow(source_kind="event", source_ref="7", status="new", personal=False))
+    assert (await _open("malformed-ref", "Vera", bad_ref))["personal"] is True
+    assert (await _open("vera-inbox-7", "Vera", bad_ref))["personal"] is True
+
+
 async def test_closing_an_item_closes_every_card_made_from_it_and_no_other(sqlite_db):
     async with sqlite_db() as db:
         db.add_all([

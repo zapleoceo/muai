@@ -104,6 +104,8 @@ def _items(events: set[str]) -> ColumnElement[bool]:
 async def initial_mark(db: AsyncSession, project: str | None, task_id: str,
                        refs: list[Any] | None) -> bool:
     """Linked inputs stay private unless every referenced event was explicitly opened."""
+    if any(not _EVENT_ID.fullmatch(ref) for ref in _ref_events(refs)):
+        return True
     if events := _event_ids(task_id, refs):
         marks = (await db.scalars(select(Item.personal).where(_items(events)))).all()
         return len(marks) != len(events) or any(mark is not False for mark in marks)
