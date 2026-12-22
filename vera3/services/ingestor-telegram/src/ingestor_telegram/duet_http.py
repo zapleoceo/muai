@@ -104,7 +104,7 @@ async def _execute(client: TelegramClient, args: _Arguments, pages: DialogPages,
     if isinstance(args, _History):
         return await telegram.history(client, args.chat_id, args.limit, args.before_id)
     if isinstance(args, _Prepare):
-        return await telegram.preview(client, args.chat_id)
+        return await telegram.preview(client, args.chat_id, args.reply_to)
     if isinstance(args, _Status):
         return await _status(args.pending_id, grant)
     raise ValueError("unknown operation")

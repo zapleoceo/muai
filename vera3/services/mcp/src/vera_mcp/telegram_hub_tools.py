@@ -93,7 +93,7 @@ async def telegram_send_check(ctx: Context, pending_id: PendingId,
                               verdict: Literal["ok", "reject"] | None = None,
                               hash: Digest | None = None,
                               note: Note | None = None) -> dict[str, Any]:
-    """Check a message the other coordinator prepared (status "checking"); its author cannot. First call without verdict: returns recipient, text, the owner's request and hash. Check that the recipient is right, the text serves the owner's request, there is no unnecessary personal data and nothing about paying or moving money (reject that: it needs the owner's own yes). Then call with verdict and that hash: "ok" SENDS the message at once, one time; "reject" returns it to the author. note: a short reason without the message text. If the result is unknown, read telegram_history and do not repeat."""
+    """Check a message the other coordinator prepared (status "checking"); its author cannot. First call without verdict: returns recipient, text, the owner's request and hash. already_sent: this text already reached this chat. Check that the recipient is right, the text serves the owner's request, there is no unnecessary personal data and nothing about paying or moving money (reject that: it needs the owner's own yes). Then call with verdict and that hash: "ok" SENDS the message at once, one time; "reject" returns it to the author. note: a short reason without the message text. If the result is unknown, read telegram_history and do not repeat."""
     return await _call(ctx, "check", pending_id=pending_id, verdict=verdict, hash=hash, note=note)
 
 

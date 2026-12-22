@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select
@@ -136,6 +137,39 @@ async def test_a_bot_and_a_command_always_wait_for_the_owner(monkeypatch, sqlite
         to_bot = await prepare(a, task_id, request_id="req-0002-abcdef")
         assert command["status"] == to_bot["status"] == "pending"
         assert "to_bot" not in to_bot["preview"] and not a.telegram.sends
+
+
+@pytest.mark.parametrize(("sender", "status"), [
+    (SimpleNamespace(bot=False), "checking"), (SimpleNamespace(bot=True), "pending"), (None, "pending")])
+async def test_a_reply_to_a_bot_or_an_unknown_sender_waits_for_the_owner(
+        monkeypatch, sqlite_db, sender, status):
+    async with apps(monkeypatch) as a:
+        await both(a)
+        a.telegram.replied_to = sender
+        assert (await prepare(a, await owner_card(), reply_to=3))["status"] == status
+
+
+async def test_a_reply_to_a_missing_message_waits_for_the_owner(monkeypatch, sqlite_db):
+    async with apps(monkeypatch) as a:
+        await both(a)
+
+        async def nothing(peer, *, ids):
+            return None
+
+        a.telegram.get_messages = nothing
+        assert (await prepare(a, await owner_card(), reply_to=3))["status"] == "pending"
+
+
+async def test_the_checker_sees_that_the_text_was_already_sent(monkeypatch, sqlite_db):
+    async with apps(monkeypatch) as a:
+        await both(a)
+        task_id = await owner_card()
+        first = (await prepare(a, task_id))["pending_id"]
+        shown = payload(await check(a, first))
+        assert shown["already_sent"] is False
+        payload(await check(a, first, verdict="ok", hash=shown["hash"]))
+        second = (await prepare(a, task_id, request_id="req-0002-abcdef"))["pending_id"]
+        assert payload(await check(a, second))["already_sent"] is True
 
 
 async def test_an_unknown_send_without_a_card_counts(monkeypatch, sqlite_db):

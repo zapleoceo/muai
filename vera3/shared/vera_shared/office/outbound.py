@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import secrets
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
@@ -36,7 +37,6 @@ PREPARED, CHECKED, REFUSED, STARTED = "prepared", "checked", "refused", "started
 SENT, FAILED, UNKNOWN = "sent", "failed", "unknown"
 OUTCOMES = (SENT, FAILED, UNKNOWN)
 MAX_LABEL, MAX_NOTE = 60, 300
-CODE_CHARS = 8
 _YES = frozenset({"да", "ок", "ok", "отправляй", "отправь", "отправляйте", "подтверждаю", "согласен", "можно"})
 CHANNELS = {"telegram": "Telegram", "email": "почта", "calendar": "календарь", "other": "другой канал"}
 
@@ -65,7 +65,7 @@ class Actor:
 
 def _account(name: str) -> str:
     """DOT работает под двумя учётками, для независимости проверки это одна."""
-    agent = name.partition("/")[0]
+    agent = name.removeprefix("hub/").partition("/")[0]
     return DOT if agent == "codex" else agent
 
 
@@ -76,7 +76,7 @@ class Message:
     digest: str
     channel: str
     to: str
-    owner_only: bool = False  # получатель бот: проверки агента мало
+    owner_only: bool = False  # проверки агента мало: бот или обход хаба
 
 
 @dataclass(frozen=True)
@@ -154,31 +154,32 @@ async def _agent_may(db: AsyncSession, row: RoomTaskRow, send: dict[str, Any]) -
         raise SendRefused("earlier_attempt_unknown_owner_decides")
 
 
-async def _owner_said_yes(db: AsyncSession, row: RoomTaskRow, key: str) -> bool:
-    """Владелец сам ответил «да» на вопрос с кодом этого сообщения, уже после его подготовки."""
+async def _owner_said_yes(db: AsyncSession, row: RoomTaskRow, send: dict[str, Any]) -> bool:
+    """Владелец сам ответил «да» на вопрос с кодом этой подготовки и ни с каким другим."""
     events = (await db.scalars(select(Event).where(
         Event.room == row.room, Event.task_id == row.task_id,
         Event.kind.in_(("question", "answered", KIND))).order_by(Event.id))).all()
+    others = {s.get("code") for e in events if (s := (e.data or {}).get("send"))
+              and s["key"] != send["key"]} - {None}
     asked: set[int] = set()
     said = False
     for event in events:
         data = event.data or {}
-        if event.kind == KIND:
-            send = data.get("send") or {}
-            if send.get("key") == key and send["step"] == PREPARED:
-                said = False
-        elif event.kind == "question":
-            if confirm_code(key) in (event.text or ""):
+        question = event.text or ""
+        if event.kind == "question":
+            if send["code"] in question and not any(code in question for code in others):
                 asked.add(data["qid"])
-        elif data.get("qid") in asked:
+        elif event.kind == "answered" and data.get("qid") in asked:
             words = set(re.findall(r"\w+", (event.text or "").casefold()))
             said = (event.agent == OWNER and not data.get("via_mcp") and bool(words) and words <= _YES)
     return said
 
 
-def confirm_code(key: str) -> str:
-    """Код в вопросе владельцу связывает его ответ с одним сообщением."""
-    return key[:CODE_CHARS]
+async def confirm_code(room: str, task_id: str, key: str) -> str | None:
+    """Код в вопросе владельцу. У каждой подготовки свой, поэтому прежнее «да» к ней не подходит."""
+    async with get_session() as db:
+        last = await _last(db, room, task_id, key)
+        return last.get("code") if last else None
 
 
 async def _row(db: AsyncSession, room: str, task_id: str) -> RoomTaskRow:
@@ -232,6 +233,15 @@ async def earlier_uncertain(room: str, task_id: str, key: str, digest: str) -> l
         return await _uncertain(db, room, task_id, key, digest)
 
 
+async def earlier_sent(digest: str) -> list[dict[str, Any]]:
+    """Показать проверяющему, что тот же текст этому получателю уже ушёл."""
+    async with get_session() as db:
+        rows = await db.execute(select(Event.task_id, Event.data).where(
+            Event.kind == KIND, Event.data["send"]["digest"].as_string() == digest,
+            Event.data["send"]["step"].as_string() == SENT).order_by(Event.id))
+        return [{"task_id": r.task_id, "at": r.data["send"]["at"]} for r in rows]
+
+
 async def exists(room: str, task_id: str) -> bool:
     async with get_session() as db:
         return await db.get(RoomTaskRow, (room, task_id)) is not None
@@ -252,7 +262,7 @@ async def prepare(room: str, task_id: str, message: Message, author: Actor) -> b
         waiting = last and last["step"] in (PREPARED, CHECKED) and _fresh(last)
         if not waiting or last["author"] != author.name:
             await _write(db, row, author, {
-                **_new(message, author), "step": PREPARED,
+                **_new(message, author), "step": PREPARED, "code": secrets.token_hex(4),
                 "note": None if checkable else "Нужно подтверждение владельца"})
         return checkable
 
@@ -290,7 +300,7 @@ async def start(room: str, task_id: str, key: str, author: Actor, *,
             raise SendRefused("check_required")
         if last["author"] != author.name:
             raise SendRefused("only_author_sends")
-        if by_answer and not await _owner_said_yes(db, row, key):
+        if by_answer and not await _owner_said_yes(db, row, last):
             raise SendRefused("owner_answer_not_found")
         approved = owner_approved or by_answer
         if not approved:

@@ -1,6 +1,7 @@
 """Operations on dialogs of the connected Telegram account."""
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -13,6 +14,8 @@ from vera_shared.office.policy.action import GuardAction, GuardFacts
 from vera_shared.office.policy.service import check_action
 
 from ingestor_telegram.duet_pages import DialogPages
+
+log = logging.getLogger(__name__)
 
 
 async def check_account(client: TelegramClient) -> int:
@@ -68,11 +71,24 @@ async def search(pages: DialogPages, owner: int, grant: DuetGrant, query: str, c
     return {"messages": [_message(m) for m in items], **meta}
 
 
-async def preview(client: TelegramClient, chat_id: int) -> dict[str, Any]:
+async def _reply_to_bot(client: TelegramClient, dialog: Any, reply_to: int) -> bool:
+    """True when the replied message is a bot's, or when its sender cannot be determined."""
+    try:
+        message = await client.get_messages(dialog.input_entity, ids=reply_to)
+        sender = await message.get_sender()
+    except Exception as exc:
+        log.info("telegram_duet: sender of the replied message unknown: %s", type(exc).__name__)
+        return True
+    return sender is None or bool(getattr(sender, "bot", False))
+
+
+async def preview(client: TelegramClient, chat_id: int, reply_to: int | None = None) -> dict[str, Any]:
     dialog = await _dialog(client, chat_id)
     entity = getattr(dialog, "entity", None)
-    return {"chat_id": chat_id, "chat_title": dialog.name,
-            "to_bot": entity is None or bool(getattr(entity, "bot", False))}
+    to_bot = entity is None or bool(getattr(entity, "bot", False))
+    if reply_to is not None and not to_bot:
+        to_bot = await _reply_to_bot(client, dialog, reply_to)
+    return {"chat_id": chat_id, "chat_title": dialog.name, "to_bot": to_bot}
 
 
 async def send_approved(client: TelegramClient, chat_id: int, text: str, reply_to: int | None,

@@ -77,7 +77,8 @@ async def check_send(args: CheckSend, agent: str,
                 "chat_title": item.chat_title, "reply_to": item.reply_to, "text": item.text,
                 "owner_request": await outbound.words_of(card.room, card.task_id),
                 "earlier_unknown": unclear, "earlier_uncertain": await outbound.earlier_uncertain(
-                    card.room, card.task_id, item.id, digest)}
+                    card.room, card.task_id, item.id, digest),
+                "already_sent": await pending.already_sent(item.id, item.chat_id, item.text or "")}
     if not hmac.compare_digest(args.hash or "", item.payload_hash):
         raise Denied(409, "hash_mismatch")
     if unclear and args.verdict == "ok":

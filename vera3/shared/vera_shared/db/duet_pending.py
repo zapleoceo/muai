@@ -34,6 +34,7 @@ CHECK_TTL = timedelta(hours=24)
 CHECKING = "checking"
 # Hub and button sends, then the statuses of direct sends (duet_direct).
 UNCERTAIN = ("sending", "unknown", "direct_claimed", "direct_unknown")
+SENT = ("sent", "direct_notice", "direct_showing", "direct_shown", "direct_nt_unk")
 FINAL = ("sent", "cancelled", "expired", "unknown", "rejected", "failed", "revoked")
 
 
@@ -200,11 +201,20 @@ async def decide(pending_id: str, notice_message_id: int, approve: bool) -> str:
 
 async def uncertain(pending_id: str, chat_id: int, text: str) -> bool:
     """The same text to the same chat already went out another time and its outcome is unknown."""
+    return await _same_message(pending_id, chat_id, text, UNCERTAIN)
+
+
+async def already_sent(pending_id: str, chat_id: int, text: str) -> bool:
+    """The same text already reached the same chat another time."""
+    return await _same_message(pending_id, chat_id, text, SENT)
+
+
+async def _same_message(pending_id: str, chat_id: int, text: str, statuses: tuple[str, ...]) -> bool:
     async with get_session() as db:
         rows = await db.execute(select(
             DuetPendingSend.id, DuetPendingSend.reply_to, DuetPendingSend.payload_hash).where(
             DuetPendingSend.chat_id == chat_id, DuetPendingSend.id != pending_id,
-            DuetPendingSend.status.in_(UNCERTAIN)))
+            DuetPendingSend.status.in_(statuses)))
         return any(hmac.compare_digest(r.payload_hash, payload_hash(chat_id, r.reply_to, text))
                    for r in rows)
 

@@ -36,6 +36,7 @@ class TelegramDouble:
         self.sends = []
         self.fail_send = False
         self.bot = False
+        self.replied_to = SimpleNamespace(bot=False)
         self.account_checks = 0
 
     async def get_me(self):
@@ -65,6 +66,12 @@ class TelegramDouble:
             count += 1
             if limit is not None and count == limit:
                 break
+
+    async def get_messages(self, peer, *, ids):
+        async def get_sender():
+            return self.replied_to
+
+        return SimpleNamespace(id=ids, get_sender=get_sender)
 
     async def send_message(self, peer, text, **options):
         self.sends.append((peer, text, options))

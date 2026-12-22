@@ -233,13 +233,22 @@ async def test_the_same_message_under_another_card_needs_the_owner():
 
 async def test_dot_accounts_do_not_check_themselves():
     task_id = await card()
-    for ix, author in enumerate((Actor("dot", "Helper"), Actor("codex", "Dev"))):
+    for ix, author in enumerate((Actor("dot", "Helper"), Actor("codex", "Dev"), Actor("hub/dot"))):
         message = Message(f"a{ix}", f"x{ix}", "email", "Иван")
         await outbound.prepare(ROOM, task_id, message, author)
         for checker in (DOT_ACTOR, Actor("codex", "DOT")):
             with pytest.raises(SendRefused, match="author_cannot_check"):
                 await outbound.check(ROOM, task_id, message.key, message.digest, checker, ok=True)
         await outbound.check(ROOM, task_id, message.key, message.digest, DUET_ACTOR, ok=True)
+
+
+async def test_the_hub_prefix_does_not_make_a_second_account():
+    task_id = await card()
+    message = Message("h1", "h1", "email", "Иван")
+    await outbound.prepare(ROOM, task_id, message, Actor("hub/claude-duet"))
+    with pytest.raises(SendRefused, match="author_cannot_check"):
+        await outbound.check(ROOM, task_id, "h1", "h1", DUET_ACTOR, ok=True)
+    assert (await outbound.check(ROOM, task_id, "h1", "h1", DOT_ACTOR, ok=True))["checker"] == DOT
 
 
 async def ask_and_answer(task_id, question, answer, qid):
@@ -254,7 +263,11 @@ async def test_only_the_owners_own_yes_to_this_message_replaces_a_check():
     task_id = await card("inbox", {"channel": "inbox", "message": "77"})
     message = Message("abcdef0123456789", "d1", "email", "Иван")
     await outbound.prepare(ROOM, task_id, message, AUTHOR)
-    ask = f"Отправить Ивану? Код {outbound.confirm_code(message.key)}"
+
+    async def question():
+        return f"Отправить Ивану? Код {await outbound.confirm_code(ROOM, task_id, message.key)}"
+
+    ask = await question()
 
     async def refused():
         with pytest.raises(SendRefused, match="owner_answer_not_found"):
@@ -275,7 +288,41 @@ async def test_only_the_owners_own_yes_to_this_message_replaces_a_check():
     await outbound.prepare(ROOM, task_id, message, AUTHOR)
     await refused()
     await ask_and_answer(task_id, ask, "да", 5)
+    await refused()
+    assert await question() != ask, "a new preparation needs a new question"
+    await ask_and_answer(task_id, await question(), "да", 6)
     await outbound.start(ROOM, task_id, message.key, AUTHOR, by_answer=True)
+
+
+async def test_one_yes_covers_one_message():
+    task_id = await card("inbox", {"channel": "inbox", "message": "77"})
+    codes = []
+    for key in ("m1", "m2"):
+        await outbound.prepare(ROOM, task_id, Message(key, key, "email", "Иван"), AUTHOR)
+        codes.append(await outbound.confirm_code(ROOM, task_id, key))
+    await ask_and_answer(task_id, f"Отправить оба? Коды {codes[0]} и {codes[1]}", "да", 1)
+    for key in ("m1", "m2"):
+        with pytest.raises(SendRefused, match="owner_answer_not_found"):
+            await outbound.start(ROOM, task_id, key, AUTHOR, by_answer=True)
+    await ask_and_answer(task_id, f"Отправить? Код {codes[0]}", "да", 2)
+    with pytest.raises(SendRefused, match="owner_answer_not_found"):
+        await outbound.start(ROOM, task_id, "m2", AUTHOR, by_answer=True)
+    await outbound.start(ROOM, task_id, "m1", AUTHOR, by_answer=True)
+
+
+async def test_a_repeated_yes_after_a_reject_is_recorded_for_the_new_question():
+    await tasks.open_task(room=ROOM, task_id="own", agent="dot", title="Своя", project="Vera", paths=None)
+    held = await tasks.claim(room=ROOM, task_id="own", agent="dot", lease_seconds=900)
+    for attempt in range(2):
+        await outbound.prepare(ROOM, "own", MESSAGE, AUTHOR)
+        code = await outbound.confirm_code(ROOM, "own", MESSAGE.key)
+        asked = await questions.ask(room=ROOM, task_id="own", agent="dot",
+                                    question=f"Отправить? Код {code}",
+                                    fencing_token=held["fencing_token"])
+        await questions.answer(room=ROOM, task_id="own", qid=asked["qid"], text="да")
+        if attempt == 0:
+            await outbound.check(ROOM, "own", MESSAGE.key, MESSAGE.digest, DUET_ACTOR, ok=False)
+    await outbound.start(ROOM, "own", MESSAGE.key, AUTHOR, by_answer=True)
 
 
 async def test_a_bot_needs_the_owner_even_on_his_card():
@@ -284,8 +331,15 @@ async def test_a_bot_needs_the_owner_even_on_his_card():
     assert not await outbound.prepare(ROOM, task_id, message, AUTHOR)
     with pytest.raises(SendRefused, match="owner_confirmation"):
         await outbound.check(ROOM, task_id, "b1", "b1", DUET_ACTOR, ok=True)
-    assert room_outgoing_tool._to_bot("telegram", "@Pay_Bot")
-    assert not room_outgoing_tool._to_bot("telegram", "@ivan")
+
+
+@pytest.mark.parametrize("recipient", ["@wallet", "123456789", "https://t.me/ivan"])
+async def test_the_room_tool_sends_telegram_to_the_hub_or_the_owner(recipient):
+    ctx = SimpleNamespace(request_context=SimpleNamespace(
+        request=SimpleNamespace(scope={"mcp_client": "claude"})))
+    ready = await room_outgoing_tool.room_task_outgoing(
+        await card(), "prepare", "telegram", recipient, TEXT, ctx, to="Иван")
+    assert not ready["check_enough"] and "telegram_send_prepare" in ready["next"]
 
 
 async def test_refusal_closed_card_and_old_check():
@@ -335,6 +389,9 @@ async def test_room_tool_keeps_neither_text_nor_address(monkeypatch):
     assert (await step("ok", task_id, "dot", "d"))["checker"] == DOT
     await step("start", task_id)
     assert (await step("sent", task_id, link="https://example.org/m/1"))["step"] == "sent"
+    again = await step("prepare", task_id)
+    shown = await step("show", task_id, "dot", "d")
+    assert [s["task_id"] for s in shown["earlier_sent"]] == [task_id] and again["earlier_sent"]
     stored = json.dumps([[e.text, e.data] for e in await journal(task_id)], ensure_ascii=False)
     assert "Иван" in stored and TEXT not in stored and ADDRESS not in stored
 
