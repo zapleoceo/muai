@@ -14,7 +14,7 @@ from vera_shared.timeutil import utc_naive_now
 from zoneinfo import ZoneInfo
 
 from dashboard.console.finance import scope
-from dashboard.console.financier import agent, flag, passes, runs
+from dashboard.console.financier import agent, backlog, flag, passes, resume, runs
 from dashboard.console.financier.deps import Unavailable
 from dashboard.console.financier.tools import Ctx
 
@@ -57,6 +57,7 @@ async def tick(now: datetime) -> list[str]:
     ctx = Ctx(await scope.confirmed_refs(), local.date())
     await _guarded("daily", passes.daily_pass, ctx, agent.broker_ask(DAILY_CAPABILITY, "financier"))
     done = ["daily"]
+    await backlog.guarded(ctx, agent.broker_ask(DAILY_CAPABILITY, resume.BACKLOG))
     if local.hour == night_hour() and not await _nightly_done(local.date()):
         await _guarded("nightly", passes.nightly_pass, ctx, agent.broker_ask(NIGHTLY_CAPABILITY, "financier-nightly"))
         done.append("nightly")
