@@ -5,6 +5,7 @@ import pytest
 from console_kit import client, console_app
 from dashboard.console import live_repo, live_topics
 from dashboard.console.inbox import dispatch, live_feed
+from dashboard.console.inbox.served_model import confirmed_model
 from dashboard.console.studio_team import state as studio
 from test_inbox_dispatch import event
 from vera_shared.db.engine import get_session
@@ -99,8 +100,14 @@ async def test_same_short_name_of_two_vendors_is_a_mismatch(sqlite_db):
 
 
 async def test_reread_attempt_does_not_borrow_the_old_receipts_model(sqlite_db):
-    detail = await _step_detail("33", "model-old", "model-new", decided_ago=600)
+    detail = await _step_detail("33", "model-old", "model-new", decided_ago=3)
     assert "model-old" not in detail and "не подтвердил" in detail
+
+
+def test_served_model_needs_both_dates():
+    now = utc_naive_now()
+    assert confirmed_model("m", now, now) == "m"
+    assert confirmed_model("m", now, None) is None and confirmed_model("m", None, now) is None
 
 
 async def test_failed_attempt_on_deciding_item_stays_active(sqlite_db):
