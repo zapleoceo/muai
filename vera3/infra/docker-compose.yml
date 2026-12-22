@@ -145,8 +145,8 @@ services:
       MEMORY_OAUTH_ACTORS: ${MEMORY_OAUTH_ACTORS:-}
       TELEGRAM_DUET_SETUP: ${TELEGRAM_DUET_SETUP:-0}
       TELEGRAM_DUET_CLIENT_ID: ${TELEGRAM_DUET_CLIENT_ID:-}
-      # Callback-хосты, которым можно регистрироваться публичным клиентом (claude.ai так делает).
-      OAUTH_PUBLIC_CLIENT_HOSTS: ${OAUTH_PUBLIC_CLIENT_HOSTS:-claude.ai}
+      # Callback-хосты, которым можно регистрироваться публичным клиентом (так делают claude.ai и ChatGPT).
+      OAUTH_PUBLIC_CLIENT_HOSTS: ${OAUTH_PUBLIC_CLIENT_HOSTS:-claude.ai,chatgpt.com}
       # office intake (docs/office-intake.md): "имя:проект:токен,…"; пусто = реестр пуст, /office/v1 отвечает 401
       OFFICE_SERVICE_TOKENS: ${OFFICE_SERVICE_TOKENS:-}
       OFFICE_ROOM: ${OFFICE_ROOM:-main}
