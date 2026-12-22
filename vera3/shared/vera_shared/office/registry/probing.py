@@ -21,7 +21,7 @@ from vera_shared.office.dispatch.delivery import deliverable_offers
 from vera_shared.office.ports.executor import ExecutorStatus, ProbeVerdict
 from vera_shared.office.registry import registry_repo as repo
 from vera_shared.office.registry.enrollment import READY_TTL_S
-from vera_shared.office.registry.passport import hold_not_ready, passport_missing
+from vera_shared.office.registry.passport import passport_missing
 from vera_shared.office.registry.readiness import (
     answer_probe,
     expire_readiness,
@@ -91,12 +91,8 @@ async def office_wait(principal: str, instance: str) -> dict[str, Any]:
         store_readiness(row, current)
         if before == "ready" and current.status != "ready":
             repo.add_event(s, row.executor_id, "ready_expired", naive_at(now))
-        # v3 без модели не ready и без проб/оферов.
-        incomplete = await passport_missing(s, row)
-        if incomplete:
-            hold_not_ready(row)
         probe = (await _next_probe(s, row, ident.epoch, now)
-                 if row.status in _PROBED_STATES and not incomplete else None)
+                 if row.status in _PROBED_STATES else None)
         row.last_seen_at = naive_at(now)
         await s.flush()
         offers = (await deliverable_offers(s, row.executor_id, naive_at(now))
@@ -104,8 +100,8 @@ async def office_wait(principal: str, instance: str) -> dict[str, Any]:
         out = {"offers": offers, "probes": [probe] if probe else [], "cursor": str(ident.epoch),
                "status": row.status,
                "ready_until": current.ready_until.isoformat()
-               if current.ready_until and not incomplete else None}
-        if incomplete:
+               if current.ready_until else None}
+        if await passport_missing(s, row):  # напоминание, работу не останавливает
             out["passport_incomplete"] = True
         await s.commit()
     return out
@@ -150,8 +146,6 @@ async def office_probe_result(principal: str, instance: str, probe_id: str,
         probe = await repo.probe_for_update(s, probe_id)
         if probe is None or probe.executor_id != row.executor_id:
             raise ValueError("unknown probe")
-        if await passport_missing(s, row):
-            raise ValueError("passport incomplete: send model (office_report)")
         replay = await _replayed(s, row, probe, ident.epoch, answer, now)
         if replay is not None:
             return replay

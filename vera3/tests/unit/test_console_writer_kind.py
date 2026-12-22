@@ -9,6 +9,7 @@ from dashboard.console import overview_repo
 from dashboard.console.overview import executors
 from dashboard.console.overview_contracts import ActiveTask
 from dashboard.console.writer_kind import is_executor
+from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.room import tasks
 from vera_shared.room.source_kind import writing_as
 from vera_shared.room.task_events import record_event
@@ -83,3 +84,15 @@ async def test_console_keeps_a_holder_with_service_and_real_events(sqlite_db):
         people = (await c.get("/console/api/overview")).json()["executors"]
     assert [h["agent"] for h in holders] == ["vera"]
     assert [p["agent"] for p in people] == ["vera"]
+
+
+@pytest.mark.asyncio
+async def test_last_seen_counts_renewals_without_events(sqlite_db):
+    await tasks.claim(room="main", task_id="T", agent="claude", session="desk",
+                      lease_seconds=900)
+    later = utc_naive_now() + timedelta(minutes=5)
+    async with sqlite_db() as s:
+        (await s.get(RoomTaskRow, ("main", "T"))).holder_seen_at = later
+    async with sqlite_db() as s:
+        seen = await overview_repo.last_seen(s, later - timedelta(minutes=1))
+    assert seen == {("claude", "desk"): later}
