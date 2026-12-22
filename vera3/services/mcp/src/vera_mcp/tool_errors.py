@@ -11,6 +11,7 @@ from collections.abc import Awaitable, Callable
 from typing import ParamSpec, TypeVar, get_args
 
 from mcp.server.mcpserver.exceptions import ToolError
+from vera_shared.office.outbound import SendRefused
 from vera_shared.office.ports.executor import NotAllowed, OfferLost
 from vera_shared.office.registry.access_contract import (
     AttestationRejected,
@@ -76,6 +77,7 @@ ROOM_REFUSALS: tuple[tuple[type[Exception], str], ...] = (
     (UnresolvedQuestion, "question_unresolved"), (MessageConflict, "message_conflict"),
     (RequestTaskRequired, "task_required"), (InvalidRefs, "invalid_refs"),
     (InvalidDependsOn, "invalid_depends_on"), (JiraOnly, "jira_only"),
+    (SendRefused, "send_refused"),
 )
 ROOM_TEXT_CHARS = 500
 _ROOM_KINDS = tuple(kind for kind, _ in ROOM_REFUSALS)

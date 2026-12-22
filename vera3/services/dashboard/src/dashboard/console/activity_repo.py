@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Collection
 from datetime import datetime
 
-from sqlalchemy import case, select
+from sqlalchemy import case, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 from vera_shared.db.models_room import RoomTaskEventRow as Event
@@ -22,9 +22,10 @@ async def room_tasks(db: AsyncSession, room: str) -> list[Task]:
 
 async def task_events(db: AsyncSession, room: str, task_ids: Collection[str],
                       kinds: Collection[str]) -> AsyncIterator[EventRow]:
-    """События выбранных карточек, новые первыми; текст есть только у отчётов о работе."""
+    """События выбранных карточек, новые первыми; текст есть у отчётов о работе и отправок наружу."""
     query = (select(Event.id, Event.at, Event.kind, Event.task_id, Event.agent, Event.session,
-                    case((Event.kind == "progress", Event.text)))
+                    case((or_(Event.kind == "progress",
+                              Event.data["send"]["step"].as_string().is_not(None)), Event.text)))
              .where(Event.room == room, Event.task_id.in_(tuple(task_ids)), Event.kind.in_(tuple(kinds)))
              .order_by(Event.at.desc(), Event.id.desc())
              .execution_options(yield_per=64))
