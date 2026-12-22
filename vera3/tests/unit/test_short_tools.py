@@ -146,7 +146,9 @@ async def test_a_card_goes_from_the_queue_to_done(office):
         assert full["task"]["next_action"] == "Finish" and full["task"]["last_progress_text"] == "Half"
         assert [event["kind"] for event in full["events"]] == ["waiting", "review"]
         assert "questions" not in full
-        finished = await o.call("claude", "task_finish", **held, owner_result="Готово.", note="PR 1")
+        vague = await o.refused("claude", "task_finish", **held, owner_result="Готово.")
+        assert "что изменилось" in vague
+        finished = await o.call("claude", "task_finish", **held, owner_result="Черновик проверен.", note="PR 1")
         assert finished == {"ok": True, "status": "done", "next": "task_next"}
         empty = await o.call("claude", "task_next", **me)
         assert empty["task"] is None and empty["next"].startswith("inbox") and empty["reason"]

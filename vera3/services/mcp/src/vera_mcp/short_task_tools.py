@@ -93,8 +93,11 @@ async def task_finish(
             raise ToolError("Для отмены напиши причину в note.")
         result = await room_task_cancel(task_id, fencing_token, ctx, reason=note)
     else:
-        result = await room_task_release(task_id, fencing_token, ctx, status=status, note=note,
-                                         owner_result=owner_result, instance=instance)
+        try:
+            result = await room_task_release(task_id, fencing_token, ctx, status=status, note=note,
+                                             owner_result=owner_result, instance=instance)
+        except ValueError as exc:  # без текста агент не узнает, что не так с owner_result
+            raise ToolError(str(exc)) from exc
     return {"ok": True, "status": result["task"]["status"], "next": "task_next"}
 
 
