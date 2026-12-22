@@ -103,8 +103,9 @@
 
 - `OFFICE_BROKER_GITHUB_REPOS` — `ключ_проекта=владелец/репозиторий` через запятую;
 - `OFFICE_GITHUB_TOKEN_FILE` — файл токена с правом Pull requests: Read and write. По
-  умолчанию `/run/secrets/vera/office-github-token` (на сервере `vera3/secrets/`, только
-  чтение, владелец — uid 10001).
+  умолчанию `/run/secrets/vera/office-github-token` (только чтение, владелец — uid 10001).
+  На сервере это каталог `OFFICE_SECRETS_HOST_DIR`, по умолчанию `/var/www/vera3-secrets`.
+  Внутри `/var/www/vera3` его держать нельзя: выкат делает `rsync --delete`.
 
 Без токена или репозитория ветка остаётся отправленной, а чекпоинт называет её и причину:
 `token_missing`, `repo_unmapped`, `github_unavailable` или `github_http_<код>`. Токен и ответ

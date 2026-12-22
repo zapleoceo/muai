@@ -345,8 +345,9 @@ services:
       STALL_BOARD_ENABLED: ${STALL_BOARD_ENABLED:-0}
     # aiogram, лонг-поллинг
     volumes:
-      # office-github-token (0400, uid of the bot user): PR of the broker executor branch
-      - ../secrets:/run/secrets/vera:ro
+      # office-github-token (0400, uid of the bot user): PR of the broker executor branch.
+      # Outside vera3/: deploy.sh runs rsync --delete over that tree and would wipe the token.
+      - ${OFFICE_SECRETS_HOST_DIR:-/var/www/vera3-secrets}:/run/secrets/vera:ro
     mem_limit: 448m  # импорт 169 МБ (aiogram) — было 160m, ниже импорта
     restart: unless-stopped
     logging: *default-logging
