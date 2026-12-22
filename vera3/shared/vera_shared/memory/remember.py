@@ -24,12 +24,10 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from sqlalchemy import text as sa_text
-from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
-from vera_shared.db.models import EventRow
 from vera_shared.db.vectors import VEC_TYPE, as_pg_vector, embedding_upsert
 from vera_shared.events import edit as event_edit
 from vera_shared.events.visibility import HIDDEN_STATUS
@@ -40,6 +38,7 @@ from vera_shared.memory.store import (
     CLAUDE_SOURCE,
     content_hash,
     find_exact,
+    insert_fact_row,
     insert_hidden,
     text_of,
 )
@@ -200,9 +199,8 @@ async def _update(neighbour: tuple[int, float], text: str, meta: dict[str, Any],
 async def _insert(text: str, kind: str, meta: dict[str, Any], q_vec: list[float] | None,
                   on_written: WrittenHook | None, *,
                   superseded_by: tuple[int, float] | None = None) -> RememberOutcome:
-    src_id = content_hash(text)
     values: dict[str, Any] = {
-        "source": CLAUDE_SOURCE, "source_event_id": src_id, "category": kind,
+        "source": CLAUDE_SOURCE, "category": kind,
         "content_text": text, "metadata_": meta,
         "occurred_at": utc_naive_now(), "triage_status": "pending",
     }
@@ -211,14 +209,10 @@ async def _insert(text: str, kind: str, meta: dict[str, Any], q_vec: list[float]
         values["triage_metadata"] = {"superseded_by": superseded_by[0],
                                      "similarity": superseded_by[1]}
     async with get_session() as s:
-        event_id = (await s.execute(
-            pg_insert(EventRow).values(**values)
-            .on_conflict_do_nothing(index_elements=["source", "source_event_id"])
-            .returning(EventRow.id)
-        )).scalar_one_or_none()
-        if event_id is None:
-            raced = await find_exact(text, MEMORY_SOURCES, trusted=True)
-            return RememberOutcome(raced[0] if raced else None, True, "exact")
+        event_id, created = await insert_fact_row(s, text, MEMORY_SOURCES, values,
+                                                  key=content_hash(text), trusted=True)
+        if not created:
+            return RememberOutcome(event_id, True, "exact")
         if superseded_by is not None:
             outcome = RememberOutcome(event_id, True, "semantic", *superseded_by)
         else:

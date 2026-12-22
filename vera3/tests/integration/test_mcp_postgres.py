@@ -435,3 +435,76 @@ async def test_mcp_remember_update_is_undone_to_the_previous_text(pg_db, monkeyp
         current = (await s.execute(text("SELECT content_text FROM events WHERE id = :i"),
                                    {"i": first["event_id"]})).scalar_one()
     assert current == "Офис на Бали в Чангу"
+
+
+@pytest.fixture
+def every_fact_is_same(monkeypatch):
+    """Любой новый факт похож на прежний, и сверка подтверждает: это тот же факт."""
+    from vera_shared.memory import remember as rem
+
+    async def fake_embed(_text):
+        return [[1.0, 0.0, 0.0]]
+
+    async def same(_new, _old):
+        return True
+
+    monkeypatch.setattr(rem, "embed", fake_embed)
+    monkeypatch.setattr(rem.judge, "same_fact", same)
+    return rem
+
+
+async def _texts(session_factory, source: str) -> list[str]:
+    async with session_factory() as s:
+        rows = await s.execute(text(
+            "SELECT content_text FROM events WHERE source = :s ORDER BY id"), {"s": source})
+        return [r[0] for r in rows]
+
+
+@pytest.mark.asyncio
+async def test_fact_changed_back_to_the_old_text_is_not_lost(pg_db, every_fact_is_same):
+    """A → B → A: ключ строки остался от A, но в ней уже B — это не повтор."""
+    rem = every_fact_is_same
+    first = await rem.remember_fact("Дима живёт в Чангу")
+    await rem.remember_fact("Дима живёт в Убуде")
+    back = await rem.remember_fact("Дима живёт в Чангу")
+    assert (back.event_id, back.dedup_reason) == (first.event_id, "updated")
+    assert await _texts(pg_db, "claude") == ["Дима живёт в Чангу"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("trusted", "source"), [(True, "claude"), (False, "vera_memory")])
+async def test_key_taken_by_an_edited_row_does_not_drop_the_fact(
+        pg_db, monkeypatch, trusted, source):
+    from vera_shared.memory import remember as rem
+
+    async def no_embed(_text):
+        return []
+
+    monkeypatch.setattr(rem, "embed", no_embed)
+    first = await rem.remember_fact("виза до марта", trusted=trusted)
+    async with pg_db() as s:
+        await s.execute(text("UPDATE events SET content_text = 'виза до мая' WHERE id = :i"),
+                        {"i": first.event_id})
+        await s.commit()
+    again = await rem.remember_fact("виза до марта", trusted=trusted)
+    assert again.event_id not in (None, first.event_id) and not again.deduped
+    assert await _texts(pg_db, source) == ["виза до мая", "виза до марта"]
+
+
+@pytest.mark.asyncio
+async def test_gateway_remember_is_journaled_and_undone(pg_db, every_fact_is_same, monkeypatch):
+    from gateway import claude
+    from vera_mcp import write_tools
+
+    monkeypatch.setattr(claude, "check_internal_secret", lambda _secret: None)
+    first = await claude.remember(claude.RememberRequest(text="Офис в Чангу"))
+    moved = await claude.remember(claude.RememberRequest(text="Офис в Убуде"))
+    same = await claude.remember(claude.RememberRequest(text="Офис в Убуде"))
+    assert first.audit_id and moved.audit_id and same.audit_id is None
+    async with pg_db() as s:
+        rows = (await s.execute(text(
+            "SELECT client, tool, target_id FROM mcp_audit ORDER BY id"))).all()
+    assert [tuple(r) for r in rows] == [("gateway", "remember", first.event_id),
+                                        ("gateway", "update_event", first.event_id)]
+    await write_tools.undo(moved.audit_id, _Ctx())
+    assert await _texts(pg_db, "claude") == ["Офис в Чангу"]

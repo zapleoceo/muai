@@ -6,8 +6,8 @@
 `POST /v1/memory/find` — `vera_shared.memory.find.find`: простой запрос идёт
 обычным поиском без модели, сложный — ответом модели.
 
-Ответ remember: {ok, event_id, deduped, dedup_reason}; вызывающий по нему
-понимает, что факт уже был известен или обновлён.
+Ответ remember: {ok, event_id, deduped, dedup_reason, audit_id}; вызывающий по нему
+понимает, что факт уже был известен или обновлён, и по audit_id может откатить запись.
 """
 from __future__ import annotations
 
@@ -16,12 +16,15 @@ from typing import Any, Literal
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, Field
 from vera_shared.memory.find import find
+from vera_shared.memory.journal import FactJournal
 from vera_shared.memory.remember import remember_fact
 from vera_shared.search_client import SearchUnavailable
 
 from gateway.auth import check_internal_secret
 from gateway.config import get_settings
 from gateway.query import redact_search
+
+AUDIT_CLIENT = "gateway"
 
 router = APIRouter()
 
@@ -40,6 +43,7 @@ class RememberResponse(BaseModel):
     dedup_reason: Literal["exact", "semantic", "updated", None] = None
     similar_event_id: int | None = None
     similarity: float | None = None
+    audit_id: int | None = None
 
 
 class FindRequest(BaseModel):
@@ -55,11 +59,14 @@ async def remember(
     x_internal_secret: str | None = Header(default=None),
 ) -> RememberResponse:
     check_internal_secret(x_internal_secret)
-    outcome = await remember_fact(body.text, body.kind, body.context, body.tags)
+    journal = FactJournal(AUDIT_CLIENT, body.model_dump())
+    outcome = await remember_fact(body.text, body.kind, body.context, body.tags,
+                                  on_written=journal)
     return RememberResponse(
         ok=True, event_id=outcome.event_id, deduped=outcome.deduped,
         dedup_reason=outcome.dedup_reason,
         similar_event_id=outcome.similar_event_id, similarity=outcome.similarity,
+        audit_id=journal.audit_id,
     )
 
 
