@@ -35,6 +35,7 @@ from dashboard.console.inbox.policy import (
     visible,
     work,
 )
+from dashboard.console.inbox.served_model import confirmed_model, same_model
 from dashboard.event_text import one_line
 
 LIMIT = 30
@@ -57,6 +58,22 @@ def _step(name: str, state: str, *, at: str | None = None, ms: int | None = None
             "detail": detail, "optional": optional}
 
 
+def _answered(item: InboxItem, last: dict[str, Any]) -> str:
+    """Модель попытки — это запрос. Ответившую подтверждает только квитанция."""
+    asked, provider = str(last.get("model") or ""), last.get("provider")
+    route = "/".join(str(p) for p in (asked, provider) if p)
+    if last["outcome"] != "ok":
+        return route
+    served = confirmed_model(item.model_served, last.get("at"), item.decided_at)
+    if not asked:
+        return f"ответила {served}" if served else route
+    if not served:
+        return f"запрошена {route}, провайдер не подтвердил модель ответа"
+    if same_model(asked, served):
+        return route
+    return f"ответила {served}, запрошена {route}"
+
+
 def _dispatch(item: InboxItem, tries: list[dict[str, Any]]) -> dict[str, Any]:
     if not tries:
         logged = _logged(item, "dispatch")
@@ -66,7 +83,7 @@ def _dispatch(item: InboxItem, tries: list[dict[str, Any]]) -> dict[str, Any]:
         return _step("dispatch", "skipped", optional=True, detail="Участие диспетчера не записано")
     last = tries[-1]
     done = last["outcome"] == "ok"
-    who = "/".join(str(p) for p in (last.get("model"), last.get("provider")) if p)
+    who = _answered(item, last)
     detail = f"{who or last.get('queue') or 'очередь'}, шаг {last.get('step') or 1}"
     if len(tries) > 1:
         detail += f", попыток {len(tries)}"

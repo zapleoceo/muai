@@ -62,6 +62,7 @@ class InboxItem:
     updated_at: datetime
     steps: list[dict[str, Any]] = field(default_factory=list)
     tx_id: int | None = None
+    model_served: str | None = None
 
 
 class InboxSource(Protocol):
@@ -69,4 +70,4 @@ class InboxSource(Protocol):
 
     name: str
 
-    async def pull(self, after_cursor: int, limit: int = 100) -> list[InboxCandidate]: ...
+    async def pull(self, after_cursor: int, limit: int = 100) -> list[InboxCandidate]: ...  # noqa: F841 — параметр контракта, его читают реализации
