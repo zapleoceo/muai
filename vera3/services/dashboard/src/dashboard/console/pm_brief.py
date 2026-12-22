@@ -95,3 +95,8 @@ def brief(row: dict, answer: str) -> dict:
         if len(summary) + len(text) <= 2000:
             text = summary + text
     return {"brief": text, **chosen}
+
+
+def old_pm_finishes(row: dict) -> bool:
+    """A turn the old PM has reserved stays with it until the brief is ready. All other cards go to the role."""
+    return bool(row.get("broker_key")) and not row.get("brief")

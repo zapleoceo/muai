@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from pydantic import BaseModel
 from vera_shared.db.engine import get_session
 from vera_shared.office.intake_common import office_room
+from vera_shared.office.pm_engine import PM
 from vera_shared.redact_view import redact_view
 
 from dashboard.console import activity_repo
@@ -47,6 +48,8 @@ LABELS = {
     "offer_accepted": "Исполнитель принял предложение",
     "ci_failed": "Проверки сборки не прошли",
 }
+
+PM_ANSWERED = "PM ответил"
 
 
 class ActivityItem(BaseModel):
@@ -107,7 +110,7 @@ async def activity_view() -> ActivityView:
                 items.append(ActivityItem(
                     id=ident, at=at.replace(tzinfo=UTC), room=room, task_id=task_id,
                     title=_preview(_clean(task.title)) or task_id, kind=kind,
-                    label=LABELS[kind], agent=agent, session=session, text=_preview(text)))
+                    label=PM_ANSWERED if kind == "answered" and agent == PM else LABELS[kind], agent=agent, session=session, text=_preview(text)))
                 if len(items) == LIMIT:
                     break
     return ActivityView(generated_at=datetime.now(UTC), items=items)

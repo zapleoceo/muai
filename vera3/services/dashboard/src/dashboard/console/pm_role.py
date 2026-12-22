@@ -1,4 +1,4 @@
-"""Pure decisions of the PM role: who answers an executor's question and which cards the old PM still finishes.
+"""Pure decisions of the PM role: who answers an executor's question and what the model is asked.
 
 Nothing here reads the database or calls a model. The engine contract is in `department.roles`.
 """
@@ -8,17 +8,17 @@ import json
 from typing import Any, NamedTuple
 
 from vera_shared.llm.prompt_json import prompt_json
-from vera_shared.office import pm_models
+from vera_shared.office import pm_engine, pm_models
 from vera_shared.redact_view import redact_view
 from vera_shared.room.questions import MAX_ANSWER_CHARS
 from vera_shared.voice_help.policy import AGENT as VOICE
 
 from dashboard.console import pm_brief
 from dashboard.console.department.roles import Request
+from dashboard.console.pm_consent import needs_owner, question_needs_owner
 
-PM = "pm"
-PRIVATE = "private"  # Duet or DOT, see pm_models.private_recipient
-OWNER = "owner"
+# Who has the question. PRIVATE is Duet or DOT, see pm_models.private_recipient.
+PM, PRIVATE, OWNER = pm_engine.WITH_PM, pm_engine.WITH_PRIVATE, pm_engine.WITH_OWNER
 TEMPERATURE = 0.1
 
 _QUESTION = (
@@ -37,30 +37,35 @@ class Verdict(NamedTuple):
     basis: str
 
 
-def first_responder(project: str | None, asked_by: str) -> str:
-    """Known without a model. A private card never reaches the PM model."""
-    if asked_by == VOICE:
-        return OWNER  # "Did you say this?" can only be confirmed by the owner.
-    return PRIVATE if pm_models.private_project(project) else PM
+def first_responder(card: dict, question: str, asked_by: str, *, work: bool, owner_wait: bool) -> str:
+    """Known without a model. Only a plain project question reaches the PM model.
+
+    work: the card belongs to the work contour, whose data stays out of Office.
+    owner_wait: the executor has already named the owner as the one who decides.
+    """
+    if (asked_by == VOICE or work or owner_wait
+            or question_needs_owner(question, card.get("title"), card.get("next_action"))):
+        return OWNER
+    return PRIVATE if pm_models.private_project(card.get("project")) else PM
 
 
-def brief_request(row: dict, prompt: str, receipt: dict, related: list[dict]) -> Request:
-    """`receipt` is the version of the project rules. Apply compares it and asks again if they changed."""
-    return Request(pm_brief.messages(row, prompt, related), {"temperature": TEMPERATURE}, {"policy": receipt})
+def brief_request(row: dict, prompt: str, basis: dict, related: list[dict]) -> Request:
+    """`basis` holds the versions of the rules. Apply compares it and asks again if they changed."""
+    return Request(pm_brief.messages(row, prompt, related), {"temperature": TEMPERATURE}, {"basis": basis})
 
 
-def question_request(card: dict, question: str, earlier: list[dict], prompt: str, receipt: dict) -> Request:
+def question_request(card: dict, question: str, earlier: list[dict], prompt: str) -> Request:
     """`earlier` holds the previous questions of the card in the form of `question_view.question_dict`."""
     data: dict[str, Any] = {k: card.get(k) for k in ("project", "task_id", "title", "next_action", "refs")}
     data["earlier"] = [{"question": q["question"], "answers": [a["text"] for a in q["answers"]]} for q in earlier]
     data["question"] = question
     return Request([{"role": "system", "content": _QUESTION + "\n" + prompt},
                     {"role": "user", "content": redact_view(prompt_json(data))}],
-                   {"temperature": TEMPERATURE}, {"policy": receipt})
+                   {"temperature": TEMPERATURE})
 
 
 def question_verdict(answer: str) -> Verdict:
-    """An unreadable or incomplete reply passes the question to the owner, as before the role existed."""
+    """Any doubt passes the question to the owner: an unreadable reply, a missing field, an owner's topic in it."""
     try:
         data = json.loads(answer)
     except ValueError:
@@ -70,11 +75,8 @@ def question_verdict(answer: str) -> Verdict:
     kind, text, basis = (value.strip() if isinstance(value := data.get(key), str) else ""
                          for key in ("kind", "answer", "basis"))
     basis = redact_view(basis)
+    if needs_owner(text, basis):
+        return Verdict(OWNER, "", basis or "В ответе PM решение владельца")
     if kind == "work" and text and len(text := redact_view(text)) <= MAX_ANSWER_CHARS:
         return Verdict(PM, text, basis)
     return Verdict(_NEXT.get(kind, OWNER), "", basis or "PM не дал ответа")
-
-
-def old_pm_finishes(row: dict) -> bool:
-    """A turn the old PM has reserved stays with it until the brief is ready. All other cards go to the role."""
-    return bool(row.get("broker_key")) and not row.get("brief")

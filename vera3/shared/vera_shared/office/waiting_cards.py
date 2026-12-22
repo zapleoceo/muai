@@ -13,8 +13,9 @@ from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import device_route, pm_models
-from vera_shared.room.claim_gate import broker_run_refusal, check_new_lease
+from vera_shared.room.claim_gate import answered_questions, broker_run_refusal, check_new_lease
 from vera_shared.room.owner_block import snooze_until
+from vera_shared.room.question_view import only_pm_answered
 from vera_shared.room.review_guard import under_review
 from vera_shared.room.stall_scope import excluded_projects, off_board
 from vera_shared.room.task_fields import ASSIGNED
@@ -78,6 +79,8 @@ def _title(task: Task) -> str:
 
 async def _reason(db: AsyncSession, task: Task, answered: bool) -> str | None:
     if answered:
+        if only_pm_answered(await answered_questions(db, task)):
+            return "PM ответил на вопрос, но продолжить некому"
         return "вы ответили на вопрос, но продолжить некому"
     if task.waiting_reason == ASSIGNED and task.responsible:
         return f"назначен {task.responsible}, но задачу не берёт"

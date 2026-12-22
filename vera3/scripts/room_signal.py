@@ -50,7 +50,7 @@ def _same(left: object, right: object) -> bool:
 
 def expects_action(message: dict[str, Any]) -> bool:
     """Ответы и подтверждения ход не запускают, иначе два слушателя будили бы друг друга."""
-    if message.get("from") == "owner":
+    if message.get("from") in ("owner", "pm"):
         return True
     status = message.get("status")
     return (status in ("request", "question", "blocked")

@@ -8,10 +8,12 @@ from html import escape
 
 from aiogram.types import Message
 from sqlalchemy import String, and_, cast, or_, select
+from sqlalchemy.orm import aliased
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.office import pm_engine
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 from vera_shared.room.office_source import task_original_link
@@ -50,7 +52,8 @@ def _body(question: Question, title: str | None) -> str:
 
 async def _claim() -> Delivery | None:
     """Commit a unique claim before sending. Never resend ambiguous Telegram outcomes."""
-    now = utc_naive_now().isoformat()
+    at = utc_naive_now()
+    now = at.isoformat()
     query = (select(Question, Task.title, Task.refs, Item)
              .join(Task, and_(Task.room == Question.room, Task.task_id == Question.task_id))
              .outerjoin(Item, and_(Item.kind == KIND, Item.id == cast(Question.qid, String)))
@@ -58,6 +61,9 @@ async def _claim() -> Delivery | None:
                     or_(Item.id.is_(None), and_(Item.body["state"].as_string() == "rejected",
                                                 Item.body["retry_at"].as_string() <= now)))
              .order_by(Question.qid).limit(1).with_for_update(of=Question, skip_locked=True))
+    if pm_engine.enabled():
+        mark = aliased(Item)
+        query = query.outerjoin(mark, pm_engine.mark_of(mark)).where(pm_engine.owner_turn(mark, at))
     async with get_session() as db:
         found = (await db.execute(query)).first()
         if not found:

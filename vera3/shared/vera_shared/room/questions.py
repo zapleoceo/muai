@@ -2,7 +2,8 @@
 
 ask блокирует задачу и ждёт владельца. Ответ владельца (Пульт или бот) поднимает приоритет и
 возвращает карточку без живой аренды в очередь (`answer_requeue`); у держателя она остаётся
-blocked, пока он не подтвердит ответ через ack.
+blocked, пока он не подтвердит ответ через ack. На рабочий вопрос может ответить PM (`by="pm"`),
+это не согласие владельца.
 Правка, событие журнала и сообщение комнаты — в одной транзакции.
 """
 from __future__ import annotations
@@ -20,12 +21,14 @@ from vera_shared.db.models_room import (
     RoomTaskQuestionRow,
     RoomTaskRow,
 )
+from vera_shared.office.pm_engine import PM
 from vera_shared.pult_bridge import VIA_MCP
 from vera_shared.room.answer_requeue import requeue_after_answer
 from vera_shared.room.lease_instances import resolve_instance
 from vera_shared.room.messages import add_message
 from vera_shared.room.owner_block import owner_block, unresolved_questions
 from vera_shared.room.question_view import list_questions, load_questions, question_dict
+from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_errors import StaleLease
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import held_row
@@ -152,20 +155,22 @@ async def _answer_in(s: AsyncSession, room: str, task_id: str, qid: int, text: s
     if task is not None and task.status in ("done", "cancelled"):
         raise QuestionState(f"task {task_id!r} is {task.status}; answers are closed")
     prior = await _answers_of(s, q)
-    if prior and prior[-1].text == text:
+    # The same words from the owner after PM are a decision of the owner, not a repeat.
+    if prior and prior[-1].text == text and (by == PM or prior[-1].answered_by != PM):
         return question_dict(q, prior), False
     row = RoomTaskAnswerRow(qid=qid, text=text, answered_by=by)
     s.add(row)
     q.status = "answered"
     await s.flush()
     await record_event(s, room=room, task_id=task_id, kind="answered", agent=by,
-                       text=text, data={"qid": qid, **({"answer_id": row.id} if VIA_MCP.get() else {})})
+                       source_kind=SERVICE if by == PM else None, text=text, data={"qid": qid, **({"answer_id": row.id} if VIA_MCP.get() else {})})
     await add_message(s, room=room, message_id=f"task-a-{row.id}", from_agent=by,
                       to_agent=q.asked_by, task_id=task_id, status="info",
                       in_reply_to=question_message_id(qid),
-                      body=f"[ответ на вопрос #{qid} по {task_id}] {text}")
-    if task is not None and by == OWNER:
-        await requeue_after_answer(s, task, qid)
+                      body=(f"[ответ PM на вопрос #{qid} по {task_id}, не согласие владельца] {text}" if by == PM
+                            else f"[ответ на вопрос #{qid} по {task_id}] {text}"))
+    if task is not None and by in (OWNER, PM):
+        await requeue_after_answer(s, task, qid, by=by)
     await s.refresh(row)
     return question_dict(q, [*prior, row]), True
 

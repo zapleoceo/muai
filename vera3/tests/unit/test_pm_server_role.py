@@ -1,0 +1,239 @@
+"""PM steps with a stand-in for the engine: it runs prepare, apply and the effect in one transaction."""
+import json
+from datetime import timedelta
+
+import pytest
+from dashboard.console import (
+    office_pm,
+    pm_brief,
+    pm_brief_role,
+    pm_questions,
+    pm_server_role,
+)
+from dashboard.console.department import roles
+from dashboard.console.studio_team import state as st
+from office_pm_helpers import subscription
+from sqlalchemy import select
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.db.models_room import RoomMessageRow, RoomTaskAnswerRow, RoomTaskRow
+from vera_shared.office import pm_engine
+from vera_shared.room import questions, tasks
+from vera_shared.timeutil import utc_naive_now
+
+pytestmark = pytest.mark.asyncio
+
+
+@pytest.fixture
+def engine(monkeypatch):
+    events = {}
+
+    async def enqueue(role, source, kind, external_id, payload, *, priority="batch", rank=2):
+        return events.setdefault((kind, external_id), {
+            "id": external_id, "role": role, "kind": kind, "rank": rank, "data": {"payload": payload}})
+
+    monkeypatch.setattr(roles, "enqueue", enqueue)
+    monkeypatch.setenv("PM_ENGINE", "on")
+    return events
+
+
+async def _finish(step):
+    assert isinstance(step, roles.Done), step
+    if step.effect:
+        async with st.atomic():
+            await step.effect()
+    return step
+
+
+async def _run(event, text):
+    request = await pm_server_role.prepare(event)
+    if not isinstance(request, roles.Request):
+        return request
+    event["memo"] = request.memo
+    return await pm_server_role.apply(event, roles.Answer(text, {}))
+
+
+async def _ask(text="Какой формат даты взять в отчёте?", *, project="Vera", agent="claude", **fields):
+    claim = await tasks.claim(room="main", task_id="t", agent=agent, title="Отчёт", lease_seconds=600)
+    asked = await questions.ask(room="main", task_id="t", agent=agent, fencing_token=claim["fencing_token"],
+                                question=text)
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, ("main", "t"))
+        for key, value in ({"project": project} | fields).items():
+            setattr(row, key, value)
+    return asked["qid"]
+
+
+async def _state(qid):
+    return (await st.require(pm_engine.MARK, str(qid)))["state"]
+
+
+async def _answers():
+    async with get_session() as db:
+        return [(a.answered_by, a.text) for a in await db.scalars(select(RoomTaskAnswerRow))]
+
+
+WORK = json.dumps({"kind": "work", "answer": "ДД.ММ.ГГГГ", "basis": "ТЗ карточки"})
+
+
+async def test_pm_answers_a_plain_question_once(sqlite_db, engine, monkeypatch):
+    subscription(monkeypatch)
+    qid = await _ask(priority=1)
+    await pm_questions.intake()
+    await pm_questions.intake()
+    event, = engine.values()
+    assert event["rank"] == 1 and event["data"]["payload"] == {"qid": qid} and await _state(qid) == "pm"
+    done = await _run(event, WORK)
+    assert await _answers() == []  # nothing is written before the effect
+    await _finish(done)
+    assert await _answers() == [("pm", "ДД.ММ.ГГГГ")] and await _state(qid) == "closed"
+    assert isinstance(await pm_server_role.prepare(event), roles.Done)
+
+
+@pytest.mark.parametrize("fields", [
+    {"text": "Удалить старую базу?"}, {"text": "Оплатить хостинг?"}, {"project": "itstep"},
+    {"refs": [{"kind": "jira", "ref": "X-1"}]}, {"waiting_decision_owner": "owner"}])
+async def test_owner_matters_are_not_queued(sqlite_db, engine, fields):
+    qid = await _ask(**fields)
+    await pm_questions.intake()
+    assert not engine and await _state(qid) == "owner"
+
+
+async def test_a_private_matter_goes_to_duet_and_dot_with_a_stored_deadline(sqlite_db, engine):
+    qid = await _ask("Какой цвет обложки выбрать?", project="Семья")
+    await pm_questions.intake()
+    mark = await st.require(pm_engine.MARK, str(qid))
+    left = st.datetime.fromisoformat(mark["until"]) - utc_naive_now()
+    assert not engine and mark["state"] == "private" and timedelta(minutes=9) < left <= timedelta(minutes=10)
+    async with get_session() as db:
+        sent = [m for m in await db.scalars(select(RoomMessageRow)) if m.from_agent == "pm"]
+    assert {m.to_agent for m in sent} == {"claude-duet", "dot"} and not any("обложки" in m.body for m in sent)
+
+
+@pytest.mark.parametrize("answer,state", [
+    ("не JSON", "owner"), (json.dumps({"kind": "work", "answer": "Да, оплатите", "basis": "ТЗ"}), "owner"),
+    (json.dumps({"kind": "owner", "basis": "выбор цели"}), "owner"),
+    (json.dumps({"kind": "dispute", "basis": "спор о формате"}), "private")])
+async def test_other_verdicts_pass_the_question_on(sqlite_db, engine, monkeypatch, answer, state):
+    subscription(monkeypatch)
+    qid = await _ask()
+    await pm_questions.intake()
+    await _finish(await _run(next(iter(engine.values())), answer))
+    assert await _state(qid) == state and await _answers() == []
+
+
+async def test_an_outage_passes_the_question_to_the_owner(sqlite_db, engine, monkeypatch):
+    subscription(monkeypatch)
+    qid = await _ask()
+    await pm_questions.intake()
+    event = next(iter(engine.values())) | {"failures": 1}
+    await _finish(await pm_server_role.prepare(event))
+    assert await _state(qid) == "owner"
+
+
+async def test_no_project_rules_pass_the_question_to_the_owner(sqlite_db, engine, monkeypatch):
+    subscription(monkeypatch)
+    office_pm._policy.return_value.allowed = False
+    qid = await _ask()
+    await pm_questions.intake()
+    await _finish(await pm_server_role.prepare(next(iter(engine.values()))))
+    assert await _state(qid) == "owner"
+
+
+@pytest.mark.parametrize("change", ["claimed", "wait", "answered"])
+async def test_a_late_answer_does_not_replace_the_owner(sqlite_db, engine, monkeypatch, change):
+    subscription(monkeypatch)
+    qid = await _ask()
+    await pm_questions.intake()
+    done = await _run(next(iter(engine.values())), WORK)
+    async with get_session() as db:
+        if change == "claimed":
+            db.add(Item(kind=pm_engine.DELIVERY, id=str(qid), body={"state": "sending"}))
+        elif change == "wait":
+            (await db.get(RoomTaskRow, ("main", "t"))).waiting_decision_owner = "owner"
+    if change == "answered":
+        await questions.answer(room="main", task_id="t", qid=qid, text="Иначе", by="owner")
+    await _finish(done)
+    assert await _answers() == ([("owner", "Иначе")] if change == "answered" else [])
+
+
+async def test_a_question_already_sent_to_the_owner_is_left_alone(sqlite_db, engine):
+    qid = await _ask()
+    async with get_session() as db:
+        db.add(Item(kind=pm_engine.DELIVERY, id=str(qid), body={"state": "sent"}))
+    await pm_questions.intake()
+    assert not engine and not await st.find(pm_engine.MARK, str(qid))
+
+
+BRIEF = json.dumps({**dict.fromkeys(pm_brief.FIELDS, "Проверить пульт"), "complexity": "standard", "model": "sonnet",
+                    "qa_required": True, "decision_reason": "Обычная доработка"})
+
+
+async def _card(**fields):
+    row = {"id": "c", "state": "queued", "project": "Vera", "title": "Пульт", "goal": "Добавить поле", "event_id": None,
+           "trusted": False, "priority": 0, "sources": [], **fields}
+    async with st.atomic():
+        await st.put(office_pm.KIND, "c", row)
+
+
+async def _brief():
+    return await st.require(office_pm.KIND, "c")
+
+
+async def test_the_old_pm_keeps_only_what_it_started(sqlite_db, engine):
+    await _card(broker_key="k")
+    await pm_brief_role.intake()
+    assert not engine
+    await _card()
+    await pm_brief_role.intake()
+    await pm_brief_role.intake()
+    event, = engine.values()
+    assert event["rank"] == 0 and (await _brief())["engine"]
+
+
+async def test_a_brief_is_issued_only_by_the_effect(sqlite_db, engine, monkeypatch):
+    subscription(monkeypatch)
+    issued = []
+
+    async def executor(db, live):
+        return ("Acer_Vera", None, None)
+
+    async def issue(db, live):
+        issued.append(live)
+        await st.put(office_pm.KIND, live["id"], dict(live, state="ready"))
+
+    monkeypatch.setattr(office_pm, "executor", executor)
+    monkeypatch.setattr(office_pm, "issue", issue)
+    await _card()
+    await pm_brief_role.intake()
+    event = next(iter(engine.values()))
+    done = await _run(event, BRIEF)
+    assert not issued and (await _brief())["state"] == "queued"
+    await _finish(done)
+    await _finish(done)  # the effect may repeat after a restart
+    assert len(issued) == 1 and "Проверить пульт" in issued[0]["brief"] and issued[0]["policy"] == {"version": 1}
+    assert isinstance(await pm_server_role.prepare(event), roles.Done)
+
+
+async def test_bad_brief_changed_rules_and_no_executor(sqlite_db, engine, monkeypatch):
+    subscription(monkeypatch)
+    await _card()
+    await pm_brief_role.intake()
+    event = next(iter(engine.values()))
+    assert isinstance(await _run(event, "{}"), roles.Again)
+
+    async def nobody(db, live):
+        return None
+
+    monkeypatch.setattr(office_pm, "executor", nobody)
+    waiting = await _run(event, BRIEF)
+    assert isinstance(waiting, roles.Wait) and waiting.reason
+    office_pm._policy.return_value.receipt = {"version": 2}
+    assert isinstance(await pm_server_role.apply(event, roles.Answer(BRIEF, {})), roles.Again)
+    office_pm._policy.return_value.allowed = False
+    assert isinstance(await pm_server_role.prepare(event), roles.Wait)
+
+
+async def test_the_role_is_off_and_not_registered(monkeypatch):
+    monkeypatch.delenv("PM_ENGINE", raising=False)
+    assert not pm_server_role.ROLE.enabled() and pm_engine.PM not in roles.ROLES

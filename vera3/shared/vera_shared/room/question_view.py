@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_room import RoomTaskAnswerRow, RoomTaskQuestionRow
+from vera_shared.office.pm_engine import PM
 
 
 def question_dict(q: RoomTaskQuestionRow, answers: list[RoomTaskAnswerRow]) -> dict[str, Any]:
@@ -32,3 +33,8 @@ async def load_questions(s: AsyncSession, room: str, task_id: str,
 
 async def list_questions(s: AsyncSession, room: str, task_id: str) -> list[dict[str, Any]]:
     return [question_dict(q, a) for q, a in await load_questions(s, room, task_id)]
+
+
+def only_pm_answered(questions: list[dict[str, Any]]) -> bool:
+    """Every given question has its last answer from PM, so nothing here is a word of the owner."""
+    return bool(questions) and all(q["answers"] and q["answers"][-1]["by"] == PM for q in questions)

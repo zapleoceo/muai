@@ -6,6 +6,7 @@ import hashlib
 import logging
 import re
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import uuid4
 
 from sqlalchemy import select
@@ -18,15 +19,16 @@ from vera_shared.llm.broker_client import (
     chat_async_via_broker,
 )
 from vera_shared.llm.templates_dashboard import TEMPLATES
-from vera_shared.office import common_pool, pm_models
+from vera_shared.office import common_pool, pm_engine, pm_models
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_open import open_in_session
 from vera_shared.timeutil import utc_naive_now
 
+from dashboard.console.department import roles
 from dashboard.console.inbox import delivery, repo, selection
-from dashboard.console.pm_brief import InvalidBrief, brief, messages
+from dashboard.console.pm_brief import InvalidBrief, brief, messages, old_pm_finishes
 from dashboard.console.studio_team import state as st
 
 KIND = "office_pm"
@@ -99,6 +101,14 @@ async def _version() -> dict:
             "prompt_hash": hashlib.sha256((TEMPLATES["pm"] + "\n" + entry["prompt"]).encode()).hexdigest()}
 
 
+async def related(db, row: dict) -> list[dict]:
+    """Open cards of the project with the same title."""
+    tasks = await db.execute(select(Task.task_id, Task.title).where(
+        Task.room == office_room(), Task.project == row["project"], Task.status.in_(("open", "in_progress", "blocked")),
+        Task.title == row["title"]).order_by(Task.task_id).limit(5))
+    return [{"id": key, "title": redact_view(title)} for key, title in tasks]
+
+
 async def _reserve(row: dict, policy: dict, version: dict) -> dict | None:
     # Snapshot the variable context and key before POST. Never reuse an ID under different rules.
     async with st.atomic(), st._use() as db:
@@ -108,10 +118,7 @@ async def _reserve(row: dict, policy: dict, version: dict) -> dict | None:
         if ((not live.get("brief") or live.get("models")) and live.get("policy") == policy and all(live.get(k) == v for k, v in version.items())
                 and (live.get("brief") or live.get("broker_key"))):
             return live
-        tasks = await db.execute(select(Task.task_id, Task.title).where(
-            Task.room == office_room(), Task.project == row["project"], Task.status.in_(("open", "in_progress", "blocked")),
-            Task.title == row["title"]).order_by(Task.task_id).limit(5))
-        context = [{"id": key, "title": redact_view(title)} for key, title in tasks]
+        context = await related(db, row)
         for field in ("complexity", "models", "qa_required", "decision_reason", "executor_model"):
             live.pop(field, None)
         return await st.put(KIND, row["id"], dict(live, **version, policy=policy, brief=None, broker_job=None,
@@ -150,6 +157,8 @@ def _after(seconds: int) -> str:
 async def _claim() -> dict | None:
     async with st.atomic():
         rows = await st.rows(KIND, states=ACTIVE)
+        if pm_engine.enabled() and pm_engine.PM in roles.ROLES:
+            rows = [r for r in rows if old_pm_finishes(r)]
         now = st.clock()
         if any(r["state"] == "running" and r["until"] > now for r in rows):
             return None
@@ -168,49 +177,56 @@ async def _held(row: dict) -> dict | None:
     return None
 
 
-async def _publish(row: dict) -> None:
-    key, room = row["id"], office_room()
+async def executor(db, live: dict) -> tuple[str, Any, dict | None] | None:
+    """The session that can take this brief now: its name, its route and the reason for the common pool."""
+    project, goal = live["project"], live["title"] + " " + live["goal"]
+    pool = (None if common_pool.device_closed(project, live["title"], live["goal"])
+            else common_pool.evidence(project, live["id"]))
+    routes = await selection.pm_routes(db, utc_naive_now(), project, goal, common_pool=bool(pool))
+    target = next((name for name in routes if name != selection.PM), None)
+    return (target, routes[target], pool if routes[target].pooled else None) if target else None
+
+
+async def issue(db, live: dict) -> None:
+    """Open the Room card with a ready brief. Joins the caller's `st.atomic()`."""
+    key, room = live["id"], office_room()
     refs = [{"kind": "source", "ref": "office_pm:" + key}]
-    if row["event_id"] is not None:
-        refs.append({"kind": "event", "ref": str(row["event_id"])})
+    if live["event_id"] is not None:
+        refs.append({"kind": "event", "ref": str(live["event_id"])})
+    if not (found := await executor(db, live)):
+        raise Waiting
+    target, route, pool = found
+    live = dict(live, executor_model=route.model, executor_principal=route.principal,
+                access_required=live["trusted"])
+    _, created = await open_in_session(db, room=room, task_id=key, agent="office_dashboard",
+        title=live["title"], project=live["project"], priority=live["priority"], auto_pickup=True,
+        responsible=target, next_action=live["brief"], refs=refs)
+    if not created:
+        raise ValueError("room task id conflict")
+    task = await db.get(Task, (room, key), with_for_update=True)
+    if live["qa_required"]:
+        await record_event(db, room=room, task_id=key, kind="qa_required", agent="office_dashboard",
+                           source_kind="service", data={"role": "developer", **{k: live[k] for k in (
+                               "complexity", "models", "qa_required", "decision_reason", "executor_model")}})
+    now = utc_naive_now()
+    task.next_checkpoint_at = now + delivery.ACK
+    await delivery.issue_initial_pm(db, task, route.principal, now, pool=pool)
+    for source in live["sources"]:
+        receipt = await st.find(repo.RECEIPT, source)
+        if receipt and receipt.get("task_id") == key:
+            if source.isdecimal() and int(source) != live["event_id"]:
+                from dashboard.console.inbox.routing_gate import notify
+                if not await notify(db, task, int(source)):
+                    raise ValueError("PM fact does not match the task")
+            label = "Прямое поручение" if live["trusted"] else "Внутренняя оценка"
+            await st.put(repo.RECEIPT, source, dict(receipt, pm_preparing=False, reason=f"{label} · ТЗ готово"))
+    await st.put(KIND, key, dict(live, state="ready", reason="ТЗ выдано", responsible=target))
+
+
+async def _publish(row: dict) -> None:
     async with st.atomic(), st._use() as db:
-        live = await _held(row)
-        if not live:
-            return
-        project = live["project"]
-        pool = (None if common_pool.device_closed(project, live["title"], live["goal"])
-                else common_pool.evidence(project, key))
-        routes = await selection.pm_routes(db, utc_naive_now(), project, live["title"] + " " + live["goal"],
-                                           common_pool=bool(pool))
-        target = next((name for name in routes if name != selection.PM), None)
-        if not target:
-            raise _Waiting
-        live.update(executor_model=routes[target].model, executor_principal=routes[target].principal,
-                    access_required=live["trusted"])
-        _, created = await open_in_session(db, room=room, task_id=key, agent="office_dashboard",
-            title=row["title"], project=row["project"], priority=row["priority"], auto_pickup=True,
-            responsible=target, next_action=live["brief"], refs=refs)
-        if not created:
-            raise ValueError("room task id conflict")
-        task = await db.get(Task, (room, key), with_for_update=True)
-        if live["qa_required"]:
-            await record_event(db, room=room, task_id=key, kind="qa_required", agent="office_dashboard",
-                               source_kind="service", data={"role": "developer", **{k: live[k] for k in (
-                                   "complexity", "models", "qa_required", "decision_reason", "executor_model")}})
-        now = utc_naive_now()
-        task.next_checkpoint_at = now + delivery.ACK
-        await delivery.issue_initial_pm(db, task, routes[target].principal, now,
-                                        pool=pool if routes[target].pooled else None)
-        for source in live["sources"]:
-            receipt = await st.find(repo.RECEIPT, source)
-            if receipt and receipt.get("task_id") == key:
-                if source.isdecimal() and int(source) != row["event_id"]:
-                    from dashboard.console.inbox.routing_gate import notify
-                    if not await notify(db, task, int(source)):
-                        raise ValueError("PM fact does not match the task")
-                label = "Прямое поручение" if row["trusted"] else "Внутренняя оценка"
-                await st.put(repo.RECEIPT, source, dict(receipt, pm_preparing=False, reason=f"{label} · ТЗ готово"))
-        await st.put(KIND, key, dict(live, state="ready", reason="ТЗ выдано", responsible=target))
+        if live := await _held(row):
+            await issue(db, live)
 
 
 # There is no Room card yet, so nobody can be assigned.
@@ -218,8 +234,15 @@ _DEVICE = ("В поручении названо устройство, поэт�
            "Карточка появится, когда освободится своя сессия проекта.")
 
 
-class _Waiting(Exception):
+class Waiting(Exception):
     """No available executor yet. Reuse the completed brief."""
+
+
+def waiting_reason(row: dict) -> str:
+    reason = pm_models.waiting(row["project"])
+    if common_pool.device_closed(row["project"], row["title"], row["goal"]):
+        reason += " " + _DEVICE
+    return reason
 
 
 async def tick() -> bool:
@@ -252,10 +275,8 @@ async def tick() -> bool:
             raise ValueError("PM instructions changed before delivery")
         await _publish(row)
     except Exception as exc:  # noqa: BLE001 - keep a durable retry for broker, policy and delivery failures
-        if isinstance(exc, _Waiting):
-            reason = pm_models.waiting(row["project"])
-            if common_pool.device_closed(row["project"], row["title"], row["goal"]):
-                reason += " " + _DEVICE
+        if isinstance(exc, Waiting):
+            reason = waiting_reason(row)
         else:
             log.warning("PM %s retry: %s", row["id"], type(exc).__name__)
         async with st.atomic():
@@ -264,7 +285,7 @@ async def tick() -> bool:
                     live.update(broker_key=None, broker_job=None, broker_context=None)
                 elif isinstance(exc, BrokerJobPending) and live.get("broker_job") is None:
                     live["broker_job"] = exc.job_id
-                delay = 15 if isinstance(exc, _Waiting) else min(600, 15 * 2 ** min(6, row["attempts"] - 1))
+                delay = 15 if isinstance(exc, Waiting) else min(600, 15 * 2 ** min(6, row["attempts"] - 1))
                 await st.put(KIND, row["id"], dict(live, state="retry", reason=reason,
                                                    until=_after(delay)))
     return True

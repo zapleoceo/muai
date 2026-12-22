@@ -314,6 +314,8 @@ services:
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?TELEGRAM_BOT_TOKEN must be set}
       OWNER_TELEGRAM_ID: ${OWNER_TELEGRAM_ID}
+      # Кто PM: off — прежняя очередь, on — роль движка. То же значение у dashboard.
+      PM_ENGINE: "${PM_ENGINE:-off}"
       OFFICE_OWNER_DISPATCH_CHATS: ${OFFICE_OWNER_DISPATCH_CHATS:--1002884053196}
       # Owner presses Send in Vera's bot → /duet/execute on ingestor-telegram. Only these two hold it.
       DUET_APPROVAL_SECRET: ${DUET_APPROVAL_SECRET:-}
@@ -599,6 +601,7 @@ services:
       # Входящие (docs/inbox-store.md): kv | tables — откуда экран читает решения.
       OFFICE_ROOM: ${OFFICE_ROOM:-main}
       OFFICE_AUTO_PICKUP: ${OFFICE_AUTO_PICKUP:-1}
+      PM_ENGINE: "${PM_ENGINE:-off}"
       DISPATCHER_NAME: ${DISPATCHER_NAME:-Acer_Dispatcher}
       INBOX_STORE: "${INBOX_STORE:-kv}"
       DISPATCHER_MODE: "${DISPATCHER_MODE:-off}"

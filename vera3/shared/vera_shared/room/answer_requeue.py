@@ -2,6 +2,7 @@
 
 Зовётся из `questions.answer` в той же транзакции, под блокировкой строки задачи.
 Новых карточек не создаёт; паузу, отсрочку и чужое ожидание владельца не снимает.
+Ответ PM только возвращает карточку в очередь: приоритет, автоподбор и ожидание владельца меняет лишь владелец.
 """
 from __future__ import annotations
 
@@ -11,10 +12,11 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskQuestionRow, RoomTaskRow
-from vera_shared.office import pm_models
+from vera_shared.office import pm_engine, pm_models
 from vera_shared.room.owner_block import (
     ANSWER_REQUEUE,
     BY_OWNER,
+    PM_REQUEUE,
     answer_was_requeued,
     clear_all_wait,
     owner_wait,
@@ -63,7 +65,8 @@ async def _resolve_wait(s: AsyncSession, row: RoomTaskRow, qid: int, now: dateti
                        data={"by": BY_OWNER, "qid": qid}, source_kind=SERVICE)
 
 
-async def requeue_after_answer(s: AsyncSession, row: RoomTaskRow, qid: int) -> bool:
+async def requeue_after_answer(s: AsyncSession, row: RoomTaskRow, qid: int, *,
+                               by: str = BY_OWNER) -> bool:
     """True, если карточка вернулась в очередь. Живая аренда получает только приоритет.
 
     Приоритет 3 — пауза: по данным не видно, о ней ли был вопрос, поэтому она остаётся."""
@@ -72,9 +75,14 @@ async def requeue_after_answer(s: AsyncSession, row: RoomTaskRow, qid: int) -> b
     if await attestation_for(s, row.room, row.task_id) or await _open_questions(s, row):
         return False
     now = utc_naive_now()
-    if row.priority > ANSWERED_PRIORITY:
-        row.priority, row.updated_at = ANSWERED_PRIORITY, now
-    await _resolve_wait(s, row, qid, now)
+    from_pm = by == pm_engine.PM
+    if from_pm:
+        if owner_wait(row):
+            return False
+    else:
+        if row.priority > ANSWERED_PRIORITY:
+            row.priority, row.updated_at = ANSWERED_PRIORITY, now
+        await _resolve_wait(s, row, qid, now)
     live = row.lease_holder and row.lease_until and row.lease_until > now
     # «unblocked» завершил бы проверку результата, поэтому карточку на проверке не открываем
     if live or await under_review(s, row):
@@ -84,10 +92,11 @@ async def requeue_after_answer(s: AsyncSession, row: RoomTaskRow, qid: int) -> b
     prior = row.status
     row.status, row.owner, row.updated_at = "open", None, now
     row.lease_holder, row.lease_until, row.pending_handoff_to = None, None, None
-    row.auto_pickup = row.auto_pickup or not await pm_models.owner_assigned(s, row)
+    if not from_pm:
+        row.auto_pickup = row.auto_pickup or not await pm_models.owner_assigned(s, row)
     await record_event(s, room=row.room, task_id=row.task_id, kind="unblocked", agent=ACTOR,
                        fencing_token=row.fencing_token,
-                       text="Владелец ответил, карточка снова в очереди",
-                       data={"requeue": ANSWER_REQUEUE, "qid": qid, "was": prior},
+                       text=f"{'PM' if from_pm else 'Владелец'} ответил, карточка снова в очереди",
+                       data={"requeue": PM_REQUEUE if from_pm else ANSWER_REQUEUE, "qid": qid, "was": prior},
                        source_kind=SERVICE)
     return True

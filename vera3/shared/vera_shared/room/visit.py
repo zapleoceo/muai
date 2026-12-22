@@ -16,12 +16,15 @@ from vera_shared.office.pm_presence import PULSE_INTERVAL_S, listening_at
 from vera_shared.office.registry.passport import passport_missing
 from vera_shared.office.registry.rows import readiness_of
 from vera_shared.room import attention, task_queue
+from vera_shared.room.claim_gate import answered_questions
 from vera_shared.room.lease_instances import LeaseIdentity, verified_for_update
+from vera_shared.room.question_view import only_pm_answered
 from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_view import task_dict
 from vera_shared.timeutil import utc_naive_now
 
 log = logging.getLogger(__name__)
+PM_NOTE = "Ответ PM не заменяет согласие владельца."
 
 
 async def _held(s, room, agent, identity, project, now):
@@ -39,7 +42,9 @@ async def _held(s, room, agent, identity, project, now):
                 "reason": "Подтвердите прежнюю аренду через room_task_claim с текущим экземпляром."}
     state = (await attention_map(s, [task], now))[room, task.task_id]
     if state.state == attention.ANSWERED:
-        reason = "Прочитайте ответ владельца и подтвердите чтение через room_task_answer_ack."
+        reason = ("Прочитайте ответ PM и подтвердите чтение через room_task_answer_ack. " + PM_NOTE
+                  if only_pm_answered(await answered_questions(s, task)) else
+                  "Прочитайте ответ владельца и подтвердите чтение через room_task_answer_ack.")
     elif state.state in (attention.IN_PROGRESS, attention.STALE_PROGRESS):
         reason = "Проверьте последний отчёт и продолжите работу по действующей аренде."
     else:
@@ -90,10 +95,15 @@ async def visit_work(*, room: str, agent: str, instance: str, project: str | Non
                                       session=session, account=account, lease_seconds=lease_seconds,
                                       visit=visit)
     if task:
+        answers = task.get("answered_questions")
+        if only_pm_answered(answers or []):
+            return {"action": "claimed", "task": task,
+                    "reason": "Задача принята. Прочитайте ответ PM в answered_questions и подтвердите его "
+                              "через room_task_answer_ack. " + PM_NOTE}
         return {"action": "claimed", "task": task,
                 "reason": "Задача принята. " + (
                     "Прочитайте ответ владельца в answered_questions и подтвердите его "
-                    "через room_task_answer_ack." if task.get("answered_questions")
+                    "через room_task_answer_ack." if answers
                     else "Проверьте условия и начните работу.")}
     if visit.result:
         return visit.result
