@@ -20,7 +20,8 @@ async def seed_journal(monkeypatch):
     monkeypatch.setattr(office_journal, "utc_naive_now", lambda: NOW)
     async with get_session() as db:
         db.add_all([
-            Task(room="main", task_id="personal-card", created_by="dot", note="do-not-emit-note"),
+            Task(room="main", task_id="personal-card", created_by="dot", note="do-not-emit-note",
+                 refs=[{"kind": "event", "ref": "42"}]),
             Task(room="main", task_id="STEP-42", project="IT Step", created_by="dot", title="do-not-emit-work"),
             Task(room="another", task_id="other-room", created_by="dot"),
         ])
@@ -38,20 +39,45 @@ async def seed_journal(monkeypatch):
                          at=at + timedelta(seconds=ix), data={"model_served": "sonnet"} if kind == "qa_passed" else None))
         db.add(Event(room="main", task_id="personal-card", kind="progress", agent="dot",
                      at=NOW - timedelta(days=61)))
-        db.add(Item(kind="dep_event", id="dep", body={"state": "unmatched", "created": "2026-12-23T01:00:00+00:00",
-                                                     "data": {"payload": "do-not-emit-department"}}))
-        for meter in [
-            {"agent": "dot", "task": "personal-card", "billing_type": "paid", "billed_usd": 0.025},
-            {"agent": "dot", "task": "personal-card"},
-            {"billing_type": "paid", "billed_usd": 0.3},
+        # Listener receipt must point to a real event with a matching room and card.
+        await db.flush()
+        for ix, (source, ref, room, key) in enumerate([
+            ("office", "1", "main", "personal-card"),
+            ("office", "7", "another", "other-room"),
+            ("office", "6", "main", "STEP-42"),
+            ("office", "1", "main", "STEP-42"),
+            ("vera", "1", "main", "personal-card"),
+            ("office", "999", "main", "personal-card"),
+        ]):
+            db.add(Item(kind="dep_event", id=f"dep-{ix}", body={
+                "source": source, "external_id": ref, "state": "unmatched",
+                "created": "2026-12-23T01:00:00+00:00",
+                "data": {"payload": {"room": room, "task_id": key, "body": "do-not-emit-department"}},
+            }))
+        for workflow, meter in [
+            ("office-run", {"agent": "dot", "task": "personal-card", "billing_type": "paid", "billed_usd": 0.025}),
+            ("office-run", {"agent": "dot", "task": "personal-card"}),
+            ("office-run", {"task": "personal-card", "billing_type": "paid", "billed_usd": 0.3}),
+            ("office-run", {"agent": "triage", "task": "personal-card", "billing_type": "paid", "billed_usd": 0.02}),
+            ("office-run", {"agent": "dispatcher", "task": "personal-card", "billing_type": "paid", "billed_usd": 0.03}),
+            ("office-run", {"agent": "do-not-emit-foreign-cost", "room": "another", "task": "personal-card",
+                            "billing_type": "paid", "billed_usd": 0.35}),
+            ("office-run", {"agent": "do-not-emit-work-cost", "task": "STEP-42", "billing_type": "paid", "billed_usd": 0.35}),
+            ("ordinary", {"agent": "do-not-emit-unlinked-cost", "task": "personal-card", "billing_type": "paid",
+                          "billed_usd": 0.35}),
         ]:
-            db.add(Call(provider="test", model="unused", capability="chat", meter=meter,
+            db.add(Call(provider="test", model="unused", capability="chat", meter=meter, workflow=workflow,
                         created_at=at, cost_usd=100))
         item = Inbox(source_kind="event", source_ref="42", source="gmail", summary="do-not-emit-email",
                      task_id="personal-card")
         db.add(item)
         await db.flush()
         db.add(Attempt(item_id=item.id, n=1, model="flash", at=at, error_kind="timeout", outcome="error"))
+        for ref, linked in [("43", None), ("44", "other-room"), ("45", "STEP-42"), ("46", "personal-card")]:
+            foreign = Inbox(source_kind="event", source_ref=ref, source="gmail", task_id=linked)
+            db.add(foreign)
+            await db.flush()
+            db.add(Attempt(item_id=foreign.id, n=1, at=at, model="do-not-emit-attempt", outcome="error"))
 
 
 @pytest.mark.asyncio
@@ -75,8 +101,11 @@ async def test_journal_scope_and_facts(sqlite_db, monkeypatch):
         assert attempt["reference"] == {"inbox": "42"}
         assert (attempt["model"], attempt["error"]) == ("flash", "timeout")
         costs = {r["agent"]: r for r in data["costs"]}
-        assert costs["dot"] == {"agent": "dot", "usd": 0.025, "priced": 1, "unknown": 1}
+        assert costs["dot"] == {"agent": "dot", "role": None, "usd": 0.025, "priced": 1, "unknown": 1}
         assert costs["Не зафиксировано"]["usd"] == 0.3
+        assert costs["triage"]["role"] == costs["dispatcher"]["role"] == "Секретарь"
+        assert costs["triage"]["usd"] == 0.02
+        assert costs["dispatcher"]["usd"] == 0.03
         filtered = (await owner.get(PATH, params={"agent": "dot", "task": "personal-card"})).json()
         assert len(filtered["items"]) == 1 and filtered["unmatched"] is None
         assert len(filtered["costs"]) == 1

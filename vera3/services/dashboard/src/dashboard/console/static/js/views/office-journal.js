@@ -31,11 +31,11 @@ function entry(item) {
 function counters(data) {
   return box("oj-counters",
     box("oj-counter", sub("Отдел не нашёлся"), h("strong", {}, data.unmatched ?? "—"),
-      sub("Неназначенные события маршрутизации за период. Только общий счётчик.")),
+      sub("Только неназначенные события, связанные с доступными карточками Офиса.")),
     box("oj-counter", h("details", {}, h("summary", {}, "Подтверждённые расходы по агентам"),
       data.costs.length ? h("ul", {}, ...data.costs.map(r=>h("li", {},
-        h("strong", {}, r.agent), " · ", r.priced ? USD.format(r.usd) : "стоимость неизвестна",
-        r.unknown ? " · без суммы: " + r.unknown : ""))) : sub("Нет подтверждённых квитанций в выборке."),
+        h("strong", {}, r.agent), r.role ? " · " + r.role : "", " · ", r.priced ? USD.format(r.usd) : "стоимость неизвестна",
+        r.unknown ? " · без суммы: " + r.unknown : ""))) : sub("Нет связанных с доступными карточками подтверждённых квитанций в выборке."),
       data.costs_limited ? sub("Выборка затрат неполна: показаны только последние подтверждённые записи.") : null)));
 }
 

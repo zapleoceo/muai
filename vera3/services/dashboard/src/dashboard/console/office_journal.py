@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import and_, func, select
+from sqlalchemy import String, and_, cast, or_, select
 from sqlalchemy.orm import load_only
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import UsageLogRow as Call
@@ -110,30 +110,45 @@ async def _task_events(db, room, start, now, agent, task):
     return rows
 
 
-async def _inbox_attempts(db, start, now, agent, task):
+def _source_allowed(card, ref):
+    # Same stable event -> task provenance used by recovery, not a numeric id alone.
+    return card.task_id == f"vera-inbox-{ref}" or any(
+        isinstance(row, dict) and row.get("kind") == "event" and str(row.get("ref")) == ref
+        for row in card.refs or []
+    )
+
+
+async def _inbox_attempts(db, room, start, now, agent, task):
     if agent and agent != "_":
-        return []  # model and broker are not the executor's identity
+        return [], False  # model and broker are not the executor's identity
     q = (
         select(Attempt.item_id, Attempt.n, Attempt.at, Attempt.model, Attempt.outcome,
-               Attempt.error_kind, Inbox.source_kind, Inbox.source_ref)
+               Attempt.error_kind, Inbox.source_ref, Task)
         .join(Inbox, Inbox.id == Attempt.item_id)
-        .where(Attempt.at.between(start, now))
+        .join(Task, and_(Task.room == room, Task.task_id == Inbox.task_id))
+        .options(load_only(Task.project, Task.refs, Task.paths))
+        .where(Attempt.at.between(start, now), Inbox.source_kind == "event")
         .order_by(Attempt.at.desc(), Attempt.item_id.desc(), Attempt.n.desc()).limit(_LIMIT + 1)
     )
     if task:
         q = q.where(Inbox.task_id == task)
-    results = []
-    for x in await db.execute(q):
-        ref = x.source_ref if x.source_kind == "event" and re.fullmatch(r"[1-9]\d{0,18}", x.source_ref) else None
+    results, rules = [], load_rules()
+    raw = (await db.execute(q)).all()
+    for x in raw:
+        card = x[-1]
+        ref = x.source_ref
+        if (not re.fullmatch(r"[1-9]\d{0,18}", ref) or int(ref) >= 2**63
+                or not _ref(card, area_of(card, rules) == PERSONAL) or not _source_allowed(card, ref)):
+            continue
         results.append((x.item_id, {
             "type": "inbox", "at": _at(x.at), "agent": _UNKNOWN,
             "model": _label(x.model), "role": "Разбор входящего",
             "action": "Попытка разбора", "subject": "Входящее",
-            "reference": {"inbox": ref} if ref else None, "result": _label(x.outcome),
+            "reference": {"inbox": ref}, "result": _label(x.outcome),
             "reason": "Записана попытка обработки. Это не подтверждает закрытие входящего.",
             "answer": None, "error": _label(x.error_kind),
         }))
-    return results
+    return results, len(raw) > _LIMIT
 
 
 async def _next_events(db, room, rows, now):
@@ -161,22 +176,33 @@ async def _next_events(db, room, rows, now):
         row["following_limited"] = len(events) > _METER_LIMIT
 
 
-async def _costs(db, start, now, agent, task):
+async def _costs(db, room, start, now, agent, task):
     identity = Call.meter["agent"].as_string()
-    q = (select(identity, Call.meter, Call.provider)
-         .where(Call.created_at.between(start, now))
+    task_key = Call.meter["task"].as_string()
+    receipt_room = Call.meter["room"].as_string()
+    scope = receipt_room == room
+    if room == "main":
+        # The Office runner writes unscoped receipts only for main.
+        scope = or_(scope, and_(receipt_room.is_(None), Call.workflow == "office-run"))
+    q = (select(identity, Call.meter, Call.provider, Task)
+         .join(Task, and_(Task.room == room, Task.task_id == task_key))
+         .options(load_only(Task.project, Task.refs, Task.paths))
+         .where(scope, Call.created_at.between(start, now))
          .order_by(Call.created_at.desc(), Call.id.desc()).limit(_METER_LIMIT + 1))
     if agent:
         q = q.where(identity.is_(None) if agent == "_" else identity == agent)
     if task:
-        q = q.where(Call.meter["task"].as_string() == task)
+        q = q.where(task_key == task)
     raw = (await db.execute(q)).all()
-    groups = {}
-    for identifier, meter, provider in raw[:_METER_LIMIT]:
+    rules, groups = load_rules(), {}
+    for identifier, meter, provider, card in raw[:_METER_LIMIT]:
+        if not _ref(card, area_of(card, rules) == PERSONAL):
+            continue
         source = _label(identifier)
         role = role_for_tool(source or "")
-        label = ROLES[role][0] if role in ROLES else source or _UNKNOWN
-        row = groups.setdefault(label, {"agent": label, "usd": 0.0, "priced": 0, "unknown": 0})
+        label = source or _UNKNOWN
+        row = groups.setdefault(label, {"agent": label, "role": ROLES[role][0] if role in ROLES else None,
+                                        "usd": 0.0, "priced": 0, "unknown": 0})
         _, price = billing_evidence(meter or {}, provider)
         if price is None:
             row["unknown"] += 1
@@ -186,13 +212,23 @@ async def _costs(db, start, now, agent, task):
     return list(groups.values()), len(raw) > _METER_LIMIT
 
 
-async def _unmatched(db, start, now):
-    state = Item.body["state"].as_string()
-    created = Item.body["created"].as_string()
-    value = await db.scalar(select(func.count()).select_from(Item).where(
-        Item.kind == DEPARTMENT_EVENT, state == "unmatched",
-        created.between(start.replace(tzinfo=UTC).isoformat(), now.replace(tzinfo=UTC).isoformat())))
-    return int(value or 0)
+async def _unmatched(db, room, start, now):
+    # The department's Office listener records the append-only source event id
+    # and trusted room/task payload. Other sources and unlinked rows belong elsewhere.
+    payload = Item.body["data"]["payload"]
+    q = (select(Task).join(Event, and_(Event.room == Task.room, Event.task_id == Task.task_id))
+         .join(Item, Item.body["external_id"].as_string() == cast(Event.id, String))
+         .options(load_only(Task.project, Task.refs, Task.paths))
+         .where(Task.room == room, payload["room"].as_string() == room,
+                payload["task_id"].as_string() == Task.task_id, Item.kind == DEPARTMENT_EVENT,
+                Item.body["source"].as_string() == "office", Item.body["state"].as_string() == "unmatched",
+                Item.body["created"].as_string().between(start.replace(tzinfo=UTC).isoformat(),
+                                                         now.replace(tzinfo=UTC).isoformat()))
+         .limit(_METER_LIMIT + 1))
+    rows, rules = (await db.scalars(q)).all(), load_rules()
+    if len(rows) > _METER_LIMIT:
+        return None
+    return sum(bool(_ref(card, area_of(card, rules) == PERSONAL)) for card in rows)
 
 
 @router.get("/journal")
@@ -209,12 +245,12 @@ async def office_journal(
     room = office_room()
     async with get_session() as db:
         tasks = await _task_events(db, room, start, now, agent, task)
-        attempts = await _inbox_attempts(db, start, now, agent, task)
+        attempts, attempts_limited = await _inbox_attempts(db, room, start, now, agent, task)
         combined = sorted(tasks + attempts, key=lambda e: (e[1]["at"], e[0]), reverse=True)
         await _next_events(db, room, combined[:_LIMIT], now)
-        costs, costs_limited = await _costs(db, start, now, agent, task)
-        unmatched = None if agent or task else await _unmatched(db, start, now)
+        costs, costs_limited = await _costs(db, room, start, now, agent, task)
+        unmatched = None if agent or task else await _unmatched(db, room, start, now)
     return {
-        "items": [row for _, row in combined[:_LIMIT]], "limited": len(combined) > _LIMIT,
+        "items": [row for _, row in combined[:_LIMIT]], "limited": attempts_limited or len(combined) > _LIMIT,
         "unmatched": unmatched, "costs": costs, "costs_limited": costs_limited,
     }
