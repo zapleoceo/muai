@@ -549,6 +549,17 @@ def test_acknowledgement_is_checked_before_the_limit_text(tmp_path, code, paused
     assert len(bench.wakes) == 1 and bench.state.after == 3 and bool(bench.withdrawals) is paused
 
 
+def test_hourly_starts_after_a_clock_set_back_do_not_renew_the_pause(tmp_path) -> None:
+    path, now = tmp_path / "state.json", 1e9
+    memory.ListenerState(path, NO_GAP, lambda: now).park(3)
+    now -= 10 * memory.DAY_S
+    assert memory.ListenerState(path, NO_GAP, lambda: now).parked()
+    now += memory.PARK_S - 1
+    assert memory.ListenerState(path, NO_GAP, lambda: now).parked()
+    now += 1
+    assert not memory.ListenerState(path, NO_GAP, lambda: now).parked()
+
+
 def test_limit_pause_survives_a_restart_and_a_wrong_clock(tmp_path) -> None:
     path = tmp_path / "state.json"
     memory.ListenerState(path, NO_GAP, lambda: 1e9).limit(1e9 + 86_400)

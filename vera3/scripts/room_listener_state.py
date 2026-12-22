@@ -201,7 +201,13 @@ class ListenerState:
         self.save()
 
     def parked(self) -> bool:
+        """Остановленный запуск сразу выходит, поэтому сдвиг часов назад сохраняется здесь.
+
+        Иначе каждый часовой запуск начинал бы паузу заново, пока часы не догонят старое время."""
+        before = self._latest
         now = self._now()
+        if now < before:
+            self.save()
         return 0 < self.parked_until - now <= PARK_S
 
     def unpark(self) -> None:
