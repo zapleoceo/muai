@@ -53,18 +53,18 @@ async def test_every_spelling_prefers_the_projects_own_session(sqlite_db, projec
     await _join(sqlite_db, "dot", "Acer_Panel")
     await _join(sqlite_db, "claude", "Fresh")
     async with sqlite_db() as db:
-        routes = await selection.pm_routes(db, utc_naive_now(), project, "Пульт", access_required=False,
-                                           common_pool=True)
+        routes = await selection.pm_routes(db, utc_naive_now(), project, "Пульт", common_pool=True)
     assert list(routes) == ["Acer_Panel", "Acer_Vera", "Fresh"]
     target, _, _ = await selection.select_executor(project, "tech", "Поле")
     assert target == "Acer_Vera"
 
 
 @pytest.mark.parametrize(("card", "grant"), [("muai", "vera"), ("Vera", "muai")])
-async def test_grant_under_another_spelling_closes_the_pool(sqlite_db, card, grant):
+async def test_grant_under_another_spelling_ranks_first(sqlite_db, card, grant):
     await _join(sqlite_db, "claude", "Fresh")
+    await _join(sqlite_db, "codex", "Zeta")
     await add(sqlite_db, _grant(grant, "codex"))
-    assert await _offer(sqlite_db, project=card) == (SERVER_DISPATCHER, "waiting_executor")
+    assert await _offer(sqlite_db, project=card) == ("Zeta", "sent")
 
 
 async def test_one_account_holds_a_limited_number_of_offers(sqlite_db):
@@ -101,17 +101,13 @@ async def test_unanswered_offer_reaches_the_account_counter(sqlite_db):
 
 
 @pytest.mark.parametrize("via", ["claim", "next"])
-@pytest.mark.parametrize("change", ["grant", "project"])
-async def test_late_change_closes_the_offer_before_the_lease(sqlite_db, via, change):
+async def test_card_that_turns_out_personal_closes_the_offer_before_the_lease(sqlite_db, via):
     joined = await _join(sqlite_db, "claude", "Fresh")
     assert await _offer(sqlite_db) == ("Fresh", "sent")
-    if change == "grant":
-        await add(sqlite_db, _grant("vera", "codex"))
-    else:
-        async with sqlite_db() as db:
-            (await db.get(RoomTaskRow, ("main", "work"))).project = "SIM"
+    async with sqlite_db() as db:
+        (await db.get(RoomTaskRow, ("main", "work"))).project = "personal"
     if via == "claim":
-        with pytest.raises(TaskBusy, match="common_pool_closed"):
+        with pytest.raises(TaskBusy, match="Личный контур"):
             await _claim(joined)
     else:
         assert not await task_queue.next_task(room="main", agent="claude", project=None, session="Fresh",
@@ -120,14 +116,16 @@ async def test_late_change_closes_the_offer_before_the_lease(sqlite_db, via, cha
     assert await _step(sqlite_db, utc_naive_now() + timedelta(seconds=5)) == (SERVER_DISPATCHER, "waiting_executor")
 
 
-async def test_late_grant_for_the_same_account_keeps_the_offer(sqlite_db):
+@pytest.mark.parametrize("name", ["claude", "codex"])
+async def test_late_grant_keeps_the_offer(sqlite_db, name):
     joined = await _join(sqlite_db, "claude", "Fresh")
     assert await _offer(sqlite_db) == ("Fresh", "sent")
-    await add(sqlite_db, _grant("vera", "claude"))
+    await add(sqlite_db, _grant("vera", name))
+    assert await _step(sqlite_db, utc_naive_now() + timedelta(seconds=5)) == ("Fresh", "sent")
     assert (await _claim(joined))["lease_holder"] == "claude"
 
 
-async def test_published_pm_card_records_the_pool_and_respects_a_late_grant(sqlite_db):
+async def test_published_pm_card_records_the_pool_and_survives_a_late_grant(sqlite_db):
     joined = await _join(sqlite_db, "claude", "Fresh")
     row = {"id": "studio-1", "project": "Vera", "title": "Поле", "goal": "Поле", "event_id": None, "priority": 2,
            "trusted": False, "state": "running", "attempts": 1, "until": "9999", "sources": ["studio-1"],
@@ -140,8 +138,7 @@ async def test_published_pm_card_records_the_pool_and_respects_a_late_grant(sqli
         assert (await db.get(RoomTaskRow, ("main", "studio-1"))).responsible == "Fresh"
         assert (await db.get(Item, (jobs.DELIVERY, "studio-1"))).body["pool"]["project"] == "vera"
     await add(sqlite_db, _grant("vera", "codex"))
-    with pytest.raises(TaskBusy, match="common_pool_closed"):
-        await _claim(joined, "studio-1")
+    assert (await _claim(joined, "studio-1"))["lease_holder"] == "claude"
 
 
 @pytest.mark.parametrize("consent", [False, True])
@@ -189,6 +186,6 @@ async def test_poll_without_consent_still_serves_the_directory(sqlite_db):
     async with sqlite_db() as db:
         listening(await db.get(Instance, joined["instance_id"]), utc_naive_now())
     async with sqlite_db() as db:
-        routes = await selection.pm_routes(db, utc_naive_now(), "Vera", "Поле", access_required=False)
+        routes = await selection.pm_routes(db, utc_naive_now(), "Vera", "Поле")
         assert list(routes) == ["Acer_Vera"]
         assert not (await db.scalars(select(Item).where(Item.kind == pool_limits.KIND))).all()

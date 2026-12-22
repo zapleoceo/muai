@@ -24,8 +24,8 @@ NAME, KEY = "Solo", "quiet"
 SECOND = timedelta(seconds=1)
 
 
-async def _setup(sqlite_db, project="Vera"):
-    joined = await register_instance(principal="claude", label=NAME, session=NAME,
+async def _setup(sqlite_db, project="Vera", principal="claude", name=NAME):
+    joined = await register_instance(principal=principal, label=name, session=name,
                                      client_info={"executor_model": SONNET})
     row = task(KEY)
     row.project, row.responsible = project, SERVER_DISPATCHER
@@ -51,19 +51,19 @@ async def _step(db, item, row, at, names=(NAME,)):
     return item.body["state"]
 
 
-async def _exhaust(db, item, row, at):
+async def _exhaust(db, item, row, at, name=NAME):
     """Three requests with pauses of 2 and 10 minutes. Returns the time of the third miss."""
-    assert await _step(db, item, row, at) == "sent" and row.responsible == NAME
+    assert await _step(db, item, row, at, (name,)) == "sent" and row.responsible == name
     for pause in pickup_backoff.PAUSES[:-1]:
         at += delivery.ACK
-        assert await _step(db, item, row, at) == "waiting_executor" and row.responsible == SERVER_DISPATCHER
-        assert pickup_backoff.EXHAUSTED not in item.body
-        assert await _step(db, item, row, at + pause - SECOND) == "waiting_executor"
+        assert await _step(db, item, row, at, (name,)) == "waiting_executor"
+        assert row.responsible == SERVER_DISPATCHER and pickup_backoff.EXHAUSTED not in item.body
+        assert await _step(db, item, row, at + pause - SECOND, (name,)) == "waiting_executor"
         at += pause
-        assert await _step(db, item, row, at) == "sent"
+        assert await _step(db, item, row, at, (name,)) == "sent"
     at += delivery.ACK
-    assert await _step(db, item, row, at) == "waiting_executor"
-    assert item.body[pickup_backoff.EXHAUSTED] == [NAME]
+    assert await _step(db, item, row, at, (name,)) == "waiting_executor"
+    assert item.body[pickup_backoff.EXHAUSTED] == [name]
     return at
 
 
@@ -72,25 +72,25 @@ async def test_messages_without_listening_do_not_open_a_granted_route(sqlite_db)
     await add(sqlite_db, here(NAME, "claude"))
     for expected in ([], [NAME]):
         async with sqlite_db() as db:
-            routes = await selection.pm_routes(db, utc_naive_now(), "Vera", "Добавить поле", access_required=True)
+            routes = await selection.pm_routes(db, utc_naive_now(), "Vera", "Добавить поле")
             assert list(routes) == expected
         await listen(sqlite_db, NAME)
 
 
-@pytest.mark.parametrize("project", ["Vera", "personal"])
-async def test_exhausted_card_has_one_reason_and_one_escalation(sqlite_db, project):
-    await _setup(sqlite_db, project)
+@pytest.mark.parametrize(("project", "principal", "name"), [("Vera", "claude", NAME), ("personal", "codex", "DOT")])
+async def test_exhausted_card_has_one_reason_and_one_escalation(sqlite_db, project, principal, name):
+    await _setup(sqlite_db, project, principal, name)
     async with sqlite_db() as db:
         now = utc_naive_now()
         item, row = await _load(db, now)
-        at = await _exhaust(db, item, row, now)
+        at = await _exhaust(db, item, row, now, name)
         for minutes in (1, 31, 120):
-            assert await _step(db, item, row, at + timedelta(minutes=minutes)) == "waiting_executor"
-        assert item.body["reason"].startswith("Три запроса") and NAME in item.body["reason"]
+            assert await _step(db, item, row, at + timedelta(minutes=minutes), (name,)) == "waiting_executor"
+        assert item.body["reason"].startswith("Три запроса") and name in item.body["reason"]
         assert row.responsible == SERVER_DISPATCHER and not row.lease_holder
         messages = list(await db.scalars(select(RoomMessageRow)))
-        assert sum(m.to_agent == "claude" for m in messages) == 3
-        alerts = [m for m in messages if m.to_agent != "claude"]
+        assert sum(m.to_agent == principal for m in messages) == 3
+        alerts = [m for m in messages if m.to_agent != principal]
         # The coordinator's shared account must not receive a private card.
         assert len(alerts) == (project == "Vera")
         assert all(m.to_agent == "dot" and m.body.startswith(selection.PM) for m in alerts)

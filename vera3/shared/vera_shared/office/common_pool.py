@@ -1,4 +1,4 @@
-"""One rule for the common pool. Routing, claims, room_task_next, handoffs and offers all ask here."""
+"""The common pool is open to every connected session. A device named in a card is the only exception."""
 
 from __future__ import annotations
 
@@ -6,10 +6,8 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.inbox.project_rules import inbox_project_key
@@ -18,36 +16,32 @@ from vera_shared.office.dispatcher_names import DISPATCHERS
 from vera_shared.office.intake_common import office_room
 
 # muai is the same project as vera, see inbox_project_key.
-PROJECTS = frozenset({"office", "vera", "academy"})
 _SAME = {"vera": ("vera", "muai")}
-# Voice requests have their own intake and confirmation. Incoming messages are not open yet.
+# Voice requests have their own intake and confirmation.
 _VOICE = "help-"
-_CLOSED = (_VOICE, "vera-inbox-")
-# Sessions with a known watcher. Everyone else can only join through the pool or a grant.
+# Sessions with a known watcher. Everyone else joins through the pool or a grant.
 DIRECTORY = dict.fromkeys({
     "Acer_Vera", "Acer_Office", "Acer_AIbroker", "Acer_Veranda", "Acer_SIM", "Acer_VeraAudio", "Acer_Inbox",
     "Acer_Panel", "PM_Astra_Acer", *DISPATCHERS, "dot"}, "dot") | {"DOT": "codex", "PM_Astra_Cloud": "pm_astra_cloud"}
 
 
 def in_directory(principal: str, label: str | None) -> bool:
-    # A dot lease on a card addressed to DOT has always counted as its acceptance.
+    # DOT works under two accounts. Both count as DOT.
     return bool(label) and (DIRECTORY.get(label) == principal or (principal, label) == ("dot", "DOT"))
 
 
 DEVICE = ("В карточке названо устройство. Общему пулу она не выдаётся, потому что его сессия может работать на другой "
-          "машине. Её возьмёт своя сессия проекта из постоянного списка или исполнитель, которого назначит владелец.")
+          "машине. Её возьмёт своя сессия проекта или исполнитель, которого назначит владелец.")
 
 
-async def device_closed(db: AsyncSession, project: str | None, *texts: str | None) -> bool:
-    """A device in the text keeps a pool project's card with its own sessions. A grant has its own rules."""
-    return (inbox_project_key(project) in PROJECTS and device_route.mentioned(*texts)
-            and not await granted(db, project))
+def device_closed(project: str | None, *texts: str | None) -> bool:
+    """A device in the text keeps the card with the project's own sessions."""
+    return not pm_models.private_project(project) and device_route.mentioned(*texts)
 
 
 async def card_closed(db: AsyncSession, task: Task) -> bool:
     """The same for a card. Only the text of the request counts, see owner_text."""
-    return (inbox_project_key(task.project) in PROJECTS
-            and await device_closed(db, task.project, *await device_route.owner_text(db, task)))
+    return device_closed(task.project, *await device_route.owner_text(db, task))
 
 
 def _holds(task: Task, principal: str, label: str | None, instance_id: str | None, now: datetime) -> bool:
@@ -67,71 +61,35 @@ async def device_refuses(db: AsyncSession, task: Task, principal: str, session: 
     if (in_directory(principal, label) or _holds(task, principal, label, instance_id, now)
             or label and label == task.responsible and await pm_models.owner_assigned(db, task)):
         return False
-    return await card_closed(db, task)
+    return await card_closed(db, task) and not (
+        inst and await own_executor(db, task.project, inst.instance_id, now))
 
 
-async def granted(db: AsyncSession, project: str | None) -> list[str]:
-    """Every spelling of this project that has its own access policy."""
+async def own_executor(db: AsyncSession, project: str | None, instance_id: str, now: datetime) -> bool:
+    """The project's grant covers this session, under any spelling of the name. It ranks first, others follow."""
     key = inbox_project_key(project)
-    names = dict.fromkeys(name for name in (project, key, *_SAME.get(key or "", ())) if name)
-    return [name for name in names if await pm_access.configured(db, name)]
+    for name in dict.fromkeys(name for name in (project, key, *_SAME.get(key or "", ())) if name):
+        if await pm_access.can_execute(db, name, instance_id, now):
+            return True
+    return False
 
 
-async def evidence(db: AsyncSession, project: str | None, task_id: str) -> dict[str, Any] | None:
-    """Why the pool may take this card, or None. Checked again on every use."""
-    key = inbox_project_key(project)
-    if key not in PROJECTS or task_id.startswith(_CLOSED) or await granted(db, project):
+def evidence(project: str | None, task_id: str) -> dict[str, Any] | None:
+    """Why the pool may take this card, or None for personal, family and voice cards."""
+    if pm_models.private_project(project) or task_id.startswith(_VOICE):
         return None
-    return {"project": key}
-
-
-async def _guarded(db: AsyncSession, task: Task) -> bool:
-    """An open offer to a pool session. Other ordinary cards keep their previous claim rules."""
-    if task.room != office_room() or pm_models.private_project(task.project) or not task.responsible:
-        return False
-    body = Item.body
-    return any(ticket.get("pool") for ticket in await db.scalars(select(body).where(
-        Item.kind == "inbox_delivery", body["room"].as_string() == task.room,
-        body["task"].as_string() == task.task_id, body["state"].as_string() == "sent",
-        body["target"].as_string() == task.responsible)))
-
-
-async def _permits(db: AsyncSession, task: Task, inst: Instance | None, principal: str, label: str | None,
-                   now: datetime) -> bool:
-    if in_directory(principal, label) or (
-            label and label == task.responsible and await pm_models.owner_assigned(db, task)):
-        return True
-    if grants := await granted(db, task.project):
-        if not inst:
-            return False
-        for name in grants:
-            if not await pm_access.can_execute(db, name, inst.instance_id, now, trusted=True):
-                return False
-        return True
-    return await evidence(db, task.project, task.task_id) is not None
+    return {"project": inbox_project_key(project)}
 
 
 def _session(inst: Instance) -> str | None:
     return (inst.client_info or {}).get("session") or inst.label
 
 
-async def permits(db: AsyncSession, task: Task, principal: str, session: str | None,
-                  instance_id: str | None, now: datetime) -> bool:
-    """The lease boundary. A registered instance answers with its own session name."""
-    if not await _guarded(db, task):
-        return True
-    inst = await db.get(Instance, instance_id) if instance_id else None
-    return await _permits(db, task, inst, principal, _session(inst) if inst else session, now)
-
-
 async def screen(db: AsyncSession, task: Task, ranked: Sequence[str], now: datetime) -> Sequence[str]:
-    """The same rule for a ranked list of instances before an offer."""
-    guarded = await _guarded(db, task)
+    """The device rule for a ranked list of instances before an offer."""
     allowed = []
     for ident in ranked:
         inst = await db.get(Instance, ident)
-        if inst and await device_refuses(db, task, inst.principal, None, ident, now):
-            continue
-        if not guarded or inst and await _permits(db, task, inst, inst.principal, _session(inst), now):
+        if not inst or not await device_refuses(db, task, inst.principal, None, ident, now):
             allowed.append(ident)
     return tuple(allowed)

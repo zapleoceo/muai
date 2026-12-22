@@ -1,4 +1,4 @@
-"""Any briefed and listening Claude or Codex session can take ordinary work. Nothing else widens."""
+"""Any briefed and listening session can take work of any project. Personal cards stay with Duet and DOT."""
 from datetime import timedelta
 
 import pytest
@@ -21,7 +21,7 @@ from vera_shared.room.lease_instances import register_instance
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
-WORKERS = ("claude", "claude-duet", "codex", "dot")
+WORKERS = ("claude", "claude-duet", "codex", "dot", "other")
 
 
 async def _join(sqlite_db, principal, name, *, missing=None):
@@ -79,7 +79,7 @@ async def test_briefed_listener_is_offered_and_can_take_ordinary_work(sqlite_db,
 
 @pytest.mark.parametrize(("principal", "name", "missing"), [
     ("claude", "Fresh", "rules"), ("claude", "Fresh", "epoch"), ("claude", "Fresh", "passport"),
-    ("claude", "Fresh", "listener"), ("claude", "Fresh", "consent"), ("other", "Fresh", None), ("claude", "PM_Extra", None),
+    ("claude", "Fresh", "listener"), ("claude", "Fresh", "consent"), ("claude", "PM_Extra", None),
     ("claude", "Acer_Vera", None),
 ])
 async def test_incomplete_or_service_session_stays_out(sqlite_db, principal, name, missing):
@@ -87,21 +87,40 @@ async def test_incomplete_or_service_session_stays_out(sqlite_db, principal, nam
     assert await _offer(sqlite_db) == (SERVER_DISPATCHER, "waiting_executor")
 
 
+@pytest.mark.parametrize("granted", [True, False])
 @pytest.mark.parametrize(("key", "project"), [
-    ("vera-inbox-7", "Vera"), ("help-vc-7", "Vera"), ("work", "Other"), ("work", None), ("work", "SIM")])
-async def test_incoming_voice_and_other_cards_are_not_opened(sqlite_db, key, project):
-    await _join(sqlite_db, "claude", "Fresh")
-    assert await _offer(sqlite_db, key, project) == (SERVER_DISPATCHER, "waiting_executor")
+    ("vera-inbox-7", "Vera"), ("vera-inbox-8", "Veranda"), ("work", "SIM"), ("work", "Other"), ("work", None)])
+async def test_cards_of_every_project_reach_the_pool(sqlite_db, key, project, granted):
+    joined = await _join(sqlite_db, "claude", "Fresh")
+    if granted and project:
+        await add(sqlite_db, _grant(project.casefold(), "codex"))
+    assert await _offer(sqlite_db, key, project) == ("Fresh", "sent")
+    taken = await task_queue.next_task(room="main", agent="claude", project=None, session="Fresh",
+                                       account=None, instance=joined["instance"], lease_seconds=120)
+    assert taken["task_id"] == key
 
 
-@pytest.mark.parametrize("access_required", [True, False])
-async def test_project_grant_still_decides(sqlite_db, access_required):
+async def test_voice_request_keeps_its_own_intake(sqlite_db):
     await _join(sqlite_db, "claude", "Fresh")
+    assert await _offer(sqlite_db, "help-vc-7") == (SERVER_DISPATCHER, "waiting_executor")
+
+
+async def test_project_grant_ranks_first_and_blocks_nobody(sqlite_db):
+    await _join(sqlite_db, "claude", "Fresh")
+    await _join(sqlite_db, "codex", "Zeta")
     await add(sqlite_db, _grant("vera", "codex"))
-    async with sqlite_db() as db:
-        assert not await selection.pm_routes(db, utc_naive_now(), "Vera", "Поле", common_pool=True,
-                                             access_required=access_required)
-        assert not await selection.pm_routes(db, utc_naive_now(), "Vera", "Поле", standby=True, access_required=True)
+    for flags, expected in (({}, ["Zeta"]), ({"common_pool": True}, ["Zeta", "Fresh"]),
+                            ({"standby": True}, ["Zeta", "Fresh"])):
+        async with sqlite_db() as db:
+            assert list(await selection.pm_routes(db, utc_naive_now(), "Vera", "Поле", **flags)) == expected
+
+
+async def test_server_executor_stays_in_its_configured_projects(sqlite_db):
+    await _join(sqlite_db, "broker-claude", "Worker")
+    assert await _offer(sqlite_db) == (SERVER_DISPATCHER, "waiting_executor")
+    await add(sqlite_db, _grant("vera", "broker-claude"))
+    assert await _offer(sqlite_db, "foreign", "SIM") == (SERVER_DISPATCHER, "waiting_executor")
+    assert await _offer(sqlite_db, "configured") == ("Worker", "sent")
 
 
 async def test_pool_follows_the_projects_own_sessions(sqlite_db):
@@ -109,28 +128,26 @@ async def test_pool_follows_the_projects_own_sessions(sqlite_db):
     await _join(sqlite_db, "claude", "Fresh")
     for pool, expected in ((False, ["Acer_Vera"]), (True, ["Acer_Vera", "Fresh"])):
         async with sqlite_db() as db:
-            assert list(await selection.pm_routes(db, utc_naive_now(), "Vera", "Поле", access_required=False,
-                                                  common_pool=pool)) == expected
+            assert list(await selection.pm_routes(db, utc_naive_now(), "Vera", "Поле", common_pool=pool)) == expected
 
 
 @pytest.mark.parametrize("project", ["personal", "family"])
-@pytest.mark.parametrize("grant", [(), ("dot",), ("claude-duet",)])
+@pytest.mark.parametrize("grant", [(), ("dot",), ("claude", "other")])
 @pytest.mark.parametrize("flags", [{}, {"common_pool": True}, {"standby": True}])
-async def test_pool_never_opens_a_private_card(sqlite_db, project, grant, flags):
+async def test_private_card_is_offered_only_to_duet_and_dot(sqlite_db, project, grant, flags):
     for principal in WORKERS:
         await _join(sqlite_db, principal, "Dev-" + principal)
+    await _join(sqlite_db, "dot", "DOT")
     if grant:
         await add(sqlite_db, _grant(project, *grant))
     async with sqlite_db() as db:
-        routes = await selection.pm_routes(db, utc_naive_now(), project, "Поле", access_required=True, **flags)
-    # Duet is the only one of the four that was admitted before. A pool of reserves never adds to that.
-    allowed = [] if grant == ("dot",) or grant and "standby" in flags else ["Dev-claude-duet"]
-    assert list(routes) == allowed
+        routes = await selection.pm_routes(db, utc_naive_now(), project, "Поле", **flags)
+    assert set(routes) == {"Dev-claude-duet", "DOT"}
 
 
 @pytest.mark.parametrize(("project", "missing", "paused", "routed"), [
     ("Vera", None, False, True), ("Vera", "listener", False, False),
-    ("Vera", None, True, False), ("personal", None, False, False),
+    ("Vera", None, True, False), ("personal", None, False, True),
 ])
 async def test_expired_probe_does_not_hide_a_live_listener(sqlite_db, project, missing, paused, routed):
     principal, name = ("claude-duet", "Duet") if project == "personal" else ("dot", "Acer_Vera")
@@ -141,6 +158,5 @@ async def test_expired_probe_does_not_hide_a_live_listener(sqlite_db, project, m
                              ready_until=now - timedelta(minutes=1),
                              paused_until=now + timedelta(minutes=5) if paused else None))
     async with sqlite_db() as db:
-        # A private card keeps the previous rule: an expired probe still hides the session.
-        routes = await selection.pm_routes(db, utc_naive_now(), project, "Поле", access_required=False)
+        routes = await selection.pm_routes(db, utc_naive_now(), project, "Поле")
         assert list(routes) == ([name] if routed else [])

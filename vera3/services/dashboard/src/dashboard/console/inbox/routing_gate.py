@@ -30,7 +30,7 @@ def private_project(project: str) -> bool:
 
 
 async def server_pickup(db: AsyncSession, project: str) -> bool:
-    """Never send a fixed-directory pickup before checking privacy and grants."""
+    """Leave the choice to the dispatcher: private cards go to Duet and DOT, a grant names who is asked first."""
     return private_project(project) or await pm_access.configured(db, project)
 
 

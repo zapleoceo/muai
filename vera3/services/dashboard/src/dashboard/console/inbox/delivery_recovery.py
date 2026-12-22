@@ -74,17 +74,21 @@ async def _dispatch(db, job, task, now):
     await db.flush()
     offer = await delivery._advance(db, job, task, now, server_dispatcher=True)
     state = job.body["state"]
-    # The worker still rechecks an exhausted card quietly. Do not repeat the same report every 15 minutes.
     due = now + (timedelta(hours=2) if job.body.get(pickup_backoff.EXHAUSTED) else timedelta(minutes=15))
     if state == "sent" and job.body.get("deadline"):
         due = datetime.fromisoformat(job.body["deadline"])
     if offer:
         jobs.finish(job, state, due=now)  # let the normal worker run post-commit offer recovery
+    text = ("Подбор выполнен. Ожидается подтверждение приёма." if state == "sent" else
+            job.body.get("reason") or "Проверен маршрут выдачи задачи.")
+    last = await db.scalar(select(Event).where(
+        Event.room == task.room, Event.task_id == task.task_id, Event.kind == "watchdog_action"
+    ).order_by(Event.id.desc()).limit(1))
+    if state != "sent" and last and last.text == text and (last.data or {}).get("delivery") == state:
+        return True  # The card already shows this result. The worker keeps looking for an executor.
     await record_event(
         db, room=task.room, task_id=task.task_id, kind="watchdog_action", agent="watchdog",
-        source_kind="service", fencing_token=task.fencing_token,
-        text=("Подбор выполнен. Ожидается подтверждение приёма." if state == "sent" else
-              job.body.get("reason") or "Проверен маршрут выдачи задачи."),
+        source_kind="service", fencing_token=task.fencing_token, text=text,
         data={"action": "pm_followup", "state": "unassigned", "dispatcher": "Server_Dispatcher",
               "delivery": state, "responsible": task.responsible, "due": due.isoformat()})
     return True

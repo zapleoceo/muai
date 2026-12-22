@@ -12,7 +12,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office import device_route, pm_access, pm_models
+from vera_shared.office import device_route, pm_models
 from vera_shared.office.dispatcher_names import DISPATCHER
 from vera_shared.office.intake_common import office_room
 from vera_shared.room import block_review_reply
@@ -31,7 +31,7 @@ from vera_shared.voice_help.attest_state import attestation_for
 
 from dashboard import pm_waiting
 from dashboard.console.areas import PERSONAL, area_of, load_rules
-from dashboard.console.inbox import coordinator, delivery_recovery, selection
+from dashboard.console.inbox import coordinator, delivery, delivery_recovery, selection
 from dashboard.pm_recovery import recover
 
 log = logging.getLogger(__name__)
@@ -254,8 +254,7 @@ async def _answer_recipient(db: AsyncSession, row: Task, now: datetime, *,
         return None
     if row.lease_holder and row.lease_until and row.lease_until > now:
         return row.holder_session or row.lease_holder, row.lease_holder, row.holder_instance
-    if (not row.project or not await pm_access.configured(db, row.project) or _unconfirmed_voice(row.refs)
-            or not await _deps_done(db, row) or await under_review(db, row)):
+    if _unconfirmed_voice(row.refs) or not await _deps_done(db, row) or await under_review(db, row):
         return None
     if await device_route.requested_machine(db, row) or await check_new_lease(
             db, row, now, agent="watchdog", via="claim"):
@@ -265,8 +264,9 @@ async def _answer_recipient(db: AsyncSession, row: Task, now: datetime, *,
     if not row.auto_pickup and not fixed and not review:
         return None
     routes = await selection.pm_routes(
-        db, now, row.project, row.title or "", access_required=True,
-        skip_task=row.task_id, manual=row.responsible if fixed else None)
+        db, now, row.project, row.title or "", skip_task=row.task_id,
+        manual=row.responsible if fixed else None, common_pool=bool(await delivery.shared(db, row)),
+        account=(policy or {}).get("executor_principal"))
     for name in sorted(routes, key=lambda name: name == previous):
         route = routes[name]
         if not policy or not policy.get("executor_principal") or (
@@ -342,7 +342,7 @@ async def _signal(room: str, key: str, now: datetime) -> bool:
                       "Не запускай процессы и не меняй назначение.")
         if pickup:
             message_status = "request"
-            action = ("Повторный подбор без подтверждения. Проверь связь исполнителя, допуск и лимиты. "
+            action = ("Повторный подбор без подтверждения. Проверь связь исполнителя и лимиты. "
                       "Подключи разрешённый резерв или укажи причину простоя. Не меняй права доступа.")
         if stage == "answered" and not external:
             if addressed := await _answer_recipient(db, row, now):
@@ -402,15 +402,18 @@ async def reconcile_office(now: datetime | None = None) -> list[str]:
     sent = []
     notices = checks = 0
     queue = _round(room, pending)
+    due = {key: at for at, key in pending}
     notified = []
     for key in list(queue):
         try:
             if key in automatic:
-                if checks >= _AUTO_LIMIT:
+                if checks >= _AUTO_LIMIT or pm_waiting.paused(room, key, due[key], now):
                     continue
                 checks += 1
                 queue[key] = queue.pop(key)
                 if await delivery_recovery.recheck_delivery(room, key, dispatch=True):
+                    # An unchanged result leaves no event, so the due time stays the same as well.
+                    pm_waiting.pause(room, key, due[key], now)
                     sent.append(key)
                     continue
             prior = signals.get(key, {})

@@ -13,9 +13,9 @@ ABSENT = ("Координатор не на связи. Сообщение от�
           "когда он начнёт слушать Room.")
 REASONS = {
     DEPENDENCIES: "Срок ожидания истёк. Блокировка сохранена до завершения зависимостей.",
-    PRIVATE: ("Личная карточка заблокирована. Снять блокировку может владелец либо Дуэт, DOT или отдельный "
-              "исполнитель с допуском. Напоминания остановлены до изменения карточки."),
-    REVIEWER: "Срок ожидания истёк. Нет доступного проверяющего с подтверждённым допуском. Подбор продолжается.",
+    PRIVATE: ("Личная карточка заблокирована. Снять блокировку может владелец либо Дуэт или DOT. "
+              "Напоминания остановлены до изменения карточки."),
+    REVIEWER: "Срок ожидания истёк. Нет доступного проверяющего. Подбор продолжается.",
 }
 _PAUSE = timedelta(minutes=15)
 # Scheduling state only. After a restart every waiting card is simply checked once more.
@@ -31,15 +31,21 @@ def _seen(prior: dict[str, Any]) -> datetime | None:
     return max((at for at in (prior.get("at"), prior.get("checked")) if at), default=None)
 
 
+def pause(room: str, key: str, mark: datetime | None, now: datetime) -> None:
+    """Leave the card alone for a while, as long as the mark of the last check stays the same."""
+    _quiet[room, key] = (mark, now + _PAUSE)
+
+
+def paused(room: str, key: str, mark: datetime | None, now: datetime) -> bool:
+    seen, until = _quiet.get((room, key), (None, now))
+    return seen == mark and now < until
+
+
 def rest(room: str, key: str, prior: dict[str, Any], now: datetime) -> None:
     if prior.get("parked") or prior.get("checked"):
-        _quiet[room, key] = (_seen(prior), now + _PAUSE)
+        pause(room, key, _seen(prior), now)
 
 
 def resting(room: str, key: str, prior: dict[str, Any], now: datetime) -> bool:
     """Any new event on the card ends the pause at once."""
-    seen, until = _quiet.get((room, key), (None, now))
-    if seen == _seen(prior) and now < until:
-        return True
-    _quiet.pop((room, key), None)
-    return False
+    return paused(room, key, _seen(prior), now)
