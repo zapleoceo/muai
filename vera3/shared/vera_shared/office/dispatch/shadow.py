@@ -2,7 +2,7 @@
 с ответом Router. Ничего не назначает, не трогает аренды и office_task_dispatch, не даёт
 права на accept; идемпотентен (уникальность раунда), поэтому два прохода сразу или проход
 после рестарта не дают дублей. Сбой или зависание Router на одной задаче записывается
-как её ответ и не задерживает хвост очереди дольше ROUTER_TIMEOUT_S."""
+как её ответ и не задерживает хвост очереди дольше ROUTER_TRIES попыток по ROUTER_TIMEOUT_S."""
 from __future__ import annotations
 
 import asyncio
@@ -28,6 +28,7 @@ WINDOW = timedelta(minutes=30)
 BATCH = 50
 PASS_INTERVAL_S = 1.0
 ROUTER_TIMEOUT_S = 0.5
+ROUTER_TRIES = 2
 
 
 async def shadow_pass(router: Router, *, room: str = ROOM) -> int:
@@ -44,10 +45,13 @@ async def shadow_pass(router: Router, *, room: str = ROOM) -> int:
 
 
 async def decide_bounded(router: Router, ctx: RouteContext, now: datetime) -> RouteOutcome:
+    """Первый ответ после простоя не укладывается в предел, поэтому после него вопрос повторяется."""
     try:
-        return await asyncio.wait_for(router.decide(ctx, now), ROUTER_TIMEOUT_S)
-    except TimeoutError:
-        log.warning("office shadow dispatcher: router timeout on %s", ctx.task_id)
+        for _ in range(ROUTER_TRIES):
+            try:
+                return await asyncio.wait_for(router.decide(ctx, now), ROUTER_TIMEOUT_S)
+            except TimeoutError:
+                log.warning("office shadow dispatcher: router timeout on %s", ctx.task_id)
         return RouteOutcome("router_timeout")
     except Exception:
         log.exception("office shadow dispatcher: router failed on %s", ctx.task_id)
