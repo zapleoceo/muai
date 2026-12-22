@@ -19,12 +19,14 @@ class OfferedTask:
     project: str | None
     title: str | None
     note: str | None
+    next_action: str | None = None
 
 
 async def offered_task(s: AsyncSession, executor_id: str, offer_id: str) -> OfferedTask | None:
     row = (await s.execute(
         select(OfficeOfferRow.offer_epoch, OfficeOfferRow.room, OfficeOfferRow.task_id,
-               RoomTaskRow.project, RoomTaskRow.title, RoomTaskRow.note)
+               RoomTaskRow.project, RoomTaskRow.title, RoomTaskRow.note,
+               RoomTaskRow.next_action)
         .join(RoomTaskRow, (RoomTaskRow.room == OfficeOfferRow.room)
               & (RoomTaskRow.task_id == OfficeOfferRow.task_id))
         .where(OfficeOfferRow.offer_id == offer_id,

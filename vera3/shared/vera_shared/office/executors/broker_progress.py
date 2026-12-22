@@ -27,6 +27,13 @@ def _line(e: BrokerEvent) -> str | None:
         case "workspace.ready":
             return (f"broker: рабочий каталог {p.get('project_key')} "
                     f"@ {str(p.get('head_sha') or '?')[:12]}")
+        case "workspace.published":
+            if p.get("error_class"):
+                return f"broker: ветка не опубликована ({p.get('error_class')})"
+            if not p.get("branch"):
+                return "broker: изменений в репозитории нет"
+            return (f"broker: ветка {p.get('branch')} @ {str(p.get('head_sha') or '?')[:12]}, "
+                    f"файлов {p.get('files', 0)}")
         case "tool.call":
             return f"broker: инструмент {str(p.get('name') or '?')[:80]}"
         case "file.changed":

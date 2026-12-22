@@ -45,6 +45,7 @@ class BrokerRunRequest:
     wall_timeout_s: int = 3600
     idle_timeout_s: int = 600
     model: str | None = None
+    publish_message: str | None = None
 
 
 @dataclass(frozen=True)

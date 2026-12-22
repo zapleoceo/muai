@@ -366,3 +366,72 @@ async def test_empty_flag_registers_nothing_and_removal_stops(sqlite_db, env, mo
     await runner.tick()
     assert runner.executors == {}
     assert (await _row(sqlite_db, OfficeExecutorRow, ex.holder.instance_id)).status == "offline"
+
+
+async def test_completed_run_with_a_pushed_branch_opens_a_pull_request(sqlite_db, env,
+                                                                        monkeypatch) -> None:
+    from vera_shared.db.models_room import RoomTaskRow
+    from vera_shared.office.executors import broker_runs
+    from vera_shared.office.executors.broker_pr import PullRequest
+
+    opened: list[tuple] = []
+
+    async def fake_open(published, base, task_id, title):
+        opened.append((published["branch"], base, task_id, title))
+        return PullRequest("https://github.com/o/r/pull/7")
+
+    monkeypatch.setattr(broker_runs, "open_pull_request", fake_open)
+    broker = FakeBroker()
+    ex = await _ready(sqlite_db, broker)
+    await open_task(sqlite_db, "t1")
+    async with sqlite_db() as s:
+        row = await s.get(RoomTaskRow, ("main", "t1"))
+        row.title, row.next_action = "Поправить подпись", "Заменить текст кнопки на «Готово»"
+        await s.commit()
+    from vera_shared.office.dispatch import live
+    assert await live.offer_due(router(), "main", "t1") == 1
+    await ex.tick()
+    (req,) = broker.submitted
+    assert "Заменить текст кнопки" in req.prompt
+    assert req.publish_message == "office t1: Поправить подпись"
+    broker.emit(101, "workspace.ready", project_key="office", head_sha="a" * 40, branch="main",
+                fresh_clone=True)
+    broker.emit(101, "workspace.published", project_key="office", branch="office/office/run-101",
+                base_sha="a" * 40, head_sha="b" * 40, files=1)
+    broker.emit(101, "run.completed", final_text="done")
+    await ex.pump()
+    task = await _row(sqlite_db, RoomTaskRow, ("main", "t1"))
+    assert opened == [("office/office/run-101", "main", "t1", "office t1: Поправить подпись")]
+    assert task.status == "blocked" and task.note.startswith("PR https://github.com/o/r/pull/7")
+    assert "ветка office/office/run-101" in task.last_progress_text
+
+
+async def test_pull_request_needs_a_mapped_repo_and_a_token(monkeypatch, tmp_path) -> None:
+    import httpx
+    from vera_shared.office.executors import broker_pr
+
+    published = {"project_key": "vera3", "branch": "office/vera3/run-5"}
+    monkeypatch.delenv(broker_pr.TOKEN_FILE_ENV, raising=False)
+    monkeypatch.setenv(broker_pr.REPOS_ENV, "vera3=zapleo/muai, bad, x=y")
+    assert broker_pr.github_repos() == {"vera3": "zapleo/muai"}
+    assert (await broker_pr.open_pull_request(published, "master", "t", "x")).reason == "token_missing"
+    token = tmp_path / "tok"
+    token.write_text("secret-token\n")
+    monkeypatch.setenv(broker_pr.TOKEN_FILE_ENV, str(token))
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(201, json={"html_url": "https://github.com/zapleo/muai/pull/9"})
+
+    pr = await broker_pr.open_pull_request(published, "master", "t1", "office t1: x",
+                                           transport=httpx.MockTransport(handler))
+    assert pr.url == "https://github.com/zapleo/muai/pull/9"
+    (request,) = seen
+    assert request.url.path == "/repos/zapleo/muai/pulls"
+    assert request.headers["Authorization"] == "Bearer secret-token"
+    refused = await broker_pr.open_pull_request(
+        published, "master", "t1", "x", transport=httpx.MockTransport(lambda r: httpx.Response(422)))
+    assert refused.url is None and refused.reason == "github_http_422"
+    assert (await broker_pr.open_pull_request({**published, "project_key": "other"}, "master",
+                                              "t", "x")).reason == "repo_unmapped"

@@ -338,9 +338,15 @@ services:
       OFFICE_BROKER_PROJECT_ACCESS: ${OFFICE_BROKER_PROJECT_ACCESS:-none}
       OFFICE_BROKER_URL: ${OFFICE_BROKER_URL:-}
       OFFICE_BROKER_EXECUTOR_KEY: ${OFFICE_BROKER_EXECUTOR_KEY:-}
+      # PR for the branch the broker executor pushed (docs/office-broker-executors.md)
+      OFFICE_BROKER_GITHUB_REPOS: ${OFFICE_BROKER_GITHUB_REPOS:-}
+      OFFICE_GITHUB_TOKEN_FILE: ${OFFICE_GITHUB_TOKEN_FILE:-/run/secrets/vera/office-github-token}
       # пульт зависших задач; включать только после миграции 063_stall_board
       STALL_BOARD_ENABLED: ${STALL_BOARD_ENABLED:-0}
     # aiogram, лонг-поллинг
+    volumes:
+      # office-github-token (0400, uid of the bot user): PR of the broker executor branch
+      - ../secrets:/run/secrets/vera:ro
     mem_limit: 448m  # импорт 169 МБ (aiogram) — было 160m, ниже импорта
     restart: unless-stopped
     logging: *default-logging

@@ -46,10 +46,16 @@ log = logging.getLogger(__name__)
 MACHINE = "server"
 
 
+def publish_message(task: OfferedTask) -> str:
+    return " ".join(f"office {task.task_id}: {task.title or ''}".split())[:200]
+
+
 def task_prompt(task: OfferedTask) -> str:
     guide = access_guide(task.project)
     parts = [f"Office task {task.task_id} (project {task.project})",
              f"Справочник доступов — {guide['url']}\n{guide['request']}", task.title or ""]
+    if task.next_action:
+        parts.append(task.next_action)
     if task.note:
         parts.append(task.note)
     return "\n\n".join(p for p in parts if p)[:20_000]
@@ -153,7 +159,7 @@ class BrokerExecutor:
 
     async def _submit(self, task: OfferedTask, fencing: int) -> str:
         w, h = self.worker, self._held()
-        run = ActiveRun(task.room, task.task_id, fencing, run_id=0)
+        run = ActiveRun(task.room, task.task_id, fencing, run_id=0, title=publish_message(task))
         try:
             policy = await load_policy(task.project, w.principal)
             if not policy.allowed:
@@ -165,7 +171,8 @@ class BrokerExecutor:
                 capability=w.capability, account_id=w.account_id,
                 project_key=project_key_or_none(task.project) or "",
                 task_id=task.task_id, prompt=policy.prompt + "\n\n" + task_prompt(task),
-                idempotency_key=f"office:{task.room}:{task.task_id}:{fencing}"))
+                idempotency_key=f"office:{task.room}:{task.task_id}:{fencing}",
+                publish_message=publish_message(task)))
         except BrokerRefused as exc:
             if exc.code == "unavailable":
                 await release_run(h, run, "blocked", "checkpoint: verify broker submission before retry")

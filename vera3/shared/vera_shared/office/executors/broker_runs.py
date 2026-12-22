@@ -16,6 +16,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.llm.usage_receipts import save_receipt
 from vera_shared.office.executors.broker_evidence import WorkspaceEvidenceSink, evidence_from
 from vera_shared.office.executors.broker_port import BrokerJobs, BrokerRefused
+from vera_shared.office.executors.broker_pr import open_pull_request
 from vera_shared.office.executors.broker_progress import (
     RunOutcome,
     checkpoint_note,
@@ -30,7 +31,7 @@ log = logging.getLogger(__name__)
 
 LEASE_S = 900
 EXTEND_EVERY_S = LEASE_S / 3
-#: completed — не done: сделанное ждёт проверки, исполнитель профиля ничего не пушит
+#: completed — не done: ветка и PR ждут проверки DOT, слияние — отдельный шаг
 RELEASE_STATUS = {"completed": "blocked"}
 
 
@@ -54,6 +55,9 @@ class ActiveRun:
     started: float = field(default_factory=time.monotonic)
     usage: dict[str, int] = field(default_factory=dict)
     usage_seq: int = -1
+    title: str = ""
+    base_branch: str = "master"
+    published: dict | None = None
 
     def add_usage(self, seq: int, payload: dict) -> None:
         """A CLI may report several turns. A replayed page never adds the same turn twice."""
@@ -107,8 +111,12 @@ async def _finish(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun,
         await save_receipt("office-run", run.run_id,
                            {**run.usage, "latency_ms": round((time.monotonic() - run.started) * 1000)},
                            agent=who.principal, task_id=run.task_id, success=outcome.kind == "completed")
-    await release_run(who, run, RELEASE_STATUS.get(outcome.kind, "open"),
-                      checkpoint_note(run.run_id, run.after_seq, outcome))
+    note = checkpoint_note(run.run_id, run.after_seq, outcome)
+    if outcome.kind == "completed" and run.published and run.published.get("branch"):
+        pr = await open_pull_request(run.published, run.base_branch, run.task_id, run.title)
+        note = (f"PR {pr.url} — " if pr.url else
+                f"ветка {run.published['branch']} (PR не открыт: {pr.reason}) — ") + note
+    await release_run(who, run, RELEASE_STATUS.get(outcome.kind, "open"), note[:4000])
 
 
 async def pump_run(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun,
@@ -124,6 +132,10 @@ async def pump_run(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun,
     for event in batch.events:
         if event.type == "usage":
             run.add_usage(event.seq, event.payload)
+        elif event.type == "workspace.ready":
+            run.base_branch = str(event.payload.get("branch") or run.base_branch)
+        elif event.type == "workspace.published":
+            run.published = dict(event.payload)
         seen = evidence_from(event, principal=who.principal, instance_id=who.instance_id,
                              epoch=who.epoch, capability=who.capability, run_id=run.run_id,
                              now=now)
