@@ -6,6 +6,7 @@ import { patchChildren } from "../patch.js";
 import { daySla, hubData, overviewData } from "../store.js";
 import { agentName } from "../ui.js";
 import { duration, when } from "../format.js";
+import { virtualOffice } from "./virtual-office.js";
 import { timeline } from "./timeline.js";
 import { gantt } from "./gantt.js";
 import { homeView } from "../views/home.js";
@@ -117,7 +118,8 @@ export function widgets(ctx, open) {
   const feed = h("section", { class: "now" },
     h("header", {}, h("h2", {}, "Сейчас в Офисе"), hint), events);
   const side = h("section", { class: "desk-side" }, schedule.root, queue);
-  root.append(h("div", { class: "desk-grid" },
+  const officeMap = virtualOffice(ctx, () => visible() && !ctx.focus());
+  root.append(officeMap.root, h("div", { class: "desk-grid" },
     h("div", { class: "desk-metrics" }, inboxSla.node, devSla.node, cost.node, people.node, health.node, names, connectorDetails), feed, side));
 
   let version = 0;
@@ -197,6 +199,7 @@ export function widgets(ctx, open) {
   }
   async function changed() {
     if (!visible()) return;
+    officeMap.refresh();
     const current = ++version;
     if (!home) home = homeView(queue, { open });
     else home.refresh({ keepInput: true });
@@ -248,5 +251,5 @@ export function widgets(ctx, open) {
   }
   document.addEventListener("visibilitychange", show);
   setInterval(show, 60000);
-  return { show, changed, refreshHub, areaChanged: () => { lastStats = 0; changed(); } };
+  return { show, changed, refreshHub, inboxChanged: () => officeMap.refresh(), areaChanged: () => { lastStats = 0; officeMap.areaChanged(); changed(); } };
 }

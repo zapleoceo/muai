@@ -202,7 +202,7 @@ export const store = {
 export const taskKey = (item) => JSON.stringify([item.room, item.task_id]);
 
 const queueMeta = (data) => ({
-  doneDay: data.done_day, doneProjects: data.done_projects, completedCount: data.completed_count,
+  generatedAt: data.generated_at, doneDay: data.done_day, doneProjects: data.done_projects, completedCount: data.completed_count,
 });
 
 store.define("tasks", {

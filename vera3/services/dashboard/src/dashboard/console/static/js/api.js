@@ -67,10 +67,10 @@ export const api = {
     (mode === "approve" ? "approve" : enc(id) + "/" + mode), id && mode === "approve" ? {...data, expected:id} : data),
   disconnect: (key, active) => post("api/connectors/" + enc(key) + "/disconnect", {confirmed:true, active}),
   zalo: (action, payload) => post("api/connectors/zalo/" + enc(action), payload),
-  inbox: (options = {}) => {
+  inbox: (options = {}, requestOptions) => {
     const query = new URLSearchParams();
     for (const [k,v] of Object.entries(options)) if (v) query.set(k,v);
-    return request("api/inbox?" + query);
+    return request("api/inbox?" + query, requestOptions);
   },
   inboxFeed: (since = "") => request("api/inbox/feed?" + new URLSearchParams({ since })),
   inboxDispatcherRoute: signal => request("api/inbox/dispatcher-route", {signal}),
