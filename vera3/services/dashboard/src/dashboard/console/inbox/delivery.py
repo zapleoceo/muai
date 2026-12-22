@@ -594,9 +594,8 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime, *,
     deadline = datetime.fromisoformat(details["deadline"])
     if now < deadline:
         jobs.finish(item, details["state"], due=min(deadline, now + CHECK))
-    elif not policy and await _retry_automatic(db, item, task, now, server_routing=server_routing):
-        return False
-    elif await _hold(db, item, task, now, details):
+    elif (not policy and await _retry_automatic(db, item, task, now, server_routing=server_routing)
+          or await _hold(db, item, task, now, details)):
         return False
     elif server_routing:
         return await _wait_with_server(db, item, task, now)

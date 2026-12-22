@@ -326,7 +326,7 @@ async def test_pause_after_a_miss_lasts_one_declared_cycle(sqlite_db):
             found = await pickup_backoff.assess(db, row, details, {}, at + later)
             assert ("DOT" in found.blocked) == blocked
     # An exclusion is short. Nobody is held for hours.
-    assert pickup_backoff.RETRY <= timedelta(minutes=30)
+    assert timedelta(minutes=30) >= pickup_backoff.RETRY
     assert "30 мин" in pickup_backoff.reason(["DOT"])
 
 
