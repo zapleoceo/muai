@@ -24,6 +24,7 @@ Hold = Callable[[Row, Row], Awaitable[None]]
 KEY_LIFE = timedelta(days=6)  # the Broker deletes a finished job with its key after 7 days
 SILENCE = timedelta(minutes=3)  # a sender without a sign of life for this long is gone
 PAUSE = 60
+REPAIRS = 2  # per event: repeats after a result that cannot be used
 UNCONFIRMED = "unconfirmed"
 UNANSWERED = "Брокер не подтвердил запрос. Тот же запрос будет отправлен ещё раз"
 TEMPORARY = (401, 403, 408, 429)  # says nothing about an earlier POST with this key
@@ -95,6 +96,15 @@ async def _accepted(call: Row, job: int) -> None:
     except Superseded:
         if (await store.require(call["run_id"]))["state"] == "cancelled":
             await engine.cancel_quietly(job)
+
+
+async def lost(row: Row, reason: str) -> None:
+    """The Broker accepted the turn but its result cannot be checked. It may have run, so there is no new one."""
+    async with st.atomic():
+        if row := await store.current(row):
+            call = await store.last_call(row["id"])
+            await store.save_call({**call, "state": UNCONFIRMED})
+            await routing.record(row, "failed", "error", reason, error=reason, due=None)
 
 
 async def _check(call: Row, reason: str) -> None:
@@ -191,6 +201,8 @@ async def close(row: Row, state: str, job: Row, *, reply: Row | None = None) -> 
             return row
         usage = usage_fields(job)
         await store.save_call({**call, **usage, "state": state, "reply": reply})
+        if state == "done" and row.get("broken"):
+            row["broken"] = 0
         total = row.get("spend") or {"turns": 0}
         total = {**total, "turns": total["turns"] + 1,
                  **{k: total.get(k, 0) + usage[k] for k in _SUMS if usage[k] is not None}}

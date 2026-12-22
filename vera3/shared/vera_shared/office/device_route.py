@@ -98,14 +98,15 @@ async def owner_text(db, task) -> tuple[str | None, str | None]:
         return title, text
     # A correction of the card counts. Notes of a lease holder do not, so go back to what stood before them.
     before, after = (Event.data[side]["next_action"].as_string() for side in ("before", "after"))
+    by_holder = Event.data["metadata_changed"].as_boolean()
     settled = False
-    for kind, created, old, new in (await db.execute(
-            select(Event.kind, Event.text, before, after).where(
+    for kind, created, old, new, held in (await db.execute(
+            select(Event.kind, Event.text, before, after, by_holder).where(
                 Event.room == task.room, Event.task_id == task.task_id,
                 or_(Event.kind == "created", before.is_not(None))).order_by(Event.id.desc()))).all():
         if kind == "created":
             title = created or title
-        elif not settled and kind == "metadata_updated" and new != old:
+        elif not settled and kind == "metadata_updated" and not held and new != old:
             text, settled = new, True
         elif not settled and not pm:
             text = old

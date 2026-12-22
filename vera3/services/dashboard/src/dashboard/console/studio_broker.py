@@ -155,9 +155,10 @@ async def console_usage(start: date | None = None, end: date | None = None) -> d
     return await usage(start=start, end=end, workflows=True)
 
 
-async def queue_ready(queue: str) -> bool:
-    """A subscription can serve the queue now."""
-    return (await request(f"queues/{queue}/readiness", require_subscription="true")).get("ready") is True
+async def queue_ready(queue: str, *, subscription: bool = True) -> bool:
+    """The queue is configured, by default with a subscription step. It says nothing about who will answer."""
+    params = {"require_subscription": "true"} if subscription else {}
+    return (await request(f"queues/{queue}/readiness", **params)).get("ready") is True
 
 
 async def resolve_model(model_id: str) -> dict[str, Any]:

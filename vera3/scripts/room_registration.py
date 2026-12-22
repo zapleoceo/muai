@@ -5,6 +5,7 @@ import hashlib
 import os
 import platform
 import secrets
+import sys
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
@@ -54,6 +55,11 @@ def checked_call(call: Call, name: str, args: dict[str, Any], path: Path) -> dic
         result = call(name, args)
     if result.get("required") or result.get("ok") is False:
         raise RegistrationError("Room request refused, check registration")
+    if result.get("rules_outdated") and result.get("rules"):
+        try:
+            save_and_ack(call, args["instance"], result["rules"], path)
+        except (RegistrationError, ToolError, OSError) as exc:  # the answer itself is good
+            print(f"rules not acknowledged: {type(exc).__name__}", file=sys.stderr)
     return result
 
 

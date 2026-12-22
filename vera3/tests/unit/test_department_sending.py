@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -41,6 +42,8 @@ class Broker:
         self.fail: list[BaseException] = []
         self.lost = False
         self.ready: bool | Exception = True
+        self.subscription = True
+        self.status: dict = {}
         self.text = json.dumps({"answer": "Готово"})
 
     async def request(self, path, *, post=None, key=None, **params):
@@ -51,12 +54,12 @@ class Broker:
             if key not in self.keys:
                 self.keys[key] = len(self.jobs) + 1
                 self.jobs[self.keys[key]] = {"job_id": self.keys[key], "status": "done", "text": self.text, **USAGE,
-                                             "labels": post["labels"], "trace_id": post["trace_id"]}
+                                             "labels": post["labels"], "trace_id": post["trace_id"], **self.status}
             if self.fail:
                 raise self.fail.pop(0)
             return {"job_id": self.keys[key]}
         if path.startswith("queues/"):
-            assert params == {"require_subscription": "true"}
+            assert params == ({"require_subscription": "true"} if self.subscription else {})
             if isinstance(self.ready, Exception):
                 raise self.ready
             return {"queue": path.split("/")[1], "ready": self.ready}
@@ -389,6 +392,91 @@ async def test_unconfirmed_role_event_ends_visibly_without_a_new_post(broker, ro
     row = await store.require(event["id"])
     assert row["state"] == "failed" and "Сверьте" in row["error"] and len(broker.posts) == 2
     assert (await add())["state"] == "failed" and len(role.prepared) == 1
+
+
+@pytest.mark.parametrize("change", [{"labels": {"source": "another"}}, {"job_id": 99}, None])
+async def test_accepted_job_without_a_checkable_result_is_never_replaced(broker, role, change):
+    event = await add()
+    await tick()
+    if change:
+        broker.jobs[1].update(change)  # not provably ours
+    else:
+        broker.jobs.clear()  # already deleted by the Broker
+    await tick(4, wait=True)
+    row = await store.require(event["id"])
+    assert row["state"] == "failed" and "№1" in row["error"] and row["jobs"] == [1]
+    assert (await store.last_call(event["id"]))["state"] == sending.UNCONFIRMED
+    assert len(broker.posts) == 1 and not role.applied
+
+
+async def test_unreachable_result_is_asked_again_visibly(broker, role):
+    event = await add()
+    await tick()
+    broker.fail = [refusal(502), refusal(403)]
+    await tick(2, wait=True)
+    row = await store.require(event["id"])
+    assert row["state"] == "running" and "не отдаёт результат" in row["trace"][-1]["message"]
+    await tick(wait=True)
+    assert (await store.require(event["id"]))["state"] == "done" and len(broker.posts) == 1
+
+
+async def test_broker_errors_are_repeated_a_few_times(broker, role):
+    broker.status = {"status": "error", "error_code": "cli_failed"}
+    event = await add()
+    await tick(12, wait=True)
+    row = await store.require(event["id"])
+    assert row["state"] == "failed" and "cli_failed" in row["error"] and not role.applied
+    assert len(broker.posts) == 1 + worker.REPAIRS == row["spend"]["turns"]
+
+
+async def test_an_answer_ends_the_count_of_broker_errors(broker, role):
+    role.outcomes = [roles.Again("Часть", {"part": n}) for n in range(3)]
+    event = await add()
+    for turn in range(8):
+        broker.status = {"status": "error" if turn % 2 == 0 else "done"}
+        await tick(2, wait=True)
+    assert (await store.require(event["id"]))["state"] == "done" and len(broker.posts) == 8
+
+
+async def test_job_cancelled_at_the_broker_is_not_repeated(broker, role):
+    broker.status = {"status": "cancelled"}
+    event = await add()
+    await tick(4, wait=True)
+    row = await store.require(event["id"])
+    assert row["state"] == "cancelled" and row["error"] and len(broker.posts) == 1
+
+
+@pytest.mark.parametrize("step", ["prepare", "apply"])
+async def test_fail_ends_the_event_with_its_reason(broker, role, monkeypatch, step):
+    written = []
+
+    async def effect():
+        written.append(1)
+
+    async def fail(*_a):
+        return roles.Fail("Нужен человек", effect)
+    monkeypatch.setattr(roles, "ROLES", {"pm": replace(roles.ROLES["pm"], **{step: fail})})
+    event = await add()
+    await tick(5, wait=True)
+    row = await store.require(event["id"])
+    assert (row["state"], row["error"], row["due"]) == ("failed", "Нужен человек", None) and written == [1]
+    assert len(broker.posts) == (step == "apply")
+
+
+async def test_free_role_never_gets_a_paid_key(broker, role, monkeypatch):
+    monkeypatch.setattr(roles, "ROLES", {"pm": replace(roles.ROLES["pm"], billing="free")})
+    broker.subscription = False
+    await add()
+    await tick()
+    assert broker.posts[0][1]["key_tier"] == "free"
+
+
+@pytest.mark.parametrize("billing", ["subscription", "free"])
+@pytest.mark.parametrize("tier", ["paid", "auto"])
+async def test_role_cannot_ask_for_a_paid_key(broker, role, billing, tier):
+    request = roles.Request([{"role": "user", "content": "x"}], {"key_tier": tier})
+    with pytest.raises(ValueError, match="paid"):
+        await role_worker.payload(replace(roles.ROLES["pm"], billing=billing), {"priority": "batch"}, request, "t")
 
 
 async def test_disabled_role_leaves_events_in_place(broker, role):

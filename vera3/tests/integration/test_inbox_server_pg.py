@@ -343,6 +343,7 @@ asyncio.run(main())
             "TMP",
             "TEST_DATABASE_URL",
             "OFFICE_ROOM",
+            "INBOX_TRIAGE",
         }
     }
     env["DATABASE_URL"] = env["TEST_DATABASE_URL"]

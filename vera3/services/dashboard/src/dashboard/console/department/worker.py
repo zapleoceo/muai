@@ -24,7 +24,7 @@ from dashboard.console.department import (
 from dashboard.console.studio_team import state as st
 
 log = logging.getLogger(__name__)
-REPAIRS = 2  # per event: a rejected reply has executed nothing, so asking again is safe
+REPAIRS = sending.REPAIRS  # a rejected reply has executed nothing, so asking again is safe
 BROKER_ERRORS = {"quota_exhausted": "Лимит подписки этой модели исчерпан. Выберите агенту другую модель или дождитесь сброса"}
 ACTIVE = ("queued", "sending", "running", "executing")
 

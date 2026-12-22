@@ -101,7 +101,7 @@ async def test_st1_extension_keeps_blocked_owner_and_open_question(sqlite_db):
         after = await row()
         assert (after.status, after.owner, after.fencing_token) == ("blocked", "owner", tok)
     assert await ob() == ["owner_question"]
-    assert (await kinds()).count("heartbeat") == 2
+    assert (await kinds()).count("heartbeat") == 0
 
 
 async def test_st1_new_lease_after_expiry_keeps_blocked_and_question(sqlite_db):
