@@ -30,7 +30,15 @@ GOOD = (
     '"reason": почему так, "needs_reply": true|false, "project": ключ проекта или null, '
     '"task": {"title": "действие и результат без имён, контактов, ссылок и реквизитов", "project": "...", "type": "..."} или null, '
     '"question": один конкретный вопрос владельцу при needs_owner или null, '
-    '"same_task_id": ключ открытой карточки или null, "confidence": 0..1}.'
+    '"same_task_id": ключ открытой карточки или null, "needs_executor": true|false, '
+    '"result": готовый результат до 600 символов или null, "confidence": 0..1}.'
+)
+OWN = (
+    "Входящее завершаешь ты сам. Задача Офиса нужна, когда результат невозможен без разработчика или исполнителя "
+    "с доступом к коду, серверу, внешним источникам либо когда владельцу нужно напоминание к сроку: "
+    "тогда needs_executor=true. Если хватает ответа, справки или вывода по переписке, поставь needs_executor=false "
+    "и дай сам результат в result. Для reply_needed в result нужен черновик ответа, отправит его владелец. "
+    "Опирайся на переданный контекст и называй сделанным только то, что есть в result."
 )
 
 
@@ -57,7 +65,7 @@ def has_text(item: InboxItem, context: dict[str, Any] | None) -> bool:
 def build_prompt(rules: OwnerRules, item: InboxItem, context: dict[str, Any] | None, *,
                  project: str | None = None, project_rules: str | None = None,
                  owner_answer: str | None = None, related_example: dict | None = None) -> Prompt:
-    stable = "\n\n".join((GOAL, HAVE, GOOD, "Правила владельца:\n" + rules.text))
+    stable = "\n\n".join((GOAL, HAVE, GOOD, OWN, "Правила владельца:\n" + rules.text))
     if project and project_rules:
         stable += f"\n\nПравила проекта {project} для этого входящего:\n{project_rules}"
     if related_example:

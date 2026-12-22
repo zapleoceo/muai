@@ -166,13 +166,15 @@ async def test_agent_actions_are_applied_without_closing_cards(sqlite_db, monkey
               event(2, "Посылка доставлена", chat_id=7, chat_type="user"),
               event(3, "Сделай отчёт по продажам", chat_id=8, chat_type="user"),
               event(4, "Это про что?", chat_id=9, chat_type="user"),
-              event(5, "Продолжение", chat_id=6, chat_type="user"))
+              event(5, "Продолжение", chat_id=6, chat_type="user"),
+              event(6, "Когда встреча?", chat_id=10, chat_type="user"))
     plan = {1: {"action": "noise", "reason": "наш отчёт о закрытии карточки"},
             2: {"action": "fact_to_card", "card": "vera-inbox-100", "reason": "посылка по карточке"},
             3: {"action": "new_task", "route": "research", "brief": "Подготовить отчёт по продажам",
                 "reason": "прямое поручение"},
             4: {"action": "ask_owner", "question": "Это новая задача?"},
-            5: {"action": "fact_to_card", "card": "missing", "reason": "?"}}
+            5: {"action": "fact_to_card", "card": "missing", "reason": "?"},
+            6: {"action": "new_task", "route": "ops", "needs_executor": False, "result": "Встреча в среду"}}
     monkeypatch.setattr(dispatch, "chat_async", agent(lambda r: plan[r["id"]]))
     await worker.tick()
     got = {r["id"]: r for r in await st.rows(repo.RECEIPT)}
@@ -181,11 +183,26 @@ async def test_agent_actions_are_applied_without_closing_cards(sqlite_db, monkey
     assert got["3"]["task_id"] == "vera-inbox-3" and "прямое поручение" in got["3"]["reason"]
     assert got["4"]["review"] and got["4"]["reason"] == "Вопрос владельцу · Это новая задача?"
     assert got["5"]["review"] and not got["5"]["task_id"]
+    assert got["6"]["decision"] == "memory" and got["6"]["reason"] == "Агент: Встреча в среду"
+    assert not got["6"]["task_id"]
     async with sqlite_db() as db:
         card = await db.get(RoomTaskRow, ("main", "vera-inbox-100"))
         assert card.status == "open"
         [fact] = list(await db.scalars(select(RoomMessageRow).where(RoomMessageRow.task_id == "vera-inbox-100")))
         assert fact.status == "info" and "event:2" in fact.body
+
+
+async def test_follow_up_of_a_finished_input_is_not_a_question(sqlite_db, monkeypatch):
+    await worker.configure(True)
+    await add(sqlite_db, event(1, "Когда встреча?", chat_id=10, chat_type="user"),
+              event(2, "И где?", chat_id=10, chat_type="user"))
+    plan = {1: {"action": "new_task", "route": "reply", "needs_executor": False, "result": "Черновик: в среду"},
+            2: {"action": "fact_to_card", "card": 1, "reason": "продолжение вопроса"}}
+    monkeypatch.setattr(dispatch, "chat_async", agent(lambda r: plan[r["id"]]))
+    await worker.tick()
+    got = {r["id"]: r for r in await st.rows(repo.RECEIPT)}
+    assert got["1"]["dispatcher_reaction"] == "reply_needed" and "в среду" in got["1"]["reason"]
+    assert got["2"]["decision"] == "memory" and not got["2"].get("review") and not got["2"]["task_id"]
 
 
 async def test_model_failure_keeps_items_visible_as_pending(sqlite_db, monkeypatch):
