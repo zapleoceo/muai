@@ -17,7 +17,7 @@
 
 | Должность | Идентификатор | Инструменты |
 | --- | --- | --- |
-| Секретарь | `secretary` | `choose-tool`, `draft`, `dispatcher`, `legacy-dispatcher`, `triage`, `triage-batch`, `telegram-react-draft` |
+| Секретарь | `secretary` | `choose-tool`, `draft`, `dispatcher`, `legacy-dispatcher`, `triage`, `triage-batch`, `telegram-react-draft`, `voice-completeness` |
 | Переводчик | `translator` | `translate` |
 | Расшифровщик | `transcriber` | `media_transcribe`, `media-vision`, `voice-session`, `voice-merge`, `claude-session`, `claude-merge` |
 | Сыщик-поисковик | `investigator` | `search`, `search-quick`, `agent-loop`, `embedding`, `graph-clusters`, `identity`, `pair-roles`, `rel-extract`, `rel-verify` |

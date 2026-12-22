@@ -44,7 +44,8 @@ ROLES: dict[str, tuple[str, str]] = {
 }
 
 _TOOLS = {
-    "secretary": ("dispatcher", "legacy-dispatcher", "triage", "triage-batch", "telegram-react-draft", "choose-tool", "draft"),
+    "secretary": ("dispatcher", "legacy-dispatcher", "triage", "triage-batch", "telegram-react-draft", "choose-tool", "draft",
+                  "voice-completeness"),
     "translator": ("translate",),
     "transcriber": ("media_transcribe", "media-vision", "voice-session", "voice-merge", "claude-session", "claude-merge"),
     "investigator": ("search", "search-quick", "agent-loop", "memory-judge", "embedding", "graph-clusters", "identity",

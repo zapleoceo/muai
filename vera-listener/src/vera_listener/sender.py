@@ -11,6 +11,7 @@ import json
 import logging
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 
 from vera_listener.config import Config
 from vera_listener.outbox import Outbox, read_payload
@@ -18,6 +19,9 @@ from vera_listener.outbox import Outbox, read_payload
 log = logging.getLogger("listener.sender")
 
 TIMEOUT_S = 60
+
+#: Байты тела → заголовки с подписью установки (`device.command_proof`).
+Proof = Callable[[bytes], dict[str, str]]
 
 #: Cloudflare перед шлюзом режет запросы по подписи клиента: с
 #: User-Agent «Python-urllib/3.12» он отдаёт 403 error code 1010 («banned
@@ -27,9 +31,10 @@ TIMEOUT_S = 60
 USER_AGENT = "vera-listener/1.0 (+https://dima.veranda.my)"
 
 
-def post_json(url: str, secret: str, payload: dict) -> tuple[bool, bool, str]:
+def post_json(url: str, secret: str, payload: dict, *,
+              proof: Proof | None = None) -> tuple[bool, bool, str]:
     """→ (успех, годное ли тело, пояснение). Общая для сессий и поручений."""
-    ok, retryable, info, _body = post_json_body(url, secret, payload)
+    ok, retryable, info, _body = post_json_body(url, secret, payload, proof=proof)
     return ok, retryable, info
 
 
@@ -48,14 +53,16 @@ def still_pending(body: str) -> bool:
 
 
 def post_json_body(url: str, secret: str,
-                   payload: dict) -> tuple[bool, bool, str, str]:
+                   payload: dict, *,
+                   proof: Proof | None = None) -> tuple[bool, bool, str, str]:
     """Как `post_json`, плюс тело успешного ответа."""
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     request = urllib.request.Request(
         url, data=data, method="POST",
         headers={"Content-Type": "application/json",
                  "X-Internal-Secret": secret,
-                 "User-Agent": USER_AGENT},
+                 "User-Agent": USER_AGENT,
+                 **(proof(data) if proof else {})},
     )
     try:
         with urllib.request.urlopen(request, timeout=TIMEOUT_S) as response:

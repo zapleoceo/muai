@@ -42,6 +42,7 @@ CATALOG = {
     "triage-batch": ("Разбор группы событий", "triage", "agent.triage"),
     "claude-session": ("Разбор рабочей сессии", "claude_session", "agent.session-parser"),
     "claude-merge": ("Сведение частей сессии", "claude_session", None),
+    "voice-completeness": ("Полнота голосового поручения", "voice_command", None),
     "voice-session": ("Разбор разговора", "voice_session", None),
     "voice-merge": ("Сведение частей разговора", "voice_session", None),
     "telegram-react-draft": ("Черновики Telegram", "telegram_react_draft", None),
