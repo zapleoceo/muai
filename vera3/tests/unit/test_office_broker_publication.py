@@ -12,7 +12,7 @@ from sqlalchemy import select
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from office_access_kit import REPO  # noqa: E402
+from office_access_kit import REPO, prove_access  # noqa: E402
 from test_office_broker_executor import (  # noqa: E402, F401
     PRINCIPAL,
     FakeBroker,
@@ -78,6 +78,7 @@ async def _running(db) -> tuple:
         workspace_id="aibroker-claude-office", room="main", project="Office", repo=REPO,
         principal=PRINCIPAL, machine="server", path="/var/lib/aibroker/office"),
         by="owner", reason="тест")
+    await prove_access(db)
     await _offered(db, ex)
     return ex, broker
 
