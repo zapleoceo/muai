@@ -185,7 +185,7 @@ async def refusal(db, task, now, agent, session, identity, *, chosen: bool = Fal
                          and binding.epoch == identity.epoch and session in (None, "DOT") else None)
             if not private_recipient(agent, label, configured=configured):
                 return "Личный контур: нужен Дуэт, DOT или отдельный исполнитель с допуском."
-        if configured and (not identity or not await pm_access.can_execute(
+        if (configured or pm_access.is_broker(agent)) and (not identity or not await pm_access.can_execute(
                 db, project, identity.instance_id, now, trusted=True)):
             return "project_access_required: нужен действующий доступ к проекту."
     if machine := await device_route.requested_machine(db, task):

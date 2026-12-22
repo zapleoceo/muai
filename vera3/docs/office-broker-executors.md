@@ -385,6 +385,14 @@ docker exec vera3-bot-telegram python -m vera_shared.office.routing.grants_cli \
     set --project <project> --principals <прежние>,broker-codex --by <кто> --reason "…"
 ```
 
+   Проекты Office, Vera (muai) и academy обслуживает ещё и общий пул. Он продолжает работать, пока
+   в истории допуска и записей workspace есть только `broker-*` (`broker_only` в `pm_access.py`,
+   см. [office-reliable-pickup.md](./office-reliable-pickup.md)). Поэтому допуск записывается раньше
+   workspace, а исполнителя выключают через `OFFICE_BROKER_EXECUTORS`: пустой список принципалов
+   закроет пул, и новая версия его не откроет. Обычный принципал в списке, в том числе получатель
+   выпуска, тоже закрывает пул. Карточку с названным устройством серверный исполнитель этих
+   проектов не получает.
+
 4. Tier исполнителя входит в действующее правило `default` (`grants_cli rule`).
 5. Запись workspace. Машина всегда `server`, путь — каталог проекта на брокере:
 

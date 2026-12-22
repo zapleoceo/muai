@@ -17,8 +17,7 @@ from vera_shared.office import device_route, pm_access, pm_models
 from vera_shared.office.dispatcher_names import DISPATCHERS
 from vera_shared.office.intake_common import office_room
 
-# muai is the same project as vera, see inbox_project_key.
-PROJECTS = frozenset({"office", "vera", "academy"})
+PROJECTS = pm_access.POOL_PROJECTS
 _SAME = {"vera": ("vera", "muai")}
 # Voice requests have their own intake and confirmation. Incoming messages are not open yet.
 _VOICE = "help-"
@@ -71,7 +70,8 @@ async def device_refuses(db: AsyncSession, task: Task, principal: str, session: 
 
 
 async def granted(db: AsyncSession, project: str | None) -> list[str]:
-    """Every spelling of this project that has its own access policy."""
+    """Every spelling of this project whose access policy decides for ordinary sessions.
+    A policy that names only server executors leaves the pool open, see pm_access.broker_only."""
     key = inbox_project_key(project)
     names = dict.fromkeys(name for name in (project, key, *_SAME.get(key or "", ())) if name)
     return [name for name in names if await pm_access.configured(db, name)]
@@ -98,6 +98,14 @@ async def _guarded(db: AsyncSession, task: Task) -> bool:
 
 async def _permits(db: AsyncSession, task: Task, inst: Instance | None, principal: str, label: str | None,
                    now: datetime) -> bool:
+    if pm_access.is_broker(principal):
+        # A server executor never enters on pool evidence, only with its own grant, workspace and proof.
+        if not inst:
+            return False
+        for name in dict.fromkeys((task.project or "", *await granted(db, task.project))):
+            if not await pm_access.can_execute(db, name, inst.instance_id, now, trusted=True):
+                return False
+        return True
     if in_directory(principal, label) or (
             label and label == task.responsible and await pm_models.owner_assigned(db, task)):
         return True
