@@ -148,5 +148,6 @@ capability `chat:smart` (`queue_route`, откат только на струк�
   `lock_facts` (блокировка записи), `of_owner` (условие «память владельца»), `insert_fact_row` (вставка с разбором занятого ключа), `insert_hidden` (скрытая запись недоверенного факта).
   `is_owner_fact` (та же проверка для заблокированной строки).
 - `memory/neighbour.py`: `find_neighbour` (поиск кандидата `Neighbour`), `is_same` (тот же ли это факт).
+- `memory/judge.py`: `models_enabled` (включены ли модели памяти), `same_fact` (сверка).
 - `memory/find.py`: `resolve_mode` выбирает путь для `mode=auto`.
 - `gateway/claude.py`: `memory_find` с телом `FindRequest`; ответ чистит `gateway.query.redact_search`.
