@@ -10,6 +10,7 @@ from test_inbox_delivery_recovery import task
 from test_inbox_dispatch import add, event
 from test_inbox_recovery import configure, lease
 from vera_shared.db.engine import get_session
+from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.inbox import policy
 from vera_shared.inbox.clarification import (
     KIND,
@@ -120,8 +121,83 @@ async def test_legacy_question_repaired_once(sqlite_db, case):
     if case in {"repeat", "no_reaction"}:
         assert ticket["due"] and ticket["answer_repaired"] and "personal" not in str(ticket)
         assert receipt["decision"] == "pending" and not receipt.get("dispatcher_reaction")
+    elif case == "repaired":
+        assert ticket == {**job, "id": "1"} and receipt["answer_unresolved"] and receipt["review"]
+        assert receipt["dispatcher_reaction"] == "needs_owner" and "Создайте карточку вручную" in receipt["reason"]
+        assert [item["event_id"] for item in (await recovery.backlog())["items"]] == [1]
+        await continuity.restore_pending()
+        assert await st.find(jobs.INPUT, "1") == ticket and await st.find(repo.RECEIPT, "1") == receipt
     else:
         assert receipt == {**stale, "id": "1"} and ticket == {**job, "id": "1"}
+
+
+@pytest.mark.parametrize("flag", [True, False])
+@pytest.mark.parametrize("closed_card", [True, False])
+async def test_batch_question_keeps_an_answered_input_pending(sqlite_db, flag, closed_card):
+    await _question(sqlite_db)
+    receipt = await st.find(repo.RECEIPT, "1")
+    if not flag:
+        receipt = await st.put(repo.RECEIPT, "1", {"decision": "pending", "reason": "Повтор", "review": True,
+                                                   "dispatcher_reaction": "needs_owner", "question": "Проект?"})
+    if closed_card:
+        await add(sqlite_db, task("closed", status="done"))
+        saved = await dispatch.attach(1, "closed", "Факт")
+    else:
+        saved = await dispatch.save_decision(1, "memory", "?", review=True, dispatcher_reaction="needs_owner")
+    assert saved == await st.find(repo.RECEIPT, "1")
+    assert saved["decision"] == "pending" and saved["clarification"] is True and saved["review"] is False
+    assert "dispatcher_reaction" not in saved and "question" not in saved
+    if flag:
+        assert saved == receipt
+
+
+@pytest.mark.parametrize("change", [{}, {"status": "answered", "answer": " "},
+                                    {"status": "answered", "answer": "x", "room": "another"},
+                                    {"status": "answered", "answer": "x", "event_id": 2}])
+async def test_question_without_its_own_answer_still_needs_the_owner(sqlite_db, change):
+    await _question(sqlite_db, answer=False)
+    await st.put(KIND, "1", {**await st.find(KIND, "1"), **change})
+    await st.put(repo.RECEIPT, "1", {"decision": "pending", "clarification": True})
+    saved = await dispatch.save_decision(1, "memory", "?", review=True, dispatcher_reaction="needs_owner")
+    assert saved["decision"] == "memory" and saved["review"] and saved["dispatcher_reaction"] == "needs_owner"
+
+
+@pytest.mark.parametrize("decision", ["memory", "pending"])
+@pytest.mark.parametrize("job", [None, {"state": "existing"}, {"state": "existing", "answer_attempts": 2}])
+async def test_answer_is_repaired_once_without_job_flag(sqlite_db, decision, job):
+    await _question(sqlite_db)
+    await st.put(repo.RECEIPT, "1", {"decision": decision, "review": True, "dispatcher_reaction": "needs_owner"})
+    async with get_session() as db:
+        await db.delete(await db.get(Item, (jobs.INPUT, "1")))
+    if job:
+        await st.put(jobs.INPUT, "1", job)
+    await continuity.restore_pending()
+    ticket, receipt = await st.find(jobs.INPUT, "1"), await st.find(repo.RECEIPT, "1")
+    assert ticket["due"] and ticket["clarification"] and "personal" not in str(ticket)
+    assert ticket.get("answer_attempts") == (job or {}).get("answer_attempts")
+    assert receipt["decision"] == "pending" and receipt["clarification"] and not receipt["review"]
+    await continuity.restore_pending()
+    assert await st.find(jobs.INPUT, "1") == ticket and await st.find(repo.RECEIPT, "1") == receipt
+    if ticket.get("answer_attempts"):
+        # The spent attempts still count, so one more unusable result is the last.
+        agent = AsyncMock(return_value={"route": "ask", "question": "Что сделать?"})
+        await rapid.process_event(await lease(1, **ticket), agent=agent)
+        assert (await st.find(repo.RECEIPT, "1"))["answer_unresolved"]
+        assert not (await st.find(jobs.INPUT, "1")).get("due")
+        assert (await st.find(KIND, "1"))["status"] == "answered"
+
+
+async def test_open_questions_do_not_hide_a_stuck_answer(sqlite_db):
+    at = await setup_inbox()
+    stuck = continuity.PAGE + 5
+    await add(sqlite_db, *(event(i, received_at=at) for i in range(1, stuck + 1)))
+    for i in range(1, stuck + 1):
+        await st.put(repo.RECEIPT, str(i), {"decision": "memory" if i % 2 else "pending", "review": True,
+                                            "dispatcher_reaction": "needs_owner"})
+        await st.put(KIND, str(i), {"room": "main", "event_id": i, "status": "open", "question": "Проект?"})
+    await st.put(KIND, str(stuck), {"room": "main", "event_id": stuck, "status": "answered", "answer": "personal"})
+    assert await continuity.restore_pending() == 0
+    assert [row["id"] for row in await st.rows(jobs.INPUT)] == [str(stuck)]
 
 
 async def test_unusable_answer_ends_in_a_visible_state(sqlite_db):

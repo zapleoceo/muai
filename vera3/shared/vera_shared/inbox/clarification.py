@@ -1,4 +1,4 @@
-﻿"""One question per inbox event. The answer and the single requeue commit together."""
+"""One question per inbox event. The answer and the single requeue commit together."""
 from __future__ import annotations
 
 import re
@@ -17,6 +17,13 @@ from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
 
 KIND = "inbox_clarification"
+
+
+def is_answered(question: dict[str, object], event_id: int) -> bool:
+    """The question row alone tells whether the owner answered. Flags on receipts and jobs can be lost."""
+    answer = question.get("answer")
+    return (question.get("room") == office_room() and question.get("event_id") == event_id
+            and question.get("status") == "answered" and isinstance(answer, str) and bool(answer.strip()))
 
 
 def _recent(event: EventRow, since: str | None, now: datetime) -> bool:

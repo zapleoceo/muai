@@ -9,7 +9,7 @@ from sqlalchemy.orm import aliased
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow as Event
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
-from vera_shared.inbox.clarification import KIND
+from vera_shared.inbox.clarification import KIND, is_answered
 from vera_shared.office.intake_common import office_room
 from vera_shared.timeutil import utc_naive_now
 
@@ -20,12 +20,8 @@ from dashboard.console.studio_team import state as st
 log = logging.getLogger(__name__)
 PAGE = 16
 GRACE = timedelta(minutes=2)
-
-
-def _answered(question, ident):
-    return (question.get("room") == office_room() and question.get("event_id") == ident
-            and question.get("status") == "answered" and question.get("answered_at")
-            and isinstance(question.get("answer"), str) and bool(question["answer"].strip()))
+UNRESOLVED = ("Ответ получен, но применить его не удалось: повторный разбор не дал решения. "
+              "Создайте карточку вручную.")
 
 
 async def _restore(ident, now):
@@ -47,21 +43,19 @@ async def _restore(ident, now):
             return False
         question = await st.find(KIND, key) or {}
         receipt = await st.find(repo.RECEIPT, key) or {}
-        answered = _answered(question, ident)
-        repeated = (answered and job.get("clarification") is True and receipt.get("decision") == "memory"
+        answered = is_answered(question, ident)
+        repeated = (answered and receipt.get("decision") == "memory"
                     and receipt.get("review") is True
                     and receipt.get("dispatcher_reaction") in (None, "needs_owner")
-                    and not receipt.get("answer_unresolved") and not job.get("answer_repaired"))
-        if (not repeated and (receipt.get("decision") != "pending" or receipt.get("review")
-                              or job.get("state") in {"existing", "decided"})):
+                    and not receipt.get("answer_unresolved"))
+        if not repeated and (receipt.get("decision") != "pending" or not answered and (
+                receipt.get("review") or job.get("state") in {"existing", "decided"})):
             return False
         if (receipt.get("task_id") or receipt.get("pm_preparing")
                 or receipt.get("tx_id") is not None or receipt.get("owner_action_id")
                 or receipt.get("dispatcher_reaction") == "to_finance" or receipt.get("reaction") == "finance"
                 or await db.scalar(select(recovery._protected(key)))
                 or await recovery._linked(db, ident)):
-            return False
-        if answered and not (receipt.get("clarification") or repeated):
             return False
         if not answered:
             since = max(datetime.fromisoformat(cutoff),
@@ -70,8 +64,12 @@ async def _restore(ident, now):
                     or job.get("tail") or job.get("manual_review") or job.get("state") == "manual"
                     or event.received_at < since or event.occurred_at < now - timedelta(days=7)):
                 return False
-        elif (job.get("state") == "manual" or job.get("manual_review")) and not (
-                job.get("tail") and job.get("clarification")):
+        elif (job.get("state") == "manual" or job.get("manual_review")) and not job.get("tail"):
+            return False
+        if repeated and job.get("answer_repaired"):
+            # One repair did not help. Show it to the owner instead of trying forever.
+            await st.put(repo.RECEIPT, key, {**receipt, "clarification": True, "answer_unresolved": True,
+                         "dispatcher_reaction": "needs_owner", "reason": UNRESOLVED})
             return False
         stamp = jobs.stamp(now)
         # Restore only the original event. Keep the answer in its private question row.
@@ -81,7 +79,10 @@ async def _restore(ident, now):
             body["clarification"] = True
         if repeated or job.get("answer_repaired"):
             body["answer_repaired"] = True
-        if repeated or answered and receipt.get("dispatcher_reaction") == "needs_owner":
+        if job.get("answer_attempts"):
+            body["answer_attempts"] = job["answer_attempts"]
+        if repeated or answered and (receipt.get("dispatcher_reaction") == "needs_owner"
+                                     or receipt.get("review") or not receipt.get("clarification")):
             clean = {k: v for k, v in receipt.items() if k not in {"dispatcher_reaction", "question"}}
             await st.put(repo.RECEIPT, key, {**clean, "decision": "pending", "review": False,
                          "clarification": True, "reason": "Ответ получен. Повторная проверка Офисом."})
@@ -96,23 +97,27 @@ async def _restore(ident, now):
 async def restore_pending(after: int = 0) -> int:
     """One bounded page independent of the archive and of the live queue's load."""
     now = utc_naive_now()
-    receipt, job = aliased(Item), aliased(Item)
+    receipt, job, question = aliased(Item), aliased(Item), aliased(Item)
     key = cast(Event.id, String)
     repeated = ((receipt.body["decision"].as_string() == "memory")
                 & receipt.body["review"].as_boolean().is_(True)
                 & or_(receipt.body["dispatcher_reaction"].as_string().is_(None),
                       receipt.body["dispatcher_reaction"].as_string() == "needs_owner")
-                & receipt.body["answer_unresolved"].as_boolean().is_not(True)
-                & job.body["clarification"].as_boolean().is_(True)
-                & job.body["answer_repaired"].as_boolean().is_not(True))
+                & receipt.body["answer_unresolved"].as_boolean().is_not(True))
+    pending = receipt.body["decision"].as_string() == "pending"
+    # An open question waits for the owner. It must not take a place on the page.
+    answered = ((question.body["room"].as_string() == office_room())
+                & (question.body["status"].as_string() == "answered")
+                & (question.body["answer"].as_string() != ""))
     async with get_session() as db:
         ids = list(await db.scalars(
             select(Event.id).join(receipt, (receipt.kind == repo.RECEIPT) & (receipt.id == key))
             .outerjoin(job, (job.kind == jobs.INPUT) & (job.id == key))
+            .outerjoin(question, (question.kind == KIND) & (question.id == key))
             .where(Event.id > after, Event.source.in_(CHANNELS), Event.triage_status != "hidden",
                    Event.received_at <= now - GRACE,
                    receipt.body["task_id"].as_string().is_(None), job.body["due"].as_string().is_(None),
-                   or_(repeated, (receipt.body["decision"].as_string() == "pending")
+                   or_(answered & or_(repeated, pending), question.id.is_(None) & pending
                        & or_(job.id.is_(None), job.body["state"].as_string().in_(("queued", "specialist", "fallback", "manual")))))
             .order_by(Event.id).limit(PAGE)))
     if ids:
