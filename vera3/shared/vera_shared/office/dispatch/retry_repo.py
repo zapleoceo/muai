@@ -114,15 +114,17 @@ async def record_busy(s: AsyncSession, task: RoomTaskRow, epoch: int,
 
 
 async def mark_returned(s: AsyncSession, room: str, task_id: str, executor_id: str,
-                        fencing: int, code: str) -> None:
-    """Причина возврата принятой карточки; без пометки возврат считается постоянным."""
+                        fencing: int, code: str) -> bool:
+    """Причина возврата принятой карточки; без пометки возврат считается постоянным.
+    False — офера у этой аренды нет: карточку взяли из очереди."""
     if code not in TEMPORARY:
         raise ValueError(f"{code!r} is not a temporary refusal")
     offer = OfficeOfferRow
-    await s.execute(update(offer).where(
+    marked = await s.execute(update(offer).where(
         offer.room == room, offer.task_id == task_id, offer.executor_id == executor_id,
         offer.state == "accepted", offer.accepted_fencing == fencing,
     ).values(reason=f"returned_{code}"))
+    return bool(marked.rowcount)
 
 
 async def history(s: AsyncSession, room: str, task_id: str) -> RetryHistory:

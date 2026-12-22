@@ -44,3 +44,9 @@ def test_single_file_probe_is_only_exposed_to_dashboard_and_defaults_off() -> No
     assert services["dashboard"]["environment"][flag] == "${OFFICE_DASHBOARD_FIXED_FILE_PROBE:-0}"
     assert "OFFICE_DASHBOARD_FILE_UPLOADS" not in services["dashboard"]["environment"]
     assert all(flag not in (cfg.get("environment") or {}) for name, cfg in services.items() if name != "dashboard")
+
+
+def test_self_pickup_reaches_every_office_process_and_can_be_emptied() -> None:
+    services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
+    for name in ("mcp", "bot-telegram", "dashboard", "dispatcher"):
+        assert services[name]["environment"]["OFFICE_SELF_PICKUP"] == "${OFFICE_SELF_PICKUP-muai}"

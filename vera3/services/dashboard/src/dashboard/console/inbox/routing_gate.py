@@ -13,6 +13,7 @@ from vera_shared.inbox import policy
 from vera_shared.inbox.clarification import owner_answer, request_clarification
 from vera_shared.office import pm_access, pm_models
 from vera_shared.office.intake_common import office_room
+from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.room.messages import add_message
 from vera_shared.voice_help.attest_state import attestation_for
 
@@ -31,7 +32,7 @@ def private_project(project: str) -> bool:
 
 async def server_pickup(db: AsyncSession, project: str) -> bool:
     """Leave the choice to the dispatcher: private cards go to Duet and DOT, a grant names who is asked first."""
-    return private_project(project) or await pm_access.configured(db, project)
+    return private_project(project) or is_self_pickup(project) or await pm_access.configured(db, project)
 
 
 def owner_priority(default: int | None, *instructions: str | None) -> int | None:

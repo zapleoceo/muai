@@ -15,6 +15,7 @@ from vera_shared.office.executors.broker_alerts import alert_pause, alert_refuse
 from vera_shared.office.executors.broker_decline import named_reset, quota_until
 from vera_shared.office.executors.broker_marks import unresolved
 from vera_shared.office.executors.broker_progress import QUOTA_EXHAUSTED, RunOutcome
+from vera_shared.office.executors.broker_returns import pickup_returns
 from vera_shared.office.executors.broker_run_state import ActiveRun, LeaseHolder
 from vera_shared.office.registry.rows import naive_at
 
@@ -108,8 +109,10 @@ async def card_faults(run: ActiveRun, outcome: RunOutcome) -> int:
         return 0
     codes = ("quota",) if outcome.out_of_quota else ("host_fault", "run_lost")
     async with get_session() as s:
-        return 1 + await retry_repo.returned_times(s, run.room, run.task_id, codes,
-                                                   besides=run.fencing)
+        offered = await retry_repo.returned_times(s, run.room, run.task_id, codes,
+                                                  besides=run.fencing)
+        picked = (await pickup_returns(s, run.room, run.task_id)).times(codes, besides=run.fencing)
+        return 1 + offered + picked
 
 
 def temporary_return(run: ActiveRun, outcome: RunOutcome,

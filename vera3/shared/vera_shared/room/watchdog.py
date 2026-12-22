@@ -4,6 +4,7 @@
 обрабатывается в своей транзакции под блокировкой строки; решения — в
 `watchdog_rules.decide`. Сторож ничего не удаляет и не трогает паузу, вопрос
 владельцу, готовые и отменённые задачи (attention их не пропускает в правила).
+В проектах OFFICE_SELF_PICKUP правило одно: срок держателя вышел, карточка свободна.
 """
 from __future__ import annotations
 
@@ -17,13 +18,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow, WatchdogStateRow
+from vera_shared.office.self_pickup import is_self_pickup
+from vera_shared.room.answer_requeue import requeue_answered
+from vera_shared.room.attention import ANSWERED, LEASE_EXPIRED, Attention
 from vera_shared.room.discipline_mode import discipline_mode
 from vera_shared.room.messages import add_message
+from vera_shared.room.owner_block import owner_wait
 from vera_shared.room.review_guard import under_review
 from vera_shared.room.single_executor import single_executor_mode
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_events import record_event
+from vera_shared.room.task_lease import _unconfirmed_voice, clear_holder_wait
 from vera_shared.room.watchdog_rules import Action, decide
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
@@ -31,6 +37,7 @@ from vera_shared.voice_help.attest_state import attestation_for
 log = logging.getLogger(__name__)
 STATE_NAME = "room"
 AGENT = "watchdog"
+VOICE_DISPATCHER = "vera"  # свои просроченные карточки он продлевает и доводит сам
 CANDIDATE_STATUSES = ("in_progress",)
 
 
@@ -83,12 +90,33 @@ async def _apply(s: AsyncSession, row: RoomTaskRow, a: Action, now: datetime) ->
             body=f"Сторож: {text} ({row.task_id})", status="request")
 
 
+async def _free_expired(s: AsyncSession, row: RoomTaskRow, att: Attention,
+                        now: datetime) -> list[Action]:
+    """Самоподбор: срок держателя вышел, и карточка снова свободна. Никого не зовём."""
+    if (row.lease_until is not None and row.lease_until > now or att.owner_paused
+            or owner_wait(row) or row.recovery_hold or _unconfirmed_voice(row.refs)
+            or await under_review(s, row) or await attestation_for(s, row.room, row.task_id)):
+        return []
+    if att.state == ANSWERED:  # ответ владельца уходит следующему исполнителю вместе с карточкой
+        if await requeue_answered(s, row):
+            return [Action("unblocked", att.label_ru)]
+    elif att.state != LEASE_EXPIRED:
+        return []
+    freed = Action("lease_expired", f"срок {row.lease_holder} вышел, карточка снова свободна",
+                   {"holder": row.lease_holder, "freed": True}, reopen=True)
+    await _apply(s, row, freed, now)
+    clear_holder_wait(row)
+    return [freed]
+
+
 async def check_task(room: str, task_id: str, now: datetime) -> list[Action]:
     async with get_session() as s:
         row = await s.get(RoomTaskRow, (room, task_id), with_for_update=True)
         if row is None or row.status not in CANDIDATE_STATUSES or not row.lease_holder:
             return []
         att = (await attention_map(s, [row], now))[(room, task_id)]
+        if is_self_pickup(row.project) and row.lease_holder != VOICE_DISPATCHER:
+            return await _free_expired(s, row, att, now)
         claimed, expired, notices = await _context(s, row)
         actions = decide(row, att, now=now, claimed_at=claimed, expired_seen=expired,
                          notices=notices, mode=single_executor_mode(),
