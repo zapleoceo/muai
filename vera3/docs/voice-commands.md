@@ -223,12 +223,13 @@ for state transitions, scoped diagnostics and regression coverage. Existing
 голосовом цикле: ожидание ответа не задерживает доставку новых задач. Один
 проход: сначала ожидающие квитанции, затем новая задача. Новая:
 `task_queue.next_task(project="Vera",
-skip_ref_prefix=DISPATCHED_PREFIX)` берёт от имени `AGENT` (`vera`) первую
-`auto_pickup`-задачу без ref `dispatched:` и без открытого вопроса (фильтр по refs
+skip_ref_prefix=DISPATCHED_PREFIX, created_by=AGENT)` берёт от имени `AGENT` (`vera`)
+первую `auto_pickup`-задачу голосовой помощи, созданную самим `vera`, без ref `dispatched:` и без открытого вопроса (фильтр по refs
 — в SQL, поэтому 50+ уже обработанных задач не прячут новые) → `room_post`
 получателю (`recipient_of`: ref `result_recipient: X`, иначе `dot`) с
 `message_id=dispatch-<task_id>`, `task_id`, `origin` и очищенным заголовком
 (`dispatch_body`).
+Карточки других агентов (`claude`, `dot`, Дуэт) этот цикл не берёт: их выдаёт доставка Офиса назначенному ответственному. До 22.12 он арендовал и их, писал `dot` вместо ответственного и через час переводил карточку в `blocked`.
 Перед проектом `Vera` диспетчер проверяет узкий маршрут `Veranda`: только
 `created_by=veranda_bot` с точным ref `owner_dispatch: dot`; источник этого
 маркера описан в `office-intake.md`.
