@@ -18,6 +18,7 @@ from vera_shared.office.acl import OfficePrincipal
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.task_intake import submit
+from vera_shared.room.jira_only import is_jira_only
 from vera_shared.room.messages import post_message
 from vera_shared.timeutil import utc_naive_now
 
@@ -271,9 +272,9 @@ async def enqueue(ident: int, role: str = "ops", same: str | None = None, *, aut
             if await gate.prepare(row, automatic=automatic):
                 raise HTTPException(409, "Сначала уточните проект входящего")
             facts = await gate.stamped(row, {})
-        if facts.get("project") in ("itstep", "sinos"):
-            raise HTTPException(409, "Рабочее обращение без задачи Офиса")
         project = facts.get("project") or known_inbox_project(row) or row["project"]
+        if is_jira_only(project=project):
+            raise HTTPException(409, "Рабочее обращение без задачи Офиса")
         project = selection.PROJECTS.get(project, project)
         async with st.atomic(), st._use() as db:
             if not await gate.current(db, row, facts):
