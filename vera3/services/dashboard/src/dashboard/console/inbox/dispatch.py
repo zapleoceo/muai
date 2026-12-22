@@ -46,6 +46,10 @@ SKIP = {"work": "Рабочий контекст IT STEP · Jira", "memory": "И
 ACTIONS = ("new_task", "fact_to_card", "ask_owner", "to_finance", *SKIP)
 DEFAULT_RULES = "Рабочие сообщения по SinOS и IT STEP: разбирать и показывать во Входящих, задачи в Офисе не создавать."
 PROMPT = TEMPLATES["legacy-dispatcher"]
+OWN = (" Для new_task добавь needs_executor (bool) и result. needs_executor=true, если нужен разработчик или исполнитель"
+       " с доступом к коду, серверу, внешним источникам либо напоминание владельцу к сроку. Если хватает ответа, справки"
+       " или вывода по переписке, поставь false и дай готовый результат в result до 600 символов. Для reply это черновик"
+       " ответа, отправит его владелец. Называй сделанным только то, что есть в result.")
 
 
 async def owner_rules() -> str:
@@ -125,6 +129,7 @@ async def _decide_project(rows: list[Row], prompt: str, job: int | str | None,
                " известен. Перескажи факты без контактов, ссылок, секретов и служебных номеров."
                " Вопрос должен быть понятен без перехода по ссылке и требовать конкретного выбора."
                " При сомнениях, выборе проекта, карточки или исполнителя этот признак запрещён.")
+    prompt += OWN
     if routing is not None:
         payload["routing"] = routing
         prompt += " Добавь importance (целое 0..100), save (bool). Приоритет — внутренние факты и сроки."
@@ -159,6 +164,7 @@ async def _decide_project(rows: list[Row], prompt: str, job: int | str | None,
         allowed = {c["card"] for c in own.get("candidates", ())}
         earlier = [i["id"] for i in payload["inputs"][:payload["inputs"].index(own)] if i["dialog"] == own["dialog"]]
         _target(item, allowed, {k: v for k, v in links.items() if v in allowed}, earlier)
+        _finish_own(item)
         if item.get("executor") not in ("dot", "pm_astra_cloud"):
             item["executor"] = "acer"
     return out
@@ -183,6 +189,15 @@ def _target(item: Row, allowed: set[str], links: dict[int, str], earlier: list[i
         item["route"] = "ops"
     item["route"] = {"fact_to_card": "linked", "ask_owner": "ask"}.get(action, item.get("route") if action == "new_task"
                                                                        else action)
+
+
+def _finish_own(item: Row) -> None:
+    """Задача Офиса нужна для работы исполнителя. Готовый результат диспетчера остаётся во Входящих."""
+    item.pop("outcome", None)
+    if item["route"] not in ROLES or item["route"] == "tech" or item.get("needs_executor") is not False:
+        return
+    if done := context.outcome(item.get("result")):
+        item.update(action="memory", route="memory", reason=done, outcome=done)
 
 
 def _why(item: Row) -> str:

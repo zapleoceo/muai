@@ -73,10 +73,11 @@ async def _send(room: str, key: str, now: datetime) -> bool:
             return False
         if await recover(db, row, label, now):
             return True
-        target, _ = await coordinator.choose(db, now, DISPATCHER)
+        pick = await coordinator.choose(db, now, DISPATCHER)
+        target = pick.name
         due = now + _CONTROL
         if not (row.responsible or "").strip():
-            row.responsible = target
+            row.responsible = pick.owner
         if pm_models.private_project(row.project):
             # The coordinators share the developer account. The card keeps one visible reason instead.
             await record_event(db, room=room, task_id=key, kind="watchdog_action", agent="watchdog",
@@ -97,10 +98,10 @@ async def _send(room: str, key: str, now: datetime) -> bool:
                            fencing_token=row.fencing_token, source_kind=SERVICE, text=body,
                            data={"action": "blocked_dispatch", "dispatcher": target,
                                  "due": due.isoformat(), "responsible": row.responsible})
-        # dot is the Room agent. Its watcher uses status=blocked to deliver to the coordinator.
+        # The recipient is a Room agent. Its watcher uses status=blocked to deliver to the coordinator.
         digest = sha256(f"{key}|{row.fencing_token}|{episode[0]}".encode()).hexdigest()[:32]
         await add_message(db, room=room, task_id=key, message_id=f"watchdog-block-{digest}",
-                          from_agent="watchdog", to_agent=coordinator.RECIPIENT, body=body, status="blocked")
+                          from_agent="watchdog", to_agent=pick.recipient, body=body, status="blocked")
         return True
 
 

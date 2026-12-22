@@ -104,7 +104,8 @@ async def test_d1_pass_uses_the_leased_job_and_reports_actual_result(
         assert picked is ticket
         assert target_s == 30
         verdict = await agent({"id": 501, "project": "personal"}, 6)
-        assert verdict["route"] == "reply"
+        assert verdict["route"] == "memory" and verdict["outcome"] == "Просит счёт"
+        assert verdict["_dispatcher"]["reaction"] == "reply_needed"
         assert verdict["_dispatcher"]["attempts"][-1]["model"] == "m2"
         return rapid.DispatcherReceipt(7, "ready", "test-card")
 
@@ -357,3 +358,35 @@ async def test_owner_reread_after_archive_window_uses_current_project_rules(sqli
     assert "Что уточнить?" in str(queue.calls[0][0])
     ordinary = await decide(old, ports(queue, Clock(T0)), live=True, project="personal", idem_prefix="normal")
     assert ordinary.decided_by == "rule:archive" and len(queue.calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("over,route,reaction,outcome", [
+    # The dispatcher finished the input itself and says what came out of it.
+    ({"needs_executor": False, "result": "Встреча уже перенесена на среду"}, "memory", "no_action",
+     "Встреча уже перенесена на среду"),
+    # Without a result nothing is finished, so the work is not lost.
+    ({"needs_executor": False, "result": " "}, "research", "assign", ""),
+    ({"needs_executor": "false", "result": "Готово"}, "research", "assign", ""),
+    ({"needs_executor": True, "result": "Готово"}, "research", "assign", ""),
+    ({"result": "Готово"}, "research", "assign", ""),
+    # A product change always belongs to a developer.
+    ({"needs_executor": False, "result": "Готово", "task": {"title": "Исправить", "type": "tech"}}, "tech", "assign", ""),
+    ({"reaction": "reply_needed", "result": "Черновик: да, подходит"}, "memory", "reply_needed", "Черновик: да, подходит"),
+    ({"reaction": "no_action", "reason": "Уже оплачено"}, "memory", "no_action", "Уже оплачено"),
+    ({"reaction": "security_alert", "result": "Готово"}, "ops", "security_alert", ""),
+])
+async def test_only_work_for_an_executor_becomes_an_office_task(over, route, reaction, outcome):
+    body = {"reaction": "assign", "task": {"title": "Сравнить", "type": "research"}, "confidence": .9, **over}
+    decision = await decide(item(), ports(FakeQueue(ok_result(json.dumps(body))), Clock(T0)), idem_prefix="d1-live")
+    routed = live._route(decision)
+    assert (routed["route"], routed["_dispatcher"]["reaction"], routed["outcome"]) == (route, reaction, outcome)
+    assert not routed["review"]
+
+
+@pytest.mark.asyncio
+async def test_prompt_asks_for_a_result_instead_of_a_handover():
+    queue = FakeQueue(ok_result())
+    await decide(item(), ports(queue, Clock(T0)), idem_prefix="d1-live")
+    system = queue.calls[0][0][0]["content"]
+    assert "needs_executor" in system and "result" in system

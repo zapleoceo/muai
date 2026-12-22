@@ -151,7 +151,7 @@ async def _reaction(row: Row, budget: float, agent: DecisionAgent | None = None)
     return {
         key: item[key]
         for key in ("route", "linked", "importance", "save", "executor", "question", "brief",
-                    "review", "project", "policy", "evidence", "owner_decision", "owner_context", "confidence")
+                    "review", "project", "policy", "evidence", "owner_decision", "owner_context", "confidence", "outcome")
         if key in item
     }
 
@@ -338,6 +338,8 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             reason = "Проверка в Офисе" if task else "Проверить связь с карточкой"
         elif route in dispatch.SKIP:
             decision, reason = route, dispatch.SKIP[route]
+            if result.get("outcome"):
+                reason = "Агент: " + result["outcome"]
             if result.get("reaction") == "owner_memory":
                 if project := await policy.record_answer(db, ident, None, row["owner_answer"], ""):
                     result["project"] = project
