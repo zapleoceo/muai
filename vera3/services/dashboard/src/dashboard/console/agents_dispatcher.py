@@ -25,6 +25,7 @@ from dashboard.console.agents_contracts import (
 )
 from dashboard.console.inbox.marks import decision_samples
 from dashboard.console.inbox.served_model import confirmed_model
+from dashboard.console.inbox.triage_mode import unified
 from dashboard.console.ports import NotAvailable
 from dashboard.console.sla import percentile
 from dashboard.console.studio_team import state as studio
@@ -95,8 +96,9 @@ async def dispatcher_runtime(s: AsyncSession, now: datetime) -> dict[str, Any]:
     legacy_row = await s.get(ConsoleStudioItemRow, ("inbox", "config"))
     legacy = legacy_row.body if legacy_row and isinstance(legacy_row.body, dict) else {}
     legacy_at = _at(legacy.get("checked"))
-    legacy_enabled = (legacy.get("enabled") is True
-                      and os.getenv("INBOX_LEGACY_TICK", "on").strip().lower() not in ("off", "0", "false", "no"))
+    # The pulse comes from the watch of the single path or from the old batch, whichever INBOX_TRIAGE runs.
+    legacy_enabled = (legacy.get("enabled") is True and (unified() or os.getenv(
+        "INBOX_LEGACY_TICK", "on").strip().lower() not in ("off", "0", "false", "no")))
     legacy_alive = (legacy_enabled and legacy_at is not None and not legacy.get("error")
                     and 0 <= (now - legacy_at).total_seconds() <= LEGACY_PULSE_SECONDS)
     active = state.get("active") is True

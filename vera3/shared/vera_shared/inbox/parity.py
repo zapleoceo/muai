@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Kv
@@ -57,3 +57,29 @@ async def parity() -> dict[str, dict[str, int]]:
     for kind in KINDS:
         out[kind]["extra"] = len(copies[kind].keys() - seen[kind])
     return out
+
+
+# One statement, one snapshot: a decision written meanwhile cannot look like a mismatch.
+_MISMATCHES = text("""
+    WITH kv AS (
+        SELECT kind, id, CASE WHEN kind = 'inbox_job' THEN body::jsonb - 'due' ELSE body::jsonb END AS body
+        FROM console_studio_items WHERE kind IN ('inbox_receipt', 'inbox_job')
+    ), items AS (
+        SELECT 'inbox_receipt' AS kind, source_ref AS id, kv_receipt::jsonb AS body
+        FROM inbox_items WHERE jsonb_typeof(kv_receipt::jsonb) = 'object'
+        UNION ALL
+        SELECT 'inbox_job', source_ref, kv_job::jsonb
+        FROM inbox_items WHERE jsonb_typeof(kv_job::jsonb) = 'object'
+    )
+    SELECT kind, id, count(*) OVER () AS total
+    FROM kv FULL JOIN items USING (kind, id)
+    WHERE kv.body IS DISTINCT FROM items.body
+    ORDER BY id DESC, kind LIMIT :limit
+""")
+
+
+async def mismatches(limit: int = 5) -> tuple[int, list[str]]:
+    """How many documents differ from inbox_items in either direction, and a few of their keys. Postgres only."""
+    async with get_session() as s:
+        rows = (await s.execute(_MISMATCHES, {"limit": limit})).all()
+    return (rows[0].total if rows else 0), [f"{row.kind}:{row.id}" for row in rows]
