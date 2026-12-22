@@ -74,14 +74,17 @@ async def _claim(now: datetime) -> tuple[str, str] | None:
         if not _may_send(item.body, now):
             return None
         told = item.body["cards"]
-        fresh = [card for card in await waiting_cards(db, room, now) if told.get(card.task_id) != card.fence]
+        fresh, after = await waiting_cards(db, room, now, told=told, after=item.body.get("after", ""))
         if not fresh:
+            if after != item.body.get("after", ""):
+                item.body = {**item.body, "after": after}
             return None
         unfinished = set(await db.scalars(select(Task.task_id).where(
             Task.room == room, Task.task_id.in_(list(told)), Task.status.not_in(("done", "cancelled")))))
         told = {key: fence for key, fence in told.items() if key in unfinished}
-        item.body = {"state": "sending", "at": now.isoformat(), "attempts": item.body.get("attempts", 0) + 1,
-                     "before": told, "cards": told | {card.task_id: card.fence for card in fresh}}
+        item.body = {"state": "sending", "at": now.isoformat(), "after": after,
+                     "attempts": item.body.get("attempts", 0) + 1, "before": told,
+                     "cards": told | {card.task_id: card.fence for card in fresh}}
         return _message(fresh, room, now)
 
 

@@ -108,9 +108,14 @@ def waiting(project: str | None = None) -> str:
     return "Нужен свободный зарегистрированный исполнитель. Подбор повторится автоматически."
 
 
+# The names under "Личные дела" and "Семья" in the project catalog of the console. A test keeps them equal.
+# They have no canonical key. The pool takes unknown projects, so they must be known here.
+_PRIVATE = frozenset({"personal", "личные дела", "личное", "личные проекты", "личные интеграции", "устройства",
+                      "personal-travel", "dot-pc", "family", "семья"})
+
+
 def private_project(project: str | None) -> bool:
-    # The Russian names have no canonical key. The pool takes unknown projects, so they must be known here.
-    return (project or "").strip().casefold() in {"personal", "family", "личное", "семья"}
+    return (project or "").strip().casefold() in _PRIVATE
 
 
 def private_recipient(principal: str, session: str | None) -> bool:

@@ -1,17 +1,19 @@
 """Open Office cards that nobody has taken for too long, with the reason known to the delivery worker."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, exists, func, not_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskEventRow as Event
+from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import device_route, pm_models
-from vera_shared.room.claim_gate import check_new_lease
+from vera_shared.room.claim_gate import broker_run_refusal, check_new_lease
 from vera_shared.room.owner_block import snooze_until
 from vera_shared.room.review_guard import under_review
 from vera_shared.room.stall_scope import excluded_projects, off_board
@@ -24,6 +26,7 @@ from vera_shared.voice_help.attest_state import attestation_for
 # Office gets the time to solve it alone before it disturbs the owner.
 URGENT_AFTER, NORMAL_AFTER = timedelta(hours=1), timedelta(hours=4)
 _URGENT = 1
+PER_PASS = 50  # each card takes several queries
 # After these the card is free again. Updates of the row do not count: every pickup request makes one.
 _FREED = ("claimed", "handoff_accept", "offer_accepted", "released", "lease_expired", "unblocked", "resumed",
           "answered", "ack_answer", "question_closed", "recovered", "start_approved", "wait_resolved")
@@ -52,14 +55,30 @@ async def _available_since(db: AsyncSession, task: Task) -> datetime:
 
 async def _free(db: AsyncSession, task: Task, now: datetime) -> bool:
     """Nothing but the lack of an executor holds this card."""
-    if (task.waiting_decision_owner or task.pending_handoff_to or _unconfirmed_voice(task.refs)
-            or await attestation_for(db, task.room, task.task_id)
+    if (_unconfirmed_voice(task.refs) or await attestation_for(db, task.room, task.task_id)
             or await under_review(db, task) or not await _deps_done(db, task)):
         return False
-    return await check_new_lease(db, task, now, agent="vera", via="next") is None
+    refusal = await check_new_lease(db, task, now, agent="vera", via="next")
+    if refusal and refusal.code == "answer_unacked":  # the owner has answered, only an executor is missing
+        refusal = await broker_run_refusal(db, task)
+    return refusal is None
 
 
-async def _reason(db: AsyncSession, task: Task) -> str | None:
+def _title(task: Task) -> str:
+    """Titles of incoming messages and voice requests retell somebody's words, so they stay in Office."""
+    kinds = {ref.get("kind") for ref in task.refs or () if isinstance(ref, dict)}
+    if task.task_id.startswith("help-") or kinds & {"voice_event", "voice_command"}:
+        name = "Голосовая просьба"
+    elif task.task_id.startswith("vera-inbox-") or "event" in kinds:
+        name = "Входящее"
+    else:
+        return task.title or "Без названия"
+    return f"{name}, проект {task.project}" if task.project else name
+
+
+async def _reason(db: AsyncSession, task: Task, answered: bool) -> str | None:
+    if answered:
+        return "вы ответили на вопрос, но продолжить некому"
     if task.waiting_reason == ASSIGNED and task.responsible:
         return f"назначен {task.responsible}, но задачу не берёт"
     if machine := await device_route.requested_machine(db, task):
@@ -78,21 +97,37 @@ async def _reason(db: AsyncSession, task: Task) -> str | None:
     return None
 
 
-async def waiting_cards(db: AsyncSession, room: str, now: datetime) -> list[WaitingCard]:
-    """Urgent cards first, then the longest wait. Work that is run in Jira is left out, as on the stall board."""
-    rows = await db.scalars(select(Task).where(
-        Task.room == room, Task.status == "open", Task.recovery_hold.is_(False), _no_live_lease(now),
-        or_(Task.auto_pickup.is_(True), Task.waiting_reason == ASSIGNED),
+def _question(status: str):
+    return exists().where(Question.room == Task.room, Question.task_id == Task.task_id, Question.status == status)
+
+
+async def waiting_cards(db: AsyncSession, room: str, now: datetime, *, told: Mapping[str, int] | None = None,
+                        after: str = "") -> tuple[list[WaitingCard], str]:
+    """Urgent cards first, then the longest wait. Work that is run in Jira is left out, as on the stall board.
+
+    told holds the fences of announced cards. One pass checks PER_PASS cards with an id above after and
+    returns the id to go on from, or an empty string once the list is over."""
+    answered, told = _question("answered"), told or {}
+    rows = await db.execute(select(Task.task_id, Task.fencing_token, answered).where(
+        Task.room == room, Task.task_id > after, Task.recovery_hold.is_(False), _no_live_lease(now),
+        # An answered question keeps its card blocked until an executor confirms the answer.
+        or_(Task.status == "open", and_(Task.status == "blocked", answered)), not_(_question("open")),
+        or_(Task.auto_pickup.is_(True), Task.waiting_reason == ASSIGNED, answered),
+        Task.waiting_decision_owner.is_(None), Task.pending_handoff_to.is_(None),
         or_(Task.waiting_until.is_(None), Task.waiting_until <= now),
-        Task.created_at <= now - URGENT_AFTER).order_by(Task.created_at, Task.task_id))
+        or_(Task.created_at <= now - NORMAL_AFTER,
+            and_(Task.priority <= _URGENT, Task.created_at <= now - URGENT_AFTER))).order_by(Task.task_id))
+    fresh = [(key, replied) for key, fence, replied in rows if told.get(key) != fence]
     projects, found = excluded_projects(), []
-    for task in rows.all():
-        if off_board(task.task_id, task.project, task.refs, projects) or not await _free(db, task, now):
+    for key, replied in fresh[:PER_PASS]:
+        task = await db.get(Task, (room, key))
+        if off_board(key, task.project, task.refs, projects) or not await _free(db, task, now):
             continue
         since = await _available_since(db, task)
         if now - since < (URGENT_AFTER if task.priority <= _URGENT else NORMAL_AFTER):
             continue
         found.append((task.priority > _URGENT, since, WaitingCard(
-            task.task_id, task.fencing_token, task.title or "Без названия", pm_models.private_project(task.project),
-            since, await _reason(db, task))))
-    return [card for *_, card in sorted(found, key=lambda entry: entry[:2])]
+            key, task.fencing_token, _title(task), pm_models.private_project(task.project),
+            since, await _reason(db, task, replied))))
+    cards = [card for *_, card in sorted(found, key=lambda entry: entry[:2])]
+    return cards, fresh[PER_PASS - 1][0] if len(fresh) > PER_PASS else ""

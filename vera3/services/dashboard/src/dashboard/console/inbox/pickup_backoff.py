@@ -12,7 +12,7 @@ from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
-from vera_shared.office import pm_models
+from vera_shared.office import pm_models, pm_presence
 from vera_shared.room.messages import add_message
 from vera_shared.timeutil import utc_naive_now
 
@@ -32,6 +32,7 @@ class _Backoff:
     misses: Row
     blocked: dict[str, datetime]
     exhausted: list[str]
+    avoid: frozenset[str] = frozenset()  # accounts of DOT to pass over, because another one listens and was not asked
 
 
 async def _bindings(db: AsyncSession, labels: Collection[str]) -> dict[str, list[Instance]]:
@@ -92,24 +93,38 @@ def forget(details: Row, label: str, since: datetime) -> Row:
 
 
 async def _next(db: AsyncSession, room: str, label: str, insts: list[Instance], record: Row | None,
-                binding: list | None, at: datetime, manual: bool) -> Row:
-    fresh = {"count": 1, "at": jobs.stamp(at), "binding": binding}
+                binding: list | None, at: datetime, manual: bool, account: str | None) -> Row:
+    fresh = {"count": 1, "at": jobs.stamp(at), "binding": binding, "accounts": [account] if account else []}
     if not record or record["binding"] != binding:
         return fresh
     if (record["count"] >= LIMIT and not manual
             and await _claimed_since(db, room, label, insts, datetime.fromisoformat(record["at"]))):
         return fresh
     # A missed slow retry continues the same exclusion, so its alert is not repeated.
-    return {**record, **fresh, "count": min(record["count"] + 1, LIMIT)}
+    accounts = sorted({*record.get("accounts", ()), *fresh["accounts"]})
+    return {**record, **fresh, "accounts": accounts, "count": min(record["count"] + 1, LIMIT)}
+
+
+def _asked(label: str, record: Row, insts: list[Instance], room: str, now: datetime,
+           dots: Collection[str] | None) -> frozenset[str]:
+    """Accounts of DOT that missed the card while its session under another account listens and was not asked."""
+    asked = frozenset(record.get("accounts", ()))
+    listening = {inst.principal for inst in insts if (dots is None or inst.principal in dots)
+                 and pm_presence.listening_at(inst.client_info or {}, inst.epoch, room, now)}
+    return asked if label == "DOT" and asked and listening - asked else frozenset()
 
 
 async def assess(db: AsyncSession, task: Task, details: Row, missed: Mapping[str, datetime],
-                 now: datetime, *, manual: bool = False) -> _Backoff:
+                 now: datetime, *, manual: bool = False,
+                 dots: Collection[str] | None = None) -> _Backoff:
     """Count each missed deadline once. Return the sessions that must not be asked yet.
 
     A third miss excludes the session until it registers again or claims any task. Until then it is
     asked once per RETRY, because it may be the only suitable one. An owner's manual choice has no
-    alternative recipient, so it is only slowed down."""
+    alternative recipient, so it is only slowed down.
+
+    DOT keeps one count, but a pause does not hold back its other account that was not asked yet.
+    dots names the accounts of DOT that fit the card, None means any."""
     previous = details.get(MISSES) or {}
     labels = sorted({*previous, *missed})
     if not labels:
@@ -119,25 +134,30 @@ async def assess(db: AsyncSession, task: Task, details: Row, missed: Mapping[str
     blocked: dict[str, datetime] = {}
     excluded = []
     cooling = False
+    avoid: frozenset[str] = frozenset()
     for label in labels:
         record, insts = previous.get(label), bound.get(label, [])
         binding = _binding(insts) if insts else record and record["binding"]
         at = missed.get(label)
         if at and (not record or jobs.stamp(at) > record["at"]):
-            record = await _next(db, task.room, label, insts, record, binding, at, manual)
+            account = details.get("recipient") if label == details.get("target") else None
+            record = await _next(db, task.room, label, insts, record, binding, at, manual, account)
         misses[label] = record
         since = datetime.fromisoformat(record["at"])
         renewed = record["binding"] != binding
         out = (record["count"] >= LIMIT and not renewed and not manual
                and not await _claimed_since(db, task.room, label, insts, since))
         pause = RETRY if out else PAUSES[0] if renewed else PAUSES[min(record["count"], LIMIT) - 1]
+        if now < since + pause and (asked := _asked(label, record, insts, task.room, now, dots)):
+            avoid = asked
+            continue
         if out:
             excluded.append(label)
         elif now < since + pause:
             cooling = True
         if now < since + pause:
             blocked[label] = since
-    return _Backoff(misses, blocked, [] if cooling else excluded)
+    return _Backoff(misses, blocked, [] if cooling else excluded, avoid)
 
 
 def unavailable(backoff: _Backoff, busy: Collection[str]) -> list[str]:
