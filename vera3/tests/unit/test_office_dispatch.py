@@ -9,6 +9,7 @@ import pytest
 from bot_telegram import dispatcher, help_worker, voice_worker
 from bot_telegram.dispatcher import dispatch_one
 from gateway.voice_command import accept_voice_command
+from legacy_cards import legacy_jira_cards
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office import intake
@@ -362,7 +363,8 @@ async def test_held_task_with_open_question_is_skipped():
 
 @uses_db
 async def test_other_project_and_held_lease_are_skipped():
-    await _open("T1", project="itstep")
+    with legacy_jira_cards():
+        await _open("T1", project="itstep")
     await _open("T2")
     held = await tasks.claim(room=ROOM, task_id="T2", agent="codex", lease_seconds=600)
     assert held["status"] == "in_progress"

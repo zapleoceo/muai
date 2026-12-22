@@ -10,7 +10,7 @@ from vera_shared.office.intake_common import office_room
 from dashboard.console import routes, studio_tasks
 from dashboard.console.areas import Area
 from dashboard.console.department import documents
-from dashboard.console.queue_view import queue_view
+from dashboard.console.queue_view import canonical_project, queue_view
 from dashboard.console.studio_team import state as st
 from dashboard.console.studio_team.plans import Form
 
@@ -23,6 +23,14 @@ class Queue(Form):
     tab: Literal["active", "me", "work", "done"] = "active"
     area: Area | None = None
     project: str | None = None
+
+    @field_validator("project")
+    @classmethod
+    def check_project(cls, value: str | None) -> str | None:
+        # An invalid name is a refusal, not an empty queue (vera, Vera and muai are one project).
+        if value is not None and canonical_project(value) is None:
+            raise ValueError("Недопустимое имя проекта")
+        return value
 
 
 class Task(Form):

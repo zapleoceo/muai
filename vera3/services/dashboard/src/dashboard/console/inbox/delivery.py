@@ -51,6 +51,7 @@ from dashboard.pm_recovery import recover as recover_wait
 
 ACK = timedelta(seconds=120)
 CHECK = timedelta(seconds=3)
+HOLD_CHECK = timedelta(seconds=15)
 PRINCIPALS = dict(common_pool.DIRECTORY)
 
 
@@ -58,7 +59,8 @@ async def issue(db: AsyncSession, task: Task, attempt: int, *, reserve: bool = F
     """Return the account that the request went to. The ticket must name the same one."""
     target = task.responsible
     if reserve:
-        target, _ = await coordinator.choose(db, utc_naive_now(), DISPATCHER)
+        pick = await coordinator.choose(db, utc_naive_now(), DISPATCHER)
+        target, recipient = pick.name, recipient or pick.recipient
     if not target or not recipient and target not in PRINCIPALS:
         raise ValueError("unknown delivery route")
     recipient = recipient or await selection._account(db, task.room, target, utc_naive_now())
@@ -168,7 +170,7 @@ async def _record_sent(db: AsyncSession, item: Item, task: Task, now: datetime, 
         data={"responsible": task.responsible, "next_checkpoint_at": task.next_checkpoint_at.isoformat(),
               **({"pool": pool} if pool else {})},
     )
-    dropped = {"escalated_at", "reason", "pool", "verify_access", pickup_backoff.EXHAUSTED}
+    dropped = {"escalated_at", "reason", "pool", "verify_access", pickup_backoff.EXHAUSTED, pickup_backoff.WAIT}
     item.body = {key: value for key, value in item.body.items() if key not in dropped} | ({"pool": pool} if pool else {})
     jobs.finish(
         item, "sent", target=task.responsible, due=now + CHECK,
@@ -205,9 +207,29 @@ async def _withdrawn(db: AsyncSession, task: Task, ticket: Row) -> bool:
     return bool(ticket.get("pool")) and not await shared(db, task)
 
 
+async def _hold(db: AsyncSession, item: Item, task: Task, now: datetime, details: Row) -> bool:
+    """Nobody else can take the card, so an unread request waits for the next visit of its session.
+
+    The deadline stays in the past. Another session may take the card through room_task_next, and
+    every pass looks for another executor again."""
+    if (details["state"] != "sent" or details.get("target") != task.responsible
+            or await _withdrawn(db, task, details)):
+        return False
+    until = (pickup_backoff.closes_at(details) if details.get(pickup_backoff.WAIT)
+             else await pickup_backoff.unread_until(db, task.room, details, now))
+    if not until or now >= until:
+        return False
+    if not task.next_checkpoint_at or task.next_checkpoint_at <= now:
+        task.next_checkpoint_at = until
+    # The search for another executor must not leave a pause for the request that is still open.
+    item.body = details
+    jobs.finish(item, "sent", due=min(until, now + HOLD_CHECK), wait_until=jobs.stamp(until))
+    return True
+
+
 async def _deliver_pm(db, item, task, now, policy):
     """Recheck presence under the task lock before every new delivery."""
-    details = item.body
+    details = before = item.body
     if policy.get("manual") and (chosen := await pickup_backoff.assigned_at(db, task)):
         details = pickup_backoff.forget(details, task.responsible, chosen)
     renewed = "deadline" in item.body and "deadline" not in details
@@ -220,6 +242,7 @@ async def _deliver_pm(db, item, task, now, policy):
     routes = await find()
     target = task.responsible
     deadline = datetime.fromisoformat(details["deadline"]) if details.get("deadline") else None
+    closes = pickup_backoff.closes_at(details)
     missed = {
         label: datetime.fromisoformat(at)
         for label, at in details.get("unanswered_at", {}).items()
@@ -230,11 +253,12 @@ async def _deliver_pm(db, item, task, now, policy):
     unchanged = (current and not renewed and policy.get("responsible") == target
                  and current.principal == policy.get("executor_principal"))
     automatic = task.auto_pickup and not policy.get("manual")
-    if (deadline and now >= deadline and target and target not in DISPATCHERS
+    if (deadline and closes and now >= deadline and target and target not in DISPATCHERS
             and (unchanged and details["state"] != "waiting_model"
                  or automatic and target == details.get("target"))):
-        missed[target] = deadline
-        await pool_limits.missed(db, task, details, deadline)
+        missed[target] = min(now, closes)
+        if not await pickup_backoff.unread_until(db, task.room, details, now):
+            await pool_limits.missed(db, task, details, missed[target])
     # A live session can miss one delivery while it is busy. Let new activity
     # after the missed deadline re-enable it once its growing cooldown has elapsed.
     backoff = await pickup_backoff.assess(db, task, details, missed, now, manual=not automatic)
@@ -273,6 +297,9 @@ async def _deliver_pm(db, item, task, now, policy):
             # A brief loss of presence must not discard the outstanding pickup request.
             jobs.finish(item, "sent", due=min(deadline, now + CHECK))
             return False
+        if (deadline and now >= deadline and recipient and recipient == policy.get("executor_principal")
+                and await _hold(db, item, task, now, before)):
+            return False
         reason = (pm_models.waiting(task.project) if not policy.get("manual")
                   else "Назначенный владельцем исполнитель пока недоступен.")
         if exhausted:
@@ -282,7 +309,7 @@ async def _deliver_pm(db, item, task, now, policy):
         if automatic:
             if target != SERVER_DISPATCHER:
                 task.responsible, task.updated_at = SERVER_DISPATCHER, now
-                if deadline and task.next_checkpoint_at == deadline:
+                if deadline and task.next_checkpoint_at in (deadline, closes):
                     task.next_checkpoint_at = None
                 pm = await db.get(Item, ("office_pm", task.task_id))
                 pm.body = {**pm.body, "responsible": SERVER_DISPATCHER,
@@ -293,7 +320,8 @@ async def _deliver_pm(db, item, task, now, policy):
                     agent="office_dashboard", source_kind="service", text=reason,
                     data={"responsible": SERVER_DISPATCHER, "delivery": "waiting_model"},
                 )
-            pending = {k: v for k, v in details.items() if k not in {"deadline", "sent_at", "recipient", "pool"}}
+            pending = {k: v for k, v in details.items()
+                       if k not in {"deadline", "sent_at", "recipient", "pool", pickup_backoff.WAIT}}
             item.body = await pickup_backoff.settle(
                 db, task, {**pending, "target": SERVER_DISPATCHER}, exhausted)
         jobs.finish(item, "waiting_model", reason=reason, **retry_context,
@@ -328,6 +356,8 @@ async def _reroute(db, item, task, now, policy) -> bool | None:
         require_profile=True, skip_task=task.task_id,
         exclude=[task.responsible] if expired and valid and not details.get("profile_lost") else [])
     if not principal or target not in known:
+        if valid and expired and await _hold(db, item, task, now, details):
+            return False
         if not valid:
             await offers_repo.withdraw_open(db, task.room, task.task_id, now, "reassigned")
         jobs.finish(item, "waiting_model", reason=pm_models.waiting(), profile_lost=not valid, due=now + timedelta(seconds=15))
@@ -351,14 +381,16 @@ async def _retry_automatic(db, item, task, now, *, server_routing=False) -> bool
         return False
     details = item.body
     deadline = datetime.fromisoformat(details["deadline"]) if details.get("deadline") else None
+    closes = pickup_backoff.closes_at(details)
     missed = {name: datetime.fromisoformat(at) for name, at in details.get("unanswered_at", {}).items()}
     for name in details.get("unanswered", ()):
         if name not in DISPATCHERS:
             missed.setdefault(name, deadline or datetime.fromisoformat(details["at"]))
-    if (deadline and deadline <= now and task.responsible == details.get("target")
+    if (deadline and closes and deadline <= now and task.responsible == details.get("target")
             and task.responsible and task.responsible not in DISPATCHERS):
-        missed[task.responsible] = deadline
-        await pool_limits.missed(db, task, details, deadline)
+        missed[task.responsible] = min(now, closes)
+        if not await pickup_backoff.unread_until(db, task.room, details, now):
+            await pool_limits.missed(db, task, details, missed[task.responsible])
 
     goal = " ".join(part for part in (task.title, task.next_action) if part)
     profile = selection.inbox_profile(task)
@@ -443,7 +475,8 @@ async def _wait_with_server(db: AsyncSession, item: Item, task: Task, now: datet
             agent="office_dashboard", source_kind="service", text=reason,
             data={"responsible": SERVER_DISPATCHER, "delivery": "server_dispatcher"},
         )
-    pending = {k: v for k, v in item.body.items() if k not in {"deadline", "sent_at", "recipient", "pool"}}
+    pending = {k: v for k, v in item.body.items()
+               if k not in {"deadline", "sent_at", "recipient", "pool", pickup_backoff.WAIT}}
     item.body = await pickup_backoff.settle(db, task, pending, exhausted)
     jobs.finish(item, "waiting_executor", target=SERVER_DISPATCHER, reason=reason,
                 due=now + timedelta(seconds=30))
@@ -526,7 +559,7 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime, *,
         if not task.auto_pickup:
             jobs.finish(item, "manual")
             return False
-        task.responsible, _ = await coordinator.choose(db, now, selection.PM)
+        task.responsible = (await coordinator.choose(db, now, selection.PM)).owner
     if details.get("escalated_at"):
         if not policy and await _retry_automatic(db, item, task, now, server_routing=server_routing):
             return False
@@ -562,7 +595,8 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime, *,
     deadline = datetime.fromisoformat(details["deadline"])
     if now < deadline:
         jobs.finish(item, details["state"], due=min(deadline, now + CHECK))
-    elif not policy and await _retry_automatic(db, item, task, now, server_routing=server_routing):
+    elif (not policy and await _retry_automatic(db, item, task, now, server_routing=server_routing)
+          or await _hold(db, item, task, now, details)):
         return False
     elif server_routing:
         return await _wait_with_server(db, item, task, now)

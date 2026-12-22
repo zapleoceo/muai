@@ -82,6 +82,7 @@ export const api = {
   revertAgentRules: agent => post("api/inbox/rules/revert", {agent}),
   inboxRecovery: (before, signal) => request("api/inbox/recovery?before=" + enc(before || 0), {signal}),
   retryInbox: id => post("api/inbox/" + enc(id) + "/retry", {}),
+  closeInboxWithoutTask: id => post("api/inbox/" + enc(id) + "/close-without-task", {}),
   inboxRuleProjects: () => request("api/inbox/rules/projects"),
   inboxRules: project => request(project ? "api/inbox/rules?" + new URLSearchParams({project}) : "api/inbox/rules"),
   saveInboxRules: (text, project) => put("api/inbox/rules", project ? {text, project} : {text}),

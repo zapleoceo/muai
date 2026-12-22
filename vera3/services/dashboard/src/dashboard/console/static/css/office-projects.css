@@ -62,7 +62,7 @@
 .pr-buttons,.pr-confirm { display:flex; gap:10px; align-items:center; }
 .pr-buttons { flex-wrap:wrap; }
 .pr-confirm input { flex:none; width:20px; height:20px; }
-.pr-form .pr-remove { color:var(--danger,#ff9393); }
+.pr-form .pr-remove { color:var(--red); }
 .pr-actions .pr-remove { margin-left:auto; }
 .pr-preview { display:grid; gap:14px; justify-items:start; }
 .pr-preview dl { display:grid; grid-template-columns:1fr auto; margin:0; gap:6px 16px; width:100%; }

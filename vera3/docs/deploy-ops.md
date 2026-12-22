@@ -67,6 +67,18 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    non-PR run, DMs the owner via the bot (`TELEGRAM_BOT_TOKEN_VERA`,
    `OWNER_TELEGRAM_ID`) with the names of the failed jobs.
 
+**A job hit its time limit.** Every job has its own `timeout-minutes` in
+`deploy.yml` (`docs` 3, `quality` 10, `test-shard` 25, `test` 10,
+`console-e2e` 20, `deploy` 25), and a job that reaches it ends as `cancelled`,
+not `failure` — this is not a failing test. `deploy` then does not run, so the
+new version does NOT reach production even if the PR is already merged. Open
+the job log and confirm the test step was cut off rather than failed, rerun only
+the unsuccessful jobs with `gh run rerun <run-id> --failed`, and count the
+release as done only when the `deploy` log shows `deployed-sha:` with the right
+commit. If the limit trips again, look for what slowed the job down instead of
+raising the limit right away. Example: on 22.12.2026 the PR #472 rollout was cut
+off at `console-e2e (2)`, and a rerun fixed it.
+
 Shared CI plumbing lives in two scripts so it exists once:
 `vera3/scripts/ci_install.sh lint|monitor|test|report|typecheck|e2e` (the ONLY dependency list — add a new
 service package there) and `vera3/scripts/ci_diff_base.sh` (diff base for
@@ -846,7 +858,8 @@ Server `.env` at `/var/www/vera3/infra/.env` (mode 600):
 1. **Монитор, проверка 12** (`migrations_drift`): `scripts/check_migrations.sh`
    сверяет файлы `infra/migrations/*.sql` с `schema_migrations`. Алерт по
    обычной streak-логике, throttle 720 мин — долг, а не авария минуты, но
-   напоминает дважды в сутки, пока не закрыт.
+   напоминает дважды в сутки, пока не закрыт. Уходит координатору в Офис, а не
+   владельцу (`monitor-notifications.md`).
    Намеренно отложенная миграция (код уже выкачен, накат позже по регламенту)
    помечается в своём файле строкой `-- deferred-until: ГГГГ-ММ-ДД` — до этой даты
    включительно она не тревога (`deferred_until` в `check_migrations.sh`), после —

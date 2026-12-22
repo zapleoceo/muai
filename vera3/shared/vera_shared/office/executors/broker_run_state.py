@@ -16,7 +16,7 @@ from vera_shared.office.executors.broker_progress import (
     publication_line,
 )
 
-#: completed — не done: ветка и PR ждут проверки DOT, слияние — отдельный шаг
+#: completed — не done: ветка и PR ждут проверки получателем запроса на выпуск, слияние — отдельный шаг
 RELEASE_STATUS = {"completed": "blocked", "mismatch": "blocked"}
 #: выход для карточки, чей прогон Офис сверить не может (broker_close.py)
 CLOSE_HINT = "; once checked, the owner closes the run on the card page"

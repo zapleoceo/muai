@@ -9,14 +9,15 @@ from typing import Any
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+from vera_shared.inbox.project_rules import inbox_project_key
 from vera_shared.office.janitor.notes import janitor_notes
+from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.redact_view import redact_tree, redact_view
 from vera_shared.room.attention import (
     BLOCKED,
     CANCELLED,
     DONE,
     LEASE_EXPIRED,
-    NEEDS_OWNER,
     STALE_PROGRESS,
     UNASSIGNED,
     WAITING,
@@ -25,7 +26,7 @@ from vera_shared.room.owner_block import BY_OWNER, pause_state
 from vera_shared.room.task_number import task_number
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console import live_repo, pm_handoff, task_effort
+from dashboard.console import live_repo, pm_handoff, task_effort, task_estimate
 from dashboard.console.areas import Area, AreaRules, area_of, load_rules
 from dashboard.console.contracts import (
     AnswerView,
@@ -39,6 +40,7 @@ from dashboard.console.contracts import (
     TaskCard,
 )
 from dashboard.console.project_filter import display_scope
+from dashboard.console.waits import Waits, asks_owner, board_waits
 from dashboard.tasks_questions_view import Questions
 from dashboard.tasks_service import (
     TABS,
@@ -65,18 +67,19 @@ def _age(since: datetime | None, now: datetime) -> int | None:
     return None if since is None else max(int((now - since).total_seconds()), 0)
 
 
+def canonical_project(name: str | None) -> str | None:
+    """Office project key: muai and vera are one project, as in office.common_pool."""
+    return inbox_project_key(name) or project_key_or_none(name)
+
+
 def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None,
-               janitor: dict[str, Any] | None = None) -> QueueItem:
+               janitor: dict[str, Any] | None = None, waits: Waits | None = None) -> QueueItem:
     row = item.row
     live = row.lease_holder and row.lease_until is not None and row.lease_until > now
     holder = Holder(agent=row.lease_holder, session=row.holder_session,
                     account=row.holder_account, lease_until=row.lease_until) if live else None
     state, label, since = item.attention.state, item.attention.label_ru, item.attention.since
-    # Older clients recorded a decision request as wait(owner). It has a dedicated
-    # wait_resolve action and must not trigger a second Telegram message.
-    legacy = (row.status not in (DONE, CANCELLED) and row.waiting_decision_owner == "owner"
-              and row.waiting_until is not None and bool(row.waiting_reason))
-    asks = (state == NEEDS_OWNER or legacy) and item.voice_delivery is None
+    asks = asks_owner(item)
     if (state == BLOCKED and not asks and not item.attention.owner_paused
             and row.waiting_decision_owner is None and row.waiting_until and row.waiting_until > now):
         state, label, since = WAITING, "ждёт до срока", row.waiting_until
@@ -97,8 +100,11 @@ def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None,
         progress_text=_text(row.last_progress_text),
         progress_age_s=_age(row.last_progress_at, now),
         holder=holder, responsible=_text(row.responsible), next_step=_text(row.next_action),
+        remaining_hours=None if row.status in (DONE, CANCELLED) else row.estimate_hours,
         janitor=JanitorNote(**{**janitor, "reason": redact_view(janitor["reason"])})
-        if janitor else None)
+        if janitor else None,
+        waits_for=waits.waits_for.get((row.room, row.task_id)) if waits else None,
+        held_since=waits.held_since.get((row.room, row.task_id)) if waits else None)
 
 
 async def queue_view(tab: str, now: datetime | None = None,
@@ -111,12 +117,13 @@ async def queue_view(tab: str, now: datetime | None = None,
     async with get_session() as s:
         cursor = await live_repo.last_event_id(s)
 
-    project_filter = project.casefold() if ignore_project_case and project is not None else project
+    # ignore_project_case compares canonical keys: case, spaces and the muai alias of vera.
+    project_filter = canonical_project(project) if ignore_project_case and project is not None else project
 
     def matches(item: TaskItem) -> bool:
         item_project = item.row.project or ""
         if ignore_project_case:
-            item_project = item_project.casefold()
+            item_project = canonical_project(item_project)
         return ((project_filter is None or item_project == project_filter)
                 and (area is None or area_of(item.row, rules) == area))
 
@@ -157,12 +164,13 @@ async def board_view(now: datetime | None = None) -> QueueView:
     rules = load_rules()
     items = tabs["me"] + tabs["work"]
     notes = await janitor_notes([(item.row.room, item.row.task_id) for item in items], now)
+    waits = await board_waits(items, now, rules)
     projects = done_projects(tabs["done"], now, rules)
     return QueueView(
         generated_at=now, tab="active", cursor=cursor,
         counts={"me": len(tabs["me"]), "work": len(tabs["work"]), "done": total},
         done_day=done_day(projects), done_projects=projects, completed_count=total,
-        items=[queue_item(i, now, rules, notes.get((i.row.room, i.row.task_id))) for i in items],
+        items=[queue_item(i, now, rules, notes.get((i.row.room, i.row.task_id)), waits) for i in items],
     )
 
 
@@ -256,12 +264,13 @@ async def task_card(room: str, task_id: str, now: datetime | None = None) -> Tas
         owner_paused = (await pause_state(s, room, task_id))[BY_OWNER]
         number = await task_number(s, room, task_id)
         effort = await task_effort.task_effort(s, room, task_id, now)
+        estimate = await task_estimate.task_estimate(s, row, now)
     notes = await janitor_notes([(room, task_id)], now)
     live = row.lease_holder and row.lease_until and row.lease_until > now
     can_close = not live and row.status not in (DONE, CANCELLED)
     return TaskCard(
         task_number=number, **effort,
-        estimate_hours=row.estimate_hours,
+        estimate_hours=row.estimate_hours, estimate=estimate,
         handoff=None if item.attention.owner_paused or any(q.status in ("open", "answered") for q, _ in questions)
         else pm_handoff.options(row, now),
         question_close_version=row.fencing_token if can_close else None,

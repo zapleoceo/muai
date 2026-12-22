@@ -58,7 +58,7 @@ def widget_page() -> HTMLResponse:
     body = (
         '<!doctype html><html lang="ru"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
-        '<meta name="theme-color" content="#08090c">'
+        '<meta name="theme-color" content="#001a44">'
         '<title>Vera OS — вход</title>'
         '<link rel="icon" href="static/img/mark.svg">'
         '<link rel="stylesheet" href="static/css/desk.css">'

@@ -36,16 +36,15 @@ async def test_problem_cause_and_roles_are_distinct_in_summary_and_details(serve
         _problem("blocked", "ask", signal="question"),
         _problem("blocked", "later", signal="deferred"),
     ])
-    data["counts"].update(stuck=5, open=7, waiting=2)
     page, errors = await browser.open_console(chromium, served, width)
     try:
         await page.route(re.compile(r"/console/api/inbox(\?|$)"), lambda route: route.fulfill(json=data))
         await page.evaluate("location.hash='inbox'")
         view = browser.view(page, "inbox")
+        await view.get_by_role("button", name="Лента", exact=True).click()
         await expect(view.locator('[data-id="ask"] .inbox-stage')).to_have_text("? Нужен ваш ответ")
         await expect(view.locator('[data-id="later"] .inbox-stage')).to_have_text("◷ Отложено вами")
-        await view.locator('[data-filter="stuck"]').click()
-        await expect(view.locator(".inbox-item:visible")).to_have_count(5)
+        await expect(view.locator(".inbox-item:visible")).to_have_count(7)
         first = view.locator('[data-id="blocked"]')
         summary = first.locator("summary")
         for phrase in ("Заблокировано", "Автор блокировки · Проверяющий", "Не завершил разбор · Первый",

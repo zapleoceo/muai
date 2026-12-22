@@ -84,6 +84,11 @@ def mentioned(*texts: str | None) -> bool:
     return _scan(texts)[1]
 
 
+def devices(*texts: str | None) -> set[str]:
+    """The devices the text clearly names as the place of work."""
+    return _scan(texts)[0]
+
+
 async def owner_text(db, task) -> tuple[str | None, str | None]:
     """The request itself. Notes of executors and a brief written by a model must not choose a device."""
     title, text, pm = task.title, task.next_action, None

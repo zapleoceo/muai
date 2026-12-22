@@ -14,10 +14,11 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_office_routing import OfficeProjectGrantRow as Grant
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import pm_presence
+from vera_shared.office.agent_names import agent_name
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 
-from dashboard.console.overview_contracts import RegisteredExecutor
+from dashboard.console.overview_contracts import PassportView, RegisteredExecutor
 from dashboard.console.passport_view import passport_view
 
 
@@ -35,6 +36,13 @@ def display_text(value: str | None) -> str | None:
 def _anonymous(kind: str | None, ident: str) -> str:
     """Без подписи клиента: окружение и метка, общая для всех эпох экземпляра."""
     return f"{kind or 'Экземпляр'} · {hashlib.sha256(ident.encode()).hexdigest()[:6]}"
+
+
+def visible_name(own: str, info: dict | None, reg: Reg | None, passport: PassportView) -> str:
+    """Имя для показа. reg — только запись текущей эпохи; для сверок остаётся исходная подпись."""
+    return agent_name(own, passport.declared_model or display_text((info or {}).get("executor_model")),
+                      display_text(passport.hardware.get("name")),
+                      display_text(reg.machine) if reg else None)
 
 
 def _latest(*kinds: str):
@@ -100,12 +108,14 @@ async def registrations(s: AsyncSession, now: datetime) -> list[RegisteredExecut
             quota = (report or {}).get("quota_state") if current and (report or {}).get("epoch") == epoch else None
             claimed = reg.projects_available if current else []
             passport = passport_view(reg if current else None)
+            own = (display_text(label)
+                   or _anonymous(display_text(reg.runtime if reg else None) or display_text(principal), ident))
             due = pm_presence.sync_due(info or {}, epoch, pulse)
             deadline = pm_presence.presence_deadline(status, pulse, now, reg.ready_until if current else None, due)
             result[ident] = RegisteredExecutor(
                 reference=registration_reference(ident, epoch),
                 configured_model=display_text((info or {}).get("executor_model")) or passport.declared_model,
-                label=display_text(label) or _anonymous(display_text(reg.runtime if reg else None) or display_text(principal), ident),
+                label=visible_name(own, info, reg if current else None, passport), raw_label=own,
                 session_name=display_text((info or {}).get("session")),
                 principal=display_text(principal) or "Не указано",
                 account=display_text(principal) if checked else None,

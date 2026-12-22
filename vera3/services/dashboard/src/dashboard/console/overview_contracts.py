@@ -32,7 +32,7 @@ class ActiveTask(BaseModel):
 class Executor(BaseModel):
     """`state`: busy — держит задачу, online — был активен за 15 минут, offline — дольше.
 
-    `name` — имя, которое владелец дал исполнителю и тот передал при входе в Офис."""
+    `name` — модель, место и имя, которое исполнитель передал при входе в Офис."""
     agent: str
     session: str | None = None
     name: str | None = None
@@ -64,6 +64,8 @@ class PassportView(BaseModel):
     account_key: str | None = None
     account_label: str | None = None
     account_provider: str | None = None
+    #: имя учётки AIbroker у серверного исполнителя (owner, claude-2); не email
+    broker_account: str | None = None
     plan: str | None = None
     declared_model: str | None = None
     model_effort: str | None = None
@@ -91,6 +93,7 @@ class RegisteredExecutor(BaseModel):
     presence_until: datetime | None = None
     configured_model: str | None = None
     label: str
+    raw_label: str | None = None  # подпись без модели и места: по ней узнают тестовые записи
     session_name: str | None = None
     principal: str
     account: str | None

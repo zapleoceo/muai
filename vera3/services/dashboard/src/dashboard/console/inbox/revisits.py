@@ -217,6 +217,14 @@ async def prepare(ticket, row):
         return True
 
 
+def closing(result) -> dict:
+    """Итог перечитанного вопроса. Нужный ответ владельца остаётся в ожидании вместе с черновиком."""
+    waits = "reply_needed" in ((result.get("_dispatcher") or {}).get("reaction"), result.get("dispatcher_reaction"))
+    outcome = result.get("outcome") if waits or result.get("own") else None
+    return {"dispatcher_reaction": "reply_needed" if waits else "no_action",
+            "reason": f"Агент: {outcome}" if outcome else "Повторный разбор · действия не требуются"}
+
+
 async def finish(ticket, result):
     # Never create/route tasks, issue external actions or synthesize an owner answer here.
     async with get_session() as db:
@@ -240,8 +248,7 @@ async def finish(ticket, result):
                 receipt = await db.get(Item, (repo.RECEIPT, ticket["id"]), with_for_update=True)
                 if receipt:
                     receipt.body = {**receipt.body, "decision": result["route"], "review": False,
-                                    "clarification": False, "dispatcher_reaction": "no_action",
-                                    "reason": "Повторный разбор · действия не требуются"}
+                                    "clarification": False, **closing(result)}
             if audit:
                 await attempts.record_batch(db, audit["item_id"], audit["attempts"])
         job.body = {k: v for k, v in job.body.items() if k != "revisit"}

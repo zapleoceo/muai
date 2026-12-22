@@ -103,7 +103,9 @@ async def reserved_slots(db, room: str, now: datetime, skip_task: str | None = N
     query = (select(Task.task_id, Task.responsible).join(Item, and_(
         Item.kind == jobs.DELIVERY, body["room"].as_string() == Task.room,
         body["task"].as_string() == Task.task_id, body["target"].as_string() == Task.responsible,
-        body["state"].as_string() == "sent", body["deadline"].as_string() > jobs.stamp(now)))
+        body["state"].as_string() == "sent",
+        # An unread request past its deadline still waits for the next visit of its session.
+        or_(body["deadline"].as_string() > jobs.stamp(now), body["wait_until"].as_string() > jobs.stamp(now))))
         .where(Task.room == room, Task.status == "open",
                or_(Task.lease_holder.is_(None), Task.lease_until <= now)).distinct())
     if skip_task:
