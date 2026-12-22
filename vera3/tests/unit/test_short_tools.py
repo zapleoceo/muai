@@ -130,6 +130,8 @@ async def test_a_card_goes_from_the_queue_to_done(office):
         await o.call("claude", "task_update", **held, estimate_hours=2)
         done = await o.call("claude", "task_update", **held, progress="Half", remaining_hours=1.5,
                             estimate_reason="tests", next_action="Finish", extend_seconds=3600)
+        grown = await o.call("claude", "task_update", **held, remaining_hours=3)
+        assert "estimate_reason" in grown["estimate"]
         assert "estimate" not in done and done["lease_until"] > plain["lease_until"]
         waiting = await o.call("claude", "task_update", **held, wait_seconds=600, wait_reason="CI")
         assert waiting["waiting_until"]
@@ -138,12 +140,12 @@ async def test_a_card_goes_from_the_queue_to_done(office):
 
         log = await task_progress.history(room="main", task_id="short-1", since_id=None, limit=50)
         reports = [event for event in log if event["kind"] == "progress"]
-        assert [event["data"].get("estimate_hours") for event in reports] == [None, 2, 1.5]
+        assert [event["data"].get("estimate_hours") for event in reports] == [None, 2, 1.5, 3]
         assert reports[1]["text"] == "Осталось работы: 2 ч"
         assert reports[2]["data"]["estimate_reason"] == "tests"
 
         full = await o.call("claude", "task_get", **me, task_id="short-1", events=2)
-        assert full["task"]["next_action"] == "Finish" and full["task"]["last_progress_text"] == "Half"
+        assert full["task"]["next_action"] == "Finish" and full["task"]["estimate_hours"] == 3
         assert [event["kind"] for event in full["events"]] == ["waiting", "review"]
         assert "questions" not in full
         vague = await o.refused("claude", "task_finish", **held, owner_result="Готово.")

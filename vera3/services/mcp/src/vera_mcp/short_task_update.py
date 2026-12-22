@@ -6,7 +6,7 @@ from typing import Annotated, Any, Literal
 from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
-from vera_shared.room import task_progress
+from vera_shared.room import estimate, task_progress
 from vera_shared.room.passport_poll import after_write
 
 from vera_mcp.auth import client_of
@@ -58,19 +58,23 @@ async def task_update(
         "auto_pickup": auto_pickup, "responsible": responsible}.items() if value is not None}
     held = {"task_id": task_id, "fencing_token": fencing_token, "instance": instance}
     task: dict[str, Any] | None = None
+    grown = False
     if fields:
         task = (await room_task_update(**held, ctx=ctx, **fields))["task"]
     if progress or remaining is not None:
         task = await _report(ctx, held, progress, remaining, estimate_reason)
+        grown = task.get("estimate_hint") == estimate.HINT_REASON
     if state:
         task = (await room_task_state(**held, ctx=ctx, state=state, reason=note))["task"]
     if wait_seconds is not None:  # последним: запись о ходе работы снимает ожидание
         task = (await room_task_wait(**held, ctx=ctx, until_seconds=wait_seconds, reason=wait_reason))["task"]
     if task is None:
         raise ToolError("Нечего менять: передай progress, оценку, ожидание, продление или поле карточки.")
-    unknown = remaining is None and task.get("estimate_hours") is None
+    hint = NO_ESTIMATE if remaining is None and task.get("estimate_hours") is None else None
+    if grown:
+        hint = estimate.HINT_REASON
     return {"ok": True, "status": task["status"], "lease_until": task["lease_until"],
-            **filled({"waiting_until": task["waiting_until"], "estimate": NO_ESTIMATE if unknown else None}),
+            **filled({"waiting_until": task["waiting_until"], "estimate": hint}),
             **passport_hint(await after_write(client_of(ctx), instance))}
 
 

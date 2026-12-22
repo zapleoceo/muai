@@ -1,0 +1,68 @@
+"""Estimate of the agent's own work on one card: history, what is left, waiting apart."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from typing import Any
+
+from sqlalchemy.ext.asyncio import AsyncSession
+from vera_shared.redact_view import redact_view
+from vera_shared.room.intervals import BLOCKED, PAUSED, REVIEW, WAITING, WORK
+
+from dashboard.console.contracts import EstimatePoint, EstimateView, WaitTime
+from dashboard.console.task_effort import active_time, load_events, timeline
+
+CLOSED = ("done", "cancelled")
+WAIT_KINDS = (WAITING, BLOCKED, REVIEW, PAUSED)
+
+
+def _union(spans: list) -> timedelta:
+    total, edge = timedelta(), datetime.min
+    for span in sorted(spans, key=lambda s: s.start):
+        start = max(span.start, edge)
+        if span.end > start:
+            total += span.end - start
+            edge = span.end
+    return total
+
+
+def _ready_at(row: Any, segments: list, holds: list, left: timedelta,
+              now: datetime) -> datetime | None:
+    if row.status == "blocked" or any(a <= now <= b for a, b in holds):
+        return None
+    if row.waiting_until and row.waiting_until > now:
+        return row.waiting_until + left
+    live = row.lease_until is not None and row.lease_until > now
+    working = any(s.kind == WORK and s.end == now for s in segments)
+    return now + left if live and working else None
+
+
+async def task_estimate(db: AsyncSession, row: Any, now: datetime) -> EstimateView:
+    events = list(await load_events(db, row.room, row.task_id, now))
+    segments, holds = timeline(events, row.lease_until, now)
+    # A handoff offer is only a proposal: it counts after the recipient accepts it.
+    estimates = [e for e in events
+                 if e.estimate_hours is not None and e.kind != "handoff_offer"]
+    history = [
+        EstimatePoint(at=e.at, agent=e.agent, hours=e.estimate_hours, previous=e.previous_hours,
+                      reason=redact_view(e.estimate_reason) if e.estimate_reason else None)
+        for e in estimates if e.estimate_hours != e.previous_hours
+    ]
+    first = row.estimate_hours
+    if history:
+        first = history[0].hours if history[0].previous is None else history[0].previous
+    closed = row.status in CLOSED
+    left = ready = None
+    if not closed and row.estimate_hours is not None:
+        since = estimates[-1].at if estimates else None
+        spent = sum((active_time(s, holds, since) for s in segments
+                     if since and s.kind == WORK), timedelta())
+        left = max(timedelta(hours=row.estimate_hours) - spent, timedelta())
+        if left:
+            ready = _ready_at(row, segments, holds, left, now)
+    waits = [WaitTime(kind=kind, seconds=int(total.total_seconds()))
+             for kind in WAIT_KINDS
+             if (total := _union([s for s in segments if s.kind == kind]))]
+    return EstimateView(
+        closed=closed, first_hours=first, ready_at=ready, waits=waits, history=history,
+        remaining_seconds=None if left is None else int(left.total_seconds()))

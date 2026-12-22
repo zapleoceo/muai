@@ -5,6 +5,7 @@ import { duration, when } from "../format.js";
 import { invalidate, taskData } from "../store.js";
 import { actorName, agentName, checkpointText, firstSentence, plain, statusPill } from "../ui.js";
 import { liveView, reasonForm } from "../view.js";
+import { estimateFacts, estimateHistory } from "./task-estimate.js";
 import { taskSource } from "./task-source.js";
 
 const ACTIONS = {
@@ -91,7 +92,7 @@ function facts(card) {
       ? (item.waiting_until && !item.wait_elapsed ? "Диспетчер" : "Диспетчер подбирает исполнителя")
       : !card.performers?.includes(card.responsible) && (card.responsible || (checkpointText(item) && (item.holder ? actorName(item.holder) : "Не назначен")))],
     ["Контроль", checkpointText(item) && (item.next_checkpoint_at ? when(item.next_checkpoint_at) : "Не назначен")],
-    ["Оценка работы агента", effort(card.estimate_hours)],
+    ...estimateFacts(card),
   ];
   return h("dl", { class: "facts" }, ...pairs.filter(([, v]) => v).flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]));
 }
@@ -236,6 +237,7 @@ export function taskView(root, { params }) {
       open.length ? h("ul", { class: "bare asks" }, ...open.map((q) => question(card, q, reload))) : null,
       taskSource(card),
       facts({...card, item}),
+      estimateHistory(card),
       handoff(card, reload),
       actions(card, reload),
       noteForm(item, reload),

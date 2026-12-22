@@ -5,6 +5,7 @@ from datetime import timedelta
 from typing import Any
 
 from vera_shared.db.engine import get_session
+from vera_shared.room import estimate
 from vera_shared.room.owner_block import BY_HOLDER, PAUSE_KINDS, OwnerBlock, owner_block
 from vera_shared.room.task_events import list_events, record_event
 from vera_shared.room.task_lease import held_row
@@ -36,14 +37,14 @@ async def progress(*, room: str, task_id: str, agent: str, fencing_token: int, r
         clear_holder_wait(row)  # результат закрывает ожидание держателя, не владельца
         if next_checkpoint_seconds is not None:
             row.next_checkpoint_at = now + timedelta(seconds=next_checkpoint_seconds)
-        estimated = {key: value for key, value in (
-            ("estimate_hours", remaining_hours), ("estimate_reason", estimate_reason)) if value is not None}
+        estimated = estimate.record(row, remaining_hours, estimate_reason)
         await record_event(s, room=room, task_id=task_id, kind="progress", agent=agent,
                            session=row.holder_session, account=row.holder_account,
                            fencing_token=fencing_token, text=result,
                            data={"next_checkpoint_seconds": next_checkpoint_seconds, **estimated})
         await s.refresh(row)
-        return task_dict(row)
+        return {**task_dict(row), **estimate.hint_field(
+            estimate.progress_hint(row, remaining_hours, estimated))}
 
 
 async def set_state(*, room: str, task_id: str, agent: str, fencing_token: int, state: str,
