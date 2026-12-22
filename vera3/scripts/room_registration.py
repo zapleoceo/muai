@@ -21,6 +21,10 @@ class RegistrationError(RuntimeError):
     """Do not retry protected calls on a failed registration."""
 
 
+class InstanceReplaced(RegistrationError):
+    """Another client registered the same label, so this handle is dead."""
+
+
 def save_and_ack(call: Call, instance: str, rules: Any, path: Path) -> None:
     if not isinstance(rules, dict) or not isinstance(rules.get("text"), str):
         raise RegistrationError("missing rules")

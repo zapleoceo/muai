@@ -1,7 +1,8 @@
 """Распознать в выводе CLI исчерпанный лимит подписки и время сброса.
 
 Совпадение ищется только с начала строки и только в конце вывода: исполнитель может сам писать о
-лимитах. Незнакомый текст, временное ограничение частоты и лимит контекста остаются сбоем.
+лимитах. Незнакомый текст, временное ограничение частоты и лимит контекста остаются сбоем. При
+коде 0 строка должна быть единственной и состоять из ответа CLI целиком.
 
 Подтверждено только одно: текст Codex («You’ve hit your usage limit … try again at Dec 23rd, 2026
 10:40 AM.») сохранён с production AIbroker 18.12.2026, время местное и без пояса. НЕ ПРОВЕРЕНО живым
@@ -23,7 +24,19 @@ _LINES, _LINE_CHARS = 5, 500
 _LIMIT = re.compile(
     r"(?:\[[^\]]{1,40}\]\s*)?(?:error:\s*)?"
     r"(?:you.{1,3}ve hit your (?:usage|session|weekly|daily|5-hour|opus|sonnet|haiku|fable) limit"
+    # Без слова перед limit принимаем только конец строки, разделитель или время сброса.
+    r"|you.{1,3}ve hit your limit(?=\s*(?:$|[.,;|\u00b7\u2219\u2022]|resets?\b|try again\b))"
     r"|(?:claude ai )?usage limit reached|(?:5-hour|weekly|session) limit reached)\b", re.I)
+#: Из чего состоит остаток строки CLI: ссылка на докупку, пояс в скобках и время сброса.
+_OFFER = re.compile(r"visit https://\S+ to purchase more credits or", re.I)
+_ZONE = re.compile(r"\([^()]{1,64}\)")
+_TOKEN = re.compile(r"[a-z]+|[^\sa-z]")
+_TIME_WORDS = frozenset(
+    "resets reset try again at in and am pm a p m d h t z st nd rd th day days hour hours hr hrs "
+    "minute minutes min mins utc gmt jan feb mar apr may jun jul aug sep sept oct nov dec january "
+    "february march april june july august september october november december mon tue wed thu fri "
+    "sat sun monday tuesday wednesday thursday friday saturday sunday".split())
+_TIME_SIGNS = frozenset("0123456789.,:;|+-/\u00b7\u2219\u2022\u2013\u2014")
 _EPOCH = re.compile(r"\|\s*(\d{10})\b")
 _ISO = re.compile(r"(?:resets?|try again)\s+(?:at\s+)?"
                   r"(\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d)?(?:Z|[+-]\d\d:?\d\d)?)", re.I)
@@ -51,9 +64,15 @@ def find_limit(code: int, stdout: str, stderr: str, now: datetime) -> Subscripti
         if code == 0 and len(lines) != 1:
             continue  # при успехе это рассказ модели, а не отказ CLI
         for line in reversed(lines[-_LINES:]):
-            if _LIMIT.match(line):
+            if (found := _LIMIT.match(line)) and (code or _whole(line[found.end():])):
                 return SubscriptionLimit(_reset(line, now))
     return None
+
+
+def _whole(rest: str) -> bool:
+    """После слов о лимите нет ничего, кроме ссылки CLI и времени сброса."""
+    rest = _ZONE.sub(" ", _OFFER.sub(" ", rest)).lower()
+    return all(token in _TIME_WORDS or token in _TIME_SIGNS for token in _TOKEN.findall(rest))
 
 
 def _reset(line: str, now: datetime) -> float | None:

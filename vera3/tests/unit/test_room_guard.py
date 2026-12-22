@@ -53,20 +53,65 @@ def test_incomplete_record_stops_nothing(monkeypatch, record) -> None:
     assert not guard.reap(record)
 
 
-@posix
-def test_background_leftovers_end_with_the_turn(tmp_path) -> None:
-    script = ("import pathlib, subprocess, sys; "
-              "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)']); "
-              "pathlib.Path('pid').write_text(str(p.pid))")
-    assert turn.run_turn([sys.executable, "-c", script], "", tmp_path, 60).code == 0
-    pid = int((tmp_path / "pid").read_text())
-    for _ in range(50):
+def _gone(pid: int) -> bool:
+    for _ in range(100):
         state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True,
                                check=False).stdout.strip()
         if not state or state.startswith("Z"):
-            return
+            return True
         time.sleep(0.1)
-    pytest.fail("a leftover process is still running")
+    return False
+
+
+def _read_pid(path: Path) -> int:
+    for _ in range(100):
+        if path.exists() and (text := path.read_text()):
+            return int(text)
+        time.sleep(0.1)
+    pytest.fail("the turn did not start its child")
+
+
+def _spawner(detached: bool, wait_s: int) -> str:
+    return ("import pathlib, subprocess, sys, time; "
+            f"p = subprocess.Popen({SLEEPER!r}, start_new_session={detached}); "
+            f"pathlib.Path('pid').write_text(str(p.pid)); time.sleep({wait_s})")
+
+
+#: В macOS процесс, ушедший в свою сессию, виден привязи, пока жив его родитель.
+@posix
+@pytest.mark.parametrize("detached", [False, pytest.param(True, marks=pytest.mark.skipif(
+    sys.platform != "linux", reason="needs PR_SET_CHILD_SUBREAPER"))])
+def test_background_leftovers_end_with_the_turn(tmp_path, detached) -> None:
+    assert turn.run_turn([sys.executable, "-c", _spawner(detached, 0)], "", tmp_path, 60).code == 0
+    assert _gone(_read_pid(tmp_path / "pid"))
+
+
+@posix
+def test_timeout_ends_a_child_that_left_the_process_group(tmp_path) -> None:
+    outcome = turn.run_turn([sys.executable, "-c", _spawner(True, 120)], "", tmp_path, 5)
+    assert outcome.code == turn.EXIT_TIMEOUT and _gone(_read_pid(tmp_path / "pid"))
+
+
+@posix
+def test_exit_code_and_output_pass_through_the_leash(tmp_path) -> None:
+    script = "import sys; print('5-hour limit reached'); sys.exit(7)"
+    outcome = turn.run_turn([sys.executable, "-c", script], "", tmp_path, 60)
+    assert outcome.code == 7 and outcome.limit is not None
+
+
+@posix
+def test_children_die_with_a_killed_listener_on_posix(tmp_path) -> None:
+    script = (f"import sys; sys.path.insert(0, {str(SCRIPTS)!r})\n"
+              "import pathlib, room_turn\n"
+              f"room_turn.run_turn([sys.executable, '-c', {_spawner(True, 120)!r}], '', "
+              f"pathlib.Path({str(tmp_path)!r}), 120)\n")
+    listener = subprocess.Popen([sys.executable, "-c", script])
+    try:
+        pid = _read_pid(tmp_path / "pid")
+    finally:
+        listener.kill()
+        listener.wait(10)
+    assert _gone(pid)
 
 
 def test_turn_that_does_not_stop_is_a_guard_error() -> None:

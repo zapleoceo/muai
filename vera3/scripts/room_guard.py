@@ -4,8 +4,10 @@ Windows: слушатель состоит в Job Object с kill-on-close. Де�
 завершит их при любой смерти слушателя. У каждого хода ещё своё вложенное задание: по нему
 завершаются таймаут и фоновые остатки. Завершается только состав задания, поиска по pid нет.
 
-POSIX: ход получает свою группу процессов, а его pid и время запуска хранятся в состоянии.
-После аварии `reap` завершает группу только при совпадении обоих значений.
+POSIX: ход запускает привязь `room_leash.py` в своей группе процессов. Канал между ней и слушателем
+закрывается при любой смерти слушателя, и привязь завершает потомков хода. На случай, когда погибла
+и она, pid и время её запуска хранятся в состоянии: `reap` завершает группу только при совпадении
+обоих значений.
 """
 from __future__ import annotations
 
@@ -13,9 +15,11 @@ import ctypes
 import os
 import signal
 import subprocess
+import sys
 import time
 from collections.abc import Callable
 from ctypes import wintypes
+from pathlib import Path
 from typing import Any
 
 STOP_WAIT_S = 15.0
@@ -106,6 +110,26 @@ def adopt_children() -> None:
         job.close()
         raise
     _own_job = job
+
+
+class Leash:
+    """POSIX: канал, закрытие которого завершает ход вместе со всеми потомками."""
+
+    def __init__(self) -> None:
+        self.child_end, self._own_end = os.pipe()
+
+    def wrap(self, argv: list[str]) -> list[str]:
+        script = Path(__file__).with_name("room_leash.py")
+        return [sys.executable, "-I", str(script), str(self.child_end), *argv]
+
+    def attached(self) -> None:
+        """Ход запущен или не запустился: его конец канала слушателю больше не нужен."""
+        os.close(self.child_end)
+
+    def release(self) -> None:
+        if self._own_end >= 0:
+            os.close(self._own_end)
+            self._own_end = -1
 
 
 def process_mark(pid: int) -> str | None:
