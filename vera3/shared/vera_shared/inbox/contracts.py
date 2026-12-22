@@ -62,6 +62,7 @@ class InboxItem:
     updated_at: datetime
     steps: list[dict[str, Any]] = field(default_factory=list)
     tx_id: int | None = None
+    model_served: str | None = None
 
 
 class InboxSource(Protocol):

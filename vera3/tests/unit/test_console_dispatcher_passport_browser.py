@@ -338,8 +338,7 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         await expect(page).to_have_url(re.compile("#agents-live$"))
         await picker.select_option(label="Диспетчер")
         selected = graph.get_by_role("region", name="Выбранный участник")
-        await expect(selected).to_contain_text("model-that-replied")
-        await expect(selected).not_to_contain_text("model-from-result")
+        await expect(selected).to_contain_text("model-that-replied · запрошена model-from-result")
         await panel.get_by_role("button", name="Правила диспетчера", exact=True).click()
         if await view.locator("[data-dispatcher-prompt]").count():
             prompt = window.locator("dialog.inspector")
@@ -408,7 +407,7 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         await expect(card.get_by_text("90% за 60 с (9 из 10)")).to_be_visible()
         await expect(card.get_by_text("Модель ответа", exact=True)).to_be_visible()
         await expect(card.get_by_text("model-that-replied", exact=False)).to_be_visible()
-        assert await card.get_by_text("model-from-result", exact=False).count() == 0
+        await expect(card.get_by_text("model-that-replied", exact=False)).to_contain_text("запрошена model-from-result")
         await expect(card.get_by_text("codex · configured-primary")).to_be_visible()
         await expect(card.get_by_text("gemini · configured-fallback · free")).to_be_visible()
         assert await card.get_by_text("inactive-provider").count() == 0
@@ -436,8 +435,17 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         await page.reload()
         await card.locator("summary").click()
         await expect(card.get_by_text("У очереди нет активной версии")).to_be_visible()
-        await expect(card.get_by_text("Модель выбранной ступени", exact=True)).to_be_visible()
-        await expect(card.get_by_text("model-from-result", exact=False)).to_be_visible()
+        await expect(card.get_by_text("Запрошенная модель", exact=True)).to_be_visible()
+        await expect(card.get_by_text("model-from-result")).to_contain_text("провайдер не подтвердил модель ответа")
+        assert await card.get_by_text("Модель ответа", exact=True).count() == 0
+        assert await card.evaluate("el => el.scrollWidth <= el.clientWidth")
+        await browser.shot(page, f"agents-model-unconfirmed-{width}")
+        state.update(model="gemini/gemini-2.5-flash", model_served="gemini-3.5-flash-lite")
+        await page.reload()
+        await card.locator("summary").click()
+        answer = card.get_by_text("gemini-3.5-flash-lite", exact=False)
+        await expect(answer).to_contain_text("запрошена gemini/gemini-2.5-flash")
+        assert await card.evaluate("el => el.scrollWidth <= el.clientWidth")
         connected = view.get_by_role("region", name="Подключённые агенты")
         sniffer = connected.get_by_role("button", name=re.compile(r"SnifferBot.*agent\.sniffer.*observed-sniffer-model"))
         await expect(sniffer).to_be_visible()

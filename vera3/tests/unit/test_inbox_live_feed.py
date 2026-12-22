@@ -65,6 +65,21 @@ async def test_deciding_item_with_model_attempt(sqlite_db):
     assert row["steps"][2]["ms"] == 2100
 
 
+@pytest.mark.parametrize(("served", "expected"), [
+    (None, "запрошена gemini/gemini-2.5-flash/gemini, провайдер не подтвердил модель ответа"),
+    ("gemini-3.5-flash-lite", "ответила gemini-3.5-flash-lite, запрошена gemini/gemini-2.5-flash/gemini"),
+    ("gemini-2.5-flash", "gemini/gemini-2.5-flash/gemini, шаг 1"),
+])
+async def test_dispatch_step_never_shows_requested_model_as_served(sqlite_db, served, expected):
+    receipt = {"dispatcher_model_served": served} if served else {}
+    item = await put(source_ref="30", status="decided", decision="noise", decided_at=utc_naive_now(),
+                     kv_receipt=receipt)
+    await inbox_attempts.add_attempt(item, queue="agent.office", step=1, provider="gemini",
+                                     model="gemini/gemini-2.5-flash", ms=900, outcome="ok")
+    detail = (await live_feed.feed())["items"][0]["steps"][2]["detail"]
+    assert detail.startswith(expected)
+
+
 async def test_failed_attempt_on_deciding_item_stays_active(sqlite_db):
     item = await put(source_ref="4", status="deciding")
     await inbox_attempts.add_attempt(item, queue="q", step=1, provider="p", model="m", ms=3000,
