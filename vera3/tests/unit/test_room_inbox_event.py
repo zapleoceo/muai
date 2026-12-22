@@ -16,7 +16,7 @@ from vera_shared.db.models import EventRow
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
-DUET = "room-duet-0123456789-0123456789"
+DUET = "room-duet-0123456789-0123456789-0"
 OTHER = "room-codex-abcdefghij-abcdefghij"
 
 
