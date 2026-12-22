@@ -6,6 +6,8 @@ import re
 import pytest
 import test_console_browser as browser
 from playwright.async_api import expect
+from test_inbox_dispatch import add, event
+from vera_shared.db.models_inbox import InboxItemRow
 
 served = browser.served
 chromium = browser.chromium
@@ -13,7 +15,10 @@ chromium = browser.chromium
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("width", [320, 375, 1280])
-async def test_compact_inbox_keeps_first_item_in_view_without_dispatcher_poll(served, chromium, width):
+async def test_compact_inbox_keeps_first_item_in_view_without_dispatcher_poll(served, chromium, sqlite_db, width):
+    receipt = {"decision": "memory", "reason": "Нужен ответ", "dispatcher_reaction": "needs_owner"}
+    await add(sqlite_db, event(1), InboxItemRow(source_kind="event", source_ref="1", status="decided",
+                                                reaction="no_action", kv_receipt=receipt, steps=[]))
     context = await chromium.new_context(viewport={"width": width, "height": 800}, reduced_motion="reduce",
                                          is_mobile=width < 500, has_touch=width < 500)
     await context.add_cookies([{"name": browser.session.CONSOLE_COOKIE, "value": browser.console_token(),
@@ -36,7 +41,7 @@ async def test_compact_inbox_keeps_first_item_in_view_without_dispatcher_poll(se
         assert await view.evaluate("el => el.scrollWidth <= el.clientWidth")
         await expect(view.get_by_text("Маршрут диспетчера")).to_have_count(0)
         await expect(view.get_by_role("searchbox")).to_be_visible()
-        await expect(view.get_by_role("button", name=re.compile("Проблемы"))).to_be_visible()
+        await expect(view.get_by_role("button", name="Открыть доску задач")).to_be_visible()
         filters = view.get_by_role("button", name="Фильтры", exact=True)
         project = view.get_by_label("Проект", exact=True)
         await expect(project).to_be_hidden()
