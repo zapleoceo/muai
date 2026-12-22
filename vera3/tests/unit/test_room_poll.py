@@ -85,6 +85,16 @@ def test_listener_prints_private_request_without_moving_the_room_cursor(monkeypa
     assert json.loads(capsys.readouterr().out) == {"passport_request": response["passport_request"]}
 
 
+def test_pool_consent_is_sent_only_when_asked_and_on_every_request() -> None:
+    for pool in (False, True):
+        clock, calls = Clock(), []
+        rp.poll(URL, "t", None, 200, instance="mine", rules_path=Path("unused"), session="s", pool=pool,
+                call=_script([], clock, calls), sleep=clock.sleep, clock=clock)
+        assert len(calls) == 3
+        assert all(call.get("pool") is (True if pool else None) for call in calls)
+        assert all(call["session"] == "s" for call in calls)
+
+
 def test_network_drops_and_overload_are_retried_with_backoff() -> None:
     clock, calls = Clock(), []
     steps: list[Any] = [urllib.error.URLError("reset"), ConnectionResetError(), _http(429),
@@ -148,6 +158,10 @@ def fake_mcp():
                 return
             if body["method"] == "initialize":
                 out = {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "x"}}
+            elif body["method"] == "tools/list":
+                out = {"jsonrpc": "2.0", "id": 2, "result": {"tools": [
+                    {"name": "room_inbox", "inputSchema": {"properties": {"limit": {}}}},
+                    {"name": "room_inbox_wait", "inputSchema": {"properties": {"pool": {}, "to": {}}}}]}}
             else:
                 out = {"jsonrpc": "2.0", "id": 2, "result": {
                     "content": [{"type": "text", "text": "{}"}],
@@ -175,6 +189,13 @@ def test_call_tool_speaks_mcp_over_sse(fake_mcp) -> None:
     assert [s["session"] for s in seen] == [None, "s-1", "s-1"]
     assert all(s["auth"] == "Bearer tok" for s in seen)
     assert all(s["ua"] == client.USER_AGENT for s in seen)
+
+
+def test_tool_parameters_come_from_the_server_schema(fake_mcp) -> None:
+    url, seen = fake_mcp
+    assert client.tool_parameters(url, "tok", "room_inbox_wait") == {"pool", "to"}
+    assert client.tool_parameters(url, "tok", "missing") == frozenset()
+    assert seen[2]["body"]["method"] == "tools/list" and seen[2]["session"] == "s-1"
 
 
 def test_call_tool_raises_on_tool_error(monkeypatch) -> None:

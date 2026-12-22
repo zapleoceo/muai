@@ -20,6 +20,7 @@ from room_registration import RegistrationError, session_file  # noqa: E402
 URL = "https://vera.test/mcp"
 HANDLE = "li_1~private-handle"
 OFF_KEYS = ("ROOM_LISTENER", "ROOM_LISTENER_CLIENT", "ROOM_LISTENER_WORKSPACE", "ROOM_LISTENER_TURN_S",
+            "ROOM_LISTENER_POOL",
             "ROOM_MCP_TOKEN", "ROOM_EXECUTOR_MODEL", "ROOM_EXECUTOR_SESSION", "VERA_MCP_URL")
 
 
@@ -144,6 +145,76 @@ def test_replaced_instance_stops_the_listener(monkeypatch) -> None:
         sup.guarded_call(URL, "t", "room_inbox_wait", {})
 
 
+@pytest.fixture
+def wired(tmp_path, monkeypatch) -> list[dict[str, Any]]:
+    """supervise без сети: регистрация готова, доступ отзывают на втором опросе."""
+    calls: list[dict[str, Any]] = []
+
+    def call(_url: str, _token: str, name: str, args: dict[str, Any], _timeout: float) -> dict[str, Any]:
+        assert name == "room_inbox_wait"
+        calls.append(args)
+        if len(calls) > 1:
+            raise urllib.error.HTTPError(URL, 401, "x", {}, io.BytesIO())  # type: ignore[arg-type]
+        return {"messages": [_message(5, None)]}
+
+    monkeypatch.setenv("ROOM_EXECUTOR_SESSION", "Acer_Listener")
+    monkeypatch.setattr(sup, "build_argv", lambda _client: ["cli"])
+    monkeypatch.setattr(sup, "register_listener", lambda *_args: (HANDLE, tmp_path / "rules.md"))
+    monkeypatch.setattr(sup, "call_tool", call)
+    return calls
+
+
+def test_without_consent_the_server_is_neither_probed_nor_sent_pool(wired, tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(sup, "tool_parameters", lambda *_args: pytest.fail("no probe when off"))
+    assert sup.supervise(URL, "t", "claude", tmp_path, 60) == sup.EXIT_AUTH
+    assert len(wired) == 2 and all("pool" not in args for args in wired)
+
+
+def test_consent_goes_with_instance_and_session_in_every_poll(wired, tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(sup, "tool_parameters", lambda *_args: frozenset({"pool"}))
+    assert sup.supervise(URL, "t", "claude", tmp_path, 60, True) == sup.EXIT_AUTH
+    assert len(wired) == 2
+    assert all((args["pool"], args["instance"], args["session"]) == (True, HANDLE, "Acer_Listener")
+               for args in wired)
+
+
+def test_old_server_stops_before_registration(wired, tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(sup, "tool_parameters", lambda *_args: frozenset({"to"}))
+    monkeypatch.setattr(sup, "register_listener", lambda *_args: pytest.fail("must not register"))
+    with pytest.raises(sup.PoolUnsupported):
+        sup.supervise(URL, "t", "claude", tmp_path, 60, True)
+    assert not wired
+
+
+@pytest.mark.parametrize("text", ["Error executing tool room_inbox_wait", "unknown parameter: pool"])
+def test_refusal_after_a_server_rollback_stops_instead_of_retrying(wired, tmp_path, monkeypatch, text) -> None:
+    schemas = [frozenset({"pool"}), frozenset({"to"})]
+    calls: list[str] = []
+
+    def refuse(_url: str, _token: str, name: str, *_args: Any) -> dict[str, Any]:
+        calls.append(name)
+        raise ToolError(text)
+
+    monkeypatch.setattr(sup, "tool_parameters", lambda *_args: schemas.pop(0))
+    monkeypatch.setattr(sup, "call_tool", refuse)
+    with pytest.raises(sup.PoolUnsupported):
+        sup.supervise(URL, "t", "claude", tmp_path, 60, True)
+    assert calls == ["room_inbox_wait"] and not schemas
+
+
+def test_other_refusal_stays_a_retryable_tool_error(monkeypatch) -> None:
+    def refuse(*_args: Any) -> dict[str, Any]:
+        raise ToolError("connection pool timeout")
+
+    monkeypatch.setattr(sup, "call_tool", refuse)
+    monkeypatch.setattr(sup, "tool_parameters", lambda *_args: frozenset({"pool"}))
+    with pytest.raises(ToolError):
+        sup.pool_call(URL, "t", "room_inbox_wait", {"pool": True})
+    monkeypatch.setattr(sup, "tool_parameters", lambda *_args: pytest.fail("no probe when off"))
+    with pytest.raises(ToolError):
+        sup.pool_call(URL, "t", "room_inbox_wait", {})
+
+
 def test_enrollment_waits_for_the_network_but_not_for_a_refusal(monkeypatch) -> None:
     replies: list[Any] = [urllib.error.URLError("down"), (HANDLE, Path("rules.md"))]
     sleeps: list[float] = []
@@ -200,3 +271,38 @@ def test_enabled_listener_runs_once_per_session(settings, monkeypatch, capsys) -
     assert len(calls) == 1
     output = capsys.readouterr()
     assert "secret-token" not in output.out + output.err
+
+@pytest.mark.parametrize(("line", "expected"), [("", False), ("ROOM_LISTENER_POOL=off\n", False),
+                                                ("ROOM_LISTENER_POOL=on\n", True)])
+def test_pool_consent_is_off_unless_the_setting_is_on(settings, monkeypatch, line, expected) -> None:
+    settings.write_text(settings.read_text(encoding="utf-8") + "ROOM_LISTENER=on\n" + line, encoding="utf-8")
+    seen: list[bool] = []
+
+    def supervise(*args: Any) -> int:
+        seen.append(args[5])
+        return sup.EXIT_AUTH
+
+    monkeypatch.setattr(sup, "supervise", supervise)
+    assert sup.main(["--env-file", str(settings)]) == sup.EXIT_AUTH
+    assert seen == [expected]
+
+
+def test_mistyped_pool_setting_does_not_start(settings, monkeypatch) -> None:
+    settings.write_text(settings.read_text(encoding="utf-8") + "ROOM_LISTENER=on\nROOM_LISTENER_POOL=yes\n",
+                        encoding="utf-8")
+    monkeypatch.setattr(sup, "supervise", lambda *_args: pytest.fail("must not start"))
+    with pytest.raises(SystemExit, match="ROOM_LISTENER_POOL"):
+        sup.main(["--env-file", str(settings)])
+
+
+def test_unsupported_pool_has_its_own_exit_code_and_reason(settings, monkeypatch, capsys) -> None:
+    settings.write_text(settings.read_text(encoding="utf-8") + "ROOM_LISTENER=on\nROOM_LISTENER_POOL=on\n",
+                        encoding="utf-8")
+
+    def supervise(*_args: Any) -> int:
+        raise sup.PoolUnsupported
+
+    monkeypatch.setattr(sup, "supervise", supervise)
+    assert sup.main(["--env-file", str(settings)]) == sup.EXIT_POOL
+    output = capsys.readouterr()
+    assert "pool_unsupported" in output.err and "secret-token" not in output.out + output.err

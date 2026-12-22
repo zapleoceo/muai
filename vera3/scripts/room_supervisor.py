@@ -8,12 +8,14 @@
   ROOM_LISTENER_CLIENT          claude или codex
   ROOM_LISTENER_WORKSPACE       рабочая папка хода
   ROOM_LISTENER_TURN_S          предел одного хода в секундах, по умолчанию 7200
+  ROOM_LISTENER_POOL=on         согласие брать карточки из общей очереди, по умолчанию выключено
   ROOM_MCP_TOKEN, ROOM_EXECUTOR_MODEL, ROOM_EXECUTOR_SESSION — как у room_push_listener
 
 Регистрация одна на весь срок процесса: новый resume сменил бы эпоху и оторвал аренды,
 взятые прошлым ходом. Пока ход идёт, опроса нет, и через 180 с Офис перестаёт считать
 сессию слушающей: занятому исполнителю адресовать нечего.
-Коды выхода: 0 — выключен, 2 — отказ регистрации или токена, 3 — уже запущен, 4 — ходы падают.
+Коды выхода: 0 — выключен, 2 — отказ регистрации или токена, 3 — уже запущен, 4 — ходы падают,
+5 — ROOM_LISTENER_POOL=on, а сервер не знает параметра pool.
 """
 from __future__ import annotations
 
@@ -27,11 +29,11 @@ import urllib.error
 from collections.abc import Callable
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from executor_state import StateBusy, StateFile
 from room_env import load_env, require
-from room_mcp_client import ToolError, call_tool
+from room_mcp_client import ToolError, call_tool, tool_parameters
 from room_poll import BACKOFF_S, EXIT_AUTH, EXIT_OK, poll
 from room_registration import (
     RegistrationError,
@@ -43,7 +45,7 @@ from room_registration import (
 from room_turn import COMMANDS, Wake, build_argv, build_prompt, run_turn
 
 DEFAULT_MCP_URL = "https://dima.veranda.my/mcp"
-EXIT_BUSY, EXIT_TURNS = 3, 4
+EXIT_BUSY, EXIT_TURNS, EXIT_POOL = 3, 4, 5
 POLL_ROUND_S = 3600.0
 DEFAULT_TURN_S = 7200.0
 #: Каждый ход тратит подписку, поэтому сбойный ход повторяется редко и конечное число раз.
@@ -54,7 +56,13 @@ STALE_MARK = "stale_instance"
 
 log = logging.getLogger("room_supervisor")
 
+T = TypeVar("T")
+
 Wait = Callable[[int | None], tuple[int, dict[str, Any] | None]]
+
+
+class PoolUnsupported(RuntimeError):
+    """Согласие включено, но сервер не принимает pool. Не ToolError: иначе poll повторял бы вечно."""
 
 
 class Supervisor:
@@ -129,12 +137,29 @@ def guarded_call(url: str, token: str, name: str, args: dict[str, Any],
         raise
 
 
-def enroll(url: str, token: str, sleep: Callable[[float], None] = time.sleep) -> tuple[str, Path]:
+def ensure_pool(url: str, token: str) -> None:
+    """Старый сервер может отбросить лишний параметр молча, поэтому смотрим схему, а не текст отказа."""
+    if "pool" not in tool_parameters(url, token, "room_inbox_wait"):
+        raise PoolUnsupported
+
+
+def pool_call(url: str, token: str, name: str, args: dict[str, Any],
+              timeout: float = 30.0) -> dict[str, Any]:
+    """Сервер могли откатить на ходу: после отказа сверяем схему. Прочие отказы повторяет poll."""
+    try:
+        return guarded_call(url, token, name, args, timeout)
+    except ToolError:
+        if args.get("pool"):
+            ensure_pool(url, token)
+        raise
+
+
+def until_online(action: Callable[[], T], sleep: Callable[[float], None] = time.sleep) -> T:
     """После входа в систему сеть появляется не сразу. Отказ сервера повтором не лечится."""
     failures = 0
     while True:
         try:
-            return register_listener(url, token)
+            return action()
         except urllib.error.HTTPError as exc:
             if exc.code < 500 and exc.code != 429:
                 raise RegistrationError(f"HTTP {exc.code}") from exc
@@ -146,11 +171,18 @@ def enroll(url: str, token: str, sleep: Callable[[float], None] = time.sleep) ->
         sleep(BACKOFF_S[min(failures, len(BACKOFF_S)) - 1])
 
 
-def supervise(url: str, token: str, client: str, workspace: Path, turn_s: float) -> int:
+def enroll(url: str, token: str, sleep: Callable[[float], None] = time.sleep) -> tuple[str, Path]:
+    return until_online(lambda: register_listener(url, token), sleep)
+
+
+def supervise(url: str, token: str, client: str, workspace: Path, turn_s: float,
+              pool: bool = False) -> int:
     session = require("ROOM_EXECUTOR_SESSION")
     argv = build_argv(client)
+    if pool:
+        until_online(lambda: ensure_pool(url, token))
     instance, rules = enroll(url, token)
-    log.info("listening client=%s", client)
+    log.info("listening client=%s pool=%s", client, "on" if pool else "off")
 
     def report() -> None:
         try:
@@ -161,7 +193,8 @@ def supervise(url: str, token: str, client: str, workspace: Path, turn_s: float)
 
     return Supervisor(
         wait=lambda after: poll(url, token, after, POLL_ROUND_S, instance=instance,
-                                rules_path=rules, session=session, call=guarded_call),
+                                rules_path=rules, session=session, pool=pool,
+                                call=pool_call),
         turn=lambda wake: run_turn(argv, build_prompt(instance, session, wake), workspace, turn_s),
         report=report,
     ).run()
@@ -183,6 +216,13 @@ def _settings() -> tuple[str, Path, float]:
     return client, workspace, turn_s
 
 
+def _pool_enabled() -> bool:
+    value = os.environ.get("ROOM_LISTENER_POOL", "").strip().lower()
+    if value not in ("", "on", "off"):
+        raise SystemExit("ROOM_LISTENER_POOL must be on or off")
+    return value == "on"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="room_supervisor")
     parser.add_argument("--env-file", type=Path, default=None)
@@ -192,6 +232,7 @@ def main(argv: list[str] | None = None) -> int:
         print("room supervisor is off: set ROOM_LISTENER=on")
         return 0
     client, workspace, turn_s = _settings()
+    pool = _pool_enabled()
     url, token = os.environ.get("VERA_MCP_URL", DEFAULT_MCP_URL), require("ROOM_MCP_TOKEN")
     session = require("ROOM_EXECUTOR_SESSION")
     # pythonw из планировщика не имеет stderr, поэтому причина остановки остаётся в файле.
@@ -201,12 +242,18 @@ def main(argv: list[str] | None = None) -> int:
                         format="%(asctime)s %(levelname)s %(message)s")
     try:
         with StateFile(session_file(url, session, ".supervisor.json")):
-            code = supervise(url, token, client, workspace, turn_s)
+            code = supervise(url, token, client, workspace, turn_s, pool)
     except StateBusy:
         log.warning("already running")
         return EXIT_BUSY
     except KeyboardInterrupt:
         return 0
+    except PoolUnsupported:
+        log.error("stopped: pool_unsupported")
+        print("room supervisor stopped: pool_unsupported. The server does not know "
+              "room_inbox_wait(pool): update the server or set ROOM_LISTENER_POOL=off",
+              file=sys.stderr)
+        return EXIT_POOL
     except (RegistrationError, ToolError, FileNotFoundError) as exc:
         # Текст ToolError пришёл с сервера и может содержать лишнее: пишем только вид отказа.
         reason = "registration_conflict" if "registration_conflict" in str(exc) else type(exc).__name__
