@@ -98,7 +98,10 @@ def ls_remote_via(origin: Path) -> Callable[..., Any]:
 async def prove_access(db) -> None:
     """Live executors get the proof their registered workspace needs. SyntheticAccess writes none."""
     from sqlalchemy import select
-    from vera_shared.db.models_office_access import OfficeAccessResultRow, OfficeAccessWorkspaceRow
+    from vera_shared.db.models_office_access import (
+        OfficeAccessResultRow,
+        OfficeAccessWorkspaceRow,
+    )
     from vera_shared.db.models_office_registry import OfficeExecutorRow
     from vera_shared.office.routing.policy_repo import current_grant
     from vera_shared.timeutil import utc_naive_now
