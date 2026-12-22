@@ -48,6 +48,11 @@ async def retry(event_id: int) -> dict:
     return await recovery.retry_one(event_id)
 
 
+@router.post("/{event_id}/close-without-task", dependencies=[Depends(actions.require_same_origin)])
+async def close_without_task(event_id: int) -> dict:
+    return await recovery.close_without_task(event_id)
+
+
 @router.get("")
 async def get_inbox(source: str = "", decision: str = "", q: str = Query("", max_length=300),
                     before: str = Query("", max_length=512), owner: str = Query("", max_length=256),
