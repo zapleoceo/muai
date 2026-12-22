@@ -20,6 +20,7 @@ from dashboard.console.financier import (
     suggestions,
 )
 from dashboard.console.studio_team import repo
+from fastapi import HTTPException
 from financier_support import NOW, REFS, TODAY, sql
 from test_financier_events import _body, _seed
 from test_financier_passes import CTX, _sim
@@ -233,6 +234,31 @@ async def test_a_finished_operation_leaves_no_names_or_sums(sqlite_db, monkeypat
     assert row["state"] in ("done", "failed") and row["actions"] == [] and "memo" not in row
     stored = await _engine_tables(sqlite_db)
     assert "SIM" not in stored and "777.125" not in stored and "free-model" in stored
+
+
+@pytest.mark.parametrize("place", ["service.cycle", "review.assess", "tools.call", "suggestions.remember_receipts"])
+async def test_an_error_with_data_stays_out_of_the_journal_and_the_logs(
+        sqlite_db, monkeypatch, broker, caplog, place):
+    caplog.set_level("INFO")
+    await _one_operation(sqlite_db, monkeypatch)
+    if place != "service.cycle":
+        await service.cycle(datetime.now(UTC))
+
+    async def broken(*_args, **_kwargs):
+        raise HTTPException(409, "SIM client 777.125")
+
+    module, name = place.split(".")
+    monkeypatch.setattr(getattr(engine_role, module), name, broken)
+    broker.replies = [NAMED, DONE]
+    for _ in range(4):
+        await _tick(intake=True)
+        for row in await store.rows(states=worker.ACTIVE):
+            await store.save({**row, "due": None})
+    told = json.dumps([[row["trace"], row.get("error"), row.get("answer")] for row in await _events()])
+    runs_ = json.dumps([str(row) for row in await sql(sqlite_db, "SELECT * FROM financier_runs")])
+    for word in ("SIM client", "777.125"):
+        assert word not in told and word not in caplog.text and word not in runs_
+    assert "HTTPException" in told + caplog.text
 
 
 async def test_a_finished_handoff_leaves_no_reason(sqlite_db, broker):
