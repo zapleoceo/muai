@@ -1,0 +1,78 @@
+"""PM dispatches overdue work without a second human reminder or fake acceptance."""
+from datetime import timedelta
+
+import pytest
+from dashboard import pm_supervision
+from dashboard.console.inbox import delivery_recovery, jobs
+from sqlalchemy import select
+from test_inbox_delivery_recovery import event, task
+from test_inbox_dispatch import add
+from test_inbox_recovery import configure
+from test_inbox_routing import here
+from test_pm_complexity import SONNET
+from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.db.models_office_routing import OfficeProjectGrantRow as Grant
+from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
+from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
+from vera_shared.room.lease_instances import register_instance
+from vera_shared.timeutil import utc_naive_now
+
+pytestmark = pytest.mark.asyncio
+
+
+async def test_batch_beyond_four_without_shared_account(sqlite_db):
+    await configure()
+    now = utc_naive_now()
+    rows = []
+    for i in range(1, 26):
+        key = f"batch-{i}"
+        row = task(key, next_checkpoint_at=now - timedelta(minutes=3))
+        row.project = "personal"
+        rows.extend([row, event(key, "created", id=i)])
+    await add(sqlite_db, *rows, Grant(room="main", project="personal", version=1,
+                                    changed_by="owner", principals=["dot"], reason="test"))
+    assert len(await pm_supervision.reconcile_office(now)) == 25
+    assert not await pm_supervision.reconcile_office(now + timedelta(minutes=1))
+    async with sqlite_db() as db:
+        assert not await db.scalar(select(RoomMessageRow))
+        events = list(await db.scalars(select(RoomTaskEventRow).where(RoomTaskEventRow.kind == "watchdog_action")))
+        assert len(events) == 25
+        assert all(e.data["delivery"] == "waiting_executor" and "В допуске" in e.text for e in events)
+        assert all(not r.lease_holder and r.responsible == SERVER_DISPATCHER
+                   for r in await db.scalars(select(RoomTaskRow)))
+
+
+@pytest.mark.parametrize("mode", ["expired", "fenced", "early", "paused", "manual", "dependency"])
+async def test_direct_dispatch_rechecks_guards(sqlite_db, mode):
+    await configure()
+    now = utc_naive_now()
+    name = "InboxReplacement"
+    await register_instance(principal="claude", label=name, session=name, client_info={"executor_model": SONNET})
+    row = task("verify")
+    row.project = "personal"
+    row.auto_pickup = mode != "manual"
+    if mode == "dependency":
+        row.depends_on = ["missing"]
+    deadline = now + timedelta(minutes=1 if mode == "early" else -1)
+    body = {"room": "main", "task": "verify", "at": jobs.stamp(now - timedelta(minutes=4)),
+            "state": "sent", "target": row.responsible, "deadline": jobs.stamp(deadline)}
+    if mode == "fenced":
+        body["fence"] = "live"
+    if mode == "paused":
+        ld = delivery_recovery.live_dispatcher
+        await add(sqlite_db, Item(kind=ld.CONTROL_KIND, id=ld.KEY, body={"mode": "paused"}))
+    await add(sqlite_db, row, event("verify", "created", id=49), here(name, "claude"),
+              Item(kind=jobs.DELIVERY, id="49", body=body),
+              Grant(room="main", project="personal", version=1, principals=["claude"],
+                    changed_by="owner", reason="test"))
+    assert await delivery_recovery.recheck_delivery("main", "verify", dispatch=True) == (mode == "expired")
+    assert not await delivery_recovery.recheck_delivery("main", "verify", dispatch=True)
+    async with sqlite_db() as db:
+        current = await db.get(RoomTaskRow, ("main", "verify"))
+        ticket = await db.get(Item, (jobs.DELIVERY, "49"))
+        assert not current.lease_holder
+        if mode == "expired":
+            assert current.responsible == name and ticket.body["state"] == "sent"
+            assert ticket.body["recipient"] == "claude"
+        else:
+            assert ticket.body == body

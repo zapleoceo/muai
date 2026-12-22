@@ -39,6 +39,7 @@ _TERMINAL = ("done", "cancelled")
 _ACTIONS = ("blocked_dispatch", "pm_followup")
 _GRACE = timedelta(minutes=2)
 _LIMIT = 4
+_AUTO_LIMIT = 32
 
 
 async def _signals(db: AsyncSession, room: str, keys: list[str]) -> dict[str, dict[str, Any]]:
@@ -156,6 +157,18 @@ def _due(row: Task, label: Attention, prior: dict[str, Any], now: datetime) -> d
     if prior.get("notified"):
         due = max(due, prior["at"] + timedelta(minutes=15))
     if prior.get("action") in _ACTIONS:
+        if (row.auto_pickup and label.state == "unassigned" and not prior.get("stage_at")
+                and prior.get("state") == "unassigned" and not row.waiting_reason
+                and not row.waiting_decision_owner and not row.waiting_until
+                and not row.pending_handoff_to):
+            # A new pickup deadline must supersede an earlier two-hour reminder.
+            if row.next_checkpoint_at and prior["at"] < row.next_checkpoint_at <= now:
+                return row.next_checkpoint_at
+            if prior.get("delivery") or (prior.get("attempt", 0) >= 2 and prior.get("dispatcher") == _MANAGER):
+                due = prior["at"] + timedelta(minutes=15)
+                if prior.get("delivery"):
+                    due = _time(prior.get("due")) or due
+                return due if due <= now else None
         due = max(due, _time(prior.get("due")) or prior["at"] + timedelta(minutes=15))
     return due if due <= now else None
 
@@ -304,15 +317,29 @@ async def reconcile_office(now: datetime | None = None) -> list[str]:
         signals = await _signals(db, room, [row.task_id for row in rows])
         pending = sorted((due, row.task_id) for row in rows
                          if (due := _due(row, labels[room, row.task_id], signals.get(row.task_id, {}), now)))
+        automatic = {row.task_id for row in rows if row.auto_pickup and row.status == "open"
+                     and labels[room, row.task_id].state == "unassigned"
+                     and not signals.get(row.task_id, {}).get("stage_at")}
     sent = []
+    notices = checks = 0
     for _, key in pending:
         try:
+            if key in automatic:
+                if checks >= _AUTO_LIMIT:
+                    continue
+                checks += 1
+                if await delivery_recovery.recheck_delivery(room, key, dispatch=True):
+                    sent.append(key)
+                    continue
+            if notices >= _LIMIT:
+                continue
             if await _signal(room, key, now):
+                notices += 1
                 sent.append(key)
                 if labels[room, key].state in {"unassigned", "lease_expired", "blocked"}:
                     await delivery_recovery.recheck_delivery(room, key)
         except Exception:
             log.exception("Cannot schedule Office PM check")
-        if len(sent) >= _LIMIT:
+        if notices >= _LIMIT and checks >= _AUTO_LIMIT:
             break
     return sent
