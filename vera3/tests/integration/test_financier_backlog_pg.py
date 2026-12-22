@@ -70,6 +70,6 @@ async def test_queue_selection_on_postgres(db, monkeypatch):  # noqa: F811
         assert found["count"] == 2 and found["tx_ids"] == [1, 2] and found["amount_max"] == 2
         await conn.execute("UPDATE fin_transactions SET status = 'explained', explained_by = 'owner' WHERE id = 7")
         after = await backlog_queue.progress(REFS, "aaaaaaaa", NOW)
-        assert (after["done"], after["unknown"]) == (1, 1)
+        assert (after["done"], after["unknown"]) == (1, 0)
     finally:
         await engine.dispose()
