@@ -116,6 +116,28 @@ Console получает доступных адресатов и версию �
 До выпуска применить `scripts/apply_migration.sh infra/migrations/112_room_task_estimate_hours.sql`.
 При откате приложения оставить необязательную колонку для сохранения данных.
 
+## Оценка задачи: собственная работа агента
+
+Оценка — это рабочее время самого агента до готовности, не человека. Поле
+`room_tasks.estimate_hours` хранит последний остаток. Новых таблиц и миграций нет.
+
+- `room_task_claim` принимает необязательный `estimate_hours`;
+- `room_task_progress` принимает `remaining_hours` и короткий `estimate_reason` (почему выросла);
+- отсутствие или неверное значение ничего не блокирует: ответ содержит мягкую подсказку
+  `estimate_hint` (так же отвечает `room_task_next` на карточку без оценки), карточка
+  показывает «без оценки».
+
+`estimate.record` пишет значение в карточку и в `data` события (`estimate_hours`,
+`previous_estimate_hours`, `estimate_reason`), это и есть история. `estimate.claim_hint`,
+`estimate.progress_hint` и `estimate.hint_field` готовят подсказку.
+
+Пульт (`task_estimate`, поле `TaskCard.estimate`: `EstimateView`, `EstimatePoint`, `WaitTime`)
+показывает первую оценку, потраченное, остаток за вычетом работы после последней оценки,
+ожидаемую готовность, ожидание отдельно от работы, историю, а после закрытия — оценку
+рядом с фактом. Отрезки и паузы владельца даёт `timeline`, время в отрезке — `active_time`,
+события — `load_events`. В списках `QueueItem.remaining_hours`. Предложение передачи
+(`handoff_offer`) входит в историю только после приёма.
+
 ## Подтверждение адресной передачи
 
 В `room_task_handoff` поле `task.offer_id` равно message_id адресованного сообщения.
