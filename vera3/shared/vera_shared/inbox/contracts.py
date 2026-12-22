@@ -70,4 +70,4 @@ class InboxSource(Protocol):
 
     name: str
 
-    async def pull(self, after_cursor: int, limit: int = 100) -> list[InboxCandidate]: ...
+    async def pull(self, after_cursor: int, limit: int = 100) -> list[InboxCandidate]: ...  # noqa: F841 — параметр контракта, его читают реализации
