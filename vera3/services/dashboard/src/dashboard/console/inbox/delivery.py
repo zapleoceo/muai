@@ -28,6 +28,7 @@ from vera_shared.office.intake_common import office_room
 from vera_shared.office.ports.router import DEFAULT_TASK_TYPE, RouteContext
 from vera_shared.office.registry.directory import PgExecutorDirectory
 from vera_shared.office.registry.pg_project_access import PgProjectAccess
+from vera_shared.office.routing import policy_repo
 from vera_shared.room.claim_gate import check_new_lease
 from vera_shared.room.messages import add_message
 from vera_shared.room.review_guard import under_review
@@ -197,13 +198,16 @@ async def _deliver_pm(db, item, task, now, policy):
     current = routes.get(target)
     unchanged = (current and policy.get("responsible") == target
                  and current.principal == policy.get("executor_principal"))
-    if unchanged and deadline and now >= deadline and details["state"] != "waiting_model":
+    automatic = task.auto_pickup and not policy.get("manual")
+    if (deadline and now >= deadline and target and target not in DISPATCHERS
+            and (unchanged and details["state"] != "waiting_model"
+                 or automatic and target == details.get("target"))):
         missed[target] = deadline
     # A live session can miss one delivery while it is busy. Let new activity
     # after the missed deadline re-enable it once the cooldown has elapsed.
     missed = {
         label: at for label, at in missed.items()
-        if label in routes and (now < at + ACK or not routes[label].seen_at or routes[label].seen_at <= at)
+        if label not in routes or now < at + ACK or not routes[label].seen_at or routes[label].seen_at <= at
     }
     expired = set(missed)
     retry_context = {"unanswered": sorted(expired),
@@ -223,9 +227,24 @@ async def _deliver_pm(db, item, task, now, policy):
                   else "Назначенный владельцем исполнитель пока недоступен.")
         if policy["access_required"]:
             reason += " Нужен действующий доступ к проекту."
+        if automatic:
+            if target != SERVER_DISPATCHER:
+                task.responsible, task.updated_at = SERVER_DISPATCHER, now
+                if deadline and task.next_checkpoint_at == deadline:
+                    task.next_checkpoint_at = None
+                pm = await db.get(Item, ("office_pm", task.task_id))
+                pm.body = {**pm.body, "responsible": SERVER_DISPATCHER,
+                           "executor_principal": None, "executor_model": None}
+                await record_event(
+                    db, room=task.room, task_id=task.task_id, kind="metadata_updated",
+                    agent="office_dashboard", source_kind="service", text=reason,
+                    data={"responsible": SERVER_DISPATCHER, "delivery": "waiting_model"},
+                )
+            pending = {k: v for k, v in details.items() if k not in {"deadline", "sent_at", "recipient"}}
+            item.body = {**pending, "target": SERVER_DISPATCHER}
         jobs.finish(item, "waiting_model", reason=reason, **retry_context,
                     due=now + timedelta(seconds=15))
-        return task.auto_pickup and not policy.get("manual") and is_canary(task.project)
+        return automatic and is_canary(task.project)
     route = routes[replacement]
     await offers_repo.withdraw_open(db, task.room, task.task_id, now, "reassigned")
     attempt = details.get("attempt", 0) + 3
@@ -329,6 +348,18 @@ async def _retry_automatic(db, item, task, now, *, server_routing=False) -> bool
     return True
 
 
+async def _private_wait(db, task, now):
+    grant = await policy_repo.current_grant(db, task.room, task.project)
+    allowed = policy_repo.principals_of(grant)
+    if grant and not any(pm_models.private_recipient(p, "DOT", configured=True) for p in allowed):
+        return "В допуске проекта нет учётной записи, которой можно выдать личную задачу."
+    profiles = await pm_models.profiles(db, now)
+    if not any((not grant or p in allowed) and pm_models.private_recipient(p, name, configured=bool(grant))
+               for p, name, _ in profiles.values()):
+        return "Нет активного профиля исполнителя с нужной ролью и допуском."
+    return "Профиль есть. Для выдачи нужны связь, свободное место и подтверждение доступа."
+
+
 async def _wait_with_server(db: AsyncSession, item: Item, task: Task, now: datetime) -> bool:
     reason = ("Получатель не подтвердил приём. Диспетчер повторит подбор."
               if item.body.get("unanswered") else
@@ -336,6 +367,7 @@ async def _wait_with_server(db: AsyncSession, item: Item, task: Task, now: datet
     if task.project and await pm_access.configured(db, task.project):
         reason += " Для этого проекта нужен действующий доступ."
     if pm_models.private_project(task.project):
+        reason = ("Получатель не подтвердил приём. " if item.body.get("unanswered") else "") + await _private_wait(db, task, now)
         reason += " Нужен Дуэт, DOT или отдельный исполнитель с допуском. Общая учётная запись dot не подходит."
     if task.responsible != SERVER_DISPATCHER or item.body.get("reason") != reason:
         task.responsible, task.updated_at = SERVER_DISPATCHER, now

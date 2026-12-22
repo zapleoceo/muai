@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
+
 from sqlalchemy import String, and_, cast, func, or_, select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.inbox import live_dispatcher
 from vera_shared.office import pm_models
 from vera_shared.office.dispatcher_names import DISPATCHERS
 from vera_shared.office.intake_common import auto_pickup, office_room
@@ -49,7 +52,27 @@ async def _repair_owner_wait(db, task):
                        data={"source": "owner_continue", "owner_event_id": continued.id, "wait_event_id": wait.id})
 
 
-async def _resume(room: str, task_id: str, event_id: int, *, nudge=False) -> bool:
+async def _dispatch(db, job, task, now):
+    # Same ticket and task locks as D1. No second issue or artificial claim.
+    await db.flush()
+    offer = await delivery._advance(db, job, task, now, server_dispatcher=True)
+    state = job.body["state"]
+    due = now + timedelta(minutes=15)
+    if state == "sent" and job.body.get("deadline"):
+        due = datetime.fromisoformat(job.body["deadline"])
+    if offer:
+        jobs.finish(job, state, due=now)  # let the normal worker run post-commit offer recovery
+    await record_event(
+        db, room=task.room, task_id=task.task_id, kind="watchdog_action", agent="watchdog",
+        source_kind="service", fencing_token=task.fencing_token,
+        text=("Подбор выполнен. Ожидается подтверждение приёма." if state == "sent" else
+              job.body.get("reason") or "Проверен маршрут выдачи задачи."),
+        data={"action": "pm_followup", "state": "unassigned", "dispatcher": "Server_Dispatcher",
+              "delivery": state, "responsible": task.responsible, "due": due.isoformat()})
+    return True
+
+
+async def _resume(room: str, task_id: str, event_id: int, *, nudge=False, dispatch=False) -> bool:
     async with get_session() as db:
         cfg = await repo.get_body(db, "inbox", "config", lock=False)
         if not cfg or not cfg.get("enabled") or not cfg.get("fast_dispatch") or cfg.get("fast_paused"):
@@ -60,6 +83,11 @@ async def _resume(room: str, task_id: str, event_id: int, *, nudge=False) -> boo
         job = await db.get(Item, key, with_for_update=True)
         task = await db.get(Task, (room, task_id), with_for_update={"skip_locked": True})
         if not task or area_of(task, load_rules()) != PERSONAL:
+            return False
+        now = utc_naive_now()
+        if dispatch and (not task.auto_pickup or task.waiting_until or task.waiting_reason
+                         or any(isinstance(r, dict) and r.get("kind") == "jira" for r in task.refs or ())
+                         or (await live_dispatcher.read_state(db))["owner_paused"]):
             return False
         legacy_default = (auto_pickup() and not task.auto_pickup and task.waiting_reason == MANUAL
                           and task.owner is None and task.responsible in DISPATCHERS
@@ -80,6 +108,13 @@ async def _resume(room: str, task_id: str, event_id: int, *, nudge=False) -> boo
             job = await db.get(Item, key)
         if job:
             body = job.body
+            if dispatch and body.get("state") in {"sent", "queued", "waiting_model", "waiting_executor"}:
+                if (body.get("fence") or (body.get("room"), body.get("task")) != (room, task_id)
+                        or (body.get("state") == "sent" and (not body.get("deadline")
+                            or datetime.fromisoformat(body["deadline"]) > now))
+                        or not await delivery._safe(db, task)):
+                    return False
+                return await _dispatch(db, job, task, now)
             if (nudge and (body.get("room"), body.get("task")) == (room, task_id)
                     and body.get("state") in {"waiting_executor", "waiting_model"} and not body.get("fence")
                     and task.auto_pickup and await delivery._safe(db, task)):
@@ -104,15 +139,17 @@ async def _resume(room: str, task_id: str, event_id: int, *, nudge=False) -> boo
         job.body = {"id": key[1], "room": room, "task": task_id, "at": jobs.stamp(task.created_at),
                     "attempt": job.body.get("attempt", 0) + 3}
         jobs.finish(job, "queued", due=utc_naive_now())
+        if dispatch:
+            return await _dispatch(db, job, task, now)
         return True
 
 
-async def recheck_delivery(room: str, task_id: str) -> bool:
+async def recheck_delivery(room: str, task_id: str, *, dispatch=False) -> bool:
     """Revisit one overdue PM ticket after releasing the task lock, preserving the job fence."""
     async with get_session() as db:
         ident = await db.scalar(select(func.min(Event.id)).where(
             Event.room == room, Event.task_id == task_id, Event.kind == "created"))
-    return bool(ident and await _resume(room, task_id, ident, nudge=True))
+    return bool(ident and await _resume(room, task_id, ident, nudge=True, dispatch=dispatch))
 
 
 async def recover_deliveries(after: str = "") -> str:
