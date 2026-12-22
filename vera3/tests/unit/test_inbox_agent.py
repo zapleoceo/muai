@@ -192,6 +192,19 @@ async def test_agent_actions_are_applied_without_closing_cards(sqlite_db, monkey
         assert fact.status == "info" and "event:2" in fact.body
 
 
+async def test_follow_up_of_a_finished_input_is_not_a_question(sqlite_db, monkeypatch):
+    await worker.configure(True)
+    await add(sqlite_db, event(1, "Когда встреча?", chat_id=10, chat_type="user"),
+              event(2, "И где?", chat_id=10, chat_type="user"))
+    plan = {1: {"action": "new_task", "route": "reply", "needs_executor": False, "result": "Черновик: в среду"},
+            2: {"action": "fact_to_card", "card": 1, "reason": "продолжение вопроса"}}
+    monkeypatch.setattr(dispatch, "chat_async", agent(lambda r: plan[r["id"]]))
+    await worker.tick()
+    got = {r["id"]: r for r in await st.rows(repo.RECEIPT)}
+    assert got["1"]["dispatcher_reaction"] == "reply_needed" and "в среду" in got["1"]["reason"]
+    assert got["2"]["decision"] == "memory" and not got["2"].get("review") and not got["2"]["task_id"]
+
+
 async def test_model_failure_keeps_items_visible_as_pending(sqlite_db, monkeypatch):
     await worker.configure(True)
     await add(sqlite_db, event(1, "Привет", chat_id=7, chat_type="user"))

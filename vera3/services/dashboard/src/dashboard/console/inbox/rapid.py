@@ -151,7 +151,8 @@ async def _reaction(row: Row, budget: float, agent: DecisionAgent | None = None)
     return {
         key: item[key]
         for key in ("route", "linked", "importance", "save", "executor", "question", "brief",
-                    "review", "project", "policy", "evidence", "owner_decision", "owner_context", "confidence", "outcome")
+                    "review", "project", "policy", "evidence", "owner_decision", "owner_context", "confidence", "outcome",
+                    "own", "dispatcher_reaction")
         if key in item
     }
 
@@ -321,7 +322,7 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
         result["importance"] = (
             level if type(level) is int and 0 <= level <= 100 else row["importance"] or 0
         )
-        check = route in (*dispatch.ROLES, "to_finance") or (route == "linked" and row.get("_project_choice"))
+        check = result.get("own") or route in (*dispatch.ROLES, "to_finance") or (route == "linked" and row.get("_project_choice"))
         outdated = False
         if check and not await gate.current(db, row, result):
             outdated = await gate.changed(db, row)
@@ -355,6 +356,8 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
         extra = {k: result[k] for k in ("policy", "evidence", "pm_preparing") if k in result}
         if result.get("pm_preparing"):
             reason = "Готовится ТЗ PM"
+        if route == "memory" and result.get("dispatcher_reaction") == "reply_needed":
+            extra["dispatcher_reaction"] = "reply_needed"
         if route == "to_finance":
             extra.update(dispatcher_reaction="to_finance", summary=reason)
         if route == "ask" or result.get("review") or (route == "linked" and not task):

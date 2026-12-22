@@ -372,7 +372,11 @@ async def test_owner_reread_after_archive_window_uses_current_project_rules(sqli
     ({"result": "Готово"}, "research", "assign", ""),
     # A product change always belongs to a developer.
     ({"needs_executor": False, "result": "Готово", "task": {"title": "Исправить", "type": "tech"}}, "tech", "assign", ""),
+    ({"needs_executor": False, "result": "Готово", "task": {"title": "Оплатить", "type": "finance"}}, "finance", "assign", ""),
+    # The owner still has to answer, so the input keeps waiting.
+    ({"needs_executor": False, "needs_reply": True, "result": "Черновик: да"}, "memory", "reply_needed", "Черновик: да"),
     ({"reaction": "reply_needed", "result": "Черновик: да, подходит"}, "memory", "reply_needed", "Черновик: да, подходит"),
+    ({"reaction": "reply_needed", "needs_executor": True, "result": "Черновик"}, "reply", "reply_needed", ""),
     ({"reaction": "no_action", "reason": "Уже оплачено"}, "memory", "no_action", "Уже оплачено"),
     ({"reaction": "security_alert", "result": "Готово"}, "ops", "security_alert", ""),
 ])

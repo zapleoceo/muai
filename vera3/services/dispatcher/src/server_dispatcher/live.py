@@ -59,19 +59,19 @@ async def _process(ticket: Row, agent: rapid.DecisionAgent) -> rapid.DispatcherR
 def _own_result(decision: Decision) -> str:
     """The outcome of an input that the dispatcher finishes itself. Empty means that an Office task is needed."""
     verdict = decision.verdict
-    if verdict is None:
+    if verdict is None or verdict.needs_executor is True:
         return ""
     if decision.reaction == "reply_needed":
         return dispatch.context.outcome(verdict.result or verdict.summary or verdict.reason)
     if (decision.reaction != "assign" or verdict.needs_executor is not False
-            or (verdict.task or {}).get("type") == "tech"):
+            or (verdict.task or {}).get("type") in dispatch.HANDOVER):
         return ""
     return dispatch.context.outcome(verdict.result)
 
 
 def _route(decision: Decision) -> Row:
     reaction, verdict = decision.reaction, decision.verdict
-    linked, outcome = None, ""
+    linked, outcome, own = None, "", False
     if reaction == "needs_owner":
         route = "memory"
     elif decision.project == "itstep" and decision.project_confirmed:
@@ -85,7 +85,9 @@ def _route(decision: Decision) -> Row:
             route, reaction = "memory", "needs_owner"
         elif outcome := _own_result(decision):
             # No second reader is needed: the receipt keeps the result, nothing goes to the Office.
-            route, reaction = "memory", "no_action"
+            # An answer that the owner still has to send keeps the input waiting.
+            route, own = "memory", True
+            reaction = "reply_needed" if verdict and verdict.needs_reply else "no_action"
         else:
             proposed = (verdict.task or {}).get("type") if verdict else None
             route = proposed if proposed in dispatch.ROLES else "ops"
@@ -103,7 +105,7 @@ def _route(decision: Decision) -> Row:
                     or "Как поступить с этим сообщением?")
     brief = dispatch.context.brief((verdict.task or {}).get("title")) if verdict and reaction == "assign" else ""
     return {"question": question, "brief": brief, "outcome": outcome, "policy": decision.policy.receipt if decision.policy else None,
-            "route": route, "linked": linked, "review": reaction == "needs_owner", "save": reaction != "spam",
+            "route": route, "own": own, "linked": linked, "review": reaction == "needs_owner", "save": reaction != "spam",
             "project": decision.project,
             "_dispatcher": {"item_id": decision.item_id, "by": decision.decided_by,
                             "confidence": verdict.confidence if verdict else None,
