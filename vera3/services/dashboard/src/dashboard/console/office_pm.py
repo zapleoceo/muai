@@ -20,7 +20,7 @@ from vera_shared.llm.broker_client import (
 )
 from vera_shared.llm.prompt_json import prompt_json
 from vera_shared.llm.templates_dashboard import TEMPLATES
-from vera_shared.office import common_pool, pm_access, pm_models
+from vera_shared.office import common_pool, device_route, pm_access, pm_models
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 from vera_shared.room.task_events import record_event
@@ -259,7 +259,8 @@ async def _publish(row: dict) -> None:
         pool = await common_pool.evidence(db, project, key)
         routes = await selection.pm_routes(db, utc_naive_now(), project, live["title"] + " " + live["goal"],
                                            access_required=required_access, private_pool=private,
-                                           common_pool=bool(pool))
+                                           common_pool=bool(pool) and not device_route.mentioned(
+                                               row["title"], live["brief"]))
         target = next((name for name in routes if name != selection.PM), None)
         if not target:
             raise _Waiting
@@ -328,6 +329,9 @@ async def tick() -> bool:
             reason = pm_models.waiting()
             if row["trusted"]:
                 reason += " Требуется действующий доступ к проекту и его рабочему месту, если оно настроено."
+            async with st._use() as db:
+                if await common_pool.device_closed(db, row["project"], row["title"], row["brief"]):
+                    reason += " " + common_pool.DEVICE
         else:
             log.warning("PM %s retry: %s", row["id"], type(exc).__name__)
         async with st.atomic():

@@ -13,7 +13,7 @@ from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.inbox.project_rules import inbox_project_key
-from vera_shared.office import pm_access, pm_models
+from vera_shared.office import device_route, pm_access, pm_models
 from vera_shared.office.dispatcher_names import DISPATCHERS
 from vera_shared.office.intake_common import office_room
 
@@ -31,6 +31,16 @@ DIRECTORY = dict.fromkeys({
 def in_directory(principal: str, label: str | None) -> bool:
     # A dot lease on a card addressed to DOT has always counted as its acceptance.
     return bool(label) and (DIRECTORY.get(label) == principal or (principal, label) == ("dot", "DOT"))
+
+
+DEVICE = ("В карточке названо устройство, поэтому общему пулу она не выдаётся: сессия может работать на другой машине. "
+          "Уточните в тексте, где выполнять, например «на ноутбуке Acer», или назначьте исполнителя.")
+
+
+async def device_closed(db: AsyncSession, project: str | None, *texts: str | None) -> bool:
+    """A device in the text keeps a pool project's card with its own sessions. A grant has its own rules."""
+    return (inbox_project_key(project) in PROJECTS and device_route.mentioned(*texts)
+            and not await granted(db, project))
 
 
 async def granted(db: AsyncSession, project: str | None) -> list[str]:
@@ -64,6 +74,8 @@ async def _permits(db: AsyncSession, task: Task, inst: Instance | None, principa
     if in_directory(principal, label) or (
             label and label == task.responsible and await pm_models.owner_assigned(db, task)):
         return True
+    if await device_closed(db, task.project, task.title, task.next_action):
+        return False
     if grants := await granted(db, task.project):
         if not inst:
             return False

@@ -198,7 +198,8 @@ async def _withdrawn(db: AsyncSession, task: Task, ticket: Row, *, configured: b
     """A corrected project, lost evidence or a new grant ends a request that only the old state allowed."""
     if pm_models.private_project(task.project):
         return not pm_models.private_recipient(ticket.get("recipient") or "", task.responsible, configured=configured)
-    return bool(ticket.get("pool")) and not await _pooled(db, task)
+    return bool(ticket.get("pool")) and (
+        device_route.mentioned(task.title, task.next_action) or not await _pooled(db, task))
 
 
 async def _deliver_pm(db, item, task, now, policy):
@@ -215,7 +216,7 @@ async def _deliver_pm(db, item, task, now, policy):
         db, now, task.project, policy["title"] + " " + policy["goal"],
         access_required=policy["access_required"] or configured or private,
         private_pool=private and not configured, skip_task=task.task_id, manual=policy.get("manual"),
-        common_pool=bool(pool), busy=busy)
+        common_pool=bool(pool) and not device_route.mentioned(task.title, task.next_action), busy=busy)
     target = task.responsible
     deadline = datetime.fromisoformat(details["deadline"]) if details.get("deadline") else None
     missed = {
@@ -270,6 +271,9 @@ async def _deliver_pm(db, item, task, now, policy):
                   else "Назначенный владельцем исполнитель пока недоступен.")
         if exhausted:
             reason = pickup_backoff.reason(exhausted)
+        if not policy.get("manual") and await common_pool.device_closed(
+                db, task.project, task.title, task.next_action):
+            reason += " " + common_pool.DEVICE
         if policy["access_required"]:
             reason += " Нужен действующий доступ к проекту."
         if automatic:
@@ -383,7 +387,7 @@ async def _retry_automatic(db, item, task, now, *, server_routing=False) -> bool
             require_profile=server_routing, inbox_specialist=bool(specialist), busy=busy)
         if (server_routing and not recipient and role == "tech"
                 and (basis := await _pooled(db, task))):
-            standby = await selection.pm_routes(
+            standby = {} if device_route.mentioned(task.title, task.next_action) else await selection.pm_routes(
                 db, now, task.project, goal, access_required=True, skip_task=task.task_id, standby=True, busy=busy)
             for name, route in standby.items():
                 if name not in missed:
@@ -430,6 +434,8 @@ async def _wait_with_server(db: AsyncSession, item: Item, task: Task, now: datet
                   else "Получатель не подтвердил приём. " if item.body.get("unanswered") else "")
         reason = prefix + await _private_wait(db, task, now)
         reason += " Нужен Дуэт, DOT или отдельный исполнитель с допуском. Общая учётная запись dot не подходит."
+    if await common_pool.device_closed(db, task.project, task.title, task.next_action):
+        reason += " " + common_pool.DEVICE
     if task.responsible != SERVER_DISPATCHER or item.body.get("reason") != reason:
         task.responsible, task.updated_at = SERVER_DISPATCHER, now
         await record_event(
