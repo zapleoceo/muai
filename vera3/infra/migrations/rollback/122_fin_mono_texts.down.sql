@@ -1,7 +1,7 @@
--- Откат 121: возвращает тело fin_mirror_mono_month из 095. Документы KV не меняются.
+-- Откат 122: возвращает тело fin_mirror_mono_month из 095. Документы KV не меняются.
 -- description строк Mono станет NULL при следующей записи их месяца, counterparty_raw остаётся.
 -- Лежит вне infra/migrations/*.sql: check_migrations.sh и apply_migration.sh видят верхний уровень.
--- Запуск: docker exec -i vera3-postgres psql -U vera -d vera < infra/migrations/rollback/121_fin_mono_texts.down.sql
+-- Запуск: docker exec -i vera3-postgres psql -U vera -d vera < infra/migrations/rollback/122_fin_mono_texts.down.sql
 
 \set ON_ERROR_STOP on
 BEGIN;
@@ -30,5 +30,5 @@ BEGIN
     DELETE FROM fin_transactions WHERE kv_ref = ref AND NOT external_hash = ANY(kept);
 END $$;
 
-DELETE FROM schema_migrations WHERE version = '121_fin_mono_texts';
+DELETE FROM schema_migrations WHERE version = '122_fin_mono_texts';
 COMMIT;

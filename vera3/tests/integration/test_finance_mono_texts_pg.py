@@ -1,4 +1,4 @@
-"""PostgreSQL: миграция 121 — тексты Mono в той же строке, updated_at только при изменении, откат."""
+"""PostgreSQL: миграция 122 — тексты Mono в той же строке, updated_at только при изменении, откат."""
 from __future__ import annotations
 
 import pytest
@@ -36,7 +36,7 @@ async def test_texts_fill_the_same_row_and_touch_it_only_on_change(pg_schema_res
         assert (await _rows(conn))["mono:s1"]["description"] is None
         await _age(conn)
         for _ in range(2):
-            await conn.execute(_sql("121_fin_mono_texts.sql"))
+            await conn.execute(_sql("122_fin_mono_texts.sql"))
         rows = await _rows(conn)
         assert rows["mono:s1"]["description"] == "Крамниця" and rows["mono:s1"]["counterparty_raw"] is None
         assert rows["mono:s1"]["touched"] and not rows["mono:s2"]["touched"]
@@ -59,7 +59,7 @@ async def test_texts_fill_the_same_row_and_touch_it_only_on_change(pg_schema_res
         await _parity_ok()
 
         await conn.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, note TEXT)")
-        await conn.execute(_sql("rollback/121_fin_mono_texts.down.sql"))
+        await conn.execute(_sql("rollback/122_fin_mono_texts.down.sql"))
         await st.put("finance_mono_month", MONTH, _items(description="Крамниця", counterparty="ТОВ Зразок"))
         assert (await _rows(conn))["mono:s1"]["description"] is None
         await _parity_ok()
@@ -92,7 +92,7 @@ async def test_backfill_leaves_a_stale_mirror_as_it_is_and_adds_only_texts(pg_sc
         before, accounts = await _rows(conn), await conn.fetch("SELECT * FROM fin_accounts ORDER BY id")
 
         for _ in range(2):
-            await conn.execute(_sql("121_fin_mono_texts.sql"))
+            await conn.execute(_sql("122_fin_mono_texts.sql"))
 
         after = await _rows(conn)
         assert set(after) == set(before) == {"mono:s1", "mono:extra", "mono:z1"}

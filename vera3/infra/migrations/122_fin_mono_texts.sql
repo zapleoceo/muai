@@ -1,4 +1,4 @@
--- 121: описание и контрагент операций Mono в fin_transactions.
+-- 122: описание и контрагент операций Mono в fin_transactions.
 --
 -- Синхронизация кладёт в документ finance_mono_month поля банка `description` и
 -- `counterparty` (counterName). Зеркало 095 писало description = NULL и не знало
@@ -9,8 +9,8 @@
 --
 -- Повторный накат 095 вернёт старую функцию: после него накатить этот файл снова.
 -- Данные до выпуска кода полей не содержат, поэтому накат сам по себе их не меняет.
--- Откат: infra/migrations/rollback/121_fin_mono_texts.down.sql
--- Накат: scripts/apply_migration.sh infra/migrations/121_fin_mono_texts.sql
+-- Откат: infra/migrations/rollback/122_fin_mono_texts.down.sql
+-- Накат: scripts/apply_migration.sh infra/migrations/122_fin_mono_texts.sql
 
 \set ON_ERROR_STOP on
 BEGIN;
