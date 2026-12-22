@@ -138,6 +138,8 @@ async def accept(*, room: str, task_id: str, agent: str, session: str | None = N
         clear_holder_wait(row)
         row.updated_at = now
         data: dict[str, Any] = {"from": sender, "offer_id": current}
+        if identity:
+            data["instance_id"] = identity.instance_id
         proposed = proposal.get("estimate_hours")
         if proposed is not None and proposed != row.estimate_hours:
             data.update(previous_estimate_hours=row.estimate_hours, estimate_hours=proposed)

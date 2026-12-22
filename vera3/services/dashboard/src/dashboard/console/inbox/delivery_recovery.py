@@ -6,8 +6,10 @@ import logging
 from datetime import datetime, timedelta
 
 from sqlalchemy import String, and_, cast, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox import live_dispatcher
@@ -52,6 +54,19 @@ async def _repair_owner_wait(db, task):
     await record_event(db, room=task.room, task_id=task.task_id, kind="wait_resolved",
                        agent="office_dashboard", source_kind="service", fencing_token=task.fencing_token,
                        data={"source": "owner_continue", "owner_event_id": continued.id, "wait_event_id": wait.id})
+
+
+async def _issued(db: AsyncSession, job: Item, task: Task) -> bool:
+    """Trigger 087 creates a ticket for every new card. Only a request or an acceptance proves that
+    the card was issued live, so that re-arming it does not replay history."""
+    body = job.body
+    if (body.get("room"), body.get("task")) != (task.room, task.task_id):
+        return False
+    if body.get("issued") or body.get("sent_at") or body.get("accepted_at"):
+        return True
+    return bool(await db.scalar(select(Message.id).where(
+        Message.room == task.room, Message.task_id == task.task_id, Message.from_agent == "office_dashboard",
+        Message.status == "request", Message.message_id.startswith("inbox-issue-")).limit(1)))
 
 
 async def _dispatch(db, job, task, now):
@@ -100,9 +115,7 @@ async def _resume(room: str, task_id: str, event_id: int, *, nudge=False, dispat
             return False
         if not job:
             job = await db.get(Item, key)
-        # A ticket exists only for a card that was already issued live. Re-arming it is not a replay
-        # of history, so the project boundary applies only to cards without a ticket of their own.
-        issued = bool(job and (job.body.get("room"), job.body.get("task")) == (room, task_id))
+        issued = bool(job and await _issued(db, job, task))
         if not issued and history_scope.protected_facts({"project": task.project}):
             return False
         refs = {str(ref.get("ref")) for ref in task.refs or [] if isinstance(ref, dict) and ref.get("kind") == "event"}
@@ -143,8 +156,9 @@ async def _resume(room: str, task_id: str, event_id: int, *, nudge=False, dispat
         # Attempts n, n+1 and n+2 belong to the old delivery. Reusing a message ID
         # would silently deduplicate the new pickup against the previous executor.
         # An accepted card starts a new series. After a pause the unanswered one continues.
-        kept = {} if job.body.get("state") == "accepted" else {
-            name: job.body[name] for name in (pickup_backoff.MISSES, pickup_backoff.NOTIFIED) if name in job.body}
+        kept = {"issued": True} if issued else {}
+        if job.body.get("state") != "accepted" and pickup_backoff.MISSES in job.body:
+            kept[pickup_backoff.MISSES] = job.body[pickup_backoff.MISSES]
         job.body = {**kept, "id": key[1], "room": room, "task": task_id, "at": jobs.stamp(task.created_at),
                     "attempt": job.body.get("attempt", 0) + 3}
         jobs.finish(job, "queued", due=utc_naive_now())

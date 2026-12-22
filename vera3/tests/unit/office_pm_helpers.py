@@ -7,20 +7,33 @@ from dashboard.console import office_pm
 from sqlalchemy import select
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import pm_presence
+from vera_shared.room.lease_instances import register_instance
 from vera_shared.timeutil import utc_naive_now
 
 
-def listening(instance, at, room="main"):
+def listening(instance, at, room="main", pool=False):
     """Mark a verified Room poll. A message alone does not make a session a listener."""
     info = instance.client_info
     instance.client_info = {**info, pm_presence.LISTENER: {
-        "epoch": instance.epoch, "session": info["session"], "room": room, "at": at.isoformat()}}
+        "epoch": instance.epoch, "session": info["session"], "room": room, "at": at.isoformat(), "pool": pool}}
     return instance
 
 
 async def listen(sqlite_db, label, at=None):
     async with sqlite_db() as db:
         listening(await db.scalar(select(Instance).where(Instance.label == label)), at or utc_naive_now())
+
+
+async def coordinator_on(sqlite_db, at, label="PM_Astra_Acer"):
+    """A registered coordinator session that polls Room at this moment."""
+    async with sqlite_db() as db:
+        known = await db.scalar(select(Instance.instance_id).where(Instance.label == label))
+    if not known:
+        await register_instance(principal="dot", label=label, session=label,
+                                client_info={"executor_model": "gpt-6.2-sol"})
+    async with sqlite_db() as db:
+        inst = await db.scalar(select(Instance).where(Instance.label == label))
+        listening(inst, at).last_seen_at = at
 
 
 def subscription(monkeypatch, *, registered=True):

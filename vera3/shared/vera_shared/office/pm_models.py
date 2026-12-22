@@ -133,8 +133,11 @@ def private_recipient(principal: str, session: str | None, *, configured: bool) 
 
 
 async def eligible(db, task, now, ranked):
+    from vera_shared.office import common_pool
+
     if await device_route.requested_machine(db, task):
         return ()
+    ranked = await common_pool.screen(db, task, ranked, now)
     policy = await policy_for(db, task)
     private = private_project(task.project)
     if not policy and not private:
@@ -160,6 +163,11 @@ async def eligible(db, task, now, ranked):
 async def refusal(db, task, now, agent, session, identity) -> str | None:
     # Recheck the pool at the lease boundary, whether the worker used next,
     # an explicit claim, handoff or an offer. A session name is not a grant.
+    from vera_shared.office import common_pool
+
+    if not await common_pool.permits(db, task, agent, session, identity.instance_id if identity else None, now):
+        return ("common_pool_closed: карточка больше не открыта для общего пула. "
+                "Нужен исполнитель проекта, допуск или назначение владельца.")
     project = task.project or ""
     private = private_project(project)
     if task.room == office_room() and task.auto_pickup and project and (

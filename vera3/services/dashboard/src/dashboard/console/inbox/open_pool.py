@@ -1,30 +1,28 @@
-"""Who may join the common pool for ordinary work without a name in the fixed directory."""
+"""Which sessions may join the common pool without a name in the fixed directory."""
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import pm_presence
+from vera_shared.office.intake_common import office_room
 from vera_shared.room import office_rules
 
-PROJECTS = frozenset({"office", "vera", "muai", "academy"})
 PRINCIPALS = frozenset({"claude", "claude-duet", "codex", "dot"})
 _SERVICE_NAMES = ("pm_", "acer_inbox", "server_")
 
 
-def covers(project: str | None, task_id: str) -> bool:
-    """Cards made from an incoming message keep their own recipients."""
-    return (project or "").casefold() in PROJECTS and not task_id.startswith("vera-inbox-")
+def admits(instance: Instance | None, principal: str, label: str, now: datetime) -> bool:
+    """Consent to pool work, current rules and a private passport, all in this registration epoch.
 
-
-def admits(instance: Instance | None, principal: str, label: str) -> bool:
-    """Current rules and a private passport, both confirmed in this registration epoch.
-
-    The caller checks listening, project access, pauses, limits and load."""
+    The caller checks project access, pauses, limits and load. Cards are checked by common_pool."""
     if not instance or principal not in PRINCIPALS or label.casefold().startswith(_SERVICE_NAMES):
         return False
     info = instance.client_info or {}
     poll = info.get(pm_presence.POLL_KEY)
     return (info.get("session") == label
+            and pm_presence.pool_ready(info, instance.epoch, office_room(), now)
             and info.get("rules_epoch") == instance.epoch
             and info.get("rules_version") == office_rules.VERSION
             and info.get("rules_digest") == office_rules.DIGEST

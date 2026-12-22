@@ -40,7 +40,7 @@ async def _join(sqlite_db, principal, name, *, missing=None):
             info["rules_epoch"] = inst.epoch - 1
         inst.client_info = info
         if missing != "listener":
-            listening(inst, utc_naive_now())
+            listening(inst, utc_naive_now(), pool=missing != "consent")
     if missing == "listener":
         await add(sqlite_db, here(name, principal))
     return joined
@@ -78,7 +78,7 @@ async def test_briefed_listener_is_offered_and_can_take_ordinary_work(sqlite_db,
 
 @pytest.mark.parametrize(("principal", "name", "missing"), [
     ("claude", "Fresh", "rules"), ("claude", "Fresh", "epoch"), ("claude", "Fresh", "passport"),
-    ("claude", "Fresh", "listener"), ("other", "Fresh", None), ("claude", "PM_Extra", None),
+    ("claude", "Fresh", "listener"), ("claude", "Fresh", "consent"), ("other", "Fresh", None), ("claude", "PM_Extra", None),
     ("claude", "Acer_Vera", None),
 ])
 async def test_incomplete_or_service_session_stays_out(sqlite_db, principal, name, missing):
@@ -86,8 +86,9 @@ async def test_incomplete_or_service_session_stays_out(sqlite_db, principal, nam
     assert await _offer(sqlite_db) == (SERVER_DISPATCHER, "waiting_executor")
 
 
-@pytest.mark.parametrize(("key", "project"), [("vera-inbox-7", "Vera"), ("work", "Other")])
-async def test_incoming_cards_and_other_projects_are_not_opened(sqlite_db, key, project):
+@pytest.mark.parametrize(("key", "project"), [
+    ("vera-inbox-7", "Vera"), ("help-vc-7", "Vera"), ("work", "Other"), ("work", None), ("work", "SIM")])
+async def test_incoming_voice_and_other_cards_are_not_opened(sqlite_db, key, project):
     await _join(sqlite_db, "claude", "Fresh")
     assert await _offer(sqlite_db, key, project) == (SERVER_DISPATCHER, "waiting_executor")
 

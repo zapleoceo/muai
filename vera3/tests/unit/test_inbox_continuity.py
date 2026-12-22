@@ -10,6 +10,7 @@ from test_inbox_delivery_recovery import task
 from test_inbox_dispatch import add, event
 from test_inbox_recovery import configure, lease
 from vera_shared.db.engine import get_session
+from vera_shared.inbox import policy
 from vera_shared.inbox.clarification import (
     KIND,
     answer_clarification,
@@ -153,6 +154,41 @@ async def test_model_outage_does_not_spend_an_answer_attempt(sqlite_db):
         assert job["due"] and "answer_attempts" not in job
         assert receipt["decision"] == "pending" and not receipt.get("answer_unresolved")
     assert failed.await_count == rapid.ANSWER_ATTEMPTS + 1
+
+
+# The live dispatcher reports an outage as this decision instead of raising an error.
+OUTAGE = {"route": "memory", "linked": None, "review": True, "save": True, "project": "personal", "brief": "",
+          "policy": None, "question": "Как поступить с этим сообщением?",
+          "_dispatcher": {"item_id": 1, "by": "rule:model_unavailable", "confidence": None,
+                          "reaction": "needs_owner", "attempts": [], "served_model": None}}
+
+
+async def test_outage_decision_does_not_spend_an_answer_attempt(sqlite_db):
+    await _question(sqlite_db)
+    for rechecks in range(rapid.ANSWER_ATTEMPTS + 1):
+        agent = AsyncMock(side_effect=lambda *_: {**OUTAGE})
+        await rapid.process_event(await lease(1, clarification=True, rechecks=rechecks), agent=agent)
+        job, receipt = await st.find(jobs.INPUT, "1"), await st.find(repo.RECEIPT, "1")
+        assert agent.await_count == 1 and job["due"] and not job.get("answer_attempts")
+        assert receipt["decision"] == "pending" and not receipt["review"]
+        assert not receipt.get("dispatcher_reaction") and not receipt.get("answer_unresolved")
+        assert "Модель временно недоступна" in receipt["reason"]
+    await rapid.process_event(await lease(1, clarification=True), agent=AsyncMock(return_value={"route": "memory"}))
+    assert (await st.find(repo.RECEIPT, "1"))["decision"] == "memory"
+
+
+async def test_changed_rules_do_not_spend_an_answer_attempt(sqlite_db):
+    await _question(sqlite_db)
+    for number in range(rapid.ANSWER_ATTEMPTS + 1):
+        async def agent(row, budget, version=number):
+            await st.put(policy.PROJECT_RULES_KIND, "personal", {"text": f"Правила, версия {version}"})
+            return {"route": "ops"}
+
+        await rapid.process_event(await lease(1, clarification=True, rechecks=number), agent=agent)
+        job, receipt = await st.find(jobs.INPUT, "1"), await st.find(repo.RECEIPT, "1")
+        assert job["due"] and not job.get("answer_attempts")
+        assert receipt["decision"] == "pending" and not receipt["task_id"]
+        assert "Правила или проект изменились" in receipt["reason"]
 
 
 async def test_guards_and_rotation(sqlite_db, monkeypatch):

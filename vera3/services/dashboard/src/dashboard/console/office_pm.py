@@ -20,14 +20,14 @@ from vera_shared.llm.broker_client import (
 )
 from vera_shared.llm.prompt_json import prompt_json
 from vera_shared.llm.templates_dashboard import TEMPLATES
-from vera_shared.office import pm_access, pm_models
+from vera_shared.office import common_pool, pm_access, pm_models
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_open import open_in_session
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.inbox import delivery, open_pool, repo, routing_gate, selection
+from dashboard.console.inbox import delivery, repo, routing_gate, selection
 from dashboard.console.studio_team import state as st
 
 KIND = "office_pm"
@@ -256,9 +256,10 @@ async def _publish(row: dict) -> None:
         configured = await pm_access.configured(db, project)
         private = routing_gate.private_project(project) and not configured
         required_access = live["trusted"] or configured or private
+        pool = await common_pool.evidence(db, project, key)
         routes = await selection.pm_routes(db, utc_naive_now(), project, live["title"] + " " + live["goal"],
                                            access_required=required_access, private_pool=private,
-                                           common_pool=open_pool.covers(project, key))
+                                           common_pool=bool(pool))
         target = next((name for name in routes if name != selection.PM), None)
         if not target:
             raise _Waiting
@@ -276,7 +277,7 @@ async def _publish(row: dict) -> None:
                                    "complexity", "models", "qa_required", "decision_reason", "executor_model")}})
         now = utc_naive_now()
         task.next_checkpoint_at = now + delivery.ACK
-        await delivery.issue_initial_pm(db, task, routes[target].principal, now)
+        await delivery.issue_initial_pm(db, task, routes[target].principal, now, pool=pool)
         for source in live["sources"]:
             receipt = await st.find(repo.RECEIPT, source)
             if receipt and receipt.get("task_id") == key:
