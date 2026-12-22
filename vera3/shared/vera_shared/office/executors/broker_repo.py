@@ -10,7 +10,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_office_offers import OfficeOfferRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.dispatch.retry_repo import without_give_up
-from vera_shared.office.executors.broker_marks import BROKER_PREFIX, open_mark
+from vera_shared.office.executors.broker_marks import (
+    BROKER_PREFIX,
+    open_mark,
+    submitted_card,
+)
 
 #: текст карточки, с которым ставился прогон: по нему видно правку, и им повторяется постановка
 CARD_FIELDS = ("project", "title", "next_action", "note")
@@ -73,7 +77,7 @@ async def open_submission(s: AsyncSession, task: OfferedTask) -> Submission | No
     if row is None or row.data is None:
         return None
     mark = row.data["broker_run"]
-    card = mark.get("card")
+    card = await submitted_card(s, row)
     return Submission(mark["state"], mark["key"], mark.get("run_id"), mark.get("repo"), card,
                       changed=not await _same_text(s, task, card),
                       retaken=bool(mark.get("retaken")) or await _taken_since(s, row))

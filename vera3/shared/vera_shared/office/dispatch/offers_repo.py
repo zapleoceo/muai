@@ -18,10 +18,12 @@ from vera_shared.room.task_queue import _still_eligible
 
 
 async def can_receive_offer(s: AsyncSession, task: RoomTaskRow, now: datetime, agent: str) -> bool:
-    """Apply Room's automatic-pickup rules to the locked task at issue and acceptance."""
+    """Apply Room's automatic-pickup rules to the locked task at issue and acceptance.
+    A card with an unfinished broker run stays eligible here: live, retry and office_accept
+    themselves limit it to broker executors."""
     if task.pending_handoff_to or (task.waiting_until and task.waiting_until > now):
         return False
-    return await _still_eligible(s, task, now, agent)
+    return await _still_eligible(s, task, now, agent, broker_offer=True)
 
 
 async def dispatch_row(s: AsyncSession, room: str, task_id: str) -> OfficeTaskDispatchRow:

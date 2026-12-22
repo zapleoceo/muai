@@ -83,16 +83,19 @@ class ActiveRun:
         self.outcome = RunOutcome("mismatch", self.mismatch) if self.mismatch else outcome
 
     def _ready_problem(self, ready: dict) -> str | None:
-        """Каталог прогона против записи владельца и цели PR. `repo` брокер пока не присылает."""
+        """Каталог прогона против записи владельца и цели PR. Записи владельца нет — `repo` прогона
+        сверяется с целью PR; старые события брокера приходят без `repo`."""
         if self.project_key and ready.get("project_key") != self.project_key:
             return "каталог прогона — другого проекта"
-        if self.repo is None:
-            return None
-        if ready.get("repo") and str(ready["repo"]).casefold() != self.repo:
+        used = str(ready.get("repo") or "").casefold()
+        checked = (self.repo or "").casefold()
+        target = github_repos().get(self.project_key, "").casefold()
+        if used and checked and used != checked:
             return "репозиторий прогона не совпал с проверенным"
-        target = github_repos().get(self.project_key)
-        if target is not None and target.casefold() != self.repo:
+        if checked and target and target != checked:
             return "репозиторий для PR не совпал с проверенным"
+        if used and target and used != target:
+            return "репозиторий прогона не совпал с целью PR"
         return None
 
     def note(self, event: BrokerEvent) -> None:

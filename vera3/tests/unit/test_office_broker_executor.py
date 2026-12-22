@@ -327,14 +327,17 @@ async def _progress_count(db) -> int:
 
 
 @pytest.mark.parametrize("taken_over", [False, True])
-async def test_quiet_run_is_cancelled_once_the_lease_is_lost(sqlite_db, env,
+async def test_quiet_run_is_cancelled_once_the_lease_is_lost(sqlite_db, env, monkeypatch,
                                                              taken_over) -> None:
     from datetime import timedelta
 
     from vera_shared.db.models_room import RoomTaskRow
-    from vera_shared.room import tasks
+    from vera_shared.room import claim_gate, tasks
     from vera_shared.room.lease_instances import register_instance
     from vera_shared.timeutil import utc_naive_now
+
+    async def closed(*_) -> None:  # карточку с живым прогоном ворота сами не отдают
+        return None
 
     broker = FakeBroker()
     ex = await _ready(sqlite_db, broker)
@@ -347,8 +350,10 @@ async def test_quiet_run_is_cancelled_once_the_lease_is_lost(sqlite_db, env,
         await s.commit()
     if taken_over:
         other = (await register_instance(principal="claude"))["instance"]
-        await tasks.claim(room="main", task_id="t1", agent="claude", lease_seconds=600,
-                          instance=other)
+        with monkeypatch.context() as patched:
+            patched.setattr(claim_gate, "open_mark", closed)
+            await tasks.claim(room="main", task_id="t1", agent="claude", lease_seconds=600,
+                              instance=other)
     progress = await _progress_count(sqlite_db)
     await ex.tick()
     assert broker.cancelled == [101] and ex.runs == {}

@@ -312,6 +312,9 @@ async def test_many_waiting_cards_are_all_reached(monkeypatch) -> None:
     async def candidates(*_, **__) -> list[str]:
         return waiting
 
+    async def present(_) -> bool:
+        return True
+
     async def due(_router, _room, task_id: str) -> int:
         seen.append(task_id)
         return 0
@@ -319,6 +322,7 @@ async def test_many_waiting_cards_are_all_reached(monkeypatch) -> None:
     monkeypatch.setenv("OFFICE_DISPATCH_CANARY", "Office")
     monkeypatch.setattr(retry, "_seen", {})
     monkeypatch.setattr(retry, "get_session", contextlib.asynccontextmanager(_no_session))
+    monkeypatch.setattr(retry_repo, "has_broker_executors", present)
     monkeypatch.setattr(retry_repo, "candidates", candidates)
     monkeypatch.setattr(retry, "retry_due", due)
     sizes = []
@@ -335,6 +339,16 @@ async def test_many_waiting_cards_are_all_reached(monkeypatch) -> None:
 
 async def _no_session():
     yield None
+
+
+async def test_queue_is_not_read_without_broker_executors(sqlite_db, env, monkeypatch) -> None:  # noqa: F811
+    async def unexpected(*_, **__):
+        raise AssertionError("queue must not be read")
+
+    await ready_executor()  # обычный исполнитель v2
+    with monkeypatch.context() as patched:
+        patched.setattr(retry_repo, "candidates", unexpected)
+        assert await retry.retry_pass(router()) == 0
 
 
 async def test_expired_or_paused_broker_is_not_free(sqlite_db, env) -> None:  # noqa: F811

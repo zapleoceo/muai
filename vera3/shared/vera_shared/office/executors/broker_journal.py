@@ -1,9 +1,10 @@
 """След прогона брокера вне памяти процесса: событие progress с полем broker_run.
 
 `submitting` пишется до постановки, `refused` — если брокер точно ничего не создал, `started` —
-с номером прогона, `settled` — перед освобождением карточки с итогом. Рядом хранится текст
-карточки, с которым ставился прогон. После аварии или потери аренды следующий исполнитель находит
-прежний прогон (broker_repo.open_submission) и не ставит второй."""
+с номером прогона, `settled` — перед освобождением карточки с итогом. Текст карточки, с которым
+ставился прогон, пишется один раз, в `submitting`; в остальных событиях — только его отпечаток.
+После аварии или потери аренды следующий исполнитель находит прежний прогон
+(broker_repo.open_submission) и не ставит второй."""
 from __future__ import annotations
 
 import asyncio
@@ -12,6 +13,7 @@ import time
 from typing import Literal
 
 from vera_shared.db.engine import get_session
+from vera_shared.office.executors.broker_marks import card_sha
 from vera_shared.office.executors.broker_port import BrokerEvent, BrokerJobs
 from vera_shared.office.executors.broker_progress import outcome_of
 from vera_shared.office.executors.broker_run_state import ActiveRun, LeaseHolder
@@ -30,14 +32,15 @@ _TEXT = {"submitting": "broker: ставлю прогон", "refused": "broker: 
 async def journal(who: LeaseHolder, run: ActiveRun,
                   state: Literal["submitting", "refused", "started", "settled"]) -> None:
     """Под арендой: чужая аренда даёт StaleLease, и постановки не будет."""
+    mark = {"state": state, "key": run.key, "run_id": run.run_id or None, "repo": run.repo,
+            "card_sha": card_sha(run.card), "retaken": run.retaken}
+    if state == "submitting":
+        mark["card"] = run.card
     async with get_session() as s:
         await held_row(s, run.room, run.task_id, who.principal, run.fencing, who.instance)
         await record_event(s, room=run.room, task_id=run.task_id, kind="progress",
                            agent=who.principal, fencing_token=run.fencing,
-                           text=_TEXT[state].format(run.run_id),
-                           data={"broker_run": {"state": state, "key": run.key,
-                                                "run_id": run.run_id or None, "repo": run.repo,
-                                                "card": run.card, "retaken": run.retaken}})
+                           text=_TEXT[state].format(run.run_id), data={"broker_run": mark})
         await s.commit()
 
 

@@ -239,8 +239,11 @@ async def test_definite_refusal_frees_the_card_for_everyone(sqlite_db, env) -> N
     ("holder", "после прогона карточку брал другой исполнитель"),
 ])
 async def test_finished_run_of_a_changed_card_is_named_but_not_adopted(
-        sqlite_db, env, opened, change, line) -> None:  # noqa: F811
-    from vera_shared.room import tasks
+        sqlite_db, env, opened, monkeypatch, change, line) -> None:  # noqa: F811
+    from vera_shared.room import claim_gate, tasks
+
+    async def before_the_gate(*_) -> None:  # захват, сделанный до появления этой проверки
+        return None
 
     _, broker = await _completed(sqlite_db)
     await _crash(sqlite_db)
@@ -248,7 +251,10 @@ async def test_finished_run_of_a_changed_card_is_named_but_not_adopted(
     if change == "text":
         await _edit(sqlite_db, note="Теперь иначе")
     else:
-        taken = await tasks.claim(room="main", task_id="t1", agent="claude", lease_seconds=600)
+        with monkeypatch.context() as patched:
+            patched.setattr(claim_gate, "open_mark", before_the_gate)
+            taken = await tasks.claim(room="main", task_id="t1", agent="claude",
+                                      lease_seconds=600)
         await tasks.release(room="main", task_id="t1", agent="claude", status="open",
                             fencing_token=taken["fencing_token"])
     ex = await _offer_to_new(sqlite_db, broker)
@@ -334,6 +340,31 @@ async def test_wrong_repository_stops_the_run(
     task = await _task(sqlite_db)
     assert (task.status, broker.cancelled, ex.runs, opened) == ("blocked", [101], {}, [])
     assert line in task.note
+
+
+@pytest.mark.parametrize(("used", "stopped"), [("someone/else", True), ("ZapleoCeo/MuAI", False)])
+async def test_run_repository_is_compared_with_the_pr_target_without_an_owner_record(
+        sqlite_db, env, monkeypatch, used, stopped) -> None:  # noqa: F811
+    from test_office_broker_executor import FakeBroker, _offered, _ready
+
+    monkeypatch.setenv(broker_pr.REPOS_ENV, "office=zapleoceo/muai")
+    broker = FakeBroker()
+    ex = await _ready(sqlite_db, broker)
+    await _offered(sqlite_db, ex)
+    broker.emit(101, "workspace.ready", project_key="office", repo=used, head_sha="a" * 40,
+                branch="main")
+    await ex.pump()
+    task = await _task(sqlite_db)
+    assert (task.status == "blocked", broker.cancelled == [101], ex.runs == {}) == (stopped,) * 3
+    assert ("не совпал с целью PR" in (task.note or "")) is stopped
+
+
+async def test_registered_repository_matches_in_any_case(sqlite_db, env) -> None:  # noqa: F811
+    ex, broker = await _running(sqlite_db)
+    broker.emit(101, "workspace.ready", project_key="office", repo="ZapleoCeo/MuAI",
+                head_sha="a" * 40, branch="main")
+    await ex.pump()
+    assert broker.cancelled == [] and ("main", "t1") in ex.runs
 
 
 async def test_release_is_requested_only_for_a_free_card(

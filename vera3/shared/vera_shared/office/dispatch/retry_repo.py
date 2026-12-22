@@ -4,7 +4,8 @@
 Отдельной таблицы нет. Временный возврат помечен причиной принятого офера (`returned_*`),
 пропуск занятого проекта — событием offer_declined с причиной project_busy, номер повтора —
 полем retry события offer_sent, предел — событием watchdog_action offers_exhausted. Счёт
-начинается заново, когда карточку вернул человек или по ней начался настоящий прогон."""
+начинается заново, когда карточку вернул человек, владелец закрыл сверенный прогон или по ней
+начался настоящий прогон."""
 from __future__ import annotations
 
 from collections.abc import Iterable
@@ -23,6 +24,7 @@ from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.dispatch.shadow_repo import START_EPOCH
 from vera_shared.office.executors.broker_marks import (
     BROKER_PREFIX,
+    CHECKED,
     has_live_mark,
     mark_state,
     unresolved,
@@ -64,7 +66,9 @@ def without_give_up(note: str | None) -> str:
 
 def _resets(event: Any) -> Any:
     return or_(and_(event.kind.in_(HUMAN_REOPEN), event.source_kind == HUMAN),
-               and_(event.kind == "progress", mark_state(event) == "started"))
+               and_(event.kind == "progress", or_(
+                   mark_state(event) == "started",
+                   and_(mark_state(event) == CHECKED, event.source_kind == HUMAN))))
 
 
 async def free_projects(s: AsyncSession, executor_ids: Iterable[str]) -> dict[str, frozenset[str]]:
@@ -74,6 +78,12 @@ async def free_projects(s: AsyncSession, executor_ids: Iterable[str]) -> dict[st
         ex.executor_id.in_(list(executor_ids)), ex.principal.startswith(BROKER_PREFIX)))
     return {ident: frozenset(filter(None, map(project_key_or_none, claimed or ())))
             for ident, claimed in rows}
+
+
+async def has_broker_executors(s: AsyncSession) -> bool:
+    """Был ли в реестре хоть один исполнитель брокера: без них повторять некому."""
+    return bool(await s.scalar(select(exists().where(
+        OfficeExecutorRow.principal.startswith(BROKER_PREFIX)))))
 
 
 async def has_free_broker(s: AsyncSession, project: str | None, now: datetime) -> bool:
@@ -131,7 +141,7 @@ async def history(s: AsyncSession, room: str, task_id: str) -> RetryHistory:
         data = raw or {}
         if kind == "progress" or kind in HUMAN_REOPEN:
             counted, since, ended = set(), at, False
-            if kind in HUMAN_REOPEN:
+            if kind in HUMAN_REOPEN or data["broker_run"]["state"] == CHECKED:
                 reopened_epoch = epoch
         elif kind == "claimed":  # работу вёл другой держатель: это время — не ожидание
             since = None
@@ -181,9 +191,11 @@ async def candidates(s: AsyncSession, room: str, *, now: datetime,
     или чей прежний прогон ещё не разобран."""
     task, offer, ex, ev = RoomTaskRow, OfficeOfferRow, OfficeExecutorRow, RoomTaskEventRow
     later = aliased(RoomTaskEventRow)
+    to_broker = and_(offer.room == task.room, offer.task_id == task.task_id,
+                     ex.executor_id == offer.executor_id,
+                     ex.principal.startswith(BROKER_PREFIX))
     refused = exists().where(
-        offer.room == task.room, offer.task_id == task.task_id,
-        ex.executor_id == offer.executor_id, ex.principal.startswith(BROKER_PREFIX),
+        to_broker,
         or_(offer.state == "expired",
             and_(offer.state == "declined", offer.reason.in_(TEMPORARY)),
             and_(offer.state == "accepted", offer.reason.in_(RETURNED))))
@@ -199,6 +211,7 @@ async def candidates(s: AsyncSession, room: str, *, now: datetime,
         task.recovery_hold.is_(False), task.pending_handoff_to.is_(None),
         or_(task.lease_until.is_(None), task.lease_until <= now),
         or_(task.waiting_until.is_(None), task.waiting_until <= now),
-        or_(refused, skipped, has_live_mark()), ~ended,
+        # след ищется только у карточек, которые исполнителю брокера хоть раз предлагали
+        or_(refused, skipped, and_(exists().where(to_broker), has_live_mark())), ~ended,
     ).order_by(task.priority, task.created_at, task.task_id))
     return [key for key, project in rows if project_key_or_none(project) in projects]

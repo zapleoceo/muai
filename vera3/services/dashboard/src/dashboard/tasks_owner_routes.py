@@ -1,5 +1,6 @@
-"""Защищённые действия владельца (B1): wait/resolve, закрытие вопроса, recover, start,
-а также continue / snooze / cancel — кнопки, которые двигают зависшую задачу.
+"""Защищённые действия владельца (B1): wait/resolve, закрытие вопроса и сверенного прогона
+брокера, recover, start, а также continue / snooze / cancel — кнопки, которые двигают
+зависшую задачу.
 
 Все POST — за `owner_post_gate` (сессия владельца + same-origin), как `/pause`. Коды:
 404 нет задачи/вопроса, 409 состояние (живая аренда, устаревший fencing, финальная задача),
@@ -18,6 +19,7 @@ from vera_shared.room.tasks import StaleLease, TaskBusy, TaskNotFound
 from dashboard.csrf import owner_post_gate
 from dashboard.tasks_routes import _fragment, _problem
 from dashboard.tasks_service import (
+    owner_close_broker_run,
     owner_close_question,
     owner_move,
     owner_recover,
@@ -58,6 +60,14 @@ async def task_question_close(request: Request, room: str, task_id: str,
                               expected_fencing_token: int = Form(..., ge=0, le=2**62)):  # noqa: B008
     return await _guarded(request, room, task_id, lambda: owner_close_question(
         room, task_id, qid, reason, expected_fencing_token))
+
+
+@router.post("/tasks/{room}/{task_id}/broker-run/close", response_class=HTMLResponse)
+async def task_broker_run_close(request: Request, room: str, task_id: str,
+                                reason: str = Form(...),  # noqa: B008
+                                expected_fencing_token: int = Form(..., ge=0, le=2**62)):  # noqa: B008
+    return await _guarded(request, room, task_id, lambda: owner_close_broker_run(
+        room, task_id, reason, expected_fencing_token))
 
 
 @router.post("/tasks/{room}/{task_id}/recover", response_class=HTMLResponse)

@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_room import RoomTaskQuestionRow, RoomTaskRow
+from vera_shared.office.executors.broker_marks import open_mark, run_name
 from vera_shared.room.owner_block import BY_HOLDER, BY_OWNER, owner_wait, pause_state, snooze_until
 from vera_shared.room.question_view import load_questions, question_dict
 from vera_shared.room.single_executor import Mode, single_executor_mode
@@ -72,8 +73,10 @@ def _lease_refusal(row: RoomTaskRow, now: datetime, *, agent: str, via: Via,
 
 async def check_new_lease(s: AsyncSession, row: RoomTaskRow, now: datetime, *, agent: str,
                           via: Via, sender: str | None = None,
-                          mode: Mode | None = None) -> GateRefusal | None:
-    """Первый отказ новой аренды или None. `mode=None` — режим флага (в B1 всегда `off`)."""
+                          mode: Mode | None = None,
+                          broker_offer: bool = False) -> GateRefusal | None:
+    """Первый отказ новой аренды или None. `mode=None` — режим флага (в B1 всегда `off`).
+    `broker_offer` — офер диспетчера: карточку с незакрытым прогоном он даёт только `broker-*`."""
     mode = mode or single_executor_mode()
     tid = row.task_id
     if row.status in FINAL_STATUSES:
@@ -103,6 +106,10 @@ async def check_new_lease(s: AsyncSession, row: RoomTaskRow, now: datetime, *, a
     if owner_wait(row):
         return GateRefusal("owner_wait", f"task {tid!r} waits for the owner's decision; "
                            "only the owner's wait/resolve lifts it")
+    if not broker_offer and (mark := await open_mark(s, row.room, tid)) is not None:
+        return GateRefusal("broker_run_open", f"task {tid!r} has an unfinished {run_name(mark)}; "
+                           "a broker executor finishes it once the card is open again, or the "
+                           "owner checks it at the broker and closes it on the card page")
     return None
 
 

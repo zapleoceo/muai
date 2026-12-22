@@ -69,11 +69,14 @@ def _batch(room: str, waiting: list[str]) -> list[str]:
 
 
 async def retry_pass(router: Router, *, room: str = ROOM) -> int:
-    """Число повторных оферов за проход; без канарейки — 0 без чтения очереди."""
+    """Число повторных оферов за проход; без канарейки или без единого исполнителя брокера
+    в реестре — 0 без чтения очереди."""
     projects = canary_projects()
     if not projects:
         return 0
     async with get_session() as s:
+        if not await retry_repo.has_broker_executors(s):
+            return 0
         waiting = await retry_repo.candidates(s, room, now=utc_naive_now(), projects=projects)
     sent, deadline = 0, time.monotonic() + RETRY_BUDGET_S
     for task_id in _batch(room, waiting):

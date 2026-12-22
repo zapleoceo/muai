@@ -36,6 +36,8 @@ log = logging.getLogger(__name__)
 
 #: прогон кончился ничем: можно ставить новый, если он не оставил ветку
 DEAD = frozenset({"failed", "cancelled", "timed_out"})
+#: выход для карточки, чей прежний прогон Офис сверить не может (broker_close.py)
+CLOSE_HINT = "; once checked, the owner closes the run on the card page"
 Result = tuple[str, ActiveRun | None]
 
 
@@ -71,12 +73,12 @@ async def _settle_earlier(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun,
                           prior: Submission) -> Result | None:
     """Итог разбора прогона с известным номером; None — он кончился ничем, можно ставить новый."""
     old = replace(run, run_id=prior.run_id or 0, key=prior.key, repo=prior.repo, adopted=True,
-                  usage={})
+                  card=prior.card, usage={})
     try:
         events, old.after_seq = await read_rest(broker, old.run_id, 0)
     except BrokerRefused as exc:
         await release_run(who, run, "blocked", f"checkpoint: earlier broker run {prior.run_id} "
-                          f"not read ({exc.code}), no new run started")
+                          f"not read ({exc.code}), no new run started{CLOSE_HINT}")
         return "prior_unread", None
     for event in events:
         old.note(event)
@@ -93,7 +95,7 @@ async def _settle_earlier(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun,
 async def _refused(who: LeaseHolder, run: ActiveRun, exc: BrokerRefused, again: bool) -> Result:
     if again:  # с прежним ключом любой отказ неоднозначен: 409 бывает и при живом прогоне
         await release_run(who, run, "blocked", "checkpoint: an earlier submission may have started "
-                          f"a run ({exc.code}), verify key {run.key} at the broker")
+                          f"a run ({exc.code}), verify key {run.key} at the broker{CLOSE_HINT}")
     elif exc.code == "unavailable":
         await release_run(who, run, "blocked",
                           "checkpoint: verify broker submission before retry")
