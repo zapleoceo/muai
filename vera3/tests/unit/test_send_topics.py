@@ -20,6 +20,11 @@ from vera_shared.office.send_topics import owner_topic
     "Дай ему доступ к папке",
     "Here is the API key",
     "ОПЛАТА ПРОШЛА",
+    "Зачисли триста Альфе",
+    "Назначь Алису администратором папки",
+    "Секретная фраза для входа: учебный-пример",
+    "У тестовой Алисы диагноз: астма",
+    "Пришлю скан паспорта",
 ])
 def test_the_owner_decides(text):
     assert owner_topic(text)
