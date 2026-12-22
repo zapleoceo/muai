@@ -109,6 +109,15 @@ async def _open(chromium, served, width, fixtures):
         finally:
             fixtures["sla_finished"].set()
 
+    async def delayed_financier(route):
+        try:
+            await fixtures["financier_release"].wait()
+            await route.fulfill(json={"available": True, "queue": 0})
+        except Error:
+            pass  # A timed-out request must not hide independent metrics.
+
+    if "financier_release" in fixtures:
+        await context.route("**/console/api/finance/financier", delayed_financier)
     await context.route("**/console/api/agents/activity", activities)
     if fixtures.get("scope_board"):
         await context.route("**/console/api/queue/board", board)
@@ -130,13 +139,15 @@ async def _open(chromium, served, width, fixtures):
 
 @pytest.mark.parametrize("width", [320, 1280])
 async def test_virtual_office_desktop_navigation_and_empty_queue(served, chromium, width):
-    page, errors = await _open(chromium, served, width, {"inbox_error": False})
+    release = asyncio.Event()
+    page, errors = await _open(chromium, served, width, {"inbox_error": False, "financier_release": release})
     try:
         office = page.locator("#launcher .vo-office")
         await expect(office).to_be_visible()
         queue = office.locator("[data-vo-metric=inbox]")
         await expect(queue).to_have_attribute("data-state", "fresh")
         await expect(queue.locator("strong")).to_have_text("0")
+        release.set()
         await expect(office.locator(".vo-route[data-active=true]")).to_have_count(0)
         assert await browser.no_sideways_scroll(page)
         await browser.shot(page, f"virtual-office-{width}")
@@ -168,6 +179,7 @@ async def test_virtual_office_desktop_navigation_and_empty_queue(served, chromiu
         await expect(browser.view(page, "tasks")).to_be_visible()
         assert not errors
     finally:
+        release.set()
         await page.context.close()
 
 

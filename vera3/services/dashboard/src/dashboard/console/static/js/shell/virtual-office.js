@@ -80,7 +80,7 @@ export function virtualOffice(ctx,visible) {
   const route=drawing(), tracker=routeTracker(), media=matchMedia("(prefers-reduced-motion: reduce)");
   const details={}, cells={}, deptCells={}, roomLinks={}, avatarLinks={};
   let deptSelected=null, deptReturn=null, deptValues=new Map();
-  let focussed, area=loadArea(), data={}, state, muted=false, requestRun=0, busy=false, last=0,
+  let focussed, area=loadArea(), data={}, state, muted=false, requestRun=0, busy=false, last=-Infinity, activeRequest=null,
     unsub=null, retry=null, routeTimer;
 
   function destination(key) {
@@ -418,26 +418,43 @@ export function virtualOffice(ctx,visible) {
   async function refresh(force=false) {
     const selected=loadArea();
     if (selected!==area) {
-      area=selected; requestRun++; data={}; deptValues.clear(); tracker.reset(); clearRoute(true); selectDepartment(null);
+      area=selected; requestRun++; busy=false; activeRequest?.abort(); data={}; deptValues.clear(); tracker.reset(); clearRoute(true); selectDepartment(null);
       clearPassport();
       board(store.get("tasks")); draw(); force=true;
     }
     if (!shown()) return;
     if(!unsub)unsub=store.subscribe("tasks",board);
-    if(busy || (!force&&performance.now()-last<BACKOFF)){later();return;}
+    if(!force && (busy || performance.now()-last<BACKOFF)){later();return;}
     const id=++requestRun;
     last=performance.now();busy=true; draw();
-    const signal=AbortSignal.timeout(WAIT);
+    activeRequest?.abort();
+    const controller=new AbortController();
+    activeRequest=controller;
+    const signal=AbortSignal.any([controller.signal, AbortSignal.timeout(WAIT)]);
     const reads=[
       ["inbox",()=>api.inbox({decision:"undecided",cards:"0",...(area!=="all"&&{area})},{signal})
         .then(d=>({undecided:d.counts?.undecided,questions:Array.isArray(d.clarifications)?d.clarifications.length:null}))],
-      ["agents",()=>api.agents()],
+      ["agents",()=>api.agents(signal)],
       ["overview",overviewData],["activity",()=>api.agentActivity(signal)],
       ["finance",()=>api.financier(signal).then(r=>({available:r?.available,queue:r?.queue}))],
       ["hub",()=>hubData().then(r=>({connected:r?.connected,ok:r?.ok}))],
     ].filter(([key])=>permitsOfficeSource(key,selected) &&
       (!["finance","hub"].includes(key) || force || Date.now()-(data[key]?.readAt??0)>90_000));
     let journalRead=false;
+    const current=()=>id===requestRun && selected===loadArea();
+    // A current zero is not contingent on the other departments answering.
+    // Routes only depend on the fresh board and the authorized event journal.
+    function publish() {
+      if(!current()||!shown())return;
+      const scope=draw(), now=Date.now();
+      if(!journalRead || !["activity","board"].every(k=>sourceState(k,now)==="fresh"))return;
+      journalRead=false;
+      const recent=tracker.next(safeData("activity")?.items,scope,now);
+      if(!recent)return;
+      const [,,,,x,y]=ZONES[recent.from], [,,,,toX,toY]=ZONES[recent.to];
+      routeInfo.textContent=`${when(recent.ms)} · ${ZONES[recent.from][1]} → ${ZONES[recent.to][1]}. Путь условный.`;
+      animate(`M${x} ${y} V47 H${toX} V${toY}`,"confirmed");
+    }
     try {
       const cachedBoard=store.get("tasks");
       const checkedAt=data.board?.at??data.board?.readAt??0;
@@ -446,16 +463,16 @@ export function virtualOffice(ctx,visible) {
       const verifyBoard=cachedBoard.ready && (force || Date.now()-checkedAt>90_000)
         ? store.refresh("tasks") : store.current("tasks");
       const boardRead=withDeadline(verifyBoard).catch(()=>{
-        if (id===requestRun && data.board) data.board.failed=true;
-      });
+        if (current() && data.board) data.board.failed=true;
+      }).then(publish);
       await Promise.all([boardRead,...reads.map(async ([key,read])=>{
         try {
           const value=await withDeadline(read());
-          if(id!==requestRun||selected!==loadArea()||!permitsOfficeSource(key,area))return;
+          if(!current()||!permitsOfficeSource(key,area))return;
           data[key]={data:value,at:utcMs(value?.generated_at),readAt:Date.now()};
           if(key==="activity")journalRead=true;
         }catch(error){
-          if(id!==requestRun)return;
+          if(!current())return;
           if([401,403].includes(error?.status)){
             delete data[key];
             clearPassport();
@@ -464,26 +481,17 @@ export function virtualOffice(ctx,visible) {
           else if(data[key])data[key].failed=true;
           if(key==="activity")tracker.reset();
         }
+        publish();
       })]);
-      if(!shown()||id!==requestRun||selected!==loadArea())return;
-      const scope=draw(), now=Date.now();
-      if(journalRead && ["activity","board"].every(k=>sourceState(k,now)==="fresh")){
-        const recent=tracker.next(safeData("activity")?.items,scope,now);
-        if(recent){
-          const [,,,,x,y]=ZONES[recent.from], [,,,,toX,toY]=ZONES[recent.to];
-          routeInfo.textContent=`${when(recent.ms)} · ${ZONES[recent.from][1]} → ${ZONES[recent.to][1]}. Путь условный.`;
-          animate(`M${x} ${y} V47 H${toX} V${toY}`,"confirmed");
-        }
-      } else if (journalRead) tracker.reset();
+      if(current()&&journalRead)tracker.reset();
     }finally{
-      busy=false;
-      if(id!==requestRun||selected!==loadArea())later();
+      if(current()){busy=false;activeRequest=null;}
     }
   }
 
   const timer=setInterval(()=>{
     if(!root.isConnected){
-      clearInterval(timer);clearTimeout(retry);clearRoute();unsub?.();media.removeEventListener("change",motionChanged);
+      clearInterval(timer);clearTimeout(retry);activeRequest?.abort();clearRoute();unsub?.();media.removeEventListener("change",motionChanged);
     }else if(shown())refresh();
     else tracker.reset();
   },INTERVAL);
