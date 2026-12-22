@@ -9,18 +9,19 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.intake_common import CLOSED
-from vera_shared.office.owner_task import owner_words
+from vera_shared.office.owner_task import OWNER, owner_words
 from vera_shared.room.source_kind import AGENT
 from vera_shared.room.task_errors import TaskNotFound
 from vera_shared.room.task_events import record_event
@@ -35,6 +36,8 @@ PREPARED, CHECKED, REFUSED, STARTED = "prepared", "checked", "refused", "started
 SENT, FAILED, UNKNOWN = "sent", "failed", "unknown"
 OUTCOMES = (SENT, FAILED, UNKNOWN)
 MAX_LABEL, MAX_NOTE = 60, 300
+CODE_CHARS = 8
+_YES = frozenset({"да", "ок", "ok", "отправляй", "отправь", "отправляйте", "подтверждаю", "согласен", "можно"})
 CHANNELS = {"telegram": "Telegram", "email": "почта", "calendar": "календарь", "other": "другой канал"}
 
 
@@ -44,7 +47,10 @@ class SendRefused(RuntimeError):
 
 @dataclass(frozen=True)
 class Actor:
-    """Учётка dot общая у нескольких исполнителей: проверяет только сессия DOT."""
+    """Учётка dot общая у нескольких исполнителей: проверяет только сессия DOT.
+
+    Имя сессии исполнитель выбирает сам, поэтому письмо с учёток dot и codex DOT не проверяет.
+    """
     agent: str
     session: str | None = None
 
@@ -57,6 +63,12 @@ class Actor:
         return f"{self.agent}/{self.session or '-'}"
 
 
+def _account(name: str) -> str:
+    """DOT работает под двумя учётками, для независимости проверки это одна."""
+    agent = name.partition("/")[0]
+    return DOT if agent == "codex" else agent
+
+
 @dataclass(frozen=True)
 class Message:
     """Ключ сообщения в карточке, хэш получателя и текста, канал и короткое имя получателя."""
@@ -64,6 +76,7 @@ class Message:
     digest: str
     channel: str
     to: str
+    owner_only: bool = False  # получатель бот: проверки агента мало
 
 
 @dataclass(frozen=True)
@@ -78,8 +91,9 @@ def coordinator(agent: str) -> Actor:
     return Actor(agent, "DOT" if agent == DOT else None)
 
 
-def message_digest(room: str, task_id: str, channel: str, recipient: str, text: str) -> str:
-    raw = json.dumps([room, task_id, channel, recipient.strip().casefold(), text.strip()],
+def message_digest(channel: str, recipient: str, text: str) -> str:
+    """Одинаков во всех карточках: иначе повтор под другой карточкой не виден."""
+    raw = json.dumps([channel, recipient.strip().casefold(), text.strip()],
                      ensure_ascii=False)
     return hashlib.sha256(raw.encode()).hexdigest()
 
@@ -113,14 +127,58 @@ async def _last(db: AsyncSession, room: str, task_id: str, key: str) -> dict[str
     return data["send"] if data else None
 
 
-async def _repeated(db: AsyncSession, row: RoomTaskRow, message: Message) -> bool:
-    """То же сообщение уже уходило под другим ключом, и его исход неизвестен."""
-    data = await db.scalar(select(Event.data).where(
-        Event.room == row.room, Event.task_id == row.task_id, Event.kind == KIND,
-        Event.data["send"]["digest"].as_string() == message.digest,
-        Event.data["send"]["key"].as_string() != message.key,
-    ).order_by(Event.id.desc()).limit(1))
-    return bool(data) and data["send"]["step"] in (STARTED, UNKNOWN)
+async def _uncertain(db: AsyncSession, room: str, task_id: str, key: str,
+                     digest: str) -> list[dict[str, Any]]:
+    """Другие попытки того же сообщения во всех карточках, чей последний шаг не выяснен."""
+    rows = await db.execute(select(Event.room, Event.task_id, Event.data).where(
+        Event.kind == KIND, Event.data["send"]["digest"].as_string() == digest).order_by(Event.id))
+    latest = {(r.room, r.task_id, r.data["send"]["key"]): r.data["send"] for r in rows}
+    latest.pop((room, task_id, key), None)
+    return [{"task_id": card, "step": send["step"], "at": send["at"]}
+            for (_, card, _), send in latest.items() if send["step"] in (STARTED, UNKNOWN)]
+
+
+async def _one_at_a_time(db: AsyncSession, digest: str) -> None:
+    """Две карточки не начнут одно сообщение вместе. Берётся после строки карточки, до конца транзакции."""
+    if db.get_bind().dialect.name == "postgresql":
+        await db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+                         {"key": f"outbound:{digest}"})
+
+
+async def _agent_may(db: AsyncSession, row: RoomTaskRow, send: dict[str, Any]) -> None:
+    """Проверки хватит, только если карточка владельца, получатель не бот и нет неясной попытки."""
+    if send.get("owner_only") or await _open_words(db, row) is None:
+        raise SendRefused("owner_confirmation_required")
+    await _one_at_a_time(db, send["digest"])
+    if await _uncertain(db, row.room, row.task_id, send["key"], send["digest"]):
+        raise SendRefused("earlier_attempt_unknown_owner_decides")
+
+
+async def _owner_said_yes(db: AsyncSession, row: RoomTaskRow, key: str) -> bool:
+    """Владелец сам ответил «да» на вопрос с кодом этого сообщения, уже после его подготовки."""
+    events = (await db.scalars(select(Event).where(
+        Event.room == row.room, Event.task_id == row.task_id,
+        Event.kind.in_(("question", "answered", KIND))).order_by(Event.id))).all()
+    asked: set[int] = set()
+    said = False
+    for event in events:
+        data = event.data or {}
+        if event.kind == KIND:
+            send = data.get("send") or {}
+            if send.get("key") == key and send["step"] == PREPARED:
+                said = False
+        elif event.kind == "question":
+            if confirm_code(key) in (event.text or ""):
+                asked.add(data["qid"])
+        elif data.get("qid") in asked:
+            words = set(re.findall(r"\w+", (event.text or "").casefold()))
+            said = (event.agent == OWNER and not data.get("via_mcp") and bool(words) and words <= _YES)
+    return said
+
+
+def confirm_code(key: str) -> str:
+    """Код в вопросе владельцу связывает его ответ с одним сообщением."""
+    return key[:CODE_CHARS]
 
 
 async def _row(db: AsyncSession, room: str, task_id: str) -> RoomTaskRow:
@@ -144,7 +202,8 @@ async def _open_words(db: AsyncSession, row: RoomTaskRow) -> str | None:
 
 def _new(message: Message, author: Actor) -> dict[str, Any]:
     return {"key": message.key, "digest": message.digest, "channel": message.channel,
-            "to": " ".join(message.to.split())[:MAX_LABEL] or "получатель", "author": author.name}
+            "to": " ".join(message.to.split())[:MAX_LABEL] or "получатель", "author": author.name,
+            "owner_only": message.owner_only or None}
 
 
 def _fresh(send: dict[str, Any]) -> bool:
@@ -167,6 +226,12 @@ async def words_of(room: str, task_id: str) -> str | None:
         return await _open_words(db, row) if row else None
 
 
+async def earlier_uncertain(room: str, task_id: str, key: str, digest: str) -> list[dict[str, Any]]:
+    """Показать проверяющему прежние попытки с неизвестным исходом."""
+    async with get_session() as db:
+        return await _uncertain(db, room, task_id, key, digest)
+
+
 async def exists(room: str, task_id: str) -> bool:
     async with get_session() as db:
         return await db.get(RoomTaskRow, (room, task_id)) is not None
@@ -179,8 +244,11 @@ async def prepare(room: str, task_id: str, message: Message, author: Actor) -> b
         last = await _last(db, room, task_id, message.key)
         if last and last["step"] in (STARTED, UNKNOWN):
             raise SendRefused("send_outcome_unknown_check_history")
-        checkable = (await _open_words(db, row) is not None
-                     and not await _repeated(db, row, message))
+        try:
+            await _agent_may(db, row, _new(message, author))
+            checkable = True
+        except SendRefused:
+            checkable = False
         waiting = last and last["step"] in (PREPARED, CHECKED) and _fresh(last)
         if not waiting or last["author"] != author.name:
             await _write(db, row, author, {
@@ -199,33 +267,40 @@ async def check(room: str, task_id: str, key: str, digest: str, checker: Actor, 
         last = await _last(db, room, task_id, key)
         if last is None or last["step"] != PREPARED or last["digest"] != digest:
             raise SendRefused("not_waiting_for_check")
-        if last["author"] == checker.name:
+        if _account(last["author"]) == _account(checker.name):
             raise SendRefused("author_cannot_check")
-        if await _open_words(db, row) is None:
-            raise SendRefused("owner_confirmation_required")
+        if ok:
+            await _agent_may(db, row, last)
         return await _write(db, row, checker, {
             **last, "step": CHECKED if ok else REFUSED, "checker": checker.name,
             "note": " ".join((note or "").split())[:MAX_NOTE] or None})
 
 
 async def start(room: str, task_id: str, key: str, author: Actor, *,
-                owner_approved: bool = False,
-                note: str = "Подтвердил владелец") -> dict[str, Any]:
-    """Израсходовать проверку прямо перед отправкой. `owner_approved` — отправку разрешил владелец."""
+                owner_approved: bool = False, by_answer: bool = False) -> dict[str, Any]:
+    """Израсходовать проверку прямо перед отправкой.
+
+    `owner_approved` — владелец нажал кнопку в боте, это знает сервер. `by_answer` — его «да»
+    ищется среди ответов в карточке, словам автора веры нет.
+    """
     async with get_session() as db:
         row = await _row(db, room, task_id)
         last = await _last(db, room, task_id, key)
-        if last is None or last["step"] != (PREPARED if owner_approved else CHECKED):
+        if last is None or last["step"] != (PREPARED if owner_approved or by_answer else CHECKED):
             raise SendRefused("check_required")
         if last["author"] != author.name:
             raise SendRefused("only_author_sends")
-        if not owner_approved:
+        if by_answer and not await _owner_said_yes(db, row, key):
+            raise SendRefused("owner_answer_not_found")
+        approved = owner_approved or by_answer
+        if not approved:
             if not _fresh(last):
                 raise SendRefused("check_expired_prepare_again")
-            if await _open_words(db, row) is None:
-                raise SendRefused("owner_confirmation_required")
+            await _agent_may(db, row, last)
+        else:
+            await _one_at_a_time(db, last["digest"])
         return await _write(db, row, author, {
-            **last, "step": STARTED, "note": note if owner_approved else None})
+            **last, "step": STARTED, "note": "Подтвердил владелец" if approved else None})
 
 
 async def finish(room: str, task_id: str, key: str, author: Actor, outcome: str,

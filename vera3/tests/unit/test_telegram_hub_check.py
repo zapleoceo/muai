@@ -39,8 +39,8 @@ async def steps(task_id):
 
 
 async def prepare(a, task_id, **extra):
-    return payload(await call(a, "telegram_send_prepare", chat_id=CHAT, text=TEXT, task_id=task_id,
-                              **{"request_id": REQ, **extra}))
+    return payload(await call(a, "telegram_send_prepare", chat_id=CHAT, task_id=task_id,
+                              **{"text": TEXT, "request_id": REQ, **extra}))
 
 
 async def check(a, pending_id, agent=OTHER, **args):
@@ -105,6 +105,46 @@ async def test_unknown_result_is_not_repeated_without_the_owner(monkeypatch, sql
         assert (await steps(task_id))[-1] == "unknown"
         again = await prepare(a, task_id, request_id="req-0002-abcdef")
         assert again["status"] == "pending", "a repeat waits for the owner's button"
+
+
+async def test_an_expired_button_does_not_hide_the_unknown_attempt(monkeypatch, sqlite_db):
+    async with apps(monkeypatch) as a:
+        await both(a)
+        task_id = await owner_card()
+        first = (await prepare(a, task_id))["pending_id"]
+        early = (await prepare(a, task_id, request_id="req-0002-abcdef"))["pending_id"]
+        digest = payload(await check(a, first))["hash"]
+        a.telegram.fail_send = True
+        refused(await check(a, first, verdict="ok", hash=digest))
+        a.telegram.fail_send = False
+        seen = payload(await check(a, early))
+        assert seen["earlier_unknown"] and seen["earlier_uncertain"][0]["step"] == "unknown"
+        assert "earlier_attempt_unknown" in refused(await check(a, early, verdict="ok", hash=digest))
+        second = await prepare(a, task_id, request_id="req-0003-abcdef")
+        await duet_pending.settle(second["pending_id"], "expired")
+        third = await prepare(a, task_id, request_id="req-0004-abcdef", reply_to=3)
+        assert second["status"] == third["status"] == "pending"
+        assert len(a.telegram.sends) == 1
+
+
+async def test_a_bot_and_a_command_always_wait_for_the_owner(monkeypatch, sqlite_db):
+    async with apps(monkeypatch) as a:
+        await both(a)
+        task_id = await owner_card()
+        command = await prepare(a, task_id, text="/pay 100")
+        a.telegram.bot = True
+        to_bot = await prepare(a, task_id, request_id="req-0002-abcdef")
+        assert command["status"] == to_bot["status"] == "pending"
+        assert "to_bot" not in to_bot["preview"] and not a.telegram.sends
+
+
+async def test_an_unknown_send_without_a_card_counts(monkeypatch, sqlite_db):
+    async with apps(monkeypatch) as a:
+        await both(a)
+        plain = payload(await call(a, "telegram_send_prepare", chat_id=CHAT, text=TEXT, request_id=REQ))
+        await duet_pending.settle(plain["pending_id"], "unknown")
+        again = await prepare(a, await owner_card(), request_id="req-0002-abcdef")
+        assert again["status"] == "pending"
 
 
 async def test_card_an_agent_opened_keeps_the_owner_button(monkeypatch, sqlite_db):

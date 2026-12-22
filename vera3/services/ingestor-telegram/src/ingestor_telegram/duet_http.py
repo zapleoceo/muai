@@ -134,11 +134,11 @@ def _next(item: pending.Pending) -> str:
 
 
 async def _queued(args: _Prepare, preview: dict[str, Any], family: str) -> dict[str, Any]:
+    to_bot = preview.pop("to_bot")
     try:
         checking = bool(args.task_id) and await duet_check.tie_to_card(
             args.task_id, pending.prepare_key(family, args.request_id),
-            pending.payload_hash(args.chat_id, args.reply_to, args.text),
-            preview["chat_title"], family_agent(family))
+            args.chat_id, args.text, preview["chat_title"], family_agent(family), to_bot)
         item = await pending.create(duet.pinned_client(), family, args.chat_id,
                                     preview["chat_title"], args.reply_to, args.text,
                                     args.request_id, checking=checking)

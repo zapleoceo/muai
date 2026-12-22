@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hmac
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from typing import Annotated, Any, Literal
 
@@ -20,6 +21,8 @@ from vera_shared.office.intake_common import office_room
 from vera_shared.room.task_errors import TaskNotFound
 from vera_shared.timeutil import utc_naive_now
 
+# A command or a mention reaches a bot even inside a group.
+_BOT_CALL = re.compile(r"(?:^|\s)/[A-Za-z]|@\w*bot\b", re.IGNORECASE)
 log = logging.getLogger(__name__)
 
 
@@ -32,11 +35,20 @@ class CheckSend(BaseModel):
     note: Annotated[str, Field(max_length=outbound.MAX_NOTE)] | None = None
 
 
-async def tie_to_card(task_id: str, key: str, digest: str, title: str, agent: str) -> bool:
+def _digest(chat_id: int, text: str) -> str:
+    """The same text to the same chat, whatever message it replies to."""
+    return pending.payload_hash(chat_id, None, text)
+
+
+async def tie_to_card(task_id: str, key: str, chat_id: int, text: str, title: str, agent: str,
+                      to_bot: bool) -> bool:
     """Record the message in the card. True: a check is enough; False: the owner decides."""
+    unclear = await pending.uncertain(key, chat_id, text)
     try:
         return await outbound.prepare(
-            office_room(), task_id, outbound.Message(key, digest, "telegram", title),
+            office_room(), task_id, outbound.Message(
+                key, _digest(chat_id, text), "telegram", title,
+                owner_only=to_bot or unclear or bool(_BOT_CALL.search(text))),
             outbound.coordinator(agent))
     except TaskNotFound:
         raise Denied(404, "task_not_found") from None
@@ -57,15 +69,21 @@ async def check_send(args: CheckSend, agent: str,
     if (item.status != pending.CHECKING or item.expires_at <= utc_naive_now()
             or not pending.intact(item)):
         raise Denied(409, "not_waiting_for_check")
+    digest = _digest(item.chat_id, item.text or "")
+    unclear = await pending.uncertain(item.id, item.chat_id, item.text or "")
     if args.verdict is None:
         return {"pending_id": item.id, "status": item.status, "hash": item.payload_hash,
                 "author": author, "task_id": card.task_id, "chat_id": item.chat_id,
                 "chat_title": item.chat_title, "reply_to": item.reply_to, "text": item.text,
-                "owner_request": await outbound.words_of(card.room, card.task_id)}
+                "owner_request": await outbound.words_of(card.room, card.task_id),
+                "earlier_unknown": unclear, "earlier_uncertain": await outbound.earlier_uncertain(
+                    card.room, card.task_id, item.id, digest)}
     if not hmac.compare_digest(args.hash or "", item.payload_hash):
         raise Denied(409, "hash_mismatch")
+    if unclear and args.verdict == "ok":
+        raise Denied(409, "earlier_attempt_unknown_owner_decides")
     try:
-        await outbound.check(card.room, card.task_id, item.id, item.payload_hash,
+        await outbound.check(card.room, card.task_id, item.id, digest,
                              outbound.coordinator(agent), ok=args.verdict == "ok", note=args.note)
     except outbound.SendRefused as exc:
         raise Denied(409, str(exc)) from None
@@ -86,9 +104,12 @@ async def begin(item: pending.Pending) -> outbound.Card | None:
     card, agent = await outbound.find(item.id), family_agent(item.grant_family)
     if card is None or agent is None:
         return None
+    by_owner = item.notice_message_id is not None
+    if not by_owner and await pending.uncertain(item.id, item.chat_id, item.text or ""):
+        raise Denied(409, "earlier_attempt_unknown_owner_decides")
     try:
         await outbound.start(card.room, card.task_id, item.id, outbound.coordinator(agent),
-                             owner_approved=item.notice_message_id is not None)
+                             owner_approved=by_owner)
     except (outbound.SendRefused, TaskNotFound) as exc:
         log.info("telegram_duet %s: card refused the send: %s", item.id, type(exc).__name__)
         raise Denied(409, "check_required") from None

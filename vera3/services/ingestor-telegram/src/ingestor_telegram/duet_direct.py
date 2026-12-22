@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from telethon import TelegramClient
 from vera_shared import telegram_duet as duet
 from vera_shared.db import duet_direct as notices
+from vera_shared.db import duet_pending as pending
 from vera_shared.db import duet_usage as usage
 from vera_shared.db.duet_grants import DuetGrant, family_may_send
 from vera_shared.db.engine import get_session
@@ -88,7 +89,8 @@ async def _journal(args: SendDirect, key: str, title: str, outcome: str,
         return
     try:
         await outbound.record_direct(
-            office_room(), args.task_id, outbound.Message(key, key, "telegram", title),
+            office_room(), args.task_id, outbound.Message(
+                key, pending.payload_hash(args.chat_id, None, args.text), "telegram", title),
             outbound.coordinator(duet.ACTOR), outcome,
             outbound.telegram_link(args.chat_id, message_id))
     except Exception:
