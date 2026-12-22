@@ -2,7 +2,8 @@
 
 # ruff: noqa: F811
 import pytest
-from test_console_browser import WIDTHS, chromium, open_console, served, window  # noqa: F401
+import test_console_browser as browser_support
+from test_console_browser import chromium, open_console, served, window  # noqa: F401
 from test_console_office_journal import seed_journal
 
 
@@ -10,7 +11,7 @@ from test_console_office_journal import seed_journal
 @pytest.mark.parametrize("width", [320, 1280])
 async def test_journal_view(chromium, served, monkeypatch, width):
     await seed_journal(monkeypatch)
-    monkeypatch.setitem(WIDTHS, 320, 720)
+    monkeypatch.setitem(browser_support.WIDTHS, 320, 720)
     page, problems = await open_console(chromium, served, width)
     try:
         await page.evaluate("location.hash='office-journal'")
