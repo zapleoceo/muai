@@ -131,6 +131,16 @@ async def test_attested_access_is_loaded_lazily_or_refuses_to_start(monkeypatch)
     assert isinstance(access, Attested) and access.room == cfg.ACCESS_ROOM
 
 
+@pytest.mark.parametrize(("model", "name"), [
+    ("gpt-6.1-sol", "GPT-6.1 Sol · Hetzner"),
+    ("claude-opus-5-6", "Claude Opus 5.6 · Hetzner"),
+    ("other-model", "other-model · Hetzner"),
+])
+def test_the_name_people_see_is_the_model_and_the_server(model, name) -> None:
+    worker, = parse_workers(f"broker-codex=codex:{model}@owner")
+    assert worker.display_name == name
+
+
 async def test_registration_uses_its_own_principal_and_tier(sqlite_db, env) -> None:
     from vera_shared.db.models_office_registry import OfficeExecutorRow
     from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
@@ -140,8 +150,11 @@ async def test_registration_uses_its_own_principal_and_tier(sqlite_db, env) -> N
     inst = await _row(sqlite_db, RoomLeaseInstanceRow, ex.holder.instance_id)
     row = await _row(sqlite_db, OfficeExecutorRow, ex.holder.instance_id)
     assert inst.principal == row.principal == PRINCIPAL
+    assert inst.label == ex.worker.display_name
     assert (out["status"], out["tier"], row.runtime, row.machine) == (
         "enrolling", "primary", "aibroker-claude", "server")
+    assert (row.model, row.hardware) == ({"declared": MODEL}, {"name": "Hetzner"})
+    assert row.account_label is None and row.limits is None  # сервер их не знает
     assert row.projects_available == ["office"]
 
 

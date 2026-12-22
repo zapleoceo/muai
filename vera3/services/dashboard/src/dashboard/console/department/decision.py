@@ -7,7 +7,7 @@ from uuid import NAMESPACE_URL, uuid5
 from fastapi import HTTPException
 from pydantic import Field, ValidationError
 
-from dashboard.console.department import documents, factories, routing
+from dashboard.console.department import documents, economy, factories, routing
 from dashboard.console.studio_team import engine, plans
 from dashboard.console.studio_team import state as st
 
@@ -73,8 +73,13 @@ async def submit(row: st.Row) -> int:
     grants = await permissions(row)
     tools = [t for f in factories.catalog() for t in f["tools"] if t["id"] in grants["tools"]]
     agent = await plans.current(row["agent"])
+    extra: st.Row = {}
+    if row.get("economy"):
+        spent = row.get("rounds", 0) >= economy.ROUNDS
+        tools = [] if spent else tools
+        extra["economy"] = economy.note(spent)
     context = {"event": row["data"], "documents": await documents.context(grants["documents"]),
-               "tools": tools, "history": row["actions"]}
+               "tools": tools, "history": row["actions"], **extra}
     if thread := memory_key(row):
         context["conversation"] = (await st.find("dep_memory", thread) or {}).get("answer")
     if problem := row.get("correction"):
