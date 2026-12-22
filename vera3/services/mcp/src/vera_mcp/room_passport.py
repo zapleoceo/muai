@@ -54,6 +54,7 @@ async def room_executor_report(
     plan: Annotated[str, Field(max_length=64)] | None = None,
     provider_account: AccountClaim | None = None,
     work: Annotated[list[WorkItem], Field(max_length=32)] | None = None,
+    runtime_settings: passport.RuntimeSettings | None = None,
 ) -> dict[str, Any]:
     """Приватный самоотчёт своего экземпляра. Укажи модель, hardware.name (Acer, Asus или другое), окна limits с percent_used, resets_at и measured_at. Нет данных — limits=null и limits_source=unknown. При входе и каждые 30 минут проверь паспорт. Самостоятельно определи email подписки текущей сессии через штатный профиль клиента (в Codex — account/read). Не спрашивай владельца и не читай файлы авторизации. Если известен, обязательно укажи приватно в provider_account.label, провайдера в provider_account.provider. Если адрес неизвестен, передай provider_account=null. Не угадывай, не подставляй Office principal и не передавай секреты. 7d и week — одно окно week. Не публикуй эти данные в комнате. Не даёт доступа или готовности."""
     principal = client_of(ctx)
@@ -66,7 +67,8 @@ async def room_executor_report(
         model = ModelClaim(declared=info["executor_model"])
     report = passport.UsageReport(
         profile_of(model, plan, provider_account, hardware), limits_of(limits),
-        limits_source if limits else "unknown", [w.model_dump() for w in work or ()])
+        limits_source if limits else "unknown", [w.model_dump() for w in work or ()],
+        runtime_settings=runtime_settings)
     result = {"ok": True, **await passport.office_report(principal, instance, report, room_only=True)}
     if not info.get("executor_model"):
         return result

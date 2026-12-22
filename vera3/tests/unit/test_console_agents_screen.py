@@ -9,6 +9,7 @@ from console_kit import client, console_app
 from dashboard.console import agents_screen as screen
 from dashboard.console.registrations import registration_reference
 from sqlalchemy import select, update
+from test_mcp_room_auth import _auth, _open_client, _rpc
 from vera_mcp import office_executor_tools as tools
 from vera_mcp.auth import CLIENT_SCOPE_KEY
 from vera_mcp.office_passport_types import (
@@ -71,6 +72,49 @@ async def test_agents_screen_owner_only(sqlite_db):
     async with client(console_app()) as api:
         assert (await api.post(URL)).status_code == 405
         assert (await api.put(URL)).status_code == 405
+
+
+async def test_external_runtime_settings_round_trip_and_registration_scope(sqlite_db, monkeypatch):
+    token, other_token = "a" * 40, "b" * 40
+    monkeypatch.setenv("ROOM_TOKENS", f"claude:{token},dot:{other_token}")
+    first = await register_instance(principal="claude", label="Shared")
+    second = await register_instance(principal="claude", label="Shared")
+    settings = {"client": "codex-cli", "prompt": "local", "tools": "unavailable", "connectors": "unknown"}
+
+    async def read_settings(issued):
+        ref = registration_reference(issued["instance_id"], issued["epoch"])
+        data = (await _get()).json()
+        return next(session["runtime_settings"] for group in data["accounts"] for session in group["sessions"]
+                    if session["reference"] == ref)
+
+    async with _open_client() as room:
+        async def report(issued, bearer=token, **extra):
+            response = await room.post("/mcp", json=_rpc("tools/call", {
+                "name": "room_executor_report", "arguments": {"instance": issued["instance"], **extra},
+            }), headers=_auth(bearer))
+            assert response.status_code == 200
+            return response.json()["result"]
+
+        reply = await report(first, runtime_settings=settings)
+        assert reply["structuredContent"]["passport_receipt"]["recorded"]
+        assert await read_settings(first) == settings
+        assert await read_settings(second) is None
+        assert (await report(first, other_token, runtime_settings=settings))["isError"]
+        assert (await report(first, runtime_settings={**settings, "apply": True}))["isError"]
+        assert (await report(first, runtime_settings={**settings, "prompt": "synthetic instruction"}))["isError"]
+        assert await read_settings(first) == settings
+        future = utc_naive_now() + timedelta(seconds=screen.STALE_AFTER_S + 1)
+        with monkeypatch.context() as clock:
+            clock.setattr(screen, "utc_naive_now", lambda: future)
+            assert await read_settings(first) is None
+
+        renewed = await register_instance(principal="claude", resume=first["instance"])
+        assert await read_settings(renewed) is None
+        assert (await report(first, runtime_settings=settings))["isError"]
+        assert (await report(renewed, runtime_settings=settings))["structuredContent"]["passport_receipt"]["recorded"]
+        assert await read_settings(renewed) == settings
+        assert (await report(renewed))["structuredContent"]["passport_receipt"]["recorded"]
+        assert await read_settings(renewed) is None
 
 
 async def test_managed_services_do_not_create_fake_executor_sessions(sqlite_db, monkeypatch):
