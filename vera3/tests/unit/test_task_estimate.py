@@ -28,7 +28,8 @@ async def report(**extra):
 
 async def test_estimate_is_asked_but_never_required(sqlite_db):
     held = await tasks.claim(**KEY, agent="dot", lease_seconds=600)
-    assert held["estimate_hours"] is None and held["estimate_hint"] == estimate.HINT_TAKE
+    assert held["estimate_hours"] is None
+    assert held["estimate_hint"] == estimate.HINT_TAKE
     plain = await report()
     assert plain["estimate_hint"] == estimate.HINT_TAKE
     bad = await report(remaining_hours=0)
@@ -40,7 +41,8 @@ async def test_estimate_is_asked_but_never_required(sqlite_db):
     grown = await report(remaining_hours=4, estimate_reason=" tests failed ")
     assert grown["estimate_hours"] == 4 and "estimate_hint" not in grown
     data = (await log())[-1]["data"]
-    assert data["previous_estimate_hours"] == 3 and data["estimate_reason"] == "tests failed"
+    assert data["previous_estimate_hours"] == 3
+    assert data["estimate_reason"] == "tests failed"
 
 
 async def test_estimate_on_claim(sqlite_db):
