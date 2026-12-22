@@ -4,9 +4,9 @@ import { loadArea } from "../area.js";
 import { h } from "../dom.js";
 import { icon, svg } from "../kit.js";
 import { patchChildren } from "../patch.js";
-import { overviewData, store } from "../store.js";
+import { hubData, overviewData, store } from "../store.js";
 import { cardKey, utcMs } from "../views/agents-now-model.js";
-import { dataState, keysOf, linkedCards, mapData, routeTracker, zoneOf } from "./virtual-office-model.js";
+import { dataState, departmentLoad, keysOf, linkedCards, mapData, permitsOfficeSource, routeTracker, zoneOf } from "./virtual-office-model.js";
 
 const WAIT = 12_000, INTERVAL = 30_000, BACKOFF = 5_500;
 const fmt = new Intl.DateTimeFormat("ru-RU",{dateStyle:"short",timeStyle:"medium"});
@@ -26,6 +26,9 @@ const ZONES = {
   watch:["Мониторинг","Сторож","clock",["office","agents-now"],86,70],
   dispatch:["Входящие","Диспетчер","jobs",["office","inbox"],50,91],
 };
+const DEPARTMENTS = ["dispatch","pm","finance","otk","dev","vera"];
+const DEPT_TITLES = {dispatch:"Входящие",pm:"Координация",finance:"Финансы",otk:"ОТК",dev:"Разработка",vera:"Вера"};
+const count = value => Number.isInteger(value) && value >= 0 ? value : null;
 const PRINCIPAL = {dot:["dot"],duet:["claude-duet","duet"]};
 const SOURCE = {board:"Задачи", inbox:"Входящие, прочитано", agents:"Пульс"};
 const CANONICAL_ACTOR_TEXT = id => ZONES[id]?.[1];
@@ -61,17 +64,35 @@ export function virtualOffice(ctx,visible) {
   const routeNote="На карте появляются подтверждённые передачи. Линия между участниками условная.";
   const routeInfo=h("p",{class:"vo-route-info","aria-live":"polite"},routeNote);
   const progress=h("div",{class:"vo-route-progress","aria-hidden":"true"},h("i"));
+  const departments=h("section",{class:"vo-departments","aria-label":"Дашборды по отделам"});
+  const cards=h("div",{class:"vo-dept-list"});
+  const deptUnknown=h("p",{class:"vo-dept-missing"});
+  departments.append(h("h3",{},"Дашборды по отделам"),cards,deptUnknown);
   const dialog=h("dialog",{class:"vo-passport","aria-label":"Паспорт роли"});
   const route=drawing(), tracker=routeTracker(), media=matchMedia("(prefers-reduced-motion: reduce)");
-  const details={}, cells={};
+  const details={}, cells={}, deptCells={}, roomLinks={}, avatarLinks={};
   let focussed, area=loadArea(), data={}, state, muted=false, requestRun=0, busy=false, last=0,
     unsub=null, retry=null, routeTimer;
 
-  function jump(key) { ctx.open(...ZONES[key][3]); }
+  function destination(key) {
+    // Only the task board currently supports a bounded drill-down both on mount and aim.
+    // Inbox auxiliary screens and the global operations map cannot be constrained the same way.
+    const [app,section,options]=ZONES[key][3];
+    if (section==="tasks") return [app,section,{...options,area}];
+    if (area==="all") return ZONES[key][3];
+    if (key==="pm") return ["office","tasks",{group:"new",area}];
+    if (key==="watch") return ["office","tasks",{group:"stuck",area}];
+    if (key==="finance" && area==="personal") return ZONES[key][3];
+    return null;
+  }
+  function jump(key) {
+    const dest=destination(key);
+    if (dest) ctx.open(...dest);
+  }
   const panels=[["pm"],["finance"],["otk"],["dev"],["dot","duet"],["owner"],["vera"],["watch"],["dispatch"]].map(keys=>{
     const key=keys[0];
     return h("section",{class:"vo-room","data-vo-room":key},
-      h("button",{type:"button",class:"vo-open","data-vo-open":key==="dispatch"?"inbox":key==="dev"?"tasks":key,
+      roomLinks[key]=h("button",{type:"button",class:"vo-open","data-vo-open":key==="dispatch"?"inbox":key==="dev"?"tasks":key,
         onclick:()=>jump(key)},ZONES[key][0]," ↗"),
       h("div",{class:"vo-furniture","aria-hidden":"true"},h("i"),h("i")),
       h("div",{class:"vo-seats"},...keys.map(id=>{
@@ -80,11 +101,12 @@ export function virtualOffice(ctx,visible) {
         const button=h("button",{type:"button",class:"vo-agent","data-vo-zone":id,
           "aria-label":`Паспорт: ${title}`,onclick:()=>passport(id,button)},
         h("span",{class:"vo-avatar","aria-hidden":"true"},icon(ZONES[id][2],20)),h("b",{},title));
+        avatarLinks[id]=button;
         return h("div",{class:"vo-seat"},button,details[id]);
       })));
   });
   const queue=h("strong",{},"—");
-  const queueTile=h("button",{type:"button",class:"vo-queue",onclick:()=>jump("dispatch")},
+  const queueTile=h("button",{type:"button",class:"vo-queue","data-vo-open":"queue",onclick:()=>jump("dispatch")},
     h("span",{},"Очередь"),queue,h("small",{},"без решения"));
   const plan=h("div",{class:"vo-plan",role:"group","aria-label":"План Офиса сверху"},route.routes,...panels,queueTile);
   const collapse=control("Свернуть","collapse",()=>{
@@ -114,8 +136,15 @@ export function virtualOffice(ctx,visible) {
     const strong=h("strong",{},"—"), el=h("div",{"data-vo-metric":key,"data-state":"unknown"},strong,h("small",{},label));
     cells[key]={strong,el}; metrics.append(el);
   }
+  for (const id of DEPARTMENTS) {
+    const value=h("strong",{},"—"), label=h("small",{},"Нет данных");
+    const link=h("button",{type:"button",class:"vo-open","data-vo-dept-open":id,onclick:()=>jump(id)},
+    DEPT_TITLES[id]," ↗");
+    const node=h("article",{"data-vo-department":id,"data-state":"unknown"},link,value,label);
+    deptCells[id]={node,link,value,label}; cards.append(node);
+  }
   content.append(metrics,h("div",{class:"vo-body"},h("div",{class:"vo-floor"},plan),
-    h("aside",{class:"vo-side"},h("h3",{},"Недавнее"),feedInfo,feed,demo,routeInfo,progress)),status);
+    h("aside",{class:"vo-side"},h("h3",{},"Недавнее"),feedInfo,feed,demo,routeInfo,progress)),departments,status);
   root.append(h("header",{class:"vo-head"},h("div",{},h("h2",{},"Виртуальный офис"),scopeLabel),
     h("div",{class:"vo-controls"},reread,toggle,motion,collapse)),content,dialog);
   dialog.addEventListener("close",()=>focussed?.focus());
@@ -146,14 +175,16 @@ export function virtualOffice(ctx,visible) {
     routeTimer=setTimeout(clearRoute,2100);
   }
 
-  const sourceState=(key,now=Date.now())=>dataState(data[key],now);
+  const safeData=key=>permitsOfficeSource(key,area)?data[key]?.data:undefined;
+  const sourceState=(key,now=Date.now())=>permitsOfficeSource(key,area)?dataState(data[key],now):"unknown";
   const shown=()=>root.isConnected&&!content.hidden&&visible();
 
   function cardMetric(n,label) { return n == null ? "Нет данных о задачах" : `${label}: ${n}`; }
   function note(id,now) {
     const m=state?.metrics ?? {};
     if (id==="dispatch") {
-      const d=data.agents?.data?.dispatcher;
+      if (area==="work")return cardMetric(m.inbox,"Входящих без решения");
+      const d=safeData("agents")?.dispatcher;
       return !d?.available ? "Пульс неизвестен" : d.alive === true ? "Связь подтверждена"
         : d.alive === false ? "Нет свежего пульса" : "Нет отметки пульса";
     }
@@ -163,10 +194,11 @@ export function virtualOffice(ctx,visible) {
     if (id==="watch")return cardMetric(m.problems,"Проблемных · по области");
     if (id==="vera")return "Источники и контекст";
     if (id==="otk"||id==="finance") {
-      const service=data.agents?.data?.managed?.find(s=>s.id===id);
+      if (area==="work")return "Нет статуса по рабочей области";
+      const service=safeData("agents")?.managed?.find(s=>s.id===id);
       return service?.enabled===false?"Выключено":service?.queue_name?"Разрез в штатном окне":"Статус не подтверждён";
     }
-    const regs=data.overview?.data?.registrations;
+    const regs=safeData("overview")?.registrations;
     if (!Array.isArray(regs))return "Реестр недоступен для области";
     const own=regs.filter(r=>PRINCIPAL[id].includes(r.principal));
     const live=own.filter(r=>r.alive===true && (utcMs(r.presence_until)??0)>now).length;
@@ -179,11 +211,12 @@ export function virtualOffice(ctx,visible) {
   }
 
   function passport(id,button) {
-    const now=Date.now(), [,label,,target]=ZONES[id];
-    const regs=PRINCIPAL[id] && data.overview?.data?.registrations?.filter(r=>PRINCIPAL[id].includes(r.principal)) || [];
-    const facts=id==="dispatch" && data.agents?.data?.dispatcher;
+    if (area==="work" && PRINCIPAL[id]) return;
+    const now=Date.now(), [,label]=ZONES[id];
+    const regs=PRINCIPAL[id] && safeData("overview")?.registrations?.filter(r=>PRINCIPAL[id].includes(r.principal)) || [];
+    const facts=id==="dispatch" && safeData("agents")?.dispatcher;
     const links=sourceState("board")==="fresh" && sourceState("overview")==="fresh" && sourceState("agents")==="fresh" ?
-      linkedCards(state?.scoped,data.agents.data,data.overview.data,now) : new Map();
+      linkedCards(state?.scoped,safeData("agents"),safeData("overview"),now) : new Map();
     focussed=button;
     dialog.replaceChildren(h("header",{},h("h3",{},label),
       h("button",{type:"button",class:"vo-control",autofocus:true,onclick:()=>dialog.close()},"Закрыть")),
@@ -201,13 +234,17 @@ export function virtualOffice(ctx,visible) {
       h("p",{},"Доступ к проектам: ",r.verified_projects?.join(", ")||"не подтверждён"),
       ...(links.get(r.reference)||[]).map(i=>h("button",{type:"button",class:"vo-open",
         onclick:()=>{dialog.close();ctx.task(i.room,i.task_id);}},i.title||i.task_id," ↗")))),
-    h("button",{type:"button",class:"vo-open",onclick:()=>{dialog.close();ctx.open(...target);}},"Открыть штатное окно ↗"));
+    destination(id) ? h("button",{type:"button",class:"vo-open",onclick:()=>{dialog.close();jump(id);}},"Открыть штатное окно ↗")
+      : h("p",{},"Для этой области отдельное штатное окно не подтверждено."));
     dialog.showModal();
   }
 
   function draw() {
     const now=Date.now();
-    state=mapData(data.board?.data,data.inbox?.data,area);
+    state=mapData(safeData("board"),safeData("inbox"),area);
+    root.dataset.voScope=area;
+    for (const [id,link] of Object.entries(roomLinks)) link.disabled=!destination(id);
+    for (const id of Object.keys(PRINCIPAL)) avatarLinks[id].disabled=area==="work";
     const scope=keysOf(state.scoped);
     scopeLabel.textContent="Область: "+({all:"Все",work:"Работа",personal:"Личное"}[area]||"Все");
     for (const [id,{el,strong}] of Object.entries(cells)) {
@@ -215,15 +252,17 @@ export function virtualOffice(ctx,visible) {
       el.dataset.state=state.metrics[id]===null?"unknown":sourceState(from,now);
       el.title=STATUS[el.dataset.state]; strong.textContent=number(state.metrics[id]);
     }
+    drawDepartments(now);
     queue.textContent=number(state.metrics.inbox);
     queueTile.dataset.state=cells.inbox.el.dataset.state;
-    queueTile.title=cells.inbox.el.title;
+    queueTile.disabled=!destination("dispatch");
+    queueTile.title=queueTile.disabled?"Штатное окно «Входящие» не ограничено этой областью":cells.inbox.el.title;
     for (const [id, el] of Object.entries(details)) {
       const from=PRINCIPAL[id]?"overview":["dispatch","finance","otk"].includes(id)?"agents":["vera","dev"].includes(id)?null:"board";
       el.textContent=note(id,now)+(from&&sourceState(from,now)==="stale"?" · устарело":"");
     }
     const known=area!=="work" && sourceState("activity",now)!=="unknown" && sourceState("board",now)!=="unknown";
-    const recent=known?(data.activity.data.items??[]).filter(e=>e.id && e.at && utcMs(e.at)!==null &&
+    const recent=known?(safeData("activity")?.items??[]).filter(e=>e.id && e.at && utcMs(e.at)!==null &&
       scope.has(cardKey(e.room,e.task_id))).slice(0,4):[];
     feedInfo.textContent=area==="work"?"Журнал передач относится к личной области.":!known?"Журнал недоступен для области."
       : ["activity","board"].some(k=>sourceState(k,now)==="stale")?"Последние известные события (устарели)."
@@ -234,9 +273,54 @@ export function virtualOffice(ctx,visible) {
         h("time",{dateTime:new Date(utcMs(e.at)).toISOString()},when(utcMs(e.at))),
         h("span",{},e.label||"Событие",from&&to?" · "+from+" → "+to:"")));
     }));
-    status.textContent=Object.entries(SOURCE).map(([key,label])=>`${label}: ${data[key]?
+    status.textContent=Object.entries(SOURCE).map(([key,label])=>`${label}: ${safeData(key)?
       when(data[key].at??data[key].readAt):"—"} · ${STATUS[sourceState(key,now)]}`).join(" / ");
     return scope;
+  }
+
+  function drawDepartments(now) {
+    const observed=departmentLoad(state.scoped,now);
+    const finance=safeData("finance"), hub=safeData("hub");
+    for (const [id,{node,link,value,label}] of Object.entries(deptCells)) {
+      const group=observed.groups.get(id);
+      let metric=null, from="board";
+      let copy=({
+        pm:"Нет подтверждённых аренд координаторов",
+        finance:"Очередь финансиста недоступна",
+        otk:"Счётчик проверок не отдан по отделу",
+        dev:"Нет подтверждённых аренд разработки",
+        vera:"Нет разреза хаба по области",
+      })[id] ?? "Нет подтверждённого разреза по отделу";
+      if (group) {
+        metric=group.work;
+        copy="В работе из "+group.held+" подтверждённых аренд"+(group.problems?" · проблем: "+group.problems:"");
+      }
+      if (id==="dispatch") {
+        metric=state.metrics.inbox;from="inbox";
+        copy=metric===null?"Счётчик входящих недоступен":
+          "Без решения"+(state.metrics.questions===null?"":" · вопросов: "+state.metrics.questions);
+      } else if (id==="finance" && finance?.available===true && count(finance.queue)!==null) {
+        metric=finance.queue;from="finance";copy="В очереди личного финансиста";
+      } else if (id==="vera" && count(hub?.connected)!==null && count(hub?.ok)!==null) {
+        metric=hub.ok;from="hub";copy="Работают из "+hub.connected+" подключённых · весь хаб";
+      }
+      if (area==="work" && !destination(id) && metric===null) copy=({
+        finance:"Нет рабочей очереди финансиста",
+        otk:"Нет рабочей очереди ОТК",
+        vera:"Нет рабочего разреза хаба",
+      })[id] ?? "Нет разреза по рабочей области";
+      const fresh=metric===null?"unknown":sourceState(from,now);
+      node.dataset.state=fresh; node.title=STATUS[fresh];
+      value.textContent=number(metric);
+      label.textContent=copy+(fresh==="stale"?" · устарело":"");
+      link.disabled=!destination(id);
+      link.textContent=DEPT_TITLES[id]+(link.disabled?"":" ↗");
+      if (link.disabled) link.title="Нет штатного окна для выбранной области";
+      else link.removeAttribute("title");
+    }
+    deptUnknown.textContent=observed.unattributed===null?"Привязка задач к отделам недоступна."
+      : "Открытых без подтверждённой принадлежности отделу: "+observed.unattributed+
+        (sourceState("board",now)==="stale"?" · данные устарели":"");
   }
 
   function board(current) {
@@ -276,8 +360,11 @@ export function virtualOffice(ctx,visible) {
       ["inbox",()=>api.inbox({decision:"undecided",cards:"0",...(area!=="all"&&{area})},{signal})
         .then(d=>({undecided:d.counts?.undecided,questions:Array.isArray(d.clarifications)?d.clarifications.length:null}))],
       ["agents",()=>api.agents()],
-      ...(area!=="work"?[["overview",overviewData],["activity",()=>api.agentActivity(signal)]]:[]),
-    ];
+      ["overview",overviewData],["activity",()=>api.agentActivity(signal)],
+      ["finance",()=>api.financier(signal).then(r=>({available:r?.available,queue:r?.queue}))],
+      ["hub",()=>hubData().then(r=>({connected:r?.connected,ok:r?.ok}))],
+    ].filter(([key])=>permitsOfficeSource(key,selected) &&
+      (!["finance","hub"].includes(key) || force || Date.now()-(data[key]?.readAt??0)>90_000));
     let journalRead=false;
     try {
       const cachedBoard=store.get("tasks");
@@ -292,7 +379,7 @@ export function virtualOffice(ctx,visible) {
       await Promise.all([boardRead,...reads.map(async ([key,read])=>{
         try {
           const value=await withDeadline(read());
-          if(id!==requestRun||selected!==loadArea())return;
+          if(id!==requestRun||selected!==loadArea()||!permitsOfficeSource(key,area))return;
           data[key]={data:value,at:utcMs(value?.generated_at),readAt:Date.now()};
           if(key==="activity")journalRead=true;
         }catch(error){
@@ -309,7 +396,7 @@ export function virtualOffice(ctx,visible) {
       if(!shown()||id!==requestRun||selected!==loadArea())return;
       const scope=draw(), now=Date.now();
       if(journalRead && ["activity","board"].every(k=>sourceState(k,now)==="fresh")){
-        const recent=tracker.next(data.activity.data.items,scope,now);
+        const recent=tracker.next(safeData("activity")?.items,scope,now);
         if(recent){
           const [,,,,x,y]=ZONES[recent.from], [,,,,toX,toY]=ZONES[recent.to];
           routeInfo.textContent=`${when(recent.ms)} · ${ZONES[recent.from][1]} → ${ZONES[recent.to][1]}. Путь условный.`;

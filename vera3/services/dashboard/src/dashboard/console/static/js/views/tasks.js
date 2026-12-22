@@ -18,6 +18,10 @@ function executorOf({ holder, responsible }) {
 export function tasksView(root, ctx) {
   const board = kanbanBoard({ firstColumn: ctx.params?.group ?? null, open: ctx.open, loadCompleted });
   const scope = projectFilter(reset);
+  let desktopArea = ctx.params?.area;
+  scope.setArea(desktopArea);
+  const matches = item => scope.matches(item) &&
+    (!desktopArea || desktopArea === "all" || scope.area.value !== desktopArea || item.area === desktopArea);
   // Архив «Готово» по исполнителю не делится: выбор действует на открытые карточки.
   const executor = h("select", {class:"kexecutor", "aria-label":"Исполнитель", onchange:() => draw(store.get("tasks"))},
     h("option", {value:""}, "Все исполнители"));
@@ -99,7 +103,7 @@ export function tasksView(root, ctx) {
       }
     }
     const active = [...state.items.values()];
-    const inScope = active.filter(scope.matches);
+    const inScope = active.filter(matches);
     drawExecutors(inScope);
     const shownItems = inScope.filter(item => !executor.value || executorOf(item) === executor.value);
     if (shownItems.length) {
@@ -134,7 +138,7 @@ export function tasksView(root, ctx) {
       if (generation !== version) return;
       if (scope.active()) filteredCount = data.total ?? filteredCount;
       const count = scope.active() ? filteredCount : state.meta?.completedCount ?? 0;
-      for (const item of data.items) completed.set(taskKey(item), item);
+      for (const item of data.items) if (matches(item)) completed.set(taskKey(item), item);
       next = completed.size < count ? data.next ?? null : null;
       if (before === null) requestedCount = count;
       loaded = true;
@@ -161,6 +165,13 @@ export function tasksView(root, ctx) {
   return {
     /** Фоновый сигнал уже обработало хранилище; явный вызов (кнопка, смена раздела) перечитывает. */
     refresh: ({ keepInput = false } = {}) => (keepInput ? sla() : Promise.all([store.refresh("tasks"), scope.refresh()]).then(sla)),
-    aim: (params) => { if (params?.group) board.aim(params.group); },
+    aim: (params) => {
+      if (["all", "personal", "work"].includes(params?.area)) {
+        desktopArea=params.area;
+        scope.setArea(desktopArea);
+        reset();
+      }
+      if (params?.group) board.aim(params.group);
+    },
   };
 }

@@ -4,11 +4,12 @@ from __future__ import annotations
 import asyncio
 import re
 from datetime import UTC, datetime
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import test_console_browser as browser
 from dashboard.console import session
-from playwright.async_api import expect
+from playwright.async_api import Error, expect
 
 served = browser.served
 chromium = browser.chromium
@@ -20,6 +21,9 @@ async def _open(chromium, served, width, fixtures):
     await context.add_cookies([{"name": session.CONSOLE_COOKIE, "value": browser.console_token(),
                                 "url": served}])
     await context.route(re.compile(r"/console/api/studio/"), browser.studio_api)
+    if fixtures.get("initial_work"):
+        await context.add_init_script("""localStorage.setItem("console.kanban",
+                                                                JSON.stringify({area: "work"}));""")
 
     async def activities(route):
         at = datetime.now(UTC).isoformat()
@@ -33,6 +37,9 @@ async def _open(chromium, served, width, fixtures):
         await route.fulfill(json={"generated_at": at, "broker": [], "items": items})
 
     async def inbox(route):
+        params = parse_qs(urlsplit(route.request.url).query)
+        if params.get("area") == ["work"] and params.get("decision") == ["undecided"]:
+            fixtures.setdefault("work_inbox", asyncio.Event()).set()
         if fixtures["inbox_error"]:
             await route.fulfill(status=503, json={"detail": "Синтетический сбой"})
             if gate := fixtures.get("inbox_failed_response"):
@@ -42,10 +49,34 @@ async def _open(chromium, served, width, fixtures):
                                       "items": [], "next": None, "clarifications": [], "counts": {"undecided": 0},
                                       "owners": {}, "sources": [], "projects": [], "sla": {}})
 
+    async def agents(route):
+        at = datetime.now(UTC).isoformat()
+        if started := fixtures.get("agents_started"):
+            started.set()
+        try:
+            if release := fixtures.get("agents_release"):
+                await release.wait()
+            await route.fulfill(json={
+                "generated_at": at, "accounts": [], "managed": [],
+                "dispatcher": {"available": True, "alive": True, "pulse_at": at,
+                               "host": "SYNTHETIC_PRIVATE_HOST", "model_served": "SYNTHETIC_PRIVATE_MODEL"},
+            })
+        except Error:
+            # The client is also allowed to cancel an obsolete private request.
+            if "agents_release" not in fixtures:
+                raise
+        finally:
+            if finished := fixtures.get("agents_finished"):
+                finished.set()
+
     await context.route("**/console/api/agents/activity", activities)
+    if "agents_started" in fixtures:
+        await context.route("**/console/api/agents", agents)
     await context.route(re.compile(r"/console/api/inbox(?:\?|$)"), inbox)
     page = await context.new_page()
     errors = []
+    if "record_requests" in fixtures:
+        page.on("request", lambda request: fixtures["record_requests"].append(urlsplit(request.url).path))
     page.on("pageerror", lambda error: errors.append(str(error)))
     await page.goto(f"{served}/console/", wait_until="domcontentloaded")
     return page, errors
@@ -144,4 +175,69 @@ async def test_virtual_office_only_animates_new_confirmed_scoped_transfer(served
         await expect(office.locator(".vo-feed li")).to_have_count(0)
         assert not errors
     finally:
+        await page.context.close()
+
+
+
+async def test_virtual_office_work_only_reads_scoped_data_and_shows_departments(served, chromium):
+    fixtures = {"inbox_error": False, "initial_work": True, "record_requests": []}
+    page, errors = await _open(chromium, served, 1280, fixtures)
+    try:
+        office = page.locator("#launcher .vo-office")
+        queue = office.locator("[data-vo-metric=inbox]")
+        await expect(office.locator(".vo-scope")).to_contain_text("Работа")
+        await expect(queue).to_have_attribute("data-state", "fresh")
+        await expect(queue.locator("strong")).to_have_text("0")
+        assert fixtures["work_inbox"].is_set()
+        await expect(office.locator("[data-vo-room=dot]")).not_to_be_visible()
+        for department in ("dispatch", "pm", "finance", "otk", "dev", "vera"):
+            await expect(office.locator(f"[data-vo-department={department}]")).to_be_visible()
+        await expect(office.locator("[data-vo-department=finance]")).to_have_attribute("data-state", "unknown")
+        await expect(office.locator("[data-vo-open=inbox]")).to_be_disabled()
+        await expect(office.locator("[data-vo-open=queue]")).to_be_disabled()
+
+        refresh = office.locator("[data-vo-control=refresh]")
+        async with page.expect_response(re.compile(r"/console/api/inbox\?.*area=work")):
+            await refresh.click()
+        forbidden = {"/console/api/agents", "/console/api/agents/activity", "/console/api/finance/financier"}
+        assert forbidden.isdisjoint(fixtures["record_requests"])
+        await office.locator("[data-vo-dept-open=dev]").click()
+        await page.wait_for_url("**/#tasks")
+        task_view = browser.view(page, "tasks")
+        await expect(task_view.get_by_label("Тип")).to_have_value("work")
+        # The same existing Tasks window must be re-aimed, not retain another area's rows.
+        await task_view.get_by_label("Тип").select_option("personal")
+        await page.get_by_role("button", name="Рабочий стол", exact=True).click()
+        await office.locator("[data-vo-dept-open=pm]").click()
+        await expect(task_view.get_by_label("Тип")).to_have_value("work")
+        assert not errors
+    finally:
+        await page.context.close()
+
+
+async def test_virtual_office_discards_late_personal_response_after_work_switch(served, chromium):
+    started, release, finished, work_inbox = (asyncio.Event() for _ in range(4))
+    fixtures = {"inbox_error": False, "agents_started": started, "agents_release": release,
+                "agents_finished": finished, "work_inbox": work_inbox}
+    page, errors = await _open(chromium, served, 1280, fixtures)
+    try:
+        office = page.locator("#launcher .vo-office")
+        await asyncio.wait_for(started.wait(), timeout=10)
+        await page.evaluate("""async () => (await import("/console/static/js/area.js")).saveArea("work")""")
+        release.set()
+        await asyncio.wait_for(finished.wait(), timeout=10)
+        await asyncio.wait_for(work_inbox.wait(), timeout=10)
+        await expect(office.locator(".vo-scope")).to_contain_text("Работа")
+        await expect(office.locator("[data-vo-metric=inbox]")).to_have_attribute("data-state", "fresh")
+        await expect(office.locator("[data-vo-room=dot]")).not_to_be_visible()
+        await expect(office.locator(".vo-feed li")).to_have_count(0)
+        await office.locator("[data-vo-zone=dispatch]").click()
+        passport = office.locator(".vo-passport")
+        await expect(passport).to_be_visible()
+        await expect(passport).to_contain_text("0")
+        for marker in ("SYNTHETIC_PRIVATE_HOST", "SYNTHETIC_PRIVATE_MODEL"):
+            await expect(office).not_to_contain_text(marker)
+        assert not errors
+    finally:
+        release.set()
         await page.context.close()

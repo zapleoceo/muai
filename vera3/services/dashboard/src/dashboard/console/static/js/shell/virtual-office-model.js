@@ -42,7 +42,7 @@ export function linkedCards(board, agents, overview, now) {
   const output = new Map();
   if (!board || !agents || !overview) return output;
   const refs = new Map((overview.registrations ?? []).map(r=>[r.reference,r]));
-  const cards = new Map(board.items.filter(held).map(i=>[cardKey(i.room,i.task_id),i]));
+  const cards = new Map(board.items.filter(i => held(i) && (utcMs(i.holder.lease_until) ?? 0) > now).map(i=>[cardKey(i.room,i.task_id),i]));
   const result = buildNow({board,agents,overview},{now});
   for (const row of Object.values(result.rows).flat(1).flatMap(r=>[r,...r.more])) {
     const item = cards.get(row.key), r = refs.get(row.ref);
@@ -76,4 +76,34 @@ export function routeTracker() {
       return match ? {...match, from:zoneOf(match.source), to:zoneOf(match.target)} : null;
     },
   };
+}
+
+/** Cross-area or personal sources never enter the Work model, even if a late response exists. */
+export function permitsOfficeSource(key, area) {
+  if (key === "inbox" || key === "board") return true;
+  if (key === "hub") return area === "all";
+  return area !== "work" && ["agents","overview","activity","finance"].includes(key);
+}
+
+const DEPT_HOLDERS = new Set(["pm","finance","otk","dev","dispatch","vera"]);
+
+/** Only exact role principals and active leases. A name, model or project is not a department. */
+export function departmentLoad(board, now) {
+  if (!Array.isArray(board?.items)) return { groups:new Map(), unattributed:null };
+  const groups = new Map();
+  let unattributed = 0;
+  for (const item of board.items) {
+    if (["done","cancelled"].includes(item.state)) continue;
+    const role = zoneOf(item.holder);
+    if (!DEPT_HOLDERS.has(role) || (utcMs(item.holder?.lease_until) ?? 0) <= now) {
+      unattributed++;
+      continue;
+    }
+    const count = groups.get(role) ?? {held:0, work:0, problems:0};
+    count.held++;
+    if (item.state === "in_progress" && statusOf(item).group === "work") count.work++;
+    else if (statusOf(item).group === "stuck") count.problems++;
+    groups.set(role, count);
+  }
+  return {groups, unattributed};
 }
