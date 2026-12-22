@@ -134,11 +134,11 @@ async def test_127_waits_for_unfinished_events(db):
 MOVED = ("dep_event", "dep_memory", "dep_prefetch", "dep_cursor")
 
 
-async def _waiting(conn, schema: str) -> None:
-    """Until another connection is blocked on the old table."""
+async def _waiting(conn, schema: str, count: int = 1) -> None:
+    """Until `count` connections are blocked on the old table."""
     for _ in range(80):
         if await conn.fetchval("SELECT count(*) FROM pg_locks WHERE NOT granted AND relation = to_regclass($1)",
-                               f"{schema}.console_studio_items"):
+                               f"{schema}.console_studio_items") >= count:
             return
         await asyncio.sleep(0.05)
     raise AssertionError("nobody waits for the lock")
@@ -159,7 +159,7 @@ async def test_127_refuses_a_writer_that_waited_for_the_move(db):
     head, end = _sql(UP, schema).rsplit("COMMIT;", 1)
     await conn.execute(head)
     writers = [asyncio.create_task(_late(kind)) for kind in (*MOVED, "plan", "inbox_job", "office_pm")]
-    await _waiting(conn, schema)
+    await _waiting(conn, schema, len(writers))
     await conn.execute("COMMIT;" + end)
     results = await asyncio.gather(*writers, return_exceptions=True)
     assert all("127" in str(r) for r in results[:4]) and results[4:] == [None, None, None]

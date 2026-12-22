@@ -6,7 +6,7 @@ from console_kit import client, console_app
 from dashboard.console import office_journal
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import UsageLogRow as Call
-from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.db.models_department import DepartmentRunRow as Run
 from vera_shared.db.models_inbox import InboxAttemptRow as Attempt
 from vera_shared.db.models_inbox import InboxItemRow as Inbox
 from vera_shared.db.models_room import RoomTaskEventRow as Event
@@ -49,11 +49,11 @@ async def seed_journal(monkeypatch):
             ("vera", "1", "main", "personal-card"),
             ("office", "999", "main", "personal-card"),
         ]):
-            db.add(Item(kind="dep_event", id=f"dep-{ix}", body={
-                "source": source, "external_id": ref, "state": "unmatched",
-                "created": "2026-12-23T01:00:00+00:00",
-                "data": {"payload": {"room": room, "task_id": key, "body": "do-not-emit-department"}},
-            }))
+            created = datetime(2026, 12, 23, 1)
+            db.add(Run(id=f"dep-{ix}", source=source, kind="blocked", external_id=ref, state="unmatched",
+                       priority="batch", rank=2, digest="d", actions=[], details={}, created_at=created,
+                       updated_at=created,
+                       data={"payload": {"room": room, "task_id": key, "body": "do-not-emit-department"}}))
         for workflow, meter in [
             ("office-run", {"agent": "dot", "task": "personal-card", "billing_type": "paid", "billed_usd": 0.025}),
             ("office-run", {"agent": "dot", "task": "personal-card"}),

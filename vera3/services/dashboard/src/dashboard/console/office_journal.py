@@ -11,7 +11,7 @@ from sqlalchemy import String, and_, cast, or_, select
 from sqlalchemy.orm import load_only
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import UsageLogRow as Call
-from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.db.models_department import DepartmentRunRow as Run
 from vera_shared.db.models_inbox import InboxAttemptRow as Attempt
 from vera_shared.db.models_inbox import InboxItemRow as Inbox
 from vera_shared.db.models_room import RoomTaskEventRow as Event
@@ -25,7 +25,6 @@ from vera_shared.timeutil import utc_naive_now
 from dashboard.console import session
 from dashboard.console.activity import LABELS
 from dashboard.console.areas import PERSONAL, area_of, load_rules
-from dashboard.console.department.routing import EVENT as DEPARTMENT_EVENT
 
 router = APIRouter(prefix="/console/api/office", dependencies=[Depends(session.require_console)])
 WINDOWS = {"24h": 1, "7d": 7, "30d": 30, "60d": 60}
@@ -215,15 +214,13 @@ async def _costs(db, room, start, now, agent, task):
 async def _unmatched(db, room, start, now):
     # The department's Office listener records the append-only source event id
     # and trusted room/task payload. Other sources and unlinked rows belong elsewhere.
-    payload = Item.body["data"]["payload"]
+    payload = Run.data["payload"]
     q = (select(Task).join(Event, and_(Event.room == Task.room, Event.task_id == Task.task_id))
-         .join(Item, Item.body["external_id"].as_string() == cast(Event.id, String))
+         .join(Run, Run.external_id == cast(Event.id, String))
          .options(load_only(Task.project, Task.refs, Task.paths))
          .where(Task.room == room, payload["room"].as_string() == room,
-                payload["task_id"].as_string() == Task.task_id, Item.kind == DEPARTMENT_EVENT,
-                Item.body["source"].as_string() == "office", Item.body["state"].as_string() == "unmatched",
-                Item.body["created"].as_string().between(start.replace(tzinfo=UTC).isoformat(),
-                                                         now.replace(tzinfo=UTC).isoformat()))
+                payload["task_id"].as_string() == Task.task_id, Run.source == "office", Run.state == "unmatched",
+                Run.created_at.between(start, now))
          .limit(_METER_LIMIT + 1))
     rows, rules = (await db.scalars(q)).all(), load_rules()
     if len(rows) > _METER_LIMIT:
