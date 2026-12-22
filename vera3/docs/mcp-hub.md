@@ -453,6 +453,7 @@ Calendar API и отказа при проверке аккаунта преду
 | IT STEP | `itstep/atlassian` | выключен | решение Димы: свой API-токен или OAuth-клиент Atlassian |
 | Personal | `personal/google` | код готов, выключен | Gmail только чтение для Duet и DOT через `http://mcp:8000/mcp/google-hub`; календаря нет (раздел «Google (Gmail) в хабе») |
 | Personal | `personal/telegram` | код готов, включается после выката | `http://mcp:8000/mcp/telegram-hub`, сервисный токен `hub`; только Duet и DOT, без прямой отправки (раздел «Telegram в хабе») |
+| Vera | `vera/github` | код готов, ждёт токена владельца | stdio `python -m vera_hub.github_mcp`, `auth_kind=env`, `GITHUB_TOKEN`; организация `zapleoceo`, полный доступ для Duet и DOT, удаление по «да» владельца (раздел «Коннектор GitHub») |
 | Stepan2 | `stepan/stepan` | выключен | stdio-сервер `stepan_mcp.py` живёт на ноутбуке; для хаба — поднять HTTP-сервисом в стеке stepan2 |
 | SIM | — | — | своего MCP нет; видео — через `aib/video` |
 
@@ -500,6 +501,65 @@ MCP у этих ручек нет, поэтому коннектор — stdio-�
 `auth_header=BROKER_MANAGEMENT_KEY`, категория «Агенты») и кладёт сам ключ секретом через CLI
 (`printf %s "$KEY" | docker exec -i vera3-mcp-hub python -m vera_hub.cli secret aib/broker`).
 Отключение — выключить апстрим в админке или снять переменные в Брокере.
+
+### Коннектор GitHub `vera/github` (карточка vera-hub-github-full-20261223)
+
+Решение владельца от 23.12, 01:09 ICT: Duet и DOT получают полный доступ к GitHub через хаб, включая
+создание и удаление репозиториев. Коннектор работает stdio-процессом в образе хаба
+(`vera_hub/github_mcp.py`, `GithubConnector`). Инструменты описаны в `github_tools.py`
+(`Tool`, `READ_TOOLS`, `WRITE_TOOLS`, `ToolInputError`). Работа идёт только с организацией
+`zapleoceo` (`ORG`) через адрес `https://api.github.com`; редиректы не выполняются. Duet и DOT
+получают доступ правом `*`, отдельной выдачи не нужно. Агентам без `vera` или `vera/github` в
+`allow` коннектор не виден.
+
+| Инструмент (`vera__github__…`) | Что делает | Право токена |
+|---|---|---|
+| `repos_list`, `repo_get` | репозитории организации, один репозиторий | Metadata: read |
+| `tree_list`, `file_read`, `branches_list`, `commits_list` | файлы, ветки, коммиты | Contents: read |
+| `pr_list`, `pr_get`, `pr_files`, `pr_diff`, `pr_comments` | PR, файлы PR, unified diff, обсуждение | Pull requests: read |
+| `ci_runs`, `ci_jobs` | запуски Actions и их шаги | Actions: read |
+| `branch_create`, `file_put`, `file_delete` | ветка от sha, коммит одного файла | Contents: write |
+| `pr_create`, `pr_comment`, `pr_review` | открыть PR, комментарий, review | Pull requests: write |
+| `pr_merge` | слияние; нужен `sha` проверенной головы PR | Contents: write |
+| `repo_create` | новый репозиторий, по умолчанию приватный | Administration: write |
+| `repo_delete` | удаление, только с разрешением владельца (ниже) | Administration: write |
+
+- **Удаление только после «да» владельца на конкретный репозиторий.** Инструмент есть в
+  `tools/list` с `destructiveHint`. Вызов проходит, только если в команде апстрима стоит
+  `--allow-delete <repo>` (`DELETE_FLAG`) и `confirm` равен `zapleoceo/<repo>`. Команду меняет только
+  владелец в админке `/hub`, агент её не меняет. Без флага коннектор отказывает и в GitHub не
+  обращается. Одно разрешение действует на одно удаление: после успеха имя убирается из
+  списка процесса. Владелец затем убирает флаг из команды.
+- **Токен не уходит наружу.** Секрет апстрима (`auth_kind=env`, `auth_header=GITHUB_TOKEN`)
+  хранится только шифротекстом в `hub_upstreams`. Ответ GitHub проходит белый список полей
+  (`pick`): почта авторов, служебные ссылки API и ссылки с токенами отбрасываются. Если
+  токен всё же попал в ответ, ответ скрывается целиком. Тексты ошибок свои: по коду ответа,
+  с названием недостающего права, плюс короткое `message` GitHub.
+- **Границы GitHub действуют как есть:** защита веток, обязательные проверки и review. Права
+  Workflows у токена нет, поэтому правку `.github/workflows/` GitHub отклонит. Это осознанная граница.
+- Ответы коннектора не кешируются: проект `vera` входит в `PRIVATE_PROJECTS`. Журнал `hub_calls`
+  записывает имя инструмента без аргументов.
+
+Включение (владелец, секрет в чат не пересылается):
+
+1. GitHub → Settings → Developer settings → Fine-grained tokens → Generate new token.
+   Resource owner — `zapleoceo`, Repository access — **All repositories**, срок — по решению
+   владельца (например, 90 дней). Repository permissions: **Administration — Read and write**,
+   **Contents — Read and write**, **Pull requests — Read and write**, **Actions — Read-only**.
+   Metadata — Read-only (ставится сам). Остальные права не нужны, Workflows не выдавать. Если
+   в организации включено одобрение токенов, одобрить его в Settings организации → Personal access
+   tokens → Pending requests. Альтернатива — GitHub App организации с теми же правами. Её
+   installation-токен живёт час, поэтому для неё нужен обновитель на сервере, в этом коде его нет.
+2. `https://dima.veranda.my/hub` → «Добавить апстрим»: проект `vera`, slug `github`, транспорт
+   `stdio`, команда `python -m vera_hub.github_mcp`, авторизация `env`, имя переменной
+   `GITHUB_TOKEN`, категория «Проекты». Токен вставить в поле секрета этой же формы: оно только
+   на запись. Другой путь — сервер: `printf %s "$TOKEN" | docker exec -i vera3-mcp-hub python -m vera_hub.cli secret vera/github`.
+3. Проверка: статус `ok`, 22 инструмента. Duet и DOT видят их сразу, по праву `*`.
+4. Удаление репозитория X: владелец говорит «да» на X и меняет команду на
+   `python -m vera_hub.github_mcp --allow-delete X`. Агент вызывает `repo_delete`, после чего
+   владелец возвращает прежнюю команду.
+
+Отключение — выключить апстрим в админке или отозвать токен в GitHub.
 
 ### HeyGen в хаб не подключается
 
@@ -579,6 +639,8 @@ bearer_token_env_var = "VERA_HUB_TOKEN"
 | `services/mcp-hub/src/vera_hub/broker_mcp.py` | `BrokerConnector` (`call`, `handle`), `serve`, `main` — коннектор `aib/broker` |
 | `services/mcp-hub/src/vera_hub/broker_tools.py` | `Tool` (`request`, `view`), `READ_TOOLS`, `WRITE_TOOLS`, `ToolInputError` |
 | `services/mcp-hub/src/vera_hub/broker_shapes.py` | `SHAPES`, `shape` |
+| `services/mcp-hub/src/vera_hub/github_mcp.py` | `GithubConnector` (`call`, `handle`), `pick`, `serve`, `main` — коннектор `vera/github` |
+| `services/mcp-hub/src/vera_hub/github_tools.py` | `Tool` (`request`, `spec`), `READ_TOOLS`, `WRITE_TOOLS`, `ORG`, `repo_name`, `ToolInputError` |
 | `services/mcp-hub/src/vera_hub/cli.py` | `set_secret`, `set_agent` |
 | `services/dashboard/src/dashboard/hub_routes.py` | `hub_page`, `hub_save_upstream`, `hub_save_agent`, `hub_rotate_agent` |
 | `services/dashboard/src/dashboard/hub_forms.py` | `form_id`, `upstream_from_form`, `secret_from_form`, `grants_from_form` |
@@ -595,7 +657,9 @@ bearer_token_env_var = "VERA_HUB_TOKEN"
 `test_hub_oauth.py` (вход Duet и DOT по OAuth-гранту),
 `test_hub_admin.py` (админка, атрибуция `hub/<агент>`), `test_hub_hardening.py`
 (редиректы, логи, stdio-читатель, встречные запросы — находки ревью),
-`test_hub_broker.py` (коннектор Брокера: скоупы, утечки, запись по флагу, права через хаб, stdio).
+`test_hub_broker.py` (коннектор Брокера: скоупы, утечки, запись по флагу, права через хаб, stdio),
+`test_hub_github.py` (коннектор GitHub: diff PR, создание приватного репозитория, удаление только
+по флагу владельца на этот репозиторий, проверка аргументов, утечки токена, Duet и DOT через хаб, stdio).
 
 ### Проверка в Пульте
 
