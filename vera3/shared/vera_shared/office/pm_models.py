@@ -12,6 +12,7 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import device_route, pm_access, pm_presence
+from vera_shared.office.dispatcher_names import DISPATCHERS
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.room.task_fields import ASSIGNED
@@ -138,6 +139,21 @@ async def eligible(db, task, now, ranked):
 
 
 async def refusal(db, task, now, agent, session, identity) -> str | None:
+    # Recheck the pool at the lease boundary, whether the worker used next,
+    # an explicit claim, handoff or an offer. A session name is not a grant.
+    project = task.project or ""
+    private = project.casefold() in {"personal", "family"}
+    if task.room == office_room() and task.auto_pickup and project and (
+            private or task.responsible in DISPATCHERS or task.task_id.startswith("vera-inbox-")):
+        if await pm_access.configured(db, project):
+            if not identity or not await pm_access.can_execute(
+                    db, project, identity.instance_id, now, trusted=True):
+                return "project_access_required: нужен действующий доступ к проекту."
+        elif private and agent != "claude-duet":
+            binding = await db.get(Instance, identity.instance_id) if identity and agent == "codex" else None
+            if (not binding or binding.principal != agent or binding.epoch != identity.epoch
+                    or session not in (None, "DOT") or (binding.client_info or {}).get("session") != "DOT"):
+                return "Личный контур: требуется Дуэт, DOT или явный допуск к проекту."
     if machine := await device_route.requested_machine(db, task):
         binding = await device_route.current_binding(db, task)
         if (not identity or not binding or binding["device_route"] != machine

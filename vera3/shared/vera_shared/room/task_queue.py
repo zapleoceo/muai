@@ -12,8 +12,7 @@ from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.db.models_office import RoomTaskOriginRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskQuestionRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
-from vera_shared.office import pm_access, pm_models
-from vera_shared.office.dispatcher_names import DISPATCHERS
+from vera_shared.office import pm_models
 from vera_shared.room.claim_gate import check_new_lease
 from vera_shared.room.lease_instances import resolve_instance
 from vera_shared.room.review_guard import review_condition, under_review
@@ -209,20 +208,6 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
             if required_ref and not any(
                     r.get("ref") == required_ref
                     for r in row.refs or []):
-                continue
-            private = (row.project or "").casefold() in {"personal", "family"}
-            configured = (row.project and (private or row.responsible in DISPATCHERS)
-                          and await pm_access.configured(s, row.project))
-            if (private and not configured
-                    and agent != "claude-duet" and not (agent == "codex" and session == "DOT" and identity)):
-                if visit:
-                    visit.reasons.add("личный контур")
-                continue
-            if (configured
-                    and (not identity or not await pm_access.can_execute(
-                        s, row.project, identity.instance_id, now, trusted=True))):
-                if visit:
-                    visit.reasons.add("доступ к проекту")
                 continue
             if (await pm_models.owner_assigned(s, row)
                     or await _delivery_reserved(s, row, now, identity)):

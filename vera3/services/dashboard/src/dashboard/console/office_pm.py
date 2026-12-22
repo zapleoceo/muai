@@ -20,14 +20,14 @@ from vera_shared.llm.broker_client import (
 )
 from vera_shared.llm.prompt_json import prompt_json
 from vera_shared.llm.templates_dashboard import TEMPLATES
-from vera_shared.office import pm_models
+from vera_shared.office import pm_access, pm_models
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_open import open_in_session
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.inbox import delivery, repo, selection
+from dashboard.console.inbox import delivery, repo, routing_gate, selection
 from dashboard.console.studio_team import state as st
 
 KIND = "office_pm"
@@ -243,7 +243,7 @@ async def _held(row: dict) -> dict | None:
     return None
 
 
-async def _publish(row: dict, target: str) -> None:
+async def _publish(row: dict) -> None:
     key, room = row["id"], office_room()
     refs = [{"kind": "source", "ref": "office_pm:" + key}]
     if row["event_id"] is not None:
@@ -252,12 +252,17 @@ async def _publish(row: dict, target: str) -> None:
         live = await _held(row)
         if not live:
             return
-        routes = await selection.pm_routes(db, utc_naive_now(), live["project"], live["title"] + " " + live["goal"],
-                                           access_required=live["trusted"])
-        if target not in routes:
+        project = live["project"]
+        configured = await pm_access.configured(db, project)
+        private = routing_gate.private_project(project) and not configured
+        required_access = live["trusted"] or configured or private
+        routes = await selection.pm_routes(db, utc_naive_now(), project, live["title"] + " " + live["goal"],
+                                           access_required=required_access, private_pool=private)
+        target = next((name for name in routes if name != selection.PM), None)
+        if not target:
             raise _Waiting
         live.update(executor_model=routes[target].model, executor_principal=routes[target].principal,
-                    access_required=live["trusted"])
+                    access_required=required_access)
         _, created = await open_in_session(db, room=room, task_id=key, agent="office_dashboard",
             title=row["title"], project=row["project"], priority=row["priority"], auto_pickup=True,
             responsible=target, next_action=live["brief"], refs=refs)
@@ -312,13 +317,10 @@ async def tick() -> bool:
                     return True
                 row = await st.put(KIND, row["id"], dict(live, **brief, broker_context=None))
         reason = "ТЗ готово, ожидается свободный исполнитель и доставка в Room"
-        target, recipient, _ = await selection.select_executor(row["project"], "tech", row["title"] + " " + row["goal"], access_required=row["trusted"])
-        if not recipient or target == selection.PM:
-            raise _Waiting
         current = await _policy(row["project"])
         if not current.allowed or current.receipt != policy.receipt or await _version() != version:
             raise ValueError("PM instructions changed before delivery")
-        await _publish(row, target)
+        await _publish(row)
     except Exception as exc:  # noqa: BLE001 - keep a durable retry for broker, policy and delivery failures
         if isinstance(exc, _Waiting):
             reason = pm_models.waiting()

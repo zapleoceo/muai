@@ -13,6 +13,7 @@ from vera_shared.llm.client import chat_async
 from vera_shared.llm.prompt_json import prompt_json
 from vera_shared.llm.templates_dashboard import TEMPLATES
 from vera_shared.office.acl import OfficePrincipal
+from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.task_intake import submit
 from vera_shared.room.messages import post_message
@@ -273,7 +274,11 @@ async def enqueue(ident: int, role: str = "ops", same: str | None = None, *, aut
                 await save_decision(ident, "action", "Готовится ТЗ PM" if preparing else "Уже есть карточка",
                                     prepared, role=role, pm_preparing=preparing, **facts)
                 return {"room": room, "task_id": prepared}
-        target, recipient, why = await selection.select_executor(project, role, goal, executor)
+            queued = await gate.server_pickup(db, project)
+        if queued:
+            target, recipient, why = SERVER_DISPATCHER, None, "Ожидает подбора исполнителя с доступом"
+        else:
+            target, recipient, why = await selection.select_executor(project, role, goal, executor)
         title = f"{goal} · №{ident}" if goal else f"{ROLES[role]} · {source} · №{ident}"
         made = await submit(
                         OfficePrincipal(name="office_dashboard", project=project), key=key,

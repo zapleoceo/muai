@@ -12,6 +12,7 @@ from vera_shared.db.models_office_offers import OfficeOfferRow as Offer
 from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.inbox import live_dispatcher
 from vera_shared.office import device_route, pm_access, pm_models
 from vera_shared.office.dispatch import live, offers_repo
 from vera_shared.office.dispatch.canary import is_canary
@@ -30,6 +31,7 @@ from vera_shared.office.registry.pg_project_access import PgProjectAccess
 from vera_shared.room.claim_gate import check_new_lease
 from vera_shared.room.messages import add_message
 from vera_shared.room.review_guard import under_review
+from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import _unconfirmed_voice
 from vera_shared.timeutil import utc_naive_now
@@ -38,6 +40,7 @@ from vera_shared.voice_help.attest_state import attestation_for
 from dashboard.console.areas import area_of, load_rules
 from dashboard.console.inbox import jobs, selection
 from dashboard.console.inbox.policy import Row
+from dashboard.pm_recovery import recover as recover_wait
 
 ACK = timedelta(seconds=120)
 CHECK = timedelta(seconds=3)
@@ -56,12 +59,15 @@ async def issue(db: AsyncSession, task: Task, attempt: int, *, reserve: bool = F
 
 
 async def _safe(db: AsyncSession, task: Task, *, known_intake_wait: bool = False) -> bool:
+    now = utc_naive_now()
+    due = bool(task.auto_pickup and task.waiting_until and task.waiting_until <= now
+               and not task.waiting_decision_owner)
     if (
         task.status != "open"
         or task.lease_holder
         or task.pending_handoff_to
-        or (task.waiting_reason and not known_intake_wait)
-        or task.waiting_until
+        or (task.waiting_reason and not known_intake_wait and not due)
+        or (task.waiting_until and not due)
         or task.waiting_decision_owner
         or task.recovery_hold
         or _unconfirmed_voice(task.refs)
@@ -77,7 +83,14 @@ async def _safe(db: AsyncSession, task: Task, *, known_intake_wait: bool = False
                 Task.room == task.room, Task.task_id.in_(deps), Task.status == "done"
             )
         )
-        return set(done) == deps
+        if set(done) != deps:
+            return False
+    if due:
+        if await pm_models.owner_assigned(db, task) or any(
+                isinstance(ref, dict) and ref.get("kind") == "jira" for ref in task.refs or ()):
+            return False
+        label = (await attention_map(db, [task], now))[task.room, task.task_id]
+        return bool(await recover_wait(db, task, label, now))
     return True
 
 
@@ -167,9 +180,12 @@ async def issue_initial_pm(db: AsyncSession, task: Task, recipient: str, now: da
 async def _deliver_pm(db, item, task, now, policy):
     """Recheck project access and presence under the task lock before every new delivery."""
     details = item.body
+    configured = await pm_access.configured(db, task.project)
+    private = (task.project or "").casefold() in {"personal", "family"}
     routes = await selection.pm_routes(
         db, now, task.project, policy["title"] + " " + policy["goal"],
-        access_required=policy["access_required"], skip_task=task.task_id, manual=policy.get("manual"))
+        access_required=policy["access_required"] or configured or private,
+        private_pool=private and not configured, skip_task=task.task_id, manual=policy.get("manual"))
     target = task.responsible
     deadline = datetime.fromisoformat(details["deadline"]) if details.get("deadline") else None
     missed = {
@@ -319,6 +335,8 @@ async def _wait_with_server(db: AsyncSession, item: Item, task: Task, now: datet
               "Сейчас нет свободного исполнителя на связи. Диспетчер повторит подбор.")
     if task.project and await pm_access.configured(db, task.project):
         reason += " Для этого проекта нужен действующий доступ."
+    elif (task.project or "").casefold() in {"personal", "family"}:
+        reason += " Нужен Дуэт или DOT на связи либо явный допуск к проекту."
     if task.responsible != SERVER_DISPATCHER or item.body.get("reason") != reason:
         task.responsible, task.updated_at = SERVER_DISPATCHER, now
         await record_event(
@@ -352,6 +370,12 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime, *,
     if not await _safe(db, task):
         jobs.finish(item, "protected")
         return False
+    # Never race an active office_accept offer with a second delivery.
+    if await db.scalar(select(Offer.offer_id).where(
+            Offer.room == task.room, Offer.task_id == task.task_id,
+            Offer.state == "sent", Offer.expires_at > now).limit(1)):
+        jobs.finish(item, "offered", due=now + CHECK)
+        return False
     if machine := await device_route.requested_machine(db, task):
         from dashboard.console.inbox.device_delivery import deliver_device
         await deliver_device(db, item, task, now, machine)
@@ -363,9 +387,29 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime, *,
         rerouted = await _reroute(db, item, task, now, policy)
         if rerouted is not None:
             return rerouted
-    server_routing = (server_dispatcher and not policy and task.auto_pickup
-                      and not await pm_models.owner_assigned(db, task))
-    if server_routing and (not task.responsible or task.responsible in DISPATCHERS):
+    # Server_Dispatcher is a queue, never a recipient. A dashboard worker
+    # inheriting a ticket must keep the same access checks and ACK clock.
+    automatic = not policy and task.auto_pickup and not await pm_models.owner_assigned(db, task)
+    private = (task.project or "").casefold() in {"personal", "family"}
+    grant = bool(automatic and task.project and await pm_access.configured(db, task.project))
+    server_routing = automatic and (server_dispatcher or private or grant or details.get("verify_access")
+                                    or task.responsible == SERVER_DISPATCHER)
+    if server_routing and not server_dispatcher and (await live_dispatcher.read_state(db))["owner_paused"]:
+        jobs.finish(item, details["state"], due=now + timedelta(seconds=30))
+        return False
+    if (server_routing and details.get("escalated_at") and not private and is_canary(task.project)
+            and task.responsible not in DISPATCHERS):
+        # An existing escalation to the offer pool stays there when a new
+        # workspace proof arrives. _recover_offer rechecks access and epoch.
+        jobs.finish(item, "escalated", due=now + timedelta(seconds=30))
+        return True
+    addressed = bool(recipient and details.get("sent_at") and details.get("deadline"))
+    if grant or details.get("verify_access"):
+        addressed = addressed and grant and details.get("verify_access")
+    elif private:
+        addressed = addressed and (recipient == "claude-duet" or (recipient, task.responsible) == ("codex", "DOT"))
+    if server_routing and (not task.responsible or task.responsible in DISPATCHERS
+                           or (private or grant or details.get("verify_access")) and not addressed):
         if await _retry_automatic(db, item, task, now, server_routing=True):
             return False
         return await _wait_with_server(db, item, task, now)
@@ -380,18 +424,6 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime, *,
         await issue(db, task, attempt)
         task.next_checkpoint_at = now + ACK
         await _record_sent(db, item, task, now, attempt)
-        return False
-    if await db.scalar(
-        select(Offer.offer_id)
-        .where(
-            Offer.room == task.room,
-            Offer.task_id == task.task_id,
-            Offer.state == "sent",
-            Offer.expires_at > now,
-        )
-        .limit(1)
-    ):
-        jobs.finish(item, "offered", due=now + CHECK)
         return False
     if not task.responsible:
         if not task.auto_pickup:

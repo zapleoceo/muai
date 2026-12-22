@@ -8,6 +8,7 @@ office_decline busy/quota. Доступ к проекту по-прежнему 
 (в проде NoVerifiedAccess — accept отвечает not_allowed)."""
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -27,6 +28,7 @@ from vera_shared.office.executors.broker_repo import OfferedTask, offered_task
 from vera_shared.office.executors.broker_runs import (
     ActiveRun,
     LeaseHolder,
+    lease_held,
     pump_run,
     release_run,
     report,
@@ -141,6 +143,12 @@ class BrokerExecutor:
         if task is None or project_key_or_none(task.project) not in cap.projects:
             await release_run(h, run, "open", "checkpoint: no broker workspace for the project")
             return "no_workspace"
+        if (task.room != "main" or task.project != acc.project
+                or project_key_or_none(task.project) in {"personal", "family"}):
+            await release_run(h, run, "blocked", "checkpoint: check broker project and room")
+            return "out_of_scope"
+        if (task.room, task.task_id) in self.runs:
+            return "already_running"
         return await self._submit(task, acc.fencing_token)
 
     async def _submit(self, task: OfferedTask, fencing: int) -> str:
@@ -151,14 +159,22 @@ class BrokerExecutor:
             if not policy.allowed:
                 await release_run(h, run, "open", "checkpoint: project or agent rules unavailable")
                 return "policy_unavailable"
+            if not await lease_held(h, run):
+                return "lost"
             run.run_id = await self._broker.submit(BrokerRunRequest(
                 capability=w.capability, account_id=w.account_id,
                 project_key=project_key_or_none(task.project) or "",
                 task_id=task.task_id, prompt=policy.prompt + "\n\n" + task_prompt(task),
                 idempotency_key=f"office:{task.room}:{task.task_id}:{fencing}"))
         except BrokerRefused as exc:
-            await release_run(h, run, "open", f"checkpoint: broker refused the run ({exc.code})")
+            if exc.code == "unavailable":
+                await release_run(h, run, "blocked", "checkpoint: verify broker submission before retry")
+            else:
+                await release_run(h, run, "open", f"checkpoint: broker refused the run ({exc.code})")
             return f"refused:{exc.code}"
+        except (Exception, asyncio.CancelledError):
+            await release_run(h, run, "blocked", "checkpoint: verify interrupted broker submission")
+            raise
         self.runs[(task.room, task.task_id)] = run
         await report(h, run, f"broker: прогон {run.run_id} поставлен ({w.capability})")
         return "accepted"
@@ -180,14 +196,18 @@ class BrokerExecutor:
             return
         h = self.holder
         for run in list(self.runs.values()):
+            status, outcome = "open", "executor stopped"
             try:
                 await self._broker.cancel(run.run_id)
-            except BrokerRefused as exc:
-                log.warning("%s: cancel of run %s: %s", h.principal, run.run_id, exc.code)
+            except Exception as exc:
+                status, outcome = "blocked", "verify cancellation before retry"
+                log.warning("%s: cancel of run %s: %s", h.principal, run.run_id, type(exc).__name__)
             try:
-                await release_run(h, run, "open", f"checkpoint: broker run {run.run_id}, "
-                                  f"seq {run.after_seq}, executor stopped")
+                await release_run(h, run, status, f"checkpoint: broker run {run.run_id}, "
+                                  f"seq {run.after_seq}, {outcome}")
             except StaleLease:
                 log.warning("%s: lease of %s already lost", h.principal, run.task_id)
+            except Exception as exc:  # still cancel remaining runs
+                log.warning("%s: release failed (%s)", h.principal, type(exc).__name__)
         self.runs.clear()
         await enrollment.office_state(h.principal, h.instance, "offline", "ok", None)

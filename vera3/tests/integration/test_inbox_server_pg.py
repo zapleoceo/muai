@@ -84,8 +84,10 @@ async def _exercise(conn, monkeypatch):
     assert calls == [live]
     assert (await st.find(repo.RECEIPT, str(live)))["decision"] == "memory"
     calls.clear()
-    await _event("one")
-    assert not await _event("one")
+    # Ordinary delivery still sends exactly one request. Protected audiences
+    # are checked separately below, with no eligible private listener.
+    await _event("one", project="vera")
+    assert not await _event("one", project="vera")
     ident = await conn.fetchval("SELECT id FROM events WHERE source_event_id='one'")
     assert sorted(await asyncio.gather(server.run_one(jobs.INPUT), server.run_one(jobs.INPUT))) == [
         False,
@@ -117,6 +119,13 @@ async def _exercise(conn, monkeypatch):
     two = await conn.fetchval("SELECT id FROM events WHERE source_event_id='two'")
     assert (await st.find(repo.RECEIPT, str(two)))["fallback"] == "TimeoutError"
     assert await server.run_one(jobs.DELIVERY)
+    private_key = f"vera-inbox-{two}"
+    assert await conn.fetchval(
+        "SELECT responsible FROM room_tasks WHERE task_id=$1", private_key
+    ) == "Server_Dispatcher"
+    assert not await conn.fetchval(
+        "SELECT count(*) FROM room_messages WHERE task_id=$1", private_key
+    )
     print("PASS model outage, internal check only", flush=True)
 
     await _checks(conn, monkeypatch)
@@ -179,7 +188,7 @@ async def _checks(conn, monkeypatch):
         return {rows[0]["id"]: {"route": "ops"}}
 
     monkeypatch.setattr(dispatch, "decide", classify)
-    retry_id = (await _event("retry", source="gmail"))[0]["event_id"]
+    retry_id = (await _event("retry", source="gmail", project="vera"))[0]["event_id"]
     before = await conn.fetchval("SELECT count(*) FROM room_tasks")
     original = delivery.issue
 

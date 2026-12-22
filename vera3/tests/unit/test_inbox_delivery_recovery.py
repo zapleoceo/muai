@@ -16,7 +16,7 @@ from vera_shared.office.dispatcher_names import (
     SERVER_DISPATCHER,
 )
 from vera_shared.office.task_intake import ASSIGNED, MANUAL
-from vera_shared.room import owner_task_actions, task_queue
+from vera_shared.room import owner_task_actions, task_queue, tasks
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.owner_block import snooze_until
 from vera_shared.room.task_attention import attention_map
@@ -265,6 +265,81 @@ async def test_board_and_inbox_show_why_an_unaccepted_card_is_waiting(sqlite_db)
     incoming = await feed.inbox("", "unclaimed", "", "")
     entry = next(entry for entry in incoming["items"] if entry.get("task", {}).get("task_id") == row.task_id)
     assert entry["task"]["attention_reason"] == reason and not entry["task"]["holder"]
+
+
+@pytest.mark.parametrize("mode", ["elapsed", "later", "owner", "manual", "dependency"])
+async def test_replay_due_timer_only_when_ready(sqlite_db, mode):
+    await configure()
+    now = utc_naive_now()
+    row = task("timer", waiting_until=now + timedelta(minutes=1 if mode == "later" else -1),
+               waiting_reason="observe")
+    if mode == "owner":
+        row.waiting_decision_owner = "owner"
+    if mode == "manual":
+        row.auto_pickup = False
+    if mode == "dependency":
+        row.depends_on = ["unfinished"]
+    await add(sqlite_db, row, event("timer", "created", id=80))
+    for _ in range(2):
+        await delivery_recovery.recover_deliveries()
+    async with sqlite_db() as db:
+        current = await db.get(RoomTaskRow, ("main", "timer"))
+        item = await db.get(ConsoleStudioItemRow, (jobs.DELIVERY, "80"))
+        assert (current.waiting_until is None) == (mode == "elapsed")
+        assert bool(item) == (mode == "elapsed")
+        assert not current.lease_holder
+
+
+@pytest.mark.parametrize("state", ["waiting_executor", "waiting_model", "sent", "inflight"])
+async def test_watchdog_recheck_preserves_inflight_delivery(sqlite_db, state):
+    await configure()
+    due = jobs.stamp(utc_naive_now() + timedelta(hours=1))
+    body = {"room": "main", "task": "recheck", "state": state, "due": due, "attempt": 6}
+    if state == "inflight":
+        body.update(state="waiting_executor", fence="busy")
+    await add(sqlite_db, task("recheck"), event("recheck", "created", id=93),
+              ConsoleStudioItemRow(kind=jobs.DELIVERY, id="93", body=body))
+    woke = await delivery_recovery.recheck_delivery("main", "recheck")
+    async with sqlite_db() as db:
+        item = await db.get(ConsoleStudioItemRow, (jobs.DELIVERY, "93"))
+        assert woke == (state in {"waiting_executor", "waiting_model"})
+        assert (item.body["due"] < due) == woke and item.body["attempt"] == 6
+        assert item.body.get("fence") == body.get("fence")
+
+
+async def test_personal_direct_claim_has_same_guard_as_pull(sqlite_db):
+    row = task("personal-check")
+    row.project, row.responsible = "personal", SERVER_DISPATCHER
+    await add(sqlite_db, row)
+    with pytest.raises(tasks.TaskBusy, match="Личный контур"):
+        await tasks.claim(room="main", task_id=row.task_id, agent="dot", session="Developer", lease_seconds=120)
+    result = await tasks.claim(room="main", task_id=row.task_id, agent="claude-duet", lease_seconds=120)
+    assert result["lease_holder"] == "claude-duet"
+
+
+@pytest.mark.parametrize("delay", [9, 12])
+@pytest.mark.parametrize("target", [SERVER_DISPATCHER, "Acer_Inbox"])
+async def test_fallback_does_not_offer_to_server_itself(sqlite_db, target, delay):
+    await configure()
+    card = task("switch")
+    card.responsible = target
+    await add(sqlite_db, card, event("switch", "created", id=92))
+    await delivery_recovery.recover_deliveries()
+    start = utc_naive_now()
+    for offset, live in ((0, False), (delay, True)):
+        async with sqlite_db() as db:
+            row = await db.get(RoomTaskRow, ("main", "switch"))
+            item = await db.get(ConsoleStudioItemRow, (jobs.DELIVERY, "92"))
+            await delivery._advance(db, item, row, start + timedelta(seconds=offset), server_dispatcher=live)
+            assert row.responsible == target and not row.lease_holder
+            if target == SERVER_DISPATCHER:
+                assert item.body["state"] == "waiting_executor"
+                assert "deadline" not in item.body and "sent_at" not in item.body
+                assert not await db.scalar(select(RoomMessageRow.id))
+            else:
+                assert item.body["state"] == "sent"
+                assert item.body["deadline"] == jobs.stamp(start + delivery.ACK)
+            await db.commit()
 
 
 async def test_live_dispatcher_takes_legacy_card_without_posting_to_old_agent(sqlite_db):

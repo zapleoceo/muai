@@ -177,6 +177,9 @@ async def _prepare(row: Row, result: Row) -> None:
     declared = result.get("project")
     project = (selection.PROJECTS.get(declared, declared) if declared
                else selection.project_for(row["project"], goal))
+    if gate.private_project(project):
+        result.update(target=delivery.SERVER_DISPATCHER)
+        return
     target, _, _ = await selection.select_executor(
         project, result["route"], goal, result.get("executor", "acer")
     )
@@ -223,6 +226,8 @@ async def _card(db: AsyncSession, row: Row, result: Row) -> str | None:
         from dashboard.console import office_pm
         result["pm_preparing"] = await office_pm.preparing(prepared)
         return prepared
+    if await gate.server_pickup(db, project):
+        result["target"] = delivery.SERVER_DISPATCHER
     title = f"{role} · {NAMES[channel(row['source'])]} · №{ident}"
     spec: Row = {
         "depends_on": None,
@@ -272,9 +277,10 @@ async def _card(db: AsyncSession, row: Row, result: Row) -> str | None:
             source_kind="service",
             text=title,
         )
-    task.next_checkpoint_at = utc_naive_now() + delivery.ACK
-    await delivery.issue(db, task, 0)
-    result["_issued"] = utc_naive_now()
+    if task.responsible != delivery.SERVER_DISPATCHER:
+        task.next_checkpoint_at = utc_naive_now() + delivery.ACK
+        await delivery.issue(db, task, 0)
+        result["_issued"] = utc_naive_now()
     return key
 
 

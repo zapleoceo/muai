@@ -30,7 +30,7 @@ from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
 from dashboard.console.areas import PERSONAL, area_of, load_rules
-from dashboard.console.inbox import selection
+from dashboard.console.inbox import delivery_recovery, selection
 from dashboard.pm_recovery import recover
 
 log = logging.getLogger(__name__)
@@ -263,6 +263,13 @@ async def _signal(room: str, key: str, now: datetime) -> bool:
                 action = _STEPS[stage] + " Сохрани исходную карточку и действующую аренду."
         target = DISPATCHER if attempt > 1 else _MANAGER
         recipient, message_status = "dot", "blocked"
+        if (not external and row.auto_pickup and label.state == "unassigned" and attempt > 1
+                and not row.waiting_until and not row.waiting_decision_owner and not row.waiting_reason
+                and not row.pending_handoff_to and not prior.get("stage_at") and await _deps_done(db, row)
+                and not await pm_models.owner_assigned(db, row)):
+            target, message_status = _MANAGER, "request"
+            action = ("Повторный подбор без подтверждения. Проверь связь исполнителя, допуск и лимиты. "
+                      "Подключи разрешённый резерв или укажи причину простоя. Не меняй права доступа.")
         if stage == "answered" and not external:
             if addressed := await _answer_recipient(db, row, now):
                 target, recipient = addressed
@@ -302,6 +309,8 @@ async def reconcile_office(now: datetime | None = None) -> list[str]:
         try:
             if await _signal(room, key, now):
                 sent.append(key)
+                if labels[room, key].state in {"unassigned", "lease_expired", "blocked"}:
+                    await delivery_recovery.recheck_delivery(room, key)
         except Exception:
             log.exception("Cannot schedule Office PM check")
         if len(sent) >= _LIMIT:
