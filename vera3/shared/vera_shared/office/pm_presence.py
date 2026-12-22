@@ -7,6 +7,8 @@ KEY = "_pm_presence"
 LISTENER = "_office_listener"
 PULSE_INTERVAL_S = 30
 PULSE_TTL_S = 180
+#: The longest poll interval a session may declare. A slower cycle is not a Room listener.
+MAX_POLL_S = 1800
 REPORT_INTERVAL = timedelta(minutes=30)
 SYNC_GRACE = timedelta(minutes=2)
 POLL_KEY = "_passport_poll"
@@ -50,18 +52,39 @@ def connected(status: str, seen: datetime, now: datetime) -> bool:
     return active_until(status, seen, now) is not None
 
 
-def listening_at(info: dict, epoch: int, room: str, now: datetime) -> datetime | None:
-    """Verified Room listener, separate from registration and general activity."""
+def _mark(info: dict, epoch: int, room: str) -> dict | None:
     mark = info.get(LISTENER)
     if not isinstance(mark, dict) or mark.get("epoch") != epoch or mark.get("room") != room:
         return None
     if not mark.get("session") or mark["session"] != info.get("session"):
         return None
+    return mark
+
+
+def declared_poll(info: dict, epoch: int, room: str) -> int:
+    """Seconds between returns to room_inbox_wait that the session announced in this epoch, 0 if none.
+
+    A session that walks its work once per cycle cannot answer faster than its cycle."""
+    mark = _mark(info, epoch, room)
+    value = mark.get("poll_s") if mark else None
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        return 0
+    return min(value, MAX_POLL_S)
+
+
+def listening_at(info: dict, epoch: int, room: str, now: datetime) -> datetime | None:
+    """Verified Room listener, separate from registration and general activity.
+
+    A declared poll interval keeps the session listening until its next return plus one TTL."""
+    mark = _mark(info, epoch, room)
+    if not mark:
+        return None
     try:
         at = datetime.fromisoformat(mark["at"])
     except (KeyError, TypeError, ValueError):
         return None
-    return at if at.tzinfo is None and connected("listener", at, now) else None
+    ttl = timedelta(seconds=PULSE_TTL_S + declared_poll(info, epoch, room))
+    return at if at.tzinfo is None and at <= now < at + ttl else None
 
 
 def pool_ready(info: dict, epoch: int, room: str, now: datetime) -> bool:

@@ -87,7 +87,7 @@
   border-radius:var(--radius-card); width:fit-content; max-width:100% }
 .ov .inbox-modes button { border:1px solid transparent; background:transparent; color:var(--muted); }
 .ov .inbox-modes button:hover { background:var(--hover); }
-.ov .inbox-modes button[aria-pressed=true] { background:var(--control); color:var(--ink); box-shadow:var(--glass-shine); }
+.ov .inbox-modes button[aria-pressed=true] { background:var(--thumb); color:var(--ink); box-shadow:var(--glass-shine),var(--shadow-control); }
 .inbox-stage { border-radius:var(--radius-control); padding:2px 7px; font-weight:550; color:var(--accent); background:color-mix(in srgb,currentColor 9%,transparent) }
 .inbox-stage[data-tone=stop] { color:var(--red) }
 .inbox-stage[data-tone=wait] { color:var(--warning) }
