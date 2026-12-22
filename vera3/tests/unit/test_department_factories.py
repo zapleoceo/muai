@@ -12,8 +12,10 @@ from dashboard.console import studio_broker
 from dashboard.console.department import adapters, documents, factories
 from dashboard.console.studio_team import state as st
 from fastapi import HTTPException
+from sqlalchemy import update
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_hub import HubUpstreamRow
+from vera_shared.db.models_room import RoomTaskRow
 
 pytestmark = pytest.mark.asyncio
 URL = "/console/api/department/documents"
@@ -96,6 +98,23 @@ async def test_office_execution(sqlite_db):
     assert "abcdef123456" not in json.dumps(card) and "session" not in card["item"]["holder"]
     assert "data" not in card["events"][0] and card["questions"]
     assert (await factories.execute("office.sla", {"days": 1}, "sla"))["window_days"] == 1
+
+
+async def test_office_queue_uses_canonical_project_key(sqlite_db):
+    await seed_tasks()
+    async with get_session() as session:
+        for task_id, project in (("T-held", "muai"), ("T-free", "Vera")):
+            await session.execute(update(RoomTaskRow).where(RoomTaskRow.task_id == task_id)
+                                  .values(project=project))
+    for project in ("vera", "Vera", "VERA", " vera ", "muai", "MUAI", "Вера"):
+        data = await factories.execute("office.queue", {"project": project}, "queue")
+        assert sorted(t["task_id"] for t in data["items"]) == ["T-free", "T-held"], project
+    other = await factories.execute("office.queue", {"project": "office"}, "queue")
+    assert other["items"] == []
+    for bad in ("", "  ", "проект", "bad name!", "x" * 65):
+        with pytest.raises(HTTPException) as refused:
+            await factories.execute("office.queue", {"project": bad}, "queue")
+        assert refused.value.status_code == 422 and "project" in refused.value.detail
 
 
 async def test_factories_validation_and_inputs():

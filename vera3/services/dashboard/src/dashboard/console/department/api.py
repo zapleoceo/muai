@@ -8,7 +8,14 @@ from pydantic import Field, StringConstraints
 
 from dashboard.console import session, studio_broker
 from dashboard.console.actions import require_same_origin
-from dashboard.console.department import documents, factories, listener, routing
+from dashboard.console.department import (
+    decision,
+    documents,
+    economy,
+    factories,
+    listener,
+    routing,
+)
 from dashboard.console.studio_team import api as studio
 from dashboard.console.studio_team import plans, scheduler
 from dashboard.console.studio_team import state as st
@@ -39,6 +46,8 @@ class Grants(plans.Form):
     rev: int = Field(ge=0)
     tools: list[str]
     documents: list[str]
+    # Economy mode of scheduled runs. None keeps the saved list, [] switches the mode off.
+    prefetch: list[decision.Action] | None = Field(default=None, max_length=economy.LIMIT)
 
 
 class Incoming(plans.Form):
@@ -115,11 +124,19 @@ async def save_grants(agent_id: plans.Key, body: Grants) -> st.Row:
     known = {t["id"] for f in factories.catalog() for t in f["tools"]}
     if not set(body.tools) <= known:
         raise HTTPException(422, "Неизвестный инструмент")
+    tools, docs = list(dict.fromkeys(body.tools)), list(dict.fromkeys(body.documents))
     async with st.atomic():
         await plans.current(agent_id)
         await documents.context(body.documents)
-        return await st.edit(routing.GRANT, agent_id, body.rev, {
-            "tools": list(dict.fromkeys(body.tools)), "documents": list(dict.fromkeys(body.documents))})
+        if body.prefetch is None:
+            # A form without the list keeps it; removing a tool also removes its prefetch.
+            kept = (await routing.grant(agent_id)).get("prefetch") or []
+            prefetch = [item for item in kept if item["tool"] in tools]
+        else:
+            prefetch = economy.reads([item.model_dump() for item in body.prefetch],
+                                     {"tools": tools, "documents": docs})
+        data = {"tools": tools, "documents": docs, **({"prefetch": prefetch} if prefetch else {})}
+        return await st.edit(routing.GRANT, agent_id, body.rev, data)
 
 
 @router.post("/events", dependencies=WRITE)

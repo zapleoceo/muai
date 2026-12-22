@@ -10,7 +10,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_registry import OfficeExecutorRow
@@ -21,6 +23,17 @@ from vera_shared.room.lease_instances import verified_for_update
 from vera_shared.room.passport_poll import schedule
 
 REPORT_RETENTION = timedelta(days=14)
+
+
+class RuntimeSettings(BaseModel):
+    """Client declaration of local controls, never an Office permission or write capability."""
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    client: Literal["codex-desktop", "codex-cli", "claude-code", "claude-desktop", "other"]
+    prompt: Literal["local", "unavailable", "unknown"] = "unknown"
+    tools: Literal["local", "unavailable", "unknown"] = "unknown"
+    connectors: Literal["local", "unavailable", "unknown"] = "unknown"
 
 
 @dataclass(frozen=True)
@@ -40,6 +53,7 @@ class UsageReport:
     limits: list[dict[str, Any]] | None = None
     limits_source: str = "unknown"
     work: list[dict[str, Any]] = field(default_factory=list)
+    runtime_settings: RuntimeSettings | None = None
 
 
 def apply_profile(row: OfficeExecutorRow, profile: Profile) -> None:
@@ -134,7 +148,13 @@ async def office_report(principal: str, instance: str, report: UsageReport, *,
         row.limits, row.limits_source = report.limits, report.limits_source
         row.limits_measured_at = _measured_at(report.limits, now) if report.limits else None
         row.work, row.last_seen_at = report.work, at
-        private_report = repo.add_report(s, row.executor_id, at, _snapshot(row))
+        snapshot = _snapshot(row)
+        if room_only and report.runtime_settings is not None:
+            snapshot["runtime_settings"] = {
+                "epoch": ident.epoch,
+                "declaration": report.runtime_settings.model_dump(),
+            }
+        private_report = repo.add_report(s, row.executor_id, at, snapshot)
         await repo.prune_reports(s, row.executor_id, at - REPORT_RETENTION)
         info = ident.client_info or {}
         out: dict[str, Any] = {"executor_id": row.executor_id, "epoch": ident.epoch,
