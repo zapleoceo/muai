@@ -81,6 +81,7 @@ services:
       postgres:
         condition: service_healthy
     environment:
+      MEMORY_MODELS: ${MEMORY_MODELS:-off}
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       INTERNAL_SECRET: ${INTERNAL_SECRET:?INTERNAL_SECRET must be set}
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
@@ -113,6 +114,7 @@ services:
       postgres:
         condition: service_healthy
     environment:
+      MEMORY_MODELS: ${MEMORY_MODELS:-off}
       PULT_MCP_CLIENTS: "${PULT_MCP_CLIENTS:-}"
       PULT_MCP_KEY: "${PULT_MCP_KEY:-}"
       OFFICE_NOTICE_CUTOVER_UTC: ${OFFICE_NOTICE_CUTOVER_UTC:-}
@@ -279,6 +281,7 @@ services:
       postgres:
         condition: service_healthy
     environment:
+      MEMORY_MODELS: ${MEMORY_MODELS:-off}
       VERANDA_PAYMENT_MAILBOX: "${VERANDA_PAYMENT_MAILBOX:-}"
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}

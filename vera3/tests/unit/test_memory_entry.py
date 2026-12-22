@@ -2,20 +2,35 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 os.environ.setdefault("INTERNAL_SECRET", "test-internal-secret")
 os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
 
 import pytest  # noqa: E402
+import yaml  # noqa: E402
 from fastapi import HTTPException  # noqa: E402
 from vera_shared.llm.client import LLMCallFailed  # noqa: E402
 from vera_shared.memory import find as mf  # noqa: E402
 from vera_shared.memory import judge  # noqa: E402
 from vera_shared.memory import remember as rem  # noqa: E402
+from vera_shared.memory.neighbour import Neighbour  # noqa: E402
 
 
-def _flow(*, exact=None, neighbour=None, verdict=None, old_text="старый факт"):
+class _Session:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+
+def _near(similarity, text="старый факт"):
+    return Neighbour(5, similarity, text)
+
+
+def _flow(*, exact=None, neighbour=None, verdict=None, models=True, unchanged=True):
     """Подменяет SQL и модель; возвращает моки записи для проверки решения."""
     insert = AsyncMock(return_value=rem.RememberOutcome(10, False))
     update = AsyncMock(return_value=rem.RememberOutcome(5, True, "updated", 5, 0.95))
@@ -24,9 +39,12 @@ def _flow(*, exact=None, neighbour=None, verdict=None, old_text="старый ф
     same = AsyncMock(return_value=verdict)
     patches = [
         patch.object(rem, "find_exact", AsyncMock(return_value=exact)),
-        patch.object(rem, "_find_semantic_neighbour", embed_search),
-        patch.object(rem, "text_of", AsyncMock(return_value=old_text)),
-        patch.object(rem.judge, "same_fact", same),
+        patch.object(rem, "get_session", _Session),
+        patch.object(rem, "lock_facts", AsyncMock()),
+        patch.object(rem, "find_neighbour", embed_search),
+        patch.object(rem, "_unchanged", AsyncMock(return_value=unchanged)),
+        patch.object(judge, "models_enabled", lambda: models),
+        patch.object(judge, "same_fact", same),
         patch.object(rem, "_insert", insert),
         patch.object(rem, "_update", update),
         patch.object(rem, "insert_hidden", hidden),
@@ -50,7 +68,7 @@ async def _run(text="Дима живёт в Джакарте", **kw):
 
 @pytest.mark.asyncio
 async def test_exact_repeat_is_not_written():
-    outcome, m = await _run(exact=(4, "done", "claude"))
+    outcome, m = await _run(exact=(4, "done"))
     assert (outcome.event_id, outcome.dedup_reason) == (4, "exact")
     m["search"].assert_not_awaited()
     m["insert"].assert_not_awaited()
@@ -59,16 +77,16 @@ async def test_exact_repeat_is_not_written():
 
 @pytest.mark.asyncio
 async def test_same_words_are_updated_without_the_model():
-    outcome, m = await _run(neighbour=(5, 0.95), old_text="дима живёт в Джакарте.")
+    outcome, m = await _run(neighbour=_near(0.95, "дима живёт в Джакарте."))
     assert outcome.dedup_reason == "updated"
     m["judge"].assert_not_awaited()
-    assert m["update"].await_args.args[0] == (5, 0.95)
+    assert m["update"].await_args.args[1].event_id == 5
     m["insert"].assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_grey_zone_asks_the_model_and_updates_when_same():
-    _outcome, m = await _run(neighbour=(5, 0.85), verdict=True)
+    _outcome, m = await _run(neighbour=_near(0.85), verdict=True)
     m["judge"].assert_awaited_once_with("Дима живёт в Джакарте", "старый факт")
     m["update"].assert_awaited_once()
     m["insert"].assert_not_awaited()
@@ -77,7 +95,7 @@ async def test_grey_zone_asks_the_model_and_updates_when_same():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("verdict", [False, None])
 async def test_grey_zone_writes_a_new_fact_when_different_or_model_refused(verdict):
-    outcome, m = await _run(neighbour=(5, 0.85), verdict=verdict)
+    outcome, m = await _run(neighbour=_near(0.85), verdict=verdict)
     m["update"].assert_not_awaited()
     assert m["insert"].await_args.kwargs.get("superseded_by") is None
     assert outcome.event_id == 10
@@ -85,8 +103,8 @@ async def test_grey_zone_writes_a_new_fact_when_different_or_model_refused(verdi
 
 @pytest.mark.asyncio
 async def test_very_close_fact_about_another_person_is_not_overwritten():
-    _outcome, m = await _run("Телефон Анны 111", neighbour=(5, 0.98),
-                             old_text="Телефон Ольги 111", verdict=False)
+    _outcome, m = await _run("Телефон Анны 111", neighbour=_near(0.98, "Телефон Ольги 111"),
+                             verdict=False)
     m["judge"].assert_awaited_once()
     m["update"].assert_not_awaited()
     m["insert"].assert_awaited_once()
@@ -101,7 +119,7 @@ async def test_no_neighbour_writes_new_without_the_model():
 
 @pytest.mark.asyncio
 async def test_busy_neighbour_falls_back_to_a_linked_record():
-    patches, m = _flow(neighbour=(5, 0.97), old_text="Дима живёт в Джакарте!")
+    patches, m = _flow(neighbour=_near(0.97, "Дима живёт в Джакарте!"))
     m["update"].return_value = None
     for p in patches:
         p.start()
@@ -110,35 +128,51 @@ async def test_busy_neighbour_falls_back_to_a_linked_record():
     finally:
         for p in patches:
             p.stop()
-    assert m["insert"].await_args.kwargs["superseded_by"] == (5, 0.97)
+    assert m["insert"].await_args.kwargs["superseded_by"].event_id == 5
 
 
 @pytest.mark.asyncio
 async def test_untrusted_writer_never_touches_visible_facts_nor_calls_models():
-    outcome, m = await _run(trusted=False, neighbour=(5, 0.99), verdict=True)
+    outcome, m = await _run(trusted=False, neighbour=_near(0.99), verdict=True)
     assert outcome.hidden and outcome.event_id == 77
     m["search"].assert_not_awaited()
     m["judge"].assert_not_awaited()
     m["update"].assert_not_awaited()
-    meta = m["hidden"].await_args.args[1]
+    meta = m["hidden"].await_args.args[2]
     assert meta["confidence"] == 0.7 and meta["kind"] == "fact"
 
 
 @pytest.mark.asyncio
 async def test_untrusted_exact_repeat_is_not_written():
-    outcome, m = await _run(trusted=False, exact=(3, "hidden", "vera_memory"))
+    outcome, m = await _run(trusted=False, exact=(3, "hidden"))
     assert (outcome.event_id, outcome.deduped) == (3, True)
     m["hidden"].assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_trusted_repeat_of_hidden_own_fact_unhides_it():
-    with patch.object(rem, "find_exact", AsyncMock(return_value=(8, "hidden", "claude"))), \
+    with patch.object(rem, "get_session", _Session), patch.object(rem, "lock_facts", AsyncMock()), \
+         patch.object(rem, "find_exact", AsyncMock(return_value=(8, "hidden"))), \
          patch.object(rem, "_revive", AsyncMock(return_value=rem.RememberOutcome(
              8, True, "exact", unhidden=True))) as revive:
         outcome = await rem.remember_fact("текст")
     revive.assert_awaited_once()
     assert outcome.unhidden
+
+
+@pytest.mark.asyncio
+async def test_model_is_not_called_while_memory_models_are_off():
+    _outcome, m = await _run(neighbour=_near(0.9), verdict=True, models=False)
+    m["judge"].assert_not_awaited()
+    m["update"].assert_not_awaited()
+    m["insert"].assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_candidate_changed_while_the_model_was_thinking_is_not_overwritten():
+    _outcome, m = await _run(neighbour=_near(0.9), verdict=True, unchanged=False)
+    m["update"].assert_not_awaited()
+    assert m["insert"].await_args.kwargs["superseded_by"] is None
 
 
 # ─── judge ─────────────────────────────────────────────────────────────────
@@ -174,11 +208,24 @@ def test_memory_queue_defaults_from_settings(monkeypatch):
 # ─── find ──────────────────────────────────────────────────────────────────
 
 
+@pytest.fixture
+def memory_models_on(monkeypatch):
+    monkeypatch.setenv("MEMORY_MODELS", "on")
+
+
+@pytest.mark.parametrize("mode", ["auto", "answer"])
+def test_find_never_calls_the_model_while_memory_models_are_off(monkeypatch, mode):
+    monkeypatch.delenv("MEMORY_MODELS", raising=False)
+    assert mf.resolve_mode("почему отменили встречу", mode) == "search"
+
+
+@pytest.mark.usefixtures("memory_models_on")
 @pytest.mark.parametrize("query", ["телефон Анны", "договор аренды виллы", "Bali visa", "какой пароль wifi"])
 def test_simple_lookups_skip_the_model(query):
     assert mf.resolve_mode(query) == "search"
 
 
+@pytest.mark.usefixtures("memory_models_on")
 @pytest.mark.parametrize("query", [
     "почему отменили встречу с Игорем", "как мы решили вопрос с арендой",
     "сколько мы заплатили за визу", "сравни предложения двух подрядчиков",
@@ -187,11 +234,13 @@ def test_complex_questions_go_to_the_model(query):
     assert mf.resolve_mode(query) == "answer"
 
 
+@pytest.mark.usefixtures("memory_models_on")
 def test_explicit_mode_wins():
     assert mf.resolve_mode("почему", "search") == "search"
     assert mf.resolve_mode("телефон", "answer") == "answer"
 
 
+@pytest.mark.usefixtures("memory_models_on")
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("query", "agent", "retrieve"), [
     ("телефон Анны", False, True), ("почему отменили встречу", True, False)])
@@ -252,3 +301,10 @@ def test_no_other_writer_creates_memory_rows():
         if rel not in allowed and pattern.search(path.read_text(encoding="utf-8")):
             offenders.append(rel)
     assert offenders == []
+
+
+def test_every_service_that_remembers_gets_the_model_switch():
+    compose = Path(__file__).resolve().parents[2] / "infra" / "docker-compose.yml"
+    services = yaml.safe_load(compose.read_text(encoding="utf-8"))["services"]
+    for name in ("gateway", "mcp", "brain-search"):
+        assert services[name]["environment"]["MEMORY_MODELS"] == "${MEMORY_MODELS:-off}", name

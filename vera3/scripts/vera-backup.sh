@@ -39,9 +39,15 @@ WWW_ROOT=${WWW_ROOT:-/var/www}              # корень .env проектов
 
 TODAY=$(date +%F)
 
+dump_failed=0  # секреты сохраняем и при отказе Docker, но прогон завершаем ошибкой
 dump() {  # container db user outdir [pg_dump extra args...]
-  local container=$1 db=$2 user=$3 outdir=$4; shift 4
-  if docker ps --format '{{.Names}}' | grep -qx "$container"; then
+  local container=$1 db=$2 user=$3 outdir=$4 running; shift 4
+  # Не конвейером: grep -q выходит на первом совпадении, docker ps ловит SIGPIPE,
+  # и с pipefail работающий контейнер изредка считался бы остановленным.
+  if ! running=$(docker ps --format '{{.Names}}'); then
+    echo "ERROR: docker ps failed — $db NOT dumped"; dump_failed=1; return 0
+  fi
+  if grep -Fqx -- "$container" <<< "$running"; then
     docker exec "$container" pg_dump -U "$user" -d "$db" -Fc "$@" \
       > "$outdir/$db.dump"
     echo "  dumped $db → $outdir ($(du -h "$outdir/$db.dump" | cut -f1))"
@@ -93,7 +99,7 @@ if [ "$(date +%u)" = "$FULL_DOW" ] && ! skip_db vera; then
   echo "[$(date)] weekly vera dump -> $WEEKLY"
   # shellcheck disable=SC2046
   dump vera3-postgres vera vera "$WEEKLY" $(exclude_args "$VERA_EXCLUDE")
-  ( cd "$WEEKLY" && sha256sum ./*.dump > SHA256SUMS )
+  ( cd "$WEEKLY" && sha256sum ./*.dump > SHA256SUMS ) || dump_failed=1
 fi
 
 # Секреты внутри — только root на запись, группа NAS-пула читает.
@@ -144,6 +150,10 @@ elif [ "$RETAINED_REQUIRED" != 0 ]; then
   echo "ERROR: манифест $RETAINED_MANIFEST ОТСУТСТВУЕТ при RETAINED_REQUIRED=$RETAINED_REQUIRED — ROTATION SKIPPED, ничего не удалено"
 else
   echo "манифеста нет ($RETAINED_MANIFEST), RETAINED_REQUIRED=0 — ротация без защиты"
+fi
+
+if [ "$dump_failed" = 1 ]; then
+  rotate=0; echo "ERROR: новых дампов нет — ROTATION SKIPPED, ничего не удалено"
 fi
 
 if [ "$rotate" = 1 ] && { [ "$have_manifest" = 1 ] || [ "$RETAINED_REQUIRED" != 0 ]; }; then
@@ -200,3 +210,4 @@ if [ "$rotate" = 1 ]; then
   done
 fi
 echo "[$(date)] done: total=$(du -sh "$DEST" | cut -f1)"
+exit "$dump_failed"

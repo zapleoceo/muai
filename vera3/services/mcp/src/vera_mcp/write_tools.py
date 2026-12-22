@@ -24,7 +24,8 @@ from vera_shared.graph import edit as graph_edit
 from vera_shared.graph.merge_actions import preview_merge
 from vera_shared.journal import audit, proposals
 from vera_shared.journal.undo import undo_entry
-from vera_shared.memory.remember import RememberOutcome, remember_fact
+from vera_shared.memory.journal import FactJournal
+from vera_shared.memory.remember import remember_fact
 
 from vera_mcp.auth import client_of
 from vera_mcp.link_write_tools import LINK_WRITE_TOOLS
@@ -53,25 +54,11 @@ async def remember(
     tags: Annotated[list[str] | None, Field(max_length=10)] = None,
 ) -> dict[str, Any]:
     """Запомнить факт/решение/задачу/предпочтение. Точный повтор не пишется (audit_id=null), похожая запись обновляется (dedup_reason=updated, undo вернёт прежний текст), иначе добавляется новая. Remember a self-contained fact; an exact repeat is skipped, a similar fact is updated."""
-    result: dict[str, Any] = {"ok": True, "audit_id": None}
-    args = {"text": text, "kind": kind, "context": context, "tags": tags}
-
-    async def journal(s: AsyncSession, outcome: RememberOutcome) -> None:
-        # та же транзакция, что и запись факта (см. remember_fact)
-        if outcome.dedup_reason == "updated":
-            # Обновление похожей записи откатывается как update_event: undo вернёт прежний текст.
-            result["audit_id"] = await audit.record(
-                s, client=client_of(ctx), tool="update_event",
-                args={**args, "event_id": outcome.event_id, "via": "remember"}, kind="event",
-                target_id=outcome.event_id, before=outcome.before, after=outcome.after)
-            return
-        result["audit_id"] = await audit.record(
-            s, client=client_of(ctx), tool="remember", args=args, kind="event",
-            target_id=outcome.event_id, before=None,
-            after={"content_text": text.strip(), "deduped": outcome.deduped})
-
+    journal = FactJournal(client_of(ctx), {"text": text, "kind": kind, "context": context,
+                                           "tags": tags})
     outcome = await remember_fact(text, kind, context, tags, on_written=journal)
-    return {**result, "event_id": outcome.event_id, "deduped": outcome.deduped,
+    return {"ok": True, "audit_id": journal.audit_id,
+            "event_id": outcome.event_id, "deduped": outcome.deduped,
             "dedup_reason": outcome.dedup_reason, "unhidden": outcome.unhidden,
             "similar_event_id": outcome.similar_event_id}
 

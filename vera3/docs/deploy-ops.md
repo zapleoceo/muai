@@ -1215,6 +1215,8 @@ brain-triage (иначе процессы по кэшу обращаются к 
 ни daily `vera.dump`, ни weekly. Переменная `SKIP_DB_PROJECTS` (через запятую и/или пробел, дефолт
 `vera aibroker stepan2`) перечисляет проекты, у которых дамп пропускается; в логе строка
 `db dump of <project> skipped (SKIP_DB_PROJECTS; DB goes to NAS stream)`.
+Отказ `docker ps` при включённых дампах — ошибка: секреты сохраняются, ротация не
+удаляет старые копии, код возврата 1.
 
 Серверная сторона NAS-потока (forced command `stream <project>`) обслуживает
 vera, aibroker, stepan2 и sniffer. 23.10 в 19:30–32 UTC владелец подтвердил
