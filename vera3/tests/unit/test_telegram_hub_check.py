@@ -21,6 +21,11 @@ pytestmark = pytest.mark.asyncio
 OTHER = "claude-duet"
 
 
+@pytest.fixture(autouse=True)
+def _test_review_protocol(monkeypatch):
+    monkeypatch.setattr(outbound, "_COORDINATOR_SEND_ENABLED", True)
+
+
 async def owner_card():
     with owner_acts():
         origin = console_origin()
@@ -233,3 +238,13 @@ async def test_oauth_connector_cannot_check_or_name_a_card(monkeypatch, sqlite_d
         direct = {"chat_id": CHAT, "text": TEXT, "request_id": "req-0009-abcdef", "task_id": "none"}
         assert (await a.private.post("/duet/send_direct", json=direct,
                                      headers=headers)).status_code == 404
+
+
+async def test_owner_button_still_required_when_coordinator_rollout_is_disabled(monkeypatch, sqlite_db):
+    monkeypatch.setattr(outbound, "_COORDINATOR_SEND_ENABLED", False)
+    async with apps(monkeypatch) as a:
+        await both(a)
+        ready = await prepare(a, await owner_card())
+        assert ready["status"] == "pending"
+        assert "not_waiting_for_check" in refused(await check(a, ready["pending_id"], verdict="ok"))
+        assert not a.telegram.sends
