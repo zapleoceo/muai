@@ -370,6 +370,12 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime, *,
     if not await _safe(db, task):
         jobs.finish(item, "protected")
         return False
+    # Never race an active office_accept offer with a second delivery.
+    if await db.scalar(select(Offer.offer_id).where(
+            Offer.room == task.room, Offer.task_id == task.task_id,
+            Offer.state == "sent", Offer.expires_at > now).limit(1)):
+        jobs.finish(item, "offered", due=now + CHECK)
+        return False
     if machine := await device_route.requested_machine(db, task):
         from dashboard.console.inbox.device_delivery import deliver_device
         await deliver_device(db, item, task, now, machine)
@@ -391,6 +397,12 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime, *,
     if server_routing and not server_dispatcher and (await live_dispatcher.read_state(db))["owner_paused"]:
         jobs.finish(item, details["state"], due=now + timedelta(seconds=30))
         return False
+    if (server_routing and details.get("escalated_at") and not private and is_canary(task.project)
+            and task.responsible not in DISPATCHERS):
+        # An existing escalation to the offer pool stays there when a new
+        # workspace proof arrives. _recover_offer rechecks access and epoch.
+        jobs.finish(item, "escalated", due=now + timedelta(seconds=30))
+        return True
     addressed = bool(recipient and details.get("sent_at") and details.get("deadline"))
     if grant or details.get("verify_access"):
         addressed = addressed and grant and details.get("verify_access")
@@ -412,18 +424,6 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime, *,
         await issue(db, task, attempt)
         task.next_checkpoint_at = now + ACK
         await _record_sent(db, item, task, now, attempt)
-        return False
-    if await db.scalar(
-        select(Offer.offer_id)
-        .where(
-            Offer.room == task.room,
-            Offer.task_id == task.task_id,
-            Offer.state == "sent",
-            Offer.expires_at > now,
-        )
-        .limit(1)
-    ):
-        jobs.finish(item, "offered", due=now + CHECK)
         return False
     if not task.responsible:
         if not task.auto_pickup:
