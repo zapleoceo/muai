@@ -9,10 +9,11 @@ from uuid import NAMESPACE_URL, uuid5
 from fastapi import HTTPException
 
 from dashboard.console import studio_broker
-from dashboard.console.department import decision, listener, mcp, routing
+from dashboard.console.department import decision, factories, listener, mcp, routing
 from dashboard.console.studio_team import state as st
 
 log = logging.getLogger(__name__)
+REPAIRS = 2  # per event: a rejected reply has executed nothing, so asking again is safe
 ACTIVE = ("queued", "sending", "running", "executing")
 
 
@@ -35,6 +36,18 @@ async def _send(row: st.Row) -> None:
                                  started_at=row.get("started_at") or st.clock())
 
 
+async def _call(action: st.Row, ticket: str, grants: st.Row) -> tuple[st.Row, str]:
+    """A failed read becomes a result for the agent. A failed write or refused access stops the event."""
+    try:
+        result = await mcp.call(action["tool"], action["args"], ticket,
+                                document_ids=grants["documents"], allowed=grants["tools"])
+    except HTTPException as exc:
+        if factories.is_write(action["tool"]) or exc.status_code in (403, 409):
+            raise
+        return {"error": str(exc.detail), "status": "failed"}, "не выполнено"
+    return {"result": result, "status": "done"}, "выполнено"
+
+
 async def _execute(row: st.Row, actions: list[st.Row]) -> None:
     for action in actions:
         async with st.atomic():
@@ -45,13 +58,12 @@ async def _execute(row: st.Row, actions: list[st.Row]) -> None:
             ticket = str(uuid5(NAMESPACE_URL, f"tool:{row['id']}:{len(row['actions'])}"))
             row = await routing.record(row, "executing", "tool", action["tool"],
                                        actions=[*row["actions"], receipt])
-        result = await mcp.call(action["tool"], action["args"], ticket,
-                                document_ids=grants["documents"], allowed=grants["tools"])
+        outcome, note = await _call(action, ticket, grants)
         async with st.atomic():
             if not await _current(row):
                 return
-            receipt = {**receipt, "result": result, "status": "done"}
-            row = await routing.record(row, "executing", "tool", f"{action['tool']} · выполнено",
+            receipt = {**receipt, **outcome}
+            row = await routing.record(row, "executing", "tool", f"{action['tool']} · {note}",
                                        actions=[*row["actions"][:-1], receipt])
     async with st.atomic():
         if await _current(row):
@@ -69,8 +81,18 @@ async def _poll(row: st.Row) -> None:
             return
         if result.get("agent") and result["agent"] != row["agent"]:
             raise HTTPException(409, "Ответ Брокера получен от другого агента")
-        reply = decision.parse(result.get("text") or "")
-        actions = decision.validate_actions(reply, await decision.permissions(row), row)
+        grants = await decision.permissions(row)
+        try:
+            reply = decision.parse(result.get("text") or "")
+            actions = decision.validate_actions(reply, grants, row)
+        except HTTPException as exc:
+            repairs = row.get("repairs", 0)
+            if exc.status_code != 422 or repairs >= REPAIRS:
+                raise
+            await routing.record(row, "queued", "agent", f"Ответ не принят, повторный запрос. {exc.detail}",
+                                 repairs=repairs + 1, correction=str(exc.detail))
+            return
+        row = {**row, "correction": None}
         if not actions:
             if thread := decision.memory_key(row):
                 await st.put("dep_memory", thread, {"at": st.clock(), "answer": reply.answer})
