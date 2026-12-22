@@ -1,7 +1,8 @@
 """Один ход Claude Code или Codex по сигналу слушателя: команда, окружение, запуск.
 
 Handle экземпляра и задание идут только через stdin: аргументы процесса видны всем
-пользователям машины. Вывод CLI не сохраняется, в нём может быть приватный контекст.
+пользователям машины. Конец вывода CLI читается в память только для поиска лимита подписки и не
+сохраняется: в нём может быть приватный контекст.
 Флагов обхода разрешений здесь нет: права хода задают настройки самого CLI.
 """
 from __future__ import annotations
@@ -10,11 +11,15 @@ import os
 import shutil
 import signal
 import subprocess
+import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
+from typing import IO
 
 from room_guard import STOP_WAIT_S, GuardError, Job
+from room_limits import SubscriptionLimit, find_limit
 from room_signal import NO_MESSAGES, Signal
 
 #: `claude -p` с текстом на stdin и `codex exec … -` с этими `-c` взяты из AIbroker
@@ -37,6 +42,13 @@ HIDDEN_ENV = frozenset({
     "OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN",
 })
 EXIT_TIMEOUT = 124
+TAIL_BYTES = 8192
+
+
+@dataclass(frozen=True)
+class Outcome:
+    code: int
+    limit: SubscriptionLimit | None = None
 
 
 @dataclass(frozen=True)
@@ -118,26 +130,52 @@ def _stop(process: subprocess.Popen[bytes], job: Job | None) -> None:
             job.close()
 
 
+def _feed(stream: IO[bytes], data: bytes) -> None:
+    try:
+        with stream:
+            stream.write(data)
+    except OSError:
+        pass  # CLI завершился, не дочитав задание: об этом скажет его код
+
+
+def _drain(stream: IO[bytes], tail: bytearray) -> None:
+    with stream:
+        while chunk := os.read(stream.fileno(), 4096):
+            tail += chunk
+            del tail[:-TAIL_BYTES]
+
+
 def run_turn(argv: list[str], prompt: str, workspace: Path, timeout_s: float,
-             started: Callable[[int], None] | None = None) -> int:
+             started: Callable[[int], None] | None = None) -> Outcome:
     job = Job() if os.name == "nt" else None
     try:
         process = subprocess.Popen(
-            argv, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             cwd=workspace, env=child_env(os.environ), start_new_session=os.name != "nt",
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except BaseException:
         if job is not None:
             job.close()
         raise
+    tails = (bytearray(), bytearray())
+    # Потоки, а не communicate: фоновый потомок держит канал открытым и после выхода CLI.
+    pipes = [threading.Thread(target=_drain, args=(stream, tail), daemon=True)
+             for stream, tail in zip((process.stdout, process.stderr), tails, strict=True)]
     try:
         if job is not None:
             job.add(int(process._handle))  # type: ignore[attr-defined]
         if started is not None:
             started(process.pid)
-        process.communicate(prompt.encode("utf-8"), timeout=timeout_s)
-        return process.returncode
+        pipes.append(threading.Thread(target=_feed, args=(process.stdin, prompt.encode("utf-8")),
+                                      daemon=True))
+        for pipe in pipes:
+            pipe.start()
+        code = process.wait(timeout=timeout_s)
     except subprocess.TimeoutExpired:
-        return EXIT_TIMEOUT
+        return Outcome(EXIT_TIMEOUT)
     finally:
         _stop(process, job)
+    for pipe in pipes:
+        pipe.join(timeout=5.0)
+    stdout, stderr = (bytes(tail).decode("utf-8", "replace") for tail in tails)
+    return Outcome(code, find_limit(code, stdout, stderr, datetime.now().astimezone()))

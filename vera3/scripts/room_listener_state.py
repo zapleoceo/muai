@@ -20,6 +20,10 @@ MAX_FAILURES = 5
 MAX_PARKS = 3
 #: Остановленный слушатель ждёт нового сообщения или этот срок.
 PARK_S = 12 * HOUR_S
+#: Пауза, если CLI не назвал время сброса лимита, и запас после названного времени.
+LIMIT_PAUSE_S, LIMIT_MARGIN_S = 3 * HOUR_S, 120.0
+#: Более далёкий срок в файле означает переведённые часы: недельный лимит короче.
+LIMIT_MAX_S = 9 * DAY_S
 #: Подсказка о работе приходит на каждом таймауте. Пустые ходы по ней становятся всё реже.
 HINT_PAUSE_S = (300.0, 900.0, 1800.0, HOUR_S, 3 * HOUR_S)
 
@@ -52,6 +56,7 @@ class ListenerState:
         self.hints = int(_number(data.get("hints")))
         self.hint_due = _number(data.get("hint_due"))
         self.parked_until = _number(data.get("parked_until"))
+        self.limited_until = _number(data.get("limited_until"))
         turns = data.get("turns")
         self.turns = [_number(at) for at in turns] if isinstance(turns, list) else []
         child = data.get("child")
@@ -64,6 +69,7 @@ class ListenerState:
         write_private(self._path, {
             "after": self.after, "seen": self.seen, "failures": self.failures,
             "parks": self.parks, "hints": self.hints, "hint_due": self.hint_due, "parked_until": self.parked_until,
+            "limited_until": self.limited_until,
             "turns": self.turns, "child": self.child})
 
     def move(self, ident: int) -> None:
@@ -83,7 +89,20 @@ class ListenerState:
         for count, period in ((self._limits.hour, HOUR_S), (self._limits.day, DAY_S)):
             if len(self.turns) >= count:
                 due = max(due, self.turns[-count] + period)
+        if self.limited(now):
+            due = max(due, self.limited_until)
         return due - now
+
+    def limited(self, now: float | None = None) -> bool:
+        return 0 < self.limited_until - (self._clock() if now is None else now) <= LIMIT_MAX_S
+
+    def limit(self, until: float | None) -> None:
+        """Лимит подписки: ход не считается сбоем, до сброса ходов нет."""
+        now = self._clock()
+        self.limited_until = (now + LIMIT_PAUSE_S if until is None or until <= now
+                              else until + LIMIT_MARGIN_S)
+        self.failures = max(0, self.failures - 1)
+        self.save()
 
     def begin(self) -> None:
         """Записать ход до запуска. Авария посреди хода остаётся попыткой и сбоем."""

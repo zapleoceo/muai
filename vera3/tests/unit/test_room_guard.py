@@ -58,7 +58,7 @@ def test_background_leftovers_end_with_the_turn(tmp_path) -> None:
     script = ("import pathlib, subprocess, sys; "
               "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)']); "
               "pathlib.Path('pid').write_text(str(p.pid))")
-    assert turn.run_turn([sys.executable, "-c", script], "", tmp_path, 60) == 0
+    assert turn.run_turn([sys.executable, "-c", script], "", tmp_path, 60).code == 0
     pid = int((tmp_path / "pid").read_text())
     for _ in range(50):
         state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True,

@@ -15,6 +15,7 @@ import room_listener_state as memory  # noqa: E402
 import room_supervisor as sup  # noqa: E402
 import room_turn as turn  # noqa: E402
 from executor_state import StateFile  # noqa: E402
+from room_limits import SubscriptionLimit  # noqa: E402
 from room_mcp_client import ToolError  # noqa: E402
 from room_registration import RegistrationError, session_file  # noqa: E402
 from room_signal import Signal  # noqa: E402
@@ -51,7 +52,7 @@ class Office:
 class Bench:
     """Ответы сервера по списку; когда он исчерпан, сервер отзывает доступ."""
 
-    def __init__(self, path: Path, replies: list[dict[str, Any] | None], codes: list[int] | None = None,
+    def __init__(self, path: Path, replies: list[dict[str, Any] | None], codes: list[Any] | None = None,
                  step_s: float = 80.0, limits: memory.Limits = NO_GAP, now: float = 1e9,
                  proof: str = "ack") -> None:
         self.replies, self.codes, self.step_s = list(replies), list(codes or []), step_s
@@ -62,7 +63,7 @@ class Bench:
         self.wakes: list[turn.Wake] = []
         self.starts: list[float] = []
         self.sleeps: list[float] = []
-        self.reports = 0
+        self.reports = self.withdrawals = 0
 
     def wait(self, after: int | None) -> tuple[int, dict[str, Any] | None]:
         self.after.append(after)
@@ -72,18 +73,24 @@ class Bench:
         reply = self.replies.pop(0)
         return (3, None) if reply is None else (sup.EXIT_OK, reply)
 
-    def turn(self, wake: turn.Wake) -> int:
+    def turn(self, wake: turn.Wake) -> turn.Outcome:
         self.wakes.append(wake)
         self.starts.append(self.now)
-        code = self.codes.pop(0) if self.codes else 0
+        step = self.codes.pop(0) if self.codes else 0
+        if isinstance(step, turn.Outcome):
+            return step
+        code = step
         if code == 0 and self.proof == "ack" and wake.signals:
             self.room.cursor = wake.signals[-1].id
         if code == 0 and self.proof == "card":
             self.room.version += 1
-        return code
+        return turn.Outcome(code)
 
     def report(self) -> None:
         self.reports += 1
+
+    def withdraw(self) -> None:
+        self.withdrawals += 1
 
     def sleep(self, seconds: float) -> None:
         self.sleeps.append(seconds)
@@ -91,7 +98,7 @@ class Bench:
 
     def run(self) -> int:
         return sup.Supervisor(wait=self.wait, turn=self.turn, report=self.report, room=self.room,  # type: ignore[arg-type]
-                              state=self.state, sleep=self.sleep).run()
+                              state=self.state, withdraw=self.withdraw, sleep=self.sleep).run()
 
 
 def _message(ident: int, to: str | None = "claude") -> dict[str, Any]:
@@ -210,7 +217,7 @@ def test_turn_limits_hold_across_restarts(tmp_path) -> None:
 def test_interrupted_turn_counts_as_a_failure(tmp_path) -> None:
     bench = Bench(tmp_path, [{"messages": [_message(3)]}])
 
-    def die(_wake: turn.Wake) -> int:
+    def die(_wake: turn.Wake) -> turn.Outcome:
         raise KeyboardInterrupt
 
     bench.turn = die  # type: ignore[method-assign]
@@ -298,10 +305,42 @@ def test_prompt_names_messages_and_never_reads_the_common_feed() -> None:
 def test_turn_gets_the_prompt_on_stdin_and_is_killed_on_timeout(tmp_path) -> None:
     check = "import sys; sys.exit(0 if sys.stdin.buffer.read().decode('utf-8') == 'ход' else 5)"
     seen: list[int] = []
-    assert turn.run_turn([sys.executable, "-c", check], "ход", tmp_path, 60, seen.append) == 0
+    assert turn.run_turn([sys.executable, "-c", check], "ход", tmp_path, 60, seen.append) == turn.Outcome(0)
     assert len(seen) == 1
     slow = [sys.executable, "-c", "import time; time.sleep(60)"]
-    assert turn.run_turn(slow, "", tmp_path, 0.5) == turn.EXIT_TIMEOUT
+    assert turn.run_turn(slow, "", tmp_path, 0.5) == turn.Outcome(turn.EXIT_TIMEOUT)
+
+
+def test_limit_line_is_found_in_the_real_output_of_a_process(tmp_path) -> None:
+    script = ("import sys; sys.stdin.read(); print('work '*20000, file=sys.stderr); "
+              "print('5-hour limit reached', file=sys.stderr); sys.exit(1)")
+    outcome = turn.run_turn([sys.executable, "-c", script], "x" * 50_000, tmp_path, 60)
+    assert outcome == turn.Outcome(1, SubscriptionLimit(None))
+
+
+def test_subscription_limit_pauses_turns_without_counting_as_a_failure(tmp_path) -> None:
+    reset = 1e9 + 4 * 86_400
+    bench = Bench(tmp_path, [{"messages": [_message(3)]}],
+                  codes=[turn.Outcome(1, SubscriptionLimit(reset)), 0])
+    assert bench.run() == sup.EXIT_AUTH
+    assert bench.wakes == [_wake(3)] * 2 and bench.withdrawals == 1 and bench.state.failures == 0
+    assert bench.starts[1] == reset + memory.LIMIT_MARGIN_S
+
+
+def test_unknown_reset_time_gives_a_long_pause_and_never_stops_the_listener(tmp_path) -> None:
+    limit = turn.Outcome(1, SubscriptionLimit(None))
+    bench = Bench(tmp_path, [{"messages": [_message(3)]}], codes=[limit] * 8)
+    assert bench.run() == sup.EXIT_AUTH and len(bench.wakes) == 9
+    assert all(later - earlier == memory.LIMIT_PAUSE_S
+               for earlier, later in zip(bench.starts, bench.starts[1:], strict=False))
+
+
+def test_limit_pause_survives_a_restart_and_a_wrong_clock(tmp_path) -> None:
+    path = tmp_path / "state.json"
+    memory.ListenerState(path, NO_GAP, lambda: 1e9).limit(1e9 + 86_400)
+    restarted = memory.ListenerState(path, NO_GAP, lambda: 1e9 + 3600)
+    assert restarted.limited() and restarted.wait_s() == 86_400 + memory.LIMIT_MARGIN_S - 3600
+    assert not memory.ListenerState(path, NO_GAP, lambda: 1e9 - 30 * 86_400).limited()
 
 
 def test_replaced_instance_stops_the_listener(monkeypatch) -> None:
@@ -357,6 +396,33 @@ def test_without_consent_the_server_is_neither_probed_nor_sent_pool(wired, tmp_p
     assert len(wired) == 2 and all("pool" not in args for args in wired)
     # Без сохранённого состояния старые сообщения не воспроизводятся.
     assert [args["after_id"] for args in wired] == [4, 5]
+
+
+def test_limited_listener_waits_before_it_registers(wired, tmp_path, monkeypatch) -> None:
+    order: list[str] = []
+    monkeypatch.setattr(sup, "hold", lambda *_args: order.append("hold"))
+    monkeypatch.setattr(sup, "register_listener",
+                        lambda *_args, **_kwargs: order.append("register") or (HANDLE, tmp_path / "rules.md"))
+    sup.supervise(URL, "t", "claude", tmp_path, 60)
+    assert order[:2] == ["hold", "register"]
+
+
+@pytest.mark.parametrize("pool", [False, True])
+def test_limit_withdraws_the_pool_consent(wired, tmp_path, monkeypatch, pool) -> None:
+    sent: list[dict[str, Any]] = []
+
+    class Probe:
+        def __init__(self, **parts: Any) -> None:
+            self.run = lambda: parts["withdraw"]() or 0
+
+    monkeypatch.setattr(sup, "Supervisor", Probe)
+    monkeypatch.setattr(sup, "ensure_pool", lambda *_args: None)
+    monkeypatch.setattr(sup, "guarded_call", lambda _url, _token, name, args: sent.append(
+        {"name": name, **args}) or {"messages": []})
+    memory.ListenerState(session_file(URL, "Acer_Listener", ".listener.json"), NO_GAP).move(1)
+    assert sup.supervise(URL, "t", "claude", tmp_path, 60, pool) == 0
+    assert [call["name"] for call in sent] == ["room_inbox_wait"] * pool
+    assert all("pool" not in call and call["session"] == "Acer_Listener" for call in sent)
 
 
 def test_passport_refusal_does_not_stop_the_listener(wired, tmp_path, monkeypatch) -> None:

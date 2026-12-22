@@ -17,6 +17,7 @@
 взятые прошлым ходом. Пока идёт ход или исчерпан предел, опроса нет, и через 180 с Офис
 перестаёт считать сессию слушающей: занятому исполнителю адресовать нечего.
 Обработанное, сбои и пределы хранит room_listener_state, перезапуск их не обнуляет.
+Исчерпанный лимит подписки (room_limits) не сбой: согласие pool снимается, ходов нет до сброса.
 Коды выхода: 0 — выключен, 2 — отказ регистрации или токена, 3 — уже запущен, 4 — ходы падают,
 5 — ROOM_LISTENER_POOL=on, а сервер не знает параметра pool, 6 — нельзя гарантировать
 остановку прошлого хода или сохранить состояние.
@@ -50,7 +51,7 @@ from room_registration import (
     session_file,
 )
 from room_signal import BODY_CHARS, RoomView, Signal
-from room_turn import COMMANDS, Wake, build_argv, build_prompt, run_turn
+from room_turn import COMMANDS, Outcome, Wake, build_argv, build_prompt, run_turn
 
 DEFAULT_MCP_URL = "https://dima.veranda.my/mcp"
 EXIT_BUSY, EXIT_TURNS, EXIT_POOL, EXIT_GUARD = 3, 4, 5, 6
@@ -82,11 +83,13 @@ class InstanceReplaced(RegistrationError):
 
 
 class Supervisor:
-    def __init__(self, *, wait: Wait, turn: Callable[[Wake], int], report: Callable[[], None],
+    def __init__(self, *, wait: Wait, turn: Callable[[Wake], Outcome], report: Callable[[], None],
                  room: RoomView, state: ListenerState,
+                 withdraw: Callable[[], None] = lambda: None,
                  sleep: Callable[[float], None] = time.sleep) -> None:
         self._wait, self._turn, self._report = wait, turn, report
         self._room, self._state, self._sleep = room, state, sleep
+        self._withdraw = withdraw
         self._read = state.after
 
     def run(self) -> int:
@@ -105,11 +108,7 @@ class Supervisor:
 
     def _hold(self) -> None:
         """Пока ход запрещён пределом, не опрашивать: Офис не должен считать сессию свободной."""
-        if (left := self._state.wait_s()) > SLEEP_STEP_S:
-            log.warning("turn limit reached, pause %.0f s", left)
-        while left > 0:
-            self._sleep(min(left, SLEEP_STEP_S))
-            left = self._state.wait_s()
+        hold(self._state, self._sleep)
 
     def _handle(self, result: dict[str, Any]) -> bool:
         """Все накопленные страницы читаются сразу. False — ходы падают, пора остановиться."""
@@ -138,9 +137,16 @@ class Supervisor:
             self._hold()
             before = self._room.trace()
             self._state.begin()
-            code = self._turn(wake)
+            outcome = self._turn(wake)
+            code = outcome.code
             worked = code == 0 and bool(self._room.trace() - before)
             log.info("turn finished code=%s messages=%d worked=%s", code, len(wake.signals), worked)
+            if outcome.limit and not worked:
+                self._state.limit(outcome.limit.until)
+                log.warning("subscription limit, reset time %s",
+                            "given" if outcome.limit.until else "unknown")
+                self._withdraw()
+                continue
             if worked or (code == 0 and self._accepted(wake)):
                 self._state.succeed()
                 if worked or not wake.signals:
@@ -155,6 +161,15 @@ class Supervisor:
     def _accepted(self, wake: Wake) -> bool:
         """Код 0 сам по себе ничего не доказывает: CLI мог не дойти до Room."""
         return not wake.signals or self._room.acknowledged() >= wake.signals[-1].id
+
+
+def hold(state: ListenerState, sleep: Callable[[float], None] = time.sleep) -> None:
+    if (left := state.wait_s()) > SLEEP_STEP_S:
+        log.warning("%s, pause %.0f s",
+                    "subscription limit" if state.limited() else "turn limit reached", left)
+    while left > 0:
+        sleep(min(left, SLEEP_STEP_S))
+        left = state.wait_s()
 
 
 def guarded_call(url: str, token: str, name: str, args: dict[str, Any],
@@ -279,6 +294,7 @@ def supervise(url: str, token: str, client: str, workspace: Path, turn_s: float,
     if not may_start(url, token, requested, state):
         log.error("stopped after failed turns, waiting for a new message or the end of the pause")
         return EXIT_TURNS
+    hold(state)  # до регистрации: сессия без права на ход не должна выглядеть свободной
     if pool:
         until_online(lambda: ensure_pool(url, token))
     instance, rules = enroll(url, token)
@@ -299,17 +315,27 @@ def supervise(url: str, token: str, client: str, workspace: Path, turn_s: float,
         except (OSError, http.client.HTTPException, ToolError, RegistrationError, ValueError) as exc:
             log.warning("passport skipped: %s", type(exc).__name__)
 
-    def turn(wake: Wake) -> int:
-        code = run_turn(argv, build_prompt(instance, session, room.consumer, wake), workspace, turn_s,
-                        lambda pid: state.remember(identify(pid)))
+    def withdraw() -> None:
+        """Опрос без pool снимает согласие сразу, иначе оно жило бы ещё до 180 с."""
+        if pool:
+            try:
+                guarded_call(url, token, "room_inbox_wait", {
+                    "instance": instance, "session": session, "timeout_s": 1,
+                    "max_body_chars": BODY_CHARS, "limit": 1})
+            except (OSError, http.client.HTTPException, ToolError, ValueError) as exc:
+                log.warning("pool consent expires by itself: %s", type(exc).__name__)
+
+    def turn(wake: Wake) -> Outcome:
+        outcome = run_turn(argv, build_prompt(instance, session, room.consumer, wake), workspace, turn_s,
+                           lambda pid: state.remember(identify(pid)))
         state.remember(None)
-        return code
+        return outcome
 
     return Supervisor(
         wait=lambda after: poll(url, token, after, POLL_ROUND_S, instance=instance,
                                 rules_path=rules, session=session, pool=pool,
                                 body_chars=BODY_CHARS, call=pool_call),
-        turn=turn, report=report, room=room, state=state,
+        turn=turn, report=report, room=room, state=state, withdraw=withdraw,
     ).run()
 
 
