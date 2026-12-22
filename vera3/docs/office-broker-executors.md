@@ -62,7 +62,11 @@
 ## Учётка и лимиты брокера
 
 Брокер (AIbroker#314) отдаёт в `capacity` поле `account`:
-`null | {account_id, plan, quota_windows: [{window: "5h"|"week", percent_used, resets_at, measured_at}]}`.
+`null | {account_id, plan, quota_windows: [{window: "5h"|"week", percent_used, resets_at, measured_at}], quota_unknown}`.
+Окна брокер измеряет сам: воркер подписки раз в 10 минут спрашивает свой CLI без запуска модели
+(Codex — `account/rateLimits/read`, Claude Code — `get_usage`). Нужен брокер с миграцией 043:
+прежний отдавал окно только после сообщения Claude «лимит исчерпан», а для Codex никогда, поэтому
+в паспорте стояло `limits=null`.
 `parse_account` (`broker_http.py`) переводит его в `BrokerAccount` (`account_id`, `plan`,
 `quota_windows` — `BrokerQuotaWindow`, оба в `broker_port.py`) и кладёт в `BrokerCapacity.account`:
 
@@ -72,7 +76,9 @@
 - `plan` не строка, пустой, длиннее 64 знаков или с непечатными знаками — `plan=None`;
 - окно с другим `window`, процентом не числом (или bool, меньше 0), временем без пояса или не
   временем отбрасывается, остальные окна остаются. Времена переводятся в UTC (`QUOTA_WINDOWS` —
-  порядок окон; повтор окна — самый свежий `measured_at`).
+  порядок окон; повтор окна — самый свежий `measured_at`);
+- `quota_unknown` — почему окон нет (`QUOTA_UNKNOWN`: `login_unconfirmed`, `not_measured`,
+  `provider_no_data`). При известных окнах и для незнакомого значения — `None`.
 
 Исполнитель (`broker_adapter.py`) запоминает учётку из каждого ответа `capacity` (заявка, проба,
 офер). hello несёт `Profile(plan=account.plan, broker_account=account.account_id)`
@@ -81,7 +87,9 @@
 `UsageReport.limits` (`account_limits`) и `limits_source="broker_spend"`
 (`LIMITS_SOURCE`). Пишет, когда изменились учётка, тариф, процент или срок сброса (`account_key`),
 а при тех же значениях — не чаще `ACCOUNT_REPORT_EVERY_S` (30 минут, как отчёт паспорта).
-Окон нет — один отчёт с `limits=None` (`limits_source="unknown"`): прежние значения не выдаются
+Окон нет — один отчёт с `limits=None`, а `limits_source` (функция `limits_source`, таблица
+`UNKNOWN_SOURCES`) называет причину: `broker_login`, `broker_unread`, `broker_no_data` или `unknown`,
+если брокер её не назвал. «Агенты» пишут её словами («Лимиты неизвестны: …»). Прежние значения не выдаются
 за свежие. Старый брокер без поля ничего не пишет. Брокер молчит — прежний отчёт остаётся.
 Ошибка записи отчёта не мешает такту и повторяется на следующем круге. Новая эпоха (`register`)
 начинает с пустых лимитов.
