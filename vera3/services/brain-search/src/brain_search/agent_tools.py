@@ -103,7 +103,7 @@ BUILTIN_SPECS: list[ToolDescriptor] = [
     ToolDescriptor(
         name="memory.remember",
         description=(
-            "Save a long-lived fact into Vera's own brain (source='vera_memory'). "
+            "Save a long-lived fact into Vera's own brain. "
             "Use this AFTER deriving a non-obvious truth from tool calls, so future "
             "questions don't repeat the same work. Example: after counting members "
             "of group X, remember the count + date. The fact stays hidden from "

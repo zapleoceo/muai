@@ -48,6 +48,7 @@ async def _run(text="Дима живёт в Джакарте", **kw):
     return outcome, mocks
 
 
+@pytest.mark.asyncio
 async def test_exact_repeat_is_not_written():
     outcome, m = await _run(exact=(4, "done", "claude"))
     assert (outcome.event_id, outcome.dedup_reason) == (4, "exact")
@@ -56,6 +57,7 @@ async def test_exact_repeat_is_not_written():
     m["update"].assert_not_awaited()
 
 
+@pytest.mark.asyncio
 async def test_same_words_are_updated_without_the_model():
     outcome, m = await _run(neighbour=(5, 0.95), old_text="дима живёт в Джакарте.")
     assert outcome.dedup_reason == "updated"
@@ -64,6 +66,7 @@ async def test_same_words_are_updated_without_the_model():
     m["insert"].assert_not_awaited()
 
 
+@pytest.mark.asyncio
 async def test_grey_zone_asks_the_model_and_updates_when_same():
     _outcome, m = await _run(neighbour=(5, 0.85), verdict=True)
     m["judge"].assert_awaited_once_with("Дима живёт в Джакарте", "старый факт")
@@ -71,6 +74,7 @@ async def test_grey_zone_asks_the_model_and_updates_when_same():
     m["insert"].assert_not_awaited()
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize("verdict", [False, None])
 async def test_grey_zone_writes_a_new_fact_when_different_or_model_refused(verdict):
     outcome, m = await _run(neighbour=(5, 0.85), verdict=verdict)
@@ -79,6 +83,7 @@ async def test_grey_zone_writes_a_new_fact_when_different_or_model_refused(verdi
     assert outcome.event_id == 10
 
 
+@pytest.mark.asyncio
 async def test_very_close_fact_about_another_person_is_not_overwritten():
     _outcome, m = await _run("Телефон Анны 111", neighbour=(5, 0.98),
                              old_text="Телефон Ольги 111", verdict=False)
@@ -87,12 +92,14 @@ async def test_very_close_fact_about_another_person_is_not_overwritten():
     m["insert"].assert_awaited_once()
 
 
+@pytest.mark.asyncio
 async def test_no_neighbour_writes_new_without_the_model():
     _outcome, m = await _run(neighbour=None)
     m["judge"].assert_not_awaited()
     m["insert"].assert_awaited_once()
 
 
+@pytest.mark.asyncio
 async def test_busy_neighbour_falls_back_to_a_linked_record():
     patches, m = _flow(neighbour=(5, 0.97), old_text="Дима живёт в Джакарте!")
     m["update"].return_value = None
@@ -106,6 +113,7 @@ async def test_busy_neighbour_falls_back_to_a_linked_record():
     assert m["insert"].await_args.kwargs["superseded_by"] == (5, 0.97)
 
 
+@pytest.mark.asyncio
 async def test_untrusted_writer_never_touches_visible_facts_nor_calls_models():
     outcome, m = await _run(trusted=False, neighbour=(5, 0.99), verdict=True)
     assert outcome.hidden and outcome.event_id == 77
@@ -116,12 +124,14 @@ async def test_untrusted_writer_never_touches_visible_facts_nor_calls_models():
     assert meta["confidence"] == 0.7 and meta["kind"] == "fact"
 
 
+@pytest.mark.asyncio
 async def test_untrusted_exact_repeat_is_not_written():
     outcome, m = await _run(trusted=False, exact=(3, "hidden", "vera_memory"))
     assert (outcome.event_id, outcome.deduped) == (3, True)
     m["hidden"].assert_not_awaited()
 
 
+@pytest.mark.asyncio
 async def test_trusted_repeat_of_hidden_own_fact_unhides_it():
     with patch.object(rem, "find_exact", AsyncMock(return_value=(8, "hidden", "claude"))), \
          patch.object(rem, "_revive", AsyncMock(return_value=rem.RememberOutcome(
@@ -134,6 +144,7 @@ async def test_trusted_repeat_of_hidden_own_fact_unhides_it():
 # ─── judge ─────────────────────────────────────────────────────────────────
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("raw", "expected"), [
     ('{"same": true}', True), ('{"same": false}', False), ("```json\n{\"same\": true}\n```", True),
     ('{"same": "yes"}', None), ("not json", None), ("[]", None)])
@@ -142,6 +153,7 @@ async def test_judge_parses_only_a_strict_verdict(raw, expected):
         assert await judge.same_fact("a", "b") is expected
 
 
+@pytest.mark.asyncio
 async def test_judge_refusal_is_none_and_goes_to_the_memory_queue(monkeypatch):
     call = AsyncMock(side_effect=LLMCallFailed("down"))
     monkeypatch.setenv("MEMORY_AGENT_QUEUE", "agent.memory.custom")
@@ -180,6 +192,7 @@ def test_explicit_mode_wins():
     assert mf.resolve_mode("телефон", "answer") == "answer"
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("query", "agent", "retrieve"), [
     ("телефон Анны", False, True), ("почему отменили встречу", True, False)])
 async def test_find_calls_search_once_with_the_chosen_path(query, agent, retrieve):
@@ -193,6 +206,7 @@ async def test_find_calls_search_once_with_the_chosen_path(query, agent, retriev
 # ─── обходы remember закрыты ───────────────────────────────────────────────
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize("source", ["claude", "vera_memory", "Vera_Memory"])
 async def test_raw_ingest_refuses_memory_sources(source):
     from gateway.events import ingest_event
@@ -207,6 +221,7 @@ async def test_raw_ingest_refuses_memory_sources(source):
     ingest.assert_not_awaited()
 
 
+@pytest.mark.asyncio
 async def test_search_agent_writes_through_remember_as_untrusted():
     from brain_search import agent_tools
 
