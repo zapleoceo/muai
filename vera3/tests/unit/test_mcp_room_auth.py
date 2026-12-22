@@ -169,7 +169,9 @@ async def test_room_token_sees_only_room_tools(room_client):
                      "room_task_cancel", "room_task_inventory", "room_task_image",
                      "room_task_changes", "room_family_add",
                      "room_inbox_wait", "room_closure_notice", "room_task_intake",
-                     "room_instance_hello", "room_executor_register", "room_executor_report", "room_rules_ack", "office_guard_check"}
+                     "room_instance_hello", "room_executor_register", "room_executor_report", "room_rules_ack", "office_guard_check",
+                     "hello", "inbox", "post", "event_get", "task_open", "task_next", "task_claim", "task_get",
+                     "task_list", "task_update", "task_finish", "ask_owner"}
 
 
 @pytest.mark.asyncio
