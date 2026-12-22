@@ -14,6 +14,7 @@ from dashboard.console.studio_team import state as st
 
 log = logging.getLogger(__name__)
 REPAIRS = 2  # per event: a rejected reply has executed nothing, so asking again is safe
+BROKER_ERRORS = {"quota_exhausted": "Лимит подписки этой модели исчерпан. Выберите агенту другую модель или дождитесь сброса"}
 ACTIVE = ("queued", "sending", "running", "executing")
 
 
@@ -73,7 +74,8 @@ async def _execute(row: st.Row, actions: list[st.Row]) -> None:
 async def _poll(row: st.Row) -> None:
     result = await studio_broker.job_detail(row["jobs"][-1])
     if result.get("status") in ("cancelled", "error", "failed"):
-        raise HTTPException(409, "Брокер не завершил запрос")
+        code = result.get("error_code")
+        raise HTTPException(409, BROKER_ERRORS.get(code) or "Брокер не завершил запрос" + (f" ({code})" if code else ""))
     if result.get("status") != "done":
         return
     async with st.atomic():

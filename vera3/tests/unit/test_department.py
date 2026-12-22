@@ -292,3 +292,18 @@ async def test_failed_read_returns_to_agent(broker):
     result = await api.event_detail(event["id"])
     assert result["state"] == "done" and result["actions"][0]["status"] == "failed"
     assert "Событие не найдено" in fake.calls[1][1]
+
+
+@pytest.mark.parametrize(("code", "shown"), [
+    ("quota_exhausted", "Лимит подписки"), ("cli_failed", "(cli_failed)"), (None, "Брокер не завершил запрос")])
+async def test_broker_failure_shows_reason(broker, monkeypatch, code, shown):
+    await api.save_duty("duty", api.Duty(**DUTY))
+    event = await api.receive(api.Incoming(**EVENT))
+
+    async def failed(job, *, cancel=False):
+        return {"agent": "staff-iris", "status": "error", "error_code": code}
+    monkeypatch.setattr(studio_broker, "job_detail", failed)
+    await worker.tick(schedule=False)
+    await worker.tick(schedule=False)
+    result = await api.event_detail(event["id"])
+    assert result["state"] == "failed" and shown in result["error"]
