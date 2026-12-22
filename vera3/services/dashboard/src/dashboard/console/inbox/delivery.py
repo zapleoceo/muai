@@ -223,6 +223,13 @@ async def _deliver_pm(db, item, task, now, policy):
         return False
     replacement = next((label for label in routes if label not in expired), None)
     if not replacement:
+        recipient = details.get("recipient")
+        if (automatic and details["state"] == "sent" and target and target not in DISPATCHERS
+                and target == details.get("target") and deadline and now < deadline
+                and recipient and recipient == policy.get("executor_principal")):
+            # A brief loss of presence must not discard the outstanding pickup request.
+            jobs.finish(item, "sent", due=min(deadline, now + CHECK))
+            return False
         reason = (pm_models.waiting() if not policy.get("manual")
                   else "Назначенный владельцем исполнитель пока недоступен.")
         if policy["access_required"]:
