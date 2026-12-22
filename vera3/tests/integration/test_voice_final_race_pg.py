@@ -87,7 +87,8 @@ async def test_accept_done_then_brain_loses_and_executor_sends_once(pg_db, monke
     await handoff.accept(room=ROOM, task_id=TASK, agent="codex")
     held = await tasks.claim(room=ROOM, task_id=TASK, agent="codex", lease_seconds=900)
     await tasks.release(room=ROOM, task_id=TASK, agent="codex",
-                        fencing_token=held["fencing_token"], status="done", note="готово")
+                        fencing_token=held["fencing_token"], status="done", note="CI 400",
+                        owner_result="Гонка разобрана.")
     verdict = await claim_unless_accepted(
         "vc-race1", ROOM, TASK, "brain", datetime(2026, 1, 1))
     assert verdict == ("executor", "codex")
@@ -108,7 +109,7 @@ async def test_accept_done_then_brain_loses_and_executor_sends_once(pg_db, monke
             row = await s.get(VoiceCommandRow, "vc-race1")
             s.expunge(row)
         await help_worker.deliver_result(send, row, datetime(2026, 1, 2))
-    assert sent == ["готово"]
+    assert len(sent) == 1 and sent[0].startswith("✅ Гонка разобрана.\n\n№")
 
 
 async def _done_row():

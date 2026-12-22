@@ -455,6 +455,7 @@ Calendar API и отказа при проверке аккаунта преду
 | IT STEP | `itstep/atlassian` | выключен | решение Димы: свой API-токен или OAuth-клиент Atlassian |
 | Personal | `personal/google` | код готов, выключен | Gmail только чтение для Duet и DOT через `http://mcp:8000/mcp/google-hub`; календаря нет (раздел «Google (Gmail) в хабе») |
 | Personal | `personal/telegram` | код готов, включается после выката | `http://mcp:8000/mcp/telegram-hub`, сервисный токен `hub`; только Duet и DOT, без прямой отправки (раздел «Telegram в хабе») |
+| Vera | `vera/github` | код готов, ждёт токена владельца | stdio `python -m vera_hub.github_mcp`, `auth_kind=env`, `GITHUB_TOKEN`; личный аккаунт `zapleoceo`, полный доступ для Duet и DOT, удаление репозитория по «да» владельца (раздел «Коннектор GitHub») |
 | Stepan2 | `stepan/stepan` | выключен | stdio-сервер `stepan_mcp.py` живёт на ноутбуке; для хаба — поднять HTTP-сервисом в стеке stepan2 |
 | SIM | — | — | своего MCP нет; видео — через `aib/video` |
 
@@ -502,6 +503,117 @@ MCP у этих ручек нет, поэтому коннектор — stdio-�
 `auth_header=BROKER_MANAGEMENT_KEY`, категория «Агенты») и кладёт сам ключ секретом через CLI
 (`printf %s "$KEY" | docker exec -i vera3-mcp-hub python -m vera_hub.cli secret aib/broker`).
 Отключение — выключить апстрим в админке или снять переменные в Брокере.
+
+### Коннектор GitHub `vera/github` (карточка vera-hub-github-full-20261223)
+
+Решение владельца от 23.12, 01:09 ICT: Duet и DOT получают полный доступ к GitHub через хаб, включая
+создание репозиториев; удаление — только после его отдельного «да» на названный репозиторий.
+Коннектор — stdio-процесс в образе хаба (`vera_hub/github_mcp.py`, `GithubConnector`). Он работает
+только с личным аккаунтом `zapleoceo` (это не организация) через `https://api.github.com`. Duet и DOT
+видят его по праву `*`, отдельной выдачи не нужно; агентам без `vera` или `vera/github` в `allow` он
+не виден.
+
+Имя инструмента у агента — `vera__github__<имя>`. **Чтение** (22):
+
+| Инструменты | Что дают | Право токена |
+|---|---|---|
+| `repos_list`, `repo_get` | репозитории аккаунта, один репозиторий | Metadata: read |
+| `tree_list`, `file_read`, `branches_list`, `commits_list`, `code_search` | файлы, ветки, коммиты, поиск по коду | Contents: read |
+| `pr_list`, `pr_get`, `pr_files`, `pr_diff`, `pr_comments`, `pr_reviews`, `pr_review_comments` | PR, изменения, обсуждение, review, комментарии к строкам | Pull requests: read |
+| `issues_list`, `issue_get`, `issue_comments` | issues и обсуждение | Issues: read |
+| `ci_workflows`, `ci_runs`, `ci_jobs`, `ci_failed_logs`, `ci_job_log` | запуски Actions, шаги, конец лога | Actions: read |
+
+**Запись** (18); «!» — помечены для агента как разрушительные (`destructiveHint`):
+
+| Инструменты | Что делают | Право токена |
+|---|---|---|
+| `branch_create`, `branch_delete` ! | создать ветку, удалить ветку (кроме основной) | Contents: write |
+| `file_put` !, `file_delete` !, `commit_files` ! | коммит одного файла или до 100 файлов сразу | Contents: write |
+| `pr_create`, `pr_edit`, `pr_update_branch`, `pr_comment`, `pr_review` | открыть, изменить, закрыть и открыть снова PR, подтянуть основную ветку, комментарий, review | Pull requests: write |
+| `pr_merge` ! | слить PR, если все проверки зелёные | Contents: write, Actions: read, Commit statuses: read |
+| `issue_create`, `issue_edit`, `issue_comment` | создать, изменить, закрыть и открыть снова issue, комментарий | Issues: write |
+| `ci_rerun` !, `workflow_dispatch` ! | перезапустить CI (упавшее или всё), запустить workflow вручную | Actions: write |
+| `repo_create` | новый репозиторий, по умолчанию приватный | Administration: write |
+| `repo_delete` ! | удалить репозиторий, только с разрешением владельца | Administration: write |
+
+Правила, которые держит сам коннектор:
+
+- **В основную ветку агент не пишет.** `file_put`, `file_delete`, `commit_files` и `branch_delete`
+  отказывают на ней (`off_default`) и советуют ветку и PR.
+- **Красный или незаконченный CI не сливается.** `pr_merge` сверяет `sha` с головой PR, читает её
+  проверки (`head_checks`, `HeadChecks`) и при упавшей или идущей проверке отказывает, называя её.
+  Отмены этого правила нет. Отменённая проверка считается упавшей: её перезапускает `ci_rerun`. Если
+  проверок нет вообще, слияние проходит и ответ содержит `checks_passed: 0`. В приватном репозитории
+  GitHub может не показать токену check runs; тогда коннектор смотрит запуски Actions и commit
+  statuses, а проверки сторонних приложений ему не видны.
+- **Слияние в master muai запускает выкладку.** Перезапуск старого запуска выкладки выложит старый код.
+- **Удаление репозитория — только после «да» владельца на конкретное имя.** В команде апстрима
+  должна стоять строка `--allow-delete=<repo>` (`DELETE_FLAG`), а `confirm` — равняться
+  `zapleoceo/<repo>`. Команду меняет только владелец. Без строки коннектор в GitHub не обращается.
+  После удаления разрешение снимается, **но только в памяти процесса**: перезапуск хаба, выкладка или
+  правка настроек вернут его, пока строка стоит в команде. Репозиторий, созданный заново с тем же
+  именем, тогда можно удалить снова. Поэтому строку надо убрать сразу после удаления.
+- **Чего коннектор не умеет намеренно:** секреты, настройки репозитория, защита веток и rulesets,
+  webhooks, доступы людей, запись в `.github/workflows/` (для неё нужно отдельное право токена
+  Workflows, мы его не выдаём). PR с правкой workflow GitHub может не дать слить этим токеном: такой PR
+  сливает владелец. Двоичные файлы и файлы больше 1 МБ коннектор не читает и не пишет.
+- **Все действия в GitHub видны как действия `zapleoceo`.** Поэтому `APPROVE` и `REQUEST_CHANGES` на
+  PR, открытых этим же аккаунтом (все PR исполнителей), GitHub отклонит: своё одобрять нельзя. Там
+  работает review с `COMMENT`. Кто именно из агентов звал инструмент, видно в журнале `hub_calls`.
+- **Токен не уходит наружу.** Он хранится шифротекстом в `hub_upstreams` и отправляется только на
+  `api.github.com`. Редиректы не выполняются; лог джоба забирает отдельный клиент без токена, только по
+  https и только с хранилищ GitHub Actions (`log_url`). Ответы проходят белый список полей (`pick`),
+  почта и служебные ссылки отбрасываются, ответ с токеном скрывается целиком. Тексты ошибок свои
+  (`GithubFailure`, `failure_of`), плюс короткое `message` GitHub.
+- **Обрезка видна.** Обрезанные поля названы в `truncated`, у длинного файла и diff есть
+  `next_offset`, у списков — `has_more`. Поиск по коду идёт только по аккаунту `zapleoceo`, и владелец
+  каждого результата проверяется.
+- Ответы не кешируются: проект `vera` входит в `PRIVATE_PROJECTS`. Журнал пишет имя инструмента без
+  аргументов.
+
+#### Как включить (делает владелец, токен в чат не присылать)
+
+1. Дождаться выкладки этого кода на сервер.
+2. Создать токен: GitHub → Settings → Developer settings → Personal access tokens → Fine-grained
+   tokens → Generate new token.
+   - Resource owner — `zapleoceo`; Repository access — **All repositories**; срок — например, 90 дней.
+   - Repository permissions:
+
+     | Право | Уровень |
+     |---|---|
+     | Administration | Read and write |
+     | Contents | Read and write |
+     | Pull requests | Read and write |
+     | Issues | Read and write |
+     | Actions | Read and write |
+     | Commit statuses | Read-only |
+     | Metadata | Read-only (ставится само) |
+
+   - Больше ничего не включать: ни Workflows, ни Secrets, ни Webhooks.
+3. Пульт → «Настройка хаба» → «Добавить сервер»:
+   - Проект — Vera; Короткое имя — `github`; Категория — «Проекты»; Протокол — `stdio`;
+   - Команда — **три строки, по одному слову в каждой**:
+
+     ```
+     python
+     -m
+     vera_hub.github_mcp
+     ```
+
+     Если написать всё одной строкой, коннектор не запустится;
+   - Тип ключа — `env`; Заголовок или переменная — `GITHUB_TOKEN`; Таймаут — `60`;
+   - Секрет — вставить токен; «Включён» — да; сохранить.
+
+   Вводить токен лучше в этой форме, а не через `vera_hub.cli secret`: та команда сбрасывает категорию.
+4. Через минуту статус должен стать «работает», инструментов — 40. Это ещё не проверка токена: список
+   виден и с негодным. Попросить Duet вызвать `repos_list` и создать пробный репозиторий `repo_create`.
+5. Когда токен истечёт, выпустить новый с теми же правами и вставить в поле «Секрет» той же формы.
+
+**Удалить репозиторий X:** в форме сервера открыть «Параметры сервера» и вписать в поле «Команда»
+четыре строки: три прежние и `--allow-delete=X`. Сохранить, агент вызовет `repo_delete`. Затем снова
+вписать три прежние строки и сохранить: пустое поле команду не меняет.
+
+**Отключить:** выключить сервер в «Настройке хаба» или отозвать токен в GitHub.
 
 ### HeyGen в хаб не подключается
 
@@ -581,6 +693,13 @@ bearer_token_env_var = "VERA_HUB_TOKEN"
 | `services/mcp-hub/src/vera_hub/broker_mcp.py` | `BrokerConnector` (`call`, `handle`), `serve`, `main` — коннектор `aib/broker` |
 | `services/mcp-hub/src/vera_hub/broker_tools.py` | `Tool` (`request`, `view`), `READ_TOOLS`, `WRITE_TOOLS`, `ToolInputError` |
 | `services/mcp-hub/src/vera_hub/broker_shapes.py` | `SHAPES`, `shape` |
+| `services/mcp-hub/src/vera_hub/github_mcp.py` | `GithubConnector` (`call`, `handle`), `encode_line`, `serve`, `main` — коннектор `vera/github` |
+| `services/mcp-hub/src/vera_hub/github_api.py` | `GithubApi` (`send`, `json`, `pages`, `log_tail`), `GithubFailure` (`answer`), `failure_of`, `log_url` |
+| `services/mcp-hub/src/vera_hub/github_args.py` | `Tool` (`check`, `spec`), `Request`, `ToolInputError`, `ToolRefused`, `OWNER`, `repo_name`, `repo_url`, `ref_arg`, `branch_arg`, `sha_arg`, `path_arg`, `int_arg`, `text_arg`, `choice_arg`, `flag_arg`, `page_args`, `given`, `obj_schema` |
+| `services/mcp-hub/src/vera_hub/github_shapes.py` | `view`, `pick`, `window`, `issue_view` |
+| `services/mcp-hub/src/vera_hub/github_checks.py` | `head_checks`, `HeadChecks` |
+| `services/mcp-hub/src/vera_hub/github_repo_tools.py`, `github_commit_tools.py` (`off_default`), `github_pr_tools.py`, `github_issue_tools.py`, `github_ci_tools.py` | `TOOLS` по темам |
+| `services/mcp-hub/src/vera_hub/github_tools.py` | `READ_TOOLS`, `WRITE_TOOLS`, `ALL_TOOLS` |
 | `services/mcp-hub/src/vera_hub/cli.py` | `set_secret`, `set_agent` |
 | `services/dashboard/src/dashboard/hub_routes.py` | `hub_page`, `hub_save_upstream`, `hub_save_agent`, `hub_rotate_agent` |
 | `services/dashboard/src/dashboard/hub_forms.py` | `form_id`, `upstream_from_form`, `secret_from_form`, `grants_from_form` |
@@ -597,7 +716,10 @@ bearer_token_env_var = "VERA_HUB_TOKEN"
 `test_hub_oauth.py` (вход Duet и DOT по OAuth-гранту),
 `test_hub_admin.py` (админка, атрибуция `hub/<агент>`), `test_hub_hardening.py`
 (редиректы, логи, stdio-читатель, встречные запросы — находки ревью),
-`test_hub_broker.py` (коннектор Брокера: скоупы, утечки, запись по флагу, права через хаб, stdio).
+`test_hub_broker.py` (коннектор Брокера: скоупы, утечки, запись по флагу, права через хаб, stdio),
+`test_hub_github.py` (коннектор GitHub: утечки токена, ошибки, удаление по строке владельца, Duet и DOT
+через хаб, stdio), `test_hub_github_tools.py` (чтение, обрезка, логи CI без токена),
+`test_hub_github_writes.py` (основная ветка закрыта, коммит файлов, слияние только зелёного PR).
 
 ### Проверка в Пульте
 

@@ -11,8 +11,9 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskQuestionRow, RoomTaskRow
 from vera_shared.timeutil import parse_iso_naive
@@ -21,6 +22,8 @@ SNOOZE_ACTION = "owner_snooze"
 OWNER_LABELS = frozenset({"owner"})
 BY_HOLDER, BY_OWNER = "holder", "owner"
 PAUSE_KINDS = ("paused", "resumed")
+#: `data.requeue` события, которым ответ владельца вернул карточку в очередь
+ANSWER_REQUEUE = "owner_answer"
 
 
 class OwnerBlock(RuntimeError):
@@ -102,6 +105,19 @@ async def pause_state(s: AsyncSession, room: str, task_id: str) -> dict[str, boo
         RoomTaskEventRow.room == room, RoomTaskEventRow.task_id == task_id,
         RoomTaskEventRow.kind.in_(PAUSE_KINDS)).order_by(RoomTaskEventRow.id))).all()
     return fold_pauses((kind, data) for kind, data in rows)
+
+
+def answer_requeued(room: Any, task_id: Any) -> Any:
+    """Условие SQL: ответ владельца вернул карточку в очередь, и новых вопросов с тех пор нет."""
+    e, asked = RoomTaskEventRow, aliased(RoomTaskEventRow)
+    newer = exists().where(asked.room == e.room, asked.task_id == e.task_id,
+                           asked.kind == "question", asked.id > e.id)
+    return exists().where(e.room == room, e.task_id == task_id, e.kind == "unblocked",
+                          e.data["requeue"].as_string() == ANSWER_REQUEUE, ~newer)
+
+
+async def answer_was_requeued(s: AsyncSession, row: RoomTaskRow) -> bool:
+    return bool(await s.scalar(select(answer_requeued(row.room, row.task_id))))
 
 
 async def unresolved_questions(s: AsyncSession, room: str, task_id: str) -> int:

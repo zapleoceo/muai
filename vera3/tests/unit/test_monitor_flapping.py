@@ -26,7 +26,7 @@ MONITOR = Path(__file__).resolve().parents[2] / "scripts" / "vera3-monitor.sh"
 pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="нужен bash")
 
 
-def _run(tmp_path: Path, steps: list[str]) -> list[str]:
+def _run(tmp_path: Path, steps: list[str], *, office_rc: int = 0) -> list[str]:
     """Прогнать последовательность проверок; вернуть ушедшие в TG сообщения."""
     sent = tmp_path / "sent.txt"
     # Git Bash prepends its own curl to PATH. Stub commands inside the shell
@@ -34,7 +34,12 @@ def _run(tmp_path: Path, steps: list[str]) -> list[str]:
     stub = r"""
         curl() { printf '%s\0' "$@" >> "$TRACE_FILE"; }
         logger() { :; }
-        docker() { :; }
+        docker() {
+            case "$*" in *monitor_notice*)
+                printf '%s\0' "${@: -2}" >> "$TRACE_FILE.office"
+                return "$OFFICE_RC" ;;
+            esac
+        }
         source "$0" "$@"
     """
     env_file = tmp_path / "env"
@@ -42,6 +47,7 @@ def _run(tmp_path: Path, steps: list[str]) -> list[str]:
 
     env = dict(os.environ)
     env["TRACE_FILE"] = sent.as_posix()
+    env["OFFICE_RC"] = str(office_rc)
     env["ENV_FILE"] = env_file.as_posix()
     env["STATE_DIR"] = (tmp_path / "state").as_posix()
     subprocess.run(["bash", "-c", stub, MONITOR.as_posix(), "--selftest-notify", *steps],
@@ -59,6 +65,20 @@ def _run(tmp_path: Path, steps: list[str]) -> list[str]:
             out.append("recover")
         else:
             pytest.fail("Неизвестный формат уведомления монитора")
+    return out
+
+
+def _office(tmp_path: Path) -> list[tuple[str, str]]:
+    """Попытки сообщить в Офис: (событие из message_id, текст)."""
+    trace = tmp_path / "sent.txt.office"
+    if not trace.exists():
+        return []
+    args = trace.read_text(encoding="utf-8").split("\0")[:-1]
+    out = []
+    for message_id, body in zip(args[::2], args[1::2], strict=True):
+        source, key, event, hour = message_id.split(":")
+        assert (source, key, len(hour)) == ("monitor", "migrations_drift", 10)
+        out.append((event, body))
     return out
 
 
@@ -98,6 +118,7 @@ def test_disk_severity_bypasses_reminders_and_recovers_once(tmp_path):
     steps = ["disk-86-5"] * 3 + ["disk-92-0", "disk-91-0", "disk-92-0", "disk-97-0", "disk-97-0"]
     steps += ["disk-88-4"] * 3 + ["disk-80-12"] * 6
     assert _run(tmp_path, steps) == ["alert", "alert", "alert", "recover"]
+    assert _office(tmp_path) == []  # настоящая авария остаётся у владельца
 
 
 def test_disk_critical_immediate_even_after_a_recent_warning_recovery(tmp_path):
@@ -116,9 +137,24 @@ def test_disk_legacy_files_have_one_recovery(tmp_path):
 def test_migrations_wait_for_stable_status_and_notify_on_changed_issue(tmp_path):
     steps = ["drift-a"] * 2 + ["drift-"] + ["drift-a"] * 4 + ["drift-"] * 3
     steps += ["drift-a"] * 3 + ["drift-b"] * 3 + ["drift-a"] * 3 + ["drift-"] * 6
-    assert _run(tmp_path, steps) == ["alert", "alert", "recover"]
+    assert _run(tmp_path, steps) == []  # владельцу — ничего
+    first, second, last = _office(tmp_path)
+    assert first[1] == "Миграции расходятся с учётом: a"
+    assert second[1] == "Миграции расходятся с учётом: b" and first[0] != second[0]
+    assert last == ("ok", "Учёт миграций сходится с репозиторием.")
 
 
 def test_recurrent_migration_does_not_reset_the_reminder(tmp_path):
     steps = ["drift-a"] * 3 + ["drift-"] * 6 + ["drift-a"] * 3
-    assert _run(tmp_path, steps) == ["alert", "recover"]
+    assert _run(tmp_path, steps) == []
+    assert len(_office(tmp_path)) == 2
+
+
+def test_undelivered_migration_notice_is_retried_not_lost(tmp_path):
+    assert _run(tmp_path, ["drift-a"] * 4, office_rc=1) == []
+    assert len(_office(tmp_path)) == 2  # третий и четвёртый замеры
+    assert _run(tmp_path, ["drift-a"] * 3) == []
+    assert len(_office(tmp_path)) == 3  # доставлено, дальше действует пауза
+    assert _run(tmp_path, ["drift-"] * 7, office_rc=1) == []
+    assert _run(tmp_path, ["drift-"] * 2) == []
+    assert [event for event, _ in _office(tmp_path)[3:]] == ["ok"] * 3

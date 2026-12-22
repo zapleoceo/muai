@@ -847,6 +847,30 @@ async def test_board_done_has_no_daily_filter(served, chromium, sqlite_db):
     assert not problems
 
 
+async def test_summary_groups_questions_by_author(served, chromium):
+    for task_id, agent in (("T-codex-1", "codex"), ("T-claude-2", "claude"), ("T-codex-2", "codex")):
+        token = (await tasks.claim(room="main", task_id=task_id, agent=agent, lease_seconds=900,
+                                   title=task_id))["fencing_token"]
+        await questions.ask(room="main", task_id=task_id, agent=agent, fencing_token=token,
+                            question=f"Вопрос {task_id}")
+    page, problems = await open_console(chromium, served, 1280)
+    summary = view(page, "summary")
+    await summary.get_by_role("heading", name="Тебя ждут 4 вопроса").wait_for()
+    rows = await summary.locator(".asks > li").evaluate_all(
+        "xs => xs.map(x => [x.className, x.querySelector('h3, label').textContent.trim()])")
+    groups: dict[str, int] = {}
+    for kind, text in rows:
+        if kind == "ask-author":
+            assert text not in groups  # один автор — одна группа
+            groups[text] = 0
+        else:
+            author = list(groups)[-1]
+            assert text.startswith(f"{author} · ")
+            groups[author] += 1
+    assert groups == {"Claude": 2, "Codex": 2}
+    assert problems == []
+
+
 async def test_answer_in_the_summary_clears_the_question(served, chromium):
     page, problems = await open_console(chromium, served, 1280)
     summary = view(page, "summary")

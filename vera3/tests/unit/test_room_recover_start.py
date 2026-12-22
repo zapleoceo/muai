@@ -290,7 +290,7 @@ async def test_st22_two_questions_need_every_ack(sqlite_db):
     await questions.answer(room=R, task_id=T, qid=q1, text="a1")
     got = await claim("codex")
     assert {a["qid"] for a in got["answered_questions"]} == {q1, q2}
-    assert got["status"] == "blocked"
+    assert got["status"] == "in_progress"  # последний ответ вернул карточку в очередь
     new = got["fencing_token"]
     await questions.ack(room=R, task_id=T, qid=q1, agent="codex", fencing_token=new)
     with pytest.raises(OwnerBlock):  # q2 не подтверждён
