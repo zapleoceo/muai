@@ -21,12 +21,14 @@ class JobQuery(Form):
 async def executors() -> st.Row:
     overview = await routes.get_overview()
     # The Office session name is a public display label, not the console session cookie.
+    # `online` is the Office presence flag; offline sessions stay only with an open card.
+    shown = [item for item in overview.executors if item.online or item.tasks or item.assigned]
     items = [
         {**item.model_dump(mode="json", exclude={"session"}), "session_name": item.session}
-        for item in overview.executors
-        if item.online or item.tasks or item.assigned
+        for item in shown
     ]
-    return {"generated_at": overview.generated_at, "items": items}
+    return {"generated_at": overview.generated_at, "items": items,
+            "hidden_offline": len(overview.executors) - len(shown)}
 
 
 async def guards() -> st.Row:
