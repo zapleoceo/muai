@@ -6,9 +6,9 @@ from datetime import UTC, datetime, timedelta
 from vera_shared.office.executors.broker_port import BrokerCapacity, RefusalCode
 from vera_shared.office.ports.executor import DeclineReason
 
-#: 503 (`disabled`) — не «занят»; кода disabled в decline нет, поэтому `other`, как enabled=false
+#: 503 (`disabled`) — не «занят», но и не навсегда: профиль включат, и карточку предложат снова
 _REFUSAL_DECLINES: dict[RefusalCode, DeclineReason] = {
-    "disabled": "other", "not_allowed": "other", "quota": "quota"}
+    "disabled": "disabled", "not_allowed": "other", "quota": "quota"}
 QUOTA_RETRY = timedelta(minutes=15)
 #: чуть дольше пятичасового окна подписки: неверная дата не выключит исполнителя надолго
 QUOTA_MAX = timedelta(hours=6)
@@ -21,7 +21,7 @@ def capacity_decline(cap: BrokerCapacity, active: int,
     нет ни одного из `offered` — отказ до accept. Если свободна лишь часть, проект сверяется
     после accept (no_workspace → fenced release)."""
     if not cap.enabled:
-        return "other"
+        return "disabled"
     if active >= max_parallel:
         return "busy"
     if cap.free <= 0:

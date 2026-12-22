@@ -24,15 +24,20 @@ def _form(url: str, label: str, reason: str, confirm: str = "", kind: str = "sec
             f'<button type="submit" class="sm {kind}">{esc(label)}</button></form>')
 
 
-def _run_form(base: str, run: str, fencing: int) -> str:
-    """Закрытие прогона брокера, который Офис довести не может: причину пишет сам владелец."""
-    ask = (f"Проверили у брокера, что {run} больше не работает? После закрытия карточку можно "
-           "взять снова или продолжить новым прогоном.")
+def _run_form(base: str, run: str, fencing: int, unfinished: bool) -> str:
+    """Закрытие прогона брокера, который Офис довести не может: причину пишет сам владелец.
+    Незаконченный по записи Офиса прогон закрывается только с отметкой о его конце."""
+    ask = (f"Проверили у брокера, что {run} больше не работает? Закрытие прогон не останавливает: "
+           "если он идёт, сначала отмените его у брокера. После закрытия карточку можно взять "
+           "снова, и рядом может пойти второй прогон.")
+    ended = ('<label><input type="checkbox" name="run_ended"> У брокера прогон уже закончен или '
+             'отменён (запись Офиса может отставать)</label> ' if unfinished else "")
     return (f'<form class="kb-act" method="post" action="{esc(base)}/broker-run/close" '
             f'data-owner-action data-confirm="{esc(ask)}">'
             f'<input type="hidden" name="expected_fencing_token" value="{fencing}">'
             '<input type="text" name="reason" required maxlength="2000" '
             'aria-label="Что показала сверка прогона" placeholder="Что показала сверка"> '
+            f'{ended}'
             '<button type="submit" class="sm secondary">Прогон сверен, закрыть</button></form>')
 
 
@@ -52,7 +57,8 @@ def owner_actions_bar(item) -> str:
             + pause
             + _form(f"{base}/move/cancel", "Отменить", "Отмена: кнопка страницы офиса",
                     confirm="Отменить задачу насовсем? Взять её снова будет нельзя.", kind="danger")
-            + (_run_form(base, run, row.fencing_token) if run else "")
+            + (_run_form(base, run, row.fencing_token,
+                         getattr(item, "broker_run_unfinished", False)) if run else "")
             + '<p class="kb-act-result" aria-live="polite"></p></div>')
 
 

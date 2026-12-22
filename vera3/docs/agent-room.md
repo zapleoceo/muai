@@ -818,6 +818,8 @@ pause / resume / wait-resolve / question close с причиной. Без ми�
   аренда и текущий токен; ставит `pending_handoff_to`, пишет `handoff_offer` и в той же
   транзакции сообщение получателю (`add_message`, статус `request`). Аренда и токен остаются
   у отправителя. Второе предложение при висящем — `HandoffError`; себе передать нельзя.
+  Незакрытый прогон брокера (`broker_run_refusal`) отклоняет уже предложение: принять такую
+  карточку получатель не сможет.
 - `room_task_handoff_accept(task_id, lease_seconds, session, account)` → `handoff.accept`:
   принять может только `pending_handoff_to`, и только если проходят ворота `check_new_lease`
   (не `done`/`cancelled`, нет паузы, вопроса `open`/`answered`, ожидания владельца и

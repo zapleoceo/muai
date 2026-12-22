@@ -27,7 +27,12 @@ from vera_shared.office.executors.broker_repo import (
     Submission,
     card_of,
 )
-from vera_shared.office.executors.broker_run_state import ActiveRun, LeaseHolder, with_publication
+from vera_shared.office.executors.broker_run_state import (
+    CLOSE_HINT,
+    ActiveRun,
+    LeaseHolder,
+    with_publication,
+)
 from vera_shared.office.executors.broker_runs import release_run
 from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.room.task_errors import StaleLease, TaskNotFound
@@ -36,9 +41,14 @@ log = logging.getLogger(__name__)
 
 #: прогон кончился ничем: можно ставить новый, если он не оставил ветку
 DEAD = frozenset({"failed", "cancelled", "timed_out"})
-#: выход для карточки, чей прежний прогон Офис сверить не может (broker_close.py)
-CLOSE_HINT = "; once checked, the owner closes the run on the card page"
 Result = tuple[str, ActiveRun | None]
+
+
+def _of_another(who: LeaseHolder, submitter: str | None) -> str:
+    """Диспетчер первым предлагает карточку тому, кто ставил прогон: раз она здесь, его не было."""
+    if submitter is None or submitter == who.principal:
+        return ""
+    return f"; submitted by {submitter}, which was not available"
 
 
 async def _journal_quietly(who: LeaseHolder, run: ActiveRun, state: str) -> None:
@@ -73,12 +83,13 @@ async def _settle_earlier(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun,
                           prior: Submission) -> Result | None:
     """Итог разбора прогона с известным номером; None — он кончился ничем, можно ставить новый."""
     old = replace(run, run_id=prior.run_id or 0, key=prior.key, repo=prior.repo, adopted=True,
-                  card=prior.card, usage={})
+                  card=prior.card, usage={}, submitter=prior.principal)
     try:
         events, old.after_seq = await read_rest(broker, old.run_id, 0)
     except BrokerRefused as exc:
         await release_run(who, run, "blocked", f"checkpoint: earlier broker run {prior.run_id} "
-                          f"not read ({exc.code}), no new run started{CLOSE_HINT}")
+                          f"not read ({exc.code}), no new run started"
+                          f"{_of_another(who, prior.principal)}{CLOSE_HINT}")
         return "prior_unread", None
     for event in events:
         old.note(event)
@@ -95,10 +106,11 @@ async def _settle_earlier(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun,
 async def _refused(who: LeaseHolder, run: ActiveRun, exc: BrokerRefused, again: bool) -> Result:
     if again:  # с прежним ключом любой отказ неоднозначен: 409 бывает и при живом прогоне
         await release_run(who, run, "blocked", "checkpoint: an earlier submission may have started "
-                          f"a run ({exc.code}), verify key {run.key} at the broker{CLOSE_HINT}")
+                          f"a run ({exc.code}), verify key {run.key} at the broker"
+                          f"{_of_another(who, run.submitter)}{CLOSE_HINT}")
     elif exc.code == "unavailable":
-        await release_run(who, run, "blocked",
-                          "checkpoint: verify broker submission before retry")
+        await release_run(who, run, "blocked", "checkpoint: verify broker submission before "
+                          f"retry, key {run.key}{CLOSE_HINT}")
     else:
         await _journal_quietly(who, run, "refused")
         await release_run(who, run, "open",
@@ -112,6 +124,7 @@ async def submit_run(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, task
     project = project_key_or_none(task.project) or ""
     run = ActiveRun(task.room, task.task_id, fencing, 0, project,
                     f"office:{task.room}:{task.task_id}:{fencing}", card=card_of(task))
+    placed = False  # след постановки записан: закрыть её может владелец
     try:
         if prior is not None and prior.run_id is not None:
             if (result := await _settle_earlier(who, broker, run, prior)) is not None:
@@ -119,6 +132,7 @@ async def submit_run(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, task
             prior = None
         if prior is not None:
             run.key, run.adopted, run.retaken = prior.key, True, prior.retaken
+            run.submitter, placed = prior.principal, True
             if prior.card and not prior.changed and not prior.retaken:
                 run.card = {name: prior.card.get(name) for name in CARD_FIELDS}
                 task = replace(task, **run.card)
@@ -126,10 +140,11 @@ async def submit_run(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, task
         if not policy.allowed:
             await release_run(who, run, "blocked" if prior else "open", "checkpoint: project or "
                               "agent rules unavailable" + (
-                                  f", verify broker key {run.key}" if prior else ""))
+                                  f", verify broker key {run.key}{CLOSE_HINT}" if prior else ""))
             return "policy_unavailable", None
         run.repo = await registered_repo(who, project)
         await journal(who, run, "submitting")
+        placed = True
         parts = (policy.prompt, RETAKEN if run.retaken else "", task_prompt(task))
         run.run_id = await broker.submit(BrokerRunRequest(
             capability=w.capability, account_id=w.account_id, project_key=project,
@@ -141,8 +156,8 @@ async def submit_run(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, task
     except BrokerRefused as exc:
         return await _refused(who, run, exc, again=prior is not None)
     except (Exception, asyncio.CancelledError):
-        await release_run(who, run, "blocked",
-                          "checkpoint: verify interrupted broker submission")
+        await release_run(who, run, "blocked", "checkpoint: verify interrupted broker submission "
+                          f"{run.key}{CLOSE_HINT if placed else ''}")
         raise
     run.retaken = False
     await _started(who, run)

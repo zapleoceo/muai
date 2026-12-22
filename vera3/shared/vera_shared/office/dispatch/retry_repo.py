@@ -34,7 +34,8 @@ from vera_shared.room.review_guard import review_condition
 from vera_shared.room.source_kind import HUMAN
 from vera_shared.room.task_events import record_event
 
-TEMPORARY = ("busy", "quota")
+#: host_fault и run_lost — сбой на сервере брокера (executors/broker_faults.py), не карточки
+TEMPORARY = ("busy", "quota", "disabled", "host_fault", "run_lost")
 RETURNED = tuple(f"returned_{code}" for code in TEMPORARY)
 PROJECT_BUSY = "project_busy"
 EXHAUSTED = "offers_exhausted"
@@ -167,6 +168,14 @@ async def history(s: AsyncSession, room: str, task_id: str) -> RetryHistory:
         barred = set()  # прежний прогон разберёт только исполнитель брокера, хоть тот же самый
     return RetryHistory(len(counted - busy), len(counted), since, frozenset(retries),
                         frozenset(skipped), frozenset(barred), ended, reopened_epoch)
+
+
+async def returned_times(s: AsyncSession, room: str, task_id: str, code: str) -> int:
+    """Сколько раз карточка возвращалась по этой причине с тех пор, как её вернул человек."""
+    past, offer = await history(s, room, task_id), OfficeOfferRow
+    return len((await s.scalars(select(offer.offer_id).where(
+        offer.room == room, offer.task_id == task_id, offer.reason == f"returned_{code}",
+        offer.offer_epoch > past.reopened_epoch))).all())
 
 
 async def epoch_start(s: AsyncSession, task: RoomTaskRow) -> tuple[int, datetime] | None:

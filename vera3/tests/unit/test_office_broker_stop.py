@@ -40,3 +40,4 @@ async def test_silent_broker_does_not_hold_the_release(
     task = await _task(sqlite_db)
     assert (task.status, task.lease_holder) == ("blocked", None)
     assert ("verify cancellation" if hung == "cancel" else "its end was not seen") in task.note
+    assert "the owner closes the run on the card page" in task.note

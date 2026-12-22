@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.executors.broker_close import close_run_by_owner
-from vera_shared.office.executors.broker_marks import open_mark
+from vera_shared.office.executors.broker_marks import open_mark, unfinished
 from vera_shared.room import owner_actions, owner_task_actions, questions, recovery
 from vera_shared.room.attention import (
     CANCELLED,
@@ -56,6 +56,7 @@ class TaskItem:
     voice_delivery: str | None = None
     attention_reason: str | None = None
     broker_run: str | None = None  # незакрытый прогон брокера: владелец может закрыть его сам
+    broker_run_unfinished: bool = False  # конца этого прогона Офис не видел
 
 
 def _task_item(row: RoomTaskRow, att: Attention, delivery: str | None,
@@ -225,7 +226,8 @@ async def load_detail(room: str, task_id: str, now: datetime | None = None, *,
         mark = await open_mark(s, room, task_id)
     key = (row.room, row.task_id)
     item = _task_item(row, amap[key], delivery.get(key), now, closed.get(key), reasons.get(key))
-    return replace(item, broker_run=_run_label(mark)), events, qs
+    return replace(item, broker_run=_run_label(mark),
+                   broker_run_unfinished=mark is not None and unfinished(mark)), events, qs
 
 
 def _run_label(mark: RoomTaskEventRow | None) -> str | None:
@@ -270,9 +272,9 @@ async def owner_close_question(room: str, task_id: str, qid: int, reason: str,
 
 
 async def owner_close_broker_run(room: str, task_id: str, reason: str,
-                                 expected_fencing_token: int) -> None:
+                                 expected_fencing_token: int, *, run_ended: bool = False) -> None:
     await close_run_by_owner(room=room, task_id=task_id, reason=reason,
-                             expected_fencing_token=expected_fencing_token)
+                             expected_fencing_token=expected_fencing_token, run_ended=run_ended)
 
 
 async def owner_recover(room: str, task_id: str, expected_fencing_token: int, *,

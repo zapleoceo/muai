@@ -10,6 +10,7 @@ import logging
 from vera_shared.office.executors.broker_journal import await_ends
 from vera_shared.office.executors.broker_port import BrokerJobs
 from vera_shared.office.executors.broker_run_state import (
+    CLOSE_HINT,
     ActiveRun,
     LeaseHolder,
     with_publication,
@@ -41,7 +42,7 @@ async def _release(h: LeaseHolder, run: ActiveRun) -> None:
         return
     unsure = ("cancelled, but its end was not seen: verify" if run.cancelled
               else "verify cancellation before retry")
-    note = f"checkpoint: broker run {run.run_id}, seq {run.after_seq}, {unsure}"
+    note = f"checkpoint: broker run {run.run_id}, seq {run.after_seq}, {unsure}{CLOSE_HINT}"
     await release_run(h, run, "blocked", with_publication(run, "cancelled", note))
 
 

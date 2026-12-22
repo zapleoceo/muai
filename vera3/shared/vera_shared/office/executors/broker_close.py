@@ -10,7 +10,7 @@ from typing import Any
 
 from vera_shared.db.engine import get_session
 from vera_shared.office.dispatch.offers_repo import advance_epoch, dispatch_epoch, dispatch_row
-from vera_shared.office.executors.broker_marks import CHECKED, open_mark, run_name
+from vera_shared.office.executors.broker_marks import CHECKED, open_mark, run_name, unfinished
 from vera_shared.pult_bridge import VIA_MCP
 from vera_shared.room.owner_actions import FINAL_STATUSES, OWNER_AGENT, _clean_reason
 from vera_shared.room.owner_block import BY_OWNER
@@ -21,9 +21,12 @@ from vera_shared.timeutil import utc_naive_now
 
 
 async def close_run_by_owner(*, room: str, task_id: str, reason: str,
-                             expected_fencing_token: int,
+                             expected_fencing_token: int, run_ended: bool = False,
                              actor: str = OWNER_AGENT) -> dict[str, Any]:
-    """Пишет `checked` с причиной. Незакрытой постановки нет — без записи (changed=False)."""
+    """Пишет `checked` с причиной. Незакрытой постановки нет — без записи (changed=False).
+
+    Прогон, конца которого Офис не видел, закрывается только с `run_ended`: у брокера дашборд
+    спросить не может, а запись Офиса могла устареть, поэтому конец подтверждает владелец."""
     if VIA_MCP.get() or current_source_kind() not in (None, HUMAN):
         raise TaskBusy("only the owner closes a broker run, on the card page")
     reason = _clean_reason(reason)
@@ -44,12 +47,17 @@ async def close_run_by_owner(*, room: str, task_id: str, reason: str,
         if mark is None or mark.data is None:
             return {**task_dict(row), "changed": False}
         run = mark.data["broker_run"]
+        if unfinished(mark) and not run_ended:
+            raise TaskBusy(
+                f"По последней записи Офиса прогон {run['run_id']} не закончен, а закрытие его не "
+                "останавливает. Отмените прогон у брокера. Если у брокера он уже закончен или "
+                "отменён, отметьте это рядом с причиной и закройте ещё раз")
         row.updated_at = now
         await record_event(s, room=room, task_id=task_id, kind="progress", agent=OWNER_AGENT,
                            fencing_token=row.fencing_token,
                            text=f"{run_name(mark)} checked and closed by the owner: {reason}",
                            data={"by": BY_OWNER, "actor": actor, "reason": reason,
-                                 "via": "dashboard",
+                                 "via": "dashboard", "run_ended": run_ended,
                                  "broker_run": {"state": CHECKED, "key": run["key"],
                                                 "run_id": run.get("run_id"),
                                                 "repo": run.get("repo"), "was": run["state"]}},

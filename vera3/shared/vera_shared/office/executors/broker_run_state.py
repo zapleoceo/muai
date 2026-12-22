@@ -18,6 +18,8 @@ from vera_shared.office.executors.broker_progress import (
 
 #: completed — не done: ветка и PR ждут проверки DOT, слияние — отдельный шаг
 RELEASE_STATUS = {"completed": "blocked", "mismatch": "blocked"}
+#: выход для карточки, чей прогон Офис сверить не может (broker_close.py)
+CLOSE_HINT = "; once checked, the owner closes the run on the card page"
 
 
 @dataclass(frozen=True)
@@ -54,6 +56,7 @@ class ActiveRun:
     stop_asked: bool = False
     card: dict[str, Any] | None = None
     retaken: bool = False
+    submitter: str | None = None  # чья это постановка, если её доводит другой исполнитель
     pr: PullRequest | None = None
     release_request: str | None = None
     release_to: str | None = None

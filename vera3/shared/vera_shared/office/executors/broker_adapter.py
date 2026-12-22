@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import time
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -24,6 +25,7 @@ from vera_shared.office.executors.broker_decline import (
     refusal_decline,
 )
 from vera_shared.office.executors.broker_evidence import DiscardEvidence, WorkspaceEvidenceSink
+from vera_shared.office.executors.broker_faults import WHOLE, FaultPauses, note_end
 from vera_shared.office.executors.broker_port import BrokerJobs, BrokerRefused
 from vera_shared.office.executors.broker_repo import (
     OfferedTask,
@@ -61,6 +63,7 @@ class BrokerExecutor:
         self.holder: LeaseHolder | None = None
         self.runs: dict[tuple[str, str], ActiveRun] = {}
         self._quota_until: datetime | None = None
+        self._faults = FaultPauses()
         self._claimed: frozenset[str] = frozenset()
         self._claim_at = 0.0
 
@@ -85,12 +88,16 @@ class BrokerExecutor:
         return self.holder
 
     async def _free(self) -> frozenset[str]:
-        """Незанятые проекты, по которым бывают оферы: заявка вмещает не больше 32. На паузе
-        квоты и без свободного слота — ни одного: диспетчер не тратит раунды и повторы карточки."""
-        if self._paused() or len(self.runs) >= self.worker.max_parallel:
+        """Незанятые проекты, по которым бывают оферы: заявка вмещает не больше 32. На паузе,
+        у выключенного профиля и без свободного слота — ни одного: диспетчер не тратит раунды и
+        повторы карточки."""
+        held = self._faults.held(datetime.now(UTC))
+        if self._paused() or WHOLE in held or len(self.runs) >= self.worker.max_parallel:
             return frozenset()
         cap = await self._broker.capacity(self.worker.capability)
-        return cap.projects & canary_projects() if cap.free > 0 else frozenset()
+        if not cap.enabled or cap.free <= 0:
+            return frozenset()
+        return (cap.projects & canary_projects()) - held
 
     def _paused(self) -> bool:
         return self._quota_until is not None and datetime.now(UTC) < self._quota_until
@@ -108,8 +115,10 @@ class BrokerExecutor:
         self._claim_at = time.monotonic() + CLAIM_EVERY_S
         try:
             free = await self._free()
-        except BrokerRefused:
-            return  # прежняя заявка: брокер не ответил, а не занял проекты
+        except BrokerRefused as exc:
+            if exc.code != "disabled":
+                return  # прежняя заявка: брокер не ответил, а не занял проекты
+            free = frozenset()
         if free != self._claimed:
             await self._hello(free)
 
@@ -158,8 +167,11 @@ class BrokerExecutor:
         if self._paused():
             # an Office cancel frees the broker slot, so its capacity no longer shows the limit
             return await self._decline(offer_id, epoch, "quota")
+        if WHOLE in (held := self._faults.held(datetime.now(UTC))):
+            return await self._decline(offer_id, epoch, "disabled")
         try:
             cap = await self._broker.capacity(w.capability)
+            cap = replace(cap, projects=cap.projects - held)
             reason = capacity_decline(cap, len(self.runs), w.max_parallel, canary_projects())
         except BrokerRefused as exc:
             log.warning("%s: capacity refused (%s), offer %s declined", w.principal,
@@ -222,6 +234,7 @@ class BrokerExecutor:
             if done:
                 del self.runs[key]
                 self._claim_at = 0.0
+                await note_end(self._faults, h, run)
 
     async def stop(self) -> None:
         """Отзыв или остановка: прогоны отменяются и освобождаются с настоящим итогом."""

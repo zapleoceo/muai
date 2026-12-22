@@ -13,6 +13,8 @@ from vera_shared.office.executors.broker_port import TERMINAL_EVENTS, BrokerEven
 
 MAX_REPORT_CHARS = 3500
 MAX_FINAL_CHARS = 1500
+#: пояснение брокера к отказу в отправке: чужой текст, в карточку идёт одной короткой строкой
+MAX_BROKER_SAID = 300
 PATH_REFUSED = "workspace_path_refused"
 UNCONFIRMED = "workspace_publish_unconfirmed"
 _PR_REFUSED = {
@@ -33,6 +35,7 @@ class RunOutcome:
     kind: str
     detail: str
     not_before: str | None = None
+    error_class: str | None = None
 
 
 def _line(e: BrokerEvent) -> str | None:
@@ -82,7 +85,9 @@ def outcome_of(events: tuple[BrokerEvent, ...] | list[BrokerEvent]) -> RunOutcom
             detail = {"run.completed": str(p.get("final_text") or "")[:MAX_FINAL_CHARS],
                       "run.failed": f"{p.get('error_class')}: {str(p.get('message') or '')[:300]}",
                       "run.timed_out": f"limit={p.get('limit')}"}.get(e.type, "")
-            return RunOutcome(e.type.removeprefix("run."), detail)
+            failed = e.type == "run.failed" and p.get("error_class")
+            return RunOutcome(e.type.removeprefix("run."), detail,
+                              error_class=str(failed) if failed else None)
         if e.type == "run.waiting_quota":
             at = e.payload.get("not_before")
             return RunOutcome("quota", f"not_before={at}", str(at) if at else None)
@@ -99,6 +104,14 @@ def full_sha(published: dict[str, Any]) -> str | None:
     return sha if re.fullmatch(r"[0-9a-f]{40}", sha) else None
 
 
+def _broker_said(published: dict[str, Any]) -> str:
+    """Поле `message` (например, отвергнутый путь) шлёт только новый брокер."""
+    text = " ".join(str(published.get("message") or "").split())
+    if len(text) > MAX_BROKER_SAID:
+        text = text[:MAX_BROKER_SAID - 1] + "…"
+    return f" Ответ брокера: {text.rstrip('.')}." if text else ""
+
+
 def publication_line(published: dict[str, Any] | None, pr_url: str | None,
                      pr_reason: str | None, request: str | None,
                      looked_up: str | None = None) -> str | None:
@@ -111,9 +124,11 @@ def publication_line(published: dict[str, Any] | None, pr_url: str | None,
         return (f"ОТПРАВКА ПРАВОК НЕ ПОДТВЕРЖДЕНА: ветка {published.get('branch')}, "
                 f"SHA {full_sha(published) or 'неизвестен'}. Итог: {found}. PR не открыт")
     if error := published.get("error_class"):
-        why = (" Брокер отказал: правки затронули .github/ или создали вложенный git-репозиторий."
+        why = (" Брокер отказал: правки затронули служебные файлы (.github/, .claude/, .codex/, "
+               ".vscode/, git hooks и подобные) или создали вложенный git-репозиторий."
                if error == PATH_REFUSED else "")
-        return (f"ПРАВКИ НЕ ОТПРАВЛЕНЫ в GitHub ({str(error)[:100]}): ветки и PR нет.{why} "
+        return (f"ПРАВКИ НЕ ОТПРАВЛЕНЫ в GitHub ({str(error)[:100]}): ветки и PR нет.{why}"
+                f"{_broker_said(published)} "
                 "Задача не выполнена, следующий прогон проекта удалит эти правки")
     if not published.get("branch"):
         return "изменений в репозитории нет"

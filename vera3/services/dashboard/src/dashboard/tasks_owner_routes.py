@@ -65,9 +65,10 @@ async def task_question_close(request: Request, room: str, task_id: str,
 @router.post("/tasks/{room}/{task_id}/broker-run/close", response_class=HTMLResponse)
 async def task_broker_run_close(request: Request, room: str, task_id: str,
                                 reason: str = Form(...),  # noqa: B008
-                                expected_fencing_token: int = Form(..., ge=0, le=2**62)):  # noqa: B008
+                                expected_fencing_token: int = Form(..., ge=0, le=2**62),  # noqa: B008
+                                run_ended: bool = Form(False)):  # noqa: B008
     return await _guarded(request, room, task_id, lambda: owner_close_broker_run(
-        room, task_id, reason, expected_fencing_token))
+        room, task_id, reason, expected_fencing_token, run_ended=run_ended))
 
 
 @router.post("/tasks/{room}/{task_id}/recover", response_class=HTMLResponse)

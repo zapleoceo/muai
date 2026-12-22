@@ -85,6 +85,49 @@ async def test_card_with_a_live_run_is_not_claimed_around_the_broker(
     assert (await _task(sqlite_db)).lease_holder is None
 
 
+async def test_card_with_a_live_run_is_not_offered_to_another_agent(
+        sqlite_db, env, monkeypatch) -> None:  # noqa: F811
+    from vera_shared.room import claim_gate, handoff
+
+    async def before_the_gate(*_) -> None:  # захват, сделанный до появления этой проверки
+        return None
+
+    await _left_running(sqlite_db)
+    with monkeypatch.context() as patched:
+        patched.setattr(claim_gate, "open_mark", before_the_gate)
+        token = (await _claim())["fencing_token"]
+    with pytest.raises(handoff.HandoffError, match="unfinished broker run 101"):
+        await handoff.offer(room="main", task_id="t1", agent="claude", fencing_token=token,
+                            to_agent="codex")
+    assert (await _task(sqlite_db)).pending_handoff_to is None
+
+
+async def test_open_runs_are_listed_until_they_are_closed(sqlite_db, env) -> None:  # noqa: F811
+    from vera_shared.office.executors.broker_marks_cli import open_runs
+
+    _, token = await _left_running(sqlite_db)
+    assert await open_runs() == [f"main/t1 [open]: broker run 101, started, {PRINCIPAL}"]
+    await close_run_by_owner(room="main", task_id="t1", reason="сверено", run_ended=True,
+                             expected_fencing_token=token)
+    assert await open_runs() == []
+
+
+async def test_submission_without_a_run_number_is_closed_by_its_key(
+        sqlite_db, env) -> None:  # noqa: F811
+    from test_office_broker_executor import FakeBroker, _offered, _ready
+
+    broker = FakeBroker()
+    broker.lose_answer = True
+    ex = await _ready(sqlite_db, broker)
+    await _offered(sqlite_db, ex)
+    task = await _task(sqlite_db)
+    assert task.status == "blocked" and "key office:main:t1:1" in task.note
+    assert "the owner closes the run on the card page" in task.note
+    closed = await close_run_by_owner(room="main", task_id="t1", reason="сверено",
+                                      expected_fencing_token=task.fencing_token)
+    assert closed["changed"] and await _open_by_both_rules(sqlite_db) == (False, False)
+
+
 async def test_owner_closes_the_run_and_the_card_can_be_claimed(sqlite_db, env) -> None:  # noqa: F811
     _, token = await _left_running(sqlite_db)
     form = {"reason": "у брокера прогона нет", "expected_fencing_token": str(token)}
@@ -94,6 +137,11 @@ async def test_owner_closes_the_run_and_the_card_can_be_claimed(sqlite_db, env) 
         stale = await c.post(CLOSE, data={**form, "expected_fencing_token": str(token + 1)})
         assert stale.status_code == 409
         assert (await c.post(CLOSE, data={**form, "reason": " "})).status_code == 422
+        assert 'name="run_ended"' in page.text
+        unfinished = await c.post(CLOSE, data=form)  # конца прогона Офис не видел
+        assert unfinished.status_code == 409 and "Отмените прогон у брокера" in unfinished.text
+        assert await _open_by_both_rules(sqlite_db) == (True, True)
+        form["run_ended"] = "on"
         for _ in range(2):  # повтор ничего не пишет
             assert (await c.post(CLOSE, data=form)).status_code == 200
         assert CLOSE not in (await c.get("/office/hourly/detail/main/t1")).text
@@ -103,8 +151,8 @@ async def test_owner_closes_the_run_and_the_card_can_be_claimed(sqlite_db, env) 
         event = await s.scalar(select(RoomTaskEventRow).where(
             RoomTaskEventRow.task_id == "t1", RoomTaskEventRow.kind == "progress"
         ).order_by(RoomTaskEventRow.id.desc()).limit(1))
-    assert (event.agent, event.source_kind, event.data["reason"]) == (
-        "owner", "human", "у брокера прогона нет")
+    assert (event.agent, event.source_kind, event.data["reason"], event.data["run_ended"]) == (
+        "owner", "human", "у брокера прогона нет", True)
     assert await _open_by_both_rules(sqlite_db) == (False, False)
     assert (await _claim())["lease_holder"] == "claude"
 
@@ -112,7 +160,7 @@ async def test_owner_closes_the_run_and_the_card_can_be_claimed(sqlite_db, env) 
 async def test_closed_run_lets_the_broker_start_a_new_one(sqlite_db, env) -> None:  # noqa: F811
     broker, token = await _left_running(sqlite_db)
     broker.events_refusal = "unavailable"  # события прежнего прогона уже не прочесть
-    await close_run_by_owner(room="main", task_id="t1", reason="сверено",
+    await close_run_by_owner(room="main", task_id="t1", reason="сверено", run_ended=True,
                              expected_fencing_token=token)
     ex = await _offer_to_new(sqlite_db, broker)
     assert len(broker.submitted) == 2 and ex.runs[("main", "t1")].run_id == 102
@@ -130,7 +178,10 @@ async def test_same_instance_gets_a_free_card_again_after_closing(
     async with sqlite_db() as s:
         await s.execute(update(OfficeExecutorRow).values(status="ready"))
         await s.commit()
-    await close_run_by_owner(room="main", task_id="t1", reason="сверено",
+    ex._claim_at = 0.0
+    await ex.tick()  # заявка была пустой, пока шёл прогон: без новой карточку не предложат
+    assert ex._claimed == frozenset({"office"})
+    await close_run_by_owner(room="main", task_id="t1", reason="сверено", run_ended=True,
                              expected_fencing_token=(await _task(sqlite_db)).fencing_token)
     assert await live.offer_due(router(), "main", "t1") == 1
     await ex.tick()

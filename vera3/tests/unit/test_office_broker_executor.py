@@ -185,7 +185,7 @@ async def test_offer_is_accepted_with_capacity_and_submits_one_run(sqlite_db, en
 @pytest.mark.parametrize(("state", "reason"), [
     ({}, "busy"),
     ({"waiting_quota": 1}, "quota"),
-    ({"enabled": False}, "other"),  # agent:claude у брокера сейчас выключен
+    ({"enabled": False}, "disabled"),  # agent:claude у брокера сейчас выключен
 ])
 async def test_offer_without_capacity_is_declined(sqlite_db, env, state, reason) -> None:
     from vera_shared.db.models_office_offers import OfficeOfferRow
@@ -206,7 +206,7 @@ async def test_offer_without_capacity_is_declined(sqlite_db, env, state, reason)
 
 
 @pytest.mark.parametrize(("code", "reason"), [
-    ("disabled", "other"), ("not_allowed", "other"), ("quota", "quota"),
+    ("disabled", "disabled"), ("not_allowed", "other"), ("quota", "quota"),
     ("unavailable", "busy"),
 ])
 async def test_capacity_refusal_keeps_its_meaning_in_the_decline(sqlite_db, env, code,

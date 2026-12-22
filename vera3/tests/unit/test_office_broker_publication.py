@@ -273,7 +273,11 @@ async def test_run_on_an_attested_card_ends_visibly_without_retry(
      "ПРАВКИ НЕ ОТПРАВЛЕНЫ в GitHub (publish_failed)"),
     ({"branch": None, "head_sha": None, "error_class": "workspace_path_refused"},
      "ПРАВКИ НЕ ОТПРАВЛЕНЫ в GitHub (workspace_path_refused): ветки и PR нет. "
-     "Брокер отказал: правки затронули .github/"),
+     "Брокер отказал: правки затронули служебные файлы (.github/, .claude/"),
+    ({"branch": None, "head_sha": None, "error_class": "publish_failed",
+      "message": "refused path:\n .claude/settings.json " + "x" * 400},
+     "ПРАВКИ НЕ ОТПРАВЛЕНЫ в GitHub (publish_failed): ветки и PR нет. "
+     "Ответ брокера: refused path: .claude/settings.json xxx"),
     ({"branch": None, "head_sha": None}, "изменений в репозитории нет"),
 ])
 async def test_card_says_plainly_when_no_branch_was_pushed(
@@ -290,6 +294,7 @@ async def test_card_says_plainly_when_no_branch_was_pushed(
     assert task.status == "blocked" and task.note.startswith(line) and opened == []
     assert receipts == ["error_class" not in published]
     assert ("изменений в репозитории нет" in task.note) == ("error_class" not in published)
+    assert "x" * 300 not in task.note
     assert ex.runs == {} and len(broker.submitted) == 1
 
 

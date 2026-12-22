@@ -146,7 +146,7 @@ async def test_other_executor_gets_the_card_of_a_busy_broker(
     assert offer.executor_id == other.split("~")[0]
 
 
-@pytest.mark.parametrize("code", ["busy", "quota"])
+@pytest.mark.parametrize("code", ["busy", "quota", "disabled"])
 async def test_temporary_return_comes_back_after_the_delay(sqlite_db, env, code) -> None:  # noqa: F811
     broker = FakeBroker()
     broker.refuse_submit = code
@@ -166,7 +166,7 @@ async def test_temporary_return_comes_back_after_the_delay(sqlite_db, env, code)
 
 
 @pytest.mark.parametrize(("code", "status"), [
-    ("disabled", "open"), ("not_allowed", "open"), ("no_repo", "open"),
+    ("not_allowed", "open"), ("no_repo", "open"),
     ("unavailable", "blocked"),  # прогон мог начаться: сначала ручная сверка
 ])
 async def test_permanent_or_unclear_return_is_never_repeated(

@@ -1,4 +1,5 @@
-"""Повтор офера исполнителю брокера после временного отказа: занят, квота, брокер молчал.
+"""Повтор офера исполнителю брокера после временного отказа: занят, квота, выключен, брокер
+молчал, сбой сервера.
 
 Обычные раунды эпохи идут как прежде. Если карточка после них свободна, а исполнитель
 брокера не взял её по временной причине, она предлагается снова новой эпохой: один офер,
@@ -152,14 +153,16 @@ async def _free_target(s: AsyncSession, row: RoomTaskRow, ranked: tuple[str, ...
     brokers = await retry_repo.free_projects(s, ranked)
     # открытый офер другой карточки займёт исполнителя: второй сжёг бы повтор на «занят»
     offered = await retry_repo.with_open_offer(s, brokers, now)
-    return next((e for e in ranked
-                 if e in brokers and e not in plan.barred and e not in offered), None)
+    ranked = await offers_repo.submitter_first(
+        s, row.room, row.task_id,
+        tuple(e for e in ranked if e in brokers and e not in plan.barred))
+    return next((e for e in ranked if e not in offered), None)
 
 
 async def _give_up(s: AsyncSession, row: RoomTaskRow, plan: RetryPlan, now: datetime) -> None:
     waited = int((now - plan.since).total_seconds() // 3600)
     why = (f"повторных предложений: {plan.attempts}, исполнитель брокера каждый раз был "
-           "без квоты или не ответил" if plan.spent
+           "без квоты, выключен или не ответил" if plan.spent
            else f"свободного исполнителя брокера нет уже {waited} ч")
     text = f"{retry_repo.GAVE_UP}{why}. Возьмите карточку вручную."
     note = retry_repo.without_give_up(row.note)

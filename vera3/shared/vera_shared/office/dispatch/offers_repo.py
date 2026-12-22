@@ -9,9 +9,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_office_dispatch import OfficeTaskDispatchRow
 from vera_shared.db.models_office_offers import OfficeOfferRow
+from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.dispatch.canary import canary_projects
 from vera_shared.office.dispatch.shadow_repo import START_EPOCH
+from vera_shared.office.executors.broker_marks import open_mark, submitter_of
 from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.room.review_guard import review_condition
 from vera_shared.room.task_queue import _still_eligible
@@ -90,6 +92,18 @@ async def task_offers(s: AsyncSession, room: str, task_id: str,
         OfficeOfferRow.room == room, OfficeOfferRow.task_id == task_id,
         OfficeOfferRow.offer_epoch == epoch).order_by(OfficeOfferRow.round)
         .with_for_update())).scalars().all()
+
+
+async def submitter_first(s: AsyncSession, room: str, task_id: str,
+                          ranked: tuple[str, ...]) -> tuple[str, ...]:
+    """Карточка с незакрытой постановкой: пока доступен тот, кто её ставил, она идёт только ему.
+    Другому исполнителю брокер на тот же ключ ответит 409, и карточка встанет до сверки."""
+    if (mark := await open_mark(s, room, task_id)) is None:
+        return ranked
+    own = set(await s.scalars(select(OfficeExecutorRow.executor_id).where(
+        OfficeExecutorRow.executor_id.in_(ranked),
+        OfficeExecutorRow.principal == submitter_of(mark))))
+    return tuple(e for e in ranked if e in own) or ranked
 
 
 async def earlier_acceptors(s: AsyncSession, room: str, task_id: str, epoch: int, *,

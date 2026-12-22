@@ -19,6 +19,7 @@ from vera_shared.llm.usage_receipts import save_receipt
 from vera_shared.office.dispatch import retry_repo
 from vera_shared.office.executors.broker_branch import look_up_branch
 from vera_shared.office.executors.broker_evidence import WorkspaceEvidenceSink, evidence_from
+from vera_shared.office.executors.broker_faults import temporary_return
 from vera_shared.office.executors.broker_guard import handover_problem
 from vera_shared.office.executors.broker_journal import journal
 from vera_shared.office.executors.broker_port import BrokerEvent, BrokerJobs, BrokerRefused
@@ -32,6 +33,7 @@ from vera_shared.office.executors.broker_progress import (
 )
 from vera_shared.office.executors.broker_release import release_target, request_release
 from vera_shared.office.executors.broker_run_state import (
+    CLOSE_HINT,
     ActiveRun,
     LeaseHolder,
     settled,
@@ -135,14 +137,9 @@ async def _hand_over(who: LeaseHolder, run: ActiveRun, published: dict) -> None:
 async def release_settled(who: LeaseHolder, run: ActiveRun, outcome: RunOutcome) -> None:
     """Освобождает карточку с итогом и только потом просит о выпуске: раньше её не взять."""
     status, note = settled(run, outcome)
-    temporary: tuple[str, ...] = ()
-    if status == "open" and outcome.kind == "quota":
-        temporary = ("quota",)  # прогон отменён с подтверждением: второго рядом не будет
-    elif status == "open" and outcome.kind == "cancelled" and (
-            run.adopted or run.cancelled or run.stop_asked):
-        temporary = ("busy",)  # отменил сам Офис: при остановке или потере аренды
+    temporary, why = await temporary_return(run, outcome) if status == "open" else (None, "")
     await journal(who, run, "settled")
-    await release_run(who, run, status, note, *temporary)
+    await release_run(who, run, status, note[:4000 - len(why)] + why, temporary)
     if run.release_to is not None and run.pr is not None and run.pr.url:
         await request_release(owner=run.release_to, sender=who.principal, room=run.room,
                               task_id=run.task_id, run_id=run.run_id, pr_url=run.pr.url,
@@ -156,7 +153,8 @@ async def _finish(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun,
             await broker.cancel(run.run_id)
         except Exception:
             await release_run(who, run, "blocked", with_publication(
-                run, outcome.kind, f"checkpoint: verify cancellation of broker run {run.run_id}"))
+                run, outcome.kind,
+                f"checkpoint: verify cancellation of broker run {run.run_id}{CLOSE_HINT}"))
             return
         run.cancelled = True
     await _confirm_branch(run)

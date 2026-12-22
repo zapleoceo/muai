@@ -33,7 +33,8 @@ async def journal(who: LeaseHolder, run: ActiveRun,
                   state: Literal["submitting", "refused", "started", "settled"]) -> None:
     """Под арендой: чужая аренда даёт StaleLease, и постановки не будет."""
     mark = {"state": state, "key": run.key, "run_id": run.run_id or None, "repo": run.repo,
-            "card_sha": card_sha(run.card), "retaken": run.retaken}
+            "card_sha": card_sha(run.card), "retaken": run.retaken,
+            "principal": run.submitter or who.principal}
     if state == "submitting":
         mark["card"] = run.card
     async with get_session() as s:

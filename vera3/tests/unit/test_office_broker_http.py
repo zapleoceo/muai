@@ -72,13 +72,13 @@ async def test_refusal_is_a_code_without_the_key_or_response_text(sqlite_db) -> 
         "not_allowed", "no_repo", "quota", "disabled", "unavailable"]
 
 
-async def test_capacity_503_is_disabled_and_declines_as_other_not_busy() -> None:
+async def test_capacity_503_is_disabled_and_not_busy() -> None:
     from vera_shared.office.executors.broker_decline import refusal_decline
 
     c = _client(lambda req: httpx.Response(503, text="profile disabled"))
     with pytest.raises(BrokerRefused) as caught:
         await c.capacity("agent:claude")
-    assert caught.value.code == "disabled" and refusal_decline(caught.value.code) == "other"
+    assert caught.value.code == "disabled" and refusal_decline(caught.value.code) == "disabled"
 
 
 async def test_workspace_check_sends_the_nonce_and_a_bad_body_is_a_refusal() -> None:

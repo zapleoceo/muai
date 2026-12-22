@@ -71,6 +71,16 @@ def _lease_refusal(row: RoomTaskRow, now: datetime, *, agent: str, via: Via,
     return None
 
 
+async def broker_run_refusal(s: AsyncSession, row: RoomTaskRow) -> GateRefusal | None:
+    """Незакрытый прогон брокера: карточку не берут и не передают в обход него."""
+    if (mark := await open_mark(s, row.room, row.task_id)) is None:
+        return None
+    return GateRefusal("broker_run_open", f"task {row.task_id!r} has an unfinished "
+                       f"{run_name(mark)}; a broker executor finishes it if those are switched on "
+                       "and the card is open, otherwise the owner checks it at the broker and "
+                       "closes it on the card page")
+
+
 async def check_new_lease(s: AsyncSession, row: RoomTaskRow, now: datetime, *, agent: str,
                           via: Via, sender: str | None = None,
                           mode: Mode | None = None,
@@ -106,11 +116,7 @@ async def check_new_lease(s: AsyncSession, row: RoomTaskRow, now: datetime, *, a
     if owner_wait(row):
         return GateRefusal("owner_wait", f"task {tid!r} waits for the owner's decision; "
                            "only the owner's wait/resolve lifts it")
-    if not broker_offer and (mark := await open_mark(s, row.room, tid)) is not None:
-        return GateRefusal("broker_run_open", f"task {tid!r} has an unfinished {run_name(mark)}; "
-                           "a broker executor finishes it once the card is open again, or the "
-                           "owner checks it at the broker and closes it on the card page")
-    return None
+    return None if broker_offer else await broker_run_refusal(s, row)
 
 
 async def answered_questions(s: AsyncSession, row: RoomTaskRow) -> list[dict[str, Any]]:

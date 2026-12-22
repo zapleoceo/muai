@@ -42,6 +42,17 @@ def run_name(mark: RoomTaskEventRow) -> str:
     return f"broker submission {run['key']} (run number unknown)"
 
 
+def submitter_of(mark: RoomTaskEventRow) -> str | None:
+    """Кто поставил прогон первым: брокер узнаёт ключ только вместе с его профилем."""
+    return (mark.data or {})["broker_run"].get("principal") or mark.agent
+
+
+def unfinished(mark: RoomTaskEventRow) -> bool:
+    """Номер прогона известен, а конца Офис не видел. Запись могла устареть."""
+    run = (mark.data or {})["broker_run"]
+    return bool(run.get("run_id")) and run["state"] == "started"
+
+
 def _last_open(ev: Any) -> Any:
     """SQL-условие: событие — последний след карточки, и постановка не закрыта."""
     newer, freed = aliased(RoomTaskEventRow), aliased(RoomTaskEventRow)
