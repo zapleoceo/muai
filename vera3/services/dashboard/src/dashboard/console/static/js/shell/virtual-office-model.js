@@ -2,7 +2,7 @@ import { inArea } from "../area.js";
 import { statusOf } from "../ui.js";
 import { buildNow, cardKey, utcMs } from "../views/agents-now-model.js";
 
-const held = i => i.holder && !["done","cancelled"].includes(i.state);
+const held = i => i.holder && (i.holder.agent !== "vera" || i.holder.session) && !["done","cancelled"].includes(i.state);
 const ROUTED = new Set(["handoff_offer","handoff_accept","offer_sent","offer_accepted"]);
 const ACTOR = new Map([
   ["dispatcher","dispatch"],["office-dispatcher","dispatch"],["pm","pm"],["finance","finance"],
@@ -88,19 +88,25 @@ export function permitsOfficeSource(key, area) {
 const DEPT_HOLDERS = new Set(["pm","finance","otk","dev","dispatch","vera"]);
 
 /** Only exact role principals and active leases. A name, model or project is not a department. */
+export function departmentOfLease(item, now) {
+  const role = zoneOf(item.holder);
+  return held(item) && DEPT_HOLDERS.has(role) && (utcMs(item.holder.lease_until) ?? 0) > now ? role : null;
+}
+
 export function departmentLoad(board, now) {
   if (!Array.isArray(board?.items)) return { groups:new Map(), unattributed:null };
   const groups = new Map();
   let unattributed = 0;
-  for (const item of board.items) {
+  for (const item of new Map(board.items.map(i=>[cardKey(i.room,i.task_id),i])).values()) {
     if (["done","cancelled"].includes(item.state)) continue;
-    const role = zoneOf(item.holder);
-    if (!DEPT_HOLDERS.has(role) || (utcMs(item.holder?.lease_until) ?? 0) <= now) {
+    const role = departmentOfLease(item,now);
+    if (!role) {
       unattributed++;
       continue;
     }
-    const count = groups.get(role) ?? {held:0, work:0, problems:0};
+    const count = groups.get(role) ?? {held:0, work:0, problems:0, cards:[]};
     count.held++;
+    count.cards.push({room:item.room, id:item.task_id, state:statusOf(item).group, until:utcMs(item.holder.lease_until)});
     if (item.state === "in_progress" && statusOf(item).group === "work") count.work++;
     else if (statusOf(item).group === "stuck") count.problems++;
     groups.set(role, count);

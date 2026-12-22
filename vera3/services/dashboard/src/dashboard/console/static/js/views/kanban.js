@@ -135,11 +135,20 @@ export function kanbanBoard({ firstColumn = null, open, loadCompleted }) {
     return held;
   }
 
-  function setSla(data) {
+  function clearScopeRows() {
+    for (const col of columns) col.querySelector(".kcards").replaceChildren();
+    counts(null);
+  }
+
+  function setSla(data, shown = true) {
+    if (!shown) {
+      sla.replaceChildren();
+      return;
+    }
     const next = slaChip(data, open);
     const current = sla.firstElementChild;
     if (!current || !current.isEqualNode(next)) sla.replaceChildren(next);
   }
 
-  return { root, update, setSla, aim: (col) => { firstColumn = col; reveal(); } };
+  return { root, update, clearScopeRows, setSla, aim: (col) => { firstColumn = col; reveal(); } };
 }
