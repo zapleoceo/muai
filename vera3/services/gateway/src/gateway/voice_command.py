@@ -12,10 +12,11 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Header
+from fastapi import APIRouter, Header, Request
 from pydantic import BaseModel, Field, field_validator, model_validator
+from vera_shared.listener_device import command_device
 from vera_shared.voice_command_audio import AUDIO_MAX_BYTES
 from vera_shared.voice_commands import create_command
 
@@ -94,8 +95,12 @@ class VoiceCommandResult(BaseModel):
 async def accept_voice_command(
     body: VoiceCommand,
     x_internal_secret: str | None = Header(default=None),
+    x_listener_device: Annotated[str | None, Header()] = None,
+    request: Request = None,  # type: ignore[assignment]  # FastAPI подставляет всегда
 ) -> VoiceCommandResult:
     check_internal_secret(x_internal_secret)
+    device = await command_device(
+        x_listener_device, await request.body() if request is not None else b"")
     spoken = body.spoken_at.astimezone(UTC).replace(tzinfo=None)
     event_id, deduped = await create_command(
         body.command_id, body.instruction.strip(), spoken,
@@ -103,12 +108,13 @@ async def accept_voice_command(
         confidence=body.confidence, doubts=body.doubts, guard=body.guard,
         guard_version=body.guard_version,
         source={"session_id": body.session_id, "start": body.start, "end": body.end},
+        device=device,
         fragment=[line.model_dump() for line in body.fragment],
         audio=None if body.audio is None else {
             **body.audio.model_dump(), "sha256": body.audio.sha256.lower()})
     # Текст поручения — только DEBUG: это содержимое сообщения владельца.
-    log.info("voice-command: %s (%s, уверенность %s) -> event=%s%s (%d симв.)",
-             body.command_id, body.kind, body.confidence, event_id,
+    log.info("voice-command: %s (%s, уверенность %s, устройство %s) -> event=%s%s (%d симв.)",
+             body.command_id, body.kind, body.confidence, device["state"], event_id,
              ", повтор" if deduped else "", len(body.instruction))
     log.debug("voice-command %s: %s", body.command_id, body.instruction)
     return VoiceCommandResult(ok=True, event_id=event_id, deduped=deduped)

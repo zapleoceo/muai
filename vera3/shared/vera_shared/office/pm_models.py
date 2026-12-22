@@ -13,6 +13,8 @@ from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import device_route, pm_access, pm_presence
 from vera_shared.office.intake_common import office_room
+from vera_shared.office.self_pickup import is_self_pickup
+from vera_shared.room.personal import is_personal, private_recipient
 from vera_shared.room.task_fields import ASSIGNED
 
 CLASSES = {
@@ -102,25 +104,10 @@ async def owner_assigned(db, task) -> bool:
     return initial == task.responsible
 
 
-def waiting(project: str | None = None) -> str:
-    if private_project(project):
+def waiting(private: bool = False) -> str:
+    if private:
         return "Личные и семейные карточки берут только Дуэт и DOT. Нужна их свободная сессия, которая слушает Room."
     return "Нужен свободный зарегистрированный исполнитель. Подбор повторится автоматически."
-
-
-# The names under "Личные дела" and "Семья" in the project catalog of the console. A test keeps them equal.
-# They have no canonical key. The pool takes unknown projects, so they must be known here.
-_PRIVATE = frozenset({"personal", "личные дела", "личное", "личные проекты", "личные интеграции", "устройства",
-                      "personal-travel", "dot-pc", "family", "семья"})
-
-
-def private_project(project: str | None) -> bool:
-    return (project or "").strip().casefold() in _PRIVATE
-
-
-def private_recipient(principal: str, session: str | None) -> bool:
-    """The owner's division of work: Duet and DOT handle personal notices. A grant neither adds nor blocks."""
-    return principal == "claude-duet" or session == "DOT" and principal in {"codex", "dot"}
 
 
 async def eligible(db, task, now, ranked):
@@ -130,7 +117,7 @@ async def eligible(db, task, now, ranked):
         return ()
     ranked = await common_pool.screen(db, task, ranked, now)
     policy = await policy_for(db, task)
-    private = private_project(task.project)
+    private = is_personal(task)
     if not policy and not private:
         return ranked
     known = await profiles(db, now)
@@ -158,14 +145,22 @@ async def refusal(db, task, now, agent, session, identity, *, chosen: bool = Fal
         return "common_pool_closed: " + common_pool.DEVICE
     if task.room == office_room() and await pm_access.server_barred(db, task.project, agent, ident, now):
         return "project_access_required: серверный исполнитель работает только в проектах, которые ему настроены."
-    if private_project(task.project) and task.room == office_room() and task.auto_pickup:
+    if is_personal(task) and task.room == office_room():
         # The account is shared, so the session name comes from the verified instance, not from the request.
         inst = await db.get(Instance, ident) if ident else None
         label = ((inst.client_info or {}).get("session") if inst and inst.principal == agent
                  and inst.epoch == identity.epoch and session in (None, "DOT") else None)
         if not private_recipient(agent, label):
             return "Личный контур: такие карточки берут только Дуэт и DOT."
-    if machine := await device_route.requested_machine(db, task):
+    machine = await device_route.requested_machine(db, task)
+    if machine and is_self_pickup(task.project):
+        # Nobody hands the card out, so there is no binding. The registered computer decides.
+        inst = await db.get(Instance, ident) if ident else None
+        own = (inst.client_info or {}).get("session") if inst else None
+        if not own or not await device_route.machine_access(
+                db, task, machine, ident, identity.epoch, own, now):
+            return "Нужна сессия на названном устройстве с подтверждённым доступом к проекту."
+    elif machine:
         binding = await device_route.current_binding(db, task)
         if (not identity or not binding or binding["device_route"] != machine
                 or binding.get("instance") != identity.instance_id

@@ -6,6 +6,7 @@ import { invalidate, taskData } from "../store.js";
 import { actorName, agentName, checkpointText, firstSentence, plain, statusPill } from "../ui.js";
 import { liveView, reasonForm } from "../view.js";
 import { estimateFacts, estimateHistory } from "./task-estimate.js";
+import { personalMark } from "./personal-mark.js";
 import { taskSource } from "./task-source.js";
 
 const ACTIONS = {
@@ -240,6 +241,11 @@ export function taskView(root, { params }) {
       estimateHistory(card),
       handoff(card, reload),
       actions(card, reload),
+      personalMark(card.personal, async (personal) => {
+        await api.personalTask(item.room, item.task_id, personal);
+        invalidate();
+        await reload();
+      }),
       noteForm(item, reload),
       h("section", {}, h("h2", {}, "Ход работы"), story(card.events)),
       service(card))];

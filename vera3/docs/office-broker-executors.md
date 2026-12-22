@@ -465,6 +465,9 @@ bad_request/git_failed/timeout, и `retry_after_s` из `Retry-After`). `workspa
 Записи workspace и допуски проверка не создаёт. Исход меняется — в журнале строка
 `workspace check of <проект>: <код>`.
 
+Проекты из `OFFICE_SELF_PICKUP` исполнитель берёт из очереди сам, канарейка для них не нужна:
+[office-self-pickup.md](./office-self-pickup.md).
+
 ### Что включает владелец
 
 1. На брокере: профиль `agent-executor` с репозиторием в `AGENT_EXECUTOR_REPOS`, deploy key,

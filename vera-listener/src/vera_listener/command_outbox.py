@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from vera_listener.command_audio_outbox import CLIP_KEEP_S, AudioUploads, Upload
+from vera_listener.device import command_proof
 from vera_listener.sender import post_json, put_bytes
 
 log = logging.getLogger("listener.command_outbox")
@@ -184,9 +185,11 @@ def _code(info: str) -> int | None:
     return None
 
 
-def gateway_post(gateway_url: str, secret: str) -> Post:
+def gateway_post(gateway_url: str, secret: str, root: Path) -> Post:
+    """Каждая попытка подписывается заново: сервер принимает только свежую подпись."""
     url = f"{gateway_url}/v1/voice/command"
-    return lambda command: post_json(url, secret, command)
+    return lambda command: post_json(url, secret, command,
+                                     proof=lambda body: command_proof(root, body))
 
 
 def gateway_upload(gateway_url: str, token: str) -> Upload:

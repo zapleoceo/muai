@@ -4,7 +4,7 @@ from __future__ import annotations
 from hashlib import sha256
 from typing import Any, Literal
 
-from sqlalchemy import String, and_, cast, exists, or_, select, tuple_
+from sqlalchemy import String, and_, cast, exists, func, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
@@ -13,12 +13,16 @@ from vera_shared.db.models_office import RoomTaskOriginRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskQuestionRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 from vera_shared.office import pm_models
+from vera_shared.office.self_pickup import in_self_pickup, is_self_pickup
 from vera_shared.room.claim_gate import answered_questions, check_new_lease
-from vera_shared.room.lease_instances import resolve_instance
+from vera_shared.room.lease_instances import LeaseIdentity, resolve_instance
 from vera_shared.room.owner_block import answer_requeued
+from vera_shared.room.personal import is_personal, private_recipient
+from vera_shared.room.privacy import visible
 from vera_shared.room.review_guard import review_condition, under_review
 from vera_shared.room.task_attention import tasks_with_attention
 from vera_shared.room.task_events import record_event
+from vera_shared.room.task_fields import ASSIGNED
 from vera_shared.room.task_lease import require_instance_if_canary
 from vera_shared.room.task_view import task_dict
 from vera_shared.room.tasks import _unconfirmed_voice, apply_claim
@@ -51,7 +55,7 @@ async def list_tasks(*, room: str, status: str | None, limit: int,
                      queue: Queue | None = None) -> list[dict[str, Any]]:
     """queue=open — все незавершённые; queue=unclaimed — незавершённые без живой аренды."""
     now = utc_naive_now()
-    q = select(RoomTaskRow).where(RoomTaskRow.room == room)
+    q = select(RoomTaskRow).where(RoomTaskRow.room == room, visible(RoomTaskRow.room, RoomTaskRow.task_id))
     if status is not None:
         q = q.where(RoomTaskRow.status == status)
     if queue is not None:
@@ -67,7 +71,8 @@ async def list_tasks(*, room: str, status: str | None, limit: int,
 async def held_by(*, room: str, agent: str, limit: int = 50) -> list[dict[str, Any]]:
     """Незавершённые задачи, где agent записан держателем (в т.ч. с истёкшей арендой)."""
     q = select(RoomTaskRow).where(RoomTaskRow.room == room, RoomTaskRow.lease_holder == agent,
-                                  RoomTaskRow.status.notin_(FINAL_STATUSES)).limit(limit)
+                                  RoomTaskRow.status.notin_(FINAL_STATUSES),
+                                  visible(RoomTaskRow.room, RoomTaskRow.task_id)).limit(limit)
     async with get_session() as s:
         rows = (await s.execute(q)).scalars().all()
         return await tasks_with_attention(s, list(rows), utc_naive_now())
@@ -84,12 +89,13 @@ async def _deps_done(s: AsyncSession, row: RoomTaskRow) -> bool:
 
 
 async def _still_eligible(s: AsyncSession, row: RoomTaskRow, now: Any, agent: str, *,
-                          broker_offer: bool = False) -> bool:
+                          broker_offer: bool = False, named: bool = False) -> bool:
+    """named: карточка назначена этой сессии, и ручная выдача её от неё не прячет."""
     if await attestation_for(s, row.room, row.task_id):
         return False
     if _unconfirmed_voice(row.refs):
         return False
-    if (row.status != "open" or not row.auto_pickup
+    if (row.status != "open" or not (row.auto_pickup or named)
             or (row.lease_holder and row.lease_until and row.lease_until > now)):
         return False
     if (row.pending_handoff_to or (row.waiting_until and row.waiting_until > now)
@@ -100,6 +106,40 @@ async def _still_eligible(s: AsyncSession, row: RoomTaskRow, now: Any, agent: st
     # ворота §3 под блокировкой: recovery_hold, паузы, вопрос, ответ без ack, ожидание владельца
     return await check_new_lease(s, row, now, agent=agent, via="next",
                                  broker_offer=broker_offer) is None
+
+
+async def _own_label(s: AsyncSession, identity: LeaseIdentity | None,
+                     session: str | None) -> str | None:
+    """Имя сессии: из проверенной регистрации, а без неё из запроса."""
+    registered = await s.get(RoomLeaseInstanceRow, identity.instance_id) if identity else None
+    if registered is None:
+        return session
+    return (registered.client_info or {}).get("session") or registered.label or session
+
+
+def _named_for(row: RoomTaskRow, label: str | None) -> bool:
+    """Самоподбор: карточка с ответственным без автоподбора видна ему в его же очереди."""
+    return bool(label and row.responsible == label and row.waiting_reason in (None, "", ASSIGNED)
+                and is_self_pickup(row.project))
+
+
+def _takeable(label: str | None) -> Any:
+    automatic = RoomTaskRow.auto_pickup.is_(True)
+    if not label:
+        return automatic
+    return or_(automatic, and_(
+        RoomTaskRow.responsible == label, in_self_pickup(RoomTaskRow.project),
+        func.coalesce(RoomTaskRow.waiting_reason, "").in_(("", ASSIGNED))))
+
+
+async def _addressed_elsewhere(s: AsyncSession, row: RoomTaskRow, now: Any,
+                               identity: LeaseIdentity | None, *, named: bool) -> bool:
+    if named:
+        return False
+    if await pm_models.owner_assigned(s, row):
+        return True
+    # при самоподборе адресный запрос никого не держит: карточку берёт первый подходящий
+    return not is_self_pickup(row.project) and await _delivery_reserved(s, row, now, identity)
 
 
 async def _delivery_reserved(s, row, now, identity) -> bool:
@@ -157,9 +197,14 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
                     probe_only: bool = False) -> dict[str, Any] | None:
     """Берёт одну подходящую задачу. Каждый кандидат блокируется FOR UPDATE SKIP LOCKED
     и перепроверяется под блокировкой: параллельный подбор не отдаст одну задачу двоим."""
+    async with get_session() as s:
+        first = await resolve_instance(s, agent, instance)
+        require_instance_if_canary(agent, first)
+        label = await _own_label(s, first, session)
+        sqlite = s.get_bind().dialect.name == "sqlite"
     q = (select(RoomTaskRow.task_id).where(
         RoomTaskRow.room == room, RoomTaskRow.status == "open",
-        RoomTaskRow.auto_pickup.is_(True), _no_live_lease(utc_naive_now()),
+        _takeable(label), _no_live_lease(utc_naive_now()),
         RoomTaskRow.recovery_hold.is_(False), ~_unresolved_question(), ~review_condition(),
         RoomTaskRow.pending_handoff_to.is_(None),
         or_(RoomTaskRow.waiting_until.is_(None), RoomTaskRow.waiting_until <= utc_naive_now()))
@@ -181,9 +226,6 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
         q = q.where(~cast(RoomTaskRow.refs, String).contains(skip_ref_prefix))
     if required_ref:
         q = q.where(cast(RoomTaskRow.refs, String).contains(required_ref))
-    async with get_session() as s:
-        require_instance_if_canary(agent, await resolve_instance(s, agent, instance))
-        sqlite = s.get_bind().dialect.name == "sqlite"
     async for task_id in _candidate_ids(q, sqlite=sqlite):
         async with get_session() as s:
             if visit:
@@ -197,7 +239,8 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
                                           RoomTaskRow.task_id == task_id)
                 .with_for_update(skip_locked=True))).scalar_one_or_none()
             now = utc_naive_now()  # после блокировки: ожидание могло занять время
-            if row is None or not await _still_eligible(s, row, now, agent):
+            named = row is not None and _named_for(row, label)
+            if row is None or not await _still_eligible(s, row, now, agent, named=named):
                 if visit:
                     visit.reasons.add("ограничения задачи или незавершённые зависимости")
                 continue
@@ -216,12 +259,13 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
                     r.get("ref") == required_ref
                     for r in row.refs or []):
                 continue
-            if (await pm_models.owner_assigned(s, row)
-                    or await _delivery_reserved(s, row, now, identity)):
+            if await _addressed_elsewhere(s, row, now, identity, named=named):
                 if visit:
                     visit.reasons.add("адресные назначения")
                 continue
-            if await pm_models.refusal(s, row, now, agent, session, identity):
+            if (named and is_personal(row)
+                    and not private_recipient(agent, label)
+                    or await pm_models.refusal(s, row, now, agent, session, identity)):
                 if visit:
                     visit.reasons.add("требования к сессии и доступу")
                 continue

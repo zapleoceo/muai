@@ -21,8 +21,12 @@ from vera_shared.llm.broker_client import (
 from vera_shared.llm.prompt_json import prompt_json
 from vera_shared.llm.templates_dashboard import TEMPLATES
 from vera_shared.office import common_pool, pm_models
+from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.intake_common import office_room
+from vera_shared.office.owner_task import by_owner
+from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.redact_view import redact_view
+from vera_shared.room.personal import private_project
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_open import open_in_session
 from vera_shared.timeutil import utc_naive_now
@@ -76,7 +80,8 @@ async def enqueue(*, task_id: str, project: str, title: str, goal: str, event_id
                     await st.put(KIND, other["id"], other)
                 return other["id"]
         await st.put(KIND, task_id, {"project": project, "title": title, "goal": goal, "event_id": event_id,
-                     "trusted": trusted, "priority": priority if priority is not None else 2,
+                     "trusted": trusted, "by_owner": trusted and by_owner(),
+                     "priority": priority if priority is not None else 2,
                      "at": st.clock(), "attempts": 0, "sources": [source], "state": "queued", "reason": "Готовится ТЗ PM"})
         await st.put("office_pm_goal", digest, {"task_id": task_id, "at": st.clock()})
         return task_id
@@ -253,15 +258,18 @@ async def _publish(row: dict) -> None:
         if not live:
             return
         project = live["project"]
-        pool = (None if common_pool.device_closed(project, live["title"], live["goal"])
-                else common_pool.evidence(project, key))
-        routes = await selection.pm_routes(db, utc_naive_now(), project, live["title"] + " " + live["goal"],
-                                           common_pool=bool(pool))
-        target = next((name for name in routes if name != selection.PM), None)
-        if not target:
-            raise _Waiting
-        live.update(executor_model=routes[target].model, executor_principal=routes[target].principal,
-                    access_required=live["trusted"])
+        target, route, pool = SERVER_DISPATCHER, None, None
+        if not is_self_pickup(project):
+            pool = (None if common_pool.device_closed(project, live["title"], live["goal"])
+                    else common_pool.evidence(project, key, private_project(project)))
+            routes = await selection.pm_routes(db, utc_naive_now(), project, live["title"] + " " + live["goal"],
+                                               common_pool=bool(pool))
+            target = next((name for name in routes if name != selection.PM), None)
+            if not target:
+                raise _Waiting
+            route = routes[target]
+        live.update(executor_model=route.model if route else None,
+                    executor_principal=route.principal if route else None, access_required=live["trusted"])
         _, created = await open_in_session(db, room=room, task_id=key, agent="office_dashboard",
             title=row["title"], project=row["project"], priority=row["priority"], auto_pickup=True,
             responsible=target, next_action=live["brief"], refs=refs)
@@ -272,10 +280,10 @@ async def _publish(row: dict) -> None:
             await record_event(db, room=room, task_id=key, kind="qa_required", agent="office_dashboard",
                                source_kind="service", data={"role": "developer", **{k: live[k] for k in (
                                    "complexity", "models", "qa_required", "decision_reason", "executor_model")}})
-        now = utc_naive_now()
-        task.next_checkpoint_at = now + delivery.ACK
-        await delivery.issue_initial_pm(db, task, routes[target].principal, now,
-                                        pool=pool if routes[target].pooled else None)
+        if route:
+            now = utc_naive_now()
+            task.next_checkpoint_at = now + delivery.ACK
+            await delivery.issue_initial_pm(db, task, route.principal, now, pool=pool if route.pooled else None)
         for source in live["sources"]:
             receipt = await st.find(repo.RECEIPT, source)
             if receipt and receipt.get("task_id") == key:
@@ -328,7 +336,7 @@ async def tick() -> bool:
         await _publish(row)
     except Exception as exc:  # noqa: BLE001 - keep a durable retry for broker, policy and delivery failures
         if isinstance(exc, _Waiting):
-            reason = pm_models.waiting(row["project"])
+            reason = pm_models.waiting(private_project(row["project"]))
             if common_pool.device_closed(row["project"], row["title"], row["goal"]):
                 reason += " " + _DEVICE
         else:

@@ -7,8 +7,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from brain_search import frequent_terms, retrieval
+from brain_search import frequent_terms, pipeline, retrieval, search_service
+from brain_search.budget import DEFAULT, LIVE
 from brain_search.frequent_terms import drop_frequent_terms, informative_terms
+from brain_search.models import SearchQuery
 from sqlalchemy.exc import OperationalError
 
 CORPUS = 570_000.0
@@ -33,10 +35,14 @@ class _Session:
         self.bind = SimpleNamespace(dialect=SimpleNamespace(name=dialect))
         self.fail = fail
         self.terms: list[str] = []
+        self.limits: list = []
 
     async def execute(self, stmt, params=None):
         if self.fail:
             raise OperationalError("EXPLAIN", {}, RuntimeError("down"))
+        if "set_config" in str(stmt):
+            self.limits.append((str(stmt), params))
+            return None
         if "reltuples" in str(stmt):
             return _Scalar(CORPUS)
         self.terms.append(params["term"])
@@ -106,10 +112,53 @@ async def test_failed_estimate_keeps_the_query(monkeypatch, caplog):
 
 
 @pytest.mark.asyncio
-async def test_fetch_candidates_searches_the_pruned_query(monkeypatch):
-    monkeypatch.setattr(retrieval, "drop_frequent_terms", AsyncMock(return_value="Wizardium:*"))
-    primary = AsyncMock(return_value=retrieval.Candidates([], "fts"))
-    monkeypatch.setattr(retrieval, "_primary_and_semantic", primary)
-    await retrieval.fetch_candidates(ts_query="такое:* | Wizardium:*", acc_words=[],
-                                     time_range=None, project=None, q_vec=None, limit=10)
-    assert primary.await_args.kwargs["ts_query"] == "Wizardium:*"
+@pytest.mark.parametrize("budget", [LIVE, DEFAULT])
+async def test_estimate_runs_under_the_search_budget(monkeypatch, budget):
+    s = _use(monkeypatch, _Session({"a:*": 1, "b:*": 2}))
+    await drop_frequent_terms("a:* | b:*", budget)
+    statement = [int(p["ms"]) for sql, p in s.limits if "statement_timeout" in sql]
+    assert len(statement) == 3 and 0 < max(statement) <= budget.side_step_ms   # статистика и каждое слово
+    assert sum("lock_timeout" in sql for sql, _ in s.limits) == 1
+
+
+QUESTION = "о чём договор аренды виллы"
+
+
+@pytest.fixture
+def pruned(monkeypatch):
+    """Запрос после отсева и что получила выборка — у обоих, кто зовёт `fetch_candidates`."""
+    drop = AsyncMock(return_value="виллы:*")
+    fetch = AsyncMock(side_effect=lambda **_: retrieval.Candidates([], "fts"))
+    for module in (pipeline, search_service):
+        monkeypatch.setattr(module, "drop_frequent_terms", drop)
+        monkeypatch.setattr(module, "fetch_candidates", fetch)
+        monkeypatch.setattr(module, "embed_query", AsyncMock(return_value=None))
+    return drop, fetch
+
+
+@pytest.mark.asyncio
+async def test_run_search_prunes_once_for_both_branches(monkeypatch, pruned):
+    drop, fetch = pruned
+    pool = AsyncMock(return_value=[])
+    monkeypatch.setattr(search_service, "person_pool", pool)
+    await search_service.run_search(SearchQuery(q=QUESTION, retrieve_only=True, budget="live"))
+    drop.assert_awaited_once()
+    assert drop.await_args.args[1] is LIVE
+    assert fetch.await_args.kwargs["ts_query"] == "виллы:*"
+    assert pool.await_args.kwargs["ts_query"] == "виллы:*"
+
+
+@pytest.mark.asyncio
+async def test_agent_search_keeps_the_pruning(pruned):
+    drop, fetch = pruned
+    await pipeline.search_ranked(QUESTION, limit=5)
+    drop.assert_awaited_once()
+    assert fetch.await_args.kwargs["ts_query"] == "виллы:*"
+
+
+@pytest.mark.asyncio
+async def test_exact_requests_need_no_estimate(pruned):
+    drop, _ = pruned
+    await search_service.run_search(SearchQuery(q="событие id 510826", retrieve_only=True))
+    await pipeline.search_ranked("событие id 510826", limit=5)
+    drop.assert_not_awaited()

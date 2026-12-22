@@ -135,6 +135,7 @@ async def test_reason_of_unknown_limits_is_kept_only_without_windows() -> None:
 def env(monkeypatch):
     monkeypatch.setenv("OFFICE_EXECUTOR_TIERS", "broker-claude:primary,broker-claude2:primary")
     monkeypatch.setenv("OFFICE_DISPATCH_CANARY", "Office")
+    monkeypatch.setenv("OFFICE_SELF_PICKUP", "")  # здесь проверяется раздача оферами
 
 
 def _executor(broker: FakeBroker, entry: str = f"broker-claude=claude:{MODEL}@owner"):

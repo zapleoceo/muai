@@ -12,10 +12,18 @@ from __future__ import annotations
 import os
 import re
 from datetime import timedelta
+from typing import Any
 
+from vera_shared.listener_device import TRUSTED, UNPAIRED
 from vera_shared.projects.rules import match_context
 
 CONFIRM_BELOW = 0.75
+#: Версия протокола guard, с которой `guard` — настоящий вердикт. Старые
+#: слушатели слали литерал "own" для любой команды, включая слепые.
+GUARD_VERSION = 2
+#: Сомнения в полноте текста, а не в том, чей голос. Остальные (`quoted`, `blind`,
+#: незнакомые) — о голосе: их не снимает и подтверждённое устройство.
+TEXT_DOUBTS = frozenset({"mid_sentence", "short", "unclosed"})
 #: Нет claim за столько — эскалация dot; за столько — ещё напоминание владельцу.
 ESCALATE_AFTER = timedelta(minutes=5)
 
@@ -78,6 +86,30 @@ def source_uncertain(confidence: float | None, doubts: list[str]) -> bool:
     неподтверждённым: новый слушатель может прислать признак раньше, чем
     сервер его узнает."""
     return confidence is None or confidence < CONFIRM_BELOW or bool(doubts)
+
+
+def source_trusted(confidence: float | None, source: dict[str, Any] | None) -> bool:
+    """Поручение владельца? Устройство доказывает подпись (`listener_device`), голос — guard.
+
+    С доказанным устройством сомнения в полноте текста авторства не касаются: текстом
+    занимается `voice_help.completeness`. Без доказательства — прежнее строгое правило.
+    """
+    src = source if isinstance(source, dict) else {}
+    if src.get("guard") != "own" or src.get("guard_version") != GUARD_VERSION:
+        return False
+    doubts = list(src.get("doubts") or [])
+    device = (src.get("device") or {}).get("state", UNPAIRED)
+    if device == TRUSTED:
+        doubts = [d for d in doubts if d not in TEXT_DOUBTS]
+    elif device != UNPAIRED:
+        return False
+    return not source_uncertain(confidence, doubts)
+
+
+def text_incomplete(source: dict[str, Any] | None) -> bool:
+    """Слушатель сомневается только в полноте текста — его и надо разобрать до карточки."""
+    doubts = set((source or {}).get("doubts") or [])
+    return bool(doubts) and doubts <= TEXT_DOUBTS
 
 
 def help_task_id(command_id: str) -> str:

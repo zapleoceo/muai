@@ -55,7 +55,8 @@ async def db(monkeypatch):
                 (now() at time zone 'UTC'), room text default 'main', task_id text,
                 kind text default 'done', data jsonb default '{}');
             CREATE TABLE room_tasks(room text default 'main', task_id text, title text default 'QA',
-                status text default 'done', refs jsonb default '[]');
+                status text default 'done', refs jsonb default '[]',
+                project text, personal boolean);
             CREATE TABLE voice_command_queue(task_id text);
             CREATE TABLE inbox_items(id bigserial, source_kind text, source_ref text, task_id text);
             CREATE TABLE office_mail_items(task_ids jsonb, event_id bigint);

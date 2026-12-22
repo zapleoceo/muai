@@ -19,10 +19,10 @@ from dashboard.console.financier import (
     suggestions,
 )
 from dashboard.console.studio_team import repo
-from financier_support import NOW, Rule, create_tables, fake_f5, install, sql
+from financier_support import NOW, create_tables, ddl, install, sql
 from test_financier_events import _body, _seed
 from test_financier_passes import CTX, _sim
-from vera_shared.finance import explain_repo
+from vera_shared.finance import explain_repo, explain_rules
 from vera_shared.llm import broker_client
 from vera_shared.llm.broker_errors import BrokerJobPending
 
@@ -30,14 +30,14 @@ pytestmark = pytest.mark.asyncio
 DONE = '{"done":{"summary":"reviewed"}}'
 COLUMNS = ("ALTER TABLE fin_transactions ADD COLUMN updated_at TIMESTAMP",
            "ALTER TABLE event_money ADD COLUMN created_at TIMESTAMP",
-           "ALTER TABLE fin_explanations ADD COLUMN explained_at TIMESTAMP",
-           "ALTER TABLE fin_explain_rules ADD COLUMN archived BOOLEAN DEFAULT 0",
-           "ALTER TABLE fin_explain_rules ADD COLUMN created_at TIMESTAMP",
-           "ALTER TABLE fin_explain_rules ADD COLUMN pattern TEXT",
            "ALTER TABLE fin_transactions ADD COLUMN status TEXT",
            "ALTER TABLE fin_transactions ADD COLUMN explained_by TEXT",
            "ALTER TABLE fin_transactions ADD COLUMN explanation TEXT",
            "ALTER TABLE fin_transactions ADD COLUMN explained_at TIMESTAMP")
+F5 = ("CREATE TABLE fin_explain_rules (id INTEGER PRIMARY KEY, pattern TEXT, explanation TEXT DEFAULT 'Подписка',"
+      " direction TEXT, currency TEXT, archived BOOLEAN DEFAULT 0, created_at TIMESTAMP)",
+      "CREATE TABLE fin_explanations (tx_id INTEGER PRIMARY KEY, status TEXT DEFAULT 'explained', explanation TEXT,"
+      " explained_by TEXT, rule TEXT, confidence REAL, linked_tx_id INTEGER, explained_at TIMESTAMP)")
 
 
 class Clock:
@@ -60,7 +60,11 @@ def clock(monkeypatch):
 
 @pytest_asyncio.fixture
 async def queue(sqlite_db, monkeypatch, clock):
-    await _sim(sqlite_db, monkeypatch)
+    f7 = await _sim(sqlite_db, monkeypatch)
+    await ddl(sqlite_db, F5)
+    # Правила и ответы — настоящий код F5: очередь считает объяснённое им же.
+    install(monkeypatch, f7, {"vera_shared.finance.explain_rules": explain_rules,
+                              "vera_shared.finance.explain_repo": explain_repo})
     for statement in COLUMNS:
         await sql(sqlite_db, statement)
     await sql(sqlite_db, "DELETE FROM fin_transactions")
@@ -264,14 +268,7 @@ async def _answer(db, ident, text, at):
                   " explained_at=:at, updated_at=:at WHERE id=:i", {"e": text, "at": at, "i": ident})
 
 
-@pytest.fixture
-def owner_answers(monkeypatch, queue):
-    fakes = fake_f5()
-    fakes["vera_shared.finance.explain_repo"].owner_answer = explain_repo.owner_answer
-    install(monkeypatch, None, fakes)
-
-
-async def test_owner_answer_reaches_the_rest_of_the_group(queue, clock, owner_answers):
+async def test_owner_answer_reaches_the_rest_of_the_group(queue, clock):
     for ident in range(1, 4):
         await _add(queue, ident)
     await _add(queue, 9, name="Other")
@@ -280,9 +277,9 @@ async def test_owner_answer_reaches_the_rest_of_the_group(queue, clock, owner_an
     asked = len(calls)
 
     async def shared():
-        return [r["payload"] for r in await suggestions.open_list() if r["payload"].get("source") == "owner_answer"]
+        return [r["payload"] for r in await suggestions.open_list()]
 
-    assert await shared() == []
+    assert [p["question"] for p in await shared()] == ["Что за магазин?"]
     clock.now = NOW + timedelta(hours=1)
     await _answer(queue, 1, "Продукты", clock.now)
     clock.now = NOW + timedelta(hours=2)
@@ -299,8 +296,8 @@ async def test_owner_answer_reaches_the_rest_of_the_group(queue, clock, owner_an
     await backlog.backlog_pass(CTX, ask)
     offer, = await shared()  # новый ответ заменяет прежнее предложение
     assert (offer["explanation"], offer["similar"]["tx_ids"]) == ("Подарки", [3, 4])
-    ident = next(r["id"] for r in await suggestions.open_list() if r["payload"].get("source") == "owner_answer")
-    assert await suggestions.reject(ident)
+    row, = await suggestions.open_list()
+    assert await suggestions.reject(row["id"])
     await backlog.backlog_pass(CTX, ask)
     assert await shared() == []  # отклонённое не возвращается
     await _answer(queue, 3, "Дом", NOW + timedelta(hours=4))
@@ -309,6 +306,68 @@ async def test_owner_answer_reaches_the_rest_of_the_group(queue, clock, owner_an
     await _answer(queue, 4, "Дом", NOW + timedelta(hours=5))
     await backlog.backlog_pass(CTX, ask)
     assert await shared() == []  # объяснять больше нечего
+
+
+async def test_rejected_spread_returns_the_group_to_one_review(queue, clock):
+    for ident in range(1, 4):
+        await _add(queue, ident)
+    question = json.dumps({"tool": "owner.ask", "args": {"question": "Что за магазин?"}})
+    ask, calls = _model(DONE, question, DONE)
+    await backlog.backlog_pass(CTX, ask)
+    await _answer(queue, 1, "Продукты", NOW + timedelta(hours=1))
+    clock.now = NOW + timedelta(hours=2)
+    await backlog.backlog_pass(CTX, ask)
+    offer, = await suggestions.open_list()
+    clock.now = NOW + timedelta(hours=3)
+    assert await suggestions.reject(offer["id"])
+    clock.now = NOW + timedelta(hours=4)
+    await _add(queue, 4)
+    assert (await backlog.dry_run(CTX, clock.now))["outcome"] == {"group": 3}
+    assert len(await sql(queue, "SELECT 1 FROM financier_seen WHERE subject LIKE 'tx:%'")) == 3  # отчёт ничего не сбросил
+    state = await backlog.backlog_pass(CTX, ask)
+    assert state["result"] == {"known_group": 2, "reviewed": 1} and len(calls) == 3
+    asked, = await suggestions.open_list()
+    assert asked["kind"] == "question" and asked["payload"]["similar"]["tx_ids"] == [1, 2, 3, 4]
+    assert (await backlog.backlog_pass(CTX, ask))["result"] == {}  # один пересмотр, не по кругу
+    assert await suggestions.open_list() == [asked]
+
+
+async def test_answer_withdraws_only_open_proposals_of_its_group(queue, clock):
+    await _add(queue, 1)
+    await _add(queue, 2)
+    await _add(queue, 3)
+    await _add(queue, 4, name="Other")
+    similar = {"similar": {"tx_ids": [1, 2, 3]}}
+    for ident in (1, 2):
+        await suggestions.suggest("explanation", str(ident), {"explanation": "Прежнее", **similar}, tx_id=ident)
+    await suggestions.ask_owner(3, {"question": "Что это?", **similar})
+    await suggestions.ask_owner(1, {"question": "Только об одной операции?"})
+    await suggestions.ask_owner(4, {"question": "Что это?", "similar": {"tx_ids": [4]}})
+    await sql(queue, "UPDATE financier_suggestions SET status='rejected' WHERE kind='explanation' AND tx_id=1")
+    await suggestions.suggest("explanation", "3", {"explanation": "Принятое", **similar}, tx_id=3)
+    await sql(queue, "UPDATE financier_suggestions SET status='accepted' WHERE kind='explanation' AND tx_id=3")
+    await _answer(queue, 1, "Продукты", NOW)
+    await backlog.backlog_pass(CTX)
+    left = await sql(queue, "SELECT kind, tx_id, status FROM financier_suggestions ORDER BY status, kind, tx_id")
+    assert left == [("explanation", 3, "accepted"), ("explanation", None, "open"), ("question", 1, "open"),
+                    ("question", 4, "open"), ("explanation", 1, "rejected")]
+
+
+async def test_rule_direction_currency_and_old_marks_match_the_rule_code(queue, clock):
+    await _add(queue, 1, name="Alpha")
+    await _add(queue, 2, name="Alpha", amount="7")
+    await sql(queue, "INSERT INTO financier_seen (subject, fingerprint, attempts, outcome, updated_at) VALUES"
+                     " ('tx:1', 'old', 0, 'done', :at), ('tx:2', 'old', 0, 'done', :at)", {"at": NOW})
+    await sql(queue, "INSERT INTO fin_explain_rules (id, pattern, direction, currency, created_at) VALUES"
+                     " (1, 'ALPHA', 'out', 'USD', '2026-12-01'), (2, 'alpha', NULL, 'EUR', '2027-01-01')")
+
+    async def progress():
+        found = await backlog_queue.progress(CTX.refs, "aaaaaaaa", NOW)
+        return found["done"], found["unknown"], found["reasons"]
+
+    assert await progress() == (1, 1, {})  # отпечаток без отметки, направление и валюта учтены
+    await sql(queue, "UPDATE fin_explain_rules SET currency = NULL WHERE id = 2")
+    assert await progress() == (0, 0, {"owner_rule": 2})
 
 
 async def test_model_failure_keeps_jobs_already_sent(queue, monkeypatch, clock):
@@ -331,10 +390,9 @@ async def test_model_failure_keeps_jobs_already_sent(queue, monkeypatch, clock):
     assert submit.await_count == 3
 
 
-async def test_live_rule_counts_as_explained_until_it_is_removed(queue, monkeypatch):
+async def test_live_rule_counts_as_explained_until_it_is_removed(queue):
     await _add(queue, 1, name="Alpha")
     await _add(queue, 2, name=None)
-    install(monkeypatch, None, fake_f5([Rule(1, "alpha", "Подписка")]))
     await sql(queue, "INSERT INTO fin_explain_rules (id, pattern, created_at) VALUES (1, 'alpha', '2026-12-01')")
     ask, _ = _model(DONE)
     state = await backlog.backlog_pass(CTX, ask)
@@ -378,7 +436,7 @@ async def test_tired_event_returns_only_with_the_switch_and_on_free_keys(sqlite_
         "total": 1, "done": 1, "waiting_owner": 0, "left": 0, "retried": 1, "failed": 0}
 
 
-async def test_dry_run_waits_for_sources_and_sees_answers(queue, monkeypatch, owner_answers):
+async def test_dry_run_waits_for_sources_and_sees_answers(queue, monkeypatch):
     await _add(queue, 1)
     await _add(queue, 2)
     await _add(queue, 3, name=None)

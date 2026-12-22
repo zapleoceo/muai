@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import brain_search.agent as agent
 import pytest
@@ -369,15 +369,10 @@ async def test_agent_search_goes_through_shared_pipeline():
 
 
 class _MemSession:
-    def __init__(self):
-        self.added = []
-
-    def add(self, row):
-        row.id = 99
-        self.added.append(row)
-
-    async def flush(self):
-        return None
+    async def execute(self, _stmt):
+        result = MagicMock()
+        result.all.return_value = []     # точного повтора нет
+        return result
 
     async def __aenter__(self):
         return self
@@ -388,20 +383,23 @@ class _MemSession:
 
 @pytest.mark.asyncio
 async def test_agent_memory_carries_provenance():
-    from vera_shared.memory import agent_memory
-    s = _MemSession()
-    with patch.object(agent_memory, "get_session", lambda: s):
+    from vera_shared.memory import agent_memory, remember, store
+    insert = AsyncMock(return_value=99)
+    with (patch.object(remember, "get_session", _MemSession),
+          patch.object(remember, "lock_facts", AsyncMock()),
+          patch.object(store, "insert_fact_row", insert)):
         obs = await agent_tools.execute_tool(
             MEMORY, {"fact": "X", "tags": ["a"], "confidence": 0.5})
     assert obs["saved"] and obs["event_id"] == 99 and obs["pending_owner_review"]
-    meta = s.added[0].metadata_
+    values = insert.await_args.args[1]
+    meta = values["metadata_"]
     assert meta["written_by"] == agent_memory.AGENT_WRITER == "search_agent"
     assert meta["verified"] is False
     # скрыто до подтверждения владельцем: поиск и триаж hidden не берут
-    assert s.added[0].triage_status == "hidden"
-    assert s.added[0].triage_metadata == {"hidden_prev_status": "pending"}
-    assert s.added[0].source == "vera_memory"
-    assert source_weight(s.added[0].source) <= 1.0
+    assert values["triage_status"] == "hidden"
+    assert values["triage_metadata"] == {"hidden_prev_status": "pending"}
+    assert values["source"] == "vera_memory"
+    assert source_weight(values["source"]) <= 1.0
 
 
 @pytest.mark.asyncio

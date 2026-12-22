@@ -412,10 +412,12 @@ async def test_whatsapp_second_account_qr_revoke_and_history(served, chromium, s
     await section.get_by_role("button", name="Показать QR-код").click()
     await section.locator("canvas").wait_for()
     assert await section.locator("canvas").evaluate("el => el.toDataURL()") != shown
-    async with page.expect_response(re.compile("whatsapp/cancel")):
+    # Closing the form refreshes the statuses and rebuilds the rows. Wait for that before touching them.
+    async with page.expect_response(re.compile(r"api/connectors$")):
         await section.get_by_role("button", name="Отменить", exact=True).click()
-    # Revoking only the selected account (after the status refresh that follows closing the form).
-    await page.wait_for_load_state("networkidle")
+    busy = "[data-view='connectors']"
+    await page.locator(f"{busy}[aria-busy], {busy} [aria-busy]").wait_for(state="detached")
+    # Revoking only the selected account.
     row = panel.locator("details", has_text="Рабочий")
     await row.locator("summary").click()
     await row.get_by_role("button", name="Отключить", exact=True).click()
@@ -782,7 +784,7 @@ async def test_board_live_titles_age_and_reorder_keep_the_right_action(served, c
 
 
 @pytest.mark.parametrize("width", [375, 1280])
-async def test_summary_area_switch_does_not_hide_board_cards(served, chromium, width):
+async def test_summary_area_switch_keeps_legacy_history_all_only(served, chromium, width):
     await tasks.claim(room="main", task_id="T-work", agent="codex", lease_seconds=60,
                       title="Рабочая задача", paths=["D:/Projects/SintOS/api"])
     await tasks.release(room="main", task_id="T-work", agent="codex", fencing_token=1,
@@ -806,22 +808,29 @@ async def test_summary_area_switch_does_not_hide_board_cards(served, chromium, w
     await check_feeds()
     # вопрос T-held — личная задача: в «Работе» его нет, цифры — только рабочих задач
     await switch.get_by_role("button", name="Работа").click()
-    await summary.locator(".desk-actions").wait_for(state="detached")
+    await page.locator("#vo-unified-dashboard").wait_for(state="detached")
+    assert not await summary.locator(".desk-actions").count()
+    assert not await page.locator("#launcher .inbox-feed, #launcher .now").count()
+    office = page.locator("#launcher .vo-office")
+    area = office.get_by_label("Область карты")
+    assert await area.input_value() == "work"
+    await office.locator("[data-vo-open=owner]").click()
+    board = view(page, "tasks").locator(".board")
+    await board.locator("[data-task='T-work']").wait_for()
+    assert not await board.locator("[data-task='T-held']").count()
+    await page.get_by_role("button", name="Рабочий стол", exact=True).click()
+    await page.reload()
+    await office.wait_for()
+    await page.wait_for_function(
+        "document.querySelector('.vo-office').dataset.voScope === 'work'"
+    )
+    assert await area.input_value() == "work"
+    assert not await page.locator("#vo-unified-dashboard").count()
+    await area.select_option("all")
+    await summary.get_by_role("heading", name="Тебя ждёт 1 вопрос").wait_for()
     await check_feeds()
     await summary.locator(".inbox-feed").scroll_into_view_if_needed()
     await shot(page, f"feeds-{width}")
-    assert not await summary.locator("details[data-key=history]").count()
-    assert await switch.get_by_role("button", name="Работа").get_attribute("aria-pressed") == "true"
-    await go(page, "office", "tasks")
-    board = view(page, "tasks").locator(".board")
-    await board.locator("[data-task='T-work']").wait_for()
-    await board.locator("[data-task='T-held']").wait_for()
-    await page.reload()
-    await go(page, "office", "summary")
-    await summary.locator(".desk-kanban").wait_for()
-    assert not await summary.locator(".desk-actions").count()
-    await switch.get_by_role("button", name="Все").click()
-    await summary.get_by_role("heading", name="Тебя ждёт 1 вопрос").wait_for()
     assert await summary.get_by_text("Задачи за 24 часа").count() == 0
     assert problems == []
 
@@ -1236,7 +1245,7 @@ async def test_phone_lands_on_real_cards_and_labels_blockers(served, chromium):
         area = {"count": 0, "items": [], "groups": [
             {"key": "stuck", "label": "застряли", "count": 0},
             {"key": "blocked", "label": "заблокированы", "count": 9}]}
-        await route.fulfill(json={"after_s": 3600, "areas": {k: area for k in ("all", "work", "personal")}})
+        await route.fulfill(json={"after_s": 3600, "areas": dict.fromkeys(("all", "work", "personal"), area)})
 
     await context.route("**/api/queue/board", queue)
     await context.route("**/api/stuck", stuck)

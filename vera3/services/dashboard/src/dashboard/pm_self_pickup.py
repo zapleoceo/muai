@@ -1,0 +1,49 @@
+"""Silent recovery for projects whose executors take cards themselves. No messages, no follow-ups."""
+from __future__ import annotations
+
+import logging
+from datetime import datetime
+
+from sqlalchemy import or_, select
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.office.intake_common import office_room
+from vera_shared.office.self_pickup import in_self_pickup, is_self_pickup
+from vera_shared.room.answer_requeue import requeue_answered
+from vera_shared.room.attention import ANSWERED
+from vera_shared.room.task_attention import attention_map
+
+from dashboard.pm_recovery import recover
+
+log = logging.getLogger(__name__)
+
+
+async def _free(room: str, key: str, now: datetime) -> bool:
+    async with get_session() as db:
+        row = await db.get(Task, (room, key), with_for_update={"skip_locked": True})
+        if not row or not is_self_pickup(row.project) or row.status in ("done", "cancelled"):
+            return False
+        label = (await attention_map(db, [row], now))[room, key]
+        if label.state == ANSWERED:
+            return await requeue_answered(db, row)
+        return bool(await recover(db, row, label, now))
+
+
+async def free_ready_cards(now: datetime) -> list[str]:
+    """A finished dependency or an expired wait returns the card to the queue."""
+    room = office_room()
+    async with get_session() as db:
+        keys = list(await db.scalars(select(Task.task_id).where(
+            Task.room == room, in_self_pickup(Task.project),
+            or_(Task.lease_until.is_(None), Task.lease_until <= now),
+            or_(Task.status == "blocked",
+                Task.status.in_(("open", "in_progress")) & (Task.waiting_until <= now)),
+        ).order_by(Task.task_id)))
+    freed = []
+    for key in keys:
+        try:
+            if await _free(room, key, now):
+                freed.append(key)
+        except Exception as exc:
+            log.warning("Self-pickup recovery deferred: %s", type(exc).__name__)
+    return freed

@@ -15,6 +15,7 @@ from vera_shared.llm.broker_client import last_embed_model
 from vera_shared.llm.client import LLMCallFailed, embed
 
 from brain_search.context.cache import VECTOR_TTL_S, TtlCache, context_cache_on
+from brain_search.frequent_terms import drop_frequent_terms
 from brain_search.fts import build_ts_query
 from brain_search.identifier_rows import has_exact_rows
 from brain_search.identifiers import exact_identifiers, is_identifier_only
@@ -94,6 +95,8 @@ async def search_ranked(
     phrase = focus if focus != question else None
     q_vec = await embed_query(question) if question.strip() and not (exact_ids or phrase) else None
     ts, acc_words = query_terms(question, project)
+    if not (exact_ids or phrase):
+        ts = await drop_frequent_terms(ts)
     found = await fetch_candidates(
         ts_query=ts, acc_words=acc_words,
         time_range=None if exact_ids else time_range,

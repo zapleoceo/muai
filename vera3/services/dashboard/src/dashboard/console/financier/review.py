@@ -174,7 +174,7 @@ async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | None = None,
         return out
     out["suggested"] = await _suggest(tx, found.item, found.events if found.vera.get("window") == "operation" else [],
                                       out["explained"])
-    mark = suggestions.EXPLAINED if out["explained"] else "d"
+    mark = "d"
     if not out["explained"] and ask is not None:
         resumed = isinstance(ask, resume.Broker) and bool(ask.steps)
         decision, similar = await gate.decide(tx, ctx.refs, found, resumed=resumed) if gate else (MODEL, None)

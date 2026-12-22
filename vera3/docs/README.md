@@ -27,6 +27,7 @@ in the commit message (for cosmetic refactors only).
 | [mcp-hub.md](./mcp-hub.md) | MCP-хаб: один вход `/hub/mcp` для агентов, апстримы по проектам, токен и права на агента, зашифрованные секреты, журнал вызовов, админка `/hub` |
 | [mcp-inventory-2026-11-27.md](./mcp-inventory-2026-11-27.md) | Инвентаризация MCP-соединений владельца на 27.11.2026 (исходные данные хаба) |
 | [office-lease-identity.md](./office-lease-identity.md) | Аренда задач по экземплярам: principal × instance × epoch, `room_instance_hello`, rebind/takeover, legacy и канарейка (миграция 067) |
+| [office-self-pickup.md](./office-self-pickup.md) | Исполнители берут карточки сами: `OFFICE_SELF_PICKUP`, серверные исполнители, три правила сторожа, откат |
 | [office-dispatch.md](./office-dispatch.md) | Офис v2, E1: диспетчер раундов 0/5/10/15 с в тени (`OFFICE_DISPATCH`), порт Router, SLA захвата (миграция 068) |
 | [office-pick-discipline.md](./office-pick-discipline.md) | Офис с нуля, O1: выбор исполнителя `agents.pick` v2 (доступ → качество → цена → загрузка) и дисциплина 30 мин / «ленивый» 15 мин (`OFFICE_DISCIPLINE`, миграция 099) |
 | [office-registry-adapter.md](./office-registry-adapter.md) | Офис v2, E1: реестр исполнителей для тени — `office_hello`/`office_wait`/пробы за `OFFICE_EXECUTOR_TOOLS`, повтор и утеря пробы, снимок `ExecutorDirectory` без непроверенных проектов, tier из конфига (миграция 075) |
@@ -36,6 +37,8 @@ in the commit message (for cosmetic refactors only).
 | [office-workspace-access.md](./office-workspace-access.md) | Офис v2: проверка доступа к проекту самим исполнителем — `office_access_probe`/`office_access_result` за `OFFICE_ACCESS_TOOLS`, workspace владельца (`access_workspaces_cli`), `PgProjectAccess`, отзыв под `hold_policy` (миграция 077, в прод не подключено) |
 | [office-ports.md](./office-ports.md) | Офис v2, E0: замороженные контракты портов TaskSource/Executor/ModelGateway/AgentRunner/Notifier, DDL новых таблиц, словарь событий |
 | [agent-room.md](./agent-room.md) | Комната агентов: Claude, Codex и другие переписываются и делят задачи (аренда + fencing) через MCP без доступа к памяти |
+| [office-short-tools.md](./office-short-tools.md) | Короткий набор Офиса: 12 инструментов, соответствие прежним именам, кто ещё зовёт прежние |
+| [office-outbound.md](./office-outbound.md) | Отправка людям от имени владельца: проверка DOT или Дуэта по карточке владельца, журнал, когда нужна его кнопка |
 | [office-guards.md](./office-guards.md) | Офис v2 E7: ограничители off/observe/enforce (по умолчанию observe), журнал «сработал бы», версии настроек с откатом, MCP `office_guard_check`, API пульта `/office/guards` |
 | [office-janitor.md](./office-janitor.md) | Офис v2 E-janitor: сторож брошенных карточек — PR влит и выкачен, отмена, ждёт решения, держатель пропал; режим — ограничитель `task_janitor` (observe по умолчанию), «сделал бы» в журнале, вердикт в строке пульта; GitHub без токена |
 | [office-agents.md](./office-agents.md) | Офис v2 E9: конструктор агентов (модель брокера + коннекторы хаба + задания/триггеры), версии, API пульта `/office/agents`, общий контракт AgentRunner (Вера + SIM) и его контрактный набор; схема — [agent-def.schema.json](./agent-def.schema.json) |

@@ -8,6 +8,8 @@ import json
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.exc import SQLAlchemyError
 from vera_shared.pult_bridge import VIA_MCP
+from vera_shared.room import privacy
+from vera_shared.room.source_kind import HUMAN
 from vera_shared.telegram_accounts import SLOT
 
 from dashboard.console import actions, prompt_feedback, session, whatsapp
@@ -138,6 +140,13 @@ async def create(event_id: int) -> dict:
     result = await enqueue(event_id)
     await prompt_feedback.note_edit("create_task", event_id=event_id)
     return result
+
+
+@router.post("/{event_id}/personal", dependencies=[Depends(actions.require_same_origin)])
+async def set_event_personal(event_id: int, body: actions.PersonalBody) -> dict:
+    if not await privacy.mark_event(event_id=event_id, personal=body.personal, agent="owner", source_kind=HUMAN):
+        raise HTTPException(404, "Нет такого входящего")
+    return {"ok": True}
 
 
 @router.get("/owner-actions")

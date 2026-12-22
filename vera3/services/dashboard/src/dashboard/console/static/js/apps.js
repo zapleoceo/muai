@@ -59,6 +59,7 @@ const sitesView = lazy(() => import("./views/sites.js"), "sitesView");
 const slaView = lazy(() => import("./views/sla.js"), "slaView");
 const projectsView = lazy(() => import("./views/office-projects.js"), "projectsView", "office-projects");
 const tasksView = lazy(() => import("./views/tasks.js"), "tasksView", "kanban");
+const telemetryView = lazy(() => import("./views/office-telemetry.js"), "telemetryView", "office-telemetry");
 const officeJournalView = lazy(() => import("./views/office-journal.js"), "officeJournalView", "office-journal");
 const financeView = lazy(() => import("./views/finance.js"), "financeView", "finance");
 const teamView = async (...args) => {
@@ -69,6 +70,7 @@ const brokerAdmin = lazy(() => import("./views/broker-admin.js"), "brokerAdmin",
 const brokerQueues = lazy(() => import("./views/broker-queues.js"), "brokerQueues", "broker-queues");
 const brokerRequests = lazy(() => import("./views/broker-requests.js"), "brokerRequests", "broker-requests");
 const brokerProviders = lazy(() => import("./views/broker-providers.js"), "brokerProviders");
+const brokerModels = lazy(() => import("./views/broker-models.js"), "brokerModels", "broker-models");
 const brokerSubscriptions = lazy(() => import("./views/broker-subscriptions.js"), "brokerSubscriptions", "broker-subscriptions");
 const brokerView = async (...args) => (await import("./views/broker.js")).brokerView(...args);
 const searchView = lazy(() => import("./views/vera-search.js"), "searchView", "vera");
@@ -95,6 +97,7 @@ export const APPS = {
       ["prompt-proposals", "Предложения правил", "edit", proposalsView],
       ["connectors", "Коннекторы", "links", connectorsView],
       ["sla", "SLA", "gauge", slaView],
+      ["office-telemetry", "Дашборд", "gauge", telemetryView],
       ["office-journal", "Журнал работы", "clock", officeJournalView],
       ["events", "Журнал правил", "jobs", guardLogView],
       ["sites", "Сайты", "globe", sitesView],
@@ -120,6 +123,7 @@ export const APPS = {
       ["broker-requests", "Запросы", "jobs", brokerRequests],
       ["broker-admin", "Проекты", "zones", brokerAdmin],
       ["pool", "Провайдеры", "cloud", brokerProviders],
+      ["broker-models", "Мои модели", "plus", brokerModels],
       ["models", "Модели", "zones"],
       ["assignment", "Назначения Studio", "team"],
       ["broker-subscriptions", "Подписки", "exec", brokerSubscriptions],

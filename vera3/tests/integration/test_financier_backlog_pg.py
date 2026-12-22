@@ -4,13 +4,14 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from dashboard.console.financier import backlog_queue, deps
+from dashboard.console.financier import backlog_queue, deps, suggestions
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_financier_runs_migration_pg import (  # noqa: F401 — фикстура схемы
     _apply,
     _url,
     db,
 )
+from vera_shared.finance import explain_repo
 
 NOW = datetime(2026, 12, 22, 12, 0)
 REFS = {"mono:mine"}
@@ -24,7 +25,8 @@ CREATE TABLE event_money (id bigint PRIMARY KEY, event_id bigint, amount numeric
   created_at timestamp);
 CREATE TABLE fin_tx_links (tx_id bigint, event_id bigint, kind text);
 CREATE TABLE fin_explanations (tx_id bigint PRIMARY KEY, explained_at timestamp);
-CREATE TABLE fin_explain_rules (id bigint PRIMARY KEY, pattern text, archived boolean DEFAULT false, created_at timestamp);
+CREATE TABLE fin_explain_rules (id bigint PRIMARY KEY, pattern text, archived boolean DEFAULT false, created_at timestamp,
+  explanation text DEFAULT 'Магазин', direction text, currency text);
 INSERT INTO fin_accounts VALUES (1, 'mono:mine'), (2, 'mono:other');
 INSERT INTO events VALUES (7, 'done', 'telegram', 'me', '{}');
 INSERT INTO fin_transactions SELECT n, CASE WHEN n = 9 THEN 2 ELSE 1 END, 'statement', '2026-01-05 09:00+00',
@@ -40,7 +42,7 @@ async def test_queue_selection_on_postgres(db, monkeypatch):  # noqa: F811
     engine = create_async_engine(_url().replace("postgresql:", "postgresql+asyncpg:", 1),
                                  connect_args={"server_settings": {"search_path": schema}})
     factory = async_sessionmaker(engine)
-    for module in (backlog_queue, deps):
+    for module in (backlog_queue, deps, explain_repo, suggestions):
         monkeypatch.setattr(module, "get_session", factory.begin)
     fresh = (NOW - timedelta(days=2)).replace(tzinfo=UTC)
 
@@ -61,7 +63,7 @@ async def test_queue_selection_on_postgres(db, monkeypatch):  # noqa: F811
         assert await due() == [2, 3, 4, 5, 6]
         assert await due(limit=2, skip={2, 3}) == [4, 5]
         assert await backlog_queue.progress(REFS, "aaaaaaaa", NOW) == {
-            "total": 8, "done": 0, "unknown": 2, "left": 6,
+            "total": 8, "done": 1, "unknown": 1, "left": 6,
             "reasons": {"changed": 1, "document": 1, "explained": 1, "receipt": 1, "retry_later": 1, "rules": 1}}
         await conn.execute("UPDATE fin_explain_rules SET created_at = '2026-12-21'")
         assert (await backlog_queue.progress(REFS, "aaaaaaaa", NOW))["reasons"]["owner_rule"] == 2
@@ -71,11 +73,17 @@ async def test_queue_selection_on_postgres(db, monkeypatch):  # noqa: F811
         assert await backlog_queue.answers(REFS) == {}
         await conn.execute("UPDATE fin_transactions SET status = 'explained', explained_by = 'owner', explanation = 'Продукты',"
                            " explained_at = '2026-12-21' WHERE id = 1")
-        (answer, rest), = (await backlog_queue.answers(REFS)).values()
-        assert (answer["id"], answer["explanation"], rest["tx_ids"]) == (1, "Продукты", [2])
-        await conn.execute("UPDATE financier_seen SET fingerprint = 'e:x' WHERE subject = 'tx:2'")  # разобрано живым правилом
-        (_, rest), = (await backlog_queue.answers(REFS)).values()
-        assert rest is None
+        found, = (await backlog_queue.answers(REFS)).values()
+        assert (found.tx_id, found.explanation, found.tx_ids, found.rest) == (1, "Продукты", [1, 2], None)
+        await conn.execute("UPDATE fin_explain_rules SET direction = 'in'")  # правило больше не подходит расходу
+        (group, found), = (await backlog_queue.answers(REFS)).items()
+        assert found.rest["tx_ids"] == [2] and found.rejected_at is None
+        await suggestions.share_answer(group, found)
+        offer, = await suggestions.open_list()
+        assert offer["payload"]["similar"]["tx_ids"] == [2] and await suggestions.reject(offer["id"])
+        found, = (await backlog_queue.answers(REFS)).values()
+        assert found.rejected_at and await suggestions.settled_before(["tx:2"], found.rejected_at) == ["tx:2"]
+        await conn.execute("UPDATE fin_explain_rules SET direction = NULL")
         await conn.execute("UPDATE fin_transactions SET status = NULL WHERE id = 1")
         await conn.execute("UPDATE fin_transactions SET status = 'explained', explained_by = 'owner' WHERE id = 7")
         after = await backlog_queue.progress(REFS, "aaaaaaaa", NOW)

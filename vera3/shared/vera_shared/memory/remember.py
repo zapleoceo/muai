@@ -1,177 +1,213 @@
-"""Запись факта в `events` с `source='claude'` и двухслойным дедупом.
+"""Единый вход «запомни»: любая запись факта в память Веры идёт через `remember_fact`.
 
-Общая логика для `POST /v1/claude/remember` (шлюз) и MCP-инструмента
-`remember`. Дедуп целиком серверный, клиенту ничего проверять не нужно:
+Шлюз (`POST /v1/memory/remember`, прежний `/v1/claude/remember`), MCP-инструмент
+`remember` и агент поиска (`memory.remember`) зовут одну эту функцию:
 
-1. Точный — sha256 текста → UNIQUE (source, source_event_id).
-2. Смысловой — эмбеддинг через брокер, ближайший сосед среди claude-событий
-   за 7 дней; косинус ≥ 0.92 → событие помечается `superseded`.
+1. Точный повтор — тот же текст среди фактов памяти владельца — не пишем,
+   возвращаем найденную запись.
+2. Похожее ищем среди всех видимых фактов памяти владельца, без срока давности.
+   Сходство ≥ `AMBIGUOUS_THRESHOLD` и те же слова — обновляем текст. Слова другие —
+   решает модель (`judge`): «то же» — обновляем, «другое» или отказ модели —
+   простая запись нового факта.
+3. Иначе — новая запись.
+
+Память владельца — строки с известным `events.account` (`store.OWNER_ACCOUNTS`).
+Строка с другим значением не сравнивается, не правится и в модель не уходит.
+
+Сверка и запись идут под общей блокировкой в одной транзакции; эмбеддинг и
+модель зовутся до неё, поэтому под блокировкой повтор и кандидат проверяются заново.
+
+Недоверенный писатель (агент поиска читает чужие письма и чаты) видимые факты
+не правит и модель не зовёт: его запись ложится скрытой до подтверждения
+владельцем (`agent_memory`). Пересказы входящих событий сюда не пишутся.
 """
 from __future__ import annotations
 
-import hashlib
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import timedelta
 from typing import Any, Literal
 
-from sqlalchemy import select
-from sqlalchemy import text as sa_text
-from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
-from vera_shared.db.models import EventRow
-from vera_shared.db.vectors import (
-    VEC_TYPE,
-    as_pg_vector,
-    embedding_upsert,
-)
+from vera_shared.db.vectors import embedding_upsert
 from vera_shared.events import edit as event_edit
 from vera_shared.events.visibility import HIDDEN_STATUS
-from vera_shared.llm.client import LLMCallFailed, embed
+from vera_shared.memory.agent_memory import AGENT_MEMORY_SOURCE
+from vera_shared.memory.neighbour import Neighbour, find_neighbour, is_same
+from vera_shared.memory.store import (
+    CLAUDE_SOURCE,
+    SKIPPED_STATUSES,
+    SUPERSEDED_STATUS,
+    content_hash,
+    find_exact,
+    insert_fact_row,
+    insert_hidden,
+    is_owner_fact,
+    lock_facts,
+)
 from vera_shared.timeutil import utc_naive_now
 
 log = logging.getLogger(__name__)
 
-SEMANTIC_DEDUP_THRESHOLD = 0.92
-SEMANTIC_LOOKBACK_DAYS = 7
+MEMORY_SOURCES = (CLAUDE_SOURCE, AGENT_MEMORY_SOURCE)
 
 Kind = Literal["fact", "decision", "todo", "preference"]
+Reason = Literal["exact", "semantic", "updated", None]
 
 
 @dataclass
 class RememberOutcome:
     event_id: int | None
     deduped: bool
-    dedup_reason: Literal["exact", "semantic", None] = None
+    dedup_reason: Reason = None
     similar_event_id: int | None = None
     similarity: float | None = None
     unhidden: bool = False
-
-
-def _content_hash(text: str) -> str:
-    """Stable 16-char hash → source_event_id. Same text always dedupes."""
-    return hashlib.sha256(text.strip().encode("utf-8")).hexdigest()[:16]
-
-
-async def _find_semantic_neighbour(
-    text: str,
-) -> tuple[list[float] | None, tuple[int, float] | None]:
-    """Embed text, scan claude events for last 7d. Returns (q_vec, match):
-    match = (id, sim) при similarity ≥ threshold, иначе None; q_vec отдаём
-    вызывающему — он пишет его в event_embeddings сразу (иначе «слепое
-    окно»: пока триаж не эмбеддил событие, его не видит следующий дедуп).
-    (None, None) — broker failure."""
-    try:
-        vectors = await embed(text)
-    except LLMCallFailed as e:
-        log.warning("semantic dedup skipped — embed failed: %s", e)
-        return None, None
-    if not vectors:
-        return None, None
-    q_vec = vectors[0]
-
-    since = utc_naive_now() - timedelta(days=SEMANTIC_LOOKBACK_DAYS)
-    visible = f"e.triage_status <> '{HIDDEN_STATUS}'"
-    async with get_session() as s:
-        # Оператор <=> — косинусное РАССТОЯНИЕ, сходство = 1 - расстояние.
-        # Индекс не нужен: claude-событий за 7 дней десятки.
-        row = (await s.execute(sa_text(f"""
-            SELECT e.id, 1 - (ee.embedding_vec <=> CAST(:q AS {VEC_TYPE})) AS sim
-            FROM events e
-            JOIN event_embeddings ee ON ee.event_id = e.id
-            WHERE e.source = 'claude' AND e.received_at >= :since
-              AND {visible}
-            ORDER BY ee.embedding_vec <=> CAST(:q AS {VEC_TYPE})
-            LIMIT 1
-        """), {"since": since, "q": as_pg_vector(q_vec)})).first()
-    best = None if row is None else (row[0], float(row[1]))
-    if best is not None and best[1] >= SEMANTIC_DEDUP_THRESHOLD:
-        return q_vec, best
-    return q_vec, None
+    hidden: bool = False
+    before: dict[str, Any] | None = None
+    after: dict[str, Any] | None = None
 
 
 WrittenHook = Callable[[AsyncSession, RememberOutcome], Awaitable[None]]
 
 
-async def _existing(src_id: str) -> tuple[int, str] | None:
-    """(id, triage_status) уже записанного факта с таким текстом."""
-    async with get_session() as s:
-        row = (await s.execute(
-            select(EventRow.id, EventRow.triage_status).where(
-                EventRow.source == "claude", EventRow.source_event_id == src_id)
-        )).first()
-    return None if row is None else (row[0], row[1])
-
-
-async def _revive_hidden(event_id: int,
-                         on_written: WrittenHook | None) -> RememberOutcome:
-    """Повторный remember текста, который скрыли (в т.ч. откатом remember):
-    без этого он молча ничего не делал бы — точный дубль скрытого события.
-    Событие возвращается из скрытия, и это тоже попадает в журнал."""
-    async with get_session() as s:
-        await event_edit.set_hidden(s, event_id, hidden=False)
-        outcome = RememberOutcome(event_id, True, "exact", unhidden=True)
-        if on_written is not None:
-            await on_written(s, outcome)
-    log.info("remember: hidden event=%s unhidden by repeated remember", event_id)
-    return outcome
+def _metadata(kind: str, context: str | None, tags: list[str] | None) -> dict[str, Any]:
+    meta: dict[str, Any] = {"kind": kind}
+    if context:
+        meta["context"] = context
+    if tags:
+        meta["tags"] = tags
+    return meta
 
 
 async def remember_fact(text: str, kind: Kind = "fact",
                         context: str | None = None,
                         tags: list[str] | None = None, *,
-                        on_written: WrittenHook | None = None) -> RememberOutcome:
-    """`on_written` вызывается в ТОЙ ЖЕ транзакции, что вставка события, и только
-    когда строка создана или возвращена из скрытия (не при обычном точном дубле): запись журнала MCP
-    либо появляется вместе с событием, либо не появляется вовсе."""
+                        on_written: WrittenHook | None = None,
+                        trusted: bool = True,
+                        confidence: float | None = None) -> RememberOutcome:
+    """`on_written` вызывается в ТОЙ ЖЕ транзакции, что и запись (новая строка,
+    обновление похожей или возврат из скрытия), но не при точном дубле: запись
+    журнала MCP либо появляется вместе с фактом, либо не появляется вовсе.
+    `trusted=False` — факт из недоверенного контекста, ложится скрытым."""
     text = text.strip()
-    src_id = _content_hash(text)
-    existing = await _existing(src_id)
-    if existing is not None:
-        if existing[1] == HIDDEN_STATUS:
-            return await _revive_hidden(existing[0], on_written)
-        log.info("remember: exact dedup hit, event=%s", existing[0])
-        return RememberOutcome(existing[0], True, "exact")
+    meta = _metadata(kind, context, tags)
+    async with get_session() as s:
+        await lock_facts(s)
+        repeat = await _repeat(s, text, on_written, trusted=trusted)
+        if repeat is not None:
+            return repeat
+        if not trusted:
+            if confidence is not None:
+                meta["confidence"] = confidence
+            return RememberOutcome(await insert_hidden(s, text, meta), False, hidden=True)
 
-    metadata: dict[str, Any] = {"kind": kind}
-    if context:
-        metadata["context"] = context
-    if tags:
-        metadata["tags"] = tags
+    q_vec, neighbour = await find_neighbour(text, MEMORY_SOURCES)
+    if neighbour is not None and not await is_same(text, neighbour):
+        neighbour = None
+    async with get_session() as s:
+        await lock_facts(s)
+        repeat = await _repeat(s, text, on_written, trusted=True)
+        if repeat is not None:
+            return repeat
+        superseded_by = None
+        if neighbour is not None and await _unchanged(s, neighbour):
+            updated = await _update(s, neighbour, text, meta, q_vec, on_written)
+            if updated is not None:
+                return updated
+            superseded_by = neighbour
+        return await _insert(s, text, kind, meta, q_vec, on_written,
+                             superseded_by=superseded_by)
 
-    # Смысловой дубль ищем ДО вставки: тогда событие пишется сразу в итоговом
-    # статусе, и вставка, вектор и журнал уходят одной транзакцией.
-    q_vec, neighbour = await _find_semantic_neighbour(text)
+
+async def _repeat(s: AsyncSession, text: str, on_written: WrittenHook | None, *,
+                  trusted: bool) -> RememberOutcome | None:
+    exact = await find_exact(s, text, MEMORY_SOURCES, trusted=trusted)
+    if exact is None:
+        return None
+    event_id, status = exact
+    if trusted and status == HIDDEN_STATUS:
+        return await _revive(s, event_id, text, on_written)
+    log.info("remember: exact dedup hit, event=%s", event_id)
+    return RememberOutcome(event_id, True, "exact")
+
+
+async def _revive(s: AsyncSession, event_id: int, text: str,
+                  on_written: WrittenHook | None) -> RememberOutcome | None:
+    """Повторный remember текста, который скрыли (в т.ч. откатом remember):
+    без этого он молча ничего не делал бы. Возврат из скрытия — тоже в журнал.
+    None — пока ждали строку, её поправили или передали: это уже не повтор."""
+    row = await event_edit.load_row(s, event_id)
+    if row.content_text != text or not is_owner_fact(row, (CLAUDE_SOURCE,)):
+        return None
+    if row.triage_status != HIDDEN_STATUS:
+        return RememberOutcome(event_id, True, "exact")
+    before, after = await event_edit.set_hidden(s, event_id, hidden=False)
+    outcome = RememberOutcome(event_id, True, "exact", unhidden=True, before=before, after=after)
+    if on_written is not None:
+        await on_written(s, outcome)
+    log.info("remember: hidden event=%s unhidden by repeated remember", event_id)
+    return outcome
+
+
+async def _unchanged(s: AsyncSession, neighbour: Neighbour) -> bool:
+    """Пока считали эмбеддинг и думала модель, кандидата могли поправить или скрыть.
+    Строка остаётся заблокированной до конца транзакции."""
+    try:
+        row = await event_edit.load_row(s, neighbour.event_id)
+    except event_edit.EventNotFound:
+        return False
+    return (row.content_text == neighbour.text and row.triage_status not in SKIPPED_STATUSES
+            and is_owner_fact(row, MEMORY_SOURCES))
+
+
+async def _update(s: AsyncSession, neighbour: Neighbour, text: str, meta: dict[str, Any],
+                  q_vec: list[float] | None,
+                  on_written: WrittenHook | None) -> RememberOutcome | None:
+    """Похожая запись получает новый текст; прежний остаётся в снимке `before`.
+    None — запись сейчас занята воркером, тогда пишем новую рядом."""
+    event_id = neighbour.event_id
+    try:
+        before, after = await event_edit.update_event(
+            s, event_id, content_text=text, metadata_patch=meta)
+    except event_edit.EventBusy:
+        log.info("remember: similar event=%s is busy — writing alongside", event_id)
+        return None
+    if q_vec is not None:
+        await _write_vector(s, event_id, q_vec)
+    outcome = RememberOutcome(event_id, True, "updated", event_id, neighbour.similarity,
+                              before=before, after=after)
+    if on_written is not None:
+        await on_written(s, outcome)
+    log.info("remember: event=%s updated (similarity %.3f)", event_id, neighbour.similarity)
+    return outcome
+
+
+async def _insert(s: AsyncSession, text: str, kind: str, meta: dict[str, Any],
+                  q_vec: list[float] | None, on_written: WrittenHook | None, *,
+                  superseded_by: Neighbour | None = None) -> RememberOutcome:
     values: dict[str, Any] = {
-        "source": "claude", "source_event_id": src_id, "category": kind,
-        "content_text": text, "metadata_": metadata,
+        "source": CLAUDE_SOURCE, "category": kind,
+        "content_text": text, "metadata_": meta,
         "occurred_at": utc_naive_now(), "triage_status": "pending",
     }
-    if neighbour is not None:
-        values["triage_status"] = "superseded"
-        values["triage_metadata"] = {"superseded_by": neighbour[0],
-                                     "similarity": neighbour[1]}
-    async with get_session() as s:
-        event_id = (await s.execute(
-            pg_insert(EventRow).values(**values)
-            .on_conflict_do_nothing(index_elements=["source", "source_event_id"])
-            .returning(EventRow.id)
-        )).scalar_one_or_none()
-        if event_id is None:
-            raced = await _existing(src_id)
-            return RememberOutcome(raced[0] if raced else None, True, "exact")
-        if neighbour is not None:
-            outcome = RememberOutcome(event_id, True, "semantic", *neighbour)
-        else:
-            outcome = RememberOutcome(event_id, False)
-            if q_vec is not None:
-                await _write_vector(s, event_id, q_vec)
-        if on_written is not None:
-            await on_written(s, outcome)
+    if superseded_by is not None:
+        values["triage_status"] = SUPERSEDED_STATUS
+        values["triage_metadata"] = {"superseded_by": superseded_by.event_id,
+                                     "similarity": superseded_by.similarity}
+    event_id = await insert_fact_row(s, values, key=content_hash(text))
+    if superseded_by is not None:
+        outcome = RememberOutcome(event_id, True, "semantic", superseded_by.event_id,
+                                  superseded_by.similarity)
+    else:
+        outcome = RememberOutcome(event_id, False)
+        if q_vec is not None:
+            await _write_vector(s, event_id, q_vec)
+    if on_written is not None:
+        await on_written(s, outcome)
     log.info("remember: event=%s kind=%s dedup=%s", event_id, kind, outcome.dedup_reason)
     return outcome
 

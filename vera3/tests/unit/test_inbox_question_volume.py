@@ -111,3 +111,17 @@ async def test_owner_decision_and_duplicate(sqlite_db, question, required, deliv
     assert second["delivery"] == "manual" and second["status"] == "open"
     if delivery == "pending":
         assert second["grouped_with"] == "1"
+
+
+@pytest.mark.parametrize("linked", [False, True])
+async def test_voice_queue_owns_its_event_without_second_question(sqlite_db, linked):
+    """22.12.2026: к карточке и вопросу голосовой очереди входящие добавляли ещё один вопрос."""
+    from vera_shared.db.models_voice import VoiceCommandRow
+    await _ready()
+    await add(sqlite_db, _message(1, source="voice_command"),
+              VoiceCommandRow(command_id="vc-1", event_id=1, instruction="x", spoken_at=utc_naive_now(),
+                              help_state="opened" if linked else "ready",
+                              task_id="help-vc-1" if linked else None))
+    assert not await _run(1)
+    receipt = await st.find(repo.RECEIPT, "1")
+    assert receipt["decision"] == "memory" and not receipt.get("review")

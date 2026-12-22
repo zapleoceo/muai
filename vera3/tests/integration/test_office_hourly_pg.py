@@ -369,9 +369,12 @@ async def test_verified_voice_read_models_wait_for_linked_executor_receipt(pg_db
     from vera_shared.db.models_voice import VoiceCommandRow
     from vera_shared.room import questions, task_events, tasks
     from vera_shared.timeutil import utc_naive_now
-    from vera_shared.voice_commands import GUARD_VERSION
     from vera_shared.voice_help.hold import ask_owner_once, lift_hold
-    from vera_shared.voice_help.policy import SOURCE_ATTESTED, SOURCE_CONFIRMED
+    from vera_shared.voice_help.policy import (
+        GUARD_VERSION,
+        SOURCE_ATTESTED,
+        SOURCE_CONFIRMED,
+    )
     from vera_shared.voice_help.result_delivery import store_result_receipt
 
     monkeypatch.setenv("VOICE_HELP_ROOM", "main")

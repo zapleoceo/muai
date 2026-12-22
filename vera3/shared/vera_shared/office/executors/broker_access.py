@@ -19,7 +19,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 from vera_shared.db.engine import get_session
-from vera_shared.office.dispatch.canary import canary_projects
+from vera_shared.office.dispatch.canary import executor_projects
 from vera_shared.office.executors.broker_config import ACCESS_ROOM
 from vera_shared.office.executors.broker_port import BrokerJobs, BrokerRefused, WorkspaceCheck
 from vera_shared.office.executors.broker_run_state import LeaseHolder
@@ -83,10 +83,10 @@ class WorkspaceChecks:
             log.warning("%s: workspace check failed (%s)", who.principal, type(exc).__name__)
 
     async def refresh(self, who: LeaseHolder) -> dict[str, str]:
-        """Проверяет проекты канарейки, чьё подтверждение отозвано или скоро истечёт."""
+        """Проверяет проекты исполнителя, чьё подтверждение отозвано или скоро истечёт."""
         now, out = self._clock(), {}
         lasting = await self._access.verified(who.instance_id, who.epoch, now + RENEW_BEFORE)
-        for project in sorted(canary_projects() - lasting):
+        for project in sorted(executor_projects() - lasting):
             key = (who.instance_id, project)
             if key in self._retry_at and now < self._retry_at[key]:
                 continue
