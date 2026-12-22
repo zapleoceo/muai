@@ -61,6 +61,9 @@ def _reason(received: datetime, receipt: Row, job: Row, cutoff: str, status: str
         return ""
     if receipt.get("decision") == "pending" and not job:
         return "Нет итогового решения и задания для повтора"
+    if (cutoff and received >= datetime.fromisoformat(cutoff) and not receipt and not job
+            and received <= utc_naive_now() - timedelta(minutes=2)):
+        return "Входящее без задания на разбор и без решения более двух минут"
     if not cutoff or received >= datetime.fromisoformat(cutoff):
         return ""
     if status != "done":
@@ -94,7 +97,9 @@ async def backlog(before: int = 0, *, historical: bool = False) -> Row:
     key = cast(E.id, String)
     review = or_(r.body["review"].as_boolean().is_(True),
                  r.body["dispatcher_reaction"].as_string() == "needs_owner")
-    candidates = _candidates(datetime.fromisoformat(start), datetime.fromisoformat(cutoff or start))
+    boundary = datetime.fromisoformat(cutoff or start)
+    stop = utc_naive_now() - timedelta(minutes=2)
+    candidates = _candidates(datetime.fromisoformat(start), boundary if historical or not cutoff else max(boundary, stop))
     query = (select(E.id, j.body, r.body)
              .join(candidates, candidates.c.event_id == E.id)
              .outerjoin(r, (r.kind == repo.RECEIPT) & (r.id == key))
@@ -104,6 +109,9 @@ async def backlog(before: int = 0, *, historical: bool = False) -> Row:
                     ~select(Item.id).where(Item.kind == "inbox_clarification", Item.id == key).exists(),
                     or_(r.id.is_(None), r.body["decision"].as_string() == "pending", review),
                     or_(j.body["manual_review"].as_boolean().is_(True),
+                        (E.received_at >= boundary) & (E.received_at < stop)
+                        & (E.occurred_at >= stop - timedelta(days=7))
+                        & r.id.is_(None) & j.id.is_(None),
                         (r.body["decision"].as_string() == "pending") & j.id.is_(None),
                         (E.received_at < datetime.fromisoformat(cutoff or start))
                         & review
@@ -123,6 +131,11 @@ async def backlog(before: int = 0, *, historical: bool = False) -> Row:
     async with get_session() as db:
         page = (await db.execute(query)).all()
         denied = await history_scope.excluded(db, [p[0] for p in page[:50]]) if historical and page else set()
+        # A task can be archived or carry only the original key. Do not offer a duplicate.
+        if not historical:
+            for ident, job, receipt in page[:50]:
+                if not job and not receipt and await _linked(db, ident):
+                    denied.add(ident)
     items = []
     if page:
         inputs = {row["id"]: row for row in await repo.events(ids=[p[0] for p in page[:50] if p[0] not in denied])}
@@ -181,6 +194,9 @@ async def retry_one(event_id: int, *, tail: bool = False) -> Row:
                               or job.get("tail") or job.get("manual_review")))):
             raise HTTPException(409, "Повтор недоступен")
         start = cfg.get("unified_since") or cfg.get("since") or cutoff
+        if (not job and not receipt and cutoff and row["received_at"] >= datetime.fromisoformat(cutoff)
+                and row["at"] < utc_naive_now() - timedelta(days=7)):
+            raise HTTPException(409, "Архивное событие не подлежит повтору")
         if (not job and not receipt and (not start or row["received_at"] < datetime.fromisoformat(start))
                 or not _reason(row["received_at"], receipt, job, cutoff, row["status"])):
             raise HTTPException(409, "Входящее уже в работе или имеет решение")
