@@ -147,7 +147,7 @@ async def test_v3_empty_passport_is_accepted_but_incomplete(sqlite_db, monkeypat
     assert all(getattr(got["row"], name) is None for name in PASSPORT_COLUMNS)
     async with client(console_app()) as api:
         response = await api.get("/console/api/overview")
-    row = next(r for r in response.json()["registrations"] if r["label"] == "E")
+    row = next(r for r in response.json()["registrations"] if r["label"] == "Acer · E")
     assert row["account"] == "claude" and row["status"] == "enrolling"
     assert row["passport"]["account_key"] is None and row["passport"]["limits"] is None
 
@@ -159,7 +159,8 @@ async def test_overview_groups_two_accounts_with_limits(sqlite_db, monkeypatch):
     async with client(console_app()) as api:
         response = await api.get("/console/api/overview")
     rows = response.json()["registrations"]
-    labels = {r["label"]: r["passport"] for r in rows}
+    assert {r["label"] for r in rows} == {"Claude Opus 5.5 · Acer · A", "Claude Opus 5.5 · Acer · B"}
+    labels = {r["raw_label"]: r["passport"] for r in rows}
     assert labels["A"]["account_label"] == "first@example.invalid"
     assert labels["B"]["account_label"] == "second@example.invalid"
     five = next(w for w in labels["B"]["limits"] if w["window"] == "5-hour limit")
@@ -178,7 +179,7 @@ async def test_same_email_at_two_providers_stays_two_accounts(sqlite_db, monkeyp
         ("anthropic", "same@example.invalid"), ("openai", "same@example.invalid")]
     async with client(console_app()) as api:
         response = await api.get("/console/api/overview")
-    passports = {r["label"]: r["passport"] for r in response.json()["registrations"]}
+    passports = {r["raw_label"]: r["passport"] for r in response.json()["registrations"]}
     assert passports["A"]["account_key"] == "anthropic:same@example.invalid"
     assert passports["B"]["account_key"] == "openai:same@example.invalid"
     assert passports["A"]["account_label"] == passports["B"]["account_label"]
