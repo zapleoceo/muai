@@ -22,11 +22,10 @@ PAGE = 16
 GRACE = timedelta(minutes=2)
 
 
-def _answered(question, receipt, ident):
+def _answered(question, ident):
     return (question.get("room") == office_room() and question.get("event_id") == ident
             and question.get("status") == "answered" and question.get("answered_at")
-            and isinstance(question.get("answer"), str) and bool(question["answer"].strip())
-            and receipt.get("clarification") is True)
+            and isinstance(question.get("answer"), str) and bool(question["answer"].strip()))
 
 
 async def _restore(ident, now):
@@ -40,7 +39,7 @@ async def _restore(ident, now):
         # Follow the answer writer's lock order. Never overwrite a new attempt.
         job = await st.find(jobs.INPUT, key) or {}
         if (job.get("due") or job.get("fence") or job.get("revisit") or job.get("task")
-                or job.get("state") not in {None, "queued", "specialist", "fallback", "manual"}):
+                or job.get("state") not in {None, "queued", "specialist", "fallback", "manual", "existing", "decided"}):
             return False
         event = await db.get(Event, ident, with_for_update=True)
         if (not event or event.source not in CHANNELS or event.triage_status == "hidden"
@@ -48,13 +47,21 @@ async def _restore(ident, now):
             return False
         question = await st.find(KIND, key) or {}
         receipt = await st.find(repo.RECEIPT, key) or {}
-        if (receipt.get("decision") != "pending" or receipt.get("task_id") or receipt.get("pm_preparing")
+        answered = _answered(question, ident)
+        repeated = (answered and job.get("clarification") is True and receipt.get("decision") == "memory"
+                    and receipt.get("review") is True and receipt.get("dispatcher_reaction") == "needs_owner"
+                    and not job.get("answer_repaired"))
+        if (not repeated and (receipt.get("decision") != "pending" or receipt.get("review")
+                              or job.get("state") in {"existing", "decided"})):
+            return False
+        if (receipt.get("task_id") or receipt.get("pm_preparing")
                 or receipt.get("tx_id") is not None or receipt.get("owner_action_id")
                 or receipt.get("dispatcher_reaction") == "to_finance" or receipt.get("reaction") == "finance"
-                or receipt.get("review") or await db.scalar(select(recovery._protected(key)))
+                or await db.scalar(select(recovery._protected(key)))
                 or await recovery._linked(db, ident)):
             return False
-        answered = _answered(question, receipt, ident)
+        if answered and not (receipt.get("clarification") or repeated):
+            return False
         if not answered:
             since = max(datetime.fromisoformat(cutoff),
                         datetime.fromisoformat(cfg.get("unified_since") or cfg.get("since") or cutoff))
@@ -71,6 +78,12 @@ async def _restore(ident, now):
                 "restored_at": stamp, "rechecks": max(1, job.get("rechecks", 0))}
         if answered:
             body["clarification"] = True
+        if repeated or job.get("answer_repaired"):
+            body["answer_repaired"] = True
+        if answered and receipt.get("dispatcher_reaction") == "needs_owner":
+            clean = {k: v for k, v in receipt.items() if k not in {"dispatcher_reaction", "question"}}
+            await st.put(repo.RECEIPT, key, {**clean, "decision": "pending", "review": False,
+                         "clarification": True, "reason": "Ответ получен. Повторная проверка Офисом."})
         if job:
             await st.put(jobs.INPUT, key, body)
         else:
@@ -84,14 +97,20 @@ async def restore_pending(after: int = 0) -> int:
     now = utc_naive_now()
     receipt, job = aliased(Item), aliased(Item)
     key = cast(Event.id, String)
+    repeated = ((receipt.body["decision"].as_string() == "memory")
+                & receipt.body["review"].as_boolean().is_(True)
+                & (receipt.body["dispatcher_reaction"].as_string() == "needs_owner")
+                & job.body["clarification"].as_boolean().is_(True)
+                & job.body["answer_repaired"].as_boolean().is_not(True))
     async with get_session() as db:
         ids = list(await db.scalars(
             select(Event.id).join(receipt, (receipt.kind == repo.RECEIPT) & (receipt.id == key))
             .outerjoin(job, (job.kind == jobs.INPUT) & (job.id == key))
             .where(Event.id > after, Event.source.in_(CHANNELS), Event.triage_status != "hidden",
-                   Event.received_at <= now - GRACE, receipt.body["decision"].as_string() == "pending",
+                   Event.received_at <= now - GRACE,
                    receipt.body["task_id"].as_string().is_(None), job.body["due"].as_string().is_(None),
-                   or_(job.id.is_(None), job.body["state"].as_string().in_(("queued", "specialist", "fallback", "manual"))))
+                   or_(repeated, (receipt.body["decision"].as_string() == "pending")
+                       & or_(job.id.is_(None), job.body["state"].as_string().in_(("queued", "specialist", "fallback", "manual")))))
             .order_by(Event.id).limit(PAGE)))
     if ids:
         linked = await repo.existing(ids)

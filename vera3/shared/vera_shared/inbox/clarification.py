@@ -159,6 +159,8 @@ async def answer_clarification(db: AsyncSession, event_id: int, text: str) -> bo
     job.body = {**job.body, "state": "queued", "due": now, "clarification": True}
     receipt = await db.get(Item, ("inbox_receipt", key), with_for_update=True)
     if receipt:
+        if receipt.body.get("dispatcher_reaction") == "needs_owner":
+            receipt.body = {k: v for k, v in receipt.body.items() if k not in {"dispatcher_reaction", "question"}}
         receipt.body = {**receipt.body, "decision": "pending", "review": False,
                         "clarification": True, "reason": "Ответ получен, продолжаю разбор"}
     await db.flush()

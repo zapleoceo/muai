@@ -3,7 +3,7 @@ from datetime import timedelta
 from unittest.mock import AsyncMock
 
 import pytest
-from dashboard.console.inbox import continuity, jobs, rapid, recovery, repo
+from dashboard.console.inbox import continuity, dispatch, jobs, rapid, recovery, repo
 from dashboard.console.studio_team import state as st
 from test_inbox_delivery_recovery import task
 from test_inbox_dispatch import add, event
@@ -65,6 +65,56 @@ async def test_old_answer_recovered_without_copying_answer(sqlite_db):
     await rapid.process_event(await lease(1, **ticket), agent=AsyncMock(return_value={"route": "memory"}))
     assert (await st.find(repo.RECEIPT, "1"))["decision"] == "memory"
     assert (await st.find(KIND, "1"))["status"] == "answered"
+
+
+async def _question(sqlite_db, answer=True):
+    at = await setup_inbox()
+    await add(sqlite_db, event(1, received_at=at))
+    await st.put(repo.RECEIPT, "1", {"decision": "memory", "review": True,
+                                      "dispatcher_reaction": "needs_owner", "question": "Проект?"})
+    async with get_session() as db:
+        assert await request_clarification(db, 1, "Проект?")
+    if answer:
+        async with get_session() as db:
+            assert await answer_clarification(db, 1, "personal")
+        receipt = await st.find(repo.RECEIPT, "1")
+        assert "dispatcher_reaction" not in receipt and "question" not in receipt
+
+
+async def test_answer_survives_both_workers(sqlite_db):
+    await _question(sqlite_db)
+    row = (await repo.events(ids=[1]))[0]
+    row["owner_answer"] = "personal"
+    await rapid._commit(await lease(1, clarification=True), row, {
+        "route": "memory", "review": True, "_dispatcher": {
+            "by": "rule:low_confidence", "reaction": "needs_owner", "item_id": 1, "attempts": []}})
+    pending = await st.find(repo.RECEIPT, "1")
+    assert pending["decision"] == "pending" and not pending.get("dispatcher_reaction")
+    assert (await st.find(jobs.INPUT, "1"))["due"]
+    assert await dispatch.save_decision(1, "memory", "?", review=True, dispatcher_reaction="needs_owner") == pending
+    await rapid.process_event(await lease(1, clarification=True), agent=AsyncMock(return_value={"route": "memory"}))
+    assert (await st.find(repo.RECEIPT, "1"))["decision"] == "memory"
+
+
+@pytest.mark.parametrize("case", ["repeat", "open", "busy", "repaired", "final", "other_room"])
+async def test_legacy_question_repaired_once(sqlite_db, case):
+    await _question(sqlite_db, case != "open")
+    if case == "other_room":
+        await st.put(KIND, "1", {**await st.find(KIND, "1"), "room": "another"})
+    stale = {"decision": "memory", "review": case != "final", "dispatcher_reaction": "needs_owner"}
+    await st.put(repo.RECEIPT, "1", stale)
+    job = {"state": "existing", "clarification": True, "answer_repaired": case == "repaired"}
+    if case == "busy":
+        job["fence"] = "busy"
+    await st.put(jobs.INPUT, "1", job)
+    await continuity.restore_pending()
+    ticket = await st.find(jobs.INPUT, "1")
+    receipt = await st.find(repo.RECEIPT, "1")
+    if case == "repeat":
+        assert ticket["due"] and ticket["answer_repaired"] and "personal" not in str(ticket)
+        assert receipt["decision"] == "pending" and not receipt.get("dispatcher_reaction")
+    else:
+        assert receipt == {**stale, "id": "1"} and ticket == {**job, "id": "1"}
 
 
 async def test_guards_and_rotation(sqlite_db, monkeypatch):
