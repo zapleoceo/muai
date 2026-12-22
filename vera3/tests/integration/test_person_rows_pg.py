@@ -107,7 +107,7 @@ async def _person(get_session, name: str, texts: list[str], *, source: str = "te
     ids = []
     async with get_session() as s:
         for i, content in enumerate(texts):
-            row = EventRow(source="telegram", source_event_id=f"{name}{source}{i}",
+            row = EventRow(source="telegram", source_event_id=f"{person}-{i}",
                            content_text=content, entity_hints=[], triage_status="done",
                            occurred_at=IN_RANGE + timedelta(hours=i))
             s.add(row)
