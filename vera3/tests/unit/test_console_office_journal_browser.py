@@ -17,7 +17,11 @@ async def test_journal_view(chromium, served, monkeypatch, width):
         await page.evaluate("location.hash='office-journal'")
         view = window(page, "office").locator(".oj-page")
         await view.get_by_role("heading", name="Журнал работы").wait_for()
-        claim = view.locator("details.oj-entry").filter(has_text="Задача принята")
+        claim = (
+            view.locator("details.oj-entry")
+            .filter(has=page.locator('a[href="#task:main:personal-card"]'))
+            .filter(has=page.locator("summary").get_by_text("Задача принята", exact=True))
+        )
         await claim.locator("summary").click()
         await claim.get_by_role("link", name="Открыть задачу").wait_for()
         assert await claim.get_by_role("link", name="Открыть задачу").get_attribute("href") == "#task:main:personal-card"
