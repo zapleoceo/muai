@@ -8,7 +8,11 @@ from bot_telegram import office_waiting as signal
 from vera_shared.control import OFFICE_WAITING_SIGNAL
 from vera_shared.db.models import AppControlRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
-from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskQuestionRow, RoomTaskRow
+from vera_shared.db.models_room import (
+    RoomTaskEventRow,
+    RoomTaskQuestionRow,
+    RoomTaskRow,
+)
 from vera_shared.office import waiting_cards as cards_module
 from vera_shared.office.waiting_cards import waiting_cards
 from vera_shared.room.owner_block import SNOOZE_ACTION

@@ -7,7 +7,6 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from html import escape
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 from vera_shared.control import OFFICE_WAITING_SIGNAL, get_control
@@ -23,6 +22,7 @@ from vera_shared.room.office_report import task_link
 from vera_shared.room.stall_rules import short
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.delivery_claim import classify_send_error
+from zoneinfo import ZoneInfo
 
 log = logging.getLogger(__name__)
 KIND = "office_tg_waiting"
