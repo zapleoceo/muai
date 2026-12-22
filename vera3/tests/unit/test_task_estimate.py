@@ -1,0 +1,108 @@
+"""The agent's own work estimate: asked for, never required, kept in the journal."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+
+import pytest
+from dashboard.console.task_estimate import task_estimate
+from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+from vera_shared.room import estimate, task_progress, tasks
+
+pytestmark = pytest.mark.asyncio
+KEY = {"task_id": "est", "room": "main"}
+NOW = datetime(2026, 12, 23, 12)
+
+
+def ago(seconds):
+    return NOW - timedelta(seconds=seconds)
+
+
+async def log():
+    return await task_progress.history(**KEY, since_id=None, limit=50)
+
+
+async def report(**extra):
+    return await task_progress.progress(**KEY, agent="dot", fencing_token=1,
+                                        result="step", **extra)
+
+
+async def test_estimate_is_asked_but_never_required(sqlite_db):
+    held = await tasks.claim(**KEY, agent="dot", lease_seconds=600)
+    assert held["estimate_hours"] is None
+    assert held["estimate_hint"] == estimate.HINT_TAKE
+    plain = await report()
+    assert plain["estimate_hint"] == estimate.HINT_TAKE
+    bad = await report(remaining_hours=0)
+    assert bad["estimate_hours"] is None and bad["estimate_hint"] == estimate.HINT_BAD
+    first = await report(remaining_hours="1,5")
+    assert first["estimate_hours"] == 1.5 and "estimate_hint" not in first
+    assert (await report())["estimate_hint"] == estimate.HINT_UPDATE
+    assert (await report(remaining_hours=3))["estimate_hint"] == estimate.HINT_REASON
+    grown = await report(remaining_hours=4, estimate_reason=" tests failed ")
+    assert grown["estimate_hours"] == 4 and "estimate_hint" not in grown
+    data = (await log())[-1]["data"]
+    assert data["previous_estimate_hours"] == 3
+    assert data["estimate_reason"] == "tests failed"
+
+
+async def test_estimate_on_claim(sqlite_db):
+    held = await tasks.claim(**KEY, agent="dot", lease_seconds=600, estimate_hours=2)
+    assert held["estimate_hours"] == 2 and "estimate_hint" not in held
+    assert (await log())[-1]["data"]["estimate_hours"] == 2
+    again = await tasks.claim(**KEY, agent="dot", lease_seconds=600, estimate_hours=1e9)
+    assert again["estimate_hours"] == 2 and again["estimate_hint"] == estimate.HINT_BAD
+
+
+def card(status="in_progress", hours=1.0, **extra):
+    return RoomTaskRow(room="main", task_id="est", created_by="dot", status=status,
+                       estimate_hours=hours, **extra)
+
+
+def event(seconds, kind, **data):
+    agent = "dot"
+    return RoomTaskEventRow(room="main", task_id="est", kind=kind, agent=agent,
+                            session="s", data=data, at=ago(seconds))
+
+
+async def view(sqlite_db, row, *events):
+    async with sqlite_db() as db:
+        db.add_all([row, *events])
+        await db.flush()
+        return await task_estimate(db, row, NOW)
+
+
+async def test_card_counts_work_and_keeps_waiting_apart(sqlite_db):
+    result = await view(
+        sqlite_db, card(lease_until=NOW + timedelta(hours=1)),
+        event(7200, "claimed", estimate_hours=2.0, previous_estimate_hours=None),
+        event(5400, "waiting", until_seconds=1800),
+        event(3600, "progress", estimate_hours=1.0, previous_estimate_hours=2.0,
+              estimate_reason="half done"),
+        event(1800, "handoff_offer", estimate_hours=9.0))
+    assert result.first_hours == 2 and [p.hours for p in result.history] == [2, 1]
+    assert result.history[1].reason == "half done"
+    assert result.remaining_seconds == 0 and result.ready_at is None
+    assert [(w.kind, w.seconds) for w in result.waits] == [("waiting", 1800)]
+
+
+async def test_ready_time_follows_the_remaining_work(sqlite_db):
+    result = await view(
+        sqlite_db, card(lease_until=NOW + timedelta(hours=1)),
+        event(900, "claimed", estimate_hours=1.0, previous_estimate_hours=None))
+    assert result.remaining_seconds == 2700
+    assert result.ready_at == NOW + timedelta(seconds=2700)
+
+
+async def test_ready_time_starts_after_a_known_wait(sqlite_db):
+    until = NOW + timedelta(hours=2)
+    result = await view(
+        sqlite_db, card(lease_until=until, waiting_until=until),
+        event(900, "claimed", estimate_hours=1.0, previous_estimate_hours=None),
+        event(0, "waiting", until_seconds=7200))
+    assert result.ready_at == until + timedelta(seconds=result.remaining_seconds)
+
+
+async def test_closed_card_shows_first_estimate_only(sqlite_db):
+    result = await view(sqlite_db, card("done", hours=None))
+    assert result.closed and result.first_hours is None
+    assert result.remaining_seconds is None and result.history == []
