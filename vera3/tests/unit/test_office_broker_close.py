@@ -15,7 +15,13 @@ from test_office_broker_publication import (  # noqa: F401
     env,
     opened,
 )
-from test_office_broker_recovery import _crash, _edit, _next_executor, _offer_to_new, _reopen
+from test_office_broker_recovery import (
+    _crash,
+    _edit,
+    _next_executor,
+    _offer_to_new,
+    _reopen,
+)
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.executors.broker_close import close_run_by_owner
 from vera_shared.office.executors.broker_marks import has_live_mark, unresolved

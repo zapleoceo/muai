@@ -116,7 +116,11 @@ async def test_candidates_need_an_offer_to_a_broker_executor(pg_db):
 
 
 async def test_submitted_text_is_read_back_by_its_hash(pg_db):
-    from vera_shared.office.executors.broker_marks import card_sha, open_mark, submitted_card
+    from vera_shared.office.executors.broker_marks import (
+        card_sha,
+        open_mark,
+        submitted_card,
+    )
     from vera_shared.room.task_events import record_event
 
     card = {"title": "Заголовок", "next_action": None, "note": "é"}
