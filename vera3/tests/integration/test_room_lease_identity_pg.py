@@ -69,6 +69,27 @@ async def test_server_issues_distinct_instances_for_one_token(pg_db):
     assert a["instance"] != b["instance"]
 
 
+async def test_two_instances_racing_for_one_session_bind_it_once(pg_db):
+    from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
+    from vera_shared.room.lease_instances import SESSION_KEY, register_instance
+
+    first, second = await _hello(), await _hello()
+    results = await asyncio.gather(
+        register_instance(principal="claude", resume=first["instance"], session="Acer_Broker"),
+        register_instance(principal="claude", resume=second["instance"], session="acer_broker"),
+        return_exceptions=True,
+    )
+    accepted = [result for result in results if isinstance(result, dict)]
+    refused = [result for result in results if isinstance(result, ValueError)]
+    assert len(accepted) == len(refused) == 1
+    assert "session label is already bound" in str(refused[0])
+    async with pg_db() as db:
+        rows = (await db.execute(select(RoomLeaseInstanceRow))).scalars().all()
+        bound = [row for row in rows if SESSION_KEY in row.client_info]
+        assert len(rows) == 2 and len(bound) == 1
+        assert bound[0].instance_id == accepted[0]["instance_id"]
+
+
 async def test_two_instances_of_one_agent_racing_claim_one_wins(pg_db):
     from vera_shared.room.tasks import TaskBusy
 
@@ -233,3 +254,24 @@ async def test_next_task_binds_the_lease_to_the_instance(pg_db):
     with pytest.raises(StaleLease):
         await update(room=ROOM, task_id=TASK, agent="claude",
                      fencing_token=got["fencing_token"], note="b", instance=b["instance"])
+
+
+async def test_one_handoff_receipt_for_two_accepting_instances(pg_db):
+    from vera_shared.room import handoff, messages, tasks
+
+    origin = await _hello()
+    first, second = await _hello("dot"), await _hello("dot")
+    for index in range(10):
+        tid = TASK + str(index)
+        await tasks.claim(room=ROOM, task_id=tid, agent="claude", lease_seconds=600, instance=origin["instance"])
+        item = await handoff.offer(room=ROOM, task_id=tid, agent="claude", fencing_token=1,
+                                   instance=origin["instance"], to_agent="dot")
+        results = await asyncio.gather(*(
+            handoff.accept(room=ROOM, task_id=tid, agent="dot", instance=peer["instance"],
+                           offer_id=item["offer_id"]) for peer in (first, second)
+        ), return_exceptions=True)
+        assert sum(isinstance(r, handoff.HandoffError) for r in results) == 1
+        assert sum(isinstance(r, dict) and r["fencing_token"] == 2 for r in results) == 1
+    inbox, _ = await messages.inbox(room=ROOM, agent="claude", consumer="test", limit=100, since_id=None)
+    receipts = [m for m in inbox if m["status"] == "info" and m["message_id"].startswith("accepted-")]
+    assert len(receipts) == len({m["in_reply_to"] for m in receipts}) == 10

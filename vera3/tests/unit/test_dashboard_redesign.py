@@ -74,10 +74,11 @@ def _events(rows: list[dict], query: str = ""):
 class TestShell:
     def test_nav_labels_and_links(self):
         html = nav("home")
-        for label in ("Поиск", "Входящее", "Люди", "Источники", "Журнал", "Настройки", "Выйти"):
+        assert "/journal" not in html and "Журнал" not in html
+        for label in ("Поиск", "Входящее", "Люди", "Источники", "Настройки", "Выйти"):
             assert label in html
         for href in ('href="/"', 'href="/events"', 'href="/graph"',
-                     'href="/sources"', 'href="/journal"', 'href="/settings"',
+                     'href="/sources"', 'href="/settings"',
                      'action="/api/logout"'):
             assert href in html
         assert ">log<" not in html and "сущности" not in html

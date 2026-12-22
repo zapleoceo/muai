@@ -41,15 +41,15 @@ def test_polarity_rules_precede_config_and_question_in_synthesis_prompt():
 
 def test_polarity_rules_in_agent_system_prompt():
     assert POLARITY_RULES in SYSTEM_PROMPT
-    assert "NOT affected" in POLARITY_RULES
-    assert "quote the exact source phrase" in POLARITY_RULES
+    assert "НЕ подвержена" in POLARITY_RULES
+    assert "дословной цитатой из источника" in POLARITY_RULES
 
 
 def test_polarity_rules_bind_polarity_to_the_subject_in_both_directions():
     assert "Version X fixes/addresses" in POLARITY_RULES
-    assert "X contains the fix and is NOT affected" in POLARITY_RULES
+    assert "версия X содержит исправление и НЕ подвержена" in POLARITY_RULES
     assert "a flaw/vulnerability in X" in POLARITY_RULES
-    assert "X is vulnerable/affected\" mean X is affected" in POLARITY_RULES
+    assert "X is vulnerable/affected» означают, что версия X уязвима" in POLARITY_RULES
 
 
 @pytest.mark.asyncio

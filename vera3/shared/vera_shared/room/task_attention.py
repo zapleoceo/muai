@@ -14,7 +14,7 @@ from vera_shared.db.models_room import (
     RoomTaskRow,
 )
 from vera_shared.room.attention import Attention, attention, attention_dict
-from vera_shared.room.owner_block import BY_OWNER, fold_pauses
+from vera_shared.room.owner_block import BY_OWNER, fold_pauses, parse_snooze, snooze_event
 from vera_shared.room.task_view import task_dict
 
 
@@ -43,13 +43,19 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
         select(RoomTaskEventRow.room, RoomTaskEventRow.task_id, RoomTaskEventRow.kind,
                RoomTaskEventRow.at, RoomTaskEventRow.data)
         .where(RoomTaskEventRow.room.in_(rooms), RoomTaskEventRow.task_id.in_(ids),
-               RoomTaskEventRow.kind.in_(("paused", "resumed", "claimed")))
+               RoomTaskEventRow.kind.in_(("paused", "resumed", "claimed")) | snooze_event())
         .order_by(RoomTaskEventRow.id))).all()
     pauses: dict[tuple[str, str], list[tuple[str, dict[str, Any] | None]]] = {}
     claimed: dict[tuple[str, str], datetime] = {}
+    snoozed: dict[tuple[str, str], datetime | None] = {}
     for room, tid, kind, at, data in events:
         if kind == "claimed":
             claimed[(room, tid)] = at
+        elif kind == "unblocked":
+            snoozed.pop((room, tid), None)
+        elif kind == "watchdog_action":
+            # Только последняя явная отсрочка. Отчёты сторожа её не отменяют.
+            snoozed[(room, tid)] = parse_snooze(data)
         else:
             pauses.setdefault((room, tid), []).append((kind, data))
     folded = {key: fold_pauses(evs) for key, evs in pauses.items()}
@@ -58,6 +64,7 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
         r, now, open_question_at=asked.get((r.room, r.task_id)),
         paused=paused.get((r.room, r.task_id), False),
         owner_paused=folded.get((r.room, r.task_id), {}).get(BY_OWNER, False),
+        snoozed_until=snoozed.get((r.room, r.task_id)),
         claimed_at=claimed.get((r.room, r.task_id)),
         answered_at=answered.get((r.room, r.task_id))) for r in rows}
 

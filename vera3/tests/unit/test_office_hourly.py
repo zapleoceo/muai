@@ -360,6 +360,18 @@ def test_modal_escapes_task_history_and_offers_only_owner_actions() -> None:
     assert "Вопросов нет" in modal_body(SimpleNamespace(row=row), [], [])
 
 
+def test_modal_console_link_targets_only_the_same_main_card() -> None:
+    row = task("T-1:a+b")
+    row.refs, row.depends_on = [], []
+    item = SimpleNamespace(row=row)
+    link = 'href="https://my.zapleo.com/#task:main:T-1%3Aa%2Bb" rel="noreferrer"'
+    assert link in modal_body(item, [], [])
+    row.room = "elsewhere"
+    assert "#task:" not in modal_body(item, [], [])
+    row.room, row.task_id = "main", "x" * 513
+    assert "#task:" not in modal_body(item, [], [])
+
+
 def test_ready_voice_is_visible_until_receipt_and_owned_notice_is_separate():
     from dashboard.office_voice_delivery import (
         CHECK,

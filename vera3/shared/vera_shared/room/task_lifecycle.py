@@ -9,9 +9,12 @@ from sqlalchemy.exc import IntegrityError
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.office import pm_models
 from vera_shared.room.claim_gate import answered_questions, check_new_lease
 from vera_shared.room.lease_instances import resolve_instance
+from vera_shared.room.office_report import owner_result_text
 from vera_shared.room.owner_block import OwnerBlock, owner_block
+from vera_shared.room.source_kind import HUMAN, current_source_kind
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_fields import clean_responsible, validate_depends_on, validate_project
@@ -64,11 +67,19 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
             if not own_live and (refusal := await check_new_lease(
                     s, row, now, agent=agent, via="claim")) is not None:
                 raise TaskBusy(refusal.message)
+            new_binding = (not own_live or row.holder_instance != (identity.instance_id if identity else None)
+                           or session and session != row.holder_session)
+            if new_binding and (reason := await pm_models.refusal(s, row, now, agent, session, identity)):
+                raise TaskBusy(reason)
             answered = await answered_questions(s, row)
             prev_instance = row.holder_instance
+            previous_until = row.lease_until
             outcome = apply_claim(row, agent=agent, now=now, lease_seconds=lease_seconds,
                                   session=session, account=account, identity=identity,
                                   takeover=takeover)
+            if outcome == "heartbeat":
+                from vera_shared.room.qa import preserve_review_lease
+                await preserve_review_lease(s, row, previous_until)
             if title is not None:
                 row.title = title
             if paths is not None:
@@ -89,9 +100,13 @@ def _claim_data(outcome: str, prev_instance: str | None, row: RoomTaskRow,
     if outcome in ("rebind", "takeover"):
         return {"mode": outcome, "from_instance": prev_instance,
                 "to_instance": row.holder_instance, "epoch": row.holder_epoch}
-    if outcome == "claimed" and answered:
-        return {"answered_qids": [a["qid"] for a in answered]}
-    return None
+    if outcome != "claimed":
+        return None
+    # The session name is optional in a claim, so the journal keeps the instance as well.
+    data: dict[str, Any] = {"answered_qids": [a["qid"] for a in answered]} if answered else {}
+    if row.holder_instance:
+        data["instance_id"] = row.holder_instance
+    return data or None
 
 
 async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
@@ -125,14 +140,29 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
         if status == "in_progress" and (await owner_block(s, row)).active:
             raise OwnerBlock(f"update: task {task_id!r} awaits the owner; "
                              "status in_progress needs the owner's resolution first")
+        if (clean_project is not None and pm_models.private_project(row.project)
+                and not pm_models.private_project(clean_project) and current_source_kind() != HUMAN):
+            raise TaskBusy("only the owner can move a personal or family card to another project")
         now = utc_naive_now()
         prev_status = row.status
+        # The first request must stay known: the choice of a device does not follow notes of the holder.
+        replaced = ({"before": {"next_action": row.next_action or ""}}
+                    if next_action is not None and next_action != row.next_action else {})
+        metadata_changed = any(value is not None and value != getattr(row, key)
+                               for key, value in (
+                                   ("next_action", next_action), ("responsible", clean_resp),
+                                   ("priority", priority), ("project", clean_project),
+                                   ("refs", clean_refs), ("depends_on", clean_deps),
+                                   ("auto_pickup", auto_pickup)))
         if status is not None:
             row.status = status
         if note is not None:
             row.note = note
         if extend_seconds is not None:
+            from vera_shared.room.qa import preserve_review_lease
+            previous_until = row.lease_until
             row.lease_until = now + timedelta(seconds=extend_seconds)
+            await preserve_review_lease(s, row, previous_until)
         if next_action is not None:
             row.next_action = next_action
         if priority is not None:
@@ -149,7 +179,7 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
             row.responsible = clean_resp
         row.updated_at = now
         if status is not None or note is not None:
-            # прогресс — содержательная правка; одно продление аренды (heartbeat) его не двигает
+            # Only substantive progress can clear a wait or advance last_progress_at.
             row.last_progress_at = now
             row.last_progress_text = note if note is not None else f"status: {status}"
             clear_holder_wait(row)
@@ -161,20 +191,33 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
             if flip:
                 await record_event(s, room=room, task_id=task_id, kind=flip, agent=agent,
                                    session=row.holder_session, account=row.holder_account,
-                                   fencing_token=fencing_token, data={"status": status})
+                                   fencing_token=fencing_token, text=note if flip == "blocked" else None,
+                                   data={"status": status})
         else:
             kind = "heartbeat"
+        data: dict[str, Any] | None = {"status": status} if status is not None else None
+        if kind == "heartbeat" and metadata_changed:
+            data = {"metadata_changed": True}
+        if auto_pickup is not None:
+            data = {**(data or {}), "auto_pickup": auto_pickup}
+        if replaced:
+            data = {**(data or {}), **replaced}
         await record_event(s, room=room, task_id=task_id, kind=kind, agent=agent,
                            session=row.holder_session, account=row.holder_account,
                            fencing_token=fencing_token, text=note,
-                           data={"status": status} if status is not None else None)
+                           data=data)
         await s.refresh(row)
         return task_dict(row)
 
 
 async def release(*, room: str, task_id: str, agent: str, fencing_token: int,
-                  status: str, note: str | None = None,
+                  status: str, note: str | None = None, owner_result: str | None = None,
                   instance: str | None = None) -> dict[str, Any]:
+    delivery: dict[str, Any] = {"status": status}
+    if owner_result is not None:
+        if status != "done":
+            raise ValueError("owner_result requires done")
+        delivery["owner_result"] = owner_result_text(owner_result)
     if status not in RELEASE_STATUSES:
         raise ValueError(f"release status must be one of {', '.join(RELEASE_STATUSES)}")
     async with get_session() as s:
@@ -185,6 +228,9 @@ async def release(*, room: str, task_id: str, agent: str, fencing_token: int,
         if state.active and status != "blocked":
             raise OwnerBlock(f"release({status}): task {task_id!r} awaits the owner "
                              f"({', '.join(state.reasons())}); release only to blocked")
+        if status == "done":
+            from vera_shared.room.qa import require_review
+            await require_review(s, row)
         row.status = status
         row.lease_holder = None
         row.lease_until = None
@@ -193,9 +239,10 @@ async def release(*, room: str, task_id: str, agent: str, fencing_token: int,
         if note is not None:
             row.note = note
         row.updated_at = utc_naive_now()
-        await record_event(s, room=room, task_id=task_id,
-                           kind="done" if status == "done" else "released", agent=agent,
-                           session=row.holder_session, account=row.holder_account,
-                           fencing_token=fencing_token, text=note, data={"status": status})
+        await record_event(
+            s, room=room, task_id=task_id, kind="done" if status == "done" else "released",
+            agent=agent, session=row.holder_session, account=row.holder_account,
+            fencing_token=fencing_token, text=note, data=delivery,
+        )
         await s.refresh(row)
         return task_dict(row)

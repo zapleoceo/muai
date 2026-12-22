@@ -14,6 +14,8 @@ misconfigured non-compose deployment would go fully open with zero signal.
 """
 from __future__ import annotations
 
+import hmac
+
 from fastapi import HTTPException
 from vera_shared.auth import internal_secret_ok
 
@@ -23,3 +25,15 @@ from gateway.config import get_settings
 def check_internal_secret(provided: str | None) -> None:
     if not internal_secret_ok(provided, get_settings().internal_secret):
         raise HTTPException(401, "invalid internal secret")
+
+
+def check_voice_listener_token(authorization: str | None) -> None:
+    """Свой токен слушателя, не INTERNAL_SECRET: утечка одного не открывает другое."""
+    expected = get_settings().voice_listener_token
+    if not expected:
+        raise HTTPException(503, "voice clip upload disabled")
+    scheme, _, provided = (authorization or "").partition(" ")
+    if scheme.lower() != "bearer" or not hmac.compare_digest(
+            provided.strip().encode(), expected.encode()):
+        raise HTTPException(401, "invalid voice listener token",
+                            headers={"WWW-Authenticate": "Bearer"})

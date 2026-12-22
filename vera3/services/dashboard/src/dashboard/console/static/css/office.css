@@ -1,0 +1,23 @@
+.ov { padding: 16px 20px 24px; }
+.inspector .body.ov { padding: 18px 20px 24px; }
+.ov h1 { font-size: 24px; }
+.ov h2 { font-size: 17px; font-weight: 620; }
+.ov p { margin: 0; }
+.ov .muted { color: var(--text-2); }
+.ov .faint { color: var(--text-3); font-size: 13px; }
+.ov a { color: var(--accent); }
+
+.ov button.ghost { background: transparent; border-color: transparent; padding-inline: 4px; color: var(--accent); }
+.ov .row-link, .ov .bigfig { border-radius: 0; font-weight: inherit; justify-content: space-between; font-size: inherit; }
+.ov .row-link { background: none; border: 0; border-bottom: 1px solid var(--line); }
+.ov .bigfig { justify-content: flex-start; background: none; border: 0; }
+.ov select { width: auto; }
+.ov .error { color: var(--red); }
+.ov details > summary { color: var(--text-2); }
+
+@container (max-width: 620px) {
+  .ov, .inspector .body.ov { padding: 12px 14px 18px; }
+}
+@media (max-width: 485px) {
+  .ov input, .ov select, .ov textarea { font-size: 16px; }
+}

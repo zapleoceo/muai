@@ -85,6 +85,9 @@ services:
       INTERNAL_SECRET: ${INTERNAL_SECRET:?INTERNAL_SECRET must be set}
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       OWNER_TELEGRAM_ID: ${OWNER_TELEGRAM_ID:?OWNER_TELEGRAM_ID must be set}
+      # PUT клипа голосовой просьбы — только с этим токеном слушателя (Bearer);
+      # пусто = приём клипов выключен, 503 (docs/voice-commands.md)
+      VOICE_LISTENER_TOKEN: ${VOICE_LISTENER_TOKEN:-}
       # broker-only: needed by /v1/claude/remember to embed for semantic dedup
       BROKER_URL: ${BROKER_URL:-}
       BROKER_PROJECT_KEY: ${BROKER_PROJECT_KEY:-}
@@ -110,6 +113,8 @@ services:
       postgres:
         condition: service_healthy
     environment:
+      PULT_MCP_CLIENTS: "${PULT_MCP_CLIENTS:-}"
+      PULT_MCP_KEY: "${PULT_MCP_KEY:-}"
       OFFICE_NOTICE_CUTOVER_UTC: ${OFFICE_NOTICE_CUTOVER_UTC:-}
       OFFICE_NOTICE_ROOM_PERMITS: ${OFFICE_NOTICE_ROOM_PERMITS:-0}
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
@@ -118,26 +123,35 @@ services:
       MCP_TOKENS: ${MCP_TOKENS:-}
       # комната агентов (docs/agent-room.md): свои токены, только room_*-инструменты
       ROOM_TOKENS: ${ROOM_TOKENS:-}
+      # род автора событий статических токенов (079): "smoke:test,ops:service"; по умолчанию agent
+      ROOM_SOURCE_KINDS: ${ROOM_SOURCE_KINDS:-}
       ROOM_NAMES: ${ROOM_NAMES:-main}
       # Disabled by default. Dedicated room key; dashboard owns owner consent.
       # Public OAuth activation requires a separate deployment approval.
       ROOM_OAUTH_ENABLED: ${ROOM_OAUTH_ENABLED:-0}
       ROOM_OAUTH_ACTORS: ${ROOM_OAUTH_ACTORS:-dot}
+      ROOM_RULES_REQUIRED_ACTORS: ${ROOM_RULES_REQUIRED_ACTORS:-}
       ROOM_ATTEST_ENABLED: ${ROOM_ATTEST_ENABLED:-0}
       ROOM_ATTEST_ACTORS: ${ROOM_ATTEST_ACTORS:-dot}
       ROOM_METADATA_ENABLED: ${ROOM_METADATA_ENABLED:-0}
       OFFICE_EXECUTOR_TOOLS: ${OFFICE_EXECUTOR_TOOLS:-}
+      OFFICE_ACCESS_TOOLS: ${OFFICE_ACCESS_TOOLS:-}
+      OFFICE_PROBE_BINDING: ${OFFICE_PROBE_BINDING:-}
       OFFICE_EXECUTOR_TIERS: ${OFFICE_EXECUTOR_TIERS:-}
+      OFFICE_DISPATCH_CANARY: ${OFFICE_DISPATCH_CANARY:-}
       ROOM_OAUTH_REDIRECT_HOSTS: ${ROOM_OAUTH_REDIRECT_HOSTS:-chatgpt.com}
       ROOM_OAUTH_KEY: ${ROOM_OAUTH_KEY:-}
       # Кому владелец может выдать ЛИЧНУЮ ПАМЯТЬ по OAuth (ресурс /mcp/memory). Пусто — никому.
       MEMORY_OAUTH_ACTORS: ${MEMORY_OAUTH_ACTORS:-}
-      # Callback-хосты, которым можно регистрироваться публичным клиентом (claude.ai так делает).
-      OAUTH_PUBLIC_CLIENT_HOSTS: ${OAUTH_PUBLIC_CLIENT_HOSTS:-claude.ai}
+      TELEGRAM_DUET_SETUP: ${TELEGRAM_DUET_SETUP:-0}
+      TELEGRAM_DUET_CLIENT_ID: ${TELEGRAM_DUET_CLIENT_ID:-}
+      # Callback-хосты, которым можно регистрироваться публичным клиентом (так делают claude.ai и ChatGPT).
+      OAUTH_PUBLIC_CLIENT_HOSTS: ${OAUTH_PUBLIC_CLIENT_HOSTS:-claude.ai,chatgpt.com}
       # office intake (docs/office-intake.md): "имя:проект:токен,…"; пусто = реестр пуст, /office/v1 отвечает 401
       OFFICE_SERVICE_TOKENS: ${OFFICE_SERVICE_TOKENS:-}
       OFFICE_ROOM: ${OFFICE_ROOM:-main}
-      OFFICE_AUTO_PICKUP: ${OFFICE_AUTO_PICKUP:-0}
+      OFFICE_AUTO_PICKUP: ${OFFICE_AUTO_PICKUP:-1}
+      DISPATCHER_NAME: ${DISPATCHER_NAME:-Acer_Dispatcher}
       OWNER_TELEGRAM_ID: ${OWNER_TELEGRAM_ID:-0}
       OFFICE_OWNER_DISPATCH_CHATS: ${OFFICE_OWNER_DISPATCH_CHATS:--1002884053196}
       # sql_query: роль vera_ro (миграция 037), НЕ суперпользователь vera.
@@ -178,6 +192,7 @@ services:
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       # ключ шифрования секретов апстримов: только у mcp-hub и dashboard
       HUB_SECRET_KEY: ${HUB_SECRET_KEY:-}
+      HUB_SEARCH_KEY: ${HUB_SEARCH_KEY:-}
       HUB_INTERNAL_HOSTS: mcp
       HUB_HEALTH_INTERVAL_S: "60"
       DB_POOL_SIZE: "2"
@@ -224,6 +239,7 @@ services:
       #   BRAIN_TRIAGE_REPLICAS=5 docker compose up -d --scale brain-triage=5
       replicas: ${BRAIN_TRIAGE_REPLICAS:-2}
     environment:
+      VERANDA_PAYMENT_MAILBOX: "${VERANDA_PAYMENT_MAILBOX:-}"
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       TRIAGE_POLL_INTERVAL_S: ${TRIAGE_POLL_INTERVAL_S:-5}
@@ -261,6 +277,7 @@ services:
       postgres:
         condition: service_healthy
     environment:
+      VERANDA_PAYMENT_MAILBOX: "${VERANDA_PAYMENT_MAILBOX:-}"
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       VERA_DAILY_GLOBAL_CAP_USD: ${VERA_DAILY_GLOBAL_CAP_USD:-2.0}
@@ -268,9 +285,12 @@ services:
       BROKER_PROJECT_KEY: ${BROKER_PROJECT_KEY:-}
       # Для live-tool вызовов к ingestor-telegram (folder/dialog dump)
       INTERNAL_SECRET: ${INTERNAL_SECRET:?INTERNAL_SECRET must be set}
+      HUB_SEARCH_KEY: ${HUB_SEARCH_KEY:-}
       TELEGRAM_TOOLS_URL: http://ingestor-telegram:8000
       # без него фильтр with_owner отвечает 422: владельца в графе не найти
       OWNER_TELEGRAM_ID: ${OWNER_TELEGRAM_ID}
+      # те же личные каналы, что у Финансов пульта: граница /context/transaction
+      VERA_FINANCE_SOURCES: "${VERA_FINANCE_SOURCES:-}"
     ports:
       - "127.0.0.1:8002:8000"
     # до 200 строк с векторами по 1024 float из JSONB на запрос
@@ -295,6 +315,16 @@ services:
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?TELEGRAM_BOT_TOKEN must be set}
       OWNER_TELEGRAM_ID: ${OWNER_TELEGRAM_ID}
       OFFICE_OWNER_DISPATCH_CHATS: ${OFFICE_OWNER_DISPATCH_CHATS:--1002884053196}
+      # Owner presses Send in Vera's bot → /duet/execute on ingestor-telegram. Only these two hold it.
+      DUET_APPROVAL_SECRET: ${DUET_APPROVAL_SECRET:-}
+      # Реакция Веры на новые входящие Telegram по правилам владельца; 0 — цикл не запускается.
+      TELEGRAM_REACT_ENABLED: ${TELEGRAM_REACT_ENABLED:-0}
+      TELEGRAM_REACT_NOTIFY_PER_HOUR: ${TELEGRAM_REACT_NOTIFY_PER_HOUR:-60}
+      TELEGRAM_REACT_DRAFT_PER_HOUR: ${TELEGRAM_REACT_DRAFT_PER_HOUR:-20}
+      TELEGRAM_REACT_MAX_AGE_MINUTES: ${TELEGRAM_REACT_MAX_AGE_MINUTES:-60}
+      # reply drafts of rules with allow_llm (docs/telegram-react.md)
+      BROKER_URL: ${BROKER_URL:-}
+      BROKER_PROJECT_KEY: ${BROKER_PROJECT_KEY:-}
       VOICE_RESULT_DELIVERY_SINCE: ${VOICE_RESULT_DELIVERY_SINCE:-}
       SEARCH_URL: http://brain-search:8000
       GATEWAY_URL: http://gateway:8000
@@ -303,10 +333,30 @@ services:
       # диспетчер Офиса v2: old (по умолчанию) | shadow (пишет office_dispatch_shadow, миграция 068)
       OFFICE_DISPATCH: ${OFFICE_DISPATCH:-old}
       OFFICE_EXECUTOR_TIERS: ${OFFICE_EXECUTOR_TIERS:-}
+      OFFICE_DISPATCH_CANARY: ${OFFICE_DISPATCH_CANARY:-}
+      # Dedicated Office executor profile, disabled until explicitly provisioned.
+      # broker-claude=claude:<model>@<account>[/n]: the exact model is required.
+      OFFICE_BROKER_EXECUTORS: ${OFFICE_BROKER_EXECUTORS:-}
+      OFFICE_BROKER_PROJECT_ACCESS: ${OFFICE_BROKER_PROJECT_ACCESS:-none}
+      OFFICE_BROKER_URL: ${OFFICE_BROKER_URL:-}
+      OFFICE_BROKER_EXECUTOR_KEY: ${OFFICE_BROKER_EXECUTOR_KEY:-}
+      # PR for the branch the broker executor pushed (docs/office-broker-executors.md)
+      OFFICE_BROKER_GITHUB_REPOS: ${OFFICE_BROKER_GITHUB_REPOS:-}
+      OFFICE_GITHUB_TOKEN_FILE: ${OFFICE_GITHUB_TOKEN_FILE:-/run/secrets/vera/office-github-token}
+      # Room principal that gets the release request for that PR
+      OFFICE_BROKER_RELEASE_OWNER: ${OFFICE_BROKER_RELEASE_OWNER:-}
       # пульт зависших задач; включать только после миграции 063_stall_board
       STALL_BOARD_ENABLED: ${STALL_BOARD_ENABLED:-0}
     # aiogram, лонг-поллинг
+    volumes:
+      # office-github-token (0400, uid of the bot user): PR of the broker executor branch.
+      # Outside vera3/: deploy.sh runs rsync --delete over that tree and would wipe the token.
+      - ${OFFICE_SECRETS_HOST_DIR:-/var/www/vera3-secrets}:/run/secrets/vera:ro
     mem_limit: 448m  # импорт 169 МБ (aiogram) — было 160m, ниже импорта
+    # Исполнитель брокера при остановке отменяет прогоны, дочитывает их конец (до 25 с,
+    # broker_stop.py) и освобождает карточки. Дефолт docker — 10 с, затем SIGKILL.
+    stop_signal: SIGTERM
+    stop_grace_period: 45s
     restart: unless-stopped
     logging: *default-logging
 
@@ -320,11 +370,17 @@ services:
       postgres:
         condition: service_healthy
     environment:
+      VERANDA_PAYMENT_MAILBOX: "${VERANDA_PAYMENT_MAILBOX:-}"
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       GMAIL_CLIENT_ID: ${GMAIL_CLIENT_ID}
       GMAIL_CLIENT_SECRET: ${GMAIL_CLIENT_SECRET}
-      GMAIL_POLL_S: 300
+      GMAIL_POLL_S: ${GMAIL_POLL_S:-10}
+      # hub Gmail (docs/mcp-hub.md): the mcp service calls /hub/{op} here with this secret
+      INTERNAL_SECRET: ${INTERNAL_SECRET:?INTERNAL_SECRET must be set}
+      # Текст вложений при приёме: выключен; on — только личные ящики из VERA_FINANCE_SOURCES (event-money.md).
+      GMAIL_ATTACHMENT_TEXT: "${GMAIL_ATTACHMENT_TEXT:-off}"
+      VERA_FINANCE_SOURCES: "${VERA_FINANCE_SOURCES:-}"
     # до MAX_PER_RUN=500 писем в пачке
     mem_limit: 192m
     restart: unless-stopped
@@ -346,12 +402,20 @@ services:
       TELEGRAM_API_HASH: ${TELEGRAM_API_HASH}
       TELEGRAM_PHONE: ${TELEGRAM_PHONE}
       TELEGRAM_SESSION_DIR: /sessions
+      TELEGRAM_REACT_ENABLED: ${TELEGRAM_REACT_ENABLED:-0}
       INTERNAL_SECRET: ${INTERNAL_SECRET:?INTERNAL_SECRET must be set}
       # /actions/send_message (send_guard.py): отправка от имени Димы. Пустые
       # значения = эндпоинт отказывает всем. Сейчас единственный чат —
       # «Веранда и Баня» для ежемесячного отчёта (scripts/banya_monthly_report.sh).
       TG_SEND_SECRET: ${TG_SEND_SECRET:-}
       TG_SEND_ALLOWED_CHATS: ${TG_SEND_ALLOWED_CHATS:-}
+      TELEGRAM_DUET_CLIENT_ID: ${TELEGRAM_DUET_CLIENT_ID:-}
+      DUET_APPROVAL_SECRET: ${DUET_APPROVAL_SECRET:-}
+      # Прямая отправка Claude Duet (telegram:send.direct): лимит на коннектор.
+      TELEGRAM_DUET_DIRECT_PER_MINUTE: ${TELEGRAM_DUET_DIRECT_PER_MINUTE:-10}
+      TELEGRAM_DUET_DIRECT_PER_DAY: ${TELEGRAM_DUET_DIRECT_PER_DAY:-100}
+      ROOM_OAUTH_ENABLED: ${ROOM_OAUTH_ENABLED:-0}
+      OWNER_TELEGRAM_ID: ${OWNER_TELEGRAM_ID:-0}
     volumes:
       - vera3_tg_sessions:/sessions
     expose:
@@ -473,6 +537,11 @@ services:
       BROKER_PROJECT_KEY: ${BROKER_PROJECT_KEY:-}
       MEDIA_POLL_S: "10"
       MEDIA_BATCH: "2"
+      # Текст медиа WhatsApp (V2): сокет приёмника и личные аккаунты (docs/media-worker.md).
+      WA_SOCKET: /run/wa/control.sock
+      VERA_FINANCE_SOURCES: "${VERA_FINANCE_SOURCES:-}"
+    volumes:
+      - wa_control:/run/wa:ro
     # Пик на ОДНО фото: raw 25 + b64 33 + data-URI в JSON 33 + сериализация
     # тела httpx 33 = ~124 МБ (25 МБ — потолок скачивания, обычное фото из
     # Telegram на два порядка меньше). С 12.09.2026 батч обрабатывается
@@ -484,16 +553,63 @@ services:
     restart: unless-stopped
     logging: *default-logging
 
+  ingestor-whatsapp:
+    build:
+      context: ..
+      dockerfile: services/ingestor-whatsapp/Dockerfile
+    container_name: vera3-ingestor-whatsapp
+    mem_limit: 512m  # Node + sync batches and bounded media downloads
+    depends_on:
+      gateway:
+        condition: service_started
+    environment:
+      INTERNAL_SECRET: ${INTERNAL_SECRET:?INTERNAL_SECRET must be set}
+    volumes:
+      - wa_data:/data
+      - wa_key:/key
+      - wa_control:/run/wa
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    logging: *default-logging
+
   # ─── Dashboard ──────────────────────────────────────────────────────────
   dashboard:
     build:
       context: ..
       dockerfile: services/dashboard/Dockerfile
     container_name: vera3-dashboard
+    volumes:
+      - wa_control:/run/wa:ro
     depends_on:
+      ingestor-whatsapp:
+        condition: service_started
       postgres:
         condition: service_healthy
     environment:
+      PULT_MCP_CLIENTS: "${PULT_MCP_CLIENTS:-}"
+      PULT_MCP_KEY: "${PULT_MCP_KEY:-}"
+      VERANDA_PAYMENT_MAILBOX: "${VERANDA_PAYMENT_MAILBOX:-}"
+      WA_SOCKET: /run/wa/control.sock
+      VERA_FINANCE_SOURCES: "${VERA_FINANCE_SOURCES:-}"
+      # Recompute the derived finance calendar after 02:00 ICT; 0 disables it.
+      VERA_FINANCE_CALENDAR_NIGHTLY: "${VERA_FINANCE_CALENDAR_NIGHTLY:-1}"
+      FINANCE_FEED: "${FINANCE_FEED:-off}"
+      # Входящие (docs/inbox-store.md): kv | tables — откуда экран читает решения.
+      OFFICE_ROOM: ${OFFICE_ROOM:-main}
+      OFFICE_AUTO_PICKUP: ${OFFICE_AUTO_PICKUP:-1}
+      DISPATCHER_NAME: ${DISPATCHER_NAME:-Acer_Dispatcher}
+      INBOX_STORE: "${INBOX_STORE:-kv}"
+      DISPATCHER_MODE: "${DISPATCHER_MODE:-off}"
+      # Финансы (docs/finance-store.md): service — синхронизация Mono/Bybit в vera3-finance, inproc — в пульте.
+      FINANCE_SYNC: "${FINANCE_SYNC:-inproc}"
+      FINANCE_EXPLAIN: "${FINANCE_EXPLAIN:-off}"
+      # Чтение ручных записей Финансов (docs/finance-store.md): kv | shadow | pg_fallback.
+      FINANCE_READ: "${FINANCE_READ:-kv}"
+      FINANCE_INBOX: "${FINANCE_INBOX:-off}"
+      FINANCIER: "${FINANCIER:-off}"
+      FINANCIER_NIGHT_HOUR: "${FINANCIER_NIGHT_HOUR:-3}"
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?TELEGRAM_BOT_TOKEN must be set}
@@ -509,25 +625,107 @@ services:
       INTERNAL_SECRET: ${INTERNAL_SECRET:?INTERNAL_SECRET must be set}
       ROOM_OAUTH_ENABLED: ${ROOM_OAUTH_ENABLED:-0}
       ROOM_OAUTH_INTERNAL_URL: http://mcp:8000
+      OFFICE_EXECUTOR_TIERS: ${OFFICE_EXECUTOR_TIERS:-}
+      OFFICE_DISPATCH_CANARY: ${OFFICE_DISPATCH_CANARY:-}
       GMAIL_CLIENT_ID: ${GMAIL_CLIENT_ID}
       GMAIL_CLIENT_SECRET: ${GMAIL_CLIENT_SECRET}
       DASHBOARD_BASE_URL: https://dima.veranda.my
       # пульт (docs/office-panel.md): сюда дашборд возвращает код входа
       CONSOLE_BASE_URL: https://my.zapleo.com
+      # вход пульта виджетом прямо на my.zapleo.com; пусто = через дашборд. Только после /setdomain (docs/office-panel.md)
+      CONSOLE_LOGIN_HOSTS: ${CONSOLE_LOGIN_HOSTS:-}
+      CONSOLE_ONLY_HTML: ${CONSOLE_ONLY_HTML:-1}
+      BROKER_MANAGEMENT_KEY: ${BROKER_MANAGEMENT_KEY:-}
+      # Студия пульта (docs/vera-studio.md): запуск процессов по расписанию; 0 — только вручную
+      CONSOLE_STUDIO_SCHEDULER: ${CONSOLE_STUDIO_SCHEDULER:-0}
       # окно «Сайты»: право Account Analytics: Read; пусто = «не подключено»
       CF_ANALYTICS_TOKEN: ${CF_ANALYTICS_TOKEN:-}
       OFFICE_DASHBOARD_FIXED_FILE_PROBE: ${OFFICE_DASHBOARD_FIXED_FILE_PROBE:-0}
+      OFFICE_MAIL_INTAKE: ${OFFICE_MAIL_INTAKE:-off}
+      OFFICE_MAIL_ACCOUNTS: ${OFFICE_MAIL_ACCOUNTS:-}
+      OFFICE_MAIL_REPOS: ${OFFICE_MAIL_REPOS:-}
       # identity-судья и ярлыки кластеров зовут LLM из процесса дашборда
       BROKER_URL: ${BROKER_URL:-}
       BROKER_PROJECT_KEY: ${BROKER_PROJECT_KEY:-}
       # кнопка «подтянуть участников групп» → tools-сервер юзербота
       TELEGRAM_TOOLS_URL: http://ingestor-telegram:8000
+      # Ключ Dashboard → MCP Hub с единственным грантом sniffer/owner.
+      SNIFFER_CONNECTOR_KEY: ${SNIFFER_CONNECTOR_KEY:-}
+      SNIFFER_OWNER_HUB_TOKEN: ${SNIFFER_OWNER_HUB_TOKEN:-}
       # админка MCP-хаба шифрует секреты апстримов при сохранении (docs/mcp-hub.md)
       HUB_SECRET_KEY: ${HUB_SECRET_KEY:-}
     ports:
       - "127.0.0.1:8003:8000"
     # htmx-рендер + кэш статистики
     mem_limit: 256m
+    restart: unless-stopped
+    logging: *default-logging
+
+  # ─── Finance sync ───────────────────────────────────────────────────────
+  # Сервер-диспетчер D1 (docs/server-dispatcher.md): решение по входящему за 15 с вне процесса пульта.
+  # Выключен дважды: без профиля контейнер не стартует, а с профилем DISPATCHER_MODE=off — простой.
+  # Тень: COMPOSE_PROFILES=dispatcher и DISPATCHER_MODE=shadow — пишет только dispatcher_shadow (105).
+  dispatcher:
+    build:
+      context: ..
+      dockerfile: services/dispatcher/Dockerfile
+    container_name: vera3-dispatcher
+    profiles: ["dispatcher"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      VERANDA_PAYMENT_MAILBOX: "${VERANDA_PAYMENT_MAILBOX:-}"
+      DISPATCHER_MODE: "${DISPATCHER_MODE:-off}"
+      # Единая очередь Офиса (B2, решение владельца #13630). Пока её нет на Брокере, диспетчер выключен.
+      DISPATCHER_QUEUE: "${DISPATCHER_QUEUE:-agent.office}"
+      OFFICE_ROOM: ${OFFICE_ROOM:-main}
+      OFFICE_AUTO_PICKUP: ${OFFICE_AUTO_PICKUP:-1}
+      DISPATCHER_NAME: ${DISPATCHER_NAME:-Acer_Dispatcher}
+      DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
+      BROKER_URL: ${BROKER_URL:-}
+      # Ключ проекта Веры, общий лимит Веры (#13630). Тень тратит деньги на модели. Пусто = простой.
+      BROKER_PROJECT_KEY: ${BROKER_PROJECT_KEY:-}
+      SEARCH_URL: http://brain-search:8000
+      INTERNAL_SECRET: ${INTERNAL_SECRET:?INTERNAL_SECRET must be set}
+      DB_POOL_SIZE: "2"
+      DB_MAX_OVERFLOW: "2"
+    mem_limit: 128m
+    restart: unless-stopped
+    logging: *default-logging
+
+  # Синхронизация Mono и Bybit вне процесса пульта (docs/finance-store.md).
+  # Тот же образ и роль БД; секреты расшифровываются тем же TOKEN_SECRET.
+  finance:
+    build:
+      context: ..
+      dockerfile: services/dashboard/Dockerfile
+    container_name: vera3-finance
+    # Выключена до наката 094/095 и сверки: включение — COMPOSE_PROFILES=finance и FINANCE_SYNC=service.
+    profiles: ["finance"]
+    command: ["python", "-m", "dashboard.console.finance.service"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      FINANCE_EXPLAIN: "${FINANCE_EXPLAIN:-off}"
+      VERANDA_PAYMENT_MAILBOX: "${VERANDA_PAYMENT_MAILBOX:-}"
+      DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
+      TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
+      FINANCE_SYNC: "${FINANCE_SYNC:-inproc}"
+      FINANCE_BYBIT_BACKFILL_DAYS: ${FINANCE_BYBIT_BACKFILL_DAYS:-365}
+      FINANCIER: "${FINANCIER:-off}"
+      FINANCIER_NIGHT_HOUR: "${FINANCIER_NIGHT_HOUR:-3}"
+      BROKER_URL: ${BROKER_URL:-}
+      BROKER_PROJECT_KEY: ${BROKER_PROJECT_KEY:-}
+      DB_POOL_SIZE: "2"
+      DB_MAX_OVERFLOW: "2"
+    healthcheck:
+      test: ["CMD-SHELL", "find /tmp/finance-alive -mmin -3 | grep -q ."]
+      interval: 60s
+      timeout: 5s
+      start_period: 30s
+    mem_limit: 160m
     restart: unless-stopped
     logging: *default-logging
 
@@ -564,6 +762,9 @@ services:
     logging: *default-logging
 
 volumes:
+  wa_control:
+  wa_data:
+  wa_key:
   vera3_pgdata:
     driver: local
   vera3_tg_sessions:

@@ -1,0 +1,67 @@
+"""Открытые вопросы по входящим до создания карточки, включая старые без отправки."""
+from fastapi import HTTPException
+from sqlalchemy import select
+from vera_shared.db.engine import get_session
+from vera_shared.db.models import EventRow
+from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.inbox.clarification import KIND, answer_clarification
+from vera_shared.office.intake_common import office_room
+from vera_shared.redact_view import redact_view
+
+from dashboard.console.inbox import repo, revisit_match, revisits
+from dashboard.console.inbox.policy import (
+    CHANNELS,
+    SYSTEM,
+    classify,
+    veranda_mail,
+    visible,
+)
+from dashboard.console.inbox.question_groups import _signal_group
+from dashboard.console.project_filter import DisplayScope
+
+
+async def pending(scope: DisplayScope | None = None, chats: set[str] | None = None) -> list[dict]:
+    async with get_session() as db:
+        rows = list(await db.scalars(select(Item.body).where(
+            Item.kind == KIND, Item.body["room"].as_string() == office_room(),
+            Item.body["status"].as_string() == "open",
+        ).order_by(Item.body["at"].as_string(), Item.id)))
+    if not rows:
+        return []
+    events = await repo.events(ids=[q["event_id"] for q in rows], sources=CHANNELS + SYSTEM)
+    allowed = set()
+    for event in events:
+        if not visible(event):
+            continue
+        if scope:
+            work = classify(event, chats or set())[0] == "work"
+            project = "veranda" if not work and veranda_mail(event) else event["project"]
+            if not scope.matches(project, work=work):
+                continue
+        allowed.add(event["id"])
+    indexed = {event["id"]: event for event in events}
+    return [{"event_id": str(body["event_id"]), "question": redact_view(body["question"]),
+             **revisits.preview(indexed[body["event_id"]], body, chats or set()),
+             "signal_group": _signal_group(body, indexed[body["event_id"]]),
+             "status": "open", "delivery": body.get("delivery"), "owner_signal": "question"}
+            for body in rows if body["event_id"] in allowed]
+
+
+async def answer(event_id: int, body: dict) -> dict:
+    text = body.get("answer")
+    if not isinstance(text, str) or not 0 < event_id < 2**63:
+        raise HTTPException(422, "Нужны номер входящего и текст ответа")
+    requested = revisit_match.intent(text, body.get("revisit") is True)
+    async with get_session() as db:
+        event = await db.get(EventRow, event_id)
+        if (not event or event.source not in CHANNELS + SYSTEM
+                or not visible({"source": event.source, "meta": event.metadata_})):
+            raise HTTPException(404, "Вопрос недоступен")
+        try:
+            accepted = await answer_clarification(db, event_id, text)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if requested and accepted:
+            count = await revisits.schedule(db, event_id)
+            return {"accepted": True, "revisit_requested": True, "revisiting": count}
+    return {"accepted": accepted}

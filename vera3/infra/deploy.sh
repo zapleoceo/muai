@@ -94,10 +94,36 @@ sync_tree() {
 }
 
 
+build_plan() {
+    if [ -z "${VERA3_BUILD_BASE:-}" ]; then
+        printf '%s\n' '*'
+        return
+    fi
+    local head
+    head=$(git -C "$CHECKOUT_DIR" rev-parse HEAD) || return $?
+    python3 "$CHECKOUT_DIR/vera3/scripts/ci_docker_services.py" \
+        "$VERA3_BUILD_BASE" "$head" --format compose
+}
+
+
 build_and_up() {
+    local plan="$1" enabled service
+    local -a images=()
     cd "$TARGET_DIR/infra"
     echo "--- compose build ---"
-    docker compose build --quiet
+    if [[ "$plan" == '*' ]]; then
+        docker compose build --quiet
+    elif [[ -n "$plan" ]]; then
+        enabled=$(docker compose config --services) || return $?
+        while IFS= read -r service; do
+            if grep -Fxq -- "$service" <<< "$enabled"; then
+                images+=("$service")
+            fi
+        done <<< "$plan"
+        if (("${#images[@]}")); then
+            docker compose build --quiet "${images[@]}"
+        fi
+    fi
     echo "--- compose up ---"
     docker compose up -d --remove-orphans
 }
@@ -206,16 +232,25 @@ verify_gateway() {
 #
 # `image prune -f` без `-a` трогает ТОЛЬКО висячие (без тега) образы —
 # чужие проекты на этой машине (aibroker, stepan2) держат свои под тегами
-# и не задеваются. А вот `builder prune` чистит кэш BuildKit ХОСТА, общий
-# на все проекты: фильтр until=24h тут единственная защита. Это в рамках
-# уже принятой на машине практики — дневной крон делает host-wide
-# `system prune -af --filter until=72h`, то есть то же самое, но реже.
+# и не задеваются. Кэш BuildKit общий. При нехватке места удаляем также
+# неиспользуемый кэш старше двух часов, сохраняя запас для следующих сборок.
+# Замок Веры уже взят. При наличии Брокера используем тот же порядок замков,
+# что и ночная уборка на хосте.
 collect_garbage() {
     local before after
     before=$(df -B1 --output=avail / | tail -1)
     docker image prune -f >/dev/null 2>&1 || true
     docker builder prune -f --filter until=24h >/dev/null 2>&1 || true
     after=$(df -B1 --output=avail / | tail -1)
+    if [[ "$after" =~ ^[[:space:]]*[0-9]+[[:space:]]*$ ]] && (( after < 15 * 1024 * 1024 * 1024 )); then
+        local broker_lock=/var/www/aibroker/.git/aibroker-deploy.lock
+        local -a prune=(docker builder prune --all --filter until=2h --keep-storage 4GB --force)
+        if [ -d "${broker_lock%/*}" ]; then
+            prune=(flock -n "$broker_lock" "${prune[@]}")
+        fi
+        "${prune[@]}" >/dev/null 2>&1 || echo "Уборка кэша под нагрузкой пропущена, следующий проход повторит"
+        after=$(df -B1 --output=avail / | tail -1)
+    fi
     awk -v b="$before" -v a="$after" 'BEGIN {
         printf "уборка: освобождено %.2f ГБ, свободно %.2f ГБ\n",
                (a - b) / 1073741824, a / 1073741824 }'
@@ -225,8 +260,13 @@ collect_garbage() {
 main() {
     take_lock
     if [ "$VERIFY_ONLY" -eq 0 ]; then
+        local plan
+        if ! plan=$(build_plan); then
+            echo "Не удалось определить список образов. Собираем всё."
+            plan='*'
+        fi
         sync_tree
-        build_and_up
+        build_and_up "$plan"
         sleep "$SETTLE_S"
     fi
 

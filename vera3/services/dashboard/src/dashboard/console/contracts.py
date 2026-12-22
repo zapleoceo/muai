@@ -20,29 +20,75 @@ class Holder(BaseModel):
     lease_until: datetime | None
 
 
+class JanitorNote(BaseModel):
+    """Последний вердикт сторожа карточек; applied=False — только «сделал бы» (observe)."""
+    verdict: str
+    verdict_label: str
+    reason: str
+    applied: bool
+    at: datetime
+
+
 class QueueItem(BaseModel):
     room: str
     task_id: str
     title: str
     project: str | None
+    area: Literal["work", "personal"]
     priority: int
     state: str
     state_label: str
+    attention_reason: str | None = None
     state_since: datetime | None
+    waiting_until: datetime | None = None
+    wait_elapsed: bool = False
+    # закрыта за последние 24 ч по часам сервера — одно правило для сводки и доски
+    closed_24h: bool = False
+    created_at: datetime | None = None
     # ждёт ответа на вопрос, а не, например, проверки доставки голосового результата
     asks_owner: bool
+    owner_signal: Literal["question", "deferred"] | None = None
+    snoozed_until: datetime | None = None
+    next_checkpoint_at: datetime | None = None
     age_s: int | None
     progress_text: str | None
     progress_age_s: int | None
     holder: Holder | None
+    responsible: str | None = None
     next_step: str | None
+    janitor: JanitorNote | None = None
 
 
 class QueueView(BaseModel):
     generated_at: datetime
     tab: str
     counts: dict[str, int]
+    # закрыто за сутки по областям (all/work/personal), посчитано до обрезки списка done
+    done_day: dict[str, int] = {}
+    # Область → проект → закрыто за сутки. Пустая строка обозначает задачи без проекта.
+    done_projects: dict[str, dict[str, int]] = {}
     items: list[QueueItem]
+    completed_count: int | None = None
+    # курсор журнала до чтения: дельта `queue/changes?since=` начинается с него
+    cursor: int | None = None
+
+
+class QueueChanges(BaseModel):
+    """Дельта очереди (docs/console-live-store.md). full — перечитать `queue` целиком."""
+    generated_at: datetime
+    cursor: int
+    full: bool = False
+    items: list[QueueItem] = []
+    removed: list[list[str]] = []
+    done_day: dict[str, int] = {}
+    done_projects: dict[str, dict[str, int]] = {}
+    completed_count: int | None = None
+
+
+class CompletedQueue(BaseModel):
+    items: list[QueueItem]
+    total: int | None = None
+    next: str | None = None
 
 
 class EventView(BaseModel):
@@ -69,7 +115,19 @@ class QuestionView(BaseModel):
     answers: list[AnswerView]
 
 
+class HandoffOptions(BaseModel):
+    version: int
+    recipients: list[str]
+
+
 class TaskCard(BaseModel):
+    task_number: int | None = None
+    performers: list[str] = []
+    work_seconds: int | None = None
+    tokens: int | None = None
+    estimate_hours: float | None = None
+    handoff: HandoffOptions | None = None
+    question_close_version: int | None = None
     item: QueueItem
     note: str | None
     responsible: str | None
@@ -123,7 +181,18 @@ class ExecutorsView(BaseModel):
     registry: RegistryView
 
 
+class StageSla(BaseModel):
+    target_s: int
+    total: int
+    within: int
+    pending_late: int
+    closed_unconfirmed: int = 0
+    share_pct: float | None
+
+
 class SlaView(BaseModel):
+    inbox: StageSla | None = None
+    development: StageSla | None = None
     window_days: int
     target_s: int
     target_pct: int

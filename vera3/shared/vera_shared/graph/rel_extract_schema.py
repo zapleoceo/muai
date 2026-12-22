@@ -6,6 +6,8 @@ import json
 from collections import Counter
 from dataclasses import dataclass, field
 
+from vera_shared.llm.templates_graph import TEMPLATES
+
 # Первое лицо в тексте («я работаю в X») — это АВТОР сообщения, не сущность
 # с именем «Я». Раньше «Я» резолвилось по имени и все такие связи падали на
 # случайный аккаунт, чей first_name = «Я» (найдено вживую: 221 ребро от 6+
@@ -27,29 +29,7 @@ PREDICATES = [
     "lives_in",         # X lives in place Y
 ]
 
-PROMPT = """Извлеки факты-связи между сущностями из текста сообщения.
-Возвращай ТОЛЬКО JSON по схеме — без префиксов, без markdown.
-
-Доступные предикаты: {preds}
-
-Правила:
-  - Только связи которые ЯВНО упомянуты в тексте, не выводи из контекста
-  - Если subject/object — сам автор сообщения («я», «мне», от первого лица),
-    пиши РОВНО "Я" — система сама подставит автора
-  - Если нет уверенных связей — верни {{"relationships": []}}
-  - Максимум 3 связи на одно сообщение
-
-Schema:
-{{
-  "relationships": [
-    {{"subject": "<name>", "predicate": "<one of above>",
-      "object": "<name>", "fact": "<verbatim text justifying it>",
-      "confidence": <0.0-1.0>}}
-  ]
-}}
-
-Текст:
-{body}"""
+PROMPT = TEMPLATES["rel-extract"]
 
 # json_schema вместо json_object — форсит grammar-constrained decoding у
 # провайдеров которые его поддерживают (gemini/openai/groq), так что

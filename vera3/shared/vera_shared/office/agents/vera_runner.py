@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import asyncio
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
+from vera_shared.inbox.policy import load_policy
 from vera_shared.office.agents.output import parse_output, schema_errors
 from vera_shared.office.ports.agent_runner import AgentDef, Assignment, RunResult
 from vera_shared.office.ports.model_gateway import Completed, Completion, ModelGateway, QuotaWait
@@ -53,6 +54,11 @@ class VeraAgentRunner:
     async def run(self, agent_def: AgentDef, assignment: Assignment,
                   payload: dict[str, Any]) -> RunResult:
         check_scope(agent_def, assignment)
+        project = payload.get("project", "vera")
+        scope = await load_policy(project if isinstance(project, str) else None, agent_def.agent_def_id)
+        if not scope.allowed:
+            return RunResult("failed", None, agent_def.model, {"reason": "unknown_project"})
+        agent_def = replace(agent_def, persona="\n".join(filter(None, (agent_def.persona, scope.prompt))))
         call = self.gateway.complete(agent_def.model, Completion(
             request={"messages": build_messages(agent_def, assignment, payload)},
             priority=assignment.priority, deadline_s=assignment.deadline_s,
@@ -71,4 +77,4 @@ class VeraAgentRunner:
             return RunResult("failed", None, agent_def.model,
                              {"reason": res.reason, "retryable": res.retryable})
         return read_answer(res.output, assignment.output_schema, res.model,
-                           {"job_id": res.job_id})
+                           {"job_id": res.job_id, "rules": scope.receipt})

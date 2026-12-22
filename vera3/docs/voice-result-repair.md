@@ -4,8 +4,7 @@ Verified help commands first get Vera's preliminary answer (quick brain mode or
 "passed to Dot", separate `preliminary` receipt; see
 [voice-preliminary.md](voice-preliminary.md)), then open the existing Room task for
 executor review. The executor either confirms (`VERA_PRELIMINARY_CONFIRMED`, no
-second message) or supplements (one final). Doubts about the source, escalation and
-reminders retain separate notices. Help commands never
+second message) or supplements (one final). Doubts about the source still require owner confirmation. Help commands never
 run the personal-memory brain as a second final executor. `deliver_answer` also
 rejects help finals at its delivery boundary, including after restart.
 `claim_unless_accepted` retains Room-first lock ordering and reserves help finals
@@ -52,7 +51,7 @@ UTC time and its existing configured local offset for relative-date interpretati
 fetched live source. Its JSON requires answer, boolean available, timezone-aware
 checked_at, and (when available) as_of, HTTPS source_url and rate_type. Checks and data must
 be within 30 minutes **at delivery**, never future-dated. Only an explicit
-rate_type=official NBU with HTTPS hostname exactly bank.gov.ua permits a daily
+rate_type=official NBU with HTTPS hostname exactly bank.gov.ua allows a daily
 observation (up to 24 hours); cash/buy/sell and other sources do not get this exception.
 Unavailable sources use the executor’s explicit unavailable result, without substituting
 old memory. Telegram shows the answer and the validated source once; checking times
@@ -111,16 +110,10 @@ before acting, so trailing owner constraints are not lost. Persisted request tim
 keeps the idempotent opening message body identical if the worker restarts after
 Room commit but before queue acknowledgement.
 
-`send_help_notice` uses separate per-phase reservations for escalation and reminder
-notices. Acceptance is recorded in the queue without a Telegram notice. Timeout/no receipt never replays that phase; a proven rejection
-may retry. Phase state reflects actual execution/dispatch facts, not a final
-Telegram receipt. These keys never claim the executor final delivery key.
-
-A second phase tracker waits for a live claimed notice; it cannot advance the
-phase while the first sender may still return a definite rejection. Stranded
-claims become unknown after five minutes without replay; real execution state
-may then advance independently of the notice receipt. PostgreSQL covers the
-concurrent-tracker / pre-send-rejection / successful-retry sequence.
+Acceptance and escalation are internal Room events. The bot keeps watching
+for a result without sending status updates or timed reminders. Old phase
+receipts are preserved and never retried. Confirmations and executor results
+retain separate delivery reservations.
 
 ### Parallel receiver: verified voice dispatch
 

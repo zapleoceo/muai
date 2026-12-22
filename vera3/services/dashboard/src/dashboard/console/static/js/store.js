@@ -1,42 +1,270 @@
-/** Общие данные сводки и задач: один набор запросов на цикл обновления для всех экранов. */
+/** Клиентское хранилище пульта (docs/console-live-store.md): ресурсы по ключам, темы потока,
+ * только изменения. Экраны и виджеты подписаны на ресурс и сами в сеть не ходят. */
 import { api } from "./api.js";
-import { GROUPS, since, statusOf } from "./ui.js";
+import { GROUPS, statusOf } from "./ui.js";
 
-const FRESH_MS = 5000;
-let cached = null;
-let pending = null;
+const resources = new Map();
+let generation = 0;
 
-const DAY_S = 24 * 3600;
+const same = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b);
 
-function withinDay(item) {
-  const age = since(item.state_since);
-  return age !== null && age <= DAY_S;
+function resource(key) {
+  const r = resources.get(key);
+  if (!r) throw new Error(`store: ресурс ${key} не объявлен`);
+  return r;
 }
 
-function groups(items) {
-  const out = Object.fromEntries(GROUPS.map(([id]) => [id, []]));
+function emptyDiff(full) {
+  return { added: new Set(), changed: new Set(), removed: new Set(), full };
+}
+
+function publish(r, diff, metaChanged) {
+  if (!diff.added.size && !diff.changed.size && !diff.removed.size && !metaChanged && !diff.full) return;
+  r.version += 1;
+  for (const listener of [...r.listeners]) listener(r.state, diff);
+}
+
+/** Целиком: новый набор сверяется со старым, подписчик получает точный список правок. */
+function applyFull(r, data) {
+  const { items = [], meta = null, cursor = null } = data;
+  const next = new Map(items.map((item) => [r.spec.keyOf(item), item]));
+  // Новые параметры — новый экран, даже если строки совпали: подписчик перерисует фильтры.
+  const diff = emptyDiff(!r.state.ready || r.shownParams !== r.params);
+  r.shownParams = r.params;
+  for (const [key, item] of next) {
+    if (!r.state.items.has(key)) diff.added.add(key);
+    else if (!same(r.state.items.get(key), item)) diff.changed.add(key);
+  }
+  for (const key of r.state.items.keys()) if (!next.has(key)) diff.removed.add(key);
+  const metaChanged = !same(r.state.meta, meta);
+  r.state = { ...r.state, items: next, order: [...next.keys()], meta, cursor, ready: true, error: null };
+  publish(r, diff, metaChanged);
+}
+
+function applyDelta(r, data) {
+  const items = new Map(r.state.items);
+  const diff = emptyDiff(false);
+  for (const item of data.items ?? []) {
+    const key = r.spec.keyOf(item);
+    if (!items.has(key)) diff.added.add(key);
+    else if (!same(items.get(key), item)) diff.changed.add(key);
+    else continue;
+    items.set(key, item);
+  }
+  for (const key of data.removed ?? []) if (items.delete(key)) diff.removed.add(key);
+  const meta = data.meta === undefined ? r.state.meta : data.meta;
+  const metaChanged = !same(r.state.meta, meta);
+  r.state = { ...r.state, items, order: [...items.keys()], meta, cursor: data.cursor ?? r.state.cursor };
+  publish(r, diff, metaChanged);
+}
+
+/** Полное чтение не ждёт предыдущего: зависший ответ не держит экран, а опоздавший отбрасывается. */
+function full(r) {
+  const gen = ++generation;
+  r.fullGen = gen;
+  const asked = r.params;
+  const promise = r.spec.load(asked, r.state.ready ? r.state.cursor : null).then((data) => {
+    // Ответ на прежние параметры (фильтр уже сменили) или опередивший более новое чтение — не нужен.
+    if (gen < r.applied || asked !== r.params) return true;
+    r.applied = gen;
+    if (data?.unchanged) r.state = { ...r.state, cursor: data.cursor ?? r.state.cursor };
+    else applyFull(r, data);
+    return true;
+  }, (error) => {
+    if (gen < r.applied || asked !== r.params) return false;
+    r.state = { ...r.state, error };
+    for (const listener of [...r.listeners]) listener(r.state, emptyDiff(false));
+    return false;
+  });
+  r.loading = promise.finally(() => { if (r.fullGen === gen) r.loading = null; });
+  return promise;
+}
+
+/** Изменения с курсора; пока идёт одно чтение, следующие сигналы сливаются в одно.
+ * Ресурс без `changes` (страница целиком) перечитывается с курсором-etag: без изменений
+ * сервер отвечает `{unchanged}` без тела. */
+function delta(r) {
+  if (r.deltaRun) {
+    r.deltaAgain = true;
+    return r.deltaRun;
+  }
+  const gen = ++generation;
+  const asked = r.params;
+  const read = r.spec.changes
+    ? r.spec.changes(r.state.cursor, r.params)
+    : r.spec.load(r.params, r.state.cursor).then((data) => (data?.unchanged ? data : { ...data, whole: true }));
+  r.deltaRun = read.then((data) => {
+    if (gen < r.applied || asked !== r.params) return true;
+    if (data.full) return full(r);
+    r.applied = gen;
+    if (data.unchanged) r.state = { ...r.state, cursor: data.cursor ?? r.state.cursor };
+    else if (data.whole) applyFull(r, data);
+    else applyDelta(r, data);
+    return true;
+  }, () => false).finally(() => {
+    r.deltaRun = null;
+    if (r.deltaAgain) {
+      r.deltaAgain = false;
+      delta(r);
+    }
+  });
+  return r.deltaRun;
+}
+
+function wake(r) {
+  if (!r.listeners.size) {
+    r.stale = true;
+    return Promise.resolve(true);
+  }
+  if (!r.state.ready || (r.spec.changes && r.state.cursor === null)) return full(r);
+  return delta(r);
+}
+
+export const store = {
+  promptProposals(force = false) {
+    if (force) reads.delete("prompt-proposals");
+    return read("prompt-proposals", api.promptProposals, 60000);
+  },
+  async decidePrompt(id, decision) {
+    try { return await api.decidePrompt(id, decision); }
+    finally { reads.delete("prompt-proposals"); }
+  },
+  /** spec: {topics, keyOf, load(params, cursor), changes?(cursor, params), params?} */
+  define(key, spec) {
+    resources.set(key, {
+      spec, params: spec.params ?? null, listeners: new Set(), seen: {}, version: 0,
+      state: { items: new Map(), order: [], meta: null, cursor: null, ready: false, error: null },
+      loading: null, deltaRun: null, deltaAgain: false, stale: false, applied: 0, fullGen: 0,
+    });
+  },
+
+  get: (key) => resource(key).state,
+
+  /** Параметры, к которым относится текущее состояние ресурса. */
+  params: (key) => resource(key).params,
+
+  /** Подписка; первая загружает ресурс, уже загруженный отдаётся сразу. */
+  subscribe(key, listener) {
+    const r = resource(key);
+    r.listeners.add(listener);
+    if (!r.state.ready && !r.loading) full(r);
+    else if (r.stale) {
+      r.stale = false;
+      wake(r);
+    }
+    if (r.state.ready) queueMicrotask(() => r.listeners.has(listener) && listener(r.state, { ...emptyDiff(true) }));
+    return () => r.listeners.delete(listener);
+  },
+
+  /** Состояние после текущей или первой загрузки — для чтений вне подписки. */
+  async current(key) {
+    const r = resource(key);
+    if (!r.state.ready && !r.loading) full(r);
+    if (r.loading) await r.loading;
+    if (r.deltaRun) await r.deltaRun;
+    return r.state;
+  },
+
+  refresh: (key) => full(resource(key)),
+
+  /** Новые параметры ресурса (фильтр на сервере, страница): перечитать целиком. */
+  setParams(key, params) {
+    const r = resource(key);
+    if (same(r.params, params)) return Promise.resolve(true);
+    r.params = params;
+    r.state = { ...r.state, cursor: null };
+    return full(r);
+  },
+
+  /** Сигнал потока. topic "*" (старый кадр без темы, resync) — перечитать все ресурсы. */
+  topic(topic, cursor = null, { initial = false } = {}) {
+    const jobs = [];
+    for (const r of resources.values()) {
+      if (topic !== "*" && !r.spec.topics.includes(topic)) continue;
+      if (topic === "*") {
+        jobs.push(r.listeners.size ? full(r) : Promise.resolve(r.stale = true));
+        continue;
+      }
+      const known = r.seen[topic];
+      r.seen[topic] = cursor;
+      // Первый hello только запоминает курсоры: данные только что прочитаны.
+      // У ресурса с курсором той же темы сверяем сам курсор — чтение могло опередить поток.
+      if (initial && known === undefined) {
+        if (r.spec.cursorTopic !== topic || r.state.cursor === null || String(r.state.cursor) === String(cursor)) continue;
+      } else if (cursor !== null && known === cursor) continue;
+      jobs.push(wake(r));
+    }
+    return Promise.all(jobs).then((results) => !results.includes(false));
+  },
+};
+
+/* --- Ресурс `tasks`: открытые карточки и счётчики завершённых, дельта по журналу. --- */
+export const taskKey = (item) => JSON.stringify([item.room, item.task_id]);
+
+const queueMeta = (data) => ({
+  doneDay: data.done_day, doneProjects: data.done_projects, completedCount: data.completed_count,
+});
+
+store.define("tasks", {
+  topics: ["tasks"],
+  cursorTopic: "tasks",
+  keyOf: taskKey,
+  async load() {
+    const data = await api.boardQueue();
+    return { items: data.items, cursor: data.cursor, meta: queueMeta(data) };
+  },
+  async changes(cursor) {
+    const data = await api.queueChanges(cursor, true);
+    if (data.full) return { full: true };
+    return { items: data.items, removed: data.removed.map(([room, id]) => JSON.stringify([room, id])),
+      cursor: data.cursor, meta: queueMeta(data) };
+  },
+});
+
+/** Колонки доски из ресурса `tasks`: done — только закрытые за сутки (или архив). */
+export function groupTasks(items, { archive = false } = {}) {
+  const groups = Object.fromEntries(GROUPS.map(([id]) => [id, []]));
   for (const item of items) {
     const group = statusOf(item).group;
-    if (group !== "done" || (item.state === "done" && withinDay(item))) out[group].push(item);
+    if (group !== "done" || item.closed_24h || (archive && item.state === "done")) groups[group].push(item);
   }
-  return out;
+  return groups;
 }
 
-async function load() {
-  const [work, me, done, overview, sla] = await Promise.all([
-    api.queue("work"), api.queue("me"), api.queue("done"), api.overview(), api.sla(1),
-  ]);
-  return { groups: groups([...me.items, ...work.items, ...done.items]), overview, sla };
+export async function snapshot({ archive = false } = {}) {
+  const state = await store.current("tasks");
+  if (state.error && !state.items.size) throw state.error;
+  return { groups: groupTasks(state.items.values(), { archive }),
+    doneDay: state.meta?.doneDay, doneProjects: state.meta?.doneProjects };
 }
 
-/** Несколько экранов в одном цикле получают один ответ, а не по запросу каждый. */
-export function snapshot({ force = false } = {}) {
-  if (!force && cached && Date.now() - cached.at < FRESH_MS) return Promise.resolve(cached.data);
-  pending ??= load().then((data) => {
-    cached = { at: Date.now(), data };
+/* --- Короткий кэш чтений вне хранилища (сводка, SLA, карточка задачи). --- */
+const FRESH_MS = 5000;
+const reads = new Map();
+
+function read(key, load, fresh = FRESH_MS) {
+  const current = reads.get(key);
+  if (current && Date.now() < current.until) return current.promise;
+  const entry = { until: Infinity };
+  entry.promise = load().then((data) => {
+    entry.until = Date.now() + fresh;
     return data;
-  }).finally(() => { pending = null; });
-  return pending;
+  }, (error) => {
+    if (reads.get(key) === entry) reads.delete(key);
+    throw error;
+  });
+  reads.set(key, entry);
+  return entry.promise;
 }
 
-export const invalidate = () => { cached = null; };
+export const invalidate = () => reads.clear();
+export const activeQueue = () => read("active", () => api.queue("active"));
+export const overviewData = () => read("overview", api.overview);
+export const stuckData = () => read("stuck", api.stuck);
+export const pendingCancelData = () => read("pending-cancel", api.pendingCancellations);
+export const hubData = () => read("hub", api.hubStatus);
+export const daySla = () => read("sla", () => api.sla(1));
+export const ganttData = (period,offset=0) => read("desktop-gantt:" + period + ":" + offset, () => api.desktopGantt(period,offset), 20000);
+
+/** Открытая карточка и вопросы на сводке могут запрашивать одну задачу одновременно. */
+export const taskData = (room, id) => read(JSON.stringify([room, id]), () => api.task(room, id));

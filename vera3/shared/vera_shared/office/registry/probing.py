@@ -1,4 +1,4 @@
-"""office_wait (в E1 — только пробы, без оферов) и office_probe_result поверх SOL B.
+"""office_wait (пробы; оферы канарейки E4 — только живому ready) и office_probe_result поверх SOL B.
 
 Проба доказывает живость экземпляра текущей эпохи, а не доступ к проекту (room #8791).
 Сервер хранит лишь дайджест challenge, поэтому утерянный challenge не переотправляется:
@@ -17,9 +17,11 @@ from typing import Any
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_registry import OfficeExecutorRow, OfficeProbeRow
+from vera_shared.office.dispatch.delivery import deliverable_offers
 from vera_shared.office.ports.executor import ExecutorStatus, ProbeVerdict
 from vera_shared.office.registry import registry_repo as repo
 from vera_shared.office.registry.enrollment import READY_TTL_S
+from vera_shared.office.registry.passport import hold_not_ready, passport_missing
 from vera_shared.office.registry.readiness import (
     answer_probe,
     expire_readiness,
@@ -47,7 +49,7 @@ async def _locked(s: Any, principal: str, instance: str) -> tuple[LeaseIdentity,
     if ident is None:
         raise ValueError("pass the instance handle from room_instance_hello")
     row = await repo.executor_for_update(s, ident.instance_id)
-    if row is None:
+    if row is None or await repo.report_only(s, row):
         raise HelloRequired
     return ident, row
 
@@ -80,7 +82,7 @@ async def _next_probe(s: Any, row: OfficeExecutorRow, epoch: int,
 
 
 async def office_wait(principal: str, instance: str) -> dict[str, Any]:
-    """Не держит соединение: в E1 оферов нет, ждать нечего."""
+    """Не держит соединение (с E3 — длинный опрос). Оферы — только живому ready (E4)."""
     now = datetime.now(UTC)
     async with get_session() as s:
         ident, row = await _locked(s, principal, instance)
@@ -89,12 +91,22 @@ async def office_wait(principal: str, instance: str) -> dict[str, Any]:
         store_readiness(row, current)
         if before == "ready" and current.status != "ready":
             repo.add_event(s, row.executor_id, "ready_expired", naive_at(now))
-        probe = await _next_probe(s, row, ident.epoch, now) if row.status in _PROBED_STATES else None
+        # v3 без модели не ready и без проб/оферов.
+        incomplete = await passport_missing(s, row)
+        if incomplete:
+            hold_not_ready(row)
+        probe = (await _next_probe(s, row, ident.epoch, now)
+                 if row.status in _PROBED_STATES and not incomplete else None)
         row.last_seen_at = naive_at(now)
         await s.flush()
-        out = {"offers": [], "probes": [probe] if probe else [], "cursor": str(ident.epoch),
+        offers = (await deliverable_offers(s, row.executor_id, naive_at(now))
+                  if row.status == "ready" else [])
+        out = {"offers": offers, "probes": [probe] if probe else [], "cursor": str(ident.epoch),
                "status": row.status,
-               "ready_until": current.ready_until.isoformat() if current.ready_until else None}
+               "ready_until": current.ready_until.isoformat()
+               if current.ready_until and not incomplete else None}
+        if incomplete:
+            out["passport_incomplete"] = True
         await s.commit()
     return out
 
@@ -138,6 +150,8 @@ async def office_probe_result(principal: str, instance: str, probe_id: str,
         probe = await repo.probe_for_update(s, probe_id)
         if probe is None or probe.executor_id != row.executor_id:
             raise ValueError("unknown probe")
+        if await passport_missing(s, row):
+            raise ValueError("passport incomplete: send model (office_report)")
         replay = await _replayed(s, row, probe, ident.epoch, answer, now)
         if replay is not None:
             return replay

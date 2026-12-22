@@ -192,7 +192,9 @@ matches on it. If the watchdog re-pended an event mid-run (processing
 exceeded `STUCK_AFTER_S`) and another replica re-claimed it, the slow
 worker's stale result matches 0 rows and is discarded (logged as
 "fenced out") instead of overwriting the fresher state; its rel-extract
-is skipped too.
+is skipped too. Only events whose update matched contribute to counters,
+embedding and chunk writes, or project overrides. This check happens at
+the status update. The subsequent writes use separate transactions.
 
 `rel_extract` is **not** batched (fires per-event, fire-and-forget,
 unaffected either way).
@@ -551,6 +553,89 @@ processing is paused/paced.
   verified LLM citation or proof that the linked source supports the answer;
   post-deploy answer and source checks remain required. Other sources have no
   original link until account-specific resolution is implemented.
+
+### API контекста (`context/`, часть V1 «Офиса с нуля», 18.12.2026)
+
+`POST /context/event` и `POST /context/transaction` — пакет контекста для агентов
+одним вызовом, без LLM (формы — `api.md`). Свободный `/search` для агентов медленный
+(7–10 с без фильтров, T0), поэтому контекст собирается прямыми запросами по индексам.
+
+- **Дедлайн** (`context/deadline.py`): части ответа идут параллельно, каждая в своей
+  сессии. Каждая получает остаток `budget_ms` и как `asyncio.wait_for`, и как
+  `statement_timeout` в Postgres. Опоздавшая часть отдаёт пустое значение, ответ
+  получает `degraded=true`; вызов не падает.
+- **Видимость** — как у `/search`: скрытое событие — 404, скрытое и разговоры с Верой не
+  попадают в переписку и недавнее. Права доступа не меняются: вызов под тем же
+  `X-Internal-Secret`, что и `/search`.
+- **Переписка** (`thread`) — `vera_shared/events/neighbours.py` (`chat_scope`,
+  `side_query`): тот же чат Telegram/Slack/WhatsApp в пределах суток, та же цепочка
+  письма Gmail (`metadata.thread_id`) в пределах 90 дней. Тот же аккаунт, скрытое не
+  попадает. Источник без чата (запись голоса, письмо без `thread_id`) — только само событие.
+- **Автор** — связь `author` из `event_entities`; `role` — самая уверенная текущая связь
+  с владельцем из `relationships` (`client_of`, `boss_of`…), `owner` — пишет сам владелец.
+  `last_contact_at` и `related` — последние события с человеком до этого в том же аккаунте
+  и с той же видимостью, что соседи поиска (`neighbours.visible`): id берутся по
+  индексу `(entity_id, role, event_id DESC)` отдельно на каждую роль присутствия
+  (общий запрос с сортировкой по времени шёл 1,2 с).
+- **Карточки** — незакрытые `room_tasks` со ссылкой `refs` `{kind: event, ref: <id>}`.
+- `owner_actions` пока пустой: журнал действий владельца (миграция 092) ведёт часть D2.
+- **Транзакция** (`tx_repo.py`, `tx_match.py`): граница — то же правило, что у Финансов пульта
+  (`console-finance.md`): проект `personal` и точные пары (источник, аккаунт) из
+  `VERA_FINANCE_SOURCES` (`finance_scope`); пустой список — кандидатов нет. Окно `at ± window_days` (+12 ч). Регулярка в базе
+  отсекает строки без целой части суммы с любыми разделителями разрядов
+  (`1500` → `1[., ]?500`); сумму и валюту проверяет `vera_shared.money.amounts`
+  (общая с Финансами: `MONEY`, `parse_money`, `MASK` — маска остаётся только в Финансах). `match.amount`: `exact` — та же сумма
+  и валюта, `amount` — то же число без валюты или в другой. Оценка: 0,55 сумма + 0,25 близость
+  даты + 0,2 контрагент (слова из `counterparty_raw` без банковского шума в тексте или
+  авторе). Отрывок ±120 знаков вокруг суммы, через тот же `redact_view`, что у выдачи поиска;
+  новых фильтров и масок API не добавляет (правило владельца 18.12, комната #12688).
+  Кандидатов по сумме отдаёт `event_money` (098, часть V2, `event-money.md`) по индексу, регулярка по тексту добирает остальное.
+
+Код по файлам: маршруты `context_event`, `context_transaction` (`app.py`); формы
+`EventContextQuery`, `EventContext`, `ThreadItem`, `Author`, `Related`, `TransactionQuery`,
+`TransactionContext`, `Candidate`, `Match` (`context/models.py`); `Deadline`
+(`context/deadline.py`); `event_context` (`context/event_context.py`); `load_event`,
+`thread_before`, `recent_with`, `open_tasks` (`context/event_repo.py`); автор — `author_of`
+(→ `Person`) и `role_to_owner` в `vera_shared/graph/repo_event_author.py` (графовые таблицы
+сервисы читают только через `graph.repo`); `transaction_context` (`context/tx_context.py`); `Row`,
+`integer_pattern`, `rows_with_amount` (`context/tx_repo.py`); `find_amount`,
+`counterparty_tokens`, `score_row` (`context/tx_match.py`). Окно соседей по источнику —
+`window_for` в `vera_shared/events/neighbours.py`; заголовки письма для дозаполнения —
+`fetch_headers` в `ingestor_gmail/gmail_api.py`.
+
+**Кеш результатов (H2, T1 §18.3 п.4).** Флаг `CONTEXT_CACHE` (`context_cache_on`), по
+умолчанию выключен. Без него маршруты считают всё как раньше. С флагом маршруты идут через
+`cached_event_context` и `cached_transaction_context` (`context/cached.py`), а `embed_query`
+(`pipeline.py`) держит вектор запроса сутки (`VECTOR_TTL_S`). Ключ — модель последнего
+ответа эмбеддинга в процессе (`last_embed_model` в `broker_client.py`) и текст запроса:
+после смены модели у Брокера первый же промах переводит ключи на новую модель.
+
+- **`/context/event`** кешируется на 5 минут (`CONTEXT_TTL_S`). Ключ: событие, `before` и
+  отметка последнего видимого события того же чата (`chat_marker`). Новое или
+  дозагруженное сообщение чата меняет ключ.
+- **`/context/transaction`** кешируется по всем полям запроса, кроме `budget_ms`, и
+  отметке последнего события базы (`latest_event_id`).
+- Ответ с `degraded` и отказ «нет события» не кешируются.
+- Перед выдачей из кеша проверяется, не скрыл ли владелец одно из событий ответа
+  (`any_hidden`). Если скрыл, ответ считается заново.
+- Ключ кеша считается не дольше четверти бюджета ответа. Если не успел, ответ считается
+  без кеша. Ключ, проверка скрытых после попадания и расчёт идут под одной общей
+  границей `budget_ms`: проверка скрытых, не успевшая в остаток, не отдаёт ответ из кеша;
+  расчёт получает ровно остаток. Если осталось меньше `MIN_STATEMENT_MS` (50 мс), расчёт
+  не начинается и ответ сразу `degraded` (у `/context/event` — пустой пакет с `event_id`),
+  без нового обращения к базе. Дедлайн вызывающего (D1 — 1,5 с) так не превышается.
+- Хранилище — `TtlCache` в памяти процесса `brain-search`: 512 ответов по событиям, 256 по
+  операциям, 1024 вектора. Сброс — `forget_context_cache`. В базу и логи кеш не пишет.
+- Чего кеш не видит: карточки (`open_tasks`) и роль автора могут отставать до 5 минут.
+  Это заложенная в T1 цена кеша.
+- Тесты: `tests/unit/test_context_cache.py`.
+
+**Созвоны в поиске.** Триаж ставит всем событиям `voice` `nature=conversation_with_me`
+(`brain_triage/postprocess.py`), и поиск их отбрасывал вместе с разговорами с Верой:
+`kind=call` давал 0 результатов. Теперь `retrieval_filters.NOT_A_WORLD_EVENT`,
+`project_clause` и видимость соседей пропускают только пару `source='voice'` +
+`nature='conversation_with_me'` (`VOICE_IS_WORLD`); прочие исключённые классы (`my_intent`,
+`vera_chat`, скрытое) — как были, паритет проверяет `tests/unit/test_context_boundaries.py`.
 
 ### Полнотекст на нескольких языках (`fts.py`, миграция 031)
 
@@ -1080,3 +1165,9 @@ it does not alter stored events, triage, links, or embedding jobs.
 `ready_subtype` (2026-11-12) убран и из строгой JSON-схемы триажа, и из записи воркера,
 и из ответа gateway: поле было IT STEP-специфичным и без читателей. Колонка
 `events.ready_subtype` осталась (без миграции), новые строки получают NULL.
+
+## Размер запросов
+
+В brain-triage общая схема и правила идут до текста события. Для групп общий префикс совпадает при одинаковом размере группы и одинаковых инструкциях. Содержимое и идентификаторы передаются при каждом вызове. Попадание в кэш зависит от провайдера и измеряется отдельно.
+
+Диспетчер, PM и brain-search используют prompt_json из vera_shared.llm.prompt_json для компактной записи JSON в тексте запроса. Порядок ключей, пробелы внутри строк и пустые значения сохраняются. Лимиты контекста поиска применяются к итоговому представлению.

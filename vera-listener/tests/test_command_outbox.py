@@ -1,6 +1,8 @@
 """Очередь поручений: сеть легла — поручение ждёт на диске, а не пропадает."""
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import time
 from dataclasses import replace
@@ -124,8 +126,10 @@ class _Transcriber:
         return [Segment(at=0.0, end=4.0, text=self.text)]
 
 
-def _listener(tmp_path, text: str) -> Listener:
-    listener = Listener(replace(Config(root=tmp_path, internal_secret="x")))
+def _listener(tmp_path, text: str, audio_token: str = "",
+              codeword: str = Config.codeword) -> Listener:
+    listener = Listener(replace(Config(root=tmp_path, internal_secret="x"),
+                                audio_token=audio_token, codeword=codeword))
     listener.transcriber = _Transcriber(text)
     listener.segmenter.feed(0.0, MIC, True, app="zoom.exe", window_title="Созвон")
     listener._ensure_open()
@@ -144,6 +148,43 @@ def test_mic_phrase_reaches_the_command_queue(tmp_path):
     listener = _listener(tmp_path, "Вера, мне нужна помощь, срочно напиши мне")
     listener._transcribe_into(listener.session, MIC, 1.0, _pcm(), None)
     assert len(listener.commands.ready()) == 1
+
+
+def test_command_carries_the_mic_clip_of_the_request(tmp_path):
+    listener = _listener(tmp_path, "Вера, мне нужна помощь, срочно напиши мне", audio_token="t")
+    for i in range(int(20.0 / 0.032)):
+        listener.mic_ring.push(listener._session_zero + i * 0.032, b"\0" * 1024)
+    listener._transcribe_into(listener.session, MIC, 1.0, _pcm(), None)
+    [path] = listener.commands.ready()
+    command = json.loads(path.read_text(encoding="utf-8"))
+    wav = listener.commands.audio.wav(command["command_id"]).read_bytes()
+    assert command["audio"]["bytes"] == len(wav)
+    assert command["audio"]["sha256"] == hashlib.sha256(wav).hexdigest()
+    assert (command["audio"]["lead_ms"], command["audio"]["tail_ms"]) == (1000, 1500)
+
+
+def test_command_without_mic_audio_goes_as_before(tmp_path):
+    listener = _listener(tmp_path, "Вера, мне нужна помощь, срочно напиши мне", audio_token="t")
+    listener._transcribe_into(listener.session, MIC, 1.0, _pcm(), None)
+    [path] = listener.commands.ready()
+    assert "audio" not in json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_no_audio_token_keeps_no_ring(tmp_path):
+    assert Listener(Config(root=tmp_path, internal_secret="x")).mic_ring is None
+
+
+def test_configured_wake_phrase_carries_the_recording(tmp_path):
+    listener = _listener(tmp_path, "Вера, проснись, проверь статус задачи",
+                         audio_token="t", codeword="Вера, проснись")
+    for i in range(200):
+        listener.mic_ring.push(listener._session_zero + i * 0.032, b"\x01\x00" * 512)
+    listener._transcribe_into(listener.session, MIC, 1.0, _pcm(), None)
+    [path] = listener.commands.ready()
+    command = json.loads(path.read_text(encoding="utf-8"))
+    assert command["instruction"] == "проверь статус задачи"
+    wav = listener.commands.audio.wav(command["command_id"]).read_bytes()
+    assert hashlib.sha256(wav).hexdigest() == command["audio"]["sha256"]
 
 
 def test_system_phrase_never_reaches_the_command_queue(tmp_path):

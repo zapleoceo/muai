@@ -9,6 +9,8 @@ Code layout (one responsibility per file):
 - `repository.py` — claim/lease, success/failure bookkeeping, retry policy
 - `__main__.py` — the poll loop gluing the two
 
+Текст медиа WhatsApp (документы и картинки) — отдельный прогон `media_worker.wa_media_run`, см. `event-money.md`.
+
 ## Flow
 
 1. ingestor-telegram saves a photo/voice/audio message with placeholder text
@@ -379,3 +381,7 @@ download is size-capped (no OOM). Крон на хосте раз в 3 часа 
 часа. Настоящий остаток — `media_backlog_left` (замер 02.09.2026: 19 101
 фото при 442 в окне). Дашборд до этой правки показывал именно размер окна и
 подписывал его «В очереди на триаж» — см. [`deploy-ops.md`](deploy-ops.md).
+
+## Защита очереди от повторной обработки
+
+media_requeue при записи повторно проверяет источник telegram и исходный статус. Для добавления нужен done, для вывода из очереди нужен media_pending. Занятые строки пропускаются до следующего прохода. Счётчики рабочего запуска учитывают только изменённые строки. Воркер проверяет источник и статус также при сохранении результата и ошибки.

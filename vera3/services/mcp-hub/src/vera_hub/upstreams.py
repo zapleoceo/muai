@@ -54,12 +54,15 @@ class Upstream:
     timeout_s: int
     max_concurrency: int
     updated_at: datetime | None
+    # Срок кеша ответов — не часть клиента: его правка не пересобирает соединение.
+    cache_ttl_s: int = field(default=0, compare=False)
 
     @classmethod
     def of(cls, row: HubUpstreamRow) -> Upstream:
         return cls(row.id, row.project, row.slug, row.transport, row.url,
                    tuple(row.command or ()), row.auth_kind, row.auth_header, row.secret_enc,
-                   row.enabled, row.timeout_s, row.max_concurrency, row.updated_at)
+                   row.enabled, row.timeout_s, row.max_concurrency, row.updated_at,
+                   int(getattr(row, "cache_ttl_s", None) or 0))
 
     def blocker(self) -> str | None:
         """Почему апстрим сейчас не вызывается: disabled | needs_secret | needs_config."""
@@ -148,7 +151,8 @@ class Registry:
         return sem
 
     async def call(self, up: Upstream, method: str, params: dict[str, Any],
-                   agent: str = "", timeout_s: float | None = None) -> dict[str, Any]:
+                   agent: str = "", timeout_s: float | None = None, *,
+                   authorize: Callable[[], Awaitable[bool]] | None = None) -> dict[str, Any]:
         if (reason := up.blocker()) is not None:
             raise UpstreamError("down", f"upstream {reason}")
         sem = self._gate(up)
@@ -158,6 +162,8 @@ class Registry:
             raise UpstreamError("busy", "upstream is at its concurrency limit") from None
         try:
             client = await self._client(up)
+            if authorize is not None and not await authorize():
+                raise PermissionError("Connector access revoked")
             extra = {AGENT_HEADER: agent} if agent else None
             return await asyncio.wait_for(client.request(method, params, extra),
                                           timeout_s or up.timeout_s)

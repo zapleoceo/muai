@@ -59,80 +59,10 @@ async def test_create_opens_room_task_in_principal_project():
         task = await s.get(RoomTaskRow, (ROOM, made["task_id"]))
         origin = await repository.origin_of(s, made["task_id"])
     assert made["created"] and made["task_id"].startswith("vb-")
-    assert (task.project, task.auto_pickup, task.created_by) == ("Veranda", False, "vbot")
+    assert (task.project, task.auto_pickup, task.created_by) == ("Veranda", True, "vbot")
     assert origin.origin == ORIGIN and origin.result_recipient == RECIPIENT
     assert origin.correlation_id == f"{ROOM}/{made['task_id']}"
     assert made["revision"] > 0
-
-
-async def test_verified_owner_dm_is_routed_to_dot(monkeypatch, caplog):
-    monkeypatch.setenv("OWNER_TELEGRAM_ID", "169510539")
-    principal = OfficePrincipal(name="veranda_bot", project="Veranda")
-    origin = {**ORIGIN, "from_id": 169510539, "chat": "169510539"}
-    recipient = {**RECIPIENT, "chat": "169510539"}
-    with caplog.at_level("INFO", logger="vera_shared.office.owner_routing"):
-        made = await _create(principal, cid="owner-dm", origin=origin, recipient=recipient)
-    from vera_shared.db.engine import get_session
-    async with get_session() as s:
-        task = await s.get(RoomTaskRow, (ROOM, made["task_id"]))
-    assert task.auto_pickup and task.responsible == "dot"
-    assert {r["ref"] for r in task.refs} >= {
-        "owner_dispatch: dot", "result_recipient: dot",
-        "owner_claim: service_asserted by veranda_bot"}
-    promoted = [r.getMessage() for r in caplog.records if "owner dispatch" in r.getMessage()]
-    assert len(promoted) == 1
-    assert made["task_id"] in promoted[0] and "principal=veranda_bot" in promoted[0]
-    assert "Заказать воду" not in promoted[0] and "Вода" not in promoted[0]
-
-
-async def test_owner_in_allowed_group_is_routed_once(monkeypatch):
-    monkeypatch.setenv("OWNER_TELEGRAM_ID", "169510539")
-    monkeypatch.setenv("OFFICE_OWNER_DISPATCH_CHATS", "-1002884053196")
-    principal = OfficePrincipal(name="veranda_bot", project="Veranda")
-    origin = {**ORIGIN, "from_id": 169510539, "chat": "-1002884053196"}
-    recipient = {**RECIPIENT, "chat": "-1002884053196"}
-    first = await _create(principal, cid="tg--1002884053196-12885",
-                          origin=origin, recipient=recipient)
-    again = await _create(principal, cid="tg--1002884053196-12885",
-                          origin=origin, recipient=recipient)
-    from vera_shared.db.engine import get_session
-    async with get_session() as s:
-        task = await s.get(RoomTaskRow, (ROOM, first["task_id"]))
-    assert first["created"] and not again["created"]
-    assert first["task_id"] == again["task_id"]
-    assert await _count(RoomTaskRow) == await _count(RoomTaskOriginRow) == 1
-    assert task.auto_pickup and task.responsible == "dot"
-
-
-async def test_other_group_author_cannot_auto_dispatch(monkeypatch):
-    monkeypatch.setenv("OWNER_TELEGRAM_ID", "169510539")
-    monkeypatch.setenv("OFFICE_OWNER_DISPATCH_CHATS", "-1002884053196")
-    principal = OfficePrincipal(name="veranda_bot", project="Veranda")
-    origin = {**ORIGIN, "from_id": 123456, "chat": "-1002884053196"}
-    recipient = {**RECIPIENT, "chat": "-1002884053196"}
-    made = await _create(principal, origin=origin, recipient=recipient)
-    from vera_shared.db.engine import get_session
-    async with get_session() as s:
-        task = await s.get(RoomTaskRow, (ROOM, made["task_id"]))
-    assert not task.auto_pickup and task.responsible is None
-
-
-@pytest.mark.parametrize("origin,recipient", [
-    ({**ORIGIN, "from_id": 169510539, "chat": "-100"}, RECIPIENT),
-    ({**ORIGIN, "from_id": 7, "chat": "169510539"},
-     {**RECIPIENT, "chat": "169510539"}),
-    ({**ORIGIN, "from_id": 169510539, "chat": "169510539"}, RECIPIENT),
-])
-async def test_non_owner_or_non_allowed_chat_is_not_auto_routed(monkeypatch, origin, recipient):
-    monkeypatch.setenv("OWNER_TELEGRAM_ID", "169510539")
-    principal = OfficePrincipal(name="veranda_bot", project="Veranda")
-    made = await _create(principal, origin=origin, recipient=recipient)
-    from vera_shared.db.engine import get_session
-    async with get_session() as s:
-        task = await s.get(RoomTaskRow, (ROOM, made["task_id"]))
-    assert not task.auto_pickup and task.responsible is None
-    assert not any(r["ref"].startswith(("owner_dispatch:", "owner_claim:"))
-                   for r in task.refs)
 
 
 async def test_same_payload_returns_existing_task_without_duplicates():
@@ -174,7 +104,7 @@ async def test_origin_is_write_once():
     made = await _create()
     assert not [n for n in dir(repository) if "update_origin" in n or "set_origin" in n]
     from vera_shared.db.engine import get_session
-    with pytest.raises(Exception):  # noqa: B017, PT011
+    with pytest.raises(Exception):  # noqa: B017
         async with get_session() as s:
             await repository.insert_origin(
                 s, room=ROOM, task_id="vb-x", creator_principal="vbot", client_task_id="c-1",
@@ -338,6 +268,7 @@ async def test_invalid_input_is_rejected(kw):
 
 async def test_repeat_create_does_not_repost_and_flag_enables_auto_pickup(monkeypatch):
     from vera_shared.db.models_room import RoomMessageRow
+    monkeypatch.setenv("OFFICE_AUTO_PICKUP", "0")
     made = await _create()
     before = await _count(RoomMessageRow)
     await _create()
@@ -346,7 +277,11 @@ async def test_repeat_create_does_not_repost_and_flag_enables_auto_pickup(monkey
     other = await _create(cid="c-2")
     from vera_shared.db.engine import get_session
     async with get_session() as s:
-        assert (await s.get(RoomTaskRow, (ROOM, other["task_id"]))).auto_pickup is True
+        manual = await s.get(RoomTaskRow, (ROOM, made["task_id"]))
+        automatic = await s.get(RoomTaskRow, (ROOM, other["task_id"]))
+        assert manual.responsible == automatic.responsible == "Acer_Dispatcher"
+        assert manual.waiting_reason and not manual.auto_pickup
+        assert automatic.auto_pickup and automatic.waiting_reason is None
     assert made["task_id"] != other["task_id"]
 
 

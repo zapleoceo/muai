@@ -5,12 +5,14 @@ import asyncio
 from typing import Annotated, Any
 
 from mcp.server.mcpserver import Context
-from pydantic import Field
+from pydantic import Field, StrictFloat
+from vera_shared.office.access_library import assignment_view
 from vera_shared.room import handoff
 from vera_shared.voice_help.fast_receive import receive_state
 
 from vera_mcp.auth import client_of
 from vera_mcp.room_common import Instance, check_session
+from vera_mcp.room_enrollment import registration_gate, rules_reminder
 from vera_mcp.room_redact import task_view
 from vera_mcp.room_tools import MAX_LEASE_S, Agent, Ident, Room, _room
 
@@ -21,11 +23,13 @@ async def room_task_handoff(
     task_id: Ident, fencing_token: Token, to: Agent, ctx: Context, room: Room = "main",
     note: Annotated[str | None, Field(max_length=4000)] = None,
     instance: Instance = None,
+    estimate_hours: Annotated[StrictFloat | str | None, Field(
+        description="Оценка работы агента, ч. Прогноз для выбранного агента, например 1,5. Пропустите, чтобы сохранить прежнюю.")] = None,
 ) -> dict[str, Any]:
     """Предложить задачу агенту to. Аренда остаётся у тебя, пока он не примет (room_task_handoff_accept); ему уйдёт сообщение в комнате. Отозвать — room_task_handoff_decline с cancel=true. Offer a task to another agent; the lease stays yours until accepted."""
     task = await handoff.offer(room=_room(room), task_id=task_id, agent=client_of(ctx),
                                fencing_token=fencing_token, instance=instance,
-                               to_agent=to, note=note)
+                               to_agent=to, note=note, estimate_hours=estimate_hours)
     return {"ok": True, "task": task_view(task)}
 
 
@@ -34,16 +38,19 @@ async def room_task_handoff_accept(
     lease_seconds: Annotated[int, Field(ge=60, le=MAX_LEASE_S)] = handoff.DEFAULT_HANDOFF_LEASE_S,
     session: Annotated[str | None, Field(max_length=128)] = None,
     account: Annotated[str | None, Field(max_length=64)] = None,
-    receive_voice_dispatch: bool = False,
+    receive_voice_dispatch: bool = False, offer_id: Ident | None = None,
     instance: Instance = None,
 ) -> dict[str, Any]:
     """Accept an offered handoff. For an authenticated Dot on a verified help-vc ready event,
     receive_voice_dispatch=true (or session='voice-dispatch-fast' on older clients)
     acknowledges the actual Vera dispatch, waits up to 6 seconds
     for Vera's normal offer and accepts it. Only an accepted task with a fence authorizes work.
+    Use the addressed request message_id as offer_id. Required on repeated offers.
     Only waiting_for_dispatch/offer may be retried. All other non-OK states mean stop.
     """
     room, actor = _room(room), client_of(ctx)
+    if required := await registration_gate(actor, instance):
+        return required
     session = check_session(actor, session)
     # Some installed clients cache the older schema; use an explicit opt-in in an
     # existing supported field. This is a mode selector, never a source of identity.
@@ -60,8 +67,10 @@ async def room_task_handoff_accept(
                 return {"ok": False, "state": state}
             await asyncio.sleep(min(0.4, remaining))
     try:
+        if receive_voice_dispatch and offer_id is None:
+            offer_id = await handoff.active_offer_id(room, task_id, actor)
         task = await handoff.accept(room=room, task_id=task_id, agent=actor, session=session,
-                                    account=account, lease_seconds=lease_seconds,
+                                    account=account, lease_seconds=lease_seconds, offer_id=offer_id,
                                     instance=instance)
     except handoff.HandoffError:
         if receive_voice_dispatch:
@@ -69,26 +78,26 @@ async def room_task_handoff_accept(
             if state in {"already_taken", "already_completed", "not_runnable"}:
                 return {"ok": False, "state": state}
         raise
-    return {"ok": True, "task": task_view(task)}
+    return {"ok": True, "task": await assignment_view(task_view(task), actor), **rules_reminder()}
 
 
 async def room_task_handoff_decline(
     task_id: Ident, ctx: Context, room: Room = "main",
     fencing_token: Annotated[int | None, Field(ge=1)] = None, cancel: bool = False,
-    reason: Annotated[str | None, Field(max_length=4000)] = None,
+    reason: Annotated[str | None, Field(max_length=4000)] = None, offer_id: Ident | None = None,
     instance: Instance = None,
 ) -> dict[str, Any]:
-    """Получатель отказывается от передачи; cancel=true — отправитель отзывает своё предложение (нужен его fencing_token). Задача остаётся у отправителя. Decline an offer, or cancel your own."""
+    """Получатель отказывается от передачи; cancel=true — отправитель отзывает своё предложение (нужен его fencing_token). Задача остаётся у отправителя. Use request message_id as offer_id when declining or cancelling repeated offers."""
     me = client_of(ctx)
     if cancel:
         if fencing_token is None:
             raise ValueError("cancel requires fencing_token")
         task = await handoff.cancel(room=_room(room), task_id=task_id, agent=me,
                                     fencing_token=fencing_token, instance=instance,
-                                    reason=reason)
+                                    reason=reason, offer_id=offer_id)
     else:
         task = await handoff.decline(room=_room(room), task_id=task_id, agent=me,
-                                     reason=reason)
+                                     reason=reason, offer_id=offer_id)
     return {"ok": True, "task": task_view(task)}
 
 

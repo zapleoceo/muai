@@ -1,0 +1,344 @@
+"""Balance lines in Chromium: synthetic accounts, growth and drop, a gap and two currencies."""
+from datetime import timedelta
+
+import pytest
+import test_console_browser as browser
+from dashboard.console.finance import balances, ledger, mono_sync
+from dashboard.console.studio_team import state as st
+
+chromium = browser.chromium
+served = browser.served
+DAYS = 120
+
+
+def curve(n: int, start: float, peak: float, end: float) -> float:
+    half = DAYS // 2
+    return start + (peak-start)*n/half if n <= half else peak + (end-peak)*(n-half)/(DAYS-1-half)
+
+
+async def opened(chromium, served, width):
+    """Открывает «Финансы» и ждёт, пока закончатся первые фоновые чтения: они перерисовывают график."""
+    page, errors = await browser.open_console(chromium, served, width, "#finance")
+    await page.wait_for_load_state("networkidle")
+    return page, errors
+
+
+async def seed() -> None:
+    first = ledger.today() - timedelta(days=DAYS-1)
+    usd, vnd = [], []
+    for n in range(DAYS):
+        day = (first + timedelta(days=n)).isoformat()
+        usd.append({"day": day, "account": "Карта A", "balance": f"{curve(n, 1000, 2600, 1300):.2f}"})
+        usd.append({"day": day, "account": "Сбережения", "balance": f"{3000 + n*12:.2f}"})
+        if n == 40:
+            usd.append({"day": day, "account": "Кредитка", "balance": None})
+        elif not 40 < n < 62:
+            usd.append({"day": day, "account": "Кредитка", "balance": f"{-200 - n*4:.2f}"})
+        vnd.append({"day": day, "account": "BIDV", "balance": f"{curve(n, 20e6, 34e6, 26e6):.0f}"})
+        vnd.append({"day": day, "account": "Наличные", "balance": f"{3e6 - n*9000:.0f}"})
+    usd.append({"day": ledger.today().isoformat(), "account": "Счёт мамы", "balance": "99999", "mono": "mock-m"})
+    await st.put(mono_sync.STORE, "mother", {"accounts": {"mock-m": {"account": "Счёт мамы", "currency": "USD"}}})
+    await st.put(balances.STORE, "USD", {"snapshots": usd, "rev": 1})
+    await st.put(balances.STORE, "VND", {"snapshots": vnd, "rev": 1})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_balance_lines_per_account(served, chromium, width):
+    await seed()
+    page, errors = await opened(chromium, served, width)
+    try:
+        view = browser.window(page, "finance").locator(".fin-page")
+        charts = view.locator(".fin-lines-chart")
+        await charts.first.wait_for()
+        assert await charts.count() == 1
+        codes = view.get_by_role("group", name="Валюта графика")
+        await codes.get_by_role("button", name="VND").click()
+        vnd = view.get_by_role("figure", name="Остатки счетов в VND")
+        assert [await k.inner_text() for k in await vnd.locator(".fin-lines-key span").all()] == \
+            ["BIDV", "Наличные", "Итог"]
+        assert await vnd.locator('.fin-lines-path[data-slot="total"]').count() == 1
+        await vnd.locator(".fin-lines-plot").press("End")
+        await browser.shot(page, f"fin-lines-vnd-{width}")
+        await codes.get_by_role("button", name="USD").click()
+        usd = view.get_by_role("figure", name="Остатки счетов в USD")
+        assert [await k.inner_text() for k in await usd.locator(".fin-lines-key span").all()] == \
+            ["Карта A", "Кредитка", "Сбережения", "Итог"]
+        assert "мамы" not in await view.inner_text()
+        assert await usd.locator('.fin-lines-path[data-slot="1"]').count() == 2
+        assert await usd.locator('.fin-lines-path[data-slot="total"]').count() == 2
+        swatch = usd.get_by_label("Цвет счёта Карта A")
+        bounds = await swatch.bounding_box()
+        assert bounds and 28 <= bounds["width"] <= 44
+        plotted_color = await usd.locator('.fin-lines-path[data-slot="0"]').evaluate(
+            "e => getComputedStyle(e).getPropertyValue('--c').trim()"
+        )
+        assert await swatch.input_value() == plotted_color
+        first = await view.locator(".fin-lines").bounding_box()
+        tabs = await view.locator(".fin-tabs").bounding_box()
+        assert first and tabs and first["y"] < tabs["y"] + 200
+        plot = usd.locator(".fin-lines-plot")
+        await plot.press("End")
+        tip = usd.locator(".fin-lines-tip")
+        assert "Сбережения" in await tip.inner_text()
+        assert (await usd.locator(".fin-lines-total").inner_text()).replace("\xa0", " ") == "5 052"
+        await plot.press("Home")
+        for _ in range(50):
+            await plot.press("ArrowRight")
+        assert await tip.locator(".fin-lines-row", has_text="Кредитка").locator("strong").inner_text() == "—"
+        assert await usd.locator(".fin-lines-total").inner_text() == "—"
+        # Сохранение сначала меняет линии на месте, затем заменяет весь график.
+        savings = usd.get_by_role("button", name="Сбережения")
+        savings_line = usd.locator('.fin-lines-path[data-slot="2"]')
+        selected_day = int(await plot.get_attribute("aria-valuenow"))
+        await redrawn(view, savings.click)
+        assert await savings.get_attribute("aria-pressed") == "false"
+        assert await savings_line.count() == 0
+        assert int(await plot.get_attribute("aria-valuenow")) == selected_day
+        await redrawn(view, savings.click)
+        assert await savings.get_attribute("aria-pressed") == "true"
+        assert await savings_line.count() == 1
+        assert int(await plot.get_attribute("aria-valuenow")) == selected_day
+        assert await browser.no_sideways_scroll(page)
+        await plot.press("ArrowLeft")
+        await tip.wait_for()
+        assert await plot.evaluate("el => el === document.activeElement")
+        assert int(await plot.get_attribute("aria-valuenow")) == selected_day - 1
+        assert "Сбережения" in await tip.inner_text()
+        await browser.shot(page, f"fin-lines-{width}")
+        assert not errors
+    finally:
+        await page.context.close()
+
+
+async def redrawn(view, act) -> None:
+    """Runs act and waits until the chart element has been rebuilt."""
+    await view.locator(".fin-lines-chart").first.evaluate("el => el.dataset.probe = '1'")
+    await act()
+    await view.locator(".fin-lines-chart:not([data-probe])").first.wait_for()
+
+
+@pytest.mark.asyncio
+async def test_balance_lines_keep_picked_day(served, chromium):
+    await seed()
+    page, errors = await opened(chromium, served, 1280)
+    try:
+        view = browser.window(page, "finance").locator(".fin-page")
+        usd = view.get_by_role("figure", name="Остатки счетов в USD")
+        plot = usd.locator(".fin-lines-plot")
+        await plot.wait_for()
+        box = await plot.bounding_box()
+        assert box
+        await page.mouse.click(box["x"] + box["width"]*.3, box["y"] + box["height"]/2)
+        await usd.get_by_role("button", name="Карта A").click()
+        await page.wait_for_load_state("networkidle")
+        head = usd.locator(".fin-lines-head")
+        picked = await head.inner_text()
+        await plot.press("End")
+        latest = await head.inner_text()
+        await page.mouse.click(box["x"] + box["width"]*.3, box["y"] + box["height"]/2)
+        assert await head.inner_text() == picked != latest
+
+        async def same() -> None:
+            assert await head.inner_text() == picked
+            assert await usd.get_by_role("button", name="Карта A").get_attribute("aria-pressed") == "false"
+            assert await usd.locator('.fin-lines-path[data-slot="0"]').count() == 0
+
+        await redrawn(view, lambda: view.get_by_label("Направление", exact=True).select_option("expense"))
+        await same()
+        await redrawn(view, lambda: view.get_by_role("button", name="Обновить финансы").click())
+        await same()
+        assert not errors
+    finally:
+        await page.context.close()
+
+
+async def rates(vnd_age_hours: float | None) -> None:
+    from datetime import UTC, datetime
+    from decimal import Decimal
+
+    from dashboard.console.finance import fx_repo
+    from dashboard.console.finance import fx_sources as src
+
+    if vnd_age_hours is not None:
+        moment = datetime.now(UTC).replace(tzinfo=None) - timedelta(hours=vnd_age_hours)
+        await fx_repo.upsert([("USD", "VND", Decimal(26000), src.CURRENCY_API, moment)])
+
+
+@pytest.mark.asyncio
+async def test_main_screen_usd_total_gap_stale_and_other_accounts(served, chromium):
+    """«Финансы → История»: общий вид в USD из тех же личных счетов; нет курса — разрыв; старый курс подписан."""
+    await seed()
+    page, errors = await opened(chromium, served, 1280)
+    try:
+        view = browser.window(page, "finance").locator(".fin-page")
+        await view.get_by_role("group", name="Валюта графика").get_by_role("button", name="Общий $").click()
+        assert "Нет курса: VND" in await view.inner_text()
+        assert await view.locator('.fin-lines-path[data-slot="total"]').count() == 0
+        await rates(3)
+        await view.get_by_role("button", name="Обновить финансы").click()
+        await view.get_by_role("group", name="Валюта графика").get_by_role("button", name="Общий $").click()
+        total = view.get_by_role("figure", name="Остатки счетов в Общий $")
+        await total.locator(".fin-lines-plot").press("End")
+        text = (await total.locator(".fin-lines-total").inner_text()).replace("\xa0", " ")
+        assert text.startswith("6 126")  # 5 052 USD + 27,9 млн VND по 26 000; «Счёт мамы» не входит
+        shown = await view.inner_text()
+        assert "приблизительный" in shown and "currency-api" in shown and "не обновился" not in shown
+        assert not errors
+    finally:
+        await page.context.close()
+
+
+@pytest.mark.asyncio
+async def test_main_screen_colour_and_visibility_survive_another_browser(served, chromium):
+    await seed()
+    page, errors = await opened(chromium, served, 1280)
+    try:
+        usd = browser.window(page, "finance").locator(".fin-page").get_by_role("figure", name="Остатки счетов в USD")
+        await usd.get_by_label("Цвет счёта Сбережения").fill("#ff0000")
+        await usd.locator('.fin-lines-path[style*="#ff0000"]').first.wait_for()
+        await usd.get_by_role("button", name="Кредитка").click()
+        await usd.locator('.fin-lines-key[aria-pressed="false"]', has_text="Кредитка").wait_for()
+        assert not errors
+    finally:
+        await page.context.close()
+    other, errors = await opened(chromium, served, 1280)
+    try:
+        usd = browser.window(other, "finance").locator(".fin-page").get_by_role("figure", name="Остатки счетов в USD")
+        await usd.locator('.fin-lines-path[style*="#ff0000"]').first.wait_for()
+        assert await usd.get_by_role("button", name="Кредитка").get_attribute("aria-pressed") == "false"
+        assert await usd.get_by_role("button", name="Карта A").get_attribute("aria-pressed") == "true"
+        assert not errors
+    finally:
+        await other.context.close()
+
+
+@pytest.mark.asyncio
+async def test_main_screen_picked_day_and_filters_survive_total_round_trip(served, chromium):
+    """Регрессия #290: выбранный день и фильтры живут после История → «Общий $» → исходная валюта и обновления."""
+    await seed()
+    await rates(3)
+    page, errors = await opened(chromium, served, 1280)
+    try:
+        view = browser.window(page, "finance").locator(".fin-page")
+        codes = view.get_by_role("group", name="Валюта графика")
+        usd = view.get_by_role("figure", name="Остатки счетов в USD")
+        plot = usd.locator(".fin-lines-plot")
+        await plot.wait_for()
+        box = await plot.bounding_box()
+        assert box
+        await page.mouse.click(box["x"] + box["width"]*.3, box["y"] + box["height"]/2)
+        head = usd.locator(".fin-lines-head")
+        picked = await head.inner_text()
+        await plot.press("End")
+        latest = await head.inner_text()
+        await page.mouse.click(box["x"] + box["width"]*.3, box["y"] + box["height"]/2)
+        assert await head.inner_text() == picked != latest
+        await view.get_by_label("Направление", exact=True).select_option("expense")
+        await view.get_by_label("Счёт", exact=True).select_option("")
+
+        async def same_usd() -> None:
+            chart = view.get_by_role("figure", name="Остатки счетов в USD")
+            assert await chart.locator(".fin-lines-head").inner_text() == picked
+            assert await view.get_by_label("Направление", exact=True).input_value() == "expense"
+
+        await codes.get_by_role("button", name="Общий $").click()
+        total = view.get_by_role("figure", name="Остатки счетов в Общий $")
+        await total.locator(".fin-lines-plot").wait_for()
+        # Обновление на «Общем $» не сбрасывает ни день, ни фильтры.
+        await total.locator(".fin-lines-plot").press("End")
+        total_day = await total.locator(".fin-lines-head").inner_text()
+        await view.get_by_role("button", name="Обновить финансы").click()
+        await total.locator(".fin-lines-plot").wait_for()
+        assert await view.get_by_label("Направление", exact=True).input_value() == "expense"
+        await codes.get_by_role("button", name="USD", exact=True).click()
+        await same_usd()
+        await codes.get_by_role("button", name="Общий $").click()
+        assert await view.get_by_role("figure", name="Остатки счетов в Общий $").locator(
+            ".fin-lines-head").inner_text() == total_day
+        await codes.get_by_role("button", name="USD", exact=True).click()
+        await same_usd()
+        await view.get_by_label("Направление", exact=True).select_option("")
+        assert await view.get_by_label("Направление", exact=True).input_value() == ""
+        assert not errors
+    finally:
+        await page.context.close()
+
+
+@pytest.mark.asyncio
+async def test_failed_save_restores_line_and_keeps_picked_day(served, chromium):
+    """Сбой сохранения показа счёта: линия и aria-pressed возвращаются, выбранный день не сбрасывается."""
+    await seed()
+    page, errors = await opened(chromium, served, 1280)
+    try:
+        usd = browser.window(page, "finance").locator(".fin-page").get_by_role("figure", name="Остатки счетов в USD")
+        plot = usd.locator(".fin-lines-plot")
+        await plot.wait_for()
+        await page.wait_for_load_state("networkidle")  # первое фоновое чтение перерисовывает график
+        box = await plot.bounding_box()
+        assert box
+        await page.mouse.click(box["x"] + box["width"]*.3, box["y"] + box["height"]/2)
+        head = usd.locator(".fin-lines-head")
+        picked = await head.inner_text()
+        await page.route("**/balances/shown", lambda route: route.fulfill(
+            status=500, content_type="application/json", body='{"detail":"Не удалось сохранить"}'))
+        key = usd.get_by_role("button", name="Сбережения")
+        lines = usd.locator('.fin-lines-path[data-slot="2"]')
+        before = await lines.count()
+        assert before
+        await key.click()
+        await usd.get_by_role("alert").filter(has_text="Не удалось сохранить").wait_for()
+        assert await key.get_attribute("aria-pressed") == "true"
+        assert await lines.count() == before
+        assert await head.inner_text() == picked
+        await page.unroute("**/balances/shown")
+        await key.click()
+        await usd.locator('.fin-lines-key[aria-pressed="false"]', has_text="Сбережения").wait_for()
+        assert await usd.locator('.fin-lines-path[data-slot="2"]').count() == 0
+        assert all("500" in str(e) for e in errors)
+    finally:
+        await page.context.close()
+
+
+@pytest.mark.asyncio
+async def test_total_tab_explains_when_no_common_day(served, chromium):
+    """Нет дня, известного во всех валютах (и курсы есть): вкладка «Общий $» остаётся и объясняет причину, без нулей."""
+    from datetime import UTC, datetime
+    from decimal import Decimal
+
+    from dashboard.console.finance import fx_repo
+    from dashboard.console.finance import fx_sources as src
+
+    await seed()
+    await rates(3)
+    await fx_repo.upsert([("EUR", "USD", Decimal("1.1"), src.MONOBANK, datetime.now(UTC).replace(tzinfo=None))])
+    await st.put(balances.STORE, "EUR", {"snapshots": [
+        {"day": ledger.today().isoformat(), "account": "Евро-карта", "balance": None}], "rev": 1})
+    page, errors = await opened(chromium, served, 1280)
+    try:
+        view = browser.window(page, "finance").locator(".fin-page")
+        await view.get_by_role("group", name="Валюта графика").get_by_role("button", name="Общий $").click()
+        note = view.get_by_role("status").filter(has_text="нет дня, на который известны остатки")
+        await note.wait_for()
+        assert "EUR: остатка нет" in await note.inner_text()
+        warning = view.get_by_role("status").filter(has_text="Нет остатка на сегодня")
+        assert "EUR «Евро-карта» — остатка нет" in await warning.inner_text()
+        assert "Старый остаток не считается сегодняшним" in await warning.inner_text()
+        assert await view.locator(".fin-lines-chart").count() == 0
+        assert not errors
+    finally:
+        await page.context.close()
+
+
+@pytest.mark.asyncio
+async def test_main_screen_stale_rate_is_labelled(served, chromium):
+    await seed()
+    await rates(40)
+    page, errors = await opened(chromium, served, 1280)
+    try:
+        view = browser.window(page, "finance").locator(".fin-page")
+        await view.get_by_role("group", name="Валюта графика").get_by_role("button", name="Общий $").click()
+        assert "курс не обновился" in await view.inner_text()
+        assert not errors
+    finally:
+        await page.context.close()

@@ -1,0 +1,92 @@
+/* A single, persistent set of editors inside the map panel. */
+@import url("./agent-connectors.css");
+.role-heading,.role-actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between }
+.role-heading h1 { margin:0 }
+.role-actions button { min-height:38px; padding:8px 12px }
+.role-settings .role-edit label { display:grid; gap:6px; font-weight:600 }
+.role-settings .role-edit textarea { padding:9px; line-height:1.45; font-weight:400 }
+.role-tool[open] > summary { color:var(--accent) }
+.role-settings .role-tool > .stack,.role-settings .ag-dispatch { display:grid; min-width:0; grid-template-columns:minmax(0,1fr); gap:9px }
+.role-result p { white-space:pre-wrap; overflow-wrap:anywhere }
+@container (max-width:690px) {
+  .role-heading h1 {font-size:16px}
+  .role-actions button {font-size:12px; padding:6px 8px}
+  .ag-screen:has([data-staff=true]) .ag-counters {gap:4px}
+  .ag-screen:has([data-staff=true]) .ag-count {font-size:11px; padding:3px 5px}
+  .ag-screen:has([data-staff=true]) .ag-count strong {font-size:13px}
+}
+.ag-settings {
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  padding:10px 12px 14px;
+  gap:12px;
+  min-width:0;
+  overflow-wrap:anywhere;
+  container:agent-settings / inline-size;
+}
+.ag-settings .ag-flow, .ag-settings .ag-people-grid {grid-template-columns:minmax(0,1fr)}
+.ag-settings .ag-flow > *, .ag-settings .ag-people > *, .ag-settings .ag-managed {min-width:0; width:100%}
+.ag-settings .ag-people {padding:0; border:none; background:transparent}
+.ag-settings .ag-resource {margin:8px 0; padding:0; border:none}
+.ag-settings .ag-node-body {padding:10px}
+.ag-settings .ag-facts {grid-template-columns:minmax(0,1fr) minmax(0,1.35fr)}
+.ag-settings .ag-node-copy, .ag-settings .ag-facts > *, .ag-settings .toolbar > * {min-width:0}
+.ag-settings :is(input,textarea,select,button) {max-width:100%; min-width:0}
+.ag-settings textarea {width:100%; resize:vertical}
+.ag-settings .toolbar {flex-wrap:wrap}
+.ag-settings .ag-group + .ag-group {margin:0}
+.am-panel .am-selection:focus-visible {outline:2px solid var(--accent); outline-offset:-2px}
+.am-panel .ag-team-summary .am-members li {display:grid; gap:3px; padding:8px 0; border-bottom:1px solid var(--line)}
+.am-panel .ag-team-summary .am-members small {text-align:start}
+.am-panel .ag-team-summary button {text-align:start; justify-self:start; overflow-wrap:anywhere}
+.ag-settings[data-active=true] .ag-managed > summary {padding-block:6px}
+.ag-settings[data-active=true] .ag-managed > summary .ag-route-icon {display:none}
+.ag-settings[data-active=true] .ag-managed > summary strong {font-size:13px}
+@container agent-settings (max-width:355px) {
+  .ag-settings .ag-facts {grid-template-columns:minmax(0,1fr); gap:3px}
+  .ag-settings .ag-facts dd {margin-bottom:5px}
+  .ag-settings .cols {grid-template-columns:minmax(0,1fr)}
+  .ag-settings .ag-window {grid-template-columns:minmax(0,1fr)}
+}
+
+.am-panel .am-selection {min-width:0; grid-template-columns:minmax(0,1fr); overflow-wrap:anywhere}
+.am-identity,.am-person {display:flex; gap:11px; align-items:center}
+.am-identity h2,.am-person h2 {margin:0 0 2px; font-size:17px; line-height:1.2; letter-spacing:-.02em}
+.am-identity h2 {font-size:21px}
+.am-star,.am-badge {display:grid; place-items:center; flex:none; color:var(--accent)}
+.am-star {
+  width:48px; height:48px; border-radius:50%; color:#e7ebff;
+  background:var(--am-sphere); box-shadow:var(--am-glow); border:1px solid #d2eaffca;
+}
+.am-badge {width:35px; height:35px; border-radius:10px; background:var(--tint)}
+.am-panel :is(.am-staff,.am-system) small {color:var(--muted); text-align:left; font-size:12px}
+.am-system {display:grid; grid-template-columns:minmax(0,1fr); padding-block:3px}
+.am-system .am-signals {
+  display:grid; grid-template-columns:auto minmax(0,1fr); gap:6px 10px;
+  font-size:12px; margin:14px 0 2px; padding-bottom:12px; border-bottom:1px solid var(--line);
+}
+.am-signals dt {color:var(--muted)}
+.am-signals dd {margin:0; text-align:end; font-weight:500}
+.am-system nav {display:grid; grid-template-columns:minmax(0,1fr)}
+.am-system .am-link {
+  color:var(--ink); display:flex; align-items:center; gap:8px; text-align:left;
+  padding:7px 3px; min-height:38px; font-size:13px; background:transparent; border:0; box-shadow:none;
+}
+.am-link span {flex:1; min-width:0}
+.am-link small {max-width:45%}
+.am-link svg {flex:none; color:var(--accent)}
+.am-link svg:last-child {color:var(--muted)}
+.am-system .am-link:hover {background:var(--hover)}
+.am-system h3,.role-settings h3 {font-size:13px; margin:10px 0 4px; font-weight:600}
+.am-system h3 {border-top:1px solid var(--line); padding-top:12px; margin-top:3px}
+.am-panel .role-settings {gap:0; padding:12px 14px}
+.role-settings .role-edit {gap:8px}
+.role-edit [role=status]:empty {display:none}
+.role-settings .role-tool {border:0; border-top:1px solid var(--line); background:transparent; border-radius:0; min-width:0}
+.role-settings .role-tool > summary {cursor:pointer; font-size:13px; padding:10px 0; min-height:38px}
+.role-tool > summary::marker {color:var(--muted)}
+.role-tool > .stack {padding:0 0 12px}
+.role-edit .toolbar button {font-size:12px; min-height:32px; padding:6px 11px}
+@media (pointer:coarse) {
+  .am-system .am-link,.role-settings .role-tool > summary,.role-edit .toolbar button {min-height:44px}
+}

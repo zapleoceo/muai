@@ -1,4 +1,4 @@
-"""Agent room: messages, leased tasks, and read cursors (migrations 047, 049, 067)."""
+"""Agent room: messages, leased tasks, and read cursors (migrations 047, 049, 067, 079)."""
 from __future__ import annotations
 
 from datetime import datetime
@@ -9,6 +9,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    Double,
     ForeignKey,
     Index,
     SmallInteger,
@@ -22,6 +23,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from vera_shared.db.engine import Base
 from vera_shared.db.models import BigIntPk, JsonType
+from vera_shared.room.source_kind import SOURCE_KINDS
 
 
 class RoomMessageRow(Base):
@@ -30,6 +32,9 @@ class RoomMessageRow(Base):
     __table_args__ = (
         UniqueConstraint("room", "message_id", name="uq_room_messages_message_id"),
         Index("ix_room_messages_room_id", "room", "id"),
+        Index("ix_room_messages_created_at", "created_at"),
+        Index("ix_room_messages_task", "room", "task_id", "id",
+              postgresql_where=text("task_id IS NOT NULL"), sqlite_where=text("task_id IS NOT NULL")),
     )
 
     id: Mapped[int] = mapped_column(BigIntPk, primary_key=True, autoincrement=True)
@@ -78,6 +83,7 @@ class RoomTaskRow(Base):
     last_progress_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     next_checkpoint_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     pending_handoff_to: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    estimate_hours: Mapped[float | None] = mapped_column(Double, nullable=True)
     plan_start: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     plan_end: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     project: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -125,8 +131,13 @@ EVENT_KINDS = (
     # rebind и run_unverified зарезервированы за PR-C1
     "recovered", "start_approved", "wait_resolved", "rebind", "run_unverified",
     "question_closed",
+    # миграция 076 (Офис v2 E4): боевые оферы; SLA считает только offer_accepted
+    "offer_sent", "offer_declined", "offer_expired", "offer_withdrawn", "offer_accepted",
+    # миграция 086: приём входящих — падение CI привязано к карточке
+    "ci_failed", "qa_required", "qa_submitted", "qa_running", "qa_fallback", "qa_passed", "qa_rejected", "qa_deployed",
 )
 _KINDS_SQL = ", ".join(f"'{k}'" for k in EVENT_KINDS)
+_SOURCE_KINDS_SQL = ", ".join(f"'{k}'" for k in SOURCE_KINDS)
 
 
 class RoomTaskEventRow(Base):
@@ -134,8 +145,11 @@ class RoomTaskEventRow(Base):
     __tablename__ = "room_task_events"
     __table_args__ = (
         CheckConstraint(f"kind IN ({_KINDS_SQL})", name="ck_room_task_events_kind"),
+        CheckConstraint(f"source_kind IS NULL OR source_kind IN ({_SOURCE_KINDS_SQL})",
+                        name="ck_room_task_events_source_kind"),
         Index("ix_room_task_events_task", "room", "task_id", "id"),
         Index("ix_room_task_events_kind_at", "kind", "at"),
+        Index("ix_room_task_events_at", "at"),
     )
 
     id: Mapped[int] = mapped_column(BigIntPk, primary_key=True, autoincrement=True)
@@ -149,6 +163,8 @@ class RoomTaskEventRow(Base):
     fencing_token: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     text: Mapped[str | None] = mapped_column(Text, nullable=True)
     data: Mapped[dict[str, Any] | None] = mapped_column(JsonType, nullable=True)
+    # NULL = строка до 079 или писатель вне контекста writing_as (см. room/source_kind)
+    source_kind: Mapped[str | None] = mapped_column(String(16), nullable=True)
 
 
 class RoomTaskQuestionRow(Base):

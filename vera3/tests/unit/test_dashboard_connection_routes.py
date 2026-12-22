@@ -1,12 +1,10 @@
-"""Правки связей и журнал в дашборде: доступ, защита от чужих сайтов, перевод ошибок,
-экранирование журнала, структура новой темы и графа."""
+"""Правки связей в дашборде: доступ, защита от чужих сайтов, перевод ошибок,
+структура новой темы и графа."""
 from __future__ import annotations
 
 import base64
 import os
-from datetime import datetime
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 os.environ.setdefault("TOKEN_SECRET", base64.urlsafe_b64encode(b"0" * 32).decode())
@@ -17,7 +15,6 @@ os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
 import pytest  # noqa: E402
 from dashboard.app import app  # noqa: E402
 from dashboard.auth import COOKIE_NAME  # noqa: E402
-from dashboard.journal_view import describe_entry, entry_html  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from vera_shared.graph.edit import GraphEditError  # noqa: E402
 from vera_shared.journal.undo import UndoRefused  # noqa: E402
@@ -39,7 +36,7 @@ def _cookie() -> dict[str, str]:
 class TestAccess:
     @pytest.mark.parametrize("url,body", [
         (BREAK, BODY), ("/api/graph/connection/reject", {"entity_a": 1, "entity_b": 2}),
-        ("/api/journal/undo", {"audit_ids": [1]})])
+        ("/api/graph/undo", {"audit_ids": [1]})])
     def test_edits_need_the_owner(self, url, body):
         assert client.post(url, json=body, headers=SAME_ORIGIN).status_code == 401
 
@@ -69,8 +66,10 @@ class TestAccess:
                             headers={"Origin": "http://testserver"})
         assert r.status_code == 200
 
-    def test_journal_page_needs_the_owner(self):
-        assert client.get("/journal", follow_redirects=False).status_code in (303, 401, 403)
+    def test_journal_routes_are_removed(self):
+        assert client.get("/journal", cookies=_cookie(), follow_redirects=False).status_code == 404
+        assert client.post("/api/journal/undo", json={"audit_ids": [1]}, cookies=_cookie(),
+                           headers=SAME_ORIGIN).status_code == 404
 
 
 class TestEdits:
@@ -99,54 +98,36 @@ class TestEdits:
                             cookies=_cookie(), headers=SAME_ORIGIN)
         assert r.json() == {"ok": True, "audit_ids": []}
 
+    def test_only_the_latest_unexpired_edit_can_be_undone(self):
+        browser = TestClient(app, base_url="https://testserver", cookies=_cookie(), headers=SAME_ORIGIN)
+        with patch("dashboard.connection_routes.break_role", AsyncMock(side_effect=[[3], [4]])):
+            for _ in range(2):
+                assert browser.post(BREAK, json=BODY).status_code == 200
+        with patch("dashboard.connection_routes.undo_entry", AsyncMock()) as undo:
+            assert browser.post("/api/graph/undo", json={"audit_ids": [3]}).status_code == 409
+            with patch("dashboard.people_undo.time") as clock:
+                import time
+                clock.time.return_value = time.time() + 301
+                assert browser.post("/api/graph/undo", json={"audit_ids": [4]}).status_code == 409
+            undo.assert_not_awaited()
+            assert browser.post("/api/graph/undo", json={"audit_ids": [4]}).status_code == 200
+            assert browser.post("/api/graph/undo", json={"audit_ids": [4]}).status_code == 409
+            undo.assert_awaited_once()
+
     def test_undo_runs_each_entry_and_reports_a_refusal(self):
         undo = AsyncMock(side_effect=[{"ok": True}, UndoRefused("already undone")])
+        browser = TestClient(app, base_url="https://testserver", cookies=_cookie(), headers=SAME_ORIGIN)
+        with patch("dashboard.connection_routes.break_role", AsyncMock(return_value=[3, 4])):
+            assert browser.post(BREAK, json={**BODY, "rel_ids": [7, 8]}).status_code == 200
         with patch("dashboard.connection_routes.undo_entry", undo):
-            r = client.post("/api/journal/undo", json={"audit_ids": [3, 4]},
-                            cookies=_cookie(), headers=SAME_ORIGIN)
+            for ids in ([3], [4, 3], [3, 5]):
+                assert browser.post("/api/graph/undo", json={"audit_ids": ids}).status_code == 409
+            undo.assert_not_awaited()
+            r = browser.post("/api/graph/undo", json={"audit_ids": [3, 4]})
         assert r.status_code == 409
         assert r.json()["undone"] == [3] and "already undone" in r.json()["error"]
         assert [c.args[1] for c in undo.await_args_list] == [3, 4]
         assert all(c.kwargs["force"] is False for c in undo.await_args_list)
-
-
-def _row(**kw):
-    base = {"id": 9, "client": "dashboard", "tool": "relationship_retire", "args": {}, "status": "applied",
-                "target_kind": "relationship", "target_id": 7, "undo_of": None,
-                "created_at": datetime(2026, 10, 4, 12, 0),
-                "before": {"subject_entity_id": 1, "object_entity_id": 2, "predicate": "spouse_of",
-                        "is_current": True}, "after": None}
-    return SimpleNamespace(**{**base, **kw})
-
-
-class TestJournalView:
-    def test_entry_names_the_pair_and_offers_undo(self):
-        html = entry_html(_row(), {1: "Дима", 2: "Ли"})
-        assert "Связь погашена: Дима — супруг(а) — Ли" in html
-        assert 'data-undo="9"' in html and "дашборд" in html
-
-    def test_names_from_the_database_are_escaped(self):
-        html = entry_html(_row(), {1: "<script>alert(1)</script>", 2: '"><img src=x>'})
-        assert "<script>alert" not in html and "<img" not in html and "&lt;script&gt;" in html
-
-    def test_undone_and_undo_entries_have_no_button(self):
-        assert "data-undo" not in entry_html(_row(status="undone"), {})
-        assert "data-undo" not in entry_html(_row(undo_of=3, tool="undo"), {})
-        assert "Откат записи №3" in describe_entry(_row(undo_of=3), {})
-
-    def test_suppression_entry_reads_as_a_sentence(self):
-        row = _row(target_kind="suppression", tool="connection_suppress", before=None,
-                   after={"entity_a": 1, "entity_b": 2})
-        assert describe_entry(row, {1: "А", 2: "Б"}) == "«Работает с» отвергнуто: А — Б"
-
-    def test_page_renders_empty_state_and_rows(self):
-        with patch("dashboard.journal_routes.recent_rows", AsyncMock(return_value=[])):
-            assert "Правок пока нет" in client.get("/journal", cookies=_cookie()).text
-        names = {1: SimpleNamespace(name="Дима"), 2: SimpleNamespace(name="Ли")}
-        with patch("dashboard.journal_routes.recent_rows", AsyncMock(return_value=[_row()])), \
-             patch("dashboard.journal_routes.entity_cards", AsyncMock(return_value=names)):
-            html = client.get("/journal", cookies=_cookie()).text
-        assert "Связь погашена: Дима" in html and "/api/journal/undo" in html
 
 
 UI = Path(__file__).resolve().parents[2] / "services" / "dashboard" / "src" / "dashboard"
@@ -178,13 +159,13 @@ class TestDesignSystemStructure:
     def test_connection_actions_are_wired_to_endpoints_and_use_the_dialog(self):
         from dashboard.graph_script import GRAPH_SCRIPT
         for needle in ("/api/graph/connection/break", "/api/graph/connection/reject",
-                       "/api/journal/undo", "VeraUI.choose", "вернуть можно в журнале",
+                       "/api/graph/undo", "VeraUI.choose",
                        "label: 'Вернуть'", "seq !== panelSeq"):
             assert needle in GRAPH_SCRIPT
 
     def test_new_modules_stay_small(self):
         names = ["ui/css_base.py", "ui/css_controls.py", "ui/css_pages.py", "ui/js_core.py",
                  "graph_css.py", "graph_script_core.py", "graph_script_panel.py",
-                 "graph_script_ui.py", "graph_script_connections.py", "journal_view.py"]
+                 "graph_script_ui.py", "graph_script_connections.py"]
         for name in names:
             assert len((UI / name).read_text(encoding="utf-8").splitlines()) <= 200, name

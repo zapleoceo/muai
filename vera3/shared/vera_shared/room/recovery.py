@@ -13,6 +13,7 @@ from typing import Any, Literal
 from vera_shared.db.engine import get_session
 from vera_shared.room.owner_actions import FINAL_STATUSES, OWNER_AGENT
 from vera_shared.room.owner_block import BY_OWNER, clear_all_wait, owner_wait, unresolved_questions
+from vera_shared.room.source_kind import HUMAN
 from vera_shared.room.task_events import record_event
 from vera_shared.room.tasks import StaleLease, TaskBusy, TaskNotFound, _locked, task_dict
 from vera_shared.timeutil import utc_naive_now
@@ -104,7 +105,8 @@ async def recover(*, room: str, task_id: str, expected_fencing_token: int,
                            data={"by": BY_OWNER, "actor": actor, "source": "manual_override",
                                  "proof": "owner_attested", "external_effects_unverified": True,
                                  "residual_risk_ack": True, "prior": prior, **proof,
-                                 "via": "dashboard"})
+                                 "via": "dashboard"},
+                           source_kind=HUMAN)
         await s.refresh(row)
         return task_dict(row)
 
@@ -141,7 +143,8 @@ async def start(*, room: str, task_id: str, expected_fencing_token: int,
             await record_event(s, room=room, task_id=task_id, kind="wait_resolved",
                                agent=OWNER_AGENT, fencing_token=row.fencing_token, text=note,
                                data={"by": BY_OWNER, "actor": actor, "via": "start",
-                                     "was": was})
+                                     "was": was},
+                               source_kind=HUMAN)
             changes["wait_cleared"] = True
         if status == "open" and row.status != "open":
             changes["status"] = {"from": row.status, "to": "open"}
@@ -156,6 +159,7 @@ async def start(*, room: str, task_id: str, expected_fencing_token: int,
                            agent=OWNER_AGENT, fencing_token=row.fencing_token, text=note,
                            data={"by": BY_OWNER, "actor": actor, "status": status,
                                  "clear_wait": clear_wait, "auto_pickup": auto_pickup,
-                                 "changes": changes, "via": "dashboard"})
+                                 "changes": changes, "via": "dashboard"},
+                           source_kind=HUMAN)
         await s.refresh(row)
         return task_dict(row)

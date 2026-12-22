@@ -23,7 +23,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from vera_listener.sender import post_json
+from vera_listener.command_audio_outbox import CLIP_KEEP_S, AudioUploads, Upload
+from vera_listener.sender import post_json, put_bytes
 
 log = logging.getLogger("listener.command_outbox")
 
@@ -46,7 +47,7 @@ Post = Callable[[dict[str, Any]], tuple[bool, bool, str]]
 
 
 class CommandOutbox:
-    def __init__(self, queue_dir: Path, post: Post, *,
+    def __init__(self, queue_dir: Path, post: Post, *, upload: Upload | None = None,
                  clock: Callable[[], float] = time.monotonic):
         self.ready_dir = queue_dir / "commands"
         self.failed_dir = queue_dir / "commands-failed"
@@ -60,8 +61,14 @@ class CommandOutbox:
         self._wake = threading.Event()
         #: id → когда поставлено, для лога «очередь→сервер».
         self._queued: dict[str, float] = {}
+        self.audio = AudioUploads(self.ready_dir, self.failed_dir, upload, clock,
+                                  first_s=RETRY_FIRST_S, max_s=RETRY_MAX_S)
+        self.audio.recover()
 
-    def put(self, command: dict[str, Any]) -> Path:
+    def put(self, command: dict[str, Any], wav: bytes | None = None) -> Path:
+        """Клип — до поручения: к первой отправке он уже должен лежать на диске."""
+        if wav is not None and not self.audio.write(command["command_id"], wav):
+            command = {k: v for k, v in command.items() if k != "audio"}
         path = self.ready_dir / f"{command['command_id']}.json"
         tmp = path.with_suffix(".tmp")
         with tmp.open("w", encoding="utf-8") as fh:
@@ -79,26 +86,40 @@ class CommandOutbox:
     def flush(self) -> int:
         """Отправить всё, чему подошёл срок. → сколько осталось."""
         now = self.clock()
+        self.audio.prune_expired()
         for path in self.ready():
             due, _ = self._retry.get(path.stem, (0.0, 0.0))
             if due > now:
                 continue
             self._send_one(path, now)
+        audio_dues = self.audio.flush(now)
         self.prune_failed()
         left = self.ready()
         waits = [self._retry.get(p.stem, (now, 0.0))[0] - now for p in left]
+        waits += [due - now for due in audio_dues]
         self.backoff_s = max(0.0, min(waits)) if waits else 0.0
         return len(left)
 
     def _send_one(self, path: Path, now: float) -> None:
+        if self.audio.marker(path.stem).exists():
+            # Процесс успел подтвердить POST на диске, но не удалить JSON.
+            # Догружаем только WAV, даже если сервер временно недоступен.
+            path.unlink(missing_ok=True)
+            self._retry.pop(path.stem, None)
+            self._queued.pop(path.stem, None)
+            return
         try:
             with path.open(encoding="utf-8") as fh:
                 command = json.load(fh)
         except (OSError, json.JSONDecodeError) as e:
             self._park(path, f"файл нечитаем: {type(e).__name__}")
             return
+        if "audio" in command and not self.audio.available(path.stem):
+            command.pop("audio")
         ok, _retryable, info = self.post(command)
         if ok:
+            if "audio" in command:
+                self.audio.delivered(path.stem)
             path.unlink(missing_ok=True)
             self._retry.pop(path.stem, None)
             queued = self._queued.pop(path.stem, None)
@@ -117,10 +138,11 @@ class CommandOutbox:
         log.debug("поручение %s: ответ сервера %s", path.stem, info)
 
     def prune_failed(self) -> int:
-        cutoff = time.time() - FAILED_KEEP_S
+        now = time.time()
         removed = 0
-        for path in self.failed_dir.glob("*.json"):
-            if path.stat().st_mtime < cutoff:
+        for path in [*self.failed_dir.glob("*.json"), *self.failed_dir.glob("*.wav")]:
+            keep_s = CLIP_KEEP_S if path.suffix == ".wav" else FAILED_KEEP_S
+            if path.stat().st_mtime <= now - keep_s:
                 path.unlink(missing_ok=True)
                 removed += 1
         return removed
@@ -143,6 +165,7 @@ class CommandOutbox:
         log.debug("поручение %s: причина %s", path.stem, reason)
         self._retry.pop(path.stem, None)
         os.replace(path, self.failed_dir / path.name)
+        self.audio.park(path.stem, "поручение отложено")
 
 
 def _kind(info: str) -> str:
@@ -164,3 +187,9 @@ def _code(info: str) -> int | None:
 def gateway_post(gateway_url: str, secret: str) -> Post:
     url = f"{gateway_url}/v1/voice/command"
     return lambda command: post_json(url, secret, command)
+
+
+def gateway_upload(gateway_url: str, token: str) -> Upload:
+    return lambda command_id, wav: put_bytes(
+        f"{gateway_url}/v1/voice/command/{command_id}/audio", token, wav,
+        "audio/wav")

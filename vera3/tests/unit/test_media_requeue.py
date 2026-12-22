@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import importlib.util
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -39,10 +39,12 @@ def _clean_cache():
 
 async def _event(get_session, *, chat_id, chat_kind, media_kind, status,
                  direction="received", recognition=None, skip_reason=None,
-                 error=None, permanent=None, tag="", occurred_at=None):
+                 error=None, permanent=None, tag="", occurred_at=None, source="telegram"):
     from vera_shared.db.models import EventRow
     meta = {"chat_id": chat_id, "chat_kind": chat_kind,
             "media_kind": media_kind, "direction": direction}
+    if chat_kind == "group":
+        meta["chat_type"] = "chat"
     if recognition:
         meta["media_recognition"] = recognition
     if skip_reason:
@@ -51,7 +53,7 @@ async def _event(get_session, *, chat_id, chat_kind, media_kind, status,
         meta["media_permanent"] = "true" if permanent else "false"
     async with get_session() as s:
         row = EventRow(
-            source="telegram",
+            source=source,
             source_event_id=f"tg:{chat_id}:{media_kind}:{status}:{tag}",
             category="message", content_text="[photo]",
             occurred_at=occurred_at or _T0,
@@ -75,6 +77,46 @@ def _wire(mp, requeue, sqlite_db):
     mp.setattr(chat_activity, "get_session", sqlite_db)
 
 
+@pytest.mark.asyncio
+async def test_measure_only_counts_media_eligible_for_telegram_worker(sqlite_db, requeue, monkeypatch):
+    _wire(monkeypatch, requeue, sqlite_db)
+    for source, chat in (("telegram", 201), ("whatsapp", 202)):
+        await _event(sqlite_db, source=source, chat_id=chat, chat_kind="private",
+                     media_kind="image", status="done", recognition="failed")
+    assert await requeue.measure(min_own=5, dry_run=True) == (1, 1)
+
+
+@pytest.mark.asyncio
+async def test_foreign_pending_does_not_use_telegram_capacity(sqlite_db, requeue, monkeypatch):
+    _wire(monkeypatch, requeue, sqlite_db)
+    monkeypatch.setattr(requeue, "TARGET", 1)
+    await _event(sqlite_db, source="whatsapp", chat_id=102, media_kind="image",
+                 chat_kind="private", status="media_pending")
+    await _event(sqlite_db, chat_id=103, media_kind="photo", chat_kind="private", status="done")
+    assert await requeue.top_up(min_own=5, dry_run=False) == (0, 1, 0)
+    assert await _status(sqlite_db, "tg:102:image:media_pending:") == ("media_pending", None)
+    assert await _status(sqlite_db, "tg:103:photo:done:") == ("media_pending", None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("step", ["sweep", "revisit", "top_up"])
+async def test_telegram_queue_preserves_whatsapp_images(sqlite_db, requeue, monkeypatch, step):
+    """A private WhatsApp image must never enter the Telegram retry loop."""
+    _wire(monkeypatch, requeue, sqlite_db)
+    status = "media_pending" if step == "sweep" else "done"
+    reason = "no_participation" if step == "revisit" else None
+    for source, chat_id in (("telegram", 101), ("whatsapp", 102)):
+        await _event(sqlite_db, source=source, chat_id=chat_id, media_kind="image",
+                     chat_kind="channel" if step == "sweep" else "private",
+                     status=status, skip_reason=reason)
+
+    await getattr(requeue, step)(min_own=5, dry_run=False)
+
+    assert await _status(sqlite_db, f"tg:102:image:{status}:") == (status, reason)
+    expected = ("pending", "channel") if step == "sweep" else ("media_pending", None)
+    assert await _status(sqlite_db, f"tg:101:image:{status}:") == expected
+
+
 class TestSweep:
     @pytest.mark.asyncio
     async def test_drops_channel_photos_from_the_queue(self, sqlite_db, requeue):
@@ -96,6 +138,16 @@ class TestSweep:
             _wire(mp, requeue, sqlite_db)
             dropped = await requeue.sweep(min_own=5, dry_run=False)
         assert dropped == {"no_participation": 1}
+
+    @pytest.mark.asyncio
+    async def test_private_activity_does_not_count_for_same_numbered_group(self, sqlite_db, requeue):
+        await _event(sqlite_db, chat_id=21, chat_kind="group",
+                     media_kind="photo", status="media_pending")
+        await _event(sqlite_db, chat_id=21, chat_kind="private", media_kind=None,
+                     status="done", direction="sent")
+        with pytest.MonkeyPatch.context() as mp:
+            _wire(mp, requeue, sqlite_db)
+            assert await requeue.sweep(min_own=1, dry_run=False) == {"no_participation": 1}
 
     @pytest.mark.asyncio
     async def test_keeps_real_correspondence(self, sqlite_db, requeue):
@@ -335,8 +387,6 @@ class TestMeasure:
     @pytest.mark.asyncio
     async def test_writes_both_numbers_for_the_dashboard(self, sqlite_db, requeue):
         # set_control пишет raw-SQL с now() (Postgres) — даём SQLite аналог
-        from datetime import datetime, timezone
-
         import vera_shared.db.engine as engine_mod
         from sqlalchemy import event
         from vera_shared.control import get_control
@@ -344,7 +394,7 @@ class TestMeasure:
         @event.listens_for(engine_mod._engine.sync_engine, "connect")
         def _register_now(dbapi_conn, _rec):
             dbapi_conn.create_function(
-                "now", 0, lambda: datetime.now(timezone.utc).isoformat())
+                "now", 0, lambda: datetime.now(UTC).isoformat())
 
         await engine_mod._engine.dispose()   # пул создан до регистрации
 
@@ -355,3 +405,22 @@ class TestMeasure:
             await requeue.measure(min_own=5, dry_run=False)
         assert await get_control(requeue.BACKLOG_TOTAL_KEY, "") == "1"
         assert await get_control(requeue.BACKLOG_LEFT_KEY, "") == "1"
+
+
+@pytest.mark.asyncio
+async def test_retag_rechecks_source_and_status_at_write(sqlite_db, requeue, monkeypatch):
+    from sqlalchemy import select
+    from vera_shared.db.models import EventRow
+
+    _wire(monkeypatch, requeue, sqlite_db)
+    cases = [("telegram", "done"), ("whatsapp", "done"), ("telegram", "pending")]
+    for chat, (source, status) in enumerate(cases, 101):
+        await _event(sqlite_db, source=source, chat_id=chat, media_kind="photo",
+                     chat_kind="private", status=status)
+    async with sqlite_db() as session:
+        ids = list((await session.execute(select(EventRow.id))).scalars())
+    assert await requeue._retag(ids, status="media_pending") == 1
+    assert await requeue._retag(ids, status="media_pending") == 0
+    assert await _status(sqlite_db, "tg:101:photo:done:") == ("media_pending", None)
+    assert await _status(sqlite_db, "tg:102:photo:done:") == ("done", None)
+    assert await _status(sqlite_db, "tg:103:photo:pending:") == ("pending", None)

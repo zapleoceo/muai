@@ -4,9 +4,11 @@ from __future__ import annotations
 import json
 import logging
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import httpx
 import pytest
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp_events_support import (
     FakeReceiver,
     new_secret,
@@ -14,8 +16,9 @@ from mcp_events_support import (
     rpc,
     subscribe_params,
 )
+from room_kit import ROUTING
 from sqlalchemy import select
-from vera_mcp import events_deliver, events_net
+from vera_mcp import events_deliver, events_net, room_tools
 from vera_mcp.events_catalog import is_stale_event
 from vera_mcp.events_deliver import MAX_ATTEMPTS, backoff_delay, deliver_due
 from vera_shared.db.engine import get_session
@@ -24,7 +27,7 @@ from vera_shared.db.models_room_events import (
     RoomEventOutboxRow,
     RoomEventSubscriptionRow,
 )
-from vera_shared.room import tasks
+from vera_shared.room import task_events, tasks
 from vera_shared.room.event_outbox import enqueue_task_event
 from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
@@ -98,6 +101,56 @@ async def test_c6_retry_keeps_webhook_id_with_fresh_valid_signature(receiver, mo
     assert first["webhook-id"] == second["webhook-id"]
     assert first["webhook-signature"] != second["webhook-signature"]
     assert first["webhook-timestamp"] != second["webhook-timestamp"]
+
+
+async def test_assigned_card_retries_one_created_event_until_delivery_before_claim(
+        receiver: FakeReceiver, monkeypatch: pytest.MonkeyPatch) -> None:
+    receiver.statuses = [500, 200]
+    await subscribed(receiver)
+
+    def actor(name: str) -> SimpleNamespace:
+        return SimpleNamespace(request_context=SimpleNamespace(
+            request=SimpleNamespace(scope={"mcp_client": name})))
+
+    sender, worker = actor("codex"), actor("claude")
+    with pytest.raises(ToolError, match="task_incomplete"):
+        await room_tools.room_task_open("example", sender)
+    assert await rows() == []
+    routing = {**ROUTING, "priority": 0}
+
+    async def interrupt_delivery(*args: object) -> None:
+        await enqueue_task_event(*args)
+        raise RuntimeError("simulated rollback")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(task_events, "enqueue_task_event", interrupt_delivery)
+        with pytest.raises(RuntimeError, match="simulated rollback"):
+            await room_tools.room_task_open("example", sender, **routing)
+    assert not (await room_tools.room_tasks())["tasks"]
+    assert not (await room_tools.room_task_history("example"))["events"]
+    assert await rows() == []
+
+    opened = await room_tools.room_task_open("example", sender, **routing)
+    assert opened["created"] and opened["task"]["lease_holder"] is None
+    assert not (await room_tools.room_task_open("example", sender, **routing))["created"]
+    pending, = await rows()
+    assert await deliver_due() == 1
+    retry, = await rows()
+    assert (retry.status, retry.attempts) == ("pending", 1)
+    assert await deliver_due(now=utc_naive_now() + LATER) == 1
+    delivered, = await rows()
+    assert delivered.status == "delivered" and delivered.event_id == pending.event_id
+    assert len(receiver.events) == 2
+    for event in receiver.events:
+        assert event["verified"] and event["json"]["data"]["kind"] == "created"
+        assert event["json"]["eventId"] == pending.event_id
+    # A transport acknowledgment is not a lease.
+    card = (await room_tools.room_task_open("example", sender))["task"]
+    assert card["responsible"] == "editor" and card["priority"] == 0 and not card["lease_holder"]
+    held = (await room_tools.room_task_claim("example", worker, session="editor"))["task"]
+    assert (held["lease_holder"], held["holder_session"], held["fencing_token"]) == ("claude", "editor", 1)
+    history = await room_tools.room_task_history("example")
+    assert [event["kind"] for event in history["events"]] == ["created", "claimed"]
 
 
 async def test_c7_500_is_retried_with_backoff_then_delivered(receiver):

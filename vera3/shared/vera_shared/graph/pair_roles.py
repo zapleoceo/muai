@@ -25,7 +25,7 @@ from vera_shared.graph.pair_roles_data import (
 )
 from vera_shared.graph.pair_roles_pack import build_evidence
 from vera_shared.graph.pair_roles_parse import PairRolesFormatError, parse_traced
-from vera_shared.graph.pair_roles_prompt import PAIR_ROLES_JSON_SCHEMA, render_prompt
+from vera_shared.graph.pair_roles_prompt import PAIR_ROLES_JSON_SCHEMA, PROMPT, pair_template_vars
 from vera_shared.graph.pair_roles_queue import marker_of, pick_pairs
 from vera_shared.graph.pair_roles_signals import text_signals
 from vera_shared.graph.pair_roles_store import (
@@ -88,9 +88,11 @@ async def infer_pair(a: int, b: int, *, force: bool = False, dry_run: bool = Fal
         if not dry_run:
             await touch_run(low, high, marker)
         return PairInference(low, high, digest=evidence.digest, skipped="пакет улик не изменился")
-    prompt = render_prompt(evidence)
+    template_vars = pair_template_vars(evidence)
+    prompt = PROMPT.format(**template_vars)
     try:
         raw, meta = await chat_async(
+            agent="pair-roles", template_vars=template_vars,
             messages=[{"role": "user", "content": prompt}], capability="structured",
             response_format=PAIR_ROLES_JSON_SCHEMA, max_tokens=MAX_OUTPUT_TOKENS, temperature=0.0,
             workflow="pair_roles", poll_deadline_s=poll_deadline_s)

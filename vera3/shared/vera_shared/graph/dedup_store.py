@@ -85,8 +85,8 @@ async def load_sender_projects(s: AsyncSession, tgids: list[str]) -> list[Any]:
     """).bindparams(bindparam("t", expanding=True)), {"t": tgids})).all())
 
 
-async def load_review_context(entity_id: int) -> tuple[Any, list[Any], list[Any], int]:
-    """Сущность, её алиасы, членства и число сообщений за 30 дней — одной сессией."""
+async def load_review_context(entity_id: int) -> tuple[Any, list[Any], list[Any]]:
+    """Сущность, её алиасы и членства — одной сессией."""
     async with get_session() as s:
         ent = (await s.execute(text(
             "SELECT name, type, attributes FROM entities WHERE id = :eid"
@@ -101,17 +101,4 @@ async def load_review_context(entity_id: int) -> tuple[Any, list[Any], list[Any]
             "SELECT parent_entity_id, role, first_seen_at FROM memberships "
             "WHERE child_entity_id = :eid LIMIT 50"
         ), {"eid": entity_id})).mappings().all())
-
-        # Sender ids of events are numeric tg ids; only digit aliases can match.
-        identifiers = [a["identifier"] for a in aliases
-                       if a["source"] == "telegram" and a["identifier"].lstrip("-").isdigit()]
-        recent_count = 0
-        if identifiers:
-            r = await s.execute(text(
-                "SELECT COUNT(*) FROM events WHERE source='telegram' "
-                "AND metadata->>'sender_id' = ANY(:ids) "
-                "AND occurred_at > NOW() - interval '30 day' "
-                f"AND {NOT_HIDDEN_SQL}"
-            ), {"ids": identifiers})
-            recent_count = r.scalar() or 0
-    return ent, aliases, memberships, recent_count
+    return ent, aliases, memberships

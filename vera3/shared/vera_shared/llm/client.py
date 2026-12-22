@@ -98,6 +98,8 @@ async def chat(
     max_tokens: int = 2000,
     temperature: float = 0.7,
     workflow: str | None = None,
+    agent: str | None = None,
+    template_vars: dict[str, Any] | None = None,
     event_id: int | None = None,
     redact_input: bool = True,
 ) -> tuple[str, dict[str, Any]]:
@@ -113,7 +115,7 @@ async def chat(
             response_format=response_format,
             max_tokens=max_tokens,
             temperature=temperature,
-            workflow=workflow,
+            workflow=workflow, agent=agent, template_vars=template_vars, redact_input=redact_input,
             event_id=event_id,
         )
     except BrokerCallFailed as e:
@@ -131,10 +133,16 @@ async def chat_async(
     max_tokens: int = 2000,
     temperature: float = 0.7,
     workflow: str | None = None,
+    agent: str | None = None,
+    template_vars: dict[str, Any] | None = None,
     event_id: int | None = None,
     poll_deadline_s: float | None = None,
     resume_job_id: int | str | None = None,
+    free_only: bool = False,
+    interactive: bool = False,
     redact_input: bool = True,
+    queue: str | None = None,
+    no_shell: bool = False,
 ) -> tuple[str, dict[str, Any]]:
     """Same contract as chat(), submit+poll (/v1/jobs) instead of holding a
     connection open — a slow provider delays the poll loop, not the caller.
@@ -153,10 +161,14 @@ async def chat_async(
             response_format=response_format,
             max_tokens=max_tokens,
             temperature=temperature,
-            workflow=workflow,
+            workflow=workflow, agent=agent, template_vars=template_vars, redact_input=redact_input,
             event_id=event_id,
             poll_deadline_s=poll_deadline_s,
             resume_job_id=resume_job_id,
+            free_only=free_only,
+            interactive=interactive,
+            queue=queue,
+            **({"no_shell": True} if no_shell else {}),
         )
     except BrokerJobPending as e:
         # Не авария пула — брокер работает, просто медленно. Circuit не

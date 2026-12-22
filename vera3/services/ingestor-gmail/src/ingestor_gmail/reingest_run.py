@@ -12,6 +12,7 @@ from sqlalchemy import select
 from vera_shared.crypto import decrypt
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_sources import GmailAccountRow
+from vera_shared.ingest.gmail_ids import message_id
 from vera_shared.text_chunks import CHUNK_THRESHOLD, LLM_EXCERPT_CHARS
 from vera_shared.timeutil import utc_naive_now
 
@@ -52,7 +53,7 @@ class MessageFetcher:
     def __init__(self) -> None:
         self._tokens: dict[str, str | None] = {}
 
-    async def _token(self, email: str) -> str | None:
+    async def token(self, email: str) -> str | None:
         if email not in self._tokens:
             async with get_session() as s:
                 acc = (await s.execute(select(GmailAccountRow).where(
@@ -64,7 +65,7 @@ class MessageFetcher:
         return self._tokens[email]
 
     async def get(self, email: str, message_id: str) -> dict | None:
-        token = await self._token(email)
+        token = await self.token(email)
         if token is None:
             return None
         msgs = await fetch_full_messages(token, [message_id])
@@ -88,7 +89,8 @@ async def collect(opts: RunOptions, fetcher: MessageFetcher) -> tuple[dict, list
     timings: list[float] = []
     for ev in events:
         t0 = time.perf_counter()
-        msg = await fetcher.get(ev.account or "", ev.source_event_id)
+        mid = message_id(ev.account or "", ev.source_event_id)
+        msg = await fetcher.get(ev.account or "", mid) if mid else None
         if msg is None:
             counts["fetch_failed"] += 1
             continue

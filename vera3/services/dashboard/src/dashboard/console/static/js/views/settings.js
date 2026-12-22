@@ -1,4 +1,5 @@
-/** Настройки: режимы ограничителей, журнал «сработал бы», история изменений с откатом. */
+/** Журнал правил Офиса: режимы, история с откатом и срабатывания. */
+import { style } from "../apps.js";
 import { api } from "../api.js";
 import { h } from "../dom.js";
 import { when } from "../format.js";
@@ -15,20 +16,22 @@ const ACTIONS = {
   db_drop: "удаление таблицы", file_delete: "удаление файла", volume_delete: "удаление тома",
   payment: "платёж", secret_read: "чтение секрета", credential_change: "смена учётных данных",
   send_message: "сообщение",
+  // вердикты сторожа карточек (vera_shared.office.janitor.rules)
+  janitor_propose_close: "предложить закрыть карточку", janitor_set_waiting: "перевести в ожидание решения",
+  janitor_return_to_pool: "вернуть карточку в пул",
 };
+// сторож пишет в журнал от своего имени, а его название уже стоит в заголовке записи
+const ACTORS = { janitor: null, system: "система" };
 const who = (name) => (name === "system" ? "система" : agentName(name));
 const word = (mode) => MODES[mode] ?? mode;
 
-function lead(items, hits) {
+function lead(items) {
   const blocking = items.filter((g) => g.mode === "enforce").length;
   const title = blocking
     ? `${blocking} ${plural(blocking, "правило блокирует", "правила блокируют", "правил блокируют")} действия`
-    : "Правила наблюдают и ничего не блокируют";
-  const last = hits[0];
-  const line = last
-    ? h("p", {}, `Последний раз сработало бы ${when(last.at)}: ${items.find((g) => g.guard_key === last.guard_key)?.title ?? last.guard_key}.`)
-    : null;
-  return h("header", { class: "lead small" }, h("h1", {}, title), line);
+    : items.some((g) => g.mode === "observe") ? "Правила наблюдают и ничего не блокируют"
+      : items.length ? "Все правила выключены" : "Нет настраиваемых правил";
+  return h("header", { class: "lead small" }, h("h1", {}, title));
 }
 
 /** Поле причины появляется, только когда режим выбран другой: пять форм сразу — шум. */
@@ -39,6 +42,7 @@ function guard(entry, reload) {
       const locked = m === "enforce" && !entry.enforceable;
       return h("option", { value: m, selected: m === entry.mode, disabled: locked }, locked ? `${text} — недоступно` : text);
     }));
+  select.setAttribute("title", entry.title);
   select.addEventListener("change", () => {
     if (select.value === entry.mode) return slot.replaceChildren();
     const form = reasonForm("Применить", "Почему меняем", async (reason) => {
@@ -55,23 +59,26 @@ function guard(entry, reload) {
     h("div", { class: "guard-row" },
       // режим виден в самом переключателе: повторять его текстом не нужно
       h("div", {}, h("p", {}, h("b", {}, entry.title)),
-        h("p", { class: "muted" }, `Ловит: ${entry.why}`), changed),
+        h("p", { class: "muted" }, entry.why), changed),
       select),
     slot);
 }
 
-function hit(entry, titles, open) {
+function hit(entry, guards, open) {
   const task = entry.task_id && entry.room
     ? h("button", { type: "button", class: "ghost", onclick: () => open("task", { room: entry.room, taskId: entry.task_id }) }, "задача")
     : null;
+  const actor = entry.actor in ACTORS ? ACTORS[entry.actor] : agentName(entry.actor);
+  const what = [actor, ACTIONS[entry.action] ?? entry.action].filter(Boolean).join(" · ");
   return h("li", { "data-hit": entry.guard_key },
-    h("p", {}, h("b", {}, titles.get(entry.guard_key) ?? entry.guard_key), ` · ${agentName(entry.actor)} · ${ACTIONS[entry.action] ?? entry.action}`),
+    h("p", { title: `${entry.guard_key} · ${entry.actor} · ${entry.action}` },
+      h("b", {}, guards.get(entry.guard_key)?.title ?? entry.guard_key), ` · ${what}`),
     h("p", { class: "muted" }, entry.reason), h("p", { class: "faint" }, when(entry.at), task ? " · " : "", task));
 }
 
 function change(entry, current, reload) {
-  const rollback = current && entry.version < current.version
-    ? h("button", { type: "button", "data-rollback": `${entry.guard_key}:${entry.version}` },
+  const rollback = current && entry.mode !== current.mode && entry.version < current.version
+    ? h("button", { type: "button", class: "plain", "data-rollback": `${entry.guard_key}:${entry.version}` },
       `Вернуть «${word(entry.mode)}»`)
     : null;
   const slot = h("div", {});
@@ -93,26 +100,30 @@ function change(entry, current, reload) {
     rollback, slot);
 }
 
-export function settingsView(root, { open }) {
-  return liveView(root, () => api.guards(), (data, reload) => {
-    if (!data.available) {
-      return [h("div", { class: "page" }, h("p", { class: "muted" }, `Переключатели появятся с этапом ${data.stage}.`),
-        h("p", { class: "faint" }, ALWAYS))];
-    }
+function waiting(data) {
+  return [h("div", { class: "page" }, h("p", { class: "muted" }, `Переключатели появятся с этапом ${data.stage}.`),
+    h("p", { class: "faint" }, ALWAYS))];
+}
+
+export function guardLogView(root, { open }) {
+  return liveView(root, async () => {
+    const [guards] = await Promise.all([api.guards(), style("vera")]);
+    return guards;
+  }, (data, reload) => {
+    if (!data.available) return waiting(data);
     const byKey = new Map(data.items.map((g) => [g.guard_key, g]));
-    const titles = new Map(data.items.map((g) => [g.guard_key, g.title]));
     const locked = data.items.some((g) => !g.enforceable);
-    return [h("div", { class: "page" },
-      lead(data.items, data.hits),
+    return [h("div", { class: "page guard-page" },
+      lead(data.items),
       h("section", {}, h("h2", {}, "Правила"),
         h("ul", { class: "rows" }, ...data.items.map((g) => guard(g, reload))),
         locked ? h("p", { class: "faint", style: "margin-top:10px" }, LOCKED) : null,
         h("p", { class: "faint", style: "margin-top:6px" }, ALWAYS)),
-      h("section", {}, h("h2", {}, "Сработал бы"),
-        data.hits.length
-          ? h("ul", { class: "rows" }, ...data.hits.map((e) => hit(e, titles, open)))
-          : h("p", { class: "muted" }, "Пока ни одно правило не сработало бы.")),
       h("section", {}, h("h2", {}, "История изменений"),
-        h("ul", { class: "rows" }, ...data.history.map((c) => change(c, byKey.get(c.guard_key), reload)))))];
+        !data.history.length ? h("p", { class: "muted" }, "Изменений пока нет") :
+          h("ul", { class: "rows" }, ...data.history.map((c) => change(c, byKey.get(c.guard_key), reload)))),
+      h("section", {}, h("h2", {}, "Срабатывания"),
+        data.hits.length ? h("ul", { class: "rows" }, ...data.hits.map((e) => hit(e, byKey, open))) :
+          h("p", { class: "muted" }, "Пока ни одно правило не сработало бы")))];
   });
 }

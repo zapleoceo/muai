@@ -32,13 +32,18 @@ def media_mime(msg: Any) -> str | None:
     return None
 
 
-async def media_payload(client: TelegramClient, chat_id: int, msg_id: int) -> dict[str, Any]:
+async def media_payload(client: TelegramClient, chat_id: int, msg_id: int, *,
+                        info_only: bool = False) -> dict[str, Any]:
     try:
         msg = await client.get_messages(chat_id, ids=msg_id)
         if msg is None:
             return {"error": "message not found"}
         if not getattr(msg, "media", None):
             return {"error": "no media on this message"}
+        file = getattr(msg, "file", None)
+        name = getattr(file, "name", None)
+        if info_only:
+            return {"name": name, "mime": media_mime(msg), "size": getattr(file, "size", None)}
         try:
             data = await download_capped(msg)
         except (MediaTooLarge, MediaDownloadTimeout) as e:
@@ -46,7 +51,7 @@ async def media_payload(client: TelegramClient, chat_id: int, msg_id: int) -> di
         if data is None:
             return {"error": "download returned None (deleted?)"}
         return {"b64": b64encode(data).decode("ascii"), "mime": media_mime(msg),
-                "size": len(data)}
+                "size": len(data), **({"name": name} if name else {})}
     except Exception as e:
         # Ответ воркеру, а не 500: см. докстринг модуля.
         return {"error": f"{type(e).__name__}: {e}"}

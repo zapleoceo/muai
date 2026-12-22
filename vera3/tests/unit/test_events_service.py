@@ -7,6 +7,27 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from dashboard.events_service import events_filter, load_event_card, load_events_page
+from vera_shared.db.models import EventRow, UsageLogRow
+
+
+@pytest.mark.asyncio
+async def test_sqlite_events_page_and_card(sqlite_db):
+    async with sqlite_db() as db:
+        for day in (1, 2):
+            db.add(EventRow(id=day, source="gmail", source_event_id=str(day),
+                            occurred_at=datetime(2026, 1, day), content_text="Order 50%_off",
+                            metadata_={"day": day}, content_extra={"kind": "example"}))
+        for day in (1, 2):
+            db.add(UsageLogRow(event_id=2, provider="test", model=str(day), capability="chat",
+                               created_at=datetime(2026, 1, day)))
+        await db.commit()
+    page = await load_events_page(10, "gmail", None, "order 50%_", "")
+    assert [(r["id"], r["model"]) for r in page.rows] == [(2, "2"), (1, None)]
+    assert page.rows[0]["occurred_at"] == datetime(2026, 1, 2)
+    assert page.rows[0]["metadata"] == {"day": 2}
+    card = await load_event_card(2)
+    assert card and card[0]["occurred_at"] == datetime(2026, 1, 2)
+    assert card[0]["content_extra"] == {"kind": "example"}
 
 
 def test_no_filters_means_no_where():

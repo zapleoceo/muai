@@ -24,11 +24,16 @@ class FakeUpstream:
     """MCP-сервер в памяти: initialize (с сессией), tools/list, tools/call, задержки и SSE."""
 
     def __init__(self, tools: list[str], *, session: bool = True, sse: bool = False,
-                 delay: float = 0.0) -> None:
+                 delay: float = 0.0, read_only: frozenset[str] = frozenset()) -> None:
         self.tools, self.session, self.sse, self.delay = tools, session, sse, delay
+        self.read_only = read_only
         self.requests: list[httpx.Request] = []
         self.sessions_issued = 0
         self.expire_next = False
+
+    def calls(self) -> list[str]:
+        return [json.loads(r.content)["params"]["name"] for r in self.requests
+                if json.loads(r.content).get("method") == "tools/call"]
 
     def _reply(self, payload: dict[str, Any], headers: dict[str, str] | None = None) -> httpx.Response:
         if self.sse:
@@ -56,7 +61,8 @@ class FakeUpstream:
             return httpx.Response(404)
         if method == "tools/list":
             return self._reply({"jsonrpc": "2.0", "id": rid, "result": {"tools": [
-                {"name": t, "description": f"tool {t}", "inputSchema": {"type": "object"}}
+                {"name": t, "description": f"tool {t}", "inputSchema": {"type": "object"},
+                 **({"annotations": {"readOnlyHint": True}} if t in self.read_only else {})}
                 for t in self.tools]}})
         if method == "tools/call":
             name = msg["params"]["name"]

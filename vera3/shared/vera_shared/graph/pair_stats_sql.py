@@ -6,6 +6,8 @@
 """
 from __future__ import annotations
 
+from vera_shared.telegram_peer import peer_sql
+
 _EMAIL_RE = "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+"
 _GROUP_CHAT_TYPES = "('channel', 'chat', 'supergroup', 'group')"
 
@@ -24,7 +26,7 @@ alias_person AS (
 # рабочее пространство, поэтому ниже они всегда «рабочие».
 _CHAT_DAYS = f"""
 chat_days AS (
-    SELECT 'tg:' || (e.metadata->>'chat_id') AS chat, a.entity_id AS pid,
+    SELECT 'tg:' || {peer_sql(aliased=True)} AS chat, a.entity_id AS pid,
            e.occurred_at::date AS d
     FROM events e JOIN alias_person a
       ON a.source = 'telegram' AND a.identifier = 'user:' || (e.metadata->>'sender_id')
@@ -44,7 +46,9 @@ work_keys AS (
     WHERE kind = 'chat' AND project = ANY(CAST(:work_projects AS text[]))),
 small_chats AS (
     SELECT chat, (chat LIKE 'sl:%'
-                  OR ltrim(substr(chat, 4), '-') IN (SELECT key FROM work_keys)) AS work
+                  OR ltrim(substr(chat, 4), '-') IN (SELECT key FROM work_keys)
+                  OR (chat ~ '^tg:-1[0-9]{12}$' AND
+                      ltrim(substr(chat, 6), '0') IN (SELECT key FROM work_keys))) AS work
     FROM chat_days GROUP BY chat HAVING count(DISTINCT pid) <= :max_authors)"""
 
 # Самосоединение — только по маленьким чатам: сначала отсекаем большие с обеих сторон.

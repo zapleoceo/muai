@@ -1,0 +1,239 @@
+"""Live processing through the existing inbox-job lease and atomic receipt."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import logging
+import os
+from contextlib import suppress
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from dashboard.console.inbox import dispatch, jobs, rapid, server
+from dashboard.console.inbox.policy import Row
+from dashboard.console.studio_team import state as studio
+from vera_shared.inbox import live_dispatcher, repo
+from vera_shared.inbox.policy import QUESTION, load_policy, resolve_project
+from vera_shared.llm.usage_receipts import save_receipt
+from vera_shared.timeutil import utc_naive_now
+
+from server_dispatcher.decide import Decision, Ports, decide
+from server_dispatcher.shadow import PARALLEL
+from server_dispatcher.trace import SLA_MS
+
+log = logging.getLogger(__name__)
+POLL_S = 1
+PULSE_INTERVAL = timedelta(seconds=10)
+LEASE_RENEW_S = 4
+TARGET_S = SLA_MS / 1000
+OWNER_PAUSED = "owner_paused"
+
+
+class LiveLeaseLost(RuntimeError):
+    """The reserved inbox job has moved to another worker."""
+
+
+async def _keep_lease(ticket: Row) -> None:
+    while True:
+        await asyncio.sleep(LEASE_RENEW_S)
+        if not await jobs.renew(jobs.INPUT, ticket):
+            raise LiveLeaseLost
+
+
+async def _process(ticket: Row, agent: rapid.DecisionAgent) -> rapid.DispatcherReceipt | None:
+    work = asyncio.create_task(rapid.process_event(ticket, agent=agent, target_s=TARGET_S))
+    keep = asyncio.create_task(_keep_lease(ticket))
+    try:
+        done, _ = await asyncio.wait((work, keep), return_when=asyncio.FIRST_COMPLETED)
+        if work in done:
+            return work.result()
+        keep.result()
+        raise LiveLeaseLost
+    finally:
+        for task in (work, keep):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(work, keep, return_exceptions=True)
+
+
+def _route(decision: Decision) -> Row:
+    reaction, verdict = decision.reaction, decision.verdict
+    linked = None
+    if reaction == "needs_owner":
+        route = "memory"
+    elif decision.project == "itstep" and decision.project_confirmed:
+        route = "work"
+    elif decision.project == "itstep" and reaction in ("assign", "reply_needed", "security_alert", "to_finance"):
+        route, reaction = "memory", "needs_owner"
+    elif reaction == "assign":
+        if decision.linked_task:
+            route, linked = "linked", decision.linked_task
+        elif verdict and verdict.same_task_id:
+            route, reaction = "memory", "needs_owner"
+        else:
+            proposed = (verdict.task or {}).get("type") if verdict else None
+            route = proposed if proposed in dispatch.ROLES else "ops"
+    else:
+        route = {"reply_needed": "reply", "spam": "noise", "security_alert": "ops",
+                 "to_finance": "finance"}.get(reaction, "memory")
+    question = None
+    if reaction == "needs_owner":
+        question = (QUESTION if decision.decided_by in {"rule:unknown_project", "rule:project_conflict"}
+                    else dispatch.context.brief(verdict.question if verdict else None)
+                    or "Как поступить с этим сообщением?")
+    brief = dispatch.context.brief((verdict.task or {}).get("title")) if verdict and reaction == "assign" else ""
+    return {"question": question, "brief": brief, "policy": decision.policy.receipt if decision.policy else None,
+            "route": route, "linked": linked, "review": reaction == "needs_owner", "save": reaction != "spam",
+            "project": decision.project,
+            "_dispatcher": {"item_id": decision.item_id, "by": decision.decided_by,
+                            "confidence": verdict.confidence if verdict else None,
+                            "reaction": reaction, "attempts": decision.attempts,
+                            "served_model": decision.served_model}}
+
+
+async def _pulse(ports: Ports, last_result: datetime | None, last_item_id: int | None,
+                 room_status: str | None, error: str | None) -> None:
+    paused = error == OWNER_PAUSED
+    await studio.put(live_dispatcher.KIND, live_dispatcher.KEY, {
+        "mode": "live", "queue": ports.queue.queue, "status": "paused" if paused else "error" if error else "ok",
+        "control_version": live_dispatcher.CONTROL_VERSION, "delivery_queue": True,
+        "host": os.getenv("DISPATCHER_HOST", "Vera 3 / vera3-dispatcher"), "target_s": TARGET_S,
+        "checked_at": utc_naive_now().isoformat(),
+        "last_result_at": last_result.isoformat() if last_result else None,
+        "last_item_id": last_item_id, "room_status": room_status,
+        "error": None if paused else error,
+    })
+
+
+async def _handle(ports: Ports, ticket: Row) -> tuple[rapid.DispatcherReceipt | None, datetime, str | None]:
+    fault: str | None = None
+    usage: list[Row] = []
+
+    async def agent(row: Row, budget: float) -> Row:
+        nonlocal fault, usage
+        try:
+            async with asyncio.timeout(budget):
+                item = await repo.get("event", str(row["id"]))
+                if item is None:
+                    raise LookupError("inbox_item_missing")
+                choice = row.get("_project_choice") or await resolve_project(row)
+                if choice.question:
+                    return {"route": "memory", "review": True, "save": True, "question": choice.question,
+                            "project": choice.project, "evidence": choice.evidence}
+                policy = row.get("_policy") or await load_policy(choice.project, "dispatcher")
+                answer = row.get("owner_answer")
+                prefix = "d1-live"
+                if answer or row.get("_renew_budget"):
+                    revision = (answer, ticket.get("clarification"), ticket.get("manual_retry"),
+                                ticket.get("rechecks"), policy.receipt)
+                    prefix += "-" + hashlib.sha256(str(revision).encode()).hexdigest()[:16]
+                extra = {}
+                if example := row.get("_related_example"):
+                    prefix += "-related-" + ticket["revisit"]["key"][:16]
+                    extra["related_example"] = example
+                decision = await decide(item, ports, idem_prefix=prefix, live=True, project=choice.project,
+                                        policy=policy, owner_answer=answer, renew_budget=bool(row.get("_renew_budget")), **extra)
+        except Exception as exc:
+            fault = type(exc).__name__
+            raise
+        if any(a.get("outcome") == "queue_absent" for a in decision.attempts):
+            fault = "queue_absent"
+        usage = decision.usage
+        return {**_route(decision), "evidence": choice.evidence}
+
+    try:
+        async with asyncio.timeout(TARGET_S + 1):
+            receipt = await _process(ticket, agent)
+    except Exception as exc:
+        log.warning("live pass failed: %s", type(exc).__name__)
+        with suppress(Exception):
+            await jobs.retry(jobs.INPUT, ticket, exc)
+        return None, utc_naive_now(), type(exc).__name__
+    completed = utc_naive_now()
+    if receipt and usage:
+        await asyncio.gather(*(
+            save_receipt("server-dispatcher", entry["job_id"], entry, agent="D1",
+                         item=receipt.item_id, task_id=receipt.task_id)
+            for entry in usage
+        ))
+    return receipt, completed, fault
+
+
+async def run_live(ports: Ports, stop: asyncio.Event, heartbeat: Path) -> None:
+    last_pulse: datetime | None = None
+    last_result: datetime | None = None
+    last_item_id: int | None = None
+    room_status: str | None = None
+    previous_fault: str | None = None
+    checked_at: datetime | None = None
+    control_change: str | None = None
+    route_fault: str | None = None
+    waiting_stop = asyncio.create_task(stop.wait())
+    processing: set[asyncio.Task] = set()
+    try:
+        while True:
+            fault: str | None = None
+            finished = {job for job in processing if job.done()}
+            processing.difference_update(finished)
+            for job in finished:
+                receipt, completed_at, failure = job.result()
+                if failure:
+                    fault, checked_at = failure, None
+                elif receipt and (last_result is None or completed_at >= last_result):
+                    last_result, last_item_id = completed_at, receipt.item_id
+                    room_status = receipt.room_status or room_status
+                    last_pulse = None
+            if stop.is_set():
+                break
+            try:
+                control = await live_dispatcher.read_control()
+                if control.get("changed_at") != control_change:
+                    control_change = control.get("changed_at")
+                    checked_at, last_pulse = None, None
+                cfg = await studio.find("inbox", "config")
+                if not cfg or not cfg.get("enabled") or not cfg.get("fast_dispatch"):
+                    route_fault, checked_at = "queue_disabled", None
+                elif control.get("mode") == "paused":
+                    route_fault, checked_at = OWNER_PAUSED, None
+                elif fault is None and (checked_at is None or utc_naive_now() - checked_at >= PULSE_INTERVAL):
+                    route_fault = await ports.queue.readiness_error()
+                    checked_at = utc_naive_now()
+
+                if route_fault and route_fault != OWNER_PAUSED:
+                    for job in processing:
+                        job.cancel()
+                    await asyncio.gather(*processing, return_exceptions=True)
+                    processing.clear()
+                fault = fault or route_fault
+                if not fault:
+                    for _ in range(PARALLEL - len(processing)):
+                        if stop.is_set():
+                            break
+                        ticket = await jobs.reserve(jobs.INPUT)
+                        if not ticket:
+                            break
+                        processing.add(asyncio.create_task(_handle(ports, ticket)))
+                    if not stop.is_set():
+                        await server.run_one(jobs.DELIVERY, server_dispatcher=True)
+
+                now = utc_naive_now()
+                if fault != previous_fault or last_pulse is None or now - last_pulse >= PULSE_INTERVAL:
+                    await _pulse(ports, last_result, last_item_id, room_status, fault)
+                    last_pulse, previous_fault = now, fault
+                    if fault in (None, OWNER_PAUSED):
+                        await asyncio.to_thread(heartbeat.touch)
+            except Exception as exc:
+                log.warning("live dispatcher unavailable: %s", type(exc).__name__)
+                with suppress(Exception):
+                    await _pulse(ports, last_result, last_item_id, room_status, type(exc).__name__)
+                last_pulse, checked_at, previous_fault = None, None, type(exc).__name__
+
+            await asyncio.wait({waiting_stop, *processing}, timeout=POLL_S,
+                               return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        waiting_stop.cancel()
+        for job in processing:
+            job.cancel()
+        await asyncio.gather(waiting_stop, *processing, return_exceptions=True)
+        with suppress(Exception):
+            await _pulse(ports, last_result, last_item_id, room_status, "stopped")

@@ -12,7 +12,7 @@ async def test_normalized_direct_task_replay_preserves_identity_and_one_card(sql
         request=SimpleNamespace(scope={"mcp_client": "dot"})))
     source = "Sentinel_synthetic_test_message"
     request = {"task_id": f"dm-{source}", "ctx": ctx, "project": "Office", "title": "Synthetic check",
-               "next_action": "Check the normalized task", "responsible": "dot",
+               "next_action": "Check the normalized task", "responsible": "dot", "auto_pickup": True,
                "refs": [{"kind": "source", "ref": source}]}
     first = await room_task_open(**request)
     second = await room_task_open(**request)

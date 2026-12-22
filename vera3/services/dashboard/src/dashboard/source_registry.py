@@ -54,7 +54,7 @@ CATALOG: tuple[Source, ...] = (
     ),
     Source(
         key="gmail", title="Gmail", icon="📧",
-        how="OAuth + опрос API раз в 5 минут",
+        how="OAuth + опрос изменений каждые 10 секунд по умолчанию",
         live_min=15, warn_min=2880,
         connect_url="/api/gmail/start", connect_label="Подключить",
         detail="gmail",

@@ -1,0 +1,244 @@
+"""Studio runs end to end on the test DB: approvals, limits, schedules and the races between them."""
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+import pytest
+import pytest_asyncio
+from dashboard.console import studio_broker
+from dashboard.console.studio_team import api, engine, plans, scheduler
+from dashboard.console.studio_team import state as st
+from dashboard.console.studio_team.catalog import templates
+from fastapi import HTTPException
+from studio_kit import FakeBroker, install_staff, patch_broker, policy
+
+pytestmark = pytest.mark.asyncio
+
+
+@pytest_asyncio.fixture
+async def broker(sqlite_db, monkeypatch):
+    monkeypatch.delenv(scheduler.FLAG, raising=False)
+    await install_staff()
+    fake = FakeBroker()
+    patch_broker(monkeypatch, fake)
+    return fake
+
+
+async def _morning_in_review(broker: FakeBroker) -> st.Row:
+    req = api.Launch(request_id=str(uuid4()), rev=1)
+    await api.start("morning", req)
+    for _ in range(4):
+        await scheduler.tick()
+    run = await api.run_detail(req.request_id)
+    assert run["state"] == "review" and run["jobs"] == [1, 2]
+    return run
+
+
+async def test_templates_are_not_identified_by_name_or_id_alone(broker):
+    data = await api.team()
+    assert len(data["templates"]["agents"]) == 6
+    assert data["templates"]["plans"] == ["health", "morning", "report"]
+    agent = data["agents"][0]
+    agent["policy"]["limit"] = 8
+
+    def classified():
+        return templates(data["agents"], data["plans"], set(), set())
+
+    assert classified() == data["templates"]
+    agent["persona"] += "!"
+    assert agent["agent_def_id"] not in classified()["agents"]
+    agent["persona"] = agent["persona"][:-1]
+    agent["policy"]["rev"] += 1
+    assert agent["agent_def_id"] not in classified()["agents"]
+    plan = data["plans"][0]
+    plan["title"] += "!"
+    assert plan["id"] not in classified()["plans"]
+    assert all(s["agent"] not in classified()["agents"] for s in plan["steps"])
+
+
+async def test_launched_template_remains_visible_even_after_leaving_recent_history(broker, monkeypatch):
+    await _morning_in_review(broker)
+    monkeypatch.setattr(st, "RECENT_RUNS", 0)
+    for row in await st.rows("run"):
+        await st.put("run", row["id"], {**row, "state": "done"})
+    await st.put("attempt", "previous", {"agent": "staff-prism", "at": "2001-01-01T00:00:00+00:00"})
+    data = await api.team()
+    assert not data["runs"]
+    assert "morning" not in data["templates"]["plans"]
+    assert {"staff-prism", "staff-pulse", "staff-iris", "staff-atlas"}.isdisjoint(data["templates"]["agents"])
+
+
+async def test_pipeline(broker):
+    data = await api.team()
+    assert len(data["agents"]) == 6 and len(data["plans"]) == 3
+    assert not any(p["enabled"] or p["next"] for p in data["plans"])
+    assert data["scheduler_enabled"] is False
+    assert all(a["policy"]["limit"] is None for a in data["agents"])
+    run = await _morning_in_review(broker)
+    assert "RESULT-1" in broker.calls[1][1] and "counts" in broker.calls[1][1]
+    yes = api.Decision(index=1, action="continue")
+    await api.decision(run["id"], yes)
+    with pytest.raises(HTTPException):
+        await api.decision(run["id"], yes)
+    await scheduler.tick()
+    await scheduler.tick()
+    assert len(broker.calls) == 3 and "RESULT-2" in broker.calls[2][1]
+    assert (await api.run_detail(run["id"]))["state"] == "done"
+    assert len((await api.team())["attempts"]) == 3
+
+
+async def test_handoff_text_is_capped(broker, monkeypatch):
+    async def long_detail(job_id, *, cancel=False):
+        return {"agent": "staff-pulse", "status": "done", "text": "x" * 30_000}
+
+    monkeypatch.setattr(studio_broker, "job_detail", long_detail)
+    agent = await plans.current("staff-iris")
+    await engine.send(agent, "Сравни", "batch", str(uuid4()), previous=7)
+    assert "x" * 24_000 in broker.calls[0][1] and "x" * 24_001 not in broker.calls[0][1]
+
+
+async def test_invalid_grants_and_stale_plan(broker):
+    k = "staff-atlas"
+    for fields in [{"lead": "staff-pixel"}, {"sources": ["unknown"]}, {"peers": [k]}]:
+        with pytest.raises(HTTPException):
+            await api.policy(k, await policy(k, **fields))
+    launch = api.Launch(request_id=str(uuid4()), rev=1)
+    await api.start("morning", launch)
+    await api.policy(k, await policy(k, limit=4))
+    await scheduler.tick()
+    assert (await api.run_detail(launch.request_id))["state"] == "failed"
+    with pytest.raises(HTTPException):
+        await api.start("morning", api.Launch(request_id=str(uuid4()), rev=1))
+    await api.policy("staff-pulse", await policy("staff-pulse", peers=[]))
+    with pytest.raises(HTTPException, match="не может передать"):
+        await plans.validate(await st.require("plan", "morning"), await plans.roster(), pin=True)
+    assert not broker.calls
+
+
+async def test_daily_cap_is_off_by_default_and_applies_when_set(broker):
+    k = "staff-pulse"
+    agent = await plans.current(k)
+    for _ in range(9):
+        await engine.send(agent, "Text", "batch", str(uuid4()))
+    assert len(broker.calls) == 9 and await st.used_today(k) == 9
+    await api.policy(k, await policy(k, limit=1))
+    agent = await plans.current("staff-iris")
+    await api.policy("staff-iris", await policy("staff-iris", limit=1))
+    ticket = str(uuid4())
+    for _ in range(2):
+        assert (await engine.send(agent, "Text", "batch", ticket))["job_id"] == 10
+    with pytest.raises(HTTPException, match="лимит"):
+        await engine.send(agent, "Text", "batch", str(uuid4()))
+    assert len(broker.calls) == 10
+
+
+async def test_parallel_sends_reserve_one_slot(broker):
+    await api.policy("staff-pulse", await policy("staff-pulse", limit=1))
+    agent = await plans.current("staff-pulse")
+    results = await asyncio.gather(*(engine.send(agent, "Text", "batch", str(uuid4()))
+                                     for _ in range(3)), return_exceptions=True)
+    assert sum(isinstance(r, HTTPException) for r in results) == 2 and len(broker.calls) == 1
+
+
+async def test_approve_and_stop_cannot_both_win(broker):
+    run = await _morning_in_review(broker)
+    results = await asyncio.gather(
+        api.decision(run["id"], api.Decision(index=1, action="continue")),
+        api.decision(run["id"], api.Decision(index=1, action="stop")), return_exceptions=True)
+    assert sum(isinstance(r, HTTPException) and r.status_code == 409 for r in results) == 1
+    final = await api.run_detail(run["id"])
+    assert (final["state"], final["index"]) in (("queued", 2), ("cancelled", 1))
+
+
+async def test_stop_while_job_completes_stays_cancelled(broker):
+    await _morning_in_review(broker)
+    req = api.Launch(request_id=str(uuid4()), rev=1)
+    await api.start("health", req)
+    await scheduler.tick()
+    run = await api.run_detail(req.request_id)
+    assert run["state"] == "running"
+    broker.hold_detail = asyncio.Event()
+    polling = asyncio.create_task(scheduler.tick())
+    await broker.waiting.wait()
+    await api.decision(run["id"], api.Decision(index=0, action="stop"))
+    broker.hold_detail.set()
+    await polling
+    broker.hold_detail = None
+    await scheduler.tick()
+    final = await api.run_detail(run["id"])
+    assert final["state"] == "cancelled" and len(broker.calls) == 3
+    assert broker.cancelled == [3]
+
+
+async def test_handoff_revoked_during_model_fetch_sends_nothing(broker):
+    req = api.Launch(request_id=str(uuid4()), rev=1)
+    await api.start("morning", req)
+    await scheduler.tick()
+    await scheduler.tick()
+    broker.hold_model = asyncio.Event()
+    dispatching = asyncio.create_task(scheduler.tick())
+    await broker.waiting.wait()
+    await api.policy("staff-pulse", await policy("staff-pulse", peers=[]))
+    broker.hold_model.set()
+    await dispatching
+    run = await api.run_detail(req.request_id)
+    assert run["state"] == "failed" and len(broker.calls) == 1
+    attempts = (await api.team())["attempts"]
+    assert [a["status"] for a in attempts if a["index"] == 1] == ["error"]
+
+
+async def test_schedule_and_stop(broker, monkeypatch):
+    plan = await st.require("plan", "report")
+    now = datetime(2026, 12, 11, 12, tzinfo=UTC)
+    plan.update(enabled=True, trigger="workdays", time="09:00")
+    assert plans.next_time(plan, now) == "2026-12-14T02:00:00+00:00"
+    plan["next"] = st.clock()
+    await st.put("plan", "report", plan)
+    await scheduler.tick()
+    assert await st.rows("run") == []
+    monkeypatch.setenv(scheduler.FLAG, "1")
+    await scheduler.due()
+    await scheduler.due()
+    runs = await st.rows("run")
+    assert len(runs) == 1 and runs[0]["trigger"] == "schedule"
+    assert (await api.team())["scheduler_enabled"] is True
+    await api.decision(runs[0]["id"], api.Decision(index=0, action="stop"))
+    await api.plan_action("report", "pause", api.Revision(rev=1))
+    await scheduler.tick()
+    assert not (await st.require("plan", "report"))["enabled"] and not broker.calls
+    await st.put("plan", "report", {**plan, "next": (datetime.now(UTC) - timedelta(days=1)).isoformat()})
+    await scheduler.tick()
+    assert sorted(r["state"] for r in await st.rows("run")) == ["cancelled", "failed"]
+    assert not broker.calls
+
+
+async def test_flag_off_never_triggers_but_manual_runs_progress(broker):
+    plan = await st.require("plan", "report")
+    await st.put("plan", "report", {**plan, "enabled": True, "next": st.clock()})
+    req = api.Launch(request_id=str(uuid4()), rev=1)
+    await api.start("health", req)
+    for _ in range(3):
+        await scheduler.tick()
+    runs = await st.rows("run")
+    assert [r["plan"] for r in runs] == ["health"] and len(broker.calls) == 1
+    assert runs[0]["state"] == "review"
+
+
+async def test_worker_always_starts_schedules_follow_the_flag(monkeypatch):
+    monkeypatch.delenv(scheduler.FLAG, raising=False)
+    monkeypatch.setattr(scheduler, "INTERVAL_S", 3600)
+    ticks = []
+
+    async def tick(*, schedule=None):
+        ticks.append(scheduler.schedule_enabled())
+
+    monkeypatch.setattr(scheduler, "tick", tick)
+    task = scheduler.start_scheduler()
+    await asyncio.sleep(0)
+    await scheduler.stop_scheduler(task)
+    assert task.cancelled() and ticks == [False]
+    await scheduler.stop_scheduler(None)
+    monkeypatch.setenv(scheduler.FLAG, "1")
+    assert scheduler.schedule_enabled()

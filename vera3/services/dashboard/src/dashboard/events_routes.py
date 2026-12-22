@@ -3,9 +3,12 @@
 `events_service`, SQL — в `events_repo`, разметка — в `events_view`."""
 from __future__ import annotations
 
+from urllib.parse import quote
+
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import HTMLResponse
 from vera_shared.timeutil import utc_naive_now
+from vera_shared.voice_command_audio import stored_clip
 
 from dashboard.event_view import (  # noqa: F401
     STREAM_LABEL,
@@ -75,5 +78,11 @@ async def event_page(request: Request, event_id: int):
         return HTMLResponse(_render("events", "<h2>Событие не найдено</h2>"), 404)
     row, people = card
     raw = owner_wants_raw(request)
-    return HTMLResponse(_render("events", event_card(row, people, raw)),
+    body = event_card(row, people, raw)
+    if row.get("source") == "voice_command" and (command_id := row.get("source_event_id")):
+        clip = await stored_clip(command_id)
+        if clip and not clip.deleted:
+            url = f"/voice/commands/{quote(command_id, safe='')}"
+            body += f'<p><a href="{url}">Прослушать или удалить запись просьбы</a></p>'
+    return HTMLResponse(_render("events", body),
                         headers={"Cache-Control": "no-store"})

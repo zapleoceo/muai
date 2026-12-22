@@ -12,7 +12,7 @@ COUNT_RU = (("entity_aliases_moved", "алиасов"), ("relationships_moved", 
             ("relationships_deleted", "дублей связей склеится"), ("memberships_moved", "участий в группах"),
             ("memberships_deleted", "дублей участий склеится"), ("entity_avatars_moved", "фото"))
 REVIEW_COPY = ("Объединить — один человек с двумя карточками. «Разные люди» — Вера больше не предложит эту пару. "
-               "Любое объединение можно вернуть в журнале.")
+               "Сразу после объединения его можно отменить.")
 
 REVIEW_SCRIPT = """<script>
 document.addEventListener('keydown', function(e){
@@ -25,7 +25,7 @@ document.addEventListener('click', function(e){
   var b = e.target.closest('[data-undo]');
   if (!b) return;
   b.disabled = true;
-  VeraUI.post('/api/journal/undo', {audit_ids: [Number(b.dataset.undo)]})
+  VeraUI.post('/api/graph/undo', {audit_ids: [Number(b.dataset.undo)]})
     .then(function(){ VeraUI.toast('Объединение возвращено', {kind: 'ok'}); setTimeout(function(){ location.href = '/entities/duplicates'; }, 700); })
     .catch(function(err){ b.disabled = false; VeraUI.toast('Не вернуть: ' + err.message, {kind: 'err'}); });
 });

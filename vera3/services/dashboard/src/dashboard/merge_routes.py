@@ -26,6 +26,7 @@ from vera_shared.graph.search import search_entities
 from dashboard.connection_routes import CLIENT, EntityId
 from dashboard.csrf import owner_gate
 from dashboard.csrf import owner_post_gate as _gate
+from dashboard.people_undo import GRAPH_UNDO, remember_edit
 
 router = APIRouter()
 SEARCH_SHOWN = 8
@@ -94,7 +95,8 @@ async def merge_apply(request: Request, body: MergeApply):
         result = await apply_merge(body.keep_id, [body.drop_id], REASON, CLIENT)
     except (MergeBlocked, MergeError) as e:
         return _error(e)
-    return JSONResponse({"ok": True, "audit_ids": [result["audit_id"]], "counts": result["counts"]})
+    ids = [result["audit_id"]]
+    return remember_edit(JSONResponse({"ok": True, "audit_ids": ids, "counts": result["counts"]}), ids, GRAPH_UNDO)
 
 
 @router.post("/api/graph/move/preview", response_class=JSONResponse)
@@ -119,4 +121,4 @@ async def move_apply(request: Request, body: MoveApply):
         audit_ids = await move_relationships(body.from_id, body.to_id, body.rel_ids, CLIENT)
     except GraphEditError as e:
         return _error(e)
-    return JSONResponse({"ok": True, "audit_ids": audit_ids})
+    return remember_edit(JSONResponse({"ok": True, "audit_ids": audit_ids}), audit_ids, GRAPH_UNDO)

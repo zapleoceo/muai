@@ -21,6 +21,8 @@ T0 = datetime(2026, 12, 1, 12, 0, 0)
 def event(eid: int, minutes: int, *, source: str = "telegram", status: str = "done",
           text: str | None = None, account: str = "a", nature: str | None = None,
           **meta: Any) -> EventRow:
+    if source == "telegram" and "chat_id" in meta and "chat_type" not in meta:
+        meta["chat_type"] = "user"
     return EventRow(id=eid, source=source, source_event_id=str(eid), account=account,
                     nature=nature,
                     content_text=f"Date: x\n---\n{text or f'msg {eid}'}",
@@ -35,6 +37,14 @@ async def add(*rows: EventRow) -> None:
 
 def ids(found: dict[int, list[dict[str, Any]]], hit: int) -> list[int]:
     return [e["event_id"] for e in found.get(hit, [])]
+
+
+async def test_ambiguous_chat_does_not_pull_in_private_messages(sqlite_db):
+    await add(event(1, 0, chat_id=7, chat_type=None, chat_kind="group"),
+              event(2, 1, chat_id=7, chat_type="user"),
+              event(3, 2, chat_id=7, chat_type="user", account="other"))
+    assert await neighbours([1], 2) == {}
+    assert not ids(await neighbours([2], 2), 2)
 
 
 async def test_same_chat_both_sides_in_time_order(sqlite_db):

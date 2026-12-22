@@ -143,7 +143,7 @@ def _vera_runner():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("make", [*adapters(AgentRunnerStub),
                                   pytest.param(_vera_runner, id="vera")])
-async def test_agent_runner_returns_schema_valid_output(make):
+async def test_agent_runner_returns_schema_valid_output(make, sqlite_db):
     runner = make()
     agent = AgentDef(agent_def_id="triage", version=1, model="codex-sub", connectors=())
     job = Assignment(assignment_id="a1", agent_def_id="triage", prompt="classify",

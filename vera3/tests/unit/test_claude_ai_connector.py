@@ -184,12 +184,20 @@ async def test_foreign_redirect_is_refused_at_authorize(oauth_env, sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_public_clients_only_for_public_callback_hosts(oauth_env, sqlite_db):
-    info = OAuthClientInformationFull(
-        client_id="public-chatgpt", token_endpoint_auth_method="none",
-        redirect_uris=[AnyUrl("https://chatgpt.com/oauth/callback")])
+async def test_public_clients_only_for_public_callback_hosts(oauth_env, sqlite_db, monkeypatch):
+    def info(host: str) -> OAuthClientInformationFull:
+        return OAuthClientInformationFull(
+            client_id=f"public-{host}", token_endpoint_auth_method="none",
+            redirect_uris=[AnyUrl(f"https://{host}/oauth/callback")])
+
+    provider = RoomOAuthProvider()
+    await provider.register_client(info("chatgpt.com"))
+    assert await provider.get_client("public-chatgpt.com") is not None
     with pytest.raises(RegistrationError):
-        await RoomOAuthProvider().register_client(info)
+        await provider.register_client(info("elsewhere.example"))
+    monkeypatch.setenv("OAUTH_PUBLIC_CLIENT_HOSTS", "claude.ai")
+    with pytest.raises(RegistrationError):
+        await provider.register_client(info("chatgpt.com"))
 
 
 def test_realm_comes_from_resource_and_keeps_only_its_scopes():

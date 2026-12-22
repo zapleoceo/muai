@@ -120,6 +120,7 @@ def _setup_logging(verbose: bool) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(prog="vera-listener")
+    parser.add_argument("--device-code", action="store_true", help="код установки для подтверждения в пульте")
     parser.add_argument("--setup", action="store_true", help="создать шаблон конфига")
     parser.add_argument("--probe", type=float, nargs="?", const=10.0, default=None,
                         metavar="СЕК", help="самопроверка захвата")
@@ -129,6 +130,12 @@ def main() -> int:
     parser.add_argument("--no-tray", action="store_true",
                         help="не показывать иконку в трее")
     args = parser.parse_args()
+
+    if args.device_code:
+        from vera_listener.device import approval_code
+
+        print(approval_code(load_config().root))
+        return 0
 
     _setup_logging(args.verbose)
 
