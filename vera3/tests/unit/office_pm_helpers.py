@@ -3,7 +3,7 @@ import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from dashboard.console import office_pm
+from dashboard.console import office_pm, pm_brief
 from sqlalchemy import select
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import pm_presence
@@ -50,7 +50,7 @@ def subscription(monkeypatch, *, registered=True):
     monkeypatch.setattr(office_pm, "_policy", AsyncMock(return_value=SimpleNamespace(
         allowed=True, prompt="Проект и агент", receipt={"version": 1})))
     broker = AsyncMock(return_value=(json.dumps({
-        **{k: "Проверить пульт на телефоне" for k in office_pm.FIELDS},
+        **{k: "Проверить пульт на телефоне" for k in pm_brief.FIELDS},
         "complexity": "standard", "model": "sonnet", "qa_required": True,
         "decision_reason": "Обычная доработка"}), {}))
     monkeypatch.setattr(office_pm, "chat_async_via_broker", broker)
