@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from dashboard.console.department import roles, store
+from dashboard.console.department import store
 from dashboard.console.financier import suggestions
 from dashboard.console.financier.deps import has_table
 from dashboard.console.studio_team import state as st
@@ -30,6 +30,8 @@ class Handoff:
 
         An event the engine could not finish has none: its Broker job may be unconfirmed.
         """
+        from dashboard.console.department import roles  # needs the dashboard login settings, vera3-finance has none
+
         key = f"{'backlog' if self.backlog else 'review'}:{key}"
         ref, payload = key, {**payload, "backlog": self.backlog}
         while _over(row := await roles.enqueue(ID, "finance", kind, ref, payload)):

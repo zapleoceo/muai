@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import AsyncIterator
 from datetime import UTC, date, datetime
 
@@ -9,9 +10,8 @@ import asyncpg
 import pytest
 import pytest_asyncio
 import vera_shared.db.engine as engine_mod
-from dashboard.console import studio_broker
-from dashboard.console.department import roles, store, worker
-from dashboard.console.financier import engine_role, resume, service
+from dashboard.console.department import store
+from dashboard.console.financier import resume, service
 from dashboard.console.financier.tools import Ctx
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_department_runs_migration_pg import _sql as migration
@@ -56,6 +56,12 @@ async def ledger(db, monkeypatch) -> AsyncIterator[asyncpg.Connection]:  # noqa:
 
 @pytest.fixture
 def broker(monkeypatch) -> list[dict]:
+    # Пульт читает TOKEN_SECRET при импорте, в интеграционном прогоне его задаём сами.
+    monkeypatch.setenv("TOKEN_SECRET", os.environ.get("TOKEN_SECRET") or "x" * 64)
+    from dashboard.console import studio_broker
+    from dashboard.console.department import roles
+    from dashboard.console.financier import engine_role
+
     posts: list[dict] = []
 
     async def request(path, *, post=None, key=None, **params):
@@ -89,6 +95,8 @@ async def _stored(conn: asyncpg.Connection) -> str:
 
 
 async def test_one_review_one_question_no_texts(ledger, broker):
+    from dashboard.console.department import worker
+
     assert await service.cycle(datetime.now(UTC)) == ["daily"]
     assert await resume.pending_transactions() == [1]
     for _ in range(3):

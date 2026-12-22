@@ -1,6 +1,9 @@
 """Exactly one process owns F8 when enabled. Neither process starts it by default."""
 
 import asyncio
+import os
+import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -55,3 +58,10 @@ def test_compose_has_same_switches_for_both_processes():
                        'FINANCIER_ENGINE: "${FINANCIER_ENGINE:-off}"',
                        'FINANCIER_NIGHT_HOUR: "${FINANCIER_NIGHT_HOUR:-3}"'):
             assert switch in block
+
+
+def test_the_finance_service_starts_without_dashboard_login_settings():
+    env = {k: v for k, v in os.environ.items() if k != "TOKEN_SECRET"} | {"PYTHONPATH": os.pathsep.join(sys.path)}
+    done = subprocess.run([sys.executable, "-c", "import dashboard.console.finance.service"], env=env,
+                          capture_output=True, text=True, timeout=100, check=False)
+    assert done.returncode == 0, done.stderr[-500:]
