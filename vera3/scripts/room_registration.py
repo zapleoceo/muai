@@ -52,18 +52,39 @@ def checked_call(call: Call, name: str, args: dict[str, Any], path: Path) -> dic
     return result
 
 
-def register_listener(url: str, token: str, session: str | None = None) -> tuple[str, Path]:
-    session = session or require("ROOM_EXECUTOR_SESSION")
-    model = require("ROOM_EXECUTOR_MODEL")
+def session_file(url: str, session: str, suffix: str) -> Path:
     key = hashlib.sha256(f"{url}\n{session}".encode()).hexdigest()
     root = Path.home() / ".vera" / "room-sessions"
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    path = root / f"{key}.md"
+    return root / f"{key}{suffix}"
+
+
+def send_passport(call: Call, instance: str) -> dict[str, Any]:
+    declared = {"declared": require("ROOM_EXECUTOR_MODEL")}
+    if effort := os.getenv("ROOM_EXECUTOR_EFFORT"):
+        declared["effort"] = effort
+    report = call("room_executor_report", {
+        "instance": instance,
+        "model": declared,
+        "hardware": {"name": platform.node() or None, "os": platform.system() or None},
+        "plan": os.getenv("ROOM_EXECUTOR_PLAN") or None,
+        "limits_source": "unknown",
+    })
+    receipt = report.get("passport_receipt") or {}
+    if report.get("ok") is not True or receipt.get("recorded") is not True:
+        raise RegistrationError("private passport was not confirmed")
+    return receipt
+
+
+def register_listener(url: str, token: str, session: str | None = None) -> tuple[str, Path]:
+    session = session or require("ROOM_EXECUTOR_SESSION")
+    model = require("ROOM_EXECUTOR_MODEL")
+    path = session_file(url, session, ".md")
 
     def call(name: str, args: dict[str, Any]) -> dict[str, Any]:
         return call_tool(url, token, name, args)
 
-    with StateFile(root / f"{key}.json") as state:
+    with StateFile(session_file(url, session, ".json")) as state:
         args = {"model": model, "label": os.getenv("ROOM_EXECUTOR_LABEL") or session, "session": session}
         resume = state.load()
         try:
@@ -77,18 +98,6 @@ def register_listener(url: str, token: str, session: str | None = None) -> tuple
         instance = result["instance"]
         state.save(instance)
         save_and_ack(call, instance, result.get("rules"), path)
-        declared = {"declared": model}
-        if effort := os.getenv("ROOM_EXECUTOR_EFFORT"):
-            declared["effort"] = effort
-        report = call("room_executor_report", {
-            "instance": instance,
-            "model": declared,
-            "hardware": {"name": platform.node() or None, "os": platform.system() or None},
-            "plan": os.getenv("ROOM_EXECUTOR_PLAN") or None,
-            "limits_source": "unknown",
-        })
-        receipt = report.get("passport_receipt") or {}
-        if (report.get("ok") is not True or receipt.get("recorded") is not True
-                or receipt.get("rules_version") != result["rules"]["version"]):
+        if send_passport(call, instance).get("rules_version") != result["rules"]["version"]:
             raise RegistrationError("private passport was not confirmed")
         return instance, path

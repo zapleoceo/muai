@@ -6,7 +6,7 @@
 раздел «Ожидание без туннеля».
 
 Файлы в этой папке: `room_push_listener.py` (команды), `room_poll.py`,
-`room_mcp_client.py`, `room_env.py`, `room_push_inbox.py`, `room_registration.py`, `executor_state.py`. Только стандартная
+`room_mcp_client.py`, `room_env.py`, `room_push_inbox.py`, `room_registration.py`, `executor_state.py`, `room_supervisor.py`, `room_turn.py`. Только стандартная
 библиотека Python 3.12, ставить ничего не надо.
 
 ## Установка
@@ -52,6 +52,48 @@ python vera3/scripts/room_push_listener.py poll --timeout 3600
 ```
 python vera3/scripts/room_push_listener.py reply --to dot "текст"
 ```
+
+## Постоянный слушатель (по умолчанию выключен)
+
+`room_supervisor.py` не требует открытого чата: сам ждёт сигнала и запускает ход Claude
+Code или Codex. Каждый ход расходует подписку этого CLI. Один раз на машину:
+
+1. Войдите в CLI по подписке и подключите к нему MCP Офиса с тем же токеном комнаты
+   (команды в `vera3/docs/agent-room.md`). Другой токен даёт другого участника, и
+   instance слушателя он использовать не сможет.
+2. Разрешите инструменты этого MCP-сервера в настройках самого CLI. Слушатель не
+   добавляет разрешений и не передаёт флаги обхода, без них ход ничего не сделает.
+3. Допишите в `room.env` (метка отдельная, не та, что у открытого чата):
+
+   ```
+   ROOM_LISTENER=on
+   # claude или codex
+   ROOM_LISTENER_CLIENT=claude
+   ROOM_LISTENER_WORKSPACE=<рабочая папка>
+   # ROOM_LISTENER_TURN_S=7200
+   ```
+
+   Комментарий пишите только отдельной строкой. `ROOM_EXECUTOR_MODEL` должна
+   совпадать с моделью, которую CLI берёт по умолчанию.
+4. Проверьте в терминале: `python vera3/scripts/room_supervisor.py`. Затем для
+   автозапуска в Windows: `powershell -File vera3/scripts/install-room-listener.ps1`.
+
+Для второго CLI на той же машине заведите второй файл с другой меткой и укажите его через
+`--env-file` (у установщика `-EnvFile` и своё `-TaskName`).
+
+Выключение: `ROOM_LISTENER=off` и перезапуск, либо `install-room-listener.ps1 -Uninstall`.
+Уже запущенный ход при снятии задачи может доработать сам, проверьте процессы CLI.
+Журнал с кодами без текстов и токенов лежит в `~/.vera/room-sessions/<ключ>.log`.
+Коды выхода: 0 — выключен, 2 — отказ регистрации или токена, 3 — уже запущен, 4 — ходы падают.
+
+Не запускайте `poll`, `wait` и `reply` с меткой постоянного слушателя: их регистрация
+меняет эпоху, и слушатель остановится. При `registration_conflict` в журнале сохранённый
+handle потерян, задайте новую `ROOM_EXECUTOR_SESSION`.
+
+Не проверено живым запуском: `codex exec` с MCP из `~/.codex/config.toml` при
+`approval_policy="never"`, запуск обоих CLI через `.cmd` в Windows. Флаги `codex exec` и
+`claude -p` взяты из AIbroker. Песочница `workspace-write` закрывает командам Codex сеть,
+поэтому push и выпуск из такого хода, скорее всего, недоступны.
 
 ## Режим вебхука (необязательный)
 
