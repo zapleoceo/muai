@@ -4,7 +4,8 @@
 обрабатывается в своей транзакции под блокировкой строки; решения — в
 `watchdog_rules.decide`. Сторож ничего не удаляет и не трогает паузу, вопрос
 владельцу, готовые и отменённые задачи (attention их не пропускает в правила).
-В проектах OFFICE_SELF_PICKUP правило одно: срок держателя вышел, карточка свободна.
+В проектах OFFICE_SELF_PICKUP вышедший срок освобождает карточку молча, а живая аренда
+без прогресса получает один запрос держателю без эскалации.
 """
 from __future__ import annotations
 
@@ -20,7 +21,13 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow, WatchdogStateRow
 from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.room.answer_requeue import requeue_answered
-from vera_shared.room.attention import ANSWERED, LEASE_EXPIRED, Attention
+from vera_shared.room.attention import (
+    ANSWERED,
+    IN_PROGRESS,
+    LEASE_EXPIRED,
+    STALE_PROGRESS,
+    Attention,
+)
 from vera_shared.room.discipline_mode import discipline_mode
 from vera_shared.room.messages import add_message
 from vera_shared.room.owner_block import owner_wait
@@ -115,12 +122,14 @@ async def check_task(room: str, task_id: str, now: datetime) -> list[Action]:
         if row is None or row.status not in CANDIDATE_STATUSES or not row.lease_holder:
             return []
         att = (await attention_map(s, [row], now))[(room, task_id)]
-        if is_self_pickup(row.project) and row.lease_holder != VOICE_DISPATCHER:
+        own = is_self_pickup(row.project) and row.lease_holder != VOICE_DISPATCHER
+        if own and att.state not in (IN_PROGRESS, STALE_PROGRESS):
             return await _free_expired(s, row, att, now)
         claimed, expired, notices = await _context(s, row)
         actions = decide(row, att, now=now, claimed_at=claimed, expired_seen=expired,
                          notices=notices, mode=single_executor_mode(),
-                         checkpoints=discipline_mode() != "on")
+                         # дисциплина O1 самоподбор не ведёт, поэтому точки остаются сторожу
+                         checkpoints=own or discipline_mode() != "on", escalate=not own)
         if actions and (att.owner_paused or await under_review(s, row)
                         or await attestation_for(s, room, task_id)):
             return []
