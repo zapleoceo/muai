@@ -26,6 +26,7 @@ from vera_shared.office.intake_common import office_room
 from vera_shared.office.owner_task import by_owner
 from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.redact_view import redact_view
+from vera_shared.room.personal import private_project
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_open import open_in_session
 from vera_shared.timeutil import utc_naive_now
@@ -260,7 +261,7 @@ async def _publish(row: dict) -> None:
         target, route, pool = SERVER_DISPATCHER, None, None
         if not is_self_pickup(project):
             pool = (None if common_pool.device_closed(project, live["title"], live["goal"])
-                    else common_pool.evidence(project, key))
+                    else common_pool.evidence(project, key, private_project(project)))
             routes = await selection.pm_routes(db, utc_naive_now(), project, live["title"] + " " + live["goal"],
                                                common_pool=bool(pool))
             target = next((name for name in routes if name != selection.PM), None)
@@ -335,7 +336,7 @@ async def tick() -> bool:
         await _publish(row)
     except Exception as exc:  # noqa: BLE001 - keep a durable retry for broker, policy and delivery failures
         if isinstance(exc, _Waiting):
-            reason = pm_models.waiting(row["project"])
+            reason = pm_models.waiting(private_project(row["project"]))
             if common_pool.device_closed(row["project"], row["title"], row["goal"]):
                 reason += " " + _DEVICE
         else:

@@ -62,6 +62,7 @@ from vera_shared.office.registry.refusals import HelloRequired
 from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.office.self_pickup import self_pickup_projects
 from vera_shared.room.lease_instances import StaleInstance, register_instance
+from vera_shared.room.personal import is_personal
 
 log = logging.getLogger(__name__)
 
@@ -301,7 +302,7 @@ class BrokerExecutor:
                               "busy")
             return "no_workspace"
         if (task.room != "main" or task.project != acc.project
-                or project_key_or_none(task.project) in {"personal", "family"}):
+                or is_personal(task)):
             await release_run(h, run, "blocked", "checkpoint: check broker project and room")
             return "out_of_scope"
         return await self._submit(task, acc.fencing_token, prior)

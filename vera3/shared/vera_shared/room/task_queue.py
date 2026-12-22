@@ -17,6 +17,8 @@ from vera_shared.office.self_pickup import in_self_pickup, is_self_pickup
 from vera_shared.room.claim_gate import answered_questions, check_new_lease
 from vera_shared.room.lease_instances import LeaseIdentity, resolve_instance
 from vera_shared.room.owner_block import answer_requeued
+from vera_shared.room.personal import is_personal, private_recipient
+from vera_shared.room.privacy import visible
 from vera_shared.room.review_guard import review_condition, under_review
 from vera_shared.room.task_attention import tasks_with_attention
 from vera_shared.room.task_events import record_event
@@ -53,7 +55,7 @@ async def list_tasks(*, room: str, status: str | None, limit: int,
                      queue: Queue | None = None) -> list[dict[str, Any]]:
     """queue=open — все незавершённые; queue=unclaimed — незавершённые без живой аренды."""
     now = utc_naive_now()
-    q = select(RoomTaskRow).where(RoomTaskRow.room == room)
+    q = select(RoomTaskRow).where(RoomTaskRow.room == room, visible(RoomTaskRow.room, RoomTaskRow.task_id))
     if status is not None:
         q = q.where(RoomTaskRow.status == status)
     if queue is not None:
@@ -69,7 +71,8 @@ async def list_tasks(*, room: str, status: str | None, limit: int,
 async def held_by(*, room: str, agent: str, limit: int = 50) -> list[dict[str, Any]]:
     """Незавершённые задачи, где agent записан держателем (в т.ч. с истёкшей арендой)."""
     q = select(RoomTaskRow).where(RoomTaskRow.room == room, RoomTaskRow.lease_holder == agent,
-                                  RoomTaskRow.status.notin_(FINAL_STATUSES)).limit(limit)
+                                  RoomTaskRow.status.notin_(FINAL_STATUSES),
+                                  visible(RoomTaskRow.room, RoomTaskRow.task_id)).limit(limit)
     async with get_session() as s:
         rows = (await s.execute(q)).scalars().all()
         return await tasks_with_attention(s, list(rows), utc_naive_now())
@@ -260,8 +263,8 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
                 if visit:
                     visit.reasons.add("адресные назначения")
                 continue
-            if (named and pm_models.private_project(row.project)
-                    and not pm_models.private_recipient(agent, label)
+            if (named and is_personal(row)
+                    and not private_recipient(agent, label)
                     or await pm_models.refusal(s, row, now, agent, session, identity)):
                 if visit:
                     visit.reasons.add("требования к сессии и доступу")

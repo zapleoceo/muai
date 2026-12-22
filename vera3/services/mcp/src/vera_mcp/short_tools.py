@@ -11,7 +11,7 @@ from typing import Annotated, Any, Literal
 from mcp.server.mcpserver import Context
 from pydantic import Field
 from vera_shared.office.registry.refusals import HelloRequired
-from vera_shared.room import messages, task_queue
+from vera_shared.room import messages, privacy, task_queue
 from vera_shared.room.lease_instances import SEPARATOR, instance_profile
 from vera_shared.room.passport_poll import is_executor
 
@@ -90,8 +90,9 @@ async def hello(
     issued = await room_executor_register(ctx, model=model, label=label, resume=resume, session=session)
     instance = issued["instance"]
     await mark_rules_read(principal, instance)
-    cards = await own_cards(principal, instance, await session_of(principal, instance))
-    passport = await _report_passport(ctx, instance, computer, cards)
+    with privacy.reading_as(await privacy.reader(principal, instance)):
+        cards = await own_cards(principal, instance, await session_of(principal, instance))
+        passport = await _report_passport(ctx, instance, computer, cards)
     return {"ok": True, "instance": instance, "rules_version": office_rules.VERSION,
             **({} if known else {"rules": office_rules.TEXT}), "my_tasks": [card_line(card) for card in cards],
             **passport, "next": "task_claim по своим карточкам" if cards else "inbox, затем task_next"}
