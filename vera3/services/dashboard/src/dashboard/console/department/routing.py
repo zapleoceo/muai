@@ -55,10 +55,13 @@ async def _route(row: st.Row, fixed: st.Row | None = None) -> st.Row:
         agent = roster.get(key)
         if not agent or not agent["active"]:
             continue
+        access = await grant(key)
+        # Economy mode only for scheduled runs of an agent with a prefetch list.
+        extra = {"economy": True} if duty.get("source") == "schedule" and access.get("prefetch") else {}
         return await record(row, "queued", "route", f"{duty['title']} → {agent['name']}",
                             duty=duty["id"], duty_rev=duty["rev"], agent=key,
                             version=agent["version"], policy_rev=(await st.policy(key))["rev"],
-                            grant_rev=(await grant(key))["rev"], prompt=duty["prompt"])
+                            grant_rev=access["rev"], prompt=duty["prompt"], **extra)
     return await record(row, "unmatched", "route", "Нет подходящей обязанности с включённым агентом")
 
 
