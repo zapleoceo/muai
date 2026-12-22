@@ -329,8 +329,9 @@ async def test_group_source_is_that_of_the_shown_windows(sqlite_db, env) -> None
     await ex.register()
     await ex.sync_account()
     live = _registered(await _reg(sqlite_db, ex), "ref-live")
-    unread, unknown = (live.passport.model_copy(update={"limits": None, "limits_source": x})
-                       for x in ("broker_unread", "unknown"))
+    unread, unknown = (
+        live.passport.model_copy(update={"limits": None, "limits_source": x})
+        for x in ("broker_unread", "unknown"))
     old = live.model_copy(update={"reference": "ref-old", "status": "offline",
                                   "passport": unknown})
     now = datetime.now(UTC).replace(tzinfo=None)
