@@ -18,6 +18,7 @@ import { accountView, missingLine } from "./agent-accounts.js";
 import { groupPassport, mapData, revealSettings, settingsPanel, systemPassport, staffHeading } from "./agents-settings.js";
 import { agentMap } from "./agents-map.js";
 import { presenceClock, presenceDeadline } from "./agent-presence.js";
+import { chainTitle } from "./broker-labels.js";
 import { connectedAgents, dispatcherRules, queueEditor } from "./agent-management.js";
 
 const POLL_MS = 15000;
@@ -99,7 +100,7 @@ export function dispatcherCard(d, now, chain = null) {
     ["Связь с Room", d.room_status === "ready" ? "Запись карточки подтверждена" : "Нет подтверждённой записи"],
     modelEvidence(d, time) || ["Модель ответа", "Для последнего решения модель не подтверждена"],
     ["Последнее решение", d.last_result_at ? when(d.last_result_at) : "Нет отметки"],
-    ["Очередь", d.queue_name ? `${d.queue_name} · ждут обработки ${d.queue}` : `Ждут обработки ${d.queue}`],
+    ["Очередь", d.queue_name ? `${chainTitle(d.queue_name)} · ждут обработки ${d.queue}` : `Ждут обработки ${d.queue}`],
     ["Цепочка Брокера", chain?.length ? h("ol", {class:"ag-chain"}, ...chain.map(step => h("li", {}, step)))
       : "Активная версия не подтверждена"],
     [`SLA за ${d.window_h} ч`, d.share_pct == null ? "Нет решений для расчёта"
@@ -110,7 +111,7 @@ export function dispatcherCard(d, now, chain = null) {
     ...(d.runtime_error ? [["Сбой проверки", ROUTE_PROBLEM[d.runtime_error] || d.runtime_error]] : []),
   ]);
   const errors = d.errors.length ? h("ul", { class: "bare" }, ...d.errors.map(e => h("li", {},
-      `${when(e.at)} · ${e.queue || "—"} · ${e.provider || "—"}/${e.model || "—"} · ${e.error_kind || "ошибка"}`)))
+      `${when(e.at)} · ${e.queue ? chainTitle(e.queue) : "—"} · ${e.provider || "—"}/${e.model || "—"} · ${e.error_kind || "ошибка"}`)))
       : null;
   return h("details", { class: "ag-dispatcher ag-node", "data-key": "dispatcher", "data-mode": d.mode },
     summary, h("div", { class: "ag-node-body" }, evidence, errors));
@@ -364,7 +365,7 @@ function selectedPassport(actor, data, open, choose, actors, items, search) {
   if (actor.kind === "service") {
     const service = actor.service;
     return h("div", { class: "am-passport" },
-      facts([["Цепочка", service.queue_name || "Не указана"],
+      facts([["Цепочка", service.queue_name ? chainTitle(service.queue_name) : "Не указана"],
         ...(service.id === "sniffer" && data.sniffer.last_served_model ? [["Модель ответа", data.sniffer.last_served_model]] : [])]));
   }
   if (!person && !dispatcher) return h("small", { class: "muted" }, "Паспорт не подтверждён");
