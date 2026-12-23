@@ -1,6 +1,7 @@
 """Платёж, который назвал сам банк: одно предложение на группу, без модели и без вопроса. Данные выдуманы."""
 import json
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 from dashboard.console.department import roles
@@ -8,6 +9,8 @@ from dashboard.console.financier import (
     backlog,
     backlog_queue,
     bank_offers,
+    bank_rule,
+    bank_texts,
     deps_ledger,
     engine_role,
     gate,
@@ -254,7 +257,7 @@ async def _before_an_outage(db):
     await backlog.backlog_pass(CTX)
     await _said(db, 2)
     await suggestions.ask_owner(2, {"question": "Что это?"})
-    await suggestions.remember("bank:2", "v1:offer", "done")
+    await suggestions.remember("bank:2", f"{bank_rule.VERSION}:offer", "done")
     return await _stored(db)
 
 
@@ -323,4 +326,19 @@ async def test_the_engine_ends_the_review_without_the_model(queue):  # noqa: F81
     assert isinstance(done, roles.Done)
     await done.effect()
     assert (await suggestions.seen("tx:1"))["fingerprint"].startswith("d:")
-    assert (await suggestions.seen("bank:1"))["fingerprint"] == "v1:offer"
+    assert (await suggestions.seen("bank:1"))["fingerprint"] == f"{bank_rule.VERSION}:offer"
+
+
+async def test_changed_phrases_return_recognised_operations_once(queue, monkeypatch):  # noqa: F811
+    source = Path(bank_texts.__file__).read_text(encoding="utf-8")
+    changed = bank_rule.version_of(source.replace("заборгованості", "боргу"))
+    assert bank_rule.version_of(source) == bank_rule.VERSION != changed
+    await _said(queue, 1)
+    await _said(queue, 2, "Кава", name="Shop")
+    ask, calls = _model(DONE)
+    await backlog.backlog_pass(CTX, ask)
+    before, asked = await _open(), len(calls)
+    monkeypatch.setattr(bank_rule, "VERSION", changed)
+    assert (await backlog.backlog_pass(CTX, ask))["result"] == {"bank_rule": 1}
+    assert (await backlog.backlog_pass(CTX, ask))["result"] == {}
+    assert await _open() == before and len(calls) == asked

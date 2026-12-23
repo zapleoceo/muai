@@ -6,12 +6,13 @@
 """
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import Numeric, bindparam, select, text
 from vera_shared.inbox.finance_source import POSTINGS
 
-from dashboard.console.financier import suggestions
+from dashboard.console.financier import bank_texts, suggestions
 from dashboard.console.financier.bank_texts import recognise
 from dashboard.console.financier.deps import has_table, rows
 from dashboard.console.financier.matching import group_of
@@ -20,8 +21,15 @@ from dashboard.console.studio_team import state as st
 
 REASON = "bank_rule"
 PREFIX = "bank:"
-VERSION = "v1"  # новая версия один раз возвращает в очередь только операции, которые узнаёт этот слой
 OFFER, OTHER = "offer", "other"  # операция входит в предложение либо решена иначе
+
+
+def version_of(source: str) -> str:
+    return "v" + suggestions.fingerprint(source)[:8]
+
+
+# Правка `bank_texts` сама меняет версию. Новая версия один раз возвращает в очередь операции, которые узнаёт этот слой.
+VERSION = version_of(Path(bank_texts.__file__).read_text(encoding="utf-8"))
 
 
 def key_of(tx: dict[str, Any]) -> str | None:
