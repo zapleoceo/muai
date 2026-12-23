@@ -9,6 +9,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Reques
 from dashboard.console import actions, session, studio_broker
 from dashboard.console.finance import (
     balances,
+    bybit_ledger,
     bybit_setup,
     bybit_sync,
     calendar_api,
@@ -88,6 +89,11 @@ async def connect_bybit(request: Request) -> dict:
 @router.get("/bybit/status", dependencies=[Depends(bybit_setup.settings)])
 async def bybit_status() -> dict:
     return await bybit_sync.status()
+
+
+@router.get("/bybit/history", dependencies=[Depends(bybit_setup.settings)])
+async def bybit_history() -> dict:
+    return {"endpoints": await bybit_ledger.completeness()}
 
 
 @router.post("/bybit/sync", dependencies=[Depends(actions.require_same_origin), Depends(bybit_setup.settings)])

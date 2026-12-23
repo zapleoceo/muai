@@ -39,11 +39,15 @@ class SyncResult:
 
 @dataclass(frozen=True)
 class SyncPosition:
-    """Where a history read stands. `resume` is the unfinished window with its next page, `rev` counts the saves."""
+    """Where a history read stands. `resume` is the unfinished window with its next page, `rev` counts the saves.
+
+    `gap`: the exchange refused a page of a list without dates, so nobody has seen its end. Never complete.
+    """
 
     cursor_ms: int | None = None
     resume: dict[str, Any] | None = None
     rev: int = 0
+    gap: dict[str, Any] | None = None
 
 
 async def bybit_account(scope: str) -> int:
@@ -80,23 +84,26 @@ async def sync_position(source: str, scope: str, endpoint: str) -> SyncPosition:
             {"source": source, "scope": scope, "endpoint": endpoint},
         )).one_or_none()
     saved = _doc(row.kv) if row and row.kv else {}
-    return SyncPosition(row.cursor_ms if row else None, saved.get("resume"), saved.get("rev", 0))
+    return SyncPosition(row.cursor_ms if row else None, saved.get("resume"), saved.get("rev", 0),
+                        saved.get("gap"))
 
 
 async def save_position(source: str, scope: str, endpoint: str, new: SyncPosition) -> SyncPosition | None:
     """Saves only over the revision `new` was built from. None: another worker moved the position first."""
     now, rev = utc_naive_now(), new.rev + 1
+    kv = {"rev": rev, **{k: v for k, v in (("resume", new.resume), ("gap", new.gap)) if v}}
     async with get_session() as s:
         saved = await s.scalar(text(
             "INSERT INTO fin_sync_state AS s (source, scope, endpoint, cursor_ms, kv, last_attempt_at, last_ok_at)"
-            " VALUES (:source, :scope, :endpoint, :cursor, CAST(:kv AS jsonb), :now, :now)"
+            " VALUES (:source, :scope, :endpoint, :cursor, CAST(:kv AS jsonb), :now,"
+            " CASE WHEN :ok THEN CAST(:now AS timestamp) END)"
             " ON CONFLICT (source, scope, endpoint) DO UPDATE SET"
             " cursor_ms = greatest(EXCLUDED.cursor_ms, s.cursor_ms), kv = EXCLUDED.kv,"
-            " last_attempt_at = EXCLUDED.last_attempt_at, last_ok_at = EXCLUDED.last_ok_at,"
+            " last_attempt_at = EXCLUDED.last_attempt_at, last_ok_at = coalesce(EXCLUDED.last_ok_at, s.last_ok_at),"
             " updated_at = EXCLUDED.last_attempt_at"
             " WHERE coalesce(CAST(s.kv->>'rev' AS bigint), 0) = :rev RETURNING TRUE"
         ), {"source": source, "scope": scope, "endpoint": endpoint, "cursor": new.cursor_ms, "now": now,
-            "rev": new.rev, "kv": json.dumps({"rev": rev, **({"resume": new.resume} if new.resume else {})})})
+            "rev": new.rev, "kv": json.dumps(kv), "ok": not (new.resume or new.gap)})
     return replace(new, rev=rev) if saved else None
 
 
