@@ -35,11 +35,19 @@ async def open_voice(suffix: str, *, guard: str = "own") -> str:
     return task
 
 
-def receive(task: str, actor: str = "dot"):
+def receive(task: str, actor: str = "dot", offer_id: str | None = None):
     ctx = SimpleNamespace(request_context=SimpleNamespace(
         request=SimpleNamespace(scope={"mcp_client": actor})))
     return room_task_handoff_accept(task, ctx, ROOM, session="voice-worker",
-                                    receive_voice_dispatch=True)
+                                    receive_voice_dispatch=True, offer_id=offer_id)
+
+
+async def offered_voice(suffix: str) -> str:
+    task = await open_voice(suffix)
+    assert await dispatcher.dispatch_one()
+    assert await receive_state(room=ROOM, task_id=task, actor="dot") == "waiting_for_offer"
+    assert await dispatcher.dispatch_one()
+    return task
 
 
 @pytest.mark.parametrize("legacy_client", [False, True])
@@ -64,6 +72,18 @@ async def test_ready_before_dispatch_one_call_gets_real_offer(sqlite_db, legacy_
     assert result["task"]["fencing_token"] == 2
     assert await receive(task) == {"ok": False, "state": "already_taken"}
     assert len([m for m in await messages_in(ROOM) if m.status == "ack"]) == 1
+
+
+async def test_dispatch_number_is_accepted_as_the_live_offer(sqlite_db):
+    task = await offered_voice("a")
+    result = await receive(task, offer_id=f"dispatch-{task}")
+    assert result["ok"] and result["task"]["lease_holder"] == "dot"
+
+
+async def test_foreign_offer_number_is_still_refused(sqlite_db):
+    task = await offered_voice("a")
+    with pytest.raises(handoff.HandoffError):
+        await receive(task, offer_id="dispatch-help-vc-other")
 
 
 async def test_other_task_does_not_wait_for_first_to_finish(sqlite_db):

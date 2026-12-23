@@ -14,6 +14,7 @@ import yaml
 VERA = Path(__file__).resolve().parents[2]
 PLANNER = VERA / "scripts" / "ci_docker_services.py"
 select = runpy.run_path(str(PLANNER))["_selected_services"]
+early = runpy.run_path(str(PLANNER))["_early_build_needed"]
 SERVICES = {"dashboard", "dispatcher", "gateway", "ingestor-whatsapp"}
 
 
@@ -86,3 +87,15 @@ def test_cli_uses_full_build_when_base_is_invalid(output):
     else:
         dockerfiles = (VERA / "services").glob("*/Dockerfile")
         assert json.loads(result) == sorted(path.parent.name for path in dockerfiles)
+
+
+@pytest.mark.parametrize(("branch", "paths", "needed"), [
+    ("release/20261224-010000", ["vera3/shared/vera_shared/a.py"], True),
+    ("", ["vera3/shared/vera_shared/a.py"], True),
+    ("claude/topic", ["vera3/shared/vera_shared/a.py"], False),
+    ("claude/topic", ["vera3/shared/pyproject.toml"], True),
+    ("claude/topic", ["vera3/services/gateway/Dockerfile"], True),
+    ("claude/topic", None, True),
+])
+def test_images_are_checked_once_per_release_batch(branch, paths, needed):
+    assert early(branch, paths) is needed

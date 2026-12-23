@@ -2,10 +2,15 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 
 import httpx
 import pytest
-from vera_shared.office.executors.broker_http import HttpBrokerJobs, refusal_for
+from vera_shared.office.executors.broker_http import (
+    HttpBrokerJobs,
+    _event_at,
+    refusal_for,
+)
 from vera_shared.office.executors.broker_port import (
     BrokerEvent,
     BrokerRefused,
@@ -53,7 +58,7 @@ async def test_capacity_and_events_are_parsed() -> None:
                                              "waiting_quota": 0, "free": 1,
                                              "projects": ["office"]})
         return httpx.Response(200, json={"run_id": 7, "next_after_seq": 2, "finished": False,
-                                         "events": [{"seq": 2, "ts": "x", "type": "run.started",
+                                         "events": [{"seq": 2, "ts": "2026-12-23T10:41:39.5", "type": "run.started",
                                                      "payload": {}}]})
 
     c = _client(handler)
@@ -61,6 +66,8 @@ async def test_capacity_and_events_are_parsed() -> None:
     batch = await c.events(7, 1)
     assert (cap.free, cap.projects) == (1, frozenset({"office"}))
     assert (batch.next_after_seq, batch.events[0].type) == (2, "run.started")
+    assert batch.events[0].at == datetime(2026, 12, 23, 10, 41, 39, 500_000)
+    assert [_event_at(raw) for raw in ("x", None, 5, "9" * 65)] == [None] * 4
 
 
 async def test_refusal_is_a_code_without_the_key_or_response_text(sqlite_db) -> None:

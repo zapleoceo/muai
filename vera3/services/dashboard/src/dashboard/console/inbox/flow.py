@@ -22,6 +22,7 @@ from dashboard.console.sla import percentile
 
 OK_OUTCOMES = ("ok", "success")
 STUCK_SCAN = timedelta(days=7)
+STUCK_PAGE = 200
 _CHUNK = 500
 
 
@@ -72,7 +73,16 @@ def _group(rows: list[Row]) -> Row:
             "late": dict(Counter(late_cause(row) for row in rows if not row["ok"]).most_common())}
 
 
-async def flow_report(hours: Annotated[int, Query(ge=1, le=168)] = 24) -> Row:
+def _stuck_page(found: list[Row], after: int) -> Row:
+    """The totals cover every stuck input. The numbers come in pages by event number, so a page never shifts."""
+    left = sorted((item for item in found if item["id"] > after), key=lambda item: item["id"])
+    page = left[:STUCK_PAGE]
+    return {"count": len(found), "stages": dict(Counter(item["stage"] for item in found)), "items": page,
+            "next_after": page[-1]["id"] if len(left) > STUCK_PAGE else None}
+
+
+async def flow_report(hours: Annotated[int, Query(ge=1, le=168)] = 24,
+                      stuck_after: Annotated[int, Query(ge=0)] = 0) -> Row:
     now = utc_naive_now()
     async with get_session() as s:
         rows = await _facts(s, await decision_samples(s, now - timedelta(hours=hours), now))
@@ -82,5 +92,4 @@ async def flow_report(hours: Annotated[int, Query(ge=1, le=168)] = 24) -> Row:
     found = await stuck.find_stuck(STUCK_SCAN)
     return {"generated_at": now.isoformat(), "window_h": hours, "target_s": DECISION_SLA_MS // 1000,
             **_group(rows), "sources": {name: _group(part) for name, part in sorted(sources.items())},
-            "stuck": {"count": len(found), "stages": dict(Counter(item["stage"] for item in found)),
-                      "items": found}}
+            "stuck": _stuck_page(found, stuck_after)}

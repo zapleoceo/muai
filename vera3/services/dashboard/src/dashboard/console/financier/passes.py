@@ -16,6 +16,7 @@ from dashboard.console.financier import (
     deps_ledger,
     deps_plan,
     event_review,
+    owner_rules,
     resume,
     runs,
     suggestions,
@@ -102,6 +103,7 @@ async def _inbox(ctx: Ctx, ask: agent.Ask | None, done: dict[int, Any]) -> tuple
 async def daily_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]:
     """Новые операции после курсора и финансовые входящие от диспетчера (reaction=to_finance)."""
     started, missing = utc_naive_now(), set[str]()
+    await owner_rules.learn_quietly(ctx.refs)  # ответ владельца — правило уже для операций этого прохода
     cursor = await runs.last_value("daily", "cursor")
     found = await deps_ledger.transactions(ctx.refs, after_id=cursor, since=started - FRESH,
                                            limit=DAILY_LIMIT)
