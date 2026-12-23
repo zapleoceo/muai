@@ -9,7 +9,12 @@ import pytest
 from console_kit import seed_guard_hit, seed_tasks
 from dashboard.console import cf_connect, deps, routes, sites, studio, studio_broker
 from dashboard.console.department import factories, mcp
-from dashboard.console.overview_contracts import ActiveTask, Executor, Overview
+from dashboard.console.overview_contracts import (
+    ActiveTask,
+    Executor,
+    Overview,
+    TaskBrief,
+)
 from dashboard.console.sites_contracts import SitesView
 from fastapi import HTTPException
 from vera_shared import control
@@ -37,7 +42,9 @@ async def test_executor_sessions_and_guard_journal(sqlite_db):
 
 
 async def test_executor_tool_keeps_online_sessions_and_offline_sessions_with_tasks(sqlite_db, monkeypatch):
-    task = ActiveTask(room="main", task_id="T-1", title="Проверка")
+    lease = datetime(2026, 12, 23, 12, tzinfo=UTC)
+    task = ActiveTask(room="main", task_id="T-1", title="Проверка",
+                      brief=TaskBrief(room="main", task_id="T-1", label="Проверка", lease_until=lease))
     offline = Executor(agent="codex", session="offline", online=False, assigned=[], state="offline",
                        last_seen_at=None, tasks=[], done_7d=2)
     overview = Overview(generated_at=datetime.now(UTC), flow=[], sla_days=[], executors=[
@@ -51,6 +58,8 @@ async def test_executor_tool_keeps_online_sessions_and_offline_sessions_with_tas
     result = await read("office.executors")
     assert [item["session_name"] for item in result["items"]] == ["online", "holding", "assigned"]
     assert result["hidden_offline"] == 1
+    card = {"room": "main", "task_id": "T-1", "title": "Проверка", "lease_until": "2026-12-23T12:00:00Z"}
+    assert result["items"][1]["tasks"] == [card] and result["items"][2]["assigned"] == [card]
 
 
 async def test_site_status_and_analytics(monkeypatch):

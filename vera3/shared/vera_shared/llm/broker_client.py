@@ -230,6 +230,7 @@ async def chat_async_via_broker(
     on_submitted: Callable[[int | str, str], Awaitable[None]] | None = None,
     free_only: bool = False,
     interactive: bool = False,
+    long_poll: bool = False,
     queue: str | None = None,
     require_queue: bool = False,
     idempotency_key: str | None = None,
@@ -243,6 +244,7 @@ async def chat_async_via_broker(
     `poll_deadline_s` — per-call ceiling override (default env
     BROKER_JOB_DEADLINE_S): фоновые задачи (ярлыки кластеров) могут ждать
     занятый free-пул дольше интерактивных.
+    `long_poll` — ждать ответ внутри запроса; приоритет задания, в отличие от `interactive`, не меняет.
     `resume_job_id` — джоба, оставшаяся у брокера после прошлого
     BrokerJobPending: опросить её, а не отправлять payload заново.
     resume_only — только опрос указанного ID, без замены при ошибке или потере.
@@ -279,7 +281,7 @@ async def chat_async_via_broker(
         try:
             return await _poll_job(c, resume_job_id, ceiling=ceiling, poll_after_s=2.0,
                                    workflow=workflow, event_id=event_id,
-                                   capability=capability, agent=agent)
+                                   capability=capability, agent=agent, long_poll=long_poll)
         except (BrokerJobGone, BrokerJobErrored) as e:
             if resume_only:
                 raise
@@ -299,6 +301,7 @@ async def chat_async_via_broker(
         await on_submitted(job["job_id"], payload["labels"]["prompt_version"])
     return await _poll_job(c, job["job_id"], ceiling=ceiling,
                            poll_after_s=float(job.get("poll_after_s") or 2), interactive=interactive,
+                           long_poll=long_poll,
                            workflow=workflow, event_id=event_id, capability=capability, agent=agent)
 
 
@@ -318,9 +321,10 @@ async def _submit_job(c: httpx.AsyncClient, capability: str, queue: str | None,
 
 async def _poll_job(c: httpx.AsyncClient, job_id: int | str, *, ceiling: float,
                     poll_after_s: float, workflow: str | None, event_id: int | None,
-                    capability: str, interactive: bool = False, agent: str | None = None) -> tuple[str, dict[str, Any]]:
+                    capability: str, interactive: bool = False, agent: str | None = None,
+                    long_poll: bool = False) -> tuple[str, dict[str, Any]]:
     data = await poll_job(c, BROKER_URL, job_id, ceiling=ceiling, poll_after_s=poll_after_s,
-                          interactive=interactive)
+                          interactive=interactive, long_poll=long_poll)
     meta = _chat_meta(data)
     receipt = f"job:{job_id}" if type(job_id) is int and 0 < job_id < 2**63 else None
     await _log_usage({**meta, "meter": usage_meter(data, agent=agent), "receipt_key": receipt,
