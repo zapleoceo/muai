@@ -18,19 +18,19 @@ function filter(name, current, options, onpick) {
 }
 
 function deviation(row) {
-  const name = row.task_id ? h("a", {href: `#task:${row.room}:${row.task_id}`}, row.task_id) : "без номера";
-  return [name, row.project, hoursLabel(row.plan_hours), spell(row.work_seconds), signed(row.deviation_seconds)];
+  return [h("a", {href: `#task:${row.room}:${row.task_id}`}, row.task_id), row.project, hoursLabel(row.plan_hours), spell(row.work_seconds), signed(row.deviation_seconds)];
 }
 
 function content(data) {
   const {tokens} = data;
-  if (!data.cards) return [h("p", {class: "od-empty"}, "Нет закрытых карточек с такими условиями.")];
+  const hidden = data.personal ? ` Личные карточки сюда не входят, их за период: ${number(data.personal)}.` : "";
+  if (!data.cards) return [h("p", {class: "od-empty"}, "Нет закрытых карточек с такими условиями." + hidden)];
   const noReceipts = "Нет привязанных квитанций";
   const spent = (rows, name) => table(name[0], [name[1], ...TOKEN_HEADS], rows.map((row) => [name[2](row), ...tokenCells(row)]), noReceipts);
   return [
     h("p", {class: "od-meta"}, `Закрыто карточек: ${number(data.cards)}. С оценкой: ${number(data.planned)}`
       + (data.planned_late ? `, из них оценка дана после начала: ${number(data.planned_late)}` : "")
-      + (data.truncated ? ". Карточек больше, показаны последние." : ".")),
+      + (data.truncated ? ". Карточек больше, показаны последние." : ".") + hidden),
     table("Сводка закрытых карточек", ["Показатель", "Обычно (p50)", "Почти всегда не больше (p95)", "Есть данные"],
       data.metrics.map((m) => [METRICS[m.id][0], METRICS[m.id][1](m.p50), METRICS[m.id][1](m.p95), `${number(m.known)} из ${number(m.total)}`])),
     h("h3", {}, "Из чего сложился срок"),

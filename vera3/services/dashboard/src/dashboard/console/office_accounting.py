@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
+from vera_shared.room.personal import is_personal
 from vera_shared.room.stall_scope import excluded_projects, off_board
 
 from dashboard.console import card_accounting_repo as repo
@@ -17,7 +18,6 @@ from dashboard.console.card_tokens import STAGES, merge_rows, token_total
 
 MAX_CARDS = 500
 MAX_DEVIATIONS = 10
-PERSONAL = "Личные карточки"
 NO_PROJECT = "Без проекта"
 Row = dict[str, Any]
 
@@ -35,7 +35,7 @@ def _metric(ident: str, values: list[float | None]) -> Row:
 
 
 def _project(row: Row) -> str:
-    return PERSONAL if row["personal"] else row["project"] or NO_PROJECT
+    return row["project"] or NO_PROJECT
 
 
 def _agents(row: Row) -> set[str]:
@@ -49,7 +49,11 @@ def _stages(row: Row) -> set[str]:
 
 def summarize(rows: list[Row], agent: str | None = None, stage: str | None = None,
               project: str | None = None) -> Row:
-    """`agent` and `stage` narrow both the cards and their work and tokens. The plan is always for the whole card."""
+    """`agent` and `stage` narrow both the cards and their work and tokens. The plan is always for the whole card.
+
+    Personal cards are left out before anything is counted: next to other filters even a sum would give one away."""
+    personal = sum(row["personal"] for row in rows)
+    rows = [row for row in rows if not row["personal"]]
     options = {"agents": sorted({name for row in rows for name in _agents(row)}),
                "stages": [name for name in STAGES if any(name in _stages(row) for row in rows)],
                "projects": sorted({_project(row) for row in rows})}
@@ -76,6 +80,7 @@ def summarize(rows: list[Row], agent: str | None = None, stage: str | None = Non
     return {
         "filters": options,
         "cards": len(chosen),
+        "personal": personal,
         "planned": sum(row["plan"] is not None for row in chosen),
         "planned_late": sum(bool(row["plan"] and row["plan"]["late_seconds"]) for row in chosen),
         "metrics": [_metric("term", [row["term_seconds"] for row in chosen]), _metric("work", work),
@@ -85,8 +90,7 @@ def summarize(rows: list[Row], agent: str | None = None, stage: str | None = Non
         "tokens": {**token_total(spent), "partial_cards": sum(row["tokens"]["partial"] for row in chosen),
                    "stages": merge_rows(spent, "stage"), "billing": merge_rows(spent, "billing"),
                    "models": merge_rows(spent, "agent", "model", "account", "billing")},
-        # A personal card stays without its number here: the dashboard may be on a shared screen.
-        "deviations": [{"task_id": None if row["personal"] else row["task_id"], "project": _project(row),
+        "deviations": [{"task_id": row["task_id"], "project": _project(row),
                         "plan_hours": row["plan"]["hours"], "work_seconds": row["work"]["seconds"],
                         "deviation_seconds": row["deviation_seconds"]} for row in compared[:MAX_DEVIATIONS]],
     }
@@ -98,6 +102,7 @@ async def office_accounting(db: AsyncSession, room: str, start: datetime, now: d
     excluded = excluded_projects()
     shown = [card for card in cards if not off_board(card.task_id, card.project, card.refs, excluded)]
     done = [card for card in shown if card.status == "done"]
+    cancelled = sum(card.status == "cancelled" and not is_personal(card) for card in shown)
     rows = await measure_cards(db, room, done, now)
-    return {**summarize(rows, agent, stage, project), "cancelled": len(shown) - len(done), "truncated": truncated,
+    return {**summarize(rows, agent, stage, project), "cancelled": cancelled, "truncated": truncated,
             "room": room}

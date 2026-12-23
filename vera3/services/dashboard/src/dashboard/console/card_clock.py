@@ -167,7 +167,8 @@ def card_spans(events: Iterable[Any], created: datetime, end: datetime,
     marks = _Marks()
     marks.begin("queue", created)
     seen = created
-    for e in events:
+    # A row may be written later than the moment it describes, so the order of ids is not the order of time.
+    for e in sorted(events, key=lambda e: e.at):
         if e.at > end:
             break
         if e.kind in _REOPENS and ("closed", None) in marks.open:
@@ -185,7 +186,8 @@ def card_spans(events: Iterable[Any], created: datetime, end: datetime,
     return marks.spans
 
 
-def _without(spans: list[Span], taken: list[Span]) -> list[Span]:
+def without(spans: list[Span], taken: list[Span]) -> list[Span]:
+    """The part of `spans` that `taken` does not cover. Both are merged and sorted."""
     free = []
     for start, end in spans:
         for left, right in taken:
@@ -205,7 +207,7 @@ def partition(spans: dict[str, list[Span]], start: datetime, end: datetime) -> d
     parts: dict[str, timedelta] = {}
     for layer in LAYERS:
         if own := union(clip(spans.get(layer, ()), start, end)):
-            free = _without(own, taken)
+            free = without(own, taken)
             parts[layer] = total(free)
             taken = union([*taken, *free])
     if rest := end - start - total(taken):

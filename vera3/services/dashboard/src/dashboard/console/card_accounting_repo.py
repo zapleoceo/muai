@@ -11,8 +11,11 @@ from typing import Any
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models import UsageLogRow as Call
+from vera_shared.db.models_department import DepartmentCallRow as Turn
+from vera_shared.db.models_department import DepartmentRunRow as Run
 from vera_shared.db.models_inbox import InboxItemRow as Inbox
 from vera_shared.db.models_room import RoomTaskEventRow as Event
+from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.intake_common import office_room
 from vera_shared.room.owner_block import SNOOZE_ACTION
@@ -23,6 +26,7 @@ from dashboard.console.office_telemetry_work_repo import work_spans
 
 _CARD = (Task.room, Task.task_id, Task.status, Task.project, Task.personal, Task.refs, Task.created_at,
          Task.lease_until, Task.estimate_hours)
+ROLES = ("pm", "otk")
 _ONE_EVENT = ("media_vision", "rel_verify")
 
 
@@ -58,7 +62,7 @@ async def read_marks(db: AsyncSession, room: str, ids: Iterable[str], now: datet
         .where(Event.room == room, Event.task_id.in_(tuple(ids)), Event.at <= now, Event.kind != "heartbeat",
                or_(Event.kind != "metadata_updated", estimate.is_not(None)),
                or_(Event.kind != "watchdog_action", data["action"].as_string() == SNOOZE_ACTION))
-        .order_by(Event.task_id, Event.id))
+        .order_by(Event.task_id, Event.at, Event.id))
     marks: dict[str, list[Any]] = defaultdict(list)
     for row in rows:
         mark = SimpleNamespace(**row._mapping)
@@ -111,4 +115,28 @@ async def read_receipts(db: AsyncSession, room: str, ids: Iterable[str], inputs:
         found[owner].append(Receipt(
             row.receipt_key or f"id:{row.id}", row.created_at, row.workflow, row.provider, row.key_label,
             row.tokens_in, row.tokens_out, row.latency_ms, row.success, meter))
+    return found
+
+
+async def read_turns(db: AsyncSession, room: str, ids: Iterable[str], now: datetime,
+                     since: datetime) -> dict[str, list[Any]]:
+    """Finished model turns of the PM and QA roles for the cards: `agent` and `job_id`. Each one owes a receipt."""
+    ids = tuple(ids)
+    asked = dict((await db.execute(select(Question.qid, Question.task_id).where(
+        Question.room == room, Question.task_id.in_(ids)))).tuples().all())
+    payload = Run.data["payload"]
+    task, place, qid = payload["task_id"].as_string(), payload["room"].as_string(), payload["qid"].as_integer()
+    own = place == room
+    if room == office_room():
+        own = or_(own, place.is_(None))
+    links = [and_(task.in_(ids), own)]
+    if asked:
+        links.append(and_(task.is_(None), qid.in_(tuple(asked))))
+    rows = await db.execute(
+        select(Run.agent, Turn.job_id, task.label("task"), qid.label("qid")).join(Turn, Turn.run_id == Run.id)
+        .where(Run.agent.in_(ROLES), Run.created_at.between(since, now), Turn.job_id.is_not(None),
+               Turn.state.in_(("done", "error")), or_(*links)))
+    found: dict[str, list[Any]] = defaultdict(list)
+    for row in rows:
+        found[row.task or asked[row.qid]].append(row)
     return found

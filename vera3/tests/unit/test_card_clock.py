@@ -67,3 +67,9 @@ def test_the_first_estimate_never_changes():
     assert first_plan([mark(9, "progress", estimate_hours=5, previous_hours=3)], 5) == Plan(3)
     assert first_plan([], 4) == Plan(4)
     assert first_plan([mark(0, "claimed")], None) is None
+
+
+def test_a_late_row_does_not_hide_the_ones_after_it():
+    events = [mark(0, "claimed"), mark(90, "progress"), mark(10, "released", status="open"), mark(30, "claimed"),
+              mark(60, "done")]
+    assert minutes(events, 60) == {"held": 40, "queue": 20}

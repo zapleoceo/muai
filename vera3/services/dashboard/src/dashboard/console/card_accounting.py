@@ -13,13 +13,17 @@ from vera_shared.room.personal import is_personal
 from dashboard.console import card_accounting_repo as repo
 from dashboard.console.card_clock import (
     FINAL,
+    Span,
     card_spans,
     clip,
     first_plan,
     partition,
     total,
+    union,
+    without,
 )
 from dashboard.console.card_tokens import (
+    PM,
     QA,
     RUN,
     STAGES,
@@ -32,6 +36,7 @@ from dashboard.console.office_telemetry_timing import STARTS, agent_label, at_is
 from dashboard.console.office_telemetry_work import BrokerMark, WorkRun, broker_runs
 
 EARLY = timedelta(days=1)  # a picture is read before its input reaches the Inbox
+PM_SOURCE = "office_pm:"  # the reference of a card whose brief was written by PM
 Row = dict[str, Any]
 
 
@@ -52,32 +57,45 @@ def _rework_since(events: Iterable[Any], receipts: Iterable[Receipt]) -> datetim
 
 
 def _work(runs: list[WorkRun], since: datetime | None, start: datetime, end: datetime) -> list[Row]:
-    """Overlapping runs of one agent are counted once. Two agents at the same time are two works."""
-    grouped: dict[tuple[str, str], list] = defaultdict(list)
-    for run in runs:
+    """Overlapping runs of one agent are counted once, in the stage of the earlier run. Two agents are two works."""
+    taken: dict[str, list[Span]] = defaultdict(list)
+    grouped: dict[tuple[str, str], timedelta] = defaultdict(timedelta)
+    for run in sorted(runs, key=lambda r: r.start):
         if run.work:
-            grouped[agent_label(run.agent), stage_of(RUN, run.start, since)] += clip(run.work, start, end)
-    return [{"agent": agent, "stage": stage, "seconds": round(total(spans).total_seconds())}
-            for (agent, stage), spans in sorted(grouped.items())]
+            agent = agent_label(run.agent)
+            own = without(union(clip(run.work, start, end)), taken[agent])
+            grouped[agent, stage_of(RUN, run.start, since)] += total(own)
+            taken[agent] = union([*taken[agent], *own])
+    return [{"agent": agent, "stage": stage, "seconds": round(spent.total_seconds())}
+            for (agent, stage), spent in sorted(grouped.items())]
 
 
-def _missing(events: list[Any], runs: list[WorkRun], receipts: list[Receipt]) -> list[Row]:
+def _unpaid(stage: str, role: str, worked: bool, receipts: list[Receipt], turns: list[Any]) -> int:
+    """Requests of a role without a linked receipt. `worked` is a trace of the role that names no request."""
+    kept = {r.key for r in receipts if stage_of(r.operation, r.at, None) == stage}
+    lost = sum(f"job:{turn.job_id}" not in kept for turn in turns if turn.agent == role)
+    return lost or int(worked and not kept)
+
+
+def _missing(card: Any, events: list[Any], runs: list[WorkRun], receipts: list[Receipt], turns: list[Any]) -> list[Row]:
     """What the records cannot tell. Each line makes the sums a lower bound, never a zero."""
     seen = {agent_label(run.agent) for run in runs}
     silent = {agent_label(e.agent) for e in events if e.kind in STARTS and e.agent} - seen
     found: list[Row] = [{"kind": "session", "agent": agent} for agent in sorted(silent)]
+    numbers = {e.run_id for e in events if e.run_state in ("started", "settled") and e.run_id is not None}
+    briefed = any(isinstance(ref, dict) and str(ref.get("ref")).startswith(PM_SOURCE) for ref in card.refs or ())
     counts = {
-        "bounds": sum(not run.work for run in runs),
-        "receipts": len(runs) - len({r.key for r in receipts if r.operation == RUN}),
+        "bounds": len(numbers) - sum(bool(run.work) for run in runs),
+        "receipts": len({f"run:{number}" for number in numbers} - {r.key for r in receipts}),
         "counters": sum(not r.counted for r in receipts),
-        "review": int(any(e.kind == "qa_running" for e in events)
-                      and not any(stage_of(r.operation, r.at, None) == QA for r in receipts)),
+        "pm": _unpaid(PM, "pm", briefed, receipts, turns),
+        "review": _unpaid(QA, "otk", any(e.kind == "qa_running" for e in events), receipts, turns),
     }
     return found + [{"kind": kind, "count": count} for kind, count in counts.items() if count > 0]
 
 
 def measure(card: Any, events: list[Any], received: datetime | None, receipts: list[Receipt],
-            now: datetime) -> Row:
+            turns: list[Any], now: datetime) -> Row:
     """`closed_at` is the last recorded closing. A card closed without a mark has an unknown term."""
     ended = next((e.at for e in reversed(events) if e.kind in FINAL), None) if card.status in FINAL else None
     end = ended if card.status in FINAL else now
@@ -94,7 +112,7 @@ def measure(card: Any, events: list[Any], received: datetime | None, receipts: l
             parts["unknown"] = parts.get("unknown", 0) - intake
             parts["intake"] = intake
     work = _work(runs, since, start, known_end or now)
-    missing = _missing(events, runs, receipts)
+    missing = _missing(card, events, runs, receipts, turns)
     kinds = {m["kind"] for m in missing}
     seconds = sum(row["seconds"] for row in work) if work else None
     partial = bool(kinds & {"session", "bounds"})
@@ -129,8 +147,9 @@ async def measure_cards(db: AsyncSession, room: str, cards: list[Any], now: date
             received[row.task_id] = min(received.get(row.task_id, row.received_at), row.received_at)
     since = min([*(card.created_at for card in cards), *received.values()]) - EARLY
     receipts = await repo.read_receipts(db, room, ids, inputs, now, since)
+    turns = await repo.read_turns(db, room, ids, now, since)
     return [measure(card, marks.get(card.task_id, []), received.get(card.task_id),
-                    receipts.get(card.task_id, []), now) for card in cards]
+                    receipts.get(card.task_id, []), turns.get(card.task_id, []), now) for card in cards]
 
 
 async def card_accounting(db: AsyncSession, room: str, task_id: str, now: datetime) -> Row | None:

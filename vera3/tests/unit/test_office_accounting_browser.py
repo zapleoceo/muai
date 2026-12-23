@@ -33,7 +33,7 @@ async def test_plan_and_fact(chromium, served, monkeypatch, width):
         await page.evaluate("location.hash='office-telemetry'")
         section = window(page, "office").locator(".od-accounting")
         await section.locator("summary").click()
-        await section.get_by_text("Закрыто карточек: 3", exact=False).wait_for()
+        await section.get_by_text("Закрыто карточек: 2", exact=False).wait_for()
         await section.locator(".field select").nth(1).select_option("rework")
         await section.get_by_text("Закрыто карточек: 1", exact=False).wait_for()
         assert "T-home" not in await section.inner_text()
