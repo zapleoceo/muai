@@ -34,6 +34,16 @@ ESCALATE_TO = "dot"
 DEFAULT_PROJECT = "Vera"
 #: Системы IT STEP по имени, кроме слов из `projects.rules.QUERY_TRIGGERS`.
 IT_STEP_WORDS = r"(?<!\w)(?:sinos|sintos|sintegrum|sinhrm|jira|синос|синтос|синтегрум|джир)"
+#: «…, где сейчас открыта Jira» — примета места, а не тема. Шаблон узкий: между словами
+#: допустимы только перечисленные связки, любое другое слово оставляет поручение рабочим.
+_FILLER = r"(?:(?:сейчас|уже|ещё|еще|там|у|меня|окно|окне|вкладка|страница|сайт|с)\s+)*"
+_OPENED = r"(?:открыт[аоы]?|запущен[аоы]?|висит)"
+_SYSTEM = IT_STEP_WORDS + r"\w*"
+OPEN_WINDOW_CLAUSE = re.compile(
+    r"[,\s]*(?<!\w)(?:где|пока|(?:на|в)\s+котор(?:ом|ой))\s+" + _FILLER
+    + rf"(?:{_OPENED}\s+{_FILLER}{_SYSTEM}|{_SYSTEM}\s+{_FILLER}{_OPENED})(?=\s*(?:[,.;!?]|$))")
+#: Слова о работе в трекере: с ними упоминание открытой Jira — уже поручение по ней.
+TRACKER_WORK = re.compile(r"(?<!\w)(?:задач|тикет|таск|спринт|эпик|коммент|статус|sin-?\s?\d)")
 
 
 #: Поручение про dot / ChatGPT — результат получает dot: подстрока в начале слова
@@ -84,8 +94,10 @@ def project_for(app: str | None, window_title: str | None) -> str:
 
 def about_it_step(instruction: str) -> bool:
     """Само поручение про IT STEP (а не открытое окно): в Офисе такое не заводим."""
-    return (project_from_query(instruction) == "itstep"
-            or re.search(IT_STEP_WORDS, instruction.lower()) is not None)
+    low = instruction.lower()
+    rest = OPEN_WINDOW_CLAUSE.sub(" ", low)
+    return (project_from_query(rest) == "itstep" or re.search(IT_STEP_WORDS, rest) is not None
+            or (rest != low and TRACKER_WORK.search(rest) is not None))
 
 
 def routes_to_dot(clean: str) -> bool:
