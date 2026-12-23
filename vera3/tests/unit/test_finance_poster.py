@@ -82,7 +82,7 @@ def server(monkeypatch):
         monkeypatch.setattr(deposit_repo, name, getattr(fake, name))
     fake.answers = {poster.CLIENT: {"response": [{"client_id": OWNER, "ewallet": "123400000"}]},
                     poster.CHECKS: {"response": [check("11", 15000000), check("12", 0)]}}
-    fake.calls = []
+    fake.calls, fake.dated = [], False
 
     def reply(request):
         method = request.url.path.rsplit("/", 1)[-1]
@@ -92,6 +92,9 @@ def server(monkeypatch):
         if method == poster.CASHFLOW and answer is None:
             answer = {"response": [r for r in fake.flows[params["category_id"]]
                                    if params["dateFrom"] <= r["date"][:10].replace("-", "") <= params["dateTo"]]}
+        if method == poster.CHECKS and fake.dated:  # как Poster: только чеки, закрытые в эти дни
+            answer = {"response": [r for r in answer["response"] if params["dateFrom"] <= datetime.fromtimestamp(
+                int(r["date_close"]) / 1000, st.TZ).strftime("%Y%m%d") <= params["dateTo"]]}
         return httpx.Response(answer) if isinstance(answer, int) else httpx.Response(200, json=answer)
 
     real = httpx.AsyncClient
@@ -367,11 +370,46 @@ async def test_empty_category_removes_nothing_while_another_answers(sqlite_db, c
     assert set(shown(cafe, deposit_repo.TOPUP)) == {"1"}
 
 
-async def test_check_with_unclear_payment_does_not_stop_the_rest(sqlite_db, server):
-    server.answers[poster.CHECKS]["response"].append(check("13", 15000001, payed_card="0"))
+def closed(day):
+    return str(int(datetime(day.year, day.month, day.day, 5, tzinfo=UTC).timestamp() * 1000))
+
+
+async def checks_status():
+    return (await poster_sync.overview("2026-12-31"))[2]["status"]
+
+
+async def test_skipped_check_is_counted_and_read_again_until_it_is_clear(sqlite_db, server, monkeypatch):
+    server.dated = True
+    monkeypatch.setattr(ledger, "today", lambda: date(2026, 1, 20))
+    old = date(2024, 11, 15)  # попадает в два соседних окна, после них есть ещё одно
+    server.answers[poster.CHECKS]["response"].append(check("13", 15000001, payed_card="0", date_close=closed(old)))
     assert await poster_sync.tick() == poster_sync.HOUR
     assert set(shown(server, deposit_repo.OP_TYPE)) == {"11"} and set(shown(server, deposit_repo.ORDER)) == {"12"}
-    assert "пропущено чеков с непонятной оплатой: 1" in str((await overview.read())["coverage"])
+    assert "пропущено чеков с непонятной оплатой: 1" in await checks_status()
+    stuck = server.state[poster_sync.CHECKS]["cursor_ms"]
+    assert stuck <= int(closed(old))
+    # Проходят месяцы: место пропуска не сдвигается, а новые чеки читаются.
+    monkeypatch.setattr(ledger, "today", lambda: date(2026, 6, 1))
+    server.answers[poster.CHECKS]["response"].append(check("14", 15000000, date_close=closed(date(2026, 5, 30))))
+    await poster_sync.tick()
+    assert server.state[poster_sync.CHECKS]["cursor_ms"] == stuck and "14" in shown(server, deposit_repo.OP_TYPE)
+    server.answers[poster.CHECKS]["response"][2] = check("13", 15000000, date_close=closed(old))
+    await poster_sync.tick()
+    assert "13" in shown(server, deposit_repo.OP_TYPE) and "пропущено" not in await checks_status()
+    server.calls.clear()
+    await poster_sync.tick()
+    assert [p["dateFrom"] for _, method, p in server.calls if method == poster.CHECKS] == ["20260501"]
+
+
+async def test_check_without_the_refund_mark_does_not_stop_the_window(sqlite_db, server, monkeypatch):
+    server.dated = True
+    monkeypatch.setattr(ledger, "today", lambda: date(2026, 1, 20))
+    unmarked = check("13", 0)
+    del unmarked["print_fiscal"]
+    server.answers[poster.CHECKS]["response"] += [unmarked, check("14", 0, print_fiscal=None)]
+    assert await poster_sync.tick() == poster_sync.HOUR
+    assert set(shown(server, deposit_repo.OP_TYPE)) == {"11"} and set(shown(server, deposit_repo.ORDER)) == {"12"}
+    assert "пропущено чеков с непонятной оплатой: 2" in await checks_status()
 
 
 async def test_refunded_check_is_no_longer_paid(sqlite_db, server):
