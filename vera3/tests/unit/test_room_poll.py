@@ -408,7 +408,9 @@ def test_lost_handle_comes_back_under_the_same_label_with_the_key(tmp_path, monk
     assert server.recovered == 1 and server.owners == {"DOT": instance}
     assert reg.bound_session(URL, "DOT") == "DOT"
     key_files = list(tmp_path.rglob("*.recovery.json"))
-    assert len(key_files) == 1 and oct(key_files[0].stat().st_mode & 0o777) == "0o600"
+    assert len(key_files) == 1
+    if os.name != "nt":  # Windows keeps no POSIX mode, the profile folder is private there.
+        assert key_files[0].stat().st_mode & 0o777 == 0o600
 
 
 def test_label_of_another_owner_is_not_replaced(registry) -> None:

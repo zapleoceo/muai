@@ -156,12 +156,11 @@ async def test_archive_keeps_the_name_the_handle_and_history_and_the_agent_retur
     assert await cleanup.archive_inactive() == {"expired": 1}  # The same epoch may be archived again.
 
 
-async def test_agents_list_hides_the_archive_and_the_overview_marks_it(sqlite_db, monkeypatch):
+async def test_agents_list_hides_the_archive_and_the_overview_marks_it(sqlite_db):
     await register_instance(principal="dot", session="DOT", label="DOT")
     await _silent(sqlite_db, session="Dev", label="Dev")
     await watchdog_loop.registration_cleanup_pass()
-    app = console_app(monkeypatch)
-    async with client(app) as http:
+    async with client(console_app()) as http:
         agents = (await http.get("/console/api/agents")).json()
         overview = (await http.get("/console/api/overview")).json()
     assert [s["session_name"] for g in agents["accounts"] for s in g["sessions"]] == ["DOT"]
