@@ -133,6 +133,7 @@ class Assessment:
     print: str
     pair: own_transfer.Pair | None = None  # перевод между своими счетами, половиной которого может быть операция
     contested: bool = False  # у одной из половин есть объяснение, платёж плана, чек или платёж назвал сам банк
+    unsure: bool = False  # вторую половину проверить не удалось: пару пока не предлагаем, но и не снимаем
 
     @property
     def transfer(self) -> own_transfer.Pair | None:
@@ -155,15 +156,19 @@ async def finance_policy() -> Policy:
     return policy
 
 
-async def _claimed(tx_id: int, ctx: Ctx) -> bool:
-    """Есть ли у второй половины пары что-то сильнее догадки. Не смогли узнать — считаем, что есть."""
+async def _claimed(tx_id: int, ctx: Ctx) -> tuple[bool, list[str]]:
+    """Есть ли у второй половины пары что-то сильнее догадки и какие источники не ответили."""
     found = await deps_ledger.transactions(ctx.refs, tx_id=tx_id, limit=1)
-    if isinstance(found, Unavailable) or not found:
-        return True
+    if isinstance(found, Unavailable):
+        return False, [found.dep]
+    if not found:
+        return True, []
     check: dict[str, Any] = {"missing": []}
     item = await _plan_candidate(found[0], check, ctx)
-    return bool(item or check["missing"] or await deps_plan.rule_explanation(found[0])
-                or await deps.linked_receipts(tx_id) or await bank_rule.find(found[0]))
+    rule, linked = await deps_plan.rule_explanation(found[0]), await deps.linked_receipts(tx_id)
+    missing = [*check["missing"], *(source.dep for source in (rule, linked) if isinstance(source, Unavailable))]
+    strong = item or isinstance(rule, dict) or isinstance(linked, list) and linked or await bank_rule.find(found[0])
+    return bool(strong), missing
 
 
 async def assess(tx: dict[str, Any], ctx: Ctx) -> Assessment:
@@ -191,11 +196,15 @@ async def assess(tx: dict[str, Any], ctx: Ctx) -> Assessment:
     if isinstance(pair, Unavailable):
         out["missing"].append(pair.dep)
         pair = None
-    contested = False
+    contested, unsure = bool(out["explained"] or item or linked or out["bank_rule"]), False
+    if pair and not contested:
+        claimed, missing = await _claimed(pair.other(tx["id"]), ctx)
+        out["missing"].extend(missing)
+        unsure = bool(missing) and not claimed
+        contested = claimed or unsure
     if pair:
-        contested = bool(out["explained"] or item or linked or out["bank_rule"]) or await _claimed(pair.other(tx["id"]), ctx)
         full = suggestions.fingerprint(full, pair.key, contested)
-    return Assessment(out, policy, item, linked, events, vera, full, pair, contested)
+    return Assessment(out, policy, item, linked, events, vera, full, pair, contested, unsure)
 
 
 def model_event(tx: dict[str, Any], found: Assessment, similar: dict[str, Any] | None, *,
@@ -234,7 +243,7 @@ async def propose(tx: dict[str, Any], found: Assessment) -> int:
     made = await _suggest(tx, found.item, near, found.out["explained"])
     if found.transfer:
         return made + await own_transfer.propose(found.transfer)
-    if found.pair:
+    if found.pair and not found.unsure:
         await own_transfer.retract(tx["id"], found.pair)
     return made
 
@@ -245,7 +254,8 @@ async def settle(tx: dict[str, Any], found: Assessment, mark: str, at: datetime)
     previous = await suggestions.seen(subject)
     await suggestions.remember(subject, print_, "done", at=at)
     await suggestions.remember_receipts(tx["id"], {e["event_id"] for e in found.linked}, print_)
-    await own_transfer.remember(tx["id"], found.pair, print_)
+    if not found.unsure:  # без отметки операция вернётся в очередь, когда источник ответит
+        await own_transfer.remember(tx["id"], found.pair, print_)
     if previous and previous["outcome"] == "done":
         await suggestions.remember(f"retry:{subject}", tx_print(tx), "done")
     await bank_rule.remember(tx, found.out["bank_rule"])
