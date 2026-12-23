@@ -301,8 +301,8 @@ async def test_failed_save_restores_line_and_keeps_picked_day(served, chromium):
 
 
 @pytest.mark.asyncio
-async def test_total_tab_explains_when_no_common_day(served, chromium):
-    """Нет дня, известного во всех валютах (и курсы есть): вкладка «Общий $» остаётся и объясняет причину, без нулей."""
+async def test_total_counts_an_account_without_data_as_zero(served, chromium):
+    """Счёт без единого остатка не прячет общий итог: он считается нулём и подписан."""
     from datetime import UTC, datetime
     from decimal import Decimal
 
@@ -318,13 +318,13 @@ async def test_total_tab_explains_when_no_common_day(served, chromium):
     try:
         view = browser.window(page, "finance").locator(".fin-page")
         await view.get_by_role("group", name="Валюта графика").get_by_role("button", name="Общий $").click()
-        note = view.get_by_role("status").filter(has_text="нет дня, на который известны остатки")
-        await note.wait_for()
-        assert "EUR: остатка нет" in await note.inner_text()
-        warning = view.get_by_role("status").filter(has_text="Нет остатка на сегодня")
-        assert "EUR «Евро-карта» — остатка нет" in await warning.inner_text()
-        assert "Старый остаток не считается сегодняшним" in await warning.inner_text()
-        assert await view.locator(".fin-lines-chart").count() == 0
+        total = view.get_by_role("figure", name="Остатки счетов в Общий $")
+        await total.locator(".fin-lines-plot").press("End")
+        assert (await total.locator(".fin-lines-total").inner_text()).replace("\xa0", " ").startswith("6 126")
+        note = view.get_by_role("status").filter(has_text="В сегодняшнем итоге")
+        assert "EUR «Евро-карта» — данных нет, считается 0" in await note.inner_text()
+        assert await browser.no_sideways_scroll(page)
+        await browser.shot(page, "fin-lines-carried")
         assert not errors
     finally:
         await page.context.close()

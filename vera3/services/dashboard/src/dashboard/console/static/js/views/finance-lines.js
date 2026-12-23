@@ -242,6 +242,13 @@ function runsOf(values) {
   return runs;
 }
 
+/** Accounts whose today's balance is unknown: the total uses the last confirmed one, and zero when there never was any. */
+function carried(missing = []) {
+  if (!missing.length) return [];
+  return [h("p", {class:"fin-note", role:"status"}, "В сегодняшнем итоге: "+missing.map(m => m.currency+" «"+m.account+"» — "+
+    (m.last_known ? "остаток от "+day(m.last_known) : "данных нет, считается 0")).join("; ")+".")];
+}
+
 /** Combined view: the same confirmed personal totals as the per-currency charts, in USD at today's rate. */
 function usdPanel(report, days) {
   const usd = report.balances.usd;
@@ -254,13 +261,9 @@ function usdPanel(report, days) {
     const first = Object.entries(usd.since || {}).map(([c, d]) => c+": "+(d ? day(d) : "остатка нет"));
     box.append(h("p", {class:"fin-note", role:"status"},
       "Общий итог пока не посчитать: нет дня, на который известны остатки сразу во всех валютах"+
-      (usd.gaps.length ? " с курсом." : ".")+(first.length ? " Первый известный день — "+first.join("; ")+"." : "")+
-      " Нули не подставляются."));
+      (usd.gaps.length ? " с курсом." : ".")+(first.length ? " Первый известный день — "+first.join("; ")+"." : "")));
   }
-  if (usd.missing?.length && usd.totals.at(-1) == null) box.append(h("div", {class:"fin-warning", role:"status"},
-    "Нет остатка на сегодня: "+usd.missing.map(m => m.currency+" «"+m.account+"» — "+
-      (m.last_known ? "последний подтверждённый остаток от "+day(m.last_known) : "остатка нет")).join("; ")+
-    ". Старый остаток не считается сегодняшним."));
+  box.append(...carried(usd.missing));
   box.append(h("p", {class:"fin-note"}, "Итог в USD по сегодняшнему курсу; для прошлых дат он приблизительный, истории курсов нет."),
     ...lines.map(t => h("small", {class:"fin-lines-rate"}, t)));
   if (usd.gaps.length) box.append(h("div", {class:"fin-warning", role:"alert"},
@@ -286,7 +289,8 @@ export function balanceLines(report, ctx = {}) {
   const toolbar = h("header", {class:"fin-balance-header"}, title, names.length > 1 ? switcher : null);
   const show = () => {
     for (const b of switcher.children) b.setAttribute("aria-pressed", String(b.textContent === chosen));
-    root.replaceChildren(toolbar, chosen === USD ? usdPanel(report, days) : chart(chosen, days, currencies[chosen], context));
+    root.replaceChildren(toolbar, ...(chosen === USD ? [usdPanel(report, days)] :
+      [chart(chosen, days, currencies[chosen], context), ...carried(usd?.missing?.filter(m => m.currency === chosen))]));
   };
   switcher.append(...names.map(code => h("button", {type:"button", onclick:() => { chosen = code; show(); }}, code)));
   show();

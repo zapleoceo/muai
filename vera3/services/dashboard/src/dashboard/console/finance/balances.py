@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from vera_shared.redact_view import redact_view
 
-from dashboard.console.finance import ledger
+from dashboard.console.finance import balances_carry, ledger
 from dashboard.console.studio_team import finance_read as fr
 from dashboard.console.studio_team import state as st
 
@@ -182,8 +182,9 @@ def timeline(rows: list[dict], settings: list[dict], month: str, *,
             item["color"] = colors.get(key)
             item["hidden"] = key in set(config.get("hidden", []))
             accounts.append(item)
+        summed = [balances_carry.forward(a) for a in accounts] if confirmed else accounts
         currencies[cur] = {"accounts": accounts, "rev": config.get("rev", 0),
-                           "totals": [_total(accounts, i) for i in range(len(days))]}
+                           "totals": [_total(summed, i) for i in range(len(days))]}
     return {"month": start.isoformat()[:7], "today": today.isoformat(),
             "days": [d.isoformat() for d in days], "currencies": currencies}
 
