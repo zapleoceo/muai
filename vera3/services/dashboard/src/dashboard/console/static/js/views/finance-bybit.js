@@ -6,6 +6,18 @@ const issues={
   refunds:"Возвраты не загружены",authorizations:"Нет данных об авторизациях",
   manual_snapshot:"Оставлен ваш остаток на эту дату"
 };
+const lists={transaction_log:"журнал счёта",deposit:"пополнения",withdrawal:"выводы",transfer:"переводы",
+  convert:"конвертации",exchange:"обмены"};
+const states={unconfirmed:"Полнота не подтверждена, часть операций может отсутствовать",
+  refused:"Bybit отказал в чтении",reading:"Ещё загружается",not_read:"Не загружалось"};
+export function historyNotes(endpoints){
+  if(!endpoints)return ["Полнота истории Bybit неизвестна."];
+  if(endpoints.every(e=>e.state==="not_read"))return [];
+  const names=state=>[...new Set(endpoints.filter(e=>e.state===state)
+    .map(e=>e.endpoint.startsWith("execution:")?"сделки":lists[e.endpoint]||e.endpoint))];
+  const notes=Object.keys(states).filter(s=>names(s).length).map(s=>states[s]+": "+names(s).join(", ")+".");
+  return notes.length?notes:["История Bybit за период загрузки прочитана полностью."];
+}
 export function bybitPanel({finance,month,status,refresh}){
   const button=(text,fn)=>h("button",{type:"button",class:"ghost",onclick:fn},text);
   const text=value=>h("p",{class:"fin-note"},value);
@@ -31,6 +43,7 @@ export function bybitPanel({finance,month,status,refresh}){
   }
   if(status.configured){
     results(status);
+    finance("/bybit/history").then(r=>r.endpoints,()=>null).then(e=>panel.append(...historyNotes(e).map(text)));
     panel.append(text("Обновить общий остаток на сегодня и получить завершённые операции карты за выбранный месяц. Записи попадут на проверку."),
       button("Сверить Bybit за "+month,()=>perform(async()=>{
         const report=await finance("/bybit/sync",{month});
