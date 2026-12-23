@@ -251,8 +251,13 @@ WHERE q.kind='inbox_clarification' AND f.body->>'project'='veranda' GROUP BY 1, 
 обратным знаком и разницей до 5 минут (`CLOSE`) считаются парой, если за 2 часа вокруг каждая подходит только другой
 (`explain_rules.transfer_pairs`). Оба счёта должны быть в подтверждённом контуре (`confirmed_refs`).
 Тогда модель не нужна и вопроса владельцу нет: итог `own_transfer`, на обе операции одно предложение `explanation` с
-`source=own_transfer`, `payload.tx_ids` и доказательствами `payload.evidence`: сумма, валюта, оба счёта, разница в секундах. Прежние открытые вопросы об этих двух операциях снимаются (`withdraw_questions`),
-общие для группы и готовые объяснения остаются. Совпадение не доказывает перевод, поэтому объяснением пара становится только после ответа владельца, а
+`source=own_transfer`, `payload.tx_ids` и доказательствами `payload.evidence`: сумма, валюта, оба счёта, разница в секундах. Прежние открытые вопросы об этих двух операциях закрывает код (`close_single`),
+готовые объяснения остаются. Из общего вопроса группы их убирает конец прохода очереди (`pair_questions`): операция из открытой или принятой
+пары (`in_pairs`) в вопросе не стоит и в него не добавляется. Состав меняет новая ревизия вопроса, прежняя строка закрыта кодом
+(`decided_by=financier:revision`, причина `transfer`) и остаётся в истории с ключом `moved:…`, отказом владельца она не считается.
+Вопрос, в котором никого не осталось, закрывается без новой ревизии. Так же исправляется вопрос, открытый раньше пары. Если владелец
+пару отклонил или она перестала быть верной, операция после повторного разбора возвращается в вопрос, а когда возвращать больше нечего,
+ключ строки становится `past:…`. Объяснённая, принятая и та, о которой владелец отказался отвечать, не возвращаются. Совпадение не доказывает перевод, поэтому объяснением пара становится только после ответа владельца, а
 правило или ответ владельца, готовое объяснение, платёж плана, подтверждённый чек и платёж, который назвал сам банк (`bank_rule`), сильнее неё. Достаточно одного из них у любой
 половины: пара не предлагается, обе операции идут обычным путём. Если это появилось позже, открытое предложение снимается
 (`retract`), а вторая половина разбирается снова. Перед каждой пачкой очереди до 20 открытых предложений (`RECHECK`), по кругу, сверяются с нынешними данными
@@ -607,7 +612,7 @@ WHERE q.kind='inbox_clarification' AND f.body->>'project'='veranda' GROUP BY 1, 
 Тесты: `tests/unit/test_financier_matching.py`, `test_financier_deps.py`, `test_financier_suggestions.py`,
 `test_financier_tools.py`, `test_financier_passes.py`, `test_financier_card.py`,
 `test_financier_broker_payload.py`, `test_financier_backlog.py`, `test_financier_bank_texts.py`, `test_financier_bank_rule.py`,
-`test_financier_owner_rules.py`, `test_financier_text_questions.py`, `test_financier_rules_questions.py`; PostgreSQL — `tests/integration/test_financier_runs_migration_pg.py`,
+`test_financier_owner_rules.py`, `test_financier_text_questions.py`, `test_financier_rules_questions.py`, `test_financier_pair_questions.py`; PostgreSQL — `tests/integration/test_financier_runs_migration_pg.py`,
 `test_financier_backlog_pg.py`, `test_financier_bank_rule_pg.py`, `test_financier_owner_rules_pg.py`, `test_financier_text_questions_pg.py`.
 
 Миграция 128 (`128_fin_explain_rule_source.sql`, после 106) только добавляет колонки и индексы в `fin_explain_rules`,

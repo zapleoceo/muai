@@ -52,6 +52,12 @@ async def refused_in(ids: list[int]) -> set[int]:
             for ident in named_in(row)}
 
 
+async def in_pairs(ids: list[int], *statuses: str) -> set[int]:
+    """Какие из операций названы в открытом или принятом предложении перевода: о них отдельно не спрашивают."""
+    return {ident for row in await naming(ids) if row["key"].startswith("transfer:")
+            and row["status"] in (statuses or ("open", "accepted")) for ident in named_in(row)}
+
+
 async def waiting_for_owner() -> set[int]:
     """Операции, о которых уже есть открытое предложение или вопрос."""
     if not await has_table("financier_suggestions"):

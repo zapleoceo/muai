@@ -11,8 +11,9 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from vera_shared.finance import explain_rules
+from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.financier import deps_ledger, suggestions
+from dashboard.console.financier import deps_ledger, pair_questions, suggestions
 from dashboard.console.financier.deps import Unavailable
 from dashboard.console.financier.deps_plan import as_tx
 from dashboard.console.studio_team import state as st
@@ -117,12 +118,12 @@ async def unreviewed(refs: set[str]) -> list[int] | Unavailable:
 
 
 async def propose(pair: Pair) -> int:
-    """Одно предложение на обе операции. Вопросы о каждой из них снимаются, готовые объяснения остаются."""
+    """Одно предложение на обе операции. Вопросы о каждой из них закрываются, готовые объяснения остаются."""
     made = await suggestions.suggest("explanation", pair.key, {
         "explanation": TEXT, "source": "own_transfer", "tx_ids": pair.ids, "evidence": pair.evidence()},
         tx_id=pair.ids[0], confidence=CONFIDENCE)
     if made is True:
-        await suggestions.withdraw_questions(pair.ids)
+        await pair_questions.close_single(pair.ids, utc_naive_now())
     return int(made is True)
 
 

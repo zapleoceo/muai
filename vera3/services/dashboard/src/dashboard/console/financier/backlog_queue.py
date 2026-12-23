@@ -27,7 +27,7 @@ from dashboard.console.financier.deps import (
     personal_event_sql,
     rows,
 )
-from dashboard.console.financier.journal import refused_in, waiting_for_owner
+from dashboard.console.financier.journal import in_pairs, refused_in, waiting_for_owner
 from dashboard.console.financier.matching import account_group
 from dashboard.console.financier.suggestions import (
     MAX_ATTEMPTS,
@@ -273,20 +273,22 @@ async def remainder(refs: set[str], tx: dict[str, Any]) -> tuple[dict[str, Any] 
     """Операции группы, о которых ещё можно спрашивать, и был ли по другим её операциям отказ отвечать."""
     group = account_group(tx)
     found = (await _groups(refs)).get(group, []) if group else []
-    refused = await refused_in([r["id"] for r in found])
-    return summary([r for r in await bank_rule.askable(found) if r["id"] not in refused]), bool(refused)
+    ids = [r["id"] for r in found]
+    refused, paired = await refused_in(ids), await in_pairs(ids)
+    return summary([r for r in await bank_rule.askable(found) if r["id"] not in refused | paired]), bool(refused)
 
 
 async def similar(refs: set[str], tx: dict[str, Any], offered: set[int] | None = None) -> dict[str, Any] | None:
-    """Операции той же группы: ответ на одну относится ко всем. Уже вошедшие в предложения `bank_rule` и те,
-    о которых владелец отвечать отказался, не считаются."""
+    """Операции той же группы: ответ на одну относится ко всем. Уже вошедшие в предложения `bank_rule`, в пары
+    переводов и те, о которых владелец отвечать отказался, не считаются."""
     if offered is None:
         return (await remainder(refs, tx))[0]
     group = account_group(tx)
     if not group:
         return None
     found = (await _groups(refs)).get(group, [])
-    gone = offered | await refused_in([r["id"] for r in found])
+    ids = [r["id"] for r in found]
+    gone = offered | await refused_in(ids) | await in_pairs(ids)
     return summary([r for r in found if r["id"] not in gone])
 
 

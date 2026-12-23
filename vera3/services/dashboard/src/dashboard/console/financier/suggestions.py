@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -137,16 +136,6 @@ class GroupAnswer:
 
 def answer_key(group: str, explanation: str) -> str:
     return f"{group}:{fingerprint(explanation)}"
-
-
-async def withdraw_questions(tx_ids: Iterable[int]) -> None:
-    """Снять открытые вопросы о самих операциях. Общие вопросы для группы похожих остаются."""
-    t = suggestions_table.c
-    async with st._use() as s:
-        opened = (await s.execute(select(t.id, t.payload).where(
-            t.status == "open", t.kind == "question", t.tx_id.in_(tuple(tx_ids))))).all()
-        if stale := [r.id for r in opened if "similar" not in r.payload]:
-            await s.execute(delete(suggestions_table).where(t.id.in_(stale), t.status == "open"))
 
 
 async def withdraw(kind: str, key: str) -> bool:

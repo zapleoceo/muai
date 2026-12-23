@@ -20,6 +20,7 @@ from dashboard.console.financier import (
     flag,
     own_transfer,
     owner_rules,
+    pair_questions,
     resume,
     suggestions,
     text_questions,
@@ -150,6 +151,7 @@ async def backlog_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]
     await bank_offers.refresh(ctx.refs)
     handled = {*waiting, *queue}
     scan = scan.without(handled)
+    await pair_questions.refresh(ctx.refs, version, utc_naive_now(), scan.waiting)
     asked = await text_questions.refresh(ctx.refs, version, utc_naive_now(), before.get("texts") or {},
                                          touched=handled, paired=scan.waiting)
     events = await _retry_events(ctx, ask, gate)
