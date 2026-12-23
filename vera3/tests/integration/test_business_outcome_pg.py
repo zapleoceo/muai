@@ -16,7 +16,6 @@ from test_inbox_one_triage_pg import _event, one_triage  # noqa: F401 — фик
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import ProjectMembershipRow
 from vera_shared.db.models_money import EventMoneyRow
-from vera_shared.inbox import business
 from vera_shared.inbox.clarification import KIND as QUESTION
 from vera_shared.timeutil import utc_naive_now
 
@@ -36,6 +35,7 @@ INSERT INTO fin_accounts VALUES (1, 'Mine', 'mono:mine');
 META = {"chat_id": -1000000000903, "chat_type": "channel", "chat_kind": "group", "media_kind": "photo", "msg_id": 7,
         "media_recognition": "ok_broker", "sender_id": 7000000001, "author_role": "counterparty", "direction": "received"}
 SHOP = "[photo]\n--- recognized photo ---\nЧек магазина, итого 50"
+STRANGER = 7000000002  # not listed for the project, so the careful path decides
 BILL = "[photo]\n--- recognized photo ---\nГостевой счёт. Стол 5, итого 50"
 ASK = AsyncMock(return_value=('{"decision":"clarify","reason":"Какую сумму учесть?"}', {}))
 
@@ -97,7 +97,7 @@ async def test_no_operation_then_a_late_posting(ledger):
 
 async def test_candidate_posting_keeps_the_question(ledger):
     await bind()
-    ident = await handed()
+    ident = await handed(sender_id=STRANGER)
     await posting(ledger)
     assert await event_review.review_events(CTX, ASK, 1) == (1, 0)
     assert (await st.find(QUESTION, str(ident)))["status"] == "open"
@@ -115,7 +115,7 @@ async def test_history_of_the_exchange_has_to_be_read(ledger, monkeypatch, behin
     for day in (now - timedelta(days=3), now):
         await st.put("finance_bybit", f"key/{day.astimezone(st.TZ):%Y-%m}", {"items": {}, "at": st.clock()})
     await bind()
-    ident = await handed(BILL + ", проверьте заказ")
+    ident = await handed(BILL + ", проверьте заказ", sender_id=STRANGER)
     if not extracted:
         await ledger.execute("DELETE FROM event_money WHERE event_id = $1", ident)
     assert await event_review.review_events(CTX, ASK, 1) == (1, 0)
@@ -134,7 +134,7 @@ async def test_owner_reply_keeps_the_question(ledger, message):
 
 async def test_hidden_task_gets_a_card_and_a_late_statement_reviews_it(ledger):
     await bind()
-    ident = await handed(signals=("task",))
+    ident = await handed(signals=("task",), sender_id=STRANGER)
     assert await event_review.review_events(CTX, ASK, 1) == (1, 0)
     assert not await st.find(QUESTION, str(ident))
     assert await ledger.fetchval("SELECT project FROM room_tasks WHERE task_id = $1", f"vera-inbox-{ident}") == "Veranda"
@@ -145,12 +145,34 @@ async def test_hidden_task_gets_a_card_and_a_late_statement_reviews_it(ledger):
     assert await event_review.review_events(CTX, ASK, 1) == (0, 0)
 
 
-@pytest.mark.parametrize("content,closed_by", [(SHOP, event_queue.NO_OPERATION), (BILL, business.RULE)])
-async def test_sweep_closes_an_old_question(ledger, content, closed_by):
-    ident = await handed(content)
+@pytest.mark.parametrize("sender", [META["sender_id"], STRANGER])
+async def test_sweep_closes_an_old_question(ledger, sender):
+    ident = await handed(sender_id=sender)
     assert await event_review.review_events(CTX, ASK, 1) == (1, 0)
     assert (await st.find(QUESTION, str(ident)))["status"] == "open"
     await bind()
     await finance_reports.close_reports()
     question = await st.find(QUESTION, str(ident))
-    assert (question["status"], question["closed_by"]) == ("resolved", closed_by) and "answer" not in question
+    assert (question["status"], question["closed_by"]) == ("resolved", event_queue.NO_OPERATION) and "answer" not in question
+
+
+async def test_a_staff_message_is_settled_by_code_until_a_posting_matches(ledger):
+    await bind()
+    ident = await handed(signals=("task",))
+    silent = AsyncMock()
+    assert await event_review.review_events(CTX, silent, 1) == (1, 0)
+    silent.assert_not_awaited()
+    assert not await ledger.fetchval("SELECT count(*) FROM room_tasks WHERE task_id = $1", f"vera-inbox-{ident}")
+    await posting(ledger)
+    assert await event_review.review_events(CTX, ASK, 1) == (1, 0)
+    assert (await st.find(QUESTION, str(ident)))["status"] == "open"
+
+
+async def test_sweep_turns_a_staff_request_into_one_card(ledger):
+    ident = await handed("[photo] нужно решение" + SHOP.removeprefix("[photo]"))
+    assert await event_review.review_events(CTX, ASK, 1) == (1, 0)
+    await bind()
+    await finance_reports.close_reports()
+    assert (await st.find(QUESTION, str(ident)))["closed_by"] == event_queue.NO_OPERATION
+    assert (await st.find(event_queue.KIND, str(ident)))["card"] == f"vera-inbox-{ident}"
+    assert await ledger.fetchval("SELECT count(*) FROM room_tasks WHERE task_id = $1", f"vera-inbox-{ident}") == 1

@@ -56,12 +56,6 @@ def photo(seen=BILL, found=VAGUE, caption="", **meta):
     return (f"[photo] {caption}\n--- recognized photo ---\n{seen}", found, {**SENDER, **meta})
 
 
-ORDINARY_PHOTOS = {
-    "guest_bill": photo(),
-    "shift": photo("Отчёт о смене. Текст: гостей 10, выручка 100", caption="Смена закрыта"),
-    "no_signals": photo(found=triage(action=True)),
-}
-LABEL = "Наклейка доставки. Получатель: Кафе Пример, отправитель: Склад. Телефон 0900000000. Сумма 70.000 VND"
 STAFF = {key: value for key, value in SENDER.items() if not key.startswith("media_")}
 
 
@@ -69,58 +63,13 @@ def note(body, found=VAGUE, **meta):
     return body, found, {**STAFF, **meta}
 
 
-TILL = {
-    "till_note": note("30.000 бенз из кассы"),
-    "till_note_quiet": note("30.000 бенз из кассы", QUIET),
-    "till_label": photo(LABEL, caption="Кас"),
-    "till_label_full_word": photo(LABEL, caption="Касса"),
+# The careful path: nobody knows this sender.
+STRANGER = {
+    "photo": photo(sender_id=700002),
+    "till_note": note("30.000 бенз из кассы", sender_id=700002),
 }
-KEPT_TILL = {
-    "request": note("30.000 бенз из кассы, нужно решение"),
-    "question": note("30.000 бенз из кассы?"),
-    "problem": note("30.000 из кассы, недостача"),
-    "task": note("30.000 бенз из кассы", triage("task", action=True)),
-    "owner": note("30.000 бенз из кассы для Димы"),
-    "owner_quiet": note("30.000 бенз из кассы для Димы", QUIET),
-    "salary": note("30.000 зарплата из кассы"),
-    "taken": note("30.000 взял себе из кассы"),
-    "own_money": note("30.000 бенз за свой счёт, не из кассы"),
-    "no_purpose": note("из кассы 30000"),
-    "unknown_person": note("30.000 бенз из кассы", sender_id=700002),
-    "private_chat": note("30.000 бенз из кассы", chat_kind="private"),
-    "label_no_caption": photo(LABEL),
-    "label_other_caption": photo(LABEL, caption="Кас, нужно решение"),
-    "label_owner": photo(LABEL + ", для: Дима", caption="Кас"),
-    "label_bank": photo(LABEL + ", bank transfer", caption="Кас"),
-    "label_unclear": photo(LABEL + ", часть неразборчива", caption="Кас"),
-    "label_unknown_person": photo(LABEL, caption="Кас", sender_id=700002),
-    "caption_only": photo("Флакон духов, 70.000 VND", caption="Кас"),
-}
-KEPT_PHOTOS = {
-    "p2p": photo("Скриншот перевода. Текст: Transfer 100, получатель Имя", triage("task", action=True)),
-    "p2p_without_a_signal": photo("Скриншот приложения. Текст: P2P 100 USDT"),
-    "compensation": photo("Отчёт о смене. Текст: компенсация 100"),
-    "bill_paid_by_transfer": photo("Стол 5, итого 100, bank transfer"),
-    "caption_payment": photo(caption="Оплатил сам"),
-    "task": photo(found=triage("task", action=True)),
-    "shop_receipt": photo("Кассовый чек магазина, итого 100"),
-    "tag": photo(caption="@owner_name"),
-    "request": photo(caption="нужно решение"),
-    "problem": photo("Отчёт о смене. Недостача 40"),
-    "signal_text": photo(found={"needs_action": True, "signals": [{"type": "news", "summary": "Возврат 100"}]}),
-    "unreadable": photo("Стол 5, сумма неразборчива"),
-    "not_recognized": ("[photo]", VAGUE, SENDER),
-    "no_recognition_mark": photo(media_recognition=None),
-    "no_sender": photo(sender_id=None),
-    "unknown_person": photo(sender_id=700002),
-    "bot": photo(sender_username="example_bot"),
-    "private_chat": photo(chat_kind="private"),
-    "no_verdict": photo(found={"signals": []}),
-    "document": photo(media_kind="document"),
-}
-QUIETED = {"text": ORDINARY, **ORDINARY_PHOTOS, **TILL}
-KEPT = {**PROBLEMS, **PAYMENTS, **{f"photo_{name}": case for name, case in KEPT_PHOTOS.items()},
-        **{f"till_{name}": case for name, case in KEPT_TILL.items()}}
+QUIETED = {"text": ORDINARY, "unknown_sender": note(REPORT, QUIET, sender_id=700002)}
+KEPT = {**PROBLEMS, **PAYMENTS, **STRANGER}
 
 
 @pytest.fixture
@@ -232,6 +181,14 @@ async def test_problem_or_payment_reaches_the_financier(sqlite_db, name):
     assert await event_review.review_events(CTX, ask, 1) == (1, 0)
 
 
+@pytest.mark.parametrize("case", [note(REPORT, QUIET), photo()])
+async def test_staff_reports_are_left_to_the_code_of_the_financier(sqlite_db, one, case):
+    """Settled there, so a later statement can still reopen the message."""
+    await bind(sqlite_db)
+    receipt = await decide_fast(sqlite_db, case)
+    assert receipt["dispatcher_reaction"] == "to_finance" and "project_rule" not in receipt
+
+
 async def test_a_problem_sent_to_people_is_not_touched(sqlite_db, one):
     await bind(sqlite_db)
     await configure()
@@ -296,6 +253,8 @@ async def test_bank_operations_keep_their_rule():
     ({"owner_answer": "Веранда"}, True),  # the answer only names the project
     ({"owner_answer": "100"}, False),
     ({"meta": {"author_role": "self"}}, False),
+    ({"nature": "my_intent"}, False),
+    ({"nature": "my_intent", "meta": {"sender_id": 700002}}, True),  # the sender is known and is not the owner
     ({"meta": {"direction": "sent"}}, False),
 ])
 async def test_what_counts_as_a_report(change, expected):

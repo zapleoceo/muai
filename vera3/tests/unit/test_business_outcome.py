@@ -17,9 +17,9 @@ from test_business_reports import (
     VAGUE,
     bind,
     hand_over,
-    photo,
     triage,
 )
+from test_business_reports import photo as staff_photo
 from test_financier_events import CTX
 from test_inbox_recovery import configure
 from vera_shared.db.models import EventRow
@@ -28,7 +28,14 @@ from vera_shared.inbox.clarification import KIND as QUESTION
 
 pytestmark = pytest.mark.asyncio
 ASKED = "Какую сумму учесть?"
+STRANGER = {**SENDER, "sender_id": 700002}  # not listed for the project, so the careful path decides
 CLARIFY = (f'{{"decision":"clarify","reason":"{ASKED}"}}', {})
+
+
+def photo(*args, **meta):
+    return staff_photo(*args, **{"sender_id": 700002, **meta})
+
+
 PLAIN = photo("Чек магазина, итого 50")  # not a report by its wording, and nothing to ask about
 # The project's own bill. A request word on it keeps it out of the first layer.
 BUSINESS = photo("Гостевой счёт, стол 5, итого 50, проверьте заказ")
@@ -62,8 +69,8 @@ ASK = {
     "empty_photo": photo(""),
     "failed_photo": photo("Чек, итого 50", media_recognition="failed"),
     "unknown_photo": photo("Чек, итого 50", media_recognition=None),
-    "unread_photo": ("[photo]", VAGUE, SENDER),
-    "unread_file": ("[document] счёт", VAGUE, {**SENDER, "media_kind": "document"}),
+    "unread_photo": ("[photo]", VAGUE, STRANGER),
+    "unread_file": ("[document] счёт", VAGUE, {**STRANGER, "media_kind": "document"}),
     "mail": ("Касса 50?", QUIET, {}),
 }
 WORK = {
@@ -229,7 +236,7 @@ async def test_a_sum_nobody_extracted_keeps_the_question(sqlite_db, case):
         "чек итого 50", "20k наличными", "купили лёд 300 tr", "потратил на продукты двести", "расход пять тысяч",
         "Гостей 10. Долг 500", "bought ice 300", "cash 20k", "mua đá 300", "tiền mặt 50", "chi phí hai trăm")),
     PLAIN, photo("Receipt, coffee"), photo("Гостевой счёт, стол 5, проверьте заказ", caption="расход 50"),
-    ("[document] a.pdf\n--- document ---\nНакладная, лёд", VAGUE, {**SENDER, "media_kind": "document"}),
+    ("[document] a.pdf\n--- document ---\nНакладная, лёд", VAGUE, {**STRANGER, "media_kind": "document"}),
     photo("Гостевой счёт, стол 5, неразборчиво"), photo("", media_recognition="failed"),
 ])
 async def test_a_sum_without_a_currency_keeps_the_question(sqlite_db, case):

@@ -18,7 +18,7 @@ from vera_shared.db.models_money import EventMoneyRow as Money
 from vera_shared.inbox import business
 from vera_shared.inbox.clarification import KIND as QUESTION
 from vera_shared.inbox.clarification import request_clarification
-from vera_shared.inbox.policy import Policy, verified_projects
+from vera_shared.inbox.policy import Policy, ProjectChoice, verified_projects
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.finance import scope
@@ -79,10 +79,11 @@ async def reopen_matched(refs: set[str]) -> int:
     return count
 
 
-async def _operation_possible(row: Row) -> bool:
+async def _operation_possible(row: Row, *, statements: bool = True) -> bool:
     """A posting of the owner's accounts with the same sum and currency near the message. Unknown counts as yes.
 
     Without a sum nothing can match, so even a complete statement would prove nothing and is not asked for.
+    `statements=False` looks only for the posting itself: a later statement reopens the message.
     """
     try:
         refs = await scope.confirmed_refs()
@@ -91,7 +92,8 @@ async def _operation_possible(row: Row) -> bool:
         if not row["money"]:
             return False
         days = [naive(m["occurred_at"]) for m in row["money"]]
-        if missing := await statement_coverage.gaps(refs, min(days) - MATCH, max(days) + MATCH, utc_naive_now()):
+        if statements and (missing := await statement_coverage.gaps(
+                refs, min(days) - MATCH, max(days) + MATCH, utc_naive_now())):
             log.info("financier: statements not read in full: %s", ", ".join(missing))
             return True
         found = await _matching(refs, [{**m, "event_id": row["event_id"]} for m in row["money"]])
@@ -121,11 +123,12 @@ async def _owner_in_thread(db: AsyncSession, event: Event) -> bool:
                for m in own)
 
 
-async def dropped(db: AsyncSession, row: Row, policy: Policy) -> Row | None:
-    """The message when its finance question is not needed. Any doubt returns None, and the question is asked."""
-    if row["project"] not in business.BUSINESS_PROJECTS or row["tx_id"] is not None or not policy.allowed:
-        return None
-    event = await db.get(Event, row["event_id"])
+async def _read(db: AsyncSession, row: Row) -> tuple[Row, ProjectChoice] | None:
+    """A message of a business project with nothing for the owner by its links and thread.
+
+    `staff` marks one from the staff report chat. Where it came from and who wrote it decide there, not the receipt.
+    """
+    event = await db.get(Event, row["event_id"]) if row["tx_id"] is None else None
     if event is None:
         return None
     asked = await db.get(Doc, (QUESTION, str(event.id)))
@@ -133,10 +136,31 @@ async def dropped(db: AsyncSession, row: Row, policy: Policy) -> Row | None:
                "nature": event.nature, "triage": event.triage_metadata or {}, "status": event.triage_status,
                "content": event.content_text, "owner_answer": asked.body.get("answer") if asked else None}
     choice = (await verified_projects([message], db)).get(event.id)
-    if (choice is None or choice.project != row["project"] or business.concerns_owner(message, choice)
-            or not row["money"] and business.names_sum(message)
-            or await business.operations(db, [event.id]) or await _owner_in_thread(db, event)
-            or await _operation_possible(row)):
+    if (choice is None or choice.project not in business.BUSINESS_PROJECTS
+            or await business.operations(db, [event.id]) or await _owner_in_thread(db, event)):
+        return None
+    message["staff"] = bool(await business.staff_messages(db, [message], {event.id: choice}))
+    if message["staff"] and (row.get("operation") or business.for_owner(message)):
+        return None
+    return message, choice
+
+
+async def staff_report(row: Row) -> bool:
+    """Settled by code: the model is not asked about a message of the staff report chat without an operation."""
+    async with get_session() as db:
+        found = await _read(db, row)
+    return bool(found and found[0]["staff"])
+
+
+async def dropped(db: AsyncSession, row: Row, policy: Policy) -> Row | None:
+    """The message when its finance question is not needed. Any doubt returns None, and the question is asked."""
+    found = await _read(db, row)
+    if found is None:
+        return None
+    message, choice = found
+    if not message["staff"] and (
+            choice.project != row["project"] or not policy.allowed or business.concerns_owner(message, choice)
+            or not row["money"] and business.names_sum(message) or await _operation_possible(row)):
         return None
     return message
 
@@ -170,13 +194,17 @@ async def hand_to_project(message: Row) -> str | None:
         return None
 
 
+async def _card(message: Row) -> str | None:
+    """A card for a recent message only, so old messages never become a pile of cards."""
+    return await hand_to_project(message) if utc_naive_now() - naive(message["at"]) <= CARD_AGE else None
+
+
 async def settle(db: AsyncSession, row: Row, policy: Policy, reason: str) -> Row:
     """Fields of the saved review for a "clarify" verdict. Caller holds the Studio transaction."""
     message = await dropped(db, row, policy)
     card = row.get("card")
     if message and not card and business.needs_work(message):
-        recent = utc_naive_now() - naive(message["at"]) <= CARD_AGE
-        card = await hand_to_project(message) if recent else None
+        card = await _card(message)
         if not card:
             message = None
     if message is None:
@@ -186,10 +214,18 @@ async def settle(db: AsyncSession, row: Row, policy: Policy, reason: str) -> Row
 
 
 async def close_question(db: AsyncSession, row: Row, policy: Policy, question: Doc, review: Row) -> Row | None:
-    """The same rule for a question asked before. A task or a problem keeps it open: old cards are not mass-made."""
+    """The same rule for a question asked before. A task or a problem keeps it open: old cards are not mass-made.
+
+    Only a recent request of the staff report chat becomes a card here, and a known posting keeps the question.
+    """
     message = await dropped(db, row, policy)
-    if message is None or business.needs_work(message):
+    if message is None or message["staff"] and row["money"] and await _operation_possible(row, statements=False):
         return None
+    card = row.get("card")
+    if business.needs_work(message) and not card:
+        card = await _card(message) if message["staff"] else None
+        if not card:
+            return None
     question.body = {**question.body, "status": "resolved", "closed_by": NO_OPERATION}
     return {**review, "decision": NO_OPERATION, "reason": REASON, "unasked": review["reason"], "waiting": False,
-            "at": utc_naive_now().isoformat()}
+            "at": utc_naive_now().isoformat(), **({"card": card} if card else {})}

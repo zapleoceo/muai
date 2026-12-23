@@ -16,6 +16,7 @@ from vera_shared.db.models_inbox import InboxItemRow
 from vera_shared.inbox.policy import URL, ProjectChoice, named_project
 from vera_shared.inbox.spoken_sums import is_receipt, spoken_sum
 from vera_shared.ingest.envelope import message_body
+from vera_shared.media_policy import classify_chat_kind
 from vera_shared.money.amounts import MONEY
 from vera_shared.projects.rules import is_owner
 from vera_shared.projects.source_identity import is_sepay_sender
@@ -31,7 +32,8 @@ _TAG = re.compile(r"(?<![\w.])@\w{3,}|tg://user", re.I)
 _REQUEST = re.compile(
     r"[?？]|\b(?:прошу|просьба|нужн|надо\b|необходим|срочно|долж[ен]|требу|пожалуйста|сдела(?:й|ть)|провер(?:ь|ить)|"
     r"отправ(?:ь|ить)|пришл|подготовь|соглас|реши(?:ть|те)?\b|напомни|исправ|подтверд|"
-    r"urgent|please|need|action required|deadline|can you|could you|approve)", re.I)
+    r"(?:оплати|заплати|верни|выплати|погаси|купи|закажи)(?:ть|те)?\b|вернуть\b|переведи(?:те)?\b|перевести\b|"
+    r"vui lòng|urgent|please|need|action required|deadline|can you|could you|approve)", re.I)
 _PROBLEM = re.compile(
     r"\b(?:проблем|слома|поломк|не работа|авари|жалоб|ошибк|украл|краж|недостач|не хвата|протеч|пожар|травм|"
     r"broken|problem|issue|complain|missing|shortage|stolen|leak|error|not working)", re.I)
@@ -55,29 +57,27 @@ _SUM_WORDS = re.compile(
 _OWN_MONEY = re.compile(
     r"\b(?:за сво[йи]\b|из своих\b|на свои(?=\s*(?:день|сред|[.,!]|$))|сво(?:ими|их|и) ден|out of (?:my )?pocket|my own (?:money|cash)|"
     r"tiền túi|tiền của (?:tôi|em|mình|anh|chị))", re.I)
-_OWNER_NAME = re.compile(r"\b(?:дим(?:а|ы|е|у|ой|ою)|дмитри\w*|dima|dmitr\w*)\b", re.I)
+_OWNER_NAME = re.compile(
+    r"\b(?:дим(?:а|ы|е|у|ой|ою)|дмитри\w*|dima|dmitr\w*|владел(?:ец|ьц)\w*|собственник\w*|хозя[ие]\w*|босс\w*|"
+    r"owner|boss|sếp)\b", re.I)
+# Written to the owner about his own money.
+_OWNER_MONEY = re.compile(
+    r"\b(?:ваш\w*\s+(?:личн\w*\s+)?(?:сч[её]т|карт|ден|средств)|вам\s+(?:верн|перев|должн|отда|скин)|"
+    r"(?:верн|перев|скин|отда)\w*\s+вам\b|вы\s+(?:\w*оплат|\w*плат|перев)|your (?:own )?(?:money|account|card|pocket))", re.I)
 _DOUBT_SIGNALS = frozenset({"question", "anomaly", "security_alert"})
 _PAID = re.compile(r"\b(?:(?<!не )(?:оплатил|оплачен|уплачен)|плат[её]ж|(?<!not )paid\b|payment|received)", re.I)
 _BANK = re.compile(
     r"\b(?:банк|bank|p2p|реквизит|номер сч[её]та|account|iban|swift|"
     r"крипто|crypto|usdt|bybit|binance|wallet|кошел|ngân hàng|giao dịch|tài khoản)", re.I)
 _PARTY = re.compile(r"\b(?:получател|отправител|beneficiary|recipient|sender)", re.I)  # also printed on a parcel
-# A photo needs a positive sign: a shift report or a guest bill with its table. A plain shop receipt has none.
+# The project's own papers: their totals are not a doubt.
 _SHIFT = re.compile(
     r"\b(?:отч[её]т\w* (?:о|по|за) (?:\w+ )?смен|закрыти\w* смен|смена закрыта|кассов\w* смен|[zx]-отч[её]т|"
     r"shift report|end of day|sales report|гостев\w* сч[её]т|предч[её]к|guest (?:check|bill)|"
     r"(?:стол|table|bàn)\s*(?:№|no\.?|#|:)?\s*\d)", re.I)
 _UNCLEAR = re.compile(r"неразборч|нечита|не вид|размыт|обрезан|частичн|unread|illegib|blur|unclear|cropped", re.I)
-# What staff pay from the till: a short note with a sum and a purpose, or a delivery label under the caption "касса".
-_FROM_TILL = re.compile(r"\b(?:из касс\w*|с касс\w*|from the (?:till|register)|từ (?:két|quầy))\b", re.I)
-_TAKEN = re.compile(r"\b(?:себе|взял\w*|забрал\w*|долг\w*|одолж\w*|личн\w*|myself|borrow\w*|personal\w*|mượn|vay|nợ)\b", re.I)
-_SUM_PART = re.compile(r"\d[\d.,\s]*(?:тыс\w*|[кk]|tr|triệu|nghìn|vnd|vnđ|đ|₫)?(?!\w)", re.I)
-_NOTE_LENGTH = 80
-_TILL_CAPTION = re.compile(r"\s*(?:\[photo\])?\s*(?:касс?|касс[аыу]|till|két)[\s.]*", re.I)
-_LABEL = re.compile(
-    r"\b(?:доставк|накладн|наложенн\w* плат|посылк|delivery|shipping|waybill|parcel|cod\b|"
-    r"vận đơn|giao hàng|đơn hàng|thu hộ)", re.I)
 _FILE_TEXT = re.compile(r"^--- (?:attachment:|document|recognized|voice|audio)", re.M)
+_SEEN = re.compile(r"^--- (?:attachment:|document|recognized)", re.M)  # a voice message is what the person said
 _PHOTO_MARK = "\n--- recognized photo ---\n"
 Row = dict[str, Any]
 
@@ -87,7 +87,9 @@ def _from_owner(row: Row, choice: ProjectChoice) -> bool:
     # An answer that only names the project is not an instruction about money.
     answer = str(row.get("owner_answer") or "")
     instructed = bool(answer) and named_project(answer)[0] != choice.project
-    return bool(instructed or row.get("nature") == "my_intent" or is_owner(meta.get("sender_id"))
+    # The triage guesses the intent. A known sender who is not the owner outweighs it.
+    intent = row.get("nature") == "my_intent" and not meta.get("sender_id")
+    return bool(instructed or intent or is_owner(meta.get("sender_id"))
                 or meta.get("author_role") == "self" or meta.get("from_me")
                 or meta.get("direction") in ("sent", "outgoing"))
 
@@ -120,53 +122,13 @@ def _plain(row: Row) -> bool:
                                _PARTY, _OWN_MONEY))
 
 
-def _by_person(row: Row) -> bool:
-    """A person wrote it in a group, and the triage found nothing concrete. `confirmed` checks that he is staff.
-
-    `needs_action` alone is not trusted here: the triage sets it without naming a task. An empty field is a doubt.
-    """
-    meta = row.get("meta") or {}
-    return (_signals(row) is not None and type((row.get("triage") or {}).get("needs_action")) is bool
-            and row.get("source") == "telegram" and meta.get("chat_kind") == "group"
-            and meta.get("author_role") == "counterparty" and bool(meta.get("sender_id"))
-            and not str(meta.get("sender_username") or "").casefold().endswith("bot"))
-
-
-def _till_note(row: Row) -> bool:
-    """A short staff note: a sum, what it was spent on, and that it came from the till."""
-    body = _text(row)
-    if (not _by_person(row) or (row.get("meta") or {}).get("media_kind") or len(body) > _NOTE_LENGTH
-            or not _FROM_TILL.search(body) or not _SUM_PART.search(body)):
-        return False
-    purpose = _SUM_PART.sub(" ", _FROM_TILL.sub(" ", body))
-    return bool(re.search(r"[^\W\d_]{3}", purpose)) and not _found(
-        f"{body}\n{_summaries(row)}", _FILE_TEXT, _TAG, _OWNER_NAME, _REQUEST, _PROBLEM, _PAYOUT, _TRANSFER, _PAID, _PAYING,
-        _BANK, _PARTY, _OWN_MONEY, _TAKEN)
-
-
-def _photo(row: Row) -> bool:
-    """A recognized photo of a shift report or a guest bill, or a delivery label that staff marked as paid by the till."""
-    meta = row.get("meta") or {}
-    if not _by_person(row) or meta.get("media_kind") != "photo" or meta.get("media_recognition") != "ok_broker":
-        return False
-    caption, mark, seen = _text(row).partition(_PHOTO_MARK)
-    summary = _summaries(row)
-    if mark and _TILL_CAPTION.fullmatch(caption) and _LABEL.search(seen):
-        # The label names a sender and a recipient. The owner as one of them makes the parcel personal.
-        return not _found(f"{seen}\n{summary}", _FILE_TEXT, _UNCLEAR, _OWNER_NAME, _REQUEST, _PROBLEM, _PAYOUT, _TRANSFER,
-                          _BANK, _TAKEN)
-    return bool(mark and _SHIFT.search(seen) and not _found(caption, _FILE_TEXT, _TAG, _OWNER_NAME, _PAID, _PAYING, _OWN_MONEY)
-                and not _found(seen, _FILE_TEXT, _UNCLEAR)
-                and not _found(f"{caption}\n{seen}\n{summary}", _REQUEST, _PROBLEM, _PAYOUT, _TRANSFER, _BANK, _PARTY))
-
-
 def is_report(row: Row, choice: ProjectChoice | None) -> bool:
     """An ordinary report by its own fields: every sign has to agree. `confirmed` also checks the database."""
     meta = row.get("meta") or {}
     return bool(choice is not None and choice.reason == "verified" and choice.project in BUSINESS_PROJECTS
                 and row.get("source") in _CHATS and not is_sepay_sender(row.get("source"), meta)
                 and not meta.get("notification") and not _from_owner(row, choice)
-                and (_plain(row) or _till_note(row) or _photo(row)))
+                and _plain(row))
 
 
 def _summaries(row: Row) -> str:
@@ -218,11 +180,24 @@ def names_sum(row: Row) -> bool:
     return spoken_sum(written) or bool(seen and not _SHIFT.search(seen) and (is_receipt(seen) or spoken_sum(seen)))
 
 
+def _written(row: Row) -> str:
+    """What the person wrote or said, without the text recognized on a photo or in a file."""
+    return _SEEN.split(URL.sub(" ", message_body(str(row.get("content") or ""))), maxsplit=1)[0]
+
+
+def for_owner(row: Row) -> bool:
+    """A staff member tags or names the owner, or writes about the owner's own money."""
+    return _found(_written(row), _TAG, _OWNER_NAME, _OWNER_MONEY)
+
+
 def needs_work(row: Row) -> bool:
     """A task of the triage, a request a person wrote, or a problem seen on the photo.
 
     `needs_action` alone is trusted for a typed message only: the triage sets it on most photos.
+    In the staff report chat (`staff`) only the written words count. Staff's own money is a debt of the project.
     """
+    if row.get("staff"):
+        return _found(_written(row), _REQUEST, _PROBLEM, _OWN_MONEY)
     body = URL.sub(" ", message_body(str(row.get("content") or "")))
     written, photo, _ = body.partition(_PHOTO_MARK)
     asked = not photo and (row.get("triage") or {}).get("needs_action") is True
@@ -244,17 +219,36 @@ async def operations(db: AsyncSession, ids: list[int]) -> set[int]:
     return found
 
 
+def _in_staff_chat(row: Row, choice: ProjectChoice | None) -> bool:
+    """A person writes in a group that is itself listed for a business project. An owner's answer is not enough."""
+    meta = row.get("meta") or {}
+    kind = meta.get("chat_kind") or classify_chat_kind(str(meta.get("chat_type")), bool(meta.get("is_supergroup")))
+    return bool(choice is not None and choice.reason == "verified" and choice.project in BUSINESS_PROJECTS
+                and f"chat:{choice.project}" in choice.evidence and row.get("source") == "telegram" and kind == "group"
+                and meta.get("sender_id") and not str(meta.get("sender_username") or "").casefold().endswith("bot")
+                and not is_sepay_sender("telegram", meta) and not meta.get("notification") and not _from_owner(row, choice))
+
+
+async def staff_messages(db: AsyncSession, rows: list[Row], choices: Mapping[int, ProjectChoice]) -> set[int]:
+    """Messages of the staff report chat: the group and the sender are listed for the same business project."""
+    senders = {row["id"]: str(row["meta"]["sender_id"]) for row in rows if _in_staff_chat(row, choices.get(row["id"]))}
+    if not senders:
+        return set()
+    people = set((await db.execute(select(Member.project, Member.key).where(
+        Member.kind == "person", Member.key.in_(sorted(set(senders.values())))))).tuples())
+    return {ident for ident, sender in senders.items() if (choices[ident].project, sender) in people}
+
+
 async def confirmed(db: AsyncSession, rows: list[Row], choices: Mapping[int, ProjectChoice]) -> dict[int, str]:
-    """Confirmed ordinary reports of this page and their projects."""
-    found = {row["id"]: row for row in rows if is_report(row, choices.get(row["id"]))}
+    """Confirmed ordinary reports of this page and their projects.
+
+    Staff messages are not here: the Financier settles them by code, so a later statement can reopen them.
+    """
+    found = [row for row in rows if is_report(row, choices.get(row["id"]))]
     if not found:
         return {}
-    tied = await operations(db, list(found))
-    staff = {ident: str(row["meta"]["sender_id"]) for ident, row in found.items() if not _plain(row)}
-    people = set((await db.execute(select(Member.project, Member.key).where(
-        Member.kind == "person", Member.key.in_(sorted(set(staff.values())))))).tuples()) if staff else set()
-    return {ident: str(choices[ident].project) for ident in found
-            if ident not in tied and (ident not in staff or (choices[ident].project, staff[ident]) in people)}
+    other = await operations(db, [row["id"] for row in found]) | await staff_messages(db, found, choices)
+    return {row["id"]: str(choices[row["id"]].project) for row in found if row["id"] not in other}
 
 
 async def keep_in_project(db: AsyncSession, row: Row, result: Row) -> bool:
