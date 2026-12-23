@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import asyncpg
 import pytest
@@ -21,8 +22,8 @@ from dashboard.console.studio_team import state as st
 from gmail_letter import MAILBOX, letter
 from sqlalchemy.engine import make_url
 from vera_shared.db.engine import close_engine, init_engine
-from vera_shared.inbox.media_wake import wake_media
 from vera_shared.inbox.parity import mismatches
+from vera_shared.inbox.wake import MEDIA, TRIAGE, wake
 from vera_shared.ingest import insert_events
 from vera_shared.ingest.gmail_ids import event_key
 from vera_shared.ingest.gmail_mark_read import MarkRead
@@ -142,9 +143,25 @@ async def test_recognized_photo_reaches_the_dispatcher_at_once(one_triage):
     assert await jobs.reserve(jobs.INPUT) is None and not seen
     await one_triage.execute(
         "UPDATE events SET content_text='bill', triage_status='pending' WHERE id=$1", ident)
-    assert await wake_media(ident) is True
+    assert await wake(ident, MEDIA) is True
     await rapid.process_event(await jobs.reserve(jobs.INPUT), agent=agent)
     assert seen == ["bill"]
+    assert await one_triage.fetchval(
+        "SELECT kv_receipt->>'decision' FROM inbox_items WHERE source_ref=$1", str(ident)) == "memory"
+    assert await mismatches() == (0, [])
+
+
+@pytest.mark.asyncio
+async def test_finished_triage_reaches_the_dispatcher_at_once(one_triage):
+    ident = await _event("early", project=None)
+    agent = AsyncMock(return_value={"route": "memory"})
+    await rapid.process_event(await jobs.reserve(jobs.INPUT), agent=agent)
+    assert await jobs.reserve(jobs.INPUT) is None and not agent.await_count
+    await one_triage.execute(
+        "UPDATE events SET triage_status='done', project='personal' WHERE id=$1", ident)
+    assert await wake(ident, TRIAGE) is True
+    await rapid.process_event(await jobs.reserve(jobs.INPUT), agent=agent)
+    assert agent.await_count == 1
     assert await one_triage.fetchval(
         "SELECT kv_receipt->>'decision' FROM inbox_items WHERE source_ref=$1", str(ident)) == "memory"
     assert await mismatches() == (0, [])

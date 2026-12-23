@@ -17,7 +17,7 @@ import logging
 import os
 
 from vera_shared.db.engine import init_engine
-from vera_shared.inbox.media_wake import wake_media
+from vera_shared.inbox.wake import MEDIA, try_wake
 
 from media_worker.recognize import _process_one, warm_entity_cache
 from media_worker.repository import (
@@ -95,15 +95,7 @@ async def _handle_row(row: dict) -> None:
         return
     # После повтора текста ещё нет: диспетчер вернётся сам по своему сроку.
     if not action.startswith("retry"):
-        await _wake(row["id"])
-
-
-async def _wake(event_id: int) -> None:
-    """Сбой побудки не портит распознавание: у задания диспетчера остаётся свой срок."""
-    try:
-        await wake_media(event_id)
-    except Exception as e:
-        log.warning("event %s: inbox wake-up failed: %s", event_id, type(e).__name__)
+        await try_wake(row["id"], MEDIA)
 
 
 if __name__ == "__main__":
