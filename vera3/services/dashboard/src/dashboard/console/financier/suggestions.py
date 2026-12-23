@@ -129,14 +129,22 @@ def answer_key(group: str, explanation: str) -> str:
     return f"{group}:{fingerprint(explanation)}"
 
 
-async def withdraw(tx_ids: Iterable[int], *, keep: str) -> None:
-    """Снять открытые вопросы и объяснения самих операций. Общие для группы похожих и предложение `keep` остаются."""
+async def withdraw_questions(tx_ids: Iterable[int]) -> None:
+    """Снять открытые вопросы о самих операциях. Общие вопросы для группы похожих остаются."""
     t = suggestions_table.c
     async with st._use() as s:
         opened = (await s.execute(select(t.id, t.payload).where(
-            t.status == "open", t.kind.in_(("question", "explanation")), t.tx_id.in_(tuple(tx_ids)), t.key != keep))).all()
+            t.status == "open", t.kind == "question", t.tx_id.in_(tuple(tx_ids))))).all()
         if stale := [r.id for r in opened if "similar" not in r.payload]:
             await s.execute(delete(suggestions_table).where(t.id.in_(stale), t.status == "open"))
+
+
+async def withdraw(kind: str, key: str) -> bool:
+    """Снять одно открытое предложение. Решённое владельцем не меняется."""
+    t = suggestions_table.c
+    async with st._use() as s:
+        return bool((await s.execute(delete(suggestions_table).where(
+            t.kind == kind, t.key == key, t.status == "open"))).rowcount)
 
 
 async def rejections(keys: list[str]) -> dict[str, datetime]:

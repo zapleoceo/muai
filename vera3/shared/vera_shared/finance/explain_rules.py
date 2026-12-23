@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -66,6 +67,16 @@ def transfer_candidate(tx: Tx, others: Iterable[Tx]) -> Candidate | None:
              if o.id != tx.id and o.account_id != tx.account_id and o.amount == -tx.amount
              and (o.currency or "") == (tx.currency or "") and abs(o.at - tx.at) <= OWN_TRANSFER_WINDOW]
     return Candidate("own_transfer", pairs[0].id) if len(pairs) == 1 else None
+
+
+# Слова банка, которые прямо называют другой смысл операции: такая пара — совпадение сумм, а не перевод себе.
+_OTHER_PURPOSE = re.compile(
+    r"\b(зарплат|заробітн|salary|payroll|покупк|купівл|purchase|возврат|повернення|refund|cashback|кэшб|кешб"
+    r"|процент|відсотк|interest|штраф|налог|подат)", re.IGNORECASE)
+
+
+def names_other_purpose(tx: Tx) -> bool:
+    return bool(_OTHER_PURPOSE.search(f"{tx.counterparty_raw or ''} {tx.description or ''}"))
 
 
 def transfer_pairs(operations: Iterable[Tx]) -> dict[int, int]:

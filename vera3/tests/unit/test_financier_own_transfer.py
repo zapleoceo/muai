@@ -131,3 +131,54 @@ async def test_the_daily_pass_does_not_ask_the_model_either(queue):  # noqa: F81
     ask, calls = _model(DONE)
     operation = await backlog._one(CTX, 1)
     assert (await review.review_tx(operation, CTX, ask))["reason"] == "own_transfer" and not calls
+
+
+STRONG = {
+    "rule": "INSERT INTO fin_explain_rules (id, pattern, created_at) VALUES (1, 'salon', '2026-01-01')",
+    "purpose": "UPDATE fin_transactions SET description='Зарплата за декабрь' WHERE id=2",
+    "answer": "INSERT INTO fin_explanations (tx_id, explanation, explained_at) VALUES (2, 'Долг друга', '2026-01-06')",
+}
+
+
+async def _strong_second_half(db, monkeypatch, kind):
+    if kind == "plan":
+        real = review.plan_item_for
+        item = {"id": 31, "title": "Аренда", "amount": "7", "due_on": None}
+        monkeypatch.setattr(review, "plan_item_for", lambda tx, feed: item if tx["id"] == 2 else real(tx, feed))
+    elif kind == "receipt":
+        async def linked(tx_id):
+            return [{"event_id": 9, "amount": "7", "currency": "USD"}] if tx_id == 2 else []
+        monkeypatch.setattr(review.deps, "linked_receipts", linked)
+    else:
+        await sql(db, STRONG[kind])
+
+
+@pytest.mark.parametrize("kind", ["rule", "purpose", "answer", "plan", "receipt"])
+@pytest.mark.parametrize("first", [1, 2])
+async def test_one_strong_half_is_enough_to_drop_the_pair(queue, monkeypatch, kind, first):  # noqa: F811
+    await _leg(queue, 1, "-7")
+    await _leg(queue, 2, "7", account=2, name="Salon")
+    await suggestions.suggest("explanation", "2", {"explanation": "Ответ модели"}, tx_id=2)
+    await suggestions.ask_owner(2, {"question": "Что это?"})
+    await _strong_second_half(queue, monkeypatch, kind)
+    ask, _ = _model(DONE)
+    for ident in (first, 3 - first):
+        result = await review.review_tx(await backlog._one(CTX, ident), CTX, ask)
+        assert result["reason"] != "own_transfer"
+    opened = {(r["kind"], r["key"]) for r in await _open()}
+    assert not any(key.startswith("transfer:") for _, key in opened)
+    assert ("explanation", "2") in opened and any(kind == "question" for kind, _ in opened)
+
+
+async def test_a_later_explanation_retracts_the_proposal_once(queue, clock):  # noqa: F811
+    await _leg(queue, 1, "-7")
+    await _leg(queue, 2, "7", account=2, name="Salon")
+    ask, calls = _model(DONE)
+    await backlog.backlog_pass(CTX, ask)
+    assert len(await _open("explanation")) == 1
+    clock.now += timedelta(hours=1)
+    await sql(queue, STRONG["rule"])
+    await review.review_tx(await backlog._one(CTX, 2), CTX, ask)
+    assert not await _open("explanation")
+    assert (await backlog.backlog_pass(CTX, ask))["result"] == {"reviewed": 1} and len(calls) == 1
+    assert (await backlog.backlog_pass(CTX, ask))["result"] == {}

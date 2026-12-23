@@ -35,6 +35,9 @@ class Pair:
     def key(self) -> str:
         return "transfer:{}:{}".format(*self.ids)
 
+    def other(self, tx_id: int) -> int:
+        return next(one for one in self.ids if one != tx_id)
+
     def mark(self, tx_id: int) -> str:
         """Отметка о том, что пара учтена при разборе этой операции."""
         return f"{self.key}:{tx_id}"
@@ -58,7 +61,8 @@ async def _pairs(refs: set[str], **filters: Any) -> dict[int, Pair]:
         after = page[-1]["id"]
     return {one: Pair(*sorted((found[one], found[other]), key=lambda tx: tx.amount))
             for one, other in explain_rules.transfer_pairs(found.values()).items()
-            if abs(found[one].at - found[other].at) <= CLOSE}
+            if abs(found[one].at - found[other].at) <= CLOSE
+            and not any(explain_rules.names_other_purpose(found[side]) for side in (one, other))}
 
 
 async def pair_of(tx: dict[str, Any], refs: set[str]) -> Pair | None:
@@ -84,13 +88,19 @@ async def unreviewed(refs: set[str]) -> list[int]:
 
 
 async def propose(pair: Pair) -> int:
-    """Одно предложение на обе операции. Вопросы о каждой из них, заданные до находки, снимаются."""
+    """Одно предложение на обе операции. Вопросы о каждой из них снимаются, готовые объяснения остаются."""
     made = await suggestions.suggest("explanation", pair.key, {
         "explanation": TEXT, "source": "own_transfer", "tx_ids": pair.ids, "evidence": pair.evidence()},
         tx_id=pair.ids[0], confidence=CONFIDENCE)
     if made is True:
-        await suggestions.withdraw(pair.ids, keep=pair.key)
+        await suggestions.withdraw_questions(pair.ids)
     return int(made is True)
+
+
+async def retract(tx_id: int, pair: Pair) -> None:
+    """У одной из половин появилось сильное объяснение: предложение снимается, вторая половина разбирается снова."""
+    if await suggestions.withdraw("explanation", pair.key):
+        await suggestions.forget([pair.mark(pair.other(tx_id))])
 
 
 async def remember(tx_id: int, pair: Pair | None, print_: str) -> None:

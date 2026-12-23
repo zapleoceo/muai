@@ -19,6 +19,7 @@ from vera_shared.timeutil import utc_naive_now
 from dashboard.console.financier import (
     agent,
     deps,
+    deps_ledger,
     deps_plan,
     own_transfer,
     resume,
@@ -129,11 +130,12 @@ class Assessment:
     vera: dict[str, Any]
     print: str
     pair: own_transfer.Pair | None = None  # перевод между своими счетами, половиной которого может быть операция
+    contested: bool = False  # у одной из половин есть объяснение, платёж плана или подтверждённый чек
 
     @property
     def transfer(self) -> own_transfer.Pair | None:
-        """Пара объясняет операцию вместо модели. Объяснение и платёж плана сильнее догадки о паре."""
-        return None if self.out["explained"] or self.item else self.pair
+        """Пара объясняет операцию вместо модели, если ни у одной из половин нет ничего сильнее догадки."""
+        return None if self.contested else self.pair
 
     @property
     def evidence(self) -> bool:
@@ -149,6 +151,16 @@ async def finance_policy() -> Policy:
     if not policy.allowed:
         raise RuntimeError("finance policy unavailable")
     return policy
+
+
+async def _claimed(tx_id: int, ctx: Ctx) -> bool:
+    """Есть ли у второй половины пары что-то сильнее догадки. Не смогли узнать — считаем, что есть."""
+    found = await deps_ledger.transactions(ctx.refs, tx_id=tx_id, limit=1)
+    if isinstance(found, Unavailable) or not found:
+        return True
+    check: dict[str, Any] = {"missing": []}
+    item = await _plan_candidate(found[0], check, ctx)
+    return bool(item or check["missing"] or await deps_plan.rule_explanation(found[0]) or await deps.linked_receipts(tx_id))
 
 
 async def assess(tx: dict[str, Any], ctx: Ctx) -> Assessment:
@@ -170,9 +182,11 @@ async def assess(tx: dict[str, Any], ctx: Ctx) -> Assessment:
     if out["explained"]:
         full = suggestions.fingerprint(full, rule.get("rule"), rule.get("explanation"))
     pair = await own_transfer.pair_of(tx, ctx.refs)
+    contested = False
     if pair:
-        full = suggestions.fingerprint(full, pair.key)
-    return Assessment(out, policy, item, linked, events, vera, full, pair)
+        contested = bool(out["explained"] or item or linked) or await _claimed(pair.other(tx["id"]), ctx)
+        full = suggestions.fingerprint(full, pair.key, contested)
+    return Assessment(out, policy, item, linked, events, vera, full, pair, contested)
 
 
 def model_event(tx: dict[str, Any], found: Assessment, similar: dict[str, Any] | None, *,
@@ -209,7 +223,11 @@ async def propose(tx: dict[str, Any], found: Assessment) -> int:
     """Предложения по коду: платёж плана, объяснение по нему, единственный чек рядом и пара перевода."""
     near = found.events if found.vera.get("window") == "operation" else []
     made = await _suggest(tx, found.item, near, found.out["explained"])
-    return made + (await own_transfer.propose(found.transfer) if found.transfer else 0)
+    if found.transfer:
+        return made + await own_transfer.propose(found.transfer)
+    if found.pair:
+        await own_transfer.retract(tx["id"], found.pair)
+    return made
 
 
 async def settle(tx: dict[str, Any], found: Assessment, mark: str, at: datetime) -> None:
