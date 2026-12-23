@@ -494,7 +494,7 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             extra["clarification"] = True
             reason = "Ответ получен. Диспетчер повторит разбор."
         now = utc_naive_now()
-        facts = jobs.receipt_time(fresh.received_at, now, target_ms)
+        facts = {**jobs.receipt_time(fresh.received_at, now, target_ms), **jobs.first_clock(ticket, previous)}
         if "_issued" in result:
             facts["delivery_ms"] = jobs.elapsed(fresh.received_at, result["_issued"])
         audit = result.get("_dispatcher")
