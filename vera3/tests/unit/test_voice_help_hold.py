@@ -17,6 +17,7 @@ from bot_telegram import help_worker, office_questions, voice_worker
 from gateway.voice_command import accept_voice_command
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.db.models_voice import VoiceCommandRow
 from vera_shared.room import questions, tasks
 from vera_shared.room.jira_only import JIRA_NOTICE
 from vera_shared.room.task_queue import next_task
@@ -31,7 +32,7 @@ from vera_shared.voice_help.policy import (
     UNCERTAIN_HOLD,
     routes_to_dot,
 )
-from vera_shared.voice_help.preliminary import handoff_text
+from vera_shared.voice_help.preliminary import NEUTRAL_ACK, handoff_text
 from voice_help_kit import (
     OWNER,
     ROOM,
@@ -318,6 +319,71 @@ async def test_a_failed_request_is_quoted_only_outside_a_work_window(window, quo
     rec = Recorder()
     assert await voice_worker.notify_failed(rec) == 1 and not await voice_worker.notify_failed(rec)
     assert len(rec.sent) == 1 and rec.sent[0].startswith("Не смогла") and ("упал деплой" in rec.sent[0]) is quoted
+
+
+WINDOWS = pytest.mark.parametrize("window,quoted", [("SIN-1 — Jira", False), ("myAI — vera3", True)])
+
+
+@uses_db
+@WINDOWS
+async def test_a_late_request_is_quoted_only_outside_a_work_window(window, quoted):
+    late = help_cmd("vc-late", window_title=window, confidence=None)
+    late.spoken_at -= timedelta(hours=2)
+    await accept_voice_command(late, x_internal_secret=SECRET)
+    rec = Recorder()
+    assert await voice_worker.process_one(rec, OWNER)
+    [text] = rec.sent
+    assert text.startswith("Поручение дошло с опозданием (120 мин), не выполняю") and text.endswith("если ещё нужно.")
+    assert ("упал деплой" in text) is quoted
+
+
+@uses_db
+@WINDOWS
+async def test_a_command_of_an_old_listener_is_acknowledged_without_a_quote_in_a_work_window(window, quoted):
+    await accept_voice_command(help_cmd("vc-old", window_title=window, confidence=None), x_internal_secret=SECRET)
+    rec = Recorder()
+    with patch.object(voice_worker, "ask_brain", AsyncMock(return_value=answer())), \
+         patch.object(voice_worker, "save_event", AsyncMock()):
+        assert await voice_worker.process_one(rec, OWNER)
+    assert len(rec.sent) == 2 and ("упал деплой" in rec.sent[0]) is quoted
+    assert quoted or rec.sent[0] == NEUTRAL_ACK
+
+
+async def _fail(command_id, error="RuntimeError", **fields):
+    async with get_session() as s:
+        row = await s.get(VoiceCommandRow, command_id)
+        row.status, row.error = "error", error
+        for key, value in fields.items():
+            setattr(row, key, value)
+
+
+@uses_db
+async def test_a_failure_without_its_queue_row_is_not_quoted():
+    await accept_voice_command(help_cmd("vc-gone"), x_internal_secret=SECRET)
+    await _fail("vc-gone")
+    rec = Recorder()
+    with patch.object(voice_worker, "get_command", AsyncMock(return_value=None)):
+        assert await voice_worker.notify_failed(rec) == 1
+    assert rec.sent == ["Не смогла выполнить голосовое поручение."]
+
+
+@uses_db
+async def test_a_request_that_office_refused_as_work_gets_the_neutral_line():
+    """Neither the words nor the window say that it is work, there is no card."""
+    await accept_voice_command(help_cmd("vc-refused"), x_internal_secret=SECRET)
+    await _fail("vc-refused", "JiraOnly")
+    rec = Recorder()
+    assert await voice_worker.notify_failed(rec) == 1 and rec.sent == [JIRA_NOTICE]
+
+
+@uses_db
+@WINDOWS
+async def test_a_failure_links_only_a_personal_card(window, quoted):
+    await accept_voice_command(help_cmd("vc-card", window_title=window), x_internal_secret=SECRET)
+    await _fail("vc-card", task_id="help-missing")  # the card is closed or gone, so the failure is reported
+    rec = Recorder()
+    assert await voice_worker.notify_failed(rec) == 1
+    assert ("упал деплой" in rec.sent[0]) is quoted and ("help-missing" in rec.sent[0]) is quoted
 
 
 @uses_db

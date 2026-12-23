@@ -17,7 +17,7 @@ from html import escape
 
 from vera_shared.db.models_voice import VoiceCommandRow
 from vera_shared.redact import redact_secrets
-from vera_shared.room.jira_only import JIRA_NOTICE
+from vera_shared.room.jira_only import JIRA_NOTICE, JiraOnly
 from vera_shared.room.office_report import task_link
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_commands import (
@@ -47,6 +47,7 @@ from vera_shared.voice_help.policy import (
 )
 from vera_shared.voice_help.preliminary import (
     HANDOFF,
+    NEUTRAL_ACK,
     PRELIMINARY_KEY,
     preliminary_note,
 )
@@ -96,8 +97,8 @@ MAX_AGE = timedelta(minutes=30)
 
 def stale_text(instruction: str, age: timedelta) -> str:
     minutes = int(age.total_seconds() // 60)
-    return (f"Поручение дошло с опозданием ({minutes} мин), не выполняю: "
-            f"„{instruction}“. Скажи ещё раз, если ещё нужно.")
+    quote = f": „{instruction}“" if instruction else ""
+    return f"Поручение дошло с опозданием ({minutes} мин), не выполняю{quote}. Скажи ещё раз, если ещё нужно."
 
 
 def ack_text(instruction: str) -> str:
@@ -204,7 +205,7 @@ async def process_one(send: Send, owner_id: int,
             await finish_command(row.command_id)
             return True
         if not row.help_state and row.answered_at is None and row.acked_at is None and age > MAX_AGE:
-            text = stale_text(row.instruction, age)
+            text = stale_text("" if in_work_window(row.source) else row.instruction, age)
             await send(escape(text, quote=False), text)
             await mark_answered(row.command_id)
         elif row.kind == "reprompt":
@@ -222,7 +223,7 @@ async def process_one(send: Send, owner_id: int,
                 await hold_command(row.command_id, now)
                 return True
             if row.acked_at is None:
-                await say(send, ack_text(row.instruction))
+                await say(send, NEUTRAL_ACK if in_work_window(row.source) else ack_text(row.instruction))
                 await mark_acked(row.command_id)
             answer = await ask_brain(row.instruction, owner_id, owner_id)
             msg_id = await deliver_answer(send, row, answer)
@@ -273,9 +274,11 @@ async def notify_failed(send: Send) -> int:
                     await mark_escalated(command_id, utc_naive_now())
                 await mark_notified(command_id)
                 continue
-        unknown = row is not None and in_work_window(row.source)
-        text = JIRA_NOTICE if about_it_step(instruction) else failed_text("" if unknown else instruction)
-        if row and row.task_id:
+        # Цитата и ссылка на карточку только там, где ничто не говорит о работе. Нет строки — тема неизвестна.
+        work = about_it_step(instruction) or row is not None and row.error == JiraOnly.__name__  # см. `_reason`
+        quoted = not work and row is not None and not in_work_window(row.source)
+        text = JIRA_NOTICE if work else failed_text(instruction if quoted else "")
+        if quoted and row.task_id:
             text += "\n" + task_link(row.task_id, help_room())
         try:
             await send(escape(text, quote=False), text)
