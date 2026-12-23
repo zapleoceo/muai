@@ -11,7 +11,7 @@ import logging
 import os
 from datetime import UTC, date, datetime
 
-from vera_shared.timeutil import utc_naive_now
+from vera_shared.timeutil import OWNER_TZ, utc_naive_now
 from zoneinfo import ZoneInfo
 
 from dashboard.console.finance import scope
@@ -22,7 +22,7 @@ from dashboard.console.financier.tools import Ctx
 
 log = logging.getLogger(__name__)
 
-ZONE = ZoneInfo("Asia/Ho_Chi_Minh")
+ZONE = ZoneInfo(OWNER_TZ)
 DAILY_EVERY_S = 300
 DAILY_CAPABILITY = "chat:fast"
 NIGHTLY_CAPABILITY = "chat:smart"

@@ -18,8 +18,9 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from vera_shared.db.engine import Base
 from vera_shared.db.models import BigIntPk, JsonType
+from vera_shared.timeutil import OWNER_TZ
 
-DEFAULT_TZ = "Asia/Ho_Chi_Minh"
+DEFAULT_TZ = OWNER_TZ
 
 
 class TelegramReactRule(Base):

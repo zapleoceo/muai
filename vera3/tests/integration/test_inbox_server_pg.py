@@ -459,7 +459,8 @@ def _test_url():
         pytest.skip("requires local PostgreSQL test database")
     target = make_url(url)
     assert target.host in ("localhost", "127.0.0.1")
-    assert (target.username, target.database) in {("fixture", "postgres"), ("vera", "vera_test")}
+    assert (target.username, target.database) == ("fixture", "postgres") or (
+        target.username == "vera" and target.database.startswith("vera_test"))
     return url
 
 

@@ -38,11 +38,16 @@ def _condition() -> asyncio.Condition:
 
 
 async def bump(topic: str) -> None:
+    _topics[topic] = _topics.get(topic, 0) + 1
+    await wake()
+
+
+async def wake() -> None:
+    """Разбудить тикер без сигнала темы: подключился новый поток."""
     global _version
     cond = _condition()
     async with cond:
         _version += 1
-        _topics[topic] = _topics.get(topic, 0) + 1
         cond.notify_all()
 
 

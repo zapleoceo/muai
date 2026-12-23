@@ -11,7 +11,6 @@ from __future__ import annotations
 import logging
 import os
 from datetime import timedelta
-from html import escape
 
 import httpx
 from aiogram import Bot
@@ -22,10 +21,11 @@ from vera_shared.telegram_react import settings
 from vera_shared.telegram_react.match import Incoming, match
 from vera_shared.timeutil import utc_naive_now
 
+from bot_telegram.message_style import Quote, card
+from bot_telegram.react_notify import excerpt, incoming_fields
 from bot_telegram.react_prompt import compose
 
 log = logging.getLogger(__name__)
-EXCERPT_CHARS = 200
 HISTORY = 10
 # Outcomes where the model was actually asked: only these count toward draft_per_hour.
 MODEL_OUTCOMES = ("draft_saved", "owner_draft_kept", "draft_failed", "notified_llm_failed",
@@ -33,16 +33,11 @@ MODEL_OUTCOMES = ("draft_saved", "owner_draft_kept", "draft_failed", "notified_l
 USERBOT = "http://ingestor-telegram:8000"
 
 
-def _excerpt(text: str) -> str:
-    return text if len(text) <= EXCERPT_CHARS else text[:EXCERPT_CHARS] + "…"
-
-
 def notice_html(incoming: Incoming, rule: Rule, headline: str, draft: str | None = None) -> str:
-    chat = escape(incoming.chat_title or str(incoming.chat_id))
-    tail = f"\nЧерновик:\n<pre>{escape(draft)}</pre>" if draft else ""
-    return (f"<b>{escape(headline)}</b>\nПравило: «{escape(rule.name)}»\n"
-            f"От: {escape(incoming.sender_name or '—')}\nЧат: {chat}\n"
-            f"<pre>{escape(_excerpt(incoming.text))}</pre>{tail}")
+    quotes = [Quote(excerpt(incoming.text))]
+    if draft:
+        quotes.append(Quote(draft, "Черновик"))
+    return card(headline, [("Правило", rule.name), *incoming_fields(incoming)], quotes)
 
 
 async def save_in_chat(rule_id: int, incoming: Incoming, reply_to: int | None, text: str) -> str:
@@ -120,10 +115,10 @@ async def handle(bot: Bot, owner_id: int, incoming: Incoming, rule: Rule) -> str
             incoming, rule, f"Черновик в чате {chat} готов"), "draft_saved")
     if status == "owner_draft_kept":
         return await _say(bot, owner_id, notice_html(
-            incoming, rule, f"В чате {chat} уже есть твой черновик, не трогаю. Вариант Веры:",
+            incoming, rule, f"В чате {chat} уже есть твой черновик, не трогаю.",
             text), "owner_draft_kept")
     if status == "rule_inactive":
         return "rule_inactive"
     return await _say(bot, owner_id, notice_html(
-        incoming, rule, f"Черновик в чат {chat} не записан ({status}). Вариант Веры:", text),
+        incoming, rule, f"Черновик в чат {chat} не записан ({status}).", text),
         "draft_failed")
