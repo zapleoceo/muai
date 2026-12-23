@@ -2,28 +2,35 @@
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
 import pytest_asyncio
 from dashboard.console import overview, routes, studio_broker
+from dashboard.console.contracts import SlaView
 from dashboard.console.department import api as department
 from dashboard.console.department import (
     decision,
     documents,
     economy,
-    factories,
+    listener_repo,
     plan_runs,
     store,
 )
+from dashboard.console.department.adapters import TASK_PREFIX
 from dashboard.console.overview_contracts import Overview
 from dashboard.console.sla import summarize
-from dashboard.console.studio_team import api, engine, plans, scheduler
+from dashboard.console.studio_team import api, engine, plans, scheduler, sources
 from dashboard.console.studio_team import state as st
 from fastapi import HTTPException
 from studio_kit import FakeBroker, install_staff, patch_broker
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_office_registry import OfficeExecutorEventRow
+from vera_shared.db.models_room import RoomTaskEventRow
+from vera_shared.room import tasks
+from vera_shared.room.task_metadata import correct_metadata
+from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
 AGENT = "staff-pulse"
@@ -121,46 +128,105 @@ async def test_unchanged_hour_makes_no_call_and_changed_hour_sees_the_previous_r
     assert economy.PREVIOUS not in fake.calls[0][1] and await st.used_today(AGENT) == 2
 
 
-async def test_quiet_hour_with_only_the_windows_moved_makes_no_call(broker, monkeypatch):
-    fake, _ = broker
+def _event(kind: str, *, ago: timedelta = timedelta(0), **values: object) -> RoomTaskEventRow:
+    return RoomTaskEventRow(**{"room": "main", "task_id": "T-1", "kind": kind, "agent": "claude",
+                               "at": utc_naive_now() - ago, **values})
+
+
+async def journal(*rows: object) -> None:
+    async with get_session() as s:
+        s.add_all(rows)
+
+
+async def office(tools: list[str]) -> None:
+    await department.save_grants(AGENT, department.Grants(
+        rev=1, tools=tools, documents=[], prefetch=[decision.Action(tool=tool) for tool in tools]))
+
+
+@pytest.fixture
+def windows(monkeypatch) -> dict[str, datetime]:
+    """Real window arithmetic over fixed facts. Moving `now` only drops old facts."""
     start = datetime(2026, 12, 20, 3, 30)
-    old_day, old_week = start - timedelta(hours=23, minutes=40), start - timedelta(days=7) + timedelta(minutes=30)
-    clock, fresh = {"now": start}, start - timedelta(hours=5)
-    created, pairs = [old_day, fresh], [(old_week, old_week + timedelta(hours=1)), (fresh, fresh)]
+    clock = {"now": start}
+    old_day, old_week, fresh = (start - timedelta(hours=23, minutes=40),
+                                start - timedelta(days=7) + timedelta(minutes=30), start - timedelta(hours=5))
+    pairs = [(old_week, old_week + timedelta(hours=1)), (fresh, fresh)]
     done = [("claude", old_week), ("claude", old_week), ("codex", fresh), (("codex", "gone"), old_week)]
 
-    async def sla(days: int) -> object:
+    async def sla(days: int) -> SlaView:
         now = clock["now"]
         return summarize([p for p in pairs if p[0] >= now - timedelta(days=days)], now, days)
 
     async def activity() -> list[st.Row]:
-        return [hour.model_dump(mode="json") for hour in overview.flow(created, [], clock["now"])]
+        return [hour.model_dump(mode="json") for hour in overview.flow([old_day, fresh], [], clock["now"])]
 
     async def view() -> Overview:
         now = clock["now"]
         people = overview.executors([], done, {"claude": now, "codex": now}, now)
         return Overview(generated_at=now, flow=[], executors=people, sla_days=[])
     monkeypatch.setattr(routes, "get_overview", view)
-    for tool, run in (("office.sla", sla), ("office.activity", activity)):
-        monkeypatch.setitem(factories._TOOLS, tool, dataclasses.replace(factories._TOOLS[tool], run=run))
+    monkeypatch.setattr(routes, "get_sla", sla)
+    monkeypatch.setattr(sources, "activity", activity)
+    return clock
+
+
+async def test_moved_windows_and_service_noise_make_no_call(broker, windows):
+    fake, _ = broker
     tools = ["office.queue", "office.sla", "office.activity", "office.executors"]
-    await department.save_grants(AGENT, department.Grants(
-        rev=1, tools=tools, documents=[], prefetch=[decision.Action(tool=tool) for tool in tools]))
+    await tasks.claim(room="main", task_id="T-1", agent="claude", lease_seconds=900, title="Задача")
+    await office(tools)
 
     async def results(run: st.Row) -> dict[str, st.Row]:
         return {a["tool"]: a["result"] for a in (await store.require(run["department"]))["actions"]}
     first = await results(await fire())
     assert len(fake.calls) == 1
-    clock["now"] = start + timedelta(hours=1)
-    quiet = await fire()
-    second = await results(quiet)
-    assert all(first[tool] != second[tool] for tool in tools[1:])
-    assert first["office.executors"]["hidden_offline"] == 1 and second["office.executors"]["hidden_offline"] == 0
-    assert first["office.sla"]["total"] == 2 and second["office.sla"]["total"] == 1
-    assert (await api.run_detail(quiet["id"]))["answer"] == economy.UNCHANGED and len(fake.calls) == 1
-    clock["now"] = start + timedelta(hours=2)
-    created.append(clock["now"] - timedelta(minutes=5))
-    assert (await fire())["state"] == "done" and len(fake.calls) == 2
+    # An hour, a day of silence, more than a week: old facts leave the windows one after another.
+    for passed in (timedelta(hours=1), timedelta(hours=30), timedelta(days=9)):
+        windows["now"] = datetime(2026, 12, 20, 3, 30) + passed
+        quiet = await fire()
+        moved = await results(quiet)
+        assert all(first[tool] != moved[tool] for tool in tools[1:])
+        assert (await api.run_detail(quiet["id"]))["answer"] == economy.UNCHANGED
+    assert moved["office.sla"]["total"] == 0 and moved["office.executors"]["hidden_offline"] == 0
+    await journal(_event("heartbeat", data={"via": "lease"}), _event("heartbeat"),
+                  _event("watchdog_action", agent="watchdog", data={"action": "remind"}),
+                  _event("offer_sent"), _event("offer_expired"), _event("progress", source_kind="test"),
+                  _event("created", task_id=TASK_PREFIX + "1"),
+                  OfficeExecutorEventRow(executor_id="x", kind="room_report", data={"epoch": 1}))
+    assert (await api.run_detail((await fire())["id"]))["answer"] == economy.UNCHANGED
+    assert len(fake.calls) == 1
+
+
+async def test_late_and_corrected_records_make_one_call_each(broker, windows):
+    fake, _ = broker
+    await office(["office.sla", "office.activity"])  # without the queue: only the journal can tell
+    card = await tasks.claim(room="main", task_id="T-1", agent="claude", lease_seconds=900, title="Задача")
+    await fire()
+    await journal(_event("done", task_id="T-late", ago=timedelta(hours=9)))
+    await fire()
+    assert len(fake.calls) == 2
+    await correct_metadata(room="main", task_id="T-1", agent="dot", expected_updated_at=card["updated_at"],
+                           reason="Исправлен ответственный", responsible="codex")
+    await fire()
+    assert len(fake.calls) == 3
+    await fire()
+    assert len(fake.calls) == 3
+
+
+@pytest.mark.parametrize(("kind", "data", "counts"), [
+    *((kind, None, True) for kind in (
+        "created", "claimed", "offer_accepted", "handoff_accept", "progress", "blocked", "unblocked", "question",
+        "answered", "metadata_updated", "lease_expired", "released", "done", "cancelled", "qa_passed")),
+    ("heartbeat", {"metadata_changed": True}, True), ("watchdog_action", {"action": "owner_snooze"}, True),
+    ("heartbeat", None, False), ("watchdog_action", None, False), ("offer_declined", None, False),
+    ("offer_withdrawn", None, False)])
+async def test_journal_revision_counts_facts_only(sqlite_db, kind, data, counts):
+    async def revision() -> str:
+        async with get_session() as s:
+            return await listener_repo.office_revision(s)
+    before = await revision()
+    await journal(_event(kind, data=data, ago=timedelta(days=30)))
+    assert (await revision() != before) is counts
 
 
 async def test_one_extra_round_at_most(broker):

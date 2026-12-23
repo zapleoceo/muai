@@ -11,11 +11,14 @@ from vera_shared.db.models import EventRow, UsageLogRow
 from vera_shared.db.models_room import RoomTaskEventRow
 from vera_shared.events.visibility import HIDDEN_STATUS
 from vera_shared.office.intake_common import office_room
+from vera_shared.room.owner_block import SNOOZE_ACTION
 
 from dashboard.console.studio_broker import SOURCE
 
 TABLES = {"office": RoomTaskEventRow, "vera": EventRow, "broker": UsageLogRow}
 PREVIEW = 480
+# Offers go round until somebody accepts, and only the acceptance changes the card.
+_NOISE = ("heartbeat", "watchdog_action", "offer_sent", "offer_declined", "offer_expired", "offer_withdrawn")
 
 
 async def head(s: AsyncSession, source: str) -> int:
@@ -37,6 +40,23 @@ async def writers(s: AsyncSession, source: str) -> set[str]:
           AND mode IN ('RowExclusiveLock', 'ShareRowExclusiveLock', 'ExclusiveLock', 'AccessExclusiveLock')
     """), {"name": TABLES[source].__tablename__})
     return set(rows)
+
+
+async def office_revision(s: AsyncSession) -> str:
+    """Grows with every new fact in the append-only task journal, whatever time the fact is dated.
+
+    The count covers a smaller id that was committed after a bigger one.
+    """
+    from dashboard.console.department.adapters import TASK_PREFIX
+
+    row = RoomTaskEventRow
+    fact = or_(row.kind.not_in(_NOISE),
+               and_(row.kind == "heartbeat", row.data["metadata_changed"].as_boolean().is_(True)),
+               and_(row.kind == "watchdog_action", row.data["action"].as_string() == SNOOZE_ACTION))
+    own = and_(row.kind == "created", row.task_id.startswith(TASK_PREFIX))
+    last, count = (await s.execute(select(func.max(row.id), func.count()).where(
+        fact, ~own, or_(row.source_kind.is_(None), row.source_kind != "test")))).one()
+    return f"{last or 0}:{count}"
 
 
 def _projection(source: str, kind: str):

@@ -52,16 +52,16 @@ def stable(data: Any) -> Any:
 
 
 def _essence(tool: str, result: Any) -> Any:
-    """What makes the result new. A rolling window that only drops old events is not news."""
+    """What makes the result new. Rolling windows give way to the revision of the task journal."""
     if not isinstance(result, dict):
         return stable(result)
-    items = result.get("items")
-    if tool == "office.activity" and items:
-        # New events fall into the current hour, so the last non-empty hour changes with every one of them.
-        return [hour for hour in items if hour["created"] or hour["done"]][-1:]
-    if tool == "office.sla" and result.get("latest_at"):
-        return [result["latest_at"], stable([result.get("inbox"), result.get("development")])]
-    if tool in ("office.queue", "office.executors") and items:
+    revision = result.get("revision")
+    if tool == "office.activity" and revision:
+        return revision
+    if tool == "office.sla" and revision:
+        # These two blocks are counted from the inbox, not from the task journal.
+        return [revision, stable([result.get("inbox"), result.get("development")])]
+    if tool in ("office.queue", "office.executors") and (items := result.get("items")):
         # Weekly totals and the order of the list move on their own.
         rows = [{k: v for k, v in stable(item).items() if k != "done_7d"} for item in items]
         rest = {k: v for k, v in result.items() if k not in ("items", "hidden_offline")}

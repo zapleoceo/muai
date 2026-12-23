@@ -104,16 +104,22 @@
   и событие закрываются, чтобы не держать следующий час.
 - Ручной запуск процесса идёт обычным путём Studio.
 
-Сводки за скользящее окно меняются сами, когда из окна выпадают старые события. В отпечаток это не входит:
+Сводки за скользящее окно меняются сами, когда из окна выпадают старые события. Поэтому `office.activity`,
+`office.sla` и `office.executors` отдают ещё и `revision`: наибольший номер и число значимых записей журнала задач
+`room_task_events` (`listener_repo.office_revision`). В отпечаток входит `revision`, а не счётчики за окно.
 
-- `office.activity`: сравнивается последний непустой час, новые задачи и закрытия попадают только в него или позже.
-- `office.sla`: сравнивается время последней учтённой задачи или захвата (`latest_at`). При `days=1` сравниваются
-  и блоки `inbox` и `development`, они могут сдвигаться сами.
-- `office.executors`: не учитываются `done_7d`, `hidden_offline` и порядок строк. Вход и уход сессии, новая
-  и снятая задача считаются изменением.
-- `office.queue`: не учитывается порядок карточек.
-
-Если Офис молчит дольше суток, последний час выпадает из окна активности и модель вызывается один раз.
+- Журнал только дописывается (`record_event`). Запись задним числом и правка карточки получают новый номер, поэтому
+  дают новый отпечаток. Выпадение старых событий из окна его не меняет, сколько бы Офис ни молчал.
+- Считаются создание, приём и передача карточки, прогресс, пауза, блокировка и снятие, возврат, истечение аренды,
+  вопрос и ответ, правка карточки (`metadata_updated`), проверка QA, падение CI, завершение и отмена, решение владельца
+  «Ждать» (`owner_snooze`).
+- Не считаются: `heartbeat` без правки карточки, остальные `watchdog_action`, предложения до приёма (`offer_sent`,
+  `offer_declined`, `offer_expired`, `offer_withdrawn`), записи с `source_kind=test` и создание карточек самим департаментом.
+  Паспорта сессий хранятся в другом журнале и сюда не попадают.
+- Прямая правка строк в базе мимо `record_event` не видна.
+- `office.sla` при `days=1` сравнивает и блоки `inbox` и `development`. Они считаются по входящим и могут сдвигаться сами.
+- `office.executors` не учитывает `done_7d`, `hidden_offline` и порядок строк. Вход и уход сессии считаются изменением.
+- `office.queue` сравнивается по карточкам без учёта порядка.
 
 В «Агенты → Расписания и правила» общая памятка берётся из версии правил Room.
 Обязанности разделяются на наборы «Общие», «DOT» и «Дуэт». Набор служит для
@@ -269,7 +275,7 @@ Studio к модели исключены из соответствующего 
 | Модуль | Контракт |
 |---|---|
 | `api` | `department`, `Duty`, `Grants`, `Incoming`, `Manual`, `save_duty`, `save_grants`, `receive`, `manual`, `event_detail`, `route_again`, `stop_event` |
-| `listener`, `listener_repo` | Каталог `events`, начальная позиция `prepare`, чтение `poll`, границы `head`, `writers`, `page` |
+| `listener`, `listener_repo` | Каталог `events`, начальная позиция `prepare`, чтение `poll`, границы `head`, `writers`, `page`, ревизия журнала задач `office_revision` |
 | `roles` | Серверная роль `Role` и её регистрация `register`, постановка `enqueue`. `prepare` возвращает `Request`, `Done`, `Fail` или `Wait`; `apply` получает `Answer` и возвращает `Done`, `Fail`, `Again` или `Wait`. Записи роли идут в `effect`, в одной транзакции с итогом |
 | `role_worker` | Шаг события роли `step`, приём новой работы `intake`, включённая роль `active`, тело запроса `payload`, учёт сбоя `failed`, текст причины `reason` |
 | `sending` | Ход модели: `reserve`, сохранение запроса `hold`, первый POST `deliver`, продолжение `recover`, закрытие с расходом `close`, непроверяемый результат `lost`, пауза `postpone`, время `after`; `Superseded`, `KEY_LIFE`, `SILENCE`, `PAUSE`, `REPAIRS`, `UNCONFIRMED`, `UNANSWERED` |
@@ -283,7 +289,7 @@ Studio к модели исключены из соответствующего 
 | `economy` | Экономный режим: проверка списка `reads`, очистка `stable`, отпечаток `fingerprint`, ключ `memo_key`, подсказка `note`; `LIMIT`, `ROUNDS`, `UNCHANGED`, `EXHAUSTED`, `PREVIOUS` |
 | `factories` | Регистрация `Tool`, каталог `catalog`, признак записи `is_write`, вход `normalize`, типизация `validate`, выполнение `execute` |
 | `adapters` | Формы `Queue`, `Task`, `CreateTask`, `Sla`, `ReadDocument`, `SaveDocument`. Методы `queue`, `task`, `create_task`, `list_documents`, `read_document`, `save_document` |
-| `reads` | Формы `SiteQuery` и `JobQuery`. Методы `executors`, `guards`, `analytics`, `cloudflare`, `connections`, `hublog` |
+| `reads` | Формы `SiteQuery` и `JobQuery`. Методы `activity`, `sla`, `executors`, `guards`, `analytics`, `cloudflare`, `connections`, `hublog` |
 | `memory` | Формы `Search` и `Event`. Методы `search`, `event` |
 | `documents`, `document_repo` | Форма `Edit`, список `documents`, версии `history`, `save`, `write`, `context`, `archive`, `revisions` |
 | `studio_team.api` | Общий справочник `directory` для профилей и обязанностей |

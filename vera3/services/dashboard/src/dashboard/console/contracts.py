@@ -245,7 +245,6 @@ class SlaView(BaseModel):
     share_pct: float | None
     median_s: float | None
     p95_s: float | None
-    latest_at: datetime | None = None  # the newest task or claim counted here; an old task leaving the window keeps it
 
 
 GuardMode = Literal["off", "observe", "enforce"]
