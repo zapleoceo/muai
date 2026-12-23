@@ -28,12 +28,11 @@ from vera_shared.office.routing.policy_lock import hold_policy
 from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.office.self_pickup import in_self_pickup, is_self_pickup, self_pickup_projects
 from vera_shared.room.lease_instances import LeaseIdentity, resolve_instance
+from vera_shared.room.personal import private_project
 from vera_shared.room.review_guard import review_condition
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import apply_claim
 from vera_shared.timeutil import utc_naive_now
-
-PRIVATE = frozenset({"personal", "family"})
 
 
 @dataclass(frozen=True)
@@ -46,7 +45,9 @@ class PickedTask:
 async def _granted(s: AsyncSession, room: str, principal: str) -> frozenset[str]:
     """Проекты без допуска отсекаются до карточек: broker-codex в чужую очередь не смотрит."""
     found = set()
-    for key in self_pickup_projects() - PRIVATE:
+    for key in self_pickup_projects():
+        if private_project(key):
+            continue
         grant = await policy_repo.current_grant(s, room, key)
         if principal in policy_repo.principals_of(grant):
             found.add(key)

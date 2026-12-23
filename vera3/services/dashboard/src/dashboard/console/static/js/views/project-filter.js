@@ -64,6 +64,14 @@ export function projectFilter(changed) {
   }
 
   return { area, project, update, matches, refresh,
+    setArea(value) {
+      if (!["all", "personal", "work"].includes(value)) return false;
+      const selected=value==="all"?"":value;
+      if (area.value===selected) return false;
+      area.value=selected;
+      update();
+      return true;
+    },
     reset() { area.value = project.value = ""; update(); },
     params:() => ({area:area.value, project:project.value}),
     active:() => Boolean(area.value || project.value),

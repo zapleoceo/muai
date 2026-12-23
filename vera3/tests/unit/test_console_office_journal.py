@@ -110,3 +110,22 @@ async def test_journal_scope_and_facts(sqlite_db, monkeypatch):
         assert len(filtered["items"]) == 1 and filtered["unmatched"] is None
         assert len(filtered["costs"]) == 1
         assert (await owner.get(PATH, params={"period": "61d"})).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_sends_are_in_the_journal(sqlite_db, monkeypatch):
+    monkeypatch.setattr(office_journal, "utc_naive_now", lambda: NOW)
+    async with get_session() as db:
+        db.add_all([Task(room="main", task_id="personal-card", created_by="dot"),
+                    Task(room="main", task_id="STEP-42", project="IT Step", created_by="dot")])
+        for ix, (key, step) in enumerate([("personal-card", "sent"), ("personal-card", "unknown"),
+                                          ("STEP-42", "sent")]):
+            db.add(Event(room="main", task_id=key, kind="metadata_updated", agent="dot",
+                         text=f"{step}: Иван", data={"send": {"step": step}},
+                         at=NOW - timedelta(minutes=9 - ix)))
+    async with client(console_app()) as owner:
+        work, unknown, sent = (await owner.get(PATH)).json()["items"]
+    assert (sent["action"], sent["reason"], sent["result"]) == (
+        "Отправлено человеку", "sent: Иван", "Подтверждено")
+    assert unknown["result"] == "Проблема" and unknown["error"] == "Исход отправки неизвестен"
+    assert work["action"] == "Отправлено человеку" and work["reason"] is None

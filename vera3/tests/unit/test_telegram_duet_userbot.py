@@ -35,6 +35,8 @@ class TelegramDouble:
         self.owner = 123456
         self.sends = []
         self.fail_send = False
+        self.bot = False
+        self.replied_to = SimpleNamespace(bot=False)
         self.account_checks = 0
 
     async def get_me(self):
@@ -43,7 +45,8 @@ class TelegramDouble:
 
     async def iter_dialogs(self):
         for peer, name in [(11, "First"), (CHAT, "Private title")]:
-            yield SimpleNamespace(id=peer, name=name, input_entity=peer)
+            yield SimpleNamespace(id=peer, name=name, input_entity=peer,
+                                  entity=SimpleNamespace(bot=self.bot))
 
     async def __call__(self, request):
         assert isinstance(request, functions.messages.GetPeerDialogsRequest)
@@ -63,6 +66,12 @@ class TelegramDouble:
             count += 1
             if limit is not None and count == limit:
                 break
+
+    async def get_messages(self, peer, *, ids):
+        async def get_sender():
+            return self.replied_to
+
+        return SimpleNamespace(id=ids, get_sender=get_sender)
 
     async def send_message(self, peer, text, **options):
         self.sends.append((peer, text, options))

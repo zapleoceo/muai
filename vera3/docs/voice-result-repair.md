@@ -84,7 +84,7 @@ a dashboard read.
 
 `load_voice_delivery` batches only rows created by Vera in the configured
 help room with an exact command/task binding. The normal listener source must
-pass the same guard, confidence and doubts criteria as the sender. For manual
+pass the same `source_trusted` criteria as the sender. For manual
 confirmation the source ref needs its matching server-side Vera audit event.
 `voice_delivery_phase` returns
 display status, not receipt IDs, commands, source evidence, or Telegram user

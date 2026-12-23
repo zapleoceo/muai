@@ -21,8 +21,8 @@ from vera_shared.db.models_office_routing import OfficeProjectGrantRow as Grant
 from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
-from vera_shared.office import pm_models, pm_presence
-from vera_shared.room import task_queue
+from vera_shared.office import pm_presence
+from vera_shared.room import personal, task_queue
 from vera_shared.room.lease_instances import LeaseIdentity
 from vera_shared.timeutil import utc_naive_now
 
@@ -132,5 +132,5 @@ async def test_misses_of_one_dot_do_not_hold_back_the_other(sqlite_db, project):
 async def test_private_projects_match_the_catalog():
     names = {name.casefold() for group in GROUPS if group.key in {"personal", "family"}
              for name in (group.key, group.label, *group.aliases)}
-    assert names == pm_models._PRIVATE
-    assert not any(pm_models.private_project(group.key) for group in GROUPS if group.key not in {"personal", "family"})
+    assert names == personal.PRIVATE_PROJECTS
+    assert not any(personal.private_project(group.key) for group in GROUPS if group.key not in {"personal", "family"})

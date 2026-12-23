@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import String, and_, cast, or_, select
+from sqlalchemy import String, and_, case, cast, or_, select
 from sqlalchemy.orm import load_only
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import UsageLogRow as Call
@@ -35,6 +35,14 @@ ACTIONS.update({
     "qa_passed": "ОТК принял", "qa_rejected": "ОТК отклонил",
     "qa_deployed": "ОТК подтвердил выкладку",
 })
+# Отправка людям от имени владельца: событие metadata_updated с data.send (office/outbound.py).
+SENDS = {
+    "prepared": "Отправка подготовлена", "checked": "Отправка проверена",
+    "refused": "Отправка возвращена автору", "started": "Отправка начата",
+    "sent": "Отправлено человеку", "failed": "Не отправлено",
+    "unknown": "Исход отправки неизвестен",
+}
+_SEND_STEP = Event.data["send"]["step"].as_string()
 _UNKNOWN = "Не зафиксировано"
 _EXPLAIN = {
     "claimed": "В журнале есть подтверждённый захват задачи.",
@@ -73,27 +81,32 @@ def _ref(task: Task, personal: bool) -> dict | None:
 def _task_row(event, task, rules) -> dict:
     personal = area_of(task, rules) == PERSONAL
     ref = _ref(task, personal)
+    action = SENDS.get(event.send, _UNKNOWN) if event.send else ACTIONS[event.kind]
+    failed = event.kind in _FAILED or event.send in ("failed", "unknown")
     return {
         "type": "task", "at": _at(event.at), "agent": _label(event.agent) or _UNKNOWN,
         "model": _label(event.served), "role": "ОТК" if event.kind.startswith("qa_") else None,
-        "action": ACTIONS[event.kind],
+        "action": action,
         "subject": "Личная задача" if personal else "Рабочая задача",
         "reference": ref,
-        "result": ("Проблема" if event.kind in _FAILED else
-                   "Подтверждено" if event.kind in _FINAL else None),
-        "reason": _EXPLAIN.get(event.kind),
+        "result": ("Проблема" if failed else
+                   "Подтверждено" if event.kind in _FINAL or event.send == "sent" else None),
+        # Короткое имя получателя без адреса и текста сообщения; рабочая карточка идёт без него.
+        "reason": event.send_text if event.send and personal else _EXPLAIN.get(event.kind),
         "answer": "Записан в карточке" if event.kind == "answered" and ref else None,
-        "error": ACTIONS[event.kind] if event.kind in _FAILED else None,
+        "error": action if failed else None,
     }
 
 
 async def _task_events(db, room, start, now, agent, task):
     q = (
         select(Event.id, Event.at, Event.kind, Event.agent,
-               Event.data["model_served"].as_string().label("served"), Task)
+               Event.data["model_served"].as_string().label("served"), _SEND_STEP.label("send"),
+               case((_SEND_STEP.is_not(None), Event.text)).label("send_text"), Task)
         .join(Task, and_(Task.room == Event.room, Task.task_id == Event.task_id))
         .options(load_only(Task.project, Task.refs, Task.paths))
-        .where(Event.room == room, Event.at.between(start, now), Event.kind.in_(ACTIONS))
+        .where(Event.room == room, Event.at.between(start, now),
+               or_(Event.kind.in_(ACTIONS), _SEND_STEP.is_not(None)))
         .order_by(Event.at.desc(), Event.id.desc()).limit(_LIMIT + 1)
     )
     if agent:

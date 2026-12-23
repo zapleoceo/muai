@@ -70,6 +70,7 @@ const brokerAdmin = lazy(() => import("./views/broker-admin.js"), "brokerAdmin",
 const brokerQueues = lazy(() => import("./views/broker-queues.js"), "brokerQueues", "broker-queues");
 const brokerRequests = lazy(() => import("./views/broker-requests.js"), "brokerRequests", "broker-requests");
 const brokerProviders = lazy(() => import("./views/broker-providers.js"), "brokerProviders");
+const brokerModels = lazy(() => import("./views/broker-models.js"), "brokerModels", "broker-models");
 const brokerSubscriptions = lazy(() => import("./views/broker-subscriptions.js"), "brokerSubscriptions", "broker-subscriptions");
 const brokerView = async (...args) => (await import("./views/broker.js")).brokerView(...args);
 const searchView = lazy(() => import("./views/vera-search.js"), "searchView", "vera");
@@ -122,6 +123,7 @@ export const APPS = {
       ["broker-requests", "Запросы", "jobs", brokerRequests],
       ["broker-admin", "Проекты", "zones", brokerAdmin],
       ["pool", "Провайдеры", "cloud", brokerProviders],
+      ["broker-models", "Мои модели", "plus", brokerModels],
       ["models", "Модели", "zones"],
       ["assignment", "Назначения Studio", "team"],
       ["broker-subscriptions", "Подписки", "exec", brokerSubscriptions],

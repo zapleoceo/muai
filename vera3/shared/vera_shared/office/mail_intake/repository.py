@@ -18,6 +18,7 @@ from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.mail_intake.ci_rules import LIVE_STATUSES
 from vera_shared.room.jira_only import is_jira_only
 from vera_shared.room.messages import add_message
+from vera_shared.room.privacy import initial_mark
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
 
@@ -149,7 +150,8 @@ async def open_card(s: AsyncSession, *, task_id: str, title: str, project: str,
         return None
     row = RoomTaskRow(room=ROOM, task_id=task_id, title=title, created_by=AGENT,
                       status="open", fencing_token=0, paths=[], project=project,
-                      refs=refs, next_action=next_action, created_at=now, updated_at=now)
+                      refs=refs, next_action=next_action, created_at=now, updated_at=now,
+                      personal=await initial_mark(s, project, task_id, refs))
     s.add(row)
     await record_event(s, room=ROOM, task_id=task_id, kind="created", agent=AGENT, text=title,
                        source_kind=SERVICE)

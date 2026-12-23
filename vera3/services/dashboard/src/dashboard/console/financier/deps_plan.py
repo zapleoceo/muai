@@ -48,6 +48,14 @@ async def owner_rules() -> list[Any]:
     return await repo.rules()
 
 
+def by_rules(rules_mod: ModuleType, tx: dict[str, Any], rules: list[Any]) -> Any:
+    """Применить правила владельца к операции кодом F5 (подстрока, направление, валюта)."""
+    at = tx["at"] if tx["at"].tzinfo else tx["at"].replace(tzinfo=UTC)
+    return rules_mod.explain(
+        rules_mod.Tx(tx["id"], tx["account_id"], at, Decimal(str(tx["amount"])), tx.get("currency"),
+                     tx.get("counterparty_raw"), tx.get("description")), [], rules)
+
+
 async def rule_explanation(tx: dict[str, Any]) -> dict[str, Any] | None | Unavailable:
     """Объяснение по коду F5: ответ владельца, правило владельца, затем подтверждённый перевод. Ничего не пишет."""
     rules_mod = module("vera_shared.finance.explain_rules")
@@ -58,10 +66,7 @@ async def rule_explanation(tx: dict[str, Any]) -> dict[str, Any] | None | Unavai
         known = await repo.owner_answer(tx["id"]) or await repo.explanation_of(tx["id"])
         if known and known["status"] == "explained":
             return dict(known)
-    at = tx["at"] if tx["at"].tzinfo else tx["at"].replace(tzinfo=UTC)
-    found = rules_mod.explain(
-        rules_mod.Tx(tx["id"], tx["account_id"], at, Decimal(str(tx["amount"])), tx.get("currency"),
-                     tx.get("counterparty_raw"), tx.get("description")), [], await owner_rules())
+    found = by_rules(rules_mod, tx, await owner_rules())
     if found is None:
         return None
     return {"explanation": found.explanation, "explained_by": found.explained_by, "rule": found.rule}

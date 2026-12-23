@@ -301,7 +301,7 @@ class BearerAuthMiddleware:
         if agent == service:
             # The hub names an agent only on tools/call. initialize, notifications/initialized and
             # the catalog's tools/list come without one: they only open a session and list the
-            # five tools. A call without an agent is refused in telegram_hub_tools._call.
+            # six tools. A call without an agent is refused in telegram_hub_tools._call.
             scope = {**scope, CLIENT_SCOPE_KEY: service}
         else:
             if agent not in duet.HUB_AGENTS:

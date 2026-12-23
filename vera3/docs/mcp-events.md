@@ -95,6 +95,8 @@ IP (`events_net.post_pinned`, общий для challenge и доставки): 
 - Хранение: `vera_shared.room.event_outbox.prune_outbox(db, older_than_days=30)` удаляет завершённые
   (`delivered`, `dropped`, `failed`, `revoked`) строки старше N суток, `pending` не трогает.
   Её вызывает `events_loop._prune` раз в 6 ч (`PRUNE_EVERY_S`); транзакцию коммитит `get_session`.
+- Событие личной карточки ставится и доставляется только Дуэту (`may_notify`). Если отметка появилась после
+  постановки, строка других подписчиков закрывается как `dropped` (`personal_card`).
 - Просроченная или отозванная подписка гасит строки в `revoked`; тело больше `MAX_BODY_BYTES`
   (256 КиБ) — `dropped`.
 - В логи идут только id события и подписки, номер попытки и исход; секрет, URL и тело не пишутся

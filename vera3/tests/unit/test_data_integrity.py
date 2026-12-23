@@ -94,10 +94,11 @@ def test_remember_writes_embedding_immediately():
     import inspect
 
     from vera_shared.memory import remember as claude
-    src = inspect.getsource(claude.remember_fact)
-    # вектор пишется сразу, общей с триажем записью (vectors.embedding_upsert),
-    # в отдельной точке сохранения — её отказ не теряет сам факт
-    assert "_write_vector(" in src
+    # вектор пишется сразу и для нового факта, и для обновлённой похожей записи,
+    # общей с триажем записью (vectors.embedding_upsert), в отдельной точке
+    # сохранения — её отказ не теряет сам факт
+    assert "_write_vector(" in inspect.getsource(claude._insert)
+    assert "_write_vector(" in inspect.getsource(claude._update)
     helper = inspect.getsource(claude._write_vector)
     assert "embedding_upsert(" in helper and "begin_nested()" in helper
     stmt, _ = claude.embedding_upsert(1, [0.1])

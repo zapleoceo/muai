@@ -14,6 +14,7 @@ from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.redact_view import redact_view
 from vera_shared.room.messages import add_message
+from vera_shared.room.privacy import visible
 from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_events import record_event
@@ -188,7 +189,7 @@ async def pending(room: str, after: int = 0, *, review_only: bool = False, urgen
     async with get_session() as db:
         ids = select(func.max(Event.id)).where(Event.room == room, Event.kind.in_(KINDS)).group_by(Event.task_id)
         q = select(Event, Task).join(Task, (Task.room == Event.room) & (Task.task_id == Event.task_id)).where(
-            Event.id.in_(ids), Event.kind.in_(states),
+            Event.id.in_(ids), Event.kind.in_(states), visible(Event.room, Event.task_id),
             Task.fencing_token == Event.fencing_token, Task.lease_until > now,
             Task.status.in_(("in_progress", "blocked"))).order_by(Event.id).limit(30)
         if urgent_only:
