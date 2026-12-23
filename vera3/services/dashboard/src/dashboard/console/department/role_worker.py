@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from functools import partial
 from typing import Any
 
 from fastapi import HTTPException
@@ -209,6 +210,15 @@ async def _apply(role: roles.Role, row: Row) -> None:
         await _again(row, outcome.reason, correction=outcome.reason)
 
 
+def _fits(role: roles.Role, call: Row) -> bool:
+    """A repeat carries the saved body, so the ban on other models has to be in that body, not only in the queue."""
+    if role.billing != "subscription_only":
+        return True
+    request = call["request"] or {}
+    ban = only_these(role.models)
+    return call["target"] == {"queue": role.queue} and all(request.get(name) == value for name, value in ban.items())
+
+
 async def _permit(row: Row) -> None:
     if not active(row):
         raise sending.Superseded
@@ -233,7 +243,7 @@ async def step(row: Row) -> None:
         elif role.billing == "subscription_only" and not await _ready(role):  # the same request may go out again
             await sending.postpone(row, f"Очередь {role.queue} пока не готова", sending.PAUSE)
         else:
-            await sending.recover(row, _permit)
+            await sending.recover(row, _permit, partial(_fits, role))
     except sending.Superseded:
         raise
     except Exception as exc:

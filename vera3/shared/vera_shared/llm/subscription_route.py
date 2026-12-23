@@ -22,14 +22,16 @@ def _full(provider: str, model: str) -> str:
 
 
 def served_in(body: dict[str, Any], queue: str, models: tuple[str, ...]) -> bool:
-    """One of these models gave the answer. A subscription may leave out the served model, another name is a no."""
+    """One of these models gave the answer. A subscription may leave out the served model.
+
+    Another name, or a provider other than the chosen step, is a no."""
     try:
         route = served_by(body, queue)
         names = [route["model_selected"], body.get("model"), route["model_served"]]
         found = {_full(route["provider"], name) for name in names if name}
     except (ValueError, TypeError, AttributeError):
         return False
-    return len(found) == 1 and found <= set(models)
+    return body.get("provider") == route["provider"] and len(found) == 1 and found <= set(models)
 
 
 def served_by(body: dict[str, Any], queue: str) -> dict[str, Any]:

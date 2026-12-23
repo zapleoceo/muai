@@ -28,6 +28,7 @@ PAUSE = 60
 REPAIRS = 2  # per event: repeats after a result that cannot be used
 UNCONFIRMED = "unconfirmed"
 UNANSWERED = "Брокер не подтвердил запрос. Тот же запрос будет отправлен ещё раз"
+OUTDATED = "Прерванный запрос сохранён с прежними условиями и повторно не отправлен. Сверьте его у Брокера вручную"
 TEMPORARY = (401, 403, 408, 429)  # says nothing about an earlier POST with this key
 _SUMS = ("tokens_in", "tokens_out", "cache_read_tokens", "cost_usd", "billed_usd")
 
@@ -167,8 +168,11 @@ async def deliver(call: Row, post: Callable[[], Awaitable[Row]]) -> None:
         await _uncertain(call, exc, first=True)
 
 
-async def recover(row: Row, permit: Callable[[Row], Awaitable[object]]) -> None:
-    """Continue an interrupted send without a second run of the model."""
+async def recover(row: Row, permit: Callable[[Row], Awaitable[object]],
+                  fits: Callable[[Row], bool] | None = None) -> None:
+    """Continue an interrupted send without a second run of the model.
+
+    `fits` looks at the saved request: one that breaks the present rules never leaves the server again."""
     if not row.get("due") and datetime.now(UTC) - datetime.fromisoformat(row["at"]) <= SILENCE:
         return
     call = await store.last_call(row["id"])
@@ -183,6 +187,9 @@ async def recover(row: Row, permit: Callable[[Row], Awaitable[object]]) -> None:
         raise HTTPException(409, "После прерывания нет подтверждения операции. Проверьте журнал и источник")
     if _now() - call["sent_at"] > KEY_LIFE:
         await _check(call, "Брокер мог уже удалить этот запуск. Новый не создан, сверьте вручную")
+        return
+    if fits and not fits(call):
+        await _check(call, OUTDATED)
         return
     await permit(row)
     try:

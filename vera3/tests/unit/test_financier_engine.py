@@ -9,7 +9,7 @@ import httpx
 import pytest
 import pytest_asyncio
 from dashboard.console import studio_broker
-from dashboard.console.department import role_worker, roles, store, worker
+from dashboard.console.department import role_worker, roles, sending, store, worker
 from dashboard.console.financier import (
     agent,
     card,
@@ -533,6 +533,31 @@ async def test_a_lost_request_is_not_repeated_into_a_changed_queue(sqlite_db, mo
     assert all(post["key_tier"] == "subscription" for post in broker.posts)
 
 
+OLD = {"key_tier": None, "subscription_models": None, "no_paid": True}
+
+
+@pytest.mark.parametrize(("body", "target"), [
+    (OLD, {"queue": "agent.office"}), (OLD, {"queue": QUEUE}), ({"key_tier": "free"}, {"queue": QUEUE}),
+    ({}, {"queue": "agent.office"}),
+    ({"subscription_models": [*engine_role.MODELS, "claude-sub/claude-haiku-5-5"]}, {"queue": QUEUE})])
+async def test_a_request_saved_under_other_rules_is_never_repeated(sqlite_db, monkeypatch, broker, body, target):
+    await _with_texts(sqlite_db, monkeypatch)
+    broker.lost, broker.replies = True, [DONE]
+    await _tick(intake=True)
+    row, = await _events()
+    call = await store.last_call(row["id"])
+    saved = {name: value for name, value in {**call["request"], **body}.items() if value is not None}
+    await store.save_call({**call, "request": saved, "target": target})
+    await _again()
+    row, = await _events()
+    assert len(broker.posts) == 1 and broker.jobs == {}  # only the lost one
+    assert row["state"] == "failed" and row["error"] == sending.OUTDATED
+    last = await store.last_call(row["id"])
+    assert (last["n"], last["ticket"], last["state"]) == (call["n"], call["ticket"], sending.UNCONFIRMED)
+    await _tick(3, intake=True)
+    assert len(await _events()) == 1 and len(broker.posts) == 1
+
+
 @pytest.mark.parametrize("served", ["gemini/gemini-3.5-flash", "claude-sub/claude-haiku-5-5"])
 async def test_an_answer_of_another_model_is_not_used(sqlite_db, monkeypatch, broker, served):
     await _with_texts(sqlite_db, monkeypatch)
@@ -551,6 +576,7 @@ def _job(**fields):
 
 @pytest.mark.parametrize(("fields", "ok"), [
     ({}, True), ({"model_served": None}, True), ({"model_served": "claude-sonnet-5-5"}, True),
+    ({"provider": "codex-sub"}, False), ({"provider": None}, False),
     ({"model_served": "claude-opus-5-6"}, False), ({"model": "codex-sub/gpt-6.1-sol"}, False),
     ({"route": None}, False), ({"route": {"queue": "agent.office", "version": 1, "chosen": {}}}, False)])
 def test_who_answered(fields, ok):
