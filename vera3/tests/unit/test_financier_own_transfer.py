@@ -4,7 +4,14 @@ from datetime import timedelta
 
 import pytest
 from dashboard.console.department import roles
-from dashboard.console.financier import backlog, engine_role, review, suggestions
+from dashboard.console.financier import (
+    backlog,
+    deps_ledger,
+    engine_role,
+    review,
+    suggestions,
+)
+from dashboard.console.financier.deps import Unavailable
 from dashboard.console.studio_team import state as st
 from financier_support import NOW, sql
 from test_finance_explain_rules import tx
@@ -236,3 +243,31 @@ async def test_a_decided_pair_is_not_touched(queue, decision):  # noqa: F811
     await sql(queue, STRONG["purpose"])
     await backlog.backlog_pass(CTX, ask)
     assert await sql(queue, "SELECT id, status FROM financier_suggestions WHERE key LIKE 'transfer:%'") == before
+
+
+@pytest.mark.parametrize("left", [1, 2])
+async def test_an_account_out_of_scope_expires_the_pair(queue, left):  # noqa: F811
+    await _leg(queue, 1, "-7")
+    await _leg(queue, 2, "7", account=2)
+    ask, _ = _model(DONE)
+    await backlog.backlog_pass(CTX, ask)
+    await backlog.backlog_pass(replace(CTX, refs={f"mono:k{left}"}), ask)
+    assert not await _open("explanation")
+
+
+@pytest.mark.parametrize("broken", ["operation", "pairs"])
+async def test_an_unavailable_ledger_does_not_expire_the_pair(queue, monkeypatch, broken):  # noqa: F811
+    await _leg(queue, 1, "-7")
+    await _leg(queue, 2, "7", account=2)
+    ask, calls = _model(DONE)
+    await backlog.backlog_pass(CTX, ask)
+    real = deps_ledger.transactions
+
+    async def flaky(refs, **filters):
+        fails = "tx_id" in filters if broken == "operation" else "amount" in filters
+        return Unavailable("F1") if fails else await real(refs, **filters)
+    monkeypatch.setattr(deps_ledger, "transactions", flaky)
+    await backlog.backlog_pass(CTX, ask)
+    monkeypatch.setattr(deps_ledger, "transactions", real)
+    assert [r["key"] for r in await _open("explanation")] == ["transfer:1:2"]
+    assert (await backlog.backlog_pass(CTX, ask))["result"] == {} and not calls

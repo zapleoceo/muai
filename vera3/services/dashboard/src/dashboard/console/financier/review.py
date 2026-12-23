@@ -182,6 +182,9 @@ async def assess(tx: dict[str, Any], ctx: Ctx) -> Assessment:
     if out["explained"]:
         full = suggestions.fingerprint(full, rule.get("rule"), rule.get("explanation"))
     pair = await own_transfer.pair_of(tx, ctx.refs)
+    if isinstance(pair, Unavailable):
+        out["missing"].append(pair.dep)
+        pair = None
     contested = False
     if pair:
         contested = bool(out["explained"] or item or linked) or await _claimed(pair.other(tx["id"]), ctx)

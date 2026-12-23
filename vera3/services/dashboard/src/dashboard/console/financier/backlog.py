@@ -21,6 +21,7 @@ from dashboard.console.financier import (
     suggestions,
 )
 from dashboard.console.financier.backlog_queue import group_of
+from dashboard.console.financier.deps import Unavailable
 from dashboard.console.financier.gate import (
     OWN_TRANSFER,
     WAIT,
@@ -83,12 +84,23 @@ async def _share_answers(refs: set[str]) -> set[str]:
     return _accepted(found)
 
 
+async def _still_pair(ctx: Ctx, key: str, tx_id: int) -> bool | None:
+    """Верна ли пара сейчас. None — проверить нельзя: недоступный источник не доказывает, что пары нет."""
+    found = await deps_ledger.transactions(ctx.refs, tx_id=tx_id, limit=1)
+    if isinstance(found, Unavailable):
+        return None
+    if not found:
+        return False  # операции нет или её счёт вышел из подтверждённого контура
+    checked = await assess(found[0], ctx)
+    if checked.out["missing"]:
+        return None
+    return bool(checked.transfer and checked.transfer.key == key)
+
+
 async def _recheck_transfers(ctx: Ctx) -> None:
     """Открытые пары сверяются с нынешними данными: банк мог уточнить операцию, могла прийти третья похожая."""
     for key, tx_ids in await own_transfer.opened():
-        tx = await _one(ctx, tx_ids[0])
-        found = await assess(tx, ctx) if tx else None
-        if found and not found.out["missing"] and not (found.transfer and found.transfer.key == key):
+        if await _still_pair(ctx, key, tx_ids[0]) is False:
             await own_transfer.expire(key, tx_ids)
 
 

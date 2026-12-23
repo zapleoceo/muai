@@ -49,13 +49,13 @@ class Pair:
                 "seconds_apart": int(abs(self.into.at - self.out.at).total_seconds())}
 
 
-async def _pairs(refs: set[str], **filters: Any) -> dict[int, Pair]:
+async def _pairs(refs: set[str], **filters: Any) -> dict[int, Pair] | Unavailable:
     found: dict[int, explain_rules.Tx] = {}
     after = 0
     while True:
         page = await deps_ledger.transactions(refs, after_id=after, limit=PAGE, **filters)
         if isinstance(page, Unavailable):
-            return {}
+            return page
         found |= {tx["id"]: as_tx(explain_rules, tx) for tx in page}
         if len(page) < PAGE:
             break
@@ -66,17 +66,22 @@ async def _pairs(refs: set[str], **filters: Any) -> dict[int, Pair]:
             and not any(explain_rules.names_other_purpose(found[side]) for side in (one, other))}
 
 
-async def pair_of(tx: dict[str, Any], refs: set[str]) -> Pair | None:
+async def pair_of(tx: dict[str, Any], refs: set[str]) -> Pair | None | Unavailable:
     """Перевод, половиной которого может быть операция, если владелец эту пару не отклонил."""
     if not tx.get("currency"):
         return None
-    pair = (await _pairs(refs, amount=abs(Decimal(str(tx["amount"]))), currency=tx["currency"])).get(tx["id"])
+    pairs = await _pairs(refs, amount=abs(Decimal(str(tx["amount"]))), currency=tx["currency"])
+    if isinstance(pairs, Unavailable):
+        return pairs
+    pair = pairs.get(tx["id"])
     return pair if pair and not await suggestions.rejections([pair.key]) else None
 
 
 async def unreviewed(refs: set[str]) -> list[int]:
     """Операции, которые пора разобрать снова: пара нашлась после разбора или владелец её отклонил."""
     pairs = await _pairs(refs)
+    if isinstance(pairs, Unavailable):
+        return []
     rejected = await suggestions.rejections([pair.key for pair in pairs.values()])
     seen = await suggestions.seen_at([name for one, pair in pairs.items() for name in (f"tx:{one}", pair.mark(one))])
 
