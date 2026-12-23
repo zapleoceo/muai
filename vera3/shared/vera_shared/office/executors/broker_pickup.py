@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office import fitness, pm_models
+from vera_shared.office.batch_queue import BatchQueue
 from vera_shared.office.dispatch import offers_repo
 from vera_shared.office.dispatch.accept import ACCEPT_LEASE_S, _check_eligible
 from vera_shared.office.executors.broker_marks import has_live_mark, unresolved
@@ -93,13 +94,16 @@ async def _suits(s: AsyncSession, task: RoomTaskRow, who: LeaseHolder, ident: Le
 
 
 async def _take(room: str, task_id: str, who: LeaseHolder, free: frozenset[str],
-                access: ProjectAccess) -> PickedTask | None:
+                access: ProjectAccess, batches: BatchQueue) -> PickedTask | None:
     async with get_session() as s:
+        await batches.enter(s)
         ident = await resolve_instance(s, who.principal, who.instance)
         task = await s.scalar(select(RoomTaskRow).where(
             RoomTaskRow.room == room, RoomTaskRow.task_id == task_id,
         ).with_for_update(skip_locked=True))
         if ident is None or task is None or not await _suits(s, task, who, ident, free, access):
+            return None
+        if not await batches.allows(s, task):
             return None
         apply_claim(task, agent=who.principal, now=utc_naive_now(), lease_seconds=ACCEPT_LEASE_S,
                     session=None, account=None, identity=ident)
@@ -121,7 +125,13 @@ async def pick_task(who: LeaseHolder, free: frozenset[str], access: ProjectAcces
     async with get_session() as s:
         granted = await _granted(s, room, who.principal)
         waiting = await _candidates(s, room, granted, free) if granted else []
-    for task_id in waiting:
-        if (picked := await _take(room, task_id, who, free, access)) is not None:
+    batches = BatchQueue(room=room, agent=who.principal, instance_id=who.instance_id,
+                         parallel=True)
+
+    async def ready(s: AsyncSession, task: RoomTaskRow) -> bool:
+        return await offers_repo.can_receive_offer(s, task, utc_naive_now(), who.principal)
+
+    async for task_id in batches.walk(waiting, ready):
+        if (picked := await _take(room, task_id, who, free, access, batches)) is not None:
             return picked
     return None

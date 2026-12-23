@@ -13,6 +13,8 @@ from vera_shared.db.models_office import RoomTaskOriginRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskQuestionRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 from vera_shared.office import fitness, pm_models
+from vera_shared.office.batch_queue import BatchQueue
+from vera_shared.office.batches import batch_mode
 from vera_shared.office.self_pickup import in_self_pickup, is_self_pickup
 from vera_shared.room.claim_gate import answered_questions, check_new_lease
 from vera_shared.room.lease_instances import LeaseIdentity, resolve_instance
@@ -228,8 +230,18 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
         q = q.where(~cast(RoomTaskRow.refs, String).contains(skip_ref_prefix))
     if required_ref:
         q = q.where(cast(RoomTaskRow.refs, String).contains(required_ref))
-    async for task_id in _candidate_ids(q, sqlite=sqlite):
+    # a relay does not do the work; a probe only asks whether there is any, so shadow has nothing to log
+    mode = batch_mode()
+    batches = BatchQueue(room=room, agent=agent, instance_id=first.instance_id if first else None,
+                         session=session, mode="off" if relay or probe_only and mode == "shadow" else mode)
+
+    async def ready(s: AsyncSession, row: RoomTaskRow) -> bool:
+        return await _still_eligible(s, row, utc_naive_now(), agent, named=_named_for(row, label))
+
+    async for task_id in batches.walk(_candidate_ids(q, sqlite=sqlite), ready):
         async with get_session() as s:
+            if not probe_only:
+                await batches.enter(s)
             if visit:
                 identity = await visit.check(s)
                 if visit.result:
@@ -275,6 +287,10 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
                     s, row, identity.instance_id if identity else None)):
                 if visit:
                     visit.reasons.add(f"требования карточек, которых нет в паспорте сессии ({lacking.names})")
+                continue
+            if not await batches.allows(s, row):
+                if visit:
+                    visit.reasons.add("файлы карточек, которые сейчас меняет другой исполнитель")
                 continue
             if probe_only:
                 return {"available": True}

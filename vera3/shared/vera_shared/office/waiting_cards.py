@@ -13,6 +13,7 @@ from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import device_route
+from vera_shared.office.batch_queue import held_by_files
 from vera_shared.office.executors.broker_returns import RETURNED
 from vera_shared.office.self_pickup import in_self_pickup, is_self_pickup
 from vera_shared.room.claim_gate import answered_questions, broker_run_refusal, check_new_lease
@@ -61,7 +62,8 @@ async def _available_since(db: AsyncSession, task: Task) -> datetime:
 async def _free(db: AsyncSession, task: Task, now: datetime) -> bool:
     """Nothing but the lack of an executor holds this card."""
     if (_unconfirmed_voice(task.refs) or await attestation_for(db, task.room, task.task_id)
-            or await under_review(db, task) or not await _deps_done(db, task)):
+            or await under_review(db, task) or not await _deps_done(db, task)
+            or await held_by_files(db, task, now)):
         return False
     refusal = await check_new_lease(db, task, now, agent="vera", via="next")
     if refusal and refusal.code == "answer_unacked":  # the owner has answered, only an executor is missing
