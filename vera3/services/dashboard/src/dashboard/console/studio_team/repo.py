@@ -1,6 +1,7 @@
 """SQL of Studio: console_studio_items (084) and the read-only hub summary."""
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from sqlalchemy import ColumnElement, func, literal_column, select, text
@@ -42,6 +43,24 @@ async def upsert(s: AsyncSession, kind: str, key: str, body: dict[str, Any]) -> 
     statement = insert(Item).values(kind=kind, id=key, body=body)
     await s.execute(statement.on_conflict_do_update(
         index_elements=["kind", "id"], set_={"body": statement.excluded.body}))
+
+
+async def add_counts(s: AsyncSession, kind: str, key: str, first: dict[str, Any], changed: dict[str, Any],
+                     added: dict[str, int]) -> None:
+    """Create the document or add to its numbers in one statement, without the Studio lock."""
+    if not all(name.isidentifier() for name in added):
+        raise ValueError("a counter name must be an identifier")
+    if s.bind.dialect.name == "postgresql":
+        sums = ", ".join(f"'{n}', COALESCE(CAST(c.body->>'{n}' AS int), 0) + CAST(:{n} AS int)" for n in added)
+        value = "CAST(:first AS jsonb)"
+        body = f"c.body || CAST(:changed AS jsonb) || jsonb_build_object({sums})"
+    else:
+        sums = ", ".join(f"'$.{n}', COALESCE(json_extract(c.body, '$.{n}'), 0) + :{n}" for n in added)
+        value, body = ":first", f"json_set(json_patch(c.body, :changed), {sums})"
+    await s.execute(text(
+        f"INSERT INTO console_studio_items AS c (kind, id, body) VALUES (:kind, :key, {value})"
+        f" ON CONFLICT (kind, id) DO UPDATE SET body = {body}"),
+        {"kind": kind, "key": key, "first": json.dumps(first), "changed": json.dumps(changed), **added})
 
 
 async def list_bodies(s: AsyncSession, kind: str, limit: int | None = None,

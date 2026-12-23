@@ -37,6 +37,7 @@ from dashboard.console.inbox import worker as inbox_worker
 from dashboard.console.legacy_pages import RetiredPages, console_only
 from dashboard.console.mount import mount_console
 from dashboard.console.pult_bridge import router as pult_bridge_router
+from dashboard.console.studio_team import finance_read_stats
 from dashboard.console.studio_team.scheduler import start_scheduler, stop_scheduler
 from dashboard.entities_routes import router as entities_router
 from dashboard.events_routes import router as events_router
@@ -105,6 +106,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await stop_scheduler(inbox_task)
         await stop_scheduler(studio_worker)
         await stop_watchdog(watchdog)
+        await finance_read_stats.drain()
         await close_engine()
 
 

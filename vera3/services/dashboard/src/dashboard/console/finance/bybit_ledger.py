@@ -10,9 +10,9 @@ from decimal import InvalidOperation
 
 import httpx
 from vera_shared.finance import repo
-from vera_shared.finance.repo import Operation, SyncResult
+from vera_shared.finance.repo import SyncResult
 
-from dashboard.console.finance import bybit, bybit_ops
+from dashboard.console.finance import bybit, bybit_guard, bybit_ops
 from dashboard.console.finance.bybit_ops import Parser
 
 log = logging.getLogger(__name__)
@@ -21,8 +21,9 @@ OVERLAP = 3_600_000
 MAX_WINDOWS = 12
 MAX_PAGES = 40
 PAUSE = 0.25
+REQUEST_BUDGET = 15  # the card reader waits longer than this: see bybit_sync.CARD_WAIT
 PERMISSION_DENIED = (10005,)
-_FAILURES = (httpx.HTTPError, ValueError, KeyError, TypeError, InvalidOperation, OverflowError)
+_FAILURES = (httpx.HTTPError, TimeoutError, ValueError, KeyError, TypeError, InvalidOperation, OverflowError)
 
 
 @dataclass(frozen=True)
@@ -62,8 +63,15 @@ def _backfill_start(now_ms: int) -> int:
     return now_ms - days * DAY
 
 
-async def _pages(reader: object, spec: Endpoint, window: dict[str, int]) -> list[Operation]:
-    ops: list[Operation] = []
+async def _request(reader: object, scope: str, spec: Endpoint, params: dict[str, int | str]) -> dict:
+    """The key is held for one request only, so a waiting card reader gets it between two pages."""
+    async with bybit_guard.hold(scope), asyncio.timeout(REQUEST_BUDGET):
+        return await reader.query(spec.path, **params)
+
+
+async def _load(reader: object, scope: str, account: int, spec: Endpoint, window: dict[str, int]) -> int:
+    """Each page is stored before the next one is read: a window never collects in memory."""
+    imported = 0
     token: str | int = 1 if spec.paging == "index" else ""
     for _ in range(MAX_PAGES):
         params = {**spec.params, **window, "limit": spec.limit}
@@ -71,31 +79,30 @@ async def _pages(reader: object, spec: Endpoint, window: dict[str, int]) -> list
             params["index"] = token
         elif token:
             params["cursor"] = token
-        data = await reader.query(spec.path, **params)
+        data = await _request(reader, scope, spec, params)
         rows = data.get(spec.list_key) or []
-        ops.extend(spec.parse(row) for row in rows)
+        imported += await repo.upsert_operations(account, [spec.parse(row) for row in rows])
         if spec.paging == "index":
             if len(rows) < spec.limit:
-                return ops
+                return imported
             token = int(token) + 1
         else:
             token = str(data.get("nextPageCursor") or "")
             if not token or not rows:
-                return ops
+                return imported
         await asyncio.sleep(PAUSE)
     raise ValueError(f"{spec.key}: more than {MAX_PAGES} pages in one window")
 
 
 async def _endpoint(reader: object, scope: str, account: int, spec: Endpoint, now_ms: int) -> SyncResult:
     if spec.span is None:
-        imported = await repo.upsert_operations(account, await _pages(reader, spec, {}))
+        imported = await _load(reader, scope, account, spec, {})
         return SyncResult(ok=True, imported=imported, cursor_ms=now_ms)
     cursor = await repo.sync_cursor("bybit", scope, spec.key) or _backfill_start(now_ms)
     imported = 0
     for _ in range(MAX_WINDOWS):
         end = min(cursor + spec.span, now_ms)
-        imported += await repo.upsert_operations(
-            account, await _pages(reader, spec, {"startTime": cursor, "endTime": end}))
+        imported += await _load(reader, scope, account, spec, {"startTime": cursor, "endTime": end})
         # The open window is re-read next time: late postings keep their place.
         cursor = end if end < now_ms else max(cursor, now_ms - OVERLAP)
         await repo.record_sync("bybit", scope, spec.key, SyncResult(ok=True, imported=0, cursor_ms=cursor))
@@ -116,7 +123,7 @@ async def _guarded(reader: object, scope: str, account: int, spec: Endpoint, now
 
 
 async def sync() -> dict[str, SyncResult]:
-    """One pass over every endpoint; the caller holds bybit_setup.active()."""
+    """One pass over every endpoint; the caller holds bybit_setup.active(). Busy ends the pass: the cursors stay."""
     scope = bybit.account_scope()
     if not scope:
         return {}

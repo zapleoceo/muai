@@ -3,7 +3,13 @@ from datetime import date, datetime
 
 import pytest
 from console_kit import client, console_app
-from dashboard.console.finance import bybit, ledger
+from dashboard.console.finance import (
+    bybit,
+    bybit_guard,
+    bybit_ledger,
+    bybit_sync,
+    ledger,
+)
 from dashboard.console.studio_team import state as st
 
 BASE = "/console/api/finance"
@@ -107,3 +113,18 @@ async def test_partial_scope_and_manual_balance_not_overwritten(sqlite_db, excha
         assert (await c.post(BASE + "/balances/snapshot", json=payload)).status_code == 200
         assert (await c.post(SYNC, json=MONTH)).json()["errors"] == ["manual_snapshot"]
         assert (await c.get(BALANCES)).json()["currencies"]["USD"]["totals"][-1] == "70"
+
+
+async def test_card_waits_for_the_key_and_reports_a_busy_one(sqlite_db, exchange, monkeypatch):
+    waits = []
+
+    def busy(scope, *, wait_s=0):
+        waits.append((scope, wait_s))
+        raise bybit_guard.Busy
+
+    monkeypatch.setattr(bybit_guard, "hold", busy)
+    async with client(console_app()) as c:
+        assert (await c.post(SYNC, json=MONTH)).status_code == 409
+        assert (await c.get(STATUS)).json()["last_sync"] is None
+    assert waits == [("a" * 64, bybit_sync.CARD_WAIT)] and not exchange[1]
+    assert bybit_sync.CARD_WAIT > bybit_ledger.REQUEST_BUDGET
