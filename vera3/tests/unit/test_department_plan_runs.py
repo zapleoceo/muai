@@ -200,7 +200,9 @@ async def test_moved_windows_and_service_noise_make_no_call(broker, windows):
 async def test_late_and_corrected_records_make_one_call_each(broker, windows):
     fake, _ = broker
     await office(["office.sla", "office.activity"])  # without the queue: only the journal can tell
-    card = await tasks.claim(room="main", task_id="T-1", agent="claude", lease_seconds=900, title="Задача")
+    held = await tasks.claim(room="main", task_id="T-1", agent="claude", lease_seconds=900, title="Задача")
+    card = await tasks.release(room="main", task_id="T-1", agent="claude", status="open",
+                               fencing_token=held["fencing_token"])
     await fire()
     await journal(_event("done", task_id="T-late", ago=timedelta(hours=9)))
     await fire()
