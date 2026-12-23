@@ -287,7 +287,7 @@ OWNERS = ["Платим подрядчику 500 долларов?", "Согла
 @pytest.mark.asyncio
 @pytest.mark.parametrize("text,by_owner", [
     ("Закрываем карточку или доделываем?", False), ("Удалить лишний импорт?", False),
-    ("Какие поля в payload?", False), *((text, True) for text in OWNERS),
+    *((text, True) for text in OWNERS),
     ("Какой ключ в конфиге переименовать?", False), ("Удалить старую базу?", True), ("Оплатить хостинг?", True),
     ("Дать доступ коллеге?", True), ("Отправить письмо клиенту?", True)])
 @pytest.mark.parametrize("agent", ["dot", "claude-duet"])
@@ -354,11 +354,15 @@ async def test_only_the_verified_dot_confirms_the_need_for_the_owner(sqlite_db, 
 @pytest.fixture
 def curator(monkeypatch):
     """A reply in Room, as the named account. DOT has no access to the console."""
+    seats = {}
+
     async def post(qid, body="Доделываем", *, me="dot", seat="DOT", status="done", to=None, **more):
         monkeypatch.setattr(room_tools, "client_of", lambda ctx: me)
         monkeypatch.setattr(room_tools, "onboarding", AsyncMock(return_value={}))
+        if seat and (me, seat) not in seats:
+            seats[me, seat] = await _seat(me, seat)
         return await room_tools.room_post(body, None, status=status, in_reply_to=to or pm_engine.request_id(qid, me),
-                                          instance=await _seat(me, seat) if seat else None, **more)
+                                          instance=seats.get((me, seat)), **more)
     return post
 
 

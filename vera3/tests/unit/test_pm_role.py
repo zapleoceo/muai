@@ -63,6 +63,13 @@ def test_a_request_for_approval_goes_to_the_owner_at_once(question, private):
     assert pm_consent.needs_owner(question)  # an agent cannot answer it either
 
 
+@pytest.mark.parametrize("question", [
+    "Какие поля в payload?", "Payload переименовать?", "Пишем клиент на Python?", "Меняем валидацию пароля?",
+    "Удалить лишний импорт?", "Какой ключ в конфиге переименовать?", "Сбросить кэш сборки?"])
+def test_a_technical_question_is_left_to_the_curators(question):
+    assert not pm_consent.asks_approval(question) and not pm_consent.names_money(question)
+
+
 @pytest.mark.parametrize("question", ["Счёт за хостинг пришёл, надо оплатить до пятницы.", "Осталось выдать ему доступ."])
 def test_a_wait_for_the_owner_is_confirmed_by_the_step_itself(question):
     ask = {"work": False, "private": False}
