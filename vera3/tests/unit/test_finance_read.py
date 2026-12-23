@@ -10,7 +10,7 @@ from dashboard.console.studio_team import finance_read_stats as stats
 KV = [{"id": "a", "amount": "1"}, {"id": "b", "amount": "2"}]
 
 
-@pytest@pytest.fixture
+@pytest.fixture
 def stores(monkeypatch):
     async def no_stats(*args, **kwargs):
         return None
