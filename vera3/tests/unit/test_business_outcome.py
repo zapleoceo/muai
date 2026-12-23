@@ -30,6 +30,8 @@ pytestmark = pytest.mark.asyncio
 ASKED = "Какую сумму учесть?"
 CLARIFY = (f'{{"decision":"clarify","reason":"{ASKED}"}}', {})
 PLAIN = photo("Чек магазина, итого 50")  # not a report by its wording, and nothing to ask about
+# The project's own bill. A request word on it keeps it out of the first layer.
+BUSINESS = photo("Гостевой счёт, стол 5, итого 50, проверьте заказ")
 SILENT = {
     "photo": PLAIN,
     "request_on_the_photo": photo("Нужно заказать лёд, итого 50"),
@@ -136,7 +138,7 @@ async def test_no_operation_no_question(sqlite_db, monkeypatch, name):
 
 
 async def test_no_sum_at_all_asks_nothing(sqlite_db):
-    await seed(sqlite_db)
+    await seed(sqlite_db, BUSINESS)
     await sql(sqlite_db, "DELETE FROM event_money")
     ask = AsyncMock()
     assert await event_review.review_events(CTX, ask, 1) == (1, 0)
@@ -198,7 +200,7 @@ async def test_partial_statements_keep_the_question(sqlite_db, over):
     assert await asked() == "resolved"
 
 
-async def without_sums(db, case=PLAIN):
+async def without_sums(db, case=BUSINESS):
     await seed(db, case)
     await sql(db, "DELETE FROM event_money")
 
@@ -206,7 +208,7 @@ async def without_sums(db, case=PLAIN):
 @pytest.mark.parametrize("extracted", [False, True])
 async def test_unread_exchange_matters_only_for_a_message_with_a_sum(sqlite_db, monkeypatch, extracted):
     monkeypatch.setattr(scope, "confirmed_refs", AsyncMock(return_value=REFS | {"bybit:key"}))
-    await (seed if extracted else without_sums)(sqlite_db)
+    await (seed if extracted else without_sums)(sqlite_db, BUSINESS)
     assert await review() == (1, 0)
     assert await asked() == ("open" if extracted else None)
 
@@ -218,6 +220,38 @@ async def test_unread_exchange_matters_only_for_a_message_with_a_sum(sqlite_db, 
 ])
 async def test_a_sum_nobody_extracted_keeps_the_question(sqlite_db, case):
     await without_sums(sqlite_db, case)
+    assert await review() == (1, 0) and await asked() == "open"
+
+
+@pytest.mark.parametrize("case", [
+    *((text, VAGUE, {}) for text in (
+        "из кассы 20000", "купил продукты 320 тысяч", "я купил за свой счёт", "наличными 50", "расход 50",
+        "чек итого 50", "20k наличными", "купили лёд 300 tr", "потратил на продукты двести", "расход пять тысяч",
+        "Гостей 10. Долг 500", "bought ice 300", "cash 20k", "mua đá 300", "tiền mặt 50", "chi phí hai trăm")),
+    PLAIN, photo("Receipt, coffee"), photo("Гостевой счёт, стол 5", caption="расход 50"),
+    ("[document] a.pdf\n--- document ---\nНакладная, лёд", VAGUE, {**SENDER, "media_kind": "document"}),
+    photo("Гостевой счёт, стол 5, неразборчиво"), photo("", media_recognition="failed"),
+])
+async def test_a_sum_without_a_currency_keeps_the_question(sqlite_db, case):
+    await without_sums(sqlite_db, case)
+    assert await review() == (1, 0) and await asked() == "open"
+
+
+@pytest.mark.parametrize("case", [
+    *((text, VAGUE, {}) for text in (
+        "Сегодня был концерт", "Заказ не оплачен", "Заказ 7 не оплачен",
+        "Гостей 10, стол 5, начало 18:30, телефон 0901234567, 12.05.2026", "Купили лёд 5 кг, гостей 10",
+        "Чек на стол 5 закрыт в 18:30")),
+    photo("Зал, гостей 10"), BUSINESS,
+])
+async def test_other_numbers_ask_nothing(sqlite_db, case):
+    await without_sums(sqlite_db, case)
+    assert await review() == (1, 0) and await asked() is None
+    assert (await saved())["decision"] == event_queue.NO_OPERATION
+
+
+async def test_own_money_is_never_an_ordinary_report(sqlite_db):
+    await without_sums(sqlite_db, ("я купил за свой счёт", QUIET, {}))
     assert await review() == (1, 0) and await asked() == "open"
 
 

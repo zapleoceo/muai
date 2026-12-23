@@ -115,7 +115,7 @@ async def test_history_of_the_exchange_has_to_be_read(ledger, monkeypatch, behin
     for day in (now - timedelta(days=3), now):
         await st.put("finance_bybit", f"key/{day.astimezone(st.TZ):%Y-%m}", {"items": {}, "at": st.clock()})
     await bind()
-    ident = await handed()
+    ident = await handed(BILL + ", проверьте заказ")
     if not extracted:
         await ledger.execute("DELETE FROM event_money WHERE event_id = $1", ident)
     assert await event_review.review_events(CTX, ASK, 1) == (1, 0)

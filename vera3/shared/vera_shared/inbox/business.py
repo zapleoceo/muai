@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models import ProjectMembershipRow as Member
 from vera_shared.db.models_inbox import InboxItemRow
 from vera_shared.inbox.policy import URL, ProjectChoice, named_project
+from vera_shared.inbox.spoken_sums import is_receipt, spoken_sum
 from vera_shared.ingest.envelope import message_body
 from vera_shared.money.amounts import MONEY
 from vera_shared.projects.rules import is_owner
@@ -50,6 +51,10 @@ _SUM_WORDS = re.compile(
     r"\d\s*(?:тыс\w*\.?|млн\.?|[кk]\b|tr\b|triệu|nghìn)?\s*"
     r"(?:доллар|долар|бакс|евро\b|рубл|гривн|гривен|донг|тенге|рупи|euros?\b|dollars?\b|bucks\b|dong\b|vnđ|đồng|usdt\b|"
     r"usd\b|eur\b|rub\b|vnd\b|uah\b|thb\b|idr\b|руб\b|грн\b|đ\b|[₫₽€$₴฿])", re.I)
+# Somebody paid with his own money, so the project may owe it back.
+_OWN_MONEY = re.compile(
+    r"\b(?:за сво[йи]\b|из своих\b|на свои(?=\s*(?:день|сред|[.,!]|$))|сво(?:ими|их|и) ден|out of (?:my )?pocket|my own (?:money|cash)|"
+    r"tiền túi|tiền của (?:tôi|em|mình|anh|chị))", re.I)
 _OWNER_NAME = re.compile(r"\b(?:дим(?:а|ы|е|у|ой|ою)|дмитри\w*|dima|dmitr\w*)\b", re.I)
 _DOUBT_SIGNALS = frozenset({"question", "anomaly", "security_alert"})
 _PAID = re.compile(r"\b(?:(?<!не )(?:оплатил|оплачен|уплачен)|плат[её]ж|(?<!not )paid\b|payment|received)", re.I)
@@ -101,7 +106,7 @@ def _plain(row: Row) -> bool:
     body = _text(row)
     return bool(body and _signals(row) is not None and (row.get("triage") or {}).get("needs_action") is False
                 and not (row.get("meta") or {}).get("media_kind")
-                and not _found(body, _FILE_TEXT, _TAG, _REQUEST, _PROBLEM, _PAYOUT, _TRANSFER, _PAID, _PAYING, _BANK))
+                and not _found(body, _FILE_TEXT, _TAG, _REQUEST, _PROBLEM, _PAYOUT, _TRANSFER, _PAID, _PAYING, _BANK, _OWN_MONEY))
 
 
 def _photo(row: Row) -> bool:
@@ -164,14 +169,21 @@ def concerns_owner(row: Row, choice: ProjectChoice) -> bool:
     written = body.partition(_PHOTO_MARK)[0]
     return (row.get("source") not in _CHATS or row.get("status") != "done" or _unread(meta, body) or _from_owner(row, choice)
             or _signalled(row, _DOUBT_SIGNALS)
-            or _found(written, _TAG, _OWNER_NAME, _PROBLEM, _TRANSFER, _PAID, _PAYING, _BANK)
+            or _found(written, _TAG, _OWNER_NAME, _PROBLEM, _TRANSFER, _PAID, _PAYING, _BANK, _OWN_MONEY)
             or _found(f"{body}\n{_summaries(row)}", _PAYOUT))
 
 
 def names_sum(row: Row) -> bool:
-    """The text or the recognized photo has an amount with a currency, whether or not it was extracted."""
+    """The message has a sum, whether or not it was extracted: with a currency anywhere, or next to a money word.
+
+    A recognized receipt counts too. A shift report or a guest bill is the project's own, its totals are not a doubt.
+    """
     body = message_body(str(row.get("content") or ""))
-    return _found(body, MONEY, _SUM_WORDS)
+    if _found(body, MONEY, _SUM_WORDS):
+        return True
+    file = _FILE_TEXT.search(body)
+    written, seen = (body[:file.start()], body[file.start():]) if file else (body, "")
+    return spoken_sum(written) or bool(seen and not _SHIFT.search(seen) and (is_receipt(seen) or spoken_sum(seen)))
 
 
 def needs_work(row: Row) -> bool:
