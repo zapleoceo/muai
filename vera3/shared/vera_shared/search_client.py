@@ -30,8 +30,10 @@ class SearchUnavailable(Exception):
 async def search_brain(base_url: str, secret: str, q: str, limit: int = 15,
                        use_agent: bool = False,
                        filters: dict[str, Any] | None = None,
-                       retrieve_only: bool = False) -> dict[str, Any]:
-    """`filters` — фильтр по людям/виду/периоду (`links.filters.to_dict`): сужает кандидатов
+                       retrieve_only: bool = False,
+                       memory_only: bool = False) -> dict[str, Any]:
+    """`memory_only` — модель только по очереди памяти, при отказе `answer` пустой.
+    `filters` — фильтр по людям/виду/периоду (`links.filters.to_dict`): сужает кандидатов
     ДО ранжирования."""
     url = f"{base_url}/search"
     body: dict[str, Any] = {"q": q, "limit": limit, "use_agent": use_agent}
@@ -39,6 +41,8 @@ async def search_brain(base_url: str, secret: str, q: str, limit: int = 15,
         body["filters"] = filters
     if retrieve_only:
         body["retrieve_only"] = True
+    if memory_only:
+        body["memory_only"] = True
     try:
         async with httpx.AsyncClient(timeout=SEARCH_TIMEOUT_S) as c:
             r = await c.post(url, json=body, headers={"X-Internal-Secret": secret})

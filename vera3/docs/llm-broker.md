@@ -352,9 +352,10 @@ most 5 steps and no free-first reshaping, so it is not a copy of `vision` or
 `chat:fast` — measure before activating.
 
 Memory (plan 6.3, [memory-entry.md](memory-entry.md)): `memory-judge` and the
-search `agent-loop` call `queue=memory_queue()` — `MEMORY_AGENT_QUEUE`, default
-`agent.memory`. The chain Sonnet → Sol → free Gemini → paid Gemini is defined on
-that broker queue, not in Vera; until it exists the calls keep `chat:smart`.
+memory `find` call only the queue `memory_queue()` — `MEMORY_AGENT_QUEUE`, default
+`agent.memory`, with `require_queue`. The chain Sonnet → Sol → free Gemini → paid Gemini is
+defined on that broker queue, not in Vera; until it exists memory works without a model.
+The ordinary search `agent-loop` stays on `chat:smart`.
 
 Helpers in `queue_route.py`: `queue_enabled(queue)` reads the `AGENT_QUEUES`
 switch; `is_queue_absent(status, message, refusal)` is the only fallback test;

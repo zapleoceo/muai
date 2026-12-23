@@ -21,6 +21,7 @@ from vera_shared.llm.broker_client import (
     chat_via_broker,
     embed_via_broker,
 )
+from vera_shared.llm.queue_route import is_queue_absent, mark_absent
 from vera_shared.llm.redact_boundary import redact_embed_input, redact_messages
 from vera_shared.llm.routing import Capability
 
@@ -142,6 +143,7 @@ async def chat_async(
     interactive: bool = False,
     redact_input: bool = True,
     queue: str | None = None,
+    require_queue: bool = False,
     no_shell: bool = False,
 ) -> tuple[str, dict[str, Any]]:
     """Same contract as chat(), submit+poll (/v1/jobs) instead of holding a
@@ -151,9 +153,11 @@ async def chat_async(
     ярлыки кластеров, могут ждать занятый free-пул дольше дефолтных 120с).
     `resume_job_id` — вернуться за результатом джобы из прошлого
     LLMJobPending вместо повторной отправки.
+    `require_queue` — только эта очередь, без отката на capability; circuit тогда свой, у очереди.
     При открытом circuit breaker — мгновенный LLMCoolingDown."""
     _require_broker()
-    await _circuit_precheck(capability)
+    route = queue if require_queue and queue else capability
+    await _circuit_precheck(route)
     try:
         result = await chat_async_via_broker(
             messages=redact_messages(messages) if redact_input else messages,
@@ -169,15 +173,19 @@ async def chat_async(
             interactive=interactive,
             queue=queue,
             **({"no_shell": True} if no_shell else {}),
+            **({"require_queue": True} if require_queue else {}),
         )
     except BrokerJobPending as e:
         # Не авария пула — брокер работает, просто медленно. Circuit не
         # трогаем (иначе один долгий vision закрывал бы capability на 30 мин).
         raise LLMJobPending(e.job_id, f"broker async call failed: {e}") from e
     except BrokerCallFailed as e:
-        await _circuit_note(capability, e)
+        if require_queue and queue and is_queue_absent(e.status, str(e), e.refusal):
+            mark_absent(queue)
+        else:
+            await _circuit_note(route, e)
         raise LLMCallFailed(f"broker async call failed: {e}") from e
-    await _circuit_reset(capability)
+    await _circuit_reset(route)
     return result
 
 

@@ -18,13 +18,14 @@ import logging
 import os
 import re
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any
 
 from vera_shared.hub.connector_reads import Observation, read_context
 from vera_shared.llm.client import LLMCallFailed, chat_async
 from vera_shared.llm.prompt_json import prompt_json
 from vera_shared.llm.templates_search import TEMPLATES
-from vera_shared.memory.judge import memory_queue
+from vera_shared.memory.model import memory_chat
 from vera_shared.timeutil import utc_naive_now
 
 from brain_search.agent_tools import (
@@ -116,7 +117,10 @@ async def run_agent(
     history_block: str,
     max_steps: int = 6,
     allow_connectors: bool = True,
+    memory_only: bool = False,
 ) -> AgentTrace:
+    """`memory_only` — модель только по очереди памяти, её отказ уходит вызывающему."""
+    ask = memory_chat if memory_only else partial(chat_async, capability="chat:smart")
     evidence = await read_context("tool:vera:agent-loop", user_query) if allow_connectors else Observation()
     # A connector observation may only lead to an answer, never to another tool or memory write.
     if evidence.text:
@@ -153,21 +157,23 @@ async def run_agent(
             )
 
         try:
-            raw, meta = await asyncio.wait_for(chat_async(
+            raw, meta = await asyncio.wait_for(ask(
                 messages=[{"role": "user", "content": step_prompt}],
-                capability="chat:smart",
                 response_format={"type": "json_object"},
                 max_tokens=1200,
                 temperature=0.2,
                 workflow="agent_loop", agent="agent-loop", no_shell=bool(evidence.text),
-                queue=memory_queue(),
             ), timeout=AGENT_STEP_TIMEOUT_S)
             trace.provider_last = meta.get("provider")
             trace.cost_usd += float(meta.get("cost_usd") or 0)
         except asyncio.TimeoutError:
+            if memory_only:
+                raise
             trace.answer = "LLM не ответил вовремя (агентный шаг превысил таймаут)."
             return trace
         except LLMCallFailed as e:
+            if memory_only:
+                raise
             trace.answer = f"LLM недоступен ({e})."
             return trace
 

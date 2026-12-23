@@ -357,6 +357,11 @@ async def test_row_lock_serialises_concurrent_edits(pg_db):
         assert row.metadata_ == {"from": "Bob <bob@example.com>", "a": 1, "b": 2}
 
 
+def _memory_models_on(monkeypatch):
+    monkeypatch.setenv("MEMORY_MODELS", "on")
+    monkeypatch.setenv("AGENT_QUEUES", "agent.memory")
+
+
 @pytest.mark.asyncio
 async def test_remember_fact_inserts_dedups_exactly_and_semantically(pg_db, monkeypatch):
     """Общая запись факта на настоящем ON CONFLICT: новое, точный и смысловой дубль."""
@@ -372,7 +377,7 @@ async def test_remember_fact_inserts_dedups_exactly_and_semantically(pg_db, monk
 
     monkeypatch.setattr(neighbour, "embed", fake_embed)
     monkeypatch.setattr(judge, "same_fact", same)
-    monkeypatch.setenv("MEMORY_MODELS", "on")
+    _memory_models_on(monkeypatch)
     first = await rem.remember_fact("Дима выбрал вариант A", "decision", "ctx", ["t"])
     assert first.deduped is False and first.event_id
 
@@ -406,7 +411,7 @@ async def test_remember_dedups_against_old_and_agent_facts(pg_db, monkeypatch):
 
     monkeypatch.setattr(neighbour, "embed", fake_embed)
     monkeypatch.setattr(judge, "same_fact", same)
-    monkeypatch.setenv("MEMORY_MODELS", "on")
+    _memory_models_on(monkeypatch)
     old = await rem.remember_fact("Виза Димы до марта")
     async with get_session() as s:
         await s.execute(text(
@@ -433,7 +438,7 @@ async def test_mcp_remember_update_is_undone_to_the_previous_text(pg_db, monkeyp
 
     monkeypatch.setattr(neighbour, "embed", fake_embed)
     monkeypatch.setattr(judge, "same_fact", same)
-    monkeypatch.setenv("MEMORY_MODELS", "on")
+    _memory_models_on(monkeypatch)
     first = await write_tools.remember("Офис на Бали в Чангу", _Ctx())
     moved = await write_tools.remember("Офис на Бали переехал в Убуд", _Ctx())
     assert moved["dedup_reason"] == "updated" and moved["event_id"] == first["event_id"]
@@ -458,7 +463,7 @@ def every_fact_is_same(monkeypatch):
 
     monkeypatch.setattr(neighbour, "embed", fake_embed)
     monkeypatch.setattr(judge, "same_fact", same)
-    monkeypatch.setenv("MEMORY_MODELS", "on")
+    _memory_models_on(monkeypatch)
     return rem
 
 
