@@ -51,13 +51,28 @@ async def test_prune_runs_once_per_interval(monkeypatch):
 
 
 async def test_loop_survives_iteration_error(monkeypatch):
-    deliver = AsyncMock(side_effect=[RuntimeError("db down"), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    # Ждём второй виток по событию, а не 0.1 с: между витками цикл ходит в queue_due
+    # (сессия БД), и на медленной машине первый виток не укладывался в окно.
+    second = asyncio.Event()
+    calls = 0
+
+    async def deliver() -> int:
+        nonlocal calls
+        calls += 1
+        if calls >= 2:
+            second.set()
+        if calls == 1:
+            raise RuntimeError("db down")
+        return 0
+
     monkeypatch.setattr(events_loop, "deliver_due", deliver)
     monkeypatch.setattr(events_loop, "_prune", AsyncMock())
     task = asyncio.create_task(events_loop.run_delivery_loop(poll_s=0.01))
-    await asyncio.sleep(0.1)
-    await _stop(task)
-    assert deliver.await_count >= 2
+    try:
+        await asyncio.wait_for(second.wait(), 10)
+    finally:
+        await _stop(task)
+    assert calls >= 2
 
 
 @pytest.mark.usefixtures("sqlite_db")
