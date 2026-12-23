@@ -131,7 +131,7 @@ async def requested_machine(db, task):
     wanted, either = places(*await owner_text(db, task))
     if len(wanted) > 1:
         return "|".join(sorted(wanted)) if either else "?"  # "a|b": a proven workspace on any of them
-    return names.pop()
+    return names.pop() if len(names) == 1 else "?"
 
 
 async def machine_access(db, task, machine, ident, epoch, label, now):

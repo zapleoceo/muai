@@ -82,6 +82,25 @@ async def test_wait_without_matching_workspace(sqlite_db, monkeypatch, machine):
         assert await pm_models.refusal(db, task, now, "claude", "Local", LeaseIdentity(ident, epoch))
 
 
+@pytest.mark.parametrize(("wording", "machine", "state"), [
+    ("Acer или Asus", "acer|asus", "sent"), ("Acer и Asus", "?", "waiting_executor")])
+async def test_bound_card_for_two_devices(sqlite_db, monkeypatch, wording, machine, state):
+    key, ident, _, epoch, now = await _setup(sqlite_db, monkeypatch, wording)
+    ticket = Item(kind="inbox_delivery", id="pair", body={"at": now.isoformat()})
+    async with sqlite_db() as db:
+        task = await db.get(Task, ("main", key))
+        assert await device_route.requested_machine(db, task) == machine
+        await delivery._advance(db, ticket, task, now, server_dispatcher=True)
+        assert ticket.body["state"] == state
+        refused = await pm_models.refusal(db, task, now, "claude", "Local", LeaseIdentity(ident, epoch))
+        assert bool(refused) is (machine == "?")
+        if machine == "?":
+            assert "устройства acer и asus" in ticket.body["reason"]
+        (await db.get(Reg, ident)).machine = "LAB-7"
+        await db.flush()
+        assert await pm_models.refusal(db, task, now, "claude", "Local", LeaseIdentity(ident, epoch))
+
+
 async def test_missed_request_can_retry_after_fresh_poll(sqlite_db, monkeypatch):
     key, ident, _, epoch, now = await _setup(sqlite_db, monkeypatch, "Acer")
     ticket = Item(kind="inbox_delivery", id="retry", body={"at": now.isoformat()})

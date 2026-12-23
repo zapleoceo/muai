@@ -144,7 +144,18 @@ async def _own(sqlite_db, computer="Acer"):
     return joined
 
 
-BODIES = ["Проверь звук на Acer.", "Проверь звук на ноутбуке Acer.", "Сравни звук на Acer и на Asus."]
+BODIES = ["Проверь звук на Acer.", "Проверь звук на ноутбуке Acer.", "Проверь звук на Acer или на Asus."]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("computer", ["Acer", "Asus", None])
+async def test_intake_for_two_devices_is_not_handed_to_a_session_of_one(sqlite_db, monkeypatch, computer):
+    own = await _own(sqlite_db, computer)
+    key = await _intake(sqlite_db, monkeypatch, "Сравни звук на Acer и на Asus.")
+    target, state, reason = await _deliver(sqlite_db, key)
+    assert (target, state) == (SERVER_DISPATCHER, "waiting_executor")
+    assert "устройства acer и asus" in reason and "разделите карточку" in reason
+    assert await _next(own, "dot", "Acer_Vera") is None
 
 
 @pytest.mark.asyncio
