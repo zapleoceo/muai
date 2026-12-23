@@ -1,11 +1,11 @@
 """Операция, которую банк назвал сам (`bank_texts`), разбирается кодом: без модели и без вопроса владельцу.
 
 Сильнее текста банка: объяснение F5 и правило владельца, платёж плана, принятое владельцем объяснение. Отклонённое
-владельцем предложение не повторяется, и его операции идут прежним путём.
+владельцем предложение не повторяется: его операции и новые операции той же группы идут прежним путём.
+Учтена только операция, которая сама входит в открытое или принятое предложение, а не вся её группа.
 """
 from __future__ import annotations
 
-from collections.abc import Iterable
 from typing import Any
 
 from sqlalchemy import Numeric, bindparam, select, text
@@ -30,6 +30,31 @@ def key_of(tx: dict[str, Any]) -> str | None:
     return said and f"{PREFIX}{said.kind}:{group_of(tx) or (tx.get('currency') or '').upper()}"
 
 
+def group_key(key: str) -> str:
+    """Ключ группы по ключу предложения: после принятого следующее получает номер, `bank:<вид>:<группа>#2`."""
+    return key.partition("#")[0]
+
+
+async def proposals() -> list[dict[str, Any]]:
+    """Все предложения этого слоя, включая решённые владельцем."""
+    if not await has_table("financier_suggestions"):
+        return []
+    t = suggestions_table.c
+    async with st._use() as s:
+        found = await s.execute(select(t.key, t.status, t.payload).where(
+            t.kind == "explanation", t.key.startswith(PREFIX)).order_by(t.id))
+        return [dict(row) for row in found.mappings()]
+
+
+def refused(found: list[dict[str, Any]]) -> set[str]:
+    return {group_key(row["key"]) for row in found if row["status"] == "rejected"}
+
+
+def covered(found: list[dict[str, Any]], *statuses: str) -> set[int]:
+    """Операции, которые названы в самих предложениях с такими решениями."""
+    return {ident for row in found if row["status"] in statuses for ident in row["payload"]["similar"]["tx_ids"]}
+
+
 async def accepted() -> set[int]:
     """Операции, о которых владелец уже решил иначе: принял объяснение или платёж плана."""
     t, found, plan = suggestions_table.c, set[int](), await has_table("fin_plan_items")
@@ -49,20 +74,22 @@ async def find(tx: dict[str, Any]) -> str | None:
     key = key_of(tx)
     if key is None or not await has_table("financier_suggestions"):
         return None
-    if await suggestions.rejections([key]) or tx["id"] in await accepted():
+    made = await proposals()
+    if tx["id"] in await accepted() or key in refused(made) and tx["id"] not in covered(made, "accepted"):
         return None
     return f"{VERSION}:{key}"
 
 
 async def remember(tx: dict[str, Any], found: str | None) -> None:
-    if key_of(tx):
+    # Без журнала предложений решения нет: отметка появится, когда он снова доступен.
+    if key_of(tx) and await has_table("financier_suggestions"):
         await suggestions.remember(f"{PREFIX}{tx['id']}", f"{VERSION}:{OFFER if found else OTHER}", "done")
 
 
-async def recognised(refs: set[str]) -> list[dict[str, Any]]:
-    """Операции личного контура, которые банк назвал сам, с ключом предложения и отметкой разбора."""
+async def recognised(refs: set[str]) -> list[dict[str, Any]] | None:
+    """Операции личного контура, которые банк назвал сам, с ключом группы и отметкой. None: прочитать их сейчас нельзя."""
     if not refs or not all([await has_table(name) for name in ("fin_transactions", "financier_seen")]):
-        return []
+        return None
     stmt = text(
         "SELECT t.id, t.day, t.amount, t.currency, t.counterparty_raw, t.description, s.outcome, b.fingerprint AS mark"
         " FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id"
@@ -77,15 +104,13 @@ async def recognised(refs: set[str]) -> list[dict[str, Any]]:
 
 async def unreviewed(refs: set[str]) -> list[int]:
     """Разобранные операции, которым нужен один новый проход: слой их ещё не видел или владелец отклонил предложение."""
-    found = [tx for tx in await recognised(refs) if tx["outcome"] == "done"]
-    refused = await suggestions.rejections(list({tx["key"] for tx in found}))
+    found = [tx for tx in await recognised(refs) or [] if tx["outcome"] == "done"]
+    made = await proposals()
+    no, yes = refused(made), covered(made, "accepted")
     return [tx["id"] for tx in found if not (tx["mark"] or "").startswith(f"{VERSION}:")
-            or tx["mark"].endswith(OFFER) and tx["key"] in refused]
+            or tx["mark"].endswith(OFFER) and tx["key"] in no and tx["id"] not in yes]
 
 
-async def without_recognised(found: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Операции, о которых ещё есть смысл спрашивать: названные банком в вопрос о группе не входят."""
-    found = list(found)
-    keys = {tx["id"]: key_of(tx) for tx in found}
-    refused = await suggestions.rejections(list({key for key in keys.values() if key}))
-    return [tx for tx in found if keys[tx["id"]] is None or keys[tx["id"]] in refused]
+async def offered() -> set[int]:
+    """Операции, о которых спрашивать незачем: они уже входят в открытое или принятое предложение."""
+    return covered(await proposals(), "open", "accepted")

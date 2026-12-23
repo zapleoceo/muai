@@ -7,12 +7,16 @@ from dashboard.console.department import roles
 from dashboard.console.financier import (
     backlog,
     backlog_queue,
+    bank_offers,
+    deps_ledger,
     engine_role,
     gate,
     passes,
+    review,
     suggestions,
 )
 from financier_support import NOW, sql
+from sqlalchemy.exc import DBAPIError
 from test_financier_backlog import (  # noqa: F401 — фикстуры
     CTX,
     DONE,
@@ -172,20 +176,128 @@ async def test_a_rejected_proposal_never_returns(queue, clock):  # noqa: F811
     assert (await backlog.backlog_pass(CTX, ask))["result"] == {} and await _open() == [asked]
 
 
-async def test_an_accepted_decision_is_left_alone(queue):  # noqa: F811
+async def _accept(db, ident):
+    await sql(db, "UPDATE financier_suggestions SET status='accepted' WHERE id=:i", {"i": ident})
+
+
+async def _stored(db):
+    """Всё, что могла бы испортить недоступность источника: предложения с решениями и отметки разбора."""
+    return [await sql(db, f"SELECT * FROM {table} ORDER BY 1") for table in ("financier_suggestions", "financier_seen")]
+
+
+async def test_a_new_operation_after_an_accepted_proposal_gets_its_own(queue):  # noqa: F811
     await _said(queue, 1)
     await _said(queue, 2)
     await suggestions.suggest("explanation", "1", {"explanation": "Принятое"}, tx_id=1)
     await sql(queue, "UPDATE financier_suggestions SET status='accepted'")
-    ask, _ = _model(DONE)
+    ask, calls = _model(DONE)
+    await backlog.backlog_pass(CTX, ask)
+    first, = await _open()
+    assert first["payload"]["similar"]["tx_ids"] == [2]
+    await _accept(queue, first["id"])
+    kept = await sql(queue, "SELECT * FROM financier_suggestions ORDER BY id")
+    await _said(queue, 3)
+    await suggestions.ask_owner(3, {"question": "Что это?"})
+    assert (await backlog.backlog_pass(CTX, ask))["result"] == {"bank_rule": 1}
+    second, = await _open()  # вопрос об операции 3 снят, потому что она видна в предложении
+    assert (second["kind"], second["key"]) == ("explanation", f"{first['key']}#2")
+    assert second["payload"]["similar"]["tx_ids"] == [3] and second["payload"]["rule"] == "late_loan"
+    assert (await backlog.backlog_pass(CTX, ask))["result"] == {} and await _open() == [second]
+    await _said(queue, 4)
+    await backlog.backlog_pass(CTX, ask)
+    grown, = await _open()
+    assert grown["id"] == second["id"] and grown["payload"]["similar"]["tx_ids"] == [3, 4]
+    await _accept(queue, second["id"])
+    await _said(queue, 5)
+    await backlog.backlog_pass(CTX, ask)
+    third, = await _open()
+    assert third["key"] == f"{first['key']}#3" and third["payload"]["similar"]["tx_ids"] == [5]
+    assert (await sql(queue, "SELECT * FROM financier_suggestions ORDER BY id"))[:2] == kept and not calls
+
+
+async def test_after_a_rejection_new_operations_are_asked_about(queue):  # noqa: F811
+    await _said(queue, 1, None, name=TAX)
+    ask, calls = _model(ASK, DONE)
+    await backlog.backlog_pass(CTX, ask)
+    await _accept(queue, (await _open())[0]["id"])
+    await _said(queue, 2, None, name=TAX)
     await backlog.backlog_pass(CTX, ask)
     offer, = await _open()
-    assert offer["payload"]["similar"]["tx_ids"] == [2]
-    await sql(queue, "UPDATE financier_suggestions SET status='accepted'")
-    await _said(queue, 3)
-    assert (await backlog.backlog_pass(CTX, ask))["result"] == {"bank_rule": 1} and not await _open()
-    kept = await sql(queue, "SELECT payload FROM financier_suggestions WHERE id=:i", {"i": offer["id"]})
-    assert json.loads(kept[0][0])["similar"]["tx_ids"] == [2]
+    assert offer["payload"]["similar"]["tx_ids"] == [2] and await suggestions.reject(offer["id"])
+    assert (await backlog.backlog_pass(CTX, ask))["result"] == {"reviewed": 1} and len(calls) == 2
+    asked, = await _open()  # принятая операция 1 не возвращается ни в очередь, ни в вопрос
+    assert asked["kind"] == "question" and asked["payload"]["similar"]["tx_ids"] == [2]
+    await _said(queue, 3, None, name=TAX)
+    assert (await backlog.backlog_pass(CTX, ask))["result"] == {"known_group": 1} and len(calls) == 2
+    asked, = await _open()
+    assert asked["kind"] == "question" and asked["payload"]["similar"]["tx_ids"] == [2, 3]
+
+
+async def test_an_accepted_answer_covers_only_its_own_operations(queue, clock):  # noqa: F811
+    for ident in (1, 2):
+        await _said(queue, ident, None, name=TAX)
+    await _answer(queue, 1, "Налог за сестру", NOW)
+    ask, calls = _model(DONE)
+    await backlog.backlog_pass(CTX, ask)
+    shared, = await _open()
+    assert shared["payload"]["source"] == "owner_answer" and shared["payload"]["similar"]["tx_ids"] == [2]
+    await _accept(queue, shared["id"])
+    await _said(queue, 3, None, name=TAX)
+    await backlog.backlog_pass(CTX, ask)
+    offer, = await _open()
+    assert offer["payload"]["source"] == "bank_rule" and offer["payload"]["similar"]["tx_ids"] == [3] and not calls
+
+
+async def _before_an_outage(db):
+    """Открытое предложение об операции 1, а операция 2 уже отмечена, но в предложение ещё не вошла."""
+    await _said(db, 1)
+    await backlog.backlog_pass(CTX)
+    await _said(db, 2)
+    await suggestions.ask_owner(2, {"question": "Что это?"})
+    await suggestions.remember("bank:2", "v1:offer", "done")
+    return await _stored(db)
+
+
+async def _after_an_outage(db):
+    assert await bank_offers.refresh(CTX.refs) == 0
+    offer, = await _open()
+    assert offer["payload"]["similar"]["tx_ids"] == [1, 2]
+
+
+@pytest.mark.parametrize("table", ["fin_transactions", "financier_seen", "financier_suggestions"])
+async def test_a_missing_store_changes_nothing(queue, table):  # noqa: F811
+    before = await _before_an_outage(queue)
+    await sql(queue, f"ALTER TABLE {table} RENAME TO away")
+    assert await bank_offers.refresh(CTX.refs) == 0
+    await sql(queue, f"ALTER TABLE away RENAME TO {table}")
+    assert await _stored(queue) == before
+    await _after_an_outage(queue)
+
+
+@pytest.mark.parametrize("table,column", [
+    ("fin_accounts", "provider_ref"), ("financier_suggestions", "payload"), ("financier_seen", "fingerprint"),
+    ("fin_explanations", "tx_id"), ("fin_explain_rules", "pattern"), ("fin_plan_items", "tx_id")])
+async def test_a_failed_read_changes_nothing(queue, table, column):  # noqa: F811
+    before = await _before_an_outage(queue)
+    await sql(queue, f"ALTER TABLE {table} RENAME COLUMN {column} TO away")
+    with pytest.raises(DBAPIError):
+        await bank_offers.refresh(CTX.refs)
+    await sql(queue, f"ALTER TABLE {table} RENAME COLUMN away TO {column}")
+    assert await _stored(queue) == before
+    await _after_an_outage(queue)
+
+
+async def test_without_the_journal_of_proposals_nothing_is_marked(queue):  # noqa: F811
+    await _said(queue, 1)
+    tx, = await deps_ledger.transactions(CTX.refs, tx_id=1)
+    await sql(queue, "ALTER TABLE financier_suggestions RENAME TO away")
+    await review.review_tx(tx, CTX)
+    assert await suggestions.seen("bank:1") is None
+    await sql(queue, "ALTER TABLE away RENAME TO financier_suggestions")
+    ask, calls = _model(DONE)
+    assert (await backlog.backlog_pass(CTX, ask))["result"] == {"bank_rule": 1} and not calls
+    offer, = await _open()
+    assert offer["payload"]["similar"]["tx_ids"] == [1]
 
 
 @pytest.mark.parametrize("text,name,amount", [

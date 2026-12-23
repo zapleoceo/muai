@@ -1,4 +1,8 @@
-"""Одно открытое предложение на вид платежа и группу похожих операций (`bank_rule`). Проводки не меняются."""
+"""Одно открытое предложение на вид платежа и группу похожих операций (`bank_rule`). Проводки не меняются.
+
+Сначала читается всё нужное, затем одна запись. Недоступный источник прерывает работу до записи: предложения и вопросы
+остаются как были.
+"""
 from __future__ import annotations
 
 import json
@@ -26,18 +30,31 @@ async def _opened() -> list[Row]:
         return [dict(row) for row in found.mappings()]
 
 
-async def _groups(refs: set[str], offered: list[Row]) -> dict[str, list[Row]]:
-    """Операции по предложениям. Объяснённые, решённые владельцем и отклонённые сюда не входят."""
+def _shared(opened: list[Row]) -> set[int]:
+    """Операции, которым уже предложен ответ владельца по их группе (`share_answer`)."""
+    return {ident for row in opened if row["payload"].get("source") == "owner_answer"
+            for ident in row["payload"]["similar"]["tx_ids"]}
+
+
+async def _groups(refs: set[str], offered: list[Row], opened: list[Row], made: list[Row]) -> dict[str, list[Row]]:
+    """Операции по ключам открытых предложений: только те, которых нет в принятых и которые никто не объяснил."""
     if not offered:
         return {}
-    waiting = await backlog_queue.unexplained(refs) - await bank_rule.accepted()
-    answered = {group for group, a in (await backlog_queue.answers(refs)).items() if a.rejected_at is None}
+    waiting = (await backlog_queue.unexplained(refs) - await bank_rule.accepted()
+               - bank_rule.covered(made, "accepted") - _shared(opened))
+    refused = bank_rule.refused(made)
     groups: dict[str, list[Row]] = {}
     for tx in offered:
-        if tx["id"] in waiting and group_of(tx) not in answered:
-            groups.setdefault(tx["key"], []).append(tx)
-    refused = await suggestions.rejections(list(groups))
-    return {key: found for key, found in groups.items() if key not in refused}
+        if tx["id"] in waiting and tx["key"] not in refused:
+            groups.setdefault(_key(tx["key"], made), []).append(tx)
+    return groups
+
+
+def _key(group: str, made: list[Row]) -> str:
+    """Открытое предложение группы, а если его нет, следующее после принятых: они не меняются."""
+    same = [row for row in made if bank_rule.group_key(row["key"]) == group]
+    current = next((row["key"] for row in same if row["status"] == "open"), None)
+    return current or (f"{group}#{len(same) + 1}" if same else group)
 
 
 def _payload(found: list[Row]) -> Row:
@@ -70,13 +87,17 @@ async def _save(groups: dict[str, list[Row]], stale: list[int], narrowed: list[R
 
 async def refresh(refs: set[str]) -> int:
     """Привести предложения к отметкам разбора и снять вопросы об этих операциях. Ответ: сколько предложений новых."""
-    offered = [tx for tx in await bank_rule.recognised(refs) if (tx["mark"] or "").endswith(bank_rule.OFFER)]
-    opened = await _opened() if refs and await has_table("financier_suggestions") else []
+    named_by_bank = await bank_rule.recognised(refs)
+    if named_by_bank is None or not await has_table("financier_suggestions"):
+        return 0  # источник недоступен: это не значит, что операций больше нет
+    offered = [tx for tx in named_by_bank if (tx["mark"] or "").endswith(bank_rule.OFFER)]
+    opened, made = await _opened(), await bank_rule.proposals()
     own = [row for row in opened if row["key"].startswith(bank_rule.PREFIX)]
     if not offered and not own:
         return 0
-    groups = await _groups(refs, offered)
+    groups = await _groups(refs, offered, opened, made)
     covered = {tx["id"]: tx for found in groups.values() for tx in found}
+    settled = covered.keys() | bank_rule.covered(made, "accepted")
     stale, narrowed, asked = [row["id"] for row in own if row["key"] not in groups], [], set[str]()
     for row in opened:
         if row["key"] != str(row["tx_id"]):  # общие ответы владельца и предложения других правил
@@ -85,7 +106,7 @@ async def refresh(refs: set[str]) -> int:
         named = next((i for i in (row["tx_id"], *(shared or {}).get("tx_ids", [])) if i in covered), None)
         if named is None:
             continue
-        rest = await backlog_queue.similar(refs, covered[named]) if shared else None
+        rest = await backlog_queue.similar(refs, covered[named], settled) if shared else None
         if rest is None:
             stale.append(row["id"])
             if shared and (group := group_of(covered[named])):
@@ -93,6 +114,6 @@ async def refresh(refs: set[str]) -> int:
         else:
             tx_id = row["tx_id"] if row["tx_id"] in rest["tx_ids"] else rest["tx_ids"][0]
             narrowed.append({**row, "tx_id": tx_id, "payload": {**row["payload"], "similar": rest}})
-    made = await _save(groups, stale, narrowed)
+    created = await _save(groups, stale, narrowed)
     await suggestions.forget(sorted(asked))
-    return made
+    return created

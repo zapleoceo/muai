@@ -49,7 +49,14 @@ async def test_bank_texts_on_postgres(db, monkeypatch):  # noqa: F811
         assert await bank_offers.refresh(REFS) == 1 and await bank_offers.refresh(REFS) == 0
         offer, = await suggestions.open_list()
         assert (offer["kind"], offer["payload"]["similar"]["tx_ids"]) == ("explanation", [3, 4])
-        assert await suggestions.reject(offer["id"]) and await bank_rule.unreviewed(REFS) == [3, 4]
+        await conn.execute("UPDATE financier_suggestions SET status = 'accepted' WHERE id = $1", offer["id"])
+        await conn.execute("UPDATE fin_transactions SET description = 'За просрочення по кредиту' WHERE id = 6")
+        assert await bank_rule.unreviewed(REFS) == [6]
+        await suggestions.remember("bank:6", "v1:offer", "done")
+        assert await bank_offers.refresh(REFS) == 1 and await bank_offers.refresh(REFS) == 0
+        later, = await suggestions.open_list()
+        assert (later["key"], later["payload"]["similar"]["tx_ids"]) == (f"{offer['key']}#2", [6])
+        assert await suggestions.reject(later["id"]) and await bank_rule.unreviewed(REFS) == [6]
         assert await bank_offers.refresh(REFS) == 0 and await suggestions.open_list() == []
     finally:
         await engine.dispose()

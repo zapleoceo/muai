@@ -214,10 +214,13 @@ async def answers(refs: set[str]) -> dict[str, GroupAnswer]:
     return {group: replace(a, rejected_at=rejected.get(keys[group])) for group, a in result.items()}
 
 
-async def similar(refs: set[str], tx: dict[str, Any]) -> dict[str, Any] | None:
-    """Операции той же группы: ответ на одну относится ко всем. Названные банком разбирает `bank_rule`."""
+async def similar(refs: set[str], tx: dict[str, Any], offered: set[int] | None = None) -> dict[str, Any] | None:
+    """Операции той же группы: ответ на одну относится ко всем. Уже вошедшие в предложения `bank_rule` не считаются."""
     group = group_of(tx)
-    return summary(await bank_rule.without_recognised((await _groups(refs)).get(group, []))) if group else None
+    if not group:
+        return None
+    skip = await bank_rule.offered() if offered is None else offered
+    return summary([r for r in (await _groups(refs)).get(group, []) if r["id"] not in skip])
 
 
 def summary(found: list[dict[str, Any]]) -> dict[str, Any] | None:
