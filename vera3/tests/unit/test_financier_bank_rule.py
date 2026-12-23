@@ -342,3 +342,82 @@ async def test_changed_phrases_return_recognised_operations_once(queue, monkeypa
     assert (await backlog.backlog_pass(CTX, ask))["result"] == {"bank_rule": 1}
     assert (await backlog.backlog_pass(CTX, ask))["result"] == {}
     assert await _open() == before and len(calls) == asked
+
+
+def _forget_the_phrases(monkeypatch, version="v-next"):
+    """Новая версия фраз, которая не узнаёт ни одну прежнюю операцию."""
+    monkeypatch.setattr(bank_rule, "VERSION", version)
+    for module in (bank_rule, bank_offers):
+        monkeypatch.setattr(module, "recognise", lambda tx: None)
+
+
+async def _break(*_):
+    raise RuntimeError("no connection")
+
+
+async def test_an_operation_the_new_phrases_miss_is_asked_about_once(queue, monkeypatch):  # noqa: F811
+    for ident in (1, 2):
+        await _said(queue, ident, None, name=TAX)
+    ask, calls = _model(ASK, DONE)
+    await backlog.backlog_pass(CTX, ask)
+    offer, = await _open()
+    _forget_the_phrases(monkeypatch)
+    assert await bank_rule.unreviewed(CTX.refs) == [1, 2]
+    down, _ = _model(RuntimeError("model is down"))
+    assert (await backlog.backlog_pass(CTX, down))["result"] == {"failed": 1, "wait": 1}
+    assert await _open() == [offer]  # разбор не закончен: предложение остаётся
+    with monkeypatch.context() as broken:
+        broken.setattr(bank_offers, "refresh", _break)
+        with pytest.raises(RuntimeError):
+            await backlog.backlog_pass(CTX, ask)
+    kept, asked = await _open()  # сбой между разбором и снятием: операции видны и там, и там
+    assert kept == offer and asked["kind"] == "question" and asked["payload"]["similar"]["tx_ids"] == [1, 2]
+    for _ in range(2):
+        assert (await backlog.backlog_pass(CTX, ask))["result"] == {}
+        assert await _open() == [asked] and len(calls) == 2
+
+
+async def test_an_interrupted_mark_is_finished_by_the_next_pass(queue, monkeypatch):  # noqa: F811
+    await _said(queue, 1, None, name=TAX)
+    ask, calls = _model(ASK, DONE)
+    await backlog.backlog_pass(CTX, ask)
+    offer, = await _open()
+    _forget_the_phrases(monkeypatch)
+    with monkeypatch.context() as broken:
+        broken.setattr(bank_rule, "remember", _break)
+        assert (await backlog.backlog_pass(CTX, ask))["result"] == {"failed": 1}
+    kept, asked = await _open()
+    assert kept == offer and asked["kind"] == "question"
+    assert (await backlog.backlog_pass(CTX, ask))["result"] == {"unchanged": 1}
+    assert (await backlog.backlog_pass(CTX, ask))["result"] == {}
+    assert await _open() == [asked] and len(calls) == 2
+
+
+async def test_an_offer_keeps_only_operations_still_waiting_for_review(queue, monkeypatch):  # noqa: F811
+    await _said(queue, 1)
+    await _said(queue, 2)
+    await backlog.backlog_pass(CTX)
+    offer, = await _open()
+    _forget_the_phrases(monkeypatch)
+    await suggestions.remember("bank:1", "v-next:other", "done")
+    assert await bank_offers.refresh(CTX.refs) == 0
+    left, = await _open()
+    assert left["id"] == offer["id"] and left["payload"]["explanation"] == offer["payload"]["explanation"]
+    assert left["payload"]["similar"]["tx_ids"] == [2]
+
+
+async def test_new_phrases_leave_an_accepted_offer_alone(queue, monkeypatch):  # noqa: F811
+    await _said(queue, 1)
+    ask, calls = _model(DONE)
+    await backlog.backlog_pass(CTX, ask)
+    await _accept(queue, (await _open())[0]["id"])
+    kept = await sql(queue, "SELECT * FROM financier_suggestions")
+    await _said(queue, 2)
+    await backlog.backlog_pass(CTX, ask)
+    monkeypatch.setattr(bank_rule, "VERSION", "v-next")
+    assert (await backlog.backlog_pass(CTX, ask))["result"] == {"bank_rule": 1}
+    _forget_the_phrases(monkeypatch, "v-last")
+    state = await backlog.backlog_pass(CTX, ask)
+    assert state["result"] == {"no_data": 1} and (state["unknown"], state["left"]) == (2, 0)
+    assert (await backlog.backlog_pass(CTX, ask))["result"] == {} and not calls
+    assert await sql(queue, "SELECT * FROM financier_suggestions") == kept

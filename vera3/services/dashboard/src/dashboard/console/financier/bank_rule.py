@@ -89,13 +89,26 @@ async def find(tx: dict[str, Any]) -> str | None:
 
 
 async def remember(tx: dict[str, Any], found: str | None) -> None:
-    # Без журнала предложений решения нет: отметка появится, когда он снова доступен.
-    if key_of(tx) and await has_table("financier_suggestions"):
-        await suggestions.remember(f"{PREFIX}{tx['id']}", f"{VERSION}:{OFFER if found else OTHER}", "done")
+    """Отметка ставится последней: до неё операция остаётся и в очереди, и в прежнем предложении.
+
+    Без журнала предложений решения нет, отметка появится, когда он снова доступен.
+    """
+    if not await has_table("financier_suggestions"):
+        return
+    subject = f"{PREFIX}{tx['id']}"
+    if key_of(tx) or was_offered(await suggestions.seen(subject)):
+        await suggestions.remember(subject, f"{VERSION}:{OFFER if found else OTHER}", "done")
+
+
+def was_offered(memory: dict[str, Any] | None) -> bool:
+    return memory is not None and memory["fingerprint"].endswith(OFFER)
 
 
 async def recognised(refs: set[str]) -> list[dict[str, Any]] | None:
-    """Операции личного контура, которые банк назвал сам, с ключом группы и отметкой. None: прочитать их сейчас нельзя."""
+    """Операции личного контура, которые банк назвал сам, с ключом группы и отметкой. None: прочитать их сейчас нельзя.
+
+    Операция с отметкой о предложении входит сюда и тогда, когда нынешние фразы её не узнают: её ключ None.
+    """
     if not refs or not all([await has_table(name) for name in ("fin_transactions", "financier_seen")]):
         return None
     stmt = text(
@@ -103,22 +116,33 @@ async def recognised(refs: set[str]) -> list[dict[str, Any]] | None:
         " FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id"
         " LEFT JOIN financier_seen s ON s.subject = 'tx:' || CAST(t.id AS TEXT)"
         " LEFT JOIN financier_seen b ON b.subject = 'bank:' || CAST(t.id AS TEXT)"
-        " WHERE a.provider_ref IN :refs AND t.op_type IN :kinds AND t.amount < 0 ORDER BY t.id"
+        " WHERE a.provider_ref IN :refs AND t.op_type IN :kinds"
+        " AND (t.amount < 0 OR b.fingerprint LIKE :offered) ORDER BY t.id"
     ).columns(amount=Numeric(38, 8)).bindparams(bindparam("refs", expanding=True), bindparam("kinds", expanding=True))
     async with st._use() as s:
-        found = rows(await s.execute(stmt, {"refs": sorted(refs), "kinds": list(POSTINGS)}))
-    return [{**tx, "key": key} for tx in found if (key := key_of(tx))]
+        found = rows(await s.execute(stmt, {"refs": sorted(refs), "kinds": list(POSTINGS), "offered": f"%{OFFER}"}))
+    keyed = [{**tx, "key": key_of(tx), "mark": tx["mark"] or ""} for tx in found]
+    return [tx for tx in keyed if tx["key"] or tx["mark"].endswith(OFFER)]
 
 
 async def unreviewed(refs: set[str]) -> list[int]:
-    """Разобранные операции, которым нужен один новый проход: слой их ещё не видел или владелец отклонил предложение."""
-    found = [tx for tx in await recognised(refs) or [] if tx["outcome"] == "done"]
+    """Разобранные операции, которым нужен один новый проход.
+
+    Слой их ещё не видел, фразы с тех пор изменились, или предложение больше не действует: фраза не узнаётся либо владелец
+    отказал. Операции принятых предложений не возвращаются.
+    """
+    found, made = await recognised(refs) or [], await proposals()
+    no, yes = refused(made) | {None}, covered(made, "accepted")
+
+    def waits(tx: dict[str, Any]) -> bool:
+        if tx["key"] in no and tx["mark"].endswith(OFFER):
+            return True
+        return tx["key"] is not None and not tx["mark"].startswith(f"{VERSION}:")
+    return [tx["id"] for tx in found if tx["outcome"] == "done" and tx["id"] not in yes and waits(tx)]
+
+
+async def askable(found: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Операции, о которых есть смысл спрашивать: их нет в принятом предложении и в открытом, которое ещё действует."""
     made = await proposals()
-    no, yes = refused(made), covered(made, "accepted")
-    return [tx["id"] for tx in found if not (tx["mark"] or "").startswith(f"{VERSION}:")
-            or tx["mark"].endswith(OFFER) and tx["key"] in no and tx["id"] not in yes]
-
-
-async def offered() -> set[int]:
-    """Операции, о которых спрашивать незачем: они уже входят в открытое или принятое предложение."""
-    return covered(await proposals(), "open", "accepted")
+    gone, yes, now = refused(made) | {None}, covered(made, "accepted"), covered(made, "open")
+    return [tx for tx in found if tx["id"] not in yes and (tx["id"] not in now or key_of(tx) in gone)]

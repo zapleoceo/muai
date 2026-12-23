@@ -220,8 +220,8 @@ async def similar(refs: set[str], tx: dict[str, Any], offered: set[int] | None =
     group = group_of(tx)
     if not group:
         return None
-    skip = await bank_rule.offered() if offered is None else offered
-    return summary([r for r in (await _groups(refs)).get(group, []) if r["id"] not in skip])
+    found = (await _groups(refs)).get(group, [])
+    return summary(await bank_rule.askable(found) if offered is None else [r for r in found if r["id"] not in offered])
 
 
 def summary(found: list[dict[str, Any]]) -> dict[str, Any] | None:
