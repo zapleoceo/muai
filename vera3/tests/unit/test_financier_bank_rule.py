@@ -98,7 +98,7 @@ async def test_old_interest_and_breach_return_once_as_two_proposals(queue):  # n
              "Відповідальність за порушення грошового зобов’язання", "Штраф за порушення погашення заборгованості")
     for ident, text in enumerate(texts, start=1):
         await _said(queue, ident, text)
-    await _said(queue, 6, "Переказ за березень")
+    await _said(queue, 6, "Переказ за березень", name="Shop")
     await _reviewed_before(queue, *range(1, 7), mark=f"m{await _version()}")
     await suggestions.ask_owner(2, {"question": "Что это?"})
     ask, calls = _model(DONE)
@@ -234,6 +234,29 @@ async def test_after_a_rejection_new_operations_are_asked_about(queue):  # noqa:
     assert (await backlog.backlog_pass(CTX, ask))["result"] == {"known_group": 1} and len(calls) == 2
     asked, = await _open()
     assert asked["kind"] == "question" and asked["payload"]["similar"]["tx_ids"] == [2, 3]
+
+
+async def test_new_operations_after_two_refusals_get_their_own_question(queue):  # noqa: F811
+    for ident in (1, 2):
+        await _said(queue, ident, None, name=TAX)
+    ask, calls = _model(ASK, DONE)
+    await backlog.backlog_pass(CTX, ask)
+    for kind in ("explanation", "question"):  # отказ от предложения банка, затем от вопроса
+        row, = await _open()
+        assert row["kind"] == kind and row["payload"]["similar"]["tx_ids"] == [1, 2] and await suggestions.reject(row["id"])
+        await backlog.backlog_pass(CTX, ask)
+    kept = await sql(queue, "SELECT * FROM financier_suggestions ORDER BY id")
+    spent = len(calls)
+    assert not await _open() and len(kept) == 2
+    for ident, named in ((3, [3]), (4, [3, 4])):
+        await _said(queue, ident, None, name=TAX)
+        assert (await backlog.backlog_pass(CTX, ask))["result"] == {"known_group": 1}
+        for _ in range(2):
+            asked, = await _open()
+            assert (asked["kind"], asked["key"], asked["payload"]["similar"]["tx_ids"]) == ("question", "3", named)
+            assert (await backlog.backlog_pass(CTX, ask))["result"] == {}
+    assert len(calls) == spent and (await sql(queue, "SELECT * FROM financier_suggestions ORDER BY id"))[:2] == kept
+    assert await sql(queue, "SELECT count(*) FROM fin_transactions WHERE status IS NOT NULL") == [(0,)]
 
 
 async def test_an_accepted_answer_covers_only_its_own_operations(queue, clock):  # noqa: F811
@@ -411,7 +434,7 @@ async def test_new_phrases_leave_an_accepted_offer_alone(queue, monkeypatch):  #
     ask, calls = _model(DONE)
     await backlog.backlog_pass(CTX, ask)
     await _accept(queue, (await _open())[0]["id"])
-    kept = await sql(queue, "SELECT * FROM financier_suggestions")
+    kept, = await sql(queue, "SELECT * FROM financier_suggestions")
     await _said(queue, 2)
     await backlog.backlog_pass(CTX, ask)
     monkeypatch.setattr(bank_rule, "VERSION", "v-next")
@@ -420,4 +443,6 @@ async def test_new_phrases_leave_an_accepted_offer_alone(queue, monkeypatch):  #
     state = await backlog.backlog_pass(CTX, ask)
     assert state["result"] == {"no_data": 1} and (state["unknown"], state["left"]) == (2, 0)
     assert (await backlog.backlog_pass(CTX, ask))["result"] == {} and not calls
-    assert await sql(queue, "SELECT * FROM financier_suggestions") == kept
+    assert kept in await sql(queue, "SELECT * FROM financier_suggestions")
+    asked, = await _open()  # банк операцию больше не называет: о ней один вопрос по тексту
+    assert (asked["kind"], asked["payload"]["tx_ids"]) == ("question", [2])

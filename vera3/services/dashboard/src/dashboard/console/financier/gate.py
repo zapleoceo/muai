@@ -44,6 +44,7 @@ class Gate:
     failed: bool = False  # модель недоступна или ответила негодно: в этом проходе больше не тратим попытки
     busy: set[str] = field(default_factory=set)  # группы, чей разбор уже ждёт ответа Брокера
     group: str | None = None
+    refused: bool = False  # о прежних операциях этой группы владелец отвечать отказался
 
     async def decide(self, tx: dict[str, Any], refs: set[str], found: Any, *,
                      resumed: bool = False) -> tuple[str, dict[str, Any] | None]:
@@ -56,7 +57,8 @@ class Gate:
         if self.group:
             memory = await suggestions.seen(self.group)
             if memory and memory["outcome"] == "done" and memory["fingerprint"] == rules_version(found.policy):
-                return KNOWN, await backlog_queue.similar(refs, tx)
+                rest, self.refused = await backlog_queue.remainder(refs, tx)
+                return KNOWN, rest
             if self.group in self.busy or exhausted(memory):
                 return WAIT, None
         if self.failed or (self.left <= 0 and not resumed):

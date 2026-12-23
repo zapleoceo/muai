@@ -17,6 +17,7 @@ from sqlalchemy import BigInteger, DateTime, Numeric, bindparam, text
 from vera_shared.db.engine import get_session
 from vera_shared.events.visibility import not_hidden_sql
 from vera_shared.finance.explain_repo import OWNER_ANSWER
+from vera_shared.finance.explain_rules import identifies
 from vera_shared.inbox.finance_source import POSTINGS
 from vera_shared.projects.source_identity import veranda_mail_pattern
 
@@ -26,6 +27,12 @@ from dashboard.console.financier.deps import (
     module,
     personal_event_sql,
     rows,
+)
+from dashboard.console.financier.journal import (
+    explained_alone,
+    in_pairs,
+    refused_in,
+    waiting_for_owner,
 )
 from dashboard.console.financier.matching import account_group
 from dashboard.console.financier.suggestions import (
@@ -45,7 +52,8 @@ _FROM = ("FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id"
 # Номера операций подставляются прямо в запрос: их число не ограничено числом параметров драйвера.
 _LISTS = {"refs": {}, "kinds": {}, "ruled": {"type_": BigInteger(), "literal_execute": True},
           "renewed": {"type_": BigInteger(), "literal_execute": True}}
-_LISTS["banked"] = _LISTS["paired"] = _LISTS["ruled"]
+_LISTS["banked"] = _LISTS["paired"] = _LISTS["asked"] = _LISTS["only"] = _LISTS["ruled"]
+_ONLY = " AND t.id IN :only"
 
 
 async def ready() -> bool:
@@ -65,7 +73,7 @@ async def save_state(body: dict[str, Any]) -> None:
         await s.commit()
 
 
-async def _by_rules(refs: set[str]) -> dict[str, list[int]]:
+async def _by_rules(refs: set[str], only: Iterable[int] | None = None) -> dict[str, list[int]]:
     """Операции под живыми правилами владельца: `ruled` — все, `renewed` — где правило новее разбора
     или где отозванное правило подходило к операции, разобранной до отзыва. После разбора повод гаснет сам:
     каждая операция возвращается один раз, сколько бы ей ни было дней.
@@ -82,7 +90,8 @@ async def _by_rules(refs: set[str]) -> dict[str, list[int]]:
                                         .columns(created_at=DateTime()))).all())
         stmt, params = _bound(
             "SELECT t.id, t.account_id, t.at, t.amount, t.currency, t.counterparty_raw, t.description,"
-            f" s.updated_at AS seen_at {_FROM}", {"refs": sorted(refs), "kinds": list(POSTINGS)})
+            f" s.updated_at AS seen_at {_FROM}{'' if only is None else _ONLY}",
+            {"refs": sorted(refs), "kinds": list(POSTINGS), "only": sorted(only or ())})
         operations = rows(await s.execute(stmt.columns(
             at=DateTime(timezone=True), amount=Numeric(38, 8), seen_at=DateTime()), params))
     for tx in operations:
@@ -135,8 +144,9 @@ async def _due(s: Any) -> str:
         f" {_FROM}")
 
 
-async def _params(refs: set[str], version: str, now: datetime, paired: Iterable[int]) -> dict[str, Any]:
-    return {**await _by_rules(refs), "paired": sorted(paired), "refs": sorted(refs), "kinds": list(POSTINGS), "version": f"m{version}:%", "attempts": MAX_ATTEMPTS,
+async def _params(refs: set[str], version: str, now: datetime, paired: Iterable[int],
+                  only: Iterable[int] | None = None) -> dict[str, Any]:
+    return {**await _by_rules(refs, only), "paired": sorted(paired), "refs": sorted(refs), "kinds": list(POSTINGS), "version": f"m{version}:%", "attempts": MAX_ATTEMPTS,
             "retry": now - RETRY_AFTER, "veranda_mail_pattern": veranda_mail_pattern()}
 
 
@@ -146,39 +156,51 @@ def _bound(sql: str, params: dict[str, Any]) -> Any:
 
 
 async def due(refs: set[str], version: str, now: datetime, *, fresh: datetime, after: int = 0,
-              limit: int = 50, skip: set[int] | None = None, paired: Iterable[int] = ()) -> list[int]:
+              limit: int = 50, skip: set[int] | None = None, paired: Iterable[int] = (),
+              banked: Iterable[int] | None = None, only: list[int] | None = None) -> list[int]:
     """Следующая пачка по кругу от курсора. Свежие новые операции разбирает дневной проход.
 
     `skip` — операции, которые ждут ответа модели: они не занимают места в пачке.
     `paired` — операции, у которых нашлась пара (`transfer_scan`): это отдельный повод для разбора.
+    `banked` — то же для операций, которые назвал банк; None: сверить журнал целиком, для отчёта.
+    `only` — ответить лишь об этих операциях, остальной журнал не читать.
     """
     if not refs:
         return []
-    base = {**await _params(refs, version, now, paired), "banked": await bank_rule.unreviewed(refs)}
+    base = {**await _params(refs, version, now, paired, only), "only": only or [],
+            "banked": await bank_rule.unreviewed(refs, only) if banked is None else sorted(banked)}
     async with get_session() as s:
         stmt, params = _bound(
             f"SELECT id FROM ({await _due(s)}) q WHERE reason IS NOT NULL AND held = 0"
             " AND (reason NOT IN ('new', 'error') OR at < :fresh) AND id NOT IN :skip"
+            f"{'' if only is None else ' AND id IN :only'}"
             " ORDER BY CASE WHEN id > :after THEN 0 ELSE 1 END, id LIMIT :limit",
             {**base, "fresh": fresh, "after": after, "limit": limit, "skip": sorted(skip or ())})
         return list((await s.execute(stmt.bindparams(
             bindparam("fresh", type_=DateTime(timezone=True)), bindparam("skip", expanding=True)), params)).scalars())
 
 
-async def progress(refs: set[str], version: str, now: datetime, paired: Iterable[int] = ()) -> dict[str, Any]:
-    """`done` — объяснены, `unknown` — проверены, но объяснения нет, `left` — ждут разбора."""
+async def progress(refs: set[str], version: str, now: datetime, paired: Iterable[int] = (),
+                   banked: Iterable[int] | None = None) -> dict[str, Any]:
+    """`done` — объяснены, `unknown` — проверены, но объяснения нет, `left` — ждут разбора.
+
+    `asked` — та часть `unknown`, о которой уже открыт вопрос или предложение. Об остальных нет ничего.
+    """
     if not refs:
-        return {"total": 0, "done": 0, "unknown": 0, "left": 0, "reasons": {}}
-    base = {**await _params(refs, version, now, paired), "banked": await bank_rule.unreviewed(refs)}
+        return {"total": 0, "done": 0, "unknown": 0, "asked": 0, "left": 0, "reasons": {}}
+    base = {**await _params(refs, version, now, paired), "banked": await bank_rule.unreviewed(refs) if banked is None else sorted(banked),
+            "asked": sorted(await waiting_for_owner())}
     async with get_session() as s:
         stmt, params = _bound(
             "SELECT CASE WHEN held = 1 AND reason IS NOT NULL THEN 'retry_later'"
-            " WHEN reason IS NOT NULL THEN reason WHEN known = 1 THEN '' ELSE 'unknown' END AS why, count(*) AS n"
+            " WHEN reason IS NOT NULL THEN reason WHEN known = 1 THEN '' WHEN id IN :asked THEN 'asked' ELSE 'unknown' END AS why, count(*) AS n"
             f" FROM ({await _due(s)}) q GROUP BY 1", base)
         found = {why: int(n) for why, n in await s.execute(stmt, params)}
-    done, unknown = found.pop("", 0), found.pop("unknown", 0)
+    done, asked = found.pop("", 0), found.pop("asked", 0)
+    unknown = asked + found.pop("unknown", 0)
     left = sum(found.values())
-    return {"total": done + unknown + left, "done": done, "unknown": unknown, "left": left, "reasons": dict(sorted(found.items()))}
+    return {"total": done + unknown + left, "done": done, "unknown": unknown, "asked": asked, "left": left,
+            "reasons": dict(sorted(found.items()))}
 
 
 async def unexplained(refs: set[str]) -> set[int]:
@@ -190,21 +212,37 @@ async def unexplained(refs: set[str]) -> set[int]:
         return set((await s.execute(stmt, params)).scalars())
 
 
-async def _groups(refs: set[str]) -> dict[str, list[dict[str, Any]]]:
-    """Операции по группам. Правило группы одно, `account_group`, SQL его не повторяет."""
+async def unnamed(refs: set[str], *, after: int = 0, limit: int) -> list[int]:
+    """Номера операций без контрагента после `after`."""
     if not refs:
-        return {}
-    ruled = await _by_rules(refs)
+        return []
+    stmt, params = _bound(f"SELECT t.id {_FROM} AND coalesce(trim(t.counterparty_raw), '') = '' AND t.id > :after ORDER BY t.id LIMIT :limit",
+                          {"refs": sorted(refs), "kinds": list(POSTINGS), "after": after, "limit": limit})
+    async with get_session() as s:
+        return list((await s.execute(stmt, params)).scalars())
+
+
+async def operations(refs: set[str], *, named: bool, only: Iterable[int] | None = None) -> list[dict[str, Any]]:
+    """Операции с контрагентом (`named`) или без него, с ответом владельца, если он есть. `only` — лишь эти."""
+    only = None if only is None else sorted(only)
+    if not refs or only == []:
+        return []
+    ruled = await _by_rules(refs, only)
     async with get_session() as s:
         stmt, params = _bound(
             "SELECT t.id, t.account_id, t.at, t.day, t.amount, t.currency, t.counterparty_raw, t.description, t.explained_at,"
+            " s.outcome,"
             f" CASE WHEN {OWNER_ANSWER} THEN t.explanation END AS explanation, {await _known()} {_FROM}"
-            " AND t.counterparty_raw IS NOT NULL ORDER BY t.id",
-            {"refs": sorted(refs), "kinds": list(POSTINGS), **ruled})
-        found = rows(await s.execute(stmt.columns(
+            f" AND coalesce(trim(t.counterparty_raw), '') {'<>' if named else '='} ''{'' if only is None else _ONLY} ORDER BY t.id",
+            {"refs": sorted(refs), "kinds": list(POSTINGS), "only": only or [], **ruled})
+        return rows(await s.execute(stmt.columns(
             at=DateTime(timezone=True), amount=Numeric(38, 8), explained_at=DateTime()), params))
+
+
+async def _groups(refs: set[str]) -> dict[str, list[dict[str, Any]]]:
+    """Операции по группам. Правило группы одно, `account_group`, SQL его не повторяет."""
     groups: dict[str, list[dict[str, Any]]] = {}
-    for row in found:
+    for row in await operations(refs, named=True):
         group = account_group(row)
         if group:
             groups.setdefault(group, []).append(row)
@@ -219,7 +257,8 @@ async def answers(refs: set[str]) -> dict[str, GroupAnswer]:
         if given:
             last = max(given, key=lambda r: (r["explained_at"] or datetime.min, r["id"]))
             result[group] = GroupAnswer(last["id"], last["explanation"], [r["id"] for r in found],
-                                        summary([r for r in found if not r["known"]]), _revoked_at(last, gone))
+                                        summary([r for r in found if not r["known"]]), _revoked_at(last, gone),
+                                        identifies(last["counterparty_raw"]))
     # Отказы, данные до разделения групп по счетам, записаны с ключом без счёта и остаются в силе.
     keys = {group: [answer_key(g, a.explanation) for g in (group, group.partition("@")[0])] for group, a in result.items()}
     rejected = await rejections([key for pair in keys.values() for key in pair])
@@ -236,13 +275,35 @@ def _revoked_at(answer: dict[str, Any], gone: list[Any]) -> datetime | None:
                 and deps_plan.by_rules(rules_mod, answer, [r])), default=None)
 
 
+def settled_alone(tx: dict[str, Any]) -> bool:
+    """Объяснена сама по себе: получатель не назван или вместо него номер карты, остальных операций группы ответ не касается."""
+    return bool(tx["known"]) and not identifies(tx["counterparty_raw"])
+
+
+async def remainder(refs: set[str], tx: dict[str, Any]) -> tuple[dict[str, Any] | None, bool]:
+    """Операции группы, о которых ещё можно спрашивать, и был ли по другим её операциям отказ отвечать."""
+    group = account_group(tx)
+    found = (await _groups(refs)).get(group, []) if group else []
+    ids = [r["id"] for r in found]
+    refused = await refused_in(ids)
+    gone = refused | await in_pairs(ids) | {r["id"] for r in found if settled_alone(r)}
+    if not identifies(tx["counterparty_raw"]):
+        gone |= await explained_alone(ids)  # объяснение одной операции других не касается, о них спрашивают дальше
+    return summary([r for r in await bank_rule.askable(found) if r["id"] not in gone]), bool(refused)
+
+
 async def similar(refs: set[str], tx: dict[str, Any], offered: set[int] | None = None) -> dict[str, Any] | None:
-    """Операции той же группы: ответ на одну относится ко всем. Уже вошедшие в предложения `bank_rule` не считаются."""
+    """Операции той же группы: ответ на одну относится ко всем. Уже вошедшие в предложения `bank_rule`, в пары
+    переводов и те, о которых владелец отвечать отказался, не считаются."""
+    if offered is None:
+        return (await remainder(refs, tx))[0]
     group = account_group(tx)
     if not group:
         return None
     found = (await _groups(refs)).get(group, [])
-    return summary(await bank_rule.askable(found) if offered is None else [r for r in found if r["id"] not in offered])
+    ids = [r["id"] for r in found]
+    gone = offered | await refused_in(ids) | await in_pairs(ids) | {r["id"] for r in found if settled_alone(r)}
+    return summary([r for r in found if r["id"] not in gone])
 
 
 def summary(found: list[dict[str, Any]]) -> dict[str, Any] | None:

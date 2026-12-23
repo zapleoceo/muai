@@ -4,6 +4,7 @@ from __future__ import annotations
 from sqlalchemy import (
     BigInteger,
     Column,
+    ColumnElement,
     DateTime,
     Float,
     Index,
@@ -11,6 +12,7 @@ from sqlalchemy import (
     MetaData,
     String,
     Table,
+    case,
     text,
 )
 from vera_shared.db.models import JsonType
@@ -56,6 +58,22 @@ suggestions_table = Table(
           postgresql_where=text(f"kind = 'event_link' AND {_LIVE}"),
           sqlite_where=text(f"kind = 'event_link' AND {_LIVE}")),
 )
+
+# Строку закрыл код, а не владелец: её сменила следующая ревизия или спрашивать стало не о чем. В базе она тоже
+# `rejected`, другого статуса миграция 108 не допускает, поэтому решение читается только через `decision`.
+REVISION = "financier:revision"
+CLOSED = "closed"
+
+
+def decision() -> ColumnElement[str]:
+    """Статус предложения для чтения: `rejected` — только отказ владельца, закрытое кодом — `closed`."""
+    t = suggestions_table.c
+    return case((t.decided_by == REVISION, CLOSED), else_=t.status)
+
+
+def refused_by_owner() -> ColumnElement[bool]:
+    return decision() == "rejected"
+
 
 seen_table = Table(
     "financier_seen", metadata,
