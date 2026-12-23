@@ -87,7 +87,7 @@ CPU_RESERVE = 1
 SWAP_MAX_SHARE = 0.6
 #: swap вырос за окно замеров больше этого, МБ — память уходит, новых прогонов нет
 SWAP_GROWTH_MB = 256
-#: давление памяти /proc/pressure/memory some avg60, % — новых прогонов нет
+#: давление памяти /proc/pressure/memory some, худшее из avg60 и avg300, % — новых прогонов нет
 PSI_MEMORY_MAX = 10.0
 
 SAMPLE_EVERY_S = 30.0
@@ -170,7 +170,7 @@ class HostSample:
     mem_available_mb: float
     swap_total_mb: float
     swap_used_mb: float
-    #: /proc/pressure/memory some avg60; None — ядро давление не сообщает
+    #: /proc/pressure/memory some, худшее из avg60 и avg300; None — давление не прочиталось
     psi_memory: float | None = None
 
 
@@ -187,16 +187,16 @@ def _meminfo(text: str) -> dict[str, float]:
     return out
 
 
-def _psi_some_avg60(text: str) -> float | None:
+def _psi_some(text: str) -> float | None:
+    """avg300 помнит давление до пересоздания контейнера: своих замеров тогда ещё нет."""
     for line in text.splitlines():
         if line.startswith("some "):
-            for part in line.split()[1:]:
-                key, _, value = part.partition("=")
-                if key == "avg60":
-                    try:
-                        return float(value)
-                    except ValueError:
-                        return None
+            parts = dict(part.partition("=")[::2] for part in line.split()[1:])
+            try:
+                worst = max(float(parts["avg60"]), float(parts["avg300"]))
+            except (KeyError, ValueError):
+                return None
+            return worst if math.isfinite(worst) else None
     return None
 
 
@@ -209,7 +209,7 @@ def parse_host(meminfo: str, psi_memory: str | None, cpus: int | None,
         return None
     return HostSample(at, cpus, mem["MemTotal"], mem["MemAvailable"], mem["SwapTotal"],
                       max(0.0, mem["SwapTotal"] - mem["SwapFree"]),
-                      _psi_some_avg60(psi_memory) if psi_memory else None)
+                      _psi_some(psi_memory) if psi_memory else None)
 
 
 def read_host(now: datetime | None = None) -> HostSample | None:
@@ -262,6 +262,9 @@ class HostHistory:
         self._window = window
         self._samples: deque[HostSample] = deque()
 
+    def forget(self) -> None:
+        self._samples.clear()
+
     def add(self, sample: HostSample) -> None:
         self._samples.append(sample)
         self._trim(sample.at)
@@ -280,7 +283,7 @@ class HostHistory:
                         min(x.mem_total_mb for x in s), min(x.mem_available_mb for x in s),
                         min(x.swap_total_mb for x in s), max(x.swap_used_mb for x in s),
                         s[-1].swap_used_mb - min(x.swap_used_mb for x in s),
-                        max(psi) if psi else None)
+                        max(psi) if len(psi) == len(s) else None)
 
 
 def host_room(view: HostView | None, held: int,
@@ -295,7 +298,9 @@ def host_room(view: HostView | None, held: int,
         return None, (f"{view.text()} — мало для решения (нужно {MIN_SAMPLES} за "
                       f"{int(MIN_SPAN.total_seconds() // 60)} мин, последний не старше "
                       f"{int(HOST_FRESH.total_seconds())} с)")
-    if view.psi_memory is not None and view.psi_memory >= PSI_MEMORY_MAX:
+    if view.psi_memory is None:
+        return None, f"{view.text()} — давление памяти не читается"
+    if view.psi_memory >= PSI_MEMORY_MAX:
         return 0, f"{view.text()} — давление памяти, новых прогонов нет"
     if view.swap_total_mb > 0 and view.swap_used_mb / view.swap_total_mb >= SWAP_MAX_SHARE:
         return 0, f"{view.text()} — swap заполнен, новых прогонов нет"
@@ -498,7 +503,8 @@ class ScaleBoard:
         self._said.pop(principal, None)
 
     def sample(self, *, force: bool = False) -> None:
-        """Раз в SAMPLE_EVERY_S, только чтение. Сбой чтения — пропуск замера, а не такта."""
+        """Раз в SAMPLE_EVERY_S, только чтение. Сбой чтения такт не срывает, но прежние замеры
+        забываются: сервер неизвестен, пока не наберутся новые."""
         if self.mode == "off":
             return
         now = time.monotonic()
@@ -509,8 +515,10 @@ class ScaleBoard:
             got = self._sampler()
         except Exception as exc:  # замер — справка, такт прогонов важнее
             log.warning("broker scale: host not sampled (%s)", type(exc).__name__)
-            return
-        if got is not None:
+            got = None
+        if got is None:
+            self.history.forget()
+        else:
             self.history.add(got)
 
     async def refresh(self, *, force: bool = False) -> None:

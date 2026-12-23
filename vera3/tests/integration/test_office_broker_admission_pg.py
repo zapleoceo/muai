@@ -45,7 +45,7 @@ async def _process(db, task_id: str) -> bool:
     board = ScaleBoard(ScaleSettings(mode="on", run_quota={"5h": 10.0, "week": 10.0}),
                        sampler=lambda: None)
     for minutes in (6, 3, 0):
-        board.history.add(HostSample(now - timedelta(minutes=minutes), 16, 64000, 60000, 0, 0))
+        board.history.add(HostSample(now - timedelta(minutes=minutes), 16, 64000, 60000, 0, 0, 0.5))
     async with board.admission(_Member()) as room:
         await asyncio.sleep(0.05)
         if not room.fresh:

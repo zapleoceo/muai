@@ -117,7 +117,12 @@ def test_host_sample_is_read_from_proc_text() -> None:
     assert s is not None
     assert (s.cpus, round(s.mem_total_mb), round(s.mem_available_mb), round(s.swap_used_mb),
             s.psi_memory) == (4, 7747, 2213, 1810, 3.25)
-    assert sc.parse_host(meminfo, None, 4, NOW).psi_memory is None  # ядро без PSI
+    later = "some avg10=4.00 avg60=3.00 avg300=32.00 total=1\n"  # пик прошёл, avg300 его помнит
+    assert sc.parse_host(meminfo, later, 4, NOW).psi_memory == 32.0
+    for unread in (None, "", "some avg10=1.00 total=1\n", "some avg60=x avg300=1 total=1\n",
+                   "some avg60=nan avg300=nan total=1\n"):
+        assert sc.parse_host(meminfo, unread, 4, NOW).psi_memory is None
+    assert sc.parse_host(meminfo.replace("SwapFree", "Other"), psi, 4, NOW) is None
     assert sc.parse_host("MemTotal: 1 kB\n", psi, 4, NOW) is None
     assert sc.parse_host(meminfo, psi, None, NOW) is None
 
@@ -168,6 +173,33 @@ def test_pressure_or_full_swap_stops_new_runs_but_not_running_ones(kw) -> None:
     plan = _plan(_member(active=2), host=_calm(**kw))
     assert (plan.new, plan.limit, plan.known) == (0, 2, True)
     assert _plan(_member(), host=_calm(**kw)).limit == 0
+
+
+@pytest.mark.parametrize(("kw", "why"), [
+    ({"swap": 2642}, "swap заполнен"), ({"psi": 32.0}, "давление памяти")])
+def test_swap_or_pressure_stops_new_runs_with_enough_memory(kw, why) -> None:
+    assert _plan(_member(), host=_calm(avail=2975)).new == 1  # памяти на прогон хватает
+    plan = _plan(_member(active=1), host=_calm(avail=30000, **kw))
+    assert (plan.new, plan.limit, plan.known) == (0, 1, True)  # идущий прогон не трогаем
+    assert any(why in reason for reason in plan.reasons)
+
+
+def test_unread_pressure_means_no_new_run() -> None:
+    plan = _plan(_member(active=1), host=_calm(psi=None))
+    assert (plan.known, plan.new, plan.limit) == (False, 0, 1)
+    host = _history(_sample(-timedelta(minutes=6)), _sample(-timedelta(minutes=3), psi=None),
+                    _sample(timedelta(0))).view(NOW)
+    assert _plan(_member(), host=host).new == 0
+
+
+def test_an_unread_host_forgets_the_earlier_samples() -> None:
+    board = _board("on", [*_three(), None])
+    board.load = EMPTY
+    for _ in range(3):
+        board.sample(force=True)
+    assert board.limit(_member()) == 8
+    board.sample(force=True)
+    assert board.history.view(NOW) is None and board.limit(_member()) == 0
 
 
 def test_growing_swap_stops_new_runs() -> None:
