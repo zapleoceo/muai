@@ -9,6 +9,7 @@ import { cardKey, utcMs } from "../views/agents-now-model.js";
 import { agentCards, cardLoad, dataState, keysOf, linkedCards, mapData, permitsOfficeSource, routeTracker,
   zoneOf } from "./virtual-office-model.js";
 import { cardsPanel } from "./virtual-office-cards.js";
+import { closedCards, FLOW, flowCards } from "./virtual-office-flow.js";
 
 const WAIT = 12_000, INTERVAL = 30_000, BACKOFF = 5_500, LINK_WINDOW = 60 * 60_000;
 const fmt = new Intl.DateTimeFormat("ru-RU",{dateStyle:"short",timeStyle:"medium"});
@@ -16,8 +17,9 @@ const short = new Intl.DateTimeFormat("ru-RU",{day:"2-digit",month:"2-digit",hou
 const when = value => Number.isFinite(value) ? fmt.format(value) : "время неизвестно";
 const LOAD = [["work","в работе"],["waiting","ждут"],["stuck","проблемы"]];
 const STATUS = {fresh:"обновлено", stale:"данные устарели", unknown:"нет данных"};
-const METRICS = [["total","открыто"],["work","в работе"],["wait","ждут"],["problems","проблемы"],["inbox","входящих ждут решения"]];
-const QUIET_AT_ZERO = new Set(["wait","problems","inbox"]);
+// Порядок потока: от входящего до закрытия. Каждое число открывает свой список.
+const METRICS = [["inbox","входящих ждут решения"],...Object.entries(FLOW).map(([key,{label}])=>[key,label])];
+const QUIET_AT_ZERO = new Set(["inbox","new","wait","problems"]);
 // Агенты стоят по кругу: линии передач — прямые хорды и не проходят через других агентов.
 const ZONES = {
   owner:{name:"Владелец",icon:"help",open:["office","tasks",{group:"me"}],x:50,y:10},
@@ -84,7 +86,8 @@ export function virtualOffice(ctx,visible) {
   const dialog=h("dialog",{class:"vo-passport","aria-label":"Паспорт роли"});
   const route=drawing(), tracker=routeTracker(), media=matchMedia("(prefers-reduced-motion: reduce)");
   const cells={}, nodes={};
-  let selected=null, returnTo=null;
+  const closed=closedCards(()=>renderPanel(Date.now()));
+  let selected=null, returnTo=null, known=new Set();
   const facts={}, held={};
   let focussed, area=loadArea(), data={}, state, requestRun=0, busy=false, last=-Infinity, activeRequest=null,
     unsub=null, retry=null, routeTimer;
@@ -136,7 +139,8 @@ export function virtualOffice(ctx,visible) {
   collapse.setAttribute("aria-expanded","true");
   const reread=control("Обновить","refresh",()=>refresh(true));
   for (const [key,label] of METRICS) {
-    const strong=h("strong",{},"—"), el=h("span",{"data-vo-metric":key,"data-state":"unknown"},strong," ",label);
+    const strong=h("strong",{},"—"), el=h("button",{type:"button","data-vo-metric":key,"data-state":"unknown",
+      "aria-controls":panel.root.id,"aria-expanded":"false",onclick:()=>select(key==="inbox"?"dispatch":key,el)},strong," ",label);
     cells[key]={strong,el}; metrics.append(el);
   }
   content.append(metrics,h("div",{class:"vo-body"},h("div",{class:"vo-floor"},plan,legend),
@@ -263,7 +267,9 @@ export function virtualOffice(ctx,visible) {
       name.setAttribute("aria-expanded",String(selected===id));
     }
     for (const id of Object.keys(PRINCIPAL)) nodes[id].avatar.disabled=area==="work";
-    const scope=keysOf(state.scoped);
+    // Закрытая карточка уходит с доски раньше, чем приходит её последнее событие.
+    for (const key of keysOf(state.scoped)) known.add(key);
+    const scope=known;
     filtered.hidden=area==="all";
     filtered.textContent="Только «"+AREAS.find(([id])=>id===area)[1]+"» · показать всё";
     for (const [id,{el,strong}] of Object.entries(cells)) {
@@ -277,13 +283,13 @@ export function virtualOffice(ctx,visible) {
       const from=PRINCIPAL[id]?"overview":["dispatch","finance","otk"].includes(id)?"agents":["vera","dev"].includes(id)?null:"board";
       avatar.title=note(id,now)+(from&&sourceState(from,now)==="stale"?" · устарело":"");
     }
-    const known=area!=="work" && sourceState("activity",now)!=="unknown" && sourceState("board",now)!=="unknown";
+    const readable=area!=="work" && sourceState("activity",now)!=="unknown" && sourceState("board",now)!=="unknown";
     const stale=["activity","board"].some(k=>sourceState(k,now)==="stale");
-    const inScope=known?(safeData("activity")?.items??[]).filter(e=>e.id && e.at && utcMs(e.at)!==null &&
+    const inScope=readable?(safeData("activity")?.items??[]).filter(e=>e.id && e.at && utcMs(e.at)!==null &&
       scope.has(cardKey(e.room,e.task_id))):[];
     drawLinks(inScope,stale,now);
     const recent=inScope.slice(0,4);
-    feedInfo.textContent=area==="work"?"Журнал передач относится к личной области.":!known?"Журнал недоступен для области."
+    feedInfo.textContent=area==="work"?"Журнал передач относится к личной области.":!readable?"Журнал недоступен для области."
       : stale?"Последние известные передачи (устарели)." : recent.length?"":"Передач в этой области нет.";
     patchChildren(feed,recent.map(e=>{
       const from=CANONICAL_ACTOR_TEXT(zoneOf(e.source)),to=CANONICAL_ACTOR_TEXT(zoneOf(e.target));
@@ -329,8 +335,11 @@ export function virtualOffice(ctx,visible) {
     selected=id;
     if(trigger)returnTo=trigger;
     for (const [key,{name}] of Object.entries(nodes)) name.setAttribute("aria-expanded",String(key===id));
+    for (const [key,{el}] of Object.entries(cells)) el.setAttribute("aria-expanded",String(key===id));
+    closed.reset();
     if(!id){panel.hide();returnTo?.focus();return;}
     panel.hide();
+    if(id==="closed")closed.load(area);
     renderPanel(Date.now());
     panel.focus();
     panel.root.scrollIntoView({block:"nearest",behavior:reduced()?"instant":"smooth"});
@@ -338,6 +347,7 @@ export function virtualOffice(ctx,visible) {
 
   function renderPanel(now) {
     if(!selected)return;
+    if(FLOW[selected]){renderFlow(selected,now);return;}
     const id=selected, fact=facts[id], from=fact?.from??"board", record=safeData(from)?data[from]:null;
     panel.show(id,{
       title:ZONES[id].name, fact:fact?.text, cards:held[id]??[],
@@ -346,6 +356,16 @@ export function virtualOffice(ctx,visible) {
       source:SOURCE[from]+" · "+(record?when(record.at??record.readAt):"время неизвестно")+" · "+STATUS[sourceState(from,now)],
       window:!!destination(id), jump:()=>jump(id),
     });
+  }
+
+  function renderFlow(id,now) {
+    const {title,group}=FLOW[id], record=data.board;
+    const list=id==="closed"?closed.view(area):{cards:flowCards(state?.scoped,id),
+      empty:state?.scoped?"Таких карточек сейчас нет.":"Доска задач сейчас недоступна."};
+    panel.show(id,{...list,title,search:true,
+      source:id==="closed"?"Архив задач, читается при открытии списка":
+        "Задачи · "+(record?when(record.at??record.readAt):"время неизвестно")+" · "+STATUS[sourceState("board",now)],
+      window:true,jump:()=>ctx.open("office","tasks",{area,...(group&&{group})})});
   }
 
   function board(current) {
@@ -358,7 +378,7 @@ export function virtualOffice(ctx,visible) {
       }
       else if(data.board)data.board.failed=true;
     } else if (current.ready) {
-      data.board={data:{generated_at:current.meta?.generatedAt,items:[...current.items.values()]},
+      data.board={data:{generated_at:current.meta?.generatedAt,done_day:current.meta?.doneDay,items:[...current.items.values()]},
         at:utcMs(current.meta?.generatedAt),readAt:Date.now()};
     }
     if (shown())draw();
@@ -371,7 +391,7 @@ export function virtualOffice(ctx,visible) {
   async function refresh(force=false) {
     const wanted=loadArea();
     if (wanted!==area) {
-      area=wanted; requestRun++; busy=false; activeRequest?.abort(); data={}; tracker.reset(); clearRoute(true); select(null);
+      area=wanted; requestRun++; busy=false; activeRequest?.abort(); data={}; known=new Set(); tracker.reset(); clearRoute(true); select(null);
       clearPassport();
       board(store.get("tasks")); draw(); force=true;
     }

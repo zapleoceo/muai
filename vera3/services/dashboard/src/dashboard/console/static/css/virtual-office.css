@@ -27,6 +27,10 @@
 
 /* Сводка — одна строка текста вместо сетки ячеек. */
 .vo-office .vo-metrics { display:flex; flex-wrap:wrap; gap:2px 14px; margin:8px 0 4px; color:var(--vo-muted); font-size:12px; }
+.vo-office .vo-metrics button { padding:0; border:0; background:none; color:inherit; font:inherit; white-space:nowrap; }
+.vo-office .vo-metrics button:is(:hover,[aria-expanded="true"]) { color:var(--vo-glint); }
+.vo-office .vo-search { width:min(100%,320px); margin:4px 0; padding:5px 9px; border:1px solid var(--vo-line); border-radius:7px; background:transparent; color:var(--vo-ink); font-size:12px; }
+.vo-office .vo-search[hidden] { display:none; }
 .vo-office .vo-metrics strong { color:var(--vo-ink); font-size:14px; }
 .vo-office [data-state="stale"] > strong { color:#ffcb98; }
 .vo-office [data-state="unknown"] > strong { color:var(--vo-muted); font-weight:400; }
@@ -135,6 +139,7 @@
 }
 .vo-office .vo-path li[data-tone="work"]::after { background:var(--vo-work); }
 .vo-office .vo-path li[data-tone="stuck"]::after { background:var(--vo-stuck); }
+.vo-office .vo-card i[data-s="done"],
 .vo-office .vo-path li[data-tone="done"]::after { background:#6fd39a; }
 .vo-office .vo-path b { font-size:11px; font-weight:600; }
 .vo-office .vo-path small { color:var(--vo-muted); font-size:10px; }

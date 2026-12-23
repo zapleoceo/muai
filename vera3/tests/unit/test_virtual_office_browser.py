@@ -87,6 +87,7 @@ async def _open(chromium, served, width, fixtures):
                  "lease_expired"),
             card("main", "FIXTURE-DUET", "personal", "DUET_ROW_SENTINEL", "claude-duet", "fixture-duet", future),
         ]
+        items = [item for item in items if item["task_id"] != fixtures.get("closed_task")]
         await route.fulfill(json={"generated_at": now.isoformat(), "items": items, "cursor": 0,
                                   "completed_count": 98765, "done_day": {}, "done_projects": {}})
 
@@ -334,6 +335,91 @@ async def test_virtual_office_shows_what_each_agent_is_doing(served, chromium):
         await page.context.close()
 
 
+async def test_virtual_office_shows_the_finish_of_a_card_that_left_the_board(served, chromium):
+    fixtures = {"inbox_error": False, "scope_board": True}
+    page, errors = await _open(chromium, served, 1280, fixtures)
+    try:
+        office = page.locator("#launcher .vo-office")
+        refresh = office.locator("[data-vo-control=refresh]")
+        total = office.locator("[data-vo-metric=total] strong")
+        await expect(total).to_have_text("5")
+        await expect(refresh).to_be_enabled()
+        await refresh.click()
+        fixtures["closed_task"] = "FIXTURE-DUET"
+        fixtures["new_event"] = {"id": "synthetic-done", "kind": "done", "label": "Задача выполнена",
+                                 "task_id": "FIXTURE-DUET", "source": {"agent": "claude-duet"}, "target": None}
+        await refresh.click()
+        await expect(office.locator("[data-vo-room=duet][data-pulse]")).to_have_count(1)
+        await expect(total).to_have_text("4")
+        await expect(office.locator(".vo-route-info")).to_contain_text("Duet · Задача выполнена")
+        assert not errors
+    finally:
+        await page.context.close()
+
+
+@pytest.mark.parametrize("width", [320, 1280])
+async def test_virtual_office_lists_unclaimed_and_closed_cards(served, chromium, width):
+    fixtures = {"inbox_error": False, "scope_board": True}
+    page, errors = await _open(chromium, served, width, fixtures)
+    try:
+        office = page.locator("#launcher .vo-office")
+        asked = []
+
+        async def archive(route):
+            before = parse_qs(urlsplit(route.request.url).query).get("before")
+            asked.append(before)
+            first = 1 if before else 21
+            items = [{"room": "main", "task_id": f"DONE-{n}", "area": "work", "title": f"Закрытая {n:02}", "state": "done",
+                      "asks_owner": False, "holder": None} for n in range(first + 19, first - 1, -1)]
+            await route.fulfill(json={"items": items, "total": None, "next": None if before else "page-2"})
+
+        async def task(route):
+            await route.fulfill(json={"questions": [], "actions": [], "events": [
+                {"id": n, "kind": kind, "agent": "claude", "at": f"2026-12-22T10:0{n}:00", "text": None, "data": None}
+                for n, kind in enumerate(("created", "claimed", "qa_passed", "qa_deployed", "done"), 1)]})
+
+        async def source(route):
+            await route.fulfill(json={"events": [], "links": [], "message": None})
+
+        await page.route(re.compile(r"/console/api/queue/completed"), archive)
+        await page.route("**/console/api/tasks/main/DONE-3", task)
+        await page.route("**/console/api/tasks/main/DONE-3/source", source)
+
+        # Число сводки и список за ним считаются одним правилом.
+        total = office.locator("[data-vo-metric=total]")
+        await expect(total.locator("strong")).to_have_text("5")
+        await total.click()
+        panel = office.locator("[data-vo-department-detail=total]")
+        await expect(panel.locator(".vo-card")).to_have_count(5)
+        await panel.get_by_label("Найти карточку").fill("duet_row")
+        await expect(panel.locator(".vo-card")).to_have_count(1)
+        await expect(panel.locator(".vo-card")).to_contain_text("DUET_ROW_SENTINEL")
+
+        await office.locator("[data-vo-metric=closed]").click()
+        panel = office.locator("[data-vo-department-detail=closed]")
+        cards = panel.locator(".vo-card")
+        await expect(panel.get_by_label("Найти карточку")).to_have_value("")
+        await expect(cards).to_have_count(8)
+        more = panel.locator("[data-vo-control=more]")
+        await more.click()
+        await expect(cards).to_have_count(20)
+        await more.click()
+        await expect(cards).to_have_count(40)
+        await expect(more).to_have_count(0)
+        assert asked == [None, ["page-2"]]
+        await panel.get_by_label("Найти карточку").fill("Закрытая 03")
+        await expect(cards).to_have_count(1)
+        await cards.click()
+        await expect(panel.locator(".vo-path li b")).to_have_text(
+            ["Поставлена", "Взята", "ОТК принял", "Выложена", "Готово"])
+        await expect(panel.locator(".vo-path")).to_contain_text("входящее сообщение не привязано")
+        await expect(panel.locator(".vo-path")).not_to_contain_text("нет записей")
+        assert await browser.no_sideways_scroll(page)
+        assert not errors
+    finally:
+        await page.context.close()
+
+
 @pytest.mark.parametrize("width", [320, 1280])
 async def test_virtual_office_shows_card_path_from_its_journal(served, chromium, width):
     fixtures = {"inbox_error": False, "scope_board": True}
@@ -350,7 +436,16 @@ async def test_virtual_office_shows_card_path_from_its_journal(served, chromium,
         async def task(route):
             await route.fulfill(json={"events": journal, "questions": [], "actions": []})
 
+        async def source(route):
+            await route.fulfill(json={"events": ["77"], "links": [], "message": None})
+
+        async def message(route):
+            await route.fulfill(json={"source": "Telegram", "at": "2026-12-23T09:58:00", "sender": "SENDER_SENTINEL",
+                                      "text": "BODY_SENTINEL", "attachments": []})
+
         await page.route("**/console/api/tasks/main/FIXTURE-DUET", task)
+        await page.route("**/console/api/tasks/main/FIXTURE-DUET/source", source)
+        await page.route("**/console/api/inbox/77/message", message)
         await office.locator("[data-vo-open=duet]").click()
         panel = office.locator("[data-vo-department-detail=duet]")
         card = panel.locator(".vo-card")
@@ -360,9 +455,11 @@ async def test_virtual_office_shows_card_path_from_its_journal(served, chromium,
         await expect(card).to_have_attribute("aria-expanded", "true")
         # Продления и повторный приём не этапы; выкладки в журнале нет, поэтому она названа недостающей.
         await expect(panel.locator(".vo-path li b")).to_have_text(
-            ["Поставлена", "Взята", "Заблокирована", "Разблокирована", "Сдана в ОТК", "ОТК принял"])
+            ["Входящее", "Поставлена", "Взята", "Заблокирована", "Разблокирована", "Сдана в ОТК", "ОТК принял"])
         await expect(panel.locator(".vo-path")).to_contain_text("нет записей: выкладка")
         await expect(panel.locator(".vo-path")).not_to_contain_text("Invalid Date")
+        await expect(panel.locator(".vo-path li").first).to_contain_text("Telegram")
+        await expect(office).not_to_contain_text(re.compile("SENDER_SENTINEL|BODY_SENTINEL"))
         await expect(panel.locator(".vo-path li").last).to_contain_text("ОТК")
         assert await browser.no_sideways_scroll(page)
         await card.click()

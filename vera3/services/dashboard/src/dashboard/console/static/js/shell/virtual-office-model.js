@@ -19,6 +19,15 @@ export function dataState(record, now) {
   return record.failed || !Number.isFinite(at) || Math.abs(now - at) > 120_000 ? "stale" : "fresh";
 }
 
+/** Место открытой карточки в потоке. Одно правило для чисел сводки и для списков за ними. */
+export function flowStage(item) {
+  const {group} = statusOf(item);
+  if (group === "new") return "new";
+  if (group === "stuck") return "problems";
+  if (group === "waiting" || ["waiting","handoff_pending","paused"].includes(item.state)) return "wait";
+  return group === "work" && item.state === "in_progress" && item.holder ? "work" : null;
+}
+
 export function mapData(board, inbox, area) {
   const scoped = Array.isArray(board?.items) ? {...board, items:board.items.filter(i => inArea(i,area))} : null;
   const keys = ["total","work","new","wait","problems","owner"];
@@ -26,13 +35,11 @@ export function mapData(board, inbox, area) {
   for (const item of scoped?.items ?? []) {
     if (["done","cancelled"].includes(item.state)) continue;
     metrics.total++;
-    const {group} = statusOf(item);
+    const stage = flowStage(item);
     if (item.asks_owner) metrics.owner++;
-    if (group === "new") metrics.new++;
-    else if (group === "stuck") metrics.problems++;
-    else if (group === "waiting" || ["waiting","handoff_pending","paused"].includes(item.state)) metrics.wait++;
-    else if (group === "work" && item.state === "in_progress" && item.holder) metrics.work++;
+    if (stage) metrics[stage]++;
   }
+  metrics.closed = Number.isInteger(board?.done_day?.[area]) ? board.done_day[area] : null;
   metrics.inbox = Number.isInteger(inbox?.undecided) && inbox.undecided >= 0 ? inbox.undecided : null;
   metrics.questions = Number.isInteger(inbox?.questions) ? inbox.questions : null;
   return {scoped, metrics};
@@ -100,13 +107,13 @@ export function departmentOfLease(item, now) {
   return DEPT_HOLDERS.has(role) ? role : null;
 }
 
-const STAGE_OF_GROUP = {work:"work", stuck:"stuck"};
-function cardView(item) {
+const STAGE_OF_GROUP = {work:"work", stuck:"stuck", done:"done"};
+export function cardView(item) {
   const status = statusOf(item);
   return {room:item.room, id:item.task_id, title:item.title, word:status.word,
     stage:item.state === "waiting" || item.state === "paused" ? "waiting" : STAGE_OF_GROUP[status.group] ?? "waiting"};
 }
-const openCards = board => (board?.items ?? []).filter(i => !["done","cancelled"].includes(i.state));
+export const openCards = board => (board?.items ?? []).filter(i => !["done","cancelled"].includes(i.state));
 
 /** Карточки агента: у Владельца вопросы к нему, у Сторожа все проблемные, у остальных действующие аренды. */
 export function agentCards(board, id, now) {
