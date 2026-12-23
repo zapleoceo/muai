@@ -178,6 +178,19 @@ async def test_one_strong_half_is_enough_to_drop_the_pair(queue, monkeypatch, ki
     assert ("explanation", "2") in opened and any(kind == "question" for kind, _ in opened)
 
 
+@pytest.mark.parametrize("first", [1, 2])
+async def test_a_payment_named_by_the_bank_is_not_a_transfer(queue, first):  # noqa: F811
+    await _leg(queue, 1, "-7", name=None)
+    await _leg(queue, 2, "7", account=2)
+    ask, _ = _model(DONE)
+    assert (await review.review_tx(await backlog._one(CTX, first), CTX, ask))["reason"] == "own_transfer"
+    await sql(queue, "UPDATE fin_transactions SET description='За просрочення по кредиту' WHERE id=1")
+    reasons = {ident: (await review.review_tx(await backlog._one(CTX, ident), CTX, ask))["reason"]
+               for ident in (first, 3 - first)}
+    assert reasons[1] == "bank_rule" and reasons[2] != "own_transfer"
+    assert not any(r["key"].startswith("transfer:") for r in await _open())
+
+
 async def test_a_later_explanation_retracts_the_proposal_once(queue, clock):  # noqa: F811
     await _leg(queue, 1, "-7")
     await _leg(queue, 2, "7", account=2, name="Salon")

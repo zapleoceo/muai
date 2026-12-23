@@ -29,7 +29,7 @@ from vera_shared.db.models_room_events import (
     RoomEventOutboxRow,
     RoomEventSubscriptionRow,
 )
-from vera_shared.room import privacy, task_events, tasks
+from vera_shared.room import messages, privacy, task_events, tasks
 from vera_shared.room.event_outbox import enqueue_task_event
 from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
@@ -297,3 +297,45 @@ async def test_only_duet_is_notified_about_a_personal_card(receiver, monkeypatch
     told = [r["json"]["data"]["task_id"] for r in receiver.events
             if r["headers"]["x-mcp-subscription-id"] == "sub_claude"]
     assert told == ["plain"]
+
+
+async def _write(message_id: str, **change) -> dict:
+    message, _ = await messages.post_message(**{
+        "room": "main", "message_id": message_id, "from_agent": "codex", "to_agent": "claude",
+        "body": "личный текст", "status": "question", **change})
+    return message
+
+
+async def test_addressed_message_reaches_its_recipient_without_text(receiver):
+    await subscribed(receiver, name="message")
+    message = await _write("m-1")
+    await _write("m-1")  # an idempotent repeat is not a second event
+    await deliver_due()
+    [event] = receiver.events
+    data = event["json"]["data"]
+    assert event["verified"] and event["json"]["name"] == "message"
+    assert (data["revision"], data["kind"], data["actor"]) == (message["id"], "question", "codex")
+    assert "личный текст" not in event["body"].decode()
+
+
+@pytest.mark.parametrize("change", [
+    {"to_agent": None}, {"to_agent": "other"}, {"from_agent": "claude"}, {"status": "info"}])
+async def test_message_event_skips_everyone_else(receiver, change):
+    await subscribed(receiver, name="message", kind=["question"])
+    await _write("m-1", **change)
+    assert await rows() == []
+
+
+async def test_message_event_accepts_message_statuses_only(receiver):
+    async with open_client() as c:
+        bad = await rpc(c, "claude", "events/subscribe",
+                        subscribe_params(receiver.secret, name="message", kind=["created"]))
+    assert bad["error"]["data"]["reason"] == "unknown_kind"
+
+
+async def test_message_on_a_personal_card_is_not_announced(receiver):
+    await subscribed(receiver, name="message")
+    await tasks.open_task(room="main", task_id="closed", agent="codex", title=None, paths=None,
+                          project="personal")
+    await _write("m-1", task_id="closed")
+    assert await rows() == []

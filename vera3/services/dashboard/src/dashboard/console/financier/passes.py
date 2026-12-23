@@ -11,6 +11,7 @@ from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.financier import (
     agent,
+    bank_offers,
     deps_io,
     deps_ledger,
     deps_plan,
@@ -138,6 +139,7 @@ async def daily_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]:
     pending = sum(1 for r in done.values() if r and r.get("pending")) + len(waiting)
     summary = {**_tally(results, missing, failed), "inbox": handled + events, "events": events,
                 "pending": pending, "cursor": cursor, "inbox_cursor": inbox_cursor}
+    summary["suggested"] += await bank_offers.refresh(ctx.refs)
     return await _finish("daily", started, summary, missing)
 
 

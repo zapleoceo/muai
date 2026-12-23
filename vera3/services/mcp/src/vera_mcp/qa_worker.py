@@ -93,7 +93,7 @@ async def review_pass(cutoff=None) -> int | None:
                 if task_id in seen:
                     continue
                 seen.add(task_id)
-                if qa.engine_on() and not item["job"]:
+                if not item["job"] and qa.engine_takes(task_id, item["state"], item):
                     continue  # the engine starts reviews; here only the jobs already sent are finished
                 revision = item["revision"]
                 try:

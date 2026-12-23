@@ -4,6 +4,7 @@
 это лишь кандидат) → кандидат чека (видимое событие, не занятое D3 и не отклонённое владельцем) →
 модель, если операция осталась неизвестной (видит минимальные поля операции, связанных чеков и статус
 сверки без текста и идентификаторов кандидатов). Результаты сохраняются в `financier_suggestions`.
+Платёж, который назвал сам банк (`bank_rule`), до модели не доходит.
 """
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.financier import (
     agent,
+    bank_rule,
     deps,
     deps_ledger,
     deps_plan,
@@ -130,7 +132,7 @@ class Assessment:
     vera: dict[str, Any]
     print: str
     pair: own_transfer.Pair | None = None  # перевод между своими счетами, половиной которого может быть операция
-    contested: bool = False  # у одной из половин есть объяснение, платёж плана или подтверждённый чек
+    contested: bool = False  # у одной из половин есть объяснение, платёж плана, чек или платёж назвал сам банк
 
     @property
     def transfer(self) -> own_transfer.Pair | None:
@@ -160,7 +162,8 @@ async def _claimed(tx_id: int, ctx: Ctx) -> bool:
         return True
     check: dict[str, Any] = {"missing": []}
     item = await _plan_candidate(found[0], check, ctx)
-    return bool(item or check["missing"] or await deps_plan.rule_explanation(found[0]) or await deps.linked_receipts(tx_id))
+    return bool(item or check["missing"] or await deps_plan.rule_explanation(found[0])
+                or await deps.linked_receipts(tx_id) or await bank_rule.find(found[0]))
 
 
 async def assess(tx: dict[str, Any], ctx: Ctx) -> Assessment:
@@ -173,12 +176,15 @@ async def assess(tx: dict[str, Any], ctx: Ctx) -> Assessment:
     out["explained"] = isinstance(rule, dict)
     item = await _plan_candidate(tx, out, ctx)
     linked, events, vera = await _vera_check(tx, out)
+    out["bank_rule"] = None if out["explained"] or item else await bank_rule.find(tx)
     full = suggestions.fingerprint(tx_print(tx), policy.receipt, item and item["id"], vera,
                                    sorted(e["event_id"] for e in events),
                                    sorted((e["event_id"], str(e.get("occurred_at")), str(e.get("amount")),
                                            str(e.get("currency")), str(e.get("origin"))) for e in linked))
     if ctx.texts and linked:  # the model reads these words, so a corrected receipt opens the operation again
         full = suggestions.fingerprint(full, sorted((e["event_id"], str(e.get("excerpt"))) for e in linked))
+    if out["bank_rule"]:
+        full = suggestions.fingerprint(full, out["bank_rule"])
     if out["explained"]:
         full = suggestions.fingerprint(full, rule.get("rule"), rule.get("explanation"))
     pair = await own_transfer.pair_of(tx, ctx.refs)
@@ -187,7 +193,7 @@ async def assess(tx: dict[str, Any], ctx: Ctx) -> Assessment:
         pair = None
     contested = False
     if pair:
-        contested = bool(out["explained"] or item or linked) or await _claimed(pair.other(tx["id"]), ctx)
+        contested = bool(out["explained"] or item or linked or out["bank_rule"]) or await _claimed(pair.other(tx["id"]), ctx)
         full = suggestions.fingerprint(full, pair.key, contested)
     return Assessment(out, policy, item, linked, events, vera, full, pair, contested)
 
@@ -242,6 +248,7 @@ async def settle(tx: dict[str, Any], found: Assessment, mark: str, at: datetime)
     await own_transfer.remember(tx["id"], found.pair, print_)
     if previous and previous["outcome"] == "done":
         await suggestions.remember(f"retry:{subject}", tx_print(tx), "done")
+    await bank_rule.remember(tx, found.out["bank_rule"])
 
 
 async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | Handoff | None = None,
@@ -256,7 +263,10 @@ async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | Handoff | Non
         if gate is not None and previous["outcome"] == "done":
             await suggestions.remember(subject, previous["fingerprint"], "done", at=started)
         await suggestions.remember_receipts(tx["id"], receipt_ids, found.print)
+        await bank_rule.remember(tx, out["bank_rule"])
         return out
+    if out["bank_rule"]:
+        out["reason"], ask = bank_rule.REASON, None  # платёж назвал сам банк: модель и вопрос не нужны
     out["suggested"] = await propose(tx, found)
     mark = "d"
     if found.transfer:
