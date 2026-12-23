@@ -6,6 +6,7 @@ from fastapi import APIRouter
 from dashboard.console.vera import (
     approvals,
     connect,
+    deploy_params,
     duplicates,
     events,
     hub_admin,
@@ -18,4 +19,5 @@ from dashboard.console.vera import (
 ROUTERS: tuple[APIRouter, ...] = (
     search.router, events.router, people.router, people_edit.router, duplicates.router,
     approvals.router, progress.router, hub_admin.router, connect.router,
+    deploy_params.router,
 )

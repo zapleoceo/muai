@@ -1,41 +1,24 @@
-"""`POST /entities/roster-sync`: молчуны проектных групп → граф. Экрана у ручки нет."""
+"""`POST /entities/roster-sync`: молчуны проектных групп → граф. Кнопка — в пульте, «Дубли»."""
 from __future__ import annotations
 
-import logging
-import os
+import contextlib
 
-import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse
-from vera_shared.redact_view import redact_view
 
 from dashboard.csrf import same_origin_or_403
 from dashboard.render import owner_or_auth_error
-
-log = logging.getLogger(__name__)
-
-TELEGRAM_TOOLS_URL = os.environ.get("TELEGRAM_TOOLS_URL",
-                                    "http://ingestor-telegram:8000")
-INTERNAL_SECRET = os.environ.get("INTERNAL_SECRET", "")
+from dashboard.roster_sync import RosterSyncUnavailable, start_roster_sync
 
 router = APIRouter()
 
 
 @router.post("/entities/roster-sync")
 async def entities_roster_sync(request: Request):
-    """Молчуны проектных групп → граф: проксируем команду юзерботу
-    (tools-сервер, троттлинг и анти-бан — на его стороне)."""
     if (resp := owner_or_auth_error(request)) is not None:
         return resp
     if (denied := same_origin_or_403(request)) is not None:
         return denied
-    try:
-        async with httpx.AsyncClient(timeout=15) as c:
-            r = await c.post(
-                f"{TELEGRAM_TOOLS_URL}/tools/sync_project_rosters",
-                headers={"X-Internal-Secret": INTERNAL_SECRET},
-            )
-        log.info("roster sync trigger: %s %s", r.status_code, redact_view(r.text[:200]))
-    except httpx.HTTPError as e:
-        log.warning("roster sync trigger failed: %s", e)
+    with contextlib.suppress(RosterSyncUnavailable):  # причина уже в логе
+        await start_roster_sync()
     return RedirectResponse("/entities/duplicates", status_code=303)

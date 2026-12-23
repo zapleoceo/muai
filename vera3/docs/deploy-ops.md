@@ -852,7 +852,7 @@ Server `.env` at `/var/www/vera3/infra/.env` (mode 600):
 | `GMAIL_CLIENT_ID` / `_SECRET` | OAuth app |
 | `BROKER_URL` | `https://aib.zapleo.com` |
 | `BROKER_PROJECT_KEY` | one-shot from broker `/admin/projects` |
-| `VERA_DAILY_GLOBAL_CAP_USD` | hard global LLM spend cap |
+| `VERA_DAILY_GLOBAL_CAP_USD` | daily LLM spend for the monitor alert (sent at 90%); no service stops at it |
 | `TG_SEND_SECRET` | `X-Send-Secret` для `/actions/send_message` (отправка от имени Димы); пусто = выключено |
 | `TG_SEND_ALLOWED_CHATS` | allowlist чатов для той же отправки, marked id через запятую |
 | `BANYA_REPORT_SECRET` | `X-Report-Secret` к `veranda.my/internal/banya-month-summary` (тот же ключ в .env veranda) |
