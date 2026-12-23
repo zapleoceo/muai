@@ -306,6 +306,9 @@ async def run_rules(refs: RefsProvider, limit: int = 100, confirmed: frozenset[f
     заново перед каждой записью. `confirmed` — подтверждённые пары переводов (id операций); совпадение суммы и времени без подтверждения
     объяснением не становится. Контур проверяется до вызова правил: без `refs` ничего не читается.
 
+    Правило из ответа владельца (`source_ref`) сюда ничего не записывает: он объяснил одну операцию, об остальных Финансист
+    только предлагает и ждёт его решения. Более слабое правило по подстроке такую операцию тоже не объясняет.
+
     Нет подходящего правила — строки нет: такая операция идёт дальше в `/context/transaction` и очередь.
     """
     run_id = run_id or uuid4().hex
@@ -329,10 +332,11 @@ async def run_rules(refs: RefsProvider, limit: int = 100, confirmed: frozenset[f
             text(f"SELECT {cols} {base} ORDER BY t.at DESC LIMIT :cap").columns(**columns)
             .bindparams(bindparam("refs", expanding=True)), {"refs": sorted(start), "cap": LOOKBACK_LIMIT})).all()
     others = [_tx(r) for r in pool]
+    learned = {f"owner_rule:{rule.id}" for rule in owner_rules if rule.source_ref}
     created = 0
     for row in todo:
         found = explain(_tx(row), others, owner_rules, confirmed)
-        if found and await _save(row.id, found, await refs(), run_id):  # контур перечитывается перед каждой записью
+        if found and found.rule not in learned and await _save(row.id, found, await refs(), run_id):  # контур перечитывается перед каждой записью
             created += 1
     return created
 

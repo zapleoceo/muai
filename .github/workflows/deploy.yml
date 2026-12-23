@@ -215,6 +215,8 @@ jobs:
       RUN_INTEGRATION_TESTS: "1"
       TEST_DATABASE_URL: postgresql+asyncpg://vera:test@localhost:5432/vera_test
       PYTEST_SHARD: ${{ matrix.shard }}/3
+      # Разрешение создать по базе на процесс (tests/ci_worker_db.py).
+      PYTEST_WORKER_DATABASES: "1"
       # Все процессы xdist обязаны собрать один и тот же список тестов.
       PYTHONHASHSEED: "0"
       # Покрытие через sys.monitoring: заметно быстрее трассировки на 3.12.
@@ -331,8 +333,9 @@ jobs:
         run: mypy shared/vera_shared --ignore-missing-imports
         continue-on-error: true  # 115 известных ошибок; зелёный job, ошибки — в аннотациях
 
-  # Отдельно от `test`: здесь нужен Chromium. Два шарда по файлам, как у
-  # test-shard, внутри каждого три процесса xdist.
+  # Отдельно от `test`: здесь нужен Chromium. Три шарда по файлам, как у
+  # test-shard, но внутри шарда один процесс: с xdist браузерные тесты
+  # 23.12.2026 не уложились в 20 минут (обычно 4–7).
   console-e2e:
     needs: [docs, quality]
     if: needs.docs.outputs.tested != 'true'
@@ -341,7 +344,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -355,10 +358,9 @@ jobs:
         working-directory: vera3
         env:
           CONSOLE_E2E: "1"
-          PYTEST_SHARD: ${{ matrix.shard }}/2
-          PYTHONHASHSEED: "0"
+          PYTEST_SHARD: ${{ matrix.shard }}/3
         # Все *_browser.py по маске: новые браузерные тесты (K2, R2, I2, финансы) попадают сюда сами.
-        run: pytest tests/unit/*_browser.py tests/unit/test_console_login_e2e.py tests/unit/test_console_gestures.py tests/unit/test_console_windows.py -q -n 3 --dist loadfile
+        run: pytest tests/unit/*_browser.py tests/unit/test_console_login_e2e.py tests/unit/test_console_gestures.py tests/unit/test_console_windows.py -q
 
   # ─── 4. Early Docker validation on PRs ──────────────────────────────────
   image-plan:

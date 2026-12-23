@@ -78,16 +78,20 @@ def _reason(received: datetime, receipt: Row, job: Row, cutoff: str, status: str
     return "Во время паузы не создано задание разбора"
 
 
+def item_event_id(item):
+    """The key as events.id, NULL for any other text. Lets a query start from the few studio rows."""
+    # The studio key is shared with other tools. Never cast arbitrary text to bigint.
+    digits = func.ltrim(item.id, "-")
+    valid = item.id.regexp_match(r"^-?[0-9]{1,19}$") & (
+        (func.length(digits) < 19)
+        | (digits <= case((item.id.startswith("-"), "9223372036854775808"), else_="9223372036854775807"))
+    )
+    return cast(case((valid, item.id)), BigInteger)
+
+
 def _candidates(start: datetime, stop: datetime):
     """An event without a receipt or job is eligible only in the pause window."""
-    # The studio key is shared with other tools. Never cast arbitrary text to bigint.
-    digits = func.ltrim(Item.id, "-")
-    valid = Item.id.regexp_match(r"^-?[0-9]{1,19}$") & (
-        (func.length(digits) < 19)
-        | (digits <= case((Item.id.startswith("-"), "9223372036854775808"), else_="9223372036854775807"))
-    )
-    event_id = cast(case((valid, Item.id)), BigInteger)
-    keys = select(event_id.label("event_id")).where(Item.kind.in_((repo.RECEIPT, jobs.INPUT)))
+    keys = select(item_event_id(Item).label("event_id")).where(Item.kind.in_((repo.RECEIPT, jobs.INPUT)))
     # UNION collapses overlaps between jobs, receipts and the pause before pagination.
     return keys.union(select(E.id).where(E.received_at >= start, E.received_at < stop)).subquery()
 

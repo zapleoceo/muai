@@ -37,7 +37,9 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    at 0.05 s per unit test and 0.4 s per Postgres test). Without the variable a local `pytest tests/` runs
    everything. Inside a job pytest-xdist runs one process per runner core
    (`-n auto --dist loadfile`); `use_worker_database` in `tests/ci_worker_db.py`
-   gives each process its own Postgres database (`worker_database_url`). Coverage
+   gives each process its own Postgres database (`worker_database_url`). It
+   connects only with `PYTEST_WORKER_DATABASES=1` and the `vera` / `vera_test`
+   database on localhost, and refuses anything else before connecting. Coverage
    uses `sys.monitoring` (`COVERAGE_CORE=sysmon`). GitHub Free runs 20 jobs at
    once across all runs, so speed comes from processes inside a job, not from
    more jobs.
@@ -50,8 +52,9 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    - informational (`continue-on-error`): whole-tree `ruff`.
 3a. **`typecheck` job** — informational `mypy shared/vera_shared`
    (`continue-on-error`, not in `deploy`'s `needs`).
-3c. **`console-e2e` jobs** — browser tests in Chromium, two shards the same way,
-   three xdist processes each.
+3c. **`console-e2e` jobs** — browser tests in Chromium, three shards the same way,
+   one process each: under xdist a shard once ran past its 20 minute limit
+   (23.12.2026).
    The docs, quality and typecheck jobs start together. Both test matrices
    begin after docs and quality pass.
 4. **`image-plan` and `build` jobs** — on pull requests only, the exact
@@ -98,7 +101,7 @@ Production releases run one at a time, so ready pull requests ship together.
    commit whose first parent is the previous `master` and whose tree equals the branch
    commit's tree. `already_tested` requires a successful pull request run of
    `deploy.yml` for that commit, from a `release/*` branch of this repository, not
-   older than 24 hours. Each of the three `test-shard`, two `console-e2e`, `docs`,
+   older than 24 hours. Each of the three `test-shard`, three `console-e2e`, `docs`,
    `quality` and `test` jobs must be listed exactly once and green, in a complete
    listing. The run must also have recorded the tree it checked out (the
    `tested-tree-<SHA>` artifact), and that tree must be the one on `master`. Then `test-shard`, `test` and
@@ -1657,7 +1660,7 @@ Short version:
    пересборку уже ведёт другая реплика, скрипт скажет это и выйдет с кодом 1
    (advisory-замок).
 4. **Проверка** (только чтение): `SELECT count(*), max(computed_at) FROM pair_stats` и
-   карточка человека на `/graph` — у владельца и коллег с общим рабочим доменом
+   карточка человека в «Люди» пульта — у владельца и коллег с общим рабочим доменом
    главная роль «работает с» с пометкой «выведено из общения», если фраз про них нет.
 5. **Мониторинг:** в логе brain-triage строка `pair-stats: пересобрано N пар` раз в шесть
    часов; сбой пересборки — WARNING `pair-stats: пересборка не удалась`, старый кэш
@@ -1705,7 +1708,7 @@ Short version:
    при необходимости `--undo`. Отчёт на диск пишется до коммита; откат возвращает только
    неизменившиеся строки.
 6. **Проверка:** `SELECT role, source_of_link, count(*) FROM event_entities GROUP BY 1, 2`;
-   в MCP `event_participants(<id события-созвона>)`; на `/graph` карточка человека — поле «Обсуждения».
+   в MCP `event_participants(<id события-созвона>)`; в «Люди» пульта карточка человека — поле «Обсуждения».
 7. **Откат:** `DROP TABLE event_entities, link_cursor, entity_nicknames, voice_speaker_map` и
    `DELETE FROM schema_migrations WHERE version IN ('042_event_entities', '043_entity_nicknames',
    '044_voice_speaker_map')`; `links_loop` пишет WARNING и ждёт.
@@ -1739,7 +1742,7 @@ Short version:
    не найдена / слишком короткая, нормализованный вид, авторы A / B / X или «структурная»), вердикт самоутверждения,
    уверенность против порога 0,6, пометку шутки и итоговую причину принятия или отказа.
 6. **Запись** одной пары: тот же вызов без `--dry-run`; очередь целиком (пары владельца первыми):
-   `… python /scripts/infer_pair_roles.py --limit 20`. Карточка человека на `/graph` покажет роль с
+   `… python /scripts/infer_pair_roles.py --limit 20`. Карточка человека в «Люди» пульта покажет роль с
    пометкой «выведено из переписки» и цитатами; «Это неверно» гасит её у этой пары.
 7. **Включить фоновый цикл** после просмотра: `TRIAGE_PAIR_ROLES_ENABLED=1` в `infra/.env`,
    пересоздать `brain-triage`. В логе строка `pair-roles: пар N, ролей M, cost_usd=…` раз в 30 минут; один

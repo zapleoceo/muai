@@ -3,7 +3,7 @@
 Источник правила — только то, что написал сам владелец: ответ в ленте (`feed.classify`, в операции
 `explained_by='owner'`) или его ручная правка объяснения (`owner_edit`, `edited_by_owner`). Объяснения модели,
 правил и F5 источником не бывают. Условие правила — точный получатель операции целиком и её подтверждённый счёт
-(`refs`), направление и валюта. Нет получателя или он не помещается в правило — правила нет.
+(`refs`), направление и валюта. Нет получателя, вместо него номер карты (`identifies`) или он не помещается в правило — правила нет.
 
 Шаг ничего не пишет в проводки, платежи и обязательства и не зависит от `FINANCE_EXPLAIN`. Повтор ничего не
 добавляет: ответ узнаётся по ссылке `source_ref`, повтор действующего правила остаётся только в истории. Возврат
@@ -20,6 +20,7 @@ from typing import Any
 from sqlalchemy import DateTime, Numeric, bindparam, text
 from vera_shared.db.engine import get_session
 from vera_shared.finance.explain_repo import OWNER_ANSWER
+from vera_shared.finance.explain_rules import identifies
 from vera_shared.inbox.finance_source import POSTINGS
 
 from dashboard.console.financier import deps_plan
@@ -42,7 +43,7 @@ def _new(via: str, at: str, words: str) -> str:
     return (f" AND {at} IS NOT NULL AND trim({words}) <> '' AND t.amount <> 0"
             " AND length(trim(t.counterparty_raw)) BETWEEN 1 AND :longest"
             f" AND NOT EXISTS (SELECT 1 FROM fin_explain_rules r WHERE r.answered_at = {at}"
-            f" AND r.source_ref LIKE '{via}:' || CAST(t.id AS TEXT) || '@%') ORDER BY {at}, t.id LIMIT :limit")
+            f" AND r.source_ref LIKE '{via}:' || CAST(t.id AS TEXT) || '@%') ORDER BY {at}, t.id")
 
 
 async def _answers(refs: set[str], longest: int) -> list[dict[str, Any]]:
@@ -62,7 +63,9 @@ async def _answers(refs: set[str], longest: int) -> list[dict[str, Any]]:
             stmt = text(sql).columns(amount=Numeric(38, 8), answered_at=DateTime()).bindparams(
                 bindparam("refs", expanding=True), bindparam("kinds", expanding=True))
             found += [{**r, "via": via} for r in rows(await s.execute(
-                stmt, {"refs": sorted(refs), "kinds": list(POSTINGS), "longest": longest, "limit": LIMIT}))]
+                stmt, {"refs": sorted(refs), "kinds": list(POSTINGS), "longest": longest}))]
+    # Номер карты вместо получателя правила не даёт и места в выборке не занимает.
+    found = [r for r in found if identifies(r["counterparty_raw"])]
     return sorted(found, key=lambda r: (r["answered_at"], r["id"], r["via"]))[:LIMIT]
 
 

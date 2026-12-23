@@ -4,10 +4,6 @@
 готовое утверждение: подтверждение показывает ровно то, что будет записано."""
 from __future__ import annotations
 
-import json
-
-from vera_shared.graph.manual_roles import MANUAL_ROLES
-
 ROLE_TEXT: dict[str, str] = {
     "x_boss_of_y": "{x} — начальник для {y}",
     "y_boss_of_x": "{y} — начальник для {x}",
@@ -21,8 +17,3 @@ ROLE_TEXT: dict[str, str] = {
     "x_vendor_of_y": "{x} — поставщик для {y}",
     "y_vendor_of_x": "{y} — поставщик для {x}",
 }
-
-
-def manual_roles_json() -> str:
-    roles = [{"key": k, "text": ROLE_TEXT[k]} for k in MANUAL_ROLES]
-    return json.dumps(roles, ensure_ascii=False).replace("</", "<\\/")
