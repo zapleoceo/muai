@@ -3,16 +3,15 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from email.utils import parseaddr
 from typing import Literal
 
-from vera_shared.graph.repo import get_entity
-from vera_shared.links.context_data import owner_entity_id
 from vera_shared.money.amounts import parse_money
 
 TRANSFER = re.compile(r"(?:interbank|win?thin bidv) transfer receipt", re.I)
-CARD = re.compile(r"BIDV - THÔNG BÁO (?P<refund>HOÀN TRẢ )?GIAO DỊCH THẺ (?P<declined>KHÔNG )?THÀNH CÔNG", re.I)
+CARD = re.compile(r"BIDV - THÔNG BÁO (?P<refund>HOÀN TRẢ )?GIAO DỊCH THẺ (?:KHÔNG )?THÀNH CÔNG", re.I)
+REFUSED = re.compile(r"không\s+thành\s+công|\bunsuccess|\bnot\s+successful", re.I)
 REFERENCE = re.compile(r"\breference\s+number\s*:?\s*([a-z0-9_-]{5,64})\b", re.I)
 ACCOUNT = re.compile(r"\bdebit\s+account\b|\btài\s+khoản\s+ghi\s+nợ\b", re.I)
 LABEL = re.compile(
@@ -23,22 +22,24 @@ ORIGINAL = re.compile(r"\boriginal\s+amount\s*:\s*$", re.I)
 WHEN = re.compile(r"\btime\s*:\s*(\d\d/\d\d/\d{4}\s+\d\d:\d\d:\d\d)", re.I)
 CARD_NUMBER = re.compile(r"\bcard\s+number\s*:\s*(\w+)", re.I)
 APPROVAL = re.compile(r"\bapproval\s+code\s*:\s*([a-z0-9]{4,12})\b", re.I)
-CARDHOLDER = re.compile(r"\bname\s+of\s+cardholder\s*:\s*(.{2,80}?)\s+giao\s+dịch/", re.I | re.S)
-CUSTOMER = re.compile(r"\bdear\s+valued\s+customer\s*:\s*(.{2,80}?)\s+BIDV\b", re.I | re.S)
 BENEFICIARY = re.compile(r"\bbeneficiary\s+name\s*:\s*(.{2,80}?)\s+số\s+tài\s+khoản", re.I | re.S)
 SHOP = re.compile(r"\btại/\s*at\s*:\s*(.{2,80}?)\s+(?:mã|trạng\s+thái)\s+giao\s+dịch", re.I | re.S)
+
+#: Время в письмах вьетнамское. Письма приходят и через неделю, поэтому месяц ищем с запасом.
+ZONE = timezone(timedelta(hours=7))
+EARLY, LATE = timedelta(days=1), timedelta(days=31)
+SENDER = r"@bidv\.com\.vn>?\s*$"
 
 
 @dataclass(frozen=True)
 class Letter:
     """Одна операция письма: `index` — её сумма среди найденных в тексте, `skip` — суммы той же операции."""
-    kind: Literal["expense", "refund", "transfer"]
+    kind: Literal["expense", "refund", "unknown"]
     index: int
     skip: frozenset[int] = frozenset()
-    declined: bool = False
+    fee: int | None = None
     reference: str = ""
     when: datetime | None = None
-    holder: str = ""
     party: str = ""
 
 
@@ -49,13 +50,13 @@ def _text(pattern: re.Pattern, body: str) -> str:
 
 def _when(body: str) -> datetime | None:
     try:
-        return datetime.strptime(_text(WHEN, body), "%d/%m/%Y %H:%M:%S")
+        return datetime.strptime(_text(WHEN, body), "%d/%m/%Y %H:%M:%S").replace(tzinfo=ZONE)
     except ValueError:
         return None
 
 
-def _principal(body: str, matches: list[re.Match]) -> tuple[int, frozenset[int]] | None:
-    """The transfer amount and the repeats of it, even when Gmail folds the bilingual rows."""
+def _principal(body: str, matches: list[re.Match]) -> tuple[int, int, int | None] | None:
+    """Positions of the amount, its credit repeat and the fee, even when Gmail folds the bilingual rows."""
     fields: dict[str, list[int]] = {}
     for i, match in enumerate(matches):
         start = matches[i - 1].end() if i else 0
@@ -74,18 +75,18 @@ def _principal(body: str, matches: list[re.Match]) -> tuple[int, frozenset[int]]
     amount = parse_money(matches[first])
     if not amount or amount != parse_money(matches[second]):
         return None
-    return first, frozenset([second, *fees])
+    return first, second, fees[0] if fees else None
 
 
 def _transfer(body: str, matches: list[re.Match]) -> Letter | None:
     found = _principal(body, matches)
     if not found:
         return None
-    first, skip = found
+    first, second, fee = found
     number = REFERENCE.search(body, 0, matches[first].start())
-    holder, party = _text(CUSTOMER, body), _text(BENEFICIARY, body)
-    own = holder and holder.casefold() == party.casefold()
-    return Letter("transfer" if own else "expense", first, skip, when=_when(body), holder=holder, party=party,
+    # Имена сторон не доказывают, чьи счета: направление и владельца указывает человек.
+    return Letter("unknown", first, frozenset(i for i in (second, fee) if i is not None), fee=fee,
+                  when=_when(body), party=_text(BENEFICIARY, body),
                   reference=f"bidv:{number[1]}" if number and any(c.isdigit() for c in number[1]) else "")
 
 
@@ -96,26 +97,27 @@ def _card(body: str, title: re.Match, matches: list[re.Match]) -> Letter | None:
     when, card, code = _when(body), _text(CARD_NUMBER, body), _text(APPROVAL, body)
     # Короткий код подтверждения повторяется: один он операцию не различает.
     reference = f"bidv-card:{card}:{code}:{when.isoformat()}" if when and card and code else ""
-    return Letter("refund" if title["refund"] else "expense", amounts[0], declined=bool(title["declined"]),
-                  reference=reference, when=when, holder=_text(CARDHOLDER, body), party=_text(SHOP, body))
+    return Letter("refund" if title["refund"] else "expense", amounts[0], reference=reference,
+                  when=when, party=_text(SHOP, body))
+
+
+def official(sender: str) -> bool:
+    return parseaddr(sender)[1].lower().rpartition("@")[2] == "bidv.com.vn"
+
+
+def refused(content: str, subject: str, sender: str) -> bool:
+    """Отказ виден по теме или тексту, даже если остальное письмо разобрать не удалось."""
+    return official(sender) and bool(REFUSED.search(subject) or REFUSED.search(content))
+
+
+def trusted(when: datetime | None, received: datetime) -> bool:
+    return when is not None and -EARLY <= received - when <= LATE
 
 
 def read(body: str, subject: str, sender: str, matches: list[re.Match]) -> Letter | None:
-    if parseaddr(sender)[1].lower().rpartition("@")[2] != "bidv.com.vn":
+    if not official(sender):
         return None
     if TRANSFER.fullmatch(subject.strip()):
         return _transfer(body, matches)
     title = CARD.fullmatch(subject.strip())
     return _card(body, title, matches) if title else None
-
-
-def belongs(holder: str, owner: frozenset[str]) -> bool:
-    """Все слова имени из письма есть в имени владельца. Одной общей фамилии мало: у родных она та же."""
-    words = set(holder.casefold().split())
-    return len(words) > 1 and words <= owner
-
-
-async def owner_words() -> frozenset[str]:
-    ident = await owner_entity_id()
-    entity = await get_entity(ident) if ident else None
-    return frozenset(entity.name.casefold().split()) if entity else frozenset()
