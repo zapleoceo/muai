@@ -5,17 +5,12 @@ from datetime import datetime
 
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
+from vera_shared.db.console_secrets import read
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleSecretRow
 from vera_shared.timeutil import utc_naive_now
 
-
-async def read(name: str) -> tuple[str, datetime] | None:
-    async with get_session() as s:
-        row = await s.get(ConsoleSecretRow, name)
-        if row is None or row.value_enc is None or row.verified_at is None:
-            return None
-        return row.value_enc, row.verified_at
+__all__ = ["clear", "clear_if", "generation", "read", "secret_snapshot", "write_if"]
 
 
 async def generation(name: str) -> int:
