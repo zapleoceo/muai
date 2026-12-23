@@ -175,7 +175,7 @@ async def _repository(account: int) -> None:
     await repo.record_sync("bybit", SCOPE, "deposit", SyncResult(ok=True, imported=1, cursor_ms=10))
     await repo.record_sync("bybit", SCOPE, "deposit", SyncResult(ok=False, ret_code=10005, ret_msg="denied",
                                                                  missing_permission="Assets: Read"))
-    assert await repo.sync_cursor("bybit", SCOPE, "deposit") == 10
+    assert (await repo.sync_position("bybit", SCOPE, "deposit")).cursor_ms == 10
     report = {r["endpoint"]: r for r in await repo.sync_report("bybit")}
     deposit = report["deposit"]
     assert (deposit["imported"], deposit["ret_code"], deposit["missing_permission"]) == (1, 10005, "Assets: Read")
