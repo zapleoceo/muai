@@ -188,7 +188,7 @@ async def test_invalid_amounts_currency_and_schedule_are_422(pg_schema_reset, mo
                            {"schedule": {"period": "weekly"}}, {"schedule": {"period": "once", "due_on": "завтра"}},
                            {"schedule": {"period": "monthly", "day": 40, "start": "2026-12"}},
                            {"schedule": {"period": "monthly", "day": 1, "start": "1900-01", "amount": "1"},
-                            "total_amount": None, "remaining_amount": None},
+                            "total_amount": None, "remaining_amount": None, "kind": "subscription"},
                            {"title": " "}, {"origin_ref": "пробел внутри"}, {"direction": "both"}):
                 answer = await client.post(URL, json={**BODY, **change})
                 assert answer.status_code == 422, change

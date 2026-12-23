@@ -204,6 +204,9 @@ async def create_obligation(new: ObligationCreate, response: Response) -> dict:
     Повтор с тем же origin_ref и теми же данными — та же запись (200), с другими — 409.
     """
     today = ledger.today()
+    if new.kind == "debt" and new.remaining_amount is None and (new.schedule or {}).get("period") == "monthly":
+        # План долга останавливает только остаток (без него он равен сумме): иначе долг стал бы бесконечным.
+        raise HTTPException(422, "Для долга с платежом каждый месяц укажите всю сумму")
     if new.schedule is not None:
         try:
             slots = plan_rules.desired(new.schedule, new.remaining_amount, today)
