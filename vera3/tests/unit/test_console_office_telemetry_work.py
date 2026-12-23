@@ -181,7 +181,7 @@ async def seed_work(monkeypatch) -> None:
     turns: list = []
     _turn(turns, "pm-1", "pm", "done", "done", 150, 12_000, payload={"task_id": "T-dot"})
     _turn(turns, "pm-2", "pm", "done", "done", 149, 8_000)
-    _turn(turns, "otk-1", "otk", "running", "accepted", 70, None)
+    _turn(turns, "otk-1", "otk", "running", "done", 70, 0)  # no duration came back
     _turn(turns, "otk-2", "otk", "done", "accepted", 50, 9_000)
     _turn(turns, "hidden", "hidden-role", "done", "done", 30, 7_000, payload={"task_id": "STP-77"})
     async with get_session() as db:

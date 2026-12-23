@@ -89,7 +89,7 @@ async def _department(
     found = [r for r in rows[:MAX_RUNS]
              if r.task_id is None or ((r.room or room) == room and r.task_id in tasks)]
     names = await _names(db, {r.agent for r in found})
-    return [ModelRequest(names[r.agent], r.sent_at, r.latency_ms if r.state == "done" else None)
+    return [ModelRequest(names[r.agent], r.sent_at, (r.latency_ms or None) if r.state == "done" else None)
             for r in found], len(rows) > MAX_RUNS
 
 
