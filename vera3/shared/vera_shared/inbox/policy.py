@@ -252,16 +252,21 @@ async def resolve_project(row: dict[str, Any], session: AsyncSession | None = No
     return ProjectChoice(next(iter(hints.values())), "matched", None, sorted(hints))
 
 
-async def record_answer(db: AsyncSession, event_id: int, project: str | None, text: str,
-                        question: str) -> str | None:
-    """Called only from an authenticated owner reply, in the same transaction."""
-    del question  # The owner’s answer determines the project. Never infer it from the question.
+def named_project(text: str) -> tuple[str | None, bool]:
+    """The project when the whole answer is its name, and whether the owner asked to remember it."""
     answer = text.strip().casefold().rstrip(".!")
     persistent = re.match(r"^(?:всегда|запомни|на будущее)\b[\s,:-]*", answer)
     if persistent:
         answer = answer[persistent.end():]
     name = re.sub(r"^(?:(?:разово|только сейчас|это)\b[\s,:-]*)?(?:(?:в )?проект\b[\s,:-]*)?", "", answer)
-    key = _key(name)
+    return _key(name), bool(persistent)
+
+
+async def record_answer(db: AsyncSession, event_id: int, project: str | None, text: str,
+                        question: str) -> str | None:
+    """Called only from an authenticated owner reply, in the same transaction."""
+    del question  # The owner’s answer determines the project. Never infer it from the question.
+    key, persistent = named_project(text)
     channel_reading = memory_answer_scope(text) == "channel"
     if not channel_reading and (not key or (key not in KNOWN and not await db.get(Doc, (PROJECT_RULES_KIND, key)))):
         return None

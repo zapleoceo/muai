@@ -262,7 +262,7 @@ async def save_decision(ident: int, decision: str, reason: str, task_id: str | N
             async with st._use() as db:
                 event = await db.get(EventRow, ident, with_for_update=True)
                 if event is not None:
-                    event.project = "veranda"
+                    event.project = str(facts.get("project") or "veranda")
         now = st.clock()
         return await st.put(repo.RECEIPT, str(ident), {"decision": decision, "reason": reason,
                                                       "task_id": task_id, "at": now, **facts, **timing,

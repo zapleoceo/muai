@@ -92,6 +92,8 @@ async def test_batch_triage_follows_the_same_rule(sqlite_db, monkeypatch, triage
     assert receipt["decision"] == "memory" and receipt.get("dispatcher_reaction") != "to_finance"
     assert (receipt.get("project_rule") == business.RULE) is saved
     assert bool(await st.find(QUESTION, "1")) is not saved
+    async with sqlite_db() as db:
+        assert not saved or (await db.get(EventRow, 1)).project == "veranda"
 
 
 async def test_financier_does_not_take_reports(sqlite_db, monkeypatch):
@@ -121,7 +123,9 @@ async def test_bank_operations_keep_their_rule():
 @pytest.mark.parametrize("change,evidence,expected", [
     ({}, "chat:veranda", True),
     ({"owner_answer": "Учесть как расход"}, "chat:veranda", False),
+    ({"owner_answer": "Учесть как расход"}, EVENT_KIND, False),  # an earlier answer named the project
     ({"owner_answer": "Веранда"}, EVENT_KIND, True),  # the answer only names the project
+    ({"owner_answer": "100"}, EVENT_KIND, False),
     ({"meta": {"author_role": "self"}}, SOURCE_KIND, False),
     ({"meta": {"direction": "sent"}}, SOURCE_KIND, False),
     ({"source": "voice_command"}, SOURCE_KIND, False),
