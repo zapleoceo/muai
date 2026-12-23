@@ -27,15 +27,26 @@ class Tx:
     description: str | None = None
 
 
+def recipient(name: str | None) -> str:
+    """Получатель для сравнения целиком: без различия регистра и пробелов, как группа похожих у Финансиста."""
+    return " ".join((name or "").split()).casefold()
+
+
 @dataclass(frozen=True)
 class OwnerRule:
     """Правило владельца: ответ на разбор «неизвестной» становится правилом для похожих операций."""
 
     id: int
-    pattern: str  # подстрока контрагента или описания без учёта регистра
+    pattern: str  # подстрока контрагента или описания без учёта регистра; при exact — получатель целиком
     explanation: str
     direction: str | None = None  # "in" | "out" | None — любое
     currency: str | None = None
+    exact: bool = False  # правило из ответа владельца: тот же получатель целиком и тот же счёт
+    account_id: int | None = None
+    version: int = 1
+    source_ref: str | None = None  # ответ владельца, из которого взято правило
+    answered_at: datetime | None = None
+    revoked_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -98,15 +109,23 @@ def own_transfer(tx: Tx, others: Iterable[Tx], confirmed: Iterable[frozenset[int
     return Explained("Перевод между своими счетами", "rule", 0.95, "own_transfer", found.linked_tx_id)
 
 
+def _fits(rule: OwnerRule, tx: Tx, text: str, name: str, direction: str) -> bool:
+    if not rule.pattern.strip() or rule.direction not in (None, direction) or rule.currency not in (None, tx.currency):
+        return False
+    if rule.exact:  # похожий, но другой получатель и чужой счёт не подходят; без счёта правила нет
+        return rule.account_id is not None and rule.account_id == tx.account_id and name == recipient(rule.pattern)
+    return rule.pattern.casefold() in text
+
+
 def owner_rule(tx: Tx, rules: Iterable[OwnerRule]) -> Explained | None:
     text = f"{tx.counterparty_raw or ''} {tx.description or ''}".casefold()
     direction = "in" if tx.amount > 0 else "out"
-    found = [r for r in rules
-             if r.pattern.strip() and r.pattern.casefold() in text
-             and r.direction in (None, direction) and r.currency in (None, tx.currency)]
+    name = recipient(tx.counterparty_raw)
+    found = [r for r in rules if _fits(r, tx, text, name, direction)]
     if not found:
         return None
-    best = max(found, key=lambda r: (len(r.pattern), r.id))  # самое конкретное, при равенстве — свежее
+    # Точное правило из ответа сильнее подстроки; затем самое конкретное, при равенстве — свежее.
+    best = max(found, key=lambda r: (r.exact, len(r.pattern), r.id))
     return Explained(best.explanation, "owner", 1.0, f"owner_rule:{best.id}")
 
 

@@ -69,10 +69,11 @@ export function cardsPanel({area, close, openTask, changed}) {
 
   function row(card) {
     const key = cardKey(card.room, card.id), open = opened === key;
+    const face = [h("i", {"data-s":card.stage}), h("span", {}, card.title || card.id), h("small", {}, card.word)];
+    if (card.open) return h("li", {"data-key":key}, h("button", {type:"button", class:"vo-card", onclick:card.open}, ...face));
     if (open && Date.now() - readAt > REREAD) read(card, key);
     return h("li", {"data-key":key},
-      h("button", {type:"button", class:"vo-card", "aria-expanded":String(open), onclick:()=>toggle(card)},
-        h("i", {"data-s":card.stage}), h("span", {}, card.title || card.id), h("small", {}, card.word)),
+      h("button", {type:"button", class:"vo-card", "aria-expanded":String(open), onclick:()=>toggle(card)}, ...face),
       open ? h("div", {class:"vo-card-path"},
         !path ? h("p", {class:"vo-note"}, "Загружаю путь…")
           : path.error ? h("p", {class:"vo-note"}, "Журнал карточки сейчас недоступен.") : pathView(path.view),

@@ -89,7 +89,7 @@ async def _begin(data: Row, ctx: tools.Ctx) -> Row | roles.Done:
         return roles.Done(KNOWN, _reviewed(tx, found, "d", at))
     if not found.evidence and await text_questions.settles(tx):
         return roles.Done(KNOWN, _reviewed(tx, found, "d", at))
-    group = backlog_queue.group_of(tx) if data["backlog"] and not found.evidence else None
+    group = backlog_queue.account_group(tx) if data["backlog"] and not found.evidence else None
     similar = await backlog_queue.similar(ctx.refs, tx) if group else None
     return tools.plain({"print": found.print, "at": at.isoformat(), "event": review.model_event(tx, found, similar, texts=ctx.texts),
                         "vera": found.vera, "similar": similar, "group": group, "turns": [], "writes": []})

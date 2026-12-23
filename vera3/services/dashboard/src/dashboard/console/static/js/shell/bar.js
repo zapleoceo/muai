@@ -63,10 +63,8 @@ export function topBar(ctx) {
       const sections = Object.entries(APPS).flatMap(([id, app]) =>
         menuSections(id, ctx.agents.some(a => a.active)).map(([key, name, sym]) => [`${app.title} · ${name}`, sym, () => ctx.open(id, key)]));
       const matches = [["Рабочий стол", "overview", ctx.reveal], ...appItems(), ...sections,
-        ...sessions.map(({ label }) => [label, "exec", () => {
-          ctx.openExecutor(label);
-        }]),
-        ...agents.map((a) => [`${a.name} · ${a.zone || a.model}`, "team", () => { ctx.open("team", "people"); ctx.profile(a); }]),
+        ...sessions.map((e) => [e.label, "exec", () => ctx.openExecutor(e)]),
+        ...agents.map((a) => [`${a.name} · ${a.zone || a.model}`, "team", () => ctx.openAgent({ profile: a.agent_def_id, search: a.name })]),
         ...tasks.map((t) => [t.title || t.task_id, "tasks", () => ctx.task(t.room, t.task_id)])]
         .filter(([title]) => title.toLowerCase().includes(term));
       results.replaceChildren(...matches.slice(0, 30).map(([title, key, fn]) => button(title, () => { back(); fn(); }, "item", key)));
@@ -120,7 +118,7 @@ export function topBar(ctx) {
   logo.prepend(mark());
   const create = (e) => popup(e, [
     ["Новая задача", "tasks", () => { if (!ctx.focus()) ctx.open("office", "tasks"); newTask(ctx); }],
-    ["Новый агент", "plus", () => { ctx.open("team", "people"); editAgent(ctx); }]]);
+    ["Новый агент", "plus", () => { ctx.open("team", "agents-live"); editAgent(ctx); }]]);
   const theme = tool("Тёмная тема", "moon", toggleTheme);
   const windowMenu = button("Окна", windows);
   const createMenu = button("Создать", create, "wide");

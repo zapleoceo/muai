@@ -10,7 +10,7 @@
   сообщением через обычную квитанцию исполнителя. Сам note владельцу не уходит.
 
 Подтверждать можно только реально доставленный (`sent` с message_id) ответ по
-сути (`ANSWER`). «Передала Dot» (`HANDOFF`) и неясная отправка — не ответ:
+сути (`ANSWER`). «Завела задачу для Dot» (`HANDOFF`) и неясная отправка — не ответ:
 подтверждение без результата уходит на проверку, а не молча закрывается.
 Квитанция — ключ `PRELIMINARY_KEY` в `voice_command_queue.source`, отдельный от
 `delivery` финала исполнителя (те же `claim`/`settle`).
@@ -35,7 +35,8 @@ TEXT_CHARS = 3000
 
 
 def handoff_text(instruction: str) -> str:
-    return f"Поняла: «{redact_secrets(instruction)[:200]}». Передала Dot, результат пришлю сюда."
+    return (f"Поняла: «{redact_secrets(instruction)[:200]}». "
+            "Завела срочную задачу для Dot, результат пришлю сюда.")
 
 
 def internal_marker(text: str) -> bool:

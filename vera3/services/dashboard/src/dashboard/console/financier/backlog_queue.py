@@ -28,7 +28,7 @@ from dashboard.console.financier.deps import (
     rows,
 )
 from dashboard.console.financier.journal import refused_in, waiting_for_owner
-from dashboard.console.financier.matching import group_of
+from dashboard.console.financier.matching import account_group
 from dashboard.console.financier.suggestions import (
     MAX_ATTEMPTS,
     RETRY_AFTER,
@@ -68,13 +68,16 @@ async def save_state(body: dict[str, Any]) -> None:
 
 
 async def _by_rules(refs: set[str], only: Iterable[int] | None = None) -> dict[str, list[int]]:
-    """Операции под живыми правилами владельца: `ruled` — все, `renewed` — где правило новее разбора.
+    """Операции под живыми правилами владельца: `ruled` — все, `renewed` — где правило новее разбора
+    или где отозванное правило подходило к операции, разобранной до отзыва. После разбора повод гаснет сам:
+    каждая операция возвращается один раз, сколько бы ей ни было дней.
 
     Правила применяет код F5, как и при самом разборе: своей копии условий у очереди нет.
     """
     found: dict[str, list[int]] = {"ruled": [], "renewed": []}
     rules_mod, rules = module("vera_shared.finance.explain_rules"), await deps_plan.owner_rules()
-    if rules_mod is None or not rules or not refs:
+    gone = await deps_plan.revoked_rules()
+    if rules_mod is None or not (rules or gone) or not refs:
         return found
     async with get_session() as s:
         created = dict((await s.execute(text("SELECT id, created_at FROM fin_explain_rules WHERE NOT archived")
@@ -91,6 +94,10 @@ async def _by_rules(refs: set[str], only: Iterable[int] | None = None) -> dict[s
             found["ruled"].append(tx["id"])
             if tx["seen_at"] and any(created.get(r.id) and created[r.id] > tx["seen_at"] for r in fits):
                 found["renewed"].append(tx["id"])
+                continue
+        if tx["seen_at"] and any(r.revoked_at > tx["seen_at"] and deps_plan.by_rules(rules_mod, tx, [r])
+                                 for r in gone):
+            found["renewed"].append(tx["id"])
     return found
 
 
@@ -218,19 +225,20 @@ async def operations(refs: set[str], *, named: bool, only: Iterable[int] | None 
     ruled = await _by_rules(refs, only)
     async with get_session() as s:
         stmt, params = _bound(
-            "SELECT t.id, t.account_id, t.day, t.amount, t.currency, t.counterparty_raw, t.description, t.explained_at,"
+            "SELECT t.id, t.account_id, t.at, t.day, t.amount, t.currency, t.counterparty_raw, t.description, t.explained_at,"
             " s.outcome,"
             f" CASE WHEN {OWNER_ANSWER} THEN t.explanation END AS explanation, {await _known()} {_FROM}"
             f" AND coalesce(trim(t.counterparty_raw), '') {'<>' if named else '='} ''{'' if only is None else _ONLY} ORDER BY t.id",
             {"refs": sorted(refs), "kinds": list(POSTINGS), "only": only or [], **ruled})
-        return rows(await s.execute(stmt.columns(amount=Numeric(38, 8), explained_at=DateTime()), params))
+        return rows(await s.execute(stmt.columns(
+            at=DateTime(timezone=True), amount=Numeric(38, 8), explained_at=DateTime()), params))
 
 
 async def _groups(refs: set[str]) -> dict[str, list[dict[str, Any]]]:
-    """Операции по группам. Правило группы одно, `group_of`, SQL его не повторяет."""
+    """Операции по группам. Правило группы одно, `account_group`, SQL его не повторяет."""
     groups: dict[str, list[dict[str, Any]]] = {}
     for row in await operations(refs, named=True):
-        group = group_of(row)
+        group = account_group(row)
         if group:
             groups.setdefault(group, []).append(row)
     return groups
@@ -238,21 +246,32 @@ async def _groups(refs: set[str]) -> dict[str, list[dict[str, Any]]]:
 
 async def answers(refs: set[str]) -> dict[str, GroupAnswer]:
     """Группы, где владелец объяснил хотя бы одну операцию, с последним ответом и его отказом, если он был. Только чтение."""
-    result = {}
+    result, gone = {}, await deps_plan.revoked_rules()
     for group, found in (await _groups(refs)).items():
         given = [r for r in found if r["explanation"]]
         if given:
             last = max(given, key=lambda r: (r["explained_at"] or datetime.min, r["id"]))
             result[group] = GroupAnswer(last["id"], last["explanation"], [r["id"] for r in found],
-                                        summary([r for r in found if not r["known"]]))
-    keys = {group: answer_key(group, a.explanation) for group, a in result.items()}
-    rejected = await rejections(list(keys.values()))
-    return {group: replace(a, rejected_at=rejected.get(keys[group])) for group, a in result.items()}
+                                        summary([r for r in found if not r["known"]]), _revoked_at(last, gone))
+    # Отказы, данные до разделения групп по счетам, записаны с ключом без счёта и остаются в силе.
+    keys = {group: [answer_key(g, a.explanation) for g in (group, group.partition("@")[0])] for group, a in result.items()}
+    rejected = await rejections([key for pair in keys.values() for key in pair])
+    return {group: replace(a, rejected_at=next((rejected[k] for k in keys[group] if k in rejected), a.rejected_at))
+            for group, a in result.items()}
+
+
+def _revoked_at(answer: dict[str, Any], gone: list[Any]) -> datetime | None:
+    """Когда владелец отозвал правило с этим же текстом для этого получателя и счёта. Отзыв относится ко всем таким
+    ответам, данным до него, из какого бы из них ни было взято правило: на группу они не распространяются."""
+    rules_mod = module("vera_shared.finance.explain_rules")
+    words, given = " ".join(answer["explanation"].split()), answer["explained_at"] or datetime.min
+    return max((r.revoked_at for r in gone if r.exact and r.explanation == words and given <= r.revoked_at
+                and deps_plan.by_rules(rules_mod, answer, [r])), default=None)
 
 
 async def remainder(refs: set[str], tx: dict[str, Any]) -> tuple[dict[str, Any] | None, bool]:
     """Операции группы, о которых ещё можно спрашивать, и был ли по другим её операциям отказ отвечать."""
-    group = group_of(tx)
+    group = account_group(tx)
     found = (await _groups(refs)).get(group, []) if group else []
     refused = await refused_in([r["id"] for r in found])
     return summary([r for r in await bank_rule.askable(found) if r["id"] not in refused]), bool(refused)
@@ -263,7 +282,7 @@ async def similar(refs: set[str], tx: dict[str, Any], offered: set[int] | None =
     о которых владелец отвечать отказался, не считаются."""
     if offered is None:
         return (await remainder(refs, tx))[0]
-    group = group_of(tx)
+    group = account_group(tx)
     if not group:
         return None
     found = (await _groups(refs)).get(group, [])

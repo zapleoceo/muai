@@ -191,6 +191,13 @@ async def retry(kind: str, ticket: Row, error: Exception) -> None:
         )
 
 
+def first_clock(ticket: Row, previous: Row | None) -> Row:
+    """An owner's answer or a second look comes after the decision, so the first clock stands."""
+    if not previous or not (ticket.get("clarification") or ticket.get("second_pass")):
+        return {}
+    return {key: previous[key] for key in ("decision_ms", "late") if key in previous}
+
+
 def receipt_time(received: datetime, now: datetime, target_ms: int = DECISION_SLA_MS) -> Row:
     delay = elapsed(received, now)
     return {

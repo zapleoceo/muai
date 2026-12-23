@@ -10,8 +10,8 @@ from typing import Any
 from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from vera_shared.db.engine import get_session
 from vera_shared.finance import plan_rules
+from vera_shared.finance.obligations import in_session
 from vera_shared.finance.plan_rules import Existing, Merge, Slot
 from vera_shared.timeutil import utc_naive_now
 
@@ -67,9 +67,11 @@ def _fields(slot: Slot, with_slot: bool = True) -> dict[str, Any]:
     return {"slot": slot.slot, **fields} if with_slot else fields
 
 
-async def rebuild_plan(obligation_id: int, today: date) -> dict[str, int]:
-    """Привести план к правилу. Повторный вызов в тот же день ничего не меняет."""
-    async with get_session() as s:
+async def rebuild_plan(obligation_id: int, today: date, *, session: AsyncSession | None = None) -> dict[str, int]:
+    """Привести план к правилу. Повторный вызов в тот же день ничего не меняет.
+
+    С `session` пересчёт идёт в транзакции вызывающего (создание обязательства — одной транзакцией)."""
+    async with in_session(session) as s:
         ob = (await s.execute(text(
             "SELECT id, direction, currency, status, schedule, remaining_amount FROM fin_obligations"
             " WHERE id = :id FOR UPDATE"), {"id": obligation_id})).first()

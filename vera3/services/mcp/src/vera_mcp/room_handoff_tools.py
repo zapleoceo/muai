@@ -45,7 +45,8 @@ async def room_task_handoff_accept(
     receive_voice_dispatch=true (or session='voice-dispatch-fast' on older clients)
     acknowledges the actual Vera dispatch, waits up to 6 seconds
     for Vera's normal offer and accepts it. Only an accepted task with a fence authorizes work.
-    Use the addressed request message_id as offer_id. Required on repeated offers.
+    Use the addressed handoff-… request message_id as offer_id. Required on repeated offers.
+    With receive_voice_dispatch leave offer_id empty: Vera finds the live offer itself.
     Only waiting_for_dispatch/offer may be retried. All other non-OK states mean stop.
     """
     room, actor = _room(room), client_of(ctx)
@@ -67,7 +68,8 @@ async def room_task_handoff_accept(
                 return {"ok": False, "state": state}
             await asyncio.sleep(min(0.4, remaining))
     try:
-        if receive_voice_dispatch and offer_id is None:
+        # Dispatch тоже адресован получателю: его номер берут вместо номера предложения.
+        if receive_voice_dispatch and offer_id in (None, f"dispatch-{task_id}"):
             offer_id = await handoff.active_offer_id(room, task_id, actor)
         task = await handoff.accept(room=room, task_id=task_id, agent=actor, session=session,
                                     account=account, lease_seconds=lease_seconds, offer_id=offer_id,

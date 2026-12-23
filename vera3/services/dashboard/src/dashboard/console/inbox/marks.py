@@ -14,6 +14,10 @@ from vera_shared.timeutil import utc_naive_now
 REACTIONS = ("assign", "reply_needed", "no_action", "spam", "expected", "security_alert", "to_finance", "needs_owner")
 WAITING = ("needs_owner", "reply_needed", "security_alert")
 UNDECIDED_LIMIT = 1000
+# A pending receipt already carries a clock, but nobody has decided yet. After the owner's answer the first
+# decision stands, and only its follow-up is pending.
+_PROVISIONAL = (Item.kv_receipt["decision"].as_string() == "pending") & (
+    Item.kv_receipt["clarification"].as_boolean().is_not(True))
 _EVENT_REACTION = case(
     (Item.reaction.in_(("expected", "security_alert")), Item.reaction),
     (Item.source_kind == "event",
@@ -77,12 +81,14 @@ async def undecided_ids(asked: set[int]) -> set[int]:
 async def decision_samples(s, since, now):
     """One cohort and one clock for the dashboard, inbox and dispatcher passport."""
     rows = await s.execute(select(Item.id, Item.received_at, Item.decided_at, Item.decision_ms,
-                                  Item.sla_state, Item.status)
+                                  Item.sla_state, Item.status, _PROVISIONAL)
                            .where(Item.source_kind != "transaction",
                                   or_(Item.received_at.between(since, now),
                                       Item.received_at.is_(None) & Item.decided_at.between(since, now))))
     result = []
-    for ident, received, decided, ms, state, status in rows:
+    for ident, received, decided, ms, state, status, provisional in rows:
+        if provisional:
+            ms = decided = None
         if ms is None and decided is not None and received is not None:
             ms = max(0, int((decided - received).total_seconds() * 1000))
         if ms is None:

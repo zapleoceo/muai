@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
 from vera_shared.office.executors.broker_branch import BranchState
-from vera_shared.office.executors.broker_port import BrokerEvent
+from vera_shared.office.executors.broker_port import TERMINAL_EVENTS, BrokerEvent
 from vera_shared.office.executors.broker_pr import PullRequest, github_repos
 from vera_shared.office.executors.broker_progress import (
     UNCONFIRMED,
@@ -20,6 +21,8 @@ from vera_shared.office.executors.broker_progress import (
 RELEASE_STATUS = {"completed": "blocked", "mismatch": "blocked"}
 #: выход для карточки, чей прогон Офис сверить не может (broker_close.py)
 CLOSE_HINT = "; once checked, the owner closes the run on the card page"
+
+WORK_BOUNDS = TERMINAL_EVENTS | {"run.started", "run.waiting_quota"}
 
 
 @dataclass(frozen=True)
@@ -48,6 +51,7 @@ class ActiveRun:
     started: float = field(default_factory=time.monotonic)
     usage: dict[str, int] = field(default_factory=dict)
     usage_seq: int = -1
+    bounds: dict[int, tuple[str, datetime | None]] = field(default_factory=dict)  # seq → граница работы
     base_branch: str = "master"
     publishing: dict | None = None
     published: dict | None = None
@@ -102,7 +106,28 @@ class ActiveRun:
             return "репозиторий прогона не совпал с целью PR"
         return None
 
+    def work(self) -> list[list[str]] | None:
+        """Отрезки работы по часам брокера: от run.started до терминала или ожидания квоты.
+        None — хотя бы одна граница не записана, тогда время работы неизвестно."""
+        spans: list[list[str]] = []
+        begun: datetime | None = None
+        for _, (kind, at) in sorted(self.bounds.items()):
+            if spans and begun is None and kind != "run.started":
+                continue  # отменён в ожидании квоты: последний отрезок уже закрыт
+            if at is None or (kind == "run.started") != (begun is None) or (begun and at < begun):
+                return None
+            if begun is None:
+                begun = at
+            else:
+                spans.append([t.replace(tzinfo=UTC).isoformat() for t in (begun, at)])
+                begun = None
+        return spans if spans and begun is None else None
+
     def note(self, event: BrokerEvent) -> None:
+        if event.type in WORK_BOUNDS:
+            # worker_lost пишет уборщик брокера: это время обнаружения, а не конец работы
+            lost = event.payload.get("error_class") == "worker_lost"
+            self.bounds[event.seq] = (event.type, None if lost else event.at)
         if event.type == "usage":
             self.add_usage(event.seq, event.payload)
         elif event.type == "workspace.ready":
