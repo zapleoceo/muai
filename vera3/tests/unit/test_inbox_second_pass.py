@@ -13,10 +13,11 @@ from test_inbox_recovery import configure, lease
 from test_server_dispatcher_core import T0, Clock, FakeQueue, item, ok_result, ports
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
-from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.db.models_room import RoomTaskQuestionRow, RoomTaskRow
 from vera_shared.inbox import alarm
 from vera_shared.inbox.clarification import KIND as QUESTION
 from vera_shared.office.intake_common import office_room
+from vera_shared.room import questions
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -156,3 +157,54 @@ async def test_the_model_reads_an_input_without_a_project(sqlite_db, one):
     assert agent.await_args.args[0]["_unplaced"]
     receipt = await st.find(repo.RECEIPT, "1")
     assert receipt["dispatcher_reaction"] == "to_finance" and not await st.find(QUESTION, "1")
+
+
+async def _from_chat(db, ident, chat=-901):
+    await add(db, event(ident, project="other", received_at=utc_naive_now(), account="fixture",
+                        meta={"chat_id": chat, "chat_type": "chat", "is_group": True}))
+    agent = AsyncMock(return_value={**said("needs_owner", review=True), "question": "Согласовать дату?"})
+    await rapid.process_event(await lease(ident), agent=agent)
+    return agent.await_args.args[0], await st.find(repo.RECEIPT, str(ident))
+
+
+async def _answer_card(ident, text, **who):
+    async with get_session() as db:
+        asked = RoomTaskQuestionRow(room=office_room(), task_id=f"vera-inbox-{ident}", asked_by="DOT",
+                                    question="К какому проекту относится чат?", status="open")
+        db.add(asked)
+        await db.flush()
+        qid = asked.qid
+    await questions.answer(room=office_room(), task_id=f"vera-inbox-{ident}", qid=qid, text=text, **who)
+
+
+async def test_owner_answer_in_the_card_binds_the_chat(sqlite_db, one):
+    await configure()
+    row, receipt = await _from_chat(sqlite_db, 1)
+    assert row["_unplaced"] and receipt["handover"] == handover.NO_DEPARTMENT
+    await _answer_card(1, "Всегда проект: SIM")
+    row, receipt = await _from_chat(sqlite_db, 2)
+    assert not row.get("_unplaced") and row["_project_choice"].project == "sim"
+    # A real question still reaches DOT and Duet, now as a decision and not as a missing department.
+    assert receipt["handover"] == handover.OWNER and not receipt.get("department")
+    row, receipt = await _from_chat(sqlite_db, 3, chat=-902)
+    assert row["_unplaced"] and receipt["handover"] == handover.NO_DEPARTMENT
+
+
+@pytest.mark.parametrize("text,who", [
+    ("SIM", {}), ("Не знаю, посмотри сам", {}), ("Всегда проект: SIM", {"by": "DOT"}),
+])
+async def test_only_a_lasting_owner_answer_binds_the_chat(sqlite_db, one, text, who):
+    await configure()
+    await _from_chat(sqlite_db, 1)
+    await _answer_card(1, text, **who)
+    row, receipt = await _from_chat(sqlite_db, 2)
+    assert row["_unplaced"] and receipt["handover"] == handover.NO_DEPARTMENT
+
+
+async def test_an_answer_in_another_card_binds_nothing(sqlite_db, one):
+    await configure()
+    await _from_chat(sqlite_db, 1)
+    await st.put(repo.RECEIPT, "1", {"decision": "action", "handover": handover.OWNER})
+    await _answer_card(1, "Всегда проект: SIM")
+    row, _ = await _from_chat(sqlite_db, 2)
+    assert row["_unplaced"]
