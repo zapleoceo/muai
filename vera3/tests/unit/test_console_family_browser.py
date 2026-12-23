@@ -1,6 +1,9 @@
 """Семейное дерево на синтетическом наборе без доступа к семейному архиву."""
 # ruff: noqa: F811
+import re
+
 import pytest
+from playwright.async_api import expect
 from test_console_browser import (  # noqa: F401
     chromium,
     no_sideways_scroll,
@@ -9,6 +12,14 @@ from test_console_browser import (  # noqa: F401
     window,
 )
 from vera_shared import family
+
+SCALE = re.compile(r"^\d+%$")
+
+
+async def graph_scale(label):
+    """Масштаб схемы появляется после замера области просмотра — ждём непустое значение."""
+    await expect(label).to_have_text(SCALE)
+    return int((await label.inner_text()).rstrip("%"))
 
 
 @pytest.mark.asyncio
@@ -33,12 +44,13 @@ async def test_family_full_graph_and_editor(chromium, served, width):
         assert await graph.locator(".ft-edge").count() == 4
         assert await panel.evaluate("el=>el.scrollWidth <= el.clientWidth + 1")
         assert await no_sideways_scroll(page)
-        initial_scale = await panel.locator(".ft-graph-scale").inner_text()
+        scale = panel.locator(".ft-graph-scale")
+        initial_scale = await graph_scale(scale)
         await panel.get_by_label("Приблизить").click()
-        assert initial_scale != await panel.locator(".ft-graph-scale").inner_text()
+        assert initial_scale != await graph_scale(scale)
         await panel.get_by_label("Показать всё").click()
-        overview = await panel.locator(".ft-graph-scale").inner_text()
-        assert int(overview.rstrip("%")) <= int(initial_scale.rstrip("%"))
+        overview = await graph_scale(scale)
+        assert overview <= initial_scale
         first = graph.get_by_role("button", name="Персона 1", exact=True)
         await first.click()
         await profile.get_by_text("Персона 1", exact=True).wait_for()
