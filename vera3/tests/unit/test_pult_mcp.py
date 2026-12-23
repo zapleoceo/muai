@@ -5,11 +5,12 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from dashboard.console import agent_prompts, pult_bridge, studio
+from dashboard.console import agent_answer, agent_prompts, pult_bridge, session, studio
 from dashboard.console.mount import mount_console
 from dashboard.console.pult_dispatch import PAGE, console_api
 from dashboard.console.pult_operations import OPERATIONS
 from fastapi import FastAPI
+from sqlalchemy import select
 from test_mcp_auth import CODEX_TOKEN
 from test_mcp_room_auth import (
     OWNER_TOKEN,
@@ -20,6 +21,14 @@ from test_mcp_room_auth import (
     _tool_names,
 )
 from vera_shared import pult_bridge as wire
+from vera_shared.db.models_console import ConsoleStudioItemRow
+from vera_shared.db.models_room import (
+    RoomTaskAnswerRow,
+    RoomTaskQuestionRow,
+    RoomTaskRow,
+)
+from vera_shared.office import pm_engine
+from vera_shared.room import questions, tasks
 
 
 @pytest.fixture
@@ -152,3 +161,89 @@ async def test_catalog_constraints_and_redaction(dashboard, sqlite_db, monkeypat
         fake.side_effect = RuntimeError("private")
         result = await _tool(c, "GET studio/agents")
         assert not result["structuredContent"]["ok"] and "private" not in str(result)
+
+
+@pytest.fixture
+def asked(sqlite_db):
+    async def ask(text="Какой формат даты взять в отчёте?", asked_by="codex", **fields):
+        lease = await tasks.claim(room="main", task_id="t", agent="codex", title="Отчёт", lease_seconds=600)
+        found = await questions.ask(room="main", task_id="t", agent="codex",
+                                    fencing_token=lease["fencing_token"], question=text)
+        async with sqlite_db() as db:
+            (await db.get(RoomTaskQuestionRow, found["qid"])).asked_by = asked_by
+            for key, value in fields.items():
+                setattr(await db.get(RoomTaskRow, ("main", "t")), key, value)
+        return found["qid"]
+    return ask
+
+
+async def _answer(qid, text="ДД.ММ", **body):
+    async with _open_client() as c:
+        return (await _tool(c, "POST tasks/{room}/{task_id}/answer", path={"room": "main", "task_id": "t"},
+                            body={"qid": qid, "text": text, **body}))["structuredContent"]
+
+
+async def _answers(sqlite_db):
+    async with sqlite_db() as db:
+        return [a.answered_by for a in await db.scalars(select(RoomTaskAnswerRow).order_by(RoomTaskAnswerRow.id))]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("engine,by", [("on", "claude"), ("off", "owner")])
+async def test_an_agent_answers_under_its_own_name(dashboard, sqlite_db, asked, monkeypatch, engine, by):
+    monkeypatch.setenv("PM_ENGINE", engine)
+    assert (await _answer(await asked()))["ok"]
+    assert await _answers(sqlite_db) == [by]
+
+
+@pytest.mark.asyncio
+async def test_the_name_is_not_taken_from_the_request(dashboard, sqlite_db, asked, monkeypatch):
+    monkeypatch.setenv("PM_ENGINE", "on")
+    await _answer(await asked(), by="owner", actor="owner")
+    assert await _answers(sqlite_db) == ["claude"]
+
+
+@pytest.mark.asyncio
+async def test_agent_then_owner_on_one_question(dashboard, sqlite_db, asked, monkeypatch):
+    monkeypatch.setenv("PM_ENGINE", "on")
+    qid = await asked()
+    await _answer(qid)
+    app = FastAPI()
+    mount_console(app)
+    app.dependency_overrides[session.require_console] = lambda: None
+    base = session.console_base_url()
+    transport = httpx.ASGITransport(app=app)  # the owner's own login has no signed envelope
+    async with httpx.AsyncClient(transport=transport, base_url=base, headers={"Origin": base}) as c:
+        response = await c.post("/console/api/tasks/main/t/answer", json={"qid": qid, "text": "ДД.ММ"})
+    assert response.status_code == 200 and await _answers(sqlite_db) == ["claude", "owner"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fields", [
+    {"text": "Удалить старую базу?"}, {"text": "Оплатить хостинг?"}, {"text": "Дать доступ коллеге?"},
+    {"text": "Отправить письмо клиенту?"}, {"asked_by": "vera"}, {"waiting_decision_owner": "owner"}])
+async def test_an_agent_cannot_close_a_matter_of_the_owner(dashboard, sqlite_db, asked, monkeypatch, fields):
+    monkeypatch.setenv("PM_ENGINE", "on")
+    qid = await asked(**fields)
+    result = await _answer(qid, "Да")
+    assert result["status"] == 409 and "решает только Дима" in json.dumps(result, ensure_ascii=False)
+    async with sqlite_db() as db:
+        assert (await db.get(RoomTaskQuestionRow, qid)).status == "open"
+    assert await _answers(sqlite_db) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owner_only", [True, False])
+async def test_a_question_the_model_left_to_the_owner(dashboard, sqlite_db, asked, monkeypatch, owner_only):
+    monkeypatch.setenv("PM_ENGINE", "on")
+    qid = await asked()
+    async with sqlite_db() as db:
+        db.add(ConsoleStudioItemRow(kind=pm_engine.MARK, id=str(qid), body={"state": "owner", "owner_only": owner_only}))
+    assert (await _answer(qid))["ok"] is not owner_only
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["pm", "owner", "dot-attested", "svc-shop"])
+async def test_a_client_cannot_be_named_like_somebody_else(sqlite_db, asked, name):
+    with pytest.raises(questions.QuestionState):
+        await agent_answer.submit("main", "t", await asked(), "Да", name)

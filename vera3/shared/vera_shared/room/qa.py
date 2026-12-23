@@ -1,7 +1,9 @@
 """Versioned development review. Every transition holds the same card lock as release."""
 from __future__ import annotations
 
+import os
 import re
+from contextlib import nullcontext
 from datetime import timedelta
 from typing import Any
 
@@ -23,6 +25,16 @@ from vera_shared.timeutil import utc_naive_now
 REVIEWERS = ("dot", "claude-duet")
 RESERVE = timedelta(minutes=20)
 LEASE = timedelta(minutes=90)
+
+
+def engine_on() -> bool:
+    """The one switch of the reviewer: on — the department engine starts reviews, off — the MCP worker does."""
+    return os.environ.get("OFFICE_QA_ENGINE", "0").strip() == "1"
+
+
+def _session(db):
+    """The caller's open transaction, or an own one that commits on exit."""
+    return get_session() if db is None else nullcontext(db)
 
 
 def next_hour(at):
@@ -171,7 +183,7 @@ async def pending(room: str, after: int = 0, *, review_only: bool = False, urgen
             states.append("qa_passed")
     fields = ("repo", "pr", "sha", "ci", "base", "tree")
     if review_only:
-        fields += ("job",)
+        fields += ("job", "run", "developer")
     now = utc_naive_now()
     items = []
     async with get_session() as db:
@@ -257,26 +269,87 @@ async def _server(db, room, task_id, revision):
     return row, old
 
 
-async def start(room, task_id, revision, ci, base, tree):
+async def start(room, task_id, revision, ci, base, tree, *, run=None, session=None):
+    """`run` is the engine event that performs the review. Without it the caller is the MCP worker."""
     if not SHA.fullmatch(base) or (ci is not None and (ci <= 0 or not SHA.fullmatch(tree))):
         raise ValueError("Не подтверждена версия PR")
-    async with get_session() as db:
+    async with _session(session) as db:
         row, old = await _server(db, room, task_id, revision)
         if old.kind == "qa_running" and old.data.get("job"):
             return old.id, old.data, ""
+        if engine_on() and run is None:
+            raise TaskBusy("Новые проверки начинает движок департаментов")
         if old.kind == "qa_running" and old.at > utc_naive_now() - timedelta(minutes=5):
             raise TaskBusy("ОТК уже выполняется")
         data = {**old.data, "ci": ci, "base": base, "tree": tree, "submission": old.data.get("submission", old.id)}
         data.pop("manual", None)
         data.pop("recipient", None)
-        row.lease_until = max(row.lease_until, utc_naive_now() + RESERVE)
+        data.pop("run", None)
+        if run is not None:
+            data["run"] = run
+        # The engine may need several turns for a long change, so it holds the lease like the submission did.
+        row.lease_until = max(row.lease_until, utc_naive_now() + (RESERVE if run is None else LEASE))
         event = await _write(db, row, "qa_running", data, "Независимый ОТК")
         return event.id, data, f"{row.title}\n{row.next_action or ''}"
 
 
-async def reject_source(room, task_id, revision, reason):
-    """Return a submission whose exact code cannot be read, without inventing a review."""
+async def running(room, task_id, run):
+    """(revision, data, goal) of the review this engine event performs; None once the submission moved on.
+
+    TaskBusy: the card is paused or waits for the owner, the review may go on later.
+    """
     async with get_session() as db:
+        row = await _locked(db, room, task_id)
+        event = await latest(db, row) if row else None
+        if (not event or event.kind != "qa_running" or event.data.get("run") != run
+                or event.fencing_token != row.fencing_token or row.status not in ("in_progress", "blocked")
+                or not row.lease_until or row.lease_until <= utc_naive_now()
+                or row.lease_holder != event.data["developer"] or row.project != event.data["project"]):
+            return None
+        await _guard(db, row)
+        return event.id, dict(event.data), f"{row.title}\n{row.next_action or ''}"
+
+
+async def prior_verdict(room, task_id, repo, sha, developer):
+    """The review this card already has for the SHA, unless its reviewer now holds the card.
+
+    Technical refusals and reviews made before the CI check was required do not count.
+    """
+    async with get_session() as db:
+        events = await db.scalars(select(Event).where(
+            Event.room == room, Event.task_id == task_id, Event.kind.in_(("qa_passed", "qa_rejected")))
+            .order_by(Event.id.desc()))
+        for event in events:
+            data = event.data or {}
+            reviewer = data.get("reviewed_by") or data.get("reviewer")
+            if (data.get("repo") == repo and data.get("sha") == sha and reviewer and reviewer != developer
+                    and data.get("ci_status") and data.get("review")):
+                return {"approved": event.kind == "qa_passed", "reason": data["review"], "reviewed_by": reviewer,
+                        "carried_from": event.id}
+    return None
+
+
+async def note_ci(room, task_id, revision, run, conclusion, *, stuck=False):
+    """Tell the developer once per SHA and kind of trouble. The submission keeps waiting: a rerun may turn green."""
+    async with get_session() as db:
+        row, event = await _server(db, room, task_id, revision)
+        sha = event.data["sha"]
+        told = await db.scalars(select(Event.data).where(
+            Event.room == room, Event.task_id == task_id, Event.kind == "ci_failed", Event.agent == WORKER))
+        if any((data or {}).get("sha") == sha and bool(data.get("stuck")) == stuck for data in told):
+            return False
+        text = (f"ОТК ждёт зелёный CI для {sha}. {conclusion}: "
+                f"https://github.com/zapleoceo/{event.data['repo']}/actions/runs/{run}. "
+                "Перезапустите CI или сдайте исправленный SHA.")
+        await _write(db, row, "ci_failed", {"sha": sha, "run_id": run, "repo": event.data["repo"],
+                                             **({"stuck": True} if stuck else {})}, text,
+                     to=event.data["developer"])
+        return True
+
+
+async def reject_source(room, task_id, revision, reason, *, session=None):
+    """Return a submission whose exact code cannot be read, without inventing a review."""
+    async with _session(session) as db:
         row, old = await _server(db, room, task_id, revision)
         if old.data.get("job"):
             raise TaskBusy("ОТК уже проверяет версию")
@@ -306,8 +379,8 @@ async def instructions(room, tasks):
                 for e in events}
 
 
-async def finish(room, task_id, revision, approved, reason, *, reviewer=WORKER, evidence=None):
-    async with get_session() as db:
+async def finish(room, task_id, revision, approved, reason, *, reviewer=WORKER, evidence=None, session=None):
+    async with _session(session) as db:
         row, old = await _current(db, room, task_id, revision,
                                   ("qa_running",) if reviewer == WORKER else ("qa_fallback",))
         data = dict(old.data)
@@ -337,6 +410,7 @@ async def finish(room, task_id, revision, approved, reason, *, reviewer=WORKER, 
         else:
             if not reason.strip():
                 raise ValueError("Нужен результат проверки")
+            data["review"] = redact_view(reason.strip())[:1500]
             result = "Принято" if approved else "Верните на доработку в этой же карточке"
             text = f"ОТК {ref}. {result}. {redact_view(reason.strip())[:1500]}"
             event = await _write(db, row, "qa_passed" if approved else "qa_rejected", data,

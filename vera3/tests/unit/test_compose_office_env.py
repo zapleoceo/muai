@@ -46,6 +46,20 @@ def test_single_file_probe_is_only_exposed_to_dashboard_and_defaults_off() -> No
     assert all(flag not in (cfg.get("environment") or {}) for name, cfg in services.items() if name != "dashboard")
 
 
+def test_reviewer_switch_is_the_same_for_both_services_and_off_by_default() -> None:
+    services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
+    users = {name for name, cfg in services.items() if "OFFICE_QA_ENGINE" in (cfg.get("environment") or {})}
+    assert users == {"mcp", "dashboard"}
+    assert {services[name]["environment"]["OFFICE_QA_ENGINE"] for name in users} == {"${OFFICE_QA_ENGINE:-0}"}
+
+
+def test_pm_switch_is_the_same_everywhere_and_off_by_default() -> None:
+    services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
+    users = {name for name, cfg in services.items() if "PM_ENGINE" in (cfg.get("environment") or {})}
+    assert users == {"bot-telegram", "dashboard", "mcp"}
+    assert {services[name]["environment"]["PM_ENGINE"] for name in users} == {"${PM_ENGINE:-off}"}
+
+
 def test_self_pickup_reaches_every_office_process_and_can_be_emptied() -> None:
     services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
     for name in ("mcp", "bot-telegram", "dashboard", "dispatcher"):

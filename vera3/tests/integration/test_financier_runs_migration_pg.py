@@ -13,6 +13,7 @@ import asyncpg
 import pytest
 import pytest_asyncio
 from dashboard.console.financier import deps, deps_io, suggestions
+from dashboard.console.studio_team import state as st
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "infra/migrations"
@@ -103,6 +104,7 @@ async def test_financier_recovers_low_inbox_id_after_migration(db, monkeypatch):
 
     monkeypatch.setattr(deps, "get_session", session)
     monkeypatch.setattr(deps_io, "get_session", session)
+    monkeypatch.setattr(st, "get_session", session)
     try:
         assert [item["id"] for item in await deps_io.finance_inbox(after_id=2)] == [3]
         assert await deps_io.inbox_count() == 2
@@ -156,7 +158,7 @@ async def test_postgres_event_before_posting(db, monkeypatch):
     engine = create_async_engine(_url().replace("postgresql:", "postgresql+asyncpg:", 1),
                                  connect_args={"server_settings": {"search_path": schema}})
     factory = async_sessionmaker(engine)
-    for module in (clarification, policy, event_queue, event_review):
+    for module in (clarification, policy, event_queue, event_review, st):
         monkeypatch.setattr(module, "get_session", factory.begin)
     monkeypatch.setenv("FINANCIER", "on")
     try:

@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import func, null, select
+from sqlalchemy import func, null, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -124,6 +124,12 @@ async def save_call(call: Row) -> Row:
     async with st._use() as s:
         await _write(s, Call, call)
     return call
+
+
+async def erase_texts(run_id: str) -> None:
+    """Forget what was sent and answered. The job number, the model and the spend of every turn stay."""
+    async with st._use() as s:
+        await s.execute(update(Call).where(Call.run_id == run_id).values(request=null(), reply=null()))
 
 
 async def memory(key: str) -> str | None:

@@ -8,7 +8,7 @@ waiting_until и status (плюс явные входы: вопрос владе
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -33,6 +33,7 @@ class Attention:
     last_result_text: str | None
     owner_paused: bool = False
     snoozed_until: datetime | None = None
+    question_with: str | None = None  # кто отвечает вместо владельца: PM либо Duet и Dot
 
 
 def humanize(delta: timedelta) -> str:
@@ -59,7 +60,7 @@ def _stale_deadline(task: Any, claimed_at: datetime | None) -> datetime | None:
 def attention(task: Any, now: datetime, *, open_question_at: datetime | None = None,
               paused: bool = False, claimed_at: datetime | None = None,
               answered_at: datetime | None = None, owner_paused: bool = False,
-              snoozed_until: datetime | None = None) -> Attention:
+              snoozed_until: datetime | None = None, question_with: str | None = None) -> Attention:
     """task — строка RoomTaskRow или любой объект с теми же атрибутами."""
     def make(state: str, label: str, since: datetime | None) -> Attention:
         return Attention(state, label, since, task.last_progress_at,
@@ -72,6 +73,9 @@ def attention(task: Any, now: datetime, *, open_question_at: datetime | None = N
     if task.status in (DONE, CANCELLED):
         label = "готово" if task.status == DONE else "отменена"
         return make(task.status, label, task.updated_at)
+    if open_question_at is not None and question_with:
+        return replace(make(WAITING, f"вопрос у {question_with} {humanize(now - open_question_at)}",
+                            open_question_at), question_with=question_with)
     if open_question_at is not None:
         return make(NEEDS_OWNER, f"ждёт ответа владельца {humanize(now - open_question_at)}",
                     open_question_at)

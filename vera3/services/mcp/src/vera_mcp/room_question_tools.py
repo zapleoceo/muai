@@ -39,7 +39,7 @@ async def room_task_answer_ack(
     withdraw: bool = False,
     instance: Instance = None,
 ) -> dict[str, Any]:
-    """Подтвердить, что ответ владельца учтён (вопрос acked; когда открытых не осталось — задача снова in_progress). withdraw=true — снять свой вопрос без ответа. Acknowledge the owner's answer, or withdraw your own question."""
+    """Подтвердить, что ответ владельца или PM учтён (вопрос acked; когда открытых не осталось — задача снова in_progress). withdraw=true — снять свой вопрос без ответа. Acknowledge the owner's answer, or withdraw your own question."""
     act = questions.withdraw if withdraw else questions.ack
     q = await act(room=_room(room), task_id=task_id, qid=qid, agent=client_of(ctx),
                   fencing_token=fencing_token, instance=instance)
@@ -49,7 +49,7 @@ async def room_task_answer_ack(
 
 
 async def room_task_questions(task_id: Ident, room: Room = "main") -> dict[str, Any]:
-    """Вопросы задачи с ответами владельца (статусы open/answered/acked/withdrawn), по возрастанию qid. Только чтение. Task questions with answers."""
+    """Вопросы задачи с ответами. by=pm — ответ PM, не согласие владельца. (статусы open/answered/acked/withdrawn), по возрастанию qid. Только чтение. Task questions with answers."""
     return {"room": room, "task_id": task_id,
             "questions": questions_view(await questions.questions_of(_room(room), task_id))}
 

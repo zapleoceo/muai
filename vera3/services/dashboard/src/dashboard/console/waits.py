@@ -162,6 +162,8 @@ def _wait(item: TaskItem, now: datetime, rules: AreaRules, marks: Marks,
     declared = marks.get((*_key(row), _WAITING))
     if asks_owner(item):
         return WaitsFor(kind="owner", since=att.since if att.state == NEEDS_OWNER else declared)
+    if att.question_with:
+        return WaitsFor(kind="agent", agent=att.question_with, since=att.since)
     if att.owner_paused:
         return WaitsFor(kind="time" if att.snoozed_until else "owner")
     if _is_owner(row.waiting_decision_owner):

@@ -16,6 +16,7 @@ from vera_shared.llm.agent_registry import get_agent
 from vera_shared.llm.broker_errors import BrokerJobPending
 from vera_shared.timeutil import utc_naive_now
 
+from dashboard.console.financier.handoff import Handoff, unfinished
 from dashboard.console.financier.suggestions import fingerprint
 from dashboard.console.studio_team import repo
 
@@ -34,7 +35,7 @@ class Deferred(Exception):
     """No terminal result. Do not consume a failure attempt."""
 
 
-async def _forget(subject: str) -> None:
+async def forget(subject: str) -> None:
     async with get_session() as db:
         await db.execute(delete(Doc).where(Doc.kind == KIND, Doc.id == subject))
 
@@ -43,8 +44,9 @@ async def pending_transactions(workflow: str | None = None) -> list[int]:
     """Незавершённые операции очереди старых (`workflow=BACKLOG`) либо всех остальных проходов."""
     async with get_session() as db:
         rows = await db.execute(select(Doc.id, Doc.body).where(Doc.kind == KIND, Doc.id.like("tx:%")))
-        return [int(key[3:]) for key, body in rows if key[3:].isdecimal() and not body.get("expired")
-                and (body.get("workflow") == BACKLOG) == (workflow == BACKLOG)]
+        found = [int(key[3:]) for key, body in rows if key[3:].isdecimal() and not body.get("expired")
+                 and (body.get("workflow") == BACKLOG) == (workflow == BACKLOG)]
+    return list(dict.fromkeys([*found, *await unfinished(backlog=workflow == BACKLOG)]))
 
 
 def _stable(messages: list[dict]) -> list[dict]:
@@ -80,7 +82,7 @@ class Broker:
         signature = fingerprint(self.subject, self.context, version, {**options, "messages": _stable(messages)})
         i = self.index
         if i and self.steps and self.steps[0]["version"] != version:
-            await _forget(self.subject)
+            await forget(self.subject)
             raise Deferred
         if i < len(self.steps) and self.steps[i]["signature"] != signature:
             del self.steps[i:]
@@ -91,7 +93,7 @@ class Broker:
 
         async def submitted(job_id: int | str, prompt_version: str) -> None:
             if str(version) != prompt_version:
-                await _forget(self.subject)
+                await forget(self.subject)
                 raise Deferred
             self.steps[i:] = [{"id": job_id, "signature": signature, "version": version,
                                "started": started.isoformat()}]
@@ -115,7 +117,7 @@ class Broker:
                 await submitted(pending.job_id, str(version))
             raise Deferred from None
         if (await get_agent("finance", runtime=True))["version"] != version:
-            await _forget(self.subject)
+            await forget(self.subject)
             raise Deferred
         self.index += 1
         return response
@@ -137,6 +139,15 @@ class Broker:
 
 @asynccontextmanager
 async def checkpoint(ask: Any, subject: str, context: str):
+    if isinstance(ask, Handoff):
+        # The engine asks again by itself. The job of the switched off pass is no longer waited for.
+        try:
+            yield ask
+        except Deferred:
+            await forget(subject)
+            raise
+        await forget(subject)
+        return
     if not isinstance(ask, Broker):
         yield ask
         return
@@ -153,8 +164,8 @@ async def checkpoint(ask: Any, subject: str, context: str):
         raise
     except Exception:
         if saved or bound.steps:
-            await _forget(subject)
+            await forget(subject)
         raise
     else:
         if saved or bound.steps:
-            await _forget(subject)
+            await forget(subject)

@@ -67,6 +67,8 @@ async def financier_card(now: datetime) -> FinancierCard:
     last = found[0]
     card.alive = now - last["finished_at"] <= ALIVE_WITHIN
     card.model = next((r["model"] for r in found if r["model"]), None)
+    if flag.engine_on():
+        card.model = await runs.engine_model() or card.model
     daily = next((r for r in found if r["kind"] == "daily" and r["status"] != "error"), None)
     nightly_runs = await runs.recent("nightly", 1, with_summary=True)
     nightly = nightly_runs[0] if isinstance(nightly_runs, list) and nightly_runs else None

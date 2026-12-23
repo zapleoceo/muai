@@ -155,6 +155,9 @@ services:
       OFFICE_SERVICE_TOKENS: ${OFFICE_SERVICE_TOKENS:-}
       OFFICE_ROOM: ${OFFICE_ROOM:-main}
       OFFICE_AUTO_PICKUP: ${OFFICE_AUTO_PICKUP:-1}
+      # ОТК: 0 — цикл в mcp, 1 — роль движка в dashboard. Один ключ на обе службы.
+      OFFICE_QA_ENGINE: ${OFFICE_QA_ENGINE:-0}
+      PM_ENGINE: "${PM_ENGINE:-off}"
       DISPATCHER_NAME: ${DISPATCHER_NAME:-Acer_Dispatcher}
       OWNER_TELEGRAM_ID: ${OWNER_TELEGRAM_ID:-0}
       OFFICE_OWNER_DISPATCH_CHATS: ${OFFICE_OWNER_DISPATCH_CHATS:--1002884053196}
@@ -319,6 +322,8 @@ services:
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?TELEGRAM_BOT_TOKEN must be set}
       OWNER_TELEGRAM_ID: ${OWNER_TELEGRAM_ID}
+      # Кто PM: off — прежняя очередь, on — роль движка, drain — доделать начатое. То же значение у dashboard и mcp.
+      PM_ENGINE: "${PM_ENGINE:-off}"
       OFFICE_OWNER_DISPATCH_CHATS: ${OFFICE_OWNER_DISPATCH_CHATS:--1002884053196}
       # Owner presses Send in Vera's bot → /duet/execute on ingestor-telegram. Only these two hold it.
       DUET_APPROVAL_SECRET: ${DUET_APPROVAL_SECRET:-}
@@ -610,6 +615,9 @@ services:
       INBOX_TRIAGE: "${INBOX_TRIAGE:-one}"
       OFFICE_ROOM: ${OFFICE_ROOM:-main}
       OFFICE_AUTO_PICKUP: ${OFFICE_AUTO_PICKUP:-1}
+      # ОТК: 0 — цикл в mcp, 1 — роль движка в dashboard. Один ключ на обе службы.
+      OFFICE_QA_ENGINE: ${OFFICE_QA_ENGINE:-0}
+      PM_ENGINE: "${PM_ENGINE:-off}"
       DISPATCHER_NAME: ${DISPATCHER_NAME:-Acer_Dispatcher}
       # Пусто — по INBOX_TRIAGE: one читает inbox_items, legacy читает KV (docs/inbox-store.md).
       INBOX_STORE: "${INBOX_STORE:-}"
@@ -622,6 +630,7 @@ services:
       FINANCE_INBOX: "${FINANCE_INBOX:-off}"
       FINANCIER: "${FINANCIER:-off}"
       FINANCIER_BACKLOG: "${FINANCIER_BACKLOG:-off}"
+      FINANCIER_ENGINE: "${FINANCIER_ENGINE:-off}"
       FINANCIER_NIGHT_HOUR: "${FINANCIER_NIGHT_HOUR:-3}"
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
@@ -736,6 +745,7 @@ services:
       FINANCE_BYBIT_BACKFILL_DAYS: ${FINANCE_BYBIT_BACKFILL_DAYS:-365}
       FINANCIER: "${FINANCIER:-off}"
       FINANCIER_BACKLOG: "${FINANCIER_BACKLOG:-off}"
+      FINANCIER_ENGINE: "${FINANCIER_ENGINE:-off}"
       FINANCIER_NIGHT_HOUR: "${FINANCIER_NIGHT_HOUR:-3}"
       BROKER_URL: ${BROKER_URL:-}
       BROKER_PROJECT_KEY: ${BROKER_PROJECT_KEY:-}

@@ -24,6 +24,8 @@ BY_HOLDER, BY_OWNER = "holder", "owner"
 PAUSE_KINDS = ("paused", "resumed")
 #: `data.requeue` события, которым ответ владельца вернул карточку в очередь
 ANSWER_REQUEUE = "owner_answer"
+#: то же для ответа PM. Согласием владельца не считается
+PM_REQUEUE = "pm_answer"
 
 
 class OwnerBlock(RuntimeError):
@@ -108,12 +110,12 @@ async def pause_state(s: AsyncSession, room: str, task_id: str) -> dict[str, boo
 
 
 def answer_requeued(room: Any, task_id: Any) -> Any:
-    """Условие SQL: ответ владельца вернул карточку в очередь, и новых вопросов с тех пор нет."""
+    """Условие SQL: ответ владельца или PM вернул карточку в очередь, и новых вопросов с тех пор нет."""
     e, asked = RoomTaskEventRow, aliased(RoomTaskEventRow)
     newer = exists().where(asked.room == e.room, asked.task_id == e.task_id,
                            asked.kind == "question", asked.id > e.id)
     return exists().where(e.room == room, e.task_id == task_id, e.kind == "unblocked",
-                          e.data["requeue"].as_string() == ANSWER_REQUEUE, ~newer)
+                          e.data["requeue"].as_string().in_((ANSWER_REQUEUE, PM_REQUEUE)), ~newer)
 
 
 async def answer_was_requeued(s: AsyncSession, row: RoomTaskRow) -> bool:

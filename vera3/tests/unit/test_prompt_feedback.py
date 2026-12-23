@@ -124,3 +124,15 @@ async def test_card_with_hidden_event_and_owner_text_is_excluded(sqlite_db):
               Change(room="main", task_id="linked", agent="owner", at=START, text="private",
                      kind="paused", source_kind="human"))
     assert not await feedback.collect_feedback(START, END)
+
+
+async def test_answers_of_pm_and_agents_are_not_feedback_of_the_owner(sqlite_db):
+    await add(sqlite_db, _task("t", "Vera", "open"),
+              *[Question(qid=n, room="main", task_id="t", asked_by="codex", question="Какой формат?", status="open")
+                for n in (1, 2, 3)])
+    for qid, by in enumerate(("pm", "claude-duet", "owner"), 1):
+        await questions.answer(room="main", task_id="t", qid=qid, text=f"Ответ {by}", by=by)
+    now = utc_naive_now()
+    found = json.dumps(await feedback.collect_feedback(now - timedelta(minutes=2), now + timedelta(minutes=2)),
+                       ensure_ascii=False)
+    assert "Ответ owner" in found and "Ответ pm" not in found and "claude-duet" not in found

@@ -9,6 +9,7 @@ from vera_shared.control import OFFICE_WAITING_SIGNAL
 from vera_shared.db.models import AppControlRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import (
+    RoomTaskAnswerRow,
     RoomTaskEventRow,
     RoomTaskQuestionRow,
     RoomTaskRow,
@@ -126,6 +127,15 @@ async def test_answered_question_without_an_executor_is_announced(sqlite_db):
     async with sqlite_db() as db:
         db.add(RoomTaskQuestionRow(room="main", task_id="c", asked_by="dot", question="ещё?", status="open"))
     assert not await _waiting(sqlite_db)
+
+
+async def test_an_answer_of_pm_is_not_shown_as_yours(sqlite_db):
+    question = RoomTaskQuestionRow(qid=7, room="main", task_id="c", asked_by="dot", question="?", status="answered",
+                                   asked_at=NOW - 8 * HOUR)
+    answer = RoomTaskAnswerRow(qid=7, text="ДД.ММ", answered_by="pm", answered_at=NOW - 5 * HOUR)
+    await _add(sqlite_db, _card("c", hours=9, status="blocked", auto_pickup=False), question, answer,
+               _event("c", "answered", hours=5))
+    assert (await _waiting(sqlite_db))["c"].reason.startswith("PM ответил")
 
 
 async def test_words_of_other_people_and_private_projects_stay_in_office(sqlite_db):
