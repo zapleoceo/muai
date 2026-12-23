@@ -184,4 +184,4 @@ async def apply(event: Row, answer: roles.Answer) -> roles.Done | roles.Fail:
             if fits:
                 await _hint(db, question, verdict.text)
 
-    return roles.Done("Справка отправлена исполнителю, вопрос передан владельцу", effect)
+    return roles.Done("Вопрос рассмотрен, PM его не закрывает", effect)
