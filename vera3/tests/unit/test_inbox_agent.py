@@ -143,6 +143,50 @@ async def test_own_service_notice_requires_sender_and_complete_template(monkeypa
         assert not markers.own_service_notice({"source": "telegram", "content": text, "meta": meta})
 
 
+WAITING = ("[messagemediawebpage] Никто не берёт задачи Офиса: 2\n\n• Финансы: подключить кошелёк (ждёт 7 ч)\n\n"
+           "Что можно сделать: откройте Claude или Codex и подключите к Офису.")
+
+
+@pytest.mark.parametrize("fast", [False, True])
+async def test_only_the_sender_id_of_our_bot_closes_a_message_without_a_card(sqlite_db, monkeypatch, fast):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "200:test")
+    cfg = await worker.configure(True)
+    meta = {"chat_id": 200, "chat_kind": "private", "direction": "received", "author_role": "counterparty"}
+    await add(sqlite_db,
+              event(1, HEAD + WAITING, **meta, sender_id=200, nature="my_intent"),
+              event(2, HEAD + WAITING, **{**meta, "direction": "sent", "author_role": "self"}, sender_id=7),
+              event(3, HEAD + WAITING, **{**meta, "chat_id": 201}, sender_id=201))
+    seen = []
+
+    async def assign(rows, *args, **kwargs):
+        seen.extend(r["id"] for r in rows)
+        return {r["id"]: {"route": "ops"} for r in rows}
+
+    monkeypatch.setattr(dispatch, "decide", assign)
+    if fast:
+        await st.put("inbox", "config", {**cfg, "fast_dispatch": True})
+        for ident in ("1", "2", "3"):
+            await rapid.process_event(await st.put(jobs.INPUT, ident, {"fence": "test"}))
+    await worker.tick()
+    await worker.tick()
+    receipts = {r["id"]: r for r in await st.rows(repo.RECEIPT)}
+    assert receipts["1"]["decision"] == "memory" and not receipts["1"]["task_id"]
+    assert 1 not in seen and 3 in seen
+    assert receipts["3"]["task_id"] == "vera-inbox-3"
+
+
+def test_the_owner_writing_to_our_bot_is_not_a_notice(monkeypatch):
+    monkeypatch.setenv("OWN_BOT_IDS", "200")
+    meta = {"sender_id": 200, "chat_id": 200, "chat_kind": "private", "direction": "received"}
+    row = {"source": "telegram", "content": WAITING, "meta": meta}
+    assert markers.own_service_notice(row)
+    for missing in ("direction", "chat_kind", "chat_id"):  # неполная запись ничего не доказывает
+        assert not markers.own_service_notice({**row, "meta": {k: v for k, v in meta.items() if k != missing}})
+    for override in ({"sender_id": 7, "direction": "sent"}, {"author_role": "self"}, {"from_me": True},
+                     {"sender_id": 201, "chat_id": 201}, {"chat_kind": "group"}, {"chat_id": -100200}):
+        assert not markers.own_service_notice({**row, "meta": {**meta, **override}})
+
+
 async def test_candidates_by_thread_and_ref_are_hints(sqlite_db):
     old = utc_naive_now() - timedelta(hours=2)
     await add(sqlite_db, event(10, "---\nRMA 77812 принят", source="gmail", thread_id="t1", subject="RMA", at=old),

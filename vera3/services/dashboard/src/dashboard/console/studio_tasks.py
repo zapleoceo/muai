@@ -93,7 +93,7 @@ async def create_office_task(body: NewTask) -> dict[str, Any]:
 
 @router.get("/pm-preparations")
 async def preparations() -> dict[str, Any]:
-    rows = await st.rows(office_pm.KIND, states=office_pm.ACTIVE)
+    rows = await st.rows(office_pm.KIND, states=(*office_pm.ACTIVE, office_pm.FAILED))
     fields = ("title", "project", "at", "attempts", "reason", "complexity", "models",
               "qa_required", "decision_reason", "executor_model", "priority")
     return {"items": [{"task_id": row["id"], "status": row["state"],

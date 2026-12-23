@@ -15,9 +15,10 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import device_route
 from vera_shared.office.executors.broker_returns import RETURNED
 from vera_shared.office.self_pickup import in_self_pickup, is_self_pickup
-from vera_shared.room.claim_gate import broker_run_refusal, check_new_lease
+from vera_shared.room.claim_gate import answered_questions, broker_run_refusal, check_new_lease
 from vera_shared.room.owner_block import snooze_until
 from vera_shared.room.personal import is_personal
+from vera_shared.room.question_view import answered_instead
 from vera_shared.room.review_guard import under_review
 from vera_shared.room.stall_scope import excluded_projects, off_board
 from vera_shared.room.task_fields import ASSIGNED
@@ -82,6 +83,8 @@ def _title(task: Task) -> str:
 
 async def _reason(db: AsyncSession, task: Task, answered: bool) -> str | None:
     if answered:
+        if instead := answered_instead(await answered_questions(db, task)):
+            return f"{instead} ответил на вопрос, но продолжить некому"
         return "вы ответили на вопрос, но продолжить некому"
     if task.waiting_reason == ASSIGNED and task.responsible:
         return f"назначен {task.responsible}, но задачу не берёт"

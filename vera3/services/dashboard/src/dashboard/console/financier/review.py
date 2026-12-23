@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from calendar import monthrange
 from dataclasses import dataclass, replace
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -18,7 +18,15 @@ from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.financier import agent, deps, deps_plan, resume, suggestions
 from dashboard.console.financier.deps import Unavailable
-from dashboard.console.financier.gate import KNOWN, MODEL, WAIT, Gate, rules_version
+from dashboard.console.financier.gate import (
+    KNOWN,
+    MODEL,
+    WAIT,
+    Gate,
+    exhausted,
+    rules_version,
+)
+from dashboard.console.financier.handoff import TRANSACTION, Handoff
 from dashboard.console.financier.matching import plan_item_for
 from dashboard.console.financier.minimal import plan_fields, tx_fields
 from dashboard.console.financier.tools import Ctx, plain
@@ -122,12 +130,17 @@ class Assessment:
         return self.vera["status"] != "unavailable" and self.vera.get("month_available", True)
 
 
-async def assess(tx: dict[str, Any], ctx: Ctx) -> Assessment:
-    out: dict[str, Any] = {"tx_id": tx["id"], "explained": False, "suggested": 0, "skipped": False,
-                           "agent": None, "model": None, "missing": [], "reason": None}
+async def finance_policy() -> Policy:
     policy = await load_policy("personal", "finance")
     if not policy.allowed:
         raise RuntimeError("finance policy unavailable")
+    return policy
+
+
+async def assess(tx: dict[str, Any], ctx: Ctx) -> Assessment:
+    out: dict[str, Any] = {"tx_id": tx["id"], "explained": False, "suggested": 0, "skipped": False,
+                           "agent": None, "model": None, "missing": [], "reason": None}
+    policy = await finance_policy()
     rule = await deps_plan.rule_explanation(tx)
     if isinstance(rule, Unavailable):
         out["missing"].append(rule.dep)
@@ -143,23 +156,52 @@ async def assess(tx: dict[str, Any], ctx: Ctx) -> Assessment:
     return Assessment(out, policy, item, linked, events, vera, full)
 
 
-async def _judge(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask, found: Assessment,
-                 similar: dict[str, Any] | None) -> None:
+def model_event(tx: dict[str, Any], found: Assessment, similar: dict[str, Any] | None) -> dict[str, Any]:
     event = {"task": "explain_transaction", "transaction": tx_fields(tx, receipt=bool(found.linked)),
              "candidate_plan_item": plan_fields(found.item), "vera_reconciliation": found.vera}
     if similar:
         event["similar_transactions"] = {k: v for k, v in similar.items() if k != "tx_ids"}
+    return event
+
+
+async def _hand_over(tx: dict[str, Any], engine: Handoff, found: Assessment) -> None:
+    if exhausted(await suggestions.seen(await suggestions.failure_subject(tx["id"]))):
+        raise RuntimeError("financier review attempts are used up")
+    await engine.put(TRANSACTION, f"tx:{tx['id']}:{found.print}", {"tx_id": tx["id"]})
+    raise resume.Deferred
+
+
+async def _judge(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | Handoff, found: Assessment,
+                 similar: dict[str, Any] | None) -> None:
+    if isinstance(ask, Handoff):
+        await _hand_over(tx, ask, found)
     if isinstance(ask, resume.Broker):
         ask.context = suggestions.fingerprint(ask.context, found.print, found.linked)
     scoped = replace(ctx, tx_id=tx["id"], reconciliation=plain(found.vera), similar=plain(similar))
-    result = await agent.run(plain(event), scoped, ask, rules=found.policy.prompt)
+    result = await agent.run(plain(model_event(tx, found, similar)), scoped, ask, rules=found.policy.prompt)
     if result.outcome != "done" or not result.summary.strip():
         raise RuntimeError("financier model review did not produce a result")
     found.out["agent"], found.out["model"] = result.outcome, result.model
     found.out["suggested"] += sum(1 for c in result.calls if c.startswith("suggest.") or c == "owner.ask")
 
 
-async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | None = None,
+async def propose(tx: dict[str, Any], found: Assessment) -> int:
+    """Предложения по коду: платёж плана, объяснение по нему и единственный чек рядом с операцией."""
+    near = found.events if found.vera.get("window") == "operation" else []
+    return await _suggest(tx, found.item, near, found.out["explained"])
+
+
+async def settle(tx: dict[str, Any], found: Assessment, mark: str, at: datetime) -> None:
+    """Операция разобрана: отметка способа разбора, учтённые чеки и снятый счётчик сбоев."""
+    subject, print_ = f"tx:{tx['id']}", f"{mark}:{found.print}"
+    previous = await suggestions.seen(subject)
+    await suggestions.remember(subject, print_, "done", at=at)
+    await suggestions.remember_receipts(tx["id"], {e["event_id"] for e in found.linked}, print_)
+    if previous and previous["outcome"] == "done":
+        await suggestions.remember(f"retry:{subject}", tx_print(tx), "done")
+
+
+async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | Handoff | None = None,
                     gate: Gate | None = None) -> dict[str, Any]:
     started = utc_naive_now()
     found = await assess(tx, ctx)
@@ -172,8 +214,7 @@ async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | None = None,
             await suggestions.remember(subject, previous["fingerprint"], "done", at=started)
         await suggestions.remember_receipts(tx["id"], receipt_ids, found.print)
         return out
-    out["suggested"] = await _suggest(tx, found.item, found.events if found.vera.get("window") == "operation" else [],
-                                      out["explained"])
+    out["suggested"] = await propose(tx, found)
     mark = "d"
     if not out["explained"] and ask is not None:
         resumed = isinstance(ask, resume.Broker) and bool(ask.steps)
@@ -191,9 +232,5 @@ async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | None = None,
             await suggestions.widen_group(similar)
         if decision in (MODEL, KNOWN):
             mark = f"m{rules_version(found.policy)}"
-    print_ = f"{mark}:{found.print}"
-    await suggestions.remember(subject, print_, "done", at=started)
-    await suggestions.remember_receipts(tx["id"], receipt_ids, print_)
-    if previous and previous["outcome"] == "done":
-        await suggestions.remember(f"retry:{subject}", tx_print(tx), "done")
+    await settle(tx, found, mark, started)
     return out

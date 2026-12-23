@@ -4,6 +4,7 @@ from datetime import timedelta
 
 import pytest
 from dashboard.console import office_pm as pm
+from dashboard.console import pm_brief
 from dashboard.console.inbox import delivery
 from dashboard.console.studio_team import state as st
 from office_pm_helpers import subscription
@@ -24,7 +25,7 @@ TERRA = "codex-sub/gpt-6.1-terra"
 ASTRA = "gpt-6.3-astra"
 SOL = "gpt-6.2-sol"
 SONNET = "claude-sonnet-5-5"
-SIMPLE = {**dict.fromkeys(pm.FIELDS, "Проверить иконку"), "complexity": "simple",
+SIMPLE = {**dict.fromkeys(pm_brief.FIELDS, "Проверить иконку"), "complexity": "simple",
           "model": "terra", "qa_required": False, "decision_reason": "Только цвет иконки"}
 
 
@@ -37,21 +38,21 @@ def _profile(session, model, principal="dot", age=0):
 @pytest.mark.parametrize("scope", ["архитектура", "изменение прав", "права доступа", "оплата", "обновление БД",
                                    "миграция", "изменить логику", "неоднозначная схема", "платёж"])
 def test_risk_never_bypasses_qa(scope):
-    result = pm._decision({"trusted": True, "title": "иконка", "goal": scope}, SIMPLE)
+    result = pm_brief.decision({"trusted": True, "title": "иконка", "goal": scope}, SIMPLE)
     assert result["complexity"] == "complex" and result["qa_required"]
     assert result["models"] == ["astra", "opus"]
 
 
 def test_ordinary_and_ambiguous():
     row = {"trusted": True, "title": "Пульт", "goal": "добавить поле"}
-    normal = pm._decision(row, dict(SIMPLE, complexity="standard", model="sol"))
+    normal = pm_brief.decision(row, dict(SIMPLE, complexity="standard", model="sol"))
     assert not normal["qa_required"] and normal["models"] == ["sol", "sonnet"]
     review = dict(SIMPLE, complexity="standard", model="sol", qa_required=True,
                   decision_reason="Нужна проверка нескольких связанных сценариев")
-    assert pm._decision(row, review)["qa_required"]
-    assert pm._decision(row, dict(SIMPLE, model="unknown"))["complexity"] == "complex"
-    assert pm._decision(row, SIMPLE)["qa_required"]
-    assert not pm._decision(dict(row, trusted=False), SIMPLE)["qa_required"]
+    assert pm_brief.decision(row, review)["qa_required"]
+    assert pm_brief.decision(row, dict(SIMPLE, model="unknown"))["complexity"] == "complex"
+    assert pm_brief.decision(row, SIMPLE)["qa_required"]
+    assert not pm_brief.decision(dict(row, trusted=False), SIMPLE)["qa_required"]
     assert pm_models.family("sonnet") is None
     assert pm_models.family("claude-sonnet-5-5-opus") is None
 

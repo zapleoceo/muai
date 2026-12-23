@@ -76,7 +76,7 @@ class Message:
     digest: str
     channel: str
     to: str
-    owner_only: bool = False  # проверки агента мало: бот или обход хаба
+    owner_only: bool = False  # проверки агента мало: бот, обход хаба, деньги или доступы
 
 
 @dataclass(frozen=True)

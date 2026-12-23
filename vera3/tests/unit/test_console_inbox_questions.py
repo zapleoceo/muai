@@ -63,10 +63,12 @@ async def test_inbox_answer_browser(chromium, served):
     try:
         await page.route("**/api/inbox/recovery**", lambda route: route.fulfill(json={"items": [], "more": False}))
         await page.route("**/api/studio/pm-preparations", lambda route: route.fulfill(
-            json={"items": [{"title": "Сборка", "status": "queued"}]}))
+            json={"items": [{"title": "Сборка", "status": "queued"},
+                            {"title": "Отчёт", "status": "failed", "reason": "Лимит"}]}))
         await page.evaluate("id => location.hash='inbox:'+id", str(ident))
         panel = view(page, "inbox")
         await panel.get_by_text("PM готовит ТЗ · Сборка").wait_for()
+        await panel.get_by_text("ТЗ не готово, повторите поручение · Отчёт · Лимит").wait_for()
         await panel.get_by_label("Ответ диспетчеру").wait_for(state="visible")
         await panel.get_by_role("button", name="Ждут решения · 1", exact=True).wait_for()
         message = panel.locator(f'[data-id="{ident}"]')

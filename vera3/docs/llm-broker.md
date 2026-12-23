@@ -336,8 +336,8 @@ Triage, media vision and the Claude-session parser call the broker with
 `queue=` (`vera_shared/llm/queue_route.py`: `agent.triage`,
 `agent.media-vision`, `agent.session-parser`; the merge phase uses the system
 queue of its `merge_capability`, which exists in the broker already). It is
-**opt-in**: only `AGENT_QUEUES=on` in the service env turns it on; unset or
-anything else means the capability route everywhere (exact rollback, no code
+**opt-in**: `AGENT_QUEUES=on` in the service env turns every queue on, a comma
+separated list of names (`AGENT_QUEUES=agent.memory`) only those; unset or `off` means the capability route everywhere (exact rollback, no code
 deploy). A call falls back to its old `capability=` only on the broker's structured
 refusal sent before any job exists: HTTP 404 with `error.type=queue_absent` or
 HTTP 503 with `error.type=queues_off`, and `error.stage=before_job`. Crossed
@@ -356,7 +356,7 @@ search `agent-loop` call `queue=memory_queue()` — `MEMORY_AGENT_QUEUE`, defaul
 `agent.memory`. The chain Sonnet → Sol → free Gemini → paid Gemini is defined on
 that broker queue, not in Vera; until it exists the calls keep `chat:smart`.
 
-Helpers in `queue_route.py`: `queues_enabled()` reads the `AGENT_QUEUES`
+Helpers in `queue_route.py`: `queue_enabled(queue)` reads the `AGENT_QUEUES`
 switch; `is_queue_absent(status, message, refusal)` is the only fallback test;
 `system_queue_for(capability)` names the built-in queue of a capability; `queue_usable(queue)` is false while the queue is switched off or
 remembered absent; `mark_absent(queue)` starts the 60 s memory;

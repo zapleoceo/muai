@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from dashboard.console import office_pm as pm
-from dashboard.console import studio_tasks
+from dashboard.console import pm_brief, studio_tasks
 from dashboard.console.inbox import repo
 from dashboard.console.studio_team import state as st
 from office_pm_helpers import subscription
@@ -51,7 +51,7 @@ async def test_pm_rollback_then_reuse_brief_and_both_receipts(sqlite_db, monkeyp
         assert not (await st.require(repo.RECEIPT, "studio-" + ch * 32))["pm_preparing"]
     async with sqlite_db() as db:
         card = (await db.scalars(select(pm.Task))).one()
-        assert card.responsible == "Acer_Panel" and all(k in card.next_action for k in pm.FIELDS)
+        assert card.responsible == "Acer_Panel" and all(k in card.next_action for k in pm_brief.FIELDS)
         assert "qa_required" in await db.scalars(select(RoomTaskEventRow.kind))
         assert (await db.scalars(select(RoomMessageRow).where(RoomMessageRow.status == "request"))).one()
 

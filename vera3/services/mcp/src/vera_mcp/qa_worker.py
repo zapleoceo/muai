@@ -9,7 +9,7 @@ from time import monotonic
 
 import httpx
 from vera_shared.office.mail_intake import ci_github
-from vera_shared.room import qa, qa_broker
+from vera_shared.room import qa, qa_broker, qa_source
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.timeutil import utc_naive_now
 
@@ -31,25 +31,19 @@ async def current_pull(http: httpx.AsyncClient, item: dict) -> dict:
     repo, pr, sha = item["repo"], item["pr"], item["sha"]
     if repo not in qa.REPOS or type(pr) is not int or pr < 1 or not qa.SHA.fullmatch(sha):
         raise ReviewSourceMismatch("В карточке нет точного PR и SHA.")
-    repository = f"zapleoceo/{repo}"
-    source = f"/repos/{repository}"
+    source = f"/repos/zapleoceo/{repo}"
     response = await http.get(f"{source}/pulls/{pr}")
     if response.status_code == 404:
         raise ReviewSourceMismatch("PR не найден.")
     pull = response.raise_for_status().json()
-    head, base = pull["head"], pull["base"]
-    if (head["sha"] != sha or pull["state"] != "open" or pull["draft"] or base["ref"] != "master"
-            or (head.get("repo") or {}).get("full_name", "").lower() != repository.lower()
-            or (base.get("repo") or {}).get("full_name", "").lower() != repository.lower()
-            or not qa.SHA.fullmatch(base["sha"])):
-        raise ReviewSourceMismatch("Сдайте текущий SHA открытого PR в master.")
+    if problem := qa_source.pull_problem(item, pull):
+        raise ReviewSourceMismatch(problem)
     return pull
 
 
 async def manual_proof(item, ci, approved):
-    workflows = {"muai": "deploy", "sniffer": "quality", "AIbroker": "ci"}
     repo = item["repo"]
-    if repo not in workflows or type(ci) is not int or ci < 1:
+    if repo not in qa_source.WORKFLOWS or type(ci) is not int or ci < 1:
         raise ReviewSourceMismatch("Нужен запуск CI проверяемого проекта")
     async with ci_github.client() as http:
         try:
@@ -58,11 +52,7 @@ async def manual_proof(item, ci, approved):
             pull = await current_pull(http, item)
         except (httpx.HTTPError, KeyError, TypeError) as exc:
             raise ReviewSourceMismatch("Не удалось подтвердить версию и CI на GitHub") from exc
-    repository = f"zapleoceo/{repo}".lower()
-    if (run.get("id") != ci or run.get("head_sha") != item["sha"]
-            or (run.get("head_repository") or {}).get("full_name", "").lower() != repository
-            or run.get("path") != f".github/workflows/{workflows[repo]}.yml"
-            or run.get("event") != "pull_request" or run.get("status") != "completed"
+    if (run.get("id") != ci or not qa_source.own_run(item, run) or run.get("status") != "completed"
             or run.get("conclusion") not in ("success", "failure")
             or approved and run["conclusion"] != "success"):
         raise ReviewSourceMismatch("Нужен завершённый CI этого SHA, для принятия — успешный")
@@ -103,6 +93,8 @@ async def review_pass(cutoff=None) -> int | None:
                 if task_id in seen:
                     continue
                 seen.add(task_id)
+                if qa.engine_on() and not item["job"]:
+                    continue  # the engine starts reviews; here only the jobs already sent are finished
                 revision = item["revision"]
                 try:
                     async def verify(data):

@@ -57,6 +57,7 @@ class QueueItem(BaseModel):
     created_at: datetime | None = None
     # ждёт ответа на вопрос, а не, например, проверки доставки голосового результата
     asks_owner: bool
+    question_with: str | None = None  # кто отвечает вместо владельца: PM либо Duet и Dot
     owner_signal: Literal["question", "deferred"] | None = None
     snoozed_until: datetime | None = None
     next_checkpoint_at: datetime | None = None

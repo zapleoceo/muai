@@ -1,4 +1,4 @@
-﻿"""Durable Telegram delivery receipts shared by Room and incoming messages."""
+"""Durable Telegram delivery receipts shared by Room and incoming messages."""
 from __future__ import annotations
 
 import hashlib
@@ -14,10 +14,11 @@ from vera_shared.inbox.clarification import KIND as INBOX
 from vera_shared.inbox.clarification import decision_context, telegram_allowed
 from vera_shared.inbox.source_link import source_link, visible_source
 from vera_shared.office.intake_common import office_room
+from vera_shared.office.pm_engine import DELIVERY
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.delivery_claim import classify_send_error
 
-KIND = "office_tg_question"
+KIND = DELIVERY
 REPLY = "office_tg_reply"
 HEADER = "Вопрос Офиса №"
 INCOMING = "Уточнение по входящему №"

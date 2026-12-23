@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from dashboard.console.financier import backlog_queue, deps, suggestions
+from dashboard.console.studio_team import state as st
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_financier_runs_migration_pg import (  # noqa: F401 — фикстура схемы
     _apply,
@@ -42,7 +43,7 @@ async def test_queue_selection_on_postgres(db, monkeypatch):  # noqa: F811
     engine = create_async_engine(_url().replace("postgresql:", "postgresql+asyncpg:", 1),
                                  connect_args={"server_settings": {"search_path": schema}})
     factory = async_sessionmaker(engine)
-    for module in (backlog_queue, deps, explain_repo, suggestions):
+    for module in (backlog_queue, deps, explain_repo, st, suggestions):
         monkeypatch.setattr(module, "get_session", factory.begin)
     fresh = (NOW - timedelta(days=2)).replace(tzinfo=UTC)
 

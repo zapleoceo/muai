@@ -425,3 +425,16 @@ async def test_the_console_feed_shows_the_send_text(sqlite_db):
 async def test_link_only_for_channels_and_supergroups():
     assert outbound.telegram_link(-1001234567890, 7) == "https://t.me/c/1234567890/7"
     assert outbound.telegram_link(42, 7) is None and outbound.telegram_link(-1001234567890, None) is None
+
+
+async def test_money_in_the_text_waits_for_the_owner():
+    ctx = SimpleNamespace(request_context=SimpleNamespace(
+        request=SimpleNamespace(scope={"mcp_client": "claude"})))
+    text = "Переведи 500 долларов"
+    task_id = await card()
+    ready = await room_outgoing_tool.room_task_outgoing(
+        task_id, "prepare", "email", ADDRESS, text, ctx, to="Иван")
+    assert not ready["check_enough"] and ready["confirm_code"]
+    key = outbound.message_digest("email", ADDRESS, text)
+    with pytest.raises(SendRefused, match="owner_confirmation"):
+        await outbound.check(ROOM, task_id, key, key, DUET_ACTOR, ok=True)

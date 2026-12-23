@@ -1,0 +1,237 @@
+"""ОТК as an engine role: takes submissions with a green CI, asks the model, writes the verdict to the card.
+
+`prepare` and `apply` may repeat and write nothing: the card changes only in `intake` and in `Done.effect`.
+`ROLE` is registered in `dashboard.app` and works only with OFFICE_QA_ENGINE=1.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import time
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from vera_shared.room import qa, qa_broker, qa_source
+from vera_shared.room.task_errors import TaskBusy
+
+from dashboard.console import office_qa as review
+from dashboard.console import office_qa_github as github
+from dashboard.console.department import roles, store
+from dashboard.console.studio_team import state as st
+
+log = logging.getLogger(__name__)
+Row = dict[str, Any]
+ID = "otk"
+ROOM = "main"
+POLL_S = 300
+RED = ("failure", "timed_out", "startup_failure")
+STUCK = {"muai": timedelta(minutes=90)}  # the CI of muai normally ends within an hour
+FAILURES = 6  # repeats in a row, about a quarter of an hour with the pauses of the engine
+ENDED = ("done", "failed", "cancelled")
+_next_poll: dict[str, float] = {}
+_turn = 0
+
+
+async def _waiting() -> list[Row]:
+    """Submissions no reviewer works on: new ones, expired manual reservations, starts the MCP worker lost."""
+    items: list[Row] = []
+    after = 0
+    while page := await qa.pending(ROOM, after, review_only=True):
+        items += [{**item, "room": ROOM} for item in page if not item["job"]]
+        after = page[-1]["revision"]
+        if len(page) < 30:
+            break
+    return items
+
+
+async def _finish(item: Row, revision: int, approved: bool | None, reason: str, evidence: Row | None = None) -> None:
+    async with st._use() as db:
+        await qa.finish(item["room"], item["task_id"], revision, approved, reason, evidence=evidence, session=db)
+
+
+async def _begin(item: Row, pull: Row, run: Row) -> None:
+    """Put the event and mark the card in one transaction, so nobody else starts the same submission."""
+    prior = await qa.prior_verdict(item["room"], item["task_id"], item["repo"], item["sha"], item["developer"])
+    key, payload = review.event(item)
+    proof = (run["id"], pull["base"]["sha"], run["head_commit"]["tree_id"])
+    async with st.atomic(), st._use() as db:
+        if prior:
+            revision, _, _ = await qa.start(item["room"], item["task_id"], item["revision"], *proof, run=key, session=db)
+            evidence = {k: prior[k] for k in ("reviewed_by", "carried_from")} | {"ci_status": "success"}
+            await _finish(item, revision, prior["approved"], prior["reason"], evidence)
+            return
+        row = await roles.enqueue(ID, "office", "review", key, payload)
+        if row["state"] in ENDED:
+            # The first event of this SHA ended without a verdict, or its reviewer now holds the card.
+            row = await roles.enqueue(ID, "office", "review", f"{key}:{item['revision']}", payload)
+        await qa.start(item["room"], item["task_id"], item["revision"], *proof, run=row["id"], session=db)
+
+
+async def _resume(item: Row) -> bool:
+    """A review the engine already performs. If its event ended without a verdict, a person takes the card."""
+    if not (event := item["run"] and await store.find(item["run"])):
+        return False
+    if event["state"] in ENDED:
+        async with st.atomic():
+            await _finish(item, item["revision"], None, event.get("error") or "Проверка остановлена без заключения")
+    return True
+
+
+def _hangs(repo: str, run: Row) -> bool:
+    started = datetime.fromisoformat(run.get("run_started_at") or run["created_at"])
+    return repo in STUCK and datetime.now(UTC) - started > STUCK[repo]
+
+
+async def _take(item: Row, runs: list[Row]) -> None:
+    run = qa_source.latest_run(item, runs)
+    if run is None:
+        return
+    if run["status"] != "completed":
+        if _hangs(item["repo"], run):
+            await qa.note_ci(item["room"], item["task_id"], item["revision"], run["id"],
+                             "Проверка не завершилась за 90 минут", stuck=True)
+        return
+    if run["conclusion"] in RED:
+        await qa.note_ci(item["room"], item["task_id"], item["revision"], run["id"], f"Сейчас {run['conclusion']}")
+    if run["conclusion"] != "success":
+        return
+    try:
+        pull = await github.pull(item["repo"], item["pr"])
+    except github.Missing:
+        await qa.reject_source(item["room"], item["task_id"], item["revision"], "PR не найден.")
+        return
+    state, reason = review.readiness(item, pull, runs)
+    if state == "stale":
+        await qa.reject_source(item["room"], item["task_id"], item["revision"], reason)
+    elif state == "go":
+        await _begin(item, pull, run)
+
+
+async def _poll(repo: str, items: list[Row]) -> None:
+    global _turn
+    runs = await github.recent_runs(repo)
+    seen = {run["head_sha"] for run in runs}
+    if older := [item for item in items if item["sha"] not in seen]:
+        # An old green run may have left the list. One card per poll keeps the shared limit.
+        _turn += 1
+        runs += await github.runs_of(repo, older[_turn % len(older)]["sha"])
+    for item in items:
+        try:
+            await _take(item, runs)
+        except TaskBusy:
+            log.info("ОТК: карточка по событию %s сейчас недоступна", item["revision"])
+
+
+async def intake() -> None:
+    """Called on every tick. GitHub is asked only when a submission waits, once in five minutes per repository."""
+    if not qa.engine_on():
+        return
+    waiting: dict[str, list[Row]] = {}
+    for item in await _waiting():
+        try:
+            if not await _resume(item):
+                waiting.setdefault(item["repo"], []).append(item)
+        except TaskBusy:
+            continue
+    for repo, items in waiting.items():
+        if time.monotonic() < _next_poll.get(repo, 0):
+            continue
+        _next_poll[repo] = time.monotonic() + POLL_S
+        try:
+            await _poll(repo, items)
+        except github.Later as exc:
+            _next_poll[repo] = time.monotonic() + max(exc.seconds, POLL_S)
+            log.warning("ОТК: %s, следующий опрос %s через %d с", exc.reason, repo, max(exc.seconds, POLL_S))
+
+
+def _manual(item: Row, revision: int, reason: str) -> roles.Fail:
+    """No verdict: the event fails with its reason and a person takes the card in the same transaction."""
+    async def effect() -> None:
+        await _finish(item, revision, None, reason)
+    return roles.Fail(reason, effect)
+
+
+def _refuse(item: Row, revision: int, reason: str) -> roles.Done:
+    async def effect() -> None:
+        async with st._use() as db:
+            await qa.reject_source(item["room"], item["task_id"], revision, reason, session=db)
+    return roles.Done(reason, effect)
+
+
+Step = Callable[[Row, Row, int, Row, str], Awaitable[Any]]
+
+
+async def _with_card(row: Row, step: Step) -> Any:
+    """Run a step against the current state of the card. Outages wait: they are never a verdict."""
+    item = row["data"]["payload"]
+    try:
+        current = await qa.running(item["room"], item["task_id"], row["id"])
+        if current is None:
+            return roles.Done("Сдача больше не ждёт этой проверки")
+        revision, data, goal = current
+        if row.get("failures", 0) >= FAILURES:
+            return _manual(item, revision, f"Проверка не удалась {row['failures']} раз подряд: {row.get('error')}")
+        try:
+            return await step(row, item | {"developer": data["developer"]}, revision, data, goal)
+        except (github.Missing, review.Incomplete) as exc:
+            return _manual(item, revision, f"Полный текст изменения недоступен: {exc}")
+    except TaskBusy as exc:
+        return roles.Wait(str(exc))
+    except github.Later as exc:
+        return roles.Wait(exc.reason, exc.seconds)
+
+
+async def _ask(row: Row, item: Row, revision: int, data: Row, goal: str) -> Any:
+    policy = await qa_broker.policy_for(data["project"])
+    if not policy.allowed:
+        return _manual(item, revision, "Для проекта не настроены правила ОТК")
+    memo = row.get("memo") or {}
+    if not memo.get("digest"):
+        pull = await github.pull(item["repo"], item["pr"])
+        if problem := qa_source.pull_problem(item, pull):
+            return _refuse(item, revision, problem)
+        run = {"id": data["ci"], "head_commit": {"tree_id": data["tree"]}}
+        memo = review.begin(item, pull, run, await github.diff(item["repo"], pull["base"]["sha"], item["sha"]))
+        memo["policy"] = policy.receipt
+    text = await github.diff(item["repo"], memo["base"], item["sha"])
+    return review.request(memo, text, goal, policy.prompt)
+
+
+async def prepare(row: Row) -> Any:
+    return await _with_card(row, _ask)
+
+
+def _decide(answer: roles.Answer) -> Step:
+    async def step(row: Row, item: Row, revision: int, data: Row, goal: str) -> Any:
+        try:
+            memo = review.accept(row["memo"], answer)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            return roles.Again("Нет заключения от подтверждённой модели")
+        done = review.verdict(memo)
+        if done is None:
+            return roles.Again(f"Прочитано частей: {len(memo['reviews'])} из {memo['parts']}", memo=memo)
+        pull = await github.pull(item["repo"], item["pr"])
+        runs = await github.runs_of(item["repo"], item["sha"])
+        text = await github.diff(item["repo"], pull["base"]["sha"], item["sha"])
+        state, why = review.still_current(memo, item, pull, runs, text)
+        if state == "stale":
+            return _refuse(item, revision, why)
+        if state == "again":
+            return roles.Again(why, memo={})
+        if state == "wait":
+            return roles.Wait(why, POLL_S)
+        approved, reason, evidence = done
+        evidence |= {"policy": memo.get("policy")}
+
+        async def effect() -> None:
+            await _finish(item, revision, approved, reason, evidence)
+        return roles.Done(json.dumps({"approved": approved, "reason": reason}, ensure_ascii=False), effect)
+    return step
+
+
+async def apply(row: Row, answer: roles.Answer) -> Any:
+    return await _with_card(row, _decide(answer))
+
+
+ROLE = roles.Role(ID, "ОТК", qa_broker.QUEUE, prepare, apply, qa.engine_on, intake)

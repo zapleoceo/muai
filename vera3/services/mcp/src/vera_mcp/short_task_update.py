@@ -10,7 +10,7 @@ from vera_shared.room import estimate, task_progress
 from vera_shared.room.passport_poll import after_write
 
 from vera_mcp.auth import client_of
-from vera_mcp.room_common import MAX_LEASE_S, Ident, Instance, Project
+from vera_mcp.room_common import MAX_LEASE_S, Ident, Instance, Project, Refs
 from vera_mcp.room_task_tools import room_task_state, room_task_update, room_task_wait
 from vera_mcp.short_access import short_tool
 from vera_mcp.short_tools import ROOM
@@ -40,7 +40,7 @@ async def task_update(
     note: Text = None, next_action: Annotated[str | None, Field(max_length=2000)] = None,
     priority: Annotated[int | None, Field(ge=0, le=3)] = None, project: Project | None = None,
     depends_on: Annotated[list[Ident] | None, Field(max_length=20)] = None,
-    refs: Annotated[list[dict[str, Any]] | None, Field(max_length=20)] = None,
+    refs: Refs = None,
     auto_pickup: bool | None = None,
     responsible: Annotated[str | None, Field(max_length=128)] = None,
 ) -> dict[str, Any]:

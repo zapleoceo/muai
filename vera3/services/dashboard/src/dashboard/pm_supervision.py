@@ -18,10 +18,10 @@ from vera_shared.office.intake_common import office_room
 from vera_shared.office.self_pickup import in_self_pickup, is_self_pickup
 from vera_shared.room import block_review_reply
 from vera_shared.room.attention import Attention
-from vera_shared.room.claim_gate import check_new_lease
+from vera_shared.room.claim_gate import answered_questions, check_new_lease
 from vera_shared.room.messages import add_message
 from vera_shared.room.personal import is_personal
-from vera_shared.room.qa import RESERVE, next_hour
+from vera_shared.room.question_view import answered_instead
 from vera_shared.room.review_guard import REVIEW_END, SUBMISSIONS, under_review
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_attention import attention_map
@@ -31,7 +31,7 @@ from vera_shared.room.task_queue import _deps_done
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
-from dashboard import pm_waiting
+from dashboard import pm_review_wait, pm_waiting
 from dashboard.console.areas import PERSONAL, area_of, load_rules
 from dashboard.console.inbox import coordinator, delivery, delivery_recovery, selection
 from dashboard.pm_recovery import recover
@@ -67,10 +67,20 @@ async def _signals(db: AsyncSession, room: str, keys: list[str]) -> dict[str, di
     resumed: set[str] = set()
     kinds = (*SUBMISSIONS, *REVIEW_END, "watchdog_action", "blocked", "released", "answered",
              "review", "waiting", "question", "ack_answer", "handoff_offer", "rebind", "lease_expired")
-    detail = case((Event.kind.in_(("watchdog_action", "qa_fallback")), Event.data))
-    entries = await db.execute(select(Event.task_id, Event.id, Event.kind, detail, Event.at).where(
+    detailed = ["watchdog_action", "qa_fallback"]
+    if pm_review_wait.engine_on():
+        kinds = (*kinds, pm_review_wait.RED)
+        detailed += ["qa_submitted", "qa_running", pm_review_wait.RED]
+    red: set[tuple[str, str]] = set()
+    submitted: dict[str, dict[str, Any]] = {}
+    detail = case((Event.kind.in_(detailed), Event.data))
+    entries = await db.execute(select(Event.task_id, Event.id, Event.kind, detail, Event.at, Event.agent).where(
         Event.room == room, Event.task_id.in_(keys), Event.kind.in_(kinds)).order_by(Event.id.desc()))
-    for key, ident, kind, data, at in entries:
+    for key, ident, kind, data, at, agent in entries:
+        if kind == pm_review_wait.RED:
+            if sha := pm_review_wait.red_sha(kind, agent, data):
+                red.add((key, sha))
+            continue
         if kind == "watchdog_action" and (data or {}).get("action") == "owner_question_review":
             reviews.setdefault(key, _time(data.get("checked_at")) or at)
             continue
@@ -83,6 +93,8 @@ async def _signals(db: AsyncSession, room: str, keys: list[str]) -> dict[str, di
         if kind in SUBMISSIONS or (kind == "review" and key not in resumed):
             if key not in stages and kind == "qa_fallback" and (data or {}).get("manual"):
                 manual.add(key)
+            if key not in stages:
+                submitted[key] = data or {}
             stages.setdefault(key, (kind, at))
         if key in result:
             continue
@@ -96,6 +108,9 @@ async def _signals(db: AsyncSession, room: str, keys: list[str]) -> dict[str, di
             result[key] = {"at": at, "id": ident, "notified": True}
     for key, (stage, at) in stages.items():
         result[key].update(stage=stage, stage_at=at, manual=key in manual)
+        if pm_review_wait.engine_on():
+            result[key].update({"run": submitted[key].get("run"),
+                                pm_review_wait.RED_CI: (key, submitted[key].get("sha")) in red})
     for key, checked in reviews.items():
         result.setdefault(key, {})["checked"] = checked
     for key, change in changes.items():
@@ -145,6 +160,8 @@ def _expired_block(row: Task, label: Attention, prior: dict[str, Any], now: date
 def _due(row: Task, label: Attention, prior: dict[str, Any], now: datetime) -> datetime | None:
     if row.status in _TERMINAL or row.recovery_hold or label.owner_paused:
         return None
+    if label.question_with:
+        return None  # PM, Duet or DOT has the question for a few minutes, then it goes to the owner
     if _owner_review(row, label):
         return _review_due(row, label, prior, now)
     if row.waiting_until and row.waiting_until > now and label.state != "answered":
@@ -160,15 +177,8 @@ def _due(row: Task, label: Attention, prior: dict[str, Any], now: datetime) -> d
     # A heartbeat alone is not progress. A timed plan is a deadline, not a permanent exemption.
     if label.state == "answered":
         due = (label.since or row.updated_at) + _GRACE
-    elif prior.get("stage_at"):
-        due = max(prior["stage_at"], row.last_progress_at or prior["stage_at"]) + timedelta(minutes=15)
-        if prior.get("stage") == "qa_submitted" and row.priority != 0:
-            due = max(due, next_hour(prior["stage_at"]) + timedelta(minutes=15))
-        if prior.get("stage") == "qa_fallback":
-            end = prior["stage_at"] + RESERVE
-            due = max(due, end)
-            if prior.get("manual"):
-                due = max(due, (end if row.priority == 0 else next_hour(end)) + timedelta(minutes=15))
+    elif prior.get("stage_at") and not pm_review_wait.with_developer(prior):
+        due = pm_review_wait.due(prior, row.last_progress_at, urgent=row.priority == 0)
         if row.lease_holder and row.lease_until:
             due = min(due, row.lease_until)
         if row.next_checkpoint_at and row.next_checkpoint_at >= prior["stage_at"]:
@@ -338,7 +348,7 @@ async def _signal(room: str, key: str, now: datetime) -> bool:
             if recovered:
                 action = f"{recovered}. Карточка открыта. Проверь подбор или согласуй передачу."
             elif stage in _STEPS:
-                action = _STEPS[stage] + " Сохрани исходную карточку и действующую аренду."
+                action = (pm_review_wait.step(prior) or _STEPS[stage]) + " Сохрани исходную карточку и действующую аренду."
         recipient, message_status = pick.recipient, "blocked"
         addressed = None
         if reviewer:
@@ -351,14 +361,17 @@ async def _signal(room: str, key: str, now: datetime) -> bool:
             message_status = "request"
             action = ("Повторный подбор без подтверждения. Проверь связь исполнителя и лимиты. "
                       "Подключи разрешённый резерв или укажи причину простоя. Не меняй права доступа.")
+        instead = answered_instead(await answered_questions(db, row)) if stage == "answered" else None
+        if instead:
+            action = action.replace("ответ владельца", f"ответ {instead}")
         if stage == "answered" and not external:
             if addressed := await _answer_recipient(db, row, now):
                 target, recipient, _ = addressed
                 message_status = "request"
-                action = ("Владелец ответил. Проверь действующую аренду. Если она закончилась, "
+                action = (f"{instead or 'Владелец'} ответил. Проверь действующую аренду. Если она закончилась, "
                           "возьми карточку явно. Подтверди ответ в карточке и продолжи работу.")
             else:
-                action = ("Ответ владельца получен. Пока нет доступного исполнителя, который может "
+                action = (f"Ответ {instead or 'владельца'} получен. Пока нет доступного исполнителя, который может "
                           "подтвердить его. Подбери замену по правилам проекта.")
         silent = parked is not None
         if not (silent or reviewer or addressed or live):

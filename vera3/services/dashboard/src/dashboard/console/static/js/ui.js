@@ -49,6 +49,7 @@ export function statusOf(item) {
     return { ...STATUS.paused, word: "◷ Отложено вами" };
   }
   if (item.state === "needs_owner") return CHECK;
+  if (item.question_with) return { ...STATUS.waiting, word: "вопрос у " + item.question_with };
   if (item.state === "answered" && !item.holder) return { ...STATUS.answered, group:"new" };
   if (["waiting","unassigned","lease_expired"].includes(item.state) && item.waiting_until && !item.wait_elapsed) {
     return { ...STATUS.waiting, group:"waiting" };

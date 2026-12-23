@@ -105,7 +105,9 @@ async def initial_mark(db: AsyncSession, project: str | None, task_id: str,
                        refs: list[Any] | None) -> bool:
     """A new card takes the mark of its incoming items. Without one it follows the project it was sorted into.
 
-    An item nobody has decided about and no project: the card stays closed."""
+    An item nobody has decided about and no project: the card stays closed. So does a damaged reference."""
+    if any(not _EVENT_ID.fullmatch(ref) for ref in _ref_events(refs)):
+        return True
     if events := _event_ids(task_id, refs):
         marks = (await db.scalars(select(Item.personal).where(_items(events)))).all()
         if True in marks:

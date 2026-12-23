@@ -7,6 +7,8 @@ from typing import Any
 
 from sqlalchemy import insert, select
 from vera_shared.db.engine import get_session
+from vera_shared.db.models import UsageLogRow
+from vera_shared.llm.agent_registry import CATALOG
 
 from dashboard.console.financier.deps import Unavailable, has_table
 from dashboard.console.financier.tables import runs_table
@@ -40,6 +42,13 @@ async def recent(kind: str | None = None, limit: int = 10, *,
         query = query.where(runs_table.c.status.in_(("ok", "partial")))
     async with get_session() as s:
         return [dict(r) for r in (await s.execute(query)).mappings()]
+
+
+async def engine_model() -> str | None:
+    """Последняя модель, ответившая роли движка: журнал проходов её не видит, она есть в учёте вызовов."""
+    async with get_session() as s:
+        return await s.scalar(select(UsageLogRow.model).where(
+            UsageLogRow.workflow == CATALOG["finance"][1], UsageLogRow.model != "").order_by(UsageLogRow.id.desc()).limit(1))
 
 
 async def last_value(kind: str, key: str) -> int:
