@@ -167,6 +167,50 @@ async def test_green_ci_gives_one_look_and_a_verdict(engine, github):
     assert (await tasks.release(**KEY, agent="dot", fencing_token=1, status="done"))["status"] == "done"
 
 
+async def test_a_trial_takes_one_submission_and_ends_by_itself(engine, github, monkeypatch):
+    monkeypatch.setenv("OFFICE_QA_ENGINE", f"code@{SHA}")
+    await card(engine)
+    await submit()
+    [item] = await qa.pending("main", review_only=True)
+    proof = (item["revision"], 29, "b" * 40, "c" * 40)
+    with pytest.raises(tasks.TaskBusy, match="движок"):  # the MCP worker leaves it alone
+        await qa.start("main", "code", *proof)
+    await poll()
+    [running] = await qa.pending("main", review_only=True)
+    assert running["state"] == "qa_running" and qa.engine_takes("code", running["state"], running)
+    asked, _ = await drive([answer()])
+    assert len(asked) == 1 and await state() == "qa_passed"
+    assert studio_broker.request.__self__.bodies[0]["no_paid"] is True
+
+
+async def test_a_failed_trial_is_not_repeated_by_the_engine(engine, github, monkeypatch):
+    monkeypatch.setenv("OFFICE_QA_ENGINE", f"code@{SHA}")
+    await card(engine)
+    await submit()
+    await poll()
+    [event] = await store.rows()
+    async with st.atomic():
+        await store.save({**event, "state": "failed", "error": "Сбой"})
+    await poll()
+    assert await state() == "qa_fallback"
+    [fallback] = await events(engine, "qa_fallback")
+    assert fallback.data["recipient"] == "claude-duet" and not qa.engine_takes("code", fallback.kind, fallback.data)
+    await poll()
+    assert len(await store.rows()) == 1 and await state() == "qa_fallback"
+
+
+@pytest.mark.parametrize("value", ["0", "", "code", f"other@{SHA}", f"code@{SHA[:7]}", "code@" + "f" * 40, "on"])
+async def test_the_engine_leaves_other_submissions(engine, github, monkeypatch, value):
+    monkeypatch.setenv("OFFICE_QA_ENGINE", value)
+    await card(engine)
+    await submit()
+    await poll()
+    assert await state() == "qa_submitted" and await store.rows() == []
+    [item] = await qa.pending("main", review_only=True)
+    await qa.start("main", "code", item["revision"], 29, "b" * 40, "c" * 40)
+    assert await state() == "qa_running"
+
+
 async def test_github_is_asked_only_for_waiting_cards_and_once_per_repository(engine, github):
     await office_qa_role.intake()
     assert github.calls == []
