@@ -23,7 +23,11 @@ from dashboard.console.studio_team import repo
 from dashboard.console.studio_team import state as st
 from sqlalchemy import func, select
 from vera_shared.db.engine import close_engine, get_session, init_engine
-from vera_shared.db.models_room import RoomTaskAnswerRow, RoomTaskQuestionRow, RoomTaskRow
+from vera_shared.db.models_room import (
+    RoomTaskAnswerRow,
+    RoomTaskQuestionRow,
+    RoomTaskRow,
+)
 from vera_shared.office import pm_engine
 from vera_shared.room import questions, tasks
 from vera_shared.timeutil import utc_naive_now
