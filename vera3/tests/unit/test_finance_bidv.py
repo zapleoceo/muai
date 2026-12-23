@@ -6,7 +6,6 @@ from datetime import datetime
 import pytest
 from console_kit import client, console_app
 from dashboard.console.finance import bidv, history, sources
-from dashboard.console.studio_team import state as st
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 
@@ -18,7 +17,7 @@ REFUND = "BIDV - THÔNG BÁO HOÀN TRẢ GIAO DỊCH THẺ THÀNH CÔNG"
 WITHIN = "Winthin BIDV transfer receipt"
 BETWEEN = "Interbank transfer receipt"
 NOON = "03/01/2026 10:20:30"
-OWN = frozenset({bidv.fingerprint("1111xx2222"), bidv.fingerprint("MINE1"), bidv.fingerprint("MINE2")})
+OWN = frozenset(bidv.fingerprint("fixture", number) for number in ("1111xx2222", "MINE1", "MINE2"))
 
 
 def card(amount="250,000 VND", at=NOON, code="A1B2C3", number="1111xx2222"):
@@ -150,30 +149,55 @@ async def test_refusal_cannot_be_posted_and_a_retry_is_not_a_repeat(sqlite_db):
 @pytest.mark.parametrize(("body", "subject", "kind", "party"), [
     (card(), CARD, "expense", "self"),
     (card(number="1111xx3333"), CARD, "expense", "unknown"),
-    (transfer(source="MINE1", target="OUTSIDE"), BETWEEN, "expense", "self"),
     (transfer(source="MINE1", target="MINE2"), WITHIN, "transfer", "self"),
+    (transfer(source="MINE1", target="OUTSIDE"), BETWEEN, "unknown", "self"),
+    (transfer(source="MINE1", target="OUTSIDE", to="OWNER SAMPLE"), BETWEEN, "unknown", "self"),
+    (transfer(source="MINE1").replace("Beneficiary account", "Recipient"), BETWEEN, "unknown", "self"),
+    (transfer(source="MINE1", target="").replace("Beneficiary account: ", "Beneficiary account:"), BETWEEN, "unknown", "self"),
     (transfer(source="OUTSIDE", target="MINE1"), BETWEEN, "unknown", "unknown"),
-    (transfer(source="OUTSIDE", target="OUTSIDE", to="OWNER SAMPLE"), BETWEEN, "unknown", "unknown"),
+    (transfer(source="").replace("Debit account: ", "Debit account - "), BETWEEN, "unknown", "unknown"),
 ])
-def test_only_a_confirmed_number_makes_the_account_own(body, subject, kind, party):
+def test_only_confirmed_numbers_prove_ownership(body, subject, kind, party):
     row = parse(body, subject, own=OWN)
     assert (row["kind"], row["payer"], row["account_owner"]) == (kind, party, party)
+    assert (row["classification"] == "unverified") == (kind == "unknown")
+
+
+def test_same_mask_in_another_mailbox_is_another_card():
+    assert bidv.fingerprint("fixture", "1111xx2222") != bidv.fingerprint("other", "1111xx2222")
+    assert bidv.fingerprint("fixture", " ") == ""
 
 
 def test_refusal_on_an_own_card_stays_declined():
     assert parse(refusal(), DECLINED, own=OWN)["classification"] == "declined"
 
 
-def test_confirming_an_account_keeps_the_key_of_posted_letters():
-    body = transfer(source="MINE1", target="OUTSIDE")
+@pytest.mark.parametrize("target", ["OUTSIDE", "MINE2"])
+def test_confirming_an_account_keeps_the_key_of_posted_letters(target):
+    body = transfer(source="MINE1", target=target)
     assert parse(body, BETWEEN)["proof"] == parse(body, BETWEEN, own=OWN)["proof"] != ""
 
 
 @pytest.mark.asyncio
-async def test_confirmed_accounts_are_read_from_the_store(sqlite_db):
+async def test_owner_confirms_an_account_by_confirming_its_operation(sqlite_db):
+    at = datetime(2026, 1, 3, 5)
+    first, second, third = [await _letter(code, card(f"{n}0,000 VND", code=code), CARD, at)
+                            for n, code in ((1, "AAAA"), (2, "BBBB"), (3, "CCCC"))]
+
+    async def save(ident, amount, **people):
+        async with client(console_app()) as web:
+            return (await web.post(f"{BASE}/evt-{ident}-0", json={
+                "rev": 0, "kind": "expense", "amount": amount, "currency": "VND", "day": "2026-01-03",
+                "title": "Проба", **people})).status_code
+
+    async def owner(ident):
+        return (await sources.proposal(f"evt-{ident}-0"))["account_owner"]
+
+    assert await save(first, "10000", payer="self", account_owner="unknown") in (200, 422)
     assert await bidv.owned() == frozenset()
-    await st.put(*bidv.OWNED, {"self": sorted(OWN)})
-    ident = await _letter("own", card(), CARD, datetime(2026, 1, 3, 5))
-    item, = (await sources.BudgetAgent.review("2026-01"))["items"]
-    assert item["account_owner"] == (await sources.proposal(f"evt-{ident}-0"))["payer"] == "self"
-    assert (await history.history_preview("2026-01"))["items"][0]["account_owner"] == "self"
+    assert await save(second, "20000", payer="self", account_owner="self") == 200
+    assert await owner(third) == "self"
+    page = await sources.BudgetAgent.review("2026-01")
+    assert "account_key" not in str(page) and "1111xx2222" not in str(page)
+    assert await save(third, "30000", payer="other", account_owner="other") == 200
+    assert await owner(first) == "unknown"

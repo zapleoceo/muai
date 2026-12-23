@@ -9,6 +9,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Reques
 from dashboard.console import actions, session, studio_broker
 from dashboard.console.finance import (
     balances,
+    bidv,
     bybit_setup,
     bybit_sync,
     calendar_api,
@@ -202,6 +203,8 @@ async def save(key: Key, record: ledger.Record) -> dict:
             await st.put("finance_undo", key, old)
         elif proposal:
             await st.put("finance_undo", key, {"reopened": True, "archived": True})
+        if original.get("account_key") and not record.archived:
+            await bidv.remember(original["account_key"], record.account_owner, record.payer)
         body["can_undo"] = bool(old or proposal)
         return await st.edit(ledger.STORE, key, record.rev, body)
 

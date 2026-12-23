@@ -265,7 +265,7 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset()) -> li
             kind = _direction(before, local, subject)
             bank = letter if letter and index == letter.index else None
             if bank:
-                kind = bidv.direction(bank, own)
+                kind = "transfer" if bidv.between_own(bank, row["account"], own) else bank.kind
             elif pair:
                 kind = "transfer" if any(rx.search(subject) for k, rx in PATTERNS if k == "transfer") else "unknown"
             if not kind and index and re.fullmatch(r"\s*(?:и|and|,)\s*", before, re.I):
@@ -295,12 +295,15 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset()) -> li
                 status = "declined"
             owner = "other" if FOREIGN.search(context) else _party(meta.get("account_owner"))
             payer = "other" if OTHER_PAYER.search(context) else _party(meta.get("payer"))
-            if bank and bidv.fingerprint(bank.account) in own:
+            account_key = bidv.fingerprint(row["account"], bank.account) if bank else ""
+            if account_key in own:
                 owner = payer = "self"
             key = f"evt-{row['id']}-{pos}"
             reason = [REASONS[status]]
             if (bank or pair) and kind == "unknown" and status == "unverified":
-                reason = ["В одном переводе указаны дебет и кредит. Сверьте, какой счёт ваш"]
+                reason = ["Деньги ушли с вашего счёта. Укажите, расход это или перевод на другой свой счёт"
+                          if account_key in own else
+                          "В одном переводе указаны дебет и кредит. Сверьте, какой счёт ваш"]
             elif kind == "unknown":
                 reason.append("Выберите направление по выписке")
             if owner == "other" or payer == "other":
@@ -328,6 +331,7 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset()) -> li
                           "preview": ("Вложение" if attachment else "Событие") + " · " + moment.strftime("%d.%m.%Y %H:%M"),
                           "proof": proof, "evidence": [key],
                           "received_at": when.isoformat(), "fee": str(fee[1]) if fee else "",
+                          "account_key": account_key,
                           "excerpt": _shown(nearby)[:180]})
     return found
 
@@ -460,6 +464,7 @@ class BudgetAgent:
                 if (old and not old.get("reopened")) or item["proof"] in posted:
                     continue
                 item.pop("excerpt")
+                item.pop("account_key")
                 ident = item["proof"] or item["id"]
                 if ident in groups:
                     merge_evidence(groups[ident], item)

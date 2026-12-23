@@ -111,8 +111,10 @@ def _card(body: str, title: re.Match, matches: list[re.Match]) -> Letter | None:
                   when=when, party=_text(SHOP, body), account=card)
 
 
-def fingerprint(number: str) -> str:
-    return hashlib.sha256(("bidv:" + number.strip().casefold()).encode()).hexdigest() if number.strip() else ""
+def fingerprint(mailbox: str, number: str) -> str:
+    """Банк показывает карту маской, поэтому номер различаем только внутри одного почтового ящика."""
+    number = number.strip().casefold()
+    return hashlib.sha256(f"bidv:{mailbox}:{number}".encode()).hexdigest() if number else ""
 
 
 async def owned() -> frozenset[str]:
@@ -120,11 +122,19 @@ async def owned() -> frozenset[str]:
     return frozenset((await st.find(*OWNED) or {}).get("self", []))
 
 
-def direction(letter: Letter, own: frozenset[str]) -> str:
-    """Перевод со своего счёта уходит наружу или на свой же счёт: решают номера, а не имена."""
-    if letter.kind != "unknown" or fingerprint(letter.account) not in own:
-        return letter.kind
-    return "transfer" if fingerprint(letter.target) in own else "expense"
+async def remember(key: str, account_owner: str, payer: str) -> None:
+    """Запоминает ответ владельца о счёте, когда он сам подтверждает операцию в пульте."""
+    if not key or account_owner == "unknown":
+        return
+    own = set(await owned())
+    changed = own | {key} if account_owner == payer == "self" else own - {key} if account_owner == "other" else own
+    if changed != own:
+        await st.put(*OWNED, {"self": sorted(changed)})
+
+
+def between_own(letter: Letter, mailbox: str, own: frozenset[str]) -> bool:
+    """Свой перевод доказывают только оба номера. Незнакомый получатель может оказаться другим своим счётом."""
+    return letter.kind == "unknown" and {fingerprint(mailbox, n) for n in (letter.account, letter.target)} <= own
 
 
 def official(sender: str) -> bool:
