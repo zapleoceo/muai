@@ -20,6 +20,9 @@ log = logging.getLogger(__name__)
 NEW = timedelta(hours=1)
 # History, retries by hand and answered questions are never marked.
 _NOT_NEW = ("tail", "manual_retry", "clarification", "revisit")
+# The decision is usually saved before triage ends; the letter is looked at again after these pauses.
+TRIAGE_WAITS = (0, 20, 60, 180, 600)
+_WAITING = ("pending", "processing", "media_pending")
 _running: set[asyncio.Task] = set()
 
 
@@ -27,13 +30,22 @@ def _client() -> httpx.AsyncClient:
     return httpx.AsyncClient(timeout=15, trust_env=False)
 
 
+async def _triaged(ident: int) -> Row | None:
+    for pause in TRIAGE_WAITS:
+        await asyncio.sleep(pause)
+        rows = await repo.events(ident=ident, detail=True)
+        if not rows or rows[0]["status"] not in _WAITING:
+            return rows[0] if rows else None
+    return None
+
+
 async def _mark(ident: int) -> None:
     try:
-        rows = await repo.events(ident=ident, detail=True)
-        if not rows or not may_mark_read(rows[0], await st.find(repo.RECEIPT, str(ident))):
+        row = await _triaged(ident)
+        if not row or not may_mark_read(row, await st.find(repo.RECEIPT, str(ident))):
             return
-        account = rows[0]["account"] or ""
-        letter = message_id(account, rows[0]["source_event_id"] or "")
+        account = row["account"] or ""
+        letter = message_id(account, row["source_event_id"] or "")
         if not account or not letter:
             return
         async with _client() as client:

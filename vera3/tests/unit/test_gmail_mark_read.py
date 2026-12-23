@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import json
 from datetime import timedelta
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+import yaml
 from dashboard.console.inbox import mark_read as caller
 from dashboard.console.inbox import rapid, repo
 from dashboard.console.inbox.mark_read_gate import may_mark_read
@@ -214,13 +216,13 @@ async def test_missing_receipt():
     assert not may_mark_read(letter()[0], None)
 
 
-async def seed_letter(sqlite_db, at=None):
+async def seed_letter(sqlite_db, at=None, status="done"):
     row, _ = letter()
     await configure()
     await add(sqlite_db, EventRow(
         id=1, source="gmail", account=MAILBOX, source_event_id=event_key(MAILBOX, "abc123"),
         content_text=row["content"], project="news", occurred_at=at or utc_naive_now(),
-        metadata_=row["meta"], triage_status="done", importance=10,
+        metadata_=row["meta"], triage_status=status, importance=10,
         triage_metadata={**row["triage"], "signals": []}))
 
 
@@ -269,3 +271,32 @@ async def test_failed_call_keeps_the_decision(sqlite_db, monkeypatch, secrets):
     await seed_letter(sqlite_db)
     await decide_and_wait(monkeypatch)
     assert (await st.find(repo.RECEIPT, "1"))["decision"] == "noise"
+
+
+@pytest.mark.parametrize("final,writes", [("done", 1), ("processing", 0), ("error", 0)])
+async def test_letter_decided_before_triage_waits_for_it(sqlite_db, monkeypatch, secrets, final, writes):
+    google = Gmail()
+    transport = await ingestor(monkeypatch, google, "on")
+    monkeypatch.setattr(caller, "_client", lambda: httpx.AsyncClient(transport=transport))
+    monkeypatch.setattr(caller, "TRIAGE_WAITS", (0, 0, 0))
+    await seed_letter(sqlite_db, status="pending")
+    reads = []
+    events = repo.events
+
+    async def triage_ends_between_reads(**kwargs):
+        rows = await events(**kwargs)
+        if kwargs.get("detail"):
+            reads.append(rows[0]["status"])
+            async with get_session() as db:
+                (await db.get(EventRow, 1)).triage_status = final
+        return rows
+
+    monkeypatch.setattr(repo, "events", triage_ends_between_reads)
+    await decide_and_wait(monkeypatch)
+    assert reads[:2] == ["pending", final] and len(google.writes) == writes
+
+
+async def test_every_service_of_the_path_gets_the_switch():
+    compose = yaml.safe_load((Path(__file__).parents[2] / "infra/docker-compose.yml").read_text())
+    for service in ("ingestor-gmail", "dashboard", "dispatcher"):
+        assert compose["services"][service]["environment"]["GMAIL_MARK_READ"] == "${GMAIL_MARK_READ:-off}"
