@@ -36,9 +36,15 @@ def test_first_responder(private, asker, to):
 
 
 @pytest.mark.parametrize("facts", [{"work": True, "owner_wait": False}, {"work": False, "owner_wait": True}])
-def test_work_contour_goes_to_the_owner_and_a_bare_wait_to_duet_and_dot(facts):
+def test_work_contour_stays_in_jira_and_a_bare_wait_goes_to_duet_and_dot(facts):
     assert first(CARD, "Какое поле показать первым?", "claude", private=False, **facts) == (
-        "owner" if facts["work"] else "private")
+        "jira" if facts["work"] else "private")
+
+
+def test_a_voice_confirmation_and_an_approval_of_the_work_contour():
+    facts = {"work": True, "private": False, "owner_wait": True}
+    assert first(CARD, "Это ты сказал?", "vera", **facts) == "owner"
+    assert first(CARD, "Оплатить счёт хостинга сейчас?", "claude", **facts) == "jira"
 
 
 APPROVALS = [

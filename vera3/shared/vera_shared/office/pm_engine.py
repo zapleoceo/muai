@@ -23,8 +23,9 @@ _CUSTOMER = "svc-"
 MARK = "office_pm_question"  # who has the question now, one document per qid
 DELIVERY = "office_tg_question"  # the bot has claimed the question for the owner
 WITH_PM, WITH_PRIVATE, WITH_OWNER = "pm", "private", "owner"
+WITH_JIRA = "jira"  # nobody in Office, see `question_route.jira_only`. Never stored in a mark
 #: How the holders are named on the board.
-HELPERS = {WITH_PM: "PM", WITH_PRIVATE: "Duet и Dot"}
+HELPERS = {WITH_PM: "PM", WITH_PRIVATE: "Duet и Dot", WITH_JIRA: "Jira"}
 #: Who acts for the owner in Room: the principal and the name in a message.
 PRIVATE_RECIPIENTS = {"claude-duet": "Дуэт", "dot": "DOT"}
 #: The status of a reply that confirms the need for the owner.

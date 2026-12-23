@@ -117,13 +117,35 @@ async def test_pm_sends_a_fact_once_and_leaves_the_question_open(sqlite_db, engi
 
 
 @pytest.mark.parametrize("fields", [
-    {"project": "itstep"},
-    {"refs": [{"kind": "jira", "ref": "X-1"}]}, {"text": "Оплатить печать обложки?"},
+    {"text": "Оплатить печать обложки?"},
     {"text": "Надо оплатить печать обложки.", "waiting_decision_owner": "owner"}])
 async def test_owner_matters_are_not_queued(sqlite_db, engine, fields):
     qid = await _ask(**fields)
     await pm_questions.intake()
     assert not engine and await _state(qid) == "owner"
+
+
+@pytest.mark.parametrize("fields", [{"project": "itstep"}, {"refs": [{"kind": "jira", "ref": "X-1"}]}])
+async def test_a_work_question_is_given_to_nobody(sqlite_db, engine, fields):
+    qid = await _ask(**fields)
+    await pm_questions.intake()
+    assert not engine and await st.find(pm_engine.MARK, str(qid)) is None and await _hints() == []
+
+
+@pytest.mark.parametrize("failures", [0, 1])
+async def test_a_card_that_became_work_while_pm_had_it(sqlite_db, engine, monkeypatch, failures):
+    _rules(monkeypatch)
+    qid = await _ask()
+    await pm_questions.intake()
+    event, = engine.values()
+    async with get_session() as db:
+        question = await db.get(RoomTaskQuestionRow, qid)
+        (await db.get(RoomTaskRow, (question.room, question.task_id))).refs = [{"kind": "jira", "ref": "X-1"}]
+    result = await pm_server_role.prepare({**event, "failures": failures, "error": "limit"})
+    await _finish(result, roles.Fail)
+    assert "DOT" not in result.reason
+    async with get_session() as db:
+        assert not [m for m in await db.scalars(select(RoomMessageRow)) if m.from_agent == "pm"]
 
 
 @pytest.mark.parametrize("card", [

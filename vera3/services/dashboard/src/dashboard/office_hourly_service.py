@@ -12,6 +12,7 @@ from vera_shared.db.models_room import (
     RoomTaskQuestionRow,
     RoomTaskRow,
 )
+from vera_shared.office.question_route import jira_only
 from vera_shared.room.attention import ANSWERED, Attention, attention
 from vera_shared.timeutil import utc_naive_now
 
@@ -194,7 +195,10 @@ async def load_report(now: datetime | None = None,
                       include_closed: bool = False) -> HourlyReport:
     now = now or utc_naive_now()
     inputs = await load_hourly_inputs(now, WINDOW)
-    rows, questions, controls = inputs.rows, inputs.questions, inputs.controls
+    rows, controls = inputs.rows, inputs.controls
+    cards = {(row.room, row.task_id): row for row in rows}
+    questions = [q for q in inputs.questions if not (
+        (card := cards.get((q.room, q.task_id))) and jira_only(card, q.asked_by))]
     scope_record = _latest_scope_record(inputs.scope_rows)
     pending_decisions, excluded_backlog, current_handoffs = (
         scope_record[1] if scope_record else ({}, {}, {}))

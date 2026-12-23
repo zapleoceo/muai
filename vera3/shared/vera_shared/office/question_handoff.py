@@ -16,7 +16,7 @@ from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import pm_engine
 from vera_shared.office.intake_common import office_room
-from vera_shared.office.question_route import first_responder
+from vera_shared.office.question_route import first_responder, in_jira, jira_only
 from vera_shared.room.messages import add_message
 from vera_shared.room.questions import question_message_id
 from vera_shared.timeutil import utc_naive_now
@@ -40,12 +40,16 @@ async def _request(db: AsyncSession, question: Question, *, repeat: bool = False
 
 
 async def pass_on(db: AsyncSession, question: Question, to: str, *, owner_only: bool = False) -> None:
-    """Join the transaction that holds the lock of the question. Does nothing if somebody after PM has it already.
+    """Join the transaction that holds the lock of the question. Does nothing if somebody after PM has it already
+    or if the card belongs to the work contour.
 
     to: what `first_responder` said. All that is not for the owner at once is for Duet and DOT.
 
     owner_only: the model left it to the owner. An agent cannot answer it in his place, but the need is not proven.
     """
+    task = await db.get(Task, (question.room, question.task_id))
+    if task is None or jira_only(task, question.asked_by):
+        return
     mark = await db.get(Item, (pm_engine.MARK, str(question.qid)), populate_existing=True)
     if mark and mark.body["state"] != pm_engine.WITH_PM:
         return
@@ -80,6 +84,7 @@ async def route_next(now: datetime) -> bool:
                                    mark.body["until"].as_string() <= now.isoformat(timespec="seconds"))))
              .order_by(Question.qid).limit(1).with_for_update(of=(Task, Question), skip_locked=True))
     async with get_session() as db:
+        query = query.where(Question.qid.not_in(await in_jira(db)))
         if not (found := (await db.execute(query)).first()):
             return False
         question, task, held = found

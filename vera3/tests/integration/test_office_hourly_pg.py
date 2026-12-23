@@ -467,3 +467,17 @@ async def test_verified_voice_read_models_wait_for_linked_executor_receipt(pg_db
     assert cards_by_id(report)[attested_id].status == "Готово"
     assert cards_by_id(report)[attested_id].voice_delivery is None
     assert cards_by_id(report)[forged_id].status == "Ревью"
+
+
+async def test_the_text_of_a_work_question_is_not_in_the_report(pg_db):
+    from dashboard.office_hourly_service import load_report
+    from vera_shared.db.engine import get_session
+    from vera_shared.db.models_room import RoomTaskRow
+    from vera_shared.room import questions
+
+    for task_id in ("Q1", "Q2"):
+        await questions.ask(room="main", task_id=task_id, agent="claude", fencing_token=await held(task_id), question="?")
+    async with get_session() as db:
+        (await db.get(RoomTaskRow, ("main", "Q2"))).paths = ["https://gitlab.itstep.org/a/b"]
+    cards = cards_by_id(await load_report())
+    assert cards["Q1"].question and not cards["Q2"].question

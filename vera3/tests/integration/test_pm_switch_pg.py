@@ -172,4 +172,8 @@ async def test_with_off_two_bots_route_a_new_question_once(pg, monkeypatch, text
     await bot.send_next(send, 7, 8)
     async with get_session() as db:
         sent = [m.to_agent for m in await db.scalars(select(RoomMessageRow)) if m.from_agent == "pm"]
+        (await db.get(RoomTaskRow, ("main", "t"))).refs = [{"kind": "jira", "ref": "X-1"}]
+    await questions.ask(room="main", task_id="t", agent="claude", fencing_token=claim["fencing_token"],
+                        question="Оплатить второй счёт?")
+    assert not await bot.send_next(send, 7, 8)  # the card is now in the work contour
     assert send.await_count == to_owner and sorted(sent) == ([] if to_owner else ["claude-duet", "dot"])

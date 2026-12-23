@@ -23,8 +23,10 @@ from vera_shared.db.models_room import (
 )
 from vera_shared.inbox.clarification import learn_from_card
 from vera_shared.office.pm_engine import PM, stand_in
+from vera_shared.office.question_route import jira_only
 from vera_shared.pult_bridge import VIA_MCP
 from vera_shared.room.answer_requeue import requeue_after_answer
+from vera_shared.room.attention import JIRA_QUESTION
 from vera_shared.room.lease_instances import resolve_instance
 from vera_shared.room.messages import add_message
 from vera_shared.room.owner_block import owner_block, unresolved_questions
@@ -117,13 +119,14 @@ async def ask(*, room: str, task_id: str, agent: str, fencing_token: int, questi
         s.add(q)
         await s.flush()
         row.status, row.owner, row.updated_at = "blocked", OWNER, utc_naive_now()
+        shown = JIRA_QUESTION if jira_only(row, agent) else question  # the text of a work question stays in its record
         await record_event(s, room=room, task_id=task_id, kind="question", agent=agent,
                            session=row.holder_session, account=row.holder_account,
-                           fencing_token=fencing_token, text=question,
+                           fencing_token=fencing_token, text=shown,
                            data={"qid": q.qid, "refs": clean_refs})
         await add_message(s, room=room, message_id=question_message_id(q.qid),
                           from_agent=agent, task_id=task_id, status="question",
-                          body=f"[вопрос #{q.qid} по {task_id}] {question}")
+                          body=f"[вопрос #{q.qid} по {task_id}] {shown}")
         await s.refresh(q)
         return question_dict(q, [])
 
@@ -168,14 +171,16 @@ async def _answer_in(s: AsyncSession, room: str, task_id: str, qid: int, text: s
     s.add(row)
     q.status = "answered"
     await s.flush()
+    work = task is not None and jira_only(task, q.asked_by)
+    shown = f"{JIRA_QUESTION}, ответ в карточке" if work else text
     await record_event(s, room=room, task_id=task_id, kind="answered", agent=by,
-                       source_kind=SERVICE if by == PM else AGENT if instead else None, text=text, data={"qid": qid, **({"answer_id": row.id} if VIA_MCP.get() else {})})
+                       source_kind=SERVICE if by == PM else AGENT if instead else None, text=shown, data={"qid": qid, **({"answer_id": row.id} if VIA_MCP.get() else {})})
     await add_message(s, room=room, message_id=f"task-a-{row.id}", from_agent=by,
                       to_agent=q.asked_by, task_id=task_id, status="info",
                       in_reply_to=question_message_id(qid),
-                      body=(f"[ответ {instead} на вопрос #{qid} по {task_id}, не согласие владельца] {text}" if instead
-                            else f"[ответ на вопрос #{qid} по {task_id}] {text}"))
-    if by == OWNER:
+                      body=(f"[ответ {instead} на вопрос #{qid} по {task_id}, не согласие владельца] {shown}" if instead
+                            else f"[ответ на вопрос #{qid} по {task_id}] {shown}"))
+    if by == OWNER and not work:
         await learn_from_card(s, room, task_id, text)
     if task is not None and (by == OWNER or instead):
         await requeue_after_answer(s, task, qid)

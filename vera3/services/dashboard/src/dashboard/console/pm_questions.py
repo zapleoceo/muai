@@ -17,7 +17,7 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import pm_engine
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.question_handoff import pass_on
-from vera_shared.office.question_route import first_responder
+from vera_shared.office.question_route import first_responder, in_jira
 from vera_shared.room import questions
 from vera_shared.room.messages import add_message
 from vera_shared.room.task_store import _locked
@@ -83,7 +83,8 @@ async def intake() -> None:
             select(Question.qid).join(Task, (Task.room == Question.room) & (Task.task_id == Question.task_id))
             .outerjoin(mark, pm_engine.mark_of(mark)).outerjoin(delivery, pm_engine.sent_to_owner(delivery))
             .where(Question.room == office_room(), Question.status == "open", Task.status.not_in(_FINAL),
-                   mark.id.is_(None), delivery.id.is_(None)).order_by(Question.qid)))
+                   mark.id.is_(None), delivery.id.is_(None),
+                   Question.qid.not_in(await in_jira(db))).order_by(Question.qid)))
     for qid in fresh:
         await _new(qid)
 
@@ -112,11 +113,11 @@ async def prepare(event: Row) -> roles.Request | roles.Done | roles.Fail:
     qid = event["data"]["payload"]["qid"]
     if not (found := await _pending(qid)):
         return roles.Done("Вопрос уже не ждёт PM")
-    if event.get("failures"):
-        return _to(qid, pm_engine.WITH_PRIVATE, f"{_DOWN}: {event['error']}")
     task, question = found
     if (to := first_responder(task, question)) != pm_engine.WITH_PM:
         return _to(qid, to, "Вопрос не для PM")
+    if event.get("failures"):
+        return _to(qid, pm_engine.WITH_PRIVATE, f"{_DOWN}: {event['error']}")
     policy = await office_pm._policy(task.project)
     if not policy.allowed:
         return _to(qid, pm_engine.WITH_PRIVATE, "Нет правил проекта, вопрос передан Дуэту и DOT")

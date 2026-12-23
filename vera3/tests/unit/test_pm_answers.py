@@ -291,13 +291,82 @@ async def test_without_pm_a_technical_question_goes_to_the_curators(sqlite_db, m
     {"text": "Оплатить счёт за хостинг?"}, {"text": "Разрешаете выдать подрядчику доступ к серверу?"},
     {"text": "Можно ли отправить письмо клиенту?"}, {"text": "Удалить старую базу?"},
     {"text": "Надо оплатить домен.", "waiting_decision_owner": "owner"},
-    {"text": "Оплатить подарок?", "personal": True},
-    {"project": "itstep"}, {"refs": [{"kind": "jira", "ref": "X-1"}]}])
+    {"text": "Оплатить подарок?", "personal": True}])
 async def test_without_pm_the_matters_of_the_owner_reach_him_once(sqlite_db, monkeypatch, engine, minutes, card):
     monkeypatch.setenv("PM_ENGINE", engine)
     await _old(await _ask(**card), minutes)
     assert await _sent() and not await _sent() and await _asked() == []
     assert (await _attention()).state == "needs_owner"
+
+
+WORK = pytest.mark.parametrize("card", [
+    {"project": "itstep"}, {"project": "SintOS"}, {"refs": [{"kind": "jira", "ref": "X-1"}]},
+    {"paths": ["https://gitlab.itstep.org/a/b"]}, {"waiting_decision_owner": "owner", "project": "itstep",
+     "waiting_until": utc_naive_now() + timedelta(days=9), "waiting_reason": "решение"}])
+SECRET = "Оплатить секретный счёт?"
+
+
+async def _in_jira(qid):
+    assert not await _sent() and await _asked() == []
+    async with get_session() as db:
+        assert await db.get(Item, (pm_engine.DELIVERY, str(qid))) is None
+    seen, (item,) = await _attention(), (await board_view(utc_naive_now())).items
+    assert seen.state == "waiting" and seen.label_ru == item.state_label == "рабочий вопрос, решается в Jira"
+    assert item.state == "blocked" and not item.asks_owner and item.owner_signal is None
+    assert attention_dict(seen)["state"] == "blocked" and "секретный" not in str(attention_dict(seen))
+
+
+@MODES
+@WORK
+async def test_a_work_question_stays_in_jira(sqlite_db, monkeypatch, engine, minutes, card):
+    monkeypatch.setenv("PM_ENGINE", engine)
+    qid = await _ask(SECRET, **card)
+    await _old(qid, minutes)
+    await _in_jira(qid)
+    await _old(qid, 60 * 48)
+    await _in_jira(qid)
+
+
+@pytest.mark.parametrize("state", ["owner", "private", "pm"])
+async def test_a_card_that_became_work_later_is_not_sent(sqlite_db, monkeypatch, state):
+    monkeypatch.setenv("PM_ENGINE", "on")
+    qid = await _ask(SECRET, refs=[{"kind": "jira", "ref": "X-1"}])
+    await _mark(qid, state, until="2020-01-01T00:00:00")
+    await _old(qid, 60)
+    await _reply(qid)  # not even a confirmation of a curator
+    await _in_jira(qid)
+
+
+@pytest.mark.parametrize("project,reminded", [("muai", True), ("itstep", False)])
+async def test_no_reminder_about_a_work_question(sqlite_db, monkeypatch, project, reminded):
+    monkeypatch.setattr(bot, "awake", lambda now: True)
+    monkeypatch.setattr(bot, "in_self_pickup", lambda column: column.is_not(None))
+    qid = await _ask("Оплатить счёт?", project=project)
+    async with get_session() as db:
+        db.add(Item(kind=pm_engine.DELIVERY, id=str(qid), body={"state": "sent", "room": R, "task_id": T}))
+    await _old(qid, 60 * 48)
+    assert bool(await _sent()) == reminded
+
+
+@pytest.mark.parametrize("tid,copied", [("itstep-77", False), ("order", True)])
+async def test_the_text_of_a_work_question_is_not_copied(sqlite_db, tid, copied):
+    async with get_session() as db:  # an old card: new ones of this kind are refused
+        db.add(RoomTaskRow(room=R, task_id=tid, title="Отчёт", created_by="claude", status="open", fencing_token=0))
+    claim = await tasks.claim(room=R, task_id=tid, agent="claude", lease_seconds=600)
+    asked = await questions.ask(room=R, task_id=tid, agent="claude", fencing_token=claim["fencing_token"], question=SECRET)
+    saved, _ = await questions.answer(room=R, task_id=tid, qid=asked["qid"], text="секретный ответ")
+    assert saved["question"] == SECRET and saved["answers"][0]["text"] == "секретный ответ"
+    texts = [m.body for m in await _all(RoomMessageRow)] + [e.text or "" for e in await _all(RoomTaskEventRow)]
+    assert sum("секретный" in text for text in texts) == (4 if copied else 0)
+
+
+async def test_a_voice_confirmation_on_a_work_card_is_sent_as_before(sqlite_db):
+    await tasks.open_task(room=R, task_id=T, agent="vera", title="Просьба", paths=None, project="muai", next_action="x",
+                          responsible="Claude", priority=0)
+    await hold.ask_owner_once(R, T)
+    async with get_session() as db:
+        (await db.get(RoomTaskRow, (R, T))).refs = [{"kind": "jira", "ref": "X-1"}]
+    assert await _sent() and (await _attention()).state == "needs_owner"
 
 
 async def test_a_delivered_question_stays_with_the_owner_after_the_switch(sqlite_db, monkeypatch):

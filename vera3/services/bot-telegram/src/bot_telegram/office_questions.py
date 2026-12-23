@@ -19,6 +19,7 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import pm_engine
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.question_handoff import route_next
+from vera_shared.office.question_route import in_jira
 from vera_shared.office.self_pickup import in_self_pickup
 from vera_shared.redact_view import redact_view
 from vera_shared.room.office_source import task_original_link
@@ -86,9 +87,10 @@ async def _claim() -> Delivery | None:
              .order_by(Question.qid).limit(1).with_for_update(of=Question, skip_locked=True))
     query = query.outerjoin(mark, pm_engine.mark_of(mark)).where(pm_engine.owner_turn(mark))
     async with get_session() as db:
-        found = (await db.execute(query)).first()
+        jira = await in_jira(db)
+        found = (await db.execute(query.where(Question.qid.not_in(jira)))).first()
         if not found:
-            return await _claim_reminder(db) or await claim_incoming(db, now)
+            return await _claim_reminder(db, jira) or await claim_incoming(db, now)
         question, title, refs, claim, reply_id = found
         if claim is None:
             claim = Item(kind=KIND, id=str(question.qid), body={})
@@ -101,7 +103,7 @@ async def _claim() -> Delivery | None:
                               reason=await _reason(db, reply_id))
 
 
-async def _claim_reminder(db: AsyncSession) -> Delivery | None:
+async def _claim_reminder(db: AsyncSession, jira: list[int]) -> Delivery | None:
     """Self-pickup projects: one more message about a question that is open for a day."""
     now = utc_naive_now()
     if not awake(now):
@@ -111,7 +113,7 @@ async def _claim_reminder(db: AsyncSession) -> Delivery | None:
         .join(Task, and_(Task.room == Question.room, Task.task_id == Question.task_id))
         .join(Item, and_(Item.kind == KIND, Item.id == cast(Question.qid, String)))
         .where(Question.room == office_room(), Question.status == "open", Task.status.not_in(CLOSED),
-               in_self_pickup(Task.project), Question.asked_at <= now - REMIND_AFTER,
+               Question.qid.not_in(jira), in_self_pickup(Task.project), Question.asked_at <= now - REMIND_AFTER,
                Item.body["state"].as_string().in_(("sent", "unknown")), Item.body[REMINDED].as_string().is_(None))
         .order_by(Question.qid).limit(1).with_for_update(of=Question, skip_locked=True))).first()
     if not found:

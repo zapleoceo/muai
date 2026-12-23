@@ -65,7 +65,7 @@ def bucket(item: TaskItem, open_cards: dict[str, set[str]], now: datetime) -> st
         return "owner"
     if getattr(att, "owner_paused", False) and att.state != NEEDS_OWNER:
         return "paused"
-    if getattr(att, "question_silent", False):
+    if getattr(att, "question_blocked", False):
         return "blocked"
     if att.state in _BY_STATE:
         return _BY_STATE[att.state]
