@@ -14,10 +14,8 @@ from fastapi import FastAPI, Response
 from vera_shared.db.engine import close_engine, init_engine
 from vera_shared.room.single_executor import single_executor_mode
 
-from dashboard.approvals_routes import router as approvals_router
 from dashboard.assets_routes import router as assets_router
 from dashboard.auth_routes import router as auth_router
-from dashboard.connection_routes import router as connection_router
 from dashboard.console import (
     office_pm,
     office_qa_role,
@@ -34,33 +32,23 @@ from dashboard.console.financier import service as financier
 from dashboard.console.inbox import finance_worker as finance_inbox
 from dashboard.console.inbox import mark_read_permit
 from dashboard.console.inbox import worker as inbox_worker
-from dashboard.console.legacy_pages import RetiredPages, console_only
+from dashboard.console.legacy_pages import RetiredPages
 from dashboard.console.mount import mount_console
 from dashboard.console.pult_bridge import router as pult_bridge_router
 from dashboard.console.studio_team import finance_read_stats
 from dashboard.console.studio_team.scheduler import start_scheduler, stop_scheduler
 from dashboard.entities_routes import router as entities_router
-from dashboard.events_routes import router as events_router
 from dashboard.gmail_oauth import router as gmail_oauth_router
-from dashboard.graph_routes import router as graph_router
-from dashboard.home_routes import router as home_router
-from dashboard.hub_routes import router as hub_router
 from dashboard.instagram_login import router as instagram_login_router
-from dashboard.merge_routes import router as merge_router
 from dashboard.office_agents_routes import router as office_agents_router
 from dashboard.office_files_routes import router as office_files_router
 from dashboard.office_guards_routes import router as office_guards_router
 from dashboard.office_hourly_routes import router as office_hourly_router
-from dashboard.progress_routes import router as progress_router
 from dashboard.render import FAVICON_SVG
 from dashboard.room_oauth_routes import router as room_oauth_router
-from dashboard.search_routes import router as search_router
-from dashboard.settings_routes import router as settings_router
 from dashboard.slack_connect import router as slack_connect_router
 from dashboard.source_actions import router as source_actions_router
-from dashboard.sources_routes import router as sources_router
 from dashboard.tasks_owner_routes import router as tasks_owner_router
-from dashboard.tasks_routes import router as tasks_router
 from dashboard.telegram_login import router as telegram_login_router
 from dashboard.voice_command_routes import router as voice_command_router
 from dashboard.watchdog_loop import start_watchdog, stop_watchdog
@@ -118,18 +106,13 @@ roles.register(financier_role.ROLE)
 roles.register(pm_server_role.ROLE)
 
 app = FastAPI(title="Vera 3.0 Dashboard", lifespan=lifespan)
-if console_only():
-    app.add_middleware(RetiredPages)
+app.add_middleware(RetiredPages)
 
 for router in (
-    auth_router, home_router, progress_router, events_router,
-    sources_router, search_router, settings_router, entities_router,
-    graph_router, gmail_oauth_router, instagram_login_router,
+    auth_router, assets_router, entities_router, gmail_oauth_router, instagram_login_router,
     telegram_login_router, slack_connect_router, source_actions_router,
-    assets_router, connection_router, merge_router,
-    room_oauth_router, tasks_router, tasks_owner_router, office_hourly_router,
-    approvals_router, hub_router, office_files_router, office_guards_router,
-    office_agents_router, voice_command_router,
+    room_oauth_router, tasks_owner_router, office_hourly_router, office_files_router,
+    office_guards_router, office_agents_router, voice_command_router,
 ):
     app.include_router(router)
 

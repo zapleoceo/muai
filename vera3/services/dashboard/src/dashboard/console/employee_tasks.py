@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from datetime import UTC, datetime
 
 import httpx
@@ -16,7 +17,6 @@ from vera_shared.redact_view import redact_view
 from vera_shared.voice_help.quick_route import QUICK_DECLINE
 
 from dashboard.console.studio_team import state
-from dashboard.search_routes import INTERNAL_SECRET, SEARCH_URL
 
 _TOOLS = {
     "draft": "Составить черновик, сократить или отредактировать переданный текст без отправки.",
@@ -26,6 +26,8 @@ _TOOLS = {
     "agent-loop": "Сопоставить несколько источников памяти в несколько шагов.",
 }
 _KIND = "employee_choices"
+_SEARCH_URL = os.environ.get("SEARCH_URL", "http://brain-search:8000")
+_INTERNAL_SECRET = os.environ.get("INTERNAL_SECRET", "")
 
 
 class Assignment(BaseModel):
@@ -78,7 +80,7 @@ async def _execute(tool: str, task: str) -> str:
     if tool in {"draft", "translate"}:
         return await _generate(tool, task)
     async with httpx.AsyncClient(timeout=80) as client:
-        result = await client.post(f"{SEARCH_URL}/search", headers={"X-Internal-Secret": INTERNAL_SECRET},
+        result = await client.post(f"{_SEARCH_URL}/search", headers={"X-Internal-Secret": _INTERNAL_SECRET},
                                    json={"q": task, "use_agent": tool == "agent-loop", "quick": tool == "search-quick"})
         result.raise_for_status()
     answer = result.json().get("answer")

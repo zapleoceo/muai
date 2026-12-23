@@ -13,10 +13,6 @@ os.environ.setdefault("OWNER_TELEGRAM_ID", "169510539")
 os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
 
 import pytest  # noqa: E402
-from dashboard.app import app  # noqa: E402
-from dashboard.auth import COOKIE_NAME  # noqa: E402
-from dashboard.entities_view import review_body  # noqa: E402
-from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy import select  # noqa: E402
 from vera_shared.db.engine import get_session  # noqa: E402
 from vera_shared.db.models import EventRow  # noqa: E402
@@ -27,8 +23,6 @@ from vera_shared.db.models_graph import (  # noqa: E402
 )
 from vera_shared.db.models_mcp import McpAuditRow  # noqa: E402
 from vera_shared.graph import panel_events, repo  # noqa: E402
-from vera_shared.graph.merge_errors import MergeError  # noqa: E402
-from vera_shared.graph.merge_guard import MergeBlocked  # noqa: E402
 from vera_shared.graph.relationship_move import (  # noqa: E402
     authorship,
     move_relationships,
@@ -37,56 +31,6 @@ from vera_shared.graph.relationship_move import (  # noqa: E402
 )
 from vera_shared.journal.undo import undo_entry  # noqa: E402
 from vera_shared.projects.rules import OWNER_TG_ID  # noqa: E402
-
-client = TestClient(app, follow_redirects=False)
-SAME = {"Sec-Fetch-Site": "same-origin"}
-
-
-def _cookie() -> dict[str, str]:
-    from dashboard.auth_routes import _set_session_cookie
-    from starlette.responses import Response
-    resp = Response()
-    _set_session_cookie(resp)
-    return {COOKIE_NAME: resp.headers["set-cookie"].split(";")[0].split("=", 1)[1]}
-
-
-class TestLegacyMergesUseTheGuardedJournaledPath:
-    def test_manual_merge_goes_through_apply_merge_as_dashboard(self):
-        with patch("dashboard.entities_routes.apply_merge", AsyncMock(return_value={"audit_id": 12})) as ap:
-            r = client.post("/entities/merge", data={"keeper_id": 1, "merged_id": 2},
-                            cookies=_cookie(), headers=SAME)
-        assert r.status_code == 303 and "merged=12" in r.headers["location"]
-        assert ap.await_args.args[:2] == (1, [2]) and ap.await_args.args[3] == "dashboard"
-
-    def test_owner_merge_is_refused_with_a_notice_not_merged_away(self):
-        with patch("dashboard.entities_routes.apply_merge", AsyncMock(side_effect=MergeBlocked("owner"))):
-            r = client.post("/entities/merge", data={"keeper_id": 1, "merged_id": 2},
-                            cookies=_cookie(), headers=SAME)
-        assert "notice=blocked" in r.headers["location"] and "merged=" not in r.headers["location"]
-
-    def test_suggestion_accept_is_journaled_too(self):
-        row = {"id": 5, "entity_a": 1, "entity_b": 2}
-        with patch("dashboard.entities_routes.set_suggestion_status", AsyncMock(return_value=row)), \
-             patch("dashboard.entities_routes.apply_merge", AsyncMock(return_value={"audit_id": 4})) as ap:
-            client.post("/entities/suggestion", data={"suggestion_id": 5, "action": "accept_a"},
-                        cookies=_cookie(), headers=SAME)
-        ap.assert_awaited_once()
-
-    @pytest.mark.parametrize("path", ["/entities/merge-email-dupes", "/entities/merge-collisions"])
-    def test_bulk_endpoints_redirect_and_merge_nothing(self, path):
-        with patch("dashboard.entities_routes.apply_merge", AsyncMock()) as ap:
-            r = client.post(path, cookies=_cookie(), headers=SAME)
-        assert r.status_code == 303 and r.headers["location"] == "/entities/duplicates"
-        ap.assert_not_awaited()
-
-    def test_queue_shows_a_friendly_notice_when_a_card_vanished(self):
-        with patch("dashboard.entities_routes.apply_merge", AsyncMock(side_effect=MergeError("gone"))):
-            r = client.post("/entities/queue/merge", data={"a": 1, "b": 2, "keep": 1, "n": 3},
-                            cookies=_cookie(), headers=SAME)
-        assert r.headers["location"] == "/entities/duplicates?n=3&notice=gone"
-        html = review_body([], 0, "", None, None, {"running": False, "last": None}, "gone")
-        assert "уже нет" in html and "blocked" not in html
-        assert "владелец" in review_body([], 0, "", None, None, {"running": False, "last": None}, "blocked")
 
 
 @pytest.mark.asyncio
@@ -196,14 +140,6 @@ class TestPanelEvents:
         with patch.object(panel_events, "_run", AsyncMock(return_value=[])) as run:
             _, partial = await panel_events.recent_events_status(aliases)
         assert partial is True and run.await_count <= panel_events.MAX_ALIASES_QUERIED * 2
-
-    def test_events_endpoint_and_script_report_partial_results(self):
-        from dashboard.graph_script import GRAPH_SCRIPT
-        with patch("dashboard.graph_routes.entity_aliases", AsyncMock(return_value=[])), \
-             patch("dashboard.graph_routes.recent_events_status", AsyncMock(return_value=([], True))):
-            r = client.get("/api/graph/entity/1/events", cookies=_cookie())
-        assert r.json() == {"events": [], "partial": True}
-        assert "Часть событий не загрузилась" in GRAPH_SCRIPT
 
 
 def test_owner_entity_is_still_selectable_only_by_row():

@@ -1,18 +1,4 @@
-"""Каталог источников — данные, а не разметка.
-
-До 2026-08-26 страница `/sources` набиралась вручную, по блоку HTML на
-источник. Trello, добавленный днём раньше, своего блока так и не получил и был
-виден только строкой в общем списке: ревизия зафиксировала это как уже
-случившийся пропуск, а не как гипотетическое нарушение открытости-закрытости.
-
-Теперь новый источник добавляет здесь ОДНУ запись. Страница-список и страница
-подробностей строятся из этого каталога, разметки под конкретный источник в
-маршрутах нет.
-
-`detail` — имя провайдера разбивок из `dashboard.source_detail`. Его может не
-быть: тогда на странице источника видны состояние подключения и объём, а
-специфичных разбивок нет — это нормально и честнее пустого блока.
-"""
+"""Каталог источников — данные, а не разметка: новый источник добавляет здесь одну запись."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -35,7 +21,6 @@ class Source:
     #: источнике или «Переподключить» на пустом.
     connect_label: str | None = None
     reconnect_label: str = "Переподключить"
-    detail: str | None = None      # ключ провайдера разбивок
     note: str = ""
     #: источник включают по желанию (compose-профиль, ключ в .env). Пока он не
     #: подключён, это выбор владельца, а не поломка: серая плашка `off_label`,
@@ -50,21 +35,18 @@ CATALOG: tuple[Source, ...] = (
         how="userbot MTProto, поток в реальном времени",
         live_min=5, warn_min=360,
         connect_url="/api/telegram/start", connect_label="Подключить",
-        detail="telegram",
     ),
     Source(
         key="gmail", title="Gmail", icon="📧",
         how="OAuth + опрос изменений каждые 10 секунд по умолчанию",
         live_min=15, warn_min=2880,
         connect_url="/api/gmail/start", connect_label="Подключить",
-        detail="gmail",
     ),
     Source(
         key="slack", title="Slack", icon="💬",
         how="Web API, опрос каналов и тредов раз в 5 минут",
         live_min=15, warn_min=2880,
         connect_url="/api/slack/start", connect_label="Подключить",
-        detail="slack",
         note="Ответы в тредах приходят отдельным обходом — history их не отдаёт.",
     ),
     Source(
@@ -72,19 +54,18 @@ CATALOG: tuple[Source, ...] = (
         how="instagrapi, опрос личных сообщений",
         live_min=10, warn_min=120,
         connect_url="/api/instagram/start", connect_label="Подключить",
-        detail="instagram", optional=True, off_label="выключен",
+        optional=True, off_label="выключен",
     ),
     Source(
         key="trello", title="Trello", icon="📋",
         how="REST-опрос действий досок + суточный дайджест сроков",
         live_min=15, warn_min=2880,
-        detail="trello", optional=True, off_label="не настроен",
+        optional=True, off_label="не настроен",
         note="Ключ и токен — в infra/.env, в БД их нет.",
     ),
     Source(
         key="voice", title="Разговоры у ноутбука", icon="🎙",
         how="vera-listener на ноутбуке → POST /v1/voice/session",
-        detail="voice",
         note="В мозг уходит выжимка и дословная расшифровка — её видно в карточке события.",
     ),
     Source(

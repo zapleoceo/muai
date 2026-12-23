@@ -11,6 +11,7 @@ from vera_shared.llm.usage_receipts import save_receipt
 
 from dashboard.console import studio_broker
 from dashboard.console.department import roles, routing, sending, store
+from dashboard.console.department.card_link import card_of
 from dashboard.console.studio_team import state as st
 
 log = logging.getLogger(__name__)
@@ -197,7 +198,7 @@ async def _answer(role: roles.Role, row: Row) -> tuple[Row, Row] | None:
         return None
     if not (closed := await sending.close(row, "done", known, reply=job)):
         return None
-    await save_receipt(CATALOG[role.id][1], call["job_id"], known, agent=role.id)
+    await save_receipt(CATALOG[role.id][1], call["job_id"], known, agent=role.id, **await card_of(row))
     return closed, job
 
 

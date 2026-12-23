@@ -15,7 +15,7 @@ from dashboard.console.office_telemetry_work import (
     broker_runs,
     work_rows,
 )
-from dashboard.console.office_telemetry_work_repo import _spans
+from dashboard.console.office_telemetry_work_repo import work_spans
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_department import (
     DepartmentCallRow,
@@ -158,7 +158,7 @@ def test_broker_run_boundaries():
     [["2026-12-23T10:00:00+00:00", "2026-12-23T10:30:00+00:00"], ["2026-12-23T10:20:00+00:00", "2026-12-23T11:00:00+00:00"]],
 ])
 def test_broken_boundaries_mean_unknown_time(raw):
-    assert _spans(raw) == ()
+    assert work_spans(raw) == ()
 
 
 def test_runs_under_one_fence_keep_their_own_boundaries():

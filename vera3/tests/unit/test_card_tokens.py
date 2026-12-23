@@ -1,0 +1,57 @@
+"""Tokens of a card: cache stays inside the input, a repeat adds nothing, unknown is not zero."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+
+from dashboard.console.card_tokens import Receipt, token_rows, token_total
+
+NOW = datetime(2026, 12, 20, 9)
+
+
+def receipt(key: str, tokens_in: int = 0, tokens_out: int = 0, *, operation: str = "office-run", minutes: int = 0,
+            success: bool = True, account: str | None = None, **meter) -> Receipt:
+    return Receipt(key, NOW + timedelta(minutes=minutes), operation, "example", account, tokens_in, tokens_out,
+                   1500, success, {"agent": "broker-claude", "counted": True, **meter})
+
+
+def test_cache_is_a_part_of_the_input_and_a_repeat_adds_nothing():
+    first = receipt("run:1", 100, 10, cache=40)
+    [row] = token_rows([first, first])
+    assert (row["calls"], row["input"], row["cache"], row["output"]) == (1, 100, 40, 10)
+    assert token_total([row])["total"] == 110
+    [broken] = token_rows([receipt("run:2", 10, 1, cache=11)])
+    assert broken["cache"] is None and broken["input"] == 10
+
+
+def test_unknown_counters_are_not_zero():
+    lost, zero = receipt("run:1", counted=False), receipt("run:2")
+    [row] = token_rows([lost])
+    assert (row["calls"], row["counted"], row["input"]) == (1, 0, None)
+    assert token_total([row])["total"] is None and token_total([])["total"] is None
+    assert token_total(token_rows([lost, zero])) | {"model_ms": None} == {
+        "calls": 2, "counted": 1, "failed": 0, "input": 0, "cache": None, "output": 0, "usd": None,
+        "model_ms": None, "total": 0}
+
+
+def test_models_accounts_and_billing_are_kept_apart():
+    rows = token_rows([
+        receipt("run:1", 5, 1, served="model-a", billing_type="subscription", account="first"),
+        receipt("run:2", 6, 1, served="model-b", billing_type="subscription", account="first"),
+        receipt("run:3", 7, 1, served="model-b", billing_type="paid", billed_usd=0.5, account="second"),
+    ])
+    assert [(r["model"], r["account"], r["billing"], r["usd"]) for r in rows] == [
+        ("model-a", "first", "subscription", None), ("model-b", "first", "subscription", None),
+        ("model-b", "second", "paid", 0.5)]
+
+
+def test_stages_and_a_repeat_after_a_refusal():
+    rows = token_rows([
+        receipt("job:1", 1, 1, operation="media_vision", agent=None), receipt("job:2", 1, 1, operation="office.pm", agent="pm"),
+        receipt("run:1", 1, 1, success=False), receipt("run:2", 1, 1, minutes=9),
+        receipt("job:3", 1, 1, operation="office-qa", agent="otk", timed=True)], NOW)
+    assert [(r["stage"], r["agent"]) for r in rows] == [
+        ("intake", "Анализ изображений"), ("pm", "Менеджер проекта"), ("work", "broker-claude"),
+        ("rework", "broker-claude"), ("qa", "ОТК")]
+    assert [r["failed"] for r in rows] == [0, 0, 1, 0, 0]
+    assert [r["model_ms"] for r in rows] == [None, None, None, None, 1500]  # a run is timed with its queue
