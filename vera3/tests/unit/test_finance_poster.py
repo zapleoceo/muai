@@ -1,14 +1,22 @@
 """Депозит Poster: вымышленные аккаунт, клиент и чеки, без сети."""
 from dataclasses import replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
 
 import httpx
 import pytest
 import test_console_browser as browser
-from dashboard.console.finance import balances, ledger, overview, poster, poster_sync
+from dashboard.console.finance import (
+    balances,
+    ledger,
+    overview,
+    poster,
+    poster_review,
+    poster_sync,
+)
 from dashboard.console.studio_team import state as st
+from fastapi import HTTPException
 from vera_shared.finance import deposit_repo
 from vera_shared.finance.repo import SyncPosition
 from vera_shared.finance.scope import POSTING_KINDS
@@ -55,16 +63,17 @@ class FakeStore:
             raw = deposit_repo.transition(old and old["raw"], c, "seen", source)
             if raw:
                 facts = {"amount": c.amount * deposit_repo._OPS[c.op][1], "day": c.day} if c.amount is not None else {k: old[k] for k in ("amount", "day")}
-                self.rows[account, c.op, c.number] = {**facts, "raw": raw, "id": f"{c.op}-{c.number}"}
+                self.rows[account, c.op, c.number] = {**facts, "raw": raw, "id": f"{c.op}-{c.number}",
+                                                       "at": c.at or old["at"]}
         return len(checks)
 
     async def active(self, ref, op):
-        return {n: {"day": r["day"], **{k: r["raw"][k] for k in ("proof", "category", "comment")}}
-                for (a, o, n), r in self.rows.items() if (a, o) == (ref, op) and r["raw"]["state"] == "charged"}
+        return {n: {"day": r["day"], **{k: r["raw"][k] for k in ("proof", "category", "comment", "method", "state")}}
+                for (a, o, n), r in self.rows.items() if (a, o) == (ref, op) and r["raw"]["state"] in ("charged", "missing")}
 
     async def entries(self, ref):
-        return [{"id": r["id"], "op": o, "day": r["day"], "amount": r["amount"], "currency": "VND",
-                 "state": r["raw"]["state"], "method": r["raw"]["method"], "description": deposit_repo._OPS[o][2].format(n)}
+        return [{"id": r["id"], "op": o, "day": r["day"], "at": r["at"], "amount": r["amount"], "currency": "VND",
+                 "number": n, **{k: r["raw"][k] for k in ("state", "method", "proof")}, "description": deposit_repo._OPS[o][2].format(n)}
                 for (a, o, n), r in self.rows.items() if a in (ref, ref + deposit_repo.CAFE)]
 
 
@@ -204,7 +213,7 @@ async def test_no_data_and_refusals_are_not_zero(sqlite_db, server, answer):
     assert "VND" not in report["balances"]["currencies"]
     [row] = [c for c in report["connections"] if c["connection"] == "Poster"]
     [reading] = [c for c in report["coverage"] if c["source"] == poster_sync.ACCOUNT]
-    assert row["contact"] is None and "нет данных" in reading["status"] and "код 10" in reading["status"]
+    assert row["contact"] is None and "Остаток: неизвестно" in reading["status"] and "код 10" in reading["status"]
 
 
 @pytest.mark.parametrize(("name", "value"), [
@@ -268,7 +277,7 @@ async def test_failed_checks_do_not_touch_the_balance_freshness(sqlite_db, serve
     await poster_sync.tick()
     report = await overview.read()
     assert next(c for c in report["connections"] if c["connection"] == "Poster")["contact"]
-    assert "Остаток: прочитано. Списания по чекам и заказы: нет данных" in str(report["coverage"])
+    assert "Остаток: прочитано. Списания по чекам и заказы: неизвестно, чтение не удалось" in str(report["coverage"])
 
 
 async def test_a_check_is_split_between_deposit_and_order(sqlite_db, server):
@@ -285,47 +294,126 @@ async def test_a_check_is_split_between_deposit_and_order(sqlite_db, server):
     assert "12" not in shown(server, deposit_repo.ORDER) and "12" in shown(server, deposit_repo.OP_TYPE)
 
 
-async def test_only_proven_cash_flow_is_kept(sqlite_db, cafe):
+async def rows_of(op):
+    return {r["id"].rpartition("-")[2]: r for r in (await overview.read())["items"] if r["kind"] == op}
+
+
+async def decide(op, number, mine):
+    return await poster_sync.decide(poster_review.Decision(id=f"deposit:{op}-{number}", mine=mine))
+
+
+TOPUP, DIVIDEND = deposit_repo.TOPUP, deposit_repo.DIVIDEND
+
+
+async def test_name_only_makes_a_candidate(sqlite_db, cafe):
+    # 10 — полный тёзка или повтор: в Poster такую операцию от своей не отличить.
+    cafe.flows["70"].append(flow("10", "70", 20000000, "Test Owner topped up the e-Wallet in cash", "2"))
     assert await poster_sync.tick() == poster_sync.HOUR
-    [(top, topup)], [(paid, dividend)] = (shown(cafe, op).items() for op in (deposit_repo.TOPUP, deposit_repo.DIVIDEND))
-    assert (top, topup["amount"], topup["raw"]["method"], topup["raw"]["proof"]) == ("1", 200000, "cash", "client")
-    assert (paid, dividend["amount"], dividend["raw"]["method"], dividend["raw"]["proof"]) == ("4", 500000, "cash", "payee")
-    assert topup["day"] == date(2026, 1, 7)
-    report = await overview.read()
-    text = str(report) + str(cafe.rows) + str(cafe.state)
+    topups, dividends = await rows_of(TOPUP), await rows_of(DIVIDEND)
+    assert set(topups) == {"1", "3", "10"} and set(dividends) == {"4", "6"}
+    for row in (*topups.values(), *dividends.values()):
+        assert (row["account_owner"], row["status"], row["sign"], row["review"]) == ("unknown", "unknown", "", "pending")
+        assert "Нужно подтвердить" in row["note"]
+    text = str(await overview.read()) + str(cafe.rows) + str(cafe.state)
     assert "Чужой" not in text and "secret" not in text and "Ownerson" not in text
-    status = next(c["status"] for c in report["coverage"] if c["source"] == poster_sync.ACCOUNT)
-    # 1 234 000 остатка при пополнениях 200 000 и списании 150 000.
-    assert "не объяснено 1184000" in status
-    assert {r["kind"]: r["sign"] for r in report["items"]} == {
-        "deposit_charge": "−", "cafe_order": "−", "deposit_topup": "+", "dividend": "+"}
+    assert "Пополнения: прочитано, нужно подтвердить: 3. Дивиденды: прочитано, нужно подтвердить: 2." in text
+    # Подтверждение действует на одну операцию и переживает следующее чтение.
+    assert (await decide(TOPUP, "1", True))["account_owner"] == "self"
+    await poster_sync.tick()
+    topups = await rows_of(TOPUP)
+    assert {n: (r["account_owner"], r["sign"], r["review"]) for n, r in topups.items()} == {
+        "1": ("self", "+", "decided"), "3": ("unknown", "", "pending"), "10": ("unknown", "", "pending")}
 
 
-async def test_confirmed_operation_is_found_in_the_old_history(sqlite_db, cafe, monkeypatch):
+async def test_owner_can_reject_and_return_a_candidate(sqlite_db, cafe):
     await poster_sync.tick()
-    monkeypatch.setenv("VERA_POSTER_CONFIRMED", "3, 6")
-    poster_sync._flow_cursor.clear()  # новые настройки приходят с перезапуском
+    row = await decide(DIVIDEND, "6", False)
+    assert (row["account_owner"], row["status"], row["sign"], row["review"]) == ("unknown", "cancelled", "", "decided")
+    assert (await decide(DIVIDEND, "6", None))["review"] == "pending"
+    for op, number in ((deposit_repo.OP_TYPE, "11"), (DIVIDEND, "999")):
+        with pytest.raises(HTTPException):
+            await decide(op, number, True)
+
+
+async def test_number_confirmed_in_settings_is_his_until_it_is_withdrawn(sqlite_db, cafe, monkeypatch):
+    cafe.flows["80"].append(flow("20", "80", -700, "аванс"))
+    monkeypatch.setenv("VERA_POSTER_CONFIRMED", "3, 20")
     await poster_sync.tick()
-    assert set(shown(cafe, deposit_repo.TOPUP)) == {"1", "3"} and set(shown(cafe, deposit_repo.DIVIDEND)) == {"4", "6"}
+    assert (await rows_of(TOPUP))["3"]["account_owner"] == (await rows_of(DIVIDEND))["20"]["account_owner"] == "self"
     monkeypatch.setenv("VERA_POSTER_CONFIRMED", "")
-    poster_sync._flow_cursor.clear()
     await poster_sync.tick()
-    assert set(shown(cafe, deposit_repo.TOPUP)) == {"1"} and set(shown(cafe, deposit_repo.DIVIDEND)) == {"4"}
+    assert {r["review"] for r in (*(await rows_of(TOPUP)).values(), *(await rows_of(DIVIDEND)).values())} == {"pending"}
 
 
-async def test_changed_deleted_and_unread_cash_flow(sqlite_db, cafe, monkeypatch):
+async def test_rows_saved_as_his_by_name_ask_again_without_any_reading(sqlite_db, cafe, monkeypatch):
+    await poster_sync.tick()
+    monkeypatch.setenv("VERA_POSTER_TOPUP_CATEGORIES", "")
+    before = dict(cafe.rows)
+    row = (await rows_of(TOPUP))["1"]
+    assert cafe.rows == before and before["poster:" + poster.account_scope(), TOPUP, "1"]["raw"]["proof"] == "client"
+    assert (row["account_owner"], row["review"]) == ("unknown", "pending")
+
+
+def state_of(server, op):
+    return {n: r["raw"]["state"] for (_, o, n), r in server.rows.items() if o == op}
+
+
+async def test_row_absent_from_a_partial_answer_is_unknown_and_comes_back(sqlite_db, cafe, monkeypatch):
+    monkeypatch.setattr(ledger, "today", lambda: date(2026, 1, 20))
+    await poster_sync.tick()
+    await decide(TOPUP, "1", True)
+    flows = cafe.flows
+    for page in ({**flows, "70": flows["70"][1:]}, {**flows, "70": []}):
+        cafe.flows = page
+        await poster_sync.tick()
+        assert state_of(cafe, TOPUP)["1"] == "missing"
+        row = (await rows_of(TOPUP))["1"]
+        assert (row["status"], row["sign"]) == ("unknown", "") and row["note"].startswith("Неизвестно")
+        cafe.flows = flows
+        await poster_sync.tick()
+        assert (await rows_of(TOPUP))["1"]["sign"] == "+"
+
+
+async def test_refusal_of_one_category_changes_nothing(sqlite_db, cafe, monkeypatch):
+    monkeypatch.setattr(ledger, "today", lambda: date(2026, 1, 20))
+    await poster_sync.tick()
+    before = dict(cafe.rows)
+    del cafe.flows["80"][0]["category_id"]  # ответ второй категории не читается, первая уже прочитана без строки 1
+    cafe.flows["70"] = cafe.flows["70"][1:]
+    assert await poster_sync.tick() == poster_sync.RETRY
+    assert cafe.rows == before
+
+
+async def test_changed_category(sqlite_db, cafe, monkeypatch):
+    monkeypatch.setattr(ledger, "today", lambda: date(2026, 1, 20))
+    await poster_sync.tick()
+    moved = cafe.flows["70"].pop(0)
+    cafe.flows["71"].append({**moved, "category_id": "71"})  # другая категория пополнений
+    await poster_sync.tick()
+    assert state_of(cafe, TOPUP)["1"] == "charged"
+    cafe.flows["71"].pop()  # категория, которую Вера не читает
+    await poster_sync.tick()
+    assert state_of(cafe, TOPUP)["1"] == "missing"
+    cafe.flows["80"].append({**moved, "category_id": "80"})  # видно, что это больше не пополнение
+    await poster_sync.tick()
+    assert state_of(cafe, TOPUP)["1"] == "removed"
+
+
+async def test_explicit_delete_and_correction(sqlite_db, cafe, monkeypatch):
     monkeypatch.setattr(ledger, "today", lambda: date(2026, 1, 20))
     await poster_sync.tick()
     cafe.flows["80"][0]["amount"] = "-40000000"
     await poster_sync.tick()
-    assert shown(cafe, deposit_repo.DIVIDEND)["4"]["amount"] == 400000 and "1" in shown(cafe, deposit_repo.TOPUP)
-    flows = cafe.flows
-    cafe.flows = {key: [] for key in flows}  # пустой ответ ничего не удаляет
+    assert shown(cafe, DIVIDEND)["4"]["amount"] == 400000
+    cafe.flows["80"][0]["delete"] = "1"
     await poster_sync.tick()
-    assert "4" in shown(cafe, deposit_repo.DIVIDEND)
-    cafe.flows = {**flows, "80": flows["80"][1:], "70": flows["70"][1:]}
-    await poster_sync.tick()
-    assert not shown(cafe, deposit_repo.DIVIDEND) and not shown(cafe, deposit_repo.TOPUP)
+    assert state_of(cafe, DIVIDEND)["4"] == "removed" and (await rows_of(DIVIDEND))["4"]["status"] == "cancelled"
+
+
+async def test_one_unreadable_operation_does_not_stop_the_others(sqlite_db, cafe):
+    cafe.flows["70"].insert(0, {**flow("x", "70", 1, "Test")})
+    assert await poster_sync.tick() == poster_sync.HOUR
+    assert "1" in shown(cafe, TOPUP) and "Пополнения: неизвестно, прочитано не всё: не разобрано записей 1" in await checks_status()
 
 
 async def renamed(cafe, monkeypatch, **change):
@@ -335,70 +423,161 @@ async def renamed(cafe, monkeypatch, **change):
     cafe.answers[poster.CLIENT]["response"][0]["firstname"] = "Renamed"
     cafe.flows["70"][0].update(change)
     await poster_sync.tick()
-    return shown(cafe, deposit_repo.TOPUP)
+    return shown(cafe, TOPUP).get("1")
 
 
-async def test_renamed_client_keeps_the_topup_and_sees_its_correction(sqlite_db, cafe, monkeypatch):
-    rows = await renamed(cafe, monkeypatch, amount="30000000", date="2026-01-08 10:00:00")
-    assert (rows["1"]["amount"], rows["1"]["day"]) == (300000, date(2026, 1, 8)) and set(rows) == {"1"}
+async def test_renamed_client_keeps_the_candidate_and_sees_its_correction(sqlite_db, cafe, monkeypatch):
+    row = await renamed(cafe, monkeypatch, amount="30000000", date="2026-01-08 10:00:00")
+    assert (row["amount"], row["day"]) == (300000, date(2026, 1, 8))
 
 
-async def test_topup_rewritten_to_another_person_is_dropped(sqlite_db, cafe, monkeypatch):
-    assert await renamed(cafe, monkeypatch, comment="Test Ownerson topped up the e-Wallet in cash") == {}
-
-
-async def test_topup_deleted_after_a_renaming_is_dropped(sqlite_db, cafe, monkeypatch):
-    assert await renamed(cafe, monkeypatch, delete="1") == {}
+@pytest.mark.parametrize("change", [{"comment": "Test Ownerson topped up the e-Wallet in cash"}, {"delete": "1"}])
+async def test_topup_of_another_person_or_deleted_is_dropped(sqlite_db, cafe, monkeypatch, change):
+    assert await renamed(cafe, monkeypatch, **change) is None
 
 
 async def test_client_name_is_compared_with_case(sqlite_db, cafe):
     cafe.flows["70"][0]["comment"] = "test owner topped up the e-Wallet in cash"
     await poster_sync.tick()
-    assert not shown(cafe, deposit_repo.TOPUP)
+    assert "1" not in shown(cafe, TOPUP)
 
 
-async def test_empty_category_removes_nothing_while_another_answers(sqlite_db, cafe, monkeypatch):
-    monkeypatch.setattr(ledger, "today", lambda: date(2026, 1, 20))
-    cafe.flows["71"] = [flow("8", "71", 100, "Test Owner topped up the e-Wallet with a card")]
+async def known(cafe, monkeypatch):
+    """Всё прочитано и подтверждено: остаток за два дня, чек и пополнение между ними."""
+    now = datetime.now(UTC)
+    start = (now - timedelta(days=5)).astimezone(st.TZ)
+    inside = now - timedelta(days=2)
+    cafe.answers[poster.CHECKS] = {"response": [check("11", 15000000, date_close=str(int(inside.timestamp() * 1000)))]}
+    stamp = inside.astimezone(st.TZ).strftime("%Y-%m-%d %H:%M:%S")
+    cafe.flows = {"70": [flow("1", "70", 20000000, "Test Owner topped up the e-Wallet in cash", date=stamp)], "71": [],
+                  "80": [flow("4", "80", -50000000, "Тест", date=stamp)]}
+    await st.edit(balances.STORE, "VND", 0, {"snapshots": [{
+        "account": poster_sync.ACCOUNT, "day": start.date().isoformat(), "balance": "1184000", "provider": "poster",
+        "observed_at": start.isoformat(timespec="seconds")}]})
     await poster_sync.tick()
-    assert set(shown(cafe, deposit_repo.TOPUP)) == {"1", "8"}
-    cafe.flows["71"] = []
+    await decide(TOPUP, "1", True)
+    await decide(DIVIDEND, "4", True)
+
+
+async def test_reconciliation_compares_one_period_with_its_opening_balance(sqlite_db, cafe, monkeypatch):
+    await known(cafe, monkeypatch)
+    # Чек до первого остатка уже в нём учтён.
+    cafe.answers[poster.CHECKS]["response"].append(check("9", 7000000))
     await poster_sync.tick()
-    assert set(shown(cafe, deposit_repo.TOPUP)) == {"1", "8"}
-    cafe.flows["71"] = [flow("9", "71", 100, "Чужой")]
+    status = await checks_status(ledger.today().isoformat())
+    assert "было 1184000, пополнения 200000, списания 150000, стало 1234000 VND; сходится." in status
+    cafe.answers[poster.CLIENT]["response"][0]["ewallet"] = "123500000"
     await poster_sync.tick()
-    assert set(shown(cafe, deposit_repo.TOPUP)) == {"1"}
+    assert "не объяснено 1000." in await checks_status(ledger.today().isoformat())
+    await decide(TOPUP, "1", None)
+    assert "неизвестно, есть неподтверждённые пополнения." in await checks_status(ledger.today().isoformat())
+    # Срок обрезан раньше второго остатка: сравнивать не с чем.
+    past = (ledger.today() - timedelta(days=1)).isoformat()
+    assert "неизвестно, нужен остаток хотя бы за два дня" in await checks_status(past)
+
+
+FIELDS = {"balance": "Остаток: ", "checks": "Списания по чекам и заказы: ", "topups": "Пополнения: ",
+          "dividends": "Дивиденды: ", "reconciliation": "Сверка депозита"}
+
+
+@pytest.mark.parametrize("problem", ["no data", "stale", "partial", "error"])
+@pytest.mark.parametrize("name", [*FIELDS, "cancelled"])
+async def test_what_is_not_known_is_shown_as_unknown(sqlite_db, cafe, monkeypatch, name, problem):
+    if problem == "no data":
+        cafe.answers[poster.CLIENT] = cafe.answers[poster.CHECKS] = {"response": []}
+        cafe.flows = {key: [] for key in cafe.flows}
+        await poster_sync.tick()
+    else:
+        await known(cafe, monkeypatch)
+        status = await checks_status(ledger.today().isoformat())
+        assert "неизвестно" not in status and "сходится" in status
+    if problem == "stale":
+        for row in cafe.state.values():
+            row.update({key: row[key] - timedelta(days=1) for key in ("last_ok_at", "last_attempt_at")})
+        doc = await st.find(balances.STORE, "VND")
+        for point in doc["snapshots"]:
+            point.update(day=(date.fromisoformat(point["day"]) - timedelta(days=1)).isoformat(),
+                         observed_at=(datetime.fromisoformat(point["observed_at"]) - timedelta(days=1)).isoformat())
+        await st.put(balances.STORE, "VND", doc)
+    elif problem == "partial":
+        del cafe.answers[poster.CLIENT]["response"][0]["ewallet"]
+        del cafe.answers[poster.CHECKS]["response"][0]["payed_ewallet"]
+        cafe.flows = {"70": [flow("x", "70", 1, "Test", date=f"{ledger.today()} 01:00:00")], "71": [], "80": []}
+        await poster_sync.tick()
+    elif problem == "error":
+        cafe.answers |= dict.fromkeys((poster.CLIENT, poster.CHECKS, poster.CASHFLOW), 500)
+        await poster_sync.tick()
+    report = await overview.read()
+    [status] = [c["status"] for c in report["coverage"] if c["source"] == poster_sync.ACCOUNT]
+    if name == "cancelled":
+        # Молчание источника не отменяет запись: она либо прежняя, либо «неизвестно», и отсутствие видно.
+        states = {r["status"] for r in report["items"] if r["origin"] == "deposit"}
+        assert "cancelled" not in states and "неизвестно" in status
+        assert ("unknown" in states) == (problem == "partial")
+        return
+    text = status.partition(FIELDS[name])[2]
+    assert "неизвестно" in text.split(". ")[0] if name != "reconciliation" else "неизвестно" in text and "сходится" not in text
+    if name == "balance":
+        accounts = report["balances"]["currencies"].get("VND", {}).get("accounts", [])
+        value = next((a["values"][-1] for a in accounts if a["account"] == poster_sync.ACCOUNT), None)
+        # Удачно прочитанный сегодня остаток остаётся с датой чтения; нуля нет нигде.
+        assert value is None if problem in ("no data", "stale") else value == "1234000"
 
 
 def closed(day):
     return str(int(datetime(day.year, day.month, day.day, 5, tzinfo=UTC).timestamp() * 1000))
 
 
-async def checks_status():
-    return (await poster_sync.overview("2026-12-31"))[2]["status"]
+async def checks_status(through="2026-12-31"):
+    return (await poster_sync.overview(through))[2]["status"]
 
 
-async def test_skipped_check_is_counted_and_read_again_until_it_is_clear(sqlite_db, server, monkeypatch):
+async def test_unclear_check_waits_in_a_list_and_does_not_hold_the_history(sqlite_db, server, monkeypatch):
     server.dated = True
     monkeypatch.setattr(ledger, "today", lambda: date(2026, 1, 20))
     old = date(2024, 11, 15)  # попадает в два соседних окна, после них есть ещё одно
     server.answers[poster.CHECKS]["response"].append(check("13", 15000001, payed_card="0", date_close=closed(old)))
     assert await poster_sync.tick() == poster_sync.HOUR
     assert set(shown(server, deposit_repo.OP_TYPE)) == {"11"} and set(shown(server, deposit_repo.ORDER)) == {"12"}
-    assert "пропущено чеков с непонятной оплатой: 1" in await checks_status()
-    stuck = server.state[poster_sync.CHECKS]["cursor_ms"]
-    assert stuck <= int(closed(old))
-    # Проходят месяцы: место пропуска не сдвигается, а новые чеки читаются.
-    monkeypatch.setattr(ledger, "today", lambda: date(2026, 6, 1))
-    server.answers[poster.CHECKS]["response"].append(check("14", 15000000, date_close=closed(date(2026, 5, 30))))
+    assert "неизвестно, прочитано не всё: не разобрано записей 1" in await checks_status()
+    assert server.state[poster_sync.CHECKS]["cursor_ms"] == poster_sync._end_ms(date(2026, 1, 20))
+
+    def asked():
+        spans = [(p["dateFrom"], p["dateTo"]) for _, method, p in server.calls if method == poster.CHECKS]
+        server.calls.clear()
+        return spans
+
+    asked()
     await poster_sync.tick()
-    assert server.state[poster_sync.CHECKS]["cursor_ms"] == stuck and "14" in shown(server, deposit_repo.OP_TYPE)
+    assert asked() == [("20251220", "20260120")]  # сегодня его уже спрашивали
+    for day in (21, 22):
+        monkeypatch.setattr(ledger, "today", lambda day=day: date(2026, 1, day))
+        await poster_sync.tick()
+        await poster_sync.tick()
+        assert asked().count(("20241115", "20241115")) == 1  # раз в сутки и только его день
+    assert "не разобрано записей 1" in await checks_status()
     server.answers[poster.CHECKS]["response"][2] = check("13", 15000000, date_close=closed(old))
+    monkeypatch.setattr(ledger, "today", lambda: date(2026, 1, 23))
     await poster_sync.tick()
-    assert "13" in shown(server, deposit_repo.OP_TYPE) and "пропущено" not in await checks_status()
-    server.calls.clear()
+    assert "13" in shown(server, deposit_repo.OP_TYPE) and "неизвестно, прочитано" not in await checks_status()
+    asked()
+    monkeypatch.setattr(ledger, "today", lambda: date(2026, 1, 24))
     await poster_sync.tick()
-    assert [p["dateFrom"] for _, method, p in server.calls if method == poster.CHECKS] == ["20260501"]
+    assert len(asked()) == 1
+
+
+async def test_retry_of_unclear_checks_is_bounded(sqlite_db, server, monkeypatch):
+    first = date(2024, 1, 1)
+    spans = {str(n): (first + timedelta(n), first + timedelta(n)) for n in range(25)}
+    monkeypatch.setattr(ledger, "today", lambda: date(2026, 1, 20))
+    assert await poster_review.remember("s", spans) == 25
+    monkeypatch.setattr(ledger, "today", lambda: date(2026, 1, 21))
+    sizes = []
+    for _ in range(4):
+        part = poster_review.due(await poster_review.load("s"), poster_sync.RETRIES)
+        sizes.append(len(part))
+        await poster_review.remember("s", {}, asked=[n for numbers in part.values() for n in numbers])
+    assert sizes == [10, 10, 5, 0]
 
 
 async def test_check_without_the_refund_mark_does_not_stop_the_window(sqlite_db, server, monkeypatch):
@@ -409,7 +588,7 @@ async def test_check_without_the_refund_mark_does_not_stop_the_window(sqlite_db,
     server.answers[poster.CHECKS]["response"] += [unmarked, check("14", 0, print_fiscal=None)]
     assert await poster_sync.tick() == poster_sync.HOUR
     assert set(shown(server, deposit_repo.OP_TYPE)) == {"11"} and set(shown(server, deposit_repo.ORDER)) == {"12"}
-    assert "пропущено чеков с непонятной оплатой: 2" in await checks_status()
+    assert "не разобрано записей 2" in await checks_status()
 
 
 async def test_refunded_check_is_no_longer_paid(sqlite_db, server):
@@ -437,10 +616,12 @@ async def test_interrupted_history_resumes(sqlite_db, server, monkeypatch):
 
 async def test_bank_pair_is_only_a_unique_hint():
     def mine(ident, kind, sign):
-        return {"id": ident, "kind": kind, "sign": sign, "currency": "VND", "amount": "500", "movement_day": "2026-01-07", "note": ""}
+        return {"id": ident, "kind": kind, "sign": sign, "currency": "VND", "amount": "500", "movement_day": "2026-01-07", "note": "",
+                "account_owner": "self"}
 
     def bank(ident, kind, day, **fields):
-        return {"id": ident, "kind": kind, "currency": "VND", "amount": "500.00", "movement_day": day, "title": "Банк", **fields}
+        return {"id": ident, "kind": kind, "currency": "VND", "amount": "500.00", "movement_day": day, "title": "Банк",
+                "account_owner": "self", **fields}
 
     paid, order = mine("d", "dividend", "+"), mine("o", "cafe_order", "−")
     poster_sync.propose([paid, order], [bank("1", "income", "2026-01-09"), bank("2", "expense", "2026-01-07"),
@@ -451,6 +632,14 @@ async def test_bank_pair_is_only_a_unique_hint():
     poster_sync.propose([returned], [bank("1", "income", "2026-01-07"), bank("2", "expense", "2026-01-09")])
     poster_sync.propose([withdrawn], [bank("1", "income", "2026-01-07"), bank("2", "expense", "2026-01-07")])
     assert (returned["match"], withdrawn["match"]) == ("2", "1")
+    for other in (bank("1", "transfer", "2026-01-07"), bank("1", "expense", "2026-01-07"),
+                  bank("1", "income", "2026-01-07", account_owner="unknown"), bank("1", "income", "2026-01-07", account_owner=None)):
+        row = mine("d", "dividend", "+")
+        poster_sync.propose([row], [other])
+        assert "match" not in row
+    doubtful = {**mine("d", "dividend", "+"), "account_owner": "unknown"}
+    poster_sync.propose([doubtful], [bank("1", "income", "2026-01-07")])
+    assert "match" not in doubtful
 
 
 async def test_transition_ignores_a_check_that_never_charged():
@@ -460,6 +649,25 @@ async def test_transition_ignores_a_check_that_never_charged():
     raw = deposit_repo.transition(None, paid, "t", "s")
     assert deposit_repo.transition(raw, paid, "t", "s") is None
     assert len(deposit_repo.transition(raw, replace(paid, amount=Decimal(8)), "t", "s")["changes"]) == 1
+
+
+async def test_owner_confirms_a_candidate_in_the_console(served, chromium, cafe):
+    await poster_sync.tick()
+    page, errors = await browser.open_console(chromium, served, 1280, "#finance")
+    try:
+        view = browser.window(page, "finance").locator(".fin-page")
+        await view.get_by_role("button", name="На разбор", exact=True).click()
+        row = view.locator(f'.fin-entry[data-key="deposit:{DIVIDEND}-4"]')
+        await row.get_by_text("Нужно подтвердить", exact=False).wait_for()
+        await row.get_by_role("button", name="Моя операция", exact=True).click()
+        await row.wait_for(state="detached")
+        await view.get_by_role("button", name="История", exact=True).click()
+        await row.get_by_role("button", name="Вернуть на проверку", exact=True).wait_for()
+        assert await row.get_attribute("data-direction") == "income"
+        assert (await rows_of(DIVIDEND))["4"]["account_owner"] == "self"
+        assert not errors
+    finally:
+        await page.context.close()
 
 
 async def test_zero_deposit_and_the_toggle(served, chromium, server):

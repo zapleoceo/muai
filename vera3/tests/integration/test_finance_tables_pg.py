@@ -498,7 +498,12 @@ async def test_deposit_checks_keep_the_row_its_explanation_and_the_transition(pg
         assert {(r["op"], r["amount"], r["method"]) for r in await deposit_repo.entries("poster:mine")} >= {
             ("cafe_order", Decimal(-70), "card"), ("dividend", Decimal(900), "cash")}
         assert await deposit_repo.active("poster:mine:cafe", "dividend") == {
-            "1": {"number": "1", "day": charged("1", "1").day, "proof": "payee", "category": "80", "comment": None}}
+            "1": {"number": "1", "day": charged("1", "1").day, "proof": "payee", "category": "80", "comment": None,
+                  "method": "cash", "state": "charged"}}
+        await save(cafe, Check("1", deposit_repo.MISSING, op=deposit_repo.DIVIDEND, proof="payee", category="80"))
+        assert (await deposit_repo.active("poster:mine:cafe", "dividend"))["1"]["state"] == "missing"
+        [row] = [r for r in await deposit_repo.entries("poster:mine") if r["op"] == "dividend"]
+        assert (row["number"], row["proof"], row["state"], row["at"].tzinfo is not None) == ("1", "payee", "missing", True)
         assert await conn.fetchval("SELECT count(*) FROM fin_postings WHERE account_id=$1", cafe) == 0
         await repo.record_sync("poster", "mine", "clients.getClient", SyncResult(ok=False, ret_code=10))
         [state] = await repo.scope_report("poster", "mine")

@@ -20,6 +20,8 @@ from dashboard.console.finance import (
     mono_api,
     obligations_api,
     overview,
+    poster_review,
+    poster_sync,
     sources,
 )
 from dashboard.console.financier import api as financier_api
@@ -97,6 +99,12 @@ async def bybit_history() -> dict:
 
 
 @router.post("/bybit/sync", dependencies=[Depends(actions.require_same_origin), Depends(bybit_setup.settings)])
+@router.post("/poster/review", dependencies=[Depends(actions.require_same_origin)])
+async def review_poster(change: poster_review.Decision) -> dict:
+    """Владелец решает, его ли это операция кафе. В Poster ничего не меняется."""
+    return await poster_sync.decide(change)
+
+
 async def sync_bybit(month: str = Body(embed=True, pattern=r"^[0-9]{4}-[0-9]{2}$")) -> dict:
     return await bybit_sync.sync(month)
 

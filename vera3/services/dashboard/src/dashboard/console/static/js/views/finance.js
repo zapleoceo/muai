@@ -546,6 +546,11 @@ export function financeView(root,ctx) {
       primary==="calendar"?financeCalendar({data,forecast,edit,add}):primary==="feed"&&feedOn?.enabled?feedPanel({finance,onReview:n=>{feedOn.review=n;}}):primary==="sources"?unifiedSources(unified,{stale:staleOverview,redraw:()=>preserve(page,draw)}):unifiedHistory(combined,filters,{
         edit:row=>edit(row),review:row=>edit({...drafts?.find(item=>item.id===row.id),...row,
           kind:row.classification==="unverified"?"unknown":row.kind},true),redraw:()=>preserve(page,draw),
+        async decide(row,mine) {
+          const saved=await finance("/poster/review",{id:row.id,mine});
+          unified={...unified,items:unified.items.map(r=>r.id===saved.id?{...r,...saved}:r)};
+          preserve(page,draw);
+        },
         async loadOlder() {
           const prev=unified;
           try {
