@@ -59,7 +59,11 @@ class RetiredPages:
             if dest:
                 from dashboard.console.session import console_base_url
 
-                redirect = RedirectResponse(f"{console_base_url()}/#{dest}", status_code=303,
+                base = console_base_url()
+                # пульт на этом же адресе: его «/» — сама закладка, без /console вышла бы петля
+                if base.partition("://")[2].encode() == dict(scope["headers"]).get(b"host"):
+                    base += "/console"
+                redirect = RedirectResponse(f"{base}/#{dest}", status_code=303,
                                             headers={"Cache-Control": "private, no-store",
                                                      "Referrer-Policy": "no-referrer"})
                 await redirect(scope, receive, send)

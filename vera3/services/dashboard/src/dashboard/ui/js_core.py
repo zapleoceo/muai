@@ -42,7 +42,7 @@ function confirmDialog(opts){
 
 document.addEventListener('submit', function(e){
   var f = e.target, msg = f.dataset && f.dataset.confirm;
-  if (!msg || f.dataset.confirmed) return;
+  if (!msg || e.defaultPrevented || f.dataset.confirmed) return;
   e.preventDefault();
   var danger = !!f.querySelector('.danger-solid, .danger');
   confirmDialog({message: msg, danger: danger,

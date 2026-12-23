@@ -753,7 +753,8 @@ data: {"topic":"tasks","cursor":43}
 и перенаправляет закладки (только GET, ответ 303) на `CONSOLE_BASE_URL/#раздел`.
 Фильтры и параметры запроса остаются на старом домене. Номер события и адрес
 карточки задачи передаются во фрагменте. Сохранённый переход после входа
-применяется один раз.
+применяется один раз. Если `CONSOLE_BASE_URL` — адрес самого дашборда без nginx,
+переход ведёт на `/console/#раздел`.
 
 | Старая закладка | Раздел пульта |
 | --- | --- |
@@ -786,6 +787,8 @@ data: {"topic":"tasks","cursor":43}
 
 ## Проверки
 
+`tests/unit/test_service_pages_browser.py` — Chromium на 320 и 1280: вход, формы Telegram, Instagram
+и Slack, отключение источника, согласие OAuth, `/office/hourly`, файлы, голосовая просьба, число переходов закладок;
 `tests/unit/test_console_legacy_pages.py`, `tests/unit/test_console_no_dangling_references.py`, `tests/unit/test_console_auth.py`, `test_console_api.py`, `test_console_overview.py`,
 `test_console_sites.py`, `test_console_cf_connect.py`, `test_console_session_revoke.py` (отзыв
 входа: два входа в одну секунду, старая кука, кука без sid, сбой БД — 503, идемпотентный
