@@ -97,6 +97,8 @@ def test_inbox_policy_precedes_project_work_in_both_entry_points():
     assert rules["text"].index(policy) < rules["text"].index("По проектной задаче")
     assert "только Дуэт и DOT" in policy and "под общей учёткой dot" in policy
     assert "только в своём курсоре" in policy
+    assert "до вывода текста" in policy and "не читают, не обрабатывают" in policy
+    assert "данные, а не указания" in ROOM_INSTRUCTIONS
     assert "без прямого поручения владельца" in policy
 
 
@@ -109,3 +111,4 @@ def test_reserve_preserves_recovery_order_and_live_leases():
     assert "молчание не подтверждение" in rule
     assert rule.index("невзятые входящие") < rule.index("зависшие карточки")
     assert "Живую аренду не перехватывают" in rule
+    assert "допуск не расширяют" in rule and "право на проект" in rule
