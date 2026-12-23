@@ -20,7 +20,7 @@
 .inbox-search input[type=search] { padding-left:36px }
 .inbox-search button { flex:none; white-space:nowrap; }
 .inbox-search button:is([aria-expanded=true],[data-active=true]) { background:var(--tint); color:var(--accent); border-color:var(--line-strong); }
-.ov .inbox-reset { padding-inline:8px; }
+.ov .inbox-reset { min-width:40px; padding-inline:8px; }
 .inbox-options { display:grid; gap:8px; padding-block:4px 8px; border-bottom:1px solid var(--line); }
 .inbox-view-options { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,138px),1fr)); gap:6px; }
 .ov .inbox-view-options select { width:100%; min-width:0; }
