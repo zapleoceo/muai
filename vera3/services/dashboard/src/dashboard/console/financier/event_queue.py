@@ -10,7 +10,9 @@ from vera_shared.db.models import EventRow as Event
 from vera_shared.db.models_console import ConsoleStudioItemRow as Doc
 from vera_shared.db.models_inbox import InboxItemRow as Item
 from vera_shared.db.models_money import EventMoneyRow as Money
+from vera_shared.inbox import business
 from vera_shared.inbox.clarification import KIND as QUESTION
+from vera_shared.inbox.policy import verified_projects
 from vera_shared.inbox.project_rules import inbox_project_key
 from vera_shared.projects.source_identity import is_sepay_sender, is_veranda_mail
 
@@ -22,7 +24,18 @@ LABELS = {"include": "Учесть", "exclude": "Исключить", "clarify":
 
 
 async def handoffs(db: AsyncSession, *, ids: list[int], lock: bool = False) -> list[dict[str, Any]]:
-    query = select(Item, Event.id, Event.project, Event.source, Event.account, Event.metadata_).join(
+    """What the Financier may review. The last guard: reports of a business project never get here."""
+    return (await _split(db, ids, lock))[0]
+
+
+async def reports(db: AsyncSession, *, ids: list[int], lock: bool = False) -> dict[int, str]:
+    """Handed over earlier, but these are ordinary reports of a business project without an operation."""
+    return (await _split(db, ids, lock))[1]
+
+
+async def _split(db: AsyncSession, ids: list[int], lock: bool) -> tuple[list[dict[str, Any]], dict[int, str]]:
+    query = select(Item, Event.id, Event.project, Event.source, Event.account, Event.metadata_, Event.nature,
+                   Event.triage_metadata).join(
         Event, Item.source_ref == cast(Event.id, String)).where(
         Item.source_kind == "event", Item.reaction == "to_finance", Item.status == "decided",
         Item.task_id.is_(None), Event.triage_status.is_distinct_from("hidden"))
@@ -31,8 +44,8 @@ async def handoffs(db: AsyncSession, *, ids: list[int], lock: bool = False) -> l
         await db.execute(select(Event.id).where(Event.id.in_(ids)).with_for_update())
         query = query.with_for_update(of=Item)
     rows = await db.execute(query.order_by(Item.id.desc()))
-    batch = []
-    for item, ident, project, source, account, meta in rows:
+    batch, events = [], []
+    for item, ident, project, source, account, meta, nature, triage in rows:
         receipt = item.kv_receipt or {}
         if (is_sepay_sender(source, meta) or is_veranda_mail(source, account, meta)
                 or is_veranda_mail(item.source, item.account, meta)
@@ -41,15 +54,23 @@ async def handoffs(db: AsyncSession, *, ids: list[int], lock: bool = False) -> l
         batch.append({"event_id": ident, "item_id": item.id, "source": source,
                       "project": inbox_project_key(receipt.get("project") or project),
                       "tx_id": item.tx_id})
+        events.append({"id": ident, "source": source, "account": account, "meta": meta, "nature": nature,
+                       "triage": triage})
     if not batch:
-        return []
+        return [], {}
     keys = [row["event_id"] for row in batch]
     links = await db.execute(text(
         "SELECT event_id, min(tx_id) FROM fin_tx_links WHERE kind='receipt' AND event_id IN :ids"
         " GROUP BY event_id HAVING count(*)=1").bindparams(bindparam("ids", expanding=True)), {"ids": keys})
     linked = dict(links.all())
-    answers = dict((await db.execute(select(Doc.id, Doc.body["answered_at"].as_string()).where(
+    questions = dict((await db.execute(select(Doc.id, Doc.body).where(
         Doc.kind == QUESTION, Doc.id.in_([str(k) for k in keys])))).all())
+    answers = {key: body.get("answered_at") for key, body in questions.items()}
+    choices = await verified_projects(events, db)
+    for event in events:
+        event["owner_answer"] = questions.get(str(event["id"]), {}).get("answer")
+    kept = {event["id"]: choices[event["id"]].project for event in events
+            if business.is_report(event, choices.get(event["id"]))}
     facts: dict[int, list[dict]] = {}
     for money in (await db.execute(select(Money.event_id, Money.amount, Money.currency, Money.origin,
                                           Money.occurred_at).where(Money.event_id.in_(keys))
@@ -59,7 +80,9 @@ async def handoffs(db: AsyncSession, *, ids: list[int], lock: bool = False) -> l
         row["tx_id"] = row["tx_id"] or linked.get(row["event_id"])
         row["money"] = facts.get(row["event_id"], [])
         row["revision"] = fingerprint(row, answers.get(str(row["event_id"])))
-    return batch
+    # An event tied to an operation is evidence for the owner's own account, whatever the project.
+    kept = {row["event_id"]: kept[row["event_id"]] for row in batch if row["event_id"] in kept and row["tx_id"] is None}
+    return [row for row in batch if row["event_id"] not in kept], kept
 
 
 async def decisions(db: AsyncSession, items: list[dict]) -> dict[int, dict]:

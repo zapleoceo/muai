@@ -112,6 +112,28 @@ Compose передаёт флаг, час ночного пересчёта, `FI
 Поздний чек, сумма, подтверждённый ответ или смена правил запускают пересмотр.
 Повтор той же квитанции не вызывает модель повторно.
 
+**Сообщения рабочего проекта.** Обычное сообщение из проекта `business.BUSINESS_PROJECTS` (сейчас `veranda`)
+остаётся информацией проекта. Личный Финансист его не получает, вопроса и карточки нет.
+
+- Проект должен быть подтверждён: чат в `project_membership` или ответ владельца. Догадка по словам не считается.
+- `keep_in_project()` меняет решение `to_finance` в `rapid._prepare` и `dispatch.process`. В квитанции остаётся
+  `project_rule=business_report` и причина.
+- Последняя защита стоит в `event_queue.handoffs`. Через неё идут разбор, повтор и роль отдела. `inbox_count`
+  такие события тоже не считает.
+- Если разбор отметил проблему (`anomaly`, `security_alert`), решение `to_finance` становится обычным вопросом.
+- Без изменений: сообщения и указания владельца, личные и неизвестные проекты, IT STEP, SePay и почта проекта,
+  события с привязанной операцией. Операции банка (`source_kind=transaction`, `TRANSACTION_RULE`) идут как раньше.
+- `finance_reports.close_reports()` в цикле `catchup.loop` закрывает уже открытые вопросы Финансиста по таким
+  сообщениям, до 16 за проход. Вопрос получает `status=resolved` и `closed_by=business_report`, ответ за владельца
+  не пишется. Другие вопросы и закрытая история не меняются.
+
+```sql
+-- закрытые вопросы и оставшиеся открытыми
+SELECT q.body->>'status', q.body->>'closed_by', count(*) FROM console_studio_items q
+JOIN console_studio_items f ON f.kind='finance_event_result' AND f.id=q.id
+WHERE q.kind='inbox_clarification' AND f.body->>'project'='veranda' GROUP BY 1, 2;
+```
+
 ## Очередь неразобранных операций
 
 При `FINANCIER_BACKLOG=on` `backlog.backlog_pass` идёт в каждом цикле после дневного прохода и берёт до 50 операций личного контура
