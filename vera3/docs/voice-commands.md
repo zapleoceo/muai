@@ -499,7 +499,7 @@ WAV, заголовок `Authorization: Bearer <VOICE_LISTENER_TOKEN>`
   вход владельца (`owner_or_redirect`, без сессии — 303 на `/login`) и запрос со
   страницы дашборда (`same_origin_or_403` из `dashboard/csrf.py`: `Sec-Fetch-Site:
   same-origin` или `Origin` того же хоста, иначе 403) — тот же рубеж, что у
-  POST-форм `/entities/*`; токенов CSRF в дашборде нет, сессионная cookie
+  остальных POST-форм дашборда; токенов CSRF в дашборде нет, сессионная cookie
   `SameSite=Lax`. `tombstone_clip(id, "owner")`, INFO в лог (без байтов), 303
   обратно на страницу.
 

@@ -25,7 +25,6 @@ _ROLE_TAG = re.compile(r"\s*\[[a-z_]+\]\s*$")
 _ADDRESS = re.compile(r"^\s*\"?([^<\"]*?)\"?\s*<([^>]+)>\s*$")
 _HANDLE = re.compile(r"^\s*(.*?)\s*\((@[\w.]+)\)\s*$")
 _KIND_SUFFIX = re.compile(r"\s*\((?:channel|group|supergroup|private|user|bot)\)\s*$")
-_REPLY_PREFIX = re.compile(r"^\s*((?:re|fwd?|отв)\s*:\s*)+", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -69,10 +68,6 @@ def clean_name(raw: str) -> str:
     if (m := _HANDLE.match(value)) is not None:
         return m.group(1) or m.group(2)
     return value.strip('"')
-
-
-def normalize_subject(subject: str) -> str:
-    return _REPLY_PREFIX.sub("", subject).strip().casefold()
 
 
 def _author(headers: Mapping[str, str], meta: Mapping[str, Any]) -> str:

@@ -20,7 +20,7 @@ def office_upload_body() -> str:
       <input id="office-file" type="file" required>
       <button id="office-file-send" type="submit">Передать</button>
     </form>
-    <p id="office-file-result" role="status"></p>
+    <p id="office-file-result" role="status" style="overflow-wrap:anywhere"></p>
     <noscript>Для загрузки включите JavaScript.</noscript>""" + """
     <script>
     (() => {

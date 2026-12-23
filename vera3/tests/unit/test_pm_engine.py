@@ -21,6 +21,7 @@ from dashboard.console.inbox import repo
 from dashboard.console.studio_team import state as st
 from sqlalchemy import select
 from vera_shared.db.engine import get_session
+from vera_shared.db.models import UsageLogRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskAnswerRow, RoomTaskRow
 from vera_shared.llm.agent_registry import TEMPLATES
 from vera_shared.office import agent_answer, pm_engine
@@ -134,6 +135,9 @@ async def test_pm_sends_a_fact_and_duet_and_dot_get_the_question(broker):
     system = body["messages"][0]["content"]
     assert system.count(TEMPLATES["pm"]) == 1 and "Правила проекта" in system
     assert await to_owner_when_confirmed(qid)
+    async with get_session() as db:
+        receipt = await db.scalar(select(UsageLogRow).where(UsageLogRow.workflow == "office.pm"))
+    assert (receipt.meter["room"], receipt.meter["task"]) == ("main", "t")
 
 
 @pytest.mark.parametrize("text,fields", [

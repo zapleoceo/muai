@@ -1,15 +1,8 @@
-"""Кэш дашборд-статистики — один тяжёлый проход по БД раз в TTL, а не на
-каждую загрузку страницы и каждый poll /_progress.
+"""Кэш статистики разбора — один тяжёлый проход по БД раз в TTL.
 
-Почему: таблица events ~3.9 ГБ (эмбеддинги лежат inline), поэтому любой
-COUNT(*) = seq scan всей таблицы. Раньше home делал ~11 таких сканов, а
-/_progress — ещё ~6 каждые 10 сек. На 2-vCPU сервере это и есть «страницы
-грузятся долго». Здесь всё сводится к:
-  • 1 GROUP BY source по events с FILTER-агрегатами → и разбивка по источникам,
-    и все статусные счётчики (сумма по группам) за ОДИН проход;
-  • 1 проход по usage_log (стоимость/темп);
-результат кэшируется на TTL секунд и отдаётся и home, и /_progress.
-Итого: ~2 скана раз в 30 сек вместо ~17 на каждый показ.
+Таблица events ~3.9 ГБ (эмбеддинги лежат inline), поэтому любой COUNT(*) = seq scan.
+Все счётчики собирают два прохода: GROUP BY source по events с FILTER-агрегатами и
+один по usage_log. Результат живёт TTL секунд и отдаётся «Ходу разбора» пульта.
 """
 from __future__ import annotations
 
@@ -194,63 +187,3 @@ async def _compute_stats() -> dict[str, Any]:
         "media_backlog_left": media_left,
         "computed_at": now,
     }
-
-
-def cache_age_s() -> int:
-    """Сколько секунд назад посчитан кэш (для пометки «обновлено N сек назад»)."""
-    if _cache["value"] is None:
-        return 0
-    return int(time.monotonic() - _cache["mono"])
-
-
-# ─── Страница источников ─────────────────────────────────────────────────────
-# Раньше здесь считался один блоб на всю страницу с зашитыми ключами под
-# telegram/instagram/gmail (tg_total, ig_1h, gmail_counts…): новый источник
-# требовал правки и тут. Теперь два уровня, и оба не знают имён источников:
-# обзор — один GROUP BY по всем сразу, подробности — по запросу, на источник.
-
-_overview_cache: dict[str, Any] = {"value": None, "mono": 0.0}
-_overview_lock = asyncio.Lock()
-
-_detail_caches: dict[str, dict[str, Any]] = {}
-_detail_locks: dict[str, asyncio.Lock] = {}
-
-
-async def get_sources_overview(force: bool = False) -> dict[str, dict[str, Any]]:
-    """`{source: {total, c1h, c24h, last}}` для списка источников. Один скан."""
-    return await _serve_cached(_overview_cache, _overview_lock,
-                               _compute_overview, force)
-
-
-async def _compute_overview() -> dict[str, dict[str, Any]]:
-    now = utc_naive_now()
-    async with get_session() as s:
-        rows = (await s.execute(text("""
-            SELECT source, COUNT(*) AS total,
-              COUNT(*) FILTER (WHERE received_at >= :h1)  AS c1h,
-              COUNT(*) FILTER (WHERE received_at >= :h24) AS c24h,
-              MAX(received_at) AS last
-            FROM events GROUP BY source
-        """), {"h1": now - timedelta(hours=1),
-               "h24": now - timedelta(hours=24)})).mappings().all()
-    return {r["source"]: dict(r) for r in rows}
-
-
-async def get_source_detail(key: str, force: bool = False) -> list[dict[str, Any]]:
-    """Разбивки одного источника. Кэш свой на каждый источник: страница
-    подробностей открывается по требованию, а скан по 400 тыс. строк telegram
-    незачем повторять на каждый показ."""
-    cache = _detail_caches.setdefault(key, {"value": None, "mono": 0.0})
-    lock = _detail_locks.setdefault(key, asyncio.Lock())
-
-    async def compute():
-        from dashboard.source_detail import blocks_for
-        return await blocks_for(key)
-
-    return await _serve_cached(cache, lock, compute, force)
-
-
-def drop_detail_cache(key: str) -> None:
-    """Сбросить кэш подробностей — после переподключения источника, чтобы
-    страница не показывала «не подключено» ещё минуту."""
-    _detail_caches.pop(key, None)
