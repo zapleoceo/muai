@@ -12,6 +12,7 @@ import pytest_asyncio
 from dashboard.console.finance import bybit_guard, bybit_ledger
 from sqlalchemy.engine import make_url
 from vera_shared.db.engine import close_engine, init_engine
+from vera_shared.finance.repo import SyncPosition
 
 SCOPE = "a" * 64
 LOCK = "SELECT pg_advisory_xact_lock($1)"
@@ -79,6 +80,9 @@ async def test_history_yields_to_a_waiting_card_between_pages(other, monkeypatch
             stored.extend(ops)
             return len(ops)
 
+        async def save_position(self, source, scope, endpoint, new):
+            return new
+
     async def card():
         started = time.monotonic()
         async with bybit_guard.hold(SCOPE, wait_s=5):
@@ -98,6 +102,7 @@ async def test_history_yields_to_a_waiting_card_between_pages(other, monkeypatch
     monkeypatch.setattr(bybit_ledger, "PAUSE", 0.1)
     spec = next(e for e in bybit_ledger.ENDPOINTS if e.key == "transaction_log")
     with pytest.raises(bybit_guard.Busy):
-        await bybit_ledger._load(Reader(), SCOPE, 7, spec, {"startTime": 0, "endTime": 1})
+        await bybit_ledger._pages(Reader(), SCOPE, 7, spec, SyncPosition(
+            resume={"start": 0, "end": 1, "opened": 1, "token": ""}))
     await asyncio.gather(*cards)
     assert len(stored) == 1 and waited[0] < 2  # страница сохранена, карта ждала один запрос
