@@ -631,10 +631,10 @@ lower key now clears quietly via `recover ... quiet`.
   схемы ротации, удалять вручную; для бэкапов есть per-project дерево.
 Recovery messages on flip back to healthy.
 
-## Runtime settings (`/settings` dashboard page)
+## Runtime settings (Пульт: «Вера» → «Оповещения и очередь»)
 
 Monitor thresholds and the backfill rate limit are editable at runtime
-from `/settings` — no redeploy needed. Registry: `vera_shared.control.SETTINGS`.
+in the Pult, «Вера» → «Оповещения и очередь» (`studio/settings`) — no redeploy needed. Registry: `vera_shared.control.SETTINGS`.
 Values live in `app_control` (same KV table as `backfill_paused`); the
 Bash monitor script reads them directly via `psql` on each tick.
 

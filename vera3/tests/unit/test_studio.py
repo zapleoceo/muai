@@ -123,7 +123,7 @@ async def test_settings_and_team_flag(sqlite_db, monkeypatch):
     monkeypatch.setattr(control, "set_control", setter)
     monkeypatch.delenv(scheduler.FLAG, raising=False)
     async with client(console_app()) as c:
-        assert len((await c.get(ROOT + "/settings")).json()) == 9
+        assert len((await c.get(ROOT + "/settings")).json()) == 10
         for key in ("unknown", "monitor_backlog_enabled"):
             assert (await c.post(ROOT + "/settings/" + key, json={"value": 2})).status_code == 422
         assert (await c.post(ROOT + "/settings/monitor_fail_streak", json={"value": 3})).status_code == 200
@@ -131,6 +131,22 @@ async def test_settings_and_team_flag(sqlite_db, monkeypatch):
         monkeypatch.setenv(scheduler.FLAG, "1")
         assert (await c.get(ROOT + "/team")).json()["scheduler_enabled"] is True
     setter.assert_awaited_once_with("monitor_fail_streak", "3")
+
+
+async def test_registration_archive_is_shown_and_changed_in_the_pult(sqlite_db, monkeypatch):
+    monkeypatch.setattr(control, "get_settings_values",
+                        AsyncMock(return_value={s.key: s.default for s in control.SETTINGS}))
+    setter = AsyncMock()
+    monkeypatch.setattr(control, "set_control", setter)
+    path = ROOT + "/settings/" + control.REGISTRATION_ARCHIVE
+    async with client(console_app()) as c:
+        shown = {s["key"]: s["value"] for s in (await c.get(ROOT + "/settings")).json()}
+        assert shown[control.REGISTRATION_ARCHIVE] == "0"
+        assert (await c.post(path, json={"value": 3})).status_code == 422
+        for value in (1, 2, 0):
+            assert (await c.post(path, json={"value": value})).status_code == 200
+    assert [call.args for call in setter.await_args_list] == [
+        (control.REGISTRATION_ARCHIVE, v) for v in ("1", "2", "0")]
 
 
 async def test_broker_network(monkeypatch):

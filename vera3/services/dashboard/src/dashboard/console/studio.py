@@ -123,7 +123,7 @@ EDITABLE = {control.MONITOR_THROTTLE_MIN, control.MONITOR_FAIL_STREAK,
             control.MONITOR_OK_STREAK, control.MONITOR_TG_SILENCE_H,
             control.MONITOR_BACKLOG_ENABLED, control.BACKFILL_MAX_PER_HOUR,
             control.NO_PROVIDER_COOLDOWN_MIN, control.BUDGET_CAP_COOLDOWN_MIN,
-            control.OFFICE_WAITING_SIGNAL}
+            control.OFFICE_WAITING_SIGNAL, control.REGISTRATION_ARCHIVE}
 OPTIONS = {s.key: s for s in control.SETTINGS if s.key in EDITABLE}
 
 
@@ -141,7 +141,8 @@ async def studio_settings() -> list[dict[str, str]]:
 @api.post("/settings/{key}", dependencies=WRITE)
 async def studio_setting(key: str, body: SettingForm) -> dict[str, bool]:
     option = OPTIONS.get(key)
-    if not option or (option.kind == "bool" and body.value not in (0, 1)):
+    if not option or (option.kind == "bool" and body.value not in (0, 1)) or (
+            key == control.REGISTRATION_ARCHIVE and body.value > 2):
         raise HTTPException(422, "Недопустимая настройка или значение")
     await control.set_control(key, str(body.value))
     return {"ok": True}

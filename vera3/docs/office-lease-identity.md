@@ -126,7 +126,8 @@ handle отвечает `stale_instance`, новая регистрация с �
 `GET /console/api/agents` архив не показывает и отдаёт его размер в `counters.archived`. В обзоре
 у регистрации есть поле `archived`, «Показать архив» в поиске на карте открывает такие записи.
 
-Включает одна настройка `registration_archive` на странице `/settings` (`app_control`), без выкладки:
+Включает одна настройка `registration_archive` (`app_control`) в Пульте: «Вера» → «Оповещения и очередь» →
+«Архив неактивных регистраций», без выкладки:
 
 1. `0` — выключен. Отчёт перед первой пачкой: `docker exec -i vera3-dashboard python - [--rows] < scripts/registration_cleanup.py`
    (`plan_summary`, транзакция только для чтения). `protected` — сколько записей держат аренда, карточка, передача и офер,
