@@ -8,7 +8,7 @@ from pydantic import Field
 from vera_shared.room import questions
 
 from vera_mcp.auth import client_of
-from vera_mcp.room_common import Instance
+from vera_mcp.room_common import Instance, Refs
 from vera_mcp.room_redact import question_view, questions_view
 from vera_mcp.room_tools import Ident, Room, _room
 
@@ -19,7 +19,7 @@ Qid = Annotated[int, Field(ge=1)]
 async def room_task_ask(
     task_id: Ident, fencing_token: Token, ctx: Context,
     question: Annotated[str, Field(min_length=1, max_length=4000)], room: Room = "main",
-    refs: Annotated[list[dict[str, Any]] | None, Field(max_length=20)] = None,
+    refs: Refs = None,
     instance: Instance = None,
 ) -> dict[str, Any]:
     """Задай владельцу блокирующий вопрос. Штатный выпуск уже согласован.

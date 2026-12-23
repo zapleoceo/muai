@@ -10,7 +10,14 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
 from vera_mcp.auth import client_of
-from vera_mcp.room_common import DEFAULT_LEASE_S, MAX_LEASE_S, Ident, Instance, Project
+from vera_mcp.room_common import (
+    DEFAULT_LEASE_S,
+    MAX_LEASE_S,
+    Ident,
+    Instance,
+    Project,
+    Refs,
+)
 from vera_mcp.room_question_tools import (
     room_task_answer_ack,
     room_task_ask,
@@ -31,7 +38,6 @@ from vera_mcp.tool_names import new_names
 Lease = Annotated[int, Field(ge=60, le=MAX_LEASE_S)]
 Token = Annotated[int, Field(ge=1)]
 Qid = Annotated[int | None, Field(ge=1)]
-Refs = Annotated[list[dict[str, Any]] | None, Field(max_length=20)]
 START = "Прочитай task_get и сразу впиши оценку: task_update(estimate_hours)."
 WITHOUT_CARD = {"accept_offer": "office_accept", "rebind": "task_claim"}
 

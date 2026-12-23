@@ -349,21 +349,27 @@ async def test_room_refusals_tell_the_agent_why(room_client, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_invalid_refs_and_depends_on_name_the_rule_without_echo(room_client):
-    refs = (({"kind": "github", "ref": "private-x"}, "ref kind must be one of"),
-            ({"kind": "url", "ref": "private-x", "title": "t"}, "kind, ref, excerpt only"),
-            ({"kind": "url", "ref": "private-x" * 100}, "ref must be a string of 1..500 chars"),
-            ({"kind": "url", "ref": "x", "excerpt": "private-x" * 100},
-             "excerpt must be a string of at most 300 chars"))
+    good = {"kind": "url", "ref": "x"}
+    refs = (([{"kind": "github", "ref": "private-x"}], "refs[0].kind: ref kind must be one of"),
+            ([{**good, "private-x": "t"}], "refs[0]: ref must be an object with kind, ref, excerpt only"),
+            ([good, {"kind": "url", "ref": ""}], "refs[1].ref: ref must be a string of 1..500 chars"),
+            ([{**good, "excerpt": "private-x" * 100}], "refs[0].excerpt: excerpt must be a string"),
+            ([good, "private-x"], "refs[1]: ref must be an object"),
+            ("private-x", "refs: refs must be a list of at most 20 items"),
+            ([{"kind": "url", "ref": "private-x"}] * 21, "refs: refs must be a list of at most 20 items"))
     async with room_client() as c:
         me = await enrolled_instance(c, ROOM_CLAUDE)
         tools = {"room_task_open": ROUTING, "room_task_update": {"fencing_token": 1},
-                 "room_task_ask": {"fencing_token": 1, "question": "?"}}
+                 "room_task_ask": {"fencing_token": 1, "question": "?"},
+                 "task_open": {"title": "x", **ROUTING}, "task_update": {"fencing_token": 1},
+                 "ask_owner": {"fencing_token": 1, "question": "?"}}
         for name, extra in tools.items():
-            for ref, why in refs:
+            for bad, why in refs:
                 refused = await _call(c, ROOM_CLAUDE, name, task_id="REFS-1", instance=me,
-                                      refs=[ref], **extra)
+                                      refs=bad, **extra)
                 text = refused["content"][0]["text"]
                 assert refused["isError"] and "invalid_refs: " in text and why in text, (name, text)
+                assert "Allowed refs: [{kind: jira|url|event|chunk" in text, (name, text)
                 assert "private-x" not in text
         for name in ("room_task_open", "room_task_update"):
             for deps, why in ((["private-x", "private-x"], "must not contain duplicates"),
