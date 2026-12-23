@@ -100,6 +100,21 @@ async def test_office_execution(sqlite_db):
     assert (await factories.execute("office.sla", {"days": 1}, "sla"))["window_days"] == 1
 
 
+async def test_office_queue_previews_a_long_step_and_the_card_keeps_all_of_it(sqlite_db):
+    await seed_tasks()
+    long = "ш" * adapters.STEP_PREVIEW + "хвост"
+    async with get_session() as session:
+        for task_id, step in (("T-held", long), ("T-free", "ш" * adapters.STEP_PREVIEW)):
+            await session.execute(update(RoomTaskRow).where(RoomTaskRow.task_id == task_id)
+                                  .values(next_action=step))
+    items = {t["task_id"]: t for t in (await factories.execute("office.queue", {}, "queue"))["items"]}
+    assert items["T-held"]["next_step"] == "ш" * adapters.STEP_PREVIEW + "…"
+    assert items["T-held"]["next_step_chars"] == len(long)
+    assert items["T-free"]["next_step"] == "ш" * adapters.STEP_PREVIEW and "next_step_chars" not in items["T-free"]
+    card = await factories.execute("office.task", {"task_id": "T-held"}, "card")
+    assert card["item"]["next_step"] == long
+
+
 async def test_office_queue_uses_canonical_project_key(sqlite_db):
     await seed_tasks()
     async with get_session() as session:

@@ -144,6 +144,10 @@ async def test_one_extra_round_then_answer(broker):
     assert event["state"] == "done" and event["rounds"] == 1 and len(fake.calls) == 2
     assert [a.get("prefetch", False) for a in event["actions"]] == [True, False]
     assert '"tools": []' in fake.calls[1][1] and "использован" in fake.calls[1][1]
+    # Everything up to the end of the first history is repeated byte for byte, so the provider can cache it.
+    first, second = fake.calls[0][1], fake.calls[1][1]
+    shared = first[:first.index('], "tools": ')]
+    assert "Очередь пуста" in shared and second.startswith(shared)
 
 
 async def test_second_extra_round_is_refused(broker):

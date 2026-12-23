@@ -6,6 +6,7 @@ from vera_shared.db.engine import get_session
 
 from dashboard.console import cf_connect, deps, routes, sites
 from dashboard.console.department import listener_repo
+from dashboard.console.overview_contracts import ActiveTask
 from dashboard.console.studio_team import sources
 from dashboard.console.studio_team import state as st
 from dashboard.console.studio_team.plans import Form
@@ -37,6 +38,14 @@ async def sla(days: int) -> st.Row:
     return {"revision": revision, **view.model_dump(mode="json")}
 
 
+def _card(task: ActiveTask) -> st.Row:
+    """One line per card: `brief` repeats its room, number and title, only the lease is new."""
+    row = task.model_dump(mode="json", exclude={"brief"}, exclude_none=True)
+    if task.brief:
+        row["lease_until"] = task.brief.model_dump(mode="json")["lease_until"]
+    return row
+
+
 async def executors() -> st.Row:
     revision = await _revision()
     overview = await routes.get_overview()
@@ -44,7 +53,8 @@ async def executors() -> st.Row:
     # `online` is the Office presence flag; offline sessions stay only with an open card.
     shown = [item for item in overview.executors if item.online or item.tasks or item.assigned]
     items = [
-        {**item.model_dump(mode="json", exclude={"session"}), "session_name": item.session}
+        {**item.model_dump(mode="json", exclude={"session", "tasks", "assigned"}), "session_name": item.session,
+         "tasks": [_card(t) for t in item.tasks], "assigned": [_card(t) for t in item.assigned]}
         for item in shown
     ]
     return {"generated_at": overview.generated_at, "revision": revision, "items": items,

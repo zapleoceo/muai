@@ -17,6 +17,7 @@ from dashboard.console.studio_team.plans import Form
 # Office listener recognises this namespace without relying on the editable title or goal.
 _CLIENT_PREFIX = "de9a477e"
 TASK_PREFIX = "studio-" + _CLIENT_PREFIX
+STEP_PREVIEW = 400  # the list shows the start of a long next step, office.task has all of it
 
 
 class Queue(Form):
@@ -66,11 +67,17 @@ class SaveDocument(documents.Edit):
 
 async def queue(tab: str, area: Area | None, project: str | None) -> st.Row:
     data = await queue_view(tab, area=area, project=project, ignore_project_case=True)
-    return data.model_dump(mode="json", include={
+    view = data.model_dump(mode="json", include={
         "tab": True, "counts": True, "generated_at": True,
         "items": {"__all__": {"room", "task_id", "title", "project", "priority", "state",
                               "responsible", "progress_text", "next_step", "asks_owner"}},
     })
+    for item in view["items"]:
+        step = item["next_step"] or ""
+        if len(step) > STEP_PREVIEW:
+            # The full length tells the reader about the cut and marks an edit of the hidden part.
+            item |= {"next_step": step[:STEP_PREVIEW].rstrip() + "…", "next_step_chars": len(step)}
+    return view
 
 
 async def task(room: str, task_id: str) -> st.Row:
