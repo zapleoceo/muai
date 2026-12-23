@@ -324,7 +324,7 @@ async def test_a_retried_handoff_goes_to_the_subscription_first(sqlite_db, broke
     assert (await _body(sqlite_db))["decision"] == "include"
 
 
-async def test_old_and_new_operations_use_the_subscription_and_never_a_paid_key():
+async def test_old_and_new_operations_use_the_subscription_and_never_a_paid_key(broker):
     for backlog in (True, False):
         request = engine_role._request({"backlog": backlog}, [{"role": "user", "content": "x"}], {})
         post = await role_worker.payload(engine_role.ROLE, {"priority": "batch"}, request, "t")

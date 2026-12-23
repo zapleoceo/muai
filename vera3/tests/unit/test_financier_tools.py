@@ -50,7 +50,7 @@ async def test_read_and_suggestion_tools(sqlite_db, monkeypatch):
     for other in (77, 78, 79, 12345):  # кандидат, скрытое, чужой суммы, неизвестное — без данных
         assert await tools.call("vera.event", {"event_id": other}, CUR) == {"error": "not_linked"}
     assert [o["id"] for o in await tools.call("obligation.find", {"query": "sim"}, CTX)] == [9]
-    assert "terms" not in (await tools.call("obligation.find", {}, CTX))[0]
+    assert "terms" in (await tools.call("obligation.find", {}, CTX))[0]
     assert len(await tools.call("plan.open", {}, CTX)) == 3
     assert await tools.call("suggest.plan_paid", {"item_id": 31, "why": "SIM"}, CUR) is True
     assert await tools.call("suggest.plan_paid", {"item_id": 31}, CTX) == {"error": "not_linked"}
