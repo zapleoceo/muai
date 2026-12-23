@@ -1,5 +1,5 @@
 /** «Дубли»: пары карточек по одной. «Один человек» объединяет с предпросмотром, «Разные» запоминает отказ. */
-import { api, box, button, h, sub, toast } from "../kit.js";
+import { api, box, button, form, h, modal, sub, toast } from "../kit.js";
 import { finished } from "./vera-merge.js";
 
 const KINDS = { suggestion: "Предложение Веры", username: "Одинаковый @username", email: "Одинаковый рабочий email" };
@@ -94,7 +94,18 @@ export function dupesView(root) {
       toast(result.started ? "Вера ищет новые пары, это займёт несколько минут" : "Поиск уже идёт");
     } catch (error) { toast(error.message); } finally { analyze.disabled = false; }
   }, "plain");
-  root.replaceChildren(h("div", { class: "page" }, h("h1", {}, "Дубли"), box("toolbar", analyze), head, stage));
+  const rosterNote = h("p", { class: "muted", role: "status", hidden: true });
+  const roster = button("Подтянуть участников групп", () => modal("Опросить участников групп?",
+    form("Запустить опрос", async (close) => {
+      const { started, last } = await api("vera/duplicates/roster-sync", {});
+      const now = started ? "Опрос групп запущен, примерно 20 секунд на группу." : "Опрос групп уже идёт.";
+      rosterNote.textContent = last
+        ? `${now} Прошлый опрос: групп ${last.chats}, людей ${last.people}, ошибок ${last.errors}, список участников закрыт в ${last.skipped}.`
+        : now;
+      rosterNote.hidden = false;
+      if (close()) toast(started ? "Опрос групп запущен" : "Опрос групп уже идёт");
+    }, box("note", "Вера медленно, от вашего имени в Telegram, спросит список участников рабочих групп и добавит в «Люди» тех, кто ни разу не писал. Сообщений никому не отправляет."))), "plain");
+  root.replaceChildren(h("div", { class: "page" }, h("h1", {}, "Дубли"), box("toolbar", analyze, roster), rosterNote, head, stage));
   load();
   return { refresh: ({ keepInput = true } = {}) => keepInput || busy ? true : load() };
 }
