@@ -93,19 +93,19 @@ async def telegram_search(ctx: Context, query: Query, chat_id: Peer | None = Non
 
 async def telegram_send_prepare(ctx: Context, chat_id: Peer, text: Text,
                                 reply_to: MessageId | None = None) -> dict[str, Any]:
-    """Ask the owner to send a message as him. Sends nothing by itself: Vera's Telegram bot shows the owner the recipient and text with Send / Cancel buttons, and the server sends only after he presses Send (within 10 minutes). A message to the owner himself (his own chat_id) needs no approval: status is "queued" and the bot passes the text on to him. Returns pending_id; check telegram_send_status."""
+    """Ask the owner to send a message as him. To anyone else it only prepares a draft and sends nothing by itself: Vera's Telegram bot shows the owner the recipient and text with Send / Cancel buttons, and the server sends only after he presses Send (within 10 minutes). EXCEPTION, chat_id of the owner himself: this call DOES deliver, Vera's bot passes the text on to him at once, without buttons (status "queued"). There is no draft step for it, so call it only with the final text. Returns pending_id; check telegram_send_status."""
     return await _call(ctx, "prepare", chat_id=chat_id, text=text, reply_to=reply_to)
 
 
 async def telegram_send_status(ctx: Context, pending_id: PendingId) -> dict[str, Any]:
-    """Status of a prepared send (pending_id) or a direct send (its send_id): pending, approved, sending, sent (with message_id), cancelled, expired, failed, rejected, or unknown (check telegram_history before sending again). For a direct send, owner_notice tells whether the owner's notice in Vera's bot is queued, sending or delivered."""
+    """Status of a prepared send (pending_id) or a direct send (its send_id): queued (a message to the owner himself, not delivered yet), pending, approved, sending, sent (with message_id), cancelled, expired, failed, rejected, or unknown (check telegram_history before sending again). For a direct send, owner_notice tells whether the owner's notice in Vera's bot is queued, sending or delivered."""
     return await _call(ctx, "status", pending_id=pending_id)
 
 
 async def telegram_send(ctx: Context, chat_id: Peer, text: DirectText, request_id: RequestId,
                         reply_to: MessageId | None = None,
                         task_id: TaskId | None = None) -> dict[str, Any]:
-    """Send a message as the owner right away, without his confirmation. Works only if he granted direct sending; otherwise use telegram_send_prepare. request_id: a new unique id (8-64 of A-Z a-z 0-9 _ . : -) per message; retrying with the same request_id never sends twice and returns the first result. Limited per minute and per day; the owner gets a notice in Vera's bot for every send. A message to the owner himself (his own chat_id) is passed on by the bot instead: status "queued". The reply's send_id can be passed to telegram_send_status. On an unknown result check telegram_history instead of sending with a new id. task_id: the Office card, whose journal gets the recipient and time without the text."""
+    """Send a message as the owner right away, without his confirmation. Works only if he granted direct sending; otherwise use telegram_send_prepare. request_id: a new unique id (8-64 of A-Z a-z 0-9 _ . : -) per message; retrying with the same request_id never sends twice and returns the first result. Limited per minute and per day; the owner gets a notice in Vera's bot for every send. A message to the owner himself (his own chat_id) is delivered by Vera's bot instead, status "queued". The reply's send_id can be passed to telegram_send_status. On an unknown result check telegram_history instead of sending with a new id. task_id: the Office card, whose journal gets the recipient and time without the text."""
     return await _call(ctx, "send_direct", chat_id=chat_id, text=text, reply_to=reply_to,
                        request_id=request_id, **({"task_id": task_id} if task_id else {}))
 

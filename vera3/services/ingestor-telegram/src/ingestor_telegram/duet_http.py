@@ -13,6 +13,7 @@ from telethon import TelegramClient
 from vera_shared import telegram_duet as duet
 from vera_shared.auth import internal_secret_ok
 from vera_shared.db import duet_direct as direct
+from vera_shared.db import duet_own as own
 from vera_shared.db import duet_pending as pending
 from vera_shared.db import duet_usage as usage
 from vera_shared.db.duet_grants import DuetGrant
@@ -117,12 +118,10 @@ async def _execute(client: TelegramClient, args: _Arguments, pages: DialogPages,
 
 
 def _view(item: pending.Pending) -> dict[str, Any]:
-    if duet_own.is_owner(item.chat_id) and item.status.startswith("direct_"):
-        return duet_own.view(item)
     if item.status.startswith("direct_"):
         return {"pending_id": item.id, "status": direct.send_view(item.status),
                 "message_id": item.message_id, "owner_notice": direct.owner_notice(item.status)}
-    return {"pending_id": item.id, "status": item.status,
+    return {"pending_id": item.id, "status": own.public_status(item.status),
             "expires_at": item.expires_at.isoformat() + "Z", "message_id": item.message_id}
 
 
@@ -138,7 +137,7 @@ async def _status(pending_id: str, grant: DuetGrant) -> dict[str, Any]:
 
 
 def _next(item: pending.Pending) -> str:
-    if item.status.startswith("direct_"):
+    if duet_own.is_owner(item.chat_id):
         return duet_own.NEXT
     return _NEXT_CHECK if item.status == pending.CHECKING else _NEXT
 
@@ -148,7 +147,11 @@ async def _queued(args: _Prepare, preview: dict[str, Any], family: str) -> dict[
     status = "pending"
     try:
         if duet_own.is_owner(args.chat_id):
-            status = direct.NOTICE
+            status = own.QUEUED
+            if args.task_id:
+                await duet_own.require_card(args.task_id)
+                await duet_own.journal(args.task_id, pending.prepare_key(family, args.request_id),
+                                       args.chat_id, args.text, family_agent(family) or duet.ACTOR)
         elif args.task_id and await duet_check.tie_to_card(
                 args.task_id, pending.prepare_key(family, args.request_id),
                 args.chat_id, args.text, preview["chat_title"], family_agent(family), to_bot):

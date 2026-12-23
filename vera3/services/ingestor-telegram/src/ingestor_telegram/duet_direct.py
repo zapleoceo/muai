@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from telethon import TelegramClient
 from vera_shared import telegram_duet as duet
 from vera_shared.db import duet_direct as notices
+from vera_shared.db import duet_own as own_rows
 from vera_shared.db import duet_pending as pending
 from vera_shared.db import duet_usage as usage
 from vera_shared.db.duet_grants import DuetGrant, family_may_send
@@ -66,8 +67,9 @@ def _replay(claim: notices.Claim, chat_id: int) -> dict[str, Any]:
     """A repeated request_id never sends again; it reports what the first attempt did."""
     if not claim.same_payload:
         raise usage.Denied(409, "request_id_reused_with_other_message")
-    if duet_own.is_owner(chat_id):
-        return {**duet_own.state(claim.status, claim.notice_message_id), "chat_id": chat_id,
+    if duet_own.is_owner(chat_id) and not claim.status.startswith("direct_"):
+        return {"status": own_rows.public_status(claim.status), "chat_id": chat_id,
+                "message_id": claim.message_id,
                 "send_id": claim.id, "replayed": True}
     if claim.status in notices.DELIVERED_TO_CHAT:
         return {"status": "sent", "chat_id": chat_id, "message_id": claim.message_id,
@@ -105,13 +107,14 @@ async def _journal(args: SendDirect, key: str, title: str, outcome: str,
 
 
 async def _to_owner(client: TelegramClient, token: str, grant: DuetGrant, claim: notices.Claim,
-                    chat_id: int, audit_id: int) -> dict[str, Any]:
+                    args: SendDirect, audit_id: int) -> dict[str, Any]:
     """Only queued here: Vera's bot delivers the text, the userbot sends nothing."""
     try:
         async with asyncio.timeout(25):
             await telegram.check_account(client)
         await last_check_for(token, grant)()
-        await notices.mark_sent(claim.id, duet_own.TITLE, None)
+        await duet_own.journal(args.task_id, claim.id, args.chat_id, args.text, duet.ACTOR)
+        await own_rows.queue(claim.id, duet_own.TITLE)
     except usage.Denied:
         await usage.finish(audit_id, "denied")
         await notices.release(claim.id)
@@ -119,10 +122,11 @@ async def _to_owner(client: TelegramClient, token: str, grant: DuetGrant, claim:
     except Exception:
         log.exception("telegram_duet message to the owner was not queued")
         await usage.finish(audit_id, "failed")
+        await duet_own.journal(args.task_id, claim.id, args.chat_id, args.text, duet.ACTOR, outbound.FAILED)
         await notices.release(claim.id)
         raise usage.Denied(502, "telegram_unavailable") from None
     await usage.finish(audit_id, "done")
-    return {**duet_own.state(notices.NOTICE, None), "chat_id": chat_id, "send_id": claim.id}
+    return {"status": "queued", "chat_id": args.chat_id, "message_id": None, "send_id": claim.id}
 
 
 async def send_direct(client: TelegramClient, token: str, body: Any) -> dict[str, Any]:
@@ -133,8 +137,8 @@ async def send_direct(client: TelegramClient, token: str, body: Any) -> dict[str
         raise usage.Denied(422, "invalid_arguments") from None
     if not notices.configured():
         raise usage.Denied(503, "owner_notice_unconfigured")
-    if args.task_id and not await outbound.exists(office_room(), args.task_id):
-        raise usage.Denied(404, "task_not_found")
+    if args.task_id:
+        await duet_own.require_card(args.task_id)
     own = duet_own.is_owner(args.chat_id)
     claim = await notices.claim(grant.client_id, grant.family_id, args.request_id,
                                 args.chat_id, args.reply_to, args.text, whole=own)
@@ -146,7 +150,7 @@ async def send_direct(client: TelegramClient, token: str, body: Any) -> dict[str
         await notices.release(claim.id)
         raise
     if own:
-        return await _to_owner(client, token, grant, claim, args.chat_id, audit_id)
+        return await _to_owner(client, token, grant, claim, args, audit_id)
     try:
         await telegram.check_account(client)
         async with asyncio.timeout(25):

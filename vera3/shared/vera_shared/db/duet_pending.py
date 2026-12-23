@@ -32,6 +32,8 @@ TTL = timedelta(minutes=10)
 # A coordinator checks on his next round, not on a phone: the wait is longer than the owner's.
 CHECK_TTL = timedelta(hours=24)
 CHECKING = "checking"
+# Messages to the owner himself, see duet_own.
+OWN_QUEUED, OWN_SENDING = "own_queued", "own_sending"
 # Hub and button sends, then the statuses of direct sends (duet_direct).
 UNCERTAIN = ("sending", "unknown", "direct_claimed", "direct_unknown")
 SENT = ("sent", "direct_notice", "direct_showing", "direct_shown", "direct_nt_unk")
@@ -102,7 +104,7 @@ def prepare_key(grant_family: str, request_id: str) -> str:
 async def create(client_id: str, grant_family: str, chat_id: int, chat_title: str,
                  reply_to: int | None, text: str, request_id: str | None = None, *,
                  status: str = "pending") -> Pending:
-    """New row for the owner's button, for another coordinator (CHECKING) or for the bot to deliver.
+    """New row for the owner's button, for another coordinator (CHECKING) or for the bot (OWN_QUEUED).
 
     With a request_id a retry finds the first row instead of adding one.
     """
@@ -115,7 +117,7 @@ async def create(client_id: str, grant_family: str, chat_id: int, chat_title: st
                           text=crypto.encrypt(text, secret=_key()),
                           payload_hash=payload_hash(chat_id, reply_to, text),
                           status=status, created_at=now,
-                          expires_at=now + (CHECK_TTL if status == CHECKING else TTL))
+                          expires_at=now + (TTL if status == "pending" else CHECK_TTL))
     try:
         async with get_session() as db:
             db.add(row)
@@ -151,11 +153,12 @@ async def expire_overdue() -> list[Pending]:
     now = utc_naive_now()
     async with get_session() as db:
         rows = (await db.scalars(select(DuetPendingSend).where(
-            DuetPendingSend.status.in_((CHECKING, "pending", "approved", "sending")),
+            DuetPendingSend.status.in_((CHECKING, "pending", "approved", "sending",
+                                        OWN_QUEUED, OWN_SENDING)),
             DuetPendingSend.expires_at <= now))).all()
         expired = []
         for row in rows:
-            final = "unknown" if row.status == "sending" else "expired"
+            final = "unknown" if row.status in ("sending", OWN_SENDING) else "expired"
             if await _move(db, row, row.status, final, decided_at=row.decided_at or now):
                 expired.append(_snapshot(row))
         return expired

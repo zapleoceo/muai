@@ -3,7 +3,7 @@
 The agent cannot approve itself: only a button press whose from.id is OWNER_TELEGRAM_ID,
 on the very preview message, moves a pending send to approved — once. The bot then asks
 the userbot to send it over a secret only these two services hold. A message to the owner
-himself needs no approval: the bot passes it on as it is.
+himself needs no approval: see own_messages.
 """
 from __future__ import annotations
 
@@ -20,11 +20,11 @@ from aiogram.exceptions import (
     TelegramNetworkError,
     TelegramServerError,
 )
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from vera_shared.db import duet_direct as direct
 from vera_shared.db import duet_pending as pending
 
-from bot_telegram import react_llm_notice
+from bot_telegram import own_messages, react_llm_notice
 from bot_telegram.message_style import Field, Quote, card, clock, moment
 
 log = logging.getLogger(__name__)
@@ -74,20 +74,12 @@ async def _close(bot: Bot, owner_id: int, message_id: int | None, note: str) -> 
         log.info("duet approval: preview %s already gone", message_id)
 
 
-async def _deliver(bot: Bot, owner_id: int, item: pending.Pending) -> Message:
-    if item.chat_id != owner_id:
-        return await bot.send_message(owner_id, direct_notice_html(item))
-    if not item.text:
-        raise RuntimeError("message to the owner cannot be decrypted")
-    return await bot.send_message(owner_id, item.text, parse_mode=None)
-
-
 async def _show_direct(bot: Bot, owner_id: int, item: pending.Pending) -> None:
     """At most once: a notice is claimed before sending and never resent after it went out."""
     if not await direct.take_notice(item.id):
         return
     try:
-        sent = await _deliver(bot, owner_id, item)
+        sent = await bot.send_message(owner_id, direct_notice_html(item))
     except (TelegramNetworkError, TelegramServerError):
         # No answer, or a 5xx: Telegram may have shown it, so a resend could double it.
         log.warning("duet direct notice %s: outcome unknown, not resent", item.id)
@@ -116,6 +108,7 @@ async def sync(bot: Bot, owner_id: int) -> None:
         await pending.announced(item.id, sent.message_id)
     for item in await direct.unshown():
         await _show_direct(bot, owner_id, item)
+    await own_messages.deliver_queued(bot, owner_id)
     await react_llm_notice.announce(bot, owner_id)
 
 
