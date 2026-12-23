@@ -133,7 +133,8 @@ async def test_owner_answer_rule_on_postgres(db, monkeypatch):  # noqa: F811
         made = await asyncio.gather(*(explain_repo.add_rule(args[0], text, *args[1:], account_id=1, source_ref=ref,
                                                             answered_at=datetime(2026, 12, 22, 11))
                                       for text, ref in (("Хобби", "tx:3@a"), ("Книги", "tx:3@b"))))
-        assert sorted(m is None for m in made) == [False, True]
+        # проигравший вставку получает None, пришедший чуть позже ложится в историю: исход зависит от времени
+        assert any(m is not None for m in made)
         assert await conn.fetchval("SELECT count(*) FROM fin_explain_rules WHERE NOT archived") == 1
     finally:
         await engine.dispose()
