@@ -43,7 +43,8 @@ async def test_dispatcher_prompt_is_discoverable_and_persists_for_the_real_dispa
         if width == 375:
             await page.evaluate("location.hash = 'agents-live:dispatcher'")
         else:
-            await page.get_by_role("button", name="Диспетчер", exact=True).click()
+            agents = page.locator(".win[data-win='team']")
+            await agents.get_by_role("button", name="Диспетчер", exact=True).click()
         await expect(page.locator(".am-panel").get_by_label("Промпт агента")).to_be_visible()
         await expect(page.locator(".am-panel").get_by_text("Рабочие инструменты", exact=True)).to_be_visible()
         action = page.get_by_role("button", name="Правила диспетчера", exact=True)
