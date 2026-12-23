@@ -1,6 +1,7 @@
 """Bybit sync stores only owner-scoped review candidates, never postings."""
 from __future__ import annotations
 
+import asyncio
 import re
 from datetime import UTC, datetime, time
 from decimal import Decimal
@@ -13,6 +14,7 @@ from dashboard.console.studio_team import state as st
 STORE = "finance_bybit"
 CHANNEL = balances.BYBIT_CARD_CHANNEL
 CARD_WAIT = 20  # seconds; longer than bybit_ledger.REQUEST_BUDGET, so the card gets the key before history goes on
+CARD_BUDGET = 35  # seconds for the whole read; with the wait it stays under the 60 s limit of the proxy
 
 
 async def status() -> dict:
@@ -68,10 +70,12 @@ async def sync(month: str, *, rollover: bool = False) -> dict:
     left, right = (int(datetime.combine(d, time(), st.TZ).timestamp()*1000) for d in (start, end))
     right = min(right, int(datetime.now(UTC).timestamp()*1000))
     try:
-        async with bybit_guard.hold(scope, wait_s=CARD_WAIT):
+        async with bybit_guard.hold(scope, wait_s=CARD_WAIT), asyncio.timeout(CARD_BUDGET):
             result = await bybit.snapshot(left, right)
     except bybit_guard.Busy:
         raise HTTPException(409, "Bybit уже читается. Повторите через минуту") from None
+    except TimeoutError:
+        raise HTTPException(504, "Bybit отвечает слишком долго. Повторите через несколько минут") from None
     errors = list(result["errors"])
     counts = {k: result.get(k, 0) for k in ("pending", "declined", "ignored")}
     counts.update(received=len(result["transactions"]), added=0)

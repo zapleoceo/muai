@@ -69,7 +69,7 @@ async def ledger_tick() -> None:
         try:
             await bybit_ledger.sync()
         except bybit_guard.Busy:
-            log.warning("Bybit ledger: the key is busy, the next pass continues")
+            log.warning("Bybit ledger: the key or the position is busy, the next pass continues")
 
 
 def ledger_enabled() -> bool:
