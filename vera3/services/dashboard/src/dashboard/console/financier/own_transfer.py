@@ -99,15 +99,17 @@ async def waiting(operations: list[Row], refs: set[str]) -> list[int] | Unavaila
     return [one for one, pair in pairs.items() if waits(one, pair)]
 
 
-async def unreviewed(refs: set[str]) -> list[int]:
+async def unreviewed(refs: set[str]) -> list[int] | Unavailable:
     """То же по всему журналу. Только для отчёта `dry_run`: проход читает журнал частями (`transfer_scan`)."""
     found: list[int] = []
     after = 0
     while True:
         page = await deps_ledger.transactions(refs, after_id=after, limit=PAGE)
-        part = page if isinstance(page, Unavailable) else await waiting(page, refs)
-        if isinstance(page, Unavailable) or isinstance(part, Unavailable):
-            return []
+        if isinstance(page, Unavailable):
+            return page
+        part = await waiting(page, refs)
+        if isinstance(part, Unavailable):
+            return part
         found += part
         if len(page) < PAGE:
             return found

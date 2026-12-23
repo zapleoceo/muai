@@ -170,13 +170,18 @@ async def guarded(ctx: Ctx, ask: agent.Ask) -> None:
 
 
 async def dry_run(ctx: Ctx, now: datetime) -> dict[str, Any]:
-    """Отчёт по всей очереди только кодом: ничего не пишет и не зовёт модель. Отдаёт числа без содержания."""
+    """Отчёт по всей очереди только кодом: ничего не пишет и не зовёт модель. Отдаёт числа без содержания.
+
+    Журнал операций не прочитан: чисел нет, `queue` равен None. Ноль означает только пустую очередь.
+    """
+    paired = await own_transfer.unreviewed(ctx.refs)
+    if isinstance(paired, Unavailable):
+        return {**paired.as_dict(), "error": "источник недоступен", "queue": None}
     version = rules_version(await load_policy("personal", "finance"))
     outcome: Counter[str] = Counter()
     groups: set[str] = set()
     answers = await backlog_queue.answers(ctx.refs)
     answered = _accepted(answers)
-    paired = await own_transfer.unreviewed(ctx.refs)
     ids = await backlog_queue.due(ctx.refs, version, now, fresh=now.replace(tzinfo=UTC), limit=100_000, paired=paired)
     ids = sorted({*ids, *(int(subject[3:]) for subject in await _reopened(answers) if subject.startswith("tx:"))})
     for tx_id in ids:
@@ -199,5 +204,5 @@ async def dry_run(ctx: Ctx, now: datetime) -> dict[str, Any]:
         elif group:
             outcome["group"] += 1
             groups.add(group)
-    return {"queue": len(ids), "outcome": dict(sorted(outcome.items())), "groups": len(groups),
+    return {"available": True, "queue": len(ids), "outcome": dict(sorted(outcome.items())), "groups": len(groups),
             **await backlog_queue.progress(ctx.refs, version, now, paired)}
