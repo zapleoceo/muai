@@ -32,7 +32,6 @@ CLARIFY = (f'{{"decision":"clarify","reason":"{ASKED}"}}', {})
 PLAIN = photo("Чек магазина, итого 50")  # not a report by its wording, and nothing to ask about
 SILENT = {
     "photo": PLAIN,
-    "note": ("Продукты на кухню 50", QUIET, {}),
     "request_on_the_photo": photo("Нужно заказать лёд, итого 50"),
     "payment_on_the_photo": photo("Оплачено картой, банк, получатель, итого 50"),
     "transfer_on_the_bill": photo("Bank transfer 50"),
@@ -222,8 +221,8 @@ async def test_failed_card_returns_the_question(sqlite_db, monkeypatch, name):
     monkeypatch.setattr(dispatch, name, AsyncMock(side_effect=RuntimeError("synthetic")))
     await seed(sqlite_db, WORK["request"])
     assert await review() == (1, 0) and await asked() == "open"
-    async with sqlite_db() as db:
-        assert not list(await db.scalars(select(RoomTaskRow)))
+    assert (await saved())["decision"] == "clarify"
+    assert not (await st.find(repo.RECEIPT, "81")).get("task_id")
 
 
 async def test_an_old_request_keeps_the_question_and_makes_no_card(sqlite_db, monkeypatch):

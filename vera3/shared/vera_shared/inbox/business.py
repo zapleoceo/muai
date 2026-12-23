@@ -40,9 +40,9 @@ _PAYOUT = re.compile(
 _TRANSFER = re.compile(
     r"\b(?:выписк|зачисл|поступил|перев[её][лв]|перевод|перечисл|statement|transfer|"
     r"chuyển khoản|chuyển tiền|sao kê)", re.I)
-# A person writes about paying: wider than `_PAID`, not only a payment already made.
+# A person writes about paying: wider than `_PAID`, not only a payment already made. "Not paid" is a report.
 _PAYING = re.compile(
-    r"\b(?:\w*(?:оплат|оплач)|(?:за|у|до|рас)?плат(?:и|[её]ж)|(?:un)?paid\b|pay(?:ing|ment)?\b|invoice|инвойс|"
+    r"\b(?:\w*оплат|(?<!не )\w*оплач|(?:за|у|до|рас)?плат(?:и|[её]ж)|pay(?:ing|ment)?\b|invoice|инвойс|"
     r"перев(?:ес|ед)|скин(?:ь|у)|thanh toán|trả tiền)", re.I)
 _OWNER_NAME = re.compile(r"\b(?:дим(?:а|ы|е|у|ой|ою)|дмитри\w*|dima|dmitr\w*)\b", re.I)
 _DOUBT_SIGNALS = frozenset({"question", "anomaly", "security_alert"})

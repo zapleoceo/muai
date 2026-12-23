@@ -144,19 +144,21 @@ async def ask(db: AsyncSession, row: Row, reason: str) -> bool:
     return await request_clarification(db, row["event_id"], reason, project=row["project"])
 
 
-async def hand_to_project(db: AsyncSession, message: Row) -> str | None:
-    """A request or a problem hidden by the finance decision gets a card of its project. None: nothing was made."""
+async def hand_to_project(message: Row) -> str | None:
+    """A request or a problem hidden by the finance decision gets a card of its project. None: no card with a receipt.
+
+    The Office saves the card in its own transaction under a fixed id, so a repeated call finds the same card.
+    """
     from dashboard.console.inbox import dispatch
 
     key = str(message["id"])
     try:
-        async with db.begin_nested():
-            card = (await dispatch.enqueue(message["id"], "ops", automatic=True, note=CARD_NOTE))["task_id"]
-            receipt = await st.find(RECEIPT, key)
-            if not card or not receipt or receipt.get("task_id") != card:
-                raise LookupError("no receipt of the card")
-            await st.put(RECEIPT, key, {**receipt, "reaction": "assign", "dispatcher_reaction": "assign"})
-            return str(card)
+        card = (await dispatch.enqueue(message["id"], "ops", automatic=True, note=CARD_NOTE))["task_id"]
+        receipt = await st.find(RECEIPT, key)
+        if not card or not receipt or receipt.get("task_id") != card:
+            raise LookupError("no receipt of the card")
+        await st.put(RECEIPT, key, {**receipt, "reaction": "assign", "dispatcher_reaction": "assign"})
+        return str(card)
     except Exception as exc:  # noqa: BLE001 — without a card the question stays
         log.warning("financier: project card refused: %s", type(exc).__name__)
         return None
@@ -168,7 +170,7 @@ async def settle(db: AsyncSession, row: Row, policy: Policy, reason: str) -> Row
     card = row.get("card")
     if message and not card and business.needs_work(message):
         recent = utc_naive_now() - naive(message["at"]) <= CARD_AGE
-        card = await hand_to_project(db, message) if recent else None
+        card = await hand_to_project(message) if recent else None
         if not card:
             message = None
     if message is None:
