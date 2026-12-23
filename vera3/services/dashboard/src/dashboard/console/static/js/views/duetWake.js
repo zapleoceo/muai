@@ -56,7 +56,7 @@ export function duetWakeSection() {
   });
   check.addEventListener("click", () => run(async () => {
     await api.duetWakeCheck();
-    return "Вызов принят: в Claude появится новый чат с текстом «проверка».";
+    return "Вызов принят. Посмотри, появился ли в Claude новый чат с текстом «проверка».";
   }));
   api.duetWake().then(show).catch((failure) => { state.textContent = failure.message; });
   return h("section", { "data-section": "duet-wake" }, h("h2", {}, "Будильник Duet"),
