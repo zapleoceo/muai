@@ -19,7 +19,7 @@ nginx и SSO у Студии больше нет. Интерфейс (`static/js
 | `protected.py` | правила подключённых проектов только для чтения, `is_protected_guard` |
 | `studio_team/api.py` | команда, права, процессы, запуски: `team`, `policy`, `preview`, `save_plan`, `start`, `plan_action`, `run_detail`, `decision`, `backfill`; формы `Toggle`, `Launch`, `Decision`, `Revision` |
 | `studio_team/plans.py` | `Policy`, `Step`, `Plan`, `roster`, `current`, `save_policy`, `next_time`, `validate`, `save` |
-| `studio_team/engine.py` | отправка и переходы запусков: `check_agent`, `send`, `enqueue`, `change`, `transition`, `advance`, `dispatch`, `cancel_quietly` |
+| `studio_team/engine.py` | отправка и переходы запусков: `check_agent`, `send`, `enqueue`, `change`, `transition`, `advance`, `dispatch`, `cancel_quietly`; отказ по дневному лимиту `LimitReached` |
 | `studio_team/scheduler.py` | фоновый исполнитель: `advance_runs`, `due`, `poll`, `tick`, `loop`, `schedule_enabled`, `start_scheduler`, `stop_scheduler` |
 | `studio_team/sources.py` | семь узких источников для агентов: `inputs`, `runtime`, `hub`, `office`, `performance`, `activity`, `access`, `spend`, `collect`; `source_row` — строка коннектора только для чтения |
 | `studio_team/state.py` | документы Студии и транзакции: `clock`, `atomic`, `find`, `require`, `rows`, `recent_runs`, `put`, `edit`, `day_start`, `used_today`, `policy` |
@@ -180,6 +180,9 @@ SHA-256 и одобренные разрешения `projects:read` и `limits:
   передача результата разрешена правом `peers` отправителя; процесс не изменён. Модель берётся
   из каталога **до** этих проверок, между проверками и `POST /jobs` сети нет.
 - Передаётся до 24 000 знаков предыдущего ответа (`HANDOFF_CHARS`).
+- Отказ при плановом запуске (409 или 422: изменились агент, права или процесс) выключает процесс, пока владелец
+  его не проверит. Исчерпанный дневной лимит (`engine.LimitReached`) проходит сам: запуск завершается с понятной
+  причиной, процесс остаётся включённым.
 - Согласование передачи — флажок `review` у этапа процесса, задаёт владелец.
 - Сутки лимита — с полуночи по UTC+7 (`day_start`).
 
@@ -202,6 +205,12 @@ SHA-256 и одобренные разрешения `projects:read` и `limits:
 - `due` — только при `CONSOLE_STUDIO_SCHEDULER=1` (`schedule_enabled`, в compose по умолчанию
   `0`): создаёт запуски по времени. Пропущенный во время простоя дольше 10 минут запуск
   помечается и не отправляется; если прежний запуск этой версии ещё идёт — пропуск.
+
+Плановый запуск процесса из одного этапа, у агента которого задан список `prefetch`, выполняет
+движок департамента (`department/plan_runs.py`, см. «Процесс Studio через департамент» в
+[ai-department.md](ai-department.md)). У такого запуска есть поле `department` с номером события, `jobs` может
+быть пустым, а `GET runs/{key}` добавляет `answer` из события. Ручные запуски, процессы из нескольких этапов
+и агенты без списка работают как раньше, старые записи запусков читаются без изменений.
 
 Один процесс дашборда — одно допущение r04 («single worker»). Второй процесс не отправит задание
 дважды (билет и замок), но будет опрашивать Брокер вдвое чаще.
@@ -241,5 +250,6 @@ SHA-256 и одобренные разрешения `projects:read` и `limits:
 лимит выключен по умолчанию и работает заданным, параллельные отправки, согласование против
 остановки, остановка во время опроса задания, отзыв передачи во время запроса каталога,
 расписание только с флагом, ручной запуск идёт без флага),
+`test_department_plan_runs.py` (плановый запуск через департамент, лимит не выключает процесс),
 `test_studio_import.py` (сухой прогон и запись, только два вида, расписания выключены, повтор
 не затирает более новое, seed), общий `studio_kit.py`. Брокер в тестах — подделка без сети.

@@ -16,7 +16,7 @@ from fastapi import HTTPException
 from vera_shared.llm.usage_receipts import save_receipt
 
 from dashboard.console import studio_broker
-from dashboard.console.department import worker
+from dashboard.console.department import plan_runs, worker
 from dashboard.console.finance.calendar_api import nightly_tick
 from dashboard.console.studio_team import engine, plans
 from dashboard.console.studio_team import state as st
@@ -64,7 +64,10 @@ async def poll(row: st.Row) -> None:
 async def _step(row: st.Row) -> None:
     elapsed = datetime.now(UTC) - datetime.fromisoformat(row["updated"])
     if row["state"] == "queued":
-        await engine.dispatch(row["id"])
+        if not await plan_runs.start(row):
+            await engine.dispatch(row["id"])
+    elif row.get("department"):
+        await plan_runs.follow(row)
     elif row["state"] == "sending" and elapsed > timedelta(minutes=3):
         await engine.transition(row, "failed", "Подтверждение потеряно. Проверьте Брокер перед повтором")
     elif row["state"] == "running":
@@ -82,7 +85,9 @@ async def _fail(row: st.Row, exc: Exception) -> None:
             return
         if current["state"] not in ("running", "sending", "queued"):
             return
-        if http and exc.status_code in (409, 422) and current["trigger"] == "schedule":
+        # A used-up daily limit passes by itself, so the plan stays on for the next hour.
+        refused = http and exc.status_code in (409, 422) and not isinstance(exc, engine.LimitReached)
+        if refused and current["trigger"] == "schedule":
             plan = await st.require("plan", current["plan"])
             if plan["rev"] == current["revision"] and plan["enabled"]:
                 await st.put("plan", plan["id"], {**plan, "enabled": False, "next": None})

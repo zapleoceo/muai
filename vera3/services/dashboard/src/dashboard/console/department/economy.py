@@ -20,6 +20,7 @@ LIMIT = 12  # reads per scheduled run
 ROUNDS = 1  # extra model-requested rounds after the prefetched data
 UNCHANGED = "Без изменений: данные совпадают с прошлым запуском. Модель не вызывалась"
 EXHAUSTED = "Экономный режим: дополнительный круг операций уже использован"
+PREVIOUS = "В conversation твой прошлый отчёт этого процесса. Сообщи, что изменилось, и не повторяй прежнее"
 # Time and age do not make the data new: `pulse_at`, `age_s`, `minutes_ago`, `updated` …
 _VOLATILE = re.compile(r"(^|_)(at|ts|time|timestamp|date|now|updated|created|seen|checked|generated|"
                        r"age|ago|elapsed|since|uptime|idle|remaining|duration)(_|$)", re.I)
@@ -50,10 +51,28 @@ def stable(data: Any) -> Any:
     return data
 
 
+def _essence(tool: str, result: Any) -> Any:
+    """What makes the result new. Rolling windows give way to the revision of the task journal."""
+    if not isinstance(result, dict):
+        return stable(result)
+    revision = result.get("revision")
+    if tool == "office.activity" and revision:
+        return revision
+    if tool == "office.sla" and revision:
+        # These two blocks are counted from the inbox, not from the task journal.
+        return [revision, stable([result.get("inbox"), result.get("development")])]
+    if tool in ("office.queue", "office.executors") and (items := result.get("items")):
+        # Weekly totals and the order of the list move on their own.
+        rows = [{k: v for k, v in stable(item).items() if k != "done_7d"} for item in items]
+        rest = {k: v for k, v in result.items() if k not in ("items", "hidden_offline")}
+        return [stable(rest), sorted(rows, key=lambda row: json.dumps(row, sort_keys=True, default=str))]
+    return stable(result)
+
+
 def fingerprint(row: Row, docs: list[Row]) -> str:
     """Agent settings, documents and prefetched results. Event time is not part of it."""
     results = [{"tool": a["tool"], "args": a["args"], "status": a["status"],
-                "result": stable(a.get("result")), "error": a.get("error")}
+                "result": _essence(a["tool"], a.get("result")), "error": a.get("error")}
                for a in row["actions"] if a.get("prefetch")]
     parts = [row["agent"], row["version"], row["policy_rev"], row["grant_rev"], row["prompt"],
              [[d["id"], d["rev"]] for d in docs], results]

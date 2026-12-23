@@ -15,6 +15,7 @@ from dashboard.console.studio_team import state as st
 DUTY = "dep_duty"
 GRANT = "dep_grant"
 FINAL = ("done", "failed", "cancelled")
+STOPPABLE = ("queued", "sending", "running")  # a tool call in progress is not interrupted
 _TEXTS = ("memo", "correction")
 
 
@@ -63,6 +64,8 @@ async def _route(row: st.Row, fixed: st.Row | None = None) -> st.Row:
         access = await grant(key)
         # Economy mode only for scheduled runs of an agent with a prefetch list.
         extra = {"economy": True} if duty.get("source") == "schedule" and access.get("prefetch") else {}
+        if duty.get("plan"):
+            extra["plan"] = duty["plan"]
         return await record(row, "queued", "route", f"{duty['title']} → {agent['name']}",
                             duty=duty["id"], duty_rev=duty["rev"], agent=key,
                             version=agent["version"], policy_rev=(await st.policy(key))["rev"],

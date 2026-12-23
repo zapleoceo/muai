@@ -10,7 +10,7 @@ from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, ValidationError
 from vera_shared.redact_view import redact_tree
 
-from dashboard.console import routes, studio, studio_broker
+from dashboard.console import studio, studio_broker
 from dashboard.console.department import adapters as ops
 from dashboard.console.department import memory, reads
 from dashboard.console.studio_team import sources
@@ -32,8 +32,8 @@ _TOOLS = {
     "office.queue": Tool("Очередь задач", ops.queue, ops.Queue),
     "office.task": Tool("Карточка задачи", ops.task, ops.Task),
     "office.create_task": Tool("Создать задачу", ops.create_task, ops.CreateTask, write=True),
-    "office.sla": Tool("Сроки приёма задач", routes.get_sla, ops.Sla),
-    "office.activity": Tool("Активность Офиса", sources.activity),
+    "office.sla": Tool("Сроки приёма задач", reads.sla, ops.Sla),
+    "office.activity": Tool("Активность Офиса", reads.activity),
     "office.executors": Tool("Сессии исполнителей и задачи", reads.executors),
     "office.guards": Tool("Правила Офиса, изменения и срабатывания", reads.guards),
     "office.sites": Tool("Аналитика сайта", reads.analytics, reads.SiteQuery),

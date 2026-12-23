@@ -60,6 +60,10 @@ async def permissions(row: st.Row) -> st.Row:
         duty = await st.require(routing.DUTY, row["duty"])
         if not duty["enabled"] or duty["rev"] != row["duty_rev"]:
             raise HTTPException(409, "Обязанность изменена или отключена")
+    if row.get("plan"):
+        plan = await st.require("plan", row["plan"]["id"])
+        if plan["rev"] != row["plan"]["rev"] or plan.get("archived"):
+            raise HTTPException(409, "Процесс изменён или остановлен")
     created = [a["args"]["id"] for a in row["actions"] if a["tool"] == "knowledge.save"
                and a["args"]["rev"] == 0 and a["status"] == "done"]
     return {**grants, "documents": [*grants["documents"], *created]}
@@ -89,6 +93,8 @@ async def submit(row: st.Row, call: st.Row) -> st.Row:
                "tools": tools, "history": row["actions"], **extra}
     if thread := memory_key(row):
         context["conversation"] = await store.memory(thread)
+        if row.get("plan") and context["conversation"]:
+            context["conversation_note"] = economy.PREVIOUS
     if problem := row.get("correction"):
         context["correction"] = f"Прошлый ответ не принят: {problem}. Действия из него не выполнялись, ответь заново."
     agent = {**agent, "persona": (agent["persona"] or "") + "\n" + _PROTOCOL}
