@@ -35,6 +35,7 @@ class Ctx:
     tx_id: int | None = None  # текущая операция разбора: события читаются только для неё
     reconciliation: dict[str, Any] | None = None
     similar: dict[str, Any] | None = None  # похожие операции, к которым относится тот же ответ
+    texts: bool = False  # очередь только из подписок: модель видит описания, выдержки и условия
     writes: list[dict[str, Any]] | None = None  # движок: предложения копятся здесь и пишутся вместе с итогом
 
 
@@ -79,7 +80,7 @@ async def receipts(c: Ctx) -> list[dict[str, Any]]:
     совпадение суммы и времени не доказывает, что событие относится к этой операции."""
     tx = await _current(c)
     linked = await deps.linked_receipts(tx["id"])
-    return [] if isinstance(linked, Unavailable) else [event_fields(e, True) for e in linked]
+    return [] if isinstance(linked, Unavailable) else [event_fields(e, True, texts=c.texts) for e in linked]
 
 
 async def _event(c: Ctx, a: dict[str, Any]) -> Any:
@@ -94,11 +95,11 @@ async def _tx_search(c: Ctx, a: dict[str, Any]) -> Any:
     found = await deps_ledger.transactions(
         c.refs, since=datetime.combine(since, datetime.min.time()), amount=_dec(a.get("amount")),
         currency=a.get("currency"), counterparty=a.get("counterparty"), limit=int(a.get("limit") or 20))
-    return found if isinstance(found, Unavailable) else [tx_fields(t) for t in found]
+    return found if isinstance(found, Unavailable) else [tx_fields(t, texts=c.texts) for t in found]
 
 
 async def _tx_get(c: Ctx, a: dict[str, Any]) -> Any:
-    return tx_fields(await _own_tx(c, a.get("tx_id", c.tx_id)))
+    return tx_fields(await _own_tx(c, a.get("tx_id", c.tx_id)), texts=c.texts)
 
 
 async def _ob_find(c: Ctx, a: dict[str, Any]) -> Any:
@@ -106,7 +107,7 @@ async def _ob_find(c: Ctx, a: dict[str, Any]) -> Any:
     if isinstance(found, Unavailable):
         return found
     needle = str(a.get("query") or "").lower()
-    return [obligation_fields(o) for o in found if not needle or needle in str(o.get("title") or "").lower()]
+    return [obligation_fields(o, texts=c.texts) for o in found if not needle or needle in str(o.get("title") or "").lower()]
 
 
 async def _plan_feed(c: Ctx) -> list[dict[str, Any]] | Unavailable:

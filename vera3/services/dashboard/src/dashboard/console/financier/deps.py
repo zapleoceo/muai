@@ -127,7 +127,7 @@ async def linked_receipts(tx_id: int) -> list[dict[str, Any]] | Unavailable:
         return Unavailable("V2")
     async with get_session() as s:
         return rows(await s.execute(text(
-            "SELECT l.event_id, m.amount, m.currency, m.occurred_at, m.origin FROM fin_tx_links l"
+            "SELECT l.event_id, m.amount, m.currency, m.occurred_at, m.origin, m.excerpt FROM fin_tx_links l"
             " JOIN events e ON e.id = l.event_id LEFT JOIN event_money m ON m.event_id = l.event_id"
             f" WHERE l.tx_id = :tx AND l.kind = 'receipt' AND {not_hidden_sql('e')}"
             f" AND {personal_event_sql(s)} ORDER BY m.event_id"),

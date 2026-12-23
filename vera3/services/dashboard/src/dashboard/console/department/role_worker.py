@@ -4,7 +4,9 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from fastapi import HTTPException
 from vera_shared.llm.agent_registry import CATALOG, TEMPLATES, prepare_payload
+from vera_shared.llm.subscription_route import UNAVAILABLE, only_these, served_in
 from vera_shared.llm.usage_receipts import save_receipt
 
 from dashboard.console import studio_broker
@@ -21,7 +23,7 @@ KNOWN_CODES = (
     "billing_refused", "cli_error", "route_disabled", "model_unavailable", "invalid_json", "client_tool_protocol",
     "adapter_error", "adapter_unavailable", "attachment_invalid", "auth_failed", "budget_exhausted", "model_mismatch",
     "model_rerouted", "no_terminal_event", "resume_unsupported", "sandbox_unavailable", "service_unavailable",
-    "settings_refused", "tool_invalid")
+    "settings_refused", "tool_invalid", UNAVAILABLE)
 
 
 def active(row: Row) -> roles.Role | None:
@@ -77,6 +79,8 @@ async def payload(role: roles.Role, row: Row, request: roles.Request, ticket: st
         raise ValueError("A role never asks for a paid key")
     if role.billing == "free":
         options["key_tier"] = "free"
+    elif role.billing == "subscription_only":
+        options |= only_these(role.models)
     else:
         options["no_paid"] = True
     return await prepare_payload(role.id, {
@@ -86,15 +90,30 @@ async def payload(role: roles.Role, row: Row, request: roles.Request, ticket: st
 
 async def _ready(role: roles.Role) -> bool:
     try:
-        return await studio_broker.queue_ready(role.queue, subscription=role.billing == "subscription")
-    except studio_broker.BrokerError:
+        return await studio_broker.queue_ready(role.queue, subscription=role.billing != "free", models=role.models)
+    except HTTPException:
         return False
+
+
+def _foreign(role: roles.Role, job: Row) -> bool:
+    """The answer of a subscription-only role came from another queue or model."""
+    return bool(role.models) and not served_in(job, role.queue, role.models)
+
+
+async def _unprotected(role: roles.Role, row: Row) -> Row | None:
+    """The stored call that may go out again but does not carry the ban of its role, for example of an older version."""
+    call = await store.last_call(row["id"]) if role.models else None
+    if not call or call["state"] != "sent":
+        return None
+    request = call["request"] or {}
+    bound = {key: request.get(key) for key in only_these(role.models)} == only_these(role.models)
+    return None if bound and call["target"] == {"queue": role.queue} else call
 
 
 async def _refused(row: Row, exc: Exception) -> None:
     """The first POST was not accepted. An invalid request stays invalid, any other refusal may pass."""
     message = f"Запрос не отправлен. {reason(row, exc)}"
-    if not isinstance(exc, studio_broker.BrokerError) or exc.status in sending.TEMPORARY:
+    if not isinstance(exc, studio_broker.BrokerError) or exc.status in sending.TEMPORARY or exc.kind == UNAVAILABLE:
         await _again(row, message)
         return
     async with st.atomic():
@@ -186,6 +205,9 @@ async def _apply(role: roles.Role, row: Row) -> None:
     if not (received := await _answer(role, row)):
         return
     row, job = received
+    if _foreign(role, job):
+        await _finish(row, roles.Fail("Ответила не та модель, ответ не использован"))
+        return
     outcome = await role.apply(row, roles.Answer(job.get("text") or "", job))
     if isinstance(outcome, (roles.Done, roles.Fail)):
         await _finish(row, outcome)
@@ -218,6 +240,10 @@ async def step(row: Row) -> None:
             await _prepare(role, row)
         elif row["state"] == "running":
             await _apply(role, row)
+        elif call := await _unprotected(role, row):
+            await sending.give_up(call, "Прежний запрос не ограничен подпиской и не повторён. Сверьте запуск вручную")
+        elif role.billing == "subscription_only" and not await _ready(role):  # the same request may go out again
+            await sending.postpone(row, f"Очередь {role.queue} пока не готова", sending.PAUSE)
         else:
             await sending.recover(row, _permit)
     except sending.Superseded:
