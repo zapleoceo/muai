@@ -1,0 +1,47 @@
+"""The Office Gantt keeps card ownership and recorded runs apart on a phone and on a desktop."""
+
+# ruff: noqa: F811
+import pytest
+from test_console_browser import chromium, open_console, served, shot, window  # noqa: F401
+from test_console_office_telemetry_work import seed_work
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("served", ["unseeded"], indirect=True)
+@pytest.mark.parametrize("width", [320, 1280])
+async def test_gantt_shows_ownership_and_work_separately(chromium, served, monkeypatch, width):
+    await seed_work(monkeypatch)
+    page, problems = await open_console(chromium, served, max(width, 375))
+    try:
+        await page.set_viewport_size({"width": width, "height": 800})
+        await page.evaluate("location.hash='office-telemetry'")
+        panel = window(page, "office").locator(".od-page")
+        gantt = panel.locator(".od-gantt")
+        await gantt.wait_for()
+        await gantt.locator(".od-gantt-legend").get_by_text("Владение задачей", exact=True).wait_for()
+
+        def lane(agent: str):
+            return gantt.locator(f'[data-agent="{agent}"]')
+
+        dot = lane("DOT")
+        assert (await dot.locator(".od-lease").get_attribute("aria-label")).startswith("Владение задачей:")
+        await dot.get_by_text("нет данных о времени работы").wait_for()
+        assert await dot.locator(".od-work-lane").count() == 0
+        server = lane("broker-claude")
+        assert await server.locator('.od-work[data-state="confirmed"]').count() == 1
+        assert await server.locator('.od-work[data-state="running"]').count() == 1
+        await server.get_by_text("1 ч 48 мин", exact=False).wait_for()
+        await server.get_by_text("прогоны Брокера в журнале Офиса", exact=False).wait_for()
+        unknown = lane("broker-codex").locator('.od-work[data-state="unknown"]')
+        assert "конец неизвестен" in await unknown.get_attribute("aria-label")
+        assert (await unknown.bounding_box())["width"] <= 13
+        await lane("broker-codex").get_by_text("длительность неизвестна", exact=False).wait_for()
+        assert await lane("Финансист").locator(".od-lease").count() == 0
+        assert await panel.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+        await panel.locator(".od-gantt-card").scroll_into_view_if_needed()
+        await shot(page, f"gantt-{width}")
+        await gantt.evaluate("el => el.scrollIntoView({block: 'start'})")
+        await shot(page, f"gantt-{width}-legend")
+        assert not problems
+    finally:
+        await page.context.close()

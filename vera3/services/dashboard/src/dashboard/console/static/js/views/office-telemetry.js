@@ -89,10 +89,14 @@ export function telemetryView(root) {
           priorityPane(d.current.tasks, periodMetrics(d.period_metrics,"tasks"))),
         d.flow_truncated ? h("p", {class:"od-notice",role:"status"}, "Не весь поток поместился в выборку. Выберите меньший период.") : null,
         h("section", {class:"od-card od-gantt-card"}, box("od-section-title", h("h2", {}, "Гант исполнителей"),
-          h("span", {class:"od-tag"}, "Только подтверждённая аренда")),
+          h("span", {class:"od-tag"}, "Владение и работа отдельно")),
           ganttChart(d), h("p", {class:"od-footnote"},
-            "Точки — фактическое время. Активная аренда показана только до замера, не до будущего срока.",
-            d.leases.gaps ? " Пропуски журнала: "+count(d.leases.gaps)+". Они не дорисованы." : "")),
+            "Владение — карточка закреплена за исполнителем, внутри могут быть простои. Работа — длительность запусков "
+            + "с записанным началом и концом, а не загрузка процессора. Пересечения запусков одного исполнителя "
+            + "считаются один раз. Что было между запусками, не записано.",
+            d.leases.gaps ? " Пропуски в журнале владения: "+count(d.leases.gaps)+". Они не дорисованы." : "",
+            d.work.missing_starts ? " Запусков без записи о начале: "+count(d.work.missing_starts)+". Они не показаны." : "",
+            d.work.truncated ? " Запусков слишком много: показаны последние, время работы неполное." : "")),
         questions(d.current.questions));
     } catch {
       if (mine !== run) return;

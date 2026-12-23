@@ -29,6 +29,9 @@ _PLAIN = ("id", "source", "kind", "external_id", "agent", "duty", "state", "prio
 _RESULT = ("answer", "error")
 _TIMES = {"created": "created_at", "at": "updated_at", "started_at": "started_at"}
 _OWN_ROWS = ("trace", "jobs")
+# Journal lines the Office dashboard reads: a turn is accepted, its result is not available yet.
+ACCEPTED = "Запрос №"
+RESULT_DELAYED = "Брокер не отдаёт результат, запрос состояния повторяется"
 _CURSOR = ("last", "high", "after", "wait")
 
 

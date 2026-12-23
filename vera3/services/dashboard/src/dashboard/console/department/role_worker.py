@@ -185,7 +185,7 @@ async def _answer(role: roles.Role, row: Row) -> tuple[Row, Row] | None:
         if exc.status == 404:
             await sending.lost(row, f"Результат запуска №{call['job_id']} недоступен. Сверьте его вручную")
         else:
-            await sending.postpone(row, "Брокер не отдаёт результат, запрос состояния повторяется", sending.PAUSE)
+            await sending.postpone(row, store.RESULT_DELAYED, sending.PAUSE)
         return None
     if job.get("status") not in ("done", "error", "cancelled", "failed"):
         return None
