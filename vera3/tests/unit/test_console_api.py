@@ -179,6 +179,7 @@ def test_summary_counts_misses_and_skips_fresh_unclaimed_tasks():
     view = summarize(pairs, NOW, 7)
     assert (view.total, view.claimed, view.within) == (4, 3, 2)
     assert (view.share_pct, view.median_s, view.p95_s) == (50.0, 15.0, 738.0)
+    assert view.latest_at == ago(60)
     empty = summarize([], NOW, 7)
     assert empty.share_pct is None and empty.median_s is None
 

@@ -2,20 +2,24 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
 import pytest_asyncio
-from dashboard.console import studio_broker
+from dashboard.console import overview, routes, studio_broker
 from dashboard.console.department import api as department
 from dashboard.console.department import (
     decision,
     documents,
     economy,
+    factories,
     plan_runs,
     store,
 )
+from dashboard.console.overview_contracts import Overview
+from dashboard.console.sla import summarize
 from dashboard.console.studio_team import api, engine, plans, scheduler
 from dashboard.console.studio_team import state as st
 from fastapi import HTTPException
@@ -115,6 +119,48 @@ async def test_unchanged_hour_makes_no_call_and_changed_hour_sees_the_previous_r
     prompt = fake.calls[1][1]
     assert "Две задачи ждут" in prompt and "Отчёт-1" in prompt and economy.PREVIOUS in prompt
     assert economy.PREVIOUS not in fake.calls[0][1] and await st.used_today(AGENT) == 2
+
+
+async def test_quiet_hour_with_only_the_windows_moved_makes_no_call(broker, monkeypatch):
+    fake, _ = broker
+    start = datetime(2026, 12, 20, 3, 30)
+    old_day, old_week = start - timedelta(hours=23, minutes=40), start - timedelta(days=7) + timedelta(minutes=30)
+    clock, fresh = {"now": start}, start - timedelta(hours=5)
+    created, pairs = [old_day, fresh], [(old_week, old_week + timedelta(hours=1)), (fresh, fresh)]
+    done = [("claude", old_week), ("claude", old_week), ("codex", fresh), (("codex", "gone"), old_week)]
+
+    async def sla(days: int) -> object:
+        now = clock["now"]
+        return summarize([p for p in pairs if p[0] >= now - timedelta(days=days)], now, days)
+
+    async def activity() -> list[st.Row]:
+        return [hour.model_dump(mode="json") for hour in overview.flow(created, [], clock["now"])]
+
+    async def view() -> Overview:
+        now = clock["now"]
+        people = overview.executors([], done, {"claude": now, "codex": now}, now)
+        return Overview(generated_at=now, flow=[], executors=people, sla_days=[])
+    monkeypatch.setattr(routes, "get_overview", view)
+    for tool, run in (("office.sla", sla), ("office.activity", activity)):
+        monkeypatch.setitem(factories._TOOLS, tool, dataclasses.replace(factories._TOOLS[tool], run=run))
+    tools = ["office.queue", "office.sla", "office.activity", "office.executors"]
+    await department.save_grants(AGENT, department.Grants(
+        rev=1, tools=tools, documents=[], prefetch=[decision.Action(tool=tool) for tool in tools]))
+
+    async def results(run: st.Row) -> dict[str, st.Row]:
+        return {a["tool"]: a["result"] for a in (await store.require(run["department"]))["actions"]}
+    first = await results(await fire())
+    assert len(fake.calls) == 1
+    clock["now"] = start + timedelta(hours=1)
+    quiet = await fire()
+    second = await results(quiet)
+    assert all(first[tool] != second[tool] for tool in tools[1:])
+    assert first["office.executors"]["hidden_offline"] == 1 and second["office.executors"]["hidden_offline"] == 0
+    assert first["office.sla"]["total"] == 2 and second["office.sla"]["total"] == 1
+    assert (await api.run_detail(quiet["id"]))["answer"] == economy.UNCHANGED and len(fake.calls) == 1
+    clock["now"] = start + timedelta(hours=2)
+    created.append(clock["now"] - timedelta(minutes=5))
+    assert (await fire())["state"] == "done" and len(fake.calls) == 2
 
 
 async def test_one_extra_round_at_most(broker):
