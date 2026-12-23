@@ -23,6 +23,7 @@ from vera_shared.room import tasks
 from vera_shared.room.lease_instances import (
     RECOVERY_AUDIT,
     RECOVERY_KEY,
+    REVOKED_KEY,
     SESSION_KEY,
     RegistrationConflict,
     StaleInstance,
@@ -234,6 +235,29 @@ async def test_freeing_the_name_revokes_the_key(sqlite_db):
     with pytest.raises(RegistrationConflict):
         await _dot(recovery=KEY)
     assert fresh["instance_id"] != first["instance_id"]
+
+
+@pytest.mark.parametrize("release", [session_release.revoke_recovery, session_release.free_session])
+async def test_withdrawn_key_is_never_bound_again(sqlite_db, release):
+    """The listener sends the sha256 of its saved key at every registration, also after the withdrawal."""
+    first = await _dot(recovery_sha256=_sha(KEY))
+    await release(registration_reference(first["instance_id"], first["epoch"]))
+    resume = {"resume": first["instance"]} if release is session_release.revoke_recovery else {}
+    now = await _dot(**resume, recovery_sha256=_sha(KEY), issue_recovery=True)
+    assert now["recovery_key"] != KEY and now["recovery_bound"]
+    for attempt in ({}, {"recovery_sha256": _sha(OTHER)}):
+        with pytest.raises(RegistrationConflict):
+            await _dot(recovery=KEY, **attempt)
+    async with sqlite_db() as db:
+        assert (await resolve_instance(db, "dot", now["instance"])).epoch == now["epoch"]
+    back = await _dot(recovery=now["recovery_key"], recovery_sha256=_sha(KEY))
+    assert back["instance_id"] == now["instance_id"]
+    again = await _dot(recovery=now["recovery_key"])  # The withdrawn digest did not replace the live key.
+    assert again["epoch"] == back["epoch"] + 1
+    # Neither another session nor a client that gets no key from the server can bring it back.
+    spare = await register_instance(principal="dot", session="Spare", recovery_sha256=_sha(KEY))
+    assert not spare["recovery_bound"]
+    assert len(await _audit(sqlite_db, REVOKED_KEY)) == 1
 
 
 def _ctx(principal: str) -> SimpleNamespace:

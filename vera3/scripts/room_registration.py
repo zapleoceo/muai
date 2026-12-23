@@ -168,6 +168,9 @@ def register_listener(url: str, token: str, session: str | None = None, *, recov
         if result.get("ok") is not True or not result.get("instance"):
             raise RegistrationError("registration failed")
         instance = result["instance"]
+        if key := result.get("recovery_key"):  # Our own key was withdrawn, the server made a new one.
+            label = bound_session(url, session) if recover else session
+            write_private(session_file(url, label, ".recovery.json"), {"key": key})
         state.save(instance)
         if recover:
             write_private(journal, {**read_private(journal), "pending": False})

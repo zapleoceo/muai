@@ -3,14 +3,22 @@ from __future__ import annotations
 
 import re
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from pathlib import Path
 
 import httpx
 import pytest
+from sqlalchemy import select, update
 from vera_mcp import office_rules, tool_names
 from vera_mcp.room_instructions import ROOM_INSTRUCTIONS
 from vera_mcp.server import build_app
-from vera_shared.room import questions, task_progress
+from vera_shared.db.models_office_registry import OfficeExecutorRow
+from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
+from vera_shared.office.pm_presence import is_archived
+from vera_shared.room import questions, registration_cleanup, task_progress
+from vera_shared.room.lease_instances import register_instance
+from vera_shared.room.passport_poll import touch
+from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
 TOKENS = {"claude": "room-claude-0123456789-0123456789", "codex": "room-codex-abcdefghij-abcdefghij"}
@@ -222,3 +230,45 @@ async def test_new_rules_arrive_once_with_the_next_answer(office, monkeypatch):
         assert told["rules"] == office_rules.TEXT and "required" not in told
         after = await o.call("claude", "task_list", **me)
         assert after == {"ok": True, "tasks": []}
+
+
+@pytest.mark.parametrize(("tool", "arguments"), [
+    ("room_task_claim", {"task_id": "short-1", "title": "Card"}), ("room_task_next", {}), ("room_tasks", {}),
+    ("room_post", {"body": "Готово", "kind": "status", "to": "all"}), ("task_list", {})])
+async def test_every_room_call_is_contact_and_leaves_the_archive(office, sqlite_db, tool, arguments):
+    async def row():
+        async with sqlite_db() as db:
+            return await db.scalar(select(RoomLeaseInstanceRow).where(RoomLeaseInstanceRow.principal == "codex"))
+
+    async def silent(**ago):
+        async with sqlite_db() as db:
+            for model in (RoomLeaseInstanceRow, OfficeExecutorRow):
+                await db.execute(update(model).values(last_seen_at=utc_naive_now() - timedelta(**ago)))
+            await db.commit()
+
+    async with office() as o:
+        instance = await o.enter("codex", session="Dev", label="Dev")
+        await silent(days=2)
+        assert await registration_cleanup.archive_inactive() == {"expired": 1}
+        assert is_archived((await row()).client_info, (await row()).last_seen_at)
+        await o.rpc("codex", "tools/call", {"name": tool, "arguments": {
+            **arguments, "instance": instance.split("~")[0] + "~foreign"}})
+        assert is_archived((await row()).client_info, (await row()).last_seen_at)  # A dead handle is not contact.
+        await o.call("codex", tool, **arguments, instance=instance)
+        assert not is_archived((await row()).client_info, (await row()).last_seen_at)
+
+
+async def test_contact_is_written_at_most_once_a_minute(sqlite_db):
+    issued = await register_instance(principal="codex", session="Dev")
+
+    async def after(seconds, instance=issued["instance"]):
+        before = utc_naive_now() - timedelta(seconds=seconds)
+        async with sqlite_db() as db:
+            await db.execute(update(RoomLeaseInstanceRow).values(last_seen_at=before))
+            await db.commit()
+        await touch("codex", instance)
+        async with sqlite_db() as db:
+            return await db.scalar(select(RoomLeaseInstanceRow.last_seen_at)) != before
+
+    assert [await after(s) for s in (50, 70)] == [False, True]
+    assert not await after(70, issued["instance_id"] + "~foreign")

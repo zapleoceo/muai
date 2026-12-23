@@ -21,9 +21,9 @@ from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.pult_bridge import VIA_MCP
 from vera_shared.room.lease_instances import (
     NAME_FREED,
-    RECOVERY_KEY,
     SESSION_KEY,
     lock_names,
+    revoke_key,
 )
 from vera_shared.timeutil import utc_naive_now
 
@@ -76,7 +76,6 @@ async def free_session(reference: str, *, live_lease_confirmed: bool = False, by
             raise HTTPException(409, _GONE)
         info = dict(row.client_info or {})
         name, label = info.pop(SESSION_KEY, None), row.label
-        recovery_revoked = info.pop(RECOVERY_KEY, None) is not None
         if not name and not label:
             raise HTTPException(409, _GONE)
         await lock_names(db, row.principal, name, label)
@@ -86,6 +85,7 @@ async def free_session(reference: str, *, live_lease_confirmed: bool = False, by
             until = max(task.lease_until for task in leases if task.lease_until)
             raise HTTPException(409, f"Сессия держит задачи: {len(leases)}. Аренда действует до {until:%d.%m %H:%M} UTC. "
                                      "Дождитесь срока или подтвердите освобождение отдельно.")
+        recovery_revoked = await revoke_key(db, info)
         changed = await db.execute(update(Instance).where(
             Instance.instance_id == ident, Instance.epoch == epoch).values(
                 client_info=info, label=None, epoch=epoch + 1,
@@ -137,7 +137,7 @@ async def revoke_recovery(reference: str, *, by: str = "owner") -> dict[str, Any
         if row is None or registration_reference(row.instance_id, row.epoch) != reference:
             raise HTTPException(409, _GONE)
         info = dict(row.client_info or {})
-        if info.pop(RECOVERY_KEY, None) is None:
+        if not await revoke_key(db, info):
             return {"revoked": False}
         row.client_info = info
         now = utc_naive_now()

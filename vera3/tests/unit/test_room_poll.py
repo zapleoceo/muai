@@ -413,6 +413,34 @@ def test_lost_handle_comes_back_under_the_same_label_with_the_key(tmp_path, monk
         assert key_files[0].stat().st_mode & 0o777 == 0o600
 
 
+@pytest.mark.parametrize("recover", [False, True])
+def test_listener_keeps_the_new_key_after_its_own_was_withdrawn(tmp_path, monkeypatch, recover) -> None:
+    monkeypatch.setenv("ROOM_EXECUTOR_SESSION", "DOT")
+    monkeypatch.setenv("ROOM_EXECUTOR_MODEL", "test-model-1")
+    monkeypatch.delenv("ROOM_EXECUTOR_LABEL", raising=False)
+    monkeypatch.setattr(reg.Path, "home", lambda: tmp_path)
+    server = KeyedRegistry()
+    fresh = "n" * 43
+
+    def call(url, token, name, args, timeout=None):
+        withdrawn = args.get("recovery_sha256") == hashlib.sha256(old.encode()).hexdigest()
+        result = server(url, token, name, args, timeout)
+        if name == "room_executor_register" and withdrawn:
+            server.keys["DOT"] = hashlib.sha256(fresh.encode()).hexdigest()
+            return {**result, "recovery_key": fresh}
+        return result
+
+    old = reg.recovery_key(URL, "DOT")
+    monkeypatch.setattr(reg, "call_tool", call)
+    reg.register_listener(URL, "t", recover=recover)
+    assert reg.recovery_key(URL, "DOT") == fresh
+    server.lose_reply = True
+    with pytest.raises(TimeoutError):
+        reg.register_listener(URL, "t", recover=recover)
+    reg.register_listener(URL, "t", recover=recover)
+    assert server.recovered == 1 and reg.bound_session(URL, "DOT") == "DOT"
+
+
 def test_label_of_another_owner_is_not_replaced(registry) -> None:
     registry.owners["Acer_Tests"] = "li~foreign"
     for _ in range(2):

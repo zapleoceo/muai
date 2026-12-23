@@ -146,7 +146,7 @@ async def test_archive_keeps_the_name_the_handle_and_history_and_the_agent_retur
         assert gone["instance"].split("~")[1] not in str(entry)
         assert (await resolve_instance(db, "dot", gone["instance"])).epoch == 1
     with writing_as(AGENT):
-        await after_write("dot", gone["instance"])  # Any call of the same client brings it back.
+        await after_write("dot", gone["instance"])
     assert await _decision(sqlite_db, gone) == "keep:recent"
     async with sqlite_db() as db:
         await db.execute(update(Instance).values(last_seen_at=utc_naive_now() - timedelta(days=2)))
@@ -167,6 +167,25 @@ async def test_agents_list_hides_the_archive_and_the_overview_marks_it(sqlite_db
     assert (agents["counters"]["total"], agents["counters"]["archived"]) == (1, 1)
     # The owner still finds the archived one and can free its name.
     assert {r["session_name"]: r["archived"] for r in overview["registrations"]} == {"DOT": False, "Dev": True}
+
+
+async def test_a_marked_row_with_work_is_listed_even_while_silent(sqlite_db):
+    idle = await _silent(sqlite_db, session="Dev", label="Dev")
+    await _silent(sqlite_db, session="Gone", label="Gone")
+    assert await cleanup.archive_inactive() == {"expired": 2}
+
+    async def listed():
+        async with client(console_app()) as http:
+            agents = (await http.get("/console/api/agents")).json()
+        return [s["session_name"] for g in agents["accounts"] for s in g["sessions"]]
+
+    assert await listed() == []
+    await _card(sqlite_db, idle, live=True, session="Dev")
+    assert await listed() == ["Dev"]
+    async with sqlite_db() as db:  # The lease is over, the card is still open.
+        (await db.get(RoomTaskRow, ("main", "work"))).lease_until = utc_naive_now() - timedelta(hours=1)
+        await db.commit()
+    assert await listed() == ["Dev"]
 
 
 async def test_one_pass_is_bounded(sqlite_db):

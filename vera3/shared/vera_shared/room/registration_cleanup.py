@@ -1,8 +1,9 @@
 """План и архив неактивных регистраций исполнителей. Ничего не удаляется.
 
-Архив — серверная отметка `_archived` в client_info. Она действует, пока экземпляр молчит: любое его
-обращение позже отметки возвращает запись в список. Handle, epoch, имя и session архив не меняет, поэтому
-имя с правами (DOT) не достаётся другой сессии, а владелец по-прежнему может его освободить.
+Архив — серверная отметка `_archived` в client_info, она убирает запись только из списка по умолчанию.
+Отметка действует, пока экземпляр молчит: вызов инструмента комнаты с его handle возвращает запись. Кого
+держит аренда, карточка, передача или офер, тот виден и с отметкой. Handle, epoch, имя и session архив
+не меняет: имя с правами (DOT) не достаётся другой сессии, а владелец по-прежнему может его освободить.
 
 В архив уходит экземпляр без живой аренды, незакрытой карточки, ожидающей передачи и офера:
 * `revoked` — владелец освободил его имя, вход по нему невозможен;
@@ -64,7 +65,7 @@ def _identity(row: Instance) -> str | None:
     return f"{row.principal}/label:{label}" if label else None
 
 
-async def _obligations(s: AsyncSession, now: datetime) -> dict[tuple[str, ...], str]:
+async def obligations(s: AsyncSession, now: datetime) -> dict[tuple[str, ...], str]:
     """Кого держит работа: экземпляр, session или вся учётка, если адресат передачи внутри неё не назван."""
     held: dict[tuple[str, ...], str] = {}
     tasks = list(await s.execute(select(
@@ -86,6 +87,13 @@ async def _obligations(s: AsyncSession, now: datetime) -> dict[tuple[str, ...], 
     return held
 
 
+def held_by(held: dict[tuple[str, ...], str], instance_id: str, info: dict[str, Any] | None,
+            principal: str) -> str | None:
+    session = str((info or {}).get(SESSION_KEY) or "").casefold()
+    return next((held[key] for key in (("instance", instance_id), ("session", session), ("principal", principal))
+                 if key in held), None)
+
+
 async def build_plan(s: AsyncSession, now: datetime | None = None) -> list[Decision]:
     """Только чтение: решение по каждому экземпляру."""
     now = now or utc_naive_now()
@@ -93,7 +101,7 @@ async def build_plan(s: AsyncSession, now: datetime | None = None) -> list[Decis
             for row, reg in await s.execute(
                 select(Instance, Reg).outerjoin(Reg, Reg.executor_id == Instance.instance_id)
                 .order_by(Instance.last_seen_at, Instance.instance_id).execution_options(populate_existing=True))]
-    held = await _obligations(s, now)
+    held = await obligations(s, now)
     freed = {(body["instance_id"], body["epoch"] + 1)
              for body in await s.scalars(select(Item.body).where(Item.kind == NAME_FREED))}
     newest: dict[str, datetime] = {}
@@ -102,10 +110,7 @@ async def build_plan(s: AsyncSession, now: datetime | None = None) -> list[Decis
             newest[key] = max(newest.get(key, pulse), pulse)
 
     def decide(row: Instance, reg: Reg | None, pulse: datetime) -> str:
-        session = (row.client_info or {}).get(SESSION_KEY) or ""
-        why = next((held[key] for key in (("instance", row.instance_id), ("session", session.casefold()),
-                                          ("principal", row.principal)) if key in held), None)
-        if why:
+        if why := held_by(held, row.instance_id, row.client_info, row.principal):
             return f"keep:{why}"
         if reg is not None and reg.status == "disabled":
             return "keep:disabled"

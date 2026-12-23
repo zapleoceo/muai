@@ -101,8 +101,6 @@ def is_archived(info: dict | None, seen: datetime) -> bool:
 
 
 def detached(info: dict, epoch: int, seen: datetime) -> bool:
-    if is_archived(info, seen):
-        return True
     if str(info.get("archived", "")).casefold() == "true" or info.get("status") == "archived":
         return True
     state = info.get(KEY)
