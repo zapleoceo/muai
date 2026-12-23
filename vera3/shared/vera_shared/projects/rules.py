@@ -30,6 +30,8 @@ VALID_PROJECTS: frozenset[str] = frozenset(PROJECTS)
 GITHUB_REPO_TO_PROJECT: dict[str, str] = {
     "zapleoceo/muai": "other",
     "zapleoceo/aibroker": "other",
+    "zapleoceo/sim": "other",
+    "zapleoceo/sniffer": "other",
     "zapleoceo/stepan2": "itstep",
     "zapleoceo/veranda_my": "veranda",
 }

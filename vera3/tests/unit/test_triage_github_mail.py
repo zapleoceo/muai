@@ -31,6 +31,8 @@ def test_map_uses_only_the_vocabulary():
 @pytest.mark.parametrize(("subject", "expected"), [
     (CI_SUBJECT, "other"),
     ("Re: [ZapleoCeo/MuAI] Fix the thing (PR #1)", "other"),
+    ("[zapleoceo/sim] Run failed: ci - main (0000000)", "other"),
+    ("[zapleoceo/sniffer] Run failed: ci - main (0000000)", "other"),
     ("[zapleoceo/stepan2] Run failed: ci - main (0000000)", "itstep"),
     ("[zapleoceo/veranda_my] Run failed: ci - main (0000000)", "veranda"),
 ])
