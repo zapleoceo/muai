@@ -67,10 +67,12 @@ def usage_fields(data: dict[str, Any]) -> dict[str, Any]:
 
 
 def usage_meter(
-    data: dict[str, Any], *, agent: str | None = None, task_id: str | None = None, item: int | None = None
+    data: dict[str, Any], *, agent: str | None = None, task_id: str | None = None, item: int | None = None,
+    room: str | None = None,
 ) -> dict[str, Any]:
     values = usage_fields(data)
     return {
+        **({"room": _name(room, 64)} if room else {}),
         "agent": _name(agent, 128),
         "task": _name(task_id, 128),
         "item": item,
@@ -91,6 +93,7 @@ async def save_receipt(
     *,
     agent: str | None = None,
     task_id: str | None = None,
+    room: str | None = None,
     item: int | None = None,
     success: bool = True,
 ) -> None:
@@ -99,6 +102,7 @@ async def save_receipt(
         return
     kind = "run" if operation == "office-run" else "job"
     fields = usage_fields(data)
+    account = data.get("key_label")
     try:
         async with asyncio.timeout(2), get_session() as db:
             db.add(
@@ -113,7 +117,8 @@ async def save_receipt(
                     tokens_out=fields["tokens_out"] or 0,
                     cost_usd=fields["cost_usd"] or 0,
                     latency_ms=fields["latency_ms"],
-                    meter=usage_meter(fields, agent=agent, task_id=task_id, item=item),
+                    meter=usage_meter(fields, agent=agent, task_id=task_id, item=item, room=room),
+                    key_label=account if isinstance(account, str) and 0 < len(account) <= 64 else None,
                 )
             )
     except IntegrityError as exc:

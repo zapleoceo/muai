@@ -4,7 +4,8 @@ import { getStored, remember } from "../kit.js";
 const money = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:8});
 const dateHeading = new Intl.DateTimeFormat("ru-RU", {day:"numeric", month:"long", year:"numeric", timeZone:"UTC"});
 const note = text => h("p", {class:"fin-note"}, text);
-const direction = row => row.kind==="deposit_charge" ? "deposit" : row.origin!=="ledger" && row.classification==="unverified" ? "unknown" :
+const POSTER = {deposit_charge:"deposit", deposit_topup:"deposit", cafe_order:"expense", dividend:"income"};
+const direction = row => POSTER[row.kind] ? POSTER[row.kind] : row.origin!=="ledger" && row.classification==="unverified" ? "unknown" :
   ["income","refund","receivable"].includes(row.kind) ? "income" :
   ["expense","bill","payable"].includes(row.kind) ? "expense" : row.kind==="transfer" ? "transfer" : "unknown";
 const accountOf = (row, id) => !id || row.account_id === id || row.target_id === id;
@@ -40,8 +41,7 @@ function accountChoices(accounts) {
 }
 
 function evidenceLabel(row) {
-  if(row.origin==="deposit") return row.status==="cancelled" ? "Чек отменён или изменён, списания нет" :
-    "Оплата с депозита · источник пополнения неизвестен, в расходы не входит";
+  if(row.origin==="deposit") return row.note;
   if(row.origin==="statement") {
     if(row.status==="hold") return "Удержание из выписки";
     if(row.status==="transfer_hint") return "Выписка · возможный перевод";
@@ -72,7 +72,7 @@ export function unifiedHistory(report, state, {edit, review, redraw, loadOlder})
       body.append(group);
     }
     const type=direction(row);
-    const sign=type==="income" ? "+ " : type==="expense" || row.status==="funding_unknown" ? "− " : "";
+    const sign=row.origin==="deposit" ? row.sign&&row.sign+" " : type==="income" ? "+ " : type==="expense" ? "− " : "";
     const missing=missingFields(row);
     const account=[row.account,row.target].filter(Boolean).join(" → ");
     const amount=row.amount&&row.currency ? sign+money.format(row.amount)+" "+row.currency : "Сумма не указана";

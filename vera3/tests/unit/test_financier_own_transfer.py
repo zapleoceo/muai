@@ -48,6 +48,21 @@ async def test_only_mutual_pairs_are_taken():
     assert transfer_pairs([tx(1, 1, "-5"), tx(2, 2, "5", minutes=100), tx(3, 3, "-5", minutes=200)]) == {}
 
 
+@pytest.mark.parametrize("source", ["transactions", "opposite"])
+async def test_a_dry_run_tells_an_unavailable_ledger_from_an_empty_queue(queue, monkeypatch, source):  # noqa: F811
+    empty = await backlog.dry_run(CTX, NOW)
+    assert (empty["available"], empty["queue"], empty["left"]) == (True, 0, 0)
+    await _leg(queue, 1, "-7")
+
+    async def away(*_, **__):
+        return Unavailable("F1")
+    monkeypatch.setattr(deps_ledger, source, away)
+    assert isinstance(await own_transfer.unreviewed(CTX.refs), Unavailable)
+    report = await backlog.dry_run(CTX, NOW)
+    assert (report["available"], report["error"], report["queue"], report["dep"]) == (False, "источник недоступен", None, "F1")
+    assert not {"left", "outcome", "total"} & report.keys()  # нулей, похожих на пустую очередь, нет
+
+
 async def test_a_pair_is_one_proposal_without_the_model(queue):  # noqa: F811
     await _leg(queue, 1, "-7")
     await _leg(queue, 2, "7", account=2, at="2026-01-05 09:00:01")

@@ -127,7 +127,8 @@ function backlogFacts(b) {
   const failure = b?.failed_at ? [["Сбой очереди", `${when(b.failed_at)} · ${b.error_kind}`]] : [];
   if (!b?.at) return failure;
   return [["Объяснено операций", `${b.done} из ${b.total}`],
-    ["Проверено, объяснения нет", String(b.unknown ?? 0)],
+    ["Проверено, объяснения нет", b.asked == null ? String(b.unknown ?? 0)
+      : `${b.unknown} · ждут вашего решения: ${b.asked} · пока ничего: ${b.unknown - b.asked}`],
     ["Осталось", b.left ? `${b.left} · ${counts(BACKLOG_WHY, b.reasons)}` : "0"],
     ["Последний проход очереди", `${when(b.at)} · ${counts(BACKLOG_RESULT, b.result) || "нечего разбирать"}`],
     ...(b.events?.total ? [["Финансовые события", `решено ${b.events.done} из ${b.events.total} · ждут вашего ответа ${b.events.waiting_owner} · осталось ${b.events.left}`]] : []),

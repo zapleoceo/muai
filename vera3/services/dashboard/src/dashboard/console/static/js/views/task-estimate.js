@@ -22,7 +22,7 @@ export function estimateFacts(card) {
     ["Готовность ожидаем", estimate.ready_at && when(estimate.ready_at)],
     ["Ожидание, не работа", estimate.waits.length > 0 &&
       estimate.waits.map((w) => `${WAIT[w.kind] ?? w.kind} — ${duration(w.seconds)}`).join("; ")],
-    ["Оценка и факт", estimate.closed && `первая оценка ${estimate.first_hours == null ? "не дана" : hoursLabel(estimate.first_hours)}, факт ${spent}`],
+    ["Оценка и владение", estimate.closed && `первая оценка ${estimate.first_hours == null ? "не дана" : hoursLabel(estimate.first_hours)}, владение без пауз ${spent}`],
   ];
 }
 

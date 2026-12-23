@@ -98,9 +98,13 @@ async def _restore(ident, now):
         return True
 
 
-async def restore_pending(after: int = 0) -> int:
-    """One bounded page independent of the archive and of the live queue's load."""
-    now = utc_naive_now()
+def _from_receipt(receipt, key):
+    # The text key alone makes PostgreSQL read all events. The numeric one starts from the receipts.
+    return ((receipt.kind == repo.RECEIPT) & (receipt.id == key)
+            & (Event.id == recovery.item_event_id(receipt)))
+
+
+def _pending(after: int, now: datetime):
     receipt, job, question = aliased(Item), aliased(Item), aliased(Item)
     key = cast(Event.id, String)
     repeated = ((receipt.body["decision"].as_string() == "memory")
@@ -113,9 +117,7 @@ async def restore_pending(after: int = 0) -> int:
     answered = ((question.body["room"].as_string() == office_room())
                 & (question.body["status"].as_string() == "answered")
                 & (question.body["answer"].as_string() != ""))
-    async with get_session() as db:
-        ids = list(await db.scalars(
-            select(Event.id).join(receipt, (receipt.kind == repo.RECEIPT) & (receipt.id == key))
+    return (select(Event.id).join(receipt, _from_receipt(receipt, key))
             .outerjoin(job, (job.kind == jobs.INPUT) & (job.id == key))
             .outerjoin(question, (question.kind == KIND) & (question.id == key))
             .where(Event.id > after, Event.source.in_(CHANNELS), Event.triage_status != "hidden",
@@ -123,7 +125,14 @@ async def restore_pending(after: int = 0) -> int:
                    receipt.body["task_id"].as_string().is_(None), job.body["due"].as_string().is_(None),
                    or_(answered & or_(repeated, pending), question.id.is_(None) & pending
                        & or_(job.id.is_(None), job.body["state"].as_string().in_(("queued", "specialist", "fallback", "manual")))))
-            .order_by(Event.id).limit(PAGE)))
+            .order_by(Event.id).limit(PAGE))
+
+
+async def restore_pending(after: int = 0) -> int:
+    """One bounded page independent of the archive and of the live queue's load."""
+    now = utc_naive_now()
+    async with get_session() as db:
+        ids = list(await db.scalars(_pending(after, now)))
     if ids:
         linked = await repo.existing(ids)
         chats = await repo.work_chats()
@@ -166,24 +175,27 @@ async def _close(ident: int) -> bool:
         return True
 
 
-async def close_clear_answers(after: int = 0) -> int:
-    """One-off repair: an exhausted answer that plainly says "no task" closes without the model.
-
-    Pages of PAGE answered rows with answer_unresolved. Unclear answers stay as they are,
-    the returned cursor moves past them so they cannot starve later rows."""
+def _unresolved(after: int):
     receipt, question = aliased(Item), aliased(Item)
     key = cast(Event.id, String)
     answered = ((question.body["room"].as_string() == office_room())
                 & (question.body["status"].as_string() == "answered")
                 & (question.body["answer"].as_string() != ""))
-    async with get_session() as db:
-        ids = list(await db.scalars(
-            select(Event.id).join(receipt, (receipt.kind == repo.RECEIPT) & (receipt.id == key))
+    return (select(Event.id).join(receipt, _from_receipt(receipt, key))
             .join(question, (question.kind == KIND) & (question.id == key))
             .where(Event.id > after, Event.source.in_(CHANNELS), Event.triage_status != "hidden",
                    receipt.body["answer_unresolved"].as_boolean().is_(True),
                    receipt.body["task_id"].as_string().is_(None), answered)
-            .order_by(Event.id).limit(PAGE)))
+            .order_by(Event.id).limit(PAGE))
+
+
+async def close_clear_answers(after: int = 0) -> int:
+    """One-off repair: an exhausted answer that plainly says "no task" closes without the model.
+
+    Pages of PAGE answered rows with answer_unresolved. Unclear answers stay as they are,
+    the returned cursor moves past them so they cannot starve later rows."""
+    async with get_session() as db:
+        ids = list(await db.scalars(_unresolved(after)))
     for ident in ids:
         try:
             if await _close(ident):

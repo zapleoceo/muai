@@ -656,6 +656,10 @@ services:
       VERA_POSTER_TOKEN: "${VERA_POSTER_TOKEN:-}"
       VERA_POSTER_ACCOUNT: "${VERA_POSTER_ACCOUNT:-}"
       VERA_POSTER_CLIENT_ID: "${VERA_POSTER_CLIENT_ID:-}"
+      VERA_POSTER_TOPUP_CATEGORIES: "${VERA_POSTER_TOPUP_CATEGORIES:-}"
+      VERA_POSTER_DIVIDEND_CATEGORIES: "${VERA_POSTER_DIVIDEND_CATEGORIES:-}"
+      VERA_POSTER_PAYEE: "${VERA_POSTER_PAYEE:-}"
+      VERA_POSTER_CONFIRMED: "${VERA_POSTER_CONFIRMED:-}"
       FINANCE_EXPLAIN: "${FINANCE_EXPLAIN:-off}"
       # Чтение ручных записей Финансов (docs/finance-store.md): kv | shadow | pg_fallback.
       FINANCE_READ: "${FINANCE_READ:-kv}"
@@ -687,12 +691,18 @@ services:
       OFFICE_SELF_PICKUP: ${OFFICE_SELF_PICKUP-muai}
       GMAIL_CLIENT_ID: ${GMAIL_CLIENT_ID}
       GMAIL_CLIENT_SECRET: ${GMAIL_CLIENT_SECRET}
+      # «Параметры развёртывания» пульта (только показ): те же значения, что у brain-triage и ingestor-gmail
+      BRAIN_TRIAGE_REPLICAS: ${BRAIN_TRIAGE_REPLICAS:-2}
+      TRIAGE_CONCURRENCY: ${TRIAGE_CONCURRENCY:-10}
+      TRIAGE_BATCH_SIZE: ${TRIAGE_BATCH_SIZE:-16}
+      TRIAGE_POLL_INTERVAL_S: ${TRIAGE_POLL_INTERVAL_S:-5}
+      GMAIL_POLL_S: ${GMAIL_POLL_S:-10}
+      VERA_DAILY_GLOBAL_CAP_USD: ${VERA_DAILY_GLOBAL_CAP_USD:-2.0}
       DASHBOARD_BASE_URL: https://dima.veranda.my
       # пульт (docs/office-panel.md): сюда дашборд возвращает код входа
       CONSOLE_BASE_URL: https://my.zapleo.com
       # вход пульта виджетом прямо на my.zapleo.com; пусто = через дашборд. Только после /setdomain (docs/office-panel.md)
       CONSOLE_LOGIN_HOSTS: ${CONSOLE_LOGIN_HOSTS:-}
-      CONSOLE_ONLY_HTML: ${CONSOLE_ONLY_HTML:-1}
       BROKER_MANAGEMENT_KEY: ${BROKER_MANAGEMENT_KEY:-}
       # Студия пульта (docs/vera-studio.md): запуск процессов по расписанию; 0 — только вручную
       CONSOLE_STUDIO_SCHEDULER: ${CONSOLE_STUDIO_SCHEDULER:-0}
@@ -714,7 +724,7 @@ services:
       HUB_SECRET_KEY: ${HUB_SECRET_KEY:-}
     ports:
       - "127.0.0.1:8003:8000"
-    # htmx-рендер + кэш статистики
+    # пульт + кэш статистики
     mem_limit: 256m
     restart: unless-stopped
     logging: *default-logging
@@ -787,6 +797,10 @@ services:
       VERA_POSTER_TOKEN: "${VERA_POSTER_TOKEN:-}"
       VERA_POSTER_ACCOUNT: "${VERA_POSTER_ACCOUNT:-}"
       VERA_POSTER_CLIENT_ID: "${VERA_POSTER_CLIENT_ID:-}"
+      VERA_POSTER_TOPUP_CATEGORIES: "${VERA_POSTER_TOPUP_CATEGORIES:-}"
+      VERA_POSTER_DIVIDEND_CATEGORIES: "${VERA_POSTER_DIVIDEND_CATEGORIES:-}"
+      VERA_POSTER_PAYEE: "${VERA_POSTER_PAYEE:-}"
+      VERA_POSTER_CONFIRMED: "${VERA_POSTER_CONFIRMED:-}"
       FINANCIER: "${FINANCIER:-off}"
       FINANCIER_BACKLOG: "${FINANCIER_BACKLOG:-off}"
       FINANCIER_ENGINE: "${FINANCIER_ENGINE:-off}"

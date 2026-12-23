@@ -591,6 +591,9 @@ push выключен, прочее поведение не меняется.
 Живая аренда сохраняется. Новая версия не требует подтверждения для продолжения работы.
 Версия 11 добавляет пункт 12 о проверке исходящих сообщений, см. [office-outbound.md](office-outbound.md), и разрешает работать до
 подтверждения памятки и заполнения паспорта.
+Версия 12 убирает из памятки и инструкции Room то, что уже держат сервер (скрытие личных карточек,
+регистрация, аренда) или харнес самого агента, и повторы. Правила про «да» владельца на деньги и отправку,
+личное и секреты остаются короткими строками.
 Версия памятки не зависит от версии регистрации. С версии 3 пункт 7 памятки требует при
 каждом входе сверять имя с актуальным названием своего чата у владельца и передавать его
 (`label`/`name` и `session`); исполнитель, которому название чата не видно, передаёт имя из
@@ -631,20 +634,13 @@ bearer_token_env_var = "VERA_ROOM_TOKEN"
 3. Перезапуск `mcp`; в логе старта — `Room agents configured: claude, codex`.
 4. Отозвать агента — убрать его пару из `ROOM_TOKENS` и перезапустить `mcp`.
 
-## Трекер задач — шаг 5a: страница `/tasks`
+## Трекер задач — шаг 5a: раскладка задач
 
-Дашборд, только чтение, только владелец (`owner_or_redirect`; фрагмент — `owner_or_blank_401`).
 Слои: `tasks_repo` (SQL: `all_tasks`, `one_task`, `task_events`), `tasks_service` (`TaskItem`,
-`classify`, `split_tabs`, `load_tabs`, `load_detail`, `group_tasks`, `Group`, `Block`, `project_name`,
-`PERSONAL_PROJECTS`, `NO_PROJECT`, `WORK_BLOCK`, `PERSONAL_BLOCK`), `tasks_groups_view` (`grouped_rows`,
-`GROUP_CSS`), `tasks_view` (`tasks_body`, `tabs_nav`, `task_row`,
-`task_detail`), `tasks_routes` (`tasks_page`, `task_fragment`). Внимание считает
+`classify`, `split_tabs`, `load_tabs`, `load_detail`). Экран — «Задачи» пульта (`office-panel.md`);
+закладки `/tasks` и `/tasks/{room}/{id}` ведут туда. Внимание считает
 `task_attention.attention_map` — тот же `attention`, что у MCP.
-В истории карточки у каждого события видно, кто и через что: `data.actor` (иначе `agent`)
-и канал `data.via` подписью из `VIA_LABELS` (`telegram` — «Telegram-бот», `dashboard` — «дашборд»),
-плюс время в UTC. Так отмена с пульта в боте читается как `cancelled owner · Telegram-бот`.
-
-Вкладки `?tab=work|me|done` (по умолчанию `work`), счётчики на всех трёх:
+Вкладки `work|me|done`:
 `done` — `done`/`cancelled`; `me` («Нужен я») — только `needs_owner` (открытый вопрос
 владельцу) и `recovery_hold`; `work` — остальное, включая `lease_expired` и `stale_progress`
 (с 13.12.2026: это забота исполнителя и сторожа, подпись этапа остаётся видна). Завершённая
@@ -655,11 +651,7 @@ bearer_token_env_var = "VERA_ROOM_TOKEN"
 раньше она получала `needs_owner` и бессрочно висела в «Нужен я» с кнопкой отмены, которая
 отвечала `already done`. Действия карточки пульта
 (`console/queue_view._actions`) считаются по статусу строки: у `done`/`cancelled` их нет. Порядок: приоритет,
-затем свежесть `last_progress_at` (или `updated_at`). Строка: название, подпись attention,
-держатель и `holder_account`, последний результат (140 знаков) и «N назад». Клик — htmx
-`GET /tasks/{room}/{task_id}` в `#task-detail`: все поля, ссылки (`refs` как указатели,
-`http(s)` — ссылкой, содержимое не читается) и хронология `room_task_events`; неизвестная
-задача — 404. Диаграммы Ганта и форм пока нет. Тесты: `tests/unit/test_dashboard_tasks.py`.
+затем свежесть `last_progress_at` (или `updated_at`). Тесты: `tests/unit/test_dashboard_tasks.py`.
 
 ## Трекер задач — шаг 3: вопросы владельцу
 
@@ -716,19 +708,15 @@ bearer_token_env_var = "VERA_ROOM_TOKEN"
 refs=None)`, `room_task_answer_ack(task_id, fencing_token, qid, withdraw=False)`,
 `room_task_questions(task_id)` — вопросы с историей ответов, только чтение.
 
-**Дашборд.** Карточка `/tasks/{room}/{task_id}` показывает вопросы с историей (`questions_block`);
-у `open`/`answered` — форма (`answer_url`) `POST /tasks/{room}/{task_id}/answer` (`task_answer`,
-поля `qid`, `text`; сервис `submit_answer`). Защита как у остальных правок владельца —
-`csrf.owner_post_gate`: не владелец — 401, чужой Origin или без `Sec-Fetch-Site: same-origin` — 403.
-После записи возвращается обновлённая карточка (htmx, `#task-detail`). `QuestionNotFound` → 404,
-`QuestionState` → 409, пустой или длинный текст → 422. Всё экранируется.
+**Пульт.** Карточка задачи показывает вопросы с историей; ответ — `POST /console/api/tasks/{room}/{id}/answer`
+(сервис `submit_answer`): `QuestionNotFound` → 404, `QuestionState` → 409, пустой или длинный текст → 422.
 
-Тесты: `tests/unit/test_room_questions.py`, `tests/unit/test_dashboard_task_answer.py`,
+Тесты: `tests/unit/test_room_questions.py`, `tests/unit/test_console_api.py`,
 `tests/integration/test_room_pg.py` (`test_question_round_trip_on_postgres`).
 
 ## Трекер задач — шаг 5b (Гантт)
 
-Диаграммы фактического выполнения на `/tasks`, серверный SVG без JS-библиотек, только чтение.
+Диаграмма фактического выполнения на рабочем столе пульта (`console/desktop_gantt.py`), только чтение.
 Вывод отрезков — чистая функция `vera_shared/room/intervals.py`: `build_segments(events, now=,
 lease_until=)` → список `Segment` (agent, session, kind, start, end); виды `SEGMENT_KINDS`:
 `WORK`, `PAUSED`, `REVIEW`, `BLOCKED`, `WAITING`, `UNKNOWN`. Дорожка — агент+сессия. Берутся только
@@ -741,23 +729,7 @@ lease_until=)` → список `Segment` (agent, session, kind, start, end); в
 события. `waiting` обрезается по `data.until_seconds`; провал между этим сроком и следующим
 событием той же дорожки — `unknown` (больше нигде не рисуется). Нет событий — нет полос.
 
-Группировка `/tasks` (все вкладки): два блока — «Рабочие проекты» (всё, чего нет в личном списке) и
-«Личное и Vera» (`PERSONAL_PROJECTS`: личное, личные проекты, личные интеграции, устройства, vera,
-sniffer; без учёта регистра). Внутри — `<details open>` на проект со счётчиком; без проекта —
-«Без проекта» последней в рабочем блоке. Группы: больше задач «Нужен я», затем имя; внутри группы
-прежняя сортировка. Строки Ганта идут в том же порядке с заголовком группы.
-
-Рендер — `dashboard/tasks_gantt.py`: `GanttRow` (поле `group`), `parse_span`, `resolve_span`, `fit_start`,
-`FIT`, `FIT_LABEL`, `FIT_MIN`, `FIT_DEFAULT_WITHIN`. Окно `?span=fit` («по данным»): от самого раннего
-отрезка показанных задач (минимум 1 ч) до now. Без `?span=` — fit, если вся активность моложе 6 ч, иначе 24h. `task_gantt` (карточка: дорожка на
-агента+сессию), `tasks_gantt` (верх страницы: строка на задачу текущей вкладки, окно `?span=24h|7d`,
-неизвестное значение → `24h`), `span_nav`, константы `SPANS`, `DEFAULT_SPAN`, `KIND_LABELS`, `CSS`,
-`MAX_TICKS`. План (`plan_start`/`plan_end`) — отдельная тонкая полая полоса, с фактом не смешивается.
-Подписи оси — `<time data-utc>` (часовой пояс браузера, как в остальном дашборде); у каждого
-отрезка `<title>` с агентом, видом и временем (UTC); легенда: работа / пауза / проверка / блок /
-ожидание / неизвестно / план. Цвета — токены темы; на узком экране горизонтальный скролл только
-внутри диаграммы. Данные: `tasks_repo.events_of_tasks`, `GANTT_EVENTS_LIMIT`;
-`tasks_service.load_gantt_rows`, `plan_of`, `segments_of`. Тесты: `tests/unit/test_room_intervals.py`.
+Тесты: `tests/unit/test_room_intervals.py`.
 
 Через `tasks.update` смена статуса на `blocked` пишет событие `blocked`, а `blocked` -> `in_progress` — `unblocked` (до `progress`), чтобы Гантт показывал блок.
 
@@ -819,10 +791,11 @@ sniffer; без учёта регистра). Внутри — `<details open>` 
 Решение владельца 23.10 08:03 UTC (Room #4132, п.2): защищённые действия владельца
 pause / resume / wait-resolve / question close с причиной. Без миграций, флагов и новых прав
 агентам; MCP-инструменты агентов не менялись. Код — `vera_shared/room/owner_actions.py`,
-сервис дашборда `tasks_service.owner_pause`, маршруты в `dashboard/tasks_routes.py`.
+сервис дашборда `tasks_service.owner_pause`. Маршруты пульта — `console/actions.py`; те же действия страницы
+`/office/hourly` — `dashboard/tasks_owner_routes.py`.
 
 - `POST /tasks/{room}/{task_id}/pause` и `.../resume` — за `owner_post_gate` (сессия владельца +
-  same-origin, как у `/answer`); форма с обязательным `reason` (1..2000 символов, иначе 422).
+  same-origin); форма с обязательным `reason` (1..2000 символов, иначе 422).
   Обработчики `task_pause`/`task_resume`. Аренда и fencing-токен не нужны. Коды: 404 задачи нет, 409 задача `done`/`cancelled`.
 - `pause_by_owner` / `resume_by_owner` пишут существующие виды `paused`/`resumed` с
   `agent="owner"`, `text=reason`, `data={by:"owner", actor, reason, via:"dashboard"}`; `status`
@@ -919,9 +892,9 @@ pause / resume / wait-resolve / question close с причиной. Без ми�
 
 | Маршрут | Поля | Действие |
 |---|---|---|
-| `POST /tasks/{room}/{task_id}/wait/resolve` (`task_wait_resolve`) | `reason` | `resolve_wait_by_owner`: снимает ожидание владельца, `wait_resolved{by:owner}`, статус не меняется; нет ожидания владельца — записи нет |
-| `POST …/questions/{qid}/close` (`task_question_close`) | `reason`, `expected_fencing_token` | `close_question_by_owner`: вопрос `withdrawn`, `ack_by=owner`, событие `question_closed`; текст и ответы целы, статус задачи не меняется; живая аренда любого держателя — 409; повтор — без записи |
-| `POST …/broker-run/close` (`task_broker_run_close`) | `reason`, `expected_fencing_token`, `run_ended` | `close_run_by_owner`: прогон брокера сверен, без `run_ended` незаконченный по записи Офиса — 409, событие `progress` с `broker_run.state=checked`; статус не меняется; живая аренда — 409; нет незакрытого прогона — записи нет ([office-broker-executors.md](./office-broker-executors.md)) |
+| `POST /console/api/tasks/{room}/{id}/actions/wait_resolve` | `reason` | `resolve_wait_by_owner`: снимает ожидание владельца, `wait_resolved{by:owner}`, статус не меняется; нет ожидания владельца — записи нет |
+| `POST …/close-question` (пульт) | `reason`, `expected_fencing_token` | `close_question_by_owner`: вопрос `withdrawn`, `ack_by=owner`, событие `question_closed`; текст и ответы целы, статус задачи не меняется; живая аренда любого держателя — 409; повтор — без записи |
+| `POST /tasks/{room}/{task_id}/broker-run/close` (`task_broker_run_close`, страница `/office/hourly`) | `reason`, `expected_fencing_token`, `run_ended` | `close_run_by_owner`: прогон брокера сверен, без `run_ended` незаконченный по записи Офиса — 409, событие `progress` с `broker_run.state=checked`; статус не меняется; живая аренда — 409; нет незакрытого прогона — записи нет ([office-broker-executors.md](./office-broker-executors.md)) |
 | `POST …/recover` (`task_recover`) | `expected_fencing_token`, `stop_source`, `effects`, `residual_risk_ack`, `run_ref?`, `stop_ref?` | `recovery.recover`: только для истёкшей аренды, `fencing+1`, `lease_*`/`holder_*`/`pending_handoff_to` обнуляются, `recovery_hold=true`, событие `recovered` (`source=manual_override`, `proof=owner_attested`, `external_effects_unverified`); статус, ожидание, вопросы, паузы и поля очереди не трогаются |
 | `POST …/start` (`task_start`) | `expected_fencing_token`, `status` keep/open, `clear_wait`, `auto_pickup` keep/on/off, `reason?` | `recovery.start`: снимает `recovery_hold`, меняет только отмеченное; события `start_approved` (+`wait_resolved` при `clear_wait` и наличии ожидания); `status=open` при вопросе `open`/`answered` — 422 `unresolved_question` (`UnresolvedQuestion`) |
 
@@ -1017,9 +990,7 @@ watchdog.py`): кандидаты — задачи `in_progress`/`blocked` с д
 `run_once` каждый раз пишет `watchdog_state('room', last_run_at, last_error)`
 (`write_state`, имя — `STATE_NAME`). Ошибка по задаче пишется в `last_error`, логируется
 на WARNING с идентификатором задачи, остальные задачи обрабатываются; сбой самой записи
-состояния (`save_state`) тоже пишется на WARNING и не обрывает цикл. Шапка `/tasks` показывает «сторож: N с назад»
-(`watchdog_badge`, `load_watchdog` в `dashboard/watchdog_view.py`); красным — если прошло
-больше `STALE_AFTER_S` (180 с, три интервала) или есть `last_error`.
+состояния (`save_state`) тоже пишется на WARNING и не обрывает цикл.
 
 Тесты: `tests/unit/test_room_watchdog.py`, `tests/integration/test_room_pg.py`.
 

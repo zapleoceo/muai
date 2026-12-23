@@ -15,6 +15,8 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
+from vera_shared.finance.explain_rules import identifies
+
 from dashboard.console.financier import deps, deps_ledger, deps_plan, suggestions
 from dashboard.console.financier.deps import Unavailable
 from dashboard.console.financier.forecast import compute as forecast_compute
@@ -147,7 +149,7 @@ async def _suggest_explanation(c: Ctx, a: dict[str, Any]) -> Any:
     if isinstance(await deps_plan.rule_explanation(tx), dict):
         return {"skipped": "уже объяснена правилом владельца или F5"}
     payload: dict[str, Any] = {"explanation": str(a["explanation"])[:2000]}
-    if c.similar:
+    if c.similar and identifies(tx["counterparty_raw"]):  # иначе одно «нет» закрыло бы операции с разными людьми
         payload["similar"] = c.similar
     return await _propose(c, "explanation", str(tx["id"]), payload,
                           tx_id=tx["id"], confidence=float(a.get("confidence") or 0.5))

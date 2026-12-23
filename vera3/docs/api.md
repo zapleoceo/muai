@@ -171,42 +171,22 @@ score, excerpt}], degraded}`. Скрытое событие для `/context/eve
 | `/login` | GET | none | TG Login Widget |
 | `/api/tg_login` | GET | TG widget signature | Callback → session cookie |
 | `/logout` | GET | none | Clear cookie |
-| `/` | GET | owner cookie | «Поиск» — главная, поиск вперёд: статусная строка (точка зелёная/жёлтая/красная из `health.assess`, «N событий · +M за сутки», ссылка на `/sources`) и поле «Спросить Веру» (`POST /search-ui`). Карточек конвейера и живого прогресса здесь больше нет |
-| `/events` | GET | owner cookie | «Входящее» — события по дням (Сегодня/Вчера/дата): время · иконка источника · кто (имя автора из `From`/`Author`, под ним приглушённо чат, канал или тема письма — не аккаунт ингеста) · текст (тело без заголовка, одной строкой с многоточием) · точка статуса. Вся строка кликабельна (`tr.row-link`, обработчик в `ui/js_core`) и ведёт на `/events/{id}`; Параметры: `q` (текст, ILIKE), `source`, `status`, `tech=1` (колонки техданных: id, важность, запрос к брокеру, модель, токены, цена — по умолчанию скрыты), `limit` (размер страницы, 50 по умолчанию), `before` (курсор `occurred_at_id` для «Показать ещё»: keyset-страницы по `(occurred_at, id)`, `cursor_of` / `parse_cursor`, без растущего лимита; битый курсор игнорируется; ссылка «← к новым» показывается, когда курсор задан — `cursor_given`). Текстовый поиск идёт под `SET LOCAL statement_timeout` в `SEARCH_TIMEOUT_S` = 5 с: при таймауте страница показывает «Слишком долгий поиск — уточните запрос». Заголовки дней Сегодня/Вчера/дата строит браузер по местному времени из `data-utc` у строк (`DAYS_SCRIPT`); без JS остаются серверные заголовки в UTC (`tr.day-fb`). Пакетно обработанные события в техданных помечены «в пачке» (см. `domain-model.md`). Маршрут прежний, поменялась подпись в меню |
-| `/events/{id}` | GET | owner cookie | Карточка события (`event_card`): поля заголовка блоком «название — значение» (`header_pairs`: от, кому, тема, чат, направление; время — в поясе браузера), тело как читаемый текст с сохранёнными переносами строк, стенограмма голоса в сворачиваемом блоке (`transcript_html`), служебные поля — в сворачиваемом «Служебное» (`service_pairs`). Нет события — 404 |
-| `/sources` | GET | owner cookie | Список источников спойлерами: шапка строки (точка `source_level`, подключение, свежесть, объём, последнее) раскрывается плавно (сетка `0fr`→`1fr`), можно открыть несколько, открытые держатся в `#open=a,b` и переживают перезагрузку. Подробности подгружает htmx при первом раскрытии (скелетон), перехода на отдельную страницу нет; сворачиваемый блок «Конвейер обработки» (`PROGRESS_BLOCK`: живой прогресс `/_progress` раз в 30 с, пауза и лимит разбора). Скрипт — `sources_script.SOURCES_SCRIPT`. Строится из `source_registry` |
-| `/sources/{key}` | GET | owner cookie | Подробности источника отдельной страницей (прямые ссылки): тот же кусок `source_panel.panel_html`, что и в спойлере, плюс заголовок. Источник без провайдера так и говорит |
-| `/sources/{key}/panel` | GET | owner cookie (пусто 401) | Частичный ответ для спойлера (`source_panel`): примечание, действия (подключить/переподключить — ссылка на флоу, «Отключить» — форма с `data-confirm` в общем диалоге), сводка, разбивки провайдера. Без обвязки страницы; всё из БД экранируется |
 | `/api/slack/start` | GET | owner cookie | Форма ввода user-токена Slack (`slack_start_form`) — со списком нужных прав |
 | `/api/slack/start` | POST | owner cookie | Проверка токена через `auth.test` и сохранение в `slack_auth` под шифрованием (`slack_start`). Токен не логируется и в ответ не возвращается |
 | `/api/sources/{key}/disconnect` | GET | owner cookie | Подтверждение отключения (`disconnect_confirm`): что именно погаснет и что события останутся |
-| `/api/sources/{key}/disconnect` | POST | owner cookie + same-origin | Погасить строки доступа источника (`disconnect_apply`). Секрет НЕ удаляется — шаг обратим. Как и правки графа, требует `Sec-Fetch-Site: same-origin` или `Origin` = `Host` (`csrf.same_origin_or_403`); после гашения ведёт на `/sources#open={key}` |
-| `/graph` | GET | owner cookie | «Люди» (`graph_page`, разметка — `graph_body`; `graph_css`, скрипт — `graph_script` из частей `graph_script_core`, `graph_script_panel`, `graph_script_connections`, `graph_script_ui`) — Cytoscape.js 3.30.2 (закреплён, SRI) на всю ширину страницы; поверх холста плавают поиск с подсказками по именам, «Фильтры» (связей не меньше, тип связи, «Раскрасить по темам», «весь граф»), легенда, зум и карточка человека. Наведение подсвечивает узел и соседей, остальное гаснет; клик плавно приближает узел и открывает карточку, двойной клик грузит окружение. В шапке «Дубли (N)» (`dupes_label`). See "Graph visualizer" below. |
-| `/api/graph/entity/{id}` | GET | owner cookie | Карточка сущности для боковой панели (поле `mentions` — события, где человека УПОМЯНУЛИ: чат, фрагмент, `via`, уверенность; `vera_shared.links.read.mentioning_events`) (`graph_entity` → `vera_shared.graph.panel.entity_panel`): имя, тип, @username / email / алиасы по источникам, счётчики (связей, групп, участников), `connections` — до двенадцати связей-пар, по одной на собеседника (`vera_shared.graph.connections.entity_connections`: `main` и `also` — роли с `weight`, `support`, `manual`, `inferred`, `direction` и русским `label` из `graph_labels.role_label` (у роли, выведенной по истории переписки, ещё `source: "history"`, `source_label` «выведено из переписки», `rationale`, `quotes`, `model`, `computed_at` — `pair_roles_hook.history_payload`); `hidden`, `interaction` — дни и личка, `shared_work`, `possible_same`), и последние пять событий человека ссылками на `/events/{id}`. `?raw=true` добавляет `relationships` — записи по одной (`label` из `predicate_label`). 404 — нет сущности. События ищутся по алиасу источника (`recent_events`): telegram по индексу `ix_events_tg_sender`, остальные под таймаутом 2 с — при таймауте панель показывается без событий |
-| `/api/graph` | GET | owner cookie | Node/edge JSON for the visualizer (`graph_data`). Params: `min_degree`, `limit` (≤800), `predicate`, `focus` (entity id), `q` (name→focus). Рёбра-факты — одно на пару людей (`connections_among`, `edge_payload`): `predicate` — главная роль, `weight` (толщина линии), `also`, `support`, `inferred`; членство, дублирующее пару со связью, не рисуется. Схема связи как пары — `identity.md`, «Связь как пара». |
-| `/api/graph/connection/break` | POST | owner cookie + same-origin | Разорвать роль пары (`break_connection`): тело `{entity_a, entity_b, predicate, rel_ids}` (`BreakRole`; сервер проверяет, что все записи — ОДНА роль пары с этим каноническим предикатом), гасит записи `relationships` (`is_current=false`) через `connection_actions.break_role` — тот же `graph.edit.retire_relationship`, что у MCP, и строка `mcp_audit` с клиентом `dashboard`. Ответ `{ok, audit_ids}`; чужая или уже погашенная запись — 409 |
-| `/api/graph/connection/reject` | POST | owner cookie + same-origin | «Это неверно» для выведенного «работает с» или роли, выведенной по истории переписки (`reject_connection`): тело `Pair` `{entity_a, entity_b, predicate?}` (без `predicate` — «работает с»; для роли по истории — её предикат), `connection_actions.reject_inferred` пишет пару в `connection_suppressions` (миграция 041) и в журнал. Ответ `{ok, audit_ids}` (пусто, если уже отвергнуто) |
-| `/api/graph/connection/set` | POST | owner cookie + same-origin | «Указать связь» (`set_connection`): тело `SetRole` `{entity_a, entity_b, role}` — `entity_a` карточка, `entity_b` владелец или выбранная связь; `role` — ключ из `manual_roles.MANUAL_ROLES` (начальник в обе стороны, работают вместе, друзья, супруги, родитель/ребёнок, клиент/поставщик в обе стороны). `set_manual_role` пишет каноническую ручную строку (без события-источника, уверенность 1.0) через `graph.edit.set_relationship(manual=True)` и строку `mcp_audit` (`relationship_set`, клиент `dashboard`). `/api/graph/entity/{id}` теперь отдаёт `owner_id`/`owner_name` |
-| `/api/graph/people/search` | GET | owner cookie | Подсказки людей для объединения (`search_people`): `q` ≥ 2 символов, `exclude` — открытая карточка; имя, `@username`, email, последняя активность, счётчики алиасов/связей/групп (`merge_candidates.entity_summaries`) |
-| `/api/graph/merge/preview` | POST | owner cookie + same-origin | Предпросмотр слияния (`merge_preview`, тело `MergePair` `{a, b, keep_id?}`): кто останется главной (по умолчанию та, где больше данных, `recommend_keep`), что переедет (`merge_actions.preview_merge` — настоящее слияние в откатываемой транзакции), причины отказа (`blockers`: владелец, узлы личности). Ничего не пишет |
-| `/api/graph/merge/apply` | POST | owner cookie + same-origin | Слияние (`merge_apply`, `MergeApply` `{keep_id, drop_id}`): `merge_actions.apply_merge` — тот же путь и журнал `mcp_audit` (`entity_merge`, клиент `dashboard`), что у MCP; откат — `/api/graph/undo`, MCP `undo`. Блокировки без `force` — 409 |
-| `/api/graph/move/preview` | POST | owner cookie + same-origin | «Связи не про этого человека» (`move_preview`, `MovePair` `{from_id, to_id}`): связи, основанные на упоминании имени (`relationship_move.name_evidence`), и исход каждой (`moved` / `retired`). Ничего не пишет |
-| `/api/graph/move/apply` | POST | owner cookie + same-origin | Перенос выбранных связей (`move_apply`, `MoveApply` `{from_id, to_id, rel_ids}`): `relationship_move.move_relationships`, по строке журнала на связь (`relationship_move` или `relationship_retire`), отмена сразу после правки. Строка, не являющаяся упоминанием имени, — 409 |
-| `/entities/queue/merge`, `/entities/queue/reject` | POST | owner cookie + same-origin | Кнопки очереди дублей: «Это один человек» (`queue_merge` → `apply_merge`, журнал, возврат на ту же позицию с `merged=<audit_id>`) и «Разные люди» (`queue_reject`: `set_suggestion_status` или `suggestions.reject_pair` для точного совпадения) |
-| `/api/graph/undo` | POST | owner cookie + same-origin | Отменить последнюю правку людей (`undo_graph_edit`, тело `GraphUndo`). Подписанная cookie на 5 минут подтверждает точный список `audit_ids`. Для каждой записи применяется `journal.undo.undo_entry` без `force`. При отказе — 409 |
-| `/approvals` | GET | owner cookie | «Подтверждения» (`approvals_page`, разметка `approvals_view.approvals_body`): ждущие предложения разрушительных MCP-правок (`journal.proposals.pending`) и скрытые факты агента поиска (`memory.agent_memory.pending_agent_memories`), текст агентов экранируется. См. `security.md` → Prompt injection |
-| `/api/approvals/decide` | POST | owner cookie + same-origin | Решение владельца (`decide`, тело `Decision` `{kind, id, approve}`, `kind` - `proposal` или `memory`): `proposals.approve`/`reject` или `confirm_agent_memory`/`reject_agent_memory`. Применённая правка - обычная запись `mcp_audit`. Устаревшее решение (`ProposalNotPending`) или не та цель - 409 |
-| `/tasks` | GET | owner cookie | Задачи комнаты (`tasks_page`, `?tab=work\|me\|done`), только чтение; см. agent-room.md «шаг 5a» |
-| `/tasks/{room}/{task_id}` | GET | owner cookie (401 без) | htmx-фрагмент карточки (`task_fragment`, `task_detail`): поля, ссылки, события; 404 если задачи нет |
+| `/api/sources/{key}/disconnect` | POST | owner cookie + same-origin | Погасить строки доступа источника (`disconnect_apply`). Секрет НЕ удаляется — шаг обратим. Требует `Sec-Fetch-Site: same-origin` или `Origin` = `Host` (`csrf.same_origin_or_403`); после гашения ведёт на `/sources#open={key}` |
+| `/entities/roster-sync` | POST | owner cookie + same-origin | Молчуны проектных групп → граф (`entities_roster_sync`): команда `sync_project_rosters` юзерботу. Кнопка — в пульте, «Дубли» |
+| `/office/hourly`, `/office/hourly/detail/{room}/{id}`, `/office/hourly/apply-cancellations` | GET, GET, POST | owner cookie (POST + same-origin) | Почасовая доска Офиса, см. `office-hourly.md` |
+| `/tasks/{room}/{id}/{pause,resume,move/{action},broker-run/close,recover,start}` | POST | owner cookie + same-origin | Действия владельца (`tasks_owner_routes.py`): кнопки `/office/hourly` и ручное восстановление, см. `agent-room.md` |
 | `/ui/vera.css`, `/ui/vera.js` | GET | none | Статика дизайн-системы (`vera_css`, `vera_js`): адрес с `?v=<хэш>`, `Cache-Control: immutable`. Данных в них нет, поэтому без входа — ими оформлена и страница входа |
 | `/api/instagram/start` | GET | owner cookie | Instagram login form (`instagram_start_form`) |
 | `/api/instagram/start` | POST | owner cookie | Submit username/password (`instagram_start`) — may return a 2FA/challenge code form |
 | `/api/instagram/verify` | POST | owner cookie | Submit 2FA/challenge code (`instagram_verify`) → saves encrypted session |
 | `/tokens` | GET | owner cookie | Now redirects to AIbroker — see `llm-broker.md` |
-| `/entities/merge-email-dupes`, `/entities/merge-collisions` | POST | owner cookie + same-origin | Массовые слияния убраны (`entities_bulk_merge_retired`): отвечают редиректом на очередь, пары email/@username объединяются там по одной |
-| `/search-ui` | POST | owner cookie | Обработчик «Спросить Веру»: ответ модели через `render_markdown` (безопасное подмножество: жирный, курсив, `код`, списки, ссылки только http(s); всё остальное экранируется до разметки) плюс до пяти источников (`sources_html`: ссылка `/events/{id}`, человеческая строка, дата, фрагмент тела) из поля `results` ответа brain-search. Источники одного события или одной цепочки писем подряд не повторяются (`dedupe_key`) |
 
-### Readable event text (`dashboard/event_text.py`, `dashboard/ui/markdown.py`)
+Старые страницы Веры и Офиса удалены: GET на них отвечает 303 в раздел пульта, список — `console/legacy_pages.py` и `office-panel.md`. Их данные и правки — `/console/api/vera/*` (`console-vera-section.md`) и `/console/api/tasks/*` (`office-panel.md`).
+
+### Readable event text (`dashboard/event_text.py`)
 
 `events.content_text` — это заголовок «Ключ: значение» (`Author`, `From`, `To`,
 `Subject`, `Chat`, `Where`, `Date`, `Direction`), строка `---` и тело. Показывать
@@ -214,22 +194,16 @@ score, excerpt}], degraded}`. Скрытое событие для `/context/eve
 и тело; у фактов Claude, памяти агента и голоса заголовка нет — всё тело), а
 `describe` строит `EventLine`: кто (`From`/`Author` без `[роль]`, `<mail>` и
 `(@ник)` убирает `clean_name`; без заголовка берётся `author_label` из метаданных), где
-(чат, канал, тема письма, окно) и тело. Тему цепочки сравнивает
-`normalize_subject` (без `Re:`/`Fwd:`). Список источников под ответом
-(`headline`, `dedupe_key`), строки «Входящее» (`one_line` — тело в одну строку) и
+(чат, канал, тема письма, окно) и тело. Список источников под ответом
+(`headline`), строки «Входящее» (`one_line` — тело в одну строку) и
 карточка события (`kv_block` — блок «название — значение») берут поля оттуда,
 а не режут сырой префикс.
 
-`render_markdown` — единственное место, где текст модели превращается в HTML:
-экранирует всё, затем включает только свои теги.
+### Graph visualizer («Вера» → «Люди», `console/vera/people.py`)
 
-### Graph visualizer (`dashboard/graph_routes.py`, `graph_page.py`, `graph_script.py`)
-
-`/graph` renders Vera's L1 substrate (entities + relationships) as an
-interactive force-directed graph via Cytoscape.js (CDN, same pattern as
-htmx). The full graph is ~8k entities / ~7k edges — a hairball if drawn at
-once, and ~6k of those entities have no relationships at all — so it never
-renders "everything":
+Vera's L1 substrate (entities + relationships) as an interactive graph. The full
+graph is ~8k entities / ~7k edges — a hairball if drawn at once, and ~6k of those
+entities have no relationships at all — so it never renders "everything":
 
 - Default = the **connected core**: `repo.graph_snapshot(min_degree, limit)`
   returns the top-`limit` (≤`GRAPH_MAX_NODES`=800) entities by degree with
@@ -238,49 +212,13 @@ renders "everything":
 - Tap a node (or search by name) → **ego network**: `graph_snapshot(focus_id)`
   returns that entity + its 1-hop neighbours. Name search resolves via the
   fuzzy `find_entity_by_name`.
-- `predicate` filter narrows to one relationship type. The dropdown shows
-  Russian labels («работает с», «состоит в», …) with a hint tooltip, sorted
-  alphabetically by label (a fixed list of ~13 is easier to scan by name than
-  by shifting frequency); the option value stays the raw code. The mapping
-  lives in one place, `dashboard/graph_labels.py`: `PREDICATE_LABELS`,
-  `predicate_label` (unknown codes fall back to the code without `_of` and
-  with underscores as spaces — never blank), `predicate_hint`,
-  `predicate_options_html`, `predicate_labels_json` (the same labels are
-  injected into the page JS, so tapping an edge shows «A — label — B»).
-  Node colour = entity
-  type (person / group / channel), size ∝ degree.
+- `predicate` filter narrows to one relationship type; Russian labels live in one place,
+  `dashboard/graph_labels.py`: `PREDICATE_LABELS`, `predicate_label` (unknown codes fall back to
+  the code without `_of` and with underscores as spaces — never blank), `role_label`.
 
-**Промахи мышью (исправлено 2026-10-04).** Cytoscape считает позицию указателя от
-КЭШИРОВАННОГО положения контейнера на странице (`containerBB`) и сбрасывает кэш
-только на `resize`/`scroll` окна. Любой сдвиг вёрстки выше холста (строка-подсказка,
-легенда, раскрытые «Фильтры») оставлял кэш устаревшим: на проде кэш держал top=282 px
-при реальных 391 px, и курсор «видел» узлы на 109 px выше. Вторая причина — боковая
-панель отнимала у холста ширину (flex) без `cy.resize()`: контейнер 740 px, холст 1198 px,
-граф рисовался обрезанным. Лечение: холст абсолютный внутри фиксированной по высоте
-сцены, панель/поиск/легенда плавают поверх и размер не меняют; `ResizeObserver` зовёт
-`cy.resize()`; кэш сбрасывается на `pointerenter`/`pointerdown`/`wheel`/`touchstart`/`scroll`
-(`invalidateContainerClientCoordsCache`). Проверка в консоли страницы: для каждого
-узла без соседей в радиусе послать `pointerenter` + `mousemove` в его экранные
-координаты (`rect.left + node.renderedPosition().x`) и сравнить id из события
-`mouseover` с ожидаемым; до правки на проде 0 из 44, после правки локально 68 из 68, в том
-числе после искусственного сдвига страницы на 109 px и с открытой панелью.
-
-Рендерер остался Cytoscape (canvas). На 300–800 узлах он держит 60 fps, а нативные
-картинки-аватарки узлов, подсветка соседей и пунктир работают из коробки; WebGL
-(sigma.js + graphology + force-layout) добавил бы три библиотеки без выигрыша на таком
-размере. Подписи не сталкиваются за счёт `min-zoomed-font-size`: на дальнем плане
-подписаны только «хабы» (верхние 12% по degree), остальные — при приближении и при наведении.
-
-**Разрыв связи.** В карточке у каждой роли пары (главной и «также») есть «✕ Разорвать»
-(если у роли есть записи `rel_ids`) и «Это неверно» (если роль выведена из общения).
-Действие идёт через диалог подтверждения (`VeraUI.confirm`: «Связь Ли — супруг(а) — Дима
-будет погашена»), затем POST из таблицы выше; тост «Вернуть»
-вызывает `/api/graph/undo`. Кнопки несут только индексы
-(`data-conn`, `data-role`) массива связей карточки, поэтому подмена разметки не подставит
-чужие id. Защита от CSRF: старые формы дашборда держатся лишь на `SameSite=Lax`
-сессионной cookie; новые POST дополнительно требуют `Sec-Fetch-Site: same-origin` либо
-`Origin`, равный `Host` (nginx дашборда `X-Forwarded-Host` не ставит, ему не доверяем) (`csrf.same_origin_or_403`) — чужая страница
-подделать эти заголовки не может.
+**Разрыв связи.** У каждой роли пары есть «Разорвать» (если у роли есть записи `rel_ids`) и «Это неверно»
+(если роль выведена из общения): `/console/api/vera/people/connection/{break,reject}`, отмена сразу после
+правки — `/console/api/vera/people/undo`.
 
 Two different degrees are in play, deliberately: node **selection** uses the
 degree *within the active predicate filter* (the `degree` CTE), while the
@@ -311,22 +249,11 @@ so the queries run on both Postgres (prod) and SQLite (tests).
 
 ### Stats caching (`dashboard/stats.py`)
 
-`/` and `/sources` used to run ~15-17 heavy `COUNT`/`GROUP BY` scans per
-page load (and again every `/_progress` poll) — the main cause of slow
-page loads before this. `get_stats()` collapses
-those into ~2 scans total via `FILTER` aggregates, cached for
-`TTL_S=60` with stale-while-revalidate (`_serve_cached`): a stale value
-is returned instantly while a background refresh (`_bg_refresh`) runs, so
-the heavy scan almost never blocks a request. `cache_age_s()` reports how
-old the cached value is, for the "updated N sec ago" note in the UI.
-
-Страница источников разделена на два уровня, и ни один не знает имён
-источников: `get_sources_overview()` — один `GROUP BY source` на весь список,
-`get_source_detail(key)` — разбивки одного источника, по требованию и с
-отдельным кэшем на каждый (скан по 400 тыс. строк telegram незачем повторять
-на каждый показ). `drop_detail_cache(key)` сбрасывает кэш после
-переподключения, иначе страница ещё минуту показывала бы «не подключено».
-Сами разбивки собирает `blocks_for()` из `source_detail`.
+Event counters are heavy `COUNT`/`GROUP BY` scans. `get_stats()` collapses them
+into ~2 scans total via `FILTER` aggregates, cached for `TTL_S=60` with
+stale-while-revalidate (`_serve_cached`): a stale value is returned instantly
+while a background refresh (`_bg_refresh`) runs, so the heavy scan almost never
+blocks a request. `get_event_sources()` keeps per-source totals for the events filter.
 
 ## Ingestor-telegram tools (`vera3-ingestor-telegram`, port 8000)
 
@@ -373,7 +300,7 @@ nginx проксирует наружу не только дашборд: `/` �
 
 ### Связь как пара в графе и карточке (2026-10-04)
 
-Ребро `/api/graph` и строка карточки — не отдельный факт, а ПАРА людей целиком: главная
+Ребро графа и строка карточки — не отдельный факт, а ПАРА людей целиком: главная
 роль (с наибольшим весом), остальные роли выше порога («также»), скрытые считаются в
 `hidden`. Вес роли складывается из числа подтверждающих записей, плотности общения
 пары (`pair_stats`) и ручных правок; «работает с» может быть выведено из рабочих
@@ -404,42 +331,9 @@ slack/instagram — `sender_id`, gmail — адрес в `from` ИЛИ `to`. С�
 показывает), текст без шапки ингестора и цитат — `panel_events.snippet` (≤ `SNIPPET_CHARS`).
 
 
-### Живой QA 2026-10-05: что изменилось
-
-- **Третья причина промахов — порядок рисования.** Подсвеченное ребро (`edge.hl`) имело `z-index`
-  выше неподсвеченных узлов и перехватывало наведение на узле под ним. Теперь `z-index-compare: manual`:
-  узлы всегда выше рёбер. Проверка в консоли после правки: 52 из 52 узлов с панелью и сдвигом страницы.
-- **Карточка быстрее.** `/api/graph/entity/{id}?events=0` отдаёт карточку без событий (самая медленная часть),
-  события приходят отдельным `/api/graph/entity/{id}/events` и дорисовываются; `?all=1` — все связи (до
-  `CONNECTIONS_LIMIT`), иначе первые двенадцать и кнопка «и ещё N». Счётчик «людей в связях» —
-  `connections_total` (люди, а не записи ролей). Запросы карточки идут параллельно (`asyncio.gather`).
-- **Узел в свободной области.** Выбор узла центрирует его не по холсту, а по части, не закрытой карточкой
-  (`freeCenter`, `panToFree`; на телефоне — верхняя треть над нижним листом). Легенда — кнопка-переключатель,
-  меню фильтров закрывается кликом мимо. Узлы без фото — цветной диск с инициалами (инициалы берутся по целым символам и только из букв и цифр: имя с эмодзи в начале 04.10.2026 роняло всю страницу на `encodeURIComponent`; второй слой фона под
-  аватаром); подписи приглушённых узлов гаснут; выведенные рёбра тоньше и светлее; раскладка шире
-  (`stretchToCanvas`).
-- **Одна кнопка «⋯» на связь**: диалог `VeraUI.choose` предлагает «Разорвать: роль» / «Это неверно: роль».
-- **Единый вид.** Даты: «25 мая 2026, 14:03» / «сегодня, 14:03» / «вчера, 14:03» (`ui/tz.py`, `window.__fmtDate`,
-  тот же формат у карточки графа). Значки источников — один набор SVG (`ui/icons.py`, `source_icon`), эмодзи
-  `Source.icon` в разметке не используются. Меню ⚙ содержит «Настройки» и «Выйти» (на телефоне и «Журнал
-  правок»). Цели касания ≥44 px на сенсорных экранах и ≤640 px; `/events` на телефоне — карточки «текст
-  сверху, под ним источник · автор · время · точка».
-- **`/events/{id}`**: «Кто» не повторяет «От»/«Автор»; люди из заголовков, известные графу (адрес gmail или
-  `sender_id`), — ссылки `/graph#person=<id>` (граф открывает окружение и карточку).
-- **Журнал**: записи без снимка (правки из SQL и MCP) берут концы из `args` (`subject_id`/`object_id`) или из
-  самой записи связи (`connection_data.relationship_triples`); `#None` не выводится никогда.
-- **Дубли**: страница стала очередью проверки (см. «Объединение людей» ниже); число в «Дубли (N)» графа — ожидающие
-  `merge_suggestions`, то же число показано на странице.
-- **Ответ поиска**: источники без автора и места (память агента) получают заголовок из начала текста,
-  а не одинаковое название источника.
-
-Имена в коде этих правок: маршрут событий карточки — `graph_entity_events`; `event_view.mail_addresses`
-собирает адреса из From/To/Cc для ссылок на граф.
-
-
 ### Объединение людей (2026-10-05)
 
-**В карточке** две кнопки. «Это тот же человек…»: поиск (`/api/graph/people/search`) → предпросмотр
+**В карточке** две кнопки. «Это тот же человек…»: поиск (`/console/api/vera/people/search`) → предпросмотр
 (две карточки «останется главной / вольётся», «⇄ Поменять местами», что переедет: алиасы, связи, дубли связей,
 участия в группах) → «Объединить» → тост «Вернуть». «Связи не про этого человека»: поиск правильного человека →
 список связей, взятых из УПОМИНАНИЙ имени, с флажками → «Перенести связи» → тост «Вернуть». В диалогах одна строка
@@ -451,15 +345,11 @@ slack/instagram — `sender_id`, gmail — адрес в `from` ИЛИ `to`. С�
 отказывает в таких `rel_ids`. Перенос меняет концы записи в канонической форме (`graph.edit.repoint_relationship`);
 петля или уже существующая тройка гасит запись (`retired`). Откат возвращает концы (`restore_relationship`).
 
-**Очередь `/entities/duplicates`**: одна пара за раз (`?n=<позиция>`), «3 из 41», слева главная карточка (аватар, имя,
-@username/email, чаты, фразы, счётчики, «почему предложено»), три крупные кнопки «Это один человек» / «Разные
-люди» / «Пропустить», клавиши `Y` / `N` / `S` и `→`. Очередь — `duplicates_repo.load_queue`: ожидающие
+**Очередь дублей** («Вера» → «Дубли», `console/vera/duplicates.py`) — `duplicates_repo.load_queue`: ожидающие
 `merge_suggestions`, затем точные совпадения email и @username из двух карточек (`QueueItem`); решённые пары
-(`suggestions.list_decided_pairs`) не возвращаются. Дамп групп «по одному имени» убран — остальных людей находят
-поиском из карточки. Прежние POST (`/entities/merge`, `/entities/suggestion`, массовые, `analyze`, `roster-sync`)
-работают, но теперь тоже требуют same-origin. Слияние и предпросмотр — `merge_actions.preview_merge` /
-`apply_merge`; защита от слияния владельца и узлов личности (`merge_guard.merge_blockers`, `MergeBlocked`)
-переехала из `vera_mcp` в `vera_shared.graph`, MCP `entity_merge` вызывает те же функции.
+(`suggestions.list_decided_pairs`) не возвращаются. Слияние и предпросмотр — `merge_actions.preview_merge` /
+`apply_merge`; защита от слияния владельца и узлов личности — `merge_guard.merge_blockers` (`MergeBlocked`),
+MCP `entity_merge` вызывает те же функции.
 
 Вспомогательные имена: `csrf.owner_gate` (JSON-ручки для чтения) и `csrf.owner_post_gate` (владелец + same-origin) —
 общие ворота всех правок; `relationship_move.preview_move` считает исход переноса в откатываемой транзакции;
@@ -467,11 +357,7 @@ slack/instagram — `sender_id`, gmail — адрес в `from` ИЛИ `to`. С�
 
 ### Правки по ревью merge-ux
 
-- **Все слияния дашборда — один путь.** `entities_routes._merge_with_report` вызывает только `merge_actions.apply_merge`
-  (защита владельца и узлов личности + журнал, клиент `dashboard`). Отказ — заметка на странице очереди
-  (`notice=blocked` / `gone`: «в паре владелец…» / «одной из карточек уже нет»), а не молчаливый пропуск.
-  Массовые `/entities/merge-email-dupes` и `/entities/merge-collisions` больше ничего не сливают: они отвечают
-  редиректом, пары живут в очереди.
+- **Все слияния пульта — один путь:** `merge_actions.apply_merge` (защита владельца и узлов личности + журнал).
 - **Авторство события** (`relationship_move.authorship`): True / False / None. Без `sender_id` или адреса
   отправителя, а также для других источников — None (неизвестно), такую связь не переносим. Для владельца событие
   «его» в любом источнике (`metadata.sender_id` = его telegram-id, адреса gmail из алиасов и атрибута `email`).

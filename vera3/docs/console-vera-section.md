@@ -1,6 +1,6 @@
 # Раздел «Вера» пульта (часть R2)
 
-Старые экраны Веры (`/events`, `/graph`, `/entities/duplicates`, `/approvals`, `/search-ui`, `/_progress`, `/hub`) остаются на месте и работают как раньше. R2 добавляет им новый дом в пульте: те же данные и те же правила, но под входом в пульт (`session.require_console`) и в окнах приложения «Вера». Удаление старых экранов — часть R3. Облик (цвета, шрифты) решает DOT: новые экраны используют общие классы, свой файл `static/css/vera.css` задаёт только раскладку.
+Старые экраны Веры (`/events`, `/graph`, `/entities/duplicates`, `/approvals`, `/search-ui`, `/_progress`, `/hub`) удалены; их закладки перенаправляет `console/legacy_pages.py`. Раздел «Вера» пульта — их новый дом: те же данные и те же правила, но под входом в пульте (`session.require_console`) и в окнах приложения «Вера». Облик (цвета, шрифты) решает DOT: новые экраны используют общие классы, свой файл `static/css/vera.css` задаёт только раскладку.
 
 ## Правила доступа
 
@@ -28,7 +28,11 @@
 | `/hub` (запись) | «Настройка хаба» | `vera_hub_admin`, `vera_hub_upstream`, `vera_hub_agent`, `vera_hub_rotate` (`UpstreamBody`, `AgentBody`, `RotateBody`) |
 | `/api/slack/start` | «Подключить источник» | `vera_connect_slack` (`SlackToken`) |
 
-Ключи разделов в адресе: `#vera-search`, `#vera-events`, `#vera-people`, `#vera-dupes`, `#vera-approvals`, `#vera-progress`, `#vera-connect`, `#vera-hub-edit`. Тела запросов: `PairBody` (дубли), `RolePair` (отклонить выведенную роль), `UndoBody` (откат последней правки). Пакетные `merge-email-dupes`, `merge-collisions`, `roster-sync` остаются машинными адресами, кнопок для них нет.
+Ключи разделов в адресе: `#vera-search`, `#vera-events`, `#vera-people`, `#vera-dupes`, `#vera-approvals`, `#vera-progress`, `#vera-connect`, `#vera-hub-edit`. Тела запросов: `PairBody` (дубли), `RolePair` (отклонить выведенную роль), `UndoBody` (откат последней правки). Пакетные `merge-email-dupes`, `merge-collisions` остаются машинными адресами, кнопок для них нет.
+
+«Подтянуть участников групп» в «Дублях» после подтверждения вызывает `POST duplicates/roster-sync` (`vera_roster_sync`): запускает опрос и показывает числа прошлого.
+
+«Параметры развёртывания» в «Оповещениях и очереди» (`GET deploy-params`, `vera_deploy_params`) показывают без правки числа из закрытого списка `ENV_PARAMS` и `CONTROL_PARAMS`. Не число — «Не задано». Compose передаёт пульту те же переменные, что `brain-triage` и `ingestor-gmail`.
 
 Кнопка «Обновить раздел» перечитывает События, Людей, Дубли и Настройку хаба.
 Текущие фильтры, выбранная пара в Дублях и открытый черновик настроек хаба сохраняются.
@@ -47,7 +51,7 @@
 ## Что ещё не перенесено
 
 - Вход по коду для Telegram и Instagram остаётся на `/api/telegram/start` и `/api/instagram/start`: он держит в памяти процесса живой клиент и ждёт защиты сессией пульта (часть L1). Экран «Подключить источник» говорит об этом прямо.
-- Перенаправления старых адресов (`legacy_pages`) не менялись: их переназначение на новые разделы — часть R3.
+- Пороги `TRIAGE_BACKLOG_*`, `CLUSTER_LABEL_*`, `MEDIA_MIN_OWN_MESSAGES`, `GRAPH_HUB_PERCENTILE` меняются только в `app_control`.
 
 ## Код
 

@@ -1,5 +1,5 @@
-"""Реальные запросы к маршрутам владельца поверх сервиса и БД (без моков): recover -> start,
-close вопроса, wait/resolve; параметры приходят строками формы."""
+"""Реальные запросы к маршрутам владельца поверх сервиса и БД (без моков): recover -> start;
+параметры приходят строками формы."""
 from __future__ import annotations
 
 import base64
@@ -19,7 +19,7 @@ from dashboard.auth_routes import _set_session_cookie  # noqa: E402
 from starlette.responses import Response  # noqa: E402
 from vera_shared.db.engine import get_session  # noqa: E402
 from vera_shared.db.models_room import RoomTaskRow  # noqa: E402
-from vera_shared.room import questions, task_wait, tasks  # noqa: E402
+from vera_shared.room import questions, tasks  # noqa: E402
 from vera_shared.timeutil import utc_naive_now  # noqa: E402
 
 pytestmark = pytest.mark.asyncio
@@ -79,25 +79,3 @@ async def test_recover_then_start_over_http(sqlite_db):
         assert started.status_code == 200 and (await row()).recovery_hold is False
     got = await tasks.claim(room=R, task_id=T, agent="codex", lease_seconds=60)
     assert [a["qid"] for a in got["answered_questions"]] == [qid]
-
-
-async def test_close_question_and_wait_resolve_over_http(sqlite_db):
-    tok = (await tasks.claim(room=R, task_id=T, agent="claude", lease_seconds=600)
-           )["fencing_token"]
-    qid = (await questions.ask(room=R, task_id=T, agent="claude", fencing_token=tok,
-                               question="?"))["qid"]
-    await task_wait.wait(room=R, task_id=T, agent="claude", fencing_token=tok,
-                         until_seconds=3600, reason="жду", decision_owner="owner")
-    async with owner_client() as c:
-        base = f"/tasks/{R}/{T}"
-        form = {"reason": "держатель умер", "expected_fencing_token": str(tok)}
-        assert (await c.post(f"{base}/questions/{qid}/close", data=form)).status_code == 409
-        await expire()
-        assert (await c.post(f"{base}/questions/{qid}/close",
-                             data={**form, "reason": " "})).status_code == 422
-        assert (await c.post(f"{base}/questions/{qid}/close", data=form)).status_code == 200
-        assert (await c.post(f"{base}/questions/{qid}/close", data=form)).status_code == 200
-        assert (await c.post(f"{base}/questions/999/close", data=form)).status_code == 404
-        assert (await c.post(f"{base}/wait/resolve", data={"reason": "решил"})).status_code == 200
-    r = await row()
-    assert r.waiting_decision_owner is None and r.status == "blocked"

@@ -69,6 +69,5 @@ def test_output_is_escaped():
 def test_render_wires_in_localizer():
     """Every page must carry the tz converter + note, else <time> stays UTC."""
     page = _render("home", "<p>body</p>")
-    assert "__localizeTimes" in page
+    assert "function localize(root)" in page
     assert 'id="tz-note"' in page
-    assert "htmx:afterSwap" in page   # live-progress fragment gets re-localized

@@ -102,6 +102,23 @@ async def test_fin_transactions_untouched_and_rollback_exact(sqlite_db):
     assert await _count(sqlite_db, "fin_transactions") == txs and [r.id for r in await explain_repo.rules()] == [rule]
 
 
+async def test_a_rule_learned_from_an_answer_writes_no_explanation(sqlite_db):
+    await _seed(sqlite_db, ROWS)
+    async with sqlite_db() as s:
+        for column in ("exact BOOLEAN NOT NULL DEFAULT 0", "account_id INTEGER", "rule_key TEXT",
+                       "version INTEGER NOT NULL DEFAULT 1", "source_ref TEXT", "answered_at TIMESTAMP",
+                       "superseded_by INTEGER", "revoked_at TIMESTAMP", "created_at TIMESTAMP"):
+            await s.execute(text(f"ALTER TABLE fin_explain_rules ADD COLUMN {column}"))
+        await s.commit()
+    assert await explain_repo.add_rule("SILPO", "Продукты", "out", "USD", account_id=1, source_ref="tx:9@a",
+                                       answered_at=utc_naive_now())
+    await explain_repo.add_rule("sil", "Другое", direction="out")  # слабее ответа и не занимает его место
+    await explain_repo.add_rule("unknown", "Прочее", direction="out")
+    assert await explain_repo.run_rules(fixed(REFS)) == 1
+    assert await explain_repo.explanation_of(4) is None  # решает владелец
+    assert (await explain_repo.explanation_of(5))["explanation"] == "Прочее"
+
+
 async def test_flag_default_off_and_validated(monkeypatch):
     monkeypatch.delenv("FINANCE_EXPLAIN", raising=False)
     assert explain_repo.enabled() is False
