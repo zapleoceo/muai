@@ -171,6 +171,7 @@ def test_release_train_shows_reviews_and_pushes_nothing_when_a_gate_fails(repo, 
     remote = tmp_path_factory.mktemp("remote") / "origin.git"
     subprocess.check_call(["git", "clone", "-q", "--bare", ".", str(remote)])
     git("--git-dir", str(remote), "update-ref", "refs/pull/1/head", topic)
+    branches = git("--git-dir", str(remote), "branch", "--list")
     tools = tmp_path_factory.mktemp("tools")
     gh = tools / "gh"
     gh.write_text(f'#!/usr/bin/env bash\necho "$1 $2 $3" >> "{(tools / "calls").as_posix()}"\necho "review BLOCK"\n')
@@ -182,4 +183,4 @@ def test_release_train_shows_reviews_and_pushes_nothing_when_a_gate_fails(repo, 
     assert done.returncode == 1
     assert "review BLOCK" in done.stdout and "не отправлена" in done.stdout
     assert (tools / "calls").read_text().splitlines() == ["pr view 1"]
-    assert "release/" not in git("--git-dir", str(remote), "branch", "--list")
+    assert git("--git-dir", str(remote), "branch", "--list") == branches

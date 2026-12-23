@@ -47,10 +47,10 @@ fi
 [ "${TRAIN_DRY_RUN:-0}" != 1 ] || exit 0
 
 # Замечания DOT приходят в ревью GitHub, а не в комнату: #636 вышел через три минуты после непрочитанного BLOCK.
-echo "Последнее ревью каждого PR, прочитайте до слияния:"
+echo "Все ревью проверенных SHA, прочитайте до слияния и ещё раз перед ним:"
 for item in "$@"; do
-  gh pr view "${item%%:*}" --json number,reviews \
-    -q '"#\(.number) " + (if .reviews == [] then "ревью нет" else (.reviews | last | "\(.commit.oid[0:8]) \(.submittedAt) \(.body)") end)'
+  gh pr view "${item%%:*}" --json number,reviews -q "\"#\(.number): ревью \" + ([.reviews[] | select(.commit.oid == \"${item#*:}\")
+    | \"\(.submittedAt) \(.body)\"] | if . == [] then \"этого SHA нет\" else join(\"\n\") end)"
 done
 
 # Гейт имён сравнивает весь пакет: PR мог пройти свой CI, а в пакете #637 упал.
