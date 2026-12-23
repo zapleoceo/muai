@@ -333,8 +333,37 @@ async def test_message_event_accepts_message_statuses_only(receiver):
     assert bad["error"]["data"]["reason"] == "unknown_kind"
 
 
-async def test_message_on_a_personal_card_is_not_announced(receiver):
-    await subscribed(receiver, name="message")
+async def test_client_with_an_old_event_list_gets_messages_through_blocker(receiver):
+    await subscribed(receiver, name="blocker", kind=["message"])
+    message = await _write("m-1", status="info")
+    await _write("m-2", to_agent="other")
+    await new_task("t-1")
+    await deliver_due()
+    [event] = receiver.events
+    data = event["json"]["data"]
+    assert event["verified"] and event["json"]["name"] == "blocker"
+    assert (data["revision"], data["kind"], data["actor"]) == (message["id"], "message", "codex")
+    assert "личный текст" not in event["body"].decode()
+
+
+@pytest.mark.parametrize("kind", [[], ["question"]])
+async def test_blocker_without_message_kind_stays_about_tasks(receiver, kind):
+    await subscribed(receiver, name="blocker", kind=kind)
+    await _write("m-1")
+    assert await rows() == []
+
+
+@pytest.mark.parametrize("name", ["ready", "result"])
+async def test_only_blocker_carries_messages(receiver, name):
+    async with open_client() as c:
+        bad = await rpc(c, "claude", "events/subscribe",
+                        subscribe_params(receiver.secret, name=name, kind=["message"]))
+    assert bad["error"]["data"]["reason"] == "unknown_kind"
+
+
+@pytest.mark.parametrize("sub", [{"name": "message"}, {"name": "blocker", "kind": ["message"]}])
+async def test_message_on_a_personal_card_is_not_announced(receiver, sub):
+    await subscribed(receiver, **sub)
     await tasks.open_task(room="main", task_id="closed", agent="codex", title=None, paths=None,
                           project="personal")
     await _write("m-1", task_id="closed")
