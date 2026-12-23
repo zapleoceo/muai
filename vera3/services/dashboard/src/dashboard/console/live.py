@@ -3,11 +3,11 @@
 Кадр `change` несёт `{topic, cursor}` — сигнал «в теме новое»; клиентское хранилище само
 запрашивает изменения темы с этого курсора. `id:` кадра — всегда курсор темы `tasks`
 (журнал `room_task_events`): по нему переподключение продолжает без пропусков.
-Поток будит LISTEN `console_live` (`live_hub`), резерв — проба раз в `POLL_S`.
+Базу опрашивает один тикер на процесс (`live_ticker`): его будит LISTEN `console_live` (`live_hub`),
+резерв — раз в `POLL_S`. Вход каждый поток проверяет сам на каждом тике.
 """
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import time
@@ -17,11 +17,9 @@ from dataclasses import dataclass, field
 from sqlalchemy.exc import SQLAlchemyError
 from vera_shared.db.engine import get_session
 
-from dashboard.console import live_hub, live_repo, live_topics
+from dashboard.console import live_hub, live_repo, live_ticker, live_topics
 
 POLL_S = 2.0
-# пачка NOTIFY (много событий подряд) не должна превращаться в пачку проб
-MIN_TICK_S = 0.2
 HEARTBEAT_S = 15.0
 RETRY_MS = 3000
 # id журнала выдаётся до коммита: транзакция с меньшим id может стать видна позже большей,
@@ -84,10 +82,15 @@ async def _resync() -> tuple[_Cursor, str]:
     return await _known(top), sse_frame("resync", top, {"topic": "tasks", "cursor": top})
 
 
-async def _tick(cursor: _Cursor) -> tuple[_Cursor, str | None]:
-    limit = LOOKBACK + RESYNC_AFTER + 1
-    async with get_session() as s:
-        rows = await live_repo.events_after(s, max(cursor.at - LOOKBACK, 0), limit)
+async def _tick(cursor: _Cursor,
+                snap: live_ticker.Snapshot | None = None) -> tuple[_Cursor, str | None]:
+    """Журнал берётся из общего снимка; отставший ниже его окна поток догоняет своим чтением."""
+    floor = max(cursor.at - LOOKBACK, 0)
+    if snap is not None and snap.covers(floor):
+        rows = [row for row in snap.rows if row[0] > floor]
+    else:
+        async with get_session() as s:
+            rows = await live_repo.events_after(s, floor, LOOKBACK + RESYNC_AFTER + 1)
     if sum(1 for i, _ in rows if i > cursor.at) > RESYNC_AFTER:
         return await _resync()
     fresh = [(i, k) for i, k in rows if i not in cursor.seen]
@@ -112,6 +115,28 @@ async def _late_commit(cursor: _Cursor) -> bool:
     return late
 
 
+def _reader(at: int) -> live_ticker.Read:
+    """Чтение тика для всех потоков: от пользователя и его прав здесь ничего не зависит."""
+    window, late_at = _Cursor(at), 0
+
+    async def read(seq: int) -> live_ticker.Snapshot:
+        nonlocal late_at
+        versions = live_hub.topic_versions()
+        floor, limit = max(window.at - LOOKBACK, 0), LOOKBACK + RESYNC_AFTER + 1
+        async with get_session() as s:
+            rows = await live_repo.events_after(s, floor, limit)
+            truncated = len(rows) == limit
+            window.at = max([window.at, *(i for i, _ in rows)])
+            if truncated:
+                window.at = max(window.at, await live_repo.last_event_id(s))
+        if seq % TAIL_EVERY == 1 and await _late_commit(window):
+            late_at = seq
+        return live_ticker.Snapshot(seq=seq, floor=floor, rows=rows, truncated=truncated, late_at=late_at,
+                                    topics=await live_topics.probe_all(), versions=versions)
+
+    return read
+
+
 async def _first(after: int | None) -> _Cursor:
     async with get_session() as s:
         top = await live_repo.last_event_id(s)
@@ -130,35 +155,37 @@ async def change_stream(after: int | None, disconnected: Callable[[], Awaitable[
                         allowed: Callable[[], Awaitable[bool]], *,
                         poll_s: float = POLL_S, heartbeat_s: float = HEARTBEAT_S,
                         max_s: float = MAX_STREAM_S) -> AsyncIterator[str]:
-    """allowed() перепроверяет сессию перед каждым чтением журнала: истекла или отозвана — поток закрыт."""
+    """allowed() перепроверяет сессию перед каждой отдачей снимка: истекла или отозвана — поток закрыт."""
     global _open_streams
     _open_streams += 1
     started = time.monotonic()
+    ticker: live_ticker.Ticker | None = None
     try:
         cursor = await _first(after)
-        woke, notified = live_hub.version(), live_hub.topic_versions()
-        reconnects, ticks = live_hub.reconnects(), 0
+        notified, reconnects = live_hub.topic_versions(), live_hub.reconnects()
         topics = await live_topics.probe_all()
         hello = sse_frame("hello", cursor.at, {"cursor": cursor.at,
                                                "topics": {"tasks": str(cursor.at), **topics}})
+        ticker = live_ticker.attach(lambda: _reader(cursor.at), poll_s)
+        seen = ticker.started
+        # пропущенное за обрыв уходит сразу, а не через POLL_S
+        await live_hub.wake()
         yield f"retry: {RETRY_MS}\n{hello}"
         sent = cursor.at
         last_frame = time.monotonic()
         while not await disconnected():
+            snap = await ticker.after(seen)
             if not await allowed() or time.monotonic() - started >= max_s:
                 break
-            versions = live_hub.topic_versions()
-            cursor, frame = await _tick(cursor)
-            ticks += 1
+            cursor, frame = await _tick(cursor, snap)
             lost = live_hub.reconnects() != reconnects
-            if lost or (ticks % TAIL_EVERY == 1 and await _late_commit(cursor)):
+            if lost or snap.late_at > seen:
                 # NOTIFY за обрыв LISTEN или коммит ниже окна могли потеряться: перечитать всё
                 reconnects = live_hub.reconnects()
                 cursor = await _known(cursor.at)
                 frame = sse_frame("resync", cursor.at, {"topic": "*", "cursor": cursor.at})
-            fresh = await live_topics.probe_all()
-            frames = (frame or "") + _topic_frames(cursor.at, topics, fresh, notified, versions)
-            topics, notified = fresh, versions
+            frames = (frame or "") + _topic_frames(cursor.at, topics, snap.topics, notified, snap.versions)
+            topics, notified, seen = snap.topics, snap.versions, snap.seq
             if frames:
                 last_frame, sent = time.monotonic(), cursor.at
                 yield frames
@@ -166,12 +193,9 @@ async def change_stream(after: int | None, disconnected: Callable[[], Awaitable[
                 last_frame = time.monotonic()
                 yield sse_frame("lease", cursor.at, {"cursor": cursor.at}) if cursor.at > sent else ": ping\n\n"
                 sent = cursor.at
-            tick = time.monotonic()
-            woke = await live_hub.wait_since(woke, poll_s)
-            rest = MIN_TICK_S - (time.monotonic() - tick)
-            if rest > 0 and poll_s > MIN_TICK_S:
-                await asyncio.sleep(rest)
     except (SQLAlchemyError, OSError) as error:
         _log.warning("console stream stopped: %s", type(error).__name__)
     finally:
+        if ticker is not None:
+            live_ticker.detach(ticker)
         _open_streams -= 1

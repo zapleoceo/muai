@@ -4,11 +4,13 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from html import escape
 
 from vera_shared.inbox.alarm import Alarm, claim_alarm, settle_alarm
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.delivery_claim import classify_send_error
+
+from bot_telegram.message_style import card
+from bot_telegram.message_style import link as styled_link
 
 log = logging.getLogger(__name__)
 PASS_S = 5
@@ -17,10 +19,10 @@ Send = Callable[[str, str], Awaitable[int]]
 
 def _message(alarm: Alarm) -> tuple[str, str]:
     link = f"https://my.zapleo.com/#event:{alarm.event_id}"
-    head = f"Тревога безопасности\n{alarm.title}"
+    title = "Тревога безопасности"
     tail = "\n\nDOT и Claude Duet получили карточку." if alarm.task_id else ""
-    return (f'{escape(head, quote=False)}\n\n<a href="{escape(link)}">Сообщение в Пульте</a>{tail}',
-            f"{head}\n\nСообщение в Пульте {link}{tail}")
+    return (f"{card(title, blocks=[alarm.title])}\n\n{styled_link('Сообщение в Пульте', link)}{tail}",
+            f"{title}\n\n{alarm.title}\n\nСообщение в Пульте {link}{tail}")
 
 
 async def send_alarm(send: Send) -> bool:

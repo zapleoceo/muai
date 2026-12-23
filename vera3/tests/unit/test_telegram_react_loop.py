@@ -279,7 +279,7 @@ async def test_digest_waits_for_its_window_then_sends_one_summary(sqlite_db, on)
             created_at=utc_naive_now() - timedelta(minutes=16)))
     await react_loop.tick(bot, OWNER)
     (chat, html), = bot.sent
-    assert chat == OWNER and "сообщений — 4, чатов — 2" in html
+    assert chat == OWNER and "Сообщений — 4\nЧатов — 2" in html
     assert "Alpha — 3: alpha 0" in html and "second line" not in html and "Beta — 1: beta 0" in html
     assert {outcome for _, _, outcome in await journal()} == {"digested"}
     await react_loop.tick(bot, OWNER)
@@ -299,7 +299,7 @@ async def test_raw_and_marked_ids_of_one_channel_are_one_chat_for_rules_and_dige
             created_at=utc_naive_now() - timedelta(minutes=16)))
     await react_loop.tick(bot, OWNER)
     (_, html), = bot.sent
-    assert "сообщений — 2, чатов — 1" in html and "News — 2: live row" in html
+    assert "Сообщений — 2\nЧатов — 1" in html and "News — 2: live row" in html
 
 
 async def test_backlog_of_a_switched_off_digest_rule_is_dropped(sqlite_db, on):

@@ -5,11 +5,11 @@ an injected instruction quietly turning the model on for every chat.
 """
 from __future__ import annotations
 
-from html import escape
-
 from aiogram import Bot
 from vera_shared.db import react_rules
 from vera_shared.db.react_rules import Rule
+
+from bot_telegram.message_style import card
 
 
 def scope_text(rule: Rule) -> str:
@@ -27,10 +27,10 @@ def scope_text(rule: Rule) -> str:
 
 def llm_notice_html(rule: Rule) -> str:
     state = "включено" if rule.enabled else "выключено"
-    return (f"<b>Правило {rule.id} «{escape(rule.name)}» теперь отдаёт тексты чатов модели "
-            f"(через Брокер)</b>\nОхват: {escape(scope_text(rule))}. Правило {state}.\n"
-            f"Отменить: попроси Claude Duet выключить allow_llm у правила {rule.id} "
-            "или удалить его (telegram_rule_set / telegram_rule_delete).")
+    return card(f"Правило {rule.id} «{rule.name}» теперь отдаёт тексты чатов модели",
+                [("Охват", scope_text(rule)), ("Правило", state), ("Модель", "через Брокер")],
+                [f"Отменить: попроси Claude Duet выключить allow_llm у правила {rule.id} "
+                 "или удалить его."])
 
 
 async def announce(bot: Bot, owner_id: int) -> None:

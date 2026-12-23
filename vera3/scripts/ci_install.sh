@@ -14,6 +14,7 @@ VULTURE="vulture==2.13"
 RUFF="ruff==0.7.4"
 DIFF_COVER="diff-cover==9.2.0"
 MYPY="mypy"
+XDIST="pytest-xdist==3.8.0"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MODE="${1:-}"
@@ -26,7 +27,7 @@ case "$MODE" in
     pip install 'pytest>=8.0'
     ;;
   test)
-    pip install -e "$ROOT/shared[dev]" aiosqlite
+    pip install -e "$ROOT/shared[dev]" aiosqlite "$XDIST"
     pip install -e "$ROOT/services/gateway[dev]"
     for svc in dashboard media-worker ingestor-telegram ingestor-gmail \
                ingestor-trello ingestor-slack brain-search bot-telegram mcp mcp-hub dispatcher; do
@@ -42,7 +43,7 @@ case "$MODE" in
     ;;
   e2e)
     pip install -e "$ROOT/shared[dev]" aiosqlite
-    pip install -e "$ROOT/services/dashboard" playwright==1.66.0
+    pip install -e "$ROOT/services/dashboard" playwright==1.66.0 "$XDIST"
     python -m playwright install --with-deps chromium
     ;;
   *)
