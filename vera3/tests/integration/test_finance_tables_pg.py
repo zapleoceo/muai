@@ -494,11 +494,11 @@ async def test_deposit_checks_keep_the_row_its_explanation_and_the_transition(pg
 
         cafe = await deposit_repo.account("poster:mine:cafe", "Veranda", "VND", "cafe")
         await save(cafe, replace(charged("1", "70"), op=deposit_repo.ORDER, method="card"),
-                   replace(charged("1", "900"), op=deposit_repo.DIVIDEND, method="cash", proof="payee"))
+                   replace(charged("1", "900"), op=deposit_repo.DIVIDEND, method="cash", proof="payee", category="80"))
         assert {(r["op"], r["amount"], r["method"]) for r in await deposit_repo.entries("poster:mine")} >= {
             ("cafe_order", Decimal(-70), "card"), ("dividend", Decimal(900), "cash")}
-        day = charged("1", "1").day
-        assert await deposit_repo.active("poster:mine:cafe", "dividend", day, day) == {"1": "payee"}
+        assert await deposit_repo.active("poster:mine:cafe", "dividend") == {
+            "1": {"number": "1", "day": charged("1", "1").day, "proof": "payee", "category": "80", "comment": None}}
         assert await conn.fetchval("SELECT count(*) FROM fin_postings WHERE account_id=$1", cafe) == 0
         await repo.record_sync("poster", "mine", "clients.getClient", SyncResult(ok=False, ret_code=10))
         [state] = await repo.scope_report("poster", "mine")

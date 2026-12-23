@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import Counter, defaultdict
 from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
@@ -74,20 +75,20 @@ def _end_ms(end: date) -> int:
 
 
 async def _checks(start: date, end: date, scope: str) -> SyncResult:
-    written = await _save(scope, await poster.checks(start, end), poster.CHECKS)
-    return SyncResult(ok=True, imported=written, cursor_ms=_end_ms(end))
+    found, skipped = await poster.checks(start, end)
+    written = await _save(scope, found, poster.CHECKS)
+    return SyncResult(ok=True, imported=written, cursor_ms=_end_ms(end), ret_msg=f"skipped:{skipped}")
 
 
 async def _cashflow(start: date, end: date, scope: str) -> SyncResult:
-    flow = await poster.cashflow(start, end)
+    ref = SOURCE + ":" + scope
+    stored = {TOPUP: await deposit_repo.active(ref, TOPUP), DIVIDEND: await deposit_repo.active(ref + CAFE, DIVIDEND)}
+    known = {n: r["comment"] for n, r in stored[TOPUP].items() if r["proof"] == poster.BY_CLIENT}
+    flow = await poster.cashflow(start, end, known)
     proven = {(c.op, c.number) for c in flow.found}
-    for op, seen in flow.seen.items():
-        if not seen:
-            continue  # пустой ответ — не доказательство удаления
-        stored = await deposit_repo.active(SOURCE + ":" + scope + (CAFE if op == DIVIDEND else ""), op, start, end)
-        # Имя в карточке клиента могли сменить: старые записи с прежним именем остаются его.
-        flow.found += [Check(n, "removed", op=op) for n, proof in stored.items()
-                       if (op, n) not in proven and not (n in seen and proof == poster.BY_CLIENT)]
+    # Пустой ответ по категории — не доказательство удаления её записей.
+    flow.found += [Check(n, "removed", op=op) for op, rows in stored.items() for n, r in rows.items()
+                   if start <= r["day"] <= end and flow.seen.get((op, r["category"])) and (op, n) not in proven]
     written = await _save(scope, flow.found, poster.CASHFLOW)
     return SyncResult(ok=True, imported=written, cursor_ms=_end_ms(end), ret_msg=f"unconfirmed:{flow.unconfirmed}")
 
@@ -170,18 +171,23 @@ def _item(row: dict) -> dict:
 
 def propose(items: list[dict], others: list[dict]) -> None:
     """Возможная пара в банке или журнале: та же сумма, направление и близкий день, без второго варианта. Только подсказка."""
+    amounts = defaultdict(list)
+    for other in others:
+        if other["kind"] in ("income", "expense", "transfer") and other["amount"] and not other.get("outside_owner"):
+            amounts[other["currency"], Decimal(other["amount"])].append(other)
     pairs = []
     for row in items:
         if not row["sign"] or row["kind"] == OP_TYPE:
             continue
-        gains = row["kind"] == DIVIDEND or (row["kind"] == TOPUP and row["sign"] == "−")
-        kinds, days = (("income", "transfer"), 3) if gains else (("expense", "transfer"), 1)
-        pairs += [(row, other) for other in others
-                  if other["kind"] in kinds and other["currency"] == row["currency"] and not other.get("outside_owner")
-                  and Decimal(other["amount"]) == Decimal(row["amount"])
-                  and abs(date.fromisoformat(other["movement_day"]) - date.fromisoformat(row["movement_day"])).days <= days]
+        # Деньги пришли владельцу: выплаченные дивиденды и возврат с депозита.
+        kind = "income" if (row["kind"] == DIVIDEND) == (row["sign"] == "+") and row["kind"] != ORDER else "expense"
+        day, days = date.fromisoformat(row["movement_day"]), 3 if row["kind"] == DIVIDEND else 1
+        pairs += [(row, other) for other in amounts[row["currency"], Decimal(row["amount"])]
+                  if other["kind"] in (kind, "transfer")
+                  and abs((date.fromisoformat(other["movement_day"]) - day).days) <= days]
+    uses = Counter(id(one) for pair in pairs for one in pair)
     for row, other in pairs:
-        if sum(row is r or other is o for r, o in pairs) == 1:
+        if uses[id(row)] == uses[id(other)] == 1:
             row["match"] = other["id"]
             row["note"] += f" · возможно, та же операция: {other['title']}, {other['movement_day']}"
 
@@ -200,13 +206,16 @@ async def _reconciled(rows: list[dict]) -> str:
     return text + (f"; не объяснено {gap:f}." if gap else "; сходится.")
 
 
+def _counted(row: dict | None, name: str, text: str) -> str:
+    """Счётчик последнего чтения из ret_msg вида «имя:число»."""
+    key, _, count = str((row or {}).get("ret_msg") or "").partition(":")
+    return f", {text}: {count}" if key == name and count != "0" else ""
+
+
 def _flow_status(row: dict | None) -> str:
     if not poster.cashflow_enabled():
         return "не настроены"
-    message = str((row or {}).get("ret_msg") or "")
-    unconfirmed = message.removeprefix("unconfirmed:") if message.startswith("unconfirmed:") else "0"
-    extra = f", за последние {OVERLAP.days} дней ждут подтверждения владельца: {unconfirmed}" if unconfirmed != "0" else ""
-    return _status(row) + extra
+    return _status(row) + _counted(row, "unconfirmed", f"за последние {OVERLAP.days} дней ждут подтверждения владельца")
 
 
 async def overview(through: str) -> tuple[list[dict], list[dict], dict]:
@@ -220,7 +229,8 @@ async def overview(through: str) -> tuple[list[dict], list[dict], dict]:
     connection = {"account": ACCOUNT, "currency": poster.CURRENCY, "connection": "Poster",
                   "contact": contact.replace(tzinfo=UTC).isoformat() if contact else None}
     coverage = {"source": ACCOUNT, "status": (
-        f"Остаток: {_status(state.get(poster.CLIENT))}. Списания по чекам и заказы: {_status(state.get(CHECKS))}. "
+        f"Остаток: {_status(state.get(poster.CLIENT))}. Списания по чекам и заказы: {_status(state.get(CHECKS))}"
+        f"{_counted(state.get(CHECKS), 'skipped', 'пропущено чеков с непонятной оплатой')}. "
         f"Пополнения и дивиденды: {_flow_status(state.get(poster.CASHFLOW))}. "
         "Записи Poster показаны справочно, в доходы и в расходы не входят." + await _reconciled(rows))}
     return [_item(r) for r in rows], [connection], coverage

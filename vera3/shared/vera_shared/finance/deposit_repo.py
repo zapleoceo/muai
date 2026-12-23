@@ -23,7 +23,7 @@ ORDER = "cafe_order"
 DIVIDEND = "dividend"
 CHARGED = "charged"
 CAFE = ":cafe"  # заказы и дивиденды лежат на отдельном счёте: депозит они не меняют
-_FACTS = ("state", "amount", "at", "check_sum", "method", "proof")
+_FACTS = ("state", "amount", "at", "check_sum", "method", "proof", "category", "comment")
 # тип → приставка ключа, знак суммы, описание
 _OPS = {OP_TYPE: ("", -1, "Veranda, чек № {}"), ORDER: ("order:", -1, "Veranda, заказ № {}"),
         TOPUP: ("topup:", 1, "Пополнение депозита, операция № {}"),
@@ -34,7 +34,8 @@ _OPS = {OP_TYPE: ("", -1, "Veranda, чек № {}"), ORDER: ("order:", -1, "Vera
 class Check:
     """Чек или операция источника. Действует только state=charged; у прочих состояний at и amount пусты.
 
-    method — чем оплачено; proof — почему операция кафе признана личной.
+    method — чем оплачено; proof — почему операция кафе признана личной; category — её категория; comment — хеш
+    комментария, по нему операция узнаётся после смены имени в карточке клиента.
     """
 
     number: str
@@ -46,12 +47,14 @@ class Check:
     op: str = OP_TYPE
     method: str | None = None
     proof: str | None = None
+    category: str | None = None
+    comment: str | None = None
 
     def facts(self) -> dict[str, Any]:
         return {"state": self.state, "amount": None if self.amount is None else format(self.amount, "f"),
                 "at": self.at.astimezone(UTC).isoformat() if self.at else None,
                 "check_sum": None if self.check_sum is None else format(self.check_sum, "f"),
-                "method": self.method, "proof": self.proof}
+                "method": self.method, "proof": self.proof, "category": self.category, "comment": self.comment}
 
 
 def transition(old: dict[str, Any] | None, check: Check, seen_at: str, source: str) -> dict[str, Any] | None:
@@ -101,15 +104,16 @@ async def save_checks(account_id: int, checks: Iterable[Check], *, currency: str
     return written
 
 
-async def active(ref: str, op: str, start: date, end: date) -> dict[str, str | None]:
-    """Действующие операции счёта за дни: номер → основание."""
+async def active(ref: str, op: str) -> dict[str, dict[str, Any]]:
+    """Действующие операции счёта: номер → день, основание, категория и хеш комментария."""
     async with get_session() as s:
         rows = await s.execute(text(
-            "SELECT t.raw->>'number' AS number, t.raw->>'proof' AS proof FROM fin_transactions t"
+            "SELECT t.raw->>'number' AS number, t.day, t.raw->>'proof' AS proof, t.raw->>'category' AS category,"
+            " t.raw->>'comment' AS comment FROM fin_transactions t"
             " JOIN fin_accounts a ON a.id = t.account_id WHERE a.provider_ref = :ref AND t.op_type = :type"
-            " AND t.raw->>'state' = :state AND t.day BETWEEN :start AND :end"),
-            {"ref": ref, "type": op, "state": CHARGED, "start": start, "end": end})
-        return {r.number: r.proof for r in rows}
+            " AND t.raw->>'state' = :state"),
+            {"ref": ref, "type": op, "state": CHARGED})
+        return {r["number"]: dict(r) for r in rows.mappings()}
 
 
 async def entries(ref: str) -> list[dict[str, Any]]:

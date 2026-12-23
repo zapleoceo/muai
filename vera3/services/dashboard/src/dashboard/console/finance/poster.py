@@ -5,6 +5,7 @@ import hashlib
 import logging
 import os
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
@@ -32,6 +33,7 @@ FAILURES = (httpx.HTTPError, ValueError, KeyError, TypeError, InvalidOperation)
 _TOKEN = re.compile(r"([0-9]+):[0-9a-fA-F]{32}")  # <номер аккаунта>:<секрет>, dev.joinposter.com, authApi
 _STATES = {"1": "open", "3": "removed"}
 _CLOSED = "2"
+_REFUND = "2"  # print_fiscal: фискальный возврат
 _PAID_FROM = {"1": "account", "2": "account", "3": "cash"}  # тип счёта кафе, finance.getAccounts
 _CATEGORIES = {TOPUP: "TOPUP_CATEGORIES", DIVIDEND: "DIVIDEND_CATEGORIES"}
 BY_CLIENT, BY_PAYEE, BY_ID = "client", "payee", "confirmed"
@@ -110,16 +112,22 @@ async def balance() -> Decimal:
     return _minor((await _client())["ewallet"])
 
 
-def _check(row: dict) -> list[Check]:
-    """Чек делится на списание с депозита и заказ, оплаченный иначе: вместе они дают сумму чека один раз."""
+def _check(row: dict) -> list[Check] | None:
+    """Чек делится на списание с депозита и заказ, оплаченный иначе: вместе они дают сумму чека один раз.
+
+    В ответах Poster payed_sum включает депозит, хотя документация описывает его как наличные плюс карта.
+    None — списано больше, чем оплачено: такой чек пропускается, прежние данные остаются.
+    """
     number, status = str(int(row["transaction_id"])), str(row["status"])
     if status != _CLOSED:
         # Незнакомый статус ничего не говорит о списании: прежние данные остаются.
         return [Check(number, _STATES[status], op=op) for op in (OP_TYPE, ORDER)] if status in _STATES else []
+    if str(row["print_fiscal"]) == _REFUND:
+        return [Check(number, "refunded", op=op) for op in (OP_TYPE, ORDER)]
     paid = _minor(row["payed_ewallet"])
     total = _minor(row["payed_sum"])
     if not 0 <= paid <= total:
-        raise ValueError
+        return None
     at = datetime.fromtimestamp(int(row["date_close"]) / 1000, UTC)
     day = at.astimezone(st.TZ).date()
     method = "+".join(name for name in ("cash", "card") if _minor(row["payed_" + name])) or ("other" if total else "free")
@@ -130,18 +138,20 @@ def _check(row: dict) -> list[Check]:
     ]
 
 
-async def checks(start: date, end: date) -> list[Check]:
+async def checks(start: date, end: date) -> tuple[list[Check], int]:
+    """Чеки за дни и число пропущенных. Ответ приходит целиком: предела строк у метода нет, next_tr не нужен."""
     rows = await _query(CHECKS, type="clients", id=_env("CLIENT_ID"), status=0, timezone="client",
                         dateFrom=f"{start:%Y%m%d}", dateTo=f"{end:%Y%m%d}")
-    return [check for row in rows for check in _check(row)]
+    parts = [_check(row) for row in rows]
+    return [check for part in parts if part for check in part], parts.count(None)
 
 
 @dataclass
 class Cashflow:
-    """Доказанные операции владельца. seen — все номера ответа, unconfirmed — сколько записей лишь упоминают имя."""
+    """Доказанные операции владельца. seen — номера ответа по (тип, категория), unconfirmed — сколько записей лишь упоминают имя."""
 
     found: list[Check] = field(default_factory=list)
-    seen: dict[str, set[str]] = field(default_factory=lambda: {op: set() for op in _CATEGORIES})
+    seen: dict[tuple[str, str], set[str]] = field(default_factory=dict)
     unconfirmed: int = 0
 
 
@@ -149,8 +159,16 @@ def _ids(name: str) -> set[str]:
     return set(re.findall(r"[0-9]+", _env(name)))
 
 
+def _spaced(value: object) -> str:
+    return " ".join(str(value or "").split())
+
+
 def _plain(value: object) -> str:
-    return " ".join(str(value or "").casefold().split())
+    return _spaced(value).casefold()
+
+
+def _digest(comment: str) -> str:
+    return hashlib.sha256(comment.encode()).hexdigest()
 
 
 def _payees() -> list[str]:
@@ -162,33 +180,39 @@ def cashflow_enabled() -> bool:
     return any(_ids(name) for name in _CATEGORIES.values())
 
 
-def _proof(op: str, number: str, comment: str, client: str) -> str | None:
-    """У операций кафе нет поля клиента: подходит только точный текст или номер, подтверждённый владельцем."""
+def _proof(op: str, number: str, comment: str, client: str, known: Mapping[str, str | None]) -> str | None:
+    """У операций кафе нет поля клиента: подходит только точный текст или номер, подтверждённый владельцем.
+
+    known — хеши комментариев уже признанных пополнений: имя в карточке могли сменить, а комментарий остался прежним.
+    """
     if number in _ids("CONFIRMED"):
         return BY_ID
-    if op == TOPUP and client and comment in {f"{client} topped up the e-wallet {how}" for how in ("in cash", "with a card")}:
-        return BY_CLIENT  # текст пишет сам Poster, имя — из карточки клиента
-    return BY_PAYEE if op == DIVIDEND and comment in _payees() else None
+    if op == DIVIDEND:
+        return BY_PAYEE if _plain(comment) in _payees() else None
+    # Текст пишет сам Poster, имя — из карточки клиента, с учётом регистра.
+    own = client and comment in {f"{client} topped up the e-Wallet {how}" for how in ("in cash", "with a card")}
+    return BY_CLIENT if own or known.get(number) == _digest(comment) else None
 
 
-async def cashflow(start: date, end: date) -> Cashflow:
+async def cashflow(start: date, end: date, known: Mapping[str, str | None]) -> Cashflow:
     """Метод отдаёт операции всего кафе: чужие строки остаются только в памяти этого вызова."""
     me = await _client()
-    client = _plain(f"{me['firstname'] or ''} {me['lastname'] or ''}")
+    client = _spaced(f"{me['firstname'] or ''} {me['lastname'] or ''}")
     paid_from = {str(a["account_id"]): _PAID_FROM.get(str(a["type"])) for a in await _request(ACCOUNTS)}
     named = "|".join(map(re.escape, _payees()))
     result = Cashflow()
     for op, setting in _CATEGORIES.items():
         for category in sorted(_ids(setting)):
+            seen = result.seen[op, category] = set()
             for row in await _request(CASHFLOW, category_id=category, timezone="client",
                                       dateFrom=f"{start:%Y%m%d}", dateTo=f"{end:%Y%m%d}"):
                 if str(row["category_id"]) != category:
                     continue  # Poster добавляет в ответ и подкатегории
-                number, comment = str(int(row["transaction_id"])), _plain(row["comment"])
-                result.seen[op].add(number)
-                proof = _proof(op, number, comment, client)
+                number, comment = str(int(row["transaction_id"])), _spaced(row["comment"])
+                seen.add(number)
+                proof = _proof(op, number, comment, client, known)
                 if proof is None:
-                    result.unconfirmed += bool(named and re.search(rf"(?<!\w)(?:{named})(?!\w)", comment))
+                    result.unconfirmed += bool(named and re.search(rf"(?<!\w)(?:{named})(?!\w)", comment.casefold()))
                 elif str(row["delete"]) == "1":
                     result.found.append(Check(number, "removed", op=op))
                 else:
@@ -196,5 +220,6 @@ async def cashflow(start: date, end: date) -> Cashflow:
                     amount = _minor(row["amount"])
                     result.found.append(Check(number, CHARGED, at.astimezone(UTC), at.date(),
                                               -amount if op == DIVIDEND else amount, None, op,
-                                              paid_from.get(str(row["account_id"])), proof))
+                                              paid_from.get(str(row["account_id"])), proof, category,
+                                              _digest(comment) if proof == BY_CLIENT else None))
     return result

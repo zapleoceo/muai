@@ -24,7 +24,7 @@ AT = datetime(2026, 1, 6, 18, 30, tzinfo=UTC)  # 01:30 7 января по ICT
 
 def check(number, paid, client=OWNER, status="2", **fields):
     return {"transaction_id": number, "client_id": client, "status": status, "payed_ewallet": str(paid),
-            "payed_sum": "15000000", "payed_cash": "0", "payed_card": str(15000000 - int(paid)), "date_close": str(int(AT.timestamp() * 1000)), "client_phone": "secret", **fields}
+            "payed_sum": "15000000", "payed_cash": "0", "payed_card": str(15000000 - int(paid)), "date_close": str(int(AT.timestamp() * 1000)), "client_phone": "secret", "print_fiscal": "0", **fields}
 
 
 class FakeStore:
@@ -58,9 +58,9 @@ class FakeStore:
                 self.rows[account, c.op, c.number] = {**facts, "raw": raw, "id": f"{c.op}-{c.number}"}
         return len(checks)
 
-    async def active(self, ref, op, start, end):
-        return {n: r["raw"]["proof"] for (a, o, n), r in self.rows.items()
-                if (a, o) == (ref, op) and r["raw"]["state"] == "charged" and start <= r["day"] <= end}
+    async def active(self, ref, op):
+        return {n: {"day": r["day"], **{k: r["raw"][k] for k in ("proof", "category", "comment")}}
+                for (a, o, n), r in self.rows.items() if (a, o) == (ref, op) and r["raw"]["state"] == "charged"}
 
     async def entries(self, ref):
         return [{"id": r["id"], "op": o, "day": r["day"], "amount": r["amount"], "currency": "VND",
@@ -113,10 +113,10 @@ def cafe(server, monkeypatch):
     server.answers[poster.CLIENT]["response"][0].update(firstname="Test ", lastname="Owner")
     server.answers[poster.ACCOUNTS] = {"response": [{"account_id": "1", "type": "1"}, {"account_id": "2", "type": "3"}]}
     server.flows = {
-        "70": [flow("1", "70", 20000000, "Test Owner topped up the e-wallet in cash", "2"),
-               flow("2", "70", 700, "Test Ownerson topped up the e-wallet in cash"),
+        "70": [flow("1", "70", 20000000, "Test Owner topped up the e-Wallet in cash", "2"),
+               flow("2", "70", 700, "Test Ownerson topped up the e-Wallet in cash"),
                flow("3", "70", 900, "Тест депозит")],
-        "71": [flow("7", "79", 100, "Test Owner topped up the e-wallet in cash")], "80": [flow("4", "80", -50000000, " тест", "2"), flow("5", "80", -800, "Чужой secret"),
+        "71": [flow("7", "79", 100, "Test Owner topped up the e-Wallet in cash")], "80": [flow("4", "80", -50000000, " тест", "2"), flow("5", "80", -800, "Чужой secret"),
                          flow("6", "80", -600, "Тест и Чужой")]}
     return server
 
@@ -314,7 +314,6 @@ async def test_changed_deleted_and_unread_cash_flow(sqlite_db, cafe, monkeypatch
     monkeypatch.setattr(ledger, "today", lambda: date(2026, 1, 20))
     await poster_sync.tick()
     cafe.flows["80"][0]["amount"] = "-40000000"
-    cafe.answers[poster.CLIENT]["response"][0]["firstname"] = "Renamed"
     await poster_sync.tick()
     assert shown(cafe, deposit_repo.DIVIDEND)["4"]["amount"] == 400000 and "1" in shown(cafe, deposit_repo.TOPUP)
     flows = cafe.flows
@@ -324,6 +323,63 @@ async def test_changed_deleted_and_unread_cash_flow(sqlite_db, cafe, monkeypatch
     cafe.flows = {**flows, "80": flows["80"][1:], "70": flows["70"][1:]}
     await poster_sync.tick()
     assert not shown(cafe, deposit_repo.DIVIDEND) and not shown(cafe, deposit_repo.TOPUP)
+
+
+async def renamed(cafe, monkeypatch, **change):
+    """Имя в карточке клиента сменили, а потом изменилось само пополнение."""
+    monkeypatch.setattr(ledger, "today", lambda: date(2026, 1, 20))
+    await poster_sync.tick()
+    cafe.answers[poster.CLIENT]["response"][0]["firstname"] = "Renamed"
+    cafe.flows["70"][0].update(change)
+    await poster_sync.tick()
+    return shown(cafe, deposit_repo.TOPUP)
+
+
+async def test_renamed_client_keeps_the_topup_and_sees_its_correction(sqlite_db, cafe, monkeypatch):
+    rows = await renamed(cafe, monkeypatch, amount="30000000", date="2026-01-08 10:00:00")
+    assert (rows["1"]["amount"], rows["1"]["day"]) == (300000, date(2026, 1, 8)) and set(rows) == {"1"}
+
+
+async def test_topup_rewritten_to_another_person_is_dropped(sqlite_db, cafe, monkeypatch):
+    assert await renamed(cafe, monkeypatch, comment="Test Ownerson topped up the e-Wallet in cash") == {}
+
+
+async def test_topup_deleted_after_a_renaming_is_dropped(sqlite_db, cafe, monkeypatch):
+    assert await renamed(cafe, monkeypatch, delete="1") == {}
+
+
+async def test_client_name_is_compared_with_case(sqlite_db, cafe):
+    cafe.flows["70"][0]["comment"] = "test owner topped up the e-Wallet in cash"
+    await poster_sync.tick()
+    assert not shown(cafe, deposit_repo.TOPUP)
+
+
+async def test_empty_category_removes_nothing_while_another_answers(sqlite_db, cafe, monkeypatch):
+    monkeypatch.setattr(ledger, "today", lambda: date(2026, 1, 20))
+    cafe.flows["71"] = [flow("8", "71", 100, "Test Owner topped up the e-Wallet with a card")]
+    await poster_sync.tick()
+    assert set(shown(cafe, deposit_repo.TOPUP)) == {"1", "8"}
+    cafe.flows["71"] = []
+    await poster_sync.tick()
+    assert set(shown(cafe, deposit_repo.TOPUP)) == {"1", "8"}
+    cafe.flows["71"] = [flow("9", "71", 100, "Чужой")]
+    await poster_sync.tick()
+    assert set(shown(cafe, deposit_repo.TOPUP)) == {"1"}
+
+
+async def test_check_with_unclear_payment_does_not_stop_the_rest(sqlite_db, server):
+    server.answers[poster.CHECKS]["response"].append(check("13", 15000001, payed_card="0"))
+    assert await poster_sync.tick() == poster_sync.HOUR
+    assert set(shown(server, deposit_repo.OP_TYPE)) == {"11"} and set(shown(server, deposit_repo.ORDER)) == {"12"}
+    assert "пропущено чеков с непонятной оплатой: 1" in str((await overview.read())["coverage"])
+
+
+async def test_refunded_check_is_no_longer_paid(sqlite_db, server):
+    await poster_sync.tick()
+    server.answers[poster.CHECKS] = {"response": [check(n, p, print_fiscal="2") for n, p in (("11", 15000000), ("12", 0))]}
+    await poster_sync.tick()
+    assert not shown(server, deposit_repo.OP_TYPE) and not shown(server, deposit_repo.ORDER)
+    assert {r["raw"]["state"] for r in server.rows.values()} == {"refunded"}
 
 
 async def test_interrupted_history_resumes(sqlite_db, server, monkeypatch):
@@ -353,6 +409,10 @@ async def test_bank_pair_is_only_a_unique_hint():
                                         bank("3", "expense", "2026-01-08"), bank("4", "income", "2026-01-20")])
     assert paid["match"] == "1" and "возможно" in paid["note"]
     assert "match" not in order and order["note"] == ""  # два варианта — подсказки нет
+    returned, withdrawn = mine("r", "dividend", "−"), mine("w", "deposit_topup", "−")
+    poster_sync.propose([returned], [bank("1", "income", "2026-01-07"), bank("2", "expense", "2026-01-09")])
+    poster_sync.propose([withdrawn], [bank("1", "income", "2026-01-07"), bank("2", "expense", "2026-01-07")])
+    assert (returned["match"], withdrawn["match"]) == ("2", "1")
 
 
 async def test_transition_ignores_a_check_that_never_charged():
