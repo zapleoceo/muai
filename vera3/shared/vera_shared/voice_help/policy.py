@@ -16,6 +16,7 @@ from typing import Any
 
 from vera_shared.listener_device import TRUSTED, UNPAIRED
 from vera_shared.projects.rules import match_context
+from vera_shared.room.jira_only import is_jira_only
 
 CONFIRM_BELOW = 0.75
 #: Версия протокола guard, с которой `guard` — настоящий вердикт. Старые
@@ -72,8 +73,11 @@ def help_room() -> str:
 def project_for(app: str | None, window_title: str | None) -> str:
     """Подстрока app/window → проект по общему словарю (`projects.rules`),
     ничего не подошло — DEFAULT_PROJECT. Ключ словаря строчный, а комната
-    пишет проекты с заглавной: сравнивать через `projects.rules.project_key`."""
-    return match_context(f"{app or ''} {window_title or ''}") or DEFAULT_PROJECT
+    пишет проекты с заглавной: сравнивать через `projects.rules.project_key`.
+    Открытое окно — догадка, а не тема поручения: проект IT STEP из него не берём,
+    иначе Офис отказал бы в карточке (`JiraOnly`) и поручение владельца пропало бы."""
+    project = match_context(f"{app or ''} {window_title or ''}")
+    return DEFAULT_PROJECT if not project or is_jira_only(project) else project
 
 
 def routes_to_dot(clean: str) -> bool:
