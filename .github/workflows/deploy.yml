@@ -66,6 +66,21 @@ jobs:
         run: |
           BASE="$(bash vera3/scripts/ci_diff_base.sh)"
           bash vera3/scripts/ci_gate_docs.sh "$BASE" "$CI_HEAD"
+      # The merge commit of a pull request is not its head_sha, so the run names the tree it tests.
+      - name: Record the tree a release branch is tested with
+        id: tree
+        if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/')
+        run: |
+          git rev-parse "HEAD^{tree}" > tested-tree
+          echo "tree=$(cat tested-tree)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        if: steps.tree.outputs.tree
+        with:
+          name: tested-tree-${{ steps.tree.outputs.tree }}
+          path: tested-tree
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 2
       - name: Reuse the release branch result for the same tree
         id: reuse
         if: github.event_name == 'push'

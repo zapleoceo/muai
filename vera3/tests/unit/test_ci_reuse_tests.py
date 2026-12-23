@@ -17,8 +17,8 @@ SCRIPT = VERA / "scripts" / "ci_reuse_tests.py"
 module = runpy.run_path(str(SCRIPT))
 tested_head, already_tested = module["tested_head"], module["already_tested"]
 NOW = datetime(2026, 12, 24, 12, tzinfo=UTC)
-REPO, SHA = "owner/repo", "a" * 40
-JOBS = ["docs", "quality", "typecheck", "test-shard (1)", "test-shard (2)", "test", "console-e2e (1)"]
+REPO, SHA, TREE = "owner/repo", "a" * 40, "d" * 40
+JOBS = ["typecheck", *module["REQUIRED"]]
 
 
 @pytest.fixture
@@ -69,7 +69,7 @@ def test_squash_moved_master_and_edited_merge_run_every_test(repo):
     assert tested_head(head, before) is None
 
 
-def api(run=None, jobs=None):
+def api(run=None, jobs=None, trees=(TREE,), missing=0):
     entry = {"id": 7, "event": "pull_request", "conclusion": "success", "head_sha": SHA,
              "path": ".github/workflows/deploy.yml", "head_branch": "release/1",
              "head_repository": {"full_name": REPO}, "updated_at": "2026-12-24T11:00:00Z"}
@@ -78,13 +78,16 @@ def api(run=None, jobs=None):
 
     def fetch(path):
         if path.endswith("/jobs?per_page=100"):
-            return {"total_count": len(listed), "jobs": listed}
+            return {"total_count": len(listed) + missing, "jobs": listed}
+        if path.endswith("/artifacts?per_page=100"):
+            names = ["coverage-1", *(f"tested-tree-{tree}" for tree in trees)]
+            return {"total_count": len(names), "artifacts": [{"name": name} for name in names]}
         return {"workflow_runs": [entry]}
     return fetch
 
 
 def test_green_release_run_is_reused():
-    assert already_tested(REPO, SHA, api(), NOW)
+    assert already_tested(REPO, SHA, TREE, api(), NOW)
 
 
 @pytest.mark.parametrize("run", [
@@ -94,15 +97,22 @@ def test_green_release_run_is_reused():
     {"updated_at": (NOW - timedelta(hours=25)).isoformat()},
 ])
 def test_any_other_run_is_not_a_proof(run):
-    assert not already_tested(REPO, SHA, api(run), NOW)
+    assert not already_tested(REPO, SHA, TREE, api(run), NOW)
 
 
-@pytest.mark.parametrize("name", ["docs", "quality", "test", "test-shard (2)", "console-e2e (1)"])
-def test_a_missing_or_skipped_job_is_not_a_proof(name):
+@pytest.mark.parametrize("name", module["REQUIRED"])
+def test_a_missing_skipped_or_doubled_job_is_not_a_proof(name):
     jobs = [{"name": job, "conclusion": "skipped" if job == name else "success"} for job in JOBS]
-    assert not already_tested(REPO, SHA, api(jobs=jobs), NOW)
-    without = [job for job in jobs if not job["name"].startswith(name.split(" ")[0])]
-    assert not already_tested(REPO, SHA, api(jobs=without), NOW)
+    green = [{**job, "conclusion": "success"} for job in jobs]
+    for listing in (jobs, [job for job in green if job["name"] != name],
+                    [*green, {"name": name, "conclusion": "success"}]):
+        assert not already_tested(REPO, SHA, TREE, api(jobs=listing), NOW)
+
+
+def test_a_cut_listing_or_another_tree_is_not_a_proof():
+    assert not already_tested(REPO, SHA, TREE, api(missing=1), NOW)
+    for trees in ((), ("e" * 40,), (TREE, "e" * 40)):
+        assert not already_tested(REPO, SHA, TREE, api(trees=trees), NOW)
 
 
 @pytest.mark.parametrize("event", ["pull_request", "push"])
@@ -111,7 +121,8 @@ def test_cli_answers_false_when_it_cannot_prove(repo, event):
     git("merge", "-q", "--no-ff", "-m", "release", topic)
     env = dict(os.environ, CI_EVENT=event, CI_HEAD=git("rev-parse", "HEAD"), CI_BEFORE=before)
     env.pop("GITHUB_REPOSITORY", None)
-    assert subprocess.check_output([sys.executable, str(SCRIPT)], env=env, text=True).strip() == "false"
+    answer = subprocess.check_output([sys.executable, str(SCRIPT)], env=env, text=True)
+    assert answer.strip() == "false"
 
 
 def test_deploy_needs_the_proof_or_every_green_test():
@@ -120,6 +131,9 @@ def test_deploy_needs_the_proof_or_every_green_test():
     jobs = workflow["jobs"]
     for name in ("test-shard", "console-e2e"):
         assert jobs[name]["if"] == "needs.docs.outputs.tested != 'true'"
+    expected = [f"{name} ({n})" for name in ("test-shard", "console-e2e")
+                for n in jobs[name]["strategy"]["matrix"]["shard"]]
+    assert [name for name in module["REQUIRED"] if "(" in name] == expected
     condition = jobs["deploy"]["if"]
     for needed in ("needs.docs.result == 'success'", "needs.quality.result == 'success'",
                    "needs['test-shard'].result == 'success'", "needs.test.result == 'success'",

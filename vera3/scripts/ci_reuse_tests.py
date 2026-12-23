@@ -17,7 +17,10 @@ from typing import Any
 WORKFLOW = ".github/workflows/deploy.yml"
 RELEASE_PREFIX = "release/"
 MAX_AGE = timedelta(hours=24)  # dependencies are not pinned, so an old result proves less
-REQUIRED = ("docs", "quality", "test", "test-shard (", "console-e2e (")
+REQUIRED = ("docs", "quality", "test", *(f"test-shard ({n})" for n in range(1, 7)),
+            *(f"console-e2e ({n})" for n in range(1, 4)))
+#: The docs job of a release pull request names this artifact after the tree it checked out.
+TREE_ARTIFACT = "tested-tree-"
 API = "https://api.github.com"
 Fetch = Callable[[str], dict[str, Any]]
 
@@ -48,21 +51,29 @@ def _fresh(run: dict[str, Any], repo: str, topic: str, now: datetime) -> bool:
             and source.get("full_name") == repo and now - finished <= MAX_AGE)
 
 
-def _complete(jobs: list[dict[str, Any]]) -> bool:
-    for name in REQUIRED:
-        found = [job["conclusion"] for job in jobs
-                 if (job["name"].startswith(name) if name.endswith("(") else job["name"] == name)]
-        if not found or set(found) != {"success"}:
-            return False
-    return True
+def _complete(listing: dict[str, Any]) -> bool:
+    """Every required job is there exactly once and green, and the listing is not cut short."""
+    jobs = listing["jobs"]
+    if listing["total_count"] != len(jobs):
+        return False
+    return all([job["conclusion"] for job in jobs if job["name"] == name] == ["success"]
+               for name in REQUIRED)
 
 
-def already_tested(repo: str, topic: str, fetch: Fetch, now: datetime) -> bool:
+def _same_tree(listing: dict[str, Any], tree: str) -> bool:
+    """The run recorded exactly one checked-out tree, and it is the one on master."""
+    items = listing["artifacts"]
+    found = [item["name"] for item in items if item["name"].startswith(TREE_ARTIFACT)]
+    return listing["total_count"] == len(items) and found == [TREE_ARTIFACT + tree]
+
+
+def already_tested(repo: str, topic: str, tree: str, fetch: Fetch, now: datetime) -> bool:
     runs = fetch(f"/repos/{repo}/actions/runs?head_sha={topic}&event=pull_request&per_page=50")
     for run in runs["workflow_runs"]:
         if _fresh(run, repo, topic, now):
-            jobs = fetch(f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100")
-            if jobs["total_count"] <= 100 and _complete(jobs["jobs"]):
+            base = f"/repos/{repo}/actions/runs/{run['id']}"
+            if (_complete(fetch(f"{base}/jobs?per_page=100"))
+                    and _same_tree(fetch(f"{base}/artifacts?per_page=100"), tree)):
                 return True
     return False
 
@@ -79,9 +90,11 @@ def main() -> None:
     result = False
     try:
         if os.environ.get("CI_EVENT") == "push":
-            topic = tested_head(os.environ["CI_HEAD"], os.environ["CI_BEFORE"])
+            head = os.environ["CI_HEAD"]
+            topic = tested_head(head, os.environ["CI_BEFORE"])
             result = topic is not None and already_tested(
-                os.environ["GITHUB_REPOSITORY"], topic, _fetch, datetime.now(UTC))
+                os.environ["GITHUB_REPOSITORY"], topic, _git("rev-parse", f"{head}^{{tree}}"),
+                _fetch, datetime.now(UTC))
     except (OSError, subprocess.CalledProcessError, KeyError, TypeError, ValueError) as exc:
         print(f"full tests: {type(exc).__name__}", file=sys.stderr)
     print("true" if result else "false")

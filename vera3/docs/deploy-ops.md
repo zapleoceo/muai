@@ -88,7 +88,10 @@ Production releases run one at a time, so ready pull requests ship together.
    commit whose first parent is the previous `master` and whose tree equals the branch
    commit's tree. `already_tested` requires a successful pull request run of
    `deploy.yml` for that commit, from a `release/*` branch of this repository, not
-   older than 24 hours, with every test job green. Then `test-shard`, `test` and
+   older than 24 hours. Each of the six `test-shard`, three `console-e2e`, `docs`,
+   `quality` and `test` jobs must be listed exactly once and green, in a complete
+   listing. The run must also have recorded the tree it checked out (the
+   `tested-tree-<SHA>` artifact), and that tree must be the one on `master`. Then `test-shard`, `test` and
    `console-e2e` are skipped; docs, quality, the deploy and its health checks run.
    Any doubt or API error means the full test run.
 
