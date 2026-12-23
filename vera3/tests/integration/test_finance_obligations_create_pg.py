@@ -212,6 +212,7 @@ async def test_hidden_foreign_or_missing_event_rolls_back_everything(pg_schema_r
             for events in ([hidden], [work], [untriaged], [10**9], [good, hidden]):
                 answer = await client.post(URL, json={**BODY, "event_ids": events})
                 assert answer.status_code == 422, events
+                assert "не отмечено личным" in answer.json()["detail"] and "в условиях" in answer.json()["detail"]
                 assert "Договорились" not in answer.text
                 assert await _counts(conn) == (0, 0, 0)
             # Тот же ключ после отказа свободен: отказ ничего не оставил.

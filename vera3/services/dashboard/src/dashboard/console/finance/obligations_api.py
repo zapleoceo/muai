@@ -228,7 +228,7 @@ async def create_obligation(new: ObligationCreate, response: Response) -> dict:
         events = await _personal_events(s, new.event_ids)
         if [event_id for event_id, _ in events] != new.event_ids:
             # Исключение откатывает всю транзакцию: обязательство не остаётся без своих оснований.
-            raise HTTPException(422, "Событие-основание не найдено или не относится к личным")
+            raise HTTPException(422, "Событие не отмечено личным или недоступно. Основание можно написать в условиях.")
         for event_id, excerpt in events:
             await obligations.add_source(ident, event_id, excerpt, session=s)
         await plan_repo.rebuild_plan(ident, today, session=s)
