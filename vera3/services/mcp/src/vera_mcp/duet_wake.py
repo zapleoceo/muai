@@ -50,10 +50,10 @@ def _target() -> WakeTarget | None:
 
 
 def schedule_wake(message: dict[str, Any]) -> None:
-    if message["from"] != SENDER or message["status"] not in WAKE_STATUSES:
-        return
     target = _target()
-    if target is None or message["to"] != target.agent:
+    if target is None or message.get("to") != target.agent:
+        return
+    if message["from"] != SENDER or message["status"] not in WAKE_STATUSES:
         return
     task = asyncio.get_running_loop().create_task(_fire(target, message["id"]), name="duet-wake")
     _pending.add(task)
