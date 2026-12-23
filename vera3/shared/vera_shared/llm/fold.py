@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from vera_shared.llm.client import LLMCallFailed, LLMCoolingDown, chat_async
+from vera_shared.llm.queue_route import system_queue_for
 from vera_shared.llm.routing import Capability
 
 log = logging.getLogger(__name__)
@@ -56,6 +57,13 @@ class FoldSpec:
     #: 7с, `chat:smart` 126с и при этом постоянный кулдаун по дневному капу.
     part_capability: Capability = "chat:smart"
     merge_capability: Capability = "chat:smart"
+    #: Очереди Брокера для тех же двух фаз; None — только capability.
+    part_queue: str | None = None
+
+    @property
+    def merge_queue(self) -> str | None:
+        """Системная очередь той же capability, что и merge_capability."""
+        return system_queue_for(self.merge_capability) if self.part_queue else None
 
     def __post_init__(self) -> None:
         if not self.fields or self.fields[0] != "summary":
@@ -115,15 +123,19 @@ def windows(lines: list[str], *, limit: int = DEFAULT_WINDOW_CHARS,
     return chunks, False
 
 
-async def _one(prompt: str, spec: FoldSpec, *, max_tokens: int,
+async def _one(values: dict[str, str], spec: FoldSpec, *, max_tokens: int, merge: bool = False,
                capability: Capability = "chat:smart",
-               poll_deadline_s: float | None = None) -> dict[str, Any] | None:
+               poll_deadline_s: float | None = None,
+               queue: str | None = None) -> dict[str, Any] | None:
     try:
+        prompt = (spec.merge_prompt if merge else spec.part_prompt).format(**values)
+        agent = spec.name.replace("_session", "-merge" if merge else "-session")
         raw, _meta = await chat_async(
+            agent=agent, template_vars=values,
             messages=[{"role": "user", "content": prompt}],
             capability=capability, response_format=spec.json_schema,
             max_tokens=max_tokens, temperature=0.2, workflow=spec.name,
-            poll_deadline_s=poll_deadline_s,
+            poll_deadline_s=poll_deadline_s, queue=queue,
         )
         return json.loads(raw)
     except LLMCoolingDown:
@@ -160,10 +172,10 @@ async def _map(chunks: list[str], spec: FoldSpec, context: dict[str, str],
     async def one(index: int, chunk: str) -> dict[str, Any] | None:
         async with limit:
             return await _one(
-                spec.part_prompt.format(scope=f"часть {index} из {len(chunks)}",
-                                        transcript=chunk, **context),
+                {**context, "scope": f"часть {index} из {len(chunks)}", "transcript": chunk},
                 spec, max_tokens=spec.part_tokens,
-                capability=spec.part_capability, poll_deadline_s=poll_deadline_s)
+                capability=spec.part_capability, poll_deadline_s=poll_deadline_s,
+                queue=spec.part_queue)
 
     done = await asyncio.gather(*(one(i, c) for i, c in enumerate(chunks, start=1)))
     return [part for part in done if part is not None]
@@ -190,9 +202,9 @@ async def fold(lines: list[str], spec: FoldSpec, context: dict[str, str],
 
     if len(chunks) == 1:
         result = await _one(
-            spec.part_prompt.format(scope="текст", transcript=chunks[0], **context),
+            {**context, "scope": "текст", "transcript": chunks[0]},
             spec, max_tokens=spec.part_tokens, capability=spec.part_capability,
-            poll_deadline_s=poll_deadline_s)
+            poll_deadline_s=poll_deadline_s, queue=spec.part_queue)
         if result is None:
             return dict(spec.empty), {**report, "distilled": False}
         return result, report
@@ -201,14 +213,13 @@ async def fold(lines: list[str], spec: FoldSpec, context: dict[str, str],
     if not parts:
         return dict(spec.empty), {**report, "distilled": False}
 
-    prompt = spec.merge_prompt.format(
-        parts=json.dumps(parts, ensure_ascii=False, indent=1), **context)
+    values = {**context, "parts": json.dumps(parts, ensure_ascii=False, indent=1)}
     tokens = min(spec.part_tokens + 400 * len(parts), 4000)
     how = "llm"
     try:
-        merged = await _one(prompt, spec, max_tokens=tokens,
+        merged = await _one(values, spec, merge=True, max_tokens=tokens,
                             capability=spec.merge_capability,
-                            poll_deadline_s=poll_deadline_s)
+                            poll_deadline_s=poll_deadline_s, queue=spec.merge_queue)
     except LLMCoolingDown:
         # Умный пул закрыт — но части уже осмыслены, и выбрасывать их, чтобы
         # переделать всё через час, дороже, чем собрать дешёвым пулом. Замер
@@ -219,9 +230,9 @@ async def fold(lines: list[str], spec: FoldSpec, context: dict[str, str],
             raise
         log.info("%s: умный пул закрыт, собираю частями через %s",
                  spec.name, spec.part_capability)
-        merged = await _one(prompt, spec, max_tokens=tokens,
+        merged = await _one(values, spec, merge=True, max_tokens=tokens,
                             capability=spec.part_capability,
-                            poll_deadline_s=poll_deadline_s)
+                            poll_deadline_s=poll_deadline_s, queue=spec.part_queue)
         how = f"llm:{spec.part_capability}"
     if merged is None:
         # Слить моделью не вышло — событие всё равно должно быть полным.

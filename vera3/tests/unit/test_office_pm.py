@@ -1,0 +1,93 @@
+"""The PM is a durable prerequisite, not a Room placeholder."""
+from unittest.mock import AsyncMock
+
+import pytest
+from dashboard.console import office_pm as pm
+from dashboard.console import pm_brief, studio_tasks
+from dashboard.console.inbox import repo
+from dashboard.console.studio_team import state as st
+from office_pm_helpers import subscription
+from sqlalchemy import select
+from test_inbox_dispatch import add
+from test_inbox_routing import here
+from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow
+
+pytestmark = pytest.mark.asyncio
+
+
+async def submit(ch="a"):
+    return await studio_tasks.create_office_task(studio_tasks.NewTask(
+        title="Исправить пульт", goal="Проверить на телефоне", project="Vera", client_id=ch * 32))
+
+
+async def retry(key):
+    await st.put(pm.KIND, key, dict(await st.require(pm.KIND, key), until=pm._after(-10)))
+    assert await pm.tick()
+
+
+async def test_pm_rollback_then_reuse_brief_and_both_receipts(sqlite_db, monkeypatch):
+    broker = subscription(monkeypatch)
+    await add(sqlite_db, here("Acer_Panel"))
+    result = await submit()
+    key = result["task_id"]
+    assert result["preparing"] and (await submit("b"))["task_id"] == key
+    assert (await studio_tasks.preparations())["items"][0]["status"] == "queued"
+    with monkeypatch.context() as m:
+        m.setattr(pm.delivery, "issue", AsyncMock(side_effect=RuntimeError("delivery")))
+        assert await pm.tick()
+    assert (await st.require(pm.KIND, key))["state"] == "retry"
+    async with sqlite_db() as db:
+        assert not await db.scalar(select(pm.Task))
+        assert not await db.scalar(select(RoomTaskEventRow))
+    await retry(key)
+    assert broker.await_count == 1
+    kw = broker.await_args.kwargs
+    assert kw["queue"] == "agent.office.pm" and kw["require_queue"] is True
+    assert not {"model", "free_only", "capability", "tools"} & kw.keys()
+    assert "Проект и агент" in kw["messages"][0]["content"]
+    assert not (await studio_tasks.preparations())["items"]
+    assert not (await submit("c"))["preparing"]
+    for ch in "ab":
+        assert not (await st.require(repo.RECEIPT, "studio-" + ch * 32))["pm_preparing"]
+    async with sqlite_db() as db:
+        card = (await db.scalars(select(pm.Task))).one()
+        assert card.responsible == "Acer_Panel" and all(k in card.next_action for k in pm_brief.FIELDS)
+        assert "qa_required" in await db.scalars(select(RoomTaskEventRow.kind))
+        assert (await db.scalars(select(RoomMessageRow).where(RoomMessageRow.status == "request"))).one()
+
+
+async def test_pm_unknown_project_bad_brief_and_crash(sqlite_db, monkeypatch):
+    broker = subscription(monkeypatch)
+    key = (await submit())["task_id"]
+    old = await pm._claim()
+    assert not await pm._claim()
+    pm._policy.return_value.allowed = False
+    await retry(key)
+    assert not await pm._held(old)
+    assert not broker.await_count
+    pm._policy.return_value.allowed = True
+    broker.side_effect = [pm.BrokerJobPending(77, 120), ("{}", {})]
+    await retry(key)
+    await retry(key)
+    assert broker.await_args.kwargs["resume_job_id"] == 77
+    assert (await st.require(pm.KIND, key))["state"] == "retry"
+    async with sqlite_db() as db:
+        assert not await db.scalar(select(pm.Task))
+
+
+async def test_external_signal_only_assessment(sqlite_db, monkeypatch):
+    subscription(monkeypatch)
+    key = await pm.enqueue(task_id="vera-inbox-3", project="Vera", title="Пульт", goal="Оценить", event_id=3)
+    assert await pm.tick()
+    assert await pm.preparing(key)
+    await add(sqlite_db, here("Acer_Panel"))
+    await retry(key)
+    async with sqlite_db() as db:
+        task = (await db.scalars(select(pm.Task))).one()
+        assert "Только внутренняя оценка" in task.next_action
+        assert "qa_required" not in await db.scalars(select(RoomTaskEventRow.kind))
+
+
+@pytest.mark.parametrize("title", ["Не работает отчёт", "Добавить выгрузку", "development", "Баг", "Не хватает функции"])
+async def test_required(title):
+    assert await pm.required("Office", title, "Проверить результат")

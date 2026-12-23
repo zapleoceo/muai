@@ -1,0 +1,81 @@
+"""След прогона брокера вне памяти процесса: событие progress с полем broker_run.
+
+`submitting` пишется до постановки, `refused` — если брокер точно ничего не создал, `started` —
+с номером прогона, `settled` — перед освобождением карточки с итогом. Текст карточки, с которым
+ставился прогон, пишется один раз, в `submitting`; в остальных событиях — только его отпечаток.
+После аварии или потери аренды следующий исполнитель находит прежний прогон
+(broker_repo.open_submission) и не ставит второй."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from typing import Literal
+
+from vera_shared.db.engine import get_session
+from vera_shared.office.executors.broker_marks import card_sha
+from vera_shared.office.executors.broker_port import BrokerEvent, BrokerJobs
+from vera_shared.office.executors.broker_progress import outcome_of
+from vera_shared.office.executors.broker_run_state import ActiveRun, LeaseHolder
+from vera_shared.room.task_events import record_event
+from vera_shared.room.task_lease import held_row
+
+log = logging.getLogger(__name__)
+
+MAX_PAGES = 100
+STOP_POLL_S = 0.5
+_TEXT = {"submitting": "broker: ставлю прогон", "refused": "broker: брокер отказал, прогона нет",
+         "started": "broker: прогон {} записан",
+         "settled": "broker: итог прогона {} получен"}
+
+
+async def journal(who: LeaseHolder, run: ActiveRun,
+                  state: Literal["submitting", "refused", "started", "settled"]) -> None:
+    """Под арендой: чужая аренда даёт StaleLease, и постановки не будет."""
+    mark = {"state": state, "key": run.key, "run_id": run.run_id or None, "repo": run.repo,
+            "card_sha": card_sha(run.card), "retaken": run.retaken,
+            "principal": run.submitter or who.principal}
+    if state == "submitting":
+        mark["card"] = run.card
+    async with get_session() as s:
+        await held_row(s, run.room, run.task_id, who.principal, run.fencing, who.instance)
+        await record_event(s, room=run.room, task_id=run.task_id, kind="progress",
+                           agent=who.principal, fencing_token=run.fencing,
+                           text=_TEXT[state].format(run.run_id), data={"broker_run": mark})
+        await s.commit()
+
+
+async def read_rest(broker: BrokerJobs, run_id: int,
+                    after_seq: int) -> tuple[tuple[BrokerEvent, ...], int]:
+    """Все события после after_seq: брокер отдаёт их страницами."""
+    events: list[BrokerEvent] = []
+    for _ in range(MAX_PAGES):
+        batch = await broker.events(run_id, after_seq)
+        events += batch.events
+        after_seq = batch.next_after_seq
+        if not batch.events or batch.finished:
+            break
+    return tuple(events), after_seq
+
+
+async def _catch_up(broker: BrokerJobs, run: ActiveRun) -> None:
+    try:
+        events, run.after_seq = await read_rest(broker, run.run_id, run.after_seq)
+    except Exception as exc:
+        log.warning("last events of run %s not read: %s", run.run_id, type(exc).__name__)
+        return
+    for event in events:
+        run.note(event)
+    run.end(outcome_of(events) or run.outcome)
+
+
+async def await_ends(broker: BrokerJobs, runs: list[ActiveRun], wait_s: float) -> None:
+    """Дочитывает прогоны при остановке. На отмену законченного прогона брокер отвечает 200, а
+    начатую отправку ветки она не прерывает, поэтому итог известен только из событий."""
+    deadline = time.monotonic() + wait_s
+    while runs:
+        await asyncio.gather(*(_catch_up(broker, run) for run in runs))
+        runs = [run for run in runs if run.outcome is None]
+        if not runs or time.monotonic() >= deadline:
+            return
+        await asyncio.sleep(STOP_POLL_S)

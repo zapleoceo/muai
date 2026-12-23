@@ -1,0 +1,128 @@
+"""Сессия пульта и одноразовый код входа с dima.veranda.my.
+
+Виджет Telegram принимает один домен на бота, поэтому вход проходит на дашборде, а пульт
+получает подписанный код: он живёт минуту и годится только браузеру с тем же nonce.
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import secrets
+import time
+
+from fastapi import HTTPException, Request, Response
+from sqlalchemy.exc import SQLAlchemyError
+
+from dashboard.auth import OWNER_ID, read_signed, sign
+from dashboard.console import session_repo
+
+CONSOLE_COOKIE = "vera3_console"
+NONCE_COOKIE = "vera3_console_nonce"
+SSO_STATE_COOKIE = "vera3_console_sso"
+CODE_TTL_S = 60
+NONCE_TTL_S = 600
+IDLE_TTL_S = 24 * 3600
+MAX_TTL_S = 7 * 24 * 3600
+ROTATE_AFTER_S = 3600
+CLOCK_SKEW_S = 5
+_STATE = re.compile(r"[0-9a-f]{64}")
+_CODE = re.compile(r"sso:([0-9]{1,20}):([0-9a-f]{64}):([0-9]{10})")
+# sid — у каждого входа свой: по нему выход отзывает именно этот вход. Куки без sid (до 081)
+# не принимаются: после выката все старые входы завершаются, вход один раз заново.
+_SESSION = re.compile(r"console:([0-9]{1,20}):([0-9a-f]{32}):([0-9]{10}):([0-9]{10})")
+
+
+def console_base_url() -> str:
+    return os.environ.get("CONSOLE_BASE_URL", "https://my.zapleo.com").rstrip("/")
+
+
+def dashboard_base_url() -> str:
+    return os.environ.get("DASHBOARD_BASE_URL", "https://dima.veranda.my").rstrip("/")
+
+
+def state_of(nonce: str) -> str:
+    return hashlib.sha256(nonce.encode()).hexdigest()
+
+
+def is_state(value: str) -> bool:
+    return _STATE.fullmatch(value) is not None
+
+
+def issue_code(state: str) -> str:
+    return sign(f"sso:{OWNER_ID}:{state}:{int(time.time())}")
+
+
+def code_matches(code: str, nonce: str) -> bool:
+    claims = _CODE.fullmatch(read_signed(code) or "")
+    if claims is None or claims[1] != str(OWNER_ID):
+        return False
+    age = time.time() - int(claims[3])
+    return claims[2] == state_of(nonce) and -CLOCK_SKEW_S <= age <= CODE_TTL_S
+
+
+def set_session(response: Response, login_at: int | None = None, sid: str | None = None) -> None:
+    now = int(time.time())
+    token = sign(f"console:{OWNER_ID}:{sid or secrets.token_hex(16)}:{login_at or now}:{now}")
+    response.set_cookie(CONSOLE_COOKIE, token, max_age=IDLE_TTL_S, httponly=True,
+                        secure=True, samesite="lax", path="/")
+
+
+class SessionCheckUnavailable(RuntimeError):
+    """Таблица отзывов недоступна: действителен ли вход — неизвестно, данных не отдаём."""
+
+
+def _claims(token: str | None) -> tuple[str, int, int] | None:
+    """(sid, время входа, время выдачи) по подписи и срокам, без отзыва."""
+    claims = _SESSION.fullmatch(read_signed(token) or "")
+    if claims is None or claims[1] != str(OWNER_ID):
+        return None
+    sid, login_at, issued = claims[2], int(claims[3]), int(claims[4])
+    now = time.time()
+    if not login_at <= issued <= now + CLOCK_SKEW_S:
+        return None
+    if now - issued > IDLE_TTL_S or now - login_at > MAX_TTL_S:
+        return None
+    return sid, login_at, issued
+
+
+def session_times(token: str | None) -> tuple[int, int] | None:
+    """(время входа, время выдачи) по подписи и срокам; отзыв проверяет `active_session`."""
+    claims = _claims(token)
+    return None if claims is None else (claims[1], claims[2])
+
+
+async def active_session(token: str | None) -> tuple[str, int, int] | None:
+    """Действующая и не отозванная сессия или None; сбой проверки — SessionCheckUnavailable."""
+    claims = _claims(token)
+    if claims is None:
+        return None
+    try:
+        revoked = await session_repo.is_revoked(claims[0])
+    except (SQLAlchemyError, OSError) as error:
+        raise SessionCheckUnavailable(type(error).__name__) from error
+    return None if revoked else claims
+
+
+async def revoke(token: str | None) -> None:
+    """Выход: отозвать этот вход в БД; повтор и параллельный выход — без ошибки."""
+    claims = _claims(token)
+    if claims is None:
+        return
+    try:
+        await session_repo.revoke(claims[0], keep_s=MAX_TTL_S)
+    except (SQLAlchemyError, OSError) as error:
+        raise SessionCheckUnavailable(type(error).__name__) from error
+
+
+async def require_console(request: Request, response: Response) -> None:
+    try:
+        claims = await active_session(request.cookies.get(CONSOLE_COOKIE))
+    except SessionCheckUnavailable as error:
+        raise HTTPException(503, "проверка входа недоступна") from error
+    if claims is None:
+        raise HTTPException(401, "unauthorized")
+    sid, login_at, issued = claims
+    request.state.console_sid = sid
+    if time.time() - issued > ROTATE_AFTER_S:
+        set_session(response, login_at=login_at, sid=sid)

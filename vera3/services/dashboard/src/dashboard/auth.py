@@ -38,13 +38,27 @@ def _sign(payload: str) -> str:
     return f"{payload}.{sig}"
 
 
+def sign(payload: str) -> str:
+    return _sign(payload)
+
+
+def read_signed(token: str | None) -> str | None:
+    """Подписанная строка без подписи или None, если подпись не сходится."""
+    if not token or "." not in token:
+        return None
+    payload, sig = token.rsplit(".", 1)
+    expected = _sign(payload).rsplit(".", 1)[1]
+    return payload if hmac.compare_digest(sig.encode(), expected.encode()) else None
+
+
+def is_owner_session(token: str | None) -> bool:
+    return _verify(token)
+
+
 def _verify(token: str | None) -> bool:
     """HMAC + срок + binding к OWNER_ID."""
-    if not token or "." not in token:
-        return False
-    payload, sig = token.rsplit(".", 1)
-    expected = hmac.new(SESSION_SECRET.encode(), payload.encode(), hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(sig, expected):
+    payload = read_signed(token)
+    if payload is None:
         return False
     # payload = "owner:<owner_id>:<issued_ts>"
     parts = payload.split(":")
@@ -108,13 +122,7 @@ def issue_oauth_state() -> str:
 
 
 def verify_oauth_state(state: str | None) -> bool:
-    if not state or "." not in state:
-        return False
-    payload, sig = state.rsplit(".", 1)
-    expected = hmac.new(SESSION_SECRET.encode(), payload.encode(), hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(sig, expected):
-        return False
-    parts = payload.split(":")
+    parts = (read_signed(state) or "").split(":")
     if len(parts) != 2 or parts[0] != "gmailoauth":
         return False
     try:

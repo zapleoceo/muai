@@ -17,6 +17,7 @@ SELECT'ов, алгоритм скоринга, кэш самоописания 
     reports.py         точная SQL-агрегация вместо пересказа top-N
     search_service.py  ветки /search: отчёт, точные id, цитата, время, эмбеддинг
     quick.py           быстрый ответ на короткий голосовой вопрос (quick=true)
+    context/           /context/event и /context/transaction: пакет контекста без LLM
 """
 from __future__ import annotations
 
@@ -29,6 +30,14 @@ from fastapi import FastAPI, Header, HTTPException
 from vera_shared.auth import internal_secret_ok
 from vera_shared.db.engine import close_engine, init_engine
 
+from brain_search.context.cached import cached_event_context, cached_transaction_context
+from brain_search.context.event_context import EventNotFound
+from brain_search.context.models import (
+    EventContext,
+    EventContextQuery,
+    TransactionContext,
+    TransactionQuery,
+)
 from brain_search.models import AnswerResponse, SearchQuery
 from brain_search.quick import quick_answer
 from brain_search.search_service import InvalidSearchFilters, run_search
@@ -77,3 +86,26 @@ async def search(
         return await run_search(query)
     except InvalidSearchFilters as e:
         raise HTTPException(422, f"filters: {e}") from e
+
+
+@app.post("/context/event", response_model=EventContext)
+async def context_event(
+    query: EventContextQuery,
+    x_internal_secret: str | None = Header(default=None),
+) -> EventContext:
+    """Переписка до события, автор, недавнее с ним, карточки — без LLM, под дедлайном."""
+    check_internal_secret(x_internal_secret)
+    try:
+        return await cached_event_context(query)
+    except EventNotFound as e:
+        raise HTTPException(404, "event not found") from e
+
+
+@app.post("/context/transaction", response_model=TransactionContext)
+async def context_transaction(
+    query: TransactionQuery,
+    x_internal_secret: str | None = Header(default=None),
+) -> TransactionContext:
+    """События-кандидаты к операции банка по сумме, дате и контрагенту — без LLM."""
+    check_internal_secret(x_internal_secret)
+    return await cached_transaction_context(query)

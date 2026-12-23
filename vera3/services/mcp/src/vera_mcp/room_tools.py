@@ -21,14 +21,15 @@ from vera_shared.office.images import read_image
 from vera_shared.office.intake_input import IMAGE_MIMES
 from vera_shared.office.message_files import message_files
 from vera_shared.office.runtime_snapshot import PREFIX, validate_runtime_publication
-from vera_shared.room import messages, task_queue
+from vera_shared.room import messages, privacy, task_queue
 from vera_shared.room.office_room_attestation import (
     DESTINATION as CLOSURE_DESTINATION,
 )
 from vera_shared.room.office_room_attestation import reserved_room_permit
 from vera_shared.room.office_room_permit import stage_room_permit
+from vera_shared.room.passport_poll import request_due
 
-from vera_mcp import room_push, room_wake
+from vera_mcp import office_rules, room_push, room_wake
 from vera_mcp.auth import client_of
 from vera_mcp.room_common import (  # noqa: F401
     DEFAULT_LEASE_S,
@@ -37,16 +38,19 @@ from vera_mcp.room_common import (  # noqa: F401
     Agent,
     Consumer,
     Ident,
+    Instance,
     Paths,
     Project,
     Room,
     _room,
     check_session,
 )
+from vera_mcp.room_enrollment import onboarding, registration_gate
 from vera_mcp.room_oauth import configured_agents
 from vera_mcp.room_redact import message_view, messages_view, tasks_view
 from vera_mcp.room_task_tools import (  # noqa: F401
     room_task_cancel,
+    room_task_changes,
     room_task_claim,
     room_task_history,
     room_task_inventory,
@@ -68,11 +72,11 @@ async def room_post(
     in_reply_to: Ident | int | None = None,
     status: Literal["info", "request", "ack", "question", "in_progress", "done",
                     "blocked"] = "info",
-    message_id: Ident | None = None, session: Ident | None = None,
+    message_id: Ident | None = None, session: Ident | None = None, instance: Instance = None,
 ) -> dict[str, Any]:
     """Post an idempotent shared Room message. to= is routing, not privacy.
 
-    New work uses status=request and requires an existing Office task_id in the same room.
+    Requests and direct work instructions require an existing task_id in this room.
     Open or intake the card before posting. Ordinary notes do not need a card.
 
     Reserved exception: authenticated Dot can submit OFFICE_CLOSURE_PERMIT_V1
@@ -81,6 +85,11 @@ async def room_post(
     or a Telegram receipt. See office-closure-notices.md for the schema.
     """
     me = client_of(ctx)
+    if status == "request" and (refused := await registration_gate(me, instance)):
+        return refused
+    hint = await onboarding(me, instance)
+    if not body.strip():
+        raise ToolError("body must not be blank")
     if reserved_room_permit(body, to, message_id):
         if (me != "dot" or room != "main" or to != CLOSURE_DESTINATION
                 or task_id is None or message_id is None or status != "request"
@@ -105,16 +114,16 @@ async def room_post(
             room=_room(room), message_id=message_id or f"{me}-{uuid.uuid4().hex[:12]}",
             from_agent=me, body=body, to_agent=to, task_id=task_id,
             in_reply_to=reply_id,
-            status=status, from_session=check_session(me, session),
+            status=status, from_session=check_session(me, session), instance=instance,
             validate_row=(lambda row: validate_runtime_publication(
                 row.body, datetime.now(UTC), created_at=row.created_at)) if runtime_snapshot else None)
     except messages.RequestTaskRequired as exc:
         raise ToolError(str(exc)) from exc
     view = message_view(msg)
     if not deduped:
-        room_push.schedule_push(view)
+        room_push.schedule_push(await privacy.push_view(view))
         await room_wake.bump()
-    return {"ok": True, "deduped": deduped, "message": view}
+    return {**hint, "ok": True, "deduped": deduped, "message": view}
 
 
 async def room_inbox(
@@ -126,6 +135,7 @@ async def room_inbox(
     to: Agent | None = None, kind: str | None = None,
     exclude_system: bool = False, task_id: Ident | None = None,
     max_body_chars: Annotated[int, Field(ge=0, le=MAX_BODY_CHARS)] = 0,
+    instance: Instance = None, include_rules: bool = False,
 ) -> dict[str, Any]:
     """Unread Room messages. Legacy calls keep full bodies. Compact reads need
     room_message_get for full text. next_cursor is safe only for unfiltered,
@@ -137,11 +147,26 @@ async def room_inbox(
                                          task_id=task_id, session=session,
                                          reserved=configured_agents())
     mine = await task_queue.held_by(room=_room(room), agent=me)
+    from vera_shared.room.qa import instructions
+    qa = await instructions(room, mine)
     viewed = messages_view(items, max_body_chars)
     safe_cursor = (since_id is None and after_id is None and to is None and
                    kind is None and task_id is None and not exclude_system and
                    not any(item["truncated"] for item in viewed))
-    return {"agent": me, "consumer": consumer, "room": room,
+    policy = await onboarding(me, instance)
+    policy.update(await request_due(me, instance))
+    first_read = not instance and not cursor and since_id is None and after_id is None
+    if include_rules or first_read or policy.get("rules_outdated"):
+        policy["rules"] = office_rules.snapshot()
+    return {"agent": me, "consumer": consumer, "room": room, **policy,
+            **({"development_qa": qa, "qa_instruction": (
+                "Для разработки сдайте точный PR и SHA через room_task_qa_submit. "
+                "После qa_rejected исправьте замечания в той же задаче и сдайте новый SHA. "
+                "ОТК проверяет логику изменений и возвращает заключение для текущего SHA. "
+                "После qa_passed выпускайте и закрывайте задачу по обычным правилам проекта. "
+                "Если работа выполнена без изменения кода, попросите DOT или Duet подтвердить это "
+                "через room_task_qa_no_code (no_code=true — это не проверка кода)."
+            )} if qa else {}),
             "messages": viewed,
             "cursor": cursor,
             "next_cursor": (items[-1]["id"] if items else cursor) if safe_cursor else None,
@@ -230,4 +255,4 @@ ROOM_TOOLS = (room_post, room_inbox, room_ack, room_history,
               room_task_state,
               room_task_history, room_task_wait, room_task_next, room_task_release,
               room_tasks, room_message_get, room_task_cancel, room_task_inventory,
-              room_task_image)
+              room_task_image, room_task_changes)

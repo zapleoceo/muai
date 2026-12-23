@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
+from room_kit import ROUTING
 from vera_mcp import room_tools as r
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
@@ -45,7 +46,7 @@ async def inbox_bodies(c, **kw) -> list[str]:
 
 
 async def test_post_author_is_the_token_not_an_argument(sqlite_db):
-    await r.room_task_open("T", CLAUDE, title="Task")
+    await r.room_task_open("T", CLAUDE, title="Task", **ROUTING)
     res = await r.room_post("hello", CLAUDE, message_id="m1", status="request",
                             task_id="T", session="laptop")
     assert res["deduped"] is False
@@ -59,7 +60,7 @@ async def test_request_refuses_missing_or_wrong_room_card_before_posting(
     wake, push = AsyncMock(), Mock()
     monkeypatch.setattr(r.room_wake, "bump", wake)
     monkeypatch.setattr(r.room_push, "schedule_push", push)
-    await r.room_task_open("other-card", CLAUDE, room="other", title="Other task")
+    await r.room_task_open("other-card", CLAUDE, room="other", title="Other task", **ROUTING)
     wake.reset_mock()
     push.reset_mock()
     with pytest.raises(ToolError, match="task_required"):
@@ -71,7 +72,7 @@ async def test_request_refuses_missing_or_wrong_room_card_before_posting(
 
 
 async def test_request_with_card_is_idempotent_and_notes_need_no_card(sqlite_db):
-    await r.room_task_open("avatar", CLAUDE, title="Draw a portrait")
+    await r.room_task_open("avatar", CLAUDE, title="Draw a portrait", **ROUTING)
     params = {"to": "codex", "status": "request", "task_id": "avatar",
               "message_id": "request-1"}
     first = await r.room_post("Draw a portrait", CLAUDE, **params)
@@ -255,7 +256,7 @@ async def test_session_label_matching_another_agent_name_is_not_claimed(sqlite_d
 
 
 async def test_message_filters_history_compact_and_numeric_reply(sqlite_db):
-    await r.room_task_open("T", CLAUDE, title="Task")
+    await r.room_task_open("T", CLAUDE, title="Task", **ROUTING)
     first = (await r.room_post("x" * 800, CLAUDE, status="request", task_id="T",
                                to="codex"))["message"]["id"]
     await r.room_post("OFFICE_RUNTIME_V1\n{}", CLAUDE, status="info")
@@ -285,7 +286,7 @@ async def test_message_filters_history_compact_and_numeric_reply(sqlite_db):
 
 async def test_filtered_inbox_does_not_ack_unselected_messages(sqlite_db):
     info = (await r.room_post("info", CLAUDE, status="info"))["message"]["id"]
-    await r.room_task_open("T", CLAUDE, title="Task")
+    await r.room_task_open("T", CLAUDE, title="Task", **ROUTING)
     request = (await r.room_post("request", CLAUDE, status="request",
                                  task_id="T"))["message"]["id"]
     filtered = await r.room_inbox(CODEX, kind="request")
@@ -363,7 +364,7 @@ async def test_update_unknown_task(sqlite_db):
 
 
 async def test_open_task_is_unclaimed_and_listed(sqlite_db):
-    opened = await r.room_task_open("T2", CODEX, title="review", paths=["x"])
+    opened = await r.room_task_open("T2", CODEX, title="review", paths=["x"], **ROUTING)
     assert opened["created"] is True
     assert (await r.room_task_open("T2", CLAUDE))["created"] is False
     listed = (await r.room_tasks(status="open"))["tasks"]

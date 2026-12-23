@@ -1,0 +1,43 @@
+"""Prompt for a reply draft: only the owner's rule speaks as instructions, the chat is data."""
+from __future__ import annotations
+
+import secrets
+
+from vera_shared.db.react_context import ChatLine
+from vera_shared.db.react_rules import Rule
+from vera_shared.llm.circuit import llm_cooldown_remaining_s
+from vera_shared.llm.client import chat_async
+from vera_shared.llm.templates_search import DRAFT_CHARS, TEMPLATES
+
+CAPABILITIES = ("chat:fast", "chat:smart")
+
+
+def _line(line: ChatLine) -> str:
+    who = "owner" if line.own else (line.author or "them")
+    return f"[{who}] {line.text}"
+
+
+def build_messages(rule: Rule, chat_title: str, lines: list[ChatLine]) -> list[dict[str, str]]:
+    # A fresh tag per call: text inside the block cannot guess it to close the block early.
+    tag = f"UNTRUSTED_CHAT_{secrets.token_hex(8)}"
+    history = "\n".join(_line(line) for line in lines).replace(tag, "")
+    instructions = (rule.instructions or "Ответь кратко и вежливо.").strip()
+    system = f"{TEMPLATES['telegram-react-draft']}\n\nМетка недоверенного чата: {tag}\nИнструкции владельца:\n{instructions}"
+    user = (f"Чат: {chat_title.replace(tag, '')}\n<<<{tag}\n{history}\n{tag}>>>\n"
+            "Подготовь ответ владельца на последнее сообщение в блоке.")
+    return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+
+
+async def _capability() -> str:
+    for capability in CAPABILITIES:
+        if await llm_cooldown_remaining_s(capability) <= 0:
+            return capability
+    return CAPABILITIES[0]
+
+
+async def compose(rule: Rule, chat_title: str, lines: list[ChatLine]) -> str:
+    """Raises LLMCallFailed when the broker is down or cooling."""
+    text, _ = await chat_async(messages=build_messages(rule, chat_title, lines),
+                               capability=await _capability(), max_tokens=600,
+                               temperature=0.4, workflow="telegram_react_draft", agent="telegram-react-draft")
+    return text.strip().strip('"').strip()[:DRAFT_CHARS]

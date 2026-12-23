@@ -91,13 +91,11 @@ backdrop-filter:blur(26px);border:1px solid var(--line-strong);border-radius:var
 nav.top .menu-pop a{border-radius:var(--r-sm);padding:.6rem .8rem}
 nav.top .menu-pop form{margin:0}nav.top .menu-pop button.out{width:100%;justify-content:flex-start;padding:.6rem .8rem;border-radius:var(--r-sm);background:transparent;border-color:transparent;box-shadow:none;color:var(--text);font-weight:inherit}
 nav.top .menu-pop button.out:hover{background:rgba(255,255,255,.06);color:var(--text-strong);filter:none;transform:none}
-nav.top .menu-pop .only-mobile{display:none}
 .ico-svg{width:1.15em;height:1.15em;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;vertical-align:-.2em}
 @media (pointer:coarse),(max-width:640px){button,a[role=button],.btn,select,input:not([type=checkbox]):not([type=radio]),
 nav.top a,nav.top .menu>summary,a.chip,.chip{min-height:44px}
 nav.top .menu>summary{width:44px}.chip,a.chip{align-items:center}}
 @media (max-width:640px){nav.top{top:.3rem;border-radius:var(--r-md);padding:.35rem;flex-wrap:nowrap}nav.top ul{flex-wrap:nowrap}
-nav.top .nav-journal{display:none}nav.top .menu-pop .only-mobile{display:block}
 nav.top .brand span.word{display:none}nav.top a{padding:.4rem .42rem;font-size:.82rem}nav.top .brand{margin-right:.2rem}nav.top .menu>summary{width:40px}}
 .page-head{display:flex;align-items:flex-end;justify-content:space-between;gap:1rem;flex-wrap:wrap;margin:0 0 1.2rem}
 .page-head h1,.page-head h2{margin:0}.page-head p{margin:.2rem 0 0;color:var(--muted)}

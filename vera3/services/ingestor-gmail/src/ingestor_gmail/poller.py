@@ -13,7 +13,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from time import monotonic
 
 import httpx
 from vera_shared.crypto import decrypt
@@ -22,19 +24,26 @@ from vera_shared.db.models_sources import GmailAccountRow
 from vera_shared.ingest import insert_events, sync_author_entities
 from vera_shared.timeutil import utc_naive_now
 
+from ingestor_gmail import gmail_api
+from ingestor_gmail.attachments import apply_blocks, attachment_blocks, live_enabled
 from ingestor_gmail.gmail_api import (
+    HistoryExpired,
     ScopeInsufficient,
     TokenRevoked,
     fetch_full_messages,
     fetch_message_ids,
     fetch_messages,
+    history_pages,
+    list_pages,
     refresh_access,
+    snapshot_id,
 )
 from ingestor_gmail.gmail_store import (
     load_known_message_ids,
     load_pollable_accounts,
     mark_account_failed,
     mark_account_polled,
+    still_current,
 )
 from ingestor_gmail.message_parse import (
     _correspondent_entity_of,
@@ -60,22 +69,22 @@ __all__ = [
 
 log = logging.getLogger("gmail")
 
-POLL_S = int(os.environ.get("GMAIL_POLL_S", "300"))  # 5 минут
+POLL_S = max(5, int(os.environ.get("GMAIL_POLL_S", "10")))
 # Предохранитель на прогон (не лимит выборки — идём по всем страницам до него).
-MAX_PER_RUN = int(os.environ.get("GMAIL_MAX_PER_RUN", "500"))
+MAX_PER_RUN = max(1, int(os.environ.get("GMAIL_MAX_PER_RUN", "500")))
 CURSOR_OVERLAP = timedelta(hours=int(os.environ.get("GMAIL_CURSOR_OVERLAP_H", "24")))
 
 _NO_SCOPE_ERROR = ("Нет доступа к Gmail (403): при входе не выдан "
                    "scope чтения писем. Переподключи с полным доступом.")
 
 
-async def filter_new_ids(all_ids: list[str], per_run: int) -> tuple[list[str], bool]:
+async def filter_new_ids(all_ids: list[str], per_run: int, account: str | None = None) -> tuple[list[str], bool]:
     """Отсечь уже забранные id по БД. truncated=True — новых больше per_run,
     курсор last_polled_at в этот прогон двигать нельзя (хвост доберём потом)."""
     if not all_ids:
         return [], False
-    known = await load_known_message_ids(all_ids)
-    new_ids = [i for i in all_ids if i not in known]
+    known = await load_known_message_ids(all_ids, account)
+    new_ids = [i for i in dict.fromkeys(all_ids) if i not in known]
     return new_ids, len(new_ids) > per_run
 
 
@@ -95,101 +104,206 @@ def build_query(last_polled_at: datetime | None) -> str:
     return f"after:{int(since.timestamp())}"
 
 
-async def _access_token(acc: GmailAccountRow) -> str | None:
-    """Свежий access-токен аккаунта; None — прогон пропускаем, статус записан."""
-    try:
-        refresh = decrypt(acc.refresh_token_enc)
-    except Exception as e:
-        log.error("Decrypt failed for account %s: %s", acc.id, e)
-        return None
-    try:
-        tok = await refresh_access(refresh)
-    except TokenRevoked as e:
-        # Токен мёртв — помечаем needs_reauth, поллер перестанет долбиться.
-        # Восстановление: Дима жмёт «Переподключить» в дашборде.
-        log.warning("Token REVOKED for account %s — needs re-auth: %s", acc.id, e)
-        await mark_account_failed(acc.id, str(e)[:500], needs_reauth=True)
-        return None
-    except Exception as e:
-        log.error("Refresh failed for account %s: %s", acc.id, e)
-        await mark_account_failed(acc.id, str(e)[:500], needs_reauth=False)
-        return None
-    return tok["access_token"]
+@dataclass
+class Mailbox:
+    """In-memory state only. Cursor recovery never depends on this object."""
+    credential: str = field(default="", repr=False)
+    access: str = field(default="", repr=False)
+    expires: float = 0
+    failures: int = 0
+    retry_at: float = 0
+    reconcile_at: float = 0
+    task: asyncio.Task | None = None
 
 
-async def _fetch_new(acc: GmailAccountRow, access_token: str) -> tuple[list[dict], bool] | None:
-    """(новые письма, truncated); None — выборка упала, статус записан."""
-    query = build_query(acc.last_polled_at)
-    try:
-        # id-only list дёшев — смотрим весь бэклог (до 10×MAX_PER_RUN), дедупим
-        # по БД и full-GET'им только новые. Раньше при бэклоге >MAX_PER_RUN
-        # забирались 500 НОВЕЙШИХ, курсор прыгал на сегодня и старый хвост
-        # терялся навсегда (after: — date-granular).
-        all_ids = await fetch_message_ids(access_token, query, cap=MAX_PER_RUN * 10)
-        new_ids, truncated = await filter_new_ids(all_ids, MAX_PER_RUN)
-        if truncated:
-            log.warning("gmail/account %s: backlog %d new — беру %d, курсор не двигаю",
-                        acc.id, len(new_ids), MAX_PER_RUN)
-        messages = await fetch_full_messages(access_token, new_ids[:MAX_PER_RUN])
-    except ScopeInsufficient as e:
-        log.warning("Scope INSUFFICIENT for account %s — re-auth with Gmail access: %s",
-                    acc.id, e)
-        await mark_account_failed(acc.id, _NO_SCOPE_ERROR, needs_reauth=True)
-        return None
-    except Exception as e:
-        log.error("Fetch failed for account %s: %s", acc.id, e)
-        await mark_account_failed(acc.id, str(e)[:500], needs_reauth=False)
-        return None
-    return messages, truncated
+async def _access_token(acc: GmailAccountRow, box: Mailbox) -> str:
+    if box.access and monotonic() < box.expires:
+        return box.access
+    token = await refresh_access(decrypt(acc.refresh_token_enc))
+    box.access = token["access_token"]
+    box.expires = monotonic() + max(0, int(token.get("expires_in", 0)) - 60)
+    return box.access
 
 
-async def poll_account(acc: GmailAccountRow) -> int:
-    """Poll one account. Returns count of inserted events."""
-    access_token = await _access_token(acc)
-    if access_token is None:
+@dataclass
+class Sync:
+    account: GmailAccountRow
+    token: str = field(repr=False)
+    inserted: int = 0
+    processed: int = 0
+    next_full: float = 0
+
+    async def save_page(self, ids: list[str]) -> bool:
+        """Commit each arrival promptly and pace full reads across page boundaries."""
+        acc = self.account
+        new, _ = await filter_new_ids(ids, MAX_PER_RUN - self.processed, acc.email)
+        for mid in new:
+            if self.processed >= MAX_PER_RUN:
+                return False
+            await asyncio.sleep(max(0, self.next_full - monotonic()))
+            if not await still_current(acc):
+                return False
+            self.next_full = monotonic() + gmail_api.FULL_INTERVAL
+            messages = await fetch_full_messages(self.token, [mid])
+            specs = [_format_event(acc.email, m) for m in messages
+                     if not {"SPAM", "TRASH", "DRAFT"}.intersection(m.get("labelIds", []))]
+            if specs:
+                await self.add_attachments(messages[0], specs[0])
+            del messages  # release MIME parts before fetching another message
+            if not specs:
+                continue
+            if not await still_current(acc):
+                return False
+            fresh = await insert_events(specs)
+            self.processed += len(specs)
+            self.inserted += len(fresh)
+            await sync_author_entities(fresh, source="gmail",
+                                       author_of=_correspondent_entity_of(acc.email))
+        return True
+
+    async def add_attachments(self, msg: dict, spec: dict) -> None:
+        """Текст вложений в событие; сбой чтения вложений не мешает сохранить письмо.
+        Только по явному режиму и для личных ящиков (`attachments.live_enabled`)."""
+        if not live_enabled(self.account.email):
+            return
+        try:
+            async with httpx.AsyncClient(timeout=30) as client:
+                blocks, names = await attachment_blocks(client, self.token, msg)
+        except Exception as e:  # noqa: BLE001 — письмо важнее вложения
+            log.warning("вложения письма %s пропущены: %s", msg.get("id"), e)
+            return
+        apply_blocks(spec, blocks, names)
+
+    async def run(self, box: Mailbox) -> str | None:
+        acc = self.account
+        if acc.history_id and acc.last_polled_at:
+            try:
+                async for ids, end in history_pages(self.token, acc.history_id):
+                    if not await self.save_page(ids):
+                        return None
+                    if end is not None:
+                        # Include delayed search results after bootstrap and restarts.
+                        if monotonic() >= box.reconcile_at:
+                            if not await self.reconcile():
+                                return None
+                            box.reconcile_at = monotonic() + 6 * 3600
+                        return end
+            except HistoryExpired:
+                log.info("Gmail history expired, reconciling account %s", acc.id)
+        # Snapshot BEFORE scanning. Changes during pagination will be replayed.
+        cursor = await snapshot_id(self.token)
+        if not await self.reconcile():
+            return None
+        box.reconcile_at = monotonic() + 300
+        return cursor
+
+    async def reconcile(self) -> bool:
+        async for ids in list_pages(self.token, build_query(self.account.last_polled_at)):
+            if not await self.save_page(ids):
+                return False
+        return True
+
+
+def _retry_delay(error: Exception, failures: int) -> int:
+    delay = min(900, POLL_S * 2 ** min(failures, 7))
+    if isinstance(error, httpx.HTTPStatusError):
+        retry = error.response.headers.get("Retry-After", "")
+        if retry.isdecimal():
+            delay = max(delay, int(retry))
+    return delay
+
+
+async def poll_account(acc: GmailAccountRow, box: Mailbox | None = None) -> int:
+    """One read-only mailbox sync. Advance only after the last committed page."""
+    if acc.is_active is False or acc.needs_reauth:
         return 0
-    fetched = await _fetch_new(acc, access_token)
-    if fetched is None:
+    box = box or Mailbox()
+    if box.credential != acc.refresh_token_enc:
+        box.credential = acc.refresh_token_enc
+        box.access = ""
+        box.retry_at = box.failures = box.reconcile_at = 0
+    if monotonic() < box.retry_at:
         return 0
-    messages, truncated = fetched
+    sync = Sync(acc, "")
+    started = utc_naive_now()
+    try:
+        for attempt in range(2):
+            sync.token = await _access_token(acc, box)
+            try:
+                cursor = await sync.run(box)
+                break
+            except httpx.HTTPStatusError as error:
+                if error.response.status_code != 401:
+                    raise
+                box.access = ""
+                if attempt:
+                    raise
+        await mark_account_polled(acc, started, cursor=cursor)
+        box.failures = 0
+    except (TokenRevoked, ScopeInsufficient) as error:
+        box.access = ""
+        reason = _NO_SCOPE_ERROR if isinstance(error, ScopeInsufficient) else "OAuth access revoked"
+        await mark_account_failed(acc, reason, needs_reauth=True)
+    except Exception as error:
+        # Never log request URLs, headers, provider bodies or SQL parameters.
+        reason = type(error).__name__
+        if isinstance(error, httpx.HTTPStatusError):
+            reason = f"Gmail HTTP {error.response.status_code}"
+        box.failures += 1
+        box.retry_at = monotonic() + _retry_delay(error, box.failures)
+        log.warning("Gmail account %s, retry scheduled (%s)", acc.id, reason)
+        await mark_account_failed(acc, reason, needs_reauth=False)
+    return sync.inserted
 
-    specs = [_format_event(acc.email, msg) for msg in messages]
-    # Вставка и дедуп — общим ядром (ON CONFLICT), а не местным
-    # SELECT-then-INSERT: gmail_backfill.py пишет тем же способом параллельно.
-    fresh = await insert_events(specs)
-    inserted = len(fresh)
-    # Identity graph: собеседник каждого нового письма → сущность с alias
-    # (gmail, email). Один upsert на адрес за прогон.
-    await sync_author_entities(fresh, source="gmail",
-                               author_of=_correspondent_entity_of(acc.email))
 
-    # При truncated курсор НЕ двигаем: следующий прогон снова листит от
-    # старой даты, пропускает уже забранное по БД и добирает хвост.
-    await mark_account_polled(acc.id, utc_naive_now(), advance_cursor=not truncated)
+async def schedule(boxes: dict[int, Mailbox]) -> None:
+    """One job per mailbox. A slow mailbox never delays another one."""
+    accounts = {acc.id: acc for acc in await load_pollable_accounts()}
+    for key, box in list(boxes.items()):
+        if box.task:
+            if not box.task.done():
+                continue
+            if not box.task.cancelled() and box.task.exception():
+                log.error("Cannot record Gmail status for account %s", key)
+            box.task = None
+        if key not in accounts:
+            del boxes[key]
+    for key, account in accounts.items():
+        box = boxes.setdefault(key, Mailbox())
+        if box.task is None:
+            box.task = asyncio.create_task(poll_account(account, box))
 
-    if inserted:
-        log.info("gmail/account %s: %s new events", acc.id, inserted)
-    return inserted
+
+async def start_hub_server():
+    """Internal `/hub/{op}` for the MCP hub, on :8000 inside the Docker network only."""
+    import uvicorn
+    from fastapi import FastAPI
+
+    from ingestor_gmail.hub_http import router
+    from ingestor_gmail.mark_read import router as mark_read_router
+
+    app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
+    app.include_router(router())
+    app.include_router(mark_read_router())
+    server = uvicorn.Server(uvicorn.Config(app, host="0.0.0.0", port=8000,
+                                           log_level="warning", access_log=False))
+    return asyncio.create_task(server.serve())
 
 
 async def main_loop() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     await init_engine()
-    log.info("Gmail poller starting, poll=%ss", POLL_S)
-
+    boxes: dict[int, Mailbox] = {}
+    _hub_task = await start_hub_server()
+    log.info("Gmail history polling every %ss", POLL_S)
     while True:
+        start = monotonic()
         try:
-            for acc in await load_pollable_accounts():
-                try:
-                    await poll_account(acc)
-                except Exception as e:
-                    log.exception("Account %s polling failed: %s", acc.id, e)
-                await asyncio.sleep(2)  # rate-friendly
-
-        except Exception as e:
-            log.exception("Outer loop error: %s", e)
-
-        await asyncio.sleep(POLL_S)
+            await schedule(boxes)
+        except Exception as error:
+            log.error("Gmail scheduler: %s", type(error).__name__)
+        await asyncio.sleep(max(1, POLL_S - (monotonic() - start)))
 
 
 if __name__ == "__main__":

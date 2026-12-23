@@ -1,0 +1,163 @@
+"""Department adapters use the console session, real SQLite records and a local Broker stub."""
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import UTC, datetime
+from unittest.mock import AsyncMock
+
+import pytest
+from console_kit import client, console_app, seed_tasks
+from dashboard.console import studio_broker
+from dashboard.console.department import adapters, documents, factories
+from dashboard.console.studio_team import state as st
+from fastapi import HTTPException
+from sqlalchemy import update
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_hub import HubUpstreamRow
+from vera_shared.db.models_room import RoomTaskRow
+
+pytestmark = pytest.mark.asyncio
+URL = "/console/api/department/documents"
+DOC = {"rev": 0, "title": " Шаблон ", "text": "План\n  * пункт  "}
+
+
+async def test_owner_documents(sqlite_db):
+    app = console_app()
+    path = URL + "/doc-1"
+    async with client(app, signed_in=False) as guest:
+        assert (await guest.get(URL)).status_code == 401
+        assert (await guest.post(path, json=DOC)).status_code == 401
+    async with client(app) as owner:
+        other = {"origin": "https://other.invalid"}
+        assert (await owner.post(path, json=DOC, headers=other)).status_code == 403
+        assert (await owner.get(URL)).json() == []
+        for invalid in ({"rev": False}, {"title": "  "}, {"id": "x"}, {"text": 3}):
+            assert (await owner.post(path, json={**DOC, **invalid})).status_code == 422
+        row = (await owner.post(path, json=DOC)).json()
+        assert set(row) == {"id", "rev", "title", "text", "at"}
+        assert row["id"] == "doc-1" and row["rev"] == 1 and row["title"] == "Шаблон"
+        assert row["text"] == DOC["text"]
+        assert (await st.require("document", "doc-1")) == row
+        assert (await owner.post(path, json=DOC)).status_code == 409
+        responses = await asyncio.gather(*(
+            owner.post(path, json={**DOC, "rev": 1, "text": text}) for text in ("A", "B")
+        ))
+        assert sorted(r.status_code for r in responses) == [200, 409]
+        current = (await owner.get(URL)).json()
+        assert current == [next(r.json() for r in responses if r.status_code == 200)]
+        assert current[0]["rev"] == 2
+
+
+async def test_scoped_documents(sqlite_db):
+    args = {**DOC, "id": "report", "text": "token=abcdef123456"}
+    call = factories.execute
+    created = await call("knowledge.save", args, "action-a", document_ids=[])
+    assert created == await call("knowledge.save", args, "action-a", document_ids=[])
+    assert "digest" not in created and "abcdef123456" not in created["text"]
+    assert (await documents.documents())[0]["text"] == args["text"]
+    assert (await call("knowledge.list", {}, "list", document_ids=[])) == {"items": []}
+    for tool, body in (("knowledge.read", {"id": "report"}), ("knowledge.save", {**args, "rev": 1})):
+        with pytest.raises(HTTPException) as error:
+            factories.validate(tool, body, document_ids=["other"])
+        assert error.value.status_code == 403
+    with pytest.raises(HTTPException) as conflict:
+        await call("knowledge.save", {**args, "title": "Другое"}, "action-a", document_ids=[])
+    assert conflict.value.status_code == 409
+    with pytest.raises(HTTPException) as conflict:
+        await call("knowledge.save", args, "action-b", document_ids=[])
+    assert conflict.value.status_code == 409
+    await call("knowledge.save", {**DOC, "id": "other"}, "action-c")
+    items = (await call("knowledge.list", {}, "list", document_ids=["report"]))["items"]
+    assert [i["id"] for i in items] == ["report"] and "text" not in items[0]
+    saved = await call("knowledge.save", {**args, "rev": 1}, "action-d", document_ids=["report"])
+    assert saved["rev"] == 2
+    assert await call("knowledge.read", {"id": "report"}, "get", document_ids=["report"]) == saved
+    assert [d["id"] for d in await documents.context(["other", "report"])] == ["other", "report"]
+    with pytest.raises(HTTPException) as missing:
+        await documents.context(["absent"])
+    assert missing.value.status_code == 404
+
+
+async def test_office_execution(sqlite_db):
+    await seed_tasks()
+    args = {"title": "Карточка", "goal": "Проверить", "priority": 2, "project": "Office"}
+    task = await factories.execute("office.create_task", args, "event:1")
+    assert task["created"] and task["task_id"].startswith(adapters.TASK_PREFIX)
+    replay = await factories.execute("office.create_task", args, "event:1")
+    assert not replay["created"] and replay["task_id"] == task["task_id"]
+    with pytest.raises(HTTPException) as conflict:
+        await factories.execute("office.create_task", {**args, "goal": "Другое"}, "event:1")
+    assert conflict.value.status_code == 409
+    data = await factories.execute("office.queue", {"project": "Office"}, "queue")
+    assert [t["task_id"] for t in data["items"]] == [task["task_id"]]
+    for project in ("office", "oFfIcE"):
+        matching = await factories.execute("office.queue", {"project": project}, "queue")
+        assert matching["items"] == data["items"] and matching["counts"] == data["counts"]
+    card = await factories.execute("office.task", {"task_id": "T-held"}, "card")
+    assert "abcdef123456" not in json.dumps(card) and "session" not in card["item"]["holder"]
+    assert "data" not in card["events"][0] and card["questions"]
+    assert (await factories.execute("office.sla", {"days": 1}, "sla"))["window_days"] == 1
+
+
+async def test_office_queue_uses_canonical_project_key(sqlite_db):
+    await seed_tasks()
+    async with get_session() as session:
+        for task_id, project in (("T-held", "muai"), ("T-free", "Vera")):
+            await session.execute(update(RoomTaskRow).where(RoomTaskRow.task_id == task_id)
+                                  .values(project=project))
+    for project in ("vera", "Vera", "VERA", " vera ", "muai", "MUAI", "Вера"):
+        data = await factories.execute("office.queue", {"project": project}, "queue")
+        assert sorted(t["task_id"] for t in data["items"]) == ["T-free", "T-held"], project
+    other = await factories.execute("office.queue", {"project": "office"}, "queue")
+    assert other["items"] == []
+    for bad in ("", "  ", "проект", "bad name!", "x" * 65):
+        with pytest.raises(HTTPException) as refused:
+            await factories.execute("office.queue", {"project": bad}, "queue")
+        assert refused.value.status_code == 422 and "project" in refused.value.detail
+
+
+async def test_factories_validation_and_inputs():
+    catalog = factories.catalog()
+    assert [s["id"] for s in catalog] == ["office", "vera", "broker", "knowledge"]
+    tools = {t["id"]: t for s in catalog for t in s["tools"]}
+    assert {k for k, t in tools.items() if t["write"]} == {"knowledge.save", "office.create_task"}
+    assert all(t["schema"]["additionalProperties"] is False for t in tools.values())
+    assert "client_id" not in tools["office.create_task"]["schema"]["properties"]
+    for name, args in (("unknown", {}), ("broker.models", {"key": "x"}),
+                       ("office.sla", {"days": "2"}), ("knowledge.save", {"id": "x"})):
+        with pytest.raises(HTTPException) as exc:
+            factories.validate(name, args)
+        assert exc.value.status_code == 422
+    now = datetime.now(UTC)
+    obj = factories.normalize("vera", "chat", {
+        "at": now, "metadata": {"secret": "x"}, "messages": [
+            {"text": "token=abcdef123456", "labels": {"owner": "x"},
+             "apiKey": "abcdef123456", "token": "x", "_origin": "private"}
+        ],
+    })
+    assert obj["payload"]["at"] == now.isoformat() and "metadata" not in obj["payload"]
+    assert "abcdef123456" not in json.dumps(obj) and "private" not in json.dumps(obj)
+    assert not {"labels", "token"}.intersection(obj["payload"]["messages"][0])
+
+
+async def test_broker_uses_existing_scope(monkeypatch):
+    stub = AsyncMock(return_value={"jobs": [
+        {"job_id": 7, "labels": {"source": "vera-studio", "debug": "private"}, "key": "private"},
+        {"job_id": 8, "labels": {"source": "other"}},
+    ]})
+    monkeypatch.setattr(studio_broker, "request", stub)
+    result = await factories.execute("broker.jobs", {}, "read")
+    assert [job["job_id"] for job in result["jobs"]] == [7]
+    assert "private" not in json.dumps(result)
+    stub.assert_awaited_once_with("jobs", **{"label.source": "vera-studio", "limit": "40"})
+
+
+async def test_vera_reads_local_hub_without_credentials(sqlite_db):
+    async with get_session() as session:
+        session.add(HubUpstreamRow(project="vera", slug="demo", url="https://private.invalid",
+                                   secret_enc="private", tool_count=7))
+    data = await factories.execute("vera.hub", {}, "read-hub")
+    assert data["items"][0]["tool_count"] == 7
+    assert "private" not in json.dumps(data)
+    assert "secret_enc" not in data["items"][0]

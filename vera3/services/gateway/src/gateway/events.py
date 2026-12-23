@@ -3,12 +3,15 @@ GET /api/events/{id} — событие по id. Логика в `events_service
 `events_repo`."""
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Header, HTTPException
+from pydantic import AwareDatetime, BaseModel, Field
 from vera_shared.events.schema import RawEvent
+from vera_shared.memory.remember import MEMORY_SOURCES
 
 from gateway.auth import check_internal_secret
+from gateway.events_repo import store_whatsapp_status
 from gateway.events_service import get_event_view, ingest_raw_event
 
 router = APIRouter()
@@ -26,6 +29,9 @@ async def ingest_event(
         raise HTTPException(
             400, f"Path source '{source}' != event.source '{event.source}'"
         )
+    if event.source.lower() in MEMORY_SOURCES:
+        # Факты памяти пишет только remember_fact: там дедуп, обновление похожего и скрытие недоверенного.
+        raise HTTPException(400, f"source '{event.source}' is memory: use POST /v1/memory/remember")
     return await ingest_raw_event(event)
 
 
@@ -44,3 +50,20 @@ async def get_event(
     if view is None:
         raise HTTPException(404, "Event not found")
     return view
+
+
+class WhatsappStatus(BaseModel):
+    state: Literal["connected", "connecting", "disconnected", "error", "pairing"]
+    updated_at: AwareDatetime
+    last_event_at: AwareDatetime | None = None
+    last_sync_at: AwareDatetime | None = None
+    pending: int = Field(default=0, ge=0)
+    delivered: int = Field(default=0, ge=0)
+    history_days: int = Field(default=7, ge=0)
+
+
+@router.post("/event/whatsapp/status")
+async def whatsapp_status(status: WhatsappStatus, x_internal_secret: str | None = Header(default=None)) -> dict:
+    check_internal_secret(x_internal_secret)
+    await store_whatsapp_status(status.model_dump(mode="json"))
+    return {"ok": True}

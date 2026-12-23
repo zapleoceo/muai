@@ -14,7 +14,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomCursorRow, RoomMessageRow, RoomTaskRow
+from vera_shared.room import block_review_reply
+from vera_shared.room.lease_instances import resolve_instance
+from vera_shared.room.privacy import visible
 from vera_shared.room.session_labels import _exclusive_labels
+from vera_shared.room.work_request import directed_work
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
@@ -31,7 +35,7 @@ class RequestTaskRequired(ValueError):
     """A request cannot be published without a task card in the same room."""
 
     def __init__(self) -> None:
-        super().__init__("task_required: create an Office card and pass its task_id in this room")
+        super().__init__("task_required: заведи карточку через room_task_open или room_task_intake и передай task_id этой комнаты")
 
 
 def message_dict(r: RoomMessageRow) -> dict[str, Any]:
@@ -88,19 +92,23 @@ def _same_payload(r: RoomMessageRow, payload: dict[str, Any]) -> bool:
 async def post_message(*, room: str, message_id: str, from_agent: str, body: str,
                        to_agent: str | None = None, task_id: str | None = None,
                        in_reply_to: str | None = None, status: str = "info",
-                       from_session: str | None = None,
+                       from_session: str | None = None, instance: str | None = None,
                        validate_row: Callable[[RoomMessageRow], None] | None = None,
                        ) -> tuple[dict[str, Any], bool]:
     """(сообщение, deduped). Повтор того же message_id с тем же содержимым — дубль, не ошибка."""
     if status not in MESSAGE_STATUSES:
         raise ValueError(f"status must be one of {', '.join(MESSAGE_STATUSES)}")
-    requires_task = status == "request"
-    if requires_task and not task_id:
+    requires_task = status == "request" or directed_work(body, to_agent)
+    if requires_task and not (task_id or "").strip():
         raise RequestTaskRequired
     payload = {"from_agent": from_agent, "body": body, "to_agent": to_agent,
                "task_id": task_id, "in_reply_to": in_reply_to, "status": status}
     try:
         async with get_session() as s:
+            review_reply = (status == "blocked" and task_id and instance and in_reply_to
+                            and in_reply_to.startswith(block_review_reply.REQUEST_PREFIX))
+            identity = await resolve_instance(s, from_agent, instance) if review_reply else None
+            task = None
             if task_id is not None:
                 task = await s.get(RoomTaskRow, (room, task_id), with_for_update=True)
                 if requires_task and task is None:
@@ -115,6 +123,8 @@ async def post_message(*, room: str, message_id: str, from_agent: str, body: str
             await s.refresh(row)
             if validate_row is not None:
                 validate_row(row)
+            if identity and task:
+                await block_review_reply.record_reply(s, task, row, identity)
             await _notify(s, room)
             return message_dict(row), False
     except IntegrityError:
@@ -173,7 +183,7 @@ async def inbox(*, agent: str, room: str, consumer: str, limit: int,
                 RoomMessageRow.from_agent != agent,
                 and_(RoomMessageRow.from_session.is_not(None),
                      RoomMessageRow.from_session != session)),
-            or_(*recipients),
+            or_(*recipients), visible(RoomMessageRow.room, RoomMessageRow.task_id),
         )
         if to is not None:
             q = q.where(RoomMessageRow.to_agent == to)
@@ -193,7 +203,8 @@ async def history(*, room: str, limit: int, before_id: int | None = None,
                   to: str | None = None, kind: str | None = None,
                   exclude_system: bool = False,
                   ) -> list[dict[str, Any]]:
-    q = select(RoomMessageRow).where(RoomMessageRow.room == room)
+    q = select(RoomMessageRow).where(
+        RoomMessageRow.room == room, visible(RoomMessageRow.room, RoomMessageRow.task_id))
     if before_id is not None:
         q = q.where(RoomMessageRow.id < before_id)
     if after_id is not None:
@@ -217,8 +228,10 @@ async def get_message(*, room: str, id: int, task_id: str | None = None,
                       ) -> dict[str, Any] | None:
     """Read one full message, optionally bound to a task, without moving a cursor."""
     async with get_session() as s:
-        row = await s.get(RoomMessageRow, id)
-        if row is None or row.room != room or (task_id is not None and row.task_id != task_id):
+        row = await s.scalar(select(RoomMessageRow).where(
+            RoomMessageRow.id == id, RoomMessageRow.room == room,
+            visible(RoomMessageRow.room, RoomMessageRow.task_id)))
+        if row is None or (task_id is not None and row.task_id != task_id):
             return None
         return message_dict(row)
 

@@ -79,3 +79,24 @@ async def test_room_questions_masked(sqlite_db, _rooms):
     await rq.room_task_ask("t1", task["fencing_token"], CLAUDE, f"ключ token {GH}?")
     out = (await rq.room_task_questions("t1"))["questions"][0]
     assert "CANARY" not in out["question"] and out["task_id"] == "t1"
+
+
+@pytest.mark.asyncio
+async def test_release_policy_keeps_task_active_without_inventing_owner_reply(sqlite_db, _rooms):
+    card = (await r.room_task_claim("release", CLAUDE))["task"]
+    token = card["fencing_token"]
+    for text in (
+        "Дмитрий, разрешаете опубликовать ветку codex/changes с коммитом a1c74d79 в example/repo "
+        "и открыть PR для проверки CI без слияния и выкладки или оставить её локально?",
+        "Можно ли выкатить в прод?",
+        "Подтверждаете merge PR #42 и deploy to production?",
+        "Can I open a PR?",
+    ):
+        result = await rq.room_task_ask("release", token, CLAUDE, text)
+        assert result["standing_release_policy"] and result["question"] is None
+    assert (await rq.room_task_questions("release"))["questions"] == []
+    events = (await r.room_task_history("release"))["events"]
+    assert all(e["kind"] not in ("question", "answered", "blocked") for e in events)
+    assert not (await r.room_history())["messages"]
+    result = await rq.room_task_ask("release", token, CLAUDE, "Можно выкатить в прод и удалить архив?")
+    assert result["question"]["status"] == "open"

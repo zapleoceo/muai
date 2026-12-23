@@ -12,7 +12,10 @@ import logging
 import os
 
 import httpx
+from vera_shared.llm.agent_registry import get_agent
 from vera_shared.llm.client import LLMCallFailed, LLMJobPending, chat_async
+from vera_shared.llm.queue_route import MEDIA_VISION_QUEUE
+from vera_shared.llm.templates_core import TEMPLATES
 
 log = logging.getLogger("media-worker")
 
@@ -66,12 +69,12 @@ async def warm_entity_cache(attempts: int = 30, delay_s: float = 10.0) -> bool:
     return False
 
 
-async def _download(chat_id: int, msg_id: int) -> tuple[bytes | None, str | None, str | None]:
+async def _download(chat_id: int, msg_id: int, slot: str = "primary") -> tuple[bytes | None, str | None, str | None]:
     """Returns (bytes, mime, error)."""
     async with httpx.AsyncClient(timeout=60) as c:
         r = await c.post(
             f"{TELEGRAM_TOOLS_URL}/media/download",
-            json={"chat_id": chat_id, "msg_id": msg_id},
+            json={"chat_id": chat_id, "msg_id": msg_id, **({"telegram_slot": slot} if slot != "primary" else {})},
             headers={"X-Internal-Secret": INTERNAL_SECRET},
         )
     if r.status_code >= 400:
@@ -82,12 +85,7 @@ async def _download(chat_id: int, msg_id: int) -> tuple[bytes | None, str | None
     return base64.b64decode(data["b64"]), data.get("mime"), None
 
 
-_VISION_PROMPT = (
-    "Опиши изображение по-русски в 1-3 коротких предложениях. "
-    "Если на нём есть читаемый текст — приведи его дословно после метки `Текст:`. "
-    "Если это скриншот UI/таблицы/чата — назови ключевые элементы (имена, числа, дата). "
-    "Не выдумывай детали, которых не видно."
-)
+_VISION_PROMPT = TEMPLATES["media-vision"]
 
 
 def _broker_headers() -> dict[str, str]:
@@ -114,8 +112,8 @@ async def _recognize_photo(image_b64: str, mime: str, event_id: int | None = Non
     }]
     try:
         txt, _meta = await chat_async(
-            messages=messages, capability="vision", max_tokens=400,
-            temperature=0.1, workflow="media_vision", event_id=event_id,
+            messages=messages, capability="vision", queue=MEDIA_VISION_QUEUE, max_tokens=400,
+            temperature=0.1, workflow="media_vision", agent="media-vision", event_id=event_id,
             poll_deadline_s=VISION_DEADLINE_S, resume_job_id=resume_job_id,
         )
     except LLMJobPending:
@@ -134,10 +132,14 @@ async def _recognize_audio(audio_bytes: bytes, mime: str) -> str:
         raise RuntimeError(f"http 413: audio > {_MAX_AUDIO_BYTES // (1024 * 1024)}MB")
     suffix = ".ogg" if "ogg" in (mime or "") else ".mp3"
     files = {"file": (f"audio{suffix}", audio_bytes, mime or "audio/ogg")}
+    entry = await get_agent("media_transcribe", runtime=True)
+    headers = {**_broker_headers(), "X-Agent-Id": entry["id"], "X-Prompt-Version": str(entry["version"])}
+    fields = {"context": "Голосовое вложение Веры, один аудиофайл.",
+              "task": "Распознай речь в приложенном аудио.", "prompt": entry["prompt"]}
     async with httpx.AsyncClient(timeout=120) as c:
         r = await c.post(
             f"{BROKER_URL}/v1/transcribe", params={"workflow": "media_voice"},
-            files=files, headers=_broker_headers(),
+            files=files, data=fields, headers=headers,
         )
     if r.status_code >= 400:
         raise RuntimeError(f"broker whisper HTTP {r.status_code}: {r.text[:200]}")
@@ -153,7 +155,9 @@ async def _process_one(row: dict) -> tuple[str, dict, str | None]:
     if not chat_id or not msg_id or not kind:
         return "", {}, "missing chat_id/msg_id/media_kind in metadata"
 
-    raw, mime, err = await _download(chat_id, msg_id)
+    slot = meta.get("telegram_slot", "primary")
+    raw, mime, err = (await _download(chat_id, msg_id) if slot == "primary"
+                      else await _download(chat_id, msg_id, slot))
     if err:
         return "", {}, f"download: {err}"
 

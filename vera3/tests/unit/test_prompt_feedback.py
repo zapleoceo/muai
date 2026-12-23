@@ -1,0 +1,138 @@
+"""No private source transcripts or automatic decisions in nightly feedback."""
+import json
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from console_kit import client, console_app
+from dashboard.console import prompt_feedback as feedback
+from dashboard.console.inbox import rules_editor
+from dashboard.console.studio_team import state
+from test_console_project_filters import _task
+from test_inbox_dispatch import add, event
+from vera_shared.db.models_console import ConsoleStudioItemRow as Doc
+from vera_shared.db.models_inbox import InboxItemRow, OwnerActionRow
+from vera_shared.db.models_room import RoomTaskAnswerRow as Answer
+from vera_shared.db.models_room import RoomTaskEventRow as Change
+from vera_shared.db.models_room import RoomTaskQuestionRow as Question
+from vera_shared.llm import agent_registry
+from vera_shared.pult_bridge import VIA_MCP
+from vera_shared.room import questions
+from vera_shared.timeutil import utc_naive_now
+
+pytestmark = pytest.mark.asyncio
+START = datetime(2026, 1, 1)
+END = START + timedelta(days=1)
+
+
+def _clarification(n, **flags):
+    body = {"room": "main", "event_id": n, "status": "answered", "answered_at": START.isoformat(),
+            "question": "Реквизиты третьего лица и оплата?", "answer": "Не дублировать", "project": "personal"}
+    return Doc(kind="inbox_clarification", id=str(n), body={**body, **flags})
+
+
+async def test_inbox_scope_privacy_and_boundaries(sqlite_db):
+    await add(sqlite_db, event(1), event(2, project="sim"), event(3, status="hidden"),
+              event(4), event(5), event(6), event(7), event(8), event(9),
+              _clarification(1, answer="Не дублировать! user@example.invalid 9999999 https://private.invalid\n> Цитата"),
+              _clarification(2), _clarification(3), _clarification(4, room="another"),
+              _clarification(5, via_mcp=True), _clarification(6, status="open"),
+              _clarification(7, answered_at=END.isoformat()), _clarification(8, project="veranda"),
+              _clarification(9), Doc(kind="finance_event_result", id="9", body={"decision": "clarify"}))
+    seen = await feedback.collect_feedback(START, END)
+    assert [r["id"] for r in seen] == ["inbox-1", "inbox-9"]
+    assert seen == await feedback.collect_feedback(START.replace(tzinfo=UTC), END.replace(tzinfo=UTC))
+    assert seen[0]["evidence"] == "#event:1" and "dispatcher" in seen[0]["agents"]
+    assert seen[1]["agents"] == ["finance"]
+    assert "Не дублировать" in seen[0]["feedback"]
+    for marker in ("private", "example.invalid", "9999999", "Цитата", "третьего лица"):
+        assert marker not in json.dumps(seen, ensure_ascii=False)
+
+
+async def test_card_answers_and_human_decisions_only(sqlite_db):
+    tid = "office-item-20261221"
+
+    def change(kind, source="human", **kwargs):
+        return Change(room="main", task_id=tid, agent="owner", at=START, text="Продолжить",
+                      kind=kind, source_kind=source, data=kwargs)
+
+    await add(sqlite_db, _task(tid, "Vera", "open"),
+              Question(qid=1, room="main", task_id=tid, asked_by="pm", question="private Тест?", status="open"),
+              change("resumed"), change("unblocked"), change("question_closed", "service"),
+              change("paused", via_mcp=True), change("answered"))
+    await add(sqlite_db, Answer(qid=1, id=1, answered_by="owner", text="Сначала проверить", answered_at=START),
+              Answer(qid=1, id=2, answered_by="bot", text="private", answered_at=START),
+              Answer(qid=1, id=3, answered_by="owner", text="позже", answered_at=END))
+    rows = await feedback.collect_feedback(START, END)
+    assert len(rows) == 2 and {item["kind"] for item in rows} == {"answer", "resumed"}
+    assert all(r["evidence"] == "#task:main:" + tid and r["agents"] == ["pm"] for r in rows)
+    assert "private" not in json.dumps(rows)
+    marker = VIA_MCP.set(True)
+    try:
+        await questions.answer(room="main", task_id=tid, qid=1, text="automatic")
+    finally:
+        VIA_MCP.reset(marker)
+    now = utc_naive_now()
+    recent = await feedback.collect_feedback(now - timedelta(minutes=2), now + timedelta(minutes=2))
+    assert "automatic" not in json.dumps(recent)
+
+
+async def test_editor_only_saves_topics_and_ignores_runtime_and_mcp(sqlite_db):
+    start = utc_naive_now() - timedelta(seconds=2)
+    project = rules_editor.rules_document("office")
+    text = "Проверять сроки для sample@example.invalid"
+    await rules_editor.save_rules(project, text)
+    await rules_editor.save_rules(project, text)
+    await rules_editor.revert_rules_document(project)
+    await agent_registry.save_prompt("pm", "Автоматический промпт", 0)
+    marker = VIA_MCP.set(True)
+    try:
+        await rules_editor.save_rules(project, "Автоматическая замена")
+    finally:
+        VIA_MCP.reset(marker)
+    automatic = feedback.AUTOMATIC.set(True)
+    try:
+        await rules_editor.save_rules(project, "Подтверждение обзора")
+    finally:
+        feedback.AUTOMATIC.reset(automatic)
+    async with client(console_app()) as owner:
+        update = {"project": "vera", "id": "pm", "prompt": text, "expected_version": 1}
+        assert (await owner.post("/console/api/agents/prompts", json=update)).status_code == 200
+        assert (await owner.post("/console/api/agents/prompts", json=update)).status_code == 409
+        assert (await owner.put("/console/api/inbox/rules", json={"text": text})).status_code == 200
+    rows = await feedback.collect_feedback(start, utc_naive_now() + timedelta(seconds=1))
+    assert sorted(item["kind"] for item in rows) == ["common_rule", "project_rule", "project_rule", "prompt"]
+    journal = json.dumps(await state.rows(feedback.JOURNAL), ensure_ascii=False)
+    assert "example.invalid" not in journal and "Проверять" not in journal and "сроки" in journal
+    assert "Автоматическ" not in journal and len({r["id"] for r in rows}) == 4
+
+
+async def test_security_reaction_uses_decision_time_without_parameters(sqlite_db):
+    await add(sqlite_db, event(41),
+              OwnerActionRow(id=1, at=START - timedelta(days=1), source="owner_retro", recorded_by="owner",
+                             used_event_id=41, system="sample", account="sample@example.invalid",
+                             action="private-action", params={"extra": "private-parameter"}),
+              InboxItemRow(source_kind="event", source_ref="41", owner_action_id=1, decided_at=START))
+    rows = await feedback.collect_feedback(START, END)
+    assert [item["kind"] for item in rows] == ["expected"]
+    assert "private" not in json.dumps(rows)
+
+
+async def test_card_with_hidden_event_and_owner_text_is_excluded(sqlite_db):
+    task = _task("linked", "office", "open")
+    task.refs = [{"kind": "event", "ref": "19"}]
+    await add(sqlite_db, task, event(19, status="hidden"),
+              Change(room="main", task_id="linked", agent="owner", at=START, text="private",
+                     kind="paused", source_kind="human"))
+    assert not await feedback.collect_feedback(START, END)
+
+
+async def test_answers_of_pm_and_agents_are_not_feedback_of_the_owner(sqlite_db):
+    await add(sqlite_db, _task("t", "Vera", "open"),
+              *[Question(qid=n, room="main", task_id="t", asked_by="codex", question="Какой формат?", status="open")
+                for n in (1, 2, 3)])
+    for qid, by in enumerate(("pm", "claude-duet", "owner"), 1):
+        await questions.answer(room="main", task_id="t", qid=qid, text=f"Ответ {by}", by=by)
+    now = utc_naive_now()
+    found = json.dumps(await feedback.collect_feedback(now - timedelta(minutes=2), now + timedelta(minutes=2)),
+                       ensure_ascii=False)
+    assert "Ответ owner" in found and "Ответ pm" not in found and "claude-duet" not in found

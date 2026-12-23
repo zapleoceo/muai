@@ -11,11 +11,13 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
-from typing import Literal
+from datetime import UTC, datetime
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Header
+from fastapi import APIRouter, Header, Request
 from pydantic import BaseModel, Field, field_validator, model_validator
+from vera_shared.listener_device import command_device
+from vera_shared.voice_command_audio import AUDIO_MAX_BYTES
 from vera_shared.voice_commands import create_command
 
 from gateway.auth import check_internal_secret
@@ -28,6 +30,17 @@ class FragmentLine(BaseModel):
     start: float
     end: float
     text: str = Field(max_length=2000)
+
+
+class AudioDeclaration(BaseModel):
+    """Клип просьбы, который слушатель дошлёт PUT-ом (`gateway.voice_command_audio`)."""
+
+    format: Literal["wav"]
+    bytes: int = Field(ge=1, le=AUDIO_MAX_BYTES)
+    duration_ms: int = Field(gt=0)
+    sha256: str = Field(pattern=r"^[0-9a-fA-F]{64}$")
+    lead_ms: int = Field(default=0, ge=0)
+    tail_ms: int = Field(default=0, ge=0)
 
 
 class VoiceCommand(BaseModel):
@@ -57,6 +70,8 @@ class VoiceCommand(BaseModel):
     #: Версия протокола guard; 2 — guard настоящий вердикт. Нечисло — None.
     guard_version: int | None = None
     doubts: list[str] = Field(default_factory=list, max_length=5)
+    #: Без него — старый слушатель или клип не нарезался: поручение то же.
+    audio: AudioDeclaration | None = None
 
     @field_validator("guard_version", mode="before")
     @classmethod
@@ -80,19 +95,26 @@ class VoiceCommandResult(BaseModel):
 async def accept_voice_command(
     body: VoiceCommand,
     x_internal_secret: str | None = Header(default=None),
+    x_listener_device: Annotated[str | None, Header()] = None,
+    request: Request = None,  # type: ignore[assignment]  # FastAPI подставляет всегда
 ) -> VoiceCommandResult:
     check_internal_secret(x_internal_secret)
-    spoken = body.spoken_at.astimezone(timezone.utc).replace(tzinfo=None)
+    device = await command_device(
+        x_listener_device, await request.body() if request is not None else b"")
+    spoken = body.spoken_at.astimezone(UTC).replace(tzinfo=None)
     event_id, deduped = await create_command(
         body.command_id, body.instruction.strip(), spoken,
         app=body.app, window_title=body.window_title, kind=body.kind,
         confidence=body.confidence, doubts=body.doubts, guard=body.guard,
         guard_version=body.guard_version,
         source={"session_id": body.session_id, "start": body.start, "end": body.end},
-        fragment=[line.model_dump() for line in body.fragment])
+        device=device,
+        fragment=[line.model_dump() for line in body.fragment],
+        audio=None if body.audio is None else {
+            **body.audio.model_dump(), "sha256": body.audio.sha256.lower()})
     # Текст поручения — только DEBUG: это содержимое сообщения владельца.
-    log.info("voice-command: %s (%s, уверенность %s) -> event=%s%s (%d симв.)",
-             body.command_id, body.kind, body.confidence, event_id,
+    log.info("voice-command: %s (%s, уверенность %s, устройство %s) -> event=%s%s (%d симв.)",
+             body.command_id, body.kind, body.confidence, device["state"], event_id,
              ", повтор" if deduped else "", len(body.instruction))
     log.debug("voice-command %s: %s", body.command_id, body.instruction)
     return VoiceCommandResult(ok=True, event_id=event_id, deduped=deduped)

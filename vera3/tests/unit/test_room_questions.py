@@ -11,6 +11,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.room import messages, questions, task_attention
 from vera_shared.room.attention import ANSWERED, NEEDS_OWNER, attention
+from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.owner_block import OwnerBlock
 from vera_shared.room.tasks import StaleLease
 from vera_shared.timeutil import utc_naive_now
@@ -206,3 +207,38 @@ async def test_answer_rejected_for_finished_task(sqlite_db):
         (await s.get(RoomTaskRow, ("main", "T1"))).status = "done"
     with pytest.raises(questions.QuestionState):
         await questions.answer(room="main", task_id="T1", qid=qid, text="поздно")
+
+@pytest.mark.parametrize("expired", [True, False])
+async def test_retract_after_lease_only_by_original_instance(sqlite_db, expired):
+    handle = (await register_instance(principal="claude"))["instance"]
+    other = (await register_instance(principal="claude"))["instance"]
+    token = (await r.room_task_claim("T1", CLAUDE, instance=handle))["task"]["fencing_token"]
+    qid = (await qt.room_task_ask("T1", token, CLAUDE, "?", instance=handle))["question"]["qid"]
+    if expired:
+        async with get_session() as db:
+            task = await db.get(RoomTaskRow, ("main", "T1"))
+            task.lease_until = utc_naive_now() - timedelta(seconds=1)
+    else:
+        await r.room_task_release("T1", token, CLAUDE, status="blocked", instance=handle)
+    for bad, version in [(None, token), (other, token), (handle, token + 1)]:
+        with pytest.raises(StaleLease):
+            await qt.room_task_answer_ack("T1", version, qid, CLAUDE, withdraw=True, instance=bad)
+    result = await qt.room_task_answer_ack("T1", token, qid, CLAUDE, withdraw=True, instance=handle)
+    assert result["question"]["status"] == "withdrawn"
+    assert (await task_row()).status == "blocked"
+    assert (await kinds())[-1] == "ack_answer"
+    assert (await r.room_task_claim("T1", CODEX))["task"]["fencing_token"] > token
+
+
+async def test_released_question_cannot_discard_answer_or_use_resumed_handle(sqlite_db):
+    handle = (await register_instance(principal="claude"))["instance"]
+    token = (await r.room_task_claim("T1", CLAUDE, instance=handle))["task"]["fencing_token"]
+    qid = (await qt.room_task_ask("T1", token, CLAUDE, "?", instance=handle))["question"]["qid"]
+    await r.room_task_release("T1", token, CLAUDE, status="blocked", instance=handle)
+    await questions.answer(room="main", task_id="T1", qid=qid, text="ok")
+    with pytest.raises(questions.QuestionState):
+        await qt.room_task_answer_ack("T1", token, qid, CLAUDE, withdraw=True, instance=handle)
+    new = (await register_instance(principal="claude", resume=handle))["instance"]
+    with pytest.raises(StaleLease):
+        await qt.room_task_answer_ack("T1", token, qid, CLAUDE, withdraw=True, instance=new)
+    assert (await questions.questions_of("main", "T1"))[0]["status"] == "answered"

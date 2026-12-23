@@ -23,15 +23,19 @@ async def test_explicit_id_survives_proxy_to_base_event(sqlite_db, monkeypatch, 
         session.add(EventRow(id=900101, source="gmail", source_event_id="synthetic",
                              occurred_at=datetime(2026, 10, 4, 12), content_text="Notice"))
 
+    def cards(rows, *_args, **_kwargs):
+        return [{"event_id": row.id, "source": row.source,
+                 "occurred_at": str(row.occurred_at), "content_preview": row.content_text,
+                 "importance": row.importance, "score": 1.0} for row in rows]
+
     async def synthesize(query, rows, *_args, **_kwargs):
         return AnswerResponse(answer="Synthetic evidence", provider="test", cost_usd=0,
-                              results=[{"event_id": row.id, "source": row.source,
-                                        "occurred_at": str(row.occurred_at),
-                                        "content_preview": row.content_text,
-                                        "importance": row.importance, "score": 1.0}
-                                       for row in rows])
+                              results=cards(rows))
 
-    monkeypatch.setattr(search_service, "synthesize", synthesize)
+    synthesis = AsyncMock(side_effect=synthesize)
+    monkeypatch.setattr(search_service, "synthesize", synthesis)
+    # MCP идёт путём retrieve_only; SQLite отдаёт occurred_at строкой, а не датой
+    monkeypatch.setattr(search_service, "ranked_results", cards)
     embed = AsyncMock(side_effect=AssertionError("exact lookup must skip embedding"))
     report = AsyncMock(side_effect=AssertionError("exact lookup must skip reports"))
     monkeypatch.setattr(search_service, "embed_query", embed)
@@ -56,3 +60,4 @@ async def test_explicit_id_survives_proxy_to_base_event(sqlite_db, monkeypatch, 
     assert [row["event_id"] for row in result["results"]] == [900101]
     embed.assert_not_awaited()
     report.assert_not_awaited()
+    assert synthesis.await_count == (0 if wrapper == "mcp" else 1)

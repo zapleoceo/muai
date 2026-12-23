@@ -1,0 +1,154 @@
+/** Доска без переключателей и без перерисовки: старая задача сверху, новая — внизу колонки.
+ * Данные — ресурс `tasks` хранилища; сигнал меняет только карточки с другой подписью
+ * (docs/console-live-store.md). */
+import { h } from "../dom.js";
+import { duration, hoursLabel, parseUtc, when } from "../format.js";
+import { reconcile } from "../keyed.js";
+import { taskKey } from "../store.js";
+import { actorName, checkpointText, firstSentence, GROUPS, statusPill, statusText, statusTitle } from "../ui.js";
+
+const TITLES = { me:"Ждут ответа", new:"Новые", work:"В работе", waiting:"Ждут срока", stuck:"Проблемы", done:"Готово" };
+const COLUMNS = GROUPS.map(([id]) => [id, TITLES[id]]);
+const created = item => item.created_at ? parseUtc(item.created_at).getTime() : NaN;
+function oldestFirst(a, b) {
+  const x = created(a), y = created(b);
+  // Старый ответ API содержит возраст, но не точную отметку создания.
+  if (Number.isFinite(x) && Number.isFinite(y) && x !== y) return x - y;
+  return (b.age_s ?? -1) - (a.age_s ?? -1)
+    || (a.room + ":" + a.task_id).localeCompare(b.room + ":" + b.task_id);
+}
+
+/** Пробные решения остаются в журнале. На доске важнее текущая причина ожидания. */
+function janitorLine(item) {
+  const j = item.janitor;
+  if (!j?.applied || item.waiting_until || item.owner_signal || item.attention_reason) return null;
+  return h("p", { class: "kmeta janitor" }, `${when(j.at)} · Сторож выполнил действие «${j.verdict_label}»`);
+}
+
+// Возраст в подписи — уже округлённым текстом: секунды не должны трогать карточку.
+const cardSig = item => JSON.stringify([item.title, statusText(item), item.state_label, item.project, item.area,
+  item.holder, item.responsible, item.attention_reason, checkpointText(item), item.age_s == null ? null : duration(item.age_s), item.janitor,
+  item.remaining_hours]);
+
+const remainingText = item => item.remaining_hours != null ? `Осталось ≈ ${hoursLabel(item.remaining_hours)}`
+  : item.holder ? "без оценки" : null;
+
+function card(item, open) {
+  const go = () => open("task", { room: item.room, taskId: item.task_id });
+  const facts = [
+    h("span", { class: "badge" }, item.project || "без проекта"),
+    statusPill(item),
+    item.holder ? h("span", {}, `Держит ${actorName(item.holder)}`) : null,
+    item.responsible === "Server_Dispatcher" && !item.holder
+      ? h("span", {}, item.waiting_until && !item.wait_elapsed ? "Отвечает диспетчер" : "Подбирает диспетчер")
+      : item.responsible ? h("span", {}, `Отвечает ${item.responsible}`) : null,
+    checkpointText(item) && !item.holder && !item.responsible ? h("span", {}, "Ответственный не назначен") : null,
+    checkpointText(item) ? h("span", {}, checkpointText(item)) : null,
+    remainingText(item) && h("span", {}, remainingText(item)),
+    item.age_s != null ? h("span", { class: "age" }, duration(item.age_s)) : null,
+  ];
+  return h("li", {}, h("div", {
+    class: "kcard", role: "button", tabIndex: 0, title: statusTitle(item),
+    "data-task": item.task_id, "data-area": item.area, onclick: go,
+    onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } },
+  }, h("p", { class: "title" }, item.title), h("p", { class: "kmeta" }, ...facts),
+    item.attention_reason ? h("p", { class: "kmeta", title: item.attention_reason },
+      firstSentence(item.attention_reason, 160)) : null, janitorLine(item)));
+}
+
+function column([id, title]) {
+  return h("section", { class: "kcol", "data-column": id, "aria-label": title },
+    h("h2", { class: "kcol-head" }, title, h("span", { class: "count" }, "0")),
+    h("ul", { class: "kcards" }));
+}
+
+function slaChip(sla, open) {
+  const value = sla?.share_pct;
+  const tooltip = value == null ? "Нет измерения SLA разработки за последние сутки"
+    : `${value}% задач приняты разработчиком за ${sla.target_s} с от готовности или быстрее. Цель — ${sla.target_pct}%.`;
+  return h("button", {type:"button", class:"plain ksla", title:tooltip, "aria-label":`SLA. ${tooltip}`,
+    "data-tone":value == null ? "neutral" : value >= sla.target_pct ? "good" : "warning",
+    onclick:() => open("sla")},
+    h("span", {}, "SLA"), h("strong", {}, value == null ? "—" : `${value}%`));
+}
+
+const setText = (node, value) => { if (node.textContent !== value) node.textContent = value; };
+
+/** Доска: каркас строится один раз, `update` правит только изменившиеся карточки. */
+export function kanbanBoard({ firstColumn = null, open, loadCompleted }) {
+  const columns = COLUMNS.map(column);
+  const board = h("div", { class: "board" }, ...columns);
+  const load = h("button", { type: "button", class: "ghost", onclick: loadCompleted }, "Загрузить");
+  const archiveError = h("p", { class: "error", role: "alert", hidden: true });
+  const archive = h("div", { class: "karchive", hidden: true }, load, archiveError);
+  if (loadCompleted) board.querySelector("[data-column='done']").append(archive);
+  const sla = h("span", { class: "ksla-slot" });
+  const root = h("div", { class: "kanban" },
+    h("div", { class: "toolbar kbar" }, sla,
+      h("button", { type: "button", class: "primary", "data-new-task": "", onclick: () => open("new-task") }, "Новая задача")),
+    board);
+
+  function reveal() {
+    if (!firstColumn || !COLUMNS.some(([id]) => id === firstColumn)) return;
+    const target = board.querySelector(`[data-column="${firstColumn}"]`);
+    firstColumn = null;
+    if (target) queueMicrotask(() => target.scrollIntoView({ block: "nearest", inline: "nearest" }));
+  }
+
+  function counts(completed) {
+    for (const col of columns) {
+      const shown = col.querySelector(".kcards").children.length;
+      const history = col.dataset.column === "done" ? completed : null;
+      const total = history?.count ?? shown;
+      setText(col.querySelector(".count"), String(total));
+      const empty = col.querySelector(".kempty");
+      if (!history && !total && !empty) col.append(h("p", { class: "kempty", "aria-label": "пусто" }, "—"));
+      if ((history || total) && empty) empty.remove();
+    }
+  }
+
+  function archiveControls(completed) {
+    if (!completed) return;
+    const hidden = !(completed.canLoad || completed.loading || completed.error);
+    if (archive.hidden !== hidden) archive.hidden = hidden;
+    if (load.disabled !== completed.loading) load.disabled = completed.loading;
+    const label = completed.loading ? "Загрузка…" : completed.error ? "Повторить" :
+      completed.loaded ? "Загрузить ещё" : "Загрузить";
+    setText(load, label);
+    const errorHidden = !completed.error;
+    if (archiveError.hidden !== errorHidden) archiveError.hidden = errorHidden;
+    setText(archiveError, completed.error ?? "");
+  }
+
+  /** @returns {boolean} held — часть правки ждёт, пока пользователь закончит с карточкой. */
+  function update(groups, completed = null) {
+    let held = false;
+    COLUMNS.forEach(([id], i) => {
+      const items = [...(groups[id] || [])].sort(oldestFirst);
+      const stats = reconcile(columns[i].querySelector(".kcards"), items,
+        { key: taskKey, sig: cardSig, create: (item) => card(item, open) });
+      held ||= stats.held;
+    });
+    counts(completed);
+    archiveControls(completed);
+    reveal();
+    return held;
+  }
+
+  function clearScopeRows() {
+    for (const col of columns) col.querySelector(".kcards").replaceChildren();
+    counts(null);
+  }
+
+  function setSla(data, shown = true) {
+    if (!shown) {
+      sla.replaceChildren();
+      return;
+    }
+    const next = slaChip(data, open);
+    const current = sla.firstElementChild;
+    if (!current || !current.isEqualNode(next)) sla.replaceChildren(next);
+  }
+
+  return { root, update, clearScopeRows, setSla, aim: (col) => { firstColumn = col; reveal(); } };
+}

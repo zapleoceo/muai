@@ -21,6 +21,7 @@ from vera_shared.llm.broker_client import (
     chat_via_broker,
     embed_via_broker,
 )
+from vera_shared.llm.queue_route import is_queue_absent, mark_absent
 from vera_shared.llm.redact_boundary import redact_embed_input, redact_messages
 from vera_shared.llm.routing import Capability
 
@@ -98,6 +99,8 @@ async def chat(
     max_tokens: int = 2000,
     temperature: float = 0.7,
     workflow: str | None = None,
+    agent: str | None = None,
+    template_vars: dict[str, Any] | None = None,
     event_id: int | None = None,
     redact_input: bool = True,
 ) -> tuple[str, dict[str, Any]]:
@@ -113,7 +116,7 @@ async def chat(
             response_format=response_format,
             max_tokens=max_tokens,
             temperature=temperature,
-            workflow=workflow,
+            workflow=workflow, agent=agent, template_vars=template_vars, redact_input=redact_input,
             event_id=event_id,
         )
     except BrokerCallFailed as e:
@@ -131,10 +134,17 @@ async def chat_async(
     max_tokens: int = 2000,
     temperature: float = 0.7,
     workflow: str | None = None,
+    agent: str | None = None,
+    template_vars: dict[str, Any] | None = None,
     event_id: int | None = None,
     poll_deadline_s: float | None = None,
     resume_job_id: int | str | None = None,
+    free_only: bool = False,
+    interactive: bool = False,
     redact_input: bool = True,
+    queue: str | None = None,
+    require_queue: bool = False,
+    no_shell: bool = False,
 ) -> tuple[str, dict[str, Any]]:
     """Same contract as chat(), submit+poll (/v1/jobs) instead of holding a
     connection open — a slow provider delays the poll loop, not the caller.
@@ -143,9 +153,11 @@ async def chat_async(
     ярлыки кластеров, могут ждать занятый free-пул дольше дефолтных 120с).
     `resume_job_id` — вернуться за результатом джобы из прошлого
     LLMJobPending вместо повторной отправки.
+    `require_queue` — только эта очередь, без отката на capability; circuit тогда свой, у очереди.
     При открытом circuit breaker — мгновенный LLMCoolingDown."""
     _require_broker()
-    await _circuit_precheck(capability)
+    route = queue if require_queue and queue else capability
+    await _circuit_precheck(route)
     try:
         result = await chat_async_via_broker(
             messages=redact_messages(messages) if redact_input else messages,
@@ -153,19 +165,27 @@ async def chat_async(
             response_format=response_format,
             max_tokens=max_tokens,
             temperature=temperature,
-            workflow=workflow,
+            workflow=workflow, agent=agent, template_vars=template_vars, redact_input=redact_input,
             event_id=event_id,
             poll_deadline_s=poll_deadline_s,
             resume_job_id=resume_job_id,
+            free_only=free_only,
+            interactive=interactive,
+            queue=queue,
+            **({"no_shell": True} if no_shell else {}),
+            **({"require_queue": True} if require_queue else {}),
         )
     except BrokerJobPending as e:
         # Не авария пула — брокер работает, просто медленно. Circuit не
         # трогаем (иначе один долгий vision закрывал бы capability на 30 мин).
         raise LLMJobPending(e.job_id, f"broker async call failed: {e}") from e
     except BrokerCallFailed as e:
-        await _circuit_note(capability, e)
+        if require_queue and queue and is_queue_absent(e.status, str(e), e.refusal):
+            mark_absent(queue)
+        else:
+            await _circuit_note(route, e)
         raise LLMCallFailed(f"broker async call failed: {e}") from e
-    await _circuit_reset(capability)
+    await _circuit_reset(route)
     return result
 
 

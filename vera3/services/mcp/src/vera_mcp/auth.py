@@ -21,12 +21,15 @@ from typing import Any
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 from starlette.websockets import WebSocketClose
+from vera_shared import telegram_duet as duet
+from vera_shared.hub import google as google_hub
 from vera_shared.office.acl import (
     OfficePrincipal,
     check_disjoint,
     parse_registry,
     resolve,
 )
+from vera_shared.room.source_kind import AGENT, SERVICE, writing_as
 from vera_shared.token_lists import (
     MIN_TOKEN_LEN,
     is_strong_token,
@@ -34,7 +37,8 @@ from vera_shared.token_lists import (
     split_token_entries,
 )
 
-from vera_mcp.hub_delegate import delegated_client
+from vera_mcp.hub_delegate import delegated_client, hub_clients
+from vera_mcp.room_source_kind import static_source_kind
 
 log = logging.getLogger(__name__)
 
@@ -166,6 +170,9 @@ def client_of(ctx: Any) -> str:
     return ctx.request_context.request.scope.get(CLIENT_SCOPE_KEY, "unknown")
 
 
+MEMORY_PATH = "/mcp/memory"
+
+
 class BearerAuthMiddleware:
     """Чистый ASGI (не BaseHTTPMiddleware) — не буферизует стримы ответа."""
 
@@ -192,23 +199,51 @@ class BearerAuthMiddleware:
                 return
             scope[OFFICE_PRINCIPAL_KEY] = principal
             scope[CLIENT_SCOPE_KEY], scope[REALM_SCOPE_KEY] = principal.name, OFFICE_REALM
-            await self.app(scope, receive, send)
+            with writing_as(SERVICE):
+                await self.app(scope, receive, send)
             return
         if self.room_oauth is not None and (path in {
                 "/.well-known/oauth-authorization-server",
                 "/.well-known/oauth-protected-resource/mcp",
+                "/.well-known/oauth-protected-resource/mcp/memory",
+                "/.well-known/oauth-protected-resource/mcp/telegram",
+                "/.well-known/oauth-protected-resource/hub/mcp",
                 "/authorize", "/token", "/register", "/revoke",
                 "/oauth/internal/consent"}):
+            from vera_mcp.oauth_discovery import discovery_response
+
+            if (response := discovery_response(path)) is not None:
+                await response(scope, receive, send)
+                return
             scope[REALM_SCOPE_KEY] = ROOM_REALM
             await self.app(scope, receive, send)
+            return
+        if path == duet.PATH:
+            await self._telegram(scope, receive, send)
+            return
+        if path == duet.HUB_PATH:
+            await self._telegram_hub(scope, receive, send)
+            return
+        if path == google_hub.HUB_PATH:
+            await self._google_hub(scope, receive, send)
+            return
+        if path == MEMORY_PATH:
+            await self._memory(scope, receive, send)
             return
         provided = bearer_of(scope.get("headers", []))
         client = match_token(provided, load_tokens())
         room_client = match_token(provided, load_room_tokens())
+        if room_client == "office-qa":
+            # Static worker only, before OAuth lookup and delegation.
+            scope[CLIENT_SCOPE_KEY], scope[REALM_SCOPE_KEY] = room_client, "office-qa"
+            await self.app(scope, receive, send)
+            return
+        kind = static_source_kind(room_client or client or DEFAULT_CLIENT)
         if room_client is None and self.room_oauth is not None and provided:
             grant = await self.room_oauth.load_access_token(provided)
-            if grant is not None:
+            if grant is not None and grant.resource == f"{duet.OAUTH_ORIGIN}/mcp":
                 room_client = grant.subject
+                kind = getattr(grant, "source_kind", AGENT)
         if client is None and room_client is None:
             challenge = 'Bearer'
             if self.room_oauth is not None:
@@ -227,4 +262,114 @@ class BearerAuthMiddleware:
         else:
             scope[CLIENT_SCOPE_KEY] = delegated_client(client or DEFAULT_CLIENT, headers)
             scope[REALM_SCOPE_KEY] = VERA_REALM
+        # Род автора — свойство токена, не имени: его читает record_event (room/source_kind).
+        with writing_as(kind):
+            await self.app(scope, receive, send)
+
+    async def _telegram(self, scope: Scope, receive: Receive, send: Send) -> None:
+        from vera_mcp.oauth_discovery import TELEGRAM_METADATA_PATH
+        from vera_mcp.telegram_tools import DUET_SCOPES_KEY
+
+        provided = bearer_of(scope.get("headers", []))
+        grant = (await self.room_oauth.load_telegram_token(provided)
+                 if self.room_oauth and duet.pinned_client() and provided else None)
+        if grant is None:
+            challenge = f'Bearer resource_metadata="{duet.OAUTH_ORIGIN}{TELEGRAM_METADATA_PATH}"'
+            await JSONResponse({"error": "unauthorized"}, status_code=401,
+                               headers={"WWW-Authenticate": challenge})(scope, receive, send)
+            return
+        # No forwarding header can substitute the subject authenticated by the issuer.
+        await self.app({**scope, "path": "/mcp", "raw_path": b"/mcp",
+                        CLIENT_SCOPE_KEY: grant.subject, REALM_SCOPE_KEY: duet.TELEGRAM,
+                        DUET_SCOPES_KEY: frozenset(grant.scopes)}, receive, send)
+
+    async def _telegram_hub(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """`/mcp/telegram-hub`: only the hub's service token, for Duet and DOT, only while the
+        hub still lets that agent use the Telegram connector (read on every request)."""
+        from vera_shared.db.engine import get_session
+        from vera_shared.hub.telegram import hub_agent_may
+
+        headers = scope.get("headers", [])
+        provided = bearer_of(headers)
+        service = (match_token(provided, load_room_tokens())
+                   or match_token(provided, load_tokens()))
+        if service is None or service not in hub_clients():
+            await JSONResponse({"error": "unauthorized"}, status_code=401,
+                               headers={"WWW-Authenticate": "Bearer"})(scope, receive, send)
+            return
+        agent = delegated_client(service, headers).removeprefix("hub/")
+        if agent == service:
+            # The hub names an agent only on tools/call. initialize, notifications/initialized and
+            # the catalog's tools/list come without one: they only open a session and list the
+            # six tools. A call without an agent is refused in telegram_hub_tools._call.
+            scope = {**scope, CLIENT_SCOPE_KEY: service}
+        else:
+            if agent not in duet.HUB_AGENTS:
+                await JSONResponse({"error": "forbidden"}, status_code=403)(scope, receive, send)
+                return
+            async with get_session() as db:
+                allowed = await hub_agent_may(db, agent)
+            if not allowed:
+                await JSONResponse({"error": "forbidden"}, status_code=403)(scope, receive, send)
+                return
+            scope = {**scope, CLIENT_SCOPE_KEY: f"hub/{agent}"}
+        await self.app({**scope, "path": "/mcp", "raw_path": b"/mcp",
+                        REALM_SCOPE_KEY: duet.HUB_REALM}, receive, send)
+
+    async def _google_hub(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """`/mcp/google-hub`: only the hub's service token, for Duet and DOT, only while the
+        hub still lets that agent use the Google connector (read on every request)."""
+        from vera_shared.db.engine import get_session
+
+        headers = scope.get("headers", [])
+        provided = bearer_of(headers)
+        service = (match_token(provided, load_room_tokens())
+                   or match_token(provided, load_tokens()))
+        if service is None or service not in hub_clients():
+            await JSONResponse({"error": "unauthorized"}, status_code=401,
+                               headers={"WWW-Authenticate": "Bearer"})(scope, receive, send)
+            return
+        agent = delegated_client(service, headers).removeprefix("hub/")
+        if agent == service:
+            # The hub names an agent only on tools/call; initialize and tools/list come without
+            # one and only open a session and list the tools. A call without one is refused in
+            # google_hub_tools._call.
+            scope = {**scope, CLIENT_SCOPE_KEY: service}
+        else:
+            if agent not in google_hub.HUB_AGENTS:
+                await JSONResponse({"error": "forbidden"}, status_code=403)(scope, receive, send)
+                return
+            async with get_session() as db:
+                allowed = await google_hub.hub_agent_may(db, agent)
+            if not allowed:
+                await JSONResponse({"error": "forbidden"}, status_code=403)(scope, receive, send)
+                return
+            scope = {**scope, CLIENT_SCOPE_KEY: f"hub/{agent}"}
+        await self.app({**scope, "path": "/mcp", "raw_path": b"/mcp",
+                        REALM_SCOPE_KEY: google_hub.HUB_REALM}, receive, send)
+
+    async def _memory(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """`/mcp/memory`: личная память по OAuth-гранту памяти или по токену MCP.
+
+        Токен и грант комнаты сюда не пускаются: у памяти свой ресурс."""
+        provided = bearer_of(scope.get("headers", []))
+        client = match_token(provided, load_tokens())
+        if client is None and self.room_oauth is not None and provided:
+            from vera_mcp.oauth_realms import MEMORY_SCOPES
+
+            grant = await self.room_oauth.load_memory_token(provided)
+            if grant is not None and set(MEMORY_SCOPES) <= set(grant.scopes):
+                client = grant.subject
+        if client is None:
+            challenge = "Bearer"
+            if self.room_oauth is not None:
+                from vera_mcp.oauth_discovery import memory_challenge
+
+                challenge = memory_challenge()
+            await JSONResponse({"error": "unauthorized"}, status_code=401,
+                               headers={"WWW-Authenticate": challenge})(scope, receive, send)
+            return
+        scope = {**scope, "path": "/mcp", "raw_path": b"/mcp"}
+        scope[CLIENT_SCOPE_KEY] = delegated_client(client, scope.get("headers", []))
+        scope[REALM_SCOPE_KEY] = VERA_REALM
         await self.app(scope, receive, send)

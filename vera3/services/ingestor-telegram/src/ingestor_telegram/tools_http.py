@@ -30,7 +30,7 @@ from fastapi import FastAPI, Header, HTTPException
 from telethon import TelegramClient
 from vera_shared.auth import internal_secret_ok
 
-from ingestor_telegram import chat_tools
+from ingestor_telegram import chat_tools, duet_direct, duet_http, react_http
 from ingestor_telegram.media_payload import media_payload
 from ingestor_telegram.tools_specs import TOOL_SPECS
 
@@ -45,8 +45,11 @@ def _check_secret(x_internal_secret: str | None) -> None:
         raise HTTPException(status_code=401, detail="X-Internal-Secret required")
 
 
-def build_app(client: TelegramClient) -> FastAPI:
+def build_app(client: TelegramClient | None, *, media_client=None) -> FastAPI:
     app = FastAPI(title="ingestor-telegram tools")
+    app.include_router(duet_direct.router(client))
+    app.include_router(react_http.router(client))
+    app.include_router(duet_http.router(client))
 
     @app.get("/healthz")
     async def healthz() -> dict:
@@ -99,6 +102,25 @@ def build_app(client: TelegramClient) -> FastAPI:
         _check_secret(x_internal_secret)
         return await chat_tools.find_user(client, body["q"])
 
+    async def media_owner(body):
+        slot = body.get("telegram_slot", "primary")
+        if not isinstance(slot, str):
+            raise HTTPException(400, "Invalid account")
+        if media_client:
+            return await media_client(slot)
+        if slot != "primary":
+            raise HTTPException(410, "Telegram account disconnected")
+        return client
+
+    @app.post("/media/info")
+    async def media_info(
+        body: dict[str, Any],
+        x_internal_secret: str | None = Header(None, alias="X-Internal-Secret"),
+    ) -> dict[str, Any]:
+        """Read the original filename for the owner without downloading media."""
+        _check_secret(x_internal_secret)
+        return await media_payload(await media_owner(body), int(body["chat_id"]), int(body["msg_id"]), info_only=True)
+
     @app.post("/media/download")
     async def media_download(
         body: dict[str, Any],
@@ -106,7 +128,7 @@ def build_app(client: TelegramClient) -> FastAPI:
     ) -> dict[str, Any]:
         """Download media bytes for (chat_id, msg_id). Returns base64+mime."""
         _check_secret(x_internal_secret)
-        return await media_payload(client, int(body["chat_id"]), int(body["msg_id"]))
+        return await media_payload(await media_owner(body), int(body["chat_id"]), int(body["msg_id"]))
 
     @app.post("/actions/send_message")
     async def send_message(

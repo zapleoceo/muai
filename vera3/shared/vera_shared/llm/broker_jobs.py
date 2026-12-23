@@ -25,7 +25,7 @@ _POLL_TRANSIENT = frozenset({429, 500, 502, 503, 504})
 
 
 async def poll_job(c: httpx.AsyncClient, base_url: str, job_id: int | str, *,
-                   ceiling: float, poll_after_s: float) -> dict[str, Any]:
+                   ceiling: float, poll_after_s: float, interactive: bool = False) -> dict[str, Any]:
     """Тело ответа джобы в статусе `done`; иначе — исключение.
 
     Сбой самого ОПРОСА (сеть, 5xx прокси) — не сбой джобы: брокер её считает
@@ -36,11 +36,22 @@ async def poll_job(c: httpx.AsyncClient, base_url: str, job_id: int | str, *,
     долгой джобы.
     """
     deadline = time.monotonic() + ceiling
+    url = f"{base_url}/v1/jobs/{job_id}"
+    if interactive:
+        poll_after_s = 0
     while True:
+        if interactive and time.monotonic() + poll_after_s >= deadline:
+            raise BrokerJobPending(job_id, ceiling)
         await asyncio.sleep(poll_after_s)
         try:
-            r = await c.get(f"{base_url}/v1/jobs/{job_id}")
-        except Exception as e:  # noqa: BLE001 — сеть мигнула, джоба жива
+            if interactive:
+                poll_after_s = 0.25
+                remaining = deadline - time.monotonic()
+                async with asyncio.timeout(remaining):
+                    r = await c.get(url, params={"wait": min(10.0, max(0, remaining))})
+            else:
+                r = await c.get(url)
+        except Exception as e:  # noqa: BLE001 — a poll failure never resubmits the model job
             log.warning("job %s poll network error (%s) — keep polling", job_id, e)
             r = None
         if r is not None and r.status_code == 404:

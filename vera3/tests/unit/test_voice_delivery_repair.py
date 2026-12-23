@@ -172,7 +172,7 @@ async def test_ack_and_offer_do_not_equal_accept_at_five_minutes():
     assert status["dispatch_ack"] and status["accepted_executor"] is None
     sender = Recorder()
     await help_worker.track_help(sender, row.task_opened_at + timedelta(minutes=5))
-    assert sender.sent == [help_worker.ESCALATED_TEXT]
+    assert sender.sent == [] and (await queue_row(row.command_id)).help_state == "escalated"
 
 
 @pytest.mark.parametrize("valid", [False, True])
@@ -285,29 +285,19 @@ async def test_long_request_keeps_last_constraints_in_room_body(uncertain):
     assert "Read the complete original request" in task.next_action
 
 
-@pytest.mark.parametrize("receipt", [0, TimeoutError("unknown outcome")])
-async def test_unknown_phase_notice_is_not_replayed(receipt):
+@pytest.mark.parametrize("state", ["unknown", "error"])
+async def test_no_replay_of_legacy_phase_notices(state):
+    from vera_shared.voice_help.delivery_claim import claim, settle
     row, _, _ = await opened()
-    send = AsyncMock(side_effect=receipt) if isinstance(receipt, Exception) else AsyncMock(return_value=receipt)
-    await help_worker.track_help(send, row.task_opened_at + timedelta(minutes=5))
-    await help_worker.track_help(send, row.task_opened_at + timedelta(minutes=6))
-    assert send.await_count == 1
-    current = await queue_row(row.command_id)
     key = "help_notice_escalate"
-    assert current.source[key]["state"] == "unknown" and "delivery" not in current.source
-    from vera_shared.voice_help.status_read import voice_status_for_task
-    status = await voice_status_for_task(ROOM, TASK)
-    assert status["phase_notices"]["escalate"] == "unknown"
-
-
-async def test_definitely_unsent_phase_notice_can_retry_without_duplicate():
-    row, _, _ = await opened()
-    send = AsyncMock(side_effect=[ConnectionRefusedError(), 81])
-    for minute in (5, 6, 7):
+    await claim(row.command_id, "help_notice", row.task_opened_at, key)
+    await settle(row.command_id, "help_notice", state, key=key)
+    send = AsyncMock()
+    for minute in (5, 6, 20, 45):
         await help_worker.track_help(send, row.task_opened_at + timedelta(minutes=minute))
+    send.assert_not_awaited()
     current = await queue_row(row.command_id)
-    assert send.await_count == 2 and current.help_state == "escalated"
-    assert current.source["help_notice_escalate"]["message_id"] == 81
+    assert current.source[key]["state"] == state and current.help_state == "escalated"
 
 
 async def test_restart_with_legacy_claimed_taken_notice_never_replays():
@@ -320,31 +310,6 @@ async def test_restart_with_legacy_claimed_taken_notice_never_replays():
     assert sender.sent == [] and (await queue_row(row.command_id)).help_state == "taken"
     await help_worker.track_help(sender, row.task_opened_at + timedelta(minutes=6))
     assert sender.sent == [] and (await queue_row(row.command_id)).help_state == "taken"
-
-
-async def test_concurrent_phase_tracker_waits_for_definite_send_outcome():
-    import asyncio
-    row, _, _ = await opened()
-    started, proceed = asyncio.Event(), asyncio.Event()
-
-    async def rejected(_h, _p):
-        started.set()
-        await proceed.wait()
-        raise ConnectionRefusedError()
-
-    first = asyncio.create_task(help_worker.track_help(rejected, row.task_opened_at + timedelta(minutes=5)))
-    await asyncio.wait_for(started.wait(), 5)
-    second = Recorder()
-    try:
-        await help_worker.track_help(second, row.task_opened_at + timedelta(minutes=5))
-        assert (await queue_row(row.command_id)).help_state == "opened"
-    finally:
-        proceed.set()
-        await first
-    await help_worker.track_help(second, row.task_opened_at + timedelta(minutes=6))
-    current = await queue_row(row.command_id)
-    assert second.sent == [help_worker.ESCALATED_TEXT] and current.help_state == "escalated"
-    assert current.source["help_notice_escalate"]["state"] == "sent"
 
 
 async def test_stale_phase_snapshot_cannot_replace_newer_proven_failure():

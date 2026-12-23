@@ -28,7 +28,7 @@ vera3-mcp :8000 (хост 127.0.0.1:8007)          services/mcp, пакет vera
 сущности вынесены из шлюза в `vera_shared`
 (`memory.remember.remember_fact`, `search_client.search_brain`,
 `events.queries.recent_events`, `graph.context.entity_context_payload`), и
-эндпоинты шлюза `/v1/claude/remember`, `/v1/search`, `/v1/events/recent`,
+эндпоинты шлюза `/v1/memory/remember` (прежнее имя `/v1/claude/remember`), `/v1/memory/find`, `/v1/search`, `/v1/events/recent`,
 `/v1/entity/context` теперь тонкие обёртки над тем же кодом.
 
 ## Аутентификация
@@ -78,7 +78,8 @@ vera3-mcp :8000 (хост 127.0.0.1:8007)          services/mcp, пакет vera
 
 | Tool | Что делает |
 |---|---|
-| `search(query, limit, participant_ids, mentioned_ids, author_ids, with_owner, source, kind, start, end)` | Гибридный поиск (смысл + полнотекст) через brain-search, как `/v1/search`; скрытые события не попадают. Фильтры по людям (через AND) сужают кандидатов ДО ранжирования: «где были ВСЕ эти люди», «где их упомянули», «где писали они», «где был владелец», `kind` = `call` / `message` / `email` |
+| `search(query, limit, participant_ids, mentioned_ids, author_ids, with_owner, source, kind, start, end, context)` | Гибридный поиск (смысл + полнотекст) через brain-search, как `/v1/search`; скрытые события не попадают. Фильтры по людям (через AND) сужают кандидатов ДО ранжирования: «где были ВСЕ эти люди», «где их упомянули», «где писали они», «где был владелец», `kind` = `call` / `message` / `email`. `context` (0–5, по умолчанию 2): к первым 10 результатам из telegram, slack и whatsapp добавляются соседние сообщения того же чата/треда в пределах суток, к письмам gmail — письма той же цепочки (`thread_id`) в пределах 90 дней — поле `context` (`event_id`, `occurred_at`, `author`, `text` до 240 знаков), без повторов и скрытых событий. Соседи не шире выборки: тот же `account` (для Slack — workspace), те же фильтры запроса (`start`/`end`, люди, `kind`, `source`) и видимость — поэтому с фильтром по автору рядом будут только его сообщения. Период и проект, названные только словами в `query`, сужают попадания, но не соседей; чтобы ограничить и их, задайте `start`/`end`. Чтение БД в mcp (`events/neighbours.py`), ранжирование не меняется |
+| `find(query, limit, mode)` | Единый вход «найди» ([memory-entry.md](memory-entry.md)): простой запрос — обычный поиск без модели (`mode: "search"`), сложный вопрос — модель собирает контекст и отвечает (`mode: "answer"`, поле `answer`); `auto` выбирает сам, как `/v1/memory/find` |
 | `recent_events(hours, source, account, project, limit, participant_ids, mentioned_ids, author_ids, with_owner, kind)` | Свежие события с фильтрами, новые первыми (до 200); фильтры по людям — как у `search` |
 | `get_event(event_id, max_chars)` | Событие целиком: текст, метаданные, триаж, `hidden`, связанные сущности (автор по алиасу и концы связей, выведенных из события) |
 | `list_sources()` | Число событий, последнее событие и последний приём по каждому источнику |
@@ -95,7 +96,7 @@ vera3-mcp :8000 (хост 127.0.0.1:8007)          services/mcp, пакет vera
 
 | Tool | Что делает |
 |---|---|
-| `remember(text, kind, context, tags)` | Факт/решение/задача/предпочтение; та же семантика и двухслойный дедуп, что у `/v1/claude/remember`. Событие, вектор и строка журнала — одна транзакция. При точном дубле видимого события ничего не создаётся и `audit_id` = `null` (откатывать нечего). Если такой текст был скрыт (в том числе откатом `remember`), событие возвращается из скрытия (`unhidden: true`) и это журналируется — повторный `remember` после `undo` не остаётся тихим no-op; при смысловом дубле событие создаётся как `superseded` и журналируется |
+| `remember(text, kind, context, tags)` | Факт/решение/задача/предпочтение через единый вход «запомни» ([memory-entry.md](memory-entry.md)), как `/v1/memory/remember`. Событие, вектор и строка журнала — одна транзакция. При точном дубле видимого события ничего не создаётся и `audit_id` = `null` (откатывать нечего). Если такой текст был скрыт (в том числе откатом `remember`), событие возвращается из скрытия (`unhidden: true`) и это журналируется — повторный `remember` после `undo` не остаётся тихим no-op. Похожий факт (среди всех фактов памяти, без срока) обновляет прежнюю запись: `dedup_reason: "updated"`, журнал — `update_event`, `undo` возвращает прежний текст |
 | `update_event(event_id, content_text, metadata, category)` | Правка события ЛЮБОГО источника (почта, Telegram, …); `metadata` сливается по ключам (`null` удаляет ключ); правка текста возвращает событие из `done`/`error` в очередь триажа (`pending`), и эмбеддинг пересчитывается; событие в `processing` или `media_pending` не правится и не скрывается (`EventBusy`, повторить через минуту) |
 | `hide_event(event_id)` / `unhide_event(event_id)` | Мягкое скрытие: `triage_status='hidden'` исключает событие из поиска, свежих и timeline; прежний статус хранится и возвращается. `hide_event` только предлагает скрытие (`proposal_id`, `status: pending_owner_approval`) - применяет владелец на `/approvals` (см. `security.md` → Prompt injection); `unhide_event` применяется сразу |
 | `entity_rename(entity_id, name)` | Переименование сущности |
@@ -166,6 +167,26 @@ vera3-mcp :8000 (хост 127.0.0.1:8007)          services/mcp, пакет vera
 DDL, GRANT, COPY, SELECT INTO, `FOR UPDATE/SHARE`, несколько операторов и
 функции `set_config`, `pg_read_file`, `lo_*`, `dblink`, `nextval`,
 advisory-локи, `query_to_xml` и родня (`SqlRejected`).
+
+Отказ `sql_query` клиент видит коротким кодом (`vera_mcp.sql_errors`), а не как
+«Error executing tool sql_query»: mcp 2.x показывает текст только у `ToolError`.
+Текст исключения базы наружу не идёт — в нём имена объектов и куски запроса;
+причина берётся из SQLSTATE:
+
+| Код | Когда |
+|---|---|
+| `rejected: …` | запрос не прошёл разбор (`SqlRejected`, текст наш) |
+| `syntax_error` | 42601 |
+| `undefined_table` / `undefined_column` / `undefined_function` | 42P01 / 42703 / 42883 |
+| `permission_denied` | 42501 — таблица или функция не выдана роли `vera_ro` |
+| `timeout` | 57014 — дольше `statement_timeout` |
+| `read_only` | 25006 |
+| `data_error` / `invalid_query` / `busy` | классы 22 / 42 / 53 |
+| `query_failed` | любой другой SQLSTATE или его отсутствие |
+| `unavailable` | нет безопасного подключения (`ReadOnlyUnavailable`) |
+
+К коду добавляется `(SQLSTATE xxxxx)`. Всё, что не `DBAPIError`, `SqlRejected`
+или `ReadOnlyUnavailable`, остаётся непрозрачным, как и раньше.
 
 Обёртка с потолком строк — `sql_guard.limited_sql`: запрос встаёт в
 `SELECT * FROM (\n<запрос>\n) AS _q LIMIT n+1` с переносами строк, иначе
@@ -293,6 +314,7 @@ bearer_token_env_var = "VERA_MCP_TOKEN"
 - `vera_mcp.ro_engine`: `get_ro_engine`, `forget_ro_engine`, `ReadOnlyUnavailable`.
 - `vera_mcp.sql_guard`: `validate_sql`, `strip_literals`, `run_readonly`,
   `SqlRejected`.
+- `vera_mcp.sql_errors`: `sql_error_text`, `explain_sql_error`, `sqlstate`.
 - `vera_shared.journal.audit`: `record`, `get_entry`, `list_entries`, `recent_rows`, `AuditNotFound`
   (переехал из `vera_mcp.audit` 2026-10-04: журнал общий с дашбордом, клиент `dashboard`).
 - `vera_shared.journal.undo`: `undo_entry`, `UndoRefused` (из `vera_mcp.undo`; новый вид
@@ -384,4 +406,5 @@ cid не содержит, пока nginx не передаёт `X-Request-ID` (
 MCP выше. `vera_recall` может висеть до минуты: brain-search всегда зовёт
 брокерную LLM для `answer` (таймаут 90с), поэтому клиентский
 `VERA_TIMEOUT_S` держали 110. Удалённый `search` отдаёт только результаты
-без `answer`, но вызов к brain-search тот же.
+без `answer` и поэтому шлёт `retrieve_only`: синтез не запускается (замер
+12.12.2026: 14–54 с → 0,8–2,3 с, первые десять результатов те же).

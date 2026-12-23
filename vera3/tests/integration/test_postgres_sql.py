@@ -56,6 +56,73 @@ async def pg_db(monkeypatch, pg_schema_reset):
     await close_engine()
 
 
+@pytest.mark.asyncio
+async def test_veranda_recipient_in_shared_mailbox(pg_db, monkeypatch):
+    from brain_triage.project_override import apply_project_override
+    from sqlalchemy import select
+    from vera_shared.db.models import EventRow
+
+    monkeypatch.setenv("VERANDA_PAYMENT_MAILBOX", "payments+1@example.invalid")
+    async with pg_db() as s:
+        rows = [EventRow(source="gmail", source_event_id=tag, account="main", project="personal",
+                         metadata_={"to": f"Shop <Payments+{tag}@example.invalid>"},
+                         occurred_at=utc_naive_now(), triage_status="done") for tag in ("1", "11")]
+        s.add_all(rows)
+        await s.flush()
+        ids = [row.id for row in rows]
+    await apply_project_override(ids)
+    await apply_project_override(ids)
+    async with pg_db() as s:
+        found = await s.execute(select(EventRow.source_event_id, EventRow.project).where(EventRow.id.in_(ids)))
+        assert dict(found.tuples().all()) == {"1": "veranda", "11": "personal"}
+
+
+@pytest.mark.asyncio
+async def test_telegram_sepay_project_override_respects_trusted_work_membership(pg_db):
+    from brain_triage.project_override import apply_project_override
+    from sqlalchemy import select
+    from vera_shared.db.models import EventRow, ProjectMembershipRow
+
+    source_meta = {
+        "sender_username": "autopay_telebot",
+        "sender_id": 5683180860,
+        "direction": "received",
+        "chat_id": -1004987654321,
+    }
+    cases = (
+        ("initial-model-guess", "other", {}, "personal", "veranda"),
+        ("already-veranda", "veranda", {}, "personal", "veranda"),
+        ("different-sender", "family", {"sender_id": 123}, "personal", "family"),
+        ("untrusted-veranda", "veranda", {"sender_username": "another_bot"}, "personal", "other"),
+        ("trusted-work-chat", "veranda", {"chat_id": -1004141234567}, "personal", "itstep"),
+        ("trusted-work-account", "veranda", {}, "work@example.invalid", "itstep"),
+    )
+    now = utc_naive_now()
+    async with pg_db() as s:
+        s.add_all([
+            ProjectMembershipRow(project="itstep", kind="chat", key="4141234567", source="telegram"),
+            ProjectMembershipRow(project="itstep", kind="account", key="work@example.invalid",
+                                 source="account_rule"),
+        ])
+        events = [
+            EventRow(source="telegram", source_event_id=key, account=account, project=initial,
+                     metadata_={**source_meta, **overrides}, occurred_at=now, triage_status="done")
+            for key, initial, overrides, account, _ in cases
+        ]
+        s.add_all(events)
+        await s.flush()
+        ids = [event.id for event in events]
+
+    await apply_project_override(ids)
+    await apply_project_override(ids)
+
+    async with pg_db() as s:
+        found = await s.execute(select(EventRow.source_event_id, EventRow.project))
+        assert dict(found.tuples().all()) == {
+            key: expected for key, _, _, _, expected in cases
+        }
+
+
 # ─── dashboard.stats._compute_stats ─────────────────────────────────────────
 
 
@@ -506,8 +573,8 @@ async def test_nearest_neighbour_by_index_matches_python_cosine(pg_db):
     # та же величина, что дал бы питоновский перебор — знак не перепутан
     assert row[1] == pytest.approx(_cosine(query, corpus["почти то же"]), abs=1e-3)
     # и она проходит порог дедупа, ради которого всё это и считается
-    from vera_shared.memory.remember import SEMANTIC_DEDUP_THRESHOLD
-    assert row[1] >= SEMANTIC_DEDUP_THRESHOLD
+    from vera_shared.memory.neighbour import AMBIGUOUS_THRESHOLD
+    assert row[1] >= AMBIGUOUS_THRESHOLD
 
 
 def _backfill_module():
@@ -639,7 +706,7 @@ async def test_recall_check_matches_exact_search_on_small_corpus(pg_db, monkeypa
 
 @pytest.mark.asyncio
 async def test_remember_dedup_uses_the_vector_branch(pg_db, monkeypatch):
-    """`_find_semantic_neighbour` на колонке vector: тот же вердикт, что и
+    """`find_neighbour` на колонке vector: тот же вердикт, что и
     питоновский перебор, но одним обращением к индексу."""
     from sqlalchemy import text as sa_text
     from vera_shared.db.engine import get_session
@@ -649,7 +716,7 @@ async def test_remember_dedup_uses_the_vector_branch(pg_db, monkeypatch):
     if not await _apply_pgvector_migration():
         pytest.skip("расширение vector недоступно в этой сборке Postgres")
 
-    from vera_shared.memory import remember as gc
+    from vera_shared.memory import neighbour as nb
 
     near, far = [0.999, 0.026, 0.0], [0.0, 1.0, 0.0]
     now = utc_naive_now()
@@ -670,14 +737,14 @@ async def test_remember_dedup_uses_the_vector_branch(pg_db, monkeypatch):
     async def _embed(_t):
         return [[1.0, 0.0, 0.0]]
 
-    monkeypatch.setattr(gc, "embed", _embed)
+    monkeypatch.setattr(nb, "embed", _embed)
 
-    q_vec, match = await gc._find_semantic_neighbour("почти тот же факт")
+    q_vec, match = await nb.find_neighbour("почти тот же факт", ("claude",))
 
     assert q_vec == [1.0, 0.0, 0.0]
     assert match is not None, "почти-дубль не найден через индекс"
-    assert match[0] == near_id
-    assert match[1] >= gc.SEMANTIC_DEDUP_THRESHOLD
+    assert match.event_id == near_id
+    assert match.similarity >= nb.AMBIGUOUS_THRESHOLD
 
 
 @pytest.mark.asyncio
@@ -691,7 +758,7 @@ async def test_remember_dedup_returns_none_when_nothing_is_close(pg_db, monkeypa
     if not await _apply_pgvector_migration():
         pytest.skip("расширение vector недоступно в этой сборке Postgres")
 
-    from vera_shared.memory import remember as gc
+    from vera_shared.memory import neighbour as nb
 
     now = utc_naive_now()
     async with get_session() as s:
@@ -705,9 +772,9 @@ async def test_remember_dedup_returns_none_when_nothing_is_close(pg_db, monkeypa
             " VALUES (:i, CAST(:v AS halfvec))"),
             {"i": ev.id, "v": as_pg_vector([0.0, 1.0, 0.0])})
 
-    monkeypatch.setattr(gc, "embed", lambda _t: _one([[1.0, 0.0, 0.0]]))
+    monkeypatch.setattr(nb, "embed", lambda _t: _one([[1.0, 0.0, 0.0]]))
 
-    _q, match = await gc._find_semantic_neighbour("совсем про другое")
+    _q, match = await nb.find_neighbour("совсем про другое", ("claude",))
     assert match is None
 
 

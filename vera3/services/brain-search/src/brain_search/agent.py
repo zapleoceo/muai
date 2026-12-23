@@ -18,9 +18,14 @@ import logging
 import os
 import re
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any
 
+from vera_shared.hub.connector_reads import Observation, read_context
 from vera_shared.llm.client import LLMCallFailed, chat_async
+from vera_shared.llm.prompt_json import prompt_json
+from vera_shared.llm.templates_search import TEMPLATES
+from vera_shared.memory.model import memory_chat
 from vera_shared.timeutil import utc_naive_now
 
 from brain_search.agent_tools import (
@@ -30,8 +35,7 @@ from brain_search.agent_tools import (
     execute_tool,
     load_remote_tool_specs,
 )
-from brain_search.authorship import AUTHORSHIP_RULES
-from brain_search.evidence import EVIDENCE_RULES, POLARITY_RULES, evidence_excerpt
+from brain_search.evidence import evidence_excerpt
 from brain_search.query_parse import TZ_OFFSET_H
 
 log = logging.getLogger(__name__)
@@ -61,47 +65,11 @@ def _render_tools(tools: list[ToolDescriptor]) -> str:
     out = []
     for t in tools:
         out.append(f"### {t.name}\n{t.description}\nparams_schema: "
-                   f"{json.dumps(t.params_schema, ensure_ascii=False)}")
+                   f"{prompt_json(t.params_schema)}")
     return "\n\n".join(out)
 
 
-SYSTEM_PROMPT = """Ты — Вера, цифровая память Димы. Ты работаешь в режиме AGENT LOOP:
-на КАЖДОМ шаге ты возвращаешь СТРОГО ОДИН JSON-объект — либо вызов инструмента,
-либо финальный ответ.
-
-Формат вызова инструмента:
-{"thought": "почему я хочу это позвать", "action": "tool", "name": "<tool>", "params": {...}}
-
-Формат ответа Диме:
-{"thought": "итог рассуждения", "action": "answer", "text": "<полный ответ на русском>"}
-
-Правила:
-1. Не повторяй один и тот же tool с теми же параметрами.
-2. Если данных в начальном контексте уже достаточно — отвечай сразу, без tool.
-3. Если вопрос про подключённые источники / тебя саму — отвечай по конфигурации, не ищи в событиях.
-4. Когда вычислила нетривиальный факт (число участников, имена соучредителей и т.п.) — позови
-   memory.remember чтобы запомнить, и ТОЛЬКО ПОТОМ отвечай.
-5. Каждый ответ цитируй фактами — числами и именами, не общими словами.
-6. Максимум 6 шагов. Если не справилась — отвечай честно тем что есть.
-7. События source=perplexity — это ЗАПРОСЫ Димы к Perplexity AI (намерения,
-   вопросы), а НЕ выполненная работа. НИКОГДА не описывай их как
-   «сделано/выполнено». source=vera_chat — прошлые разговоры с тобой, не факты.
-   Реальная работа дня живёт в source=gmail (письма) и source=telegram (чаты).
-8. Если вопрос содержит период («вчера», «за неделю», дату) — у search_events
-   есть параметры date_from/date_to (ISO). Используй их, не полагайся на
-   текстовое совпадение слова «вчера».
-9. АВТОРСТВО — критично. У каждого события в search_events есть поля
-   author_role и author_label. author_role='self' значит писал ДИМА.
-   author_role='counterparty' значит писал собеседник. chat_title — это
-   название чата, НЕ автор сообщения; в личке chat_title = имя собеседника,
-   но сообщение может быть и моё (self), и его (counterparty). НИКОГДА не
-   определяй автора по chat_title. Когда цитируешь — пиши «Я →» для self,
-   «<author_label> →» для counterparty.
-10. Для каждого существенного факта в ответе указывай [event:ID] из
-    найденных событий. Если у события есть source_url, добавь ссылку.
-    Не придумывай адрес оригинала, если source_url отсутствует.
-"""
-SYSTEM_PROMPT += AUTHORSHIP_RULES + EVIDENCE_RULES + POLARITY_RULES
+SYSTEM_PROMPT = TEMPLATES["agent-loop"] + "\n"
 
 
 def _observation_text(name: str, obs: Any) -> str:
@@ -129,15 +97,15 @@ def _observation_text(name: str, obs: Any) -> str:
             card["source_url"] = url if isinstance(url, str) and len(url) <= 300 else None
             candidate = {"found": obs.get("found"), "events": selected + [card],
                          "omitted_events": len(events) - len(selected) - 1}
-            if len(json.dumps(candidate, ensure_ascii=False)) > 3000:
+            if len(prompt_json(candidate)) > 3000:
                 break
             selected.append(card)
         obs = {"found": obs.get("found"), "events": selected,
                "omitted_events": len(events) - len(selected)}
         if obs_note := str(obs_src.get("identifier_note") or "")[:400]:
             obs["identifier_note"] = obs_note
-        return json.dumps(obs, ensure_ascii=False)
-    rendered = json.dumps(obs, ensure_ascii=False)
+        return prompt_json(obs)
+    rendered = prompt_json(obs)
     return evidence_excerpt(rendered, 3000)
 
 
@@ -148,23 +116,33 @@ async def run_agent(
     self_context: str,
     history_block: str,
     max_steps: int = 6,
+    allow_connectors: bool = True,
+    memory_only: bool = False,
 ) -> AgentTrace:
-    tools = await collect_tools()
+    """`memory_only` — модель только по очереди памяти, её отказ уходит вызывающему."""
+    ask = memory_chat if memory_only else partial(chat_async, capability="chat:smart")
+    evidence = await read_context("tool:vera:agent-loop", user_query) if allow_connectors else Observation()
+    # A connector observation may only lead to an answer, never to another tool or memory write.
+    if evidence.text:
+        max_steps = 1
+    tools = [] if evidence.text else await collect_tools()
     tools_block = _render_tools(tools)
     tools_by_name = {t.name: t for t in tools}
 
-    trace = AgentTrace()
+    trace = AgentTrace(cost_usd=evidence.cost)
     transcript: list[dict[str, str]] = []
 
     base_prompt = (
         f"{SYSTEM_PROMPT}\n\n"
-        f"Reference time: {utc_naive_now().isoformat()}Z; configured local offset UTC{TZ_OFFSET_H:+d}.\n"
+        f"Текущее время: {utc_naive_now().isoformat()}Z, местный часовой пояс UTC{TZ_OFFSET_H:+d}.\n"
         f"### Твоя конфигурация:\n{self_context}\n\n"
         f"{history_block}"
         f"### Доступные инструменты:\n{tools_block}\n\n"
         f"### Начальный контекст из БД событий (top-K FTS):\n{initial_context}\n\n"
+        f"{evidence.context()}"
         f"### Вопрос Димы:\n{user_query}\n\n"
-        f"Верни СТРОГО JSON для текущего шага. Только JSON, без префиксов."
+        + ("Используй только action='answer'. " if evidence.text else "")
+        + "Верни СТРОГО JSON для текущего шага. Только JSON, без префиксов."
     )
 
     for step in range(1, max_steps + 1):
@@ -179,20 +157,23 @@ async def run_agent(
             )
 
         try:
-            raw, meta = await asyncio.wait_for(chat_async(
+            raw, meta = await asyncio.wait_for(ask(
                 messages=[{"role": "user", "content": step_prompt}],
-                capability="chat:smart",
                 response_format={"type": "json_object"},
                 max_tokens=1200,
                 temperature=0.2,
-                workflow="agent_loop",
+                workflow="agent_loop", agent="agent-loop", no_shell=bool(evidence.text),
             ), timeout=AGENT_STEP_TIMEOUT_S)
             trace.provider_last = meta.get("provider")
             trace.cost_usd += float(meta.get("cost_usd") or 0)
         except asyncio.TimeoutError:
+            if memory_only:
+                raise
             trace.answer = "LLM не ответил вовремя (агентный шаг превысил таймаут)."
             return trace
         except LLMCallFailed as e:
+            if memory_only:
+                raise
             trace.answer = f"LLM недоступен ({e})."
             return trace
 
@@ -220,9 +201,14 @@ async def run_agent(
 
         action = parsed.get("action")
         if action == "answer":
-            trace.answer = parsed.get("text", "").strip() or "(пусто)"
+            text = parsed.get("text")
+            trace.answer = (text.strip() if isinstance(text, str) else "") or "(пусто)"
             trace.final_step = step
             trace.steps.append({"step": step, **parsed})
+            return trace
+
+        if evidence.text:
+            trace.answer = "Не удалось получить ответ по данным коннектора."
             return trace
 
         if action == "tool":
@@ -237,7 +223,7 @@ async def run_agent(
 
             trace.steps.append({"step": step, **parsed, "observation": obs})
             transcript.append({"role": "assistant",
-                                "content": json.dumps(parsed, ensure_ascii=False)[:2000]})
+                                "content": prompt_json(parsed)[:2000]})
             transcript.append({"role": "tool",
                                 "content": f"{name} → {_observation_text(name, obs)}"})
             continue
@@ -245,7 +231,7 @@ async def run_agent(
         # Unknown action — record and continue
         trace.steps.append({"step": step, "raw": parsed, "error": "no action"})
         transcript.append({"role": "assistant",
-                            "content": json.dumps(parsed, ensure_ascii=False)[:1000]})
+                            "content": prompt_json(parsed)[:1000]})
 
     # Out of steps
     if not trace.answer:

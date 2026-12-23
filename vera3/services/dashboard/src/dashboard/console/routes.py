@@ -1,0 +1,204 @@
+"""JSON API пульта (чтение) и отдача оболочки."""
+from __future__ import annotations
+
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse, StreamingResponse
+
+from dashboard.console import (
+    agent_connectors,
+    agent_prompts,
+    deps,
+    live,
+    projects,
+    prompt_proposals,
+    session,
+)
+from dashboard.console.activity import ActivityView, activity_view
+from dashboard.console.agent_activity import AgentActivityView, agent_activity
+from dashboard.console.agent_usage import agent_usage
+from dashboard.console.agents_contracts import AgentsScreen
+from dashboard.console.agents_screen import agents_screen
+from dashboard.console.areas import Area
+from dashboard.console.cloudflare_rum import AnalyticsError
+from dashboard.console.contracts import (
+    CompletedQueue,
+    ExecutorsView,
+    GuardsView,
+    QueueChanges,
+    QueueView,
+    SlaView,
+    TaskCard,
+)
+from dashboard.console.desktop_gantt import DesktopGantt, Period, desktop_gantt
+from dashboard.console.employee_tasks import assign_employee
+from dashboard.console.executors import executors_view
+from dashboard.console.overview import overview
+from dashboard.console.overview_contracts import Overview
+from dashboard.console.pages import SECURITY_HEADERS, login_page, shell_page
+from dashboard.console.pending_cancel import PendingCancellations, pending_view
+from dashboard.console.ports import ExecutorRegistry, GuardStore
+from dashboard.console.queue_changes import queue_changes
+from dashboard.console.queue_view import (
+    board_view,
+    completed_view,
+    queue_view,
+    task_card,
+)
+from dashboard.console.sites import DEFAULT_HOST, SiteAnalytics
+from dashboard.console.sites_contracts import SitesView
+from dashboard.console.sla import sla_view
+from dashboard.console.stuck_view import StuckView, stuck_view
+from dashboard.console.task_source import task_source
+
+router = APIRouter()
+api = APIRouter(prefix="/console/api", dependencies=[Depends(session.require_console)])
+api.include_router(agent_connectors.router)
+api.include_router(projects.router)
+api.include_router(prompt_proposals.router)
+# nginx и прокси не должны копить поток: событие уходит в браузер сразу
+STREAM_HEADERS = {"X-Accel-Buffering": "no", "Cache-Control": "no-store"}
+UNAVAILABLE_PAGE = ("<!doctype html><meta charset=utf-8><title>Пульт</title>"
+                    "<p>Проверка входа сейчас недоступна. Обнови страницу через минуту.</p>")
+
+
+@router.get("/console/", response_class=HTMLResponse)
+async def console_index(request: Request) -> HTMLResponse:
+    # отозванный вход — страница входа, а не оболочка, иначе API ответит 401 и страница зациклится
+    try:
+        signed_in = await session.active_session(request.cookies.get(session.CONSOLE_COOKIE)) is not None
+    except session.SessionCheckUnavailable:
+        return HTMLResponse(UNAVAILABLE_PAGE, status_code=503, headers=SECURITY_HEADERS)
+    return HTMLResponse(shell_page() if signed_in else login_page(), headers=SECURITY_HEADERS)
+
+
+@api.get("/activity", response_model=ActivityView)
+async def get_activity() -> ActivityView:
+    return await activity_view()
+
+
+@api.get("/desktop/gantt", response_model=DesktopGantt)
+async def get_desktop_gantt(period: Period = "day", offset: Annotated[int, Query(ge=0)] = 0) -> DesktopGantt:
+    return await desktop_gantt(period, offset)
+
+
+@api.get("/queue", response_model=QueueView)
+async def get_queue(tab: str = "work", area: Area | None = None,
+                    project: str | None = None) -> QueueView:
+    return await queue_view(tab, area=area, project=project)
+
+
+@api.get("/queue/changes", response_model=QueueChanges)
+async def get_queue_changes(since: Annotated[int, Query(ge=0)], active_only: bool = False) -> QueueChanges:
+    return await queue_changes(since, active_only=active_only)
+
+
+@api.get("/queue/board", response_model=QueueView)
+async def get_board_queue() -> QueueView:
+    return await board_view()
+
+
+@api.get("/queue/completed", response_model=CompletedQueue)
+async def get_completed_queue(before: Annotated[str | None, Query(max_length=2048)] = None,
+                              area: Area | None = None, project: Annotated[str, Query(max_length=128)] = "",
+                              count_only: bool = False) -> CompletedQueue:
+    try:
+        return await completed_view(before, area=area or "", project=project, count_only=count_only)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@api.get("/tasks/{room}/{task_id}", response_model=TaskCard)
+async def get_task(room: str, task_id: str) -> TaskCard:
+    card = await task_card(room, task_id)
+    if card is None:
+        raise HTTPException(404, "задача не найдена")
+    return card
+
+
+api.add_api_route("/tasks/{room}/{task_id}/source", task_source, methods=["GET"])
+
+
+@api.get("/executors", response_model=ExecutorsView)
+async def get_executors(
+        registry: Annotated[ExecutorRegistry, Depends(deps.executor_registry)]) -> ExecutorsView:
+    return await executors_view(registry)
+
+
+@api.get("/sla", response_model=SlaView)
+async def get_sla(days: Annotated[int, Query(ge=1, le=90)] = 7) -> SlaView:
+    return await sla_view(days)
+
+
+@api.get("/guards", response_model=GuardsView)
+async def get_guards(store: Annotated[GuardStore, Depends(deps.guard_store)]) -> GuardsView:
+    return await store.view()
+
+
+@api.get("/sites", response_model=SitesView)
+async def get_sites(
+        analytics: Annotated[SiteAnalytics, Depends(deps.site_analytics)],
+        host: Annotated[str, Query(max_length=253, pattern=r"^[a-z0-9.-]+$")] = DEFAULT_HOST,
+        days: Annotated[int, Query(ge=1, le=30)] = 7) -> SitesView:
+    try:
+        return await analytics.report(host, days)
+    except AnalyticsError as e:
+        raise HTTPException(502, str(e)) from e
+
+
+@api.get("/agent-usage")
+async def get_agent_usage(days: Annotated[int, Query(ge=1, le=30)] = 7,
+                          offset_minutes: Annotated[int, Query(ge=-720, le=840)] = 0):
+    return await agent_usage(days, offset_minutes)
+
+
+api.add_api_route("/agents/roles", agent_prompts.roles, methods=["GET"])
+api.add_api_route("/agents/roles", agent_prompts.save_role, methods=["POST"], dependencies=agent_prompts.WRITE)
+api.add_api_route("/agents/prompts", agent_prompts.prompts, methods=["GET"])
+api.add_api_route("/agents/prompts", agent_prompts.save, methods=["POST"], dependencies=agent_prompts.WRITE)
+
+
+@api.get("/agents", response_model=AgentsScreen)
+async def get_agents() -> AgentsScreen:
+    return await agents_screen()
+
+
+api.add_api_route("/agents/assign", assign_employee, methods=["POST"], dependencies=agent_prompts.WRITE)
+
+
+@api.get("/agents/activity", response_model=AgentActivityView)
+async def get_agent_activity() -> AgentActivityView:
+    return await agent_activity()
+
+
+@api.get("/overview", response_model=Overview)
+async def get_overview() -> Overview:
+    return await overview()
+
+
+@api.get("/pending-cancellations", response_model=PendingCancellations)
+async def get_pending_cancellations() -> PendingCancellations:
+    return await pending_view()
+
+
+@api.get("/stuck", response_model=StuckView)
+async def get_stuck() -> StuckView:
+    return await stuck_view()
+
+
+@api.get("/stream", response_class=StreamingResponse)
+async def get_stream(request: Request,
+                     after: Annotated[str | None, Query(max_length=20)] = None) -> StreamingResponse:
+    if not live.stream_slot_free():
+        raise HTTPException(503, "слишком много открытых потоков", headers={"Retry-After": "30"})
+    cursor = live.parse_cursor(request.headers.get("last-event-id") or after)
+    async def allowed() -> bool:
+        # проверка недоступна — поток закрывается: данные без проверки входа не отдаём
+        try:
+            return await session.active_session(request.cookies.get(session.CONSOLE_COOKIE)) is not None
+        except session.SessionCheckUnavailable:
+            return False
+
+    return StreamingResponse(live.change_stream(cursor, request.is_disconnected, allowed),
+                             media_type="text/event-stream", headers=STREAM_HEADERS)

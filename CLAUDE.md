@@ -1,13 +1,18 @@
 # Vera 3
 
+**Release policy.** Publish assigned changes, run CI, merge and verify the
+production rollout automatically. The owner has already authorized these
+steps. Follow the [release procedure](vera3/docs/coordination-protocol.md#выпуск-порученных-изменений)
+and record the result in the original task.
+
 **Canonical project documentation: [`VERA.md`](VERA.md)** — orientation and
 what is live. Detailed docs: [`vera3/docs/`](vera3/docs/). This file is a
 stub kept for legacy tooling that expects a top-level `CLAUDE.md`.
 
 **Office closure rule (binding):** every verified task closure requires a separate
 short Telegram report to the owner, with verified start/ready times and elapsed
-interval. Preserve the delivery receipt or an explicit delivery blocker; respect
-quiet hours and never replay an uncertain send. Follow the existing
+interval. Ordinary closures send automatically at all hours without coordinator
+approval. Preserve the receipt or delivery blocker and never replay an uncertain send. Follow the existing
 [coordination protocol](vera3/docs/coordination-protocol.md#проверенный-результат-и-подтверждённая-отправка).
 
 ## Quick facts
@@ -32,6 +37,7 @@ gaps, and the migration log.
 ## Code conventions (binding)
 
 Full version: [`vera3/docs/conventions.md`](vera3/docs/conventions.md).
+Перед push: [`.claude/rules/before-push.md`](.claude/rules/before-push.md).
 
 - Python 3.12, `from __future__ import annotations`, async everywhere
 - One file = one responsibility, ~200 line ceiling per file

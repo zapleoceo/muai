@@ -1,23 +1,8 @@
-"""Telegram userbot re-auth — встроен в дашборд, тот же UX что у instagram_login.
-
-Сессия Telethon иногда отзывается (AuthKeyUnregistered) — тогда ингестор
-уходит в рестарт-луп. Раньше чинилось только CLI-скриптом на сервере; теперь
-owner может перелогиниться кнопкой в /sources.
-
-Флоу: номер → SMS-код → (если включён облачный 2FA) пароль → сохраняем новую
-StringSession (encrypted) в telegram_sessions, деактивируя старые для номера.
-Ингестор подхватит её сам на следующем рестарте (он и так циклится).
-
-Облачный 2FA-пароль НИКОГДА не логируется и не сохраняется — живёт только в
-POST-запросе, нужен один раз чтобы довершить sign_in(password=...).
-
-/api/telegram/start  (GET)  — owner-only, форма номера (префилл из env)
-/api/telegram/start  (POST) — шлём код, показываем форму кода
-/api/telegram/verify (POST) — код (+ пароль при 2FA) → сохранить сессию
-"""
+"""Owner-only Telegram pairing. Codes and 2FA live only in their POST requests."""
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import logging
 import os
 import secrets
@@ -26,10 +11,11 @@ from typing import Any
 
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse
-from sqlalchemy import select
-from vera_shared.crypto import encrypt
-from vera_shared.db.engine import get_session
-from vera_shared.db.models_sources import TelegramSessionRow
+from vera_shared.telegram_accounts import (
+    check_telegram_target,
+    save_telegram_slot,
+    telegram_slots,
+)
 
 from dashboard.auth import COOKIE_NAME, require_owner
 from dashboard.csrf import same_origin_or_403
@@ -59,20 +45,27 @@ def _esc(s: str) -> str:
 
 
 def _page(title: str, body_html: str, *, code: int = 200) -> HTMLResponse:
-    return HTMLResponse(standalone_html(title, body_html), status_code=code)
+    return HTMLResponse(standalone_html(title, body_html), status_code=code, headers={
+        "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer"})
 
 
-def _phone_form(error: str = "") -> str:
-    phone = _esc(os.environ.get("TELEGRAM_PHONE", ""))
+def _phone_form(error: str = "", slot: str = "primary", name: str = "Основной") -> str:
+    phone = _esc(os.getenv("TELEGRAM_PHONE", "")) if slot == "primary" else ""
+    title = "Добавить Telegram" if slot == "new" else "Telegram · " + _esc(name)
+    label = ('<label>Имя аккаунта<input name="name" maxlength="40" required '
+             'placeholder="Например, Рабочий"></label>' if slot == "new" else "")
     return f"""
-<h1>✈️ Переподключить Telegram</h1>
-<p class="mute">Telegram пришлёт код в приложение (или SMS).</p>
-<form method="post" action="/api/telegram/start">
-  <label>Номер телефона</label><input name="phone" value="{phone}" required>
+<h1>{title}</h1>
+<p class="mute">Вера получит доступ к сообщениям этого аккаунта.
+Код придёт в Telegram или по SMS после нажатия кнопки.</p>
+<form method="post" action="/api/telegram/start" autocomplete="off">
+  <input type="hidden" name="slot" value="{_esc(slot)}">
+  {label}
+  <label>Номер телефона<input name="phone" type="tel" value="{phone}" required></label>
   <button type="submit">Выслать код</button>
 </form>
 {error}
-<p class="mute"><a href="/sources">← к источникам</a></p>
+<p class="mute">Чтобы отменить вход, закройте вкладку.</p>
 """
 
 
@@ -105,13 +98,20 @@ Telegram (не код из SMS).</p>
 
 
 @router.get("/api/telegram/start", response_class=HTMLResponse)
-async def telegram_start_form(request: Request):
+async def telegram_start_form(request: Request, slot: str = "primary"):
     require_owner(request, request.cookies.get(COOKIE_NAME))
-    return _page("Telegram — вход", _phone_form())
+    name = "Основной"
+    if slot not in {"new", "primary"}:
+        account = next((a for a in await telegram_slots() if a.id == slot), None)
+        if not account:
+            return _page("Telegram", "<p>Аккаунт не найден</p>", code=404)
+        name = account.name
+    return _page("Telegram — вход", _phone_form(slot=slot, name=name))
 
 
 @router.post("/api/telegram/start", response_class=HTMLResponse)
-async def telegram_start(request: Request, phone: str = Form(...)):
+async def telegram_start(request: Request, phone: str = Form(...), slot: str = Form("primary"),
+                         name: str = Form("")):
     require_owner(request, request.cookies.get(COOKIE_NAME))
     if (denied := same_origin_or_403(request)) is not None:
         return denied
@@ -120,26 +120,27 @@ async def telegram_start(request: Request, phone: str = Form(...)):
     from telethon import TelegramClient
     from telethon.sessions import StringSession
 
-    phone = phone.strip() or os.environ.get("TELEGRAM_PHONE", "")
-    if not phone:
-        return _page("Telegram — вход",
-                     _phone_form('<p class="err">Укажи номер</p>'))
+    phone, name = phone.strip(), name.strip()
+    try:
+        revision = await check_telegram_target(phone, slot, name)
+    except ValueError as exc:
+        return _page("Telegram", _phone_form(f'<p class="err">{_esc(str(exc))}</p>', slot, name), code=400)
 
     client = TelegramClient(StringSession(), int(os.environ["TELEGRAM_API_ID"]),
                             os.environ["TELEGRAM_API_HASH"],
                             device_model="Vera 3.0 ingestor",
                             system_version="docker", app_version="3.0")
-    await client.connect()
     try:
+        await client.connect()
         sent = await client.send_code_request(phone)
     except Exception as e:
         await client.disconnect()
-        log.warning("telegram send_code failed for %s: %s", phone, e)
-        return _page("Telegram — вход",
-                     _phone_form(f'<p class="err">Ошибка: {_esc(str(e)[:200])}</p>'))
+        log.warning("telegram send_code failed: %s", type(e).__name__)
+        return _page("Telegram", _phone_form('<p class="err">Не удалось получить код</p>', slot, name), code=400)
 
-    fid = secrets.token_hex(8)
-    _flows[fid] = {"client": client, "phone": phone,
+    fid = secrets.token_hex(24)
+    _flows[fid] = {"client": client, "phone": phone, "slot": slot, "name": name, "revision": revision,
+                   "browser": hashlib.sha256(request.cookies[COOKIE_NAME].encode()).digest(),
                    "hash": sent.phone_code_hash, "await_pwd": False,
                    "ts": time.monotonic()}
     return _page("Telegram — код", _code_form(fid))
@@ -157,14 +158,13 @@ async def telegram_verify(
         return denied
     await _prune_flows()
     flow = _flows.get(flow_id)
-    if flow is None:
+    if not flow or flow["browser"] != hashlib.sha256(request.cookies[COOKIE_NAME].encode()).digest():
         return _page("Ошибка", "<h1 class='err'>Флоу истёк, начни заново</h1>"
                      "<p><a href='/api/telegram/start'>← начать заново</a></p>", code=400)
 
     from telethon.errors import SessionPasswordNeededError
 
     client = flow["client"]
-    flow["ts"] = time.monotonic()
     try:
         if flow["await_pwd"]:
             if not password.strip():
@@ -178,39 +178,23 @@ async def telegram_verify(
         flow["await_pwd"] = True
         return _page("Telegram — 2FA", _password_form(flow_id))
     except Exception as e:
-        log.warning("telegram sign_in failed: %s", e)
+        log.warning("telegram sign_in failed: %s", type(e).__name__)
         form = _password_form if flow["await_pwd"] else _code_form
         return _page("Telegram — вход",
-                     form(flow_id, f'<p class="err">Ошибка: {_esc(str(e)[:200])}</p>'))
+                     form(flow_id, '<p class="err">Не удалось войти. Проверьте введённые данные.</p>'))
 
     from telethon.sessions import StringSession
-    session_str = StringSession.save(client.session)
-    await client.disconnect()
     _flows.pop(flow_id, None)
-    await _save_session(flow["phone"], session_str)
-    return _done_page(flow["phone"])
-
-
-async def _save_session(phone: str, session_str: str) -> None:
-    enc = encrypt(session_str)
-    async with get_session() as s:
-        rows = (await s.execute(
-            select(TelegramSessionRow).where(TelegramSessionRow.phone == phone)
-        )).scalars().all()
-        if rows:
-            for r in rows:
-                r.is_active = False
-            rows[0].session_string_enc = enc
-            rows[0].is_active = True
-        else:
-            s.add(TelegramSessionRow(phone=phone, session_string_enc=enc,
-                                     is_active=True))
-    log.info("Telegram сессия сохранена для %s", phone)
-
-
-def _done_page(phone: str) -> HTMLResponse:
-    return _page("Готово", f"<h1>✓</h1><p>Telegram переподключён: "
-                 f"<b>{_esc(phone)}</b></p>"
-                 "<p class='mute'>Ингестор подхватит сессию сам — он циклится "
-                 "и на ближайшем рестарте (секунды) залогинится заново.</p>"
-                 "<p><a href='/sources'>← к источникам</a></p>")
+    try:
+        me = await client.get_me()
+        if not me or not me.id:
+            return _page("Telegram", "<p>Аккаунт не подтверждён</p>", code=400)
+        try:
+            await save_telegram_slot(flow["phone"], flow["slot"], flow["name"], flow["revision"],
+                                     me.id, StringSession.save(client.session))
+        except ValueError as exc:
+            return _page("Telegram", f"<p>{_esc(str(exc))}</p>", code=409)
+    finally:
+        await client.disconnect()
+    return _page("Готово", "<h1>Telegram подключён</h1>"
+                 "<p>Закройте вкладку и обновите состояние подключения в пульте.</p>")

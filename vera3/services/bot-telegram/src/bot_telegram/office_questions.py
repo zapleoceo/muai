@@ -1,0 +1,181 @@
+"""Send each open Office question to its owner and correlate Telegram replies by message ID."""
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable
+from datetime import timedelta
+from html import escape
+
+from aiogram.types import Message
+from sqlalchemy import String, and_, cast, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.db.models_room import RoomTaskQuestionRow as Question
+from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.office import pm_engine
+from vera_shared.office.intake_common import office_room
+from vera_shared.office.self_pickup import in_self_pickup
+from vera_shared.redact_view import redact_view
+from vera_shared.room.office_source import task_original_link
+from vera_shared.room.task_number import task_number
+from vera_shared.timeutil import utc_naive_now
+
+from bot_telegram.office_followup import record_reply
+from bot_telegram.office_links import numbered_message
+from bot_telegram.office_receipts import (
+    HEADER,
+    INCOMING,
+    KIND,
+    REPLY,
+    Delivery,
+    claim_incoming,
+    recover,
+    reserve,
+    settle,
+)
+from bot_telegram.office_waiting import awake
+
+log = logging.getLogger(__name__)
+CLOSED = ("done", "cancelled")
+REMIND_AFTER = timedelta(days=1)
+REMINDED = "reminded_at"
+Send = Callable[[str, str], Awaitable[int]]
+
+
+def _body(question: Question, title: str | None, *, reminder: bool = False) -> str:
+    subject = " ".join(redact_view(title).split()) if title and title != question.task_id else ""
+    if len(subject) > 84:
+        subject = subject[:83].rstrip() + "…"
+    heading = f"{HEADER}{question.qid} · {subject or 'Нужен ваш ответ'}"
+    prompt = " ".join(redact_view(question.question).split())
+    if len(prompt) > 320:
+        prompt = prompt[:176].rstrip() + " … " + prompt[-140:].lstrip()
+    note = "Напоминание: вопрос ждёт ответа больше суток.\n\n" if reminder else ""
+    return f"{heading}\n\n{note}{prompt}"
+
+
+async def _claim() -> Delivery | None:
+    """Commit a unique claim before sending. Never resend ambiguous Telegram outcomes."""
+    at = utc_naive_now()
+    now = at.isoformat()
+    query = (select(Question, Task.title, Task.refs, Item)
+             .join(Task, and_(Task.room == Question.room, Task.task_id == Question.task_id))
+             .outerjoin(Item, and_(Item.kind == KIND, Item.id == cast(Question.qid, String)))
+             .where(Question.room == office_room(), Question.status == "open", Task.status.not_in(CLOSED),
+                    or_(Item.id.is_(None), and_(Item.body["state"].as_string() == "rejected",
+                                                Item.body["retry_at"].as_string() <= now)))
+             .order_by(Question.qid).limit(1).with_for_update(of=Question, skip_locked=True))
+    mark = aliased(Item)
+    turn = pm_engine.owner_turn(mark, at)
+    # With off a question the engine has already taken still waits for its deadline: one holder at a time.
+    query = query.outerjoin(mark, pm_engine.mark_of(mark)).where(
+        turn if pm_engine.enabled() else or_(mark.id.is_(None), turn))
+    async with get_session() as db:
+        found = (await db.execute(query)).first()
+        if not found:
+            return await _claim_reminder(db) or await claim_incoming(db, now)
+        question, title, refs, claim = found
+        if claim is None:
+            claim = Item(kind=KIND, id=str(question.qid), body={})
+            db.add(claim)
+        reminded = claim.body.get(REMINDED)
+        claim.body = {"room": question.room, "task_id": question.task_id, "state": "sending",
+                      "at": now, "attempts": claim.body.get("attempts", 0),
+                      **({REMINDED: reminded} if reminded else {})}
+        return await _compose(db, question, title, refs, claim, reminder=bool(reminded))
+
+
+async def _claim_reminder(db: AsyncSession) -> Delivery | None:
+    """Self-pickup projects: one more message about a question that is open for a day."""
+    now = utc_naive_now()
+    if not awake(now):
+        return None
+    found = (await db.execute(
+        select(Question, Task.title, Task.refs, Item)
+        .join(Task, and_(Task.room == Question.room, Task.task_id == Question.task_id))
+        .join(Item, and_(Item.kind == KIND, Item.id == cast(Question.qid, String)))
+        .where(Question.room == office_room(), Question.status == "open", Task.status.not_in(CLOSED),
+               in_self_pickup(Task.project), Question.asked_at <= now - REMIND_AFTER,
+               Item.body["state"].as_string().in_(("sent", "unknown")), Item.body[REMINDED].as_string().is_(None))
+        .order_by(Question.qid).limit(1).with_for_update(of=Question, skip_locked=True))).first()
+    if not found:
+        return None
+    question, title, refs, claim = found
+    # Marked before sending, so an unknown outcome never makes a second reminder.
+    claim.body = {**claim.body, REMINDED: now.isoformat(), "attempts": 0}
+    return await _compose(db, question, title, refs, claim, reminder=True)
+
+
+async def _compose(db: AsyncSession, question: Question, title: str | None, refs: list | None,
+                   claim: Item, *, reminder: bool) -> Delivery:
+    body = _body(question, title, reminder=reminder)
+    original = await task_original_link(db, question.room, question.task_id, refs)
+    number = await task_number(db, question.room, question.task_id)
+    if not number:
+        # Legacy imports without history retain the original deep link.
+        from vera_shared.room.office_report import task_link
+        message = body + "\n\n" + task_link(question.task_id, question.room)
+        return reserve(claim, message + (f"\nИсходное сообщение {original}" if original else ""))
+    html, plain, visible = numbered_message(body, question.room, question.task_id, number, original)
+    return reserve(claim, plain, html=html, visible=visible)
+
+
+async def send_next(send: Send, owner: int, bot: int) -> bool:
+    if not owner or not bot:
+        return False
+    row = await _claim()
+    if row is None:
+        return False
+    kind, qid, body, html = row
+    try:
+        receipt = await send(html or escape(body, quote=False), body)
+    except Exception as exc:
+        log.warning("Office question #%s delivery failed: %s", qid, type(exc).__name__)
+        await settle(kind, qid, owner, bot, None, exc)
+    else:
+        await settle(kind, qid, owner, bot, receipt, None)
+    return True
+
+
+async def run_forever(send: Send, owner: int, bot: int) -> None:
+    while True:
+        try:
+            sent = await send_next(send, owner, bot)
+        except Exception as exc:
+            log.warning("Office question pass failed: %s", type(exc).__name__)
+            sent = False
+        await asyncio.sleep(1 if sent else 10)
+
+
+async def _answer(key: str, incoming: int, text: str) -> str | None:
+    """None is an ordinary chat reply. Empty text means a replay of an accepted update."""
+    async with get_session() as db:
+        link = await db.get(Item, (REPLY, key), with_for_update=True)
+        return await record_reply(db, link, key, incoming, text)
+
+
+async def handle_reply(message: Message, owner: int, bot: int) -> bool:
+    if not owner or not message.from_user or message.from_user.id != owner:
+        return False
+    original = message.reply_to_message
+    if (not original or not original.from_user or original.from_user.id != bot
+            or message.chat.type != "private" or message.chat.id != owner or original.chat.id != owner):
+        return False
+    key = f"{owner}:{bot}:{original.message_id}"
+    try:
+        await recover(key, original.text or "")
+        result = await _answer(key, message.message_id, message.text or "")
+    except Exception as exc:
+        log.warning("Office reply failed: %s", type(exc).__name__)
+        result = "Не удалось проверить ответ. Повторите его сообщением в ответ на вопрос."
+    if result is None:
+        if not (original.text or "").startswith((HEADER, INCOMING, "Gmail\n", "Telegram\n", "WhatsApp\n")):
+            return False
+        # Telegram may deliver a reply before the sender has committed its receipt.
+        result = "Не удалось связать ответ с вопросом. Ответьте в Пульте."
+    if result:
+        await message.reply(result, parse_mode=None)
+    return True

@@ -5,6 +5,7 @@ from datetime import datetime
 from typing import Any
 
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.room.personal import is_personal
 from vera_shared.timeutil import utc_naive_now
 
 
@@ -22,6 +23,8 @@ def task_dict(r: RoomTaskRow) -> dict[str, Any]:
             "updated_at": r.updated_at.isoformat(), "priority": r.priority, "owner": r.owner,
             "next_action": r.next_action, "refs": list(r.refs or []),
             "holder_session": r.holder_session, "holder_account": r.holder_account,
+            "holder_instance": r.holder_instance if live else None,
+            "holder_epoch": r.holder_epoch if live else None,
             "last_progress_at": _iso(r.last_progress_at),
             "last_progress_text": r.last_progress_text,
             "next_checkpoint_at": _iso(r.next_checkpoint_at), "project": r.project,
@@ -29,5 +32,5 @@ def task_dict(r: RoomTaskRow) -> dict[str, Any]:
             "waiting_until": _iso(r.waiting_until), "waiting_reason": r.waiting_reason,
             "waiting_decision_owner": r.waiting_decision_owner,
             "responsible": r.responsible,
-            "pending_handoff_to": r.pending_handoff_to,
-            "recovery_hold": bool(r.recovery_hold)}
+            "estimate_hours": r.estimate_hours, "pending_handoff_to": r.pending_handoff_to,
+            "recovery_hold": bool(r.recovery_hold), "personal": is_personal(r)}

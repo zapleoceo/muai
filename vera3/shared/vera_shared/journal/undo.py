@@ -27,6 +27,8 @@ _STATUS_KEYS = ("triage_status", "triage_metadata")
 #: инструмент → поля снимка события, которые он менял
 _EVENT_KEYS = {"update_event": _TEXT_KEYS, "hide_event": _STATUS_KEYS,
                "unhide_event": _STATUS_KEYS}
+#: повторное скрытие убрало бы и текст, который поправили уже после возврата
+_GUARD_KEYS = {"unhide_event": (*_STATUS_KEYS, "content_text")}
 
 
 class UndoRefused(ValueError):
@@ -52,7 +54,8 @@ async def _undo_event(s: AsyncSession, row: McpAuditRow,
         _refuse_if_diverged(current, row.after or {}, ("content_text",), "event", force)
         return await event_edit.set_hidden(s, event_id, hidden=True)
     keys = _EVENT_KEYS[row.tool]
-    _refuse_if_diverged(current, row.after or {}, keys, "event", force)
+    _refuse_if_diverged(current, row.after or {}, _GUARD_KEYS.get(row.tool, keys),
+                        "event", force)
     return await event_edit.restore_fields(s, event_id, row.before or {}, keys)
 
 

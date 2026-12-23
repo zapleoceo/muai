@@ -1,9 +1,11 @@
 [project]
 name = "vera-listener"
-version = "0.1.0"
+version = "0.1.3"
 description = "Ambient listener: микрофон + системный звук ноутбука → выжимка в мозг Веры"
 requires-python = ">=3.12"
 dependencies = [
+    "cryptography>=42.0",
+    "pywin32>=306; sys_platform == 'win32'",
     # soundcard, НЕ sounddevice: capture.py умеет WASAPI-loopback, а его даёт
     # именно soundcard. До 2026-08-26 здесь стоял sounddevice, которого не
     # импортирует никто — install.ps1 ставил пакет, и первый же запуск падал

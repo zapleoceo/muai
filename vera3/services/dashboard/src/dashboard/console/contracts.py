@@ -1,0 +1,291 @@
+"""Типы JSON-ответов пульта: то, на что опирается интерфейс."""
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel
+
+
+class Availability(BaseModel):
+    """`available=False` — бэкенда этапа ещё нет; интерфейс не выдумывает данные."""
+    available: bool
+    stage: str | None = None
+
+
+class Holder(BaseModel):
+    agent: str
+    session: str | None
+    account: str | None
+    lease_until: datetime | None
+
+
+class JanitorNote(BaseModel):
+    """Последний вердикт сторожа карточек; applied=False — только «сделал бы» (observe)."""
+    verdict: str
+    verdict_label: str
+    reason: str
+    applied: bool
+    at: datetime
+
+
+class WaitsFor(BaseModel):
+    """Кого или чего ждёт карточка (docs/agents-now.md). Пустые поля: сервер этого не знает
+    или не вправе назвать, например карточку другой области."""
+    kind: Literal["owner", "agent", "task", "time"]
+    agent: str | None = None
+    session: str | None = None
+    task_id: str | None = None
+    since: datetime | None = None
+
+
+class QueueItem(BaseModel):
+    room: str
+    task_id: str
+    title: str
+    project: str | None
+    area: Literal["work", "personal"]
+    priority: int
+    state: str
+    state_label: str
+    attention_reason: str | None = None
+    state_since: datetime | None
+    waiting_until: datetime | None = None
+    wait_elapsed: bool = False
+    # закрыта за последние 24 ч по часам сервера — одно правило для сводки и доски
+    closed_24h: bool = False
+    created_at: datetime | None = None
+    # ждёт ответа на вопрос, а не, например, проверки доставки голосового результата
+    asks_owner: bool
+    question_with: str | None = None  # кто отвечает вместо владельца: PM либо Duet и Dot
+    owner_signal: Literal["question", "deferred"] | None = None
+    snoozed_until: datetime | None = None
+    next_checkpoint_at: datetime | None = None
+    age_s: int | None
+    progress_text: str | None
+    progress_age_s: int | None
+    holder: Holder | None
+    responsible: str | None = None
+    next_step: str | None
+    # последняя оценка остатка работы агента; у закрытых пусто
+    remaining_hours: float | None = None
+    janitor: JanitorNote | None = None
+    # Оба поля заполняют только доска и её дельта; в остальных ответах они пустые.
+    waits_for: WaitsFor | None = None
+    # когда карточку взял нынешний держатель
+    held_since: datetime | None = None
+
+
+class QueueView(BaseModel):
+    generated_at: datetime
+    tab: str
+    counts: dict[str, int]
+    # закрыто за сутки по областям (all/work/personal), посчитано до обрезки списка done
+    done_day: dict[str, int] = {}
+    # Область → проект → закрыто за сутки. Пустая строка обозначает задачи без проекта.
+    done_projects: dict[str, dict[str, int]] = {}
+    items: list[QueueItem]
+    completed_count: int | None = None
+    # курсор журнала до чтения: дельта `queue/changes?since=` начинается с него
+    cursor: int | None = None
+
+
+class QueueChanges(BaseModel):
+    """Дельта очереди (docs/console-live-store.md). full — перечитать `queue` целиком."""
+    generated_at: datetime
+    cursor: int
+    full: bool = False
+    items: list[QueueItem] = []
+    removed: list[list[str]] = []
+    done_day: dict[str, int] = {}
+    done_projects: dict[str, dict[str, int]] = {}
+    completed_count: int | None = None
+
+
+class CompletedQueue(BaseModel):
+    items: list[QueueItem]
+    total: int | None = None
+    next: str | None = None
+
+
+class EventView(BaseModel):
+    id: int
+    at: datetime
+    kind: str
+    agent: str | None
+    text: str | None
+    data: dict[str, Any] | None
+
+
+class AnswerView(BaseModel):
+    text: str
+    by: str
+    at: datetime
+
+
+class QuestionView(BaseModel):
+    qid: int
+    asked_by: str
+    question: str
+    asked_at: datetime
+    status: str
+    answers: list[AnswerView]
+
+
+class HandoffOptions(BaseModel):
+    version: int
+    recipients: list[str]
+
+
+class EstimatePoint(BaseModel):
+    at: datetime
+    agent: str | None
+    hours: float
+    previous: float | None = None
+    reason: str | None = None
+
+
+class WaitTime(BaseModel):
+    kind: str
+    seconds: int
+
+
+class EstimateView(BaseModel):
+    """Оценка собственной работы агента (docs/agent-room.md). Ожидание — отдельно."""
+    closed: bool = False
+    first_hours: float | None = None
+    remaining_seconds: int | None = None
+    ready_at: datetime | None = None
+    waits: list[WaitTime] = []
+    history: list[EstimatePoint] = []
+
+
+class TaskCard(BaseModel):
+    task_number: int | None = None
+    performers: list[str] = []
+    work_seconds: int | None = None
+    tokens: int | None = None
+    estimate_hours: float | None = None
+    estimate: EstimateView = EstimateView()
+    handoff: HandoffOptions | None = None
+    question_close_version: int | None = None
+    item: QueueItem
+    note: str | None
+    responsible: str | None
+    owner: str | None
+    created_by: str
+    created_at: datetime | None
+    waiting_until: datetime | None
+    waiting_reason: str | None
+    personal: bool = False
+    actions: list[str]
+    events: list[EventView]
+    questions: list[QuestionView]
+
+
+class LeaseHolderView(BaseModel):
+    agent: str
+    session: str | None
+    account: str | None
+    tasks: list[str]
+    lease_until: datetime
+
+
+class InstanceView(BaseModel):
+    instance_id: str
+    principal: str
+    label: str | None
+    epoch: int
+    seen_age_s: int
+
+
+class ExecutorEntry(BaseModel):
+    """Поля реестра по контракту e0-1 (`office_executors`)."""
+    executor_id: str
+    principal: str
+    runtime: str
+    machine: str
+    account: str | None
+    status: Literal["enrolling", "ready", "busy", "sleeping", "quota", "offline", "disabled"]
+    tier: str
+    quota_state: Literal["ok", "low", "exhausted"]
+    quota_reset_at: datetime | None
+    ready_until: datetime | None
+
+
+class RegistryView(Availability):
+    executors: list[ExecutorEntry] = []
+
+
+class ExecutorsView(BaseModel):
+    holders: list[LeaseHolderView]
+    instances: list[InstanceView]
+    registry: RegistryView
+
+
+class StageSla(BaseModel):
+    target_s: int
+    total: int
+    within: int
+    pending_late: int
+    closed_unconfirmed: int = 0
+    share_pct: float | None
+
+
+class SlaView(BaseModel):
+    inbox: StageSla | None = None
+    development: StageSla | None = None
+    window_days: int
+    target_s: int
+    target_pct: int
+    measured: Literal["first_claim", "office_accept"]
+    total: int
+    claimed: int
+    within: int
+    share_pct: float | None
+    median_s: float | None
+    p95_s: float | None
+
+
+GuardMode = Literal["off", "observe", "enforce"]
+
+
+class Guard(BaseModel):
+    """Поля совпадают с `list_guards` / `guard_history` ограничителей E7."""
+    guard_key: str
+    title: str
+    why: str
+    mode: GuardMode
+    enforceable: bool = False
+    version: int
+    changed_by: str
+    reason: str
+    updated_at: datetime
+
+
+class GuardChange(BaseModel):
+    guard_key: str
+    version: int
+    mode: GuardMode
+    prev_mode: GuardMode | None
+    changed_by: str
+    reason: str
+    rollback_of: int | None
+    at: datetime
+
+
+class GuardHit(BaseModel):
+    """Строка журнала «здесь бы сработал»: кто, какое действие, по какой задаче и почему."""
+    guard_key: str
+    actor: str
+    action: str
+    room: str | None
+    task_id: str | None
+    reason: str
+    at: datetime
+
+
+class GuardsView(Availability):
+    items: list[Guard] = []
+    history: list[GuardChange] = []
+    hits: list[GuardHit] = []

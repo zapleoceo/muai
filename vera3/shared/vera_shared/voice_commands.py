@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -23,7 +24,8 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_voice import VoiceCommandRow
 from vera_shared.timeutil import utc_naive_now
-from vera_shared.voice_help.policy import source_uncertain
+from vera_shared.voice_command_audio import AUDIO_KEY
+from vera_shared.voice_help.policy import source_trusted
 
 log = logging.getLogger(__name__)
 
@@ -37,36 +39,29 @@ RETRY_BASE_S = 30
 STALE_MINUTES = 10
 
 
+#: Начало текста события; дальше — поручение дословно.
+EVENT_PREFIX = "Голосовое поручение Вере: "
+
+
 def event_text(instruction: str) -> str:
     if not instruction:
         return "Голосовое обращение к Вере: поручение не расслышано"
-    return f"Голосовое поручение Вере: {instruction}"
+    return f"{EVENT_PREFIX}{instruction}"
 
 
-#: Версия протокола guard, с которой `guard` — настоящий вердикт. Старые
-#: слушатели слали литерал "own" для любой команды, включая слепые.
-GUARD_VERSION = 2
-
-
-def author_for(guard: str | None, guard_version: int | None,
-               confidence: float | None,
-               doubts: list[str] | None) -> tuple[str, str]:
-    """(author_role, author_label) события. «Я» — только голос, который
-    слушатель сам признал владельцем (`guard="own"`) без единого сомнения и
-    с уверенностью не ниже порога. Всё остальное — в том числе старый
-    слушатель без `guard` — не подтверждено: подписать чужой голос из
-    динамиков именем владельца значит выдать его за владельца в истории."""
-    if (guard == "own" and guard_version == GUARD_VERSION
-            and not source_uncertain(confidence, list(doubts or []))):
-        return "self", "Я"
-    return "unverified", "не подтверждено"
+def author_for(confidence: float | None, source: dict[str, Any] | None) -> tuple[str, str]:
+    """(author_role, author_label) события. «Я» — только `policy.source_trusted`:
+    подписать чужой голос из динамиков или чужое устройство именем владельца
+    значит выдать их за владельца в истории."""
+    return ("self", "Я") if source_trusted(confidence, source) else (
+        "unverified", "не подтверждено")
 
 
 def help_state_for(kind: str, confidence: float | None) -> str | None:
     """Куда идёт просьба: None — только ответ мозга (переспрос или старый
     слушатель без уверенности), ready — сразу срочная задача в комнате.
     Сомнения (`doubts`) маршрут не меняют: они помечают задачу при открытии
-    (`policy.source_uncertain`), подтверждения кнопкой нет."""
+    (`policy.source_trusted`), подтверждения кнопкой нет."""
     if kind != "command" or confidence is None:
         return None
     return "ready"
@@ -80,6 +75,8 @@ async def create_command(command_id: str, instruction: str, spoken_at: datetime,
                          guard_version: int | None = None,
                          source: dict[str, Any] | None = None,
                          fragment: list[dict[str, Any]] | None = None,
+                         audio: dict[str, Any] | None = None,
+                         device: dict[str, str] | None = None,
                          ) -> tuple[int | None, bool]:
     """→ (event_id, повтор ли это). Повтор той же команды ничего не пишет."""
     async with get_session() as s:
@@ -89,7 +86,12 @@ async def create_command(command_id: str, instruction: str, spoken_at: datetime,
         )).first()
         if existing is not None:
             return existing[0], True
-        role, label = author_for(guard, guard_version, confidence, doubts)
+        full_source = {**(source or {}), "app": app, "window_title": window_title,
+                       "doubts": list(doubts or []), "guard": guard,
+                       "guard_version": guard_version,
+                       **({"device": device} if device else {}),
+                       **({AUDIO_KEY: audio} if audio else {})}
+        role, label = author_for(confidence, full_source)
         event = EventRow(
             source=SOURCE, source_event_id=command_id, account="laptop",
             category="command", content_text=event_text(instruction),
@@ -102,23 +104,21 @@ async def create_command(command_id: str, instruction: str, spoken_at: datetime,
             triage_status="pending",
         )
         s.add(event)
-        await s.flush()
-        s.add(VoiceCommandRow(command_id=command_id, event_id=event.id,
-                              instruction=instruction, spoken_at=spoken_at,
-                              status="pending", kind=kind, confidence=confidence,
-                              source={**(source or {}), "app": app,
-                                      "window_title": window_title,
-                                      "doubts": list(doubts or []),
-                                      "guard": guard,
-                                      "guard_version": guard_version},
-                              help_state=help_state_for(kind, confidence)))
         try:
+            # Concurrent retries can collide on the event's unique source id first.
+            await s.flush()
+            s.add(VoiceCommandRow(command_id=command_id, event_id=event.id,
+                                  instruction=instruction, spoken_at=spoken_at,
+                                  status="pending", kind=kind, confidence=confidence,
+                                  source=full_source,
+                                  help_state=help_state_for(kind, confidence)))
             await s.flush()
         except IntegrityError:
-            # Два ретрая одной команды разминулись с проверкой выше. Откат
-            # уносит и событие — второе не нужно, первое уже записано.
             await s.rollback()
-            return None, True
+            winner = await s.get(VoiceCommandRow, command_id)
+            if winner is None:
+                raise
+            return winner.event_id, True
         return event.id, False
 
 
@@ -128,15 +128,25 @@ def retry_delay(attempts: int) -> timedelta:
     return timedelta(seconds=exp_backoff(attempts, RETRY_BASE_S))
 
 
-async def claim_command() -> VoiceCommandRow | None:
+async def claim_command(
+        skip: Callable[[VoiceCommandRow], bool] | None = None) -> VoiceCommandRow | None:
+    """Взять старшее поручение, которому пора. `skip` — какие строки сейчас не брать:
+    они остаются `pending` нетронутыми и не заслоняют следующие."""
     now = utc_naive_now()
+    due = and_(VoiceCommandRow.status == "pending",
+               VoiceCommandRow.attempts < MAX_ATTEMPTS,
+               or_(VoiceCommandRow.next_attempt_at.is_(None),
+                   VoiceCommandRow.next_attempt_at <= now))
     async with get_session() as s:
+        if skip is not None:
+            rows = (await s.execute(select(VoiceCommandRow).where(due))).scalars()
+            allowed = [row.command_id for row in rows if not skip(row)]
+            if not allowed:
+                return None
+            due = and_(due, VoiceCommandRow.command_id.in_(allowed))
         chosen = (await s.execute(
             select(VoiceCommandRow.command_id)
-            .where(VoiceCommandRow.status == "pending",
-                   VoiceCommandRow.attempts < MAX_ATTEMPTS,
-                   or_(VoiceCommandRow.next_attempt_at.is_(None),
-                       VoiceCommandRow.next_attempt_at <= now))
+            .where(due)
             .order_by(VoiceCommandRow.created_at)
             .limit(1)
             .with_for_update(skip_locked=True)

@@ -9,9 +9,8 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.db.models_voice import VoiceCommandRow
 from vera_shared.room.messages import has_reply
-from vera_shared.voice_commands import GUARD_VERSION
 from vera_shared.voice_help.fact_route import external_facts
-from vera_shared.voice_help.policy import help_room, source_uncertain
+from vera_shared.voice_help.policy import help_room, source_trusted
 from vera_shared.voice_help.preliminary import ANSWER, CONFIRMED_OUTCOME, HANDOFF, PRELIMINARY_KEY
 from vera_shared.voice_help.result_state import executor_result, parse_since
 from vera_shared.voice_help.timings import timings_for
@@ -62,9 +61,7 @@ async def voice_status_for_task(room: str, task_id: str) -> dict[str, Any] | Non
                           "execution_ended_without_delivery", "unverified_external_result", "stale_unopened",
                           "confirm_without_preliminary", "internal_marker_in_result"):
             reason = None
-        verified = (source.get("guard_version") == GUARD_VERSION
-                    and source.get("guard") == "own"
-                    and not source_uncertain(row.confidence, source.get("doubts") or []))
+        verified = source_trusted(row.confidence, source)
         recipient = "dot"
         for ref in task.refs or []:
             value = str(ref.get("ref", ""))

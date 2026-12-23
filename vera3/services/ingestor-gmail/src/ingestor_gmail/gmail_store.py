@@ -9,16 +9,19 @@ from sqlalchemy import select, update
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_sources import GmailAccountRow
+from vera_shared.ingest.gmail_ids import event_key, message_id
+from vera_shared.timeutil import utc_naive_now
 
 
-async def load_known_message_ids(ids: list[str]) -> set[str]:
+async def load_known_message_ids(ids: list[str], account: str | None = None) -> set[str]:
+    stmt = select(EventRow.source_event_id).where(EventRow.source == "gmail")
+    keys = ids
+    if account is not None:
+        stmt = stmt.where(EventRow.account == account)
+        keys = ids + [event_key(account, mid) for mid in ids]
     async with get_session() as s:
-        return set((await s.execute(
-            select(EventRow.source_event_id).where(
-                EventRow.source == "gmail",
-                EventRow.source_event_id.in_(ids),
-            )
-        )).scalars().all())
+        stored = await s.scalars(stmt.where(EventRow.source_event_id.in_(keys)))
+        return {message_id(account, key) if account else key for key in stored}
 
 
 async def load_pollable_accounts() -> list[GmailAccountRow]:
@@ -32,22 +35,32 @@ async def load_pollable_accounts() -> list[GmailAccountRow]:
         )).scalars().all())
 
 
-async def mark_account_failed(account_id: int, error: str, *, needs_reauth: bool) -> None:
-    """Записать ошибку прогона; needs_reauth=True выводит аккаунт из опроса."""
-    values: dict[str, Any] = {"last_error": error}
-    if needs_reauth:
-        values["needs_reauth"] = True
-    async with get_session() as s:
-        await s.execute(
-            update(GmailAccountRow).where(GmailAccountRow.id == account_id).values(**values)
-        )
+def _current(acc: GmailAccountRow):
+    """A stale worker cannot advance a paused, reconnected or newer mailbox."""
+    return (
+        GmailAccountRow.id == acc.id,
+        GmailAccountRow.email == acc.email,
+        GmailAccountRow.refresh_token_enc == acc.refresh_token_enc,
+        GmailAccountRow.is_active.is_(True),
+        GmailAccountRow.needs_reauth.is_(False),
+        GmailAccountRow.history_id == acc.history_id,
+    )
 
 
-async def mark_account_polled(account_id: int, now: datetime, *, advance_cursor: bool) -> None:
-    values: dict[str, Any] = {"last_ok_at": now, "needs_reauth": False, "last_error": None}
-    if advance_cursor:
-        values["last_polled_at"] = now
+async def still_current(acc: GmailAccountRow) -> bool:
     async with get_session() as s:
-        await s.execute(
-            update(GmailAccountRow).where(GmailAccountRow.id == account_id).values(**values)
-        )
+        return await s.scalar(select(GmailAccountRow.id).where(*_current(acc))) is not None
+
+
+async def mark_account_failed(acc: GmailAccountRow, error: str, *, needs_reauth: bool) -> None:
+    async with get_session() as s:
+        await s.execute(update(GmailAccountRow).where(*_current(acc)).values(
+            last_error=error, needs_reauth=needs_reauth))
+
+
+async def mark_account_polled(acc: GmailAccountRow, now: datetime, *, cursor: str | None) -> None:
+    values: dict[str, Any] = {"last_ok_at": utc_naive_now(), "last_error": None}
+    if cursor is not None:
+        values.update(history_id=cursor, last_polled_at=now)
+    async with get_session() as s:
+        await s.execute(update(GmailAccountRow).where(*_current(acc)).values(**values))

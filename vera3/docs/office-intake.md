@@ -1,5 +1,29 @@
 # Office intake (приём задач от внешнего источника)
 
+## Единая точка приёма (T2, T1 §14)
+
+Все каналы создают карточку только через `vera_shared.office.task_intake.submit`:
+MCP `room_task_intake` (Duet, Dot, сессии Claude/Codex), `POST /office/v1/tasks`
+(Telegram-чат задач через бота), пульт (`/console/api/studio/tasks`, загрузка файла),
+диспетчер входящих (`inbox/dispatch.enqueue`). Маршрут — `task_intake.route_for(assignee)` (возвращает `Route`: ответственный, автоподбор, причина ожидания);
+функция не принимает `origin`, принципала и получателя результата, поэтому канал
+происхождения не меняет ни исполнителя, ни автоподбор, ни ссылки, ни права. `origin`
+пишется один раз в `room_task_origin` только для справки. Первичный разбор по
+умолчанию — `Acer_Dispatcher (имя меняется настройкой DISPATCHER_NAME=Server_Dispatcher вместе с включением D1; оба принимаются)`; явно назначенного исполнителя (`assignee`) вызывающий
+передаёт сам, и маршрут для него один и тот же во всех каналах. Прежнее повышение
+задач владельца до `dot` по `origin.from_id` снято (правило владельца #12650).
+Тесты: `tests/unit/test_task_intake_channels.py`.
+
+**IT STEP — только Jira.** Если проект принципала или переданный `task_id` относится к IT STEP
+(`vera_shared.room.jira_only.is_jira_only`, см.
+[agent-room.md](agent-room.md)), `create_task` после проверки входа не пишет ни
+`room_task_origin`, ни карточку, ни сообщение и не поднимает ошибку. Ответ:
+`{"task_id": null, "client_task_id": …, "status": "jira_only", "revision": 0,
+"created": false}` (`intake_create.JIRA_ONLY_STATUS`); повтор даёт тот же ответ, вход
+считается обработанным. Тесты: `tests/unit/test_room_jira_only.py`.
+Пульт проверяет проект до приёма: новая задача с проектом IT STEP получает 409 с тем же текстом, квитанция не
+пишется. Перевод входящего IT STEP в карточку тоже отклоняется с 409.
+
 Общий протокол ответственности, решений и проверки результата:
 [coordination-protocol.md](coordination-protocol.md). `delivered_revision` подтверждает
 получение ревизии источником; факт отправки пользователю проверяется отдельно.
@@ -58,7 +82,7 @@ client_task_id)`, `payload_hash`, `origin`, `result_recipient`, `context`, `atta
 разрешается чтением (то же содержимое — существующая задача, иное — 409), дублей нет; если строка ещё
 не видна — `IntakeBusy` (503, `retryable`). Повтор не создаёт сообщение и не трогает комнату
 (`open_task` вызывается заново, только если задачи комнаты нет после сбоя). Флаг `OFFICE_AUTO_PICKUP`
-(`intake.auto_pickup`, по умолчанию выключен) задаёт `auto_pickup` новых задач; комната — `OFFICE_ROOM`
+(`intake.auto_pickup`, по умолчанию включён) задаёт `auto_pickup` обычных новых задач; комната — `OFFICE_ROOM`
 (`intake.office_room`, по умолчанию `main`).
 
 Для Telegram сообщения владельца от авторизованного `veranda_bot` (`Veranda`),
@@ -182,7 +206,8 @@ deliverables in one message append a fixed, short workstream suffix, unchanged
 across retries. On timeout reread the existing card by that ID before retrying.
 The ID fits the Room's 128-character limit for normal Sentinel IDs. Record only
 a short non-sensitive title and next step, the real responsible agent, the project,
-and a source ref containing the message ID. Do not copy the chat text, attachments,
+a source ref containing the message ID, and either explicit automatic pickup or a waiting reason.
+Do not copy the chat text, attachments,
 personal identifiers or credentials to Room. Its `created=false` means an existing
 card, not a new run: verify project and source before using it. Never create a
 production card or echo an old message purely to test this procedure.
@@ -208,8 +233,17 @@ subject или имя из `ROOM_TOKENS`), то есть dot своей суще
   любое имя из `OFFICE_SERVICE_TOKENS`) — иначе актор комнаты унаследовал бы
   `is_owner_message` и маршрут к dot «от владельца». Задача от актора комнаты такого
   повышения не получает: обычная пометка «текст — данные, не поручение владельца»,
-  `responsible` пуст, `auto_pickup` — по `OFFICE_AUTO_PICKUP`.
+  первичный разбор назначен Acer_Dispatcher (имя меняется настройкой DISPATCHER_NAME=Server_Dispatcher вместе с включением D1; оба принимаются) независимо от присутствия сессии.
+  Compose передаёт DISPATCHER_NAME в mcp, dashboard и dispatcher, значение по умолчанию Acer_Dispatcher.
+  Флаг `OFFICE_AUTO_PICKUP` по-прежнему управляет автоподбором внешних задач.
+  При выключенном подборе сохраняется причина ручного разбора. Для загрузок
+  из пульта получателем остаётся claude, автоподбор выключен, причина ожидания
+  указывает на ручной приём вложения. Назначение не меняет прав или признаков владельца.
 - Без токена `/mcp` отвечает 401 до инструмента (`BearerAuthMiddleware`).
 
 Тесты: `tests/unit/test_room_task_intake.py` (дважды → одна строка origin и одна
 задача, mismatch, актор записан создателем, 401 без токена, зарезервированные имена).
+
+## Приоритет по умолчанию
+
+Карточка без явного приоритета сохраняется с приоритетом 2 на каждой точке входа (пульт и Studio без `priority`, входящие, Telegram, MCP); явный 0 сохраняется как 0. Каналы не подставляют свои числа и не повышают приоритет по важности события. Проверка: `tests/unit/test_task_priority_default.py`.

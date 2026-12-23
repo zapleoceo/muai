@@ -17,7 +17,7 @@ function addRelationship(){
   const roles = anchor => MANUAL_ROLES.map(r => ({value: r.key,
     label: r.text.replace('{x}', current.name).replace('{y}', names[anchor])}));
   const describe = v => 'Будет записано: ' + roles(v.anchor).find(r => r.value === v.role).label +
-    '. Связь получит максимальный вес; вернуть можно в журнале.';
+    '. Связь получит максимальный вес. Сразу после правки её можно отменить.';
   const viewed = current;
   VeraUI.choose({
     title: 'Указать связь', confirmLabel: 'Указать',

@@ -15,12 +15,23 @@ _RAW_DEPENDENT_TABLES = ("event_chunk_embeddings",)
 async def reset_schema(conn: AsyncConnection) -> None:
     from vera_shared.db import (  # noqa: F401
         models,
+        models_department,
+        models_duet_pending,
         models_graph,
         models_links,
         models_mcp,
+        models_office_access,
+        models_office_dispatch,
+        models_office_mail,
+        models_office_offers,
+        models_office_registry,
+        models_office_routing,
         models_pair_roles,
+        models_react,
         models_room,
+        models_room_lease,
         models_sources,
+        models_voice,
     )
     from vera_shared.db.engine import Base
 

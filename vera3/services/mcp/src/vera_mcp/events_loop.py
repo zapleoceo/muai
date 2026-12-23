@@ -11,7 +11,9 @@ from collections.abc import AsyncIterator
 from vera_shared.db.engine import get_session
 from vera_shared.office.file_repository import prune_expired
 from vera_shared.room.event_outbox import prune_outbox
+from vera_shared.room.passport_poll import queue_due
 
+from vera_mcp import room_wake
 from vera_mcp.events_deliver import deliver_due
 
 log = logging.getLogger(__name__)
@@ -35,6 +37,7 @@ async def _prune() -> None:
 
 
 async def run_delivery_loop(*, poll_s: float = POLL_S) -> None:
+    next_passport = 0.0
     last_prune = float("-inf")
     while True:
         try:
@@ -47,6 +50,13 @@ async def run_delivery_loop(*, poll_s: float = POLL_S) -> None:
         except Exception:
             # сбой БД не должен ронять сервис: следующий виток повторит
             log.exception("mcp events: delivery loop iteration failed")
+        if time.monotonic() >= next_passport:
+            next_passport = time.monotonic() + 30
+            try:
+                if await queue_due():
+                    await room_wake.bump()
+            except Exception:  # noqa: BLE001 — independent retry, no client details in logs
+                log.warning("room passport scheduler unavailable")
         await asyncio.sleep(poll_s)
 
 

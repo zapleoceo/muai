@@ -37,7 +37,7 @@ async def approvals_page(request: Request):
         return resp
     pending = await proposals.pending(SHOWN)
     memories = await agent_memory.pending_agent_memories(SHOWN)
-    return HTMLResponse(_render("journal", approvals_body(pending, memories)))
+    return HTMLResponse(_render("approvals", approvals_body(pending, memories)))
 
 
 @router.post("/api/approvals/decide", response_class=JSONResponse)

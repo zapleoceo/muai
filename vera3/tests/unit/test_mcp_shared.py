@@ -90,3 +90,25 @@ async def test_search_client_maps_errors(monkeypatch):
     with pytest.raises(SearchUnavailable) as exc:
         await search_brain("http://x", "s", "q")
     assert exc.value.status == 503 and "overloaded" in exc.value.detail
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retrieve_only", [False, True])
+async def test_search_client_asks_to_skip_synthesis_only_on_request(monkeypatch, retrieve_only):
+    import json
+
+    import httpx
+    from vera_shared.search_client import search_brain
+
+    bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json={"results": []})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        "vera_shared.search_client.httpx.AsyncClient",
+        lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    await search_brain("http://x", "s", "q", retrieve_only=retrieve_only)
+    assert bodies[0].get("retrieve_only", False) is retrieve_only

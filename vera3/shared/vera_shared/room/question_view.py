@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_room import RoomTaskAnswerRow, RoomTaskQuestionRow
+from vera_shared.office.pm_engine import stand_in
 
 
 def question_dict(q: RoomTaskQuestionRow, answers: list[RoomTaskAnswerRow]) -> dict[str, Any]:
@@ -32,3 +33,9 @@ async def load_questions(s: AsyncSession, room: str, task_id: str,
 
 async def list_questions(s: AsyncSession, room: str, task_id: str) -> list[dict[str, Any]]:
     return [question_dict(q, a) for q, a in await load_questions(s, room, task_id)]
+
+
+def answered_instead(questions: list[dict[str, Any]]) -> str | None:
+    """Who answered instead of the owner, if nothing in the last answers is a word of the owner."""
+    names = [stand_in(q["answers"][-1]["by"]) if q["answers"] else None for q in questions]
+    return ", ".join(dict.fromkeys(name for name in names if name)) if names and all(names) else None

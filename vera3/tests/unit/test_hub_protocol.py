@@ -12,6 +12,8 @@ from vera_hub.calls import drain_calls
 from vera_hub.upstreams import AGENT_HEADER, Registry
 
 TOKEN = "vhub_" + "t" * 40
+OWNER_TOKEN = "vhub_" + "n" * 40
+WILDCARD_TOKEN = "vhub_" + "w" * 40
 pytestmark = pytest.mark.asyncio
 
 
@@ -36,6 +38,7 @@ def hub(monkeypatch, calls):
     from vera_shared.hub.secrets import seal
     fakes = {"cat.example": FakeUpstream(["search", "guide"]),
              "vid.example": FakeUpstream(["generate"], sse=True),
+             "sn-owner.example": FakeUpstream(["overview", "session_start"]),
              "mcp": FakeUpstream(["room_inbox"], session=False)}
     rows = [
         row(1, "sniffer", "catalog", "https://cat.example/mcp"),
@@ -43,13 +46,15 @@ def hub(monkeypatch, calls):
             secret_enc=seal(SECRET)),
         row(3, "vera", "room", "http://mcp:8000/mcp", auth_kind="bearer", secret_enc=seal(SECRET)),
         row(4, "itstep", "crm", "https://crm.example/mcp", auth_kind="url"),
+        row(5, "sniffer", "owner", "https://sn-owner.example/mcp"),
     ]
 
     async def loader():
         return rows
 
     async def lookup(token: str):
-        return _Agent(["sniffer", "vera/room", "itstep"]) if token == TOKEN else None
+        grants = {TOKEN: ["sniffer", "vera/room", "itstep"], OWNER_TOKEN: ["sniffer/owner"], WILDCARD_TOKEN: ["*"]}
+        return _Agent(grants[token]) if token in grants else None
 
     async def touch(_id: int) -> None:
         return None
@@ -89,6 +94,21 @@ async def test_tools_list_shows_only_granted_upstreams_with_prefixes(hub, calls)
     names = {t["name"] for t in (await _rpc(client, "tools/list")).json()["result"]["tools"]}
     assert names == {"sniffer__catalog__search", "sniffer__catalog__guide", "vera__room__room_inbox"}
     assert calls[-1]["method"] == "tools/list" and calls[-1]["status"] == "ok"
+
+
+@pytest.mark.parametrize("denied", [TOKEN, WILDCARD_TOKEN])
+async def test_owner_sniffer_tools_need_explicit_scope_through_the_hub(hub, denied):
+    client, fakes = hub
+    name = "sniffer__owner__session_start"
+    denied_list = await _rpc(client, "tools/list", token=denied)
+    assert all(not item["name"].startswith("sniffer__owner__") for item in denied_list.json()["result"]["tools"])
+    assert (await _rpc(client, "tools/call", {"name": name}, token=denied)).json()["error"]["code"] == -32602
+    assert not fakes["sn-owner.example"].requests
+
+    owner_list = await _rpc(client, "tools/list", token=OWNER_TOKEN)
+    assert {item["name"] for item in owner_list.json()["result"]["tools"]} == {name, "sniffer__owner__overview"}
+    result = await _rpc(client, "tools/call", {"name": name}, token=OWNER_TOKEN)
+    assert result.json()["result"]["content"][0]["text"] == "called session_start {}"
 
 
 async def test_tools_call_routes_to_upstream_with_original_name(hub, calls):

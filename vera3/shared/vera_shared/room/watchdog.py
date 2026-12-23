@@ -4,6 +4,8 @@
 обрабатывается в своей транзакции под блокировкой строки; решения — в
 `watchdog_rules.decide`. Сторож ничего не удаляет и не трогает паузу, вопрос
 владельцу, готовые и отменённые задачи (attention их не пропускает в правила).
+В проектах OFFICE_SELF_PICKUP вышедший срок освобождает карточку молча, а живая аренда
+без прогресса получает один запрос держателю без эскалации.
 """
 from __future__ import annotations
 
@@ -17,17 +19,33 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow, WatchdogStateRow
+from vera_shared.office.self_pickup import is_self_pickup
+from vera_shared.room.answer_requeue import requeue_answered
+from vera_shared.room.attention import (
+    ANSWERED,
+    IN_PROGRESS,
+    LEASE_EXPIRED,
+    STALE_PROGRESS,
+    Attention,
+)
+from vera_shared.room.discipline_mode import discipline_mode
 from vera_shared.room.messages import add_message
+from vera_shared.room.owner_block import owner_wait
+from vera_shared.room.review_guard import under_review
 from vera_shared.room.single_executor import single_executor_mode
+from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_events import record_event
+from vera_shared.room.task_lease import _unconfirmed_voice, clear_holder_wait
 from vera_shared.room.watchdog_rules import Action, decide
 from vera_shared.timeutil import utc_naive_now
+from vera_shared.voice_help.attest_state import attestation_for
 
 log = logging.getLogger(__name__)
 STATE_NAME = "room"
 AGENT = "watchdog"
-CANDIDATE_STATUSES = ("in_progress", "blocked")
+VOICE_DISPATCHER = "vera"  # свои просроченные карточки он продлевает и доводит сам
+CANDIDATE_STATUSES = ("in_progress",)
 
 
 async def _candidates(s: AsyncSession) -> list[tuple[str, str]]:
@@ -37,34 +55,65 @@ async def _candidates(s: AsyncSession) -> list[tuple[str, str]]:
     return [(row[0], row[1]) for row in rows]
 
 
-async def _context(s: AsyncSession, room: str, task_id: str,
-                   ) -> tuple[datetime | None, tuple[str, int | None] | None, frozenset[str]]:
+async def _context(s: AsyncSession, row: RoomTaskRow,
+                   ) -> tuple[datetime | None, bool, dict[str, datetime | None]]:
     ev = RoomTaskEventRow
-    base = (ev.room == room, ev.task_id == task_id)
+    base = (ev.room == row.room, ev.task_id == row.task_id, ev.fencing_token == row.fencing_token)
     claimed = (await s.execute(select(ev.at).where(
-        *base, ev.kind.in_(("claimed", "handoff_accept"))).order_by(ev.id.desc()).limit(1)
+        *base, ev.kind.in_(("claimed", "handoff_accept", "rebind"))).order_by(ev.id.desc()).limit(1)
     )).scalar_one_or_none()
-    last = (await s.execute(select(ev.kind, ev.fencing_token).where(*base)
-                            .order_by(ev.id.desc()).limit(1))).first()
-    acts = (await s.execute(select(ev.data).where(*base, ev.kind == "watchdog_action")
-                            )).scalars().all()
-    seen = frozenset(d["checkpoint"] for d in acts if d and d.get("checkpoint"))
-    return claimed, (tuple(last) if last else None), seen  # type: ignore[arg-type]
+    expired = (await s.execute(select(ev.id).where(*base, ev.kind == "lease_expired")
+                               .limit(1))).scalar_one_or_none()
+    acts = await s.execute(select(ev.at, ev.data).where(*base, ev.kind == "watchdog_action")
+                           .order_by(ev.id))
+    notices: dict[str, datetime | None] = {}
+    for at, data in acts:
+        if data and (mark := data.get("checkpoint")):
+            if data.get("action") == "escalate":
+                notices[mark] = None
+            else:
+                notices[mark] = datetime.fromisoformat(data["sent_at"]) if "sent_at" in data else at
+    return claimed, expired is not None, notices
 
 
 async def _apply(s: AsyncSession, row: RoomTaskRow, a: Action, now: datetime) -> None:
     await record_event(s, room=row.room, task_id=row.task_id, kind=a.kind,
-                       fencing_token=row.fencing_token, text=a.text, data=a.data)
+                       fencing_token=row.fencing_token, text=a.text, data=a.data,
+                       source_kind=SERVICE)
     if a.reopen:
         row.status = "open"
         row.lease_holder, row.lease_until = None, None
         row.pending_handoff_to = None
         row.updated_at = now
-    if a.notify:
+    if (a.notify or a.broadcast) and not await attestation_for(s, row.room, row.task_id):
+        text = a.text
+        if a.reopen:
+            text += ". Свободный исполнитель, сверьте карточку и возьмите её через claim."
+        elif a.kind == "lease_expired":
+            text += ". PM, сверьте держателя и помогите восстановить работу по карточке."
         await add_message(
             s, room=row.room, message_id=f"watchdog-{uuid.uuid4().hex[:16]}",
             from_agent=AGENT, to_agent=a.notify, task_id=row.task_id,
-            body=f"Сторож: {a.text} ({row.title or row.task_id})", status="request")
+            body=f"Сторож: {text} ({row.task_id})", status="request")
+
+
+async def _free_expired(s: AsyncSession, row: RoomTaskRow, att: Attention,
+                        now: datetime) -> list[Action]:
+    """Самоподбор: срок держателя вышел, и карточка снова свободна. Никого не зовём."""
+    if (row.lease_until is not None and row.lease_until > now or att.owner_paused
+            or owner_wait(row) or row.recovery_hold or _unconfirmed_voice(row.refs)
+            or await under_review(s, row) or await attestation_for(s, row.room, row.task_id)):
+        return []
+    if att.state == ANSWERED:  # ответ владельца уходит следующему исполнителю вместе с карточкой
+        if await requeue_answered(s, row):
+            return [Action("unblocked", att.label_ru)]
+    elif att.state != LEASE_EXPIRED:
+        return []
+    freed = Action("lease_expired", f"срок {row.lease_holder} вышел, карточка снова свободна",
+                   {"holder": row.lease_holder, "freed": True}, reopen=True)
+    await _apply(s, row, freed, now)
+    clear_holder_wait(row)
+    return [freed]
 
 
 async def check_task(room: str, task_id: str, now: datetime) -> list[Action]:
@@ -73,9 +122,17 @@ async def check_task(room: str, task_id: str, now: datetime) -> list[Action]:
         if row is None or row.status not in CANDIDATE_STATUSES or not row.lease_holder:
             return []
         att = (await attention_map(s, [row], now))[(room, task_id)]
-        claimed, last, seen = await _context(s, room, task_id)
-        actions = decide(row, att, now=now, claimed_at=claimed, last_event=last,
-                         seen_checkpoints=seen, mode=single_executor_mode())
+        own = is_self_pickup(row.project) and row.lease_holder != VOICE_DISPATCHER
+        if own and att.state not in (IN_PROGRESS, STALE_PROGRESS):
+            return await _free_expired(s, row, att, now)
+        claimed, expired, notices = await _context(s, row)
+        actions = decide(row, att, now=now, claimed_at=claimed, expired_seen=expired,
+                         notices=notices, mode=single_executor_mode(),
+                         # дисциплина O1 самоподбор не ведёт, поэтому точки остаются сторожу
+                         checkpoints=own or discipline_mode() != "on", escalate=not own)
+        if actions and (att.owner_paused or await under_review(s, row)
+                        or await attestation_for(s, room, task_id)):
+            return []
         for a in actions:
             await _apply(s, row, a, now)
         return actions

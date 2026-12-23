@@ -17,6 +17,7 @@ from vera_shared.office import images, intake
 from vera_shared.office.acl import OfficeForbidden, OfficePrincipal
 from vera_shared.office.file_repository import StorageFull
 from vera_shared.office.intake_input import InvalidInput
+from vera_shared.office.task_intake import submit
 
 from vera_mcp.auth import OFFICE_PRINCIPAL_KEY
 
@@ -85,10 +86,11 @@ def _guarded(handler: Handler) -> Callable[[Request], Awaitable[Response]]:
 
 async def _create(request: Request, principal: OfficePrincipal) -> Response:
     data = await _json(request)
-    result = await intake.create_task(
-        principal, data.get("client_task_id"), data.get("title"), data.get("body"),
-        data.get("origin"), data.get("result_recipient"), data.get("causation_id"),
-        data.get("context"), data.get("attachments"))
+    result = await submit(
+        principal, key=data.get("client_task_id"), title=data.get("title"),
+        body=data.get("body"), origin=data.get("origin"),
+        result_recipient=data.get("result_recipient"), causation_id=data.get("causation_id"),
+        context=data.get("context"), attachments=data.get("attachments"))
     return JSONResponse(result, status_code=201 if result["created"] else 200)
 
 

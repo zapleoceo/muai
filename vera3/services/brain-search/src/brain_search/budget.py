@@ -14,6 +14,7 @@ from dataclasses import dataclass
 
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
+from vera_shared.db import vectors
 
 from brain_search.ann import _db_error_name
 
@@ -24,6 +25,12 @@ class SearchBudget:
     ann_timeout_ms: int | None = None
     #: запас ANN под фильтр вместо `ann.ANN_OVERSAMPLE_SCOPED`
     ann_scoped_k: int | None = None
+
+    @property
+    def side_step_ms(self) -> int:
+        """Потолок добавок к выборке (человек из вопроса, частоты слов): как у полнотекста, а
+        где его нет (обычный поиск) — предел смыслового шага, такой же добавки."""
+        return self.fts_timeout_ms or vectors.ANN_STATEMENT_TIMEOUT_MS
 
 
 DEFAULT = SearchBudget()

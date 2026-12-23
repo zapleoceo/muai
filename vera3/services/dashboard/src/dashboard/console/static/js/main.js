@@ -1,0 +1,151 @@
+/** Vera OS: стол с доком, верхняя панель, адрес в #hash, карточка задачи, живые обновления, выход. */
+import { studioContext } from "./views/context.js";
+import { newTask } from "./views/office.js";
+import { back, modal, toast } from "./kit.js";
+import { APPS, appOf, parseRoute } from "./apps.js";
+import { AREA_EVENT } from "./area.js";
+import { startLive } from "./live.js";
+import { topBar } from "./shell/bar.js";
+import { widgets } from "./shell/desktop.js";
+import { desktop } from "./shell/desk.js";
+import { api } from "./api.js";
+import { createLayout } from "./shell/layout.js";
+import { watchSignOut } from "./signout.js";
+import { invalidate, store } from "./store.js";
+import { eventView } from "./views/inbox-message.js";
+import { taskView } from "./views/task.js";
+import { returnCard } from "./return-card.js";
+
+// An inspector can restore a previous body from its back stack. Keep each
+// card's address and refresh callback with that body.
+const cards = new WeakMap();
+const shownCard = panel => panel?.open && panel.lastElementChild ? cards.get(panel.lastElementChild) : undefined;
+
+/** Карточка задаёт адрес только в активном окне. */
+function routeKey() {
+  const id = desk.focus();
+  const w = desk.windows.get(id);
+  if (!w) return "";
+  const card = shownCard(w.panel);
+  if (card) return card.key;
+  return w.routeKey ?? w.section;
+}
+
+function mark() {
+  const key = routeKey();
+  history.replaceState(null, "", key ? `#${key}` : location.pathname + location.search);
+}
+
+/** Наши экраны зовут `open("task", {room, taskId})`, `open("tasks", {group})` и `open("new-task")`. */
+function officeOpen(id, params = {}) {
+  if (id === "task") openTask(params.room, params.taskId);
+  else if (id === "new-task") newTask(ctx);
+  else desk.open(appOf(id) ?? "office", id, params);
+}
+
+// Only direct links need a new host. Keep the source list, its filters and drafts mounted.
+function detail(key, section, title, mount) {
+  if (!desk.focus()) desk.open("office", section);
+  const panel = desk.windows.get(desk.focus()).panel;
+  if (shownCard(panel)?.key === key) return;
+  const previous = panel.trail?.at(-1)?.nodes.at(-1);
+  if (cards.get(previous)?.key === key) {
+    back();
+    mark();
+    return;
+  }
+  const root = modal(title);
+  root.classList.add("ov");
+  root.dataset.card = key;
+  cards.set(root, { key, view: mount(root) });
+  mark();
+}
+
+function openTask(room, taskId) {
+  detail("task:" + room + ":" + taskId, "tasks", "Задача " + taskId,
+    root => taskView(root, { params: { room, taskId }, open: officeOpen }));
+}
+
+function openEvent(id) {
+  detail("event:" + id, "inbox", "Сообщение", root => eventView(root, id));
+}
+
+async function refreshCard() {
+  const visible = [...desk.windows.values()].filter(w => !w.el.hidden);
+  const results = await Promise.all(visible.map(w => shownCard(w.panel)?.view.refresh({ keepInput: true })));
+  return !results.includes(false);
+}
+
+/** `#tasks`, `#settings`, `#hub`, `#broker`, `#task:main:T-1`; старые ссылки на рабочий стол. */
+function route(hash) {
+  let key;
+  try {
+    key = decodeURIComponent(hash.slice(1));
+  } catch {
+    return false;
+  }
+  const target = key ? parseRoute(key) : null;
+  if (!target) return false;
+  if (target.desktop) desk.reveal();
+  else if (target.eventId) openEvent(target.eventId);
+  else if (target.task) openTask(target.task.room, target.task.taskId);
+  else desk.open(target.app, target.section ?? undefined, target.params);
+  return true;
+}
+
+/** Сколько вопросов ждут владельца — на кнопке Офиса в доке и на рабочем столе. */
+function badge(state) {
+  if (!state.ready) return;
+  let asks = 0;
+  for (const item of state.items.values()) if (item.asks_owner && item.state !== "done") asks += 1;
+  desk.badge("office", "tasks", asks);
+}
+
+/** Положение окон — на сервере. Не прочиталось за 2 с — стол встаёт по умолчанию, без ошибок. */
+const layout = createLayout({
+  read: api.prefs,
+  write: (value) => api.setPref("windows", value, { keepalive: true }),
+  onRevert: () => desk.applyLayout(),
+  onRemote: () => desk.applyLayout(),
+  fail: toast,
+});
+addEventListener("pagehide", () => { layout.flush(); });
+await Promise.race([layout.load(), new Promise((resolve) => setTimeout(resolve, 2000))]);
+
+const desk = desktop({
+  layout,
+  render: (id, section) => APPS[id].render(ctx, section),
+  mount: (section, view, root, params) => view(root, { params, open: officeOpen, teamData: ctx.teamData, studio: ctx }),
+  onChange: mark,
+});
+const ctx = studioContext(desk, { task: openTask });
+topBar(ctx);
+const board = widgets(ctx, officeOpen);
+desk.onReveal = board.show;
+const loginDestination = returnCard();
+if (!route(location.hash || loginDestination)) desk.reveal();
+addEventListener("hashchange", () => { if (!location.hash || !route(location.hash)) desk.reveal(); });
+store.subscribe("tasks", badge);
+watchSignOut();
+// Выбор области общий у стола и доски.
+addEventListener(AREA_EVENT, () => {
+  board.areaChanged();
+});
+/** Тема `tasks` (или все темы) — ещё и экраны вне хранилища: сводка, SLA, открытая карточка. */
+startLive((topics) => {
+  const jobs = topics === null ? [store.topic("*")] : [...topics].map(([topic, cursor]) => store.topic(topic, cursor));
+  if (topics === null || topics.has("prefs")) jobs.push(layout.remote());
+  if (topics === null || topics.has("hub")) {
+    invalidate();
+    jobs.push(board.refreshHub());
+    for (const panel of document.querySelectorAll("[data-hub-live]")) panel.dispatchEvent(new Event("hubchange"));
+  }
+  if (topics?.has("inbox") && !topics.has("tasks")) jobs.push(board.inboxChanged());
+  if (topics === null || topics.has("tasks")) {
+    invalidate();
+    jobs.push(desk.refreshVisible(), refreshCard(), board.changed());
+  }
+  return Promise.all(jobs).then((results) => !results.includes(false));
+}, (cursors) => {
+  for (const [topic, cursor] of cursors) store.topic(topic, cursor, { initial: true });
+});

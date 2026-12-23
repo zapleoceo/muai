@@ -29,10 +29,14 @@ from datetime import timedelta
 from typing import Any
 
 from vera_shared.backoff import exp_backoff
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_office import RoomTaskOriginRow
+from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.owner_routing import verified_office_origin
 from vera_shared.redact import redact_secrets
 from vera_shared.room import handoff, task_queue, task_wait, tasks
 from vera_shared.room.messages import has_reply, post_message
+from vera_shared.room.source_kind import SERVICE, writing_as
 from vera_shared.timeutil import parse_iso_naive, utc_naive_now
 from vera_shared.voice_help.attest_state import is_attested
 from vera_shared.voice_help.policy import (
@@ -51,6 +55,7 @@ ATTEMPTS_PREFIX = "dispatch_attempts:"
 NEXT_AT_PREFIX = "dispatch_next_at:"
 OWNER_OFFICE_REF = "owner_dispatch: dot"
 OFFERED_PREFIX = "handoff_offered:"
+OFFER_ID_PREFIX = "handoff_offer_id:"
 OFFER_RETRY_PREFIX = "offer_retry:"
 RECIPIENT_PREFIX = RESULT_RECIPIENT_REF.split(":")[0] + ":"
 MAX_ATTEMPTS = 3
@@ -159,16 +164,21 @@ async def _offer(task: dict[str, Any]) -> bool:
     to = recipient_of(task["refs"])
     if task.get("pending_handoff_to") != to:  # уже предложено (рестарт) — второй раз не шлём
         try:
-            await handoff.offer(room=room, task_id=task_id, agent=AGENT,
+            offered = await handoff.offer(room=room, task_id=task_id, agent=AGENT,
                                 fencing_token=token, to_agent=to,
                                 note="доставка подтверждена, берите задачу")
+            offer_id = offered["offer_id"]
         except handoff.HandoffError as e:
             await tasks.release(room=room, task_id=task_id, agent=AGENT, fencing_token=token,
                                 status="blocked", note=f"передача невозможна: {e}")
             log.warning("dispatcher: %s — передача невозможна (%s)", task_id, e)
             return True
+    else:
+        offer_id = await handoff.active_offer_id(room, task_id, to)
     pause = RECEIPT_WAIT_S
     refs = _with(_without(task["refs"], OFFER_RETRY_PREFIX), OFFERED_PREFIX, to)
+    if offer_id:
+        refs = _with(refs, OFFER_ID_PREFIX, offer_id)
     refs = _with(refs, NEXT_AT_PREFIX, (utc_naive_now() + timedelta(seconds=pause)).isoformat())
     await tasks.update(room=room, task_id=task_id, agent=AGENT, fencing_token=token,
                        refs=refs, extend_seconds=pause + LEASE_S)
@@ -184,7 +194,8 @@ async def _offer_lapsed(task: dict[str, Any]) -> bool:
     try:
         if task.get("pending_handoff_to"):
             task = await handoff.cancel(room=room, task_id=task_id, agent=AGENT,
-                                        fencing_token=token, reason="не принято к сроку")
+                                        fencing_token=token, reason="не принято к сроку",
+                                        offer_id=_ref_value(task["refs"], OFFER_ID_PREFIX))
     except (handoff.HandoffError, tasks.StaleLease) as e:  # accept успел раньше — не трогаем
         log.warning("dispatcher: %s — приём обогнал отмену, оставляю (%s)", task_id, e)
         return True
@@ -198,6 +209,7 @@ async def _offer_lapsed(task: dict[str, Any]) -> bool:
     attempts += 1
     pause = backoff_s(attempts)
     refs = _with(_without(task["refs"], OFFERED_PREFIX), OFFER_RETRY_PREFIX, "1")
+    refs = _without(refs, OFFER_ID_PREFIX)
     refs = _with(refs, ATTEMPTS_PREFIX, str(attempts))
     refs = _with(refs, NEXT_AT_PREFIX, (utc_naive_now() + timedelta(seconds=pause)).isoformat())
     await tasks.update(room=room, task_id=task_id, agent=AGENT, fencing_token=token,
@@ -219,6 +231,18 @@ async def _settle(task: dict[str, Any]) -> bool:
     if (_ref_value(task["refs"], DISPATCHED_PREFIX) and not retry_wait
             and await _delivered(task)):
         return await _offer(task)
+    # Return only our own unanswered fallback. Never recall a real handoff or an ACK.
+    if (task.get("project") == DEFAULT_PROJECT and task.get("responsible") == SERVER_DISPATCHER
+            and task.get("auto_pickup") and not task.get("pending_handoff_to")
+            and not task.get("holder_session") and not _ref_value(task["refs"], OFFER_RETRY_PREFIX)
+            and _ref_value(task["refs"], DISPATCHED_PREFIX) == f"dispatch-{task_id}"
+            and (task.get("waiting_reason") or "").startswith("квитанция доставки,")):
+        async with get_session() as db:
+            office = await db.get(RoomTaskOriginRow, (room, task_id)) is not None
+        if office:
+            await tasks.release(room=room, task_id=task_id, agent=AGENT, fencing_token=token,
+                                status="open")
+            return True
     if utc_naive_now() < due:
         return False
     if int(_ref_value(task["refs"], ATTEMPTS_PREFIX) or 0) >= MAX_ATTEMPTS:
@@ -250,6 +274,11 @@ async def _settle_pending() -> bool:
 
 async def dispatch_one() -> bool:
     """Одна единица работы: квитанция/повтор по ожидающей или новая задача. False — пусто."""
+    with writing_as(SERVICE):
+        return await _dispatch_one()
+
+
+async def _dispatch_one() -> bool:
     if await _settle_pending():
         return True
     task = await task_queue.next_task(
@@ -259,7 +288,10 @@ async def dispatch_one() -> bool:
     if task is None:
         task = await task_queue.next_task(
             room=help_room(), agent=AGENT, project=DEFAULT_PROJECT, lease_seconds=LEASE_S,
-            session=None, account=None, skip_ref_prefix=DISPATCHED_PREFIX)
+            # Only voice-help cards. Agent cards go to their own responsible through the
+            # Office delivery; leasing them here pinged dot and blocked them after an hour.
+            session=None, account=None, skip_ref_prefix=DISPATCHED_PREFIX, created_by=AGENT,
+            skip_origin=("office_dashboard", "vera-inbox-"), skip_office_intake=True)
     if task is None:
         return False
     try:

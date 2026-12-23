@@ -5,6 +5,7 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
+from room_kit import ROUTING
 from vera_mcp import room_question_tools as qt
 from vera_mcp import room_tools as r
 from vera_shared.db.engine import get_session
@@ -32,7 +33,7 @@ async def kinds(task_id: str = "T1") -> list[str]:
 
 async def blocked_unclaimed(task_id: str = "T1") -> int:
     """Создана claude, прошла захват и blocked-релиз: статус blocked, аренды нет."""
-    await r.room_task_open(task_id, CLAUDE, title="Т", project="Vera")
+    await r.room_task_open(task_id, CLAUDE, title="Т", **ROUTING)
     token = (await r.room_task_claim(task_id, CLAUDE))["task"]["fencing_token"]
     await r.room_task_progress(task_id, token, CLAUDE, result="сделал шаг")
     await r.room_task_release(task_id, token, CLAUDE, status="blocked", note="жду")
@@ -52,7 +53,7 @@ async def test_creator_cancels_blocked_unclaimed_task_without_claim(sqlite_db):
 
 
 async def test_creator_cancels_never_claimed_open_task_with_token_zero(sqlite_db):
-    await r.room_task_open("T1", CLAUDE)
+    await r.room_task_open("T1", CLAUDE, **ROUTING)
     res = await r.room_task_cancel("T1", 0, CLAUDE, reason="дубль")
     assert res["task"]["status"] == "cancelled"
     assert await kinds() == ["created", "cancelled"]
@@ -75,7 +76,7 @@ async def test_non_creator_non_holder_is_rejected(sqlite_db):
 
 
 async def test_creator_rejected_while_someone_else_holds_live_lease(sqlite_db):
-    await r.room_task_open("T1", CLAUDE)
+    await r.room_task_open("T1", CLAUDE, **ROUTING)
     token = (await r.room_task_claim("T1", CODEX))["task"]["fencing_token"]
     with pytest.raises(StaleLease):
         await r.room_task_cancel("T1", token, CLAUDE, reason="перехват")
@@ -91,7 +92,7 @@ async def test_stale_fencing_is_rejected(sqlite_db):
 
 
 async def test_done_and_cancelled_are_rejected(sqlite_db):
-    await r.room_task_open("T1", CLAUDE)
+    await r.room_task_open("T1", CLAUDE, **ROUTING)
     token = (await r.room_task_claim("T1", CLAUDE))["task"]["fencing_token"]
     await r.room_task_release("T1", token, CLAUDE, status="done")
     with pytest.raises(TaskBusy, match="already done"):
@@ -138,8 +139,8 @@ async def test_reason_redacted_in_view_and_history(sqlite_db):
 
 async def test_image_tool_is_appended_without_reordering_existing_ones():
     names = [t.__name__ for t in r.ROOM_TOOLS]
-    assert names[-4:] == ["room_message_get", "room_task_cancel",
-                          "room_task_inventory", "room_task_image"]
+    assert names[-5:] == ["room_message_get", "room_task_cancel",
+                          "room_task_inventory", "room_task_image", "room_task_changes"]
     assert names[:14] == ["room_post", "room_inbox", "room_ack", "room_history",
                           "room_task_open", "room_task_claim", "room_task_update",
                           "room_task_progress", "room_task_state", "room_task_history",
@@ -154,7 +155,7 @@ async def expire_lease(task_id: str) -> None:
 
 
 async def test_creator_cancels_after_holder_lease_expired(sqlite_db):
-    await r.room_task_open("T1", CLAUDE)
+    await r.room_task_open("T1", CLAUDE, **ROUTING)
     token = (await r.room_task_claim("T1", CODEX))["task"]["fencing_token"]
     await expire_lease("T1")
     res = await r.room_task_cancel("T1", token, CLAUDE, reason="истекла")
@@ -166,7 +167,7 @@ async def test_creator_cancels_after_holder_lease_expired(sqlite_db):
 
 
 async def test_non_creator_ex_holder_refused_after_expiry(sqlite_db):
-    await r.room_task_open("T1", CLAUDE)
+    await r.room_task_open("T1", CLAUDE, **ROUTING)
     token = (await r.room_task_claim("T1", CODEX))["task"]["fencing_token"]
     await expire_lease("T1")
     with pytest.raises(StaleLease):
@@ -209,7 +210,7 @@ async def test_attested_task_is_refused(sqlite_db, monkeypatch):
     async def attested(*_a):
         return object()
 
-    await r.room_task_open("T1", CLAUDE)
+    await r.room_task_open("T1", CLAUDE, **ROUTING)
     monkeypatch.setattr(task_cancel, "attestation_for", attested)
     with pytest.raises(TaskBusy, match="attested"):
         await r.room_task_cancel("T1", 0, CLAUDE, reason="x")
@@ -217,8 +218,8 @@ async def test_attested_task_is_refused(sqlite_db, monkeypatch):
 
 
 async def test_cancelled_hidden_from_open_queues_but_listable_by_status(sqlite_db):
-    await r.room_task_open("keep", CLAUDE)
-    await r.room_task_open("gone", CLAUDE)
+    await r.room_task_open("keep", CLAUDE, **ROUTING)
+    await r.room_task_open("gone", CLAUDE, **ROUTING)
     await r.room_task_cancel("gone", 0, CLAUDE, reason="x")
     for queue in ("open", "unclaimed"):
         ids = [t["task_id"] for t in (await r.room_tasks(queue=queue))["tasks"]]
@@ -228,8 +229,8 @@ async def test_cancelled_hidden_from_open_queues_but_listable_by_status(sqlite_d
 
 
 async def test_dependent_of_cancelled_task_stays_ineligible(sqlite_db):
-    await r.room_task_open("dep", CLAUDE)
-    await r.room_task_open("child", CLAUDE, depends_on=["dep"], auto_pickup=True)
+    await r.room_task_open("dep", CLAUDE, **ROUTING)
+    await r.room_task_open("child", CLAUDE, depends_on=["dep"], **ROUTING)
     await r.room_task_cancel("dep", 0, CLAUDE, reason="x")
     assert (await r.room_task_next(CODEX))["task"] is None
 

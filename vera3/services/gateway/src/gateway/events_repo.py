@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
+from vera_shared.db.models_console import ConsoleStudioItemRow
 
 
 async def insert_event_once(values: dict[str, Any]) -> tuple[int | None, bool]:
@@ -39,3 +40,10 @@ async def insert_event_once(values: dict[str, Any]) -> tuple[int | None, bool]:
 async def get_event_row(event_id: int) -> EventRow | None:
     async with get_session() as s:
         return await s.get(EventRow, event_id)
+
+
+async def store_whatsapp_status(body: dict[str, Any]) -> None:
+    """Один heartbeat привязки, без переписки и без новых событий памяти."""
+    async with get_session() as s:
+        stmt = pg_insert(ConsoleStudioItemRow).values(kind="connector", id="whatsapp", body=body)
+        await s.execute(stmt.on_conflict_do_update(index_elements=["kind", "id"], set_={"body": body}))

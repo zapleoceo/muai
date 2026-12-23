@@ -62,9 +62,44 @@ stateless, JSON-ответы), за которым стоят все серве�
   токена для опознания (`token_prefix`), список прав `allow`, `enabled`.
 - Токен (`vhub_…`, `new_agent_token`) выдаётся владельцем в админке
   (`create_agent`, `rotate_agent`) и показывается **один раз**; в БД — только хеш.
-- Права (`normalize_allow`, `allowed`): `проект` — все апстримы проекта,
-  `проект/апстрим` — один. Подстановки `*` нет: «доступ ко всему» — явный
-  список всех проектов.
+- Права (`normalize_allow`, `allowed`): `*` (`ALL`) — все коннекторы, включая
+  будущие (так по ТЗ владельца #12805 заведены Duet и DOT, T1 §18.2 п.2);
+  `проект` — все апстримы проекта, `проект/апстрим` — один. `*` поглощает
+  остальные записи. Чтение и запись хаб не разделяет: что умеет коннектор, то
+  агенту и доступно.
+- `tools_mode` (миграция 102): `full` — `tools/list` отдаёт все инструменты (как
+  раньше, для Claude Code и Codex со своим поиском); `catalog` — три инструмента
+  каталога для серверных агентов (ленивая загрузка, T1 §18.2 п.4).
+- Права Duet и DOT (миграция `103_hub_full_agents.sql`, решение владельца #13026:
+  «2 да полные»): записям `claude-duet` и `dot` явно ставится `allow = ["*"]` — все
+  коннекторы хаба, сегодняшние и будущие. Других записей миграция не касается.
+  Если запись с таким именем уже была, её прежний токен хаба заменяется случайным,
+  никому не выданным: старый `vhub_…` не получает `*` (права токена не расширяются),
+  `enabled` и `tools_mode` не меняются — выключенный владельцем агент остаётся
+  выключенным. Прежнее состояние записей сохраняется в `hub_agents_pre103`; откат
+  (строка `Rollback:` в файле) возвращает его в точности и удаляет только созданное
+  миграцией (`test_hub_agents_migration_pg.py`).
+- Вход Duet и DOT по OAuth Веры (`vera_shared/hub/oauth.py`, отдельно от миграции 103):
+  Duet и DOT — клиенты claude.ai и ChatGPT, у которых только OAuth. OAuth-сервер
+  `vera3-mcp` выпускает грант мира `hub` (ресурс `HUB_RESOURCE` =
+  `https://dima.veranda.my/hub/mcp`, область `hub:use`, discovery
+  `HUB_METADATA_PATH`); кому можно — `hub_actors()` (`HUB_OAUTH_ACTORS`, по умолчанию
+  `claude-duet,dot`), владелец подтверждает на обычной странице согласия. Хаб
+  (`agent_for_bearer`) принимает токен `vhub_…` как раньше, а иначе ищет живой
+  грант в `room_oauth_grants` по sha256 (`agent_by_grant`): ресурс хаба, область
+  `hub:use`, субъект из `hub_actors()`, включённый агент хаба с тем же именем. 401 хаба
+  несёт `hub_challenge()` — клиент сам находит OAuth-сервер. Гранты комнаты, памяти и
+  Telegram хаб не принимает (к Telegram у хаба свой внутренний путь, раздел ниже); грант хаба не открывает ни комнату, ни память напрямую.
+  OAuth-грант не кэшируется (`cacheable`): грант, `enabled` и `allow` читаются из БД на
+  каждом запросе, так что отзыв гранта, отключение агента и снятие права действуют со
+  следующего вызова, и на уже открытом соединении. Кэш 30 с остаётся только у `vhub_…`.
+- `sniffer/owner` в `*` не входит (`EXACT_GRANT_UPSTREAMS`) и выдаётся отдельной строкой. С 22.12.2026 по решению
+  владельца она есть у обоих: `claude-duet` и `dot` имеют `allow = ["*", "sniffer/owner"]`.
+- Объём `*` для Duet и DOT: все коннекторы хаба, сейчас и будущие (память Веры с
+  записью, комната и Офис, Сниффер, видео Брокера, IT STEP после секрета, затем
+  Telegram, Брокер, Финансы, SIM), все их инструменты — и чтение, и запись. Платные
+  и внешние действия подтверждаются так же, как у самого коннектора (например
+  `confirm_paid_generation` у видео Брокера); новых проверок хаб не добавляет.
 - Вход (`AgentAuth.resolve`): поиск по хешу (`agent_by_token`), кэш 30 с на
   найденного и на неверный токен; кэши раздельные, поток мусорных токенов не
   вытесняет настоящих агентов (`CACHE_LIMIT`). Отключение агента или ротация токена
@@ -125,6 +160,113 @@ stateless, JSON-ответы), за которым стоят все серве�
 `needs_secret` (секрет нужен, но не задан), `needs_config` (нет URL/команды).
 Такие апстримы не попадают в `tools/list`.
 
+### Категории и каталог коннекторов
+
+Категории — в базе, а не в коде: таблица `hub_categories` (`HubCategoryRow`:
+`id`, `title`, `sort`; миграция `102_hub_categories.sql`; `list_categories`,
+`save_category` в `vera_shared/hub/repo_categories.py`). Новая категория
+добавляется из пульта (`POST /console/api/hub/categories`) без выката. Стартовые:
+Память, Переписка, Деньги, Агенты, Проекты, Личное.
+
+Поля коннектора в `hub_upstreams` (миграция 102, проверка в `UpstreamSpec.validate`):
+`category_id` (категория; без неё — «Без категории»), `summary` (одна строка «что
+умеет», до 200 символов), `direct_for` (темы, для которых это прямой источник, до 20),
+`cache_ttl_s` (срок кеша ответов на чтение, 0–3600, по умолчанию 60; использует H2),
+`last_ok_at` и `latency_ms` (время последнего успеха и длительность последней
+проверки, пишет `set_health`). Имена инструментов `проект__апстрим__инструмент` не
+меняются: категория — группировка в каталоге, а не часть имени.
+
+### Режим каталога и кеш ответов (H2)
+
+Часть H2 «Логика агентов» (T1 §18.3). Оба переключателя по умолчанию выключены и
+меняют поведение только своих агентов.
+
+- **Режим каталога** — `HUB_CATALOG_MODE=on` (`catalog_mode_on`, `vera_hub/lazy.py`).
+  Агент с `tools_mode = catalog` получает в `tools/list` три инструмента
+  (`META_TOOLS`): `hub_catalog` — коннекторы по категориям, `hub_tools(connector)` —
+  описания инструментов одного коннектора, `hub_call(name, arguments, purpose?)` —
+  вызов по полному имени. Флаг выключен — такой агент видит полный список, как
+  раньше; агенты `full` (Claude Code, Codex, Duet, DOT) не меняются и `hub_*` не
+  вызывают. Ответ `hub_catalog` (`catalog_view`) содержит только разрешённые агенту
+  и пригодные к вызову коннекторы (`ok`/`down`), без адресов, секретов, задержек и
+  времени проверки — он входит в неизменную часть промпта и побайтно стабилен. Поля
+  коннектора: `id`, `summary`, `direct_for`, `state`, `tools`, `helps_with`. При 20
+  коннекторах ответ укладывается в 1500 токенов (приёмка H1 п.2). Обработчики —
+  `MetaTools` (`vera_hub/meta.py`, `fresh`, `hub_catalog`, `hub_tools`;
+  `tool_result` упаковывает ответ; подсказки `helps_with` — `helps_for`, см. ниже). Права и `enabled` агента режим каталога читает из БД на каждом вызове
+  (`agent_rights` в `repo_agents.py`): снятое право, выключение агента или перевод в
+  `full` действуют со следующего вызова, без 30 с кэша входа. Так же и обычный
+  `tools/call` по полному имени от такого агента (`_direct`): права свежие на обоих путях. Если права из БД
+  прочитать не удалось, режим каталога отказывает («hub catalog is unavailable»), а не
+  отвечает по старым правам. Чужой и несуществующий коннектор дают одну ошибку.
+- **Кеш ответов на чтение** — `HUB_RESPONSE_CACHE=on` (`response_cache_on`,
+  `ResponseCache` в `vera_hub/response_cache.py`). Работает только для `hub_call`.
+  Кешируется успешный ответ инструмента с явной отметкой `annotations.readOnlyHint
+  = true` (`read_only`; без отметки вызов считается записью) у коннектора с
+  `cache_ttl_s > 0` на `cache_ttl_s` секунд. Ответы личных и своих коннекторов Веры не
+  кешируются никогда (`PRIVATE_PROJECTS`: проекты `vera` и `personal` — память, комната,
+  Telegram, Google, финансы; а также любой адрес из `HUB_INTERNAL_HOSTS`): они зависят от
+  агента и от скрытого владельцем, а кеш хаба скрытие не видит. Ключ (`cache_key`): агент, коннектор,
+  версия настроек коннектора (`updated_at`), инструмент, аргументы — ответ одному
+  агенту другому не отдаётся (внутренние коннекторы отвечают по имени агента), а
+  правка коннектора в пульте сама обнуляет его записи. Любой вызов не-чтения
+  через хаб (и `hub_call`, и обычный `tools/call` любого агента) сбрасывает кеш
+  коннектора у всех агентов; чтение, начатое до записи, в кеш уже не кладётся
+  (номер поколения коннектора). Права проверяются до кеша. Ответ `hub_call` несёт
+  `_meta["vera.hub"] = {"cache": "hit"|"miss", "ms": …}`, попадание пишется в
+  `hub_calls` со статусом `cache_hit` (приёмка H2 п.3). Предел — 512 записей и
+  256 КБ на ответ; ошибки не кешируются. Кеш только в памяти процесса хаба: в БД,
+  логи и журнал ответы не попадают. Описание инструмента берётся из каталога
+  (`Catalog.tool_spec`, `Catalog.ensure`, `prefixed`).
+- **Подсказки источников** — `HUB_SOURCE_STATS=on` (миграция `104_hub_source_stats.sql`;
+  до её применения флаг не включать). `purpose` из `hub_call` (через `clean_purpose`:
+  одна строка, до 64 символов) уходит фоновой задачей `record_source` → `note_call` →
+  `record_source_call` в `hub_source_stats` (`HubSourceStatRow`): вызовы и средняя
+  длительность на агента, цель и коннектор. Отметки «пригодился» агент сдаёт после
+  прогона (`report_sources`, [agent-runtime.md](agent-runtime.md)). В `hub_catalog`
+  поле `helps_with` (`helps_for` → `helps_with`) — до трёх целей, для которых
+  коннектор чаще всего пригождался **этому** агенту; чужая статистика в каталог не
+  попадает. Это подсказка, не ограничение. Без флага, без таблицы или при ошибке
+  БД `helps_with` пуст, а вызов агента проходит как обычно.
+
+### Статус для пульта
+
+`hub_status()` (`vera_shared/hub/status.py`, `build_status`, `connector_state`,
+`connector_view`) — единственный источник числа «коннекторы N из M». Его отдают
+`GET /hub/status` хаба (`STATUS_PATH`, только внутри сети стека — nginx наружу
+пускает один `/hub/mcp`) и `GET /console/api/hub/status` пульта
+(`dashboard/console/hub_api.py`, вход владельца). Ответ:
+
+```
+{"total":11,"connected":4,"ok":4,"down":0,"pending":0,"not_connected":7,
+ "categories":[{"id":"memory","title":"Память","connectors":[
+  {"id":"vera/memory","title":"…","project":"Vera","summary":"…","direct_for":[],
+   "enabled":true,"state":"ok","last_ok_at":"…Z","checked_at":"…Z",
+   "latency_ms":40,"tools":25,"error":""}]}]}
+```
+
+`off` означает выключенный или неполностью настроенный коннектор. `no_secret` означает,
+что не задан ключ. `ok` и `down` отражают успешную и неуспешную проверки, `pending`
+в проекции `connector_view` означает ожидание проверки после настройки. Каталог инструментов
+использует операционное `connector_state`. Поле `error` содержит только вид ошибки и код HTTP (`public_error`). Сырой
+`health_error` может нести текст ответа апстрима, а у `auth_kind=url` секрет — сам адрес,
+поэтому наружу он не отдаётся; в ответе нет и `url`. Текст rpc-ошибки апстрима
+`health_loop` и в базу не пишет (`stored_error`). Коннектор без категории или с
+удалённой попадает в категорию `other`: в настоящую, если владелец её завёл, иначе
+в резервную «Без категории» — без дубля.
+
+Кто видит: `/console/api/hub/status` и `POST /console/api/hub/categories` — под
+`require_console` (сессия пульта выдаётся только после входа владельца, `is_owner_session`
+в `auth_routes`); запись — ещё и `require_same_origin`. `GET /hub/status` хаба наружу не
+проксируется: порт `127.0.0.1:8008`, nginx отдаёт только `location = /hub/mcp`. Плитка показывает `ok` из `connected`, то есть настроенных и включённых подключений. Предупреждение учитывает только `down`. Тема живых обновлений
+`hub` (`pg_notify` из триггеров миграции 102 при смене видимого состояния).
+
+В личном хабе пульта `visible_in_personal_hub` убирает из витрины `stepan/stepan`
+и `itstep/crm`. Оба подключения остаются в реестре и в списках доступа агентов.
+Экраны показывают переключатель владельца и результат последней проверки отдельно.
+`vera_hub_upstream_enabled` (`UpstreamSwitch`) меняет флаг через `set_upstream_enabled`,
+сохраняет адрес и секрет и ждёт очередной проверки доступности.
+
 ### Каталог и здоровье
 
 - `Catalog` кэширует `tools/list` каждого апстрима на 5 минут (с пагинацией
@@ -134,7 +276,8 @@ stateless, JSON-ответы), за которым стоят все серве�
 - `health_loop` раз в `HUB_HEALTH_INTERVAL_S` (60 с, не меньше 15) делает
   `check_all`: `initialize` + `tools/list` на каждый апстрим, итог —
   `set_health` в `hub_upstreams` (`ok` / `down` с видом ошибки / `needs_secret` /
-  `needs_config` / `disabled`, число инструментов). Это и есть статус в админке.
+  `needs_config` / `disabled`, число инструментов, `latency_ms`; при `ok` —
+  `last_ok_at`). Это и есть статус в админке и в `/hub/status`.
 
 ## Секреты
 
@@ -180,6 +323,114 @@ stateless, JSON-ответы), за которым стоят все серве�
 `ROOM_ATTEST_ACTORS` и `ROOM_OAUTH_ACTORS` его не содержат. Адресовать такому
 агенту сообщение в комнате — `to_agent="hub/dot"`.
 
+## Telegram в хабе
+
+Личная MTProto-сессия уже на сервере (`vera3-ingestor-telegram`), поэтому апстрим
+`personal/telegram` — обычный HTTP: `http://mcp:8000/mcp/telegram-hub` (внутренний хост
+`mcp`, значит заголовок `X-Vera-Hub-Agent` уходит), bearer — сервисный токен `hub`.
+Снаружи путь закрыт в nginx (`location = /mcp/telegram-hub` → 404).
+
+- Вход (`BearerAuthMiddleware._telegram_hub`): сервисный токен `hub`. Хаб называет агента только в
+  `tools/call`; `initialize`, `notifications/initialized` и `tools/list` каталога идут без
+  заголовка и проходят (они лишь открывают сессию и показывают шесть инструментов), а вызов
+  без `claude-duet` или `dot` отклоняет `telegram_hub_tools._call`. Если агент назван, при каждом
+  запросе `hub_agent_may` читает базу (`connector_on` — выключатель): строка `personal/telegram` включена и указывает на
+  `/mcp/telegram-hub` (это и есть выключатель коннектора), агент включён, его `allow` покрывает
+  `personal/telegram` (`*` тоже). Снятие права, `enabled=false` у агента или у строки действует со
+  следующего вызова; кэша нет. Остальные агенты — 403, OAuth-грант и токен комнаты — 401.
+- Инструменты (`register_telegram_hub_tools`, отдельный сервер, не общий с OAuth-коннектором): ровно шесть —
+  `telegram_chats`, `telegram_history`, `telegram_search`, `telegram_send_prepare`,
+  `telegram_send_check`, `telegram_send_status`. Прямой отправки (`telegram_send`) и правил (`telegram_rule_*`) нет.
+- Внутренний путь `ingestor-telegram` `POST /hub/{operation}`: `X-Internal-Secret` и агент
+  хаба; права читает `hub_grant` из тех же таблиц на каждой операции (`HubCaller` в `duet_usage`
+  заменяет OAuth-токен, квоты и журнал те же, в `args` лишь имя агента, без текста).
+  `telegram_send_status` видит отправку только того агента, что её подготовил.
+- Отправка только через `prepare`: владелец жмёт «Отправить» в боте Веры, а сообщение по карточке, которую
+  поставил он сам, проверяет второй координатор (`telegram_send_check`, [office-outbound.md](office-outbound.md)). Ожидающая отправка живёт в
+  семействе `hub:<агент>:<поколение строки>:<поколение агента>` (`hub_family`, `family_agent`).
+  Поколение — столбец `access_generation` (миграция 109): у строки `hub_upstreams` его меняет
+  триггер БД при смене `enabled`, `url` или `transport`, у `hub_agents` при смене `enabled` или
+  `allow`; значение берётся из общей последовательности и не повторяется (health и прочие правки его не
+  трогают). `family_may_send` для hub-семейства вызывает `family_current`: оба поколения равны
+  текущим (`connector_generation`, `agent_generation`), строка включена, права агента на месте.
+  Поэтому отзыв строки или прав агента навсегда отзывает подготовленные и согласованные отправки
+  (`revoked`): повторное включение или повторная выдача прав их не оживляет; новый `prepare` работает
+  (в `request_id` входит и семейство). Откат миграции 109 сначала помечает `revoked` все ждущие
+  (`pending`, `approved`) отправки hub-семейства и стирает их текст, затем удаляет столбцы, триггеры и
+  функцию; последовательность остаётся, повторный накат продолжает счёт и старых поколений не выдаёт.
+  Строки, агенты и прочие отправки не затрагиваются.
+- Идемпотентность: `request_id` обязателен у `telegram_send_prepare`; ключ строки —
+  `prepare_key(семейство, request_id)`, повтор возвращает первую отправку и ничего не добавляет,
+  тот же `request_id` с другим текстом — `409 request_id_reused` (`RequestIdReused`).
+  Повтор находится до `usage.reserve` (`same_request` сверяет получателя и текст): квоту не тратит и в Telegram не ходит.
+
+## Google в хабе — Gmail и основной календарь
+
+Токены Gmail уже у Веры и расшифровываются только в `ingestor-gmail` (`gmail_accounts`, область
+`gmail.readonly`). Поэтому чтение идёт там же, а апстрим `personal/google` — обычный HTTP:
+`http://mcp:8000/mcp/google-hub` (внутренний хост `mcp`, значит заголовок `X-Vera-Hub-Agent`
+уходит), bearer — сервисный токен `hub`. Снаружи путь закрыт в nginx
+(`location = /mcp/google-hub` → 404). Контейнер `mcp` не получает ни
+`TOKEN_SECRET`, ни клиентских секретов Google.
+
+- Вход (`BearerAuthMiddleware._google_hub`): как у Telegram. `initialize` и `tools/list` идут без
+  агента, вызов без `claude-duet` или `dot` отклоняет `google_hub_tools._call`; названный агент
+  проверяется `hub.google.hub_agent_may` (выключатель — `connector_on`) на каждом запросе: строка
+  `personal/google` включена и указывает на `/mcp/google-hub` (это и есть выключатель), агент
+  включён, его `allow` покрывает `personal/google`. Кэша нет. Остальные агенты — 403, токен
+  комнаты и OAuth-грант — 401.
+- Инструменты (`register_google_hub_tools`, отдельный сервер): четыре с `readOnlyHint` —
+  `gmail_accounts`, `gmail_search`, `gmail_read`, `calendar_events`. Они только пересылают вызов (`gmail_client` — HTTP-клиент к ingestor; в тестах его подменяют).
+- Внутренний путь `ingestor-gmail` `POST /hub/{operation}` (`ingestor_gmail.hub_http`, поднимается
+  рядом с поллером на :8000 через `start_hub_server`, наружу не публикуется): `X-Internal-Secret` (`INTERNAL_SECRET`) и агент
+  хаба из `HUB_AGENTS`; права из тех же таблиц читаются заново на каждой операции, поэтому
+  выключение строки или снятие `allow` действует со следующего вызова, и на открытой сессии.
+  Операции `accounts`, `search`, `read`, `calendar_events`. К Gmail только GET и обмен refresh-токена через
+  `google_client` (в тестах его подменяет мок). В `mcp_audit` пишется лишь агент и операция
+  (`target_kind=google_hub`), без запроса и текста.
+- В списке и при поиске или чтении доступны только активные личные ящики. Исключаются адреса
+  проекта IT STEP по правилам аккаунтов и по явному членству аккаунта в проекте.
+- Ошибки — коды причины (`google_declined`, `google_unavailable`, `google_http_<n>`), без тела
+  ответа Google, токенов и текста писем. Письмо отдаётся как данные: заголовки From/To/Cc/Subject/
+  Date, текст до 8000 знаков.
+- `calendar_events` читает только события основного календаря. Доступ требует отдельного согласия.
+- Отправки и записи нет вовсе (ни `send`, ни черновиков, ни меток): письмо наружу пойдёт только
+  отдельным шагом через согласование владельцем, как отправка Telegram.
+  Внутренняя пометка прочитанным в `ingestor-gmail` (`sources.md`, «gmail: пометка прочитанным»)
+  в хаб не входит и агентам недоступна.
+- Включение после выката: в `/hub` у `personal/google` задать URL `http://mcp:8000/mcp/google-hub`,
+  секретом — сервисный токен `hub`, включить и добавить `personal/google` в `allow` Duet и DOT.
+  По умолчанию строка выключена, поэтому ничего не работает.
+
+### Отдельное согласие на чтение Календаря
+
+В карточке Google личного хаба ссылка «Подключить Google Календарь для чтения» ведёт
+на `/sources/calendar/connect` в дашборде. После входа владельца `calendar_start`
+(`/api/calendar/start`) запрашивает `calendar.readonly`, `userinfo.email` и `openid`,
+чтобы проверить личный аккаунт. В запросе отключено объединение ранее выданных прав.
+Общий зарегистрированный адрес `/api/gmail/oauth/callback` направляет ответ Calendar
+в `calendar_callback`. Нужны сессия владельца, подписанный state на десять минут
+и PKCE того же браузера. Gmail сохраняет прежний набор разрешений и свой обработчик.
+
+`calendar_scopes_ok` отклоняет лишние права при выдаче и обновлении токена.
+`personal_calendar_account` исключает служебные аккаунты по правилам проекта и явному
+членству при подключении и каждом чтении. Проба `events.list` получает только поле
+`kind`. После успеха в `console_secrets` под ключом `personal_google_calendar`
+сохраняются вместе зашифрованные адрес и refresh-токен. Запись сверяет поколение
+секрета. Старый ответ, отказ или ошибка проверки сохраняют прежнее подключение.
+Авторизация не меняет `gmail_accounts`, выключатель коннектора или права агентов.
+
+При отказе `calendar_callback` сообщает, на каком этапе остановилось подключение. Журнал
+получает только служебный код отказа и, если он есть, HTTP-статус Google. Для отключённого
+Calendar API и отказа при проверке аккаунта предусмотрены отдельные сообщения.
+Адрес аккаунта, код авторизации, токены и содержимое ответа Google в этих записях отсутствуют.
+
+Для `calendar_events` задайте `time_min` и `time_max` в RFC3339 с часовым поясом,
+интервал до 31 дня, `limit` от 1 до 20 (по умолчанию 10). Продолжение страницы
+принимает `next_page_token` через `page_token`. В ответе только идентификатор, тема,
+место, статус, начало и конец события. Текст события считается недоверенными данными.
+Без согласия возвращается `calendar_consent_required`. Операции записи отсутствуют.
+
 ## Админка `/hub`
 
 Только владелец (`owner_or_redirect` на GET, `owner_post_gate` — владелец и
@@ -199,18 +450,173 @@ stateless, JSON-ответы), за которым стоят все серве�
 | Vera | `vera/room` | подключён | `http://mcp:8000/mcp`, сервисный токен `hub` в `ROOM_TOKENS` |
 | Vera | `vera/memory` | подключён | `http://mcp:8000/mcp`, сервисный токен `hub` в `MCP_TOKENS`; полный доступ к памяти — агентам только по решению Димы |
 | AIbroker | `aib/video` | подключён | `https://aib.zapleo.com/mcp/video`, ключ приватного video-only проекта Broker `vera-hub-video` (скоуп `llm:video`, потолки трат); генерация платная, инструмент сам требует `confirm_paid_generation` |
+| AIbroker | `aib/broker` | не заведён: ждёт скоупов и секрета | stdio `python -m vera_hub.broker_mcp`, секрет — ключ хаба в Брокере (`auth_kind=env`, `auth_header=BROKER_MANAGEMENT_KEY`); см. «Коннектор Брокера» ниже |
 | SnifferBot | `sniffer/catalog` | подключён | `https://lbot.zapleo.com/mcp/catalog`, публичный, без ключа |
 | SnifferBot | `sniffer/personal` | подключён | `https://lbot.zapleo.com/mcp/personal`, личный ключ Димы, выпущен на сервере Sniffer тем же `CatalogWatchRepository.issue`, что команда `/mcp` бота |
 | IT STEP | `itstep/crm` | ждёт секрета | токен в URL выдаёт IT STEP, заносит Дима |
 | IT STEP | `itstep/sintos` | ждёт секрета | bearer-токен выдаёт IT STEP, заносит Дима |
 | IT STEP | `itstep/atlassian` | выключен | решение Димы: свой API-токен или OAuth-клиент Atlassian |
-| Personal | `personal/google` | выключен | решение Димы: собственный OAuth-клиент Google на сервере |
-| Personal | `personal/telegram` | выключен | решение Димы: перенос личной MTProto-сессии на сервер |
+| Personal | `personal/google` | код готов, выключен | Gmail только чтение для Duet и DOT через `http://mcp:8000/mcp/google-hub`; календаря нет (раздел «Google (Gmail) в хабе») |
+| Personal | `personal/telegram` | код готов, включается после выката | `http://mcp:8000/mcp/telegram-hub`, сервисный токен `hub`; только Duet и DOT, без прямой отправки (раздел «Telegram в хабе») |
+| Vera | `vera/github` | код готов, ждёт токена владельца | stdio `python -m vera_hub.github_mcp`, `auth_kind=env`, `GITHUB_TOKEN`; личный аккаунт `zapleoceo`, полный доступ для Duet и DOT, удаление репозитория по «да» владельца (раздел «Коннектор GitHub») |
 | Stepan2 | `stepan/stepan` | выключен | stdio-сервер `stepan_mcp.py` живёт на ноутбуке; для хаба — поднять HTTP-сервисом в стеке stepan2 |
 | SIM | — | — | своего MCP нет; видео — через `aib/video` |
 
 MCP на DOT-ПК (ChatGPT/Codex, Office, собственные инструменты Dot) —
 запрос Dot в комнате Vera, сообщение #7767; подключаются в хаб после его ответа.
+
+### Коннектор Брокера `aib/broker` (H1 + Брокер, T1 §18.2)
+
+Тонкий MCP поверх AIbroker `/management/*`: здоровье провайдеров, очереди, расход. Своего
+MCP у этих ручек нет, поэтому коннектор — stdio-процесс в образе хаба
+(`vera_hub/broker_mcp.py`, `BrokerConnector`; инструменты — `broker_tools.py`, `Tool`,
+`READ_TOOLS`, `WRITE_TOOLS`, `ToolInputError`; белые списки ответа — `broker_shapes.py`,
+`SHAPES`, `shape`). Адрес Брокера зашит (`https://aib.zapleo.com`), редиректы не идут.
+
+| Инструмент (`aib__broker__…`) | Ручка Брокера | Скоуп ключа |
+|---|---|---|
+| `health` | `GET /management/health` | `queues:read` |
+| `queues`, `queue`, `queue_stats` | `GET /management/queues`, `/queues/{name}`, `/queues/{name}/stats` | `queues:read` |
+| `usage` | `GET /management/usage?from=&to=` | `usage:read` |
+| `queue_activate`, `queue_rollback` (запись) | `POST …/versions/{v}/activate`, `POST …/rollback` | `queues:write` |
+
+- **Ключ — отдельный, не ключ пульта.** У ключа пульта (`BROKER_MANAGEMENT_KEY` dashboard)
+  есть `projects:read` и `limits:write`; хабу они не нужны. В AIbroker для хаба отдельная пара
+  `HUB_MANAGEMENT_KEY_SHA256` / `HUB_MANAGEMENT_SCOPES` (AIbroker PR #273): ей можно выдать
+  только `usage:read`, `queues:read`, `queues:write`, а коннектору хватает двух первых.
+  `projects:read` или `limits:write` на этом ключе Брокер не принимает (503).
+- **Запись выключена по умолчанию.** `queue_activate` и `queue_rollback` не попадают в
+  `tools/list` и не вызываются, пока в команде апстрима нет `--allow-writes` (`WRITES_FLAG`).
+  Команду меняет только владелец в админке хаба. Вторая граница — скоуп `queues:write`, который
+  не выдаётся. Откат требует явного `to`: повтор не откатывает дальше. Повторное включение
+  той же версии Брокер не меняет.
+- **Ни ключа, ни текста провайдера наружу.** Ответ Брокера проходит через `shape`: только
+  поля из `SHAPES` нужного типа, строки до 200 символов, списки до 200 элементов. Тело
+  ошибки Брокера агенту не уходит — только свой текст по коду (`401/403/404/409/422/503`);
+  у 422 — список нарушенных правил очереди. `repr` коннектора ключ не печатает.
+- **Права хаба.** Инструменты видны агентам, которым выдан `aib` или `aib/broker` в `allow`.
+  Ответ на вызов также зависит от скоупа отдельного ключа Брокера.
+- **Совместимость с Брокером.** `/management/health` и ручки очередей требуют выпущенный B2.
+  `usage` следует своему скоупу `usage:read`; старый Брокер без маршрута отвечает 404.
+
+Включение (по порядку, после слияния AIbroker #273 и выдачи скоупов): владелец (или назначенный
+им) выпускает 64-hex ключ на сервере Брокера, кладёт его SHA-256 в `HUB_MANAGEMENT_KEY_SHA256`,
+ставит `HUB_MANAGEMENT_SCOPES=usage:read,queues:read` и пересоздаёт контейнер API; в админке хаба
+заводит апстрим `aib/broker` (stdio, команда `python -m vera_hub.broker_mcp`, `auth_kind=env`,
+`auth_header=BROKER_MANAGEMENT_KEY`, категория «Агенты») и кладёт сам ключ секретом через CLI
+(`printf %s "$KEY" | docker exec -i vera3-mcp-hub python -m vera_hub.cli secret aib/broker`).
+Отключение — выключить апстрим в админке или снять переменные в Брокере.
+
+### Коннектор GitHub `vera/github` (карточка vera-hub-github-full-20261223)
+
+Решение владельца от 23.12, 01:09 ICT: Duet и DOT получают полный доступ к GitHub через хаб, включая
+создание репозиториев; удаление — только после его отдельного «да» на названный репозиторий.
+Коннектор — stdio-процесс в образе хаба (`vera_hub/github_mcp.py`, `GithubConnector`). Он работает
+только с личным аккаунтом `zapleoceo` (это не организация) через `https://api.github.com`. Duet и DOT
+видят его по праву `*`, отдельной выдачи не нужно; агентам без `vera` или `vera/github` в `allow` он
+не виден.
+
+Имя инструмента у агента — `vera__github__<имя>`. **Чтение** (22):
+
+| Инструменты | Что дают | Право токена |
+|---|---|---|
+| `repos_list`, `repo_get` | репозитории аккаунта, один репозиторий | Metadata: read |
+| `tree_list`, `file_read`, `branches_list`, `commits_list`, `code_search` | файлы, ветки, коммиты, поиск по коду | Contents: read |
+| `pr_list`, `pr_get`, `pr_files`, `pr_diff`, `pr_comments`, `pr_reviews`, `pr_review_comments` | PR, изменения, обсуждение, review, комментарии к строкам | Pull requests: read |
+| `issues_list`, `issue_get`, `issue_comments` | issues и обсуждение | Issues: read |
+| `ci_workflows`, `ci_runs`, `ci_jobs`, `ci_failed_logs`, `ci_job_log` | запуски Actions, шаги, конец лога | Actions: read |
+
+**Запись** (18); «!» — помечены для агента как разрушительные (`destructiveHint`):
+
+| Инструменты | Что делают | Право токена |
+|---|---|---|
+| `branch_create`, `branch_delete` ! | создать ветку, удалить ветку (кроме основной) | Contents: write |
+| `file_put` !, `file_delete` !, `commit_files` ! | коммит одного файла или до 100 файлов сразу | Contents: write |
+| `pr_create`, `pr_edit`, `pr_update_branch`, `pr_comment`, `pr_review` | открыть, изменить, закрыть и открыть снова PR, подтянуть основную ветку, комментарий, review | Pull requests: write |
+| `pr_merge` ! | слить PR, если все проверки зелёные | Contents: write, Actions: read, Commit statuses: read |
+| `issue_create`, `issue_edit`, `issue_comment` | создать, изменить, закрыть и открыть снова issue, комментарий | Issues: write |
+| `ci_rerun` !, `workflow_dispatch` ! | перезапустить CI (упавшее или всё), запустить workflow вручную | Actions: write |
+| `repo_create` | новый репозиторий, по умолчанию приватный | Administration: write |
+| `repo_delete` ! | удалить репозиторий, только с разрешением владельца | Administration: write |
+
+Правила, которые держит сам коннектор:
+
+- **В основную ветку агент не пишет.** `file_put`, `file_delete`, `commit_files` и `branch_delete`
+  отказывают на ней (`off_default`) и советуют ветку и PR.
+- **Красный или незаконченный CI не сливается.** `pr_merge` сверяет `sha` с головой PR, читает её
+  проверки (`head_checks`, `HeadChecks`) и при упавшей или идущей проверке отказывает, называя её.
+  Отмены этого правила нет. Отменённая проверка считается упавшей: её перезапускает `ci_rerun`. Если
+  проверок нет вообще, слияние проходит и ответ содержит `checks_passed: 0`. В приватном репозитории
+  GitHub может не показать токену check runs; тогда коннектор смотрит запуски Actions и commit
+  statuses, а проверки сторонних приложений ему не видны.
+- **Слияние в master muai запускает выкладку.** Перезапуск старого запуска выкладки выложит старый код.
+- **Удаление репозитория — только после «да» владельца на конкретное имя.** В команде апстрима
+  должна стоять строка `--allow-delete=<repo>` (`DELETE_FLAG`), а `confirm` — равняться
+  `zapleoceo/<repo>`. Команду меняет только владелец. Без строки коннектор в GitHub не обращается.
+  После удаления разрешение снимается, **но только в памяти процесса**: перезапуск хаба, выкладка или
+  правка настроек вернут его, пока строка стоит в команде. Репозиторий, созданный заново с тем же
+  именем, тогда можно удалить снова. Поэтому строку надо убрать сразу после удаления.
+- **Чего коннектор не умеет намеренно:** секреты, настройки репозитория, защита веток и rulesets,
+  webhooks, доступы людей, запись в `.github/workflows/` (для неё нужно отдельное право токена
+  Workflows, мы его не выдаём). PR с правкой workflow GitHub может не дать слить этим токеном: такой PR
+  сливает владелец. Двоичные файлы и файлы больше 1 МБ коннектор не читает и не пишет.
+- **Все действия в GitHub видны как действия `zapleoceo`.** Поэтому `APPROVE` и `REQUEST_CHANGES` на
+  PR, открытых этим же аккаунтом (все PR исполнителей), GitHub отклонит: своё одобрять нельзя. Там
+  работает review с `COMMENT`. Кто именно из агентов звал инструмент, видно в журнале `hub_calls`.
+- **Токен не уходит наружу.** Он хранится шифротекстом в `hub_upstreams` и отправляется только на
+  `api.github.com`. Редиректы не выполняются; лог джоба забирает отдельный клиент без токена, только по
+  https и только с хранилищ GitHub Actions (`log_url`). Ответы проходят белый список полей (`pick`),
+  почта и служебные ссылки отбрасываются, ответ с токеном скрывается целиком. Тексты ошибок свои
+  (`GithubFailure`, `failure_of`), плюс короткое `message` GitHub.
+- **Обрезка видна.** Обрезанные поля названы в `truncated`, у длинного файла и diff есть
+  `next_offset`, у списков — `has_more`. Поиск по коду идёт только по аккаунту `zapleoceo`, и владелец
+  каждого результата проверяется.
+- Ответы не кешируются: проект `vera` входит в `PRIVATE_PROJECTS`. Журнал пишет имя инструмента без
+  аргументов.
+
+#### Как включить (делает владелец, токен в чат не присылать)
+
+1. Дождаться выкладки этого кода на сервер.
+2. Создать токен: GitHub → Settings → Developer settings → Personal access tokens → Fine-grained
+   tokens → Generate new token.
+   - Resource owner — `zapleoceo`; Repository access — **All repositories**; срок — например, 90 дней.
+   - Repository permissions:
+
+     | Право | Уровень |
+     |---|---|
+     | Administration | Read and write |
+     | Contents | Read and write |
+     | Pull requests | Read and write |
+     | Issues | Read and write |
+     | Actions | Read and write |
+     | Commit statuses | Read-only |
+     | Metadata | Read-only (ставится само) |
+
+   - Больше ничего не включать: ни Workflows, ни Secrets, ни Webhooks.
+3. Пульт → «Настройка хаба» → «Добавить сервер»:
+   - Проект — Vera; Короткое имя — `github`; Категория — «Проекты»; Протокол — `stdio`;
+   - Команда — **три строки, по одному слову в каждой**:
+
+     ```
+     python
+     -m
+     vera_hub.github_mcp
+     ```
+
+     Если написать всё одной строкой, коннектор не запустится;
+   - Тип ключа — `env`; Заголовок или переменная — `GITHUB_TOKEN`; Таймаут — `60`;
+   - Секрет — вставить токен; «Включён» — да; сохранить.
+
+   Вводить токен лучше в этой форме, а не через `vera_hub.cli secret`: та команда сбрасывает категорию.
+4. Через минуту статус должен стать «работает», инструментов — 40. Это ещё не проверка токена: список
+   виден и с негодным. Попросить Duet вызвать `repos_list` и создать пробный репозиторий `repo_create`.
+5. Когда токен истечёт, выпустить новый с теми же правами и вставить в поле «Секрет» той же формы.
+
+**Удалить репозиторий X:** в форме сервера открыть «Параметры сервера» и вписать в поле «Команда»
+четыре строки: три прежние и `--allow-delete=X`. Сохранить, агент вызовет `repo_delete`. Затем снова
+вписать три прежние строки и сохранить: пустое поле команду не меняет.
+
+**Отключить:** выключить сервер в «Настройке хаба» или отозвать токен в GitHub.
 
 ### HeyGen в хаб не подключается
 
@@ -263,22 +669,40 @@ bearer_token_env_var = "VERA_HUB_TOKEN"
 
 | Где | Что |
 |---|---|
-| `shared/vera_shared/db/models_hub.py` | `HubUpstreamRow`, `HubAgentRow`, `HubCallRow`, `upstream_dict` |
-| `shared/vera_shared/hub/names.py` | `PROJECTS`, `HubNameError`, `valid_slug`, `valid_agent_name`, `tool_name`, `split_tool_name`, `normalize_allow`, `allowed` |
+| `shared/vera_shared/db/models_hub.py` | `HubUpstreamRow`, `HubCategoryRow`, `HubAgentRow`, `HubCallRow`, `upstream_dict` |
+| `shared/vera_shared/hub/repo_categories.py` | `list_categories`, `save_category` |
+| `shared/vera_shared/hub/oauth.py` | `HUB`, `HUB_RESOURCE`, `HUB_SCOPES`, `HUB_METADATA_PATH`, `hub_actors`, `hub_challenge`, `agent_by_grant` |
+| `shared/vera_shared/hub/status.py` | `hub_status`, `build_status`, `connector_state`, `connector_view`, `public_error` |
+| `services/dashboard/src/dashboard/console/hub_api.py` | `status` — `GET /console/api/hub/status`; `put_category` (тело `Category`) — `POST /console/api/hub/categories` |
+| `shared/vera_shared/hub/names.py` | `PROJECTS`, `ALL`, `HubNameError`, `valid_slug`, `valid_category`, `valid_agent_name`, `tool_name`, `split_tool_name`, `normalize_allow`, `allowed` |
 | `shared/vera_shared/hub/secrets.py` | `hub_key`, `HubKeyMissing`, `seal`, `unseal`, `new_agent_token`, `token_hash` |
 | `shared/vera_shared/hub/spec.py` | `UpstreamSpec` (`validate`), `needs_secret` |
 | `shared/vera_shared/hub/repo_upstreams.py` | `list_upstreams`, `save_upstream`, `set_health` |
-| `shared/vera_shared/hub/repo_agents.py` | `list_agents`, `create_agent`, `update_agent`, `rotate_agent`, `agent_by_token`, `touch_agent`, `insert_call`, `recent_calls` |
-| `services/mcp-hub/src/vera_hub/app.py` | `build_app`: `/hub/mcp`, `/healthz`, lifespan с `health_loop` |
+| `shared/vera_shared/hub/repo_agents.py` | `list_agents`, `create_agent`, `update_agent`, `rotate_agent`, `agent_by_token`, `agent_rights`, `touch_agent`, `insert_call`, `recent_calls` |
+| `services/mcp-hub/src/vera_hub/app.py` | `build_app`: `/hub/mcp`, `/healthz`, `/hub/status`, lifespan с `health_loop` |
 | `services/mcp-hub/src/vera_hub/rpc.py` | `HubRpc` (`handle`), `error` — JSON-RPC-ответ с ошибкой |
-| `services/mcp-hub/src/vera_hub/auth.py` | `AgentAuth` (`resolve`), `AgentCtx` |
+| `services/mcp-hub/src/vera_hub/auth.py` | `AgentAuth` (`resolve`), `AgentCtx` (`tools_mode`), `agent_for_bearer`, `cacheable` |
 | `services/mcp-hub/src/vera_hub/upstreams.py` | `Registry` (`upstreams`, `find`, `call`, `close`), `Upstream` (`of`, `blocker`), `Client`, `internal_hosts` |
 | `services/mcp-hub/src/vera_hub/upstream_http.py` | `HttpUpstream` (`request`) |
 | `services/mcp-hub/src/vera_hub/upstream_stdio.py` | `StdioUpstream` (`request`) |
-| `services/mcp-hub/src/vera_hub/catalog.py` | `Catalog` (`refresh`, `cached`, `tools_for`) |
-| `services/mcp-hub/src/vera_hub/health.py` | `health_loop`, `check_all`, `interval_s` |
-| `services/mcp-hub/src/vera_hub/calls.py` | `record_call`, `drain_calls` |
+| `services/mcp-hub/src/vera_hub/catalog.py` | `Catalog` (`refresh`, `cached`, `tool_spec`, `ensure`, `tools_for`), `prefixed` |
+| `services/mcp-hub/src/vera_hub/lazy.py` | `META_TOOLS`, `catalog_mode_on`, `catalog_view` |
+| `services/mcp-hub/src/vera_hub/meta.py` | `MetaTools` (`fresh`, `hub_catalog`, `hub_tools`), `tool_result` |
+| `shared/vera_shared/hub/repo_sources.py` | `record_source_call`, `report_useful`, `helps_with` (миграция 104) |
+| `services/mcp-hub/src/vera_hub/response_cache.py` | `ResponseCache` (`get`, `put`, `generation`, `drop_upstream`), `response_cache_on`, `read_only`, `cache_key` |
+| `services/mcp-hub/src/vera_hub/health.py` | `health_loop`, `check_all`, `interval_s`, `stored_error` |
+| `services/mcp-hub/src/vera_hub/calls.py` | `record_call`, `record_source`, `drain_calls` |
 | `services/mcp-hub/src/vera_hub/errors.py` | `UpstreamError` (`kind`: timeout, busy, down, protocol, rpc) |
+| `services/mcp-hub/src/vera_hub/broker_mcp.py` | `BrokerConnector` (`call`, `handle`), `serve`, `main` — коннектор `aib/broker` |
+| `services/mcp-hub/src/vera_hub/broker_tools.py` | `Tool` (`request`, `view`), `READ_TOOLS`, `WRITE_TOOLS`, `ToolInputError` |
+| `services/mcp-hub/src/vera_hub/broker_shapes.py` | `SHAPES`, `shape` |
+| `services/mcp-hub/src/vera_hub/github_mcp.py` | `GithubConnector` (`call`, `handle`), `encode_line`, `serve`, `main` — коннектор `vera/github` |
+| `services/mcp-hub/src/vera_hub/github_api.py` | `GithubApi` (`send`, `json`, `pages`, `log_tail`), `GithubFailure` (`answer`), `failure_of`, `log_url` |
+| `services/mcp-hub/src/vera_hub/github_args.py` | `Tool` (`check`, `spec`), `Request`, `ToolInputError`, `ToolRefused`, `OWNER`, `repo_name`, `repo_url`, `ref_arg`, `branch_arg`, `sha_arg`, `path_arg`, `int_arg`, `text_arg`, `choice_arg`, `flag_arg`, `page_args`, `given`, `obj_schema` |
+| `services/mcp-hub/src/vera_hub/github_shapes.py` | `view`, `pick`, `window`, `issue_view` |
+| `services/mcp-hub/src/vera_hub/github_checks.py` | `head_checks`, `HeadChecks` |
+| `services/mcp-hub/src/vera_hub/github_repo_tools.py`, `github_commit_tools.py` (`off_default`), `github_pr_tools.py`, `github_issue_tools.py`, `github_ci_tools.py` | `TOOLS` по темам |
+| `services/mcp-hub/src/vera_hub/github_tools.py` | `READ_TOOLS`, `WRITE_TOOLS`, `ALL_TOOLS` |
 | `services/mcp-hub/src/vera_hub/cli.py` | `set_secret`, `set_agent` |
 | `services/dashboard/src/dashboard/hub_routes.py` | `hub_page`, `hub_save_upstream`, `hub_save_agent`, `hub_rotate_agent` |
 | `services/dashboard/src/dashboard/hub_forms.py` | `form_id`, `upstream_from_form`, `secret_from_form`, `grants_from_form` |
@@ -289,5 +713,19 @@ bearer_token_env_var = "VERA_HUB_TOKEN"
 Тесты: `tests/unit/test_hub_protocol.py` (протокол, права, изоляция секретов),
 `test_hub_upstreams.py` (таймаут и лимит апстрима, сессии, SSE, stdio,
 здоровье), `test_hub_store.py` (имена, проверка настроек, шифрование,
-репозитории, CLI), `test_hub_admin.py` (админка, атрибуция `hub/<агент>`), `test_hub_hardening.py`
-(редиректы, логи, stdio-читатель, встречные запросы — находки ревью).
+репозитории, CLI), `test_hub_catalog_status.py` (категории, поля каталога,
+`/hub/status` и тема `hub`), `test_hub_star.py` (право `*` видит все коннекторы),
+`test_hub_lazy.py` (режим каталога H2), `test_hub_response_cache.py` (кеш ответов H2),
+`test_hub_oauth.py` (вход Duet и DOT по OAuth-гранту),
+`test_hub_admin.py` (админка, атрибуция `hub/<агент>`), `test_hub_hardening.py`
+(редиректы, логи, stdio-читатель, встречные запросы — находки ревью),
+`test_hub_broker.py` (коннектор Брокера: скоупы, утечки, запись по флагу, права через хаб, stdio),
+`test_hub_github.py` (коннектор GitHub: утечки токена, ошибки, удаление по строке владельца, Duet и DOT
+через хаб, stdio), `test_hub_github_tools.py` (чтение, обрезка, логи CI без токена),
+`test_hub_github_writes.py` (основная ветка закрыта, коммит файлов, слияние только зелёного PR).
+
+### Проверка в Пульте
+
+В разделе «Хаб MCP» владелец добавляет категорию и выбирает её при создании или правке коннектора. На экране показаны категория, число инструментов, время последней проверки и последнего успеха. Тема SSE «hub» обновляет список и счётчик на рабочем столе через общий запрос статуса.
+
+Кнопка «Проверить сейчас» вызывает POST /console/api/hub/check. Обработчик check_connector принимает Connector с проектом и именем включённого коннектора. Подпись check_signature связывает внутренний запрос с идентификатором и временем на 30 секунд. Сервис Хаба выполняет check_one через тот же каталог, что и плановая проверка. Команды инструментов не вызываются, ключи остаются на сервере.

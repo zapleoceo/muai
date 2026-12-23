@@ -13,8 +13,12 @@ from unittest.mock import AsyncMock
 import asyncpg
 import pytest
 import pytest_asyncio
+from bot_telegram import office_followup
 from bot_telegram import office_notice_worker as w
+from room_rpc_kit import enrolled_instance
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from vera_shared.db import engine as db_engine
+from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 from vera_shared.room import office_notice as n
 from vera_shared.room import office_room_permit as rp
 from vera_shared.room.office_room_attestation import ID_PREFIX, PREFIX
@@ -40,16 +44,24 @@ async def db(monkeypatch):
         async with factory.begin() as s:
             yield s
 
+    monkeypatch.setattr(db_engine, "AsyncSessionLocal", factory)
     monkeypatch.setattr(n, "get_session", session)
     monkeypatch.setattr(rp, "get_session", session)
     try:
+        async with engine.begin() as conn:
+            await conn.run_sync(RoomLeaseInstanceRow.__table__.create)
         await c.execute("""
             CREATE TABLE room_task_events(id bigserial primary key, at timestamp default
                 (now() at time zone 'UTC'), room text default 'main', task_id text,
                 kind text default 'done', data jsonb default '{}');
             CREATE TABLE room_tasks(room text default 'main', task_id text, title text default 'QA',
-                status text default 'done', refs jsonb default '[]');
+                status text default 'done', refs jsonb default '[]',
+                project text, personal boolean);
             CREATE TABLE voice_command_queue(task_id text);
+            CREATE TABLE inbox_items(id bigserial, source_kind text, source_ref text, task_id text);
+            CREATE TABLE office_mail_items(task_ids jsonb, event_id bigint);
+            CREATE TABLE events(id bigint,source text,source_event_id text,account text,
+                                metadata jsonb,triage_status text);
             CREATE TABLE room_messages(id bigserial primary key, created_at timestamp default
                 (now() at time zone 'UTC'), room text default 'main', task_id text, message_id text,
                 from_agent text, to_agent text, status text default 'request', body text,
@@ -75,6 +87,35 @@ async def _manage(e, action="allow", **kw):
     return await n.manage_notice(**({"agent": "dot", "task_id": "sample", "event_id": e,
                                      "action": action, "result": "Виправлено", "check": "Відкрити",
                                      "start": "невідомо", "spent": "невідомо"} | kw))
+
+
+async def test_done_requires_explicit_permit_and_retires_previous_automatic_reports(db):
+    event = await _add(db)
+    cut = datetime.now(UTC) - timedelta(days=2)
+    send = AsyncMock(return_value=123)
+    assert not await w.send_next_notice(send, cut)
+    await db.execute("UPDATE office_notice SET state='ready',body='legacy' WHERE event_id=$1", event)
+    assert not await w.send_next_notice(send, cut)
+    send.assert_not_awaited()
+    row = await db.fetchrow("SELECT state,body,attempts FROM office_notice WHERE event_id=$1", event)
+    assert tuple(row) == ("pending", None, 0)
+    await db.execute("""UPDATE room_task_events SET data='{"owner_result":"Виправлено"}';
+        INSERT INTO events VALUES (7,'gmail','abcdef1234567890','owner@example.invalid','{}','done');
+        INSERT INTO office_mail_items VALUES ('["sample"]',7)""")
+    with pytest.raises(ValueError, match="exact owner_result"):
+        await _manage(event, result="Подмена текста")
+    await _manage(event)
+    results = await asyncio.gather(w.send_next_notice(send, cut), w.send_next_notice(send, cut))
+    assert sorted(results) == [False, True]
+    send.assert_awaited_once()
+    number = await db.fetchval("SELECT min(id) FROM room_task_events WHERE task_id='sample' AND room='main'")
+    assert f'<a href="https://my.zapleo.com/#task:main:sample">№{number}</a>' in send.await_args.args[0]
+    for part in send.await_args.args:
+        assert "Карточка задачи" not in part
+        assert "https://my.zapleo.com/#task:main:sample" in part and "Виправлено" in part
+        assert "https://mail.google.com/mail/?authuser=owner%40example.invalid#all/abcdef1234567890" in part
+        assert "Відкрити" not in part and "невідомо" not in part
+    assert await db.fetchval("SELECT body FROM office_notice WHERE event_id=$1", event) == "✅ Виправлено"
 
 
 async def test_future_ordinary_only_and_rollback(db):
@@ -116,6 +157,9 @@ async def test_permit_hold_single_reservation_and_terminal_receipt(db):
     found = await asyncio.gather(n.claim_notice(cut), n.claim_notice(cut))
     assert sum(x is not None for x in found) == 1
     await n.settle_notice(e, "sent", 321)
+    async with n.get_session() as session:
+        assert await office_followup._notice(session, 321) == "sample"
+        assert await office_followup._notice(session, 322) is None
     assert await _manage(e) == {"state": "sent", "message_id": 321}
     await db.execute("INSERT INTO room_task_events(task_id) VALUES('sample')")
     assert await db.fetchval("SELECT count(*) FROM office_notice") == 1
@@ -337,7 +381,11 @@ async def test_mcp_http_private_command_never_emits_room_message(db, active_perm
             app.router.lifespan_context(app),
             httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client,
         ):
+            # This private notification test uses only Room tables and never takes a task.
+            actors = {tok: await enrolled_instance(client, tok, report=False) for tok in (dot, other)}
+
             async def call(token, arguments):
+                arguments = {**arguments, "instance": actors[token]}
                 headers = {"Accept": "application/json, text/event-stream",
                            "Authorization": f"Bearer {token}"}
                 response = await client.post("/mcp", headers=headers, json={

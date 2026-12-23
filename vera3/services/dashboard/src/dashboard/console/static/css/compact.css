@@ -1,0 +1,63 @@
+/* Одни интервалы во всех приложениях. Уплотняем содержимое, сохраняя размер целей нажатия. */
+.content .ov, .content .pad { padding: 14px 18px 20px; }
+.content .page, .content .pad { gap: 14px; }
+.content .stack, .content .dual, .content .metrics { gap: 10px; }
+.content .dual { align-items: start; }
+.content .tile { padding: var(--space-3); border-radius: var(--radius-card); }
+.content .record { min-height: 42px; gap: 9px; padding: 8px 3px; }
+.content .empty { padding: 12px 4px; text-align: left; }
+.content .pad h1, .content .lead.small h1 { font-size: var(--fs-xl); line-height: var(--lh-tight); }
+.content .pad h2, .content .page h2 { font-size: var(--fs-l); }
+.content .page h2 { margin-bottom: 6px; }
+.content .pad h3 { font-size: var(--fs-m); }
+.content .staff-row { padding-block: 8px; }
+.content .record .copy { min-width: 0; }
+.content .row.wrap { row-gap: 6px; }
+
+.source-grid, .project-list, .site-tables {
+  display: grid; gap: 12px; align-items: start;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 285px), 1fr));
+}
+.site-tables { grid-template-columns: repeat(auto-fit, minmax(min(100%, 370px), 1fr)); }
+.site-tables th:first-child, .site-tables td:first-child { width: 47%; }
+.site-tables th, .site-tables td { overflow-wrap: anywhere; }
+.content .figures { gap: 10px 20px; }
+.content .figure b { font-size: 22px; }
+.content [data-section=cloudflare] { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
+.content [data-section=cloudflare] h2, .content [data-section=cloudflare] form { margin: 0; }
+.content [data-section=cloudflare] form { flex: 1 1 300px; }
+.content [data-section=cloudflare] .field { min-width: min(100%, 155px); }
+
+.executor-results { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+.executor-results .people:empty { display: none; }
+.executor-results .person { padding: 4px 0; }
+.executor-name { padding: 6px 0; }
+.executor-name > span:last-child { display: block; white-space: pre-wrap; }
+.executor-name + small { display: block; }
+.executor-results details > .executor-name { min-height: 42px; }
+.executor-results > details > summary { padding: 10px 0; }
+.executor-results .row-link { width: 100%; }
+
+.team-totals > button { flex: 1 1 auto; }
+.team-totals > button > .row { justify-content: center; }
+.source-row {
+  display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center;
+  padding: 8px 0; border-bottom: 1px solid var(--line);
+}
+.source-row .copy { flex: 1 1 190px; }
+.source-row .copy > * { white-space: normal; }
+.source-row select { width: min(100%, 234px); margin-left: auto; }
+.source-row .chip { max-width: 100%; overflow-wrap: anywhere; }
+.source-row:last-child { border: 0; }
+@container (max-width: 540px) {
+  .content .ov, .content .pad { padding: 10px 12px 16px; }
+  .content .pad h1, .content .lead.small h1 { font-size: 19px; }
+  .content .page, .content .pad { gap: 11px; }
+  .content .tile { padding: 10px; }
+  .content .record { gap: 7px; }
+  .content .row.wrap { gap: 6px; }
+  .content .team-totals > button { justify-content: flex-start; width: 100%; padding: 6px 10px; }
+  .team-totals > button > .row { width: 100%; justify-content: flex-start; }
+  .team-totals small { margin-left: auto; }
+  .source-row select { margin-left: 0; width: 100%; }
+}

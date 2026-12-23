@@ -11,9 +11,9 @@ Status: implementation and local tests in `feat/vera-room-oauth`; disabled by de
 
 ## Proposed room-only OAuth contract
 
-Implementation symbols: `RoomOAuthClient` and `RoomOAuthGrant` persist encrypted client metadata and hashed grants; `RoomOAuthProvider` implements SDK callbacks. Configuration helpers `enabled`, `allowed_actors`, `allowed_redirect_hosts`, `validate_config`, and `settings` keep OAuth off by default and scope it to the room. Module layout (`vera_mcp/`): `room_oauth.py` holds `RoomOAuthProvider` and re-exports everything below; `room_oauth_config.py` holds the configuration helpers, constants and the DCR size check `check_client_size`; `room_oauth_grant.py` holds the grant primitives `grant_hash`, `expiry_after`, `grant_alive`; `room_oauth_consent.py` holds `RoomOAuthConsentMixin` with the dashboard-internal `pending_details` / `approve_pending` steps. Dashboard routes `room_oauth_consent` and `room_oauth_approve` verify the existing owner session. The private `_internal` call uses the existing INTERNAL_SECRET.
+Implementation symbols: `RoomOAuthClient` and `RoomOAuthGrant` persist encrypted client metadata and hashed grants; `RoomOAuthProvider` implements SDK callbacks. Configuration helpers `enabled`, `allowed_actors`, `allowed_redirect_hosts`, `validate_config`, and `settings` keep OAuth off by default and scope it to the room. Module layout (`vera_mcp/`): `room_oauth.py` holds `RoomOAuthProvider` and re-exports everything below; `room_oauth_config.py` holds the configuration helpers, constants and the DCR size check `check_client_size`; `room_oauth_grant.py` holds the grant primitives `grant_hash`, `expiry_after`, `grant_alive` and `RoomAccessToken` (an SDK `AccessToken` carrying the grant's `source_kind`, migration 079); `room_oauth_consent.py` holds `RoomOAuthConsentMixin` with the dashboard-internal `pending_details` / `approve_pending` steps. Dashboard routes `room_oauth_consent` and `room_oauth_approve` verify the existing owner session. The private `_internal` call uses the existing INTERNAL_SECRET.
 
-`RoomOAuthProvider.pending_details` and `approve_pending` answer only the internal dashboard route. Any other service holding INTERNAL_SECRET could also approve a pending request; that trust is already present for other Vera internal APIs. No public proxy route is provided for this endpoint.
+`RoomOAuthProvider.pending_details` and `approve_pending` answer only the internal dashboard route. The consent form also picks the writer role (`source_kind`: human, agent, service or test; default agent) stored on the grant and copied on code exchange and refresh — see agent-room.md, «Род автора события». Any other service holding INTERNAL_SECRET could also approve a pending request; that trust is already present for other Vera internal APIs. No public proxy route is provided for this endpoint.
 
 1. Keep `https://dima.veranda.my/mcp` as the MCP resource. Publish protected resource metadata at `https://dima.veranda.my/.well-known/oauth-protected-resource/mcp` and a `WWW-Authenticate` challenge containing its `resource_metadata` URL. Scopes: `room:read room:write`. Do not add Vera personal-memory tools to this realm.
 2. Serve authorization-server metadata at `https://dima.veranda.my/.well-known/oauth-authorization-server` (or another explicitly named HTTPS issuer). The authorization-code endpoint and token endpoint must support PKCE S256, exact redirect-URI validation, `resource`/audience binding, expiring access tokens, refresh-token rotation, revocation, and per-subject audit.
@@ -38,3 +38,57 @@ The approved two static room credentials authorize room access for Claude and Co
 | Automatic wake | A new room message starts the destination cloud workflow without the laptop, and it reads/replies with matching `message_id`/`in_reply_to`. Merely storing a room message is insufficient. |
 
 Sources: [OpenAI plugin authentication](https://developers.openai.com/plugins/build/auth), [Add custom MCP server](https://developers.openai.com/api/docs/guides/custom-mcp-server).
+
+## claude.ai custom connector (2026-12-12): память и комната
+
+Помощник в приложении Claude (аккаунт claude.ai владельца) подключается двумя
+коннекторами — в claude.ai коннектор это URL, и два коннектора с одним URL не
+добавить:
+
+| Коннектор | URL | Что открывает |
+| --- | --- | --- |
+| Vera memory | `https://dima.veranda.my/mcp/memory` | инструменты личной памяти (как у MCP-клиента claude) |
+| Vera room | `https://dima.veranda.my/mcp` | инструменты комнаты агентов |
+
+Оба — один сервер авторизации `https://dima.veranda.my`; грант привязан к одному
+ресурсу (`oauth_realms`: `requested_realm`, `realm_of_resource`, `actors_for`,
+`memory_actors`, `public_client_hosts`). Токен комнаты на `/mcp/memory` — 401,
+токен памяти на `/mcp` — 401 (`RoomOAuthProvider.load_realm_token`,
+`load_memory_token`; путь памяти обслуживает `BearerAuthMiddleware._memory` и
+переводит запрос в мир памяти). Области ресурса: комната `room:read room:write`,
+память `memory:read memory:write`; чужие для ресурса области из запроса
+отбрасываются, а не валят вход.
+
+claude.ai регистрируется через DCR **публичным клиентом** (`token_endpoint_auth_method:
+none`, callback `https://claude.ai/api/mcp/auth_callback`, PKCE S256 на каждом
+запросе). Публичный клиент разрешён только для хостов из `OAUTH_PUBLIC_CLIENT_HOSTS`
+(по умолчанию `claude.ai,chatgpt.com`), PKCE S256 и согласие владельца обязательны для обоих. SDK объявляет только
+конфиденциальных клиентов, поэтому метаданные сервера и ресурс памяти отдаёт
+`oauth_discovery` (`authorization_server_metadata` добавляет `none`,
+`memory_resource_metadata`, `discovery_response`, `memory_challenge`). В `authorization_servers` ресурса памяти —
+строка ровно как `issuer` (`https://dima.veranda.my/`, со слешем): клиенты сверяют
+их посимвольно. CIMD не
+объявлен намеренно — без него claude.ai идёт через DCR.
+
+Кому что можно выдать: `ROOM_OAUTH_ACTORS` (комната) и `MEMORY_OAUTH_ACTORS`
+(память, по умолчанию пусто). Для помощника — актор `claude-duet` в обоих списках;
+имя не совпадает со статическими токенами (это проверяет `validate_config` для обоих
+списков). На странице согласия дашборд показывает, какой ресурс просят: для памяти —
+явное «read and write ALL personal memory».
+
+Третий ресурс — MCP-хаб `https://dima.veranda.my/hub/mcp` (мир `hub`, область `hub:use`,
+H1, docs/mcp-hub.md): кому можно — `HUB_OAUTH_ACTORS` (по умолчанию `claude-duet,dot`,
+решение владельца #12805), имена тоже проверяются против статических токенов. Сам хаб —
+отдельный сервис: грант он читает из той же `room_oauth_grants` (`agent_by_grant`).
+Discovery `/.well-known/oauth-protected-resource/hub/mcp` отдаёт `vera3-mcp`
+(location в `infra/nginx/vera3-mcp.location.conf`, reload nginx вручную).
+
+Ограничение SDK 2.3: `/revoke` требует поле `client_secret` даже у публичного клиента
+(пустое значение принимается). Если claude.ai при отключении его не шлёт, отзыв
+вернёт 400, а доступ истечёт сам: access-токен живёт час, refresh — до 30 дней
+(отозвать вручную — удалить семейство в `room_oauth_grants`).
+
+Подключение владельцем: Settings → Connectors → Add custom connector → имя и URL
+из таблицы → Add → Connect. Откроется страница Vera: войти через Telegram, если
+сессии нет, выбрать актора `claude-duet`, нажать Allow. Так для каждого из двух
+коннекторов.

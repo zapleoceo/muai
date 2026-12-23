@@ -3,14 +3,15 @@
 ## Auto-deploy
 
 Push to `master` → `.github/workflows/deploy.yml` ("Deploy vera3 to Hetzner")
-is the **only** vera3 workflow. Pull requests run the same pipeline minus
-`deploy`. Jobs run in a chain, so a red gate stops the later (more
-expensive) ones: `docs` → `quality` → `test` → `build` → `deploy`.
+runs the release pipeline. The `docs` and `quality` gates precede the backend
+and Chromium tests. Pull requests check affected Docker images. The VPS
+builds the production images and verifies the running stack. Markdown-only
+edits under `vera3/docs/` skip this workflow on pushes and pull requests.
 
 1. **`docs` job** — any file changed under `vera3/services/` or
    `vera3/shared/` must be matched by a change under `vera3/docs/`.
    Opt-out per commit: literal `docs-not-needed`.
-2. **`quality` job** — strict static analysis on the diff (no tests):
+2. **`quality` job** runs strict static analysis on the diff and a short monitor check.
    - **Secret scan** on added lines (bot tokens, `sk-…`, AWS keys, private
      keys, `ghp_…`).
    - **Ruff** with extended ruleset `E,F,W,I,B,UP,SIM,C4,RET` — no
@@ -24,39 +25,75 @@ expensive) ones: `docs` → `quality` → `test` → `build` → `deploy`.
      `_private`, `test_*`, dunders). Each **added** name must appear
      somewhere in `vera3/docs/`; each **removed** name must NOT remain
      in `vera3/docs/` (orphaned reference = stale doc). Opt-out:
-     `docs-not-needed`.
-3. **`test` job** — ONE pytest run (live `pgvector/pgvector:pg16` service,
-   `RUN_INTEGRATION_TESTS=1`) whose `coverage.xml` feeds:
+     `docs-not-needed`. The secret scan and docs name-sync run before Python dependencies are installed.
+   - **Monitor smoke** runs all `test_monitor*.py` with only pytest when the
+     monitor, its tests or CI configuration change. It covers OOM reports,
+     sustained alerts and recovery. A failure blocks both test matrices.
+3. **`test-shard` jobs** — pytest split into six parallel jobs (live
+   `pgvector/pgvector:pg16` service each, `RUN_INTEGRATION_TESTS=1`).
+   `PYTEST_SHARD=k/n` keeps one shard's files (`tests/conftest.py`, layout in
+   `tests/ci_shard.py`: a whole file goes to one shard, greedy by measured file
+   time from `tests/ci_shard_timings.json`; a file missing there is estimated
+   at 0.05 s per unit test and 0.4 s per Postgres test). Without the variable a local `pytest tests/` runs
+   everything. One process took 15–23 of a 21–30 minute run (20.12.2026).
+3b. **`test` job** — combines the shards' coverage data and feeds it to:
    - **per-package coverage floors** (`scripts/check_coverage.py`);
    - **Diff-cover** — every new/changed line in `vera_shared`, `gateway`,
-     `media_worker`, `brain_search` must be ≥75% covered (the report is
-     narrowed to those packages with `coverage xml --include`, same scope
-     as before the workflows were merged). Caught: "added a function
+     `media_worker`, `brain_search`, `mcp`, `mcp-hub`, `dispatcher` must be
+     ≥75% covered (`coverage xml --include`). Caught: "added a function
      without a test";
-   - informational (`continue-on-error`): whole-tree `ruff` and `mypy
-     shared/vera_shared`.
-4. **`build` job** — all eleven service images build (`push: false`, GHA
-   layer cache). Runs on PRs too.
+   - informational (`continue-on-error`): whole-tree `ruff`.
+3a. **`typecheck` job** — informational `mypy shared/vera_shared`
+   (`continue-on-error`, not in `deploy`'s `needs`).
+3c. **`console-e2e` jobs** — browser tests in Chromium, three shards the same way.
+   The docs, quality and typecheck jobs start together. Both test matrices
+   begin after docs and quality pass.
+4. **`image-plan` and `build` jobs** — on pull requests only, the exact
+   diff selects Docker images for an early build check (`push: false`).
+   Dashboard changes also test the Dispatcher image, which copies Dashboard
+   sources. Shared changes affect every Python image. Unknown inputs,
+   Dockerfile changes, and an unavailable comparison base check all known
+   images. Docs, tests, and CI or deploy scripts skip image builds.
+   Production uses the same planner with the last healthy Git commit and
+   builds the affected Compose services once on the VPS. Finance uses the
+   Dashboard Dockerfile and builds when that image changes and its profile
+   is active. The release still verifies every running service.
 5. **`deploy` job** — only for a push (or manual run) on `master`;
-   `needs: [docs, quality, test, build]`. SSH to the server
+   `needs: [docs, quality, test-shard, test, console-e2e]`. SSH to the server
    with a restricted key wired in `/root/.ssh/authorized_keys` to
-   `command="/usr/local/bin/vera3-deploy"` — anything the client sends
-   is ignored.
+   `command="/usr/local/bin/vera3-deploy"`. The client sends the tested
+   `GITHUB_SHA`, and the job requires the exact `deployed-sha:` after health checks.
 6. **`notify` job** — if ANY job above failed or was cancelled on a
    non-PR run, DMs the owner via the bot (`TELEGRAM_BOT_TOKEN_VERA`,
    `OWNER_TELEGRAM_ID`) with the names of the failed jobs.
 
+**A job hit its time limit.** Every job has its own `timeout-minutes` in
+`deploy.yml` (`docs` 3, `quality` 10, `test-shard` 25, `test` 10,
+`console-e2e` 20, `deploy` 25), and a job that reaches it ends as `cancelled`,
+not `failure` — this is not a failing test. `deploy` then does not run, so the
+new version does NOT reach production even if the PR is already merged. Open
+the job log and confirm the test step was cut off rather than failed, rerun only
+the unsuccessful jobs with `gh run rerun <run-id> --failed`, and count the
+release as done only when the `deploy` log shows `deployed-sha:` with the right
+commit. If the limit trips again, look for what slowed the job down instead of
+raising the limit right away. Example: on 22.12.2026 the PR #472 rollout was cut
+off at `console-e2e (2)`, and a rerun fixed it.
+
 Shared CI plumbing lives in two scripts so it exists once:
-`vera3/scripts/ci_install.sh lint|test` (the ONLY dependency list — add a new
+`vera3/scripts/ci_install.sh lint|monitor|test|report|typecheck|e2e` (the ONLY dependency list — add a new
 service package there) and `vera3/scripts/ci_diff_base.sh` (diff base for
-push vs pull request). Concurrency: PR runs are grouped per branch and
+push vs pull request). For a GitHub PR merge ref, the checked merge commit's first
+parent is the base when its second parent matches the event's PR head. This keeps
+the quality gates, diff coverage and image plan on the same tree even if the
+event reports a stale base. Other checkouts keep the event base.
+Concurrency: PR runs are grouped per branch and
 superseded runs are cancelled; push/dispatch runs share one queue and are
 never cancelled, so an in-flight deploy cannot be interrupted.
 
 ### ⚠️ Manual server edits are NOT durable
 
-`vera3-deploy` does `git reset --hard origin/master` in the checkout,
-then `rsync -az --delete` that checkout onto `/var/www/vera3/` (env files
+`vera3-deploy` resets the checkout to the tested commit from the release
+run, then `rsync -az --delete` mirrors it onto `/var/www/vera3/` (env files
 and sessions excluded, everything else replaced). Any file edited or
 `scp`'d directly onto the server **that isn't committed to `master`**
 gets silently wiped back to whatever `master` last had, the next time
@@ -89,7 +126,9 @@ The wrapper does:
 `deploy.sh` делает:
 
 1. `rsync vera3/ → /var/www/vera3/` preserving `.env`, sessions, pycache.
-2. `docker compose build && up -d --remove-orphans` в `/var/www/vera3/infra`.
+2. Сборку образов затронутых сервисов, затем `docker compose up -d --remove-orphans`
+   в `/var/www/vera3/infra`. Если база не подтверждена, Compose собирает все
+   включённые сервисы.
 3. **Проверку каждого сервиса** (см. ниже), иначе выход 12.
 
 Только проверка, без деплоя: `bash /var/www/vera3/infra/deploy.sh --verify-only`.
@@ -196,17 +235,24 @@ up` упал на конфликте имени контейнера (`vera3-bra
 Без флага он взял бы НОВОЕ описание открытого файла и заблокировался на замке
 собственного родителя.
 
-Содержимое обёртки (она на сервере, в репозитории её нет — иначе некому было бы
-обновить чекаут, чтобы её достать):
+Обёртка хранится в `vera3/infra/deploy_entrypoint.sh`. Она принимает через
+`SSH_ORIGINAL_COMMAND` полный SHA коммита. Под действующим замком проверяет,
+что он входит в `origin/master` и включает последнюю здоровую версию из
+локального `refs/vera3/deployed`. До смены checkout обёртка ставит флаг
+`vera3-deploy-dirty` в Git. После успешной проверки обёртка атомарно обновляет
+ссылку через `git update-ref`, снимает флаг и подтверждает точный SHA. После сбоя
+ссылка всё ещё указывает на последнюю здоровую версию, с которой можно
+повторить штатную выкладку.
 
-```sh
-exec 9>/var/lock/vera3-deploy.lock || exit 17
-flock -n 9 || { echo "другой деплой уже идёт"; exit 15; }
-cd /var/www/muai-checkout && git fetch --quiet origin master
-git reset --hard --quiet origin/master
-export VERA3_DEPLOY_LOCK_HELD=1
-exec bash vera3/infra/deploy.sh
-```
+При переходе используйте окно после завершения предыдущего production run.
+Под тем же `/var/lock/vera3-deploy.lock` сверьте точный SHA уже работающего
+checkout с журналом выкладки и установленными файлами. Запустите штатный
+`deploy.sh --verify-only` с `VERA3_DEPLOY_LOCK_HELD=1` и только после успешной
+проверки один раз создайте локальную ссылку командой
+`git update-ref refs/vera3/deployed "$VERIFIED_SHA" ""` в этом checkout.
+Проверьте синтаксис и установите entrypoint атомарно по прежнему пути
+`/usr/local/bin/vera3-deploy`. Первый run с новым протоколом должен подтвердить
+точный SHA через `deployed-sha:`.
 
 ### Уборка мусора: убирает тот, кто насорил
 
@@ -221,9 +267,16 @@ Docker (82% всех) никем не востребованы** плюс **3.74
 - `docker image prune -f` **без `-a`** — только висячие образы; чужие
   проекты машины (aibroker, stepan2) держат свои под тегами и не задеваются;
 - `docker builder prune -f --filter until=24h` — кэш BuildKit **хоста**,
-  общий на все проекты; фильтр давности тут единственная защита.
+  общий для проектов на сервере. Если после обычной очистки свободно
+  меньше 15 ГиБ, деплой дополнительно очищает неиспользуемый кэш старше
+  двух часов, сохраняя 4 ГБ кэша. При наличии Брокера эта операция берёт
+  его замок после замка Веры, как и ночная уборка на сервере.
 
-**Контейнер `vera3-prune` теперь делает ровно то же самое, раз в сутки.**
+Деплой пишет итог очистки в журнал CI. Логи работающих контейнеров
+ограничены в Compose тремя файлами по 10 МБ.
+
+Контейнер `vera3-prune` удаляет висячие образы раз в час, а неиспользуемый
+кэш старше 72 часов — раз в сутки.
 Раньше он гонял `docker system prune -af --filter until=72h`, и это было
 единственное место, где vera3 могла снести чужое: `-a` удаляет любой образ,
 на который в этот момент не смотрит контейнер, включая **тегированные**
@@ -262,6 +315,9 @@ Docker (82% всех) никем не востребованы** плюс **3.74
   `PG integration: not run — CI authoritative`. **`--fast`** (pytest только по
   затронутым тестам, без порогов покрытия и diff-cover) подразумевает
   `--partial`. `--base REF` — своя база диффа.
+- **`--quick`** — перед каждым push, Python не нужен: документация, секреты и имена, а ruff
+  и vulture, если установлены. Секунды, итог `RESULT: QUICK` или `FAIL`. За 21–23.12
+  из 63 упавших заданий CI 21 пришлось на документацию, 15 на ruff.
 - Editable-установки venv (`vera_shared`, `services/*`) должны указывать на проверяемый worktree, иначе тесты идут по чужому коду; перепривязка: `<python> -m pip install --no-deps -e vera3/shared -e vera3/services/<имя> …` из корня этого worktree.
 - База — `git merge-base origin/master HEAD` после `git fetch`.
 - Гейты исполняют те же `scripts/ci_gate_*.sh`, что и `deploy.yml` — разойтись
@@ -531,6 +587,7 @@ Bash monitor script reads them directly via `psql` on each tick.
 | `monitor_ok_streak` | 3 проверки | Сколько успехов ПОДРЯД до «восстановлено» (симметрично fail_streak; без него мигающая авария давала пару сообщений на каждый скачок) |
 | `monitor_tg_silence_h` | 3 ч | Окно тишины telegram до алерта «userbot отвалился» |
 | `monitor_backlog_enabled` | on | Whether to alert on triage backlog size at all (turn off during a known-large backfill) |
+| `office_waiting_signal` | on | Писать ли владельцу в Telegram о задачах Офиса, которые долго никто не берёт (см. `office-telegram-answers.md`) |
 | `triage_backlog_warn` / `_huge` | 5000 / 10000 | Pending-event thresholds for the two backlog alert levels |
 | `monitor_mem_warn_pct` / `_crit_pct` | 94 / 97 % | Пороги памяти хоста (по `MemAvailable`). До 03.09.2026 были 87/93 |
 | `monitor_swap_warn_pct` | 90 % | Порог занятости подкачки — настоящий предвестник глобального OOM |
@@ -804,7 +861,8 @@ Server `.env` at `/var/www/vera3/infra/.env` (mode 600):
 1. **Монитор, проверка 12** (`migrations_drift`): `scripts/check_migrations.sh`
    сверяет файлы `infra/migrations/*.sql` с `schema_migrations`. Алерт по
    обычной streak-логике, throttle 720 мин — долг, а не авария минуты, но
-   напоминает дважды в сутки, пока не закрыт.
+   напоминает дважды в сутки, пока не закрыт. Уходит координатору в Офис, а не
+   владельцу (`monitor-notifications.md`).
    Намеренно отложенная миграция (код уже выкачен, накат позже по регламенту)
    помечается в своём файле строкой `-- deferred-until: ГГГГ-ММ-ДД` — до этой даты
    включительно она не тревога (`deferred_until` в `check_migrations.sh`), после —
@@ -1157,6 +1215,8 @@ brain-triage (иначе процессы по кэшу обращаются к 
 ни daily `vera.dump`, ни weekly. Переменная `SKIP_DB_PROJECTS` (через запятую и/или пробел, дефолт
 `vera aibroker stepan2`) перечисляет проекты, у которых дамп пропускается; в логе строка
 `db dump of <project> skipped (SKIP_DB_PROJECTS; DB goes to NAS stream)`.
+Отказ `docker ps` при включённых дампах — ошибка: секреты сохраняются, ротация не
+удаляет старые копии, код возврата 1.
 
 Серверная сторона NAS-потока (forced command `stream <project>`) обслуживает
 vera, aibroker, stepan2 и sniffer. 23.10 в 19:30–32 UTC владелец подтвердил
@@ -1463,6 +1523,12 @@ sha256sum /var/www/vera3/scripts/vera-backup-prune.sh /usr/local/bin/vera-backup
 
 Алерты `vera3-monitor.sh`:
 
+- Уведомление о нехватке памяти показывает число подтверждённых остановок
+  процессов за час и отличает остановки в группах с лимитом. Строки ядра
+  с диагностикой и остановкой одного процесса больше не суммируются.
+  Проверка формата без чтения журнала и отправки: `vera3-monitor.sh --check-oom`
+  читает пример журнала из стандартного ввода. Если живой журнал недоступен,
+  монитор сохраняет предыдущее состояние тревоги.
 - диск >= 85% warn, >= 92% critical (были);
 - `disk_runway`: прогноз дней до 92% < `DISK_RUNWAY_ALERT_DAYS` (7). Темп из
   `$STATE_DIR/disk_history` (замер раз в час, окно 14 суток: старейший замер
@@ -1638,6 +1704,62 @@ Short version:
 - Вопросы владельца на своих данных: `eval_owner_questions.py --lisa <id> --director <id> --oleg <id> --topic <тема>
   [--start ISO --end ISO]`; период по умолчанию — сентябрь 2026.
 
+## Дозаполнение цепочек писем Gmail (`gmail_thread_backfill.py`, 18.12.2026)
+
+Зачем: до 18.12.2026 приёмник Gmail не сохранял `threadId` и `Message-ID`, и
+`/context/event` не мог собрать цепочку письма (T0). Живой поллер пишет ключи сам
+(`sources.md` → gmail), скрипт дописывает их старым событиям.
+Код: `ingestor_gmail/thread_backfill.py` (`run`, `Report`), `thread_store.py`
+(`accounts_missing`, `load_missing`, `apply_fields`), CLI — `scripts/gmail_thread_backfill.py`.
+
+Что делает: по каждому ящику с событиями без `metadata.thread_id` запрашивает у Gmail
+`messages.get format=metadata` только `threadId`, `Message-ID`, `In-Reply-To` (5 единиц
+квоты, 20 запросов/с на ящик), тело письма не скачивает. `--apply` дописывает ключи
+(`CAST(:fields AS jsonb) || metadata` — существующие ключи сильнее) и только там, где
+`thread_id` ещё нет: повторный запуск продолжает с недоделанного. Удалённое из Gmail
+письмо считается в `not_found` и остаётся без ключей. LLM не вызывается. Откат не нужен:
+меняется только добавление ключей, остальные поля не трогаются.
+
+```bash
+cd /var/www/vera3/infra
+RUN="docker compose run --rm --no-deps -v /var/www/vera3/scripts:/scripts ingestor-gmail \
+  python /scripts/gmail_thread_backfill.py"
+$RUN --dry-run --limit 20     # по 20 писем на ящик, БД не пишет
+$RUN --apply                  # все ящики; ~18 тыс. писем ≈ 15–20 мин
+```
+
+Перед дозаполнением накатить миграцию 097 (индексы цепочки и чата WhatsApp).
+
+## Денежные факты и текст вложений (миграция 098, V2, 19.12.2026)
+
+Описание и код — `event-money.md`. Только личные события (`VERA_FINANCE_SOURCES`), LLM
+не вызывается, кроме vision для картинок WhatsApp (через Брокер, пауза 1 с).
+
+Порядок на проде, каждый шаг — после проверки предыдущего:
+
+1. Резервная копия: `pg_dump` в буфер сервера, проверка `pg_restore --list` (бэкап забирает NAS).
+2. Миграция: `scripts/apply_migration.sh infra/migrations/098_event_money.sql`
+   (создаёт таблицу и индекс, данные не трогает). Откат — `DROP TABLE event_money`.
+3. Выкат образов `ingestor-gmail`, `media-worker`, `brain-search`; в `media-worker` нужны
+   `WA_SOCKET`, том `wa_control` и `VERA_FINANCE_SOURCES` (compose уже содержит).
+4. Дозаполнение (одно за раз; второе вернёт «занято», код 2):
+
+```bash
+cd /var/www/vera3/infra
+G="docker compose run --rm --no-deps -v /var/www/vera3/scripts:/scripts ingestor-gmail python /scripts"
+$G/gmail_attachment_backfill.py --dry-run --limit 20      # счётчики, БД не пишет
+$G/gmail_attachment_backfill.py --apply                   # письма с вложениями за 12 мес
+docker compose run --rm --no-deps -v /var/www/vera3/scripts:/scripts media-worker \
+  python -m media_worker.wa_media_run --apply             # документы и картинки WhatsApp
+docker compose run --rm --no-deps -v /var/www/vera3/scripts:/scripts ingestor-gmail \
+  python /scripts/event_money_backfill.py --apply         # суммы по всему готовому тексту
+```
+
+Повтор безопасен: `attachments_done`/`media_text` и `ON CONFLICT DO NOTHING` не дают удвоить
+текст или строки. Не запускать вместе с `gmail_thread_backfill.py` (общий лок). Проверка:
+`SELECT origin, count(*) FROM event_money GROUP BY 1;` и запрос
+`/context/transaction` по известной сумме.
+
 ## Переразбор старых писем Jira по diff-разметке (`reingest_jira_diff.py`)
 
 Зачем: до 2026-10-09 письма об изменении описания задач Jira сохранялись из `text/plain`, где
@@ -1686,3 +1808,41 @@ $RUN --rollback /reports/reingest-jira-backup-<ts>.jsonl
   имеют вектор и оценка токенов; переэмбеддинг скрипт не запускает. Триаж-выжимка по старому тексту не
   пересчитывается.
 - Письмо, удалённое из Gmail, или аккаунт с `needs_reauth` попадают в `fetch_failed` и не меняются.
+
+## Миграция 073: индексы опроса media и ошибок триажа (2026-12-12)
+
+`infra/migrations/073_events_poll_queue_indexes.sql` — два частичных индекса
+(`ix_events_media_pending`, `ix_events_triage_error`). Без них media-worker каждые
+10 с и повтор ошибок триажа каждые 2 мин делали полный проход по events (2–2,4 с,
+114 тыс. буферов, 0 строк). Индексы строятся `CONCURRENTLY`, запись в events не
+блокируется; накат: `scripts/apply_migration.sh infra/migrations/073_events_poll_queue_indexes.sql`
+после бэкапа. Код не меняется — планировщик возьмёт индексы сам. Проверка: `EXPLAIN`
+запроса `_claim_batch` media-worker показывает `Index Scan using ix_events_media_pending`.
+
+Стенд: `tests/integration/test_poll_indexes_migration_pg.py` на CI Postgres. На 200 тыс. строк он
+снимает `EXPLAIN ANALYZE` трёх опросов до и после миграции. Миграция катится настоящим
+`apply_migration.sh`, сначала с прерыванием: открытая запись в events держит `CONCURRENTLY`,
+пока его не оборвёт `lock_timeout`. Тест проверяет порядок восстановления после такого обрыва:
+1. Повторный накат находит INVALID-индекс и не пишет миграцию в учёт.
+2. Индекс удаляется (`DROP INDEX CONCURRENTLY`).
+3. Третий накат проходит: оба индекса valid, миграция записана в учёт.
+
+## Миграция 089: индексы по времени для сводки пульта (2026-12-17)
+
+`infra/migrations/089_room_recent_indexes.sql` — `ix_room_task_events_at` и
+`ix_room_messages_created_at`. Их читают `overview_repo.last_seen` и `writer_kinds`
+(окно 7 дней без условия на `kind`). Индексы строятся `CONCURRENTLY`, как в 073:
+запись в комнату не блокируется. Файл без `BEGIN`. Миграция только добавляет индексы
+и идемпотентна. Накат: `scripts/apply_migration.sh infra/migrations/089_room_recent_indexes.sql`.
+
+## Миграция 080: ожидания отправки Claude Duet (2026-12-13)
+
+`infra/migrations/080_telegram_duet_pending.sql` создаёт новую пустую таблицу `telegram_duet_pending`: отправки в Telegram, которые ждут кнопки владельца в боте Веры (см. `telegram-duet.md`). Накатить до выкладки кода: `scripts/apply_migration.sh infra/migrations/080_telegram_duet_pending.sql`. В `.env` нужен `DUET_APPROVAL_SECRET`: случайная строка, создаётся на сервере, выводить её нельзя. Её получают только bot-telegram и ingestor-telegram. Пока секрета нет, бот превью не показывает, а ингестор отказывает в отправке.
+
+## Миграция 082: правила реакции на новые сообщения Telegram (2026-12-13)
+
+`082_telegram_react.sql` создаёт три пустые таблицы: `telegram_react_rules`, `telegram_react_log` и `telegram_react_cursor`. Роли `vera_ro` они не выданы и явно отозваны, включая последовательности. Применять через `scripts/apply_migration.sh` до выкладки кода. Проверка: `has_table_privilege('vera_ro','telegram_react_rules','SELECT') = false`. Код из PR-A ничего не запускает: цикл реакции появится в PR-B и включается только флагом `TELEGRAM_REACT_ENABLED=1`. Описание — в [telegram-react.md](telegram-react.md).
+
+## Telegram. Переход к единому ключу диалога
+
+Патч Astra поверх серии #179, #180, #183 и #184, перенесён на master 2026-12-14. Схема не меняется, поэтому SQL-миграции нет и номер 087 не занимается: старые строки переводит скрипт `scripts/normalize_telegram_chat_ids.py`. По умолчанию он только проверяет и считает, а `--apply` пишет пакетами. Порядок: выкатить код (живой путь сразу пишет маркированный ключ) → бэкап → пробный проход с отчётом (Dot #9337) → разбор исключений → `--apply` → повторный пробный проход с нулевым `would_update`. Подробности и откат — в [telegram-chat-ids.md](telegram-chat-ids.md).

@@ -85,6 +85,7 @@ def _trello(meta: dict[str, Any]) -> Author:
 #: источников: vera_chat, vera_memory, perplexity, voice, claude.
 AUTHOR_RESOLVERS: dict[str, AuthorResolver] = {
     "telegram": _telegram,
+    "whatsapp": lambda meta: _peer_id(meta, "whatsapp"),
     "gmail": _gmail,
     "instagram": _instagram,
     "trello": _trello,

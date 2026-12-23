@@ -9,10 +9,11 @@ from __future__ import annotations
 import os
 from dataclasses import replace
 from datetime import timedelta
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import Field
 from vera_shared.events import queries
+from vera_shared.events.neighbours import neighbours
 from vera_shared.events.visibility import HIDDEN_STATUS
 from vera_shared.graph import event_links
 from vera_shared.graph.context import entity_context_payload
@@ -23,11 +24,13 @@ from vera_shared.links.context import owner_entity_id
 from vera_shared.links.filters import to_dict
 from vera_shared.links.model import ROLES
 from vera_shared.links.read import entity_events, filtered_events
+from vera_shared.memory.find import find as memory_find
 from vera_shared.redact_view import redact_tree, redact_view
 from vera_shared.search_client import SearchUnavailable, search_brain
 from vera_shared.timeutil import parse_iso_naive, utc_naive_now
 
 from vera_mcp.link_tools import LINK_TOOLS, IdList, Kind, Role, link_filter
+from vera_mcp.sql_errors import explain_sql_error
 from vera_mcp.sql_guard import MAX_ROWS, run_readonly
 
 MAX_EVENTS = 200
@@ -47,17 +50,40 @@ async def search(
     participant_ids: IdList = None, mentioned_ids: IdList = None, author_ids: IdList = None,
     with_owner: bool = False, source: str | None = None, kind: Kind | None = None,
     start: str | None = None, end: str | None = None,
+    context: Annotated[int, Field(ge=0, le=5)] = 2,
 ) -> dict[str, Any]:
-    """Гибридный поиск (смысл + полнотекст) по всему мозгу. Фильтры (все через AND): participant_ids — где были ВСЕ эти люди (автор/получатель/участник созвона), mentioned_ids — где их упомянули, author_ids — где писали они, with_owner — где был владелец, kind — call|message|email, source, start/end (ISO). Hybrid search; the people filters narrow candidates BEFORE ranking."""
+    """Гибридный поиск (смысл + полнотекст) по всему мозгу. Фильтры (все через AND): participant_ids — где были ВСЕ эти люди (автор/получатель/участник созвона), mentioned_ids — где их упомянули, author_ids — где писали они, with_owner — где был владелец, kind — call|message|email, source, start/end (ISO). context=N — к верхним попаданиям из чатов (telegram, slack) прикладываются по N соседних сообщений до и после (поле context; 0 — без них): часто ответ на найденный вопрос там. Hybrid search; the people filters narrow candidates BEFORE ranking."""
     flt = link_filter(participant_ids, mentioned_ids, author_ids, with_owner, source, kind, start, end)
     url, secret = _search_conf()
     try:
-        data = await search_brain(url, secret, query, limit,
+        data = await search_brain(url, secret, query, limit, retrieve_only=True,
                                   **({"filters": to_dict(flt)} if not flt.empty else {}))
     except SearchUnavailable as e:
         raise RuntimeError(e.detail) from e
     results = redact_tree(data.get("results") or [])
+    owner = await owner_entity_id() if flt.with_owner and context and results else None
+    around = await neighbours([r["event_id"] for r in results[:limit]], context, flt, owner)
+    for r in results[:limit]:
+        if r["event_id"] in around:
+            r["context"] = redact_tree(around[r["event_id"]])
     return {"results": results[:limit], "count": min(len(results), limit),
+            "truncated": len(results) > limit}
+
+
+async def find(
+    query: Annotated[str, Field(min_length=1, max_length=500)],
+    limit: Annotated[int, Field(ge=1, le=50)] = 10,
+    mode: Literal["auto", "search", "answer"] = "auto",
+) -> dict[str, Any]:
+    """Найти в памяти одной командой: простой запрос — обычный поиск без модели (mode=search), сложный вопрос (почему/как/сколько/итог, длинная формулировка) — модель собирает контекст и отвечает (mode=answer); auto выбирает сам. One entry to Vera's memory; mode in the reply tells which path ran."""
+    url, secret = _search_conf()
+    try:
+        data = await memory_find(url, secret, query, limit, mode)
+    except SearchUnavailable as e:
+        raise RuntimeError(e.detail) from e
+    results = redact_tree(data.get("results") or [])
+    return {"mode": data["mode"], "answer": redact_view(data.get("answer") or ""),
+            "results": results[:limit], "count": min(len(results), limit),
             "truncated": len(results) > limit}
 
 
@@ -186,7 +212,12 @@ async def sql_query(
     max_rows: Annotated[int, Field(ge=1, le=MAX_ROWS)] = 100,
 ) -> dict[str, Any]:
     """Произвольный READ-ONLY запрос к базе (один SELECT/WITH; таймаут 10 с; не больше 500 строк). Escape hatch for ad-hoc analysis; writes are rejected."""
-    result = await run_readonly(sql, max_rows)
+    try:
+        result = await run_readonly(sql, max_rows)
+    except Exception as exc:
+        if (explained := explain_sql_error(exc)) is None:
+            raise
+        raise explained from exc
     # SQL rows are positional. Reattach column names while redacting so an
     # otherwise opaque value in SELECT access_token is still masked.
     columns = result["columns"]
@@ -204,5 +235,5 @@ async def audit_log(
     return {"entries": redact_tree(await audit.list_entries(limit, client))}
 
 
-READ_TOOLS = (search, recent_events, get_event, list_sources, entity_find,
+READ_TOOLS = (search, find, recent_events, get_event, list_sources, entity_find,
               entity_context, graph_neighbours, timeline, sql_query, audit_log, *LINK_TOOLS)
