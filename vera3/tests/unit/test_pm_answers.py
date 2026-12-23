@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from bot_telegram import office_questions as bot
-from dashboard.console import activity, agent_answer, stuck, writer_kind
+from dashboard.console import activity, stuck, writer_kind
 from dashboard.console.queue_view import board_view
 from sqlalchemy import select
 from vera_shared.db.engine import get_session
@@ -17,7 +17,7 @@ from vera_shared.db.models_room import (
     RoomTaskRow,
 )
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
-from vera_shared.office import pm_engine, question_handoff
+from vera_shared.office import agent_answer, pm_engine, question_handoff
 from vera_shared.pult_bridge import SEAT
 from vera_shared.room import messages, owner_block, question_view, questions, tasks
 from vera_shared.room.answer_requeue import ANSWERED_PRIORITY, requeue_after_answer
@@ -468,12 +468,14 @@ async def test_a_question_dot_only_wrote_about_can_be_closed_and_the_card_taken(
     assert (await tasks.claim(room=R, task_id=T, agent="codex", lease_seconds=600))["status"] == "in_progress"
 
 
-async def test_the_request_names_the_call_that_closes_the_question(sqlite_db):
+async def test_the_request_names_the_reply_that_closes_the_question(sqlite_db):
     qid = await _ask()
     assert not await _sent()
-    body = next(m.body for m in await _all(RoomMessageRow) if m.from_agent == "pm")
-    assert 'operation="POST tasks/{room}/{task_id}/answer"' in body and f'"qid":{qid}' in body
-    assert f'path={{"room":"{R}","task_id":"{T}"}}' in body and "Какой формат" not in body
+    bodies = [m.body for m in await _all(RoomMessageRow) if m.from_agent == "pm"]
+    assert len(bodies) == 2
+    for body in bodies:
+        assert f"№{qid}" in body and "status=done и своим instance" in body and "status=blocked" in body
+        assert "pult_call" not in body and "Какой формат" not in body
 
 
 async def test_a_voice_confirmation_does_not_wait_for_the_dashboard(sqlite_db, monkeypatch):

@@ -8,7 +8,6 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from bot_telegram import office_questions as bot
 from dashboard.console import (
-    agent_answer,
     office_pm,
     pm_brief,
     pm_questions,
@@ -24,7 +23,7 @@ from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskAnswerRow, RoomTaskRow
 from vera_shared.llm.agent_registry import TEMPLATES
-from vera_shared.office import pm_engine
+from vera_shared.office import agent_answer, pm_engine
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.room import messages, questions, tasks
 

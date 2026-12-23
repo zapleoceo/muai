@@ -26,9 +26,6 @@ from vera_shared.timeutil import utc_naive_now
 log = logging.getLogger(__name__)
 
 
-ANSWER = "POST tasks/{room}/{task_id}/answer"
-
-
 async def _request(db: AsyncSession, question: Question, *, repeat: bool = False) -> None:
     """The question itself is in the card. Its text is not repeated: the matter may be private."""
     for principal, name in pm_engine.PRIVATE_RECIPIENTS.items():
@@ -43,10 +40,9 @@ async def _request(db: AsyncSession, question: Question, *, repeat: bool = False
             message_id=ident, status="question",
             in_reply_to=question_message_id(question.qid),
             body=(f"{name}, {'вопрос ещё открыт, ' if repeat else ''}реши вопрос №{question.qid} карточки "
-                  f"{question.task_id}. Рабочее и техническое решай сам и закрой вопрос ответом: "
-                  f'pult_call, operation="{ANSWER}", path={{"room":"{question.room}","task_id":"{question.task_id}"}}, '
-                  f'body={{"qid":{question.qid},"text":"ответ"}}, instance=твой. '
-                  "Простое сообщение вопрос не закрывает. Нет доступа или ресурса — найди исполнителя, у которого они есть. "
+                  f"{question.task_id}. Рабочее и техническое решай сам и закрой вопрос: ответь "
+                  f"на это сообщение со status={pm_engine.CLOSES} и своим instance, текст станет ответом исполнителю. "
+                  "Сообщение с другим статусом вопрос не закрывает. Нет доступа или ресурса — найди исполнителя, у которого они есть. "
                   "Деньги, выдачу прав, сообщения другим людям и необратимое решает только Дима. Если без его решения "
                   f"продолжить нельзя, ответь на это сообщение со status={pm_engine.CONFIRMS}, своим instance и напиши причину: вопрос "
                   "уйдёт ему вместе с ней. Без такого ответа вопрос остаётся у вас."))

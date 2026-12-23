@@ -28,8 +28,8 @@ WITH_JIRA = "jira"  # nobody in Office, see `question_route.jira_only`. Never st
 HELPERS = {WITH_PM: "PM", WITH_PRIVATE: "Duet и Dot", WITH_JIRA: "Jira"}
 #: Who acts for the owner in Room: the principal and the name in a message.
 PRIVATE_RECIPIENTS = {"claude-duet": "Дуэт", "dot": "DOT"}
-#: The status of a reply that confirms the need for the owner.
-CONFIRMS = "blocked"
+#: The status of a reply that confirms the need for the owner, and of the one whose text closes the question.
+CONFIRMS, CLOSES = "blocked", "done"
 _REQUEST, _REPEAT = "pm-question-", "-2"
 _BLANK = " \t\r\n\u00a0\u200b\ufeff"
 REPEATED = "repeated_at"  # in the mark: Duet and DOT were asked for the second time
@@ -89,11 +89,17 @@ def asks_curator(message_id: str | None) -> bool:
     return bool(message_id and message_id.startswith(_REQUEST))
 
 
+def question_of(message_id: str | None) -> int | None:
+    """The question that the request is about."""
+    qid = (message_id or "").removeprefix(_REQUEST).partition("-")[0] if asks_curator(message_id) else ""
+    return int(qid) if qid.isdecimal() else None
+
+
 def confirmation() -> ScalarSelect[Any]:
     """The reply that says that the work cannot go on without the owner, and why: status=blocked with a reason.
 
     Only of Duet or DOT, not of the author of the question. Developers share the account of DOT, so `room_post` writes
-    the verified session into a reply to a request."""
+    the verified session into a reply to a request and refuses the others."""
     own = literal(_REQUEST) + cast(Question.qid, String) + "-" + Reply.from_agent
     return (select(Reply.id).where(
         Reply.room == Question.room, Reply.task_id == Question.task_id,

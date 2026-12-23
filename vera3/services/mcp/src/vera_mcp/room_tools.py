@@ -17,18 +17,21 @@ from mcp.types import (
     TextContent,
 )
 from pydantic import Field
-from vera_shared.office import pm_engine
+from sqlalchemy.ext.asyncio import AsyncSession
+from vera_shared.office import agent_answer, pm_engine
 from vera_shared.office.images import read_image
 from vera_shared.office.intake_input import IMAGE_MIMES
 from vera_shared.office.message_files import message_files
 from vera_shared.office.runtime_snapshot import PREFIX, validate_runtime_publication
-from vera_shared.room import messages, privacy, task_queue
+from vera_shared.room import messages, privacy, questions, task_queue
+from vera_shared.room.lease_instances import SEPARATOR
 from vera_shared.room.office_room_attestation import (
     DESTINATION as CLOSURE_DESTINATION,
 )
 from vera_shared.room.office_room_attestation import reserved_room_permit
 from vera_shared.room.office_room_permit import stage_room_permit
 from vera_shared.room.passport_poll import request_due
+from vera_shared.room.personal import private_recipient
 
 from vera_mcp import duet_wake, office_rules, room_push, room_wake
 from vera_mcp.auth import client_of
@@ -113,6 +116,19 @@ async def room_post(
     sender = check_session(me, session)
     if pm_engine.asks_curator(reply_id):
         sender = await privacy.verified_session(me, instance)
+    settle = None
+    if (me in pm_engine.PRIVATE_RECIPIENTS and status in (pm_engine.CONFIRMS, pm_engine.CLOSES)
+            and (qid := pm_engine.question_of(reply_id))):
+        if not private_recipient(me, sender):
+            raise ToolError(agent_answer.UNVERIFIED)
+        if (card := task_id or await agent_answer.card_of(_room(room), qid)) is None:
+            raise ToolError(f"question {qid} not found")
+        task_id = card
+        if status == pm_engine.CLOSES:
+            seat = {"session": sender or "", "instance": (instance or "").partition(SEPARATOR)[0]}
+
+            async def settle(db: AsyncSession) -> None:
+                await agent_answer.submit_in(db, _room(room), card, qid, body, me, seat)
     try:
         msg, deduped = await messages.post_message(
             room=_room(room), message_id=message_id or f"{me}-{uuid.uuid4().hex[:12]}",
@@ -120,8 +136,9 @@ async def room_post(
             in_reply_to=reply_id,
             status=status, from_session=sender, instance=instance,
             validate_row=(lambda row: validate_runtime_publication(
-                row.body, datetime.now(UTC), created_at=row.created_at)) if runtime_snapshot else None)
-    except messages.RequestTaskRequired as exc:
+                row.body, datetime.now(UTC), created_at=row.created_at)) if runtime_snapshot else None,
+            settle=settle)
+    except (messages.RequestTaskRequired, questions.QuestionState, questions.QuestionNotFound) as exc:
         raise ToolError(str(exc)) from exc
     view = message_view(msg)
     if not deduped:

@@ -1,15 +1,17 @@
 """Owner bearer to signed transport to ordinary console APIs, using SQLite and ASGI."""
 import json
 import secrets
+from datetime import timedelta
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from dashboard.console import agent_answer, agent_prompts, pult_bridge, session, studio
+from dashboard.console import agent_prompts, pult_bridge, session, studio
 from dashboard.console.mount import mount_console
 from dashboard.console.pult_dispatch import PAGE, console_api
 from dashboard.console.pult_operations import OPERATIONS
 from fastapi import FastAPI
+from mcp.server.mcpserver.exceptions import ToolError
 from sqlalchemy import select
 from test_mcp_auth import CODEX_TOKEN
 from test_mcp_room_auth import (
@@ -28,9 +30,11 @@ from vera_shared.db.models_room import (
     RoomTaskQuestionRow,
     RoomTaskRow,
 )
-from vera_shared.office import pm_engine
+from vera_shared.office import agent_answer, pm_engine
 from vera_shared.room import messages, questions, tasks
 from vera_shared.room.lease_instances import register_instance
+from vera_shared.room.task_errors import TaskNotFound
+from vera_shared.timeutil import utc_naive_now
 
 
 @pytest.fixture
@@ -274,9 +278,16 @@ async def _as(agent, qid, text="Да", instance=None):
                             **({"instance": instance} if instance else {})))["structuredContent"]
 
 
+#: The answers that a curator could give before, because only some forms of the verb were known.
+OWNERS = ["Платим подрядчику 500 долларов?", "Согласовать бюджет 2000 долларов на рекламу?",
+          "Можно ли списать 300 евро с карты?", "Продлеваем подписку на Figma за 45$?",
+          "Даём подрядчику права администратора?", "Сбросить пароль Ивану?", "Пишем клиенту, что задержимся?"]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("text,by_owner", [
     ("Закрываем карточку или доделываем?", False), ("Удалить лишний импорт?", False),
+    ("Какие поля в payload?", False), *((text, True) for text in OWNERS),
     ("Какой ключ в конфиге переименовать?", False), ("Удалить старую базу?", True), ("Оплатить хостинг?", True),
     ("Дать доступ коллеге?", True), ("Отправить письмо клиенту?", True)])
 @pytest.mark.parametrize("agent", ["dot", "claude-duet"])
@@ -327,9 +338,63 @@ async def test_only_the_verified_dot_confirms_the_need_for_the_owner(sqlite_db, 
     monkeypatch.setattr(room_tools, "client_of", lambda ctx: "dot")
     monkeypatch.setattr(room_tools, "onboarding", AsyncMock(return_value={}))
     qid = await asked()
-    await room_tools.room_post("Выбрать может только он", None, task_id="t", status="blocked", session="DOT",
-                               in_reply_to=pm_engine.request_id(qid, "dot"),
-                               instance=await _seat("dot", seat) if seat else None)
+    post = room_tools.room_post("Выбрать может только он", None, status="blocked", session="DOT",
+                                in_reply_to=pm_engine.request_id(qid, "dot"),
+                                instance=await _seat("dot", seat) if seat else None)
+    if counts:
+        assert (await post)["ok"]
+    else:
+        with pytest.raises(ToolError, match="instance"):
+            await post
     async with sqlite_db() as db:
         found = await db.scalar(select(pm_engine.confirmation()).where(RoomTaskQuestionRow.qid == qid))
     assert (found is not None) is counts
+
+
+@pytest.fixture
+def curator(monkeypatch):
+    """A reply in Room, as the named account. DOT has no access to the console."""
+    async def post(qid, body="Доделываем", *, me="dot", seat="DOT", status="done", to=None, **more):
+        monkeypatch.setattr(room_tools, "client_of", lambda ctx: me)
+        monkeypatch.setattr(room_tools, "onboarding", AsyncMock(return_value={}))
+        return await room_tools.room_post(body, None, status=status, in_reply_to=to or pm_engine.request_id(qid, me),
+                                          instance=await _seat(me, seat) if seat else None, **more)
+    return post
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("me,seat", [("dot", "DOT"), ("claude-duet", None)])
+async def test_a_curator_closes_a_question_in_room_and_the_card_can_be_taken(sqlite_db, asked, curator, me, seat):
+    qid = await asked("Закрываем карточку или доделываем?")
+    async with sqlite_db() as db:
+        (await db.get(RoomTaskRow, ("main", "t"))).lease_until = utc_naive_now() - timedelta(minutes=1)
+    assert not (await curator(qid, me=me, seat=seat, message_id="mine"))["deduped"]
+    assert await _answers(sqlite_db) == [me]
+    lease = await tasks.claim(room="main", task_id="t", agent="codex", lease_seconds=600)
+    await questions.ack(room="main", task_id="t", qid=qid, agent="codex", fencing_token=lease["fencing_token"])
+    assert (await curator(qid, me=me, seat=seat, message_id="mine"))["deduped"]  # a retry changes nothing
+    assert await _answers(sqlite_db) == [me]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fields,how,why", [
+    *(({"text": text}, {}, "status=blocked") for text in OWNERS),
+    ({"waiting_decision_owner": "owner"}, {}, "решает только Дима"), ({"asked_by": "vera"}, {}, "решает только Дима"),
+    ({"asked_by": "dot"}, {}, "Автор не отвечает"),
+    ({}, {"seat": "SintOS"}, "instance"), ({}, {"seat": None}, "instance"), ({}, {"task_id": "other"}, "other")])
+async def test_a_refused_reply_leaves_no_answer_and_no_message(sqlite_db, asked, curator, fields, how, why):
+    qid = await asked(**fields)
+    with pytest.raises((ToolError, TaskNotFound), match=why):
+        await curator(qid, message_id="mine", **how)
+    assert await _answers(sqlite_db) == [] and not await messages.already_posted("main", "mine")
+    async with sqlite_db() as db:
+        assert (await db.get(RoomTaskQuestionRow, qid)).status == "open"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", [
+    {"to": "some-message"}, {"to": "some-message", "seat": None}, {"status": "info"}, {"status": "info", "seat": None},
+    {"me": "codex", "seat": None}])
+async def test_every_other_post_is_only_a_message(sqlite_db, asked, curator, how):
+    qid = await asked()
+    assert (await curator(qid, **how))["ok"] and await _answers(sqlite_db) == []
