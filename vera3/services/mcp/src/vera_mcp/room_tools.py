@@ -121,9 +121,11 @@ async def room_post(
             and (qid := pm_engine.question_of(reply_id))):
         if not private_recipient(me, sender):
             raise ToolError(agent_answer.UNVERIFIED)
-        if (card := task_id or await agent_answer.card_of(_room(room), qid)) is None:
-            raise ToolError(f"question {qid} not found")
-        task_id = card
+        card = await agent_answer.card_of(_room(room), qid)
+        own = {pm_engine.request_id(qid, me), pm_engine.request_id(qid, me, repeat=True)}
+        if card is None or task_id not in (None, card) or reply_id not in own:
+            raise ToolError(agent_answer.ANOTHER)
+        task_id = card  # the mark of the card hides the text of a personal one
         if status == pm_engine.CLOSES:
             seat = {"session": sender or "", "instance": (instance or "").partition(SEPARATOR)[0]}
 

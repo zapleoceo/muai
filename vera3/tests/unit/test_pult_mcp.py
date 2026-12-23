@@ -31,7 +31,7 @@ from vera_shared.db.models_room import (
     RoomTaskRow,
 )
 from vera_shared.office import agent_answer, pm_engine
-from vera_shared.room import messages, questions, tasks
+from vera_shared.room import messages, privacy, questions, tasks
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.task_errors import TaskNotFound
 from vera_shared.timeutil import utc_naive_now
@@ -381,7 +381,9 @@ async def test_a_curator_closes_a_question_in_room_and_the_card_can_be_taken(sql
     *(({"text": text}, {}, "status=blocked") for text in OWNERS),
     ({"waiting_decision_owner": "owner"}, {}, "решает только Дима"), ({"asked_by": "vera"}, {}, "решает только Дима"),
     ({"asked_by": "dot"}, {}, "Автор не отвечает"),
-    ({}, {"seat": "SintOS"}, "instance"), ({}, {"seat": None}, "instance"), ({}, {"task_id": "other"}, "other")])
+    ({}, {"seat": "SintOS"}, "instance"), ({}, {"seat": None}, "instance"), ({}, {"task_id": "other"}, "просьбу о нём"),
+    ({}, {"task_id": "other", "status": "blocked"}, "просьбу о нём"),
+    ({}, {"to": "pm-question-1-claude-duet"}, "адресованную тебе"), ({}, {"to": "pm-question-99-dot"}, "просьбу о нём")])
 async def test_a_refused_reply_leaves_no_answer_and_no_message(sqlite_db, asked, curator, fields, how, why):
     qid = await asked(**fields)
     with pytest.raises((ToolError, TaskNotFound), match=why):
@@ -394,7 +396,47 @@ async def test_a_refused_reply_leaves_no_answer_and_no_message(sqlite_db, asked,
 @pytest.mark.asyncio
 @pytest.mark.parametrize("how", [
     {"to": "some-message"}, {"to": "some-message", "seat": None}, {"status": "info"}, {"status": "info", "seat": None},
-    {"me": "codex", "seat": None}])
+    {"me": "codex", "seat": None}, {"to": "task-q-1", "task_id": "t"},
+    {"me": "claude-duet", "seat": None, "to": "some-message", "task_id": "t"}])
 async def test_every_other_post_is_only_a_message(sqlite_db, asked, curator, how):
     qid = await asked()
     assert (await curator(qid, **how))["ok"] and await _answers(sqlite_db) == []
+
+
+@pytest.mark.asyncio
+async def test_only_the_question_of_the_request_is_closed(sqlite_db, asked, curator):
+    first = await asked("Закрываем карточку или доделываем?")
+    async with sqlite_db() as db:
+        db.add(RoomTaskQuestionRow(room="main", task_id="t", asked_by="codex", question="Какой формат?", status="open",
+                                   asked_at=utc_naive_now()))
+    await curator(first)
+    async with sqlite_db() as db:
+        found = await db.execute(select(RoomTaskQuestionRow.qid, RoomTaskQuestionRow.status))
+        assert {qid == first: status for qid, status in found} == {True: "answered", False: "open"}
+
+
+@pytest.mark.asyncio
+async def test_a_closed_question_keeps_its_answer(sqlite_db, asked, curator):
+    qid = await asked()
+    await curator(qid, "ДД.ММ")
+    with pytest.raises(ToolError, match="already answered"):
+        await curator(qid, "ММ.ДД", message_id="second")
+    with pytest.raises(ToolError, match="already answered"):
+        await curator(qid, "ММ.ДД", me="claude-duet", seat=None)
+    async with sqlite_db() as db:
+        assert list(await db.scalars(select(RoomTaskAnswerRow.text))) == ["ДД.ММ"]
+    assert not await messages.already_posted("main", "second")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["done", "blocked"])
+async def test_the_answer_of_a_personal_card_is_not_shown_in_the_common_room(sqlite_db, asked, curator, status):
+    """No task_id in the call: the card is found by the question, so its mark still hides the text."""
+    qid = await asked(personal=True)
+    view = (await curator(qid, "Тайный ответ", status=status))["message"]
+    assert (await privacy.push_view({**view, "to": None}))["body"] == ""
+    assert "Тайный ответ" in str(await messages.history(room="main", limit=50))  # Duet and DOT
+    with privacy.reading_as(False):
+        assert "Тайный ответ" not in str(await messages.history(room="main", limit=50))
+        found, _ = await messages.inbox(agent="codex", room="main", consumer="x", limit=50)
+        assert "Тайный ответ" not in str(found)
