@@ -32,7 +32,7 @@ from vera_shared.voice_help.policy import (
     UNCERTAIN_HOLD,
     routes_to_dot,
 )
-from vera_shared.voice_help.preliminary import NEUTRAL_ACK, handoff_text
+from vera_shared.voice_help.preliminary import handoff_text
 from voice_help_kit import (
     OWNER,
     ROOM,
@@ -339,14 +339,34 @@ async def test_a_late_request_is_quoted_only_outside_a_work_window(window, quote
 
 @uses_db
 @WINDOWS
-async def test_a_command_of_an_old_listener_is_acknowledged_without_a_quote_in_a_work_window(window, quoted):
+@pytest.mark.parametrize("acked", [False, True])  # True: a retry of a command acknowledged before
+async def test_a_command_of_an_old_listener_is_not_answered_in_a_work_window(window, quoted, acked):
     await accept_voice_command(help_cmd("vc-old", window_title=window, confidence=None), x_internal_secret=SECRET)
-    rec = Recorder()
-    with patch.object(voice_worker, "ask_brain", AsyncMock(return_value=answer())), \
-         patch.object(voice_worker, "save_event", AsyncMock()):
+    if acked:
+        async with get_session() as s:
+            (await s.get(VoiceCommandRow, "vc-old")).acked_at = utc_naive_now()
+    rec, ask = Recorder(), AsyncMock(return_value=answer())
+    with patch.object(voice_worker, "ask_brain", ask), patch.object(voice_worker, "save_event", AsyncMock()):
         assert await voice_worker.process_one(rec, OWNER)
-    assert len(rec.sent) == 2 and ("упал деплой" in rec.sent[0]) is quoted
-    assert quoted or rec.sent[0] == NEUTRAL_ACK
+        assert not await voice_worker.process_one(rec, OWNER)
+    row = await queue_row("vc-old")
+    assert (row.status, row.instruction) == ("done", "") and not await voice_worker.notify_failed(rec)
+    assert ask.await_count == quoted
+    if quoted:
+        assert len(rec.sent) == 2 - acked and "Смотрю логи." in rec.sent[-1]
+        assert acked or "упал деплой" in rec.sent[0]
+    else:
+        assert rec.sent == [voice_worker.NOT_DONE_TEXT]
+
+
+@uses_db
+async def test_a_proven_personal_command_is_answered_by_vera():
+    await accept_voice_command(help_cmd("vc-own", instruction="сколько будет дважды два?"), x_internal_secret=SECRET)
+    rec, ask = Recorder(), AsyncMock(return_value=answer())
+    with patch("bot_telegram.preliminary.ask_brain", ask):
+        assert await voice_worker.process_one(rec, OWNER)
+    ask.assert_awaited_once()
+    assert rec.sent == ["Смотрю логи."]
 
 
 async def _fail(command_id, error="RuntimeError", **fields):

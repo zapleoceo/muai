@@ -47,7 +47,6 @@ from vera_shared.voice_help.policy import (
 )
 from vera_shared.voice_help.preliminary import (
     HANDOFF,
-    NEUTRAL_ACK,
     PRELIMINARY_KEY,
     preliminary_note,
 )
@@ -99,6 +98,10 @@ def stale_text(instruction: str, age: timedelta) -> str:
     minutes = int(age.total_seconds() // 60)
     quote = f": „{instruction}“" if instruction else ""
     return f"Поручение дошло с опозданием ({minutes} мин), не выполняю{quote}. Скажи ещё раз, если ещё нужно."
+
+
+#: Команда без карточки при окне IT STEP: тема неизвестна, а в ответе мозга мог бы оказаться рабочий текст.
+NOT_DONE_TEXT = "Голосовую просьбу не выполнила: открыто рабочее окно. Повтори позже или вне этого окна."
 
 
 def ack_text(instruction: str) -> str:
@@ -222,8 +225,13 @@ async def process_one(send: Send, owner_id: int,
                 # Help has one final owner, including after restart/legacy intake.
                 await hold_command(row.command_id, now)
                 return True
+            if in_work_window(row.source):
+                await say(send, NOT_DONE_TEXT)
+                await mark_answered(row.command_id)
+                await finish_command(row.command_id)
+                return True
             if row.acked_at is None:
-                await say(send, NEUTRAL_ACK if in_work_window(row.source) else ack_text(row.instruction))
+                await say(send, ack_text(row.instruction))
                 await mark_acked(row.command_id)
             answer = await ask_brain(row.instruction, owner_id, owner_id)
             msg_id = await deliver_answer(send, row, answer)
