@@ -7,6 +7,7 @@ from datetime import datetime
 from decimal import Decimal
 
 import httpx
+from vera_shared.redact_view import redact_view
 
 from dashboard.console.studio_team import state as st
 
@@ -14,6 +15,8 @@ OWNERS = {"self": "Мои", "mother": "Мама"}
 CURRENCIES = {980: "UAH", 840: "USD", 978: "EUR", 826: "GBP", 985: "PLN", 203: "CZK"}
 WINDOW = 31 * 86400
 PAGE = 500
+TEXTS = {"description": "description", "counterparty": "counterName"}
+TEXT_LIMIT = 300
 
 
 def digest(value: str) -> str:
@@ -24,6 +27,13 @@ def money(minor: int) -> str:
     if type(minor) is not int:
         raise ValueError
     return format(Decimal(minor).scaleb(-2), "f")
+
+
+def texts(row: dict) -> dict[str, str]:
+    """Bank wording for one movement; a field the bank left out stays absent."""
+    found = {name: row.get(source) for name, source in TEXTS.items()}
+    return {name: redact_view(" ".join(value.split()))[:TEXT_LIMIT]
+            for name, value in found.items() if isinstance(value, str) and value.strip()}
 
 
 async def _get(token: str, path: str):
@@ -76,11 +86,11 @@ async def statement(token: str, account: dict, start: int, end: int) -> tuple[di
             raise ValueError
         local = datetime.fromtimestamp(ts, st.TZ)
         key = digest(account["key"] + ":" + r["id"])
-        transfer = bool(re.search(r"переказ|перевод|transfer|поповнення карт", r.get("description", ""), re.I))
+        transfer = bool(re.search(r"переказ|перевод|transfer|поповнення карт", r.get("description") or "", re.I))
         # amount and balance are in the account currency, unlike operationAmount.
         items[key] = {"at": ts, "day": local.date().isoformat(), "amount": money(r["amount"]),
                       "balance": money(r["balance"]), "hold": bool(r.get("hold")),
-                      "transfer": transfer}
+                      "transfer": transfer, **texts(r)}
     # Keep the boundary second inclusive, deduplicate via statement id.
     following = min(r["time"] for r in rows) if len(rows) >= PAGE else start - 1
     if following >= end and len(rows) >= PAGE:
