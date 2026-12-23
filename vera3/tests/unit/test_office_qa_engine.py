@@ -284,7 +284,7 @@ async def test_model_reads_one_instruction(engine, github):
     await drive([answer()])
     [body] = studio_broker.request.__self__.bodies
     system = body["messages"][0]["content"]
-    assert system.count(qa_broker.PROMPT) == 1 and system.endswith(f"{qa_broker.PROMPT}\nПравила")
+    assert system.count(qa_broker.PROMPT) == 1 and f"{qa_broker.PROMPT}\nПравила\nci — " in system
     assert body["max_tokens"] == 1500 and body["workflow"] == "office-qa"
 
 

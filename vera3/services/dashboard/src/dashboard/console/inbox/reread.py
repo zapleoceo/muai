@@ -9,7 +9,7 @@ from fastapi import HTTPException
 from sqlalchemy import String, cast, select, text
 from vera_shared.db.models import EventRow as Event
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
-from vera_shared.inbox import attempts, live_dispatcher, policy
+from vera_shared.inbox import attempts, business, live_dispatcher, policy
 from vera_shared.inbox.clarification import KIND
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
@@ -186,7 +186,8 @@ async def complete(ticket, row, result, commit):
             await db.flush()
             outcome = await commit({**ticket, "clarification": True}, row, result)
             saved = await st.find(repo.RECEIPT, key)
-            if not saved or not (saved.get("task_id") or saved.get("dispatcher_reaction") == "to_finance"):
+            if not saved or not (saved.get("task_id") or saved.get("dispatcher_reaction") == "to_finance"
+                                 or saved.get("project_rule") == business.RULE):
                 raise ValueError("handoff not committed")
             return outcome
         if quiet:

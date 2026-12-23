@@ -50,6 +50,7 @@ from dashboard.console.sites import DEFAULT_HOST, SiteAnalytics
 from dashboard.console.sites_contracts import SitesView
 from dashboard.console.sla import sla_view
 from dashboard.console.stuck_view import StuckView, stuck_view
+from dashboard.console.task_origin import task_origin
 from dashboard.console.task_source import task_source
 
 router = APIRouter()
@@ -125,6 +126,7 @@ async def get_task(room: str, task_id: str) -> TaskCard:
 
 
 api.add_api_route("/tasks/{room}/{task_id}/source", task_source, methods=["GET"])
+api.add_api_route("/tasks/{room}/{task_id}/origin", task_origin, methods=["GET"])
 
 
 @api.get("/executors", response_model=ExecutorsView)

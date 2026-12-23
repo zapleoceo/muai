@@ -6,7 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
-import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -20,6 +20,10 @@ pytestmark = pytest.mark.skipif(
 
 CONTAINERS = ("aibroker-postgres", "stepan2-postgres", "vera3-postgres")
 ENV_FILES = ("aibroker/.env", "stepan2/infra/.env", "vera3/infra/.env")
+# Скрипт читает часы дважды (`date +%F` и `date +%u`), тест — третий раз для FULL_DOW.
+# Прогон через полночь давал разные дни, и weekly не создавался. Часы скрипта закреплены.
+FIXED = datetime(2026, 12, 20, 12, 0, tzinfo=UTC)  # воскресенье, середина дня
+REAL_DATE = shutil.which("date")
 
 
 def _setup(tmp: Path) -> tuple[Path, Path, Path]:
@@ -39,6 +43,12 @@ def _setup(tmp: Path) -> tuple[Path, Path, Path]:
         encoding="utf-8",
     )
     docker.chmod(0o755)
+    date = bindir / "date"
+    date.write_text(
+        f'#!/usr/bin/env bash\nexec "{REAL_DATE}" -d "@{int(FIXED.timestamp())}" "$@"\n',
+        encoding="utf-8",
+    )
+    date.chmod(0o755)
     return dest, www, bindir
 
 
@@ -50,7 +60,8 @@ def _run(tmp: Path, rc: int = 0, **extra: str) -> tuple[Path, str]:
         WWW_ROOT=str(www),
         PATH=f"{bindir}{os.pathsep}{os.environ['PATH']}",
         BACKUP_GROUP="root",
-        FULL_DOW=str(time.localtime().tm_wday + 1),  # weekly сегодня
+        TZ="UTC",
+        FULL_DOW=str(FIXED.isoweekday()),  # weekly в закреплённый день
     )
     env.pop("SKIP_DB_PROJECTS", None)
     env.update(extra)

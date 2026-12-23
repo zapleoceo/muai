@@ -7,6 +7,7 @@ from test_console_office_telemetry import seed_telemetry
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("served", ["unseeded"], indirect=True)
 @pytest.mark.parametrize("width", [375, 1280])
 async def test_office_telemetry_route(chromium, served, monkeypatch, width):
     await seed_telemetry(monkeypatch)

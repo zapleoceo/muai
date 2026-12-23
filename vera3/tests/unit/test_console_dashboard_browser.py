@@ -124,21 +124,22 @@ async def test_kanban_area_filter_answers_within_budget(served, chromium, sqlite
     summary = view(page, "summary")
     await summary.locator("[data-lane=stuck] .ticket").first.wait_for()
     await page.wait_for_timeout(300)
-    elapsed = await page.evaluate("""() => new Promise(done => {
-        const picker = document.querySelector('#launcher [aria-label="Область карты"]');
+    elapsed = await page.evaluate("""async () => {
+        const area = await import("/console/static/js/area.js");
+        return new Promise(done => {
         const office = document.querySelector('#launcher .vo-office');
         const start = performance.now();
         new MutationObserver((_, watch) => {
-            if (picker.value === 'work' && office.dataset.voScope === 'work'
+            if (office.dataset.voScope === 'work'
                 && !document.getElementById('vo-unified-dashboard')) {
                 watch.disconnect();
                 done(performance.now() - start);
             }
         }).observe(document.querySelector('#launcher'), {subtree: true, childList: true, attributes: true});
-        picker.value = 'work';
-        picker.dispatchEvent(new Event('change', {bubbles: true}));
+        area.saveArea('work');
         setTimeout(() => done(-1), 3000);
-    })""")
+        });
+    }""")
     assert 0 <= elapsed <= FILTER_BUDGET_MS
     assert problems == []
 

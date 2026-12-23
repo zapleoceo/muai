@@ -23,6 +23,7 @@ _PROTOCOL = """
 Выбирай действия только из переданного каталога tools, соблюдая schema. Ответь одним JSON-объектом.
 Для запроса операции верни {"actions":[{"tool":"имя из tools","args":{}}]}.
 После выполнения придут результаты. Учитывай их и не повторяй выполненную операцию.
+Поле next_step_chars в очереди значит, что next_step сокращён. Нужен весь текст, прочитай карточку через office.task.
 Если дополнительных операций не нужно, верни {"answer":"итог или причина бездействия"}.
 """
 
@@ -84,17 +85,17 @@ async def submit(row: st.Row, call: st.Row) -> st.Row:
     grants = await permissions(row)
     tools = [t for f in factories.catalog() for t in f["tools"] if t["id"] in grants["tools"]]
     agent = await plans.current(row["agent"])
-    extra: st.Row = {}
+    extra: st.Row = {"tools": tools}
     if row.get("economy"):
         spent = row.get("rounds", 0) >= economy.ROUNDS
-        tools = [] if spent else tools
-        extra["economy"] = economy.note(spent)
-    context = {"event": row["data"], "documents": await documents.context(grants["documents"]),
-               "tools": tools, "history": row["actions"], **extra}
+        extra = {"tools": [] if spent else tools, "economy": economy.note(spent)}
+    # Stable parts go first: the next turn of the run repeats them and the provider reads them from its cache.
+    context = {"event": row["data"], "documents": await documents.context(grants["documents"])}
     if thread := memory_key(row):
         context["conversation"] = await store.memory(thread)
         if row.get("plan") and context["conversation"]:
             context["conversation_note"] = economy.PREVIOUS
+    context |= {"history": row["actions"], **extra}
     if problem := row.get("correction"):
         context["correction"] = f"Прошлый ответ не принят: {problem}. Действия из него не выполнялись, ответь заново."
     agent = {**agent, "persona": (agent["persona"] or "") + "\n" + _PROTOCOL}

@@ -12,6 +12,8 @@ from vera_shared.timeutil import utc_naive_now
 from dashboard.console.financier import (
     agent,
     backlog_queue,
+    bank_offers,
+    bank_rule,
     deps_ledger,
     event_queue,
     event_review,
@@ -103,6 +105,7 @@ async def backlog_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]
         tx = await _one(ctx, tx_id)
         if tx is not None:
             result[await _step(tx, ctx, ask, gate)] += 1
+    await bank_offers.refresh(ctx.refs)
     events = await _retry_events(ctx, ask, gate)
     body = {"at": now.isoformat(), "cursor": cursor, "rules_version": version, "result": dict(sorted(result.items())),
             **await backlog_queue.progress(ctx.refs, version, utc_naive_now()), "events": {**await event_queue.progress(), **events}}
@@ -137,6 +140,9 @@ async def dry_run(ctx: Ctx, now: datetime) -> dict[str, Any]:
         if tx is None:
             continue
         found = await assess(tx, ctx)
+        if found.out["bank_rule"]:
+            outcome[bank_rule.REASON] += 1
+            continue
         decision, group = by_code(tx, found, answered), group_of(tx)
         if found.out["explained"]:
             outcome["explained"] += 1

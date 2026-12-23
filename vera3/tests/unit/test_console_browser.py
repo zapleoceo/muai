@@ -75,8 +75,10 @@ OFFICE_SECTIONS = ["inbox", "tasks", "connectors", "events", "sites"]
 
 @pytest_asyncio.fixture
 async def served(sqlite_db, monkeypatch, request) -> AsyncIterator[str]:
-    await seed_tasks()
-    await seed_guard_hit()
+    # "unseeded": тест с закреплённым «сейчас» кладёт свои строки, живые часы ему не подмешиваем
+    if getattr(request, "param", None) != "unseeded":
+        await seed_tasks()
+        await seed_guard_hit()
     application = console_app()
     if getattr(request, "param", None) == "retired":
         from dashboard.console.legacy_pages import RetiredPages
@@ -822,9 +824,10 @@ async def test_summary_area_switch_keeps_legacy_history_all_only(served, chromiu
     assert not await summary.locator(".desk-actions").count()
     assert not await page.locator("#launcher .inbox-feed, #launcher .now").count()
     office = page.locator("#launcher .vo-office")
-    area = office.get_by_label("Область карты")
-    assert await area.input_value() == "work"
+    show_all = office.get_by_role("button", name="показать всё")
+    await show_all.wait_for()
     await office.locator("[data-vo-open=owner]").click()
+    await office.locator("[data-vo-dept-window=owner]").click()
     board = view(page, "tasks").locator(".board")
     await board.locator("[data-task='T-work']").wait_for()
     assert not await board.locator("[data-task='T-held']").count()
@@ -834,9 +837,9 @@ async def test_summary_area_switch_keeps_legacy_history_all_only(served, chromiu
     await page.wait_for_function(
         "document.querySelector('.vo-office').dataset.voScope === 'work'"
     )
-    assert await area.input_value() == "work"
+    await show_all.wait_for()
     assert not await page.locator("#vo-unified-dashboard").count()
-    await area.select_option("all")
+    await show_all.click()
     await summary.get_by_role("heading", name="Тебя ждёт 1 вопрос").wait_for()
     await check_feeds()
     await summary.locator(".inbox-feed").scroll_into_view_if_needed()
