@@ -50,8 +50,9 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    - informational (`continue-on-error`): whole-tree `ruff`.
 3a. **`typecheck` job** — informational `mypy shared/vera_shared`
    (`continue-on-error`, not in `deploy`'s `needs`).
-3c. **`console-e2e` jobs** — browser tests in Chromium, two shards the same way,
-   three xdist processes each.
+3c. **`console-e2e` jobs** — browser tests in Chromium, three shards the same way,
+   one process each: under xdist a shard once ran past its 20 minute limit
+   (23.12.2026).
    The docs, quality and typecheck jobs start together. Both test matrices
    begin after docs and quality pass.
 4. **`image-plan` and `build` jobs** — on pull requests only, the exact
@@ -98,7 +99,7 @@ Production releases run one at a time, so ready pull requests ship together.
    commit whose first parent is the previous `master` and whose tree equals the branch
    commit's tree. `already_tested` requires a successful pull request run of
    `deploy.yml` for that commit, from a `release/*` branch of this repository, not
-   older than 24 hours. Each of the three `test-shard`, two `console-e2e`, `docs`,
+   older than 24 hours. Each of the three `test-shard`, three `console-e2e`, `docs`,
    `quality` and `test` jobs must be listed exactly once and green, in a complete
    listing. The run must also have recorded the tree it checked out (the
    `tested-tree-<SHA>` artifact), and that tree must be the one on `master`. Then `test-shard`, `test` and
