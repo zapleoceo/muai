@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -22,7 +23,6 @@ from dashboard.console.financier.tables import seen_table, suggestions_table
 KINDS = ("plan_paid", "event_link", "explanation", "obligation", "question")
 MAX_ATTEMPTS = 3
 RETRY_AFTER = timedelta(hours=24)
-EXPLAINED = "e"  # отметка разбора: операцию объяснил код
 NO_JOURNAL = Unavailable("F8", "миграция 108 не накатана")
 
 
@@ -91,22 +91,52 @@ async def widen_group(similar: dict[str, Any]) -> None:
         await s.commit()
 
 
-async def share_answer(group: str, answer: dict[str, Any], similar: dict[str, Any] | None) -> None:
+@dataclass(frozen=True)
+class GroupAnswer:
+    """Последний ответ владельца в группе похожих операций."""
+
+    tx_id: int
+    explanation: str
+    tx_ids: list[int]  # все операции группы
+    rest: dict[str, Any] | None  # сводка ещё не объяснённых
+    rejected_at: datetime | None = None  # владелец отказался распространять этот ответ на группу
+
+
+def answer_key(group: str, explanation: str) -> str:
+    return f"{group}:{fingerprint(explanation)}"
+
+
+async def rejections(keys: list[str]) -> dict[str, datetime]:
+    """Какие из общих предложений владелец отклонил и когда."""
+    if not keys or not await has_table("financier_suggestions"):
+        return {}
+    t = suggestions_table.c
+    async with get_session() as s:
+        return dict((await s.execute(select(t.key, t.decided_at).where(
+            t.kind == "explanation", t.status == "rejected", t.key.in_(keys)))).all())
+
+
+async def share_answer(group: str, answer: GroupAnswer) -> None:
     """Одно общее предложение: ответ владельца по одной операции — основание для остальных той же группы.
 
-    Новый ответ заменяет прежнее открытое предложение группы, без оставшихся операций (`similar=None`) оно
-    снимается. Отклонённое владельцем с тем же текстом не создаётся снова.
+    Открытые вопросы и объяснения, заданные обо всей группе до ответа, и предложения с другим текстом снимаются.
+    После отказа владельца предложения нет, а новый вопрос о группе остаётся. Решённые предложения не меняются.
     """
     if not await has_table("financier_suggestions"):
         return
-    t, key = suggestions_table.c, f"{group}:{fingerprint(answer['explanation'])}"
+    t, key = suggestions_table.c, answer_key(group, answer.explanation)
+    similar = answer.rest if answer.rejected_at is None else None
     async with get_session() as s:
-        await s.execute(delete(suggestions_table).where(
-            t.kind == "explanation", t.status == "open", t.key.like(f"{group}:%"),
-            t.key != key if similar else t.key.is_not(None)))
+        opened = (await s.execute(select(t.id, t.kind, t.key, t.tx_id, t.payload).where(
+            t.status == "open", t.kind.in_(("question", "explanation"))))).all()
+        members = set(answer.tx_ids) if answer.rejected_at is None else set()
+        stale = [r.id for r in opened if (r.key.startswith(f"{group}:") and (r.key != key or not similar))
+                 or (r.tx_id in members and "similar" in r.payload)]
+        if stale:
+            await s.execute(delete(suggestions_table).where(t.id.in_(stale), t.status == "open"))
         if similar:
-            payload = json.loads(json.dumps({"explanation": answer["explanation"], "source": "owner_answer",
-                                             "answered_tx_id": answer["id"], "similar": similar}, default=str))
+            payload = json.loads(json.dumps({"explanation": answer.explanation, "source": "owner_answer",
+                                             "answered_tx_id": answer.tx_id, "similar": similar}, default=str))
             stmt = _insert(s).values(kind="explanation", key=key, payload=payload, status="open",
                                      created_at=utc_naive_now())
             await s.execute(stmt.on_conflict_do_update(
@@ -149,8 +179,26 @@ async def seen(subject: str) -> dict[str, Any] | None:
     return dict(row) if row else None
 
 
+async def settled_before(subjects: list[str], moment: datetime) -> list[str]:
+    """Что из перечисленного разобрано раньше указанного времени."""
+    if not await has_table("financier_seen"):
+        return []
+    t = seen_table.c
+    async with get_session() as s:
+        return list((await s.execute(select(t.subject).where(
+            t.subject.in_(subjects), t.outcome == "done", t.updated_at < moment))).scalars())
+
+
+async def forget(subjects: list[str]) -> None:
+    """Вернуть в очередь: отметки разбора нет, операция снова новая."""
+    if subjects:
+        async with get_session() as s:
+            await s.execute(delete(seen_table).where(seen_table.c.subject.in_(subjects)))
+            await s.commit()
+
+
 def _core(print_: str) -> str:
-    # Перед отпечатком может стоять отметка способа разбора (`d:`, `e:` или `m<версия правил>:`), вход она не меняет.
+    # Перед отпечатком может стоять отметка способа разбора (`d:` или `m<версия правил>:`), вход она не меняет.
     return print_.rsplit(":", 1)[-1]
 
 

@@ -140,6 +140,7 @@ startLive((topics) => {
     jobs.push(board.refreshHub());
     for (const panel of document.querySelectorAll("[data-hub-live]")) panel.dispatchEvent(new Event("hubchange"));
   }
+  if (topics?.has("inbox") && !topics.has("tasks")) jobs.push(board.inboxChanged());
   if (topics === null || topics.has("tasks")) {
     invalidate();
     jobs.push(desk.refreshVisible(), refreshCard(), board.changed());

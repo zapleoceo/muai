@@ -6,12 +6,14 @@ brain-search отдаёт ранжированные события в режи�
 итог или длинная формулировка: агентный цикл brain-search сам добирает контекст
 инструментами и отвечает. Модели агента — та же очередь памяти, что у
 `judge` (`memory_queue`). Вызывающий может задать режим явно.
+Пока `MEMORY_MODELS` не `on`, любой режим — обычный поиск.
 """
 from __future__ import annotations
 
 import re
 from typing import Any, Literal
 
+from vera_shared.memory.judge import models_enabled
 from vera_shared.search_client import search_brain
 
 Mode = Literal["auto", "search", "answer"]
@@ -31,6 +33,8 @@ def needs_model(query: str) -> bool:
 
 
 def resolve_mode(query: str, mode: Mode = "auto") -> Literal["search", "answer"]:
+    if not models_enabled():
+        return "search"
     if mode == "auto":
         return "answer" if needs_model(query) else "search"
     return mode

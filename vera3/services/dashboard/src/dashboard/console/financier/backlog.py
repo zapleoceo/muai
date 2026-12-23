@@ -57,12 +57,27 @@ async def _step(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | None, gate: Gate)
     return "unchanged" if out["skipped"] else out["reason"] or ("explained" if out["explained"] else "reviewed")
 
 
+def _accepted(found: dict[str, suggestions.GroupAnswer]) -> set[str]:
+    return {group for group, answer in found.items() if answer.rejected_at is None}
+
+
+async def _reopened(found: dict[str, suggestions.GroupAnswer]) -> list[str]:
+    """Отказ распространять ответ: группа и её необъяснённые операции, разобранные до отказа, нужны в очереди снова."""
+    subjects: list[str] = []
+    for group, answer in found.items():
+        if answer.rejected_at and answer.rest:
+            subjects += await suggestions.settled_before(
+                [group, *(f"tx:{ident}" for ident in answer.rest["tx_ids"])], answer.rejected_at)
+    return subjects
+
+
 async def _share_answers(refs: set[str]) -> set[str]:
     """Ответ владельца по одной операции доходит до остальной группы одним предложением. Проводки не меняются."""
     found = await backlog_queue.answers(refs)
-    for group, (answer, rest) in found.items():
-        await suggestions.share_answer(group, answer, rest)
-    return set(found)
+    for group, answer in found.items():
+        await suggestions.share_answer(group, answer)
+    await suggestions.forget(await _reopened(found))
+    return _accepted(found)
 
 
 async def _retry_events(ctx: Ctx, ask: agent.Ask | None, gate: Gate) -> dict[str, int]:
@@ -117,8 +132,10 @@ async def dry_run(ctx: Ctx, now: datetime) -> dict[str, Any]:
     version = rules_version(await load_policy("personal", "finance"))
     outcome: Counter[str] = Counter()
     groups: set[str] = set()
-    answered = set(await backlog_queue.answers(ctx.refs))
+    answers = await backlog_queue.answers(ctx.refs)
+    answered = _accepted(answers)
     ids = await backlog_queue.due(ctx.refs, version, now, fresh=now.replace(tzinfo=UTC), limit=100_000)
+    ids = sorted({*ids, *(int(subject[3:]) for subject in await _reopened(answers) if subject.startswith("tx:"))})
     for tx_id in ids:
         tx = await _one(ctx, tx_id)
         if tx is None:
