@@ -44,6 +44,14 @@ def owner_notice(status: str) -> str:
     return _NOTICE_STATE.get(status, "none")
 
 
+_OWN_STATE = {CLAIMED: "sending", NOTICE: "queued", SHOWING: "sending", SHOWN: "sent"}
+
+
+def own_status(status: str) -> str:
+    """A message to the owner himself: the bot's delivery is the send, there is no other one."""
+    return _OWN_STATE.get(status, "unknown")
+
+
 def send_view(status: str) -> str:
     """What happened to the message for its recipient."""
     if status in DELIVERED_TO_CHAT:
@@ -58,6 +66,7 @@ class Claim:
     status: str
     same_payload: bool
     message_id: int | None
+    notice_message_id: int | None = None
 
 
 def configured() -> bool:
@@ -78,13 +87,16 @@ def request_key(client_id: str, request_id: str) -> str:
 
 
 async def claim(client_id: str, grant_family: str, request_id: str, chat_id: int,
-                reply_to: int | None, text: str) -> Claim:
-    """Atomically own this request_id, or report what an earlier attempt left."""
+                reply_to: int | None, text: str, *, whole: bool = False) -> Claim:
+    """Atomically own this request_id, or report what an earlier attempt left.
+
+    `whole` keeps the full text: the bot delivers it to the owner instead of a notice.
+    """
     key, fingerprint, now = request_key(client_id, request_id), \
         pending.payload_hash(chat_id, reply_to, text), utc_naive_now()
     row = DuetPendingSend(id=key, client_id=client_id, grant_family=grant_family,
                           chat_id=chat_id, chat_title="", reply_to=reply_to,
-                          text=crypto.encrypt(preview(text), secret=pending._key()),
+                          text=crypto.encrypt(text if whole else preview(text), secret=pending._key()),
                           payload_hash=fingerprint, status=CLAIMED, created_at=now,
                           expires_at=now, decided_at=now)
     try:
@@ -96,7 +108,8 @@ async def claim(client_id: str, grant_family: str, request_id: str, chat_id: int
             seen = await db.get(DuetPendingSend, key)
         if seen is None:
             raise
-        return Claim(key, False, seen.status, seen.payload_hash == fingerprint, seen.message_id)
+        return Claim(key, False, seen.status, seen.payload_hash == fingerprint, seen.message_id,
+                     seen.notice_message_id)
 
 
 async def release(key: str) -> None:
@@ -106,7 +119,7 @@ async def release(key: str) -> None:
             DuetPendingSend.id == key, DuetPendingSend.status == CLAIMED))
 
 
-async def mark_sent(key: str, chat_title: str, message_id: int) -> None:
+async def mark_sent(key: str, chat_title: str, message_id: int | None) -> None:
     async with get_session() as db:
         await db.execute(update(DuetPendingSend).where(DuetPendingSend.id == key).values(
             status=NOTICE, chat_title=chat_title[:256], message_id=message_id))

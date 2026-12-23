@@ -254,7 +254,7 @@ async def test_reply_to_visible_number_after_ambiguous_delivery(sqlite_db):
     send = AsyncMock(side_effect=TimeoutError)
     assert await office.send_next(send, OWNER, BOT)
     message = reply()
-    message.reply_to_message.text = unescape(re.sub(r"</?a(?: [^>]+)?>", "", send.await_args.args[0]))
+    message.reply_to_message.text = unescape(re.sub(r"</?(?:a|b)(?: [^>]+)?>", "", send.await_args.args[0]))
     assert await office.handle_reply(message, OWNER, BOT)
     assert (await questions.questions_of("main", "order"))[0]["status"] == "answered"
 

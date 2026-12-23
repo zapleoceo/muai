@@ -101,8 +101,8 @@ def prepare_key(grant_family: str, request_id: str) -> str:
 
 async def create(client_id: str, grant_family: str, chat_id: int, chat_title: str,
                  reply_to: int | None, text: str, request_id: str | None = None, *,
-                 checking: bool = False) -> Pending:
-    """New pending send, for the owner's button or, with `checking`, for another coordinator.
+                 status: str = "pending") -> Pending:
+    """New row for the owner's button, for another coordinator (CHECKING) or for the bot to deliver.
 
     With a request_id a retry finds the first row instead of adding one.
     """
@@ -114,8 +114,8 @@ async def create(client_id: str, grant_family: str, chat_id: int, chat_title: st
                           chat_id=chat_id, chat_title=chat_title[:256], reply_to=reply_to,
                           text=crypto.encrypt(text, secret=_key()),
                           payload_hash=payload_hash(chat_id, reply_to, text),
-                          status=CHECKING if checking else "pending", created_at=now,
-                          expires_at=now + (CHECK_TTL if checking else TTL))
+                          status=status, created_at=now,
+                          expires_at=now + (CHECK_TTL if status == CHECKING else TTL))
     try:
         async with get_session() as db:
             db.add(row)

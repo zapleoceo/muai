@@ -93,7 +93,7 @@ async def telegram_search(ctx: Context, query: Query, chat_id: Peer | None = Non
 
 async def telegram_send_prepare(ctx: Context, chat_id: Peer, text: Text,
                                 reply_to: MessageId | None = None) -> dict[str, Any]:
-    """Ask the owner to send a message as him. Sends nothing by itself: Vera's Telegram bot shows the owner the recipient and text with Send / Cancel buttons, and the server sends only after he presses Send (within 10 minutes). Returns pending_id; check telegram_send_status."""
+    """Ask the owner to send a message as him. Sends nothing by itself: Vera's Telegram bot shows the owner the recipient and text with Send / Cancel buttons, and the server sends only after he presses Send (within 10 minutes). A message to the owner himself (his own chat_id) needs no approval: status is "queued" and the bot passes the text on to him. Returns pending_id; check telegram_send_status."""
     return await _call(ctx, "prepare", chat_id=chat_id, text=text, reply_to=reply_to)
 
 
@@ -105,7 +105,7 @@ async def telegram_send_status(ctx: Context, pending_id: PendingId) -> dict[str,
 async def telegram_send(ctx: Context, chat_id: Peer, text: DirectText, request_id: RequestId,
                         reply_to: MessageId | None = None,
                         task_id: TaskId | None = None) -> dict[str, Any]:
-    """Send a message as the owner right away, without his confirmation. Works only if he granted direct sending; otherwise use telegram_send_prepare. request_id: a new unique id (8-64 of A-Z a-z 0-9 _ . : -) per message; retrying with the same request_id never sends twice and returns the first result. Limited per minute and per day; the owner gets a notice in Vera's bot for every send. The reply's send_id can be passed to telegram_send_status. On an unknown result check telegram_history instead of sending with a new id. task_id: the Office card, whose journal gets the recipient and time without the text."""
+    """Send a message as the owner right away, without his confirmation. Works only if he granted direct sending; otherwise use telegram_send_prepare. request_id: a new unique id (8-64 of A-Z a-z 0-9 _ . : -) per message; retrying with the same request_id never sends twice and returns the first result. Limited per minute and per day; the owner gets a notice in Vera's bot for every send. A message to the owner himself (his own chat_id) is passed on by the bot instead: status "queued". The reply's send_id can be passed to telegram_send_status. On an unknown result check telegram_history instead of sending with a new id. task_id: the Office card, whose journal gets the recipient and time without the text."""
     return await _call(ctx, "send_direct", chat_id=chat_id, text=text, reply_to=reply_to,
                        request_id=request_id, **({"task_id": task_id} if task_id else {}))
 

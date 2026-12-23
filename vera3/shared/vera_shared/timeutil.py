@@ -13,11 +13,19 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
+
+OWNER_TZ = "Asia/Ho_Chi_Minh"
 
 
 def utc_naive_now() -> datetime:
     """Текущее время UTC без tzinfo — ровно то, что кладётся в БД."""
     return datetime.now(UTC).replace(tzinfo=None)
+
+
+def owner_local(at: datetime) -> datetime:
+    """Наивный UTC из базы → время владельца."""
+    return at.replace(tzinfo=at.tzinfo or UTC).astimezone(ZoneInfo(OWNER_TZ))
 
 
 def parse_iso_naive(value: str) -> datetime:
