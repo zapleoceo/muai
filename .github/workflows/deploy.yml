@@ -47,9 +47,16 @@ jobs:
   # ─── 1. Docs gate ────────────────────────────────────────────────────────
   # Blocks the run if vera3/services or vera3/shared changed without
   # vera3/docs being updated. Opt-out per commit: `docs-not-needed`.
+  # On master it also asks whether this exact tree already passed the full CI as a
+  # release/* pull request. A step, not a job: a skipped job would skip its dependants.
   docs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tested: ${{ steps.reuse.outputs.tested }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -59,6 +66,30 @@ jobs:
         run: |
           BASE="$(bash vera3/scripts/ci_diff_base.sh)"
           bash vera3/scripts/ci_gate_docs.sh "$BASE" "$CI_HEAD"
+      # The merge commit of a pull request is not its head_sha, so the run names the tree it tests.
+      - name: Record the tree a release branch is tested with
+        id: tree
+        if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/')
+        run: |
+          git rev-parse "HEAD^{tree}" > tested-tree
+          echo "tree=$(cat tested-tree)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        if: steps.tree.outputs.tree
+        with:
+          name: tested-tree-${{ steps.tree.outputs.tree }}
+          path: tested-tree
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 2
+      - name: Reuse the release branch result for the same tree
+        id: reuse
+        if: github.event_name == 'push'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          tested=$(python3 vera3/scripts/ci_reuse_tests.py)
+          echo "tested=$tested" >> "$GITHUB_OUTPUT"
+          echo "::notice::same tree already tested: $tested"
 
   # ─── 2. Quality gate ─────────────────────────────────────────────────────
   # Статические проверки диффа и быстрые проверки монитора перед полным pytest:
@@ -149,6 +180,7 @@ jobs:
   # прогоне: каждый шард пишет и непокрытые файлы пакетов (source в --cov).
   test-shard:
     needs: [docs, quality]
+    if: needs.docs.outputs.tested != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25   # 22.12.2026: на медленных раннерах шард упёрся в 15 минут на 96%
     strategy:
@@ -297,6 +329,7 @@ jobs:
   # test-shard: одним job'ом браузерные тесты шли 6–9 мин.
   console-e2e:
     needs: [docs, quality]
+    if: needs.docs.outputs.tested != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -333,6 +366,8 @@ jobs:
           fetch-depth: 0
       - id: changed
         shell: bash
+        env:
+          CI_HEAD_REF: ${{ github.head_ref }}
         run: |
           BASE="$(bash vera3/scripts/ci_diff_base.sh)"
           services=$(python3 vera3/scripts/ci_docker_services.py "$BASE" "$CI_HEAD")
@@ -371,7 +406,13 @@ jobs:
   # ─── 5. Deploy ───────────────────────────────────────────────────────────
   # Только push в master (или ручной запуск на master); needs — все гейты.
   deploy:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+    # Skipped tests are accepted only with the docs job's proof that this tree passed them.
+    if: >-
+      !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+      && needs.docs.result == 'success' && needs.quality.result == 'success'
+      && (needs.docs.outputs.tested == 'true'
+      || (needs['test-shard'].result == 'success' && needs.test.result == 'success'
+      && needs['console-e2e'].result == 'success'))
     needs: [docs, quality, test-shard, test, console-e2e]
     runs-on: ubuntu-latest
     # 25, а не 15: опрос занятого замка до десяти минут плюс сам деплой до
