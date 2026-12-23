@@ -5,21 +5,28 @@ import asyncio
 import json
 import os
 from contextvars import ContextVar
+from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
+
+# The dashboard reads them on import. The same values as in tests/unit/conftest.py.
+for name, value in {"TOKEN_SECRET": "0" * 44, "TELEGRAM_BOT_TOKEN": "1:test", "OWNER_TELEGRAM_ID": "169510539"}.items():
+    os.environ.setdefault(name, value)
+
 from bot_telegram import office_questions as bot
 from dashboard.console import office_pm, pm_brief, pm_server_role, studio_broker
 from dashboard.console.department import role_worker, roles, sending, store, worker
 from dashboard.console.studio_team import repo
 from dashboard.console.studio_team import state as st
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 from vera_shared.db.engine import close_engine, get_session, init_engine
-from vera_shared.db.models_room import RoomTaskAnswerRow, RoomTaskRow
+from vera_shared.db.models_room import RoomTaskAnswerRow, RoomTaskQuestionRow, RoomTaskRow
 from vera_shared.office import pm_engine
 from vera_shared.room import questions, tasks
+from vera_shared.timeutil import utc_naive_now
 
 URL = os.environ.get("TEST_DATABASE_URL")
 pytestmark = [pytest.mark.asyncio, pytest.mark.skipif(not URL, reason="requires local PostgreSQL test database")]
@@ -126,7 +133,7 @@ async def test_a_question_has_one_answer_when_the_owner_takes_it_first(pg, monke
     send = AsyncMock(return_value=5)
     assert not await bot.send_next(send, 7, 8)
     async with get_session() as db:
-        await db.execute(text("UPDATE room_task_questions SET asked_at = asked_at - interval '4 minutes'"))
+        (await db.get(RoomTaskQuestionRow, asked["qid"])).asked_at = utc_naive_now() - timedelta(minutes=4)
     assert await bot.send_next(send, 7, 8)
     monkeypatch.setenv("PM_ENGINE", "on")
     await role_worker._finish(event, late)
