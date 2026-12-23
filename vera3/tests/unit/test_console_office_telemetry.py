@@ -5,11 +5,11 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 import pytest
-from console_kit import client, console_app
+from console_kit import client, console_app, seed_tasks
 from dashboard.console import office_telemetry
 from dashboard.console.office_telemetry_repo import _period_metrics, record_queue_sample
 from dashboard.console.office_telemetry_timing import at_iso
-from sqlalchemy import select
+from sqlalchemy import select, update
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_inbox import InboxItemRow as Inbox
@@ -246,6 +246,25 @@ async def test_office_telemetry_only_observed_values(sqlite_db, monkeypatch):
             )
         )
         assert len(ids) == 2
+
+
+@pytest.mark.asyncio
+async def test_every_agent_holding_a_card_now_has_a_bar_up_to_now(sqlite_db, monkeypatch):
+    """`seed_tasks` runs on the real clock: at 11:45-12:00 on the day of NOW it adds a second bar."""
+    await seed_tasks()
+    claimed = NOW - timedelta(minutes=10)
+    async with get_session() as db:
+        await db.execute(update(Event).values(at=claimed))
+        await db.execute(update(Task).values(created_at=claimed, updated_at=claimed))
+        await db.execute(update(Task).where(Task.task_id == "T-held").values(
+            lease_until=claimed + timedelta(seconds=900)))
+    await seed_telemetry(monkeypatch)
+    async with client(console_app()) as owner:
+        spans = (await owner.get(PATH)).json()["leases"]["spans"]
+    assert [(s["agent"], s["start"][11:16], s["end_kind"])
+            for s in spans if s["end"] == at_iso(NOW)] == [
+        ("Claude", "11:50", "observed"), ("DOT", "10:00", "observed")]
+
 
 def test_delta_requires_two_actual_samples_and_preserves_sign():
     start = NOW - timedelta(hours=1)
