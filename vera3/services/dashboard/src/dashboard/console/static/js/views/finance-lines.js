@@ -85,7 +85,7 @@ function chart(code, days, group, ctx = {}) {
     }));
   const tip = h("div", {class:"fin-lines-tip", role:"status"});
   const legend = h("div", {class:"fin-lines-legend"});
-  const carried = h("p", {class:"fin-note", role:"status"});
+  const carried = h("p", {class:"fin-note fin-lines-carried", role:"status"});
   let current = days.indexOf(picked.get(code));
   if (current < 0) {
     // No pick yet, or the picked day left the range: latest day with any value.
@@ -151,7 +151,7 @@ function chart(code, days, group, ctx = {}) {
       const total = series.find(s => s.slot < 0);
       const sum = total && valueAt(total, current);
       balance.textContent = sum ? (sum[1] ? "≈ " : "")+money.format(sum[0]) : "—";
-      carried.textContent = sum && sum[1] ? carriedText(ctx.missing || [], days[current]) : "";
+      carried.textContent = sum && sum[1] ? carriedText(ctx.missing || [], days[current], code) : "";
       carried.hidden = !carried.textContent;
       displayedDay.dateTime = days[current];
       displayedDay.textContent = day(days[current]);
@@ -246,10 +246,10 @@ function runsOf(values, carried = []) {
 }
 
 /** Accounts that entered this day's total without an actual balance: the last confirmed one, or zero when there never was any. */
-function carriedText(missing, iso) {
+function carriedText(missing, iso, code) {
   const items = missing.filter(m => !m.last_known || m.last_known < iso);
-  return items.length ? "≈ Итог приблизительный: "+items.map(m => m.currency+" «"+m.account+"» — "+
-    (m.last_known ? "остаток от "+day(m.last_known) : "данных нет, считается 0")).join("; ")+"." : "";
+  return items.length ? "≈ "+items.map(m => (code === USD ? m.currency+" " : "")+"«"+m.account+"» — "+
+    (m.last_known ? "остаток от "+day(m.last_known) : "данных нет, считается 0")).join("; ") : "";
 }
 
 /** Combined view: the same confirmed personal totals as the per-currency charts, in USD at today's rate. */

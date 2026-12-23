@@ -324,7 +324,7 @@ async def test_total_counts_an_account_without_data_as_zero(served, chromium):
         await total.locator(".fin-lines-plot").press("End")
         value = total.locator(".fin-lines-total")
         assert (await value.inner_text()).replace("\xa0", " ").startswith("≈ 6 236")
-        note = total.get_by_role("status").filter(has_text="Итог приблизительный")
+        note = total.locator(".fin-lines-carried")
         text = await note.inner_text()
         assert "EUR «Евро-карта» — данных нет, считается 0" in text and "EUR «Конверт» — остаток от" in text
         for _ in range(3):
@@ -338,7 +338,7 @@ async def test_total_counts_an_account_without_data_as_zero(served, chromium):
         usd = view.get_by_role("figure", name="Остатки счетов в USD")
         await usd.locator(".fin-lines-plot").press("End")
         assert "≈" not in await usd.locator(".fin-lines-total").inner_text()
-        assert await usd.get_by_text("Итог приблизительный").count() == 0
+        assert not await usd.locator(".fin-lines-carried").is_visible()
         assert not errors
     finally:
         await page.context.close()
