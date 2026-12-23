@@ -10,6 +10,7 @@ from bot_telegram import office_questions as bot
 from dashboard.console import (
     office_pm,
     pm_brief,
+    pm_role,
     pm_server_role,
     studio_broker,
     studio_tasks,
@@ -29,7 +30,8 @@ pytestmark = pytest.mark.asyncio
 ENDED = ("done", "failed", "cancelled")
 BRIEF = json.dumps({**dict.fromkeys(pm_brief.FIELDS, "Проверить пульт"), "complexity": "standard", "model": "sonnet",
                     "qa_required": True, "decision_reason": "Обычная доработка"})
-WORK = json.dumps({"kind": "work", "answer": "Берите ДД.ММ", "basis": "ТЗ"})
+RULES = "Справка PM: Берите ДД.ММ"
+WORK = json.dumps({"kind": "fact", "fact": next(iter(pm_role.facts_of(RULES)))})
 
 
 class Broker:
@@ -61,7 +63,7 @@ def broker(monkeypatch, sqlite_db):
     monkeypatch.setattr(roles, "ROLES", {})
     roles.register(pm_server_role.ROLE)
     monkeypatch.setattr(office_pm, "_policy", AsyncMock(return_value=SimpleNamespace(
-        allowed=True, prompt="Правила проекта", receipt={"version": 1})))
+        allowed=True, prompt="Правила проекта", project_rules=RULES, receipt={"version": 1})))
     fake = Broker()
     monkeypatch.setattr(studio_broker, "request", fake.request)
     return fake
