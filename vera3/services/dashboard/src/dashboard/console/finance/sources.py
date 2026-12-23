@@ -220,7 +220,7 @@ def _bank_notes(bank: bidv.Letter, dated: bool, currency: str, fee: tuple[str, D
     return notes
 
 
-def extract(row: dict, chats: set[str]) -> list[dict]:
+def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset()) -> list[dict]:
     if is_veranda_mail(row["source"], row["account"], row.get("meta")):
         return []
     if (row["source"], row["account"]) not in _scope():
@@ -265,7 +265,7 @@ def extract(row: dict, chats: set[str]) -> list[dict]:
             kind = _direction(before, local, subject)
             bank = letter if letter and index == letter.index else None
             if bank:
-                kind = bank.kind
+                kind = bidv.direction(bank, own)
             elif pair:
                 kind = "transfer" if any(rx.search(subject) for k, rx in PATTERNS if k == "transfer") else "unknown"
             if not kind and index and re.fullmatch(r"\s*(?:и|and|,)\s*", before, re.I):
@@ -295,6 +295,8 @@ def extract(row: dict, chats: set[str]) -> list[dict]:
                 status = "declined"
             owner = "other" if FOREIGN.search(context) else _party(meta.get("account_owner"))
             payer = "other" if OTHER_PAYER.search(context) else _party(meta.get("payer"))
+            if bank and bidv.fingerprint(bank.account) in own:
+                owner = payer = "self"
             key = f"evt-{row['id']}-{pos}"
             reason = [REASONS[status]]
             if (bank or pair) and kind == "unknown" and status == "unverified":
@@ -306,7 +308,9 @@ def extract(row: dict, chats: set[str]) -> list[dict]:
             elif owner == "unknown" or payer == "unknown":
                 reason.append("Уточните владельца счёта и плательщика")
             # A hold and the later settlement can share an ID. Never suppress the latter.
-            proof = _proof(reference, status if status in ("declined", "hold") else kind, cur, amount)
+            # Ключ перевода не зависит от того, известен ли уже счёт: иначе проведённое письмо вернётся как новое.
+            bucket = bank.kind if bank else kind
+            proof = _proof(reference, status if status in ("declined", "hold") else bucket, cur, amount)
             merchant = _merchant(row)
             moment, fee = when, None
             if bank:
@@ -375,7 +379,7 @@ async def proposal(key: str) -> dict | None:
     async with get_session() as db:
         row = (await db.execute(query().where(E.id == ident))).mappings().first()
     if row:
-        return next((r for r in extract(dict(row), await repo.work_chats()) if r["id"] == key), None)
+        return next((r for r in extract(dict(row), await repo.work_chats(), await bidv.owned()) if r["id"] == key), None)
     return None
 
 
@@ -437,7 +441,7 @@ class BudgetAgent:
                 stmt = stmt.where(tuple_(E.occurred_at, E.id) < (anchor, int(before)))
             result = await db.execute(stmt.order_by(E.occurred_at.desc(), E.id.desc()).limit(201))
             batch = result.mappings().all()
-        chats = await repo.work_chats()
+        chats, own = await repo.work_chats(), await bidv.owned()
         rows = await st.rows(STORE)
         seen = {r["id"]: r for r in rows}
         posted = {r["proof"] for r in rows if r.get("proof") and not r.get("reopened")}
@@ -445,7 +449,7 @@ class BudgetAgent:
         state = await st.find("finance_review", "groups") or {}
         groups = {}
         for row in batch[:200]:
-            records = [r for r in extract(dict(row), chats) if start.isoformat() <= r["day"] < end.isoformat()]
+            records = [r for r in extract(dict(row), chats, own) if start.isoformat() <= r["day"] < end.isoformat()]
             if not records:
                 continue
             channel = coverage[_name(row["source"])]

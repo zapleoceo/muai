@@ -15,7 +15,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow as E
 from vera_shared.redact_view import redact_view
 
-from dashboard.console.finance import bybit, bybit_sync, ledger, mono_api, sources
+from dashboard.console.finance import bidv, bybit, bybit_sync, ledger, mono_api, sources
 from dashboard.console.inbox import repo
 from dashboard.console.studio_team import finance_read as fr
 from dashboard.console.studio_team import state as st
@@ -127,12 +127,12 @@ async def _month(month: str, state: dict, rows=st.rows) -> tuple[list[dict], dic
     ids = {int(r["id"].split("-")[1]) for r in existing.values()
            if r["id"].startswith("evt-") and not r["archived"] and r["day"].startswith(month)}
     stmt = sources.query().where(or_(sources.received(left, right), E.id.in_(ids)))
-    chats = await repo.work_chats()
+    chats, own = await repo.work_chats(), await bidv.owned()
     candidates = {}
     async with get_session() as db:
         result = await db.stream(stmt.order_by(E.occurred_at.desc(), E.id.desc()).execution_options(yield_per=200))
         async for row in result.mappings():
-            for item in sources.extract(dict(row), chats):
+            for item in sources.extract(dict(row), chats, own):
                 item.pop("excerpt")
                 stored = existing.get(item["id"])
                 if stored:

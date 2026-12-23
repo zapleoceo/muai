@@ -5,7 +5,8 @@ from datetime import datetime
 
 import pytest
 from console_kit import client, console_app
-from dashboard.console.finance import history, sources
+from dashboard.console.finance import bidv, history, sources
+from dashboard.console.studio_team import state as st
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 
@@ -17,6 +18,7 @@ REFUND = "BIDV - THÔNG BÁO HOÀN TRẢ GIAO DỊCH THẺ THÀNH CÔNG"
 WITHIN = "Winthin BIDV transfer receipt"
 BETWEEN = "Interbank transfer receipt"
 NOON = "03/01/2026 10:20:30"
+OWN = frozenset({bidv.fingerprint("1111xx2222"), bidv.fingerprint("MINE1"), bidv.fingerprint("MINE2")})
 
 
 def card(amount="250,000 VND", at=NOON, code="A1B2C3", number="1111xx2222"):
@@ -33,11 +35,11 @@ def refusal(at=NOON):
             "Unsuccess Lý do/ Reason : Not sufficient funds")
 
 
-def transfer(to="TEST RECIPIENT", number="001ab-CD2", note="", fee="Miễn phí", at=NOON):
+def transfer(to="TEST RECIPIENT", number="001ab-CD2", note="", fee="Miễn phí", at=NOON, source="TEST", target="TEST"):
     return (f"Dear Valued Customer: OWNER SAMPLE BIDV xin Transaction time: {at} Số tham chiếu: "
-            f"Reference number: {number} Tài khoản nguồn: Debit account: TEST Số tiền giao dịch: Transaction amount: "
+            f"Reference number: {number} Tài khoản nguồn: Debit account: {source} Số tiền giao dịch: Transaction amount: "
             f"{note} 250,000 VND Phí giao dịch: Transaction fee: {fee} Tên người thụ hưởng: Beneficiary name: {to} "
-            f"Số tài khoản thụ hưởng: Beneficiary account: TEST Số tiền ghi có: Credit amount: {note} 250,000 VND")
+            f"Số tài khoản thụ hưởng: Beneficiary account: {target} Số tiền ghi có: Credit amount: {note} 250,000 VND")
 
 
 @pytest.fixture(autouse=True)
@@ -45,9 +47,9 @@ def _allowed(monkeypatch):
     monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["gmail","fixture"]]')
 
 
-def parse(body, subject, sender=SENDER, at=datetime(2026, 1, 4, 5)):
+def parse(body, subject, sender=SENDER, at=datetime(2026, 1, 4, 5), own=frozenset()):
     found, = sources.extract({"id": 1, "at": at, "account": "fixture", "source": "gmail", "project": "personal",
-                              "triage": {}, "content": body, "meta": {"subject": subject, "from": sender}}, set())
+                              "triage": {}, "content": body, "meta": {"subject": subject, "from": sender}}, set(), own)
     return found
 
 
@@ -143,3 +145,35 @@ async def test_refusal_cannot_be_posted_and_a_retry_is_not_a_repeat(sqlite_db):
                 "rev": 0, "kind": "expense", "amount": amount, "currency": "VND", "day": "2026-01-03",
                 "title": "Проба", "payer": "self", "account_owner": "self"})
             assert answer.status_code == 422, answer.text
+
+
+@pytest.mark.parametrize(("body", "subject", "kind", "party"), [
+    (card(), CARD, "expense", "self"),
+    (card(number="1111xx3333"), CARD, "expense", "unknown"),
+    (transfer(source="MINE1", target="OUTSIDE"), BETWEEN, "expense", "self"),
+    (transfer(source="MINE1", target="MINE2"), WITHIN, "transfer", "self"),
+    (transfer(source="OUTSIDE", target="MINE1"), BETWEEN, "unknown", "unknown"),
+    (transfer(source="OUTSIDE", target="OUTSIDE", to="OWNER SAMPLE"), BETWEEN, "unknown", "unknown"),
+])
+def test_only_a_confirmed_number_makes_the_account_own(body, subject, kind, party):
+    row = parse(body, subject, own=OWN)
+    assert (row["kind"], row["payer"], row["account_owner"]) == (kind, party, party)
+
+
+def test_refusal_on_an_own_card_stays_declined():
+    assert parse(refusal(), DECLINED, own=OWN)["classification"] == "declined"
+
+
+def test_confirming_an_account_keeps_the_key_of_posted_letters():
+    body = transfer(source="MINE1", target="OUTSIDE")
+    assert parse(body, BETWEEN)["proof"] == parse(body, BETWEEN, own=OWN)["proof"] != ""
+
+
+@pytest.mark.asyncio
+async def test_confirmed_accounts_are_read_from_the_store(sqlite_db):
+    assert await bidv.owned() == frozenset()
+    await st.put(*bidv.OWNED, {"self": sorted(OWN)})
+    ident = await _letter("own", card(), CARD, datetime(2026, 1, 3, 5))
+    item, = (await sources.BudgetAgent.review("2026-01"))["items"]
+    assert item["account_owner"] == (await sources.proposal(f"evt-{ident}-0"))["payer"] == "self"
+    assert (await history.history_preview("2026-01"))["items"][0]["account_owner"] == "self"
