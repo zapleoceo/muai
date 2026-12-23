@@ -374,6 +374,8 @@ async def test_pg_fallback_reads_kv_while_mirror_lags(pg_schema_reset, monkeypat
         assert await repo.records_if_fresh() is None
         assert {r["id"] for r in await fr.rows("finance")} == {"r1"}
         assert await fr.find("finance", "r9") is None
+        [counts] = await st.rows("finance_read_stats")
+        assert (counts["table"], counts["stale"], counts["error"]) == (1, 6, 0)
     finally:
         await conn.execute("ALTER TABLE console_studio_items ENABLE TRIGGER USER")
         await conn.close()

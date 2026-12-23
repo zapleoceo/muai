@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 from contextlib import suppress
 from datetime import timedelta
@@ -22,6 +23,8 @@ HOUR = 3600
 RETRY = 300
 LEDGER_EVERY = 900
 LEDGER_BUDGET = 240
+LEDGER_DELAY = 60
+LEDGER_FLAG = "FINANCE_BYBIT_LEDGER"
 
 
 async def _run(scope: str, month: str, interval: int) -> int:
@@ -65,8 +68,24 @@ async def ledger_tick() -> None:
         await bybit_ledger.sync()
 
 
+def ledger_enabled() -> bool:
+    """off (default) keeps the console away from the exchange history; any value but `on` is off."""
+    return os.getenv(LEDGER_FLAG, "off").strip().lower() == "on"
+
+
+async def ledger_loop() -> None:
+    """History reads of the console in their own task: a long backfill must not delay the card or Mono loops."""
+    await asyncio.sleep(LEDGER_DELAY)  # the card read goes first: Bybit limits the rate per key
+    while True:
+        try:
+            await ledger_tick()
+        except Exception as exc:
+            log.warning("Bybit ledger: %s", type(exc).__name__)
+        await asyncio.sleep(LEDGER_EVERY)
+
+
 async def loop(wake: asyncio.Event, ledger: bool = False) -> None:
-    """ledger=True only in vera3-finance: the new history reads start with the service, not with the console."""
+    """ledger=True only in vera3-finance; the console runs `ledger_loop` beside this loop."""
     ledger_at = -float(LEDGER_EVERY)
     while True:
         wake.clear()

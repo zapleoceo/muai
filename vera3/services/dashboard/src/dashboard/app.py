@@ -77,11 +77,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     finance_inbox_task = asyncio.create_task(finance_inbox.loop(), name="finance-inbox")
     app.state.bybit_wake = asyncio.Event()
     bybit_task: asyncio.Task[None] | None = None
+    bybit_ledger_task: asyncio.Task[None] | None = None
     mono_task: asyncio.Task[None] | None = None
     fx_task: asyncio.Task[None] | None = None
     financier_task: asyncio.Task[None] | None = None
     if finance_service.runs_in_console():  # FINANCE_SYNC=service — циклы в vera3-finance
         bybit_task = asyncio.create_task(bybit_worker.loop(app.state.bybit_wake), name="finance-bybit")
+        if bybit_worker.ledger_enabled():
+            bybit_ledger_task = asyncio.create_task(bybit_worker.ledger_loop(), name="finance-bybit-ledger")
         mono_task = asyncio.create_task(mono_sync.loop(), name="finance-mono")
         fx_task = asyncio.create_task(fx_worker.loop(), name="finance-fx")
         if financier_flag.enabled():
@@ -95,6 +98,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await stop_scheduler(financier_task)
         await stop_scheduler(fx_task)
         await stop_scheduler(mono_task)
+        await stop_scheduler(bybit_ledger_task)
         await stop_scheduler(bybit_task)
         await stop_scheduler(finance_inbox_task)
         await stop_scheduler(pm_task)
