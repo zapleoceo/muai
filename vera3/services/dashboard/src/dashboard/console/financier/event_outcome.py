@@ -99,9 +99,10 @@ async def _operation_possible(row: Row) -> bool:
 async def _posting(row: Row, message: Row) -> int | None:
     """The posting that already matches. A missing statement is no obstacle: it reopens the message later.
 
-    Without the ledger this fails, so the review is repeated: nothing is closed and nobody is asked.
+    Without the ledger or a confirmed account this fails, so the review is repeated: nothing is closed, nobody is asked.
     """
-    found = await owner_evidence.matched(await scope.confirmed_refs(), [{**message, "money": row["money"]}])
+    refs = await scope.confirmed_refs()
+    found = await owner_evidence.matched(refs, [{**message, "money": row["money"]}]) if refs else Unavailable("F1")
     if isinstance(found, Unavailable):
         raise LookupError("no ledger")
     return found.get(message["id"])

@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 import pytest
 from dashboard.console.finance import scope
 from dashboard.console.financier import (
+    deps_io,
     event_outcome,
     event_queue,
     event_review,
@@ -14,7 +15,7 @@ from dashboard.console.financier import (
 from dashboard.console.financier.deps import Unavailable
 from dashboard.console.inbox import dispatch, finance_reports, repo
 from dashboard.console.studio_team import state as st
-from financier_support import NOW, sql
+from financier_support import LEDGER_DDL, NOW, ddl, sql
 from sqlalchemy import select
 from test_business_outcome import (  # noqa: F401 — accounts is an autouse fixture
     CLARIFY,
@@ -324,15 +325,33 @@ async def test_a_failed_card_leaves_an_old_question(sqlite_db, monkeypatch):
 
 
 @pytest.mark.parametrize("old", [False, True])
-async def test_an_unavailable_ledger_closes_nothing_and_asks_nobody_new(sqlite_db, monkeypatch, old):
+@pytest.mark.parametrize("broken", ["no_accounts", "no_table", "unavailable"])
+async def test_without_a_ledger_nothing_is_closed_and_nobody_is_asked(sqlite_db, monkeypatch, old, broken):
     await (old_question if old else seed)(sqlite_db, photo(SHOP))
-    monkeypatch.setattr(owner_evidence, "matched", AsyncMock(return_value=Unavailable("F1")))
+    before = await saved()
+    with monkeypatch.context() as patch:
+        if broken == "no_accounts":
+            patch.setattr(scope, "confirmed_refs", AsyncMock(return_value=set()))
+        elif broken == "no_table":
+            await sql(sqlite_db, "DROP TABLE fin_transactions")
+        else:
+            patch.setattr(owner_evidence, "matched", AsyncMock(return_value=Unavailable("F1")))
+        if old:
+            await finance_reports.close_reports()
+            assert await asked() == "open" and await saved() == before
+        else:
+            ask = AsyncMock()
+            assert await event_review.review_events(CTX, ask, 1) == (0, 1)
+            ask.assert_not_awaited()
+            assert "decision" not in await saved() and await asked() is None
+            assert (await event_queue.progress())["left"] == 1
+    await ddl(sqlite_db, LEDGER_DDL[1:2])  # the statements are back, the same message is reviewed again
     if old:
         await finance_reports.close_reports()
-        assert await asked() == "open"
-        return
-    assert await review() == (0, 1)
-    assert "decision" not in await saved() and await asked() is None
+    else:
+        assert await review() == (1, 0)
+    assert await asked() == ("resolved" if old else None)
+    assert (await saved())["decision"] == event_queue.NO_OPERATION
 
 
 @pytest.fixture
@@ -417,3 +436,21 @@ async def test_a_request_in_the_caption_does_not_wait(sqlite_db, clock):
     await recognize(sqlite_db, photo(SHOP, caption="нужно решение"))
     assert await review() == (1, 0) and await cards(sqlite_db) == ["vera-inbox-81"]
     assert (await saved())["decision"] == event_queue.NO_OPERATION and await asked() is None
+
+
+@pytest.mark.parametrize("late", [{"hours": 2}, {"days": 30}])
+async def test_a_photo_read_later_is_not_hidden_as_done(sqlite_db, monkeypatch, clock, late):
+    monkeypatch.setenv("FINANCIER", "on")
+    await seed(sqlite_db, PENDING)
+    assert await review() == (1, 0)
+    assert (await event_review.handover(81)).decided and await deps_io.inbox_count() == 1
+    assert "Ждёт распознавания" in (await event_queue.event_results([81]))[81]
+    clock(**late)
+    await recognize(sqlite_db, photo(SHOP))
+    assert not (await event_review.handover(81)).decided and await deps_io.inbox_count() == 1
+    count = await event_queue.progress()
+    assert (count["left"], count["done"]) == (1, 0) and await event_queue.event_results([81]) == {}
+    assert await review() == (1, 0)
+    count = await event_queue.progress()
+    assert (count["left"], count["done"], count["waiting_recognition"]) == (0, 1, 0)
+    assert await deps_io.inbox_count() == 0 and (await saved())["decision"] == event_queue.NO_OPERATION
