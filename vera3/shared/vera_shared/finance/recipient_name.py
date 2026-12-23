@@ -14,6 +14,7 @@ _SPLIT = re.compile(r"[\s/\\|,;:()\[\]«»\"]+")
 _WORD = re.compile(r"[^\W\d_]+")
 _IBAN = re.compile(rf"\b[a-z]{{2}}\d{{2}} ?(?:[a-z]{{4}})?(?: ?[\d{_MASK}]){{6,}}")
 _HIDDEN = re.compile(rf"[{_MASK}]{{2,}}|[*•●∙]\d|\d[*•●∙]|\.{{2,}}\d|[xх]{{2,}}\d|\d[xх]{{2,}}")
+_NUMBER = re.compile(r"\d{4,}")
 _LONG_CODE = 5  # столько цифр вместе с буквами: номер документа, а не имя
 
 
@@ -31,16 +32,23 @@ def _fold(said: str) -> str:
 # Вьетнамские слова поодиночке бывают именами, поэтому общими считаются только целые выражения.
 _PHRASES = re.compile(r"\b(?:" + _fold(
     "thanh toán|chuyển khoản|chuyển tiền|giao dịch|tài khoản|mua hàng|mua sắm|rút tiền|nạp tiền|hoàn tiền|ngân hàng"
-    "|ghi nợ|tín dụng|hóa đơn|hàng hóa|dịch vụ") + r")\b")
-_GENERIC = frozenset(_fold("""
-карта карты карте карту картой карт картка картки картці картку карткою карток card cards visa mastercard maestro
-счет счета счету счетом счете рахунок рахунку рахунка рахунком account acct acc iban номер номера number num no
+    "|ghi nợ|tín dụng|hóa đơn|hàng hóa|dịch vụ|khách hàng|american express|diners club"
+    "|фізична особа|фізичної особи|физическое лицо|физического лица|заробітна плата|заработная плата") + r")\b")
+# Рядом с номером такое слово значит, что поле описывает карту или счёт, что бы ни стояло между ними.
+_ACCOUNT = frozenset(_fold("""
+карта карты карте карту картой карт картка картки картці картку карткою карток card cards
+счет счета счету счетом счете рахунок рахунку рахунка рахунком account acct acc iban stk
+""").split())
+_GENERIC = _ACCOUNT | frozenset(_fold("""
+visa mastercard maestro amex unionpay jcb napas номер номера number num no
 перевод перевода переводу переводом переводе переводы переказ переказу переказом перекази transfer transfers
 перечисление зачисление списание зарахування списання оплата оплаты оплату оплате оплатой оплати оплатою
 платеж платежа платежу платежом платежи платіж платежі payment payments pay paid
 покупка покупки покупку покупке покупкой покупок купівля купівлі купівлю purchase purchases
 пополнение пополнения поповнення topup снятие зняття наличных готівки cash withdrawal atm банкомат
 возврат возврата повернення refund операция операции операцию операций операція операції операцію transaction transactions
+средства средств средствами кошти коштів деньги денег гроші грошей funds money зарплата зарплаты зарплату зарплати salary payroll
+клиент клиента клиенту клієнт клієнта клієнту customer client фоп ооо тов ltd llc
 debit credit дебетовая дебетовой кредитная кредитной дебетова кредитна дебет кредит
 qr pos code код терминал термінал terminal online онлайн интернет інтернет internet
 банк банка банку bank банковская банковский банковской банківська банківський банківської
@@ -49,7 +57,13 @@ qr pos code код терминал термінал terminal online онлай�
 на с со з із зі из в во у за от від до для по к и й та і to from for of by via with and the your my
 """).split())
 _CARD_KINDS = frozenset(_fold(
-    "gold platinum classic standard black white world infinite virtual digital золотая золота виртуальная віртуальна").split())
+    "мир mir diners discover gold platinum classic standard black white world infinite virtual digital золотая золота виртуальная віртуальна").split())
+
+
+def _names_account(name: str | None) -> bool:
+    said = unicodedata.normalize("NFC", recipient(name))
+    return (not _ACCOUNT.isdisjoint(_WORD.findall(_fold(said))) or "tai khoan" in _fold(said)
+            or "thẻ" in _WORD.findall(said))  # без знаков это английское «the»
 
 
 def _kind_of_card(word: str) -> bool:
@@ -66,8 +80,12 @@ def identifies(name: str | None) -> bool:
             hidden = True
         elif not (_WORD.search(token) and sum(sign.isdigit() for sign in token) >= _LONG_CODE):
             words += _WORD.findall(token)
+    if (hidden or _NUMBER.search(said)) and _names_account(name):
+        return False
     left = [word for word in _PHRASES.sub(" ", " ".join(words)).split()
             if word not in _GENERIC and not re.fullmatch("[xх]{2,}", word)]
+    if said in ("n/a", "none", "null", "н/д"):
+        return False
     if hidden:
         left = [word for word in left if not _kind_of_card(word)]
     if hidden or any(sign.isdigit() or sign in _MASK for sign in said):

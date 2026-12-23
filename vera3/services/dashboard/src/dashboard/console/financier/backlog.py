@@ -140,6 +140,7 @@ async def backlog_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]
     now = utc_naive_now()
     version = rules_version(await load_policy("personal", "finance"))
     await hidden_offers.narrow(ctx.refs, now)
+    await hidden_offers.recheck_rules(ctx.refs)
     cursor, gate = int(before.get("cursor") or 0), Gate(MODEL_REVIEWS, await _share_answers(ctx.refs))
     waiting = await resume.pending_transactions(resume.BACKLOG)
     elsewhere = set(await resume.pending_transactions())

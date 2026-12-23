@@ -1,6 +1,7 @@
-"""Прежнее объяснение модели, данное сразу всей группе с номером карты или общим словом вместо получателя.
+"""Предложения, которые разошлись, пока номер карты или общее слово считались получателем.
 
-Один отказ владельца закрывал такую группу целиком. Теперь объяснение остаётся только своей операции новой ревизией,
+По правилу из ответа (`owner_rule:<правило>:<операция>`): правило больше не подходит, операция снова идёт в разбор, и он
+снимает предложение (`suggestions.rule_offer`). Объяснение модели на всю группу сужается здесь же. Один отказ владельца закрывал такую группу целиком. Теперь объяснение остаётся только своей операции новой ревизией,
 прежняя строка закрывается кодом (`REVISION`) и остаётся в истории, остальные операции снова идут в разбор.
 """
 from __future__ import annotations
@@ -11,7 +12,8 @@ from typing import Any
 from sqlalchemy import String, cast, select, update
 from vera_shared.finance.explain_rules import identifies
 
-from dashboard.console.financier import backlog_queue, suggestions
+from dashboard.console.financier import backlog_queue, deps_plan, suggestions
+from dashboard.console.financier.deps import module
 from dashboard.console.financier.pair_questions import PAST
 from dashboard.console.financier.tables import REVISION, suggestions_table
 from dashboard.console.studio_team import state as st
@@ -55,3 +57,34 @@ async def narrow(refs: set[str], now: datetime) -> None:
             if await _narrow(s, row, now):
                 rest = set(row["payload"]["similar"]["tx_ids"]) - {row["tx_id"]}
                 await suggestions.forget([f"tx:{ident}" for ident in sorted(rest)])
+
+
+async def _by_rule() -> dict[int, set[int]]:
+    """Открытые предложения по правилам: операция и номера правил."""
+    t = suggestions_table.c
+    async with st._use() as s:
+        found = await s.execute(select(t.tx_id, t.key).where(
+            t.kind == "explanation", t.status == "open", t.tx_id.is_not(None),
+            t.key.startswith(suggestions.RULE_PREFIX, autoescape=True)))
+        offered: dict[int, set[int]] = {}
+        for tx_id, key in found:
+            offered.setdefault(tx_id, set()).add(int(key.split(":")[1]))
+    return offered
+
+
+async def recheck_rules(refs: set[str]) -> None:
+    """Вернуть в разбор операции, к которым действующее правило их предложения уже не подходит.
+
+    Отозванные и заменённые правила возвращает сама очередь. После разбора предложения нет, и повтор ничего не находит.
+    """
+    offered, rules_mod = await _by_rule(), module("vera_shared.finance.explain_rules")
+    if not offered or rules_mod is None:
+        return
+    live = {rule.id: rule for rule in await deps_plan.owner_rules()}
+    stale = []
+    for tx in await backlog_queue.operations(refs, named=True, only=offered):
+        rules = [live[ident] for ident in offered[tx["id"]] if ident in live]
+        # Незаконченный разбор сам остаётся в очереди, его счётчик сбоев не сбрасывается.
+        if tx["outcome"] == "done" and any(deps_plan.by_rules(rules_mod, tx, [rule]) is None for rule in rules):
+            stale.append(f"tx:{tx['id']}")
+    await suggestions.forget(stale)

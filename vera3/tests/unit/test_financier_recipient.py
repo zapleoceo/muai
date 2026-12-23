@@ -46,7 +46,12 @@ async def _pass(clock, ask):  # noqa: F811
     ("Card purchase", False), ("Debit card", False), ("Оплата", False), ("Покупка", False), ("Перевод на карту", False),
     ("Платёж", False), ("Платіж", False), ("Переказ", False), ("Купівля", False), ("Переказ на картку", False),
     ("Payment", False), ("Bank transfer", False), ("POS purchase", False), ("Thanh toán", False), ("Thanh toán QR", False),
-    ("Chuyển khoản", False), ("CHUYEN KHOAN", False), ("Thẻ ghi nợ *1234", False), ("Giao dịch", False), ("Mua hàng", False)])
+    ("Chuyển khoản", False), ("CHUYEN KHOAN", False), ("Thẻ ghi nợ *1234", False), ("Giao dịch", False), ("Mua hàng", False),
+    ("АТБ", True), ("H&M", True), ("7-Eleven", True), ("Lê An", True), ("TRAN VAN A", True), ("ФОП Зразок", True),
+    ("Карта клиента *1234", False), ("Карта МИР *1234", False), ("Рахунок ФОП **1234", False), ("Amex *1234", False),
+    ("American Express *1234", False), ("МИР *1234", False), ("Карта Зразок 1234", False), ("Thẻ Zrazok *1234", False),
+    ("The Zrazok *1234", True), ("Tài khoản Zrazok *1234", False), ("Переказ коштів", False), ("Перевод средств", False),
+    ("Фізична особа", False), ("Клиент", False), ("Зарплата", False), ("N/A", False)])
 async def test_a_number_is_not_a_recipient(name, expected):
     assert identifies(name) is expected
 
@@ -153,3 +158,31 @@ async def test_an_earlier_group_explanation_is_narrowed_to_its_operation(rules_d
         ("rejected", "financier:revision")]
     before = await _open()
     assert await _pass(clock, ask) == {} and await _open() == before
+
+
+async def test_offers_of_a_rule_that_no_longer_fits_become_one_question(rules_db, clock):  # noqa: F811
+    for ident in (1, 2, 3):
+        await _named(rules_db, ident, HIDDEN)
+    await _named(rules_db, 5, "Shop One")
+    old = await explain_repo.add_rule(HIDDEN, "Долг", "out", "USD", account_id=1, source_ref="tx:9@a", answered_at=NOW)
+    assert await explain_repo.add_rule("Shop One", "Продукты", "out", "USD", account_id=1, source_ref="tx:9@b", answered_at=NOW)
+    await _answer(rules_db, 1, "Долг", clock.now)
+    ask, calls = _model(DONE)
+    await _pass(clock, ask)
+    await sql(rules_db, "DELETE FROM financier_suggestions WHERE kind = 'question'")
+    kept, = await _open()
+    assert kept["tx_id"] == 5
+    offer = {"rule_id": old, "explanation": "Долг", "source_ref": "tx:9@a", "version": 1, "answered_at": NOW}
+    for ident in (2, 3):  # так было, пока номер считался получателем
+        assert await suggestions.rule_offer(ident, offer)
+    spent = len(calls)
+    assert await _pass(clock, ask) == {"known_group": 2} and len(calls) == spent
+    assert await _open("explanation") == [kept]
+    asked, = await _open("question")
+    assert asked["payload"]["similar"]["tx_ids"] == [2, 3]
+    assert await sql(rules_db, "SELECT id, explanation FROM fin_transactions WHERE status IS NOT NULL") == [(1, "Долг")]
+    assert await suggestions.reject(asked["id"])
+    before = await sql(rules_db, "SELECT * FROM financier_suggestions ORDER BY id")
+    for _ in range(2):
+        assert await _pass(clock, ask) == {}
+    assert await sql(rules_db, "SELECT * FROM financier_suggestions ORDER BY id") == before
