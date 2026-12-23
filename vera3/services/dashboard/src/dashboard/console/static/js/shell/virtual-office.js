@@ -5,27 +5,28 @@ import { h } from "../dom.js";
 import { icon, svg } from "../kit.js";
 import { patchChildren } from "../patch.js";
 import { hubData, overviewData, store } from "../store.js";
-import { statusOf } from "../ui.js";
 import { cardKey, utcMs } from "../views/agents-now-model.js";
-import { dataState, departmentLoad, keysOf, linkedCards, mapData, permitsOfficeSource, routeTracker, zoneOf } from "./virtual-office-model.js";
+import { cardsHeldBy, dataState, departmentLoad, keysOf, linkedCards, mapData, ownerQuestions,
+  permitsOfficeSource, routeTracker, zoneOf } from "./virtual-office-model.js";
 
 const WAIT = 12_000, INTERVAL = 30_000, BACKOFF = 5_500, LINK_WINDOW = 60 * 60_000, DOTS = 6;
 const fmt = new Intl.DateTimeFormat("ru-RU",{dateStyle:"short",timeStyle:"medium"});
 const short = new Intl.DateTimeFormat("ru-RU",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"});
 const when = value => Number.isFinite(value) ? fmt.format(value) : "время неизвестно";
 const STATUS = {fresh:"обновлено", stale:"данные устарели", unknown:"нет данных"};
-const METRICS = [["total","открыто"],["work","в работе"],["wait","ждут"],["problems","проблемы"],["inbox","входящих без решения"]];
+const METRICS = [["total","открыто"],["work","в работе"],["wait","ждут"],["problems","проблемы"],["inbox","входящих"]];
+const QUIET_AT_ZERO = new Set(["wait","problems","inbox"]);
 // Агенты стоят по кругу: линии передач — прямые хорды и не проходят через других агентов.
 const ZONES = {
   owner:{name:"Владелец",icon:"help",open:["office","tasks",{group:"me"}],x:50,y:10},
   dispatch:{name:"Диспетчер",icon:"jobs",open:["office","inbox"],x:74.7,y:16.9},
-  pm:{name:"Координация",icon:"team",open:["office","agents-now"],x:89.9,y:34.9},
-  dev:{name:"Разработчики",icon:"exec",open:["office","tasks"],x:89.9,y:57.1},
-  otk:{name:"ОТК",icon:"check",open:["team","agents-live",{agent:"otk",routeKey:"agents-live"}],x:74.7,y:75.1},
+  pm:{name:"Координация",icon:"team",open:["office","agents-now"],x:89.9,y:31},
+  dev:{name:"Разработчики",icon:"exec",open:["office","tasks"],x:89.9,y:59},
+  otk:{name:"ОТК",icon:"check",open:["team","agents-live",{agent:"otk",routeKey:"agents-live"}],x:74.7,y:79},
   finance:{name:"Финансист",icon:"wallet",open:["finance","finance"],x:50,y:82},
-  vera:{name:"Вера",icon:"vera",open:["vera","sources"],x:25.3,y:75.1},
-  watch:{name:"Сторож",icon:"clock",open:["office","agents-now"],x:10.1,y:57.1},
-  duet:{name:"Duet",icon:"links",open:["team","people"],x:10.1,y:34.9},
+  vera:{name:"Вера",icon:"vera",open:["vera","sources"],x:25.3,y:79},
+  watch:{name:"Сторож",icon:"clock",open:["office","agents-now"],x:10.1,y:59},
+  duet:{name:"Duet",icon:"links",open:["team","people"],x:10.1,y:31},
   dot:{name:"DOT",icon:"zones",open:["team","people"],x:25.3,y:16.9},
 };
 const DEPARTMENTS = ["dispatch","pm","finance","otk","dev","vera"];
@@ -56,11 +57,13 @@ function drawing() {
   return {routes,links,path,motion};
 }
 
-/** Точки — реальные карточки агента; цвет — стадия. Больше шести — «+N». */
-function taskDots(el,list) {
-  const shown=list.slice(0,DOTS).map(card=>h("i",{"data-s":card.state||"other"}));
+/** Точки — реальные карточки агента; цвет — стадия. Больше шести — «+N». Под точками — главная карточка. */
+function drawTasks({tasks,doing},list) {
+  const shown=list.slice(0,DOTS).map(card=>h("i",{"data-s":card.state||"other",title:card.title||card.id}));
   if (list.length>DOTS) shown.push(h("small",{},"+"+(list.length-DOTS)));
-  el.replaceChildren(...shown);
+  tasks.replaceChildren(...shown);
+  const main=list.find(card=>card.state==="work")??list[0];
+  doing.textContent=doing.title=main?.title||"";
 }
 
 export function virtualOffice(ctx,visible) {
@@ -75,7 +78,7 @@ export function virtualOffice(ctx,visible) {
   const feedInfo=h("p",{class:"vo-feed-info"});
   const routeInfo=h("p",{class:"vo-route-info","aria-live":"polite"});
   const legend=h("p",{class:"vo-legend"},h("i",{"data-s":"work"}),"в работе ",h("i",{"data-s":"waiting"}),"ждёт ",
-    h("i",{"data-s":"stuck"}),"проблема — задачи агента · линии — передачи за последний час");
+    h("i",{"data-s":"stuck"}),"проблема",h("span",{class:"vo-legend-lines"}," · линии: передачи за час"));
   const deptTitle=h("h4",{tabIndex:-1,id:"vo-dept-title"});
   const deptBody=h("div",{class:"vo-dept-body"});
   const departmentDetail=h("section",{class:"vo-dept-detail",id:"vo-dept-detail","data-vo-department-detail":"",
@@ -116,11 +119,12 @@ export function virtualOffice(ctx,visible) {
       onclick:()=>dept?selectDepartment(id,name):jump(id)},zone.name);
     const value=["dot","duet"].includes(id)?null:h("strong",{},"—");
     const tasks=h("span",{class:"vo-tasks","aria-hidden":"true"});
+    const doing=h("span",{class:"vo-doing"});
     const node=h("div",{class:"vo-node","data-vo-room":id,"data-vo-department":dept?id:null,"data-state":"unknown"},
-      avatar,h("span",{class:"vo-label"},name,value),tasks);
+      avatar,h("span",{class:"vo-label"},name,value),tasks,doing);
     node.style.setProperty("--x",zone.x+"%");
     node.style.setProperty("--y",zone.y+"%");
-    nodes[id]={node,avatar,name,value,tasks};
+    nodes[id]={node,avatar,name,value,tasks,doing};
   }
   const plan=h("div",{class:"vo-plan",role:"group","aria-label":"Агенты Офиса"},route.routes,
     ...Object.values(nodes).map(n=>n.node));
@@ -261,9 +265,10 @@ export function virtualOffice(ctx,visible) {
     for (const [id,{el,strong}] of Object.entries(cells)) {
       const from=id==="inbox"?"inbox":"board";
       el.dataset.state=state.metrics[id]===null?"unknown":sourceState(from,now);
+      el.toggleAttribute("data-quiet",QUIET_AT_ZERO.has(id)&&el.dataset.state==="fresh"&&state.metrics[id]===0);
       el.title=STATUS[el.dataset.state]; strong.textContent=number(state.metrics[id]);
     }
-    const unattributed=drawDepartments(now);
+    drawDepartments(now);
     drawPeople(now);
     for (const [id,{avatar}] of Object.entries(nodes)) {
       const from=PRINCIPAL[id]?"overview":["dispatch","finance","otk"].includes(id)?"agents":["vera","dev"].includes(id)?null:"board";
@@ -281,28 +286,28 @@ export function virtualOffice(ctx,visible) {
       const from=CANONICAL_ACTOR_TEXT(zoneOf(e.source)),to=CANONICAL_ACTOR_TEXT(zoneOf(e.target));
       return h("li",{"data-key":e.id},h("button",{type:"button",onclick:()=>ctx.task(e.room,e.task_id)},
         h("span",{},from&&to?from+" → "+to:e.label||"Событие"),
-        h("time",{dateTime:new Date(utcMs(e.at)).toISOString()},short.format(utcMs(e.at)),from&&to&&e.label?" · "+e.label:"")));
+        h("time",{dateTime:new Date(utcMs(e.at)).toISOString()},short.format(utcMs(e.at)))));
     }));
     const doubtful=["board","inbox","agents"].filter(k=>permitsOfficeSource(k,area) && sourceState(k,now)!=="fresh")
       .map(k=>`${SOURCE[k]}: ${STATUS[sourceState(k,now)]}`);
     const boardAt=data.board?.at??data.board?.readAt;
-    status.textContent=[Number.isFinite(boardAt)?"Задачи на "+when(boardAt):"Задачи: нет данных",...doubtful,
-      unattributed===null?null:"без подтверждённого отдела: "+unattributed].filter(Boolean).join(" · ");
+    reread.title=Number.isFinite(boardAt)?"Задачи на "+when(boardAt):"Задачи ещё не получены";
+    status.textContent=doubtful.join(" · ");
+    status.hidden=!doubtful.length;
     return scope;
   }
 
-  /** Владелец и Сторож — не отделы: у Владельца точки — карточки с вопросом к нему, у Сторожа только число проблем. */
+  /** Не отделы: у Владельца точки — карточки с вопросом к нему, у DOT и Duet — их аренды, у Сторожа только число проблем. */
   function drawPeople(now) {
     const m=state.metrics, board=sourceState("board",now);
-    const owner=(state.scoped?.items??[]).filter(i=>i.asks_owner && !["done","cancelled"].includes(i.state))
-      .map(i=>({state:statusOf(i).group}));
-    for (const [id,metric,list] of [["owner",m.owner,owner],["watch",m.problems,[]]]) {
+    for (const [id,metric,list] of [["owner",m.owner,ownerQuestions(state.scoped)],["watch",m.problems,[]]]) {
       const n=nodes[id];
       n.node.dataset.state=metric===null?"unknown":board;
       n.value.textContent=number(metric);
       n.value.title=id==="owner"?"Карточек с вопросом к владельцу":"Проблемных карточек в области";
-      taskDots(n.tasks,metric===null?[]:list);
+      drawTasks(n,metric===null?[]:list);
     }
+    for (const id of Object.keys(PRINCIPAL)) drawTasks(nodes[id],area==="work"?[]:cardsHeldBy(state.scoped,id,now));
   }
 
   function selectDepartment(id,trigger=null) {
@@ -359,7 +364,7 @@ export function virtualOffice(ctx,visible) {
     const observed=departmentLoad(state.scoped,now);
     const finance=safeData("finance"), hub=safeData("hub");
     for (const id of DEPARTMENTS) {
-      const {node,value,tasks}=nodes[id];
+      const {node,value}=nodes[id];
       const group=observed.groups.get(id);
       let metric=null, from="board";
       let copy=({
@@ -392,10 +397,9 @@ export function virtualOffice(ctx,visible) {
       node.dataset.state=fresh;
       value.textContent=number(metric);
       value.title=copy+(fresh==="stale"?" · устарело":"");
-      taskDots(tasks,group?.cards??[]);
+      drawTasks(nodes[id],group?.cards??[]);
     }
     renderDepartment(now);
-    return observed.unattributed;
   }
 
   function board(current) {

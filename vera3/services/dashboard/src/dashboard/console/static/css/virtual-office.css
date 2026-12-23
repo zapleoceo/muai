@@ -12,8 +12,14 @@
 .vo-office button:focus-visible { outline:2px solid #b6edff; outline-offset:2px; }
 .vo-office .vo-head { display:flex; justify-content:space-between; align-items:center; gap:10px; }
 .vo-office .vo-head h2 { font-size:16px; font-weight:650; letter-spacing:-.01em; display:inline; margin-right:8px; }
-.vo-office .vo-scope,.vo-office .vo-times { color:var(--vo-muted); font-size:11px; }
-.vo-office .vo-controls { display:flex; gap:4px; flex-wrap:wrap; }
+.vo-office .vo-metrics [data-quiet] { display:none; }
+/* Область уже видна в списке выбора, числа — в точках; для чтения с экрана текст остаётся. */
+.vo-office :is(.vo-scope,.vo-label strong) {
+  position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap;
+}
+.vo-office .vo-times { color:var(--vo-muted); font-size:11px; }
+.vo-office .vo-controls { display:flex; gap:4px; flex:none; }
+.vo-office .vo-controls select { width:auto; }
 .vo-office .vo-control {
   padding:3px 8px; border:0; border-radius:6px; background:#ffffff0d; font-size:11px; min-height:26px;
 }
@@ -23,12 +29,12 @@
 /* Сводка — одна строка текста вместо сетки ячеек. */
 .vo-office .vo-metrics { display:flex; flex-wrap:wrap; gap:2px 14px; margin:8px 0 4px; color:var(--vo-muted); font-size:12px; }
 .vo-office .vo-metrics strong { color:var(--vo-ink); font-size:14px; }
-.vo-office [data-state="stale"] > strong,.vo-office [data-state="stale"] .vo-label strong { color:#ffcb98; }
-.vo-office [data-state="unknown"] > strong,.vo-office [data-state="unknown"] .vo-label strong { color:var(--vo-muted); font-weight:400; }
+.vo-office [data-state="stale"] > strong { color:#ffcb98; }
+.vo-office [data-state="unknown"] > strong { color:var(--vo-muted); font-weight:400; }
 
 .vo-office .vo-body { display:grid; grid-template-columns:minmax(0,1fr) minmax(170px,22%); gap:16px; align-items:start; }
 .vo-office .vo-floor { min-width:0; }
-.vo-office .vo-plan { position:relative; height:290px; min-width:0; }
+.vo-office .vo-plan { position:relative; height:310px; min-width:0; }
 .vo-office .vo-route { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
 .vo-office .vo-link,.vo-office .vo-eventline {
   fill:none; vector-effect:non-scaling-stroke; stroke-linecap:round;
@@ -42,7 +48,7 @@
 /* Агент: кружок-иконка (паспорт), имя (отдел или штатное окно), число и точки задач. */
 .vo-office .vo-node {
   position:absolute; left:var(--x); top:var(--y); transform:translate(-50%,-15px);
-  display:grid; justify-items:center; gap:2px; width:max-content; max-width:112px; text-align:center;
+  display:grid; justify-items:center; gap:2px; width:max-content; max-width:132px; text-align:center;
 }
 .vo-office .vo-agent {
   display:grid; place-items:center; width:30px; height:30px; padding:0; border-radius:50%;
@@ -51,7 +57,6 @@
 .vo-office .vo-node[data-talking] .vo-agent { box-shadow:0 0 0 2px #5aa9ff66; }
 .vo-office .vo-agent:hover { background:#27445a; }
 .vo-office .vo-label { display:inline-flex; align-items:baseline; gap:4px; }
-.vo-office .vo-label strong { font-size:12px; color:var(--vo-glint); }
 .vo-office .vo-open {
   display:inline-flex; padding:0 2px; border:0; background:transparent; border-radius:4px;
   color:var(--vo-ink); font-size:11px; font-weight:600; overflow-wrap:anywhere;
@@ -60,6 +65,10 @@
 .vo-office .vo-open[aria-expanded="true"] { color:var(--vo-glint); text-decoration:underline; }
 .vo-office :is(.vo-open,.vo-agent):disabled { cursor:default; color:var(--vo-muted); text-decoration:none; }
 .vo-office .vo-tasks { display:flex; gap:3px; align-items:center; min-height:6px; }
+.vo-office .vo-doing {
+  max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--vo-muted); font-size:10px;
+}
+.vo-office .vo-doing:empty { display:none; }
 .vo-office .vo-tasks small { color:var(--vo-muted); font-size:9px; line-height:1; }
 .vo-office :is(.vo-tasks,.vo-legend) i {
   display:inline-block; width:6px; height:6px; border-radius:50%; background:var(--vo-wait);
@@ -113,14 +122,14 @@
 /* Узко: круг не помещается — агенты списком в две колонки, линии скрыты, передачи видны в списке. */
 @media (max-width:620px) {
   .vo-office { padding:8px; }
-  .vo-office .vo-head { align-items:flex-start; flex-direction:column; }
+  .vo-office .vo-head { flex-wrap:wrap; }
   .vo-office .vo-plan { height:auto; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px 6px; }
-  .vo-office .vo-route { display:none; }
+  .vo-office :is(.vo-route,.vo-legend-lines) { display:none; }
   .vo-office .vo-node {
     position:static; transform:none; max-width:none; width:auto; min-width:0;
     grid-template-columns:auto minmax(0,1fr); justify-items:start; text-align:left; column-gap:6px;
   }
-  .vo-office .vo-agent { grid-row:span 2; width:26px; height:26px; }
+  .vo-office .vo-agent { grid-row:span 3; width:26px; height:26px; }
   .vo-office .vo-label { flex-wrap:wrap; min-width:0; }
 }
 @media (prefers-reduced-motion: reduce) { .vo-office .vo-dot { display:none; } }

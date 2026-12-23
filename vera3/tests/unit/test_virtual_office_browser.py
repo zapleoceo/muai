@@ -85,6 +85,7 @@ async def _open(chromium, served, width, fixtures):
             card("main", "FIXTURE-DELIVERY", "work", "VERA_DELIVERY_SENTINEL", "vera", None, future),
             card("main", "FIXTURE-EXPIRED", "work", "EXPIRED_ROLE_SENTINEL", "pm", "fixture-pm", expired,
                  "lease_expired"),
+            card("main", "FIXTURE-DUET", "personal", "DUET_ROW_SENTINEL", "claude-duet", "fixture-duet", future),
         ]
         await route.fulfill(json={"generated_at": now.isoformat(), "items": items, "cursor": 0,
                                   "completed_count": 98765, "done_day": {}, "done_projects": {}})
@@ -270,6 +271,8 @@ async def test_virtual_office_work_only_reads_scoped_data_and_shows_departments(
         await expect(office.locator("[data-vo-department=dev] strong")).to_have_text("1")
         # Точка у агента — его реальная карточка с действующей арендой; просроченная аренда точки не даёт.
         await expect(office.locator("[data-vo-department=dev] .vo-tasks i[data-s=work]")).to_have_count(1)
+        await expect(office.locator("[data-vo-department=dev] .vo-doing")).to_have_text("WORK_ROW_SENTINEL")
+        await expect(office).not_to_contain_text(re.compile("PERSONAL_ROW_SENTINEL|DUET_ROW_SENTINEL"))
         await expect(office.locator("[data-vo-department=pm] .vo-tasks i")).to_have_count(0)
         await expect(office.locator("[data-vo-department=finance] .vo-tasks i")).to_have_count(0)
         await expect(office.locator(".vo-link")).to_have_count(0)
@@ -299,6 +302,26 @@ async def test_virtual_office_work_only_reads_scoped_data_and_shows_departments(
         await office.locator("[data-vo-open=owner]").click()
         await _expect_work_tasks(task_view)
         assert await browser.no_sideways_scroll(page)
+        assert not errors
+    finally:
+        await page.context.close()
+
+
+async def test_virtual_office_shows_what_each_agent_is_doing(served, chromium):
+    page, errors = await _open(chromium, served, 1280, {"inbox_error": False, "scope_board": True})
+    try:
+        office = page.locator("#launcher .vo-office")
+        for room, title in (("duet", "DUET_ROW_SENTINEL"), ("finance", "PERSONAL_ROW_SENTINEL")):
+            node = office.locator(f"[data-vo-room={room}]")
+            await expect(node.locator(".vo-tasks i[data-s=work]")).to_have_count(1)
+            await expect(node.locator(".vo-doing")).to_have_text(title)
+        # Просроченная аренда не работа: у координатора нет ни точки, ни названия.
+        await expect(office.locator("[data-vo-room=pm] .vo-tasks i")).to_have_count(0)
+        await expect(office.locator("[data-vo-room=pm] .vo-doing")).to_have_text("")
+        # Измеренный ноль не занимает место, но неизвестное значение остаётся видимым.
+        await expect(office.locator("[data-vo-metric=inbox]")).to_have_attribute("data-state", "fresh")
+        await expect(office.locator("[data-vo-metric=inbox]")).not_to_be_visible()
+        await expect(office.locator("[data-vo-metric=total]")).to_be_visible()
         assert not errors
     finally:
         await page.context.close()
