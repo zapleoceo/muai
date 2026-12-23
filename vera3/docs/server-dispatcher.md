@@ -314,6 +314,7 @@ server_dispatcher.service`). В `infra/docker-compose.yml` он выключен
 | `DISPATCHER_QUEUE` | имя очереди Брокера, по умолчанию `agent.office` — единая очередь Офиса (B2, #13630) |
 | `BROKER_URL` | Брокер |
 | `BROKER_PROJECT_KEY` | ключ проекта Веры, общий лимит Веры (#13630) |
+| `OWN_BOT_IDS` | номера наших ботов, включая основного: их уведомления не становятся карточками |
 | `SEARCH_URL`, `INTERNAL_SECRET` | brain-search для `/context/event` |
 
 `missing_config()` возвращает имена незаданных переменных; в режиме `shadow` без них служба
