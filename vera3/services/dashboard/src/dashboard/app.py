@@ -26,7 +26,7 @@ from dashboard.console import (
     prompt_nightly,
 )
 from dashboard.console.department import roles
-from dashboard.console.finance import bybit_worker, fx_worker, mono_sync
+from dashboard.console.finance import bybit_worker, fx_worker, mono_sync, poster_sync
 from dashboard.console.finance import service as finance_service
 from dashboard.console.financier import engine_role as financier_role
 from dashboard.console.financier import flag as financier_flag
@@ -81,6 +81,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     bybit_ledger_task: asyncio.Task[None] | None = None
     mono_task: asyncio.Task[None] | None = None
     fx_task: asyncio.Task[None] | None = None
+    poster_task: asyncio.Task[None] | None = None
     financier_task: asyncio.Task[None] | None = None
     if finance_service.runs_in_console():  # FINANCE_SYNC=service — циклы в vera3-finance
         bybit_task = asyncio.create_task(bybit_worker.loop(app.state.bybit_wake), name="finance-bybit")
@@ -88,6 +89,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             bybit_ledger_task = asyncio.create_task(bybit_worker.ledger_loop(), name="finance-bybit-ledger")
         mono_task = asyncio.create_task(mono_sync.loop(), name="finance-mono")
         fx_task = asyncio.create_task(fx_worker.loop(), name="finance-fx")
+        poster_task = asyncio.create_task(poster_sync.loop(), name="finance-poster")
         if financier_flag.enabled():
             financier_task = asyncio.create_task(financier.loop(), name="financier")
     studio_worker = start_scheduler()  # расписания Студии — только с CONSOLE_STUDIO_SCHEDULER=1
@@ -97,6 +99,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await stop_scheduler(telemetry_task)
         await stop_scheduler(review_task)
         await stop_scheduler(financier_task)
+        await stop_scheduler(poster_task)
         await stop_scheduler(fx_task)
         await stop_scheduler(mono_task)
         await stop_scheduler(bybit_ledger_task)
