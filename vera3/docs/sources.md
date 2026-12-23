@@ -198,7 +198,7 @@ FROM sample
   вызывает только `messages/{id}/modify` с `removeLabelIds=["UNREAD"]`. `marked` — только если
   в ответе есть список `labelIds` без `UNREAD`, иначе `not_confirmed`. Уже прочитанное письмо
   даёт `already_read` без записи.
-- Разрешение перед действием, и в `dry_run`: `ingestor-gmail` (`permit_client`) спрашивает
+- Разрешение перед обращением к Gmail, и в `dry_run`, а в `on` ещё раз прямо перед записью: `ingestor-gmail` (`permit_client`) спрашивает
   `POST /internal/mark_read/permit` у `dashboard` (`dashboard.console.inbox.mark_read_permit`:
   `permit`, `refusal`). Там из базы заново читаются событие и решение. Коды отказа:
   `mark_read_off`, `legacy_triage`, `event_not_found`, `event_mismatch` (источник, ящик или
@@ -209,7 +209,7 @@ FROM sample
   перенос в `vera_shared` потянул бы видимость, рабочий контекст, гейт и пометки разбора, а
   `ingestor-gmail` не импортирует `dashboard`. Адрес проверки виден там же, где пульт, и закрыт
   только `INTERNAL_SECRET`; он лишь читает.
-- По самому письму `ingestor-gmail` отказывает: `labels_unknown` (нет `labelIds`),
+- По самому письму `ingestor-gmail` отказывает: `labels_unknown` (нет `labelIds`, в нём не строки или `id` другого письма),
   `kept_for_owner` (`STARRED` или `IMPORTANT`), `has_attachments` (часть с именем файла или
   `Content-Disposition: attachment`, и встроенные картинки тоже), `attachments_unknown`.
 - `on` требует scope `gmail.modify` у токена, иначе 403 `no_modify_scope`. Сейчас
