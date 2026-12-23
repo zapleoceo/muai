@@ -85,6 +85,7 @@ function chart(code, days, group, ctx = {}) {
     }));
   const tip = h("div", {class:"fin-lines-tip", role:"status"});
   const legend = h("div", {class:"fin-lines-legend"});
+  const carried = h("p", {class:"fin-note fin-lines-carried", role:"status"});
   let current = days.indexOf(picked.get(code));
   if (current < 0) {
     // No pick yet, or the picked day left the range: latest day with any value.
@@ -149,15 +150,17 @@ function chart(code, days, group, ctx = {}) {
       tip.classList.toggle("left", x(current) > W/2);
       const total = series.find(s => s.slot < 0);
       const sum = total && valueAt(total, current);
-      balance.textContent = sum ? money.format(sum[0]) : "—";
+      balance.textContent = sum ? (sum[1] ? "≈ " : "")+money.format(sum[0]) : "—";
+      carried.textContent = sum && sum[1] ? carriedText(ctx.missing || [], days[current], code) : "";
+      carried.hidden = !carried.textContent;
       displayedDay.dateTime = days[current];
       displayedDay.textContent = day(days[current]);
       plot.setAttribute("aria-valuenow", String(current+1));
-      plot.setAttribute("aria-valuetext", day(days[current])+" · итог "+(sum ? money.format(sum[0])+" "+code : "неизвестен"));
+      plot.setAttribute("aria-valuetext", day(days[current])+" · итог "+(sum ? (sum[1] ? "приблизительно " : "")+money.format(sum[0])+" "+code : "неизвестен"));
       for (const item of legend.querySelectorAll(".fin-lines-key")) {
         const s = series[Number(item.dataset.index)];
         const point = valueAt(s, current);
-        item.querySelector("strong").textContent = point ? compact.format(point[0]) : "—";
+        item.querySelector("strong").textContent = point ? (point[1] ? "≈ " : "")+compact.format(point[0]) : "—";
       }
     }
     plot.move = move;
@@ -221,7 +224,7 @@ function chart(code, days, group, ctx = {}) {
   };
   tip.hidden = true;
   draw();
-  figure.append(head, h("div", {class:"fin-lines-body"}, scale, plot), ticks, legend);
+  figure.append(head, h("div", {class:"fin-lines-body"}, scale, plot), ticks, carried, legend);
   return figure;
 }
 
@@ -231,15 +234,22 @@ const rateFmt = new Intl.NumberFormat("ru-RU", {maximumSignificantDigits:6});
 const stamp = v => v ? v.slice(8, 10)+"."+v.slice(5, 7)+"."+v.slice(0, 4)+" "+v.slice(11, 16)+" UTC" : "";
 
 /** Runs of known values; a null day breaks the line, nothing is interpolated. */
-function runsOf(values) {
+function runsOf(values, carried = []) {
   const runs = [];
   values.forEach((v, i) => {
     if (v == null) return;
-    const last = runs.at(-1);
-    if (last && last.start+last.values.length === i) last.values.push(v);
-    else runs.push({start:i, values:[v], estimated:false});
+    const last = runs.at(-1), estimated = Boolean(carried[i]);
+    if (last && last.start+last.values.length === i && last.estimated === estimated) last.values.push(v);
+    else runs.push({start:i, values:[v], estimated});
   });
   return runs;
+}
+
+/** Accounts that entered this day's total without an actual balance: the last confirmed one, or zero when there never was any. */
+function carriedText(missing, iso, code) {
+  const items = missing.filter(m => !m.last_known || m.last_known < iso);
+  return items.length ? "≈ "+items.map(m => (code === USD ? m.currency+" " : "")+"«"+m.account+"» — "+
+    (m.last_known ? "остаток от "+day(m.last_known) : "данных нет, считается 0")).join("; ") : "";
 }
 
 /** Combined view: the same confirmed personal totals as the per-currency charts, in USD at today's rate. */
@@ -249,18 +259,13 @@ function usdPanel(report, days) {
   const lines = Object.entries(usd.rates).map(([c, v]) => v.gap ? c+": "+v.reason :
     c+" → USD "+rateFmt.format(v.rate)+" · "+v.source+" · "+stamp(v.quoted_at)+(v.stale ? " · курс не обновился" : "")+(v.approximate ? " · приблизительно" : ""));
   const known = usd.totals.some(v => v != null);
-  if (known) box.append(chart(USD, days, {lines:{accounts:[], total:runsOf(usd.totals)}}));
+  if (known) box.append(chart(USD, days, {lines:{accounts:[], total:runsOf(usd.totals, usd.carried)}}, {missing:usd.missing}));
   else {
     const first = Object.entries(usd.since || {}).map(([c, d]) => c+": "+(d ? day(d) : "остатка нет"));
     box.append(h("p", {class:"fin-note", role:"status"},
       "Общий итог пока не посчитать: нет дня, на который известны остатки сразу во всех валютах"+
-      (usd.gaps.length ? " с курсом." : ".")+(first.length ? " Первый известный день — "+first.join("; ")+"." : "")+
-      " Нули не подставляются."));
+      (usd.gaps.length ? " с курсом." : ".")+(first.length ? " Первый известный день — "+first.join("; ")+"." : "")));
   }
-  if (usd.missing?.length && usd.totals.at(-1) == null) box.append(h("div", {class:"fin-warning", role:"status"},
-    "Нет остатка на сегодня: "+usd.missing.map(m => m.currency+" «"+m.account+"» — "+
-      (m.last_known ? "последний подтверждённый остаток от "+day(m.last_known) : "остатка нет")).join("; ")+
-    ". Старый остаток не считается сегодняшним."));
   box.append(h("p", {class:"fin-note"}, "Итог в USD по сегодняшнему курсу; для прошлых дат он приблизительный, истории курсов нет."),
     ...lines.map(t => h("small", {class:"fin-lines-rate"}, t)));
   if (usd.gaps.length) box.append(h("div", {class:"fin-warning", role:"alert"},
@@ -286,7 +291,8 @@ export function balanceLines(report, ctx = {}) {
   const toolbar = h("header", {class:"fin-balance-header"}, title, names.length > 1 ? switcher : null);
   const show = () => {
     for (const b of switcher.children) b.setAttribute("aria-pressed", String(b.textContent === chosen));
-    root.replaceChildren(toolbar, chosen === USD ? usdPanel(report, days) : chart(chosen, days, currencies[chosen], context));
+    root.replaceChildren(toolbar, chosen === USD ? usdPanel(report, days) : chart(chosen, days, currencies[chosen],
+      {...context, missing:(usd?.missing || []).filter(m => m.currency === chosen)}));
   };
   switcher.append(...names.map(code => h("button", {type:"button", onclick:() => { chosen = code; show(); }}, code)));
   show();

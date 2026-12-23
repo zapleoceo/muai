@@ -54,7 +54,7 @@
 и каждый круг — отдельное обращение. Отчёт «Пульса» так тратил около пяти обращений.
 Экономный режим включается списком `prefetch` в назначениях агента (`dep_grant`, тот же JSON,
 что `tools` и `documents`). По умолчанию списка нет, и у агента ничего не меняется.
-Список действует только для событий `schedule`. Входящие события и поручения владельца
+Список действует только для событий `schedule`: обязанностей по расписанию и плановых процессов Studio. Входящие события и поручения владельца
 обрабатываются прежним циклом.
 
 1. До первого обращения сервер без модели выполняет операции из списка и кладёт результаты
@@ -83,6 +83,43 @@
 `[{"tool":"office.queue","args":{"tab":"active"}}]`. Без поля сохранённый список сохраняется,
 так работает форма назначений в пульте. `[]` выключает режим. Снятие инструмента из
 назначений убирает его из списка.
+
+### Процесс Studio через департамент
+
+Обязанности запускаются раз в сутки, а процессы Studio умеют и каждый час. Поэтому плановый запуск процесса
+из одного этапа, у агента которого есть `prefetch`, превращается в событие департамента (`plan_runs.start`).
+Второй процесс или обязанность для этого не нужны.
+
+- Событие имеет источник `schedule`, вид `plan` и внешний ID, равный номеру запуска. Номер запуска выводится
+  из процесса и планового часа, а событие и переход запуска пишутся одной транзакцией. Один час не даёт двух событий
+  и после перезапуска. Запуск, опоздавший больше чем на 10 минут, события не создаёт.
+- `conversation_id` равен `plan:{ключ процесса}`, поэтому агент каждый час видит свой прошлый отчёт и подсказку
+  `economy.PREVIOUS`. Память начинается заново, если изменились профиль, права или назначения агента.
+- `plan_runs.follow` переносит состояние и номера заданий в запуск процесса. Итог хранится только в событии,
+  журнал процессов получает его через `plan_runs.answer`.
+- Запрос к модели резервирует только департамент, поэтому в дневном лимите он учтён один раз. Когда лимит исчерпан,
+  запуск завершается с этой причиной, процесс остаётся включённым.
+- Пауза, правка или архив процесса останавливают событие перед следующим шагом (`decision.permissions`).
+  Остановка запуска владельцем отменяет и событие (`plan_runs.stop`). Через три часа без итога (`LIFETIME`) запуск
+  и событие закрываются, чтобы не держать следующий час.
+- Ручной запуск процесса идёт обычным путём Studio.
+
+Сводки за скользящее окно меняются сами, когда из окна выпадают старые события. Поэтому `office.activity`,
+`office.sla` и `office.executors` отдают ещё и `revision`: наибольший номер и число значимых записей журнала задач
+`room_task_events` (`listener_repo.office_revision`). В отпечаток входит `revision`, а не счётчики за окно.
+
+- Журнал только дописывается (`record_event`). Запись задним числом и правка карточки получают новый номер, поэтому
+  дают новый отпечаток. Выпадение старых событий из окна его не меняет, сколько бы Офис ни молчал.
+- Считаются создание, приём и передача карточки, прогресс, пауза, блокировка и снятие, возврат, истечение аренды,
+  вопрос и ответ, правка карточки (`metadata_updated`), проверка QA, падение CI, завершение и отмена, решение владельца
+  «Ждать» (`owner_snooze`).
+- Не считаются: `heartbeat` без правки карточки, остальные `watchdog_action`, предложения до приёма (`offer_sent`,
+  `offer_declined`, `offer_expired`, `offer_withdrawn`), записи с `source_kind=test` и создание карточек самим департаментом.
+  Паспорта сессий хранятся в другом журнале и сюда не попадают.
+- Прямая правка строк в базе мимо `record_event` не видна.
+- `office.sla` при `days=1` сравнивает и блоки `inbox` и `development`. Они считаются по входящим и могут сдвигаться сами.
+- `office.executors` не учитывает `done_7d`, `hidden_offline` и порядок строк. Вход и уход сессии считаются изменением.
+- `office.queue` сравнивается по карточкам без учёта порядка.
 
 В «Агенты → Расписания и правила» общая памятка берётся из версии правил Room.
 Обязанности разделяются на наборы «Общие», «DOT» и «Дуэт». Набор служит для
@@ -238,7 +275,7 @@ Studio к модели исключены из соответствующего 
 | Модуль | Контракт |
 |---|---|
 | `api` | `department`, `Duty`, `Grants`, `Incoming`, `Manual`, `save_duty`, `save_grants`, `receive`, `manual`, `event_detail`, `route_again`, `stop_event` |
-| `listener`, `listener_repo` | Каталог `events`, начальная позиция `prepare`, чтение `poll`, границы `head`, `writers`, `page` |
+| `listener`, `listener_repo` | Каталог `events`, начальная позиция `prepare`, чтение `poll`, границы `head`, `writers`, `page`, ревизия журнала задач `office_revision` |
 | `roles` | Серверная роль `Role` и её регистрация `register`, постановка `enqueue`. `prepare` возвращает `Request`, `Done`, `Fail` или `Wait`; `apply` получает `Answer` и возвращает `Done`, `Fail`, `Again` или `Wait`. Записи роли идут в `effect`, в одной транзакции с итогом |
 | `role_worker` | Шаг события роли `step`, приём новой работы `intake`, включённая роль `active`, тело запроса `payload`, учёт сбоя `failed`, текст причины `reason` |
 | `sending` | Ход модели: `reserve`, сохранение запроса `hold`, первый POST `deliver`, продолжение `recover`, закрытие с расходом `close`, непроверяемый результат `lost`, пауза `postpone`, время `after`; `Superseded`, `KEY_LIFE`, `SILENCE`, `PAUSE`, `REPAIRS`, `UNCONFIRMED`, `UNANSWERED` |
@@ -247,11 +284,12 @@ Studio к модели исключены из соответствующего 
 | `store` | Строки события `find`, `require`, `rows`, `current`, `save`; ход `last_call`, `save_call`; память `memory`, `remember`; отпечаток `prefetched`, `save_prefetched`; позиции `cursors`, `save_cursor` |
 | `routing` | Назначения `grant`, история `record`, квитанция `receive`, поступление `accept`, повтор `retry`, расписание `due` |
 | `decision` | Формы `Action` и `Decision`, разбор `parse`, сверка `permissions`, ключ `memory_key`, запрос `submit`, проверка `validate_actions` |
+| `plan_runs` | Плановый процесс Studio как событие департамента: `start`, `follow`, `stop`, `answer`; `LIFETIME`, `EXPIRED` |
 | `worker`, `mcp` | Цикл `tick`, сервер `server`, операция `call` |
-| `economy` | Экономный режим: проверка списка `reads`, очистка `stable`, отпечаток `fingerprint`, ключ `memo_key`, подсказка `note`; `LIMIT`, `ROUNDS`, `UNCHANGED`, `EXHAUSTED` |
+| `economy` | Экономный режим: проверка списка `reads`, очистка `stable`, отпечаток `fingerprint`, ключ `memo_key`, подсказка `note`; `LIMIT`, `ROUNDS`, `UNCHANGED`, `EXHAUSTED`, `PREVIOUS` |
 | `factories` | Регистрация `Tool`, каталог `catalog`, признак записи `is_write`, вход `normalize`, типизация `validate`, выполнение `execute` |
 | `adapters` | Формы `Queue`, `Task`, `CreateTask`, `Sla`, `ReadDocument`, `SaveDocument`. Методы `queue`, `task`, `create_task`, `list_documents`, `read_document`, `save_document` |
-| `reads` | Формы `SiteQuery` и `JobQuery`. Методы `executors`, `guards`, `analytics`, `cloudflare`, `connections`, `hublog` |
+| `reads` | Формы `SiteQuery` и `JobQuery`. Методы `activity`, `sla`, `executors`, `guards`, `analytics`, `cloudflare`, `connections`, `hublog` |
 | `memory` | Формы `Search` и `Event`. Методы `search`, `event` |
 | `documents`, `document_repo` | Форма `Edit`, список `documents`, версии `history`, `save`, `write`, `context`, `archive`, `revisions` |
 | `studio_team.api` | Общий справочник `directory` для профилей и обязанностей |
@@ -263,7 +301,8 @@ Studio к модели исключены из соответствующего 
 и `GET documents/{id}/history`. Сводка включает последние 80 событий и все требующие внимания
 или незавершённые. Аргументы и результаты инструментов запрашиваются при раскрытии записи.
 
-Экономный режим проверяет `tests/unit/test_department_economy.py`, отправку и роли
+Экономный режим проверяет `tests/unit/test_department_economy.py`, плановые процессы
+`tests/unit/test_department_plan_runs.py`, отправку и роли
 `tests/unit/test_department_sending.py`, миграцию `tests/integration/test_department_runs_migration_pg.py`.
 Проверки выполняются в `tests/unit/test_department*.py` и `tests/unit/test_console_browser.py`.
 Для сквозного теста модель заменена предсказуемым ответом. Диспетчер, БД, MCP и запись версии

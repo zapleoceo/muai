@@ -36,7 +36,7 @@ async def test_executor_sessions_and_guard_journal(sqlite_db):
     assert guards["hits"][0]["task_id"] == "T-held"
 
 
-async def test_executor_tool_keeps_online_sessions_and_offline_sessions_with_tasks(monkeypatch):
+async def test_executor_tool_keeps_online_sessions_and_offline_sessions_with_tasks(sqlite_db, monkeypatch):
     task = ActiveTask(room="main", task_id="T-1", title="Проверка")
     offline = Executor(agent="codex", session="offline", online=False, assigned=[], state="offline",
                        last_seen_at=None, tasks=[], done_7d=2)

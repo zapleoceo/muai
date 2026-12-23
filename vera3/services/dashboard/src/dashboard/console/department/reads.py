@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 from pydantic import Field
+from vera_shared.db.engine import get_session
 
 from dashboard.console import cf_connect, deps, routes, sites
+from dashboard.console.department import listener_repo
 from dashboard.console.studio_team import sources
 from dashboard.console.studio_team import state as st
 from dashboard.console.studio_team.plans import Form
@@ -18,7 +20,25 @@ class JobQuery(Form):
     job_id: int = Field(ge=1, le=2**63 - 1)
 
 
+async def _revision() -> str:
+    """Read before the data: a fact written in between is then noticed next time, not lost."""
+    async with get_session() as s:
+        return await listener_repo.office_revision(s)
+
+
+async def activity() -> st.Row:
+    revision = await _revision()
+    return {"revision": revision, "items": await sources.activity()}
+
+
+async def sla(days: int) -> st.Row:
+    revision = await _revision()
+    view = await routes.get_sla(days)
+    return {"revision": revision, **view.model_dump(mode="json")}
+
+
 async def executors() -> st.Row:
+    revision = await _revision()
     overview = await routes.get_overview()
     # The Office session name is a public display label, not the console session cookie.
     # `online` is the Office presence flag; offline sessions stay only with an open card.
@@ -27,7 +47,7 @@ async def executors() -> st.Row:
         {**item.model_dump(mode="json", exclude={"session"}), "session_name": item.session}
         for item in shown
     ]
-    return {"generated_at": overview.generated_at, "items": items,
+    return {"generated_at": overview.generated_at, "revision": revision, "items": items,
             "hidden_offline": len(overview.executors) - len(shown)}
 
 

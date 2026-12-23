@@ -112,7 +112,7 @@ function showRun(ctx,row){
     }
     const yes=button("Подтвердить передачу",()=>decide("continue"),"primary","check");yes.disabled=true;
     const no=button("Остановить",()=>decide("stop"),"plain danger","pause");
-    if(review||r.state==="done")api("studio/jobs/"+r.jobs.at(-1)).then(j=>{
+    if(review||r.state==="done")(r.department?api("studio/runs/"+r.id).then(x=>({text:x.answer,status:x.state})):api("studio/jobs/"+r.jobs.at(-1))).then(j=>{
       result.textContent=j.text||"Результат пуст";if(r.state==="done"&&j.text)result.after(button("Создать задачу в Офисе",()=>ctx.draft(r.title,j.text),"plain","tasks"));yes.disabled=!j.text||j.status!=="done";
     }).catch(e=>result.textContent=e.message);
     slot.replaceChildren(box("stack",box("row between",sub(stamp(r.at)+" · версия "+r.revision),state(r)),

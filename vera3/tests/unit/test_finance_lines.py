@@ -50,7 +50,7 @@ def test_bidv_retains_only_confirmed_closing_balances_on_known_dates():
     row = {"kind": "expense", "day": "2026-01-02", "amount": "10", "currency": "VND", "account": "BIDV"}
     result = balances.timeline([row], config, MONTH, confirmed=True)["currencies"]["VND"]
     assert result["accounts"][0]["values"] == ["1000", None, None, None, "800", None]
-    assert result["totals"] == ["1000", None, None, None, "800", None]
+    assert result["totals"] == ["1000", None, None, None, "800", "800"]
 
 
 def test_two_currencies_are_never_summed():
