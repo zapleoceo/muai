@@ -3,11 +3,21 @@ import re
 
 import pytest
 import test_console_browser as browser
-from test_console_browser import ATLAS, STUDIO, WIDTHS, open_console, shot, window
+from console_kit import client, console_app
+from playwright.async_api import expect
+from test_console_browser import ATLAS, STUDIO, WIDTHS, open_console, open_directory, shot, window
+from test_console_dispatcher_passport_browser import BASE
 from vera_shared.room import messages, tasks
 
 served = browser.served
 chromium = browser.chromium
+
+
+async def fits(page) -> bool:
+    """Neither the page nor the panel may scroll sideways."""
+    return await page.evaluate("""() => [document.documentElement,
+        ...document.querySelectorAll('.am-panel, .ag-directory, .ag-settings, .ag-screen, .inspector[open]')]
+        .every(e => e.scrollWidth <= e.clientWidth + 2)""")
 
 
 @pytest.mark.asyncio
@@ -18,30 +28,175 @@ async def test_registry_without_activity(served, chromium, monkeypatch, width):
 
     monkeypatch.setitem(WIDTHS, width, 840)
     for label in ("North", "South"):
-        issued = await register_instance(principal="fixture", label=label)
+        issued = await register_instance(principal="fixture", label=label, session=label)
         await enrollment.office_hello("fixture", issued["instance"], enrollment.HelloClaim(
             "test", "desktop", "fixture", ("Sample",), registration_version=2))
     await enrollment.office_state("fixture", issued["instance"], "offline", "low", None)
     page, problems = await open_console(chromium, served, width, "#people")
-    team = window(page, "team")
-    content, panel = team.locator(".content"), team.locator(".inspector")
-    await content.get_by_label("Команда или отдел").select_option("registry")
-    assert await content.locator("[data-registration]").count() == 2
-    await content.get_by_label("Статус участника").select_option("offline")
-    assert await content.locator("[data-registration]").count() == 1
-    await content.get_by_text("desktop · South", exact=True).click()
-    await panel.get_by_text("Паспорт экземпляра").wait_for()
+    directory = await open_directory(page)
+    panel = window(page, "team").locator(".am-panel")
+    rows = directory.locator(".ag-found")
+    await directory.get_by_label("Команда или отдел").select_option("registry")
+    await expect(rows).to_have_count(2)
+    await directory.scroll_into_view_if_needed()
+    await shot(page, f"{width}-registry")
+    await directory.get_by_label("Статус участника").select_option("offline")
+    await expect(rows).to_have_count(1)
+    assert await fits(page)
+    await rows.filter(has_text="desktop · South").click()
+    await expect(panel.get_by_role("heading", name="desktop · South")).to_be_visible()
     copy = await panel.inner_text()
-    for expected in ("Самоотчёт сессии", "По отчёту на исходе", "Нет данных", "Sample", "Нет подтверждения"):
+    for expected in ("Вне сети", "Самоотчёт сессии", "По отчёту на исходе", "Нет данных", "Sample",
+                     "Нет подтверждения", "меняются в её клиенте"):
         assert expected in copy
     assert issued["instance_id"] not in copy and issued["instance"] not in copy
-    assert await panel.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
+    assert not await panel.locator("textarea, input").count()
+    assert await fits(page)
     await shot(page, f"{width}-registration")
-    await page.keyboard.press("Escape")
-    await content.get_by_label("Статус участника").select_option("")
-    await shot(page, f"{width}-registry")
+
+    await panel.get_by_role("button", name="Освободить имя сессии").click()
+    dialog = window(page, "team").locator(".inspector")
+    await expect(dialog.get_by_text("потеряет текущий вход", exact=False)).to_be_visible()
+    await shot(page, f"{width}-free-name")
+    async with page.expect_response("**/api/registrations/free-session") as freed:
+        await dialog.get_by_role("button", name="Освободить имя", exact=True).click()
+    assert (await (await freed.value).json())["session"] == "South"
+    await expect(dialog).to_be_hidden()
+    await expect(directory).to_be_visible()
     assert not problems
     await page.context.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("width", [320, 1280])
+async def test_connected_agent_keeps_registration_in_its_panel(served, chromium, monkeypatch, width):
+    """The panel holds the registration of a live agent and of the same agent after it goes offline."""
+    from datetime import UTC, datetime, timedelta
+
+    monkeypatch.setitem(WIDTHS, width, 840)
+    at = datetime.now(UTC).isoformat()
+    task = {"room": "main", "task_id": "T1", "title": "Проверка отчёта"}
+    registration = {
+        "reference": "acer", "label": "Acer_Office", "session_name": "Acer_Office", "principal": "claude",
+        "account": "claude", "runtime": "Windows", "machine": "Acer", "alive": True, "status": "ready",
+        "status_source": "probe", "last_seen_at": at, "ready_until": at, "configured_model": "claude-opus-5-6",
+        "claimed_projects": ["muai", "sim"], "verified_projects": ["muai"], "quota_report": "ok",
+        "passport": {"account_label": "team@example.test", "account_provider": "anthropic", "plan": "Max",
+                     "hardware": {"name": "Acer", "ram_gb": "32"}, "limits_measured_at": at,
+                     "limits": [{"window": "5h", "percent_used": 27}]}}
+    member = {"reference": "acer", "label": "Acer_Office", "session_name": "Acer_Office", "alive": True,
+              "status": "ready", "stale": False, "reported_at": at, "machine": "Acer", "runtime": "Windows",
+              "model": "claude-opus-5-6", "cards_in_work": 1, "passport_missing": []}
+    agents = {"generated_at": at, "dispatcher": BASE, "counters": {"unassigned_cards": 0}, "accounts": [
+        {"key": "a", "label": "team@example.test", "provider": "anthropic", "sessions": [member],
+         "windows": [{"window": "5h", "percent_used": 27}]}]}
+    overview = {"generated_at": at, "flow": [], "sla_days": [], "registrations": [registration], "executors": [
+        {"registration_reference": "acer", "agent": "claude", "session": "Acer_Office", "online": True,
+         "confirmed": True, "state": "busy", "last_seen_at": at, "tasks": [task], "done_7d": 4,
+         "assigned": [{**task, "task_id": "T2", "title": "Сверка плана"}]}]}
+    page, problems = await open_console(chromium, served, width)
+    page.set_default_timeout(6000)
+    await page.route(re.compile(r"/api/agents$"), lambda route: route.fulfill(json=agents))
+    await page.route(re.compile(r"/api/overview$"), lambda route: route.fulfill(json=overview))
+    await page.reload()
+    directory = await open_directory(page, "Сверка плана")
+    await directory.locator(".ag-found").click()
+    panel = window(page, "team").locator(".am-panel")
+    await expect(page.locator('.am-node[aria-pressed="true"]')).to_have_attribute("aria-label", "Acer_Office")
+    for name in ("Проверка отчёта · В работе", "Сверка плана · Отвечает"):
+        await expect(panel.get_by_role("button", name=name)).to_be_visible()
+    await expect(panel.get_by_text("Закрыто за 7 дней · 4")).to_be_visible()
+    await expect(panel.get_by_role("button", name="Освободить имя сессии")).to_be_hidden()
+    details = panel.locator(".ag-registration")
+    await details.locator("summary").click()
+    for caption, value in (("Доступ подтверждён", "muai"), ("Заявлены сессией", "muai, sim"), ("Тариф", "Max"),
+                           ("Железо", "Acer · 32 ГБ"), ("Подтверждённая учётка", "claude")):
+        await expect(details.locator(f'dt:text-is("{caption}") + dd')).to_have_text(value)
+    await expect(panel.get_by_role("button", name="Освободить имя сессии")).to_be_visible()
+    await details.scroll_into_view_if_needed()
+    assert await fits(page)
+    await shot(page, f"{width}-connected-agent")
+
+    agents["accounts"] = []
+    overview["executors"] = []
+    registration.update(alive=False, status="offline", status_source="report")
+    await page.reload()
+    directory = await open_directory(page, "acer")
+    await directory.locator(".ag-found").click()
+    await expect(panel.get_by_role("heading", name="Acer_Office")).to_be_visible()
+    await expect(panel.get_by_text("Вне сети").first).to_be_visible()
+    await expect(panel.locator('dt:text-is("Доступ подтверждён") + dd')).to_have_text("muai")
+    await panel.get_by_role("button", name="К поиску").click()
+    await expect(directory.get_by_role("searchbox")).to_have_value("acer")
+    assert not problems
+    await page.context.close()
+
+
+@pytest.mark.asyncio
+async def test_archived_registrations_stay_findable(served, chromium):
+    page, problems = await open_console(chromium, served, 1280)
+    old = {"reference": "old", "label": "Давний", "principal": "claude", "account": None, "runtime": "CLI",
+           "machine": "Asus", "status": "offline", "status_source": "report", "last_seen_at": "2026-11-01T10:00:00",
+           "claimed_projects": [], "verified_projects": [], "quota_report": None}
+    await page.route(re.compile(r"/api/overview$"), lambda route: route.fulfill(json={
+        "generated_at": "2026-12-16T10:00:00", "flow": [], "sla_days": [], "executors": [], "registrations": [old]}))
+    await page.reload()
+    directory = await open_directory(page, "давний")
+    await expect(directory.get_by_text("Скрыто в архиве · 1")).to_be_visible()
+    await expect(directory.locator(".ag-found")).to_have_count(0)
+    await directory.get_by_role("checkbox").check()
+    await directory.locator(".ag-found").click()
+    await expect(window(page, "team").locator(".am-panel").get_by_role("heading", name="Давний")).to_be_visible()
+    assert not problems
+    await page.context.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("width", [320, 1280])
+@pytest.mark.parametrize("fragment", ["#people", "#executors"])
+async def test_old_links_open_the_map(served, chromium, monkeypatch, width, fragment):
+    monkeypatch.setitem(WIDTHS, width, 840)
+    page, problems = await open_console(chromium, served, width, fragment)
+    team = window(page, "team")
+    await team.locator(".am-shell").wait_for()
+    await page.wait_for_url("**/#agents-live")
+    assert not await page.locator("[data-section=people], [data-section=executors], option[value=people]").count()
+    assert not await team.get_by_role("heading", name="Участники").count()
+    assert await fits(page)
+    await shot(page, f"{width}-map-{fragment[1:]}")
+    # the virtual office still sends its two places through the old key
+    await page.evaluate("location.hash = 'tasks'")
+    await window(page, "office").locator("[data-view=tasks]").wait_for()
+    await page.evaluate("location.hash = 'people'")
+    await page.wait_for_url("**/#agents-live")
+    # people of Vera's memory is another screen
+    await page.evaluate("location.hash = 'vera-people'")
+    await page.wait_for_url("**/#vera-people")
+    assert not problems
+    await page.context.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("signed_in", [False, True])
+async def test_old_page_address_redirects_without_data(sqlite_db, monkeypatch, signed_in):
+    monkeypatch.setenv("CONSOLE_BASE_URL", "https://console.example")
+    async with client(console_app(), signed_in=signed_in) as http:
+        response = await http.get("/console/people?next=https://invalid.example")
+    assert response.status_code == 303 and not response.content
+    assert response.headers["location"] == "https://console.example/#agents-live"
+    assert "no-store" in response.headers["cache-control"] and "set-cookie" not in response.headers
+
+
+def test_no_link_to_the_removed_screen_remains():
+    from dashboard.console.pages import STATIC_DIR
+
+    old = re.compile(r"""open\([^)\n]*["'](?:people|executors)["']|#(?:people|executors)\b"""
+                     r"""|\[\s*["'](?:people|executors)["'],\s*["']|разделе «Участники»""")
+    found = {path.name for path in STATIC_DIR.rglob("*.js") if old.search(path.read_text(encoding="utf-8"))}
+    # the login page keeps an old fragment only to pass it on; apps.js maps it to the new screen
+    assert found - {"return-card.js", "apps.js"} == set()
+    apps = (STATIC_DIR / "js/apps.js").read_text(encoding="utf-8")
+    assert old.findall(apps) == ['["people", "', '["executors", "']
 
 
 @pytest.mark.asyncio
@@ -58,26 +213,28 @@ async def test_directory_map_and_passports(served, chromium, monkeypatch, width)
     page.set_default_timeout(5500)
     team = window(page, "team")
     content = team.locator(".content")
-    panel = team.locator(".inspector")
-    await content.get_by_role("heading", name="Участники").wait_for()
-    assert page.url.endswith("#people")
-    assert await page.locator("[data-section=executors]").count() == 0
-    search = content.get_by_role("searchbox", name="Поиск агентов")
-    await search.fill("Проверка результата")
-    await content.locator("[data-session=Acer_Office]").click()
-    await panel.get_by_text("Паспорт сессии").wait_for()
-    assert await panel.get_by_text("Проверка результата", exact=True).count() == 1
+    panel = team.locator(".am-panel")
+    directory = await open_directory(page, "Проверка результата")
+    rows = directory.locator(".ag-found")
+    await rows.filter(has_text="Acer_Office").click()
+    await expect(panel.get_by_role("button", name="Проверка результата · В работе · отвечает")).to_be_visible()
     assert "Acer · по имени сессии" in await panel.inner_text()
-    assert await panel.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
+    assert await fits(page)
     await shot(page, f"{width}-agent-passport")
-    await page.keyboard.press("Escape")
-    await search.fill("Remote_Cloud")
-    await content.locator("[data-session=Remote_Cloud]").click()
+    await panel.get_by_role("button", name="К поиску").click()
+    await directory.get_by_role("searchbox").fill("Remote_Cloud")
+    await rows.filter(has_text="Remote_Cloud").click()
     assert "Облако · по имени сессии" in await panel.inner_text()
     assert "не для паспорта" not in await panel.inner_text()
-    await page.keyboard.press("Escape")
-    await search.fill("codex-sub")
-    await content.locator("[data-profile=atlas]").click()
+    await panel.get_by_role("button", name="К поиску").click()
+    await directory.get_by_role("searchbox").fill("codex-sub")
+    await rows.filter(has_text="Атлас").click()
+    await expect(panel.get_by_role("button", name="Дать задание")).to_be_visible()
+    await expect(page.locator('.am-node[aria-label="Атлас"]')).to_have_attribute("aria-pressed", "true")
+    assert await fits(page)
+    await shot(page, f"{width}-profile")
+    await panel.get_by_role("button", name="Профиль и инструменты").click()
+    panel = team.locator(".inspector")
     await panel.get_by_text("Паспорт агента").wait_for()
     assert "codex-sub/test" in await panel.inner_text()
     await page.keyboard.press("Escape")
@@ -121,6 +278,8 @@ async def test_desktop_groups_registry_and_opens_passport(served, chromium):
         work.append({"registration_reference": "cloud", "tasks": [
             {"room": "main", "task_id": label, "title": "Неоднозначная связь"},
         ]})
+    for number, person in enumerate(work):
+        person.update(agent="claude", session=("Acer_Office", "Cloud_A", "Cloud_B")[number], online=True, assigned=[])
     page, problems = await open_console(chromium, served, 375)
     page.set_default_timeout(5500)
     await page.route(re.compile(r"/api/overview$"), lambda route: route.fulfill(json={
@@ -141,9 +300,8 @@ async def test_desktop_groups_registry_and_opens_passport(served, chromium):
     assert await group.get_by_text("Остаток: нет данных", exact=True).count() == 1
     assert not await page.locator('link[href$="/agents.css"]').count()
     await group.get_by_text("Acer_Office").click()
-    panel = window(page, "team").locator(".inspector")
-    await panel.get_by_text("Паспорт экземпляра").wait_for()
-    await panel.locator(".ag-facts").get_by_text("Acer", exact=True).wait_for()
-    await page.wait_for_function("getComputedStyle(document.querySelector('.ag-facts')).display === 'grid'")
-    assert page.url.endswith("#people")
+    panel = window(page, "team").locator(".am-panel")
+    await expect(panel.get_by_role("heading", name="Acer_Office")).to_be_visible()
+    await expect(panel.get_by_role("button", name="Проверка отчёта · В работе")).to_be_visible()
+    assert page.url.endswith("#agents-live")
     assert not problems

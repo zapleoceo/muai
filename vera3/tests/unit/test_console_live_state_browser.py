@@ -98,17 +98,17 @@ async def test_background_agents_refresh_keeps_filters_and_scroll(served, chromi
     await context.route(re.compile(r"/console/api/studio/"), api)
     await page.goto(f"{served}/console/#people")
     pane = browser.window(page, "team")
-    await pane.get_by_role("searchbox", name="Поиск агентов").fill("агент")
+    await browser.open_directory(page, "агент")
     await pane.get_by_label("Команда или отдел").select_option("studio")
-    await pane.get_by_text("Агент 29").first.wait_for()
-    content = pane.locator(".content")
+    await pane.locator(".ag-found").filter(has_text="Агент 29").first.wait_for()
+    content = pane.locator(".am-panel")
     await content.evaluate("el => { el.scrollTop = 400; }")
     before = await content.evaluate("el => el.scrollTop")
     assert before > 0
     await page.evaluate("document.activeElement.blur()")
     name = "Агент Атлас обновлён"
     await page.clock.run_for(16000)
-    await pane.get_by_text("Агент Атлас обновлён").first.wait_for()
+    await pane.locator(".ag-found").filter(has_text="Агент Атлас обновлён").first.wait_for()
     assert await pane.get_by_role("searchbox", name="Поиск агентов").input_value() == "агент"
     assert await pane.get_by_label("Команда или отдел").input_value() == "studio"
     assert abs(await content.evaluate("el => el.scrollTop") - before) < 2

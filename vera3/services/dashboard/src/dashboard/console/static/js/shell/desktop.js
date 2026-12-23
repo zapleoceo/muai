@@ -112,7 +112,7 @@ export function widgets(ctx, open) {
   people.node.setAttribute("aria-controls", names.id);
   people.node.setAttribute("aria-expanded", "false");
   const groups = h("div", {class:"desk-accounts"});
-  names.append(h("button", { type:"button", class:"desk-people-open", onclick:() => ctx.open("team", "people") },
+  names.append(h("button", { type:"button", class:"desk-people-open", onclick:() => ctx.open("team", "agents-live") },
     "Исполнители по аккаунтам ↗"), groups);
   const events = h("ol", { class: "desk-timeline", "aria-label": "События задач" });
   const hint = h("small", { role: "status" });

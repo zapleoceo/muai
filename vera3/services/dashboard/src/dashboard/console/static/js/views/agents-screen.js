@@ -5,9 +5,12 @@ import { duration, parseUtc, when } from "../format.js";
 import { face, icon } from "../kit.js";
 import { patchChildren } from "../patch.js";
 import { confirmedExecutors, connectedSession, linkedExecutors } from "../shell/accounts.js";
-import { overviewData } from "../store.js";
+import { invalidate, overviewData } from "../store.js";
 import { actorName } from "../ui.js";
 import { liveView } from "../view.js";
+import { agentDirectory } from "./agent-directory.js";
+import { assignedTasks, facts, recordHeading, recordPanel, registrationDetails, searchButton } from "./agent-record.js";
+import { identity, profileId, registeredId } from "./agents-participants.js";
 import { promptRegistry } from "./agent-prompts.js";
 import { staffRegistry } from "./agent-roles.js";
 import { connectorAccess } from "./agent-connectors.js";
@@ -112,8 +115,6 @@ export function dispatcherCard(d, now, chain = null) {
   return h("details", { class: "ag-dispatcher ag-node", "data-key": "dispatcher", "data-mode": d.mode },
     summary, h("div", { class: "ag-node-body" }, evidence, errors));
 }
-
-const facts = rows => h("dl", { class: "ag-facts" }, ...rows.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]));
 
 const BACKLOG_WHY = {new:"ещё не разбирались", error:"повтор после сбоя", retry_later:"пауза после сбоев", changed:"изменились данные",
   explained:"появилось объяснение", owner_rule:"новое правило", receipt:"подтверждён чек", document:"новый документ", rules:"сменились правила"};
@@ -295,11 +296,10 @@ function agentFlow(data, active, now, open, reload, saved, registry) {
       h("h2", {}, "Исполнители"),
       !data.managed?.some(a => a.id === "finance") && financierCard(data.financier, open, saved),
       data.roomAvailable ? null : h("p", { class: "muted" }, "Активность Room недоступна"),
-      active.length ? cards(active) : data.roomAvailable && h("p", { class: "muted" }, "Нет сессий на связи"),
-      h("button", { class: "text", type: "button", onclick: () => open("people") }, "Поиск и регистрации")));
+      active.length ? cards(active) : data.roomAvailable && h("p", { class: "muted" }, "Нет сессий на связи")));
 }
 
-function developerInfo(person, now, open) {
+function developerInfo(person, now, open, registration, changed) {
   const p=person, account=p.account;
   const report=p.reported_at && (p.stale ? "Устаревший отчёт · " : "Отчёт · ")+ago(p.reported_at,now);
   const brand={openai:"OpenAI",anthropic:"Anthropic",claude:"Claude",codex:"Codex",chatgpt:"ChatGPT"};
@@ -327,23 +327,23 @@ function developerInfo(person, now, open) {
           ["Инструменты", local[runtime.tools] || local.unknown],
           ["Коннекторы", local[runtime.connectors] || local.unknown],
         ]) : h("small", {}, p.stale ? "Нет свежего отчёта о промпте, инструментах и коннекторах." : "Сессия не сообщила о промпте, инструментах и коннекторах."),
-        h("small", {}, "Пульт показывает отчёт сессии. Редактирование настроек внешнего клиента здесь недоступно."),
-        h("button", {class:"text",type:"button",onclick:()=>open("people")}, "Управление регистрациями")),
+        h("small", {}, "Пульт показывает отчёт сессии. Редактирование настроек внешнего клиента здесь недоступно.")),
+      registrationDetails(registration, changed),
       h("h3",{},accountLine || "Аккаунт не подтверждён"),
       ...(account?.windows?.length ? account.windows.map(bar) : [h("small",{},"Нет данных о лимитах")]),
       account?.limits_source && h("small",{},SOURCE[account.limits_source] || "Источник неизвестен"),
       h("h3",{},"В работе · "+(p.cards_in_work || 0)),
       p.currentTask && h("button",{class:"text",type:"button","data-key":"current-task",
         onclick:()=>open("task",{room:p.currentTask.room,taskId:p.currentTask.task_id})},p.currentTask.label),
-      ...(p.work || []).map(t=>h("button",{class:"text",type:"button","data-key":JSON.stringify([t.room,t.task_id]),
-        onclick:()=>open("task",{room:t.room,taskId:t.task_id})},t.title || t.task_id)),
+      ...assignedTasks({tasks:p.work, assigned:p.actor?.assigned},open),
+      p.actor?.done_7d != null && h("small",{},"Закрыто за 7 дней · "+p.actor.done_7d),
       p.room_at && h("small",{},"Активность в Офисе · "+ago(p.room_at,now)),
       report && h("small",{},report),
       !p.stale && p.subagents!=null && h("small",{},"Субагенты · "+p.subagents),
       missingLine(p)));
 }
 
-function selectedPassport(actor, data, open, choose, actors, items) {
+function selectedPassport(actor, data, open, choose, actors, items, search) {
   const d = data.dispatcher;
   const person = actor.person;
   const dispatcher = actor.kind === "dispatcher";
@@ -353,6 +353,7 @@ function selectedPassport(actor, data, open, choose, actors, items) {
     return systemPassport(actor, data, actors, items, choose, open, MODE);
   }
   const group = actor.kind === "group" && groupPassport(actor, data, choose, open, STATUS);
+  if (group && ["Разработка", "ОТК"].includes(actor.label)) group.append(searchButton(search));
   if (actor.role) return staffHeading(actor, group);
   if (group) return group;
   if (actor.profile || actor.hub || actor.kind === "financier") return null;
@@ -384,20 +385,38 @@ export function agentsView(root, ctx) {
   const registry = promptRegistry(redraw);
   const staff = staffRegistry(redraw);
   const access = connectorAccess(redraw);
-  let pendingAgent = ctx.params?.agent;
+  let pending = ctx.params;
   let actors;
+  const finder = agentDirectory(item => item.local ? open("finance") : choose(item.id, true));
+  finder.back = () => search();
+  function search(term) {
+    selection = null;
+    redraw();
+    finder.reveal(root, term);
+  }
   function go(params) {
-    pendingAgent = params?.agent;
-    const candidates = pendingAgent && actors && [...actors.values()];
-    const target = candidates && (candidates.find(a => a.kind === pendingAgent || a.service?.id === pendingAgent ||
-      a.role?.id === pendingAgent) || candidates.find(a => a.role?.tools.some(tool=>tool.id===pendingAgent)));
-    if (!target) return;
-    pendingAgent = null;
-    choose(target.id, true);
+    pending = params;
+    if (!pending || !actors) return;
+    const {agent, reference, profile, actor, search:term} = pending;
+    const id = reference ? registeredId(reference) : profile ? profileId(profile) : actor ? identity(actor) : null;
+    if (id && (actors.has(id) || finder.find(id))) {
+      pending = null;
+      return choose(id, true);
+    }
+    if (term) {
+      pending = null;
+      return search(term);
+    }
+    const candidates = agent ? [...actors.values()] : [];
+    const target = candidates.find(a => a.kind === agent || a.service?.id === agent || a.role?.id === agent) ||
+      candidates.find(a => a.role?.tools.some(tool=>tool.id===agent));
+    if (!agent || target) pending = null;
+    if (target) choose(target.id, true);
   }
   let hub;
   const refreshAgents = () => { hub = null; return view.refresh({keepInput:true}); };
   const saved = () => { cached = sniffer = null; return refreshAgents(); };
+  const freed = () => { invalidate(); return refreshAgents(); };
   let cached = null, sniffer = null, selection = null;
   const choose = (id, force = false) => {
     const previous = root.querySelector(".am-panel [data-selected-editor]");
@@ -431,12 +450,13 @@ export function agentsView(root, ctx) {
     }
     const room = await overview;
     await positions;
-    return {...data, pulseReceivedAt, financier:await financier, profiles:(await team)?.agents ?? null, hubs:(await hubData)?.agents ?? null, activity: await activity ?? null, people: room?.executors || [], roomAvailable: room !== null,
+    return {...data, pulseReceivedAt, financier:await financier, profiles:(await team)?.agents ?? null, local:(await team)?.local_agents ?? [], hubs:(await hubData)?.agents ?? null, activity: await activity ?? null, people: room?.executors || [], registrations: room?.registrations || [], officeAt: room?.generated_at, roomAvailable: room !== null,
       dispatcherChain:cached && cached.name === name ? cached.chain : null, sniffer: await sniffer.data};
   }, draw);
   function draw(data, reload) {
     latest = { data, reload };
-    if (pendingAgent) queueMicrotask(() => go({agent:pendingAgent}));
+    finder.update(data);
+    if (pending) queueMicrotask(() => go(pending));
     const now = parseUtc(data.generated_at);
     const people = roster(data);
     const deadline = Math.min(...people.map(person =>
@@ -450,11 +470,14 @@ export function agentsView(root, ctx) {
       h("div",{class:"role-heading"},h("h1", {}, "Работа агентов"),staff.actions(actors?.get(selection)?.role)),
       counters(present),
       agentMap(directory, people, selection, choose, open,
-        (actor, all, items) => selectedPassport(actor, data, open, choose, all, items),
+        (actor, all, items) => actor.stateName ? recordHeading(actor)
+          : selectedPassport(actor, data, open, choose, all, items, () => search()),
         (actor, all) => {
           actors = all;
           if (actor?.kind === "coordinator") return null;
-          if (actor?.person) return developerInfo(actor.person,now,open);
+          if (actor?.stateName) return recordPanel(actor, open, freed);
+          if (actor?.person) return developerInfo(actor.person,now,open,
+            data.registrations.find(r => r.reference === actor.person.reference), freed);
           const flow = agentFlow(data, people, now, open, () => view.refresh({keepInput:true}), saved, registry);
           const finance = financierCard(data.financier, open, saved, true);
           const dispatcherRole = actor?.kind === "dispatcher" && directory.roles.find(role=>
@@ -479,7 +502,7 @@ export function agentsView(root, ctx) {
           const hubs = data.hubs?.filter(hub=>!directory.managed.some(s=>s.hub_name===hub.name && !managed.includes(s)));
           return settingsPanel(actor,flow,connectedAgents({...data,managed,roles:directory.roles,hubs},
             ctx,refreshAgents,saved,mounted,finance,registry),access.forActor(actor));
-        }))];
+        }, finder))];
   }
   // Следующий опрос приносит новые сигналы. Локальный таймер снимает просроченные сессии между опросами.
   const timer = setInterval(() => {
