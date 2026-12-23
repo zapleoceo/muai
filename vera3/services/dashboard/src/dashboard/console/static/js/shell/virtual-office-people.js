@@ -15,10 +15,29 @@ const ROLE_ZONE = {secretary:"dispatch", pm:"pm", developer:"dev", otk:"otk", fi
   transcriber:"vera", investigator:"vera", translator:"vera", analyst:"vera"};
 const SENT = new Set(["handoff_offer", "offer_sent"]), ACCEPTED = new Set(["handoff_accept", "offer_accepted"]);
 
-/** Предложение и его принятие в журнале — две записи одной передачи. */
+/** Вопрос и запрос — не передача. */
+const transfer = e => SENT.has(e.kind) || ACCEPTED.has(e.kind);
+
+/** Предложение и его принятие в журнале — две записи одной передачи одной карточки. */
 function moves(events) {
-  const sent = events.filter(e => SENT.has(e.kind)).length, accepted = events.filter(e => ACCEPTED.has(e.kind)).length;
-  return Math.max(sent, accepted) + events.length - sent - accepted;
+  const cards = new Map();
+  for (const e of events) {
+    const key = cardKey(e.room, e.task_id), card = cards.get(key) ?? {sent:0, accepted:0};
+    card[SENT.has(e.kind) ? "sent" : "accepted"]++;
+    cards.set(key, card);
+  }
+  return [...cards.values()].reduce((sum, {sent, accepted}) => sum + Math.max(sent, accepted), 0);
+}
+
+/** Повторный вход без возобновления оставляет две живые регистрации одной сессии: остаётся последняя. */
+function latest(rows) {
+  const last = new Map(), seen = r => utcMs(r.last_seen_at) ?? 0;
+  const named = ({registration:r}) => r?.alive && r.session_name ? identity({agent:r.principal, session:r.session_name}) : null;
+  for (const row of rows) {
+    const name = named(row);
+    if (name && (!last.has(name) || seen(row.registration) > seen(last.get(name).registration))) last.set(name, row);
+  }
+  return rows.filter(row => !named(row) || last.get(named(row)) === row);
 }
 
 /** «Собрать отчёт по сверке…»: первые слова названия, чтобы действие читалось с одного взгляда. */
@@ -96,7 +115,7 @@ function lastEvent(events, actor) {
  */
 export function officePeople({board, agents, overview}, {now, sources, events}) {
   const sessions = sessionsOf(agents);
-  const rows = workers({people:overview?.executors, registrations:overview?.registrations});
+  const rows = latest(workers({people:overview?.executors, registrations:overview?.registrations}));
   const {held, loose} = holdings(board, rows, now);
   const people = [];
   for (const {id, registration:r, person:e, label} of rows) {
@@ -149,7 +168,7 @@ export function roleCalls(overview) {
 /** Передачи за час по парам отделов: последняя запись и счётчик в каждую сторону. */
 export function handoffs(events, now) {
   const pairs = new Map();
-  for (const e of events) {
+  for (const e of events.filter(transfer)) {
     const from = zoneOf(e.source), to = zoneOf(e.target), at = utcMs(e.at);
     if (!from || !to || from === to || at === null || now - at > HOUR || at > now) continue;
     const key = from + ">" + to, pair = pairs.get(key) ?? {from, to, all:[]};
@@ -161,7 +180,7 @@ export function handoffs(events, now) {
 
 /** Сколько передач отдал и получил участник за час. */
 export function exchanged(events, actor, now) {
-  const name = identity(actor), recent = events.filter(e => e.target && now - utcMs(e.at) <= HOUR);
+  const name = identity(actor), recent = events.filter(e => transfer(e) && e.target && now - utcMs(e.at) <= HOUR);
   return {sent:moves(recent.filter(e => identity(e.source) === name)),
     got:moves(recent.filter(e => identity(e.target) === name))};
 }

@@ -34,7 +34,7 @@ async def _open(chromium, served, width, fixtures):
         items = [prior]
         if event := fixtures.get("new_event"):
             items.insert(0, {**prior, **event})
-        await route.fulfill(json={"generated_at": at, "broker": [], "items": items})
+        await route.fulfill(json={"generated_at": at, "broker": [], "items": items, "handoffs": items})
 
     async def inbox(route):
         params = parse_qs(urlsplit(route.request.url).query)
