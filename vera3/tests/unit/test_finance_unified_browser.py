@@ -157,3 +157,39 @@ async def test_finance_calendar_marks_only_same_month_nightly_snapshot(served, c
         assert not errors
     finally:
         await page.context.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("width", [320, 1280])
+async def test_zero_balances_hide_only_when_confirmed_today(served, chromium, monkeypatch, width):
+    monkeypatch.setitem(browser.WIDTHS, 320, 700)
+    now = ledger.today()
+    for name, currency, day, value in (("Пустая", "USD", now, "0"), ("С деньгами", "VND", now, "10000"),
+                                       ("Старый ноль", "EUR", now - timedelta(days=3), "0")):
+        await balances.save(balances.Snapshot(month=day.isoformat()[:7], currency=currency,
+                                              rev=0, account=name, day=day, balance=value))
+    page, errors = await browser.open_console(chromium, served, width, "#finance")
+    try:
+        view = browser.window(page, "finance").locator(".fin-page")
+        sources = view.get_by_role("region", name="Источники счетов")
+        names = sources.locator(".fin-source-account strong")
+        toggle = sources.get_by_label("Показывать нулевые балансы", exact=True)
+        await view.get_by_role("button", name="Источники", exact=True).click()
+        await sources.wait_for()
+        assert await toggle.is_checked() and await names.count() == 3
+        assert (await sources.locator(".fin-zero-toggle").bounding_box())["height"] <= 48  # one line of text
+        await toggle.click()
+        await sources.get_by_text("Скрыто счетов с нулём: 1", exact=False).wait_for()
+        assert sorted(await names.all_inner_texts()) == ["С деньгами", "Старый ноль"]
+        await browser.shot(page, f"synthetic-finance-zero-hidden-{width}")
+        assert await view.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+        # The choice survives a reload, and the account comes back when asked for.
+        await page.reload()
+        await view.get_by_role("button", name="Источники", exact=True).click()
+        await sources.wait_for()
+        assert not await toggle.is_checked() and await names.count() == 2
+        await toggle.click()
+        await names.get_by_text("Пустая", exact=True).wait_for()
+        assert not errors
+    finally:
+        await page.context.close()

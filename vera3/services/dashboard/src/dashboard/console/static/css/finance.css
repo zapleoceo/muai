@@ -204,6 +204,8 @@
 .fin-ledger-day [data-direction=income] .fin-value { color: var(--fin-income); }
 .fin-ledger-day [data-direction=expense] .fin-value { color: var(--fin-expense); }
 .fin-coverage { border-block-start: 1px solid var(--separator); padding-block-start: 7px; }
+.fin-page .fin-zero-toggle { display: flex; align-items: center; gap: 8px; min-height: var(--target); cursor: pointer; }
+.fin-page .fin-zero-toggle input { flex: none; width: auto; min-height: 0; margin: 0; }
 .fin-source-list { display: grid; list-style: none; margin: 0; padding: 0; min-width: 0; }
 .fin-source-row { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: start; gap: 3px 12px;
   padding-block: 9px; border-block-start: 1px solid var(--separator); }
