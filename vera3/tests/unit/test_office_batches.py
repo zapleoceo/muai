@@ -7,7 +7,14 @@ from types import SimpleNamespace
 
 import pytest
 import yaml
-from vera_shared.office.batches import MAX_LINKED, Card, arrange, batch_mode, clean_path, group
+from vera_shared.office.batches import (
+    MAX_LINKED,
+    Card,
+    arrange,
+    batch_mode,
+    clean_path,
+    group,
+)
 
 START = datetime(2026, 12, 24)
 PR = {"kind": "url", "ref": "https://github.com/o/r/pull/1"}
