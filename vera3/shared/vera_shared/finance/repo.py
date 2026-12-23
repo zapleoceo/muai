@@ -137,7 +137,7 @@ async def sync_report(source: str) -> list[dict[str, Any]]:
 async def scope_report(source: str, scope: str) -> list[dict[str, Any]]:
     async with get_session() as s:
         rows = await s.execute(text(
-            "SELECT endpoint, last_attempt_at, last_ok_at, ret_code FROM fin_sync_state"
+            "SELECT endpoint, last_attempt_at, last_ok_at, ret_code, ret_msg FROM fin_sync_state"
             " WHERE source=:source AND scope=:scope"), {"source": source, "scope": scope})
         return [dict(r) for r in rows.mappings()]
 
