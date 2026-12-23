@@ -211,8 +211,8 @@ gmail received → адрес From, любые sent и «свои» источн
 
 В граф обычно попадают только писавшие. Молчунов добавляет
 `ingestor-telegram/roster_sync.py` — ПО ЯВНОЙ КОМАНДЕ владельца (
-`POST /entities/roster-sync` →
-`entities_roster_sync` → POST `/tools/sync_project_rosters` на
+кнопка в Пульте `POST duplicates/roster-sync` или старый адрес `POST /entities/roster-sync` →
+`start_roster_sync` → POST `/tools/sync_project_rosters` на
 tools-сервере юзербота, где `sync_project_rosters` стартует фон):
 
 - `project_chats()` — только группы/супергруппы из `project_membership`
