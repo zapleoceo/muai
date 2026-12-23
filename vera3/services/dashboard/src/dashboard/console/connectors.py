@@ -26,7 +26,6 @@ from dashboard.console.inbox.sources import whatsapp_signal
 from dashboard.gmail_oauth_service import gmail_oauth_configured
 from dashboard.source_registry import BY_KEY, CATALOG
 from dashboard.source_state import can_disconnect, disconnect
-from dashboard.stats import drop_detail_cache
 
 router = APIRouter(prefix="/console/api/connectors", dependencies=[Depends(session.require_console)])
 router.include_router(zalo.router)
@@ -147,7 +146,6 @@ async def telegram_revoke(body: TelegramDisconnect) -> dict:
         raise HTTPException(400, "Подтвердите отключение выбранного аккаунта")
     if not await revoke_telegram_slot(body.id, body.revision):
         raise HTTPException(409, "Подключение изменилось. Обновите список")
-    drop_detail_cache("telegram")
     return {"stopped": 1}
 
 
@@ -166,5 +164,4 @@ async def connector_disconnect(key: str, body: DisconnectConfirmation) -> dict:
         count = await disconnect(key, expected=body.active)
     except ValueError as exc:
         raise HTTPException(409, "Подключения изменились. Обновите статус и подтвердите снова.") from exc
-    drop_detail_cache(key)
     return {"stopped": count}

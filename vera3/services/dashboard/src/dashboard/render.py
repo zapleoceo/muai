@@ -1,10 +1,6 @@
-"""Shared HTML template/escape helpers — page chrome, auth-gate shortcuts,
-and the small set of HTML fragment builders repeated across every route
-module (row list, data table, freshness pill, ETA text).
-"""
+"""Escape, local time and auth-gate helpers shared by the dashboard service pages."""
 from __future__ import annotations
 
-from collections.abc import Iterable
 from datetime import datetime
 from html import escape as _esc
 
@@ -82,19 +78,6 @@ def initials_avatar_svg(name: str | None, seed: int = 0) -> str:
     )
 
 
-def tg_link(username: str | None, tg_id: int | str | None) -> str | None:
-    """Ссылка на телеграм-сущность «туда, откуда пришла».
-
-    @username → https://t.me/<username> (открывается и в вебе). Без username —
-    tg://user?id=<id> (только внутри приложения Telegram). None если нечем.
-    """
-    if username:
-        return f"https://t.me/{username.lstrip('@')}"
-    if tg_id:
-        return f"tg://user?id={tg_id}"
-    return None
-
-
 # ─── Auth-gate shortcuts ──────────────────────────────────────────────────
 # Every owner-only route repeats `try: require_owner(...) except HTTPException:
 # <some failure response>` — only the failure response shape differs. These
@@ -126,51 +109,6 @@ def owner_or_auth_error(request: Request) -> HTMLResponse | None:
             status_code=e.status_code,
         )
     return None
-
-
-# ─── Small fragment builders (DRY: row list / data table / freshness / ETA) ─
-
-
-def row_list(pairs: Iterable[tuple[str, str]], empty: str = "—") -> str:
-    """`<div class="row">` list — label/value pairs, e.g. per-source counts."""
-    html = "".join(
-        f'<div class="row"><span>{label}</span><span class="mute">{value}</span></div>'
-        for label, value in pairs
-    )
-    return html or f'<div class="mute">{empty}</div>'
-
-
-def data_table(headers: list[str], rows_html: str, empty: str = "нет данных") -> str:
-    """`<table class="data">` skeleton shared by events/gmail/telegram/instagram tables."""
-    thead = "".join(f"<th>{h}</th>" for h in headers)
-    tbody = rows_html or f'<tr><td colspan={len(headers)} class="mute">{empty}</td></tr>'
-    return (f'<div class="overflow-auto"><table class="data"><thead><tr>{thead}</tr></thead>'
-            f'<tbody>{tbody}</tbody></table></div>')
-
-
-def freshness_pill(last_at: datetime | None, now: datetime,
-                    live_within_min: int, warn_within_min: int) -> str:
-    """'живой/тихо/давно молчит' pill used for Telegram/Instagram/Gmail streams."""
-    if last_at is None:
-        return '<span class="pill err">нет данных</span>'
-    mins = int((now - last_at).total_seconds() / 60)
-    if mins < live_within_min:
-        return f'<span class="pill ok">живой ({mins} мин назад)</span>'
-    if mins < warn_within_min:
-        return f'<span class="pill warn">тихо ({mins} мин)</span>'
-    return f'<span class="pill err">давно молчит ({mins} мин)</span>'
-
-
-def format_eta(remaining: int, rate_per_hour: float) -> str:
-    """'~N мин/ч/дн' — shared by the home cards and the live-progress fragment."""
-    if rate_per_hour <= 0 or remaining <= 0:
-        return "—"
-    hours = remaining / rate_per_hour
-    if hours < 2:
-        return f"~{int(hours * 60)} мин"
-    if hours < 48:
-        return f"~{hours:.1f} ч"
-    return f"~{hours / 24:.1f} дн"
 
 
 # ─── Page chrome ────────────────────────────────────────────────────────────

@@ -431,17 +431,9 @@ Calendar API и отказа при проверке аккаунта преду
 место, статус, начало и конец события. Текст события считается недоверенными данными.
 Без согласия возвращается `calendar_consent_required`. Операции записи отсутствуют.
 
-## Админка `/hub`
+## Админка хаба
 
-Только владелец (`owner_or_redirect` на GET, `owner_post_gate` — владелец и
-запрос со страницы дашборда — на POST). Пункт «MCP-хаб» в меню.
-
-- Проекты и апстримы: статус здоровья, число инструментов, время проверки,
-  подсказка; форма правки и форма добавления (`upstream_form`, `hub_save_upstream`).
-- Агенты: токен (только префикс), права галками по проектам и апстримам,
-  вкл/выкл, «выпустить новый токен» (`agent_form`, `hub_save_agent`,
-  `hub_rotate_agent`). Новый токен показывается одной страницей (`token_page`).
-- Журнал вызовов (`calls_section`).
+Список, вызовы и подключения — раздел «Вера» пульта (`studio/hub`), запись (апстримы, агенты, ротация токена с одноразовым показом) — «Вера» → «Настройка хаба» (`console/vera/hub_admin.py`). Закладка `/hub` ведёт в пульт.
 
 ## Что подключено (2026-11-27)
 
@@ -704,10 +696,7 @@ bearer_token_env_var = "VERA_HUB_TOKEN"
 | `services/mcp-hub/src/vera_hub/github_repo_tools.py`, `github_commit_tools.py` (`off_default`), `github_pr_tools.py`, `github_issue_tools.py`, `github_ci_tools.py` | `TOOLS` по темам |
 | `services/mcp-hub/src/vera_hub/github_tools.py` | `READ_TOOLS`, `WRITE_TOOLS`, `ALL_TOOLS` |
 | `services/mcp-hub/src/vera_hub/cli.py` | `set_secret`, `set_agent` |
-| `services/dashboard/src/dashboard/hub_routes.py` | `hub_page`, `hub_save_upstream`, `hub_save_agent`, `hub_rotate_agent` |
-| `services/dashboard/src/dashboard/hub_forms.py` | `form_id`, `upstream_from_form`, `secret_from_form`, `grants_from_form` |
-| `services/dashboard/src/dashboard/hub_view.py` | `hub_intro`, `health_pill`, `upstream_form`, `upstreams_section` |
-| `services/dashboard/src/dashboard/hub_view_agents.py` | `agent_form`, `agents_section`, `calls_section`, `token_page` |
+| `services/dashboard/src/dashboard/hub_forms.py` | `upstream_from_form`, `grants_from_form` |
 | `services/mcp/src/vera_mcp/hub_delegate.py` | `hub_clients`, `delegated_client` |
 
 Тесты: `tests/unit/test_hub_protocol.py` (протокол, права, изоляция секретов),

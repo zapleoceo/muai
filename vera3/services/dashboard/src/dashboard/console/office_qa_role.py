@@ -56,14 +56,22 @@ async def _finish(item: Row, revision: int, approved: bool | None, reason: str, 
         await qa.finish(item["room"], item["task_id"], revision, approved, reason, evidence=evidence, session=db)
 
 
+def _ci_span(run: Row) -> list[str] | None:
+    """GitHub updates a finished run for the last time when it ends. Without both moments the time is unknown."""
+    began, ended = run.get("run_started_at"), run.get("updated_at")
+    return [began, ended] if began and ended else None
+
+
 async def _begin(item: Row, pull: Row, run: Row) -> None:
     """Put the event and mark the card in one transaction, so nobody else starts the same submission."""
     prior = await qa.prior_verdict(item["room"], item["task_id"], item["repo"], item["sha"], item["developer"])
     key, payload = review.event(item)
     proof = (run["id"], pull["base"]["sha"], run["head_commit"]["tree_id"])
+    ci_span = _ci_span(run)
     async with st.atomic(), st._use() as db:
         if prior:
-            revision, _, _ = await qa.start(item["room"], item["task_id"], item["revision"], *proof, run=key, session=db)
+            revision, _, _ = await qa.start(item["room"], item["task_id"], item["revision"], *proof, run=key,
+                                         session=db, ci_span=ci_span)
             evidence = {k: prior[k] for k in ("reviewed_by", "carried_from")} | {"ci_status": "success"}
             await _finish(item, revision, prior["approved"], prior["reason"], evidence)
             return
@@ -71,7 +79,8 @@ async def _begin(item: Row, pull: Row, run: Row) -> None:
         if row["state"] in ENDED:
             # The first event of this SHA ended without a verdict, or its reviewer now holds the card.
             row = await roles.enqueue(ID, "office", "review", f"{key}:{item['revision']}", payload)
-        await qa.start(item["room"], item["task_id"], item["revision"], *proof, run=row["id"], session=db)
+        await qa.start(item["room"], item["task_id"], item["revision"], *proof, run=row["id"], session=db,
+                       ci_span=ci_span)
 
 
 async def _resume(item: Row) -> bool:

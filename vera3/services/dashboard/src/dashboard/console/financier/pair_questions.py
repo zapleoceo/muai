@@ -1,0 +1,150 @@
+"""Операцию из предложенной пары перевода второй раз не спрашивают: она выходит из открытого вопроса.
+
+Состав вопроса меняет новая ревизия, прежняя строка закрывается кодом (`REVISION`) и остаётся в истории. Её ключ
+освобождается, поэтому об операции можно спросить снова. Пара принята: операция в вопрос не возвращается. Пары больше
+нет, потому что владелец её отклонил или она перестала быть верной: операция возвращается, когда снова разобрана.
+Вопросы по тексту банка ведёт `text_questions`.
+"""
+from __future__ import annotations
+
+import json
+from collections.abc import Iterable
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import select, update
+
+from dashboard.console.financier import backlog_queue, suggestions
+from dashboard.console.financier.journal import columns, in_pairs, named_in, naming
+from dashboard.console.financier.tables import CLOSED, REVISION, suggestions_table
+from dashboard.console.financier.text_groups import PREFIX
+from dashboard.console.studio_team import state as st
+
+MOVED = "moved:"  # операции закрытого вопроса ещё могут вернуться
+PAST = "past:"  # возвращать нечего, строка только для истории
+Row = dict[str, Any]
+
+
+async def _questions(*where: Any) -> list[Row]:
+    t = suggestions_table.c
+    async with st._use() as s:
+        found = await s.execute(columns().where(t.kind == "question", *where).order_by(t.id))
+        return [dict(row) for row in found.mappings()]
+
+
+async def _opened() -> list[Row]:
+    t = suggestions_table.c
+    return await _questions(t.status == "open", ~t.key.startswith(PREFIX))
+
+
+async def _operations(refs: set[str], ids: Iterable[int]) -> dict[int, Row]:
+    wanted = sorted(ids)
+    found = [tx for named in (True, False) for tx in await backlog_queue.operations(refs, named=named, only=wanted)]
+    return {tx["id"]: tx for tx in sorted(found, key=lambda tx: tx["id"])}
+
+
+async def _ask(s: Any, payload: Row, tx_ids: list[int], now: datetime) -> str | None:
+    """Новая ревизия вопроса. None: о каждой из операций уже есть свой вопрос."""
+    t = suggestions_table.c
+    taken = set(await s.scalars(select(t.key).where(t.kind == "question", t.key.in_([str(i) for i in tx_ids]))))
+    first = next((i for i in tx_ids if str(i) not in taken), None)
+    if first is None:
+        return None
+    await s.execute(suggestions._insert(s).values(
+        kind="question", key=str(first), tx_id=first, payload=json.loads(json.dumps(payload, default=str)),
+        status="open", created_at=now).on_conflict_do_nothing())
+    return str(first)
+
+
+async def _revise(row: Row, found: dict[int, Row], moved: set[int], now: datetime, reason: str = "transfer") -> None:
+    """Закрыть строку и, если остались операции `found`, спросить о них. Решение владельца не меняется."""
+    t = suggestions_table.c
+    async with st._use() as s:
+        closed: Row = {"at": now.isoformat(), "reason": reason, "next": None,
+                       "moved": sorted(moved)}
+        if not (await s.execute(update(suggestions_table).where(t.id == row["id"], t.status == "open").values(
+                key=f"{MOVED if moved else PAST}{row['id']}:{row['key']}", status="rejected", decided_by=REVISION,
+                decided_at=now, payload={**row["payload"], "closed": closed}))).rowcount:
+            return
+        if found:
+            similar = backlog_queue.summary(list(found.values()))
+            closed["next"] = await _ask(s, {**row["payload"], "similar": similar}, list(found), now)
+            await s.execute(update(suggestions_table).where(t.id == row["id"]).values(
+                payload={**row["payload"], "closed": closed}))
+
+
+async def close_single(tx_ids: list[int], now: datetime) -> None:
+    """Пара предложена: вопросы о самих её операциях закрываются сразу, общие сверяет проход очереди."""
+    for row in await _questions(suggestions_table.c.status == "open", suggestions_table.c.tx_id.in_(tx_ids)):
+        if "similar" not in row["payload"]:
+            await _revise(row, {}, named_in(row), now)
+
+
+async def _release(refs: set[str], now: datetime) -> None:
+    """Убрать операции из пар и те, на которые владелец ответил отдельно от группы (`settled_alone`)."""
+    opened = await _opened()
+    ids = sorted({ident for row in opened for ident in named_in(row)})
+    held = await in_pairs(ids)
+    alone = {ident for ident, tx in (await _operations(refs, ids)).items()
+             if backlog_queue.settled_alone(tx)}
+    for row in opened:
+        moved = named_in(row) & (held | alone if "similar" in row["payload"] else held)
+        if not moved:
+            continue
+        left = named_in(row) - moved
+        found = await _operations(refs, left)
+        if found or not left:
+            await _revise(row, found, moved, now, "transfer" if moved & held else "settled")
+
+
+async def _covered(ids: list[int]) -> set[int]:
+    """Об операции уже спрошено или решено: вопрос, принятое предложение либо открытое общее."""
+    return {ident for row in await naming(ids) if row["kind"] == "question" or row["status"] == "accepted"
+            or row["status"] == "open" and "similar" in row["payload"] for ident in named_in(row)}
+
+
+async def _give_back(refs: set[str], row: Row, back: dict[int, Row], now: datetime) -> None:
+    """Операции возвращаются в открытый вопрос, где остались их соседи, иначе вопрос задаётся снова."""
+    home = next((one for one in await _opened() if "similar" in one["payload"] and named_in(one) & named_in(row)), None)
+    if home:
+        await _revise(home, await _operations(refs, named_in(home) | back.keys()), set(), now, "revision")
+        return
+    payload = {k: v for k, v in row["payload"].items() if k != "closed"}
+    if "similar" in payload:
+        payload["similar"] = backlog_queue.summary(list(back.values()))
+    async with st._use() as s:
+        await _ask(s, payload, list(back), now)
+
+
+async def _return(refs: set[str], version: str, now: datetime, paired: Iterable[int]) -> None:
+    t = suggestions_table.c
+    closed = [row for row in await _questions(t.key.startswith(MOVED)) if row["status"] == CLOSED]
+    ids = sorted({ident for row in closed for ident in row["payload"]["closed"]["moved"]})
+    if not ids:
+        return
+    operations = await _operations(refs, ids)
+    due = set(await backlog_queue.due(refs, version, now, fresh=now.replace(tzinfo=UTC), limit=len(ids),
+                                      paired=paired, only=ids))
+    ready = {ident for ident, tx in operations.items() if tx["outcome"] == "done" and ident not in due}
+    waits = await in_pairs(ids, "open")
+    for row in closed:
+        moved = set(row["payload"]["closed"]["moved"])
+        covered = await _covered(sorted(moved))
+        back = {ident: operations[ident] for ident in sorted((moved & ready) - waits - covered)
+                if not operations[ident]["known"]}
+        left = sorted(moved - covered - (ready - waits))
+        if back:
+            await _give_back(refs, row, back, now)
+        if left != sorted(moved):
+            payload = {**row["payload"], "closed": {**row["payload"]["closed"], "moved": left}}
+            async with st._use() as s:
+                await s.execute(update(suggestions_table).where(t.id == row["id"]).values(
+                    payload=payload, key=row["key"] if left else PAST + row["key"].removeprefix(MOVED)))
+
+
+async def refresh(refs: set[str], version: str, now: datetime, paired: Iterable[int] = ()) -> None:
+    """Сверить открытые вопросы с парами. Повтор без перемен ничего не пишет."""
+    if refs:
+        async with st.atomic():  # как в `text_questions.refresh`: два прохода не вернут операцию дважды
+            await _release(refs, now)
+            await _return(refs, version, now, paired)

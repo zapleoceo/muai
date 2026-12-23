@@ -20,11 +20,6 @@ def _int(form: Mapping[str, Any], key: str, default: int) -> int:
         raise HubNameError(f"{key} must be a number") from exc
 
 
-def form_id(form: Mapping[str, Any], key: str = "id") -> int | None:
-    raw = _text(form, key, 20)
-    return int(raw) if raw.isdigit() else None
-
-
 def upstream_from_form(form: Mapping[str, Any]) -> UpstreamSpec:
     command = [line.strip() for line in _text(form, "command").splitlines() if line.strip()]
     return UpstreamSpec(
@@ -35,12 +30,6 @@ def upstream_from_form(form: Mapping[str, Any]) -> UpstreamSpec:
         enabled=form.get("enabled") == "on", hint=_text(form, "hint"),
         timeout_s=_int(form, "timeout_s", 30), max_concurrency=_int(form, "max_concurrency", 4),
     ).validate()
-
-
-def secret_from_form(form: Mapping[str, Any]) -> tuple[str | None, bool]:
-    """(новый секрет или None — оставить прежний, стереть ли секрет)."""
-    secret = str(form.get("secret") or "").strip()
-    return (secret or None), form.get("clear_secret") == "on"
 
 
 def grants_from_form(values: list[str]) -> list[str]:

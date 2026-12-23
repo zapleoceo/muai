@@ -692,7 +692,6 @@ services:
       CONSOLE_BASE_URL: https://my.zapleo.com
       # вход пульта виджетом прямо на my.zapleo.com; пусто = через дашборд. Только после /setdomain (docs/office-panel.md)
       CONSOLE_LOGIN_HOSTS: ${CONSOLE_LOGIN_HOSTS:-}
-      CONSOLE_ONLY_HTML: ${CONSOLE_ONLY_HTML:-1}
       BROKER_MANAGEMENT_KEY: ${BROKER_MANAGEMENT_KEY:-}
       # Студия пульта (docs/vera-studio.md): запуск процессов по расписанию; 0 — только вручную
       CONSOLE_STUDIO_SCHEDULER: ${CONSOLE_STUDIO_SCHEDULER:-0}
@@ -714,7 +713,7 @@ services:
       HUB_SECRET_KEY: ${HUB_SECRET_KEY:-}
     ports:
       - "127.0.0.1:8003:8000"
-    # htmx-рендер + кэш статистики
+    # пульт + кэш статистики
     mem_limit: 256m
     restart: unless-stopped
     logging: *default-logging

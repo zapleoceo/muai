@@ -17,7 +17,7 @@ from typing import Any
 WORKFLOW = ".github/workflows/deploy.yml"
 RELEASE_PREFIX = "release/"
 MAX_AGE = timedelta(hours=24)  # dependencies are not pinned, so an old result proves less
-REQUIRED = ("docs", "quality", "test", *(f"test-shard ({n})" for n in range(1, 7)),
+REQUIRED = ("docs", "quality", "test", *(f"test-shard ({n})" for n in range(1, 4)),
             *(f"console-e2e ({n})" for n in range(1, 4)))
 #: The docs job of a release pull request names this artifact after the tree it checked out.
 TREE_ARTIFACT = "tested-tree-"

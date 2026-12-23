@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -81,6 +82,26 @@ async def test_merge_preview_apply_and_undo(sqlite_db):
             assert len((await s.execute(select(EntityRow.id))).all()) == 3
         again = await owner.post(f"{PREFIX}/people/merge/apply", json={"keep_id": a, "drop_id": 999})
         assert again.status_code == 409
+
+
+async def test_only_the_latest_unexpired_edit_can_be_undone(sqlite_db):
+    body = {"entity_a": 1, "entity_b": 2, "predicate": "x", "rel_ids": [7]}
+    url = f"{PREFIX}/people/undo"
+    async with client(console_app()) as owner:
+        owner.base_url = "https://testserver"
+        owner.headers["origin"] = "https://testserver"
+        with patch.object(people_edit, "break_role", AsyncMock(side_effect=[[3], [4]])):
+            for _ in range(2):
+                assert (await owner.post(f"{PREFIX}/people/connection/break", json=body)).status_code == 200
+        with patch.object(people_edit, "undo_entry", AsyncMock()) as undo:
+            assert (await owner.post(url, json={"audit_ids": [3]})).status_code == 409
+            with patch("dashboard.people_undo.time") as clock:
+                clock.time.return_value = time.time() + 301
+                assert (await owner.post(url, json={"audit_ids": [4]})).status_code == 409
+            undo.assert_not_awaited()
+            assert (await owner.post(url, json={"audit_ids": [4]})).status_code == 200
+            assert (await owner.post(url, json={"audit_ids": [4]})).status_code == 409
+            undo.assert_awaited_once()
 
 
 async def test_move_and_connection_edits_report_refusals(sqlite_db):

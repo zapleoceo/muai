@@ -1,4 +1,5 @@
 import { api, box, button, h, sub, tool } from "../kit.js";
+import { accountingSection } from "./office-accounting.js";
 import { ganttChart, volumeChart } from "./office-telemetry-charts.js";
 
 const fmt = new Intl.NumberFormat("ru-RU");
@@ -66,13 +67,14 @@ function questions(rows) {
 export function telemetryView(root) {
   let period = "24h", run = 0;
   const body = box("od-body");
+  const accounting = accountingSection(() => period);
   const stamp = h("p", {class:"od-meta",role:"status"});
   const refreshButton = tool("Обновить дашборд", "refresh", refresh);
-  const periodControls = PERIODS.map(([id,label]) => button(label, () => {period=id; refresh();}));
+  const periodControls = PERIODS.map(([id,label]) => button(label, () => {period=id; refresh(); accounting.load();}));
   root.replaceChildren(box("page od-page", box("od-hero",
     box("od-head", sub("ОФИС / НАБЛЮДЕНИЕ"), h("h1", {}, "Дашборд Офиса"), stamp),
     box("od-controls", h("div", {class:"od-periods",role:"group","aria-label":"Период"}, ...periodControls),
-      refreshButton)), body));
+      refreshButton)), body, accounting.node));
 
   async function refresh() {
     const mine = ++run;

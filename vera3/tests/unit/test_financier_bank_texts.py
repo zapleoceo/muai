@@ -1,6 +1,6 @@
 """Банк сам назвал платёж: совпадает вся фраза или точный код, похожие слова не считаются. Данные выдуманы."""
 import pytest
-from dashboard.console.financier.bank_texts import recognise
+from dashboard.console.financier.bank_texts import cancelled_merchant, recognise
 
 
 def _kind(party=None, description=None, amount="-5"):
@@ -20,6 +20,8 @@ def _kind(party=None, description=None, amount="-5"):
     ("Штраф за порушення погашення заборгованості", "breach"),
     ("Списання відсотків Кредит До завтра на 14 днів", "interest"), ("Списання відсотків за сiчень", "interest"),
     ("Cпиcaння вiдcоткiв зa бepeзeнь", "interest"),  # похожие латинские буквы внутри слов
+    ("За перевищення кредитного ліміту", "over_limit"), ("Плата за превышение кредитного лимита", "over_limit"),
+    ("Списання MONO_percent", "interest"),
     ("Late payment fee", "late_fee"), ("Credit card late charge", "late_fee"),
     ("Відсотки за користування кредитним лімітом", "interest"), ("Проценты по кредиту", "interest"),
     ("Нараховані відсотки за кредитом за 01.2026", "interest"), ("Interest charged", "interest"),
@@ -74,11 +76,29 @@ def test_interest_of_every_month_is_one_kind():
     (None, "За березень"), (None, "Переказ за березень"), (None, "Книга Списання відсотків за березень"),
     (None, "Списання відсотків за березень та подарунок"), (None, "Списання відсотків"),
     (None, "Кредит До завтра на 14 днів"), (None, "Штраф за порушення правил"),
+    (None, "За перевищення швидкості"), (None, "За перевищення ліміту"), (None, "MONO_percent подарунок"),
     (None, "Відповідальність за порушення правил"), (None, "Погашення заборгованості"),
     ("Зразок Іван", "Списання відсотків за березень"),
 ])
 def test_near_misses_of_the_bank_phrases(party, text):
     assert _kind(party, text) is None
+
+
+@pytest.mark.parametrize("party,text,kind", [
+    (None, "Часткове зняття банки «Зразок»", "jar"), (None, "Частичное снятие банки «Мой «второй» пример»", "jar"),
+    (None, "Скасування. Кава Зразок", "cancelled"), ("Кава Зразок", "Скасування. Кава Зразок", "cancelled"),
+    (None, "Часткове зняття готівки", None), (None, "Зняття банки", None), ("Зразок Іван", "Зняття банки «Зразок»", None),
+    (None, "Скасування.", None), ("Зразок Іван", "Скасування. Кава Зразок", None), (None, "Кава. Скасування. Зразок", None),
+])
+def test_credits_the_bank_names(party, text, kind):
+    assert _kind(party, text, amount="5") == kind
+    assert _kind(party, text) is None and _kind(party, text, amount="0") is None
+
+
+def test_the_merchant_of_a_cancellation():
+    assert cancelled_merchant({"amount": 5, "description": "Скасування. Кава  Зразок"}) == "кава зразок"
+    assert cancelled_merchant({"amount": -5, "description": "Скасування. Кава"}) is None
+    assert cancelled_merchant({"amount": 5, "description": "Кава"}) is None
 
 
 def test_a_tax_claims_neither_the_period_nor_the_payer():
