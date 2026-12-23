@@ -8,7 +8,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.inbox.finance_source import POSTINGS
 from vera_shared.projects.source_identity import veranda_mail_pattern
 
-from dashboard.console.financier import flag
+from dashboard.console.financier import event_queue, flag, media_wait
 from dashboard.console.financier.deps import has_table, personal_event_sql, rows
 from dashboard.console.financier.suggestions import MAX_ATTEMPTS
 
@@ -75,7 +75,10 @@ async def inbox_count() -> int:
                        f" (SELECT 1 FROM events e WHERE e.id = {ref} AND CAST(e.id AS TEXT)=i.source_ref"
                        " AND e.triage_status IS DISTINCT FROM 'hidden') AND NOT EXISTS"
                        " (SELECT 1 FROM console_studio_items d WHERE d.kind='finance_event_result'"
-                       " AND d.id=i.source_ref AND d.body->>'decision' IS NOT NULL)))")
-        return int(await s.scalar(text(
-            "SELECT count(*) FROM inbox_items i WHERE reaction = 'to_finance' AND status <> 'closed'"
-            f"{_personal(s)} AND ({pending})"), params) or 0)
+                       " AND d.id=i.source_ref AND d.body->>'decision' IS NOT NULL"
+                       f" AND d.body->>'decision' <> '{media_wait.WAITING}')))")
+        found = (await s.execute(text(
+            "SELECT i.source_kind, i.source_ref FROM inbox_items i WHERE reaction = 'to_finance' AND status <> 'closed'"
+            f"{_personal(s)} AND ({pending})"), params)).all()
+        ids = [int(ref) for kind, ref in found if kind == "event"] if events else []
+        return len(found) - (len(await event_queue.reports(s, ids=ids)) if ids else 0)
