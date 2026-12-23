@@ -17,6 +17,7 @@ from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.inbox import attempts, business, policy
 from vera_shared.inbox.answer_intent import NO_TASK_REASON, is_no_task_answer
 from vera_shared.inbox.clarification import owner_answer
+from vera_shared.inbox.media_wake import MEDIA
 from vera_shared.inbox.sla import DECISION_SLA_MS
 from vera_shared.office.intake_common import office_room
 from vera_shared.room import task_open
@@ -65,6 +66,8 @@ MODEL_OUTAGE = "rule:model_unavailable"
 DOUBTS = ("rule:low_confidence", "rule:no_text")
 DOUBT_RECHECKS = 2
 WAITING_TEXT = ("pending", "processing", "media_pending")
+# The media worker always ends with a text or a refusal and wakes the job. This check covers a lost wake-up.
+MEDIA_CHECK = timedelta(minutes=5)
 DecisionAgent = Callable[[Row, float], Awaitable[Row]]
 
 
@@ -131,10 +134,10 @@ async def _ci(row: Row) -> Row:
 def _textless(row: Row) -> Row | None:
     """Wait while the media is being read. What stays empty and carries no signal needs nobody."""
     if row.get("status") in WAITING_TEXT:
-        return {"route": "specialist", "reaction": "media"}
+        return {"route": "specialist", "reaction": MEDIA}
     if (row.get("status") == "done" and not signals(row) and not row.get("owner_answer")
             and (row.get("triage") or {}).get("needs_action") is not True):
-        return {"route": "memory", "reaction": "media"}
+        return {"route": "memory", "reaction": MEDIA}
     return None
 
 
@@ -177,6 +180,9 @@ async def _reaction(row: Row, budget: float, agent: DecisionAgent | None = None)
         or meta.get("kind") in ("notification", "digest", "summary")
     ):
         return {"route": "memory", "reaction": "notice"}
+    # The text holds only a placeholder or a caption until the recognition ends.
+    if unified() and row.get("status") == "media_pending":
+        return {"route": "specialist", "reaction": MEDIA}
     if not (row.get("content") or "").strip():
         if not unified():
             return {"route": "specialist", "reaction": "media"}
@@ -548,7 +554,12 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             if decision == "pending"
             else "decided"
         )
-        jobs.finish_input(job, state, task=task, **facts)
+        if state == "specialist" and result.get("reaction") == MEDIA and row.get("status") == "media_pending":
+            # The text may have arrived during this pass, when its wake-up found nothing to wake.
+            wait = MEDIA_CHECK if fresh.triage_status == "media_pending" else timedelta(0)
+            jobs.finish(job, state, due=now + wait, rechecks=1, task=task, **facts)
+        else:
+            jobs.finish_input(job, state, task=task, **facts)
         if audit:
             return DispatcherReceipt(audit["item_id"], "ready" if task else None, task)
     return None
