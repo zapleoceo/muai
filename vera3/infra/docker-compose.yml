@@ -564,7 +564,7 @@ services:
       # Vision + whisper go through the broker — no provider keys here.
       BROKER_URL: ${BROKER_URL:-}
       BROKER_PROJECT_KEY: ${BROKER_PROJECT_KEY:-}
-      MEDIA_POLL_S: "10"
+      MEDIA_POLL_S: "3"
       MEDIA_BATCH: "2"
       # Текст медиа WhatsApp (V2): сокет приёмника и личные аккаунты (docs/media-worker.md).
       WA_SOCKET: /run/wa/control.sock

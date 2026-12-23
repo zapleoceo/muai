@@ -17,6 +17,7 @@ from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.inbox import attempts, business, policy
 from vera_shared.inbox.answer_intent import NO_TASK_REASON, is_no_task_answer
 from vera_shared.inbox.clarification import owner_answer
+from vera_shared.inbox.media_wake import MEDIA
 from vera_shared.inbox.sla import DECISION_SLA_MS
 from vera_shared.office.intake_common import office_room
 from vera_shared.room import task_open
@@ -65,6 +66,8 @@ MODEL_OUTAGE = "rule:model_unavailable"
 DOUBTS = ("rule:low_confidence", "rule:no_text")
 DOUBT_RECHECKS = 2
 WAITING_TEXT = ("pending", "processing", "media_pending")
+# Two checks cover about six minutes. After that the input is judged by its caption or placeholder.
+MEDIA_RECHECKS = 2
 DecisionAgent = Callable[[Row, float], Awaitable[Row]]
 
 
@@ -128,13 +131,18 @@ async def _ci(row: Row) -> Row:
     return {"route": "memory", "reaction": "ci", "_settled": found}
 
 
+def _unread_media(row: Row, ticket: Row) -> bool:
+    """The text holds only a placeholder or a caption until the recognition ends."""
+    return row.get("status") == "media_pending" and ticket.get("rechecks", 0) < MEDIA_RECHECKS
+
+
 def _textless(row: Row) -> Row | None:
     """Wait while the media is being read. What stays empty and carries no signal needs nobody."""
     if row.get("status") in WAITING_TEXT:
-        return {"route": "specialist", "reaction": "media"}
+        return {"route": "specialist", "reaction": MEDIA}
     if (row.get("status") == "done" and not signals(row) and not row.get("owner_answer")
             and (row.get("triage") or {}).get("needs_action") is not True):
-        return {"route": "memory", "reaction": "media"}
+        return {"route": "memory", "reaction": MEDIA}
     return None
 
 
@@ -177,6 +185,8 @@ async def _reaction(row: Row, budget: float, agent: DecisionAgent | None = None)
         or meta.get("kind") in ("notification", "digest", "summary")
     ):
         return {"route": "memory", "reaction": "notice"}
+    if unified() and row.get("_unread_media"):
+        return {"route": "specialist", "reaction": MEDIA}
     if not (row.get("content") or "").strip():
         if not unified():
             return {"route": "specialist", "reaction": "media"}
@@ -549,6 +559,9 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             else "decided"
         )
         jobs.finish_input(job, state, task=task, **facts)
+        if state == "specialist" and result.get("reaction") == MEDIA and fresh.triage_status != row.get("status"):
+            # The text arrived while this pass was running, so its wake-up found nothing to wake.
+            job.body = {**job.body, "due": jobs.stamp(now)}
         if audit:
             return DispatcherReceipt(audit["item_id"], "ready" if task else None, task)
     return None
@@ -606,6 +619,7 @@ async def process_event(ticket: Row, *, agent: DecisionAgent | None = None,
         # The queued handler never reads pre-cutover inputs, so delegating to it would loop forever.
         boundary = (await st.find("inbox", "recovery") or {}).get("since")
         row["_no_handler"] = bool(boundary) and jobs.stamp(row["received_at"]) < boundary
+    row["_unread_media"] = _unread_media(row, ticket)
     started = utc_naive_now()
     age = (started - row["received_at"]).total_seconds()
     if retrying or ticket.get("rechecks") or age >= target_s - 3:

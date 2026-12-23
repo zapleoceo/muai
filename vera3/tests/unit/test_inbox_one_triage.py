@@ -26,9 +26,11 @@ from test_inbox_dispatch import add, event
 from test_inbox_recovery import configure, lease
 from test_server_dispatcher_core import T0, Clock, FakeQueue, item, ok_result, ports
 from vera_shared.db.engine import get_session
+from vera_shared.db.models import EventRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.inbox import alarm
 from vera_shared.inbox.clarification import KIND as QUESTION
+from vera_shared.inbox.media_wake import wake_media
 from vera_shared.llm.client import LLMJobPending
 from vera_shared.office.intake_common import office_room
 from vera_shared.timeutil import utc_naive_now
@@ -273,3 +275,74 @@ async def test_pulse_releases_events_of_an_interrupted_batch(sqlite_db):
     await mirror.pulse()
     assert (await st.find("inbox", "config"))["ids"] == [1]
     assert await mirror.compare() is None
+
+
+PHOTO = {"action": False, "status": "media_pending", "meta": {"media_kind": "photo", "chat_id": 5}}
+
+
+async def _photo_pass(agent, **ticket):
+    await rapid.process_event(await lease(1, **ticket), agent=agent)
+    return await st.find(repo.RECEIPT, "1"), await st.find(jobs.INPUT, "1")
+
+
+async def _recognized(db, text="[photo]\n--- recognized photo ---\nсчёт за воду"):
+    async with db() as s:
+        row = await s.get(EventRow, 1)
+        row.content_text, row.triage_status = text, "pending"
+
+
+@pytest.mark.asyncio
+async def test_photo_waits_for_its_text_and_the_text_wakes_the_dispatcher(sqlite_db, one):
+    await incoming(sqlite_db, **PHOTO)
+    agent = AsyncMock(return_value=said("no_action"))
+    receipt, job = await _photo_pass(agent)
+    assert (receipt["decision"], receipt["reaction"], job["state"]) == ("pending", "media", "specialist")
+    assert job["due"] > jobs.stamp(utc_naive_now() + timedelta(seconds=30)) and not agent.await_count
+
+    await _recognized(sqlite_db)
+    assert await wake_media(1) is True
+    job = await st.find(jobs.INPUT, "1")
+    assert job["due"] <= jobs.stamp(utc_naive_now())
+    receipt, job = await _photo_pass(agent, rechecks=job["rechecks"])
+    assert agent.await_args.args[0]["content"].endswith("счёт за воду")
+    assert (receipt["dispatcher_reaction"], job["state"]) == ("no_action", "decided")
+    assert await wake_media(1) is False
+
+
+@pytest.mark.asyncio
+async def test_photo_that_nobody_reads_is_still_decided(sqlite_db, one):
+    await incoming(sqlite_db, **PHOTO)
+    agent = AsyncMock(return_value=said("no_action"))
+    receipt, _ = await _photo_pass(agent, rechecks=rapid.MEDIA_RECHECKS)
+    assert receipt["dispatcher_reaction"] == "no_action" and agent.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_text_that_arrives_during_the_pass_is_not_missed(sqlite_db, one, monkeypatch):
+    await incoming(sqlite_db, **PHOTO)
+    prepare = rapid._prepare
+
+    async def late(row, result):
+        await _recognized(sqlite_db)
+        assert await wake_media(1) is False
+        await prepare(row, result)
+
+    monkeypatch.setattr(rapid, "_prepare", late)
+    _, job = await _photo_pass(AsyncMock())
+    assert job["state"] == "specialist" and job["due"] <= jobs.stamp(utc_naive_now())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("job,receipt", [
+    ({"state": "specialist", "due": "2999", "fence": "held"}, {"decision": "pending", "reaction": "media"}),
+    ({"state": "specialist", "due": "2999"}, {"decision": "pending", "reaction": "ci"}),
+    ({"state": "specialist", "due": "2999"}, {"decision": "memory", "reaction": "media"}),
+    ({"state": "decided"}, {"decision": "pending", "reaction": "media"}),
+    ({"state": "specialist", "due": "2999"}, None),
+])
+async def test_wake_touches_only_a_job_that_waits_for_media(sqlite_db, job, receipt):
+    await st.put(jobs.INPUT, "1", job)
+    if receipt:
+        await st.put(repo.RECEIPT, "1", receipt)
+    assert await wake_media(1) is False
+    assert (await st.find(jobs.INPUT, "1")).get("due") == job.get("due")
