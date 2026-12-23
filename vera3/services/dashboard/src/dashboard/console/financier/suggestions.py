@@ -171,7 +171,8 @@ async def share_answer(group: str, answer: GroupAnswer) -> None:
         opened = (await s.execute(select(t.id, t.kind, t.key, t.tx_id, t.payload).where(
             t.status == "open", t.kind.in_(("question", "explanation"))))).all()
         members = set(answer.tx_ids) if answer.rejected_at is None else set()
-        stale = [r.id for r in opened if (r.key.startswith(f"{group}:") and (r.key != key or not similar))
+        stale = [r.id for r in opened if ((r.key.startswith(f"{group}:") or r.payload.get("answered_tx_id") in answer.tx_ids)
+                                          and (r.key != key or not similar))
                  or (r.tx_id in members and "similar" in r.payload)]
         if stale:
             await s.execute(delete(suggestions_table).where(t.id.in_(stale), t.status == "open"))
@@ -183,6 +184,37 @@ async def share_answer(group: str, answer: GroupAnswer) -> None:
             await s.execute(stmt.on_conflict_do_update(
                 index_elements=["kind", "key"], set_={"payload": stmt.excluded.payload}, where=t.status == "open"))
         await s.commit()
+
+
+RULE_PREFIX = "owner_rule:"
+
+
+async def rule_offer(tx_id: int, rule: dict[str, Any] | None) -> bool:
+    """Операцию объясняет правило из ответа владельца — одно открытое предложение `explanation` со ссылкой на ответ.
+
+    Ключ `owner_rule:<правило>:<операция>`: повтор ничего не добавляет, отклонённое не возвращается. Правило
+    сменилось или отозвано — прежнее открытое предложение этой операции снимается. Решённые не меняются.
+    True — создано новое.
+    """
+    if not await has_table("financier_suggestions"):
+        return False
+    t = suggestions_table.c
+    key = f"{RULE_PREFIX}{rule['rule_id']}:{tx_id}" if rule and rule.get("source_ref") else ""
+    async with st._use() as s:  # внутри записи движка — в той же транзакции, что и отметка разбора
+        await s.execute(delete(suggestions_table).where(
+            t.kind == "explanation", t.tx_id == tx_id, t.status == "open", t.key.startswith(RULE_PREFIX, autoescape=True),
+            t.key != key))
+        made = False
+        if key:
+            payload = json.loads(json.dumps({
+                "explanation": rule["explanation"], "source": "owner_rule", "rule_id": rule["rule_id"],
+                "version": rule["version"], "answer": rule["source_ref"], "answered_at": rule["answered_at"]},
+                default=str))
+            result = await s.execute(_insert(s).values(
+                kind="explanation", key=key, tx_id=tx_id, payload=payload, confidence=1.0, status="open",
+                created_at=utc_naive_now()).on_conflict_do_nothing())
+            made = bool(result.rowcount)
+    return made
 
 
 async def remember_receipts(tx_id: int, event_ids: set[int], print_: str) -> None:

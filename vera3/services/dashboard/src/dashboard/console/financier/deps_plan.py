@@ -48,6 +48,14 @@ async def owner_rules() -> list[Any]:
     return await repo.rules()
 
 
+async def revoked_rules() -> list[Any]:
+    """Отозванные владельцем правила (миграция 128). Без неё и без шага 2 F5 — пусто."""
+    repo = module("vera_shared.finance.explain_repo")
+    if repo is None or not hasattr(repo, "revoked") or not await has_table("fin_explain_rules"):
+        return []
+    return await repo.revoked()
+
+
 def as_tx(rules_mod: ModuleType, tx: dict[str, Any]) -> Any:
     at = tx["at"] if tx["at"].tzinfo else tx["at"].replace(tzinfo=UTC)
     return rules_mod.Tx(tx["id"], tx["account_id"], at, Decimal(str(tx["amount"])), tx.get("currency"),
@@ -69,7 +77,12 @@ async def rule_explanation(tx: dict[str, Any]) -> dict[str, Any] | None | Unavai
         known = await repo.owner_answer(tx["id"]) or await repo.explanation_of(tx["id"])
         if known and known["status"] == "explained":
             return dict(known)
-    found = by_rules(rules_mod, tx, await owner_rules())
+    rules = await owner_rules()
+    found = by_rules(rules_mod, tx, rules)
     if found is None:
         return None
-    return {"explanation": found.explanation, "explained_by": found.explained_by, "rule": found.rule}
+    out = {"explanation": found.explanation, "explained_by": found.explained_by, "rule": found.rule}
+    rule = next((r for r in rules if f"owner_rule:{r.id}" == found.rule), None)
+    if getattr(rule, "source_ref", None):  # правило из ответа владельца: откуда оно и какой версии
+        out.update(rule_id=rule.id, version=rule.version, source_ref=rule.source_ref, answered_at=rule.answered_at)
+    return out

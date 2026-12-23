@@ -131,6 +131,7 @@ class Assessment:
     events: list[dict[str, Any]]
     vera: dict[str, Any]
     print: str
+    rule: dict[str, Any] | None = None  # объяснение кодом F5, если есть
     pair: own_transfer.Pair | None = None  # перевод между своими счетами, половиной которого может быть операция
     contested: bool = False  # у одной из половин есть объяснение, платёж плана, чек или платёж назвал сам банк
     unsure: bool = False  # вторую половину проверить не удалось: пару пока не предлагаем, но и не снимаем
@@ -204,7 +205,8 @@ async def assess(tx: dict[str, Any], ctx: Ctx) -> Assessment:
         contested = claimed or unsure
     if pair:
         full = suggestions.fingerprint(full, pair.key, contested)
-    return Assessment(out, policy, item, linked, events, vera, full, pair, contested, unsure)
+    return Assessment(out, policy, item, linked, events, vera, full, rule if out["explained"] else None,
+                      pair, contested, unsure)
 
 
 def model_event(tx: dict[str, Any], found: Assessment, similar: dict[str, Any] | None, *,
@@ -238,9 +240,11 @@ async def _judge(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | Handoff, found: 
 
 
 async def propose(tx: dict[str, Any], found: Assessment) -> int:
-    """Предложения по коду: платёж плана, объяснение по нему, единственный чек рядом и пара перевода."""
+    """Предложения по коду: платёж плана, объяснение по нему, единственный чек рядом с операцией, объяснение
+    по правилу из ответа владельца (`suggestions.rule_offer`, сама операция не меняется) и пара перевода."""
     near = found.events if found.vera.get("window") == "operation" else []
     made = await _suggest(tx, found.item, near, found.out["explained"])
+    made += await suggestions.rule_offer(tx["id"], found.rule)
     if found.transfer:
         return made + await own_transfer.propose(found.transfer)
     if found.pair and not found.unsure:
