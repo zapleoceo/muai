@@ -351,6 +351,7 @@ async def test_pg_fallback_reads_kv_while_mirror_lags(pg_schema_reset, monkeypat
 
     conn = await _migrated(pg_schema_reset)
     monkeypatch.setenv("FINANCE_READ", "pg_fallback")
+    monkeypatch.setattr(fr.stats, "_totals", {})
     try:
         assert await fr.rows("finance") == await repo.records_if_fresh()  # свежее зеркало читается из таблиц
         await conn.execute("ALTER TABLE console_studio_items DISABLE TRIGGER USER")
@@ -421,6 +422,7 @@ async def test_read_counter_does_not_wait_for_locks_or_touch_the_caller(pg_schem
 
     conn = await _migrated(pg_schema_reset)
     monkeypatch.setenv("FINANCE_READ", "pg_fallback")
+    monkeypatch.setattr(fr.stats, "_totals", {})
     try:
         expected = await st.rows("finance")
         await asyncio.gather(*(fr.rows("finance") for _ in range(8)))
@@ -433,8 +435,11 @@ async def test_read_counter_does_not_wait_for_locks_or_touch_the_caller(pg_schem
         monkeypatch.setattr(fr.stats, "TIMEOUT_S", 0.3)
         await conn.execute("SELECT 1 FROM console_studio_items WHERE kind = 'finance_read_stats' FOR UPDATE")
         assert await asyncio.wait_for(fr.rows("finance"), 1) == expected
-        assert await total() == 9  # строка занята: страница верна, потерян только счёт
+        assert await total() == 9  # строка занята: страница верна, счёт подождёт
         await held.rollback()
+        assert await total() == 10  # после освобождения дописан весь итог
+        [doc] = await st.rows(fr.stats.STORE)
+        assert doc["reads"] == 10 and doc["failed_writes"] >= 1
         held = conn.transaction()
         await held.start()
         await conn.execute("SELECT 1 FROM console_studio_items WHERE kind = 'finance_read_stats' FOR UPDATE")
@@ -445,6 +450,7 @@ async def test_read_counter_does_not_wait_for_locks_or_touch_the_caller(pg_schem
             await st.put("note", "n2", {"text": "y"})
         await held.rollback()
         assert {d["id"] for d in await st.rows("note")} == {"n1", "n2"}
+        assert await total() == 11
     finally:
         await conn.close()
         await close_engine()
