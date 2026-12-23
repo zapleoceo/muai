@@ -13,12 +13,14 @@ from telethon import TelegramClient
 from vera_shared import telegram_duet as duet
 from vera_shared.auth import internal_secret_ok
 from vera_shared.db import duet_direct as direct
+from vera_shared.db import duet_own as own
 from vera_shared.db import duet_pending as pending
 from vera_shared.db import duet_usage as usage
 from vera_shared.db.duet_grants import DuetGrant
 from vera_shared.hub.telegram import family_agent
+from vera_shared.telegram_text import utf16_len
 
-from ingestor_telegram import duet_check
+from ingestor_telegram import duet_check, duet_own
 from ingestor_telegram import duet_dialogs as telegram
 from ingestor_telegram.duet_pages import DialogPages
 
@@ -28,6 +30,7 @@ Limit = Annotated[int, Field(strict=True, ge=1, le=50)]
 Query = Annotated[str, Field(min_length=1, max_length=256)]
 Cursor = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
 Operation = Literal["chats", "history", "search", "prepare", "status", "check"]
+PREPARE_UNITS = 3500
 MessageId = Annotated[int, Field(strict=True, ge=1, le=2_147_483_647)]
 
 
@@ -63,7 +66,7 @@ class _Search(_Arguments):
 class _Prepare(_Arguments):
     chat_id: Peer
     # The bot's preview adds a header and must fit Telegram's 4096-character message.
-    text: Annotated[str, Field(min_length=1, max_length=3500)]
+    text: Annotated[str, Field(min_length=1, max_length=PREPARE_UNITS)]
     reply_to: MessageId | None = None
     # Hub path only: a retry with the same request_id returns the first pending send.
     request_id: Annotated[str, Field(pattern=r"^[A-Za-z0-9_.:-]{8,64}$")] | None = None
@@ -75,6 +78,8 @@ class _Prepare(_Arguments):
     def nonblank(cls, value: str) -> str:
         if not value.strip():
             raise ValueError("empty text")
+        if utf16_len(value) > PREPARE_UNITS:
+            raise ValueError("text too long")
         return value
 
 
@@ -104,6 +109,8 @@ async def _execute(client: TelegramClient, args: _Arguments, pages: DialogPages,
     if isinstance(args, _History):
         return await telegram.history(client, args.chat_id, args.limit, args.before_id)
     if isinstance(args, _Prepare):
+        if duet_own.is_owner(args.chat_id):
+            return duet_own.preview(args.chat_id)
         return await telegram.preview(client, args.chat_id, args.reply_to)
     if isinstance(args, _Status):
         return await _status(args.pending_id, grant)
@@ -114,7 +121,7 @@ def _view(item: pending.Pending) -> dict[str, Any]:
     if item.status.startswith("direct_"):
         return {"pending_id": item.id, "status": direct.send_view(item.status),
                 "message_id": item.message_id, "owner_notice": direct.owner_notice(item.status)}
-    return {"pending_id": item.id, "status": item.status,
+    return {"pending_id": item.id, "status": own.public_status(item.status),
             "expires_at": item.expires_at.isoformat() + "Z", "message_id": item.message_id}
 
 
@@ -130,18 +137,28 @@ async def _status(pending_id: str, grant: DuetGrant) -> dict[str, Any]:
 
 
 def _next(item: pending.Pending) -> str:
+    if duet_own.is_owner(item.chat_id):
+        return duet_own.NEXT
     return _NEXT_CHECK if item.status == pending.CHECKING else _NEXT
 
 
 async def _queued(args: _Prepare, preview: dict[str, Any], family: str) -> dict[str, Any]:
     to_bot = preview.pop("to_bot")
+    status = "pending"
     try:
-        checking = bool(args.task_id) and await duet_check.tie_to_card(
-            args.task_id, pending.prepare_key(family, args.request_id),
-            args.chat_id, args.text, preview["chat_title"], family_agent(family), to_bot)
+        if duet_own.is_owner(args.chat_id):
+            status = own.QUEUED
+            if args.task_id:
+                await duet_own.require_card(args.task_id)
+                await duet_own.journal(args.task_id, pending.prepare_key(family, args.request_id),
+                                       args.chat_id, args.text, family_agent(family) or duet.ACTOR)
+        elif args.task_id and await duet_check.tie_to_card(
+                args.task_id, pending.prepare_key(family, args.request_id),
+                args.chat_id, args.text, preview["chat_title"], family_agent(family), to_bot):
+            status = pending.CHECKING
         item = await pending.create(duet.pinned_client(), family, args.chat_id,
                                     preview["chat_title"], args.reply_to, args.text,
-                                    args.request_id, checking=checking)
+                                    args.request_id, status=status)
     except pending.SecretMissing:
         raise usage.Denied(503, "owner_approval_unconfigured") from None
     except pending.RequestIdReused:
