@@ -21,6 +21,7 @@ from vera_shared.db.models_room import (
     RoomTaskQuestionRow,
     RoomTaskRow,
 )
+from vera_shared.inbox.clarification import learn_from_card
 from vera_shared.office.pm_engine import PM, stand_in
 from vera_shared.pult_bridge import VIA_MCP
 from vera_shared.room.answer_requeue import requeue_after_answer
@@ -174,6 +175,8 @@ async def _answer_in(s: AsyncSession, room: str, task_id: str, qid: int, text: s
                       in_reply_to=question_message_id(qid),
                       body=(f"[ответ {instead} на вопрос #{qid} по {task_id}, не согласие владельца] {text}" if instead
                             else f"[ответ на вопрос #{qid} по {task_id}] {text}"))
+    if by == OWNER:
+        await learn_from_card(s, room, task_id, text)
     if task is not None and (by == OWNER or instead):
         await requeue_after_answer(s, task, qid)
     await s.refresh(row)

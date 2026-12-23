@@ -17,6 +17,7 @@ from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
 
 KIND = "inbox_clarification"
+_INBOX_CARD = re.compile(r"vera-inbox-([1-9][0-9]{0,18})")
 
 
 def is_answered(question: dict[str, object], event_id: int) -> bool:
@@ -172,3 +173,18 @@ async def answer_clarification(db: AsyncSession, event_id: int, text: str) -> bo
                         "clarification": True, "reason": "Ответ получен, продолжаю разбор"}
     await db.flush()
     return True
+
+
+async def learn_from_card(db: AsyncSession, room: str, task_id: str, text: str) -> str | None:
+    """The owner's answer in a "no department" card binds the project like an answer to an inbox question.
+
+    Since the single triage such inputs open a card instead of a question, so the source was never learned."""
+    from vera_shared.inbox.policy import record_answer
+
+    match = _INBOX_CARD.fullmatch(task_id)
+    if room != office_room() or not match:
+        return None
+    receipt = await db.get(Item, ("inbox_receipt", match[1]))
+    if not receipt or receipt.body.get("handover") != "no_department":
+        return None
+    return await record_answer(db, int(match[1]), None, text, "")

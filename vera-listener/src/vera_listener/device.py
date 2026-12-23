@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 log = logging.getLogger("listener.device")
 
 ENDPOINT = "https://my.zapleo.com/listener/signal"
-VERSION = "0.1.3"
+VERSION = "0.1.4"
 
 
 def _protect(raw: bytes, *, read: bool) -> bytes:
