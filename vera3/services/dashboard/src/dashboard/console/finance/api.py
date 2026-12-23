@@ -177,7 +177,8 @@ async def save(key: Key, record: ledger.Record) -> dict:
         if record.kind in ("opening", "budget"):
             ledger.validate_unique(record, key, await st.rows(ledger.STORE))
         body = {**record.clean(), "source": original.get("source", "Вручную"),
-                "proof": original.get("proof", ""), "classification": original.get("classification")}
+                "proof": original.get("proof", ""), "classification": original.get("classification"),
+                "account_key": original.get("account_key", "")}
         if old and not old.get("reopened"):
             for field in ("purpose", "rule_exception", "applied_rule", "verified_recipient"):
                 if field in old:
