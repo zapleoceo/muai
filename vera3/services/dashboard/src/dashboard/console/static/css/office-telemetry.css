@@ -86,5 +86,5 @@
 .od-period-summary { border-top: 1px solid var(--line); margin-top: .95rem; padding-top: .6rem; }
 .od-period-summary h3 { margin: .2rem 0; }
 .od-period-delta { color: var(--s1); font-size: var(--fs-2xl); font-variant-numeric: tabular-nums; }
-.od-accounting > summary { color:var(--ink); font-size:var(--fs-l); }
+.od-accounting > summary { color:var(--ink); font-size:var(--fs-2xl); font-weight:var(--fw-semibold); line-height:var(--lh-tight); }
 .od-accounting > .od-body { margin-top:var(--space-3); }
