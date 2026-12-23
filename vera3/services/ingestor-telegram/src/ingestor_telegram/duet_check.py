@@ -18,6 +18,7 @@ from vera_shared.db.duet_usage import Denied
 from vera_shared.hub.telegram import family_agent
 from vera_shared.office import outbound
 from vera_shared.office.intake_common import office_room
+from vera_shared.office.send_topics import owner_topic
 from vera_shared.room.task_errors import TaskNotFound
 from vera_shared.timeutil import utc_naive_now
 
@@ -48,7 +49,7 @@ async def tie_to_card(task_id: str, key: str, chat_id: int, text: str, title: st
         return await outbound.prepare(
             office_room(), task_id, outbound.Message(
                 key, _digest(chat_id, text), "telegram", title,
-                owner_only=to_bot or unclear or bool(_BOT_CALL.search(text))),
+                owner_only=to_bot or unclear or bool(_BOT_CALL.search(text)) or owner_topic(text)),
             outbound.coordinator(agent))
     except TaskNotFound:
         raise Denied(404, "task_not_found") from None
