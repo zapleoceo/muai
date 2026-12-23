@@ -126,8 +126,9 @@ async def missing(db: AsyncSession, instance_id: str | None, needs: Needs) -> Ne
     if not inst or not reg or reg.epoch != inst.epoch or reg.principal != inst.principal:
         return needs
     declared = await _declared(db, reg)
-    chat = declared.get("client") == "claude-desktop" or declared.get("tools") == "unavailable"
-    codes = not chat and (declared.get("client") in _CODERS or pm_access.is_server(reg.principal)
+    client = declared.get("client") or reg.runtime  # office_hello names the client in runtime
+    chat = client == "claude-desktop" or declared.get("tools") == "unavailable"
+    codes = not chat and (client in _CODERS or pm_access.is_server(reg.principal)
                           or needs.code and await _repository(db, needs.project, inst.instance_id))
     windows = not chat and "windows" in str((reg.hardware or {}).get("os") or "").casefold()
     here = {computer(reg), (reg.machine or "").casefold()}
