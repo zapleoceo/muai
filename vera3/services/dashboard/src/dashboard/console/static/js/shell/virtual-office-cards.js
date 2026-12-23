@@ -38,7 +38,8 @@ export function cardsPanel({area, close, openTask, changed}) {
     hidden:true, oninput:()=>{ limit = SHOWN; changed(); }});
   const body = h("div", {class:"vo-dept-body"});
   const root = h("section", {class:"vo-dept-detail", id:"vo-dept-detail", "data-vo-department-detail":"",
-    "aria-labelledby":title.id, hidden:true},
+    "aria-labelledby":title.id, hidden:true,
+    onkeydown:event=>{ if (event.key === "Escape") { event.stopPropagation(); close(); } }},
   h("header", {}, title, h("button", {type:"button", class:"vo-control", "data-vo-control":"department-close", onclick:close}, "Закрыть")), search, body);
   let opened = null, path = null, readAt = 0, limit = SHOWN, source;
 
@@ -97,14 +98,21 @@ export function cardsPanel({area, close, openTask, changed}) {
       const more = rest > 0 ? {label:"Показать ещё " + Math.min(rest, STEP) + " из " + rest, run:()=>{ limit += STEP; changed(); }}
         : view.more && {label:view.more.label, run:()=>{ limit += STEP; view.more.run(); }};
       patchChildren(body, [
+        view.facts ? h("div", {class:"vo-passport-head", "data-key":"head:" + id}, view.portrait,
+          h("div", {}, h("strong", {}, view.word), view.chart)) : null,
+        view.facts ? h("dl", {class:"vo-facts", "data-key":"facts"},
+          ...view.facts.flatMap(([name, value]) => [h("dt", {}, name), h("dd", {}, value)])) : null,
+        view.people?.length ? h("ul", {class:"vo-people", "data-key":"people", "aria-label":"Сессии отдела"}, ...view.people) : null,
         view.fact ? h("p", {"data-key":"fact"}, view.fact) : null,
         cards.length ? h("ul", {class:"vo-dept-leases", "data-key":"cards", "aria-label":"Карточки"},
           ...cards.slice(0, limit).map(row))
           : h("p", {"data-key":"none"}, words ? view.more ? "Среди загруженных не найдено." : "Не найдено." : view.empty),
         more ? h("button", {type:"button", class:"vo-control", "data-key":"more", "data-vo-control":"more", onclick:more.run}, more.label) : null,
         h("p", {class:"vo-note", "data-key":"source"}, view.source),
-        h("button", {type:"button", class:"vo-open", "data-key":"window:" + id, "data-vo-dept-window":id, disabled:!view.window,
-          onclick:view.jump}, view.window ? "Открыть окно ↗" : "Отдельного окна для этой области нет"),
+        view.passport ? h("button", {type:"button", class:"vo-open", "data-key":"passport:" + id, "data-vo-control":"passport",
+          onclick:view.passport}, "Паспорт и настройки ↗") : null,
+        view.jump ? h("button", {type:"button", class:"vo-open", "data-key":"window:" + id, "data-vo-dept-window":id, disabled:!view.window,
+          onclick:view.jump}, view.window ? "Открыть окно ↗" : "Отдельного окна для этой области нет") : null,
       ].filter(Boolean), true);
     },
   };

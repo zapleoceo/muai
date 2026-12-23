@@ -109,8 +109,22 @@ async def chromium() -> AsyncIterator:
             if os.environ.get("CONSOLE_E2E"):
                 raise
             pytest.skip(f"Chromium не установлен: {error}")
+        plain = browser.new_context
+
+        async def with_portraits(**options):
+            context = await plain(**options)
+            await context.route("**/console/library/avatars/**", portrait)
+            return context
+
+        browser.new_context = with_portraits
         yield browser
         await browser.close()
+
+
+async def portrait(route) -> None:
+    """Портреты лежат вне репозитория: в тестах вместо файла простая фигура."""
+    await route.fulfill(content_type="image/svg+xml", body='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9">'
+                        '<circle cx="4.5" cy="3.5" r="2" fill="#fff"/></svg>')
 
 
 async def studio_api(route) -> None:

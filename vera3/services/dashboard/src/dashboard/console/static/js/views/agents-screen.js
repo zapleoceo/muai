@@ -2,8 +2,9 @@
 import { api } from "../api.js";
 import { h } from "../dom.js";
 import { duration, parseUtc, when } from "../format.js";
-import { face, icon } from "../kit.js";
+import { icon } from "../kit.js";
 import { patchChildren } from "../patch.js";
+import { avatar, claimPortraits, sessionKey } from "../portraits.js";
 import { confirmedExecutors, connectedSession, linkedExecutors } from "../shell/accounts.js";
 import { invalidate, overviewData } from "../store.js";
 import { actorName } from "../ui.js";
@@ -81,7 +82,7 @@ function modelEvidence(d, time = "") {
 export function dispatcherCard(d, now, chain = null) {
   const state = d.alive === true ? "Связь подтверждена" : d.alive === false ? "Пульс не подтверждён" : "Пульса нет";
   const title = d.name || "Диспетчер";
-  const summary = h(d.available ? "summary" : "div", { class: "ag-node-head" }, face("server-dispatcher"),
+  const summary = h(d.available ? "summary" : "div", { class: "ag-node-head" }, avatar("dispatcher"),
     h("span", { class: "ag-node-copy" }, h("strong", {}, title),
       h("small", {}, MODE[d.mode] || "Режим неизвестен"),
       h("small", { class: "ag-state", "data-alive": String(d.alive) },
@@ -158,7 +159,7 @@ function financierCard(financier, open, saved, inline = false) {
     ]), !inline && queueEditor("agent.office", saved), h("button", { class: "text", type: "button", onclick: () => open("finance") }, "Открыть Финансы"));
   if (inline) return content;
   return h("details", { class: "ag-node", "data-key": "financier" },
-    h("summary", { class: "ag-node-head" }, face("financier"),
+    h("summary", { class: "ag-node-head" }, avatar("finance"),
       h("span", { class: "ag-node-copy" }, h("strong", {}, "Финансист"), h("small", {}, state)), icon("next", 14)),
     content);
 }
@@ -211,7 +212,7 @@ function sessionCard(s, now, open) {
   const g = s.account;
   const environment = [s.runtime, s.machine].filter(Boolean).join(" · ");
   return h("details", { class: "ag-node ag-session", "data-key": s.reference, "data-alive": String(s.alive) },
-    h("summary", { class: "ag-node-head" }, face(s.reference),
+    h("summary", { class: "ag-node-head" }, avatar(sessionKey(s), s.label),
       h("span", { class: "ag-node-copy" }, h("strong", {}, s.label),
         s.currentTask && h("small", {}, s.currentTask.label),
         h("small", {}, environment || "Окружение не указано"),
@@ -368,7 +369,7 @@ function selectedPassport(actor, data, open, choose, actors, items, search) {
         ...(service.id === "sniffer" && data.sniffer.last_served_model ? [["Модель ответа", data.sniffer.last_served_model]] : [])]));
   }
   if (!person && !dispatcher) return h("small", { class: "muted" }, "Паспорт не подтверждён");
-  if (person) return h("div",{class:"am-person am-worker"},face(person.reference),
+  if (person) return h("div",{class:"am-person am-worker"},avatar(sessionKey(person), person.label),
     h("div",{},h("h2",{},actor.label),
       h("small",{},[STATUS[person.status] || "На связи",person.model || "Модель не сообщена",person.effort]
         .filter(Boolean).join(" · ")),
@@ -463,6 +464,7 @@ export function agentsView(root, ctx) {
     if (pending) queueMicrotask(() => go(pending));
     const now = parseUtc(data.generated_at);
     const people = roster(data);
+    claimPortraits(people.map(sessionKey));
     const deadline = Math.min(...people.map(person =>
       Math.min(person.pulseDeadline ?? Infinity, person.currentTask?.deadline ?? Infinity)));
     clearTimeout(expiryTimer);
