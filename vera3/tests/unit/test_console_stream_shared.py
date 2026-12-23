@@ -37,7 +37,12 @@ def session_check(cookie: str) -> Callable[[], Awaitable[bool]]:
 
 async def frame(stream: AsyncIterator[str]) -> str | None:
     """Следующий кадр или None, если поток закрылся; зависание — падение теста."""
-    return await asyncio.wait_for(anext(stream, None), 5)
+    async def step() -> str | None:
+        async for raw in stream:
+            return raw
+        return None
+
+    return await asyncio.wait_for(step(), 5)
 
 
 def parse(raw: str | None) -> tuple[str, int, dict]:
