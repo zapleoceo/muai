@@ -5,12 +5,12 @@
 """
 from __future__ import annotations
 
-import hashlib
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
 
-from vera_shared.knowledge.queue import SourceRef
+from vera_shared.knowledge.queue import Change, Mutation, SourceRef, digest
 
 
 class FactStatus(StrEnum):
@@ -21,7 +21,7 @@ class FactStatus(StrEnum):
     RETRACTED = "retracted"
 
 
-NOT_FACT_KINDS = frozenset({"plan", "intent", "inference", "summary", "opinion"})
+FACT_KINDS = frozenset({"observation", "statement", "measurement", "transaction", "decision", "agreement"})
 _ALLOWED = {
     FactStatus.PROPOSED: {FactStatus.CONFIRMED, FactStatus.DISPUTED, FactStatus.SUPERSEDED, FactStatus.RETRACTED},
     FactStatus.CONFIRMED: {FactStatus.DISPUTED, FactStatus.SUPERSEDED, FactStatus.RETRACTED},
@@ -42,6 +42,25 @@ class BadTransition(ValueError):
         super().__init__(f"fact status {old} cannot become {new}")
 
 
+class WrongEvent(ValueError):
+    """Ревизия относится к другому событию."""
+
+
+class StaleRevision(ValueError):
+    """Мутация уже учтена с другим содержимым или старше учтённой."""
+
+
+class SourceUnavailable(ValueError):
+    """Исходная ревизия отозвана или недоступна."""
+
+
+@dataclass(frozen=True)
+class Evidence:
+    """На чём стоит вывод: факт и точная ревизия источника, которую видели при выводе."""
+    fact_id: str
+    source: SourceRef
+
+
 @dataclass(frozen=True)
 class Fact:
     entity_id: str
@@ -54,19 +73,22 @@ class Fact:
     valid_to: datetime | None = None
     status: FactStatus = FactStatus.PROPOSED
     version: int = 1
-    derived_from: tuple[str, ...] = ()
+    derived_from: tuple[Evidence, ...] = ()
+    seq: int = 1
 
     @property
     def fact_id(self) -> str:
         """Одно утверждение одного источника — один id для всех его версий."""
-        parts = (self.entity_id, self.attribute, self.source.source, self.source.account or "",
-                 self.source.event_id)
-        return hashlib.sha256("\x1f".join(parts).encode()).hexdigest()[:20]
+        return digest(self.entity_id, self.attribute, *self.source.event)[:20]
+
+
+def evidence_of(fact: Fact) -> Evidence:
+    return Evidence(fact.fact_id, fact.source)
 
 
 def require_fact(kind: str) -> None:
-    """Разбор зовёт до записи: планы и выводы идут своим путём, не в факты."""
-    if kind.strip().casefold() in NOT_FACT_KINDS:
+    """Разбор зовёт до записи. Белый список: незнакомый вид — отказ, а не факт."""
+    if kind.strip().casefold() not in FACT_KINDS:
         raise NotAFact(kind)
 
 
@@ -76,40 +98,63 @@ def move(fact: Fact, status: FactStatus) -> Fact:
     return replace(fact, status=status, version=fact.version + 1)
 
 
-def revise(history: list[Fact], value: str, source: SourceRef) -> list[Fact]:
-    """Новая ревизия источника: прежняя версия уходит в superseded, новая — proposed. История не теряется."""
+def revise(history: list[Fact], value: str, mutation: Mutation) -> list[Fact]:
+    """Новая ревизия того же события: прежняя версия — superseded, новая — proposed.
+
+    Повтор учтённой мутации ничего не меняет. После отзыва принимается только новое
+    появление события (`Change.NEW`); отозванная версия остаётся отозванной."""
     current = history[-1]
-    if current.status not in LIVE:
+    if mutation.ref.event != current.source.event:
+        raise WrongEvent(f"{mutation.ref.event} is not {current.source.event}")
+    if any((f.seq, f.source, f.value) == (mutation.seq, mutation.ref, value) for f in history):
+        return history
+    if mutation.seq <= max(f.seq for f in history):
+        raise StaleRevision(f"mutation {mutation.seq} is already recorded")
+    reappeared = current.status is FactStatus.RETRACTED and mutation.change is Change.NEW
+    if mutation.change is Change.RETRACTED or not (current.status in LIVE or reappeared):
         raise BadTransition(current.status, FactStatus.PROPOSED)
-    old = replace(current, status=FactStatus.SUPERSEDED)
-    fresh = replace(current, value=value, source=source, status=FactStatus.PROPOSED, version=current.version + 1)
+    old = current if reappeared else replace(current, status=FactStatus.SUPERSEDED)
+    fresh = replace(current, value=value, source=mutation.ref, seq=mutation.seq,
+                    status=FactStatus.PROPOSED, version=current.version + 1)
     return [*history[:-1], old, fresh]
 
 
-def rollback(history: list[Fact]) -> list[Fact]:
-    """Откат последней ревизии: живой снова становится предыдущая версия."""
+def rollback(history: list[Fact], available: Callable[[SourceRef], bool]) -> list[Fact]:
+    """Откат последней ревизии, только если исходная ревизия прежней версии ещё доступна."""
     if (len(history) < 2 or history[-1].status not in LIVE
             or history[-2].status is not FactStatus.SUPERSEDED):
         raise BadTransition(history[-1].status, FactStatus.PROPOSED)
+    if not available(history[-2].source):
+        raise SourceUnavailable(f"{history[-2].source} cannot be restored")
     restored = replace(history[-2], status=FactStatus.PROPOSED, version=history[-1].version + 1)
     return [*history[:-1], replace(history[-1], status=FactStatus.SUPERSEDED), restored]
 
 
-def _same_event(a: SourceRef, b: SourceRef) -> bool:
-    """Отзыв касается события целиком, любой его ревизии."""
-    return (a.source, a.account or "", a.event_id) == (b.source, b.account or "", b.event_id)
-
-
-def retract_source(facts: dict[str, Fact], event: SourceRef) -> tuple[dict[str, Fact], set[str]]:
-    """Отзыв события: его факты — retracted, а всё выведенное из них по цепочке — тоже.
-
-    Возвращает новые факты и id всех снятых: по ним пересобираются страницы."""
-    hit = {fid for fid, f in facts.items() if f.status in LIVE and _same_event(f.source, event)}
+def _with_derived(facts: dict[str, Fact], hit: set[str]) -> set[str]:
     grew = True
     while grew:
         more = {fid for fid, f in facts.items()
-                if fid not in hit and f.status in LIVE and hit.intersection(f.derived_from)}
+                if fid not in hit and f.status in LIVE and any(e.fact_id in hit for e in f.derived_from)}
         grew = bool(more)
-        hit |= more
+        hit = hit | more
+    return hit
+
+
+def stale_derived(facts: dict[str, Fact]) -> set[str]:
+    """Выводы, чьё основание пропало, снято или сменило ревизию, и всё выведенное из них."""
+    def broken(evidence: Evidence) -> bool:
+        base = facts.get(evidence.fact_id)
+        return base is None or base.status not in LIVE or base.source != evidence.source
+
+    return _with_derived(facts, {fid for fid, f in facts.items()
+                                 if f.status in LIVE and any(broken(e) for e in f.derived_from)})
+
+
+def retract_source(facts: dict[str, Fact], event: SourceRef) -> tuple[dict[str, Fact], set[str]]:
+    """Отзыв события в любой его ревизии: его факты — retracted, всё выведенное из них — тоже.
+
+    Возвращает новые факты и id всех снятых: по ним пересобираются страницы."""
+    hit = _with_derived(facts, {fid for fid, f in facts.items()
+                                if f.status in LIVE and f.source.event == event.event})
     out = {fid: (move(f, FactStatus.RETRACTED) if fid in hit else f) for fid, f in facts.items()}
     return out, hit

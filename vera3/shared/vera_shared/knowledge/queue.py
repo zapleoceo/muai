@@ -1,12 +1,13 @@
-"""Очередь фактов: идемпотентный ключ, вид изменения, приоритет, повтор и курсор всего архива.
+"""Очередь фактов: мутации событий, идемпотентный ключ, приоритет, повтор и два курсора.
 
-Чистая логика без базы: её используют и разбор очереди, и пульт. Курсор идёт по
-`(received_at, id)` с начала архива, без окна 48 часов: старое событие, которое
-поменялось или отозвано, тоже попадает в очередь.
+Чистая логика без базы: её используют и разбор очереди, и пульт. `Cursor` один раз
+проходит архив по `(received_at, id)` без окна 48 часов. Правки и отзывы старых событий
+`received_at` не меняют, поэтому их ведёт отдельный `ChangeCursor` по номеру изменения.
 """
 from __future__ import annotations
 
 import hashlib
+import json
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
@@ -36,31 +37,70 @@ FRESH_WINDOW = timedelta(days=7)
 
 @dataclass(frozen=True)
 class SourceRef:
+    """Строгая идентичность: пробелы срезаны, пустой аккаунт — None, пустых частей нет."""
     source: str
     account: str | None
     event_id: str
     revision: str
 
+    def __post_init__(self) -> None:
+        for name in ("source", "event_id", "revision"):
+            value = getattr(self, name).strip()
+            if not value:
+                raise ValueError(f"SourceRef.{name} is empty")
+            object.__setattr__(self, name, value)
+        object.__setattr__(self, "account", (self.account or "").strip() or None)
 
-def queue_key(ref: SourceRef) -> str:
-    """Одна строка очереди на ревизию события. Повторная постановка той же ревизии ничего не добавляет."""
-    parts = (ref.source.strip(), (ref.account or "").strip(), ref.event_id.strip(), ref.revision.strip())
-    return hashlib.sha256("\x1f".join(parts).encode("utf-8")).hexdigest()
+    @property
+    def event(self) -> tuple[str, str | None, str]:
+        """Событие целиком, без ревизии."""
+        return self.source, self.account, self.event_id
+
+
+def digest(*parts: str | int | None) -> str:
+    """JSON, а не склейка через разделитель: разные части не могут дать одну строку."""
+    return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class Mutation:
+    """Одно изменение события; `seq` растёт на единицу внутри события."""
+    ref: SourceRef
+    change: Change
+    seq: int
+
+
+@dataclass(frozen=True)
+class EventState:
+    """Последняя учтённая мутация события. Меняется в одной транзакции со строкой очереди."""
+    revision: str
+    seq: int
+    retracted: bool = False
+
+
+def queue_key(mutation: Mutation) -> str:
+    """Одна строка на мутацию: отзыв той же ревизии и возврат к прежнему тексту — отдельные строки."""
+    return digest(*mutation.ref.event, mutation.ref.revision, mutation.change, mutation.seq)
 
 
 def revision_of(content_text: str, extra: str = "") -> str:
     """Ревизия по содержимому: источник без своих версий всё равно отличает правку от повтора."""
-    return hashlib.sha256(f"{content_text}\x1f{extra}".encode()).hexdigest()[:16]
+    return digest(content_text, extra)[:16]
 
 
-def classify_change(seen_revision: str | None, ref: SourceRef, *, retracted: bool,
-                    seen_retracted: bool = False) -> Change | None:
+def next_mutation(state: EventState | None, ref: SourceRef, *, retracted: bool) -> Mutation | None:
     """None — ставить нечего: ревизию уже ставили, отзыв уже учтён или отзывать нечего."""
+    if state is None:
+        return None if retracted else Mutation(ref, Change.NEW, 1)
     if retracted:
-        return None if seen_retracted or seen_revision is None else Change.RETRACTED
-    if seen_revision is None or seen_retracted:
-        return Change.NEW
-    return None if seen_revision == ref.revision else Change.CHANGED
+        return None if state.retracted else Mutation(ref, Change.RETRACTED, state.seq + 1)
+    if state.retracted:
+        return Mutation(ref, Change.NEW, state.seq + 1)
+    return None if state.revision == ref.revision else Mutation(ref, Change.CHANGED, state.seq + 1)
+
+
+def state_after(mutation: Mutation) -> EventState:
+    return EventState(mutation.ref.revision, mutation.seq, mutation.change is Change.RETRACTED)
 
 
 def priority(change: Change, *, importance: int | None, decision: bool,
@@ -114,3 +154,16 @@ def advance(cursor: Cursor, rows: list[tuple[datetime, int]]) -> Cursor:
         return cursor
     received_at, event_id = max(ahead)
     return Cursor(received_at, event_id)
+
+
+@dataclass(frozen=True)
+class ChangeCursor:
+    change_id: int = 0
+
+
+def advance_changes(cursor: ChangeCursor, change_ids: list[int], *, safe_below: int) -> ChangeCursor:
+    """Сдвиг только до `safe_below` — наименьшего номера, который ещё может быть не закоммичен.
+
+    Номера выдаются до коммита: сдвиг на максимум навсегда пропустил бы более медленную транзакцию."""
+    ready = [cid for cid in change_ids if cursor.change_id < cid < safe_below]
+    return ChangeCursor(max(ready)) if ready else cursor

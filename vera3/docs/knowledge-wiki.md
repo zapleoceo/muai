@@ -20,35 +20,63 @@
 
 ## Очередь — `vera_shared.knowledge.queue`
 
-- `SourceRef` — `(source, account, event_id, revision)`; `queue_key` — один ключ на ревизию,
-  повторная постановка ничего не добавляет. `revision_of` — ревизия по содержимому для
-  источников без своих версий.
-- `classify_change` → `Change` (`new` / `changed` / `retracted`) или `None`, если ставить нечего.
+- `SourceRef` — `(source, account, event_id, revision)`. Пробелы срезаются, пустой аккаунт
+  становится `None`, пустые части — `ValueError`. `event` — событие без ревизии. `digest` —
+  общий хэш частей. `revision_of` — ревизия по содержимому для источников без своих версий.
+- `Mutation` — одно изменение события: ссылка, `Change` (`new` / `changed` / `retracted`) и `seq`,
+  номер внутри события. `queue_key` строится по мутации, поэтому отзыв той же ревизии и возврат
+  к прежнему тексту получают свои строки.
+- `EventState` — последняя учтённая мутация. `next_mutation` сравнивает с ней событие и даёт
+  `Mutation` или `None`, если ставить нечего; `state_after` — новое состояние.
 - `priority`: отзыв первым (он снимает уже выданные факты), затем решения, важность и свежесть (7 дней).
 - `QueueStatus`, `Outcome`, `after_failure`: статус, причина, число попыток и время повтора
   (`exp_backoff`, 5 мин → 12 ч, после 5 попыток `failed`).
-- `Cursor`, `advance`: курсор `(received_at, id)` по всему архиву, без окна 48 часов, только вперёд.
+- `Cursor`, `advance`: проход архива по `(received_at, id)` без окна 48 часов, только вперёд.
+- `ChangeCursor`, `advance_changes`: правки и отзывы по номеру изменения, отдельно от `received_at`.
+  Курсор не проходит дальше `safe_below` — наименьшего номера, который ещё может быть не
+  закоммичен, иначе медленная транзакция потерялась бы.
+
+Требования к этапу 2: строка очереди, `EventState` и курсор пишутся одной транзакцией;
+в базе уникальны ключ очереди и пара (событие, `seq`). Чистые функции этого не гарантируют.
 
 ## Отсев — `vera_shared.knowledge.sift`
 
-`sift(SiftInput, SeenTexts) -> Verdict` без модели. Причины отказа: `empty`, `ack`
-(«ок», «спасибо», 👍), `ignored_source` (денай-лист `ingest_policy`), `service` (боты,
-no-reply), `promo` (List-Unsubscribe, «скидка N %»), `too_short`, `repeat` (тот же текст
-без учёта регистра и пробелов). `needs_model` ставится только значимому (решение или
-важность ≥ 3) и сложному (≥ 280 символов) — остальное разбирают правила.
+`sift(SiftInput, SeenMutations) -> Verdict` без модели. `Verdict.route` (`Route`): `drop`, `rules`,
+`model`, `review`. `review` — очередь проверки, а не вопрос владельцу. Порядок:
+
+1. `repeat` — только та же мутация того же события. Одинаковый текст разных событий остаётся:
+   это независимые подтверждения.
+2. Отзыв (`retracted`) всегда идёт в правила, даже с пустым текстом.
+3. `ignored_source` — денай-лист `ingest_policy`, действует и на сообщения с признаками ниже.
+4. Явные признаки: `Signal` от источника (`finance`, `decision`, `owner_answer`), ответ на вопрос
+   (`answers_question`), решение, сумма с валютой, важность ≥ 3. Их не отсеивают ни бот,
+   ни no-reply, ни короткий текст. Сумма в рекламе — `review` (`promo_money`).
+5. Шум. `drop`: `empty`, `ack` («ок», «спасибо», 👍), `promo` с List-Unsubscribe.
+   `review`: «да/нет» без контекста (`yes_no`), только цифры (`numeric`), похоже на рекламу
+   (`promo`). `rules`: боты и no-reply (`service`), короткое (`short`).
+
+Правка, ставшая шумом, не пропускается (`changed_…` в правила): прежний факт нужно пересмотреть.
+Модель — только признак из п. 4 и текст от 280 символов. Кто ставит `signal` и
+`answers_question`, решает этап 2: само ядро контекст диалога не читает.
 
 ## Факт — `vera_shared.knowledge.facts`
 
 `Fact`: `entity_id`, `attribute`, `value`, `unit`, `valid_from`/`valid_to`, `author`, `source`
-(событие и ревизия), `status` (`FactStatus`: proposed / confirmed / disputed / superseded /
-retracted), `version`, `derived_from`.
+(событие и ревизия), `seq` мутации, `status` (`FactStatus`: proposed / confirmed / disputed /
+superseded / retracted), `version`, `derived_from` (`Evidence`: факт и ревизия источника,
+которую видели при выводе; строит `evidence_of`).
 
-- `require_fact` отклоняет планы, намерения, выводы, пересказы и мнения (`NotAFact`).
+- `require_fact` — белый список `FACT_KINDS`: observation, statement, measurement, transaction,
+  decision, agreement. Планы, выводы и любой незнакомый вид — `NotAFact`.
 - `move` — только разрешённые переходы (`BadTransition`); superseded и retracted конечны.
-- `revise` — новая ревизия источника: прежняя версия superseded, история хранится.
-  `rollback` возвращает предыдущую версию.
+- `revise` принимает `Mutation` того же события (`WrongEvent`). Повтор учтённой мутации ничего
+  не меняет, старая или с другим значением — `StaleRevision`. После отзыва продолжает историю
+  только новое появление события (`new`), отозванная версия остаётся отозванной.
+- `rollback` возвращает предыдущую версию, только если её исходная ревизия доступна,
+  иначе `SourceUnavailable`.
 - `retract_source` — отзыв события снимает его факты и всё выведенное из них по цепочке
   и возвращает id снятых: по ним пересобираются страницы.
+- `stale_derived` — выводы, чьё основание пропало, снято или сменило ревизию, по цепочке.
 
 ## Доступ — `vera_shared.knowledge.scope`
 
