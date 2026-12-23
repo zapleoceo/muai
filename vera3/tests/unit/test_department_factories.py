@@ -16,6 +16,8 @@ from sqlalchemy import update
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_hub import HubUpstreamRow
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.room import task_progress
+from vera_shared.room import tasks as room_tasks
 
 pytestmark = pytest.mark.asyncio
 URL = "/console/api/department/documents"
@@ -194,3 +196,18 @@ async def test_vera_reads_local_hub_without_credentials(sqlite_db):
     assert data["items"][0]["tool_count"] == 7
     assert "private" not in json.dumps(data)
     assert "secret_enc" not in data["items"][0]
+
+
+async def test_office_task_returns_the_latest_journal_lines_and_their_total(sqlite_db):
+    await seed_tasks()
+    held = await room_tasks.claim(room="main", task_id="T-journal", agent="codex",
+                                  lease_seconds=900, title="Журнал")
+    lines = [f"запись {n}" for n in range(adapters.EVENTS + 3)]
+    for line in lines:
+        await task_progress.progress(room="main", task_id="T-journal", agent="codex",
+                                     fencing_token=held["fencing_token"], result=line)
+    card = await factories.execute("office.task", {"task_id": "T-journal"}, "card")
+    assert [e["text"] for e in card["events"]] == lines[-adapters.EVENTS:]
+    full = await factories.execute("office.task", {"task_id": "T-journal", "events": 1000}, "card")
+    assert len(full["events"]) == full["events_total"] == card["events_total"] > adapters.EVENTS
+    assert [e["text"] for e in full["events"]][-len(lines):] == lines

@@ -18,6 +18,7 @@ from dashboard.console.studio_team.plans import Form
 _CLIENT_PREFIX = "de9a477e"
 TASK_PREFIX = "studio-" + _CLIENT_PREFIX
 STEP_PREVIEW = 400  # the list shows the start of a long next step, office.task has all of it
+EVENTS = 10          # journal lines of a card by default; the caller asks for more with `events`
 
 
 class Queue(Form):
@@ -37,6 +38,7 @@ class Queue(Form):
 class Task(Form):
     task_id: str = Field(min_length=1)
     room: str = Field(default_factory=office_room, min_length=1)
+    events: int = Field(default=EVENTS, ge=1, le=1000, description="Сколько последних записей журнала вернуть")
 
 
 class CreateTask(Form):
@@ -81,13 +83,15 @@ async def queue(tab: str, area: Area | None, project: str | None) -> st.Row:
     return view
 
 
-async def task(room: str, task_id: str) -> st.Row:
+async def task(room: str, task_id: str, events: int) -> st.Row:
     card = await routes.get_task(room, task_id)
-    return card.model_dump(mode="json", exclude={
+    view = card.model_dump(mode="json", exclude={
         "actions": True,
         "item": {"holder": {"session", "account"}},
         "events": {"__all__": {"data"}},
     })
+    # Oldest first. The total tells the caller that an earlier part exists.
+    return {**view, "events": view["events"][-events:], "events_total": len(view["events"])}
 
 
 async def create_task(*, request_id: str, **kwargs: object) -> st.Row:
