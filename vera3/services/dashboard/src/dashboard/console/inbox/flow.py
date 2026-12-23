@@ -41,6 +41,10 @@ def late_cause(facts: Row) -> str:
     return next((name for name, hit in checks if hit), "other")
 
 
+# A video or a link has a media kind too, but nobody recognizes it, so it never waits for a text.
+_RECOGNIZED = Event.metadata_["media_recognition"].as_string().is_not(None) | (Event.triage_status == "media_pending")
+
+
 async def _facts(s: AsyncSession, samples: list[tuple[int, int | None, bool]]) -> list[Row]:
     result: list[Row] = []
     for start in range(0, len(samples), _CHUNK):
@@ -51,7 +55,7 @@ async def _facts(s: AsyncSession, samples: list[tuple[int, int | None, bool]]) -
             asked[ident] = asked.get(ident, False) or outcome not in OK_OUTCOMES
         rows = await s.execute(
             select(Item.id, Item.source, Item.received_at, Item.kv_receipt, Item.kv_job,
-                   Event.metadata_["media_kind"].as_string())
+                   _RECOGNIZED)
             .outerjoin(Event, (Item.source_kind == "event") & (cast(Event.id, String) == Item.source_ref))
             .where(Item.id.in_(part)))
         for ident, source, received, receipt, job, media in rows:

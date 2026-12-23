@@ -66,7 +66,11 @@ async def test_report_groups_sources_without_content(sqlite_db, monkeypatch):
     async with sqlite_db() as s:
         s.add_all([
             EventRow(id=1, source="telegram", source_event_id="1", content_text="private", occurred_at=now,
-                     metadata_={"media_kind": "photo"}, triage_status="done"),
+                     metadata_={"media_kind": "photo", "media_recognition": "ok_broker"}, triage_status="done"),
+            EventRow(id=4, source="telegram", source_event_id="4", content_text="private", occurred_at=now,
+                     metadata_={"media_kind": "video"}, triage_status="done"),
+            InboxItemRow(id=4, source_kind="event", source_ref="4", source="telegram", received_at=now, status="decided",
+                         decision_ms=70_000, sla_state="late", kv_receipt={"decision": "memory"}, kv_job={"rechecks": 1}),
             InboxItemRow(id=1, source_kind="event", source_ref="1", source="telegram", received_at=now, status="decided",
                          decision_ms=90_000, sla_state="late", kv_receipt={"decision": "memory", "reason": "private"}),
             InboxItemRow(id=2, source_kind="event", source_ref="2", source="gmail", received_at=now, status="decided",
@@ -76,8 +80,8 @@ async def test_report_groups_sources_without_content(sqlite_db, monkeypatch):
             InboxAttemptRow(item_id=3, n=1, outcome="error"), InboxAttemptRow(item_id=3, n=2, outcome="ok")])
     monkeypatch.setattr(stuck, "find_stuck", AsyncMock(return_value=[{"id": 7, "stage": "no_job", "age_s": 90}]))
     report = await flow.flow_report(24)
-    assert (report["total"], report["within"], report["share_pct"]) == (3, 1, 33.3)
-    assert report["sources"]["telegram"]["late"] == {"media": 1}
+    assert (report["total"], report["within"], report["share_pct"]) == (4, 1, 25.0)
+    assert report["sources"]["telegram"]["late"] == {"media": 1, "recheck": 1}
     assert report["sources"]["gmail"]["late"] == {"model_error": 1}
     assert (report["stuck"]["count"], report["stuck"]["stages"]) == (1, {"no_job": 1})
     assert "private" not in str(report)
