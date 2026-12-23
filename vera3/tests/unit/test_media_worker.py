@@ -767,3 +767,59 @@ async def test_dispatcher_is_woken_only_when_the_text_is_final(monkeypatch, err,
     monkeypatch.setattr(inbox_wake, "wake", wake)
     await worker._handle_row({"id": 7, "metadata": {}})
     assert wake.await_count == int(woken)
+
+
+@pytest.mark.asyncio
+async def test_speech_does_not_wait_for_photos_on_slow_vision(monkeypatch):
+    """2026-12-23: one photo took 900 s and three voices of that time were claimed 10-15 minutes later."""
+    import asyncio
+
+    photos = [{"id": n, "metadata": {"media_kind": "photo"}} for n in (1, 2, 3)]
+    voices: list[dict] = []
+    done: list[int] = []
+    busy = 0
+
+    async def claim(limit, *, voice_only=False):
+        assert limit == 1
+        queue = voices or ([] if voice_only else photos)
+        return [queue.pop(0)] if queue else []
+
+    async def process(row):
+        nonlocal busy
+        if row["metadata"]["media_kind"] == "photo":
+            busy += 1
+            await asyncio.Event().wait()
+        done.append(row["id"])
+        return "text", {}, None
+
+    monkeypatch.setattr(mw, "POLL_S", 0)
+    monkeypatch.setattr(mw, "_claim_batch", claim)
+    monkeypatch.setattr(mw, "_claim_limit", AsyncMock(return_value=1))
+    monkeypatch.setattr(mw, "llm_cooldown_remaining_s", AsyncMock(return_value=0))
+    monkeypatch.setattr(mw, "_process_one", process)
+    for name in ("init_engine", "warm_entity_cache", "_on_success", "try_wake"):
+        monkeypatch.setattr(mw, name, AsyncMock())
+    worker = asyncio.create_task(mw.main_loop())
+    try:
+        async with asyncio.timeout(5):
+            while busy < repo.BATCH:
+                await asyncio.sleep(0)
+            voices.extend({"id": n, "metadata": {"media_kind": "voice"}} for n in (7, 8))
+            while len(done) < 2:
+                await asyncio.sleep(0)
+    finally:
+        worker.cancel()
+    assert done == [7, 8]
+    assert busy == repo.BATCH and [row["id"] for row in photos] == [3], "photos keep their limit"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("voice_only,cooldown,claims_voice,pause", [
+    (False, 0, False, mw.POLL_S), (True, 0, True, mw.POLL_S), (False, 500, True, 60), (True, 500, True, mw.POLL_S)])
+async def test_idle_lane_claims_what_it_may(monkeypatch, voice_only, cooldown, claims_voice, pause):
+    claim = AsyncMock(return_value=[])
+    monkeypatch.setattr(mw, "_claim_batch", claim)
+    monkeypatch.setattr(mw, "_claim_limit", AsyncMock(return_value=1))
+    monkeypatch.setattr(mw, "llm_cooldown_remaining_s", AsyncMock(return_value=cooldown))
+    assert await mw._turn(voice_only=voice_only) == pause
+    claim.assert_awaited_once_with(1, voice_only=claims_voice)

@@ -12,9 +12,9 @@ from vera_shared.db.engine import get_session
 
 log = logging.getLogger("media-worker")
 
-# Батч — он же ПРЕДЕЛ ПАРАЛЛЕЛИЗМА: с 12.09.2026 строки обрабатываются
-# одновременно, поэтому один и тот же размер задаёт и сколько клеймим, и
-# сколько фото держим в памяти и в полёте у брокера. Два, а не три: у vision
+# ПРЕДЕЛ ПАРАЛЛЕЛИЗМА для фото: число полос, каждая берёт по одной строке
+# (ещё одна полоса — только для речи, см. __main__.main_loop). Столько фото
+# держим в памяти и в полёте у брокера. Два, а не три: у vision
 # в брокере ОДИН локальный слот, и двух потоков хватает, чтобы он не простаивал
 # (третий всё равно ждал бы очереди); при этом пик памяти остаётся 2×124 МБ и
 # укладывается в mem_limit, а всплеск запросов к облачным ключам — вдвое, а не
@@ -272,12 +272,12 @@ async def _on_failure(event_id: int, meta: dict, err: str,
     return plan["action"]
 
 
-async def _claim_limit() -> int:
+async def _claim_limit(want: int = BATCH) -> int:
     """How many media events this cycle may claim. 0 = skip (paused or rate
-    budget spent); else the batch size capped by the even-tempo allowance."""
+    budget spent); else `want` capped by the even-tempo allowance."""
     if await is_backfill_paused():
         return 0
-    granted = await reserve_backfill_allowance(BATCH)
+    granted = await reserve_backfill_allowance(want)
     if granted is None:
-        return BATCH
+        return want
     return granted

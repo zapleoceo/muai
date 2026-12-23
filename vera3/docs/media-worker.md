@@ -21,7 +21,7 @@ Code layout (one responsibility per file):
    resolves rare peers only after seeing them once — without the warm-up,
    `/media/download` on such peers fails with "Could not find the input
    entity". Best-effort: the worker starts either way.
-3. media-worker polls pending events (batch of 3, every 3s), **voice/audio
+3. media-worker polls pending events (every 3s, one row per free lane), **voice/audio
    first, then newest** (`ORDER BY (media_kind IN ('voice','audio')) DESC,
    id DESC`). Speech goes through the fast, cheap whisper pool and is the
    most valuable content, so it is never stuck behind slow free-tier vision;
@@ -40,20 +40,27 @@ Code layout (one responsibility per file):
    actually processed, so a second worker instance (or the next poll
    tick, if finalize crashed) could re-claim and double-process the same
    event.
-4. The claimed batch is processed **concurrently** (`asyncio.gather` over
-   `_handle_row`), not row by row. Sequential processing capped throughput at
+4. Rows are processed in **lanes** (`_lane`): `MEDIA_BATCH` lanes take any row and
+   one more takes only voice/audio. A lane claims its next row as soon as it has
+   finished the previous one and never waits for its neighbours. Until 2026-12-24
+   two rows were claimed together, and the next claim waited for the slower one.
+   On 2026-12-23 one photo ran into the 900 s ceiling at 16:13-16:28 UTC, and the
+   voices received meanwhile were claimed after 635, 803 and 877 s. Over 7 days 13
+   of 63 voices waited longer than a minute for a claim. The dispatcher waits for
+   the text, so that wait makes the input late.
+   Two photo lanes, not one: sequential processing capped throughput at
    one photo at a time — 145 s each, so 24/hour — while the broker's single
    local-vision slot sat idle 88% of the time (measured 2026-09-12 over 5 h:
    local 75 ok @150 s, gemini 27 ok @3.3 s, openrouter 0 ok / 42
-   rate-limited). The queue was waiting on us, not on the broker.
+   rate-limited).
    `_handle_row` swallows its own exceptions so one bad row cannot sink its
    neighbours and leave them claimed until the lease expires.
-   **`MEDIA_BATCH` is therefore also the concurrency limit**, and it was
+   **`MEDIA_BATCH` is the concurrency limit for photos**, and it was
    lowered 3 → 2 when concurrency landed, for two independent reasons:
    *memory* — the per-photo peak (raw 25 + b64 33 + data-URI in the JSON 33 +
    httpx body 33 ≈ 124 MB at the 25 MB download cap) is now simultaneous, so
-   `BATCH × 124 + 50 MB runtime` must fit `mem_limit` (2 × 124 + 50 = 298 MB
-   under 384m; three would be 422 MB, over it — asserted by
+   `BATCH × 124 + 91 (speech lane) + 50 MB runtime` must fit `mem_limit` (389 MB
+   under 448m; three photos would be 513 MB, over it — asserted by
    `test_batch_fits_the_container_memory_ceiling`); and *pressure* — the
    broker has ONE local-vision slot, so a third stream would only queue
    behind the other two and then spill onto cloud keys that already answered
@@ -99,7 +106,7 @@ Code layout (one responsibility per file):
    jobs waited 1 500 s in the broker's queue, were abandoned at 900 s and
    recomputed from scratch on retry.
    **Invariant:** `MEDIA_LEASE_MIN * 60 >= MEDIA_BATCH *
-   MEDIA_VISION_DEADLINE_S` — the batch is processed sequentially, so a
+   MEDIA_VISION_DEADLINE_S` — a margin over the worst single row. A
    shorter lease would let a sibling replica re-claim the last row while
    it is still being recognised (`test_lease_covers_worst_case_batch`).
 7. Voice/audio → **broker `POST /v1/transcribe`** (multipart upload).
@@ -151,7 +158,7 @@ lost. When keys are added later, re-seed degraded events if desired.
 - `BROKER_URL` — broker base, e.g. `https://aib.zapleo.com`
 - `BROKER_PROJECT_KEY` — `aib_prj_…`; project must hold `llm:vision` +
   `llm:audio` scopes (set on the `vera` project)
-- `MEDIA_POLL_S` (default 3), `MEDIA_BATCH` (default 3)
+- `MEDIA_POLL_S` (default 3), `MEDIA_BATCH` (default 2, photo lanes)
 - `MEDIA_VISION_DEADLINE_S` (default 900) — per-photo broker poll ceiling
 - `MEDIA_LEASE_MIN` (default 50) — claim lease; must cover
   `MEDIA_BATCH * MEDIA_VISION_DEADLINE_S`
