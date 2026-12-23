@@ -337,6 +337,9 @@ services:
       OFFICE_OWNER_DISPATCH_CHATS: ${OFFICE_OWNER_DISPATCH_CHATS:--1002884053196}
       # Owner presses Send in Vera's bot → /duet/execute on ingestor-telegram. Only these two hold it.
       DUET_APPROVAL_SECRET: ${DUET_APPROVAL_SECRET:-}
+      # Без них бот не видит живой доступ Duet и на «Отправить» отвечает «отозван» (24.12).
+      ROOM_OAUTH_ENABLED: ${ROOM_OAUTH_ENABLED:-0}
+      TELEGRAM_DUET_CLIENT_ID: ${TELEGRAM_DUET_CLIENT_ID:-}
       # Реакция Веры на новые входящие Telegram по правилам владельца; 0 — цикл не запускается.
       TELEGRAM_REACT_ENABLED: ${TELEGRAM_REACT_ENABLED:-0}
       TELEGRAM_REACT_NOTIFY_PER_HOUR: ${TELEGRAM_REACT_NOTIFY_PER_HOUR:-60}
