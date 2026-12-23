@@ -28,6 +28,7 @@ from vera_shared.office.executors.broker_port import (
     RefusalCode,
     WorkspaceCheck,
 )
+from vera_shared.timeutil import parse_iso_naive
 
 log = logging.getLogger(__name__)
 
@@ -65,6 +66,16 @@ def _iso_utc(raw: Any) -> str | None:
     except ValueError:
         return None
     return at.astimezone(UTC).isoformat() if at.utcoffset() is not None else None
+
+
+def _event_at(raw: Any) -> datetime | None:
+    """`ts` события: брокер шлёт UTC без пояса. Не время — None."""
+    if not isinstance(raw, str) or len(raw) > 64:
+        return None
+    try:
+        return parse_iso_naive(raw)
+    except ValueError:
+        return None
 
 
 def _quota_window(raw: Any) -> BrokerQuotaWindow | None:
@@ -177,7 +188,8 @@ class HttpBrokerJobs:
     async def events(self, run_id: int, after_seq: int) -> BrokerEvents:
         d = await self._call("GET", f"/v1/agent/runs/{int(run_id)}/events",
                              params={"after_seq": after_seq})
-        items = tuple(BrokerEvent(int(e["seq"]), str(e["type"]), dict(e.get("payload") or {}))
+        items = tuple(BrokerEvent(int(e["seq"]), str(e["type"]), dict(e.get("payload") or {}),
+                                  _event_at(e.get("ts")))
                       for e in d.get("events") or ())
         return BrokerEvents(items, int(d.get("next_after_seq", after_seq)),
                             bool(d.get("finished")))
