@@ -31,10 +31,10 @@ PLAIN = {"mimeType": "text/plain", "filename": "", "body": {"data": "c3ludGhldGl
 
 class Gmail:
     def __init__(self, *, scope=MODIFY, labels=("INBOX", "UNREAD", "CATEGORY_PROMOTIONS"),
-                 fail=0, payload=PLAIN, answer=None):
+                 fail=0, payload=PLAIN, answer=None, ident="abc123"):
         self.scope, self.fail, self.payload, self.answer = scope, fail, payload, answer
         self.labels = None if labels is None else list(labels)
-        self.requests = []
+        self.ident, self.requests = ident, []
 
     @property
     def writes(self):
@@ -47,7 +47,7 @@ class Gmail:
             return httpx.Response(200, json={"access_token": "synthetic", "scope": self.scope})
         if request.method == "GET":
             assert request.url.path.endswith("/messages/abc123")
-            found = {"id": "abc123", "payload": self.payload, "labelIds": self.labels}
+            found = {"id": self.ident, "payload": self.payload, "labelIds": self.labels}
             return httpx.Response(200, json={k: v for k, v in found.items() if v is not None})
         assert request.url.path.endswith("/messages/abc123/modify")
         if self.fail:

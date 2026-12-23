@@ -21,7 +21,7 @@ from gmail_mark_read_kit import (
     seed_letter,
     wire,
 )
-from ingestor_gmail import mark_read
+from ingestor_gmail import hub_http, mark_read
 from ingestor_gmail.message_parse import bulk_markers
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_inbox import InboxItemRow
@@ -184,6 +184,9 @@ async def test_no_clear_permit_means_no(sqlite_db, monkeypatch, answer):
 @pytest.mark.parametrize("mode", ["dry_run", "on"])
 @pytest.mark.parametrize("double,code", [
     ({"labels": None}, "labels_unknown"),
+    ({"labels": ["UNREAD", 7]}, "labels_unknown"),
+    ({"ident": "def456"}, "labels_unknown"),
+    ({"ident": None}, "labels_unknown"),
     ({"labels": ["UNREAD", "IMPORTANT"]}, "kept_for_owner"),
     ({"labels": ["UNREAD", "STARRED"]}, "kept_for_owner"),
     ({"payload": None}, "attachments_unknown"),
@@ -198,9 +201,39 @@ async def test_letter_that_stays_unread(sqlite_db, monkeypatch, mode, double, co
     assert not google.writes
 
 
+@pytest.mark.parametrize("late,status,code", [
+    ("decision", 409, "decision_changed"), ("silence", 502, "permit_unavailable"),
+])
+async def test_permit_is_asked_again_right_before_the_write(sqlite_db, monkeypatch, late, status, code):
+    """The first permit was given; the change came while Gmail was returning the letter."""
+    google = Gmail()
+    transport = await ready(sqlite_db, monkeypatch, google)
+    read = hub_http._get
+
+    async def slow_read(*args, **kwargs):
+        message = await read(*args, **kwargs)
+        if late == "decision":
+            await seed_decision(decision="task")
+        else:
+            monkeypatch.setattr(mark_read, "permit_client", lambda: httpx.AsyncClient(
+                transport=httpx.MockTransport(lambda request: httpx.Response(500))))
+        return message
+
+    monkeypatch.setattr(hub_http, "_get", slow_read)
+    response = await post(transport)
+    assert (response.status_code, response.json()["detail"]) == (status, code)
+    assert google.requests and not google.writes
+    row, = await audit()
+    assert row.args["result"] == code and row.after == {"unread": True}
+
+
 @pytest.mark.parametrize("answer,after", [
     ({"id": "abc123"}, None),
     ({"id": "abc123", "labelIds": "INBOX"}, None),
+    ({"id": "abc123", "labelIds": ["INBOX", None]}, None),
+    ({"id": "def456", "labelIds": ["INBOX"]}, None),
+    ({"labelIds": ["INBOX"]}, None),
+    (["INBOX"], None),
     ({"id": "abc123", "labelIds": ["INBOX", "UNREAD"]}, {"unread": True}),
 ])
 async def test_unconfirmed_write_is_not_success(sqlite_db, monkeypatch, answer, after):

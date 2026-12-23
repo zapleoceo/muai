@@ -55,6 +55,15 @@ def _has_file(part: dict[str, Any]) -> bool:
             or any(_has_file(child) for child in part.get("parts") or []))
 
 
+def _labels(message: Any, message_id: str) -> list[str] | None:
+    """Labels of exactly this letter; None when the answer is about another one or malformed."""
+    if not isinstance(message, dict) or message.get("id") != message_id:
+        return None
+    labels = message.get("labelIds")
+    whole = isinstance(labels, list) and all(isinstance(label, str) for label in labels)
+    return labels if whole else None
+
+
 def _keep_reason(message: dict[str, Any]) -> str | None:
     if _KEPT & set(message["labelIds"]):
         return "kept_for_owner"
@@ -85,10 +94,10 @@ async def _modify(client: httpx.AsyncClient, headers: dict[str, str],
     if response.status_code != 200:
         raise HTTPException(502, f"google_http_{response.status_code}")
     try:
-        labels = response.json().get("labelIds")
-    except (ValueError, AttributeError):
+        labels = _labels(response.json(), message_id)
+    except ValueError:
         return None
-    return UNREAD in labels if isinstance(labels, list) else None
+    return None if labels is None else UNREAD in labels
 
 
 async def _perform(body: MarkRead, mode: str, facts: dict[str, Any]) -> str:
@@ -104,15 +113,16 @@ async def _perform(body: MarkRead, mode: str, facts: dict[str, Any]) -> str:
         headers = hub_http._bearer(grant)
         message = await hub_http._get(client, headers, f"messages/{body.message_id}",
                                       format="full")
-        if not isinstance(message.get("labelIds"), list):
+        if (labels := _labels(message, body.message_id)) is None:
             raise HTTPException(409, "labels_unknown")
-        unread = facts["before"] = facts["after"] = UNREAD in message["labelIds"]
+        unread = facts["before"] = facts["after"] = UNREAD in labels
         if not unread:
             return "already_read"
         if reason := _keep_reason(message):
             raise HTTPException(409, reason)
         if mode == "dry_run":
             return "would_mark"
+        await _permit(body)  # the decision may have changed while Gmail was answering
         facts["after"] = None  # unknown if the write fails halfway
         facts["after"] = await _modify(client, headers, body.message_id)
     return "marked" if facts["after"] is False else "not_confirmed"
