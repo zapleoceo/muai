@@ -12,10 +12,17 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
+from vera_shared.room.intervals import (
+    BLOCKED,
+    PAUSED,
+    REVIEW,
+    UNKNOWN,
+    WAITING,
+    WORK,
+)
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.areas import PERSONAL, area_of, load_rules
-from dashboard.tasks_gantt import KIND_LABELS
 from dashboard.tasks_service import plan_of, segments_of
 
 Period = Literal["hour", "day", "week", "month", "quarter", "year"]
@@ -24,6 +31,8 @@ WINDOW = {
     "month": timedelta(days=30), "quarter": timedelta(days=90), "year": timedelta(days=365),
 }
 ROW_LIMIT = 24
+KIND_LABELS = {WORK: "работа", PAUSED: "пауза", REVIEW: "проверка", BLOCKED: "блок",
+               WAITING: "ожидание", UNKNOWN: "неизвестно"}
 
 
 class Bar(BaseModel):

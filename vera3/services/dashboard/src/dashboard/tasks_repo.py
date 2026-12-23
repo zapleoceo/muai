@@ -9,7 +9,6 @@ from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 
 CLOSED_LIMIT = 500
 EVENTS_LIMIT = 200
-GANTT_EVENTS_LIMIT = 20000
 
 
 async def all_tasks(s: AsyncSession, *, archive_filter=True) -> list[RoomTaskRow]:
@@ -91,17 +90,6 @@ async def task_events(s: AsyncSession, room: str, task_id: str, *,
     event = RoomTaskEventRow
     q = select(event).where(event.room == room, event.task_id == task_id)
     return list((await s.execute(q.order_by(event.id).limit(EVENTS_LIMIT))).scalars().all())
-
-
-async def events_of_tasks(s: AsyncSession, keys: list[tuple[str, str]]) -> list[RoomTaskEventRow]:
-    """События набора задач по id; пары (room, task_id) сверяются уже в Python."""
-    if not keys:
-        return []
-    q = (select(RoomTaskEventRow)
-         .where(RoomTaskEventRow.task_id.in_({k[1] for k in keys}))
-         .order_by(RoomTaskEventRow.id).limit(GANTT_EVENTS_LIMIT))
-    wanted = set(keys)
-    return [e for e in (await s.execute(q)).scalars().all() if (e.room, e.task_id) in wanted]
 
 
 async def closed_times(s: AsyncSession, keys: list[tuple[str, str]]) -> dict[tuple[str, str], datetime]:
