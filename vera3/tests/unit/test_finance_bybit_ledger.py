@@ -2,6 +2,8 @@
 import asyncio
 import tracemalloc
 from contextlib import nullcontext
+from dataclasses import replace
+from datetime import UTC, datetime
 from decimal import Decimal
 
 import pytest
@@ -13,7 +15,8 @@ from dashboard.console.finance import (
     bybit_worker,
     service,
 )
-from vera_shared.finance.repo import SyncResult
+from vera_shared.finance import bybit_history
+from vera_shared.finance.repo import SyncPosition, SyncResult
 
 pytestmark = pytest.mark.asyncio
 NOW = 100 * bybit_ledger.DAY
@@ -22,6 +25,9 @@ NOW = 100 * bybit_ledger.DAY
 class FakeRepo:
     def __init__(self, cursors=None):
         self.cursors = dict(cursors or {})
+        self.resumes = {}
+        self.revs = {}
+        self.gaps = {}
         self.ops = {}
         self.records = []
 
@@ -33,8 +39,24 @@ class FakeRepo:
         self.ops.update({op.external_hash: op for op in ops})
         return len(ops)
 
-    async def sync_cursor(self, source, scope, endpoint):
-        return self.cursors.get(endpoint)
+    async def sync_position(self, source, scope, endpoint):
+        return SyncPosition(self.cursors.get(endpoint), self.resumes.get(endpoint), self.revs.get(endpoint, 0),
+                            self.gaps.get(endpoint))
+
+    async def save_position(self, source, scope, endpoint, new):
+        if self.revs.get(endpoint, 0) != new.rev:
+            return None
+        if new.cursor_ms is not None:
+            self.cursors[endpoint] = new.cursor_ms
+        self.resumes[endpoint], self.revs[endpoint] = new.resume, new.rev + 1
+        self.gaps[endpoint] = new.gap
+        return replace(new, rev=new.rev + 1)
+
+    async def stored(self, hashes):
+        return sum(h in self.ops for h in hashes)
+
+    async def convert_coins(self, account):
+        return sorted({op.raw[side] for op in self.ops.values() for side in ("fromCoin", "toCoin")})
 
     async def record_sync(self, source, scope, endpoint, result):
         if result.cursor_ms is not None:
@@ -56,6 +78,7 @@ class FakeReader:
 def fake(monkeypatch):
     repo = FakeRepo()
     monkeypatch.setattr(bybit_ledger, "repo", repo)
+    monkeypatch.setattr(bybit_ledger, "bybit_history", repo)
     monkeypatch.setattr(bybit_ledger, "PAUSE", 0)
     monkeypatch.setattr(bybit_guard, "hold", lambda scope, wait_s=0: nullcontext())
     monkeypatch.setattr(bybit_ledger.time, "time", lambda: NOW / 1000)
@@ -121,17 +144,13 @@ async def test_backfill_starts_from_env(fake, monkeypatch):
     assert result.cursor_ms == NOW - bybit_ledger.OVERLAP
 
 
-async def test_index_paging_and_page_cap(fake, monkeypatch):
+async def test_index_paging(fake):
     rows = [{"exchangeTxId": f"x{i}", "createdAt": "1700000000000", "fromCoin": "A", "toCoin": "B",
              "fromAmount": "1", "toAmount": "1"} for i in range(100)]
     pages = {1: rows, 2: rows[:3]}
     reader = FakeReader(lambda path, params: {"list": pages[params["index"]]})
     result = await bybit_ledger._endpoint(reader, "scope", 7, spec("convert"), NOW)
     assert result.imported == 103 and [p["index"] for _, p in reader.calls] == [1, 2]
-    monkeypatch.setattr(bybit_ledger, "MAX_PAGES", 1)
-    endless = FakeReader(lambda path, params: {"orderBody": rows[:1], "nextPageCursor": "more"})
-    failed = await bybit_ledger._guarded(endless, "scope", 7, spec("exchange"), NOW)
-    assert not failed.ok and failed.ret_msg == "ValueError"
 
 
 async def test_refusal_codes_and_missing_permission(fake, monkeypatch):
@@ -277,7 +296,7 @@ async def test_history_stops_without_a_mark_when_the_key_is_busy(fake, monkeypat
     monkeypatch.setattr(bybit, "reader", Context)
     monkeypatch.setattr(bybit_worker.bybit_setup, "active", nullcontext)
     await bybit_worker.ledger_tick()
-    assert fake.records == [] and fake.cursors == {} and "the key is busy" in caplog.text
+    assert fake.records == [] and fake.cursors == {} and "position is busy" in caplog.text
 
 
 async def test_stuck_request_frees_the_key_and_is_reported(fake, monkeypatch):
@@ -303,13 +322,14 @@ async def test_full_window_is_stored_page_by_page_in_bounded_memory(monkeypatch,
                  **{name: f"{name}-{first + i:040d}" for name in (
                      "type", "category", "symbol", "side", "qty", "size", "fee", "funding", "cashFlow", "tradePrice",
                      "feeRate", "tradeId", "orderId")}} for i in range(50)]
-        return {"list": rows, "nextPageCursor": "next" if len(sizes) < bybit_ledger.MAX_PAGES - 1 else ""}
+        return {"list": rows, "nextPageCursor": f"next-{len(sizes)}" if len(sizes) < bybit_ledger.MAX_PAGES - 1 else ""}
 
     monkeypatch.setattr(fake, "upsert_operations", store)
     reader = type("Reader", (), {"query": staticmethod(lambda path, **params: _answer(page(path, params)))})
+    position = SyncPosition(resume={"start": 0, "end": 1, "opened": NOW, "token": ""})
     tracemalloc.start()
     try:
-        imported = await bybit_ledger._load(reader, "s", 7, spec("transaction_log"), {"startTime": 0, "endTime": 1})
+        imported, _ = await bybit_ledger._pages(reader, "s", 7, spec("transaction_log"), position)
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
@@ -319,3 +339,173 @@ async def test_full_window_is_stored_page_by_page_in_bounded_memory(monkeypatch,
 
 async def _answer(value):
     return value
+
+
+class Pages:
+    """Окно из `total` страниц: курсор — номер следующей. fail(page) вызывается до ответа."""
+
+    def __init__(self, total, fail=lambda page, params: None):
+        self.total, self.fail, self.seen, self.windows = total, fail, [], []
+
+    async def query(self, path, **params):
+        page = int(params.get("cursor") or 0)
+        self.fail(page, params)
+        self.seen.append(page)
+        self.windows.append((params["startTime"], params["endTime"]))
+        row = {"id": f"{params['startTime']}-{page}", "transactionTime": params["startTime"], "change": "1",
+               "currency": "USDT"}
+        return {"list": [row], "nextPageCursor": str(page + 1) if page + 1 < self.total else ""}
+
+
+async def test_long_window_goes_on_from_the_next_page_in_the_next_pass(fake):
+    log = spec("transaction_log")
+    fake.cursors["transaction_log"] = start = NOW - bybit_ledger.DAY
+    reader = Pages(bybit_ledger.MAX_PAGES * 2 + 5)
+    first = await bybit_ledger._endpoint(reader, "s", 7, log, NOW)
+    assert first.ok and first.imported == bybit_ledger.MAX_PAGES and fake.cursors["transaction_log"] == start
+    later = NOW + 900_000
+    await bybit_ledger._endpoint(reader, "s", 7, log, later)
+    assert set(reader.windows) == {(start, NOW)}  # окно не сдвигается, пока не дочитано
+    await bybit_ledger._endpoint(reader, "s", 7, log, later)
+    assert reader.seen[:reader.total] == list(range(reader.total))  # ни одна страница не повторена
+    assert len({key for key in fake.ops if f":{start}-" in key}) == reader.total
+    assert reader.windows[reader.total] == (NOW - bybit_ledger.OVERLAP, later)  # поздние проводки не потеряны
+
+
+async def test_history_resumes_after_an_error_and_after_a_restart(fake):
+    log, broken = spec("transaction_log"), [True]
+    fake.cursors["transaction_log"] = NOW - bybit_ledger.DAY
+
+    def fail(page, params):
+        if page == 3 and broken:
+            broken.pop()
+            raise bybit_ledger.httpx.ConnectError("down")
+
+    before = Pages(6, fail)
+    failed = await bybit_ledger._guarded(before, "s", 7, log, NOW)
+    assert not failed.ok and failed.ret_msg == "ConnectError" and before.seen == [0, 1, 2]
+    after = Pages(6)  # новый процесс: всё состояние — в базе
+    result = await bybit_ledger._guarded(after, "s", 7, log, NOW)
+    assert result.ok and after.seen == [3, 4, 5] and len(fake.ops) == 6
+    assert fake.resumes["transaction_log"] is None and result.cursor_ms == NOW - bybit_ledger.OVERLAP
+
+
+async def test_expired_page_cursor_reads_half_of_the_window_from_its_start(fake):
+    log = spec("transaction_log")
+    fake.cursors["transaction_log"] = start = NOW - 4 * bybit_ledger.DAY
+    fake.resumes["transaction_log"] = {"start": start, "end": NOW, "opened": NOW, "token": "7"}
+
+    def fail(page, params):
+        if page == 7:
+            raise bybit.BybitError("path", 10001, "invalid cursor")
+
+    refused = await bybit_ledger._guarded(Pages(9, fail), "s", 7, log, NOW)
+    assert refused.ret_code == 10001 and fake.cursors["transaction_log"] == start
+    reader = Pages(2)
+    assert (await bybit_ledger._guarded(reader, "s", 7, log, NOW)).ok
+    middle = start + 2 * bybit_ledger.DAY
+    assert reader.seen == [0, 1, 0, 1] and list(dict.fromkeys(reader.windows)) == [(start, middle), (middle, NOW)]
+
+
+@pytest.mark.parametrize("code", [10005, 10006, 10016])
+async def test_refusal_not_about_the_page_keeps_the_page(fake, code):
+    saved = {"start": 1, "end": NOW, "opened": NOW, "token": "7"}
+    fake.resumes["transaction_log"] = saved
+
+    def fail(page, params):
+        raise bybit.BybitError("path", code, "refused")
+
+    assert not (await bybit_ledger._guarded(Pages(9, fail), "s", 7, spec("transaction_log"), NOW)).ok
+    assert fake.resumes["transaction_log"] == saved
+
+
+async def test_repeated_page_cursor_is_an_error_not_an_endless_read(fake):
+    reader = FakeReader(lambda path, params: {"list": [], "orderBody": [{
+        "exchangeTxId": "x", "createdTime": "1700000000", "fromCoin": "A", "toCoin": "B", "fromAmount": "1",
+        "toAmount": "1"}], "nextPageCursor": "same"})
+    result = await bybit_ledger._guarded(reader, "s", 7, spec("exchange"), NOW)
+    assert not result.ok and "does not move" in result.ret_msg and len(reader.calls) == 2
+
+
+class Orders:
+    """Список обменов без дат: новые сверху, по одному на страницу. Общий список теряет курсор на странице `lost`."""
+
+    def __init__(self, rows, lost):
+        self.rows, self.lost, self.calls = rows, lost, []
+
+    async def query(self, path, **params):
+        coins = {name: params[name] for name in ("fromCoin", "toCoin") if name in params}
+        page = int(params.get("cursor") or 0)
+        self.calls.append((*coins.items(), page))
+        if not coins and page == self.lost:
+            raise bybit.BybitError(path, 10001, "invalid cursor")
+        found = [row for row in self.rows if all(row[name] == coin for name, coin in coins.items())]
+        return {"orderBody": found[page:page + 1], "nextPageCursor": str(page + 1) if page + 1 < len(found) else ""}
+
+
+def order(ident, coin, to="USDT"):
+    return {"exchangeTxId": ident, "createdTime": "1700000000", "fromCoin": coin, "toCoin": to, "fromAmount": "1",
+            "toAmount": "1"}
+
+
+async def test_lost_page_of_a_list_without_dates_is_never_complete_and_never_loops(fake, monkeypatch):
+    monkeypatch.setattr(bybit_ledger, "MAX_PAGES", 3)
+    exchange = spec("exchange")
+    hidden = order("hidden", "SOL", "ADA")  # ни одна из этих монет больше нигде не встречается
+    rows = [order("1", "BTC"), order("2", "ETH"), order("3", "BTC"), order("4", "XRP"), hidden, order("6", "BTC")]
+    reader = Orders(rows, lost=3)
+    first = await bybit_ledger._guarded(reader, "s", 7, exchange, NOW)
+    assert first.ok and fake.resumes["exchange"]["token"] == "3"  # 3 страницы, продолжение в следующем проходе
+    lost = await bybit_ledger._guarded(reader, "s", 7, exchange, NOW)
+    assert not lost.ok and lost.ret_code == 10001 and fake.gaps["exchange"] and "exchange" not in fake.cursors
+    for _ in range(4):
+        result = await bybit_ledger._guarded(reader, "s", 7, exchange, NOW)
+        assert not result.ok and result.ret_msg == bybit_ledger.UNCONFIRMED
+    found = {key.split(":")[1] for key in fake.ops}
+    assert found == {"1", "2", "3", "4", "6"}  # фильтры по монетам достали всё, кроме неизвестной пары
+    assert "exchange" not in fake.cursors
+    reader.calls.clear()
+    await bybit_ledger._guarded(reader, "s", 7, exchange, NOW)
+    assert reader.calls == [(0,)]  # дальше только первая страница: новостей нет
+    rows.insert(0, order("7", "DOGE"))
+    await bybit_ledger._guarded(reader, "s", 7, exchange, NOW)
+    assert "bybit-convert:7" in fake.ops and (("fromCoin", "DOGE"), 0) in reader.calls
+
+
+async def test_whole_list_read_in_one_go_closes_the_gap(fake):
+    fake.gaps["exchange"] = {"code": 10001, "since": 1, "done": [], "failed": []}
+    result = await bybit_ledger._guarded(Orders([order("1", "BTC"), order("2", "ETH")], None), "s", 7,
+                                         spec("exchange"), NOW)
+    assert result.ok and fake.gaps["exchange"] is None and fake.cursors["exchange"] == NOW
+
+
+async def test_refused_coin_is_skipped_and_a_rate_limit_is_not(fake, monkeypatch):
+    codes = {"BTC": 10001, "USDT": 10006}
+
+    class Refusing(Orders):
+        async def query(self, path, **params):
+            if code := codes.get(params.get("fromCoin")):
+                raise bybit.BybitError(path, code, "refused")
+            return await super().query(path, **params)
+
+    monkeypatch.setattr(bybit_ledger, "MAX_PAGES", 1)
+    fake.gaps["exchange"] = {"code": 10001, "since": 1, "done": [], "failed": []}
+    reader = Refusing([order("1", "BTC"), order("2", "BTC")], lost=1)
+    limited = await bybit_ledger._guarded(reader, "s", 7, spec("exchange"), NOW)
+    assert limited.ret_code == 10006 and fake.gaps["exchange"]["failed"] == [["fromCoin", "BTC"]]
+    codes.pop("USDT")
+    for _ in range(3):
+        await bybit_ledger._guarded(reader, "s", 7, spec("exchange"), NOW)
+    gap = fake.gaps["exchange"]
+    assert gap["failed"] == [["fromCoin", "BTC"]] and ["fromCoin", "USDT"] in gap["done"]
+
+
+@pytest.mark.parametrize("change, state", [
+    ({}, "complete"), ({"kv": {"rev": 1, "gap": {"code": 1}}}, "unconfirmed"), ({"kv": '{"resume": {"token": "2"}}'}, "reading"),
+    ({"cursor_ms": NOW - bybit_ledger.DAY}, "reading"), ({"cursor_ms": None}, "reading"),
+    ({"ret_msg": "TimeoutError"}, "refused"), ({"ret_code": 10005}, "refused"),
+    ({"ret_code": 10005, "kv": {"gap": {"code": 1}}}, "unconfirmed")])
+async def test_only_a_fully_read_endpoint_is_complete(change, state):
+    row = {"kv": {"rev": 1}, "ret_msg": None, "ret_code": None, "cursor_ms": NOW - bybit_ledger.OVERLAP,
+           "last_attempt_at": datetime.fromtimestamp(NOW / 1000, UTC).replace(tzinfo=None)}
+    assert bybit_history.endpoint_state({**row, **change}) == state

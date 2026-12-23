@@ -1,5 +1,8 @@
 """Bybit integration with synthetic results, no exchange connection."""
+import asyncio
+import re
 from datetime import date, datetime
+from pathlib import Path
 
 import pytest
 from console_kit import client, console_app
@@ -128,3 +131,27 @@ async def test_card_waits_for_the_key_and_reports_a_busy_one(sqlite_db, exchange
         assert (await c.get(STATUS)).json()["last_sync"] is None
     assert waits == [("a" * 64, bybit_sync.CARD_WAIT)] and not exchange[1]
     assert bybit_sync.CARD_WAIT > bybit_ledger.REQUEST_BUDGET
+
+
+async def test_slow_exchange_ends_the_card_read_within_its_budget(sqlite_db, exchange, monkeypatch):
+    async def slow(left, right):
+        await asyncio.sleep(10)
+
+    monkeypatch.setattr(bybit, "snapshot", slow)
+    monkeypatch.setattr(bybit_sync, "CARD_BUDGET", 0.05)
+    async with client(console_app()) as c:
+        assert (await c.post(SYNC, json=MONTH)).status_code == 504
+        assert (await c.get(STATUS)).json()["last_sync"] is None
+
+
+def test_card_wait_and_read_fit_the_proxy_limit():
+    conf = Path(__file__).resolve().parents[2] / "infra/nginx/my.zapleo.com.conf"
+    limit = min(int(s) for s in re.findall(r"proxy_read_timeout (\d+)s", conf.read_text(encoding="utf8")))
+    assert limit > bybit_sync.CARD_WAIT + bybit_sync.CARD_BUDGET
+
+
+async def test_history_state_is_unknown_when_it_cannot_be_read(sqlite_db, exchange, monkeypatch):
+    async with client(console_app()) as c:
+        assert (await c.get(BASE + "/bybit/history")).json() == {"endpoints": None}  # таблиц в SQLite нет
+        monkeypatch.setattr(bybit, "account_scope", lambda: "")
+        assert (await c.get(BASE + "/bybit/history")).json() == {"endpoints": []}
