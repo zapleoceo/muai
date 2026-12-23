@@ -32,6 +32,7 @@ from dashboard.console.inbox import (
     handover,
     history_scope,
     jobs,
+    mark_read,
     markers,
     payments,
     project_sources,
@@ -615,4 +616,6 @@ async def process_event(ticket: Row, *, agent: DecisionAgent | None = None,
     if result.get("project_rule") != "veranda_sepay":
         await security.annotate(row, result, budget=left - 0.5)
     await _prepare(row, result)
-    return await _commit(ticket, row, result, target_ms=int(target_s * 1000))
+    receipt = await _commit(ticket, row, result, target_ms=int(target_s * 1000))
+    mark_read.after_decision(ticket, row)
+    return receipt
