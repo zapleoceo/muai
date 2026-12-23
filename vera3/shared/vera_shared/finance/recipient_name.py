@@ -1,0 +1,75 @@
+"""Называет ли поле получателя кого-то. Чистые функции: ничего не читают и не пишут.
+
+Номер карты или счёта и слова о самом платеже («карта», «перевод», «Card purchase») получателя не называют:
+под ними стоят операции с разными людьми и магазинами. В сомнении ответ «нет», тогда об операциях спрашивают отдельно.
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+
+_MASK = "*•●∙#"
+_SPLIT = re.compile(r"[\s/\\|,;:()\[\]«»\"]+")
+_WORD = re.compile(r"[^\W\d_]+")
+_IBAN = re.compile(rf"\b[a-z]{{2}}\d{{2}} ?(?:[a-z]{{4}})?(?: ?[\d{_MASK}]){{6,}}")
+_HIDDEN = re.compile(rf"[{_MASK}]{{2,}}|[*•●∙]\d|\d[*•●∙]|\.{{2,}}\d|[xх]{{2,}}\d|\d[xх]{{2,}}")
+_LONG_CODE = 5  # столько цифр вместе с буквами: номер документа, а не имя
+
+
+def recipient(name: str | None) -> str:
+    """Получатель для сравнения целиком: без различия регистра и пробелов, как группа похожих у Финансиста."""
+    return " ".join((name or "").split()).casefold()
+
+
+def _fold(said: str) -> str:
+    """Без надстрочных знаков: «платёж» и «платеж», «thẻ» и «the» пишут по-разному."""
+    plain = unicodedata.normalize("NFKD", said).casefold().replace("đ", "d")
+    return "".join(sign for sign in plain if not unicodedata.combining(sign))
+
+
+# Вьетнамские слова поодиночке бывают именами, поэтому общими считаются только целые выражения.
+_PHRASES = re.compile(r"\b(?:" + _fold(
+    "thanh toán|chuyển khoản|chuyển tiền|giao dịch|tài khoản|mua hàng|mua sắm|rút tiền|nạp tiền|hoàn tiền|ngân hàng"
+    "|ghi nợ|tín dụng|hóa đơn|hàng hóa|dịch vụ") + r")\b")
+_GENERIC = frozenset(_fold("""
+карта карты карте карту картой карт картка картки картці картку карткою карток card cards visa mastercard maestro
+счет счета счету счетом счете рахунок рахунку рахунка рахунком account acct acc iban номер номера number num no
+перевод перевода переводу переводом переводе переводы переказ переказу переказом перекази transfer transfers
+перечисление зачисление списание зарахування списання оплата оплаты оплату оплате оплатой оплати оплатою
+платеж платежа платежу платежом платежи платіж платежі payment payments pay paid
+покупка покупки покупку покупке покупкой покупок купівля купівлі купівлю purchase purchases
+пополнение пополнения поповнення topup снятие зняття наличных готівки cash withdrawal atm банкомат
+возврат возврата повернення refund операция операции операцию операций операція операції операцію transaction transactions
+debit credit дебетовая дебетовой кредитная кредитной дебетова кредитна дебет кредит
+qr pos code код терминал термінал terminal online онлайн интернет інтернет internet
+банк банка банку bank банковская банковский банковской банківська банківський банківської
+товар товара товары товаров товарів товари услуга услуги услуг послуга послуги послуг goods services
+получатель получателя отримувач отримувача recipient unknown thẻ số qua cho từ đến bằng
+на с со з із зі из в во у за от від до для по к и й та і to from for of by via with and the your my
+""").split())
+_CARD_KINDS = frozenset(_fold(
+    "gold platinum classic standard black white world infinite virtual digital золотая золота виртуальная віртуальна").split())
+
+
+def _kind_of_card(word: str) -> bool:
+    return word in _CARD_KINDS or word.endswith(("bank", "банк"))
+
+
+def identifies(name: str | None) -> bool:
+    """Есть ли в поле получателя имя. «Іван 4441****1234» и «PAYPAL *SHOP 12» называют, «Debit card *1234» и «Перевод» нет."""
+    said = _fold(recipient(name))
+    rest = _IBAN.sub(" ", said)
+    hidden, words = rest != said, list[str]()
+    for token in _SPLIT.split(rest):
+        if _HIDDEN.search(token):
+            hidden = True
+        elif not (_WORD.search(token) and sum(sign.isdigit() for sign in token) >= _LONG_CODE):
+            words += _WORD.findall(token)
+    left = [word for word in _PHRASES.sub(" ", " ".join(words)).split()
+            if word not in _GENERIC and not re.fullmatch("[xх]{2,}", word)]
+    if hidden:
+        left = [word for word in left if not _kind_of_card(word)]
+    if hidden or any(sign.isdigit() or sign in _MASK for sign in said):
+        return any(len(word) > 2 for word in left)
+    return bool(left)
