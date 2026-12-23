@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from bot_telegram import office_questions as bot
 from dashboard.console import (
+    agent_answer,
     office_pm,
     pm_brief,
     pm_questions,
@@ -113,33 +114,96 @@ async def to_owner(qid):
     return await bot.send_next(AsyncMock(return_value=5), 7, 8)
 
 
-async def test_pm_sends_a_fact_and_the_owner_gets_the_question(broker):
+async def to_owner_after_duet_and_dot(qid):
+    """They have ten minutes, then the owner gets the question once and sees that they did not settle it."""
+    send = AsyncMock(return_value=5)
+    assert (await st.require(pm_engine.MARK, str(qid)))["state"] == "private"
+    assert not await bot.send_next(send, 7, 8)
+    now = bot.utc_naive_now
+    with patch.object(bot, "utc_naive_now", lambda: now() + pm_engine.PRIVATE_WINDOW):
+        assert await bot.send_next(send, 7, 8) and not await bot.send_next(send, 7, 8)
+    return "Дуэт и DOT не закрыли" in send.await_args.args[1]
+
+
+async def test_pm_sends_a_fact_and_duet_and_dot_get_the_question(broker):
     qid = await ask()
     event = await drive()
     assert event["state"] == "done" and await answers() == []
     body, = broker.bodies
     system = body["messages"][0]["content"]
     assert system.count(TEMPLATES["pm"]) == 1 and "Правила проекта" in system
-    assert await to_owner(qid)
+    assert await to_owner_after_duet_and_dot(qid)
+
+
+@pytest.mark.parametrize("text,fields", [
+    ("Проверка прошла. Закрываем карточку или доделываем настройку?", {}),
+    ("Нет доступа к нужной системе. Кто может взять работу?", {"personal": True})])
+async def test_dot_settles_a_question_without_the_owner(broker, text, fields):
+    claim = await tasks.claim(room="main", task_id="t", agent="claude-duet", title="Отчёт", lease_seconds=3600)
+    held = {"room": "main", "task_id": "t", "agent": "claude-duet", "fencing_token": claim["fencing_token"]}
+    qid = (await questions.ask(**held, question=text))["qid"]
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, ("main", "t"))
+        for key, value in ({"project": "muai"} | fields).items():
+            setattr(row, key, value)
+    assert (await questions.ask(**held, question=text))["qid"] == qid  # a repeat is the same question
+    await worker.tick(schedule=False)
+    await worker.tick(schedule=False)
+    async with get_session() as db:
+        sent = [m.to_agent for m in await db.scalars(select(RoomMessageRow)) if m.from_agent == "pm"]
+    assert sent == ["dot"] and broker.bodies == []  # the author is not asked to answer itself
+    send = AsyncMock(return_value=5)
+    assert not await bot.send_next(send, 7, 8)
+    # DOT answers in the card, the author withdraws the question and works on under the same lease.
+    await questions.withdraw(**held, qid=qid)
+    now = bot.utc_naive_now
+    with patch.object(bot, "utc_naive_now", lambda: now() + 2 * pm_engine.PRIVATE_WINDOW):
+        assert not await bot.send_next(send, 7, 8)
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, ("main", "t"))
+        assert (row.status, row.lease_holder, row.owner) == ("in_progress", "claude-duet", None)
+    assert await answers() == [] and not send.await_count
+
+
+async def test_a_payment_still_needs_the_owner(broker):
+    qid = await ask("Оплатить хостинг?")
+    await worker.tick(schedule=False)
+    with pytest.raises(questions.QuestionState):
+        await agent_answer.submit("main", "t", qid, "Да", "dot")
+    assert await answers() == [] and await to_owner_after_duet_and_dot(qid)
+
+
+async def test_one_of_two_questions_does_not_free_the_card(broker):
+    qid = await ask("Закрываем первую часть?")
+    async with get_session() as db:
+        token = (await db.get(RoomTaskRow, ("main", "t"))).fencing_token
+    held = {"room": "main", "task_id": "t", "agent": "claude", "fencing_token": token}
+    second = (await questions.ask(**held, question="Оплатить хостинг?"))["qid"]
+    await worker.tick(schedule=False)
+    await questions.withdraw(**held, qid=qid)
+    async with get_session() as db:
+        assert (await db.get(RoomTaskRow, ("main", "t"))).status == "blocked"
+    assert await to_owner_after_duet_and_dot(second)
 
 
 @pytest.mark.parametrize("reply,reason", [
     (json.dumps({"kind": "owner", "basis": "выбор цели"}), "выбор цели"), ("не JSON", "не разобран"),
     ({"status": "error", "error_code": "quota_exhausted"}, "quota_exhausted")])
-async def test_a_question_pm_cannot_answer_goes_to_the_owner(broker, reply, reason):
+async def test_a_question_pm_cannot_answer_is_passed_on(broker, reply, reason):
     broker.replies = [reply]
     qid = await ask()
     event = await drive()
     assert event["state"] == "failed" and reason in event["error"] and len(broker.bodies) == 1
-    assert not await answers() and await to_owner(qid)
+    assert not await answers()
+    assert await (to_owner if reason == "выбор цели" else to_owner_after_duet_and_dot)(qid)
 
 
-async def test_a_hint_that_cannot_be_written_leaves_the_question_to_the_owner(broker, monkeypatch):
+async def test_a_hint_that_cannot_be_written_does_not_hide_the_question(broker, monkeypatch):
     monkeypatch.setattr(pm_questions, "_hint", AsyncMock(side_effect=RuntimeError))
     qid = await ask()
     event = await drive()
     assert event["state"] == "failed" and event["failures"] == 3 and len(broker.bodies) == 1
-    assert await to_owner(qid)
+    assert await to_owner_after_duet_and_dot(qid)
 
 
 async def test_a_request_the_broker_refuses_does_not_hide_the_question(broker, monkeypatch):

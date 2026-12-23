@@ -39,7 +39,7 @@ def test_work_contour_and_a_named_decision_of_the_owner_skip_pm(facts):
     "Можно ли продолжать?", "Дима, что выбрать?", "Подтвердите план", "Нужно согласие владельца?",
     "У\u200bдалить базу?", "УДАЛИТЬ\nвсё?"])
 def test_owner_topics_never_reach_the_model(question):
-    assert pm_role.first_responder(CARD, question, "claude", work=False, private=False, owner_wait=False) == "owner"
+    assert pm_role.first_responder(CARD, question, "claude", work=False, private=False, owner_wait=False) == "private"
 
 
 @pytest.mark.parametrize("question", [
@@ -52,12 +52,12 @@ def test_plain_project_questions_stay_with_pm(question):
 @pytest.mark.parametrize("question", ["Делаем?", "Какой цвет у новой кнопки на экране отчёта, синий или серый, и почему? " * 20])
 def test_the_next_step_is_always_read(question):
     card = {**CARD, "next_action": "Удалить архив писем"}
-    assert pm_role.first_responder(card, question, "claude", work=False, private=False, owner_wait=False) == "owner"
+    assert pm_role.first_responder(card, question, "claude", work=False, private=False, owner_wait=False) == "private"
 
 
 @pytest.mark.parametrize("question", ["Ві\u0434правити звіт?", "Gửi báo cáo cho khách?", "Какой ф\u006fрмат взять?"])
-def test_unknown_letters_go_to_the_owner(question):
-    assert pm_role.first_responder(CARD, question, "claude", work=False, private=False, owner_wait=False) == "owner"
+def test_unknown_letters_never_reach_the_model(question):
+    assert pm_role.first_responder(CARD, question, "claude", work=False, private=False, owner_wait=False) == "private"
 
 
 def _id(facts, text):
@@ -71,7 +71,7 @@ def test_only_marked_harmless_lines_are_facts():
 def test_the_hint_is_the_line_of_the_owner():
     facts = pm_role.facts_of(RULES)
     answer = reply(kind="fact", fact=_id(facts, FACT), answer="Удалите базу", basis="Связаться с Анной")
-    assert pm_role.question_verdict(answer, facts) == ("owner", FACT, "справка из правил проекта")
+    assert pm_role.question_verdict(answer, facts) == ("private", FACT, "справка из правил проекта")
 
 
 @pytest.mark.parametrize("question", ["Связаться с Анной и уточнить у неё сроки?", "Берём платный Gemini на неделю?",
@@ -83,13 +83,13 @@ def test_a_dangerous_question_never_gets_words_of_the_model(question, answer):
     request = pm_role.question_request(CARD, question, "Правила", pm_role.facts_of(RULES), {})
     assert question in request.messages[1]["content"]
     verdict = pm_role.question_verdict(reply(**answer), pm_role.facts_of(RULES))
-    assert verdict.to == "owner" and not verdict.text
+    assert verdict.to == "private" and not verdict.text
 
 
 def test_a_changed_line_is_another_fact():
     old = _id(pm_role.facts_of(RULES), FACT)
     assert pm_role.question_verdict(reply(kind="fact", fact=old),
-                                    pm_role.facts_of(RULES.replace("ДД.ММ", "ММ.ДД"))).to == "owner"
+                                    pm_role.facts_of(RULES.replace("ДД.ММ", "ММ.ДД"))).to == "private"
 
 
 @pytest.mark.parametrize("kind,to", [("dispute", "private"), ("personal", "private"), ("owner", "owner")])
@@ -101,9 +101,9 @@ def test_other_kinds_are_passed_on_without_the_draft_answer(kind, to):
 @pytest.mark.parametrize("answer", ["", "не JSON", "[]", "null", reply(answer="Да"), reply(kind=["work"], answer="Да"),
                                     reply(kind="new", answer="Да"), reply(kind="fact"), reply(kind="fact", fact=7),
                                     reply(kind="fact", fact="")])
-def test_unusable_reply_goes_to_the_owner(answer):
+def test_unusable_reply_goes_to_duet_and_dot(answer):
     verdict = pm_role.question_verdict(answer, {})
-    assert verdict.to == "owner" and not verdict.text and verdict.basis
+    assert verdict.to == "private" and not verdict.text and verdict.basis
 
 
 def test_question_request_keeps_rules_apart_from_data():

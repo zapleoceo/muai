@@ -34,7 +34,7 @@ _QUESTION = (
 _FACT = re.compile(r"[ \t]*(?:[-*•][ \t]*)?справка pm:[ \t]*(\S.*)", re.I)
 _REFS = ("url", "event", "chunk", "source")
 _PR = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/(\d{1,9})(?:[/?#].*)?")
-_NEXT = {"dispute": PRIVATE, "personal": PRIVATE, "owner": OWNER}
+_NEXT = {"owner": OWNER}  # the rest is for Duet and DOT
 
 
 class Verdict(NamedTuple):
@@ -50,11 +50,13 @@ def first_responder(card: dict, question: str, asked_by: str, *, work: bool, pri
     work: the card belongs to the work contour, whose data stays out of Office.
     private: the card has the «личное» mark.
     owner_wait: the executor has already named the owner as the one who decides.
+
+    A word about money or access only keeps the question from the model. Duet and DOT read it first, and
+    `agent_answer` does not let them decide such a matter for the owner.
     """
-    if (asked_by == VOICE or work or owner_wait
-            or question_needs_owner(question, card.get("title"), card.get("next_action"))):
+    if asked_by == VOICE or work or owner_wait:
         return OWNER
-    return PRIVATE if private else PM
+    return PRIVATE if private or question_needs_owner(question, card.get("title"), card.get("next_action")) else PM
 
 
 def brief_request(row: dict, prompt: str, basis: dict) -> Request:
@@ -82,7 +84,7 @@ def facts_of(rules: str) -> dict[str, str]:
 def question_request(card: dict, question: str, prompt: str, facts: dict[str, str], basis: dict) -> Request:
     """Only the question that passed `first_responder`. Earlier ones and their answers may be private.
 
-    `basis` holds the versions of the rules. A changed rule sends the question to the owner."""
+    `basis` holds the versions of the rules. A changed rule sends the question on without a hint."""
     data: dict[str, Any] = {k: card.get(k) for k in ("project", "task_id", "title")}
     data["refs"] = [_pointer(ref) for ref in card.get("refs") or ()]
     data["question"] = question
@@ -101,11 +103,11 @@ def question_verdict(answer: str, facts: dict[str, str]) -> Verdict:
     except ValueError:
         data = None
     if not isinstance(data, dict):
-        return Verdict(OWNER, "", "Ответ PM не разобран")
+        return Verdict(PRIVATE, "", "Ответ PM не разобран")
     kind, fact, basis = (value.strip() if isinstance(value := data.get(key), str) else ""
                          for key in ("kind", "fact", "basis"))
     basis = redact_view(basis)
     if kind == "fact":
-        return Verdict(OWNER, facts.get(fact, ""), "справка из правил проекта" if fact in facts else
+        return Verdict(PRIVATE, facts.get(fact, ""), "справка из правил проекта" if fact in facts else
                        "Такой справки в правилах проекта нет")
-    return Verdict(_NEXT.get(kind, OWNER), "", basis or "PM не дал ответа")
+    return Verdict(_NEXT.get(kind, PRIVATE), "", basis or "PM не дал ответа")

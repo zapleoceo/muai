@@ -25,9 +25,9 @@ WITH_PM, WITH_PRIVATE, WITH_OWNER = "pm", "private", "owner"
 HELPERS = {WITH_PM: "PM", WITH_PRIVATE: "Duet и Dot"}
 #: Who acts for the owner in Room: the principal and the name in a message.
 PRIVATE_RECIPIENTS = {"claude-duet": "Дуэт", "dot": "DOT"}
-#: PM answers in this time or the owner gets the question, so a stopped dashboard cannot hide it.
+#: PM passes the question on in this time or the owner gets the question, so a stopped dashboard cannot hide it.
 WINDOW = timedelta(minutes=3)
-#: The same for a private matter or a dispute that waits for Duet or DOT.
+#: The same for a question that waits for Duet or DOT.
 PRIVATE_WINDOW = timedelta(minutes=10)
 
 

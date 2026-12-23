@@ -45,7 +45,7 @@ REMINDED = "reminded_at"
 Send = Callable[[str, str], Awaitable[int]]
 
 
-def _body(question: Question, title: str | None, *, reminder: bool = False) -> str:
+def _body(question: Question, title: str | None, *, reminder: bool = False, overdue: bool = False) -> str:
     subject = " ".join(redact_view(title).split()) if title and title != question.task_id else ""
     if len(subject) > 84:
         subject = subject[:83].rstrip() + "…"
@@ -54,6 +54,8 @@ def _body(question: Question, title: str | None, *, reminder: bool = False) -> s
     if len(prompt) > 320:
         prompt = prompt[:176].rstrip() + " … " + prompt[-140:].lstrip()
     note = "Напоминание: вопрос ждёт ответа больше суток.\n\n" if reminder else ""
+    if overdue:
+        note += "Дуэт и DOT не закрыли этот вопрос за 10 минут.\n\n"
     return f"{heading}\n\n{note}{prompt}"
 
 
@@ -61,14 +63,14 @@ async def _claim() -> Delivery | None:
     """Commit a unique claim before sending. Never resend ambiguous Telegram outcomes."""
     at = utc_naive_now()
     now = at.isoformat()
-    query = (select(Question, Task.title, Task.refs, Item)
+    mark = aliased(Item)
+    query = (select(Question, Task.title, Task.refs, Item, mark.body["state"].as_string())
              .join(Task, and_(Task.room == Question.room, Task.task_id == Question.task_id))
              .outerjoin(Item, and_(Item.kind == KIND, Item.id == cast(Question.qid, String)))
              .where(Question.room == office_room(), Question.status == "open", Task.status.not_in(CLOSED),
                     or_(Item.id.is_(None), and_(Item.body["state"].as_string() == "rejected",
                                                 Item.body["retry_at"].as_string() <= now)))
              .order_by(Question.qid).limit(1).with_for_update(of=Question, skip_locked=True))
-    mark = aliased(Item)
     turn = pm_engine.owner_turn(mark, at)
     # With off a question the engine has already taken still waits for its deadline: one holder at a time.
     query = query.outerjoin(mark, pm_engine.mark_of(mark)).where(
@@ -77,7 +79,7 @@ async def _claim() -> Delivery | None:
         found = (await db.execute(query)).first()
         if not found:
             return await _claim_reminder(db) or await claim_incoming(db, now)
-        question, title, refs, claim = found
+        question, title, refs, claim, held_by = found
         if claim is None:
             claim = Item(kind=KIND, id=str(question.qid), body={})
             db.add(claim)
@@ -85,7 +87,8 @@ async def _claim() -> Delivery | None:
         claim.body = {"room": question.room, "task_id": question.task_id, "state": "sending",
                       "at": now, "attempts": claim.body.get("attempts", 0),
                       **({REMINDED: reminded} if reminded else {})}
-        return await _compose(db, question, title, refs, claim, reminder=bool(reminded))
+        return await _compose(db, question, title, refs, claim, reminder=bool(reminded),
+                              overdue=held_by == pm_engine.WITH_PRIVATE)
 
 
 async def _claim_reminder(db: AsyncSession) -> Delivery | None:
@@ -110,8 +113,8 @@ async def _claim_reminder(db: AsyncSession) -> Delivery | None:
 
 
 async def _compose(db: AsyncSession, question: Question, title: str | None, refs: list | None,
-                   claim: Item, *, reminder: bool) -> Delivery:
-    body = _body(question, title, reminder=reminder)
+                   claim: Item, *, reminder: bool, overdue: bool = False) -> Delivery:
+    body = _body(question, title, reminder=reminder, overdue=overdue)
     original = await task_original_link(db, question.room, question.task_id, refs)
     number = await task_number(db, question.room, question.task_id)
     if not number:
