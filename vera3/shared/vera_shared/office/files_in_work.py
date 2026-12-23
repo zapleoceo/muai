@@ -5,12 +5,13 @@ from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.batches import Card, ahead, batch_mode, share_files, waits_for_files
-from vera_shared.office.executors.broker_marks import UNREAD_MAX_S, _last_open, has_live_mark
+from vera_shared.office.executors.broker_marks import UNREAD_MAX_S, has_live_mark, mark_state
 from vera_shared.office.self_pickup import in_self_pickup
 
 Ready = Callable[[AsyncSession, RoomTaskRow], Awaitable[bool]]
@@ -23,9 +24,15 @@ MAX_LOOKS = 10
 _ENDS = ("done", "released", "lease_expired", "cancelled")
 
 
+def _mark(event: Any) -> tuple[Any, Any]:
+    return event.kind == "progress", mark_state(event).is_not(None)
+
+
 async def in_work(s: AsyncSession, room: str, now: datetime) -> list[Any]:
     """Leased cards, and cards whose broker run may go on without a lease."""
-    task, running = RoomTaskRow, has_live_mark(now - RUN_LIMIT)
+    task, event = RoomTaskRow, RoomTaskEventRow
+    running = and_(has_live_mark(), exists().where(
+        event.room == task.room, event.task_id == task.task_id, *_mark(event), event.at > now - RUN_LIMIT))
     return list((await s.execute(select(
         *FIELDS, task.lease_holder, task.holder_instance, task.holder_session, running.label("running"),
     ).where(task.room == room, in_self_pickup(task.project), task.status.not_in(("done", "cancelled")),
@@ -70,7 +77,7 @@ async def files_wait(s: AsyncSession, row: RoomTaskRow, now: datetime, ready: Re
 async def files_free_since(s: AsyncSession, row: RoomTaskRow, after: datetime, now: datetime) -> datetime | None:
     """When the last work on the files of this card, or of the cards that waited before it, ended.
     None: it ended before `after`."""
-    card, task, event = Card.of(row), RoomTaskRow, RoomTaskEventRow
+    card, task, event = Card.of(row), RoomTaskRow, aliased(RoomTaskEventRow)
     if batch_mode() != "on" or not (card.area and card.files):
         return None
     wanted = [card, *(other for other in await _free_before(s, row, now) if share_files(card, other))]
@@ -78,7 +85,7 @@ async def files_free_since(s: AsyncSession, row: RoomTaskRow, after: datetime, n
         event.room == task.room, event.task_id == task.task_id)).where(
             task.room == row.room, task.task_id != row.task_id, in_self_pickup(task.project),
             or_(and_(event.kind.in_(_ENDS), event.at > after),
-                and_(_last_open(event), event.at > after - RUN_LIMIT))))
+                and_(*_mark(event), event.at > after - RUN_LIMIT, has_live_mark()))))
     times = [at for other in ended
              if (at := other.at if other.kind in _ENDS else other.at + RUN_LIMIT) <= now
              and any(share_files(one, Card.of(other)) for one in wanted)]

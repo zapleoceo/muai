@@ -15,7 +15,7 @@ from vera_shared.db import engine as engine_module
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office import batch_queue, fitness
 from vera_shared.office.batch_queue import BatchQueue
-from vera_shared.office.files_in_work import MAX_LOOKS
+from vera_shared.office.files_in_work import MAX_LOOKS, RUN_LIMIT
 from vera_shared.office.waiting_cards import waiting_cards
 from vera_shared.room import task_queue, tasks
 from vera_shared.room.task_events import record_event
@@ -212,8 +212,11 @@ async def test_a_run_without_a_lease_keeps_files_only_while_it_may_go_on(sqlite_
                                                               created_at=utc_naive_now() - timedelta(days=5)))
     await _mark(sqlite_db, "run", age)
     async with sqlite_db() as s:
-        alarmed = [card.task_id for card in (await waiting_cards(s, "main", utc_naive_now()))[0]]
+        now = utc_naive_now()
+        alarmed = {card.task_id: now - card.since for card in (await waiting_cards(s, "main", now))[0]}
     assert ("free" in alarmed) == bool(got)
+    if got:  # since the run was over by its limit, not since the card was opened five days ago
+        assert timedelta(0) <= age - RUN_LIMIT - alarmed["free"] + timedelta(minutes=1) < timedelta(minutes=2)
     assert await _next(instance=await _join("One")) == got
 
 
