@@ -100,6 +100,7 @@ export function connectedAgents(data, ctx, reload, saved, mounted, finance, regi
         prompt && h("section", {class:"stack", "data-key":"prompt:" + a.version},
           h("h3", {}, "Промпт агента"), h("p", {class:"note"}, prompt)),
         h("div", {class:"toolbar", "data-key":JSON.stringify([a.version, a.policy?.rev])},
+          a.active && button("Дать задание", () => studio("./agents.js", mod => mod.run(ctx.studio, a)), "plain"),
           button("Изменить агента", () => edit(a), "plain"),
           button("Права и связи", () => ctx.studio.profile(a, "settings"), "plain"),
           button("Профиль и инструменты", () => ctx.studio.profile(a), "plain")),
@@ -110,15 +111,18 @@ export function connectedAgents(data, ctx, reload, saved, mounted, finance, regi
     cards.push(agentCard("hub:" + a.id, a.name, [a.enabled ? "Включён" : "Выключен", "Хаб", scope].join(" · "),
       [hubActions(a, reload)]));
   }
-  async function edit(a) {
+  async function studio(path, action) {
     try {
-      const [mod] = await Promise.all([import("./agents.js"), style("agents")]);
-      mod.editAgent(ctx.studio, a, {stayInList:Boolean(a)});
+      const [mod] = await Promise.all([import(path), style("agents")]);
+      action(mod);
     } catch (error) { toast(error.message); }
   }
+  const edit = a => studio("./agents.js", mod => mod.editAgent(ctx.studio, a, {stayInList:Boolean(a)}));
   return h("section", {class:"ag-people ag-connected", "aria-label":"Подключённые агенты"},
     h("div", {class:"row between wrap"}, h("h2", {}, "Подключённые агенты"),
       ctx.studio && button("Создать агента", () => edit(), "plain"),
+      ctx.studio && data.profiles?.length > 0 && button("Новый процесс",
+        () => studio("./flows.js", mod => mod.editFlow(ctx.studio)), "plain"),
       data.hubs && button("Добавить агента Хаба", () => agentForm(null, reload), "plain")),
     registry.controls(),
     !data.roles?.length && registry.visible("vera") && registry.entries().some(a => a.project === "vera" && a.id === "dispatcher") &&

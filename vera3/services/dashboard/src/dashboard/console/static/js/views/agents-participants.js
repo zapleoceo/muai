@@ -1,7 +1,8 @@
 import { actorName } from "../ui.js";
 
-const identity = ({ agent, session }) => JSON.stringify([agent, session ?? null]);
-const registeredId = reference => JSON.stringify(["registration", reference, null]);
+export const identity = ({ agent, session }) => JSON.stringify([agent, session ?? null]);
+export const registeredId = reference => JSON.stringify(["registration", reference, null]);
+export const profileId = name => JSON.stringify(["profile", name]);
 const groupId = name => JSON.stringify(["group", name]);
 const serviceId = name => JSON.stringify(["service", name]);
 const dispatcherId = identity({agent:"dispatcher"});
@@ -99,7 +100,7 @@ export function participants(data, people) {
       detail:"Подключение к источникам сообщений"}, "Подключения");
   }
   for (const profile of data.profiles || []) {
-    add({id:JSON.stringify(["profile",profile.agent_def_id]), kind:"profile", symbol:"exec",
+    add({id:profileId(profile.agent_def_id), kind:"profile", symbol:"exec",
       label:profile.name, profile, detail:profile.policy?.role || profile.zone || "Профиль агента"},
       department(profile.policy?.department) || "Настроенные агенты");
   }

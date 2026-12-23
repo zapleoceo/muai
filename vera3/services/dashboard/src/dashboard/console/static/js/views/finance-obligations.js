@@ -1,8 +1,7 @@
 /** «Я должен», «Мне должны» и лента платежей (F7). Данные — из таблиц обязательств; правка владельца сразу в API. */
 import { h } from "../dom.js";
+import { form, money, newObligationForm } from "./finance-obligation-form.js";
 
-const digits = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:8});
-const money = (amount, currency) => amount == null ? "сумма не указана" : digits.format(amount) + " " + currency;
 const date = value => value.split("-").reverse().join(".");
 const div = (cls, ...items) => h("div", {class:"fin-" + cls}, ...items);
 const title = text => h("h2", {}, text);
@@ -12,27 +11,6 @@ const button = (label, onclick, cls = "ghost", attrs = {}) => h("button", {type:
 const statuses = {planned:"Запланирован", due:"Срок сегодня", overdue:"Срок прошёл", partly_paid:"Оплачен частично"};
 const when = (due_on, due_text) => due_on ? date(due_on) : due_text || "срок не указан";
 const approx = (amount, currency, estimate) => (estimate && amount != null ? "≈ " : "") + money(amount, currency);
-
-function field(label, input) {
-  return h("label", {}, h("span", {}, label), input);
-}
-
-function form(fields, save, cancel) {
-  const error = div("warning");
-  error.hidden = true;
-  const submit = h("button", {type:"submit", class:"primary"}, "Сохранить");
-  const node = h("form", {class:"fin-form"}, ...fields.map(([label, input]) => field(label, input)),
-    error, div("actions", submit, button("Отмена", cancel)));
-  node.onsubmit = async ev => {
-    ev.preventDefault();
-    submit.disabled = true;
-    error.hidden = true;
-    try { await save(); }
-    catch (err) { error.textContent = err.message; error.hidden = false; }
-    finally { submit.disabled = false; }
-  };
-  return node;
-}
 
 export function obligationsPanel({finance}) {
   const root = div("card", note("Загружаем обязательства…"));
@@ -96,7 +74,8 @@ export function obligationsPanel({finance}) {
       pair(h("strong", {}, row.title), h("span", {}, left)),
       note("Следующий платёж: " + next),
       row.terms ? note(row.terms) : null,
-      row.edited?.length ? note("Изменено вами: правка сохраняется при пересчёте") : null,
+      row.source === "owner" ? note("Добавлено вами: пересчёт и перенос из календаря это не меняют") :
+        row.edited?.length ? note("Изменено вами: правка сохраняется при пересчёте") : null,
       row.status === "paused" ? note("Приостановлено") : null,
       open === key ? obligationEditor(row) : action);
   }
@@ -117,12 +96,17 @@ export function obligationsPanel({finance}) {
   }
 
   function draw() {
-    root.replaceChildren(
+    const canAdd = ![...state.mine, ...state.theirs].some(row => row.can_edit === false);
+    root.replaceChildren(...[
+      !canAdd ? null : open === "new" ? h("section", {"aria-label":"Новое обязательство"}, title("Новое обязательство"),
+        note("Прошлые оплаты здесь не заводятся: укажите, сколько осталось."),
+        newObligationForm({finance, done:load, cancel:() => { open = ""; draw(); }})) :
+        div("actions", button("Добавить", () => { open = "new"; draw(); }, "primary")),
       section("Я должен", state.mine, obligationLine, "Обязательств нет."),
       section("Мне должны", state.theirs, obligationLine, "Обязательств нет."),
       section("Лента платежей", state.feed, feedLine, "Платежей в ближайшие 90 дней нет."),
-      note("Плавающий срок стоит в ленте по крайней дате. Ваши правки пересчёт не меняет."));
-    if ([...state.mine, ...state.theirs].some(row => row.can_edit === false)) {
+      note("Плавающий срок стоит в ленте по крайней дате. Ваши правки пересчёт не меняет.")].filter(Boolean));
+    if (!canAdd) {
       root.prepend(note("Правка обязательств будет доступна после обновления хранилища."));
     }
   }

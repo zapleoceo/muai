@@ -13,7 +13,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 _SECTIONS = {
     "/": "summary", "/tasks": "tasks", "/events": "inbox", "/sources": "connectors",
     "/settings": "processing", "/approvals": "approvals", "/hub": "hub",
-    "/graph": "summary", "/entities/duplicates": "summary",
+    "/graph": "summary", "/entities/duplicates": "summary", "/people": "agents-live",
 }
 
 

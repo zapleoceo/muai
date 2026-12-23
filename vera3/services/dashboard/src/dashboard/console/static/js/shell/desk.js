@@ -2,7 +2,7 @@
  * снизу, окно занимает весь рабочий стол. Положение окон хранится на сервере (`layout.js`).
  * Карточки и формы открываются в рабочей области окна (`dialog.inspector`, см. `modal`). */
 import { box, button, empty, errorPanel, h, hide, icon, span, tool } from "../kit.js";
-import { APPS, appOf, menuSections, parentOf, sectionOf } from "../apps.js";
+import { APPS, MOVED, appOf, menuSections, parentOf, sectionOf } from "../apps.js";
 import { patchChildren } from "../patch.js";
 import { preserve } from "../preserve.js";
 
@@ -274,9 +274,8 @@ export function desktop({ render, mount, onChange, layout }) {
 
   /** `open("office", "tasks")`, `open("tasks")` — то же по ключу раздела; params уходят экрану Офиса. */
   function open(id, section, params) {
-    if (id === "executors" || section === "executors") return open("team", "people");
-    if (id === "cloudflare") id = "sites";
-    if (section === "cloudflare") section = "sites";
+    id = MOVED.get(id) ?? id;
+    section = MOVED.get(section) ?? section;
     if (!APPS[id]) {
       section = id;
       id = appOf(section);

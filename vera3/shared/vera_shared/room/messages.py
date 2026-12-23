@@ -70,6 +70,7 @@ async def add_message(s: AsyncSession, *, room: str, message_id: str, from_agent
                          status=status)
     s.add(row)
     await s.flush()
+    await enqueue_message_event(s, row)
     await _notify(s, room)
     return row
 

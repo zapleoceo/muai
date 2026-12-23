@@ -154,7 +154,7 @@ export const APPS = {
 // В адресной строке, поиске и мобильном списке доступны и вложенные разделы.
 const PARENT = {
   sla: "tasks",
-  department: "agents-live", disconnected: "agents-live", people: "agents-live",
+  department: "agents-live", disconnected: "agents-live",
   org: "agents-live", duties: "agents-live",
   models: "pool", assignment: "pool",
   processing: "sources", "vera-progress": "sources", "vera-connect": "sources",
@@ -162,10 +162,13 @@ const PARENT = {
 };
 export const parentOf = key => PARENT[key] ?? key;
 
+// Удалённые разделы. Сохранённые ссылки открывают их замену.
+export const MOVED = new Map([["people", "agents-live"], ["executors", "agents-live"], ["cloudflare", "sites"]]);
+
 // Старые ссылки и переходы из профилей Studio продолжают работать вне общего меню.
 const legacyTeam = [
   ["department", "Команда", "team"], ["disconnected", "Отключились", "clock"],
-  ["people", "Участники", "overview"], ["org", "Проекты", "zones"], ["duties", "Роли и дежурства", "links"],
+  ["org", "Проекты", "zones"], ["duties", "Роли и дежурства", "links"],
   ["dispatch", "Журнал агентов", "jobs"], ["tools", "Инструменты", "settings"],
   ["knowledge", "Центр правды", "links"], ["flows", "Процессы", "links"],
 ];
@@ -181,8 +184,7 @@ export const appOf = (section) => Object.keys(APPS).find(id => sectionOf(id, sec
 /** Разбор `#hash`: `task:комната:id` — карточка задачи; ключ раздела; имя приложения; старые адреса сохраняются. */
 export function parseRoute(key) {
   if (["home", "summary", "desktop"].includes(key)) return { desktop: true };
-  if (key === "executors") key = "people";
-  if (key === "cloudflare") key = "sites";
+  key = MOVED.get(key) ?? key;
   if (key === "settings") key = "events";
   if (["broker-holds", "broker-audit", "broker-settings", "jobs"].includes(key)) key = "broker-requests";
   const inbox = /^inbox:([1-9][0-9]{0,18})$/.exec(key);
