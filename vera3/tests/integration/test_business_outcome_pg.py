@@ -23,13 +23,14 @@ from vera_shared.timeutil import utc_naive_now
 pytestmark = pytest.mark.asyncio
 REFS = {"mono:mine"}
 CTX = Ctx(REFS, date.today())
-TABLES = ("fin_tx_links", "fin_transactions", "fin_accounts")
+TABLES = ("fin_tx_links", "fin_transactions", "fin_accounts", "fin_sync_state")
 LEDGER = """
 CREATE TABLE fin_accounts (id bigint PRIMARY KEY, name text, provider_ref text);
 CREATE TABLE fin_transactions (id bigint PRIMARY KEY, account_id bigint, op_type varchar(32), at timestamptz, day date,
   amount numeric(38, 8), currency varchar(16), counterparty_raw text, description text);
 CREATE TABLE fin_tx_links (tx_id bigint, event_id bigint, kind text, confidence real, decided_by text,
   PRIMARY KEY (tx_id, event_id));
+CREATE TABLE fin_sync_state (source text, scope text, endpoint text, cursor_ms bigint);
 INSERT INTO fin_accounts VALUES (1, 'Mine', 'mono:mine');
 """
 META = {"chat_id": -1000000000903, "chat_type": "channel", "chat_kind": "group", "media_kind": "photo", "msg_id": 7,
@@ -45,6 +46,9 @@ async def ledger(one_triage, monkeypatch):  # noqa: F811
     monkeypatch.setattr(scope, "confirmed_refs", AsyncMock(return_value=REFS))
     drop = f"DROP TABLE IF EXISTS {', '.join(TABLES)}"
     await one_triage.execute(drop + ";" + LEDGER)
+    now = int(utc_naive_now().replace(tzinfo=UTC).timestamp())
+    await st.put("finance_mono", "self", {"since": now - 30 * 86400, "accounts": {
+        "mine": {"active": True, "cursor": now - 31 * 86400, "recent": now}}})
     try:
         yield one_triage
     finally:
@@ -99,11 +103,28 @@ async def test_candidate_posting_keeps_the_question(ledger):
     assert (await st.find(QUESTION, str(ident)))["status"] == "open"
 
 
-async def test_owner_reply_keeps_the_question(ledger):
+@pytest.mark.parametrize("behind,open_", [(0, False), (3, True), (None, True)])
+async def test_history_of_the_exchange_has_to_be_read(ledger, monkeypatch, behind, open_):
+    monkeypatch.setattr(scope, "confirmed_refs", AsyncMock(return_value={"bybit:key"}))
+    now = utc_naive_now().replace(tzinfo=UTC)
+    if behind is not None:
+        for name in ("deposit", "withdrawal"):
+            await ledger.execute("INSERT INTO fin_sync_state VALUES ('bybit', 'key', $1, $2)", name,
+                                 int((now - timedelta(days=behind)).timestamp() * 1000))
+    for day in (now - timedelta(days=3), now):
+        await st.put("finance_bybit", f"key/{day.astimezone(st.TZ):%Y-%m}", {"items": {}, "at": st.clock()})
+    await bind()
+    ident = await handed()
+    assert await event_review.review_events(CTX, ASK, 1) == (1, 0)
+    assert bool(await st.find(QUESTION, str(ident))) is open_
+
+
+@pytest.mark.parametrize("message", [7, "7"])
+async def test_owner_reply_keeps_the_question(ledger, message):
     await bind()
     ident = await handed()
     await _event("reply", triage_status="done", occurred_at=utc_naive_now() + timedelta(minutes=1),
-                 metadata_={"chat_id": META["chat_id"], "direction": "sent", "reply_to_msg_id": 7})
+                 metadata_={"chat_id": META["chat_id"], "direction": "sent", "reply_to_msg_id": message})
     assert await event_review.review_events(CTX, ASK, 1) == (1, 0)
     assert (await st.find(QUESTION, str(ident)))["status"] == "open"
 

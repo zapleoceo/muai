@@ -6,7 +6,7 @@ project, so the owner is not asked about it. When a matching posting comes later
 from __future__ import annotations
 
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import String, cast, or_, select
@@ -22,7 +22,7 @@ from vera_shared.inbox.policy import Policy, verified_projects
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.finance import scope
-from dashboard.console.financier import deps_ledger
+from dashboard.console.financier import deps_ledger, statement_coverage
 from dashboard.console.financier.deps import Unavailable, naive
 from dashboard.console.financier.event_queue import KIND, NO_OPERATION
 from dashboard.console.inbox.store import RECEIPT
@@ -34,6 +34,7 @@ REASON = "Нет связанной операции, вопрос не зада
 CARD_NOTE = "Финансовый вопрос не задан, в сообщении есть поручение или проблема."
 MATCH = timedelta(days=3)  # the same window as the receipt matching
 THREAD = timedelta(days=7)
+CARD_AGE = timedelta(days=7)  # an older message keeps the question, so a backlog never becomes a pile of cards
 Row = dict[str, Any]
 
 
@@ -78,17 +79,26 @@ async def reopen_matched(refs: set[str]) -> int:
     return count
 
 
-async def _operation_possible(row: Row) -> bool:
+async def _operation_possible(row: Row, at: datetime) -> bool:
     """A posting of the owner's accounts with the same sum and currency near the message. Unknown counts as yes."""
     try:
         refs = await scope.confirmed_refs()
         if not refs:
+            return True
+        days = [naive(m["occurred_at"]) for m in row["money"]] or [naive(at)]
+        if missing := await statement_coverage.gaps(refs, min(days) - MATCH, max(days) + MATCH, utc_naive_now()):
+            log.info("financier: statements not read in full: %s", ", ".join(missing))
             return True
         found = await _matching(refs, [{**m, "event_id": row["event_id"]} for m in row["money"]])
         return isinstance(found, Unavailable) or bool(found)
     except Exception as exc:  # noqa: BLE001 — without the ledger the question stays
         log.warning("financier: operations unavailable: %s", type(exc).__name__)
         return True
+
+
+def _same_id(left: Any, right: Any) -> bool:
+    """Sources store message ids as numbers and as strings."""
+    return left not in (None, "") and right not in (None, "") and str(left).strip() == str(right).strip()
 
 
 async def _owner_in_thread(db: AsyncSession, event: Event) -> bool:
@@ -100,9 +110,9 @@ async def _owner_in_thread(db: AsyncSession, event: Event) -> bool:
     own = await db.scalars(select(Event.metadata_).where(
         Event.source == event.source, Event.account == event.account,
         Event.occurred_at.between(event.occurred_at - THREAD, event.occurred_at + THREAD),
-        or_(Event.metadata_["direction"].as_string() == "sent", Event.metadata_["author_role"].as_string() == "self")))
-    return any(str(m.get("chat_id")) == str(chat)
-               and (message and m.get("reply_to_msg_id") == message or parent and m.get("msg_id") == parent)
+        or_(Event.metadata_["direction"].as_string().in_(("sent", "outgoing")), Event.metadata_["author_role"].as_string() == "self")))
+    return any(_same_id(m.get("chat_id"), chat)
+               and (_same_id(m.get("reply_to_msg_id"), message) or _same_id(m.get("msg_id"), parent))
                for m in own)
 
 
@@ -114,13 +124,13 @@ async def dropped(db: AsyncSession, row: Row, policy: Policy) -> Row | None:
     if event is None:
         return None
     asked = await db.get(Doc, (QUESTION, str(event.id)))
-    message = {"id": event.id, "source": event.source, "account": event.account, "meta": event.metadata_ or {},
+    message = {"id": event.id, "at": event.occurred_at, "source": event.source, "account": event.account, "meta": event.metadata_ or {},
                "nature": event.nature, "triage": event.triage_metadata or {}, "status": event.triage_status,
                "content": event.content_text, "owner_answer": asked.body.get("answer") if asked else None}
     choice = (await verified_projects([message], db)).get(event.id)
     if (choice is None or choice.project != row["project"] or business.concerns_owner(message, choice)
             or await business.operations(db, [event.id]) or await _owner_in_thread(db, event)
-            or await _operation_possible(row)):
+            or await _operation_possible(row, event.occurred_at)):
         return None
     return message
 
@@ -134,21 +144,22 @@ async def ask(db: AsyncSession, row: Row, reason: str) -> bool:
     return await request_clarification(db, row["event_id"], reason, project=row["project"])
 
 
-async def hand_to_project(message: Row) -> str | None:
-    """A task or a problem hidden by the finance decision gets an ordinary card of its project."""
-    from fastapi import HTTPException
-
+async def hand_to_project(db: AsyncSession, message: Row) -> str | None:
+    """A request or a problem hidden by the finance decision gets a card of its project. None: nothing was made."""
     from dashboard.console.inbox import dispatch
 
-    try:
-        made = await dispatch.enqueue(message["id"], "ops", automatic=True, note=CARD_NOTE)
-    except HTTPException as exc:
-        log.warning("financier: project card refused: %s", exc.status_code)
-        return None
     key = str(message["id"])
-    if receipt := await st.find(RECEIPT, key):
-        await st.put(RECEIPT, key, {**receipt, "reaction": "assign", "dispatcher_reaction": "assign"})
-    return made["task_id"]
+    try:
+        async with db.begin_nested():
+            card = (await dispatch.enqueue(message["id"], "ops", automatic=True, note=CARD_NOTE))["task_id"]
+            receipt = await st.find(RECEIPT, key)
+            if not card or not receipt or receipt.get("task_id") != card:
+                raise LookupError("no receipt of the card")
+            await st.put(RECEIPT, key, {**receipt, "reaction": "assign", "dispatcher_reaction": "assign"})
+            return str(card)
+    except Exception as exc:  # noqa: BLE001 — without a card the question stays
+        log.warning("financier: project card refused: %s", type(exc).__name__)
+        return None
 
 
 async def settle(db: AsyncSession, row: Row, policy: Policy, reason: str) -> Row:
@@ -156,7 +167,8 @@ async def settle(db: AsyncSession, row: Row, policy: Policy, reason: str) -> Row
     message = await dropped(db, row, policy)
     card = row.get("card")
     if message and not card and business.needs_work(message):
-        card = await hand_to_project(message)
+        recent = utc_naive_now() - naive(message["at"]) <= CARD_AGE
+        card = await hand_to_project(db, message) if recent else None
         if not card:
             message = None
     if message is None:

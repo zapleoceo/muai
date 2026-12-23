@@ -40,6 +40,10 @@ _PAYOUT = re.compile(
 _TRANSFER = re.compile(
     r"\b(?:выписк|зачисл|поступил|перев[её][лв]|перевод|перечисл|statement|transfer|"
     r"chuyển khoản|chuyển tiền|sao kê)", re.I)
+# A person writes about paying: wider than `_PAID`, not only a payment already made.
+_PAYING = re.compile(
+    r"\b(?:\w*(?:оплат|оплач)|(?:за|у|до|рас)?плат(?:и|[её]ж)|(?:un)?paid\b|pay(?:ing|ment)?\b|invoice|инвойс|"
+    r"перев(?:ес|ед)|скин(?:ь|у)|thanh toán|trả tiền)", re.I)
 _OWNER_NAME = re.compile(r"\b(?:дим(?:а|ы|е|у|ой|ою)|дмитри\w*|dima|dmitr\w*)\b", re.I)
 _DOUBT_SIGNALS = frozenset({"question", "anomaly", "security_alert"})
 _PAID = re.compile(r"\b(?:(?<!не )(?:оплатил|оплачен|уплачен)|плат[её]ж|(?<!not )paid\b|payment|received)", re.I)
@@ -91,7 +95,7 @@ def _plain(row: Row) -> bool:
     body = _text(row)
     return bool(body and _signals(row) is not None and (row.get("triage") or {}).get("needs_action") is False
                 and not (row.get("meta") or {}).get("media_kind")
-                and not _found(body, _FILE_TEXT, _TAG, _REQUEST, _PROBLEM, _PAYOUT, _TRANSFER, _PAID))
+                and not _found(body, _FILE_TEXT, _TAG, _REQUEST, _PROBLEM, _PAYOUT, _TRANSFER, _PAID, _PAYING, _BANK))
 
 
 def _photo(row: Row) -> bool:
@@ -132,6 +136,17 @@ def _signalled(row: Row, kinds: frozenset[str]) -> bool:
     return any(isinstance(s, dict) and s.get("type") in kinds for s in signals)
 
 
+def _unread(meta: Row, body: str) -> bool:
+    """A photo or a file nobody read in full. A missing status is a doubt too."""
+    _, mark, seen = body.partition(_PHOTO_MARK)
+    status = str(meta.get("media_recognition") or "")
+    if mark or meta.get("media_kind") == "photo":
+        return not seen.strip() or not status.startswith("ok") or _found(seen, _FILE_TEXT, _UNCLEAR)
+    if not meta.get("media_kind") and not _FILE_TEXT.search(body):
+        return not body.strip()
+    return not _FILE_TEXT.search(body) or status == "failed" or bool(_UNCLEAR.search(body))
+
+
 def concerns_owner(row: Row, choice: ProjectChoice) -> bool:
     """The question may be about the owner's own money or need him: a stated problem, payment or doubt counts.
 
@@ -141,16 +156,22 @@ def concerns_owner(row: Row, choice: ProjectChoice) -> bool:
     body = URL.sub(" ", message_body(str(row.get("content") or "")))
     # A handle printed on a photographed bill is not a tag.
     written = body.partition(_PHOTO_MARK)[0]
-    unread = not body.strip() or bool(meta.get("media_kind")) and not _FILE_TEXT.search(body)
-    return (row.get("source") not in _CHATS or row.get("status") != "done" or unread or _from_owner(row, choice)
-            or _signalled(row, _DOUBT_SIGNALS) or _found(written, _TAG, _OWNER_NAME, _PROBLEM, _TRANSFER)
+    return (row.get("source") not in _CHATS or row.get("status") != "done" or _unread(meta, body) or _from_owner(row, choice)
+            or _signalled(row, _DOUBT_SIGNALS)
+            or _found(written, _TAG, _OWNER_NAME, _PROBLEM, _TRANSFER, _PAID, _PAYING, _BANK)
             or _found(f"{body}\n{_summaries(row)}", _PAYOUT))
 
 
 def needs_work(row: Row) -> bool:
-    """The triage named a task, or a problem is seen on the photo. `needs_action` alone names nothing."""
-    return (_signalled(row, frozenset({"task"}))
-            or _found(f"{message_body(str(row.get('content') or ''))}\n{_summaries(row)}", _PROBLEM))
+    """A task of the triage, a request a person wrote, or a problem seen on the photo.
+
+    `needs_action` alone is trusted for a typed message only: the triage sets it on most photos.
+    """
+    body = URL.sub(" ", message_body(str(row.get("content") or "")))
+    written, photo, _ = body.partition(_PHOTO_MARK)
+    asked = not photo and (row.get("triage") or {}).get("needs_action") is True
+    return (asked or _signalled(row, frozenset({"task"})) or _found(written, _REQUEST)
+            or _found(f"{body}\n{_summaries(row)}", _PROBLEM))
 
 
 async def operations(db: AsyncSession, ids: list[int]) -> set[int]:

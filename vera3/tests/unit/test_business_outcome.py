@@ -1,12 +1,12 @@
 """A finance question about a business message needs an operation, the owner or his own money. Synthetic data only."""
 import json
-from datetime import timedelta
+from datetime import UTC, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
 from dashboard.console.finance import scope
 from dashboard.console.financier import deps, event_outcome, event_queue, event_review
-from dashboard.console.inbox import finance_reports, jobs, repo
+from dashboard.console.inbox import dispatch, finance_reports, jobs, repo
 from dashboard.console.studio_team import state as st
 from financier_support import NOW, REFS, TODAY, sql
 from sqlalchemy import select
@@ -32,15 +32,22 @@ CLARIFY = (f'{{"decision":"clarify","reason":"{ASKED}"}}', {})
 PLAIN = photo("Чек магазина, итого 50")  # not a report by its wording, and nothing to ask about
 SILENT = {
     "photo": PLAIN,
-    "request": ("Нужно 50 на продукты", QUIET, {}),
+    "note": ("Продукты на кухню 50", QUIET, {}),
+    "request_on_the_photo": photo("Нужно заказать лёд, итого 50"),
+    "payment_on_the_photo": photo("Оплачено картой, банк, получатель, итого 50"),
     "transfer_on_the_bill": photo("Bank transfer 50"),
-    "unclear_photo": photo("Чек, часть неразборчива, итого 50"),
     "handle_on_the_bill": photo("Итого 50, @bar_example"),
 }
 ASK = {
     "tag": ("@owner_name касса 50?", QUIET, {}),
     "name": ("Дима, касса 50?", QUIET, {}),
     "owner_wrote": ("Касса 50?", QUIET, {"author_role": "self"}),
+    "pay_supplier": ("Надо оплатить поставщику 500", triage("news", action=True), {}),
+    "pay_supplier_quiet": ("Нужно оплатить поставщику 500", QUIET, {}),
+    "pay_supplier_task": ("Нужно оплатить поставщику 500", triage("task", action=True), {}),
+    "transfer_request": ("Надо перевести поставщику 500", VAGUE, {}),
+    "bank": ("Поставщик дал новый номер счёта, 500", QUIET, {}),
+    "pay_caption": photo("Итого 50", caption="к оплате"),
     "salary": photo("Зарплата 50"),
     "transfer": ("Перевод 50 отправлен", QUIET, {}),
     "problem": ("Сломалась касса, в ней 50", QUIET, {}),
@@ -48,21 +55,42 @@ ASK = {
     "question_signal": photo("Чек, итого 50", triage("question")),
     "compensation": photo("Чек, итого 50", caption="компенсация"),
     "refund": photo(found={"needs_action": True, "signals": [{"type": "news", "summary": "Возврат 50"}]}),
+    "unclear_photo": photo("Чек, часть неразборчива, итого 50"),
+    # The shape of a real case: request and problem words on the photo, unclear parts, a task, no operation.
+    "unclear_task": photo("Нужно проверить, проблема с кассой, часть неразборчива, итого 50", triage("task", action=True)),
+    "empty_photo": photo(""),
+    "failed_photo": photo("Чек, итого 50", media_recognition="failed"),
+    "unknown_photo": photo("Чек, итого 50", media_recognition=None),
     "unread_photo": ("[photo]", VAGUE, SENDER),
     "unread_file": ("[document] счёт", VAGUE, {**SENDER, "media_kind": "document"}),
     "mail": ("Касса 50?", QUIET, {}),
 }
 WORK = {
     "task": ("Касса 50, заказать лёд", triage("task", action=True), {}),
+    "request": ("Нужно 50 на продукты", QUIET, {}),
+    "request_without_known_words": ("Закажите лёд, 50", triage("news", action=True), {}),
+    "request_caption": photo("Итого 50", caption="прошу проверить"),
     "problem_on_the_photo": photo("Список проблем, итого 50"),
-    # The shape of a real case: request and problem words on the photo, unclear parts, a task, no operation.
-    "mixed_photo": photo("Нужно проверить, проблема с кассой, часть неразборчива, итого 50", triage("task", action=True)),
+    "mixed_photo": photo("Нужно проверить, проблема с кассой, итого 50", triage("task", action=True)),
 }
 
 
 @pytest.fixture(autouse=True)
 def accounts(monkeypatch):
     monkeypatch.setattr(scope, "confirmed_refs", AsyncMock(return_value=REFS))
+    monkeypatch.setattr(event_outcome, "utc_naive_now", lambda: NOW + timedelta(hours=1))
+
+
+def seconds(**ago):
+    return int((NOW - timedelta(**ago)).replace(tzinfo=UTC).timestamp())
+
+
+async def statements(**over):
+    """The statement of the only account, read from thirty days ago until an hour ago."""
+    account = {"active": True, "cursor": seconds(days=30) - 1, "recent": seconds(hours=1)}
+    doc = {"since": seconds(days=30), "accounts": {"k1": account}}
+    account.update({key: value for key, value in over.items() if key != "since"})
+    await st.put("finance_mono", "self", {**doc, **({"since": over["since"]} if "since" in over else {})})
 
 
 async def review(reply=CLARIFY):
@@ -71,6 +99,7 @@ async def review(reply=CLARIFY):
 
 async def seed(db, case=PLAIN, **over):
     await configure()
+    await statements()
     await hand_over(db, case, **over)
     await bind(db)
     await st.put(repo.RECEIPT, "81", {"decision": "memory", "reaction": "finance", "project": "veranda",
@@ -123,7 +152,10 @@ async def test_question_about_the_owner_is_kept(sqlite_db, name):
     assert (await saved())["decision"] == "clarify" and await asked() == "open"
 
 
-@pytest.mark.parametrize("reply_to,own", [("message", {"reply_to_msg_id": 7}), ("owner", {"msg_id": 5})])
+@pytest.mark.parametrize("reply_to,own", [
+    ("message", {"reply_to_msg_id": 7}), ("owner", {"msg_id": 5}),
+    ("message", {"reply_to_msg_id": "7"}), ("owner", {"msg_id": "5"}),
+])
 async def test_question_in_a_thread_with_the_owner_is_kept(sqlite_db, reply_to, own):
     content, found, meta = PLAIN
     await seed(sqlite_db, (content, found, {**meta, "msg_id": 7, "reply_to_msg_id": 5}))
@@ -153,6 +185,20 @@ async def test_unknown_accounts_keep_the_question(sqlite_db, monkeypatch, refs):
     assert await review() == (1, 0) and await asked() == "open"
 
 
+@pytest.mark.parametrize("over", [
+    {"recent": seconds(days=2)}, {"recent": 0}, {"cursor": seconds(days=1)}, {"since": seconds(days=1)},
+])
+async def test_partial_statements_keep_the_question(sqlite_db, over):
+    await seed(sqlite_db)
+    await statements(**over)
+    assert await review() == (1, 0) and await asked() == "open"
+    await finance_reports.close_reports()
+    assert await asked() == "open"
+    await statements()  # read in full later, and still nothing there
+    await finance_reports.close_reports()
+    assert await asked() == "resolved"
+
+
 async def test_a_guessed_or_personal_project_keeps_the_question(sqlite_db):
     await hand_over(sqlite_db, PLAIN)
     assert await review() == (1, 0) and await asked() == "open"
@@ -171,10 +217,22 @@ async def test_hidden_work_gets_a_project_card(sqlite_db, name):
         assert (card.task_id, card.project) == ("vera-inbox-81", "Veranda")
 
 
-async def test_refused_card_returns_the_question(sqlite_db, monkeypatch):
-    monkeypatch.setattr(event_outcome, "hand_to_project", AsyncMock(return_value=False))
-    await seed(sqlite_db, WORK["task"])
+@pytest.mark.parametrize("name", ["submit", "save_decision"])
+async def test_failed_card_returns_the_question(sqlite_db, monkeypatch, name):
+    monkeypatch.setattr(dispatch, name, AsyncMock(side_effect=RuntimeError("synthetic")))
+    await seed(sqlite_db, WORK["request"])
     assert await review() == (1, 0) and await asked() == "open"
+    async with sqlite_db() as db:
+        assert not list(await db.scalars(select(RoomTaskRow)))
+
+
+async def test_an_old_request_keeps_the_question_and_makes_no_card(sqlite_db, monkeypatch):
+    monkeypatch.setattr(event_outcome, "utc_naive_now", lambda: NOW + timedelta(days=8))
+    await seed(sqlite_db, WORK["request"])
+    await statements(recent=seconds(days=-8))
+    assert await review() == (1, 0) and await asked() == "open"
+    async with sqlite_db() as db:
+        assert not list(await db.scalars(select(RoomTaskRow)))
 
 
 @pytest.mark.parametrize("case", [PLAIN, WORK["mixed_photo"]])
@@ -212,6 +270,7 @@ async def test_operation_after_the_message_is_matched(sqlite_db):
 
 async def old_question(db, case=PLAIN):
     """Asked before this rule: the project was not confirmed yet."""
+    await statements()
     await hand_over(db, case)
     assert await review() == (1, 0) and await asked() == "open"
     await bind(db)
