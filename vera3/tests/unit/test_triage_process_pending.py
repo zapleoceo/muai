@@ -50,6 +50,7 @@ def _wire(monkeypatch, row: EventRow, *, result, vectors=None):
     monkeypatch.setattr(worker, "_embed_batch",
                         AsyncMock(return_value=vectors if vectors is not None else [[0.1, 0.2]]))
     monkeypatch.setattr(worker, "apply_project_override", AsyncMock())
+    monkeypatch.setattr(worker, "try_wake", AsyncMock())
     monkeypatch.setattr(worker, "_process_one_with_sem",
                         AsyncMock(return_value=[result]))
     monkeypatch.setattr(worker, "PACE_BETWEEN_S", 0)
@@ -244,3 +245,17 @@ async def test_mixed_batch_only_publishes_owned_vectors(sqlite_db, monkeypatch):
     worker.write_embeddings.assert_awaited_once_with([(current.id, [0.2])])
     worker.embed_event_chunks.assert_awaited_once_with([(current.id, current.content_text)])
     worker.apply_project_override.assert_awaited_once_with([current.id])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,woken", [("done", 1), ("pending", 0), ("error", 0)])
+async def test_only_a_finished_triage_wakes_the_dispatcher(sqlite_db, monkeypatch, status, woken):
+    row = await _seed(sqlite_db)
+    _wire(monkeypatch, row, result=(row.id, status, {"importance": 10}, None))
+    order = []
+    worker.apply_project_override.side_effect = lambda ids: order.append("project")
+    worker.try_wake.side_effect = lambda *args: order.append(args)
+
+    await worker.process_pending()
+
+    assert order == ["project"] + [(row.id, worker.TRIAGE)] * woken

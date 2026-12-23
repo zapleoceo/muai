@@ -17,8 +17,8 @@ from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.inbox import attempts, business, policy
 from vera_shared.inbox.answer_intent import NO_TASK_REASON, is_no_task_answer
 from vera_shared.inbox.clarification import owner_answer
-from vera_shared.inbox.media_wake import MEDIA
 from vera_shared.inbox.sla import DECISION_SLA_MS
+from vera_shared.inbox.wake import MEDIA, TRIAGE
 from vera_shared.office.intake_common import office_room
 from vera_shared.room import task_open
 from vera_shared.room.task_events import record_event
@@ -141,13 +141,18 @@ def _textless(row: Row) -> Row | None:
     return None
 
 
+def _triaged_meanwhile(row: Row, result: Row, status: str) -> bool:
+    """The triage ended during this pass, when its wake-up found nothing to wake."""
+    return result.get("reaction") == TRIAGE and row.get("status") in ("pending", "processing") and status == "done"
+
+
 def _recheck(ticket: Row, result: Row, *, fallback: bool) -> Row:
     """An outage says nothing about the input: look again later instead of asking the owner."""
     audit = result.get("_dispatcher") or {}
     doubt = fallback and audit.get("by") in DOUBTS and ticket.get("rechecks", 0) < DOUBT_RECHECKS
     if audit.get("by") != MODEL_OUTAGE and not doubt:
         return result
-    return {**result, "route": "fallback", "reaction": "verify_after_triage", "review": False, "question": None,
+    return {**result, "route": "fallback", "reaction": TRIAGE, "review": False, "question": None,
             "_dispatcher": {**audit, "reaction": None}}
 
 
@@ -219,7 +224,7 @@ def _fallback(row: Row) -> Row:
         or any(signal.get("type") == "task" for signal in signals(row))
     ):
         return {"route": "ops", "reaction": "internal_review"}
-    return {"route": "fallback", "reaction": "verify_after_triage"}
+    return {"route": "fallback", "reaction": TRIAGE}
 
 
 async def _prepare(row: Row, result: Row) -> None:
@@ -399,7 +404,7 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             if result.get("project_rule") == business.RULE:
                 result.pop("project_rule")
             if one and outdated:
-                result.update(review=False, reaction="verify_after_triage", _dispatcher=None)
+                result.update(review=False, reaction=TRIAGE, _dispatcher=None)
                 route = "fallback"
             else:
                 result.update(review=True, question="Изменились правила или проект. Как поступить с входящим?")
@@ -531,7 +536,7 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
                     "archive",
                     "notice",
                     "internal_review",
-                    "verify_after_triage",
+                    TRIAGE,
                 )
                 else "assign" if route == "finance" else route,
                 "importance": result["importance"],
@@ -558,6 +563,8 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             # The text may have arrived during this pass, when its wake-up found nothing to wake.
             wait = MEDIA_CHECK if fresh.triage_status == "media_pending" else timedelta(0)
             jobs.finish(job, state, due=now + wait, rechecks=1, task=task, **facts)
+        elif decision == "pending" and _triaged_meanwhile(row, result, fresh.triage_status):
+            jobs.finish(job, state, due=now, rechecks=job.body.get("rechecks", 0) + 1, task=task, **facts)
         else:
             jobs.finish_input(job, state, task=task, **facts)
         if audit:

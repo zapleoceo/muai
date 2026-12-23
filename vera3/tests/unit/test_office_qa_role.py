@@ -6,7 +6,7 @@ import json
 import pytest
 from dashboard.console import office_qa as role
 from dashboard.console.department.roles import Answer
-from vera_shared.room import qa, tasks
+from vera_shared.room import qa, qa_source, tasks
 from vera_shared.room.task_events import record_event
 
 SHA, BASE, TREE = "a" * 40, "b" * 40, "c" * 40
@@ -55,6 +55,14 @@ def read_all(memo, diff, answers):
 ])
 def test_review_starts_only_on_green_ci_of_the_exact_sha(runs, state):
     assert role.readiness(ITEM, pull(), runs)[0] == state
+
+
+@pytest.mark.parametrize(("repo", "workflow"), [("muai", "deploy"), ("AIbroker", "deploy"), ("sniffer", "quality")])
+def test_ci_of_a_pull_request_to_master_is_known_for_every_project(repo, workflow):
+    own = {"full_name": f"zapleoceo/{repo}"}
+    green = run(path=f".github/workflows/{workflow}.yml", head_repository=own)
+    side = run(id=30, run_number=9, path=".github/workflows/ci.yml", head_repository=own)
+    assert qa_source.latest_run({"repo": repo, "sha": SHA}, [side, green]) == green
 
 
 @pytest.mark.parametrize("changes", [{"head": {"sha": BASE, "repo": REPO}}, {"state": "closed"}, {"draft": True},

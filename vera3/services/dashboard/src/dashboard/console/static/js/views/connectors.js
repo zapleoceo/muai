@@ -7,6 +7,7 @@ import { icon } from "../kit.js";
 import { deviceActions, deviceForm, deviceInfo } from "./connectorDevices.js";
 import { zaloDetails, zaloForm } from "./connectorZalo.js";
 import { telegramAccounts } from "./connectorTelegram.js";
+import { duetWakeSection } from "./duetWake.js";
 import { whatsappAccounts, whatsappForm } from "./connectorWhatsApp.js";
 
 const rowKey = s => s.id ? s.key + "-" + s.id : s.key;
@@ -130,7 +131,11 @@ function entry(s, view) {
   return panel;
 }
 
-export function connectorsView(root, ctx) {
+export function connectorsView(host, ctx) {
+  const root = h("div", {});
+  // Отдельно от списка: его фоновая перерисовка не должна сбивать ввод ключа.
+  const wake = h("div", {class:"connector-page"}, duetWakeSection());
+  host.replaceChildren(root);
   let rows = [], sequence = 0, filter = "all", last = 0, message = "", failure = false;
   function reveal() {
     const active = [...root.querySelectorAll("article")].find(el => el.dataset.connector === view.key);
@@ -192,11 +197,13 @@ export function connectorsView(root, ctx) {
   };
   function render() {
     if (view.editing) {
+      wake.remove();
       const editor = view.editing.mode === "whatsapp" ? whatsappForm(view) :
         view.editing.row?.key === "zalo" ? zaloForm(view) : deviceForm(view);
       root.replaceChildren(h("div", {class:"connector-page"}, editor));
       return;
     }
+    if (!wake.parentNode) host.append(wake);
     const heading = line(h("h1", {}, "Коннекторы"), line(
       btn("Добавить Listener", () => view.edit("approve")), btn("Обновить статус", () => refresh())));
     const visible = rows.filter(s => filter === "all" || (filter === "attention" ? attention(s) : connected(s)));

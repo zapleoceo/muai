@@ -151,7 +151,7 @@ services:
       ROOM_OAUTH_KEY: ${ROOM_OAUTH_KEY:-}
       # Кому владелец может выдать ЛИЧНУЮ ПАМЯТЬ по OAuth (ресурс /mcp/memory). Пусто — никому.
       MEMORY_OAUTH_ACTORS: ${MEMORY_OAUTH_ACTORS:-}
-      # запуск облачной задачи Duet по вопросу DOT (docs/duet-wake.md): "claude-duet|trig_id|токен"; пусто = выключено
+      # запуск облачной задачи Duet по вопросу DOT (docs/duet-wake.md): "claude-duet|trig_id|токен"; запасное, главнее поле в Пульте
       DUET_WAKE_ROUTINE: ${DUET_WAKE_ROUTINE:-}
       TELEGRAM_DUET_SETUP: ${TELEGRAM_DUET_SETUP:-0}
       TELEGRAM_DUET_CLIENT_ID: ${TELEGRAM_DUET_CLIENT_ID:-}
@@ -337,6 +337,9 @@ services:
       OFFICE_OWNER_DISPATCH_CHATS: ${OFFICE_OWNER_DISPATCH_CHATS:--1002884053196}
       # Owner presses Send in Vera's bot → /duet/execute on ingestor-telegram. Only these two hold it.
       DUET_APPROVAL_SECRET: ${DUET_APPROVAL_SECRET:-}
+      # Без них бот не видит живой доступ Duet и на «Отправить» отвечает «отозван» (24.12).
+      ROOM_OAUTH_ENABLED: ${ROOM_OAUTH_ENABLED:-0}
+      TELEGRAM_DUET_CLIENT_ID: ${TELEGRAM_DUET_CLIENT_ID:-}
       # Реакция Веры на новые входящие Telegram по правилам владельца; 0 — цикл не запускается.
       TELEGRAM_REACT_ENABLED: ${TELEGRAM_REACT_ENABLED:-0}
       TELEGRAM_REACT_NOTIFY_PER_HOUR: ${TELEGRAM_REACT_NOTIFY_PER_HOUR:-60}
@@ -649,6 +652,10 @@ services:
       VERA_POSTER_TOKEN: "${VERA_POSTER_TOKEN:-}"
       VERA_POSTER_ACCOUNT: "${VERA_POSTER_ACCOUNT:-}"
       VERA_POSTER_CLIENT_ID: "${VERA_POSTER_CLIENT_ID:-}"
+      VERA_POSTER_TOPUP_CATEGORIES: "${VERA_POSTER_TOPUP_CATEGORIES:-}"
+      VERA_POSTER_DIVIDEND_CATEGORIES: "${VERA_POSTER_DIVIDEND_CATEGORIES:-}"
+      VERA_POSTER_PAYEE: "${VERA_POSTER_PAYEE:-}"
+      VERA_POSTER_CONFIRMED: "${VERA_POSTER_CONFIRMED:-}"
       FINANCE_EXPLAIN: "${FINANCE_EXPLAIN:-off}"
       # Чтение ручных записей Финансов (docs/finance-store.md): kv | shadow | pg_fallback.
       FINANCE_READ: "${FINANCE_READ:-kv}"
@@ -685,7 +692,6 @@ services:
       CONSOLE_BASE_URL: https://my.zapleo.com
       # вход пульта виджетом прямо на my.zapleo.com; пусто = через дашборд. Только после /setdomain (docs/office-panel.md)
       CONSOLE_LOGIN_HOSTS: ${CONSOLE_LOGIN_HOSTS:-}
-      CONSOLE_ONLY_HTML: ${CONSOLE_ONLY_HTML:-1}
       BROKER_MANAGEMENT_KEY: ${BROKER_MANAGEMENT_KEY:-}
       # Студия пульта (docs/vera-studio.md): запуск процессов по расписанию; 0 — только вручную
       CONSOLE_STUDIO_SCHEDULER: ${CONSOLE_STUDIO_SCHEDULER:-0}
@@ -707,7 +713,7 @@ services:
       HUB_SECRET_KEY: ${HUB_SECRET_KEY:-}
     ports:
       - "127.0.0.1:8003:8000"
-    # htmx-рендер + кэш статистики
+    # пульт + кэш статистики
     mem_limit: 256m
     restart: unless-stopped
     logging: *default-logging
@@ -780,6 +786,10 @@ services:
       VERA_POSTER_TOKEN: "${VERA_POSTER_TOKEN:-}"
       VERA_POSTER_ACCOUNT: "${VERA_POSTER_ACCOUNT:-}"
       VERA_POSTER_CLIENT_ID: "${VERA_POSTER_CLIENT_ID:-}"
+      VERA_POSTER_TOPUP_CATEGORIES: "${VERA_POSTER_TOPUP_CATEGORIES:-}"
+      VERA_POSTER_DIVIDEND_CATEGORIES: "${VERA_POSTER_DIVIDEND_CATEGORIES:-}"
+      VERA_POSTER_PAYEE: "${VERA_POSTER_PAYEE:-}"
+      VERA_POSTER_CONFIRMED: "${VERA_POSTER_CONFIRMED:-}"
       FINANCIER: "${FINANCIER:-off}"
       FINANCIER_BACKLOG: "${FINANCIER_BACKLOG:-off}"
       FINANCIER_ENGINE: "${FINANCIER_ENGINE:-off}"

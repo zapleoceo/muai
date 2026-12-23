@@ -8,7 +8,6 @@ from fastapi import Request, Response
 
 from dashboard.auth import read_signed, sign
 
-GRAPH_UNDO = "/api/graph/undo"
 CONSOLE_UNDO = "/console/api/vera/people/undo"
 _COOKIE = "people_edit"
 _WINDOW = 300

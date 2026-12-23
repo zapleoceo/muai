@@ -268,6 +268,7 @@ AIbroker (маршрут `/management/usage` со скоупом `usage:read`); 
 | `GET /console/api/stream[?after=N]` | `text/event-stream`: `hello` / `change {topic, cursor}` / `resync`, пульс ([console-live-store.md](console-live-store.md)) | `get_stream` → `change_stream` → `last_event_id`, `events_after`, `live_topics.probe_all` |
 | `GET /console/api/queue/changes?since=N` | `QueueChanges`: задачи с событиями после `N` или `full` | `queue_changes` → `live_repo.changed_tasks`, `tasks_service.load_items` |
 | `GET /console/api/prefs`, `PUT /console/api/prefs/{key}` | настройки владельца (`console_prefs`, миграция 100) | `prefs.py` → `prefs_repo`; ключ `windows` проверяет `window_prefs.py` |
+| `GET\|POST /console/api/duet-wake`, `POST /console/api/duet-wake/check` | `WakeStatus` (ключа в ответе нет) | `duet_wake_setup` ([duet-wake.md](duet-wake.md)) |
 | `GET\|POST\|DELETE /console/api/sites/cloudflare` | `CfConnection` (токена в ответе нет) | `cloudflare_status`, `cloudflare_connect`, `cloudflare_disconnect` → `cf_connect` |
 
 Студия Веры (профили E9, права, процессы, запуски, Брокер) — те же `/console/api/studio/...`
@@ -750,37 +751,47 @@ data: {"topic":"tasks","cursor":43}
 
 ## Переход со старых страниц
 
-В Compose у службы dashboard включён `CONSOLE_ONLY_HTML=1`. При запуске
-`console_only()` проверяет настройку. Если она включена, обработчик `RetiredPages`
-из `console/legacy_pages.py` перенаправляет только перечисленные GET страниц.
-Адрес пульта берётся из `CONSOLE_BASE_URL`. Фильтры и параметры запроса остаются
-на старом домене. Номер события и адрес карточки задачи передаются во фрагменте.
-Сохранённый переход после входа применяется один раз.
+Старые страницы Веры и Офиса удалены из кода. Обработчик `RetiredPages` из `console/legacy_pages.py` работает всегда
+и перенаправляет закладки (только GET, ответ 303) на `CONSOLE_BASE_URL/#раздел`.
+Фильтры и параметры запроса остаются на старом домене. Номер события и адрес
+карточки задачи передаются во фрагменте. Сохранённый переход после входа
+применяется один раз. Если `CONSOLE_BASE_URL` — адрес самого дашборда без nginx,
+переход ведёт на `/console/#раздел`.
 
 | Старая закладка | Раздел пульта |
 | --- | --- |
-| `/`, граф, дубли контактов | Рабочий стол |
-| `/events`, `/tasks` и отдельные карточки | Входящие, задачи или нужная карточка |
-| `/sources`, карточка и панель источника | Коннекторы, в том числе после возврата из формы подключения |
-| `/settings`, `/approvals`, `/hub` | Обработка, согласования, хаб |
+| `/` | Рабочий стол |
+| `/tasks`, `/tasks/{room}/{id}` | Задачи или нужная карточка |
+| `/events`, `/events/{id}` | «Вера» → «События» или окно события |
+| `/graph` | «Вера» → «Люди» |
+| `/entities/duplicates` | «Вера» → «Дубли» |
+| `/approvals` | «Вера» → «Согласования» |
+| `/search-ui` | «Вера» → «Поиск» |
+| `/_progress` | «Вера» → «Ход разбора» |
 | `/people` | Карта агентов |
+| `/sources`, карточка и панель источника | Коннекторы |
+| `/settings`, `/hub` | «Вера» → «Оповещения и очередь», «Хаб MCP» |
+| `/office/hourly/mobile`, `/office/hourly/mobile/{room}/{id}` | Рабочий стол или карточка задачи |
 
-На исходном домене продолжают работать сессии, вход и выход, SSO, OAuth, MCP,
-API, отчёты Офиса и мобильный виджет, загрузка файлов, голосовые просьбы,
-формы подключения и отключения. Меню защищённых служебных страниц ведёт в пульт.
+На исходном домене остаются: вход и выход, SSO, OAuth, MCP, отчёты и файлы Офиса
+(`/office/hourly`, `/office/files`, `/office/agents`, `/office/guards`), голосовые просьбы,
+формы подключения и отключения источников, вход по коду Telegram и Instagram и
+`POST /entities/roster-sync`. Меню таких страниц ведёт в пульт. `/office/hourly` остаётся,
+потому что закрыть сверенный прогон брокера («Прогон сверен, закрыть») можно только там.
 В Брокере для общего отчёта остаётся отдельная сессия AIbroker.
 Ссылка на вход ведёт на `/login`. JSON отчёта читается с `/dashboard/usage`.
 «Назначения» открывают создание профиля Vera Studio. Исполнители Офиса доступны
 на «Карте связей». «Запуски» показывают только задания Vera Studio. Если их ещё нет,
 пульт предлагает перейти к расходам. Доступ к общей очереди проектов не выдаётся.
 
-Для отката задайте `CONSOLE_ONLY_HTML=0` и пересоздайте dashboard штатным выпуском.
-Проверьте возврат со старой главной на вход без сессии и доступность отчётов.
+Для отката нужен обратный выпуск предыдущей версии: старых страниц в коде нет.
 Откат не требует изменений в базе или отзыва сессий.
 
 ## Проверки
 
-`tests/unit/test_console_legacy_pages.py`, `tests/unit/test_console_auth.py`, `test_console_api.py`, `test_console_overview.py`,
+`tests/unit/test_service_pages_browser.py` — Chromium на 320 и 1280: вход, формы Telegram, Instagram
+и Slack, отключение источника, согласие OAuth, `/office/hourly`, файлы, голосовая просьба, число переходов закладок;
+`tests/unit/test_console_legacy_pages.py`, `tests/unit/test_console_no_dangling_references.py`, `tests/unit/test_console_auth.py`, `test_console_api.py`, `test_console_overview.py`,
 `test_console_sites.py`, `test_console_cf_connect.py`, `test_console_session_revoke.py` (отзыв
 входа: два входа в одну секунду, старая кука, кука без sid, сбой БД — 503, идемпотентный
 выход, поток), `test_console_areas.py` (правило

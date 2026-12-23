@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -19,7 +18,11 @@ from vera_shared.db.engine import get_session
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.financier.deps import Unavailable, has_table
-from dashboard.console.financier.tables import seen_table, suggestions_table
+from dashboard.console.financier.tables import (
+    refused_by_owner,
+    seen_table,
+    suggestions_table,
+)
 from dashboard.console.studio_team import state as st
 
 KINDS = ("plan_paid", "event_link", "explanation", "obligation", "question")
@@ -99,19 +102,25 @@ async def ask_owner(tx_id: int, payload: dict[str, Any]) -> bool | Unavailable:
         return bool(result.rowcount)
 
 
-async def widen_group(similar: dict[str, Any]) -> None:
-    """Новая операция группы входит в уже открытый вопрос или объяснение: решение владельца относится и к ней."""
+async def widen_group(similar: dict[str, Any], kinds: tuple[str, ...] = ("question", "explanation")) -> bool:
+    """Новая операция группы входит в уже открытый вопрос или объяснение: решение владельца относится и к ней.
+
+    Получатель не назван: `kinds` только вопрос, объяснение остаётся своей операции. False: открытого нет.
+    """
+    widened = False
     if not await has_table("financier_suggestions"):
-        return
-    t = suggestions_table.c
+        return widened
+    t, ids = suggestions_table.c, set(similar["tx_ids"])
     async with get_session() as s:
-        open_rows = (await s.execute(select(t.id, t.payload).where(
-            t.status == "open", t.kind.in_(("question", "explanation")), t.tx_id.in_(similar["tx_ids"])))).all()
-        for ident, payload in open_rows:
-            if "similar" in payload:
+        open_rows = (await s.execute(select(t.id, t.tx_id, t.payload).where(
+            t.status == "open", t.kind.in_(kinds), t.tx_id.is_not(None)))).all()
+        for ident, tx_id, payload in open_rows:
+            if "similar" in payload and ids.intersection([tx_id, *payload["similar"].get("tx_ids", ())]):
+                widened = True
                 await s.execute(update(suggestions_table).where(t.id == ident, t.status == "open").values(
                     payload={**payload, "similar": json.loads(json.dumps(similar, default=str))}))
         await s.commit()
+    return widened
 
 
 @dataclass(frozen=True)
@@ -123,20 +132,15 @@ class GroupAnswer:
     tx_ids: list[int]  # все операции группы
     rest: dict[str, Any] | None  # сводка ещё не объяснённых
     rejected_at: datetime | None = None  # владелец отказался распространять этот ответ на группу
+    shared: bool = True  # источник назвал получателя; номер карты вместо имени — нет, ответ остаётся своей операции
+
+    @property
+    def spreads(self) -> bool:
+        return self.shared and self.rejected_at is None
 
 
 def answer_key(group: str, explanation: str) -> str:
     return f"{group}:{fingerprint(explanation)}"
-
-
-async def withdraw_questions(tx_ids: Iterable[int]) -> None:
-    """Снять открытые вопросы о самих операциях. Общие вопросы для группы похожих остаются."""
-    t = suggestions_table.c
-    async with st._use() as s:
-        opened = (await s.execute(select(t.id, t.payload).where(
-            t.status == "open", t.kind == "question", t.tx_id.in_(tuple(tx_ids))))).all()
-        if stale := [r.id for r in opened if "similar" not in r.payload]:
-            await s.execute(delete(suggestions_table).where(t.id.in_(stale), t.status == "open"))
 
 
 async def withdraw(kind: str, key: str) -> bool:
@@ -154,28 +158,32 @@ async def rejections(keys: list[str]) -> dict[str, datetime]:
     t = suggestions_table.c
     async with get_session() as s:
         return dict((await s.execute(select(t.key, t.decided_at).where(
-            t.kind == "explanation", t.status == "rejected", t.key.in_(keys)))).all())
+            t.kind == "explanation", refused_by_owner(), t.key.in_(keys)))).all())
 
 
-async def share_answer(group: str, answer: GroupAnswer) -> None:
+async def share_answer(group: str, answer: GroupAnswer) -> bool:
     """Одно общее предложение: ответ владельца по одной операции — основание для остальных той же группы.
 
     Открытые вопросы и объяснения, заданные обо всей группе до ответа, и предложения с другим текстом снимаются.
     После отказа владельца предложения нет, а новый вопрос о группе остаётся. Решённые предложения не меняются.
+    True: что-то снято.
     """
     if not await has_table("financier_suggestions"):
-        return
+        return False
     t, key = suggestions_table.c, answer_key(group, answer.explanation)
-    similar = answer.rest if answer.rejected_at is None else None
+    similar = answer.rest if answer.spreads else None
     async with get_session() as s:
         opened = (await s.execute(select(t.id, t.kind, t.key, t.tx_id, t.payload).where(
             t.status == "open", t.kind.in_(("question", "explanation"))))).all()
-        members = set(answer.tx_ids) if answer.rejected_at is None else set()
+        members = set(answer.tx_ids) if answer.spreads else set()
         stale = [r.id for r in opened if ((r.key.startswith(f"{group}:") or r.payload.get("answered_tx_id") in answer.tx_ids)
                                           and (r.key != key or not similar))
                  or (r.tx_id in members and "similar" in r.payload)]
-        if stale:
-            await s.execute(delete(suggestions_table).where(t.id.in_(stale), t.status == "open"))
+        # Получатель не назван: предложение модели снимается только у самой операции с ответом, группу это не меняет.
+        known = set() if answer.shared else set(answer.tx_ids).difference((answer.rest or {}).get("tx_ids", ()))
+        own = [r.id for r in opened if r.kind == "explanation" and r.tx_id in known and r.key == str(r.tx_id)]
+        if stale or own:
+            await s.execute(delete(suggestions_table).where(t.id.in_([*stale, *own]), t.status == "open"))
         if similar:
             payload = json.loads(json.dumps({"explanation": answer.explanation, "source": "owner_answer",
                                              "answered_tx_id": answer.tx_id, "similar": similar}, default=str))
@@ -184,6 +192,7 @@ async def share_answer(group: str, answer: GroupAnswer) -> None:
             await s.execute(stmt.on_conflict_do_update(
                 index_elements=["kind", "key"], set_={"payload": stmt.excluded.payload}, where=t.status == "open"))
         await s.commit()
+    return bool(stale)
 
 
 RULE_PREFIX = "owner_rule:"

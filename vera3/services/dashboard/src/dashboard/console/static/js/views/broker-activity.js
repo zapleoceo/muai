@@ -1,11 +1,12 @@
 import {box,button,h,number,sub,svg} from "../kit.js";
+import {chainName,chainTitle} from "./broker-labels.js";
 
 const sum=values=>values.reduce((a,b)=>a+b,0);
 const valid=(row,n)=>[row.calls,row.errors].every(a=>Array.isArray(a) && a.length===n &&
   a.every(v=>Number.isSafeInteger(v) && v>=0)) && row.errors.every((v,i)=>v<=row.calls[i]);
 
 function micro(row,data,group,key) {
-  const {name,calls,errors}=row, n=calls.length, step=240/n, peak=Math.max(1,...calls);
+  const {name,calls,errors}=row, chain=key.startsWith("chains"), n=calls.length, step=240/n, peak=Math.max(1,...calls);
   const path=calls.map((v,i)=>[(i+.5)*step,37-33*v/peak].join(",")).join("L");
   const marker=svg("rect",{width:step,height:40,opacity:0,fill:"var(--ink)"});
   const graph=svg("svg",{viewBox:"0 0 240 40",preserveAspectRatio:"none","aria-hidden":true},
@@ -31,7 +32,7 @@ function micro(row,data,group,key) {
     return ts.slice(8,10)+"."+ts.slice(5,7)+(data.bucket==="hour"?" "+ts.slice(11,16):"");
   };
   const description=i=>at(i)+" UTC · всего "+number(calls[i])+" · ошибок "+number(errors[i]);
-  const track=h("div",{class:"bm-micro",tabIndex:0,role:"slider","aria-label":name,
+  const track=h("div",{class:"bm-micro",tabIndex:0,role:"slider","aria-label":chain?chainTitle(name):name,
     "aria-valuemin":0,"aria-valuemax":n-1,"aria-valuenow":0,"aria-valuetext":description(0),
     onpointerdown:point,onpointermove:point,onfocus:()=>group.show(cursor),onblur:()=>group.show(null),
     onpointerleave:e=>{if(e.pointerType==="mouse" && !document.activeElement?.matches(".bm-plot,.bm-micro")) group.show(null);},
@@ -50,7 +51,8 @@ function micro(row,data,group,key) {
     track.setAttribute("aria-valuenow",i);
     track.setAttribute("aria-valuetext",description(i));
   });
-  return box("bm-activity-row",h("span",{title:name},name),track,box("bm-readout",box("row",value,failures),stamp));
+  return box("bm-activity-row",h("span",{title:name},chain?chainName(name):name,
+    chain && chainName(name)!==name && sub(name)),track,box("bm-readout",box("row",value,failures),stamp));
 }
 
 export function activity(data,group,expanded) {

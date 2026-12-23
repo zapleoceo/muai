@@ -11,9 +11,14 @@ from typing import Any
 from sqlalchemy import delete, select, update
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.financier import backlog_queue, bank_rule, suggestions
-from dashboard.console.financier.bank_texts import recognise
-from dashboard.console.financier.deps import has_table
+from dashboard.console.financier import (
+    backlog_queue,
+    bank_rule,
+    cancelled,
+    suggestions,
+)
+from dashboard.console.financier.bank_texts import CANCELLED, recognise
+from dashboard.console.financier.deps import Unavailable, has_table
 from dashboard.console.financier.matching import account_group
 from dashboard.console.financier.tables import suggestions_table
 from dashboard.console.studio_team import state as st
@@ -68,14 +73,26 @@ def _key(group: str, made: list[Row]) -> str:
     return current or (f"{group}#{len(same) + 1}" if same else group)
 
 
-def _payload(key: str, found: list[Row], made: list[Row]) -> Row:
+async def _links(refs: set[str], groups: dict[str, list[Row]]) -> dict[str, Row] | Unavailable:
+    """Исходные покупки для предложений об отмене."""
+    links: dict[str, Row] = {}
+    for key in groups:
+        if key.startswith(f"{bank_rule.PREFIX}{CANCELLED}:") and (named := _named(key, groups[key])):
+            found = await cancelled.evidence(refs, named[0]["id"])
+            if isinstance(found, Unavailable):
+                return found
+            links[key] = found
+    return links
+
+
+def _payload(key: str, found: list[Row], made: list[Row], link: Row) -> Row:
     similar = backlog_queue.summary(found)
     named = _named(key, found)
     if not named:  # все ждут обычного разбора: слова предложения прежние
         return {**next(row["payload"] for row in made if row["key"] == key), "similar": similar}
     said = recognise(named[0])
     return {"explanation": said.explanation, "source": bank_rule.REASON, "rule": said.kind,
-            **({"note": said.note} if said.note else {}), "similar": similar}
+            **({"note": said.note} if said.note else {}), **link, "similar": similar}
 
 
 async def _save(offers: dict[str, Row], stale: list[int], narrowed: list[Row]) -> int:
@@ -111,6 +128,9 @@ async def refresh(refs: set[str]) -> int:
     if not offered and not own:
         return 0
     groups = await _groups(refs, offered, opened, made)
+    links = await _links(refs, groups)
+    if isinstance(links, Unavailable):
+        return 0
     covered = {tx["id"]: tx for key, found in groups.items() for tx in _named(key, found)}
     settled = covered.keys() | bank_rule.covered(made, "accepted")
     stale, narrowed, asked = [row["id"] for row in own if row["key"] not in groups], [], set[str]()
@@ -129,6 +149,7 @@ async def refresh(refs: set[str]) -> int:
         else:
             tx_id = row["tx_id"] if row["tx_id"] in rest["tx_ids"] else rest["tx_ids"][0]
             narrowed.append({**row, "tx_id": tx_id, "payload": {**row["payload"], "similar": rest}})
-    created = await _save({key: _payload(key, found, made) for key, found in groups.items()}, stale, narrowed)
+    created = await _save({key: _payload(key, found, made, links.get(key, {})) for key, found in groups.items()},
+                          stale, narrowed)
     await suggestions.forget(sorted(asked))
     return created

@@ -193,7 +193,8 @@ exceeded `STUCK_AFTER_S`) and another replica re-claimed it, the slow
 worker's stale result matches 0 rows and is discarded (logged as
 "fenced out") instead of overwriting the fresher state; its rel-extract
 is skipped too. Only events whose update matched contribute to counters,
-embedding and chunk writes, or project overrides. This check happens at
+embedding and chunk writes, project overrides, or the `try_wake(id, TRIAGE)` call
+that releases the waiting inbox job after a `done` result. This check happens at
 the status update. The subsequent writes use separate transactions.
 
 `rel_extract` is **not** batched (fires per-event, fire-and-forget,

@@ -14,6 +14,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
+from vera_shared.finance.explain_rules import identifies
 from vera_shared.inbox.policy import Policy, load_policy
 from vera_shared.timeutil import utc_naive_now
 
@@ -26,11 +27,13 @@ from dashboard.console.financier import (
     own_transfer,
     resume,
     suggestions,
+    text_questions,
 )
 from dashboard.console.financier.deps import Unavailable
 from dashboard.console.financier.gate import (
     KNOWN,
     MODEL,
+    NO_DATA,
     OWN_TRANSFER,
     WAIT,
     Gate,
@@ -265,6 +268,26 @@ async def settle(tx: dict[str, Any], found: Assessment, mark: str, at: datetime)
     await bank_rule.remember(tx, found.out["bank_rule"])
 
 
+async def _ask_rest(tx: dict[str, Any], similar: dict[str, Any]) -> None:
+    """Прежний отказ касался других операций: о новых задаётся свой вопрос, без модели."""
+    if tx["id"] in similar["tx_ids"]:
+        name = tx["counterparty_raw"]
+        question = (f"Новые операции получателя «{name}», о них ещё не спрашивали. Что это за платежи?" if identifies(name)
+                    else f"Операции, где вместо имени получателя указано «{name}». Что это за платежи? Ответ нужен на каждую.")
+        await suggestions.ask_owner(tx["id"], {
+            "question": question, "source": "group_rest", "similar": plain(similar)})
+
+
+async def _join_group(tx: dict[str, Any], similar: dict[str, Any], refused: bool) -> None:
+    """Группу уже разбирали. Получатель не назван: разбор одной операции других не объясняет, о них спрашивают всегда."""
+    if identifies(tx["counterparty_raw"]):
+        asked = await suggestions.widen_group(similar) or not refused
+    else:
+        asked = await suggestions.widen_group(similar, ("question",))
+    if not asked:
+        await _ask_rest(tx, similar)
+
+
 async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | Handoff | None = None,
                     gate: Gate | None = None) -> dict[str, Any]:
     started = utc_naive_now()
@@ -281,6 +304,8 @@ async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | Handoff | Non
         return out
     if out["bank_rule"]:
         out["reason"], ask = bank_rule.REASON, None  # платёж назвал сам банк: модель и вопрос не нужны
+    elif ask is not None and gate is None and not (out["explained"] or found.evidence) and await text_questions.settles(tx):
+        out["reason"], ask = NO_DATA, None  # в очереди старых операций то же самое решает `gate.by_code`
     out["suggested"] = await propose(tx, found)
     mark = "d"
     if found.transfer:
@@ -298,7 +323,7 @@ async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | Handoff | Non
             else:
                 await _judge(tx, ctx, ask, found, similar)
         if decision == KNOWN and similar:
-            await suggestions.widen_group(similar)
+            await _join_group(tx, similar, bool(gate and gate.refused))
         if decision in (MODEL, KNOWN):
             mark = f"m{rules_version(found.policy)}"
     await settle(tx, found, mark, started)

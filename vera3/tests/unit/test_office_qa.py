@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from sqlalchemy import select
-from vera_shared.db.models_room import RoomMessageRow
+from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow
 from vera_shared.room import qa, qa_broker, tasks
 from vera_shared.room.task_events import record_event
 
@@ -238,3 +238,11 @@ async def test_manual_expiry_recovery_and_pause(sqlite_db, monkeypatch):
     assert not await qa.pending("main", review_only=True)
     with pytest.raises(tasks.TaskBusy):
         await qa.finish(**KEY, revision=running, approved=True, reason="OK")
+
+
+async def test_the_start_keeps_the_time_of_the_ci(sqlite_db):
+    await setup_dev(sqlite_db)
+    span = ["2026-12-23T10:00:00Z", "2026-12-23T10:30:00Z"]
+    revision, _, _ = await qa.start(**KEY, revision=await submit(), ci=1, base=BASE, tree=TREE, ci_span=span)
+    async with sqlite_db() as db:
+        assert (await db.get(RoomTaskEventRow, revision)).data["ci_span"] == span

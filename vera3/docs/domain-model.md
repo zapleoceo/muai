@@ -208,18 +208,17 @@ ORM-модели графа: `db/models_graph.py` — фасад, реэкспо
   (`EntityAvatarRow`: `entity_id` PK, `image` BYTEA, `mime`, `missing`,
   `fetched_at`). Kept out of the hot `entities` table. Written lazily+throttled
   by the ingestor-telegram avatar backfill; read by the dashboard
-  `/entities/{id}/avatar` route (`entity_avatar`), which falls back to an
+  console `vera_avatar` route, which falls back to an
   `initials_avatar_svg` when no photo is stored. Read/write primitives live in
   `vera_shared/graph/avatars.py` (`get_avatar`, `upsert_avatar`,
   `list_entities_needing_avatar`).
 
-**Dedup review** (`/entities/duplicates`): `find_duplicates_by_name` groups
+**Dedup review** («Вера» → «Дубли»): `find_duplicates_by_name` groups
 same-normalized-name entities (mostly *different* people sharing a first name —
 low precision), while `find_alias_collisions` groups entities sharing one
 lowercased `@username` — the high-precision "real duplicate" signal (a channel
 posting under its own handle spawns both a `channel` and a `person` entity for
-one handle). Each candidate is shown with its avatar, a `tg_link` back to
-Telegram, and a `get_entity_dossiers` context block (dominant project, top
+one handle). Each candidate is shown with its avatar and a `get_entity_dossiers` context block (dominant project, top
 chats, recent message snippets) so the owner can tell WHO an entity is before
 merging. It matches a person's messages by the numeric tg_id in
 `events.metadata->>'sender_id'` — indexed by migration 015

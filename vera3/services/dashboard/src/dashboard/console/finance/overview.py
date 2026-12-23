@@ -148,7 +148,9 @@ async def read(before_day: str = "", before_id: str = "") -> dict:
 
     if poster.requested():
         charges, connected, reading = await poster_sync.overview(through)
-        operations.extend({**row, "account_id": account_id("poster", poster.account_scope())} for row in charges)
+        poster_sync.propose(charges, operations)
+        operations.extend({**row, "account_id": account_id("poster", poster.account_scope() + (
+            "" if row["account"] == poster_sync.ACCOUNT else poster_sync.CAFE))} for row in charges)
         connections.extend(connected)
         coverage.append(reading)
 

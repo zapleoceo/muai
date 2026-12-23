@@ -71,7 +71,7 @@ async def test_queue_selection_on_postgres(db, monkeypatch):  # noqa: F811
         assert await due() == [2, 3, 4, 5, 6]
         assert await due(limit=2, skip={2, 3}) == [4, 5]
         assert await backlog_queue.progress(REFS, "aaaaaaaa", NOW) == {
-            "total": 8, "done": 1, "unknown": 1, "left": 6,
+            "total": 8, "done": 1, "unknown": 1, "asked": 0, "left": 6,
             "reasons": {"changed": 1, "document": 1, "explained": 1, "receipt": 1, "retry_later": 1, "rules": 1}}
         await conn.execute("UPDATE fin_explain_rules SET created_at = '2026-12-21'")
         assert (await backlog_queue.progress(REFS, "aaaaaaaa", NOW))["reasons"]["owner_rule"] == 2
