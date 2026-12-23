@@ -1,0 +1,118 @@
+"""PostgreSQL: миграция 128, правило из ответа владельца, версии, отзыв и одно действующее правило при гонке.
+
+Данные выдуманные: получатели «Shop One», суммы в единицы гривен.
+"""
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime, timedelta
+
+import asyncpg
+import pytest
+from dashboard.console.financier import backlog_queue, deps, deps_plan, owner_rules, suggestions
+from dashboard.console.studio_team import state as st
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from test_financier_runs_migration_pg import (  # noqa: F401 — фикстура схемы
+    MIGRATIONS,
+    _apply,
+    _sql,
+    _url,
+    db,
+)
+from vera_shared.finance import explain_repo
+
+NOW = datetime(2026, 12, 22, 12, 0)
+REFS = {"mono:mine"}
+TABLES = """
+CREATE TABLE fin_accounts (id bigint PRIMARY KEY, provider_ref text);
+CREATE TABLE fin_transactions (id bigint PRIMARY KEY, account_id bigint, op_type varchar(32), at timestamptz, day date,
+  amount numeric(38, 8), currency varchar(16), counterparty_raw text, description text, updated_at timestamp,
+  status text, explained_by text, explanation text, explained_at timestamp);
+INSERT INTO fin_accounts VALUES (1, 'mono:mine'), (2, 'mono:other');
+INSERT INTO fin_transactions (id, account_id, op_type, at, day, amount, currency, counterparty_raw, updated_at) VALUES
+  (1, 1, 'statement', '2026-01-05 09:00+00', '2026-01-05', -7, 'UAH', 'Shop One', '2026-01-06'),
+  (2, 1, 'statement', '2026-01-06 09:00+00', '2026-01-06', -9, 'UAH', ' shop  one', '2026-01-07'),
+  (3, 1, 'statement', '2026-01-07 09:00+00', '2026-01-07', -7, 'UAH', 'Shop One Plus', '2026-01-08'),
+  (4, 2, 'statement', '2026-01-08 09:00+00', '2026-01-08', -7, 'UAH', 'Shop One', '2026-01-09');
+INSERT INTO financier_seen SELECT 'tx:' || n, 'd:x', 0, 'done', '2026-12-20' FROM generate_series(1, 3) n;
+"""
+ANSWER = ("UPDATE fin_transactions SET status = 'explained', explained_by = 'owner', explanation = $2,"
+          " explained_at = $3, updated_at = $3 WHERE id = $1")
+
+
+async def _migrate(conn, schema: str, name: str) -> None:
+    await conn.execute(_sql(MIGRATIONS / name, schema))
+
+
+@pytest.mark.asyncio
+async def test_owner_answer_rule_on_postgres(db, monkeypatch):  # noqa: F811
+    conn, schema = db
+    await _apply(conn, schema)
+    await conn.execute(TABLES)
+    await _migrate(conn, schema, "106_fin_explanations.sql")
+    for _ in range(2):  # повторный накат ничего не меняет
+        await _migrate(conn, schema, "128_fin_explain_rule_source.sql")
+    engine = create_async_engine(_url().replace("postgresql:", "postgresql+asyncpg:", 1),
+                                 connect_args={"server_settings": {"search_path": schema}})
+    factory = async_sessionmaker(engine)
+    for module in (backlog_queue, deps, explain_repo, owner_rules, st, suggestions):
+        monkeypatch.setattr(module, "get_session", factory.begin)
+    fresh = (NOW - timedelta(days=2)).replace(tzinfo=UTC)
+
+    async def reasons():
+        return (await backlog_queue.progress(REFS, "aaaaaaaa", NOW))["reasons"]
+
+    try:
+        assert await explain_repo.learning_ready()
+        await conn.execute(ANSWER, 1, "Продукты", datetime(2026, 12, 21, 10))
+        assert await owner_rules.learn(REFS) == 1 and await owner_rules.learn(REFS) == 0
+        rule, = await explain_repo.rules()
+        assert (rule.pattern, rule.exact, rule.account_id, rule.version, rule.direction, rule.currency) == (
+            "shop one", True, 1, 1, "out", "UAH")
+        assert rule.source_ref == "tx:1@2026-12-21T10:00:00" and rule.answered_at == datetime(2026, 12, 21, 10)
+        # старая операция того же получателя возвращается, похожий получатель и чужой счёт — нет
+        assert await reasons() == {"changed": 1, "owner_rule": 1}
+        assert await backlog_queue.due(REFS, "aaaaaaaa", NOW, fresh=fresh) == [1, 2]
+        found =await deps_plan.rule_explanation({"id": 2, "account_id": 1, "at": datetime(2026, 1, 6, tzinfo=UTC),
+                                                  "amount": -9, "currency": "UAH", "counterparty_raw": " shop  one"})
+        assert (found["rule_id"], found["version"], found["source_ref"]) == (rule.id, 1, rule.source_ref)
+        assert await suggestions.rule_offer(2, found) and not await suggestions.rule_offer(2, found)
+        await conn.execute("UPDATE financier_seen SET updated_at = now() AT TIME ZONE 'UTC' + interval '1 minute'")
+        assert await reasons() == {}  # каждая операция возвращается один раз
+
+        # противоречащий ответ позже: действует он, прежний — в истории
+        await conn.execute(ANSWER, 2, "Подарки", datetime(2026, 12, 22, 10))
+        assert await owner_rules.learn(REFS) == 1
+        live, = await explain_repo.rules()
+        assert (live.explanation, live.version) == ("Подарки", 2)
+        assert await conn.fetchval("SELECT superseded_by FROM fin_explain_rules WHERE id = $1", rule.id) == live.id
+        with pytest.raises(asyncpg.UniqueViolationError):  # второго действующего правила база не примет
+            await conn.execute("UPDATE fin_explain_rules SET archived = false WHERE id = $1", rule.id)
+        assert await suggestions.rule_offer(2, None) is False
+        assert await conn.fetchval("SELECT count(*) FROM financier_suggestions WHERE status = 'open'") == 0
+
+        # отзыв: правило не действует, подходившие операции один раз возвращаются, ответ не распространяется
+        await conn.execute("UPDATE financier_seen SET updated_at = '2026-12-22 11:00'")
+        assert await explain_repo.revoke_rule(live.id) and await explain_repo.rules() == []
+        assert {r.id for r in await explain_repo.revoked()} == {live.id}
+        assert await reasons() == {"owner_rule": 2}
+        found, = (await backlog_queue.answers(REFS)).values()
+        assert found.tx_id == 2 and found.rejected_at is not None
+        assert await owner_rules.learn(REFS) == 0  # отозванный ответ правилом снова не становится
+
+        # гонка двух ответов о новом получателе: действующее правило одно
+        await conn.execute(ANSWER, 3, "Хобби", datetime(2026, 12, 22, 11))
+        args = ("shop one plus", "out", "UAH")
+        made = await asyncio.gather(*(explain_repo.add_rule(args[0], text, *args[1:], account_id=1, source_ref=ref,
+                                                            answered_at=datetime(2026, 12, 22, 11))
+                                      for text, ref in (("Хобби", "tx:3@a"), ("Книги", "tx:3@b"))))
+        assert sorted(m is None for m in made) == [False, True]
+        assert await conn.fetchval("SELECT count(*) FROM fin_explain_rules WHERE NOT archived") == 1
+    finally:
+        await engine.dispose()
+
+    # откат: колонки уходят, правила из ответов архивные, прежний код их не применит
+    await _migrate(conn, schema, "rollback/128_fin_explain_rule_source.down.sql")
+    assert await conn.fetchval("SELECT count(*) FROM fin_explain_rules WHERE NOT archived") == 0
+    assert not await conn.fetchval("SELECT EXISTS (SELECT 1 FROM information_schema.columns"
+                                   " WHERE table_schema = $1 AND column_name = 'source_ref')", schema)

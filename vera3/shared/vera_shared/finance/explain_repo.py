@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -11,7 +13,7 @@ from uuid import uuid4
 from sqlalchemy import DateTime, bindparam, text
 
 from vera_shared.db.engine import get_session
-from vera_shared.finance.explain_rules import Explained, OwnerRule, Tx, explain
+from vera_shared.finance.explain_rules import Explained, OwnerRule, Tx, explain, recipient
 from vera_shared.finance.scope import POSTING_KINDS
 from vera_shared.timeutil import utc_naive_now
 
@@ -56,20 +58,144 @@ def _tx(r) -> Tx:
     return Tx(r.id, r.account_id, _aware(r.at), Decimal(str(r.amount)), r.currency, r.counterparty_raw, r.description)
 
 
+PATTERN_MAX = 160  # длина fin_explain_rules.pattern: получатель длиннее целиком не хранится — правила нет
+LEARNED = ("exact", "account_id", "rule_key", "version", "source_ref", "answered_at", "superseded_by", "revoked_at")
+_READ = "id, pattern, explanation, direction, currency"
+_READ_LEARNED = ", exact, account_id, version, source_ref, answered_at, revoked_at, superseded_by, archived"
+_TIMES = {"answered_at": DateTime(), "revoked_at": DateTime()}
+
+
+async def _columns(s, table: str) -> set[str]:
+    if s.bind.dialect.name == "postgresql":
+        return set((await s.execute(text(
+            "SELECT attname FROM pg_attribute WHERE attrelid = to_regclass(:t) AND attnum > 0 AND NOT attisdropped"),
+            {"t": table})).scalars())
+    return {r[1] for r in (await s.execute(text(f"PRAGMA table_info({table})"))).all()}
+
+
+async def _learning(s) -> bool:
+    """Миграция 128 накатана: правило может хранить ответ владельца, версию и отзыв."""
+    return set(LEARNED) <= await _columns(s, "fin_explain_rules")
+
+
+async def learning_ready() -> bool:
+    async with get_session() as s:
+        return await _learning(s)
+
+
+def _naive(at: datetime) -> datetime:
+    return at.astimezone(UTC).replace(tzinfo=None) if at.tzinfo else at
+
+
+def _rule(r) -> OwnerRule:
+    m = r._mapping
+    if "exact" not in m:
+        return OwnerRule(m["id"], m["pattern"], m["explanation"], m["direction"], m["currency"])
+    return OwnerRule(m["id"], m["pattern"], m["explanation"], m["direction"], m["currency"], exact=bool(m["exact"]),
+                     account_id=m["account_id"], version=int(m["version"] or 1), source_ref=m["source_ref"],
+                     answered_at=m["answered_at"], revoked_at=m["revoked_at"])
+
+
+async def _read(where: str, *, learned_only: bool = False) -> list:
+    async with get_session() as s:
+        if not await _learning(s):
+            return [] if learned_only else (await s.execute(text(
+                f"SELECT {_READ} FROM fin_explain_rules WHERE {where}"))).all()
+        return (await s.execute(text(f"SELECT {_READ}{_READ_LEARNED} FROM fin_explain_rules WHERE {where} ORDER BY id")
+                                .columns(**_TIMES))).all()
+
+
 async def rules() -> list[OwnerRule]:
+    """Действующие правила. Отозванные и заменённые более поздним ответом лежат в истории с archived."""
+    return [_rule(r) for r in await _read("NOT archived")]
+
+
+async def revoked() -> list[OwnerRule]:
+    """Отозванные владельцем правила с моментом отзыва: по ним очередь один раз возвращает их операции."""
+    return [_rule(r) for r in await _read("revoked_at IS NOT NULL", learned_only=True)]
+
+
+def rule_key(name: str, account_id: int, direction: str | None, currency: str | None) -> str:
+    return hashlib.sha256(json.dumps([name, account_id, direction, currency]).encode()).hexdigest()[:32]
+
+
+async def add_rule(pattern: str, explanation: str, direction: str | None = None, currency: str | None = None, *,
+                   account_id: int | None = None, source_ref: str | None = None,
+                   answered_at: datetime | None = None) -> int | None:
+    """Единственная запись правила владельца.
+
+    Без `source_ref` — прежнее правило по подстроке. С `source_ref` — правило из ответа владельца (миграция 128):
+    получатель `pattern` целиком на счёте `account_id`, ссылка на ответ, его дата и версия. Действует последний по
+    дате ответ: более поздний с другим текстом заменяет действующее правило (оно остаётся в истории), более ранний
+    или данный до отзыва ложится в историю сразу. Возвращает номер записанной строки или None: ответ уже записан,
+    такое же действующее правило уже есть, запись проиграла параллельной или хранилище без 128.
+    """
+    if source_ref is None:
+        async with get_session() as s:
+            ident = await s.scalar(text(
+                "INSERT INTO fin_explain_rules (pattern, explanation, direction, currency)"
+                " VALUES (:p, :e, :d, :c) RETURNING id"),
+                {"p": pattern.strip(), "e": explanation, "d": direction, "c": currency})
+            await s.commit()
+        return ident
+    name, words = recipient(pattern), " ".join(explanation.split())
+    if not name or len(name) > PATTERN_MAX or account_id is None or answered_at is None or not words:
+        raise ValueError("правилу из ответа нужны точный получатель, счёт, дата и текст ответа")
+    answered_at, key = _naive(answered_at), rule_key(name, account_id, direction, currency)
     async with get_session() as s:
+        if not await _learning(s):
+            return None
+        if await s.scalar(text("SELECT id FROM fin_explain_rules WHERE source_ref = :r"), {"r": source_ref}):
+            return None
+        lock = " FOR UPDATE" if s.bind.dialect.name == "postgresql" else ""
         rows = (await s.execute(text(
-            "SELECT id, pattern, explanation, direction, currency FROM fin_explain_rules WHERE NOT archived"))).all()
-    return [OwnerRule(r.id, r.pattern, r.explanation, r.direction, r.currency) for r in rows]
-
-
-async def add_rule(pattern: str, explanation: str, direction: str | None = None, currency: str | None = None) -> int:
-    async with get_session() as s:
+            "SELECT id, explanation, archived, version, answered_at, revoked_at FROM fin_explain_rules"
+            f" WHERE rule_key = :k ORDER BY id{lock}").columns(**_TIMES), {"k": key})).all()
+        live = next((r for r in rows if not r.archived), None)
+        if live is not None and " ".join(live.explanation.split()) == words:
+            return None  # тот же ответ ещё раз: второе правило не нужно
+        moments = [at for r in rows for at in (r.answered_at, r.revoked_at) if at is not None]
+        acts = not moments or answered_at > max(moments)
+        if acts and live is not None:
+            await s.execute(text("UPDATE fin_explain_rules SET archived = true WHERE id = :i"), {"i": live.id})
         ident = await s.scalar(text(
-            "INSERT INTO fin_explain_rules (pattern, explanation, direction, currency)"
-            " VALUES (:p, :e, :d, :c) RETURNING id"), {"p": pattern.strip(), "e": explanation, "d": direction, "c": currency})
+            "INSERT INTO fin_explain_rules (pattern, explanation, direction, currency, archived, created_at, exact,"
+            " account_id, rule_key, version, source_ref, answered_at, superseded_by)"
+            " VALUES (:p, :e, :d, :c, :old, :now, true, :acc, :k, :v, :r, :at, :by) ON CONFLICT DO NOTHING RETURNING id"),
+            {"p": name, "e": words, "d": direction, "c": currency, "old": not acts, "now": utc_naive_now(),
+             "acc": account_id, "k": key, "v": max([int(r.version or 0) for r in rows] or [0]) + 1, "r": source_ref,
+             "at": answered_at, "by": None if acts or live is None else live.id})
+        if ident is None:  # параллельная запись того же ответа или получателя: следующий проход повторит
+            await s.rollback()
+            return None
+        if acts and live is not None:
+            await s.execute(text("UPDATE fin_explain_rules SET superseded_by = :n WHERE id = :i"),
+                            {"n": ident, "i": live.id})
         await s.commit()
     return ident
+
+
+async def revoke_rule(rule_id: int) -> bool:
+    """Отзыв владельца: правило перестаёт объяснять операции, строка с ответом и версией остаётся в истории."""
+    async with get_session() as s:
+        stamp = ", revoked_at = :now" if await _learning(s) else ""
+        result = await s.execute(text(f"UPDATE fin_explain_rules SET archived = true{stamp}"
+                                      " WHERE id = :i AND NOT archived"), {"i": rule_id, "now": utc_naive_now()})
+        await s.commit()
+    return result.rowcount == 1
+
+
+async def rule_history(limit: int = 200) -> list[dict]:
+    """Правила из ответов владельца, свежие сверху: действующие, заменённые и отозванные."""
+    found = await _read("source_ref IS NOT NULL", learned_only=True)
+    out = []
+    for r in sorted(found, key=lambda r: r.id, reverse=True)[:limit]:
+        state = "revoked" if r.revoked_at else "superseded" if r.archived else "active"
+        out.append({"id": r.id, "recipient": r.pattern, "explanation": r.explanation, "direction": r.direction,
+                    "currency": r.currency, "account_id": r.account_id, "version": r.version,
+                    "source_ref": r.source_ref, "answered_at": r.answered_at, "revoked_at": r.revoked_at,
+                    "superseded_by": r.superseded_by, "state": state})
+    return out
 
 
 async def explanation_of(tx_id: int) -> dict | None:

@@ -166,6 +166,37 @@ async def share_answer(group: str, answer: GroupAnswer) -> None:
         await s.commit()
 
 
+RULE_PREFIX = "owner_rule:"
+
+
+async def rule_offer(tx_id: int, rule: dict[str, Any] | None) -> bool:
+    """Операцию объясняет правило из ответа владельца — одно открытое предложение `explanation` со ссылкой на ответ.
+
+    Ключ `owner_rule:<правило>:<операция>`: повтор ничего не добавляет, отклонённое не возвращается. Правило
+    сменилось или отозвано — прежнее открытое предложение этой операции снимается. Решённые не меняются.
+    True — создано новое.
+    """
+    if not await has_table("financier_suggestions"):
+        return False
+    t = suggestions_table.c
+    key = f"{RULE_PREFIX}{rule['rule_id']}:{tx_id}" if rule and rule.get("source_ref") else ""
+    async with st._use() as s:  # внутри записи движка — в той же транзакции, что и отметка разбора
+        await s.execute(delete(suggestions_table).where(
+            t.kind == "explanation", t.tx_id == tx_id, t.status == "open", t.key.startswith(RULE_PREFIX, autoescape=True),
+            t.key != key))
+        made = False
+        if key:
+            payload = json.loads(json.dumps({
+                "explanation": rule["explanation"], "source": "owner_rule", "rule_id": rule["rule_id"],
+                "version": rule["version"], "answer": rule["source_ref"], "answered_at": rule["answered_at"]},
+                default=str))
+            result = await s.execute(_insert(s).values(
+                kind="explanation", key=key, tx_id=tx_id, payload=payload, confidence=1.0, status="open",
+                created_at=utc_naive_now()).on_conflict_do_nothing())
+            made = bool(result.rowcount)
+    return made
+
+
 async def remember_receipts(tx_id: int, event_ids: set[int], print_: str) -> None:
     if not event_ids or not await has_table("financier_seen"):
         return

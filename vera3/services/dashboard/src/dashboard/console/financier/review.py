@@ -128,6 +128,7 @@ class Assessment:
     events: list[dict[str, Any]]
     vera: dict[str, Any]
     print: str
+    rule: dict[str, Any] | None = None  # объяснение кодом F5, если есть
 
     @property
     def evidence(self) -> bool:
@@ -166,7 +167,7 @@ async def assess(tx: dict[str, Any], ctx: Ctx) -> Assessment:
         full = suggestions.fingerprint(full, out["bank_rule"])
     if out["explained"]:
         full = suggestions.fingerprint(full, rule.get("rule"), rule.get("explanation"))
-    return Assessment(out, policy, item, linked, events, vera, full)
+    return Assessment(out, policy, item, linked, events, vera, full, rule if out["explained"] else None)
 
 
 def model_event(tx: dict[str, Any], found: Assessment, similar: dict[str, Any] | None, *,
@@ -200,9 +201,11 @@ async def _judge(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | Handoff, found: 
 
 
 async def propose(tx: dict[str, Any], found: Assessment) -> int:
-    """Предложения по коду: платёж плана, объяснение по нему и единственный чек рядом с операцией."""
+    """Предложения по коду: платёж плана, объяснение по нему, единственный чек рядом с операцией и объяснение
+    по правилу из ответа владельца (`suggestions.rule_offer`, сама операция не меняется)."""
     near = found.events if found.vera.get("window") == "operation" else []
-    return await _suggest(tx, found.item, near, found.out["explained"])
+    made = await _suggest(tx, found.item, near, found.out["explained"])
+    return made + await suggestions.rule_offer(tx["id"], found.rule)
 
 
 async def settle(tx: dict[str, Any], found: Assessment, mark: str, at: datetime) -> None:

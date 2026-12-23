@@ -18,6 +18,7 @@ from dashboard.console.financier import (
     event_queue,
     event_review,
     flag,
+    owner_rules,
     resume,
     suggestions,
 )
@@ -90,6 +91,7 @@ async def backlog_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]
     """Одна пачка. Курсор хранится в базе: перезапуск продолжает круг, ни одна запись из очереди не выпадает."""
     if not await backlog_queue.ready():
         return None
+    learned = await owner_rules.learn_quietly(ctx.refs)  # до отбора: новое правило сразу возвращает свои операции
     now = utc_naive_now()
     policy = await load_policy("personal", "finance")
     version, before = rules_version(policy), await backlog_queue.state()
@@ -108,6 +110,7 @@ async def backlog_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]
     await bank_offers.refresh(ctx.refs)
     events = await _retry_events(ctx, ask, gate)
     body = {"at": now.isoformat(), "cursor": cursor, "rules_version": version, "result": dict(sorted(result.items())),
+            "owner_rules": learned,
             **await backlog_queue.progress(ctx.refs, version, utc_naive_now()), "events": {**await event_queue.progress(), **events}}
     await backlog_queue.save_state(body)
     return body

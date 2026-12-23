@@ -64,13 +64,16 @@ async def save_state(body: dict[str, Any]) -> None:
 
 
 async def _by_rules(refs: set[str]) -> dict[str, list[int]]:
-    """Операции под живыми правилами владельца: `ruled` — все, `renewed` — где правило новее разбора.
+    """Операции под живыми правилами владельца: `ruled` — все, `renewed` — где правило новее разбора
+    или где отозванное правило подходило к операции, разобранной до отзыва. После разбора повод гаснет сам:
+    каждая операция возвращается один раз, сколько бы ей ни было дней.
 
     Правила применяет код F5, как и при самом разборе: своей копии условий у очереди нет.
     """
     found: dict[str, list[int]] = {"ruled": [], "renewed": []}
     rules_mod, rules = module("vera_shared.finance.explain_rules"), await deps_plan.owner_rules()
-    if rules_mod is None or not rules or not refs:
+    gone = await deps_plan.revoked_rules()
+    if rules_mod is None or not (rules or gone) or not refs:
         return found
     async with get_session() as s:
         created = dict((await s.execute(text("SELECT id, created_at FROM fin_explain_rules WHERE NOT archived")
@@ -86,6 +89,10 @@ async def _by_rules(refs: set[str]) -> dict[str, list[int]]:
             found["ruled"].append(tx["id"])
             if tx["seen_at"] and any(created.get(r.id) and created[r.id] > tx["seen_at"] for r in fits):
                 found["renewed"].append(tx["id"])
+                continue
+        if tx["seen_at"] and any(r.revoked_at > tx["seen_at"] and deps_plan.by_rules(rules_mod, tx, [r])
+                                 for r in gone):
+            found["renewed"].append(tx["id"])
     return found
 
 
@@ -211,7 +218,20 @@ async def answers(refs: set[str]) -> dict[str, GroupAnswer]:
                                         summary([r for r in found if not r["known"]]))
     keys = {group: answer_key(group, a.explanation) for group, a in result.items()}
     rejected = await rejections(list(keys.values()))
-    return {group: replace(a, rejected_at=rejected.get(keys[group])) for group, a in result.items()}
+    revoked = await _revoked_answers()
+    return {group: replace(a, rejected_at=rejected.get(keys[group]) or revoked.get(a.tx_id))
+            for group, a in result.items()}
+
+
+async def _revoked_answers() -> dict[int, datetime]:
+    """Владелец отозвал правило из этого ответа: ответ не распространяется и на группу, как после отказа."""
+    found: dict[int, datetime] = {}
+    for rule in await deps_plan.revoked_rules():
+        via, _, rest = (rule.source_ref or "").partition(":")
+        ident = rest.split("@", 1)[0]
+        if via == "tx" and ident.isdigit():
+            found[int(ident)] = max(found.get(int(ident), rule.revoked_at), rule.revoked_at)
+    return found
 
 
 async def similar(refs: set[str], tx: dict[str, Any], offered: set[int] | None = None) -> dict[str, Any] | None:
