@@ -61,7 +61,7 @@ def test_interest_of_every_month_is_one_kind():
     assert {_kind(description=f"Списання відсотків за {month}", amount="5") for month in MONTHS} == {None}
 
 
-.mark.parametrize("party,text", [
+@pytest.mark.parametrize("party,text", [
     (None, "За березень"), (None, "Переказ за березень"), (None, "Книга Списання відсотків за березень"),
     (None, "Списання відсотків за березень та подарунок"), (None, "Списання відсотків"),
     (None, "Кредит До завтра на 14 днів"), (None, "Штраф за порушення правил"),
