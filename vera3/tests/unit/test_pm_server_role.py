@@ -118,7 +118,8 @@ async def test_pm_sends_a_fact_once_and_leaves_the_question_open(sqlite_db, engi
 
 @pytest.mark.parametrize("fields", [
     {"project": "itstep"},
-    {"refs": [{"kind": "jira", "ref": "X-1"}]}, {"waiting_decision_owner": "owner"}])
+    {"refs": [{"kind": "jira", "ref": "X-1"}]}, {"text": "Оплатить печать обложки?"},
+    {"text": "Надо оплатить печать обложки.", "waiting_decision_owner": "owner"}])
 async def test_owner_matters_are_not_queued(sqlite_db, engine, fields):
     qid = await _ask(**fields)
     await pm_questions.intake()
@@ -127,7 +128,8 @@ async def test_owner_matters_are_not_queued(sqlite_db, engine, fields):
 
 @pytest.mark.parametrize("card", [
     {"project": "Семья"}, {"personal": True}, {"text": "Закрываем карточку обложки или доделываем?"},
-    {"text": "Нет доступа к системе с обложки, кто возьмёт?", "personal": True}, {"text": "Оплатить печать обложки?"}])
+    {"text": "Нет доступа к системе с обложки, кто возьмёт?", "personal": True},
+    {"waiting_decision_owner": "owner"}])
 async def test_duet_and_dot_get_the_question_before_the_owner(sqlite_db, engine, card):
     qid = await _ask(**{"text": "Какой цвет обложки выбрать?"} | card)
     await pm_questions.intake()
@@ -139,17 +141,17 @@ async def test_duet_and_dot_get_the_question_before_the_owner(sqlite_db, engine,
     assert {m.to_agent for m in sent} == {"claude-duet", "dot"} and not any("обложки" in m.body for m in sent)
 
 
-@pytest.mark.parametrize("answer,state", [
-    ("не JSON", "private"), (json.dumps({"kind": "work", "answer": "Да", "basis": "ТЗ"}), "private"),
-    (json.dumps({"kind": "owner", "basis": "выбор цели"}), "owner"),
-    (json.dumps({"kind": "dispute", "basis": "спор о формате"}), "private")])
-async def test_other_verdicts_pass_the_question_on(sqlite_db, engine, monkeypatch, answer, state):
+@pytest.mark.parametrize("answer,owner_only", [
+    ("не JSON", False), (json.dumps({"kind": "work", "answer": "Да", "basis": "ТЗ"}), False),
+    (json.dumps({"kind": "owner", "basis": "выбор цели"}), True),
+    (json.dumps({"kind": "dispute", "basis": "спор о формате"}), False)])
+async def test_other_verdicts_pass_the_question_on(sqlite_db, engine, monkeypatch, answer, owner_only):
     _rules(monkeypatch)
     qid = await _ask()
     await pm_questions.intake()
     await _finish(await _run(next(iter(engine.values())), answer), roles.Fail)
-    assert await _state(qid) == state and await _answers() == []
-    assert (await st.require(pm_engine.MARK, str(qid))).get("owner_only", False) == (state == "owner")
+    assert await _state(qid) == "private" and await _answers() == []
+    assert (await st.require(pm_engine.MARK, str(qid)))["owner_only"] == owner_only
 
 
 async def test_an_outage_passes_the_question_on(sqlite_db, engine, monkeypatch):

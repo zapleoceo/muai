@@ -30,12 +30,13 @@ from dashboard.console.studio_team import state as st
 from sqlalchemy import func, select
 from vera_shared.db.engine import close_engine, get_session, init_engine
 from vera_shared.db.models_room import (
+    RoomMessageRow,
     RoomTaskAnswerRow,
     RoomTaskQuestionRow,
     RoomTaskRow,
 )
 from vera_shared.office import pm_engine
-from vera_shared.room import questions, tasks
+from vera_shared.room import messages, questions, tasks
 from vera_shared.timeutil import utc_naive_now
 
 URL = os.environ.get("TEST_DATABASE_URL")
@@ -131,7 +132,7 @@ async def test_the_engine_does_not_take_a_turn_of_the_old_pm(pg, monkeypatch):
     assert (await office_pm._claim())["broker_key"] == row["broker_key"]
 
 
-async def test_a_question_has_one_answer_when_the_owner_takes_it_first(pg, monkeypatch):
+async def test_a_question_moves_once_from_pm_to_the_curators_and_then_to_the_owner(pg, monkeypatch):
     claim = await tasks.claim(room="main", task_id="t", agent="claude", title="Отчёт", lease_seconds=600)
     asked = await questions.ask(room="main", task_id="t", agent="claude", fencing_token=claim["fencing_token"],
                                 question="Какой формат даты взять в отчёте?")
@@ -145,6 +146,13 @@ async def test_a_question_has_one_answer_when_the_owner_takes_it_first(pg, monke
     assert not await bot.send_next(send, 7, 8)
     async with get_session() as db:
         (await db.get(RoomTaskQuestionRow, asked["qid"])).asked_at = utc_naive_now() - timedelta(minutes=4)
+    # Two bots at once: the lock lets only one hand the question over, and nobody writes to the owner.
+    assert await asyncio.gather(bot.send_next(send, 7, 8), bot.send_next(send, 7, 8)) == [False, False]
+    async with get_session() as db:
+        sent = [m.to_agent for m in await db.scalars(select(RoomMessageRow)) if m.from_agent == "pm"]
+    assert sorted(sent) == ["claude-duet", "dot"] and not send.await_count
+    await messages.post_message(room="main", message_id="c", from_agent="dot", task_id="t", status="blocked",
+                                in_reply_to=pm_engine.request_id(asked["qid"], "dot"), body="Решает только он")
     assert await bot.send_next(send, 7, 8)
     monkeypatch.setenv("PM_ENGINE", "on")
     await role_worker._finish(event, late)

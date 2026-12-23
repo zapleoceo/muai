@@ -13,10 +13,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.db.models_room import RoomMessageRow
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import pm_engine
 from vera_shared.office.intake_common import office_room
+from vera_shared.office.question_handoff import pass_overdue
 from vera_shared.office.self_pickup import in_self_pickup
 from vera_shared.redact_view import redact_view
 from vera_shared.room.office_source import task_original_link
@@ -45,7 +47,18 @@ REMINDED = "reminded_at"
 Send = Callable[[str, str], Awaitable[int]]
 
 
-def _body(question: Question, title: str | None, *, reminder: bool = False, overdue: bool = False) -> str:
+async def _reason(db: AsyncSession, reply_id: int | None) -> str:
+    """Who confirmed that the work cannot go on without the owner, and why."""
+    reply = await db.get(RoomMessageRow, reply_id) if reply_id else None
+    if not reply:
+        return ""
+    text = " ".join(redact_view(reply.body).split())
+    if len(text) > 320:
+        text = text[:319].rstrip() + "…"
+    return f"{pm_engine.PRIVATE_RECIPIENTS[reply.from_agent]}: нужно ваше решение. {text}"
+
+
+def _body(question: Question, title: str | None, *, reminder: bool = False, reason: str = "") -> str:
     subject = " ".join(redact_view(title).split()) if title and title != question.task_id else ""
     if len(subject) > 84:
         subject = subject[:83].rstrip() + "…"
@@ -54,32 +67,28 @@ def _body(question: Question, title: str | None, *, reminder: bool = False, over
     if len(prompt) > 320:
         prompt = prompt[:176].rstrip() + " … " + prompt[-140:].lstrip()
     note = "Напоминание: вопрос ждёт ответа больше суток.\n\n" if reminder else ""
-    if overdue:
-        note += "Дуэт и DOT не закрыли этот вопрос за 10 минут.\n\n"
+    if reason:
+        note += reason + "\n\n"
     return f"{heading}\n\n{note}{prompt}"
 
 
 async def _claim() -> Delivery | None:
     """Commit a unique claim before sending. Never resend ambiguous Telegram outcomes."""
-    at = utc_naive_now()
-    now = at.isoformat()
+    now = utc_naive_now().isoformat()
     mark = aliased(Item)
-    query = (select(Question, Task.title, Task.refs, Item, mark.body["state"].as_string())
+    query = (select(Question, Task.title, Task.refs, Item, pm_engine.confirmation())
              .join(Task, and_(Task.room == Question.room, Task.task_id == Question.task_id))
              .outerjoin(Item, and_(Item.kind == KIND, Item.id == cast(Question.qid, String)))
              .where(Question.room == office_room(), Question.status == "open", Task.status.not_in(CLOSED),
                     or_(Item.id.is_(None), and_(Item.body["state"].as_string() == "rejected",
                                                 Item.body["retry_at"].as_string() <= now)))
              .order_by(Question.qid).limit(1).with_for_update(of=Question, skip_locked=True))
-    turn = pm_engine.owner_turn(mark, at)
-    # With off a question the engine has already taken still waits for its deadline: one holder at a time.
-    query = query.outerjoin(mark, pm_engine.mark_of(mark)).where(
-        turn if pm_engine.enabled() else or_(mark.id.is_(None), turn))
+    query = query.outerjoin(mark, pm_engine.mark_of(mark)).where(pm_engine.owner_turn(mark))
     async with get_session() as db:
         found = (await db.execute(query)).first()
         if not found:
             return await _claim_reminder(db) or await claim_incoming(db, now)
-        question, title, refs, claim, held_by = found
+        question, title, refs, claim, reply_id = found
         if claim is None:
             claim = Item(kind=KIND, id=str(question.qid), body={})
             db.add(claim)
@@ -88,7 +97,7 @@ async def _claim() -> Delivery | None:
                       "at": now, "attempts": claim.body.get("attempts", 0),
                       **({REMINDED: reminded} if reminded else {})}
         return await _compose(db, question, title, refs, claim, reminder=bool(reminded),
-                              overdue=held_by == pm_engine.WITH_PRIVATE)
+                              reason=await _reason(db, reply_id))
 
 
 async def _claim_reminder(db: AsyncSession) -> Delivery | None:
@@ -113,8 +122,8 @@ async def _claim_reminder(db: AsyncSession) -> Delivery | None:
 
 
 async def _compose(db: AsyncSession, question: Question, title: str | None, refs: list | None,
-                   claim: Item, *, reminder: bool, overdue: bool = False) -> Delivery:
-    body = _body(question, title, reminder=reminder, overdue=overdue)
+                   claim: Item, *, reminder: bool, reason: str = "") -> Delivery:
+    body = _body(question, title, reminder=reminder, reason=reason)
     original = await task_original_link(db, question.room, question.task_id, refs)
     number = await task_number(db, question.room, question.task_id)
     if not number:
@@ -129,6 +138,10 @@ async def _compose(db: AsyncSession, question: Question, title: str | None, refs
 async def send_next(send: Send, owner: int, bot: int) -> bool:
     if not owner or not bot:
         return False
+    try:
+        await pass_overdue(utc_naive_now())
+    except Exception as exc:  # a fault here must not stop the questions that are for the owner
+        log.warning("Office question handoff failed: %s", type(exc).__name__)
     row = await _claim()
     if row is None:
         return False

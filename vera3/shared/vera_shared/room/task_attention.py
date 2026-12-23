@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -21,17 +21,17 @@ from vera_shared.room.owner_block import BY_OWNER, fold_pauses, parse_snooze, sn
 from vera_shared.room.task_view import task_dict
 
 
-async def _question_helpers(s: AsyncSession, rooms: set[str], ids: list[str],
-                            now: datetime) -> dict[tuple[str, str], str]:
+async def _question_helpers(s: AsyncSession, rooms: set[str], ids: list[str]) -> dict[tuple[str, str], str]:
     """Карточки, где каждый открытый вопрос пока не у владельца, а у PM или у Duet и Dot."""
-    q, mark = RoomTaskQuestionRow, aliased(ConsoleStudioItemRow)
+    q, mark, delivery = RoomTaskQuestionRow, aliased(ConsoleStudioItemRow), aliased(ConsoleStudioItemRow)
     found: dict[tuple[str, str], set[str]] = {}
-    for room, tid, asked_at, body in (await s.execute(
-            select(q.room, q.task_id, q.asked_at, mark.body).outerjoin(mark, pm_engine.mark_of(mark))
+    for room, tid, asked_by, body, told in (await s.execute(
+            select(q.room, q.task_id, q.asked_by, mark.body,
+                   or_(pm_engine.confirmation().is_not(None), delivery.id.is_not(None)))
+            .outerjoin(mark, pm_engine.mark_of(mark)).outerjoin(delivery, pm_engine.sent_to_owner(delivery))
             .where(q.room.in_(rooms), q.task_id.in_(ids), q.status == "open"))).all():
-        state = body or {}
         found.setdefault((room, tid), set()).add(
-            pm_engine.holder(state.get("state"), state.get("until"), asked_at, now))
+            pm_engine.holder((body or {}).get("state"), asked_by, told))
     return {key: " и ".join(pm_engine.HELPERS[name] for name in sorted(names))
             for key, names in found.items() if pm_engine.WITH_OWNER not in names}
 
@@ -49,7 +49,7 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
                RoomTaskQuestionRow.status == "open")
         .group_by(RoomTaskQuestionRow.room, RoomTaskQuestionRow.task_id))).all()
     asked = {(room, tid): at for room, tid, at in asked_rows}
-    helpers = await _question_helpers(s, rooms, ids, now) if pm_engine.enabled() else {}
+    helpers = await _question_helpers(s, rooms, ids)
     answered_rows = (await s.execute(
         select(RoomTaskQuestionRow.room, RoomTaskQuestionRow.task_id,
                func.min(RoomTaskAnswerRow.answered_at))

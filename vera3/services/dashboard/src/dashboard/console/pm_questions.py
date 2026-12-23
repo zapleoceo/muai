@@ -1,8 +1,8 @@
 """The PM role is the first to see the questions of executors. It closes none of them.
 
-What it cannot settle goes to Duet and DOT, and to the owner if they do not settle it in time. Voice requests,
-the work contour and a named decision of the owner go to the owner at once. The executor may get a hint:
-a fact that the owner has marked in the rules of the project. It never counts as an answer or consent.
+What it cannot settle goes to Duet and DOT, and on to the owner only when one of them confirms the need. Voice
+requests, the work contour and a plain request for the owner's approval go to the owner at once. The executor may
+get a hint: a fact that the owner has marked in the rules of the project. It never counts as an answer or consent.
 """
 from __future__ import annotations
 
@@ -17,12 +17,12 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox.project_rules import inbox_project_key
 from vera_shared.office import pm_engine
 from vera_shared.office.intake_common import office_room
+from vera_shared.office.question_handoff import to_curators
 from vera_shared.room import questions
 from vera_shared.room.messages import add_message
 from vera_shared.room.owner_block import owner_wait
 from vera_shared.room.personal import is_personal
 from vera_shared.room.task_store import _locked
-from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console import office_pm, pm_role
 from dashboard.console.areas import PERSONAL, area_of, load_rules
@@ -51,32 +51,17 @@ def _first(task: Task, question: Question) -> str:
                                    work=_work(task), private=is_personal(task), owner_wait=owner_wait(task))
 
 
-async def _mark(question: Question, state: str, **more: str | bool) -> None:
+async def _mark(question: Question, state: str) -> None:
     await st.put(pm_engine.MARK, str(question.qid),
-                 {"state": state, "at": st.clock(), "task_id": question.task_id, **more})
+                 {"state": state, "at": st.clock(), "task_id": question.task_id})
 
 
 async def _pass_on(db: AsyncSession, question: Question, to: str, *, owner_only: bool = False) -> None:
-    """Join the open transaction. The bot takes the question for the owner by the mark.
-
-    owner_only: the model left it to the owner, so an agent cannot close it either.
-    """
-    if to != pm_role.PRIVATE:
-        await _mark(question, pm_role.OWNER, owner_only=owner_only)
-        return
-    await _mark(question, pm_role.PRIVATE, until=pm_engine.private_until(utc_naive_now()))
-    # The question itself is in the card. Its text is not repeated: the matter may be private.
-    for principal, name in pm_engine.PRIVATE_RECIPIENTS.items():
-        if principal == question.asked_by:
-            continue
-        await add_message(
-            db, room=question.room, task_id=question.task_id, from_agent=pm_engine.PM, to_agent=principal,
-            message_id=f"pm-question-{question.qid}-{principal}", status="question",
-            in_reply_to=questions.question_message_id(question.qid),
-            body=(f"{name}, реши вопрос №{question.qid} карточки {question.task_id}. Рабочее и техническое решай сам: "
-                  f"ответь {question.asked_by} в карточке, автор снимет вопрос и продолжит. Нет доступа или ресурса — "
-                  "найди исполнителя, у которого они есть. Деньги, выдачу доступов, сообщения другим людям "
-                  "и необратимое решает только Дима. Через 10 минут открытый вопрос уйдёт ему."))
+    """Join the open transaction. The bot takes the question for the owner by the mark."""
+    if to == pm_role.OWNER:
+        await _mark(question, pm_role.OWNER)
+    else:
+        await to_curators(db, question, owner_only=owner_only)
 
 
 async def _hint(db: AsyncSession, question: Question, fact: str) -> None:
@@ -98,14 +83,20 @@ async def _open(db: AsyncSession, qid: int) -> tuple[Task, Question] | None:
     return task, question
 
 
+async def _with_pm(qid: int) -> bool:
+    mark = await st.find(pm_engine.MARK, str(qid))
+    return bool(mark and mark["state"] == pm_role.PM)
+
+
 async def _new(qid: int) -> None:
     async with st.atomic(), st._use() as db:
-        if await st.find(pm_engine.MARK, str(qid)) or not (found := await _open(db, qid)):
+        # The mark is read under the lock: the bot may have just given the question to Duet and DOT.
+        if not (found := await _open(db, qid)) or await st.find(pm_engine.MARK, str(qid)):
             return
         task, question = found
         to = _first(task, question)
         if to == pm_role.PM and not pm_engine.takes_new():
-            to = pm_role.OWNER
+            to = pm_role.PRIVATE
         if to != pm_role.PM:
             await _pass_on(db, question, to)
             return
@@ -127,9 +118,8 @@ async def intake() -> None:
 
 async def _pending(qid: int) -> tuple[Task, Question] | None:
     async with st._use() as db:
-        mark = await st.find(pm_engine.MARK, str(qid))
         question = await db.get(Question, qid, populate_existing=True)
-        if (not mark or mark["state"] != pm_role.PM or not question or question.status != "open"
+        if (not await _with_pm(qid) or not question or question.status != "open"
                 or await st.find(pm_engine.DELIVERY, str(qid))):
             return None
         task = await db.get(Task, (question.room, question.task_id), populate_existing=True)
@@ -137,10 +127,13 @@ async def _pending(qid: int) -> tuple[Task, Question] | None:
 
 
 def _to(qid: int, to: str, reason: str, *, owner_only: bool = False) -> roles.Fail:
-    """PM gives the question away: its event ends as failed with the reason."""
+    """PM gives the question away: its event ends as failed with the reason.
+
+    owner_only: the model left it to the owner. An agent cannot answer it in his place, but the need is not proven.
+    """
     async def effect() -> None:
         async with st._use() as db:
-            if found := await _open(db, qid):
+            if (found := await _open(db, qid)) and await _with_pm(qid):
                 await _pass_on(db, found[1], to, owner_only=owner_only)
 
     return roles.Fail(reason, effect)
@@ -174,18 +167,17 @@ async def apply(event: Row, answer: roles.Answer) -> roles.Done | roles.Fail:
         return _to(qid, pm_role.PRIVATE, "Правила проекта изменились, вопрос передан Дуэту и DOT")
     verdict = pm_role.question_verdict(answer.text, pm_role.facts_of(policy.project_rules))
     if not verdict.text:
-        return _to(qid, verdict.to, f"PM передал вопрос дальше: {verdict.basis}",
-                   owner_only=verdict.to == pm_role.OWNER)
+        return _to(qid, pm_role.PRIVATE, f"PM передал вопрос дальше: {verdict.basis}", owner_only=verdict.owner_only)
 
     async def effect() -> None:
         async with st._use() as db:
-            if not (found := await _open(db, qid)):
+            if not (found := await _open(db, qid)) or not await _with_pm(qid):
                 return
             task, question = found
             # The card or the rules may have changed while the model was thinking.
             to = _first(task, question)
             fits = to == pm_role.PM and (await office_pm._policy(task.project, db)).receipt == policy.receipt
-            await _pass_on(db, question, pm_role.OWNER if to == pm_role.OWNER else pm_role.PRIVATE)
+            await _pass_on(db, question, to)
             if fits:
                 await _hint(db, question, verdict.text)
 

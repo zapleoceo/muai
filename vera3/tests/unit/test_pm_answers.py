@@ -17,7 +17,7 @@ from vera_shared.db.models_room import (
 )
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.office import pm_engine
-from vera_shared.room import owner_block, question_view, questions, tasks
+from vera_shared.room import messages, owner_block, question_view, questions, tasks
 from vera_shared.room.answer_requeue import ANSWERED_PRIORITY, requeue_after_answer
 from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_fields import ASSIGNED
@@ -157,32 +157,36 @@ async def test_the_hourly_report_does_not_turn_an_answer_into_consent(sqlite_db,
     await _answer(await _ask(), by)
     now = utc_naive_now() + timedelta(seconds=1)
     rows, asked, events = [await _all(model) for model in (RoomTaskRow, Question, RoomTaskEventRow)]
-    report = build_report(rows, {(R, T): await _attention(now)}, asked, events, now)
+    report = build_report(rows, {(R, T): await _attention()}, asked, events, now)
     assert report.cards and not [e for e in report.results if e.kind == "answered"]
     shown = " ".join(str(card.info) for card in report.cards)
     assert "ладелец ответил" not in shown and "согласи" not in shown
 
 
-async def _attention(now=None):
+async def _attention():
     async with get_session() as db:
         row = await db.get(RoomTaskRow, (R, T))
-        return (await attention_map(db, [row], now or utc_naive_now()))[R, T]
+        return (await attention_map(db, [row], utc_naive_now()))[R, T]
+
+
+async def _reply(qid, agent="dot", status="blocked", to=None, body="Нужен выбор цели", repeat=False):
+    await messages.post_message(
+        room=R, message_id=f"{agent}-{status}-{to}-{repeat}", from_agent=agent, task_id=T, status=status, body=body,
+        in_reply_to=to or pm_engine.request_id(qid, agent, repeat=repeat))
 
 
 async def test_the_card_says_who_has_the_question(sqlite_db, monkeypatch):
     qid = await _ask()
     monkeypatch.delenv("PM_ENGINE", raising=False)
-    await _mark(qid, "pm")
     assert (await _attention()).state == "needs_owner"
     monkeypatch.setenv("PM_ENGINE", "on")
+    await _mark(qid, "pm")
     seen = await _attention()
     assert seen.state == "waiting" and seen.question_with == "PM" and seen.label_ru.startswith("вопрос у PM")
-    now = utc_naive_now()
-    assert (await _attention(now + timedelta(minutes=4))).state == "needs_owner"
-    await _mark(qid, "private", until=pm_engine.private_until(now))
-    assert (await _attention(now + timedelta(minutes=9))).question_with == "Duet и Dot"
-    assert (await _attention(now + timedelta(minutes=11))).state == "needs_owner"
-    await _mark(qid, "owner")
+    await _mark(qid, "private", until="2020-01-01T00:00:00")
+    await _old(qid, 600)
+    assert (await _attention()).question_with == "Duet и Dot"  # no deadline makes it the owner's
+    await _reply(qid)
     assert (await _attention()).state == "needs_owner"
 
 
@@ -200,7 +204,9 @@ async def test_one_question_with_the_owner_is_enough(sqlite_db, monkeypatch):
 @pytest.mark.parametrize("engine,signal,kind", [("on", None, "agent"), ("off", "question", "owner")])
 async def test_the_board_shows_the_holder(sqlite_db, monkeypatch, engine, signal, kind):
     monkeypatch.setenv("PM_ENGINE", engine)
-    await _mark(await _ask(), "pm")
+    qid = await _ask()
+    if engine == "on":
+        await _mark(qid, "pm")
     item, = (await board_view(utc_naive_now())).items
     assert item.owner_signal == signal and item.asks_owner == (engine == "off") and item.waits_for.kind == kind
     assert item.question_with == ("PM" if engine == "on" else None)
@@ -220,26 +226,90 @@ async def _sent(message_id=5):
     return await bot.send_next(AsyncMock(return_value=message_id), 7, 8)
 
 
-@pytest.mark.parametrize("taken", [False, True])
-async def test_with_off_only_a_question_the_engine_has_taken_waits(sqlite_db, monkeypatch, taken):
-    monkeypatch.delenv("PM_ENGINE", raising=False)
-    qid = await _ask()
-    if taken:
-        await _mark(qid, "pm")
-        assert not await _sent()
-        await _old(qid, 4)
-    assert await _sent()
+async def _asked():
+    return [(m.to_agent, m.message_id.endswith("-2")) for m in await _all(RoomMessageRow) if m.from_agent == "pm"]
 
 
-@pytest.mark.parametrize("state", [None, "pm"])
-async def test_with_on_pm_has_three_minutes(sqlite_db, monkeypatch, state):
-    monkeypatch.setenv("PM_ENGINE", "on")
+@pytest.mark.parametrize("engine,state", [("on", None), ("on", "pm"), ("drain", "pm"), ("off", "pm")])
+async def test_the_bot_hands_over_what_pm_did_not_finish(sqlite_db, monkeypatch, engine, state):
+    """The dashboard is stopped or PM is too slow. The bot alone gives the question to Duet and DOT, not to the owner."""
+    monkeypatch.setenv("PM_ENGINE", engine)
     qid = await _ask()
     if state:
         await _mark(qid, state)
-    assert not await _sent()
+    assert not await _sent() and await _asked() == []
     await _old(qid, 4)
+    for _ in range(3):
+        assert not await _sent()
+    assert await _asked() == [("claude-duet", False), ("dot", False)]
+    assert (await _attention()).question_with == "Duet и Dot"
+
+
+async def test_silence_brings_one_repeat_and_never_the_owner(sqlite_db, monkeypatch):
+    monkeypatch.setenv("PM_ENGINE", "on")
+    qid = await _ask()
+    await _old(qid, 4)
+    assert not await _sent()
+    real = utc_naive_now
+    for days in (0.01, 0.02, 1, 3, 30):
+        monkeypatch.setattr(bot, "utc_naive_now", lambda days=days: real() + timedelta(days=days))
+        assert not await _sent()
+    assert await _asked() == [("claude-duet", False), ("dot", False), ("claude-duet", True), ("dot", True)]
+    assert (await _attention()).question_with == "Duet и Dot"
+    await _reply(qid, "claude-duet", repeat=True)  # the answer to the repeat counts too
+    assert await _sent() and not await _sent()
+
+
+async def test_a_failed_handover_does_not_stop_a_question_for_the_owner(sqlite_db, monkeypatch):
+    monkeypatch.setenv("PM_ENGINE", "on")
+    monkeypatch.setattr(bot, "pass_overdue", AsyncMock(side_effect=RuntimeError))
+    await _mark(await _ask(), "owner")
     assert await _sent()
+
+
+async def test_with_off_a_new_question_goes_to_the_owner_as_before(sqlite_db, monkeypatch):
+    monkeypatch.delenv("PM_ENGINE", raising=False)
+    await _ask()
+    assert await _sent()
+    monkeypatch.setenv("PM_ENGINE", "on")  # the board does not take it back from the owner after the switch
+    assert (await _attention()).state == "needs_owner"
+
+
+async def test_a_voice_confirmation_does_not_wait_for_the_dashboard(sqlite_db, monkeypatch):
+    monkeypatch.setenv("PM_ENGINE", "on")
+    qid = await _ask()
+    async with get_session() as db:
+        (await db.get(Question, qid)).asked_by = hold.AGENT
+    assert (await _attention()).state == "needs_owner" and await _sent() and await _asked() == []
+
+
+async def test_the_owner_gets_a_confirmed_question_once_with_the_reason(sqlite_db, monkeypatch):
+    monkeypatch.setenv("PM_ENGINE", "on")
+    qid = await _ask()
+    await _mark(qid, "private", until=pm_engine.private_until(utc_naive_now()))
+    await _reply(qid, body="Две цели спорят, выбрать может только он")
+    send = AsyncMock(return_value=5)
+    assert await bot.send_next(send, 7, 8) and not await bot.send_next(send, 7, 8)
+    text = send.await_args.args[1]
+    assert "DOT: нужно ваше решение. Две цели спорят" in text and "Какой формат даты?" in text
+    assert "минут" not in text and "не закрыли" not in text
+
+
+@pytest.mark.parametrize("asker,reply", [
+    ("claude", {"status": "info"}), ("claude", {"status": "in_progress"}), ("claude", {"agent": "codex"}),
+    ("claude", {"to": "task-q-1"}), ("claude", {"to": "pm-question-99-dot"}),
+    ("dot", {}), ("claude-duet", {"agent": "claude-duet"})])
+async def test_only_an_explicit_reply_of_the_other_curator_confirms(sqlite_db, monkeypatch, asker, reply):
+    monkeypatch.setenv("PM_ENGINE", "on")
+    qid = await _ask()
+    async with get_session() as db:
+        (await db.get(Question, qid)).asked_by = asker
+    await _mark(qid, "private", until="2020-01-01T00:00:00")
+    await _reply(qid, **reply)
+    assert not await _sent() and (await _attention()).question_with == "Duet и Dot"
+    if asker != "claude":  # the other one can
+        await _reply(qid, "claude-duet" if asker == "dot" else "dot")
+        assert await _sent()
 
 
 async def test_with_on_a_passed_question_goes_at_once(sqlite_db, monkeypatch):
@@ -255,17 +325,6 @@ async def test_with_on_the_owner_still_gets_one_reminder_after_a_day(sqlite_db, 
     await _mark(qid, "private", until=pm_engine.private_until(utc_naive_now()))
     await _old(qid, 25 * 60)
     assert not await _sent()  # Duet and DOT have it, the owner was not asked yet
-    await _mark(qid, "owner")
+    await _reply(qid)
     assert await _sent() and await _sent(6)
     assert not await _sent()
-
-
-async def test_a_private_question_waits_ten_minutes_by_the_stored_deadline(sqlite_db, monkeypatch):
-    monkeypatch.setenv("PM_ENGINE", "on")
-    qid, now = await _ask(), utc_naive_now()
-    await _old(qid, 9)
-    await _mark(qid, "private", until=pm_engine.private_until(now))
-    assert pm_engine.private_until(now) == (now + timedelta(minutes=10)).isoformat(timespec="seconds")
-    assert not await _sent()
-    await _mark(qid, "private", until=(now - timedelta(seconds=1)).isoformat(timespec="seconds"))
-    assert await _sent()

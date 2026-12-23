@@ -2,7 +2,7 @@
 import json
 
 import pytest
-from dashboard.console import pm_brief, pm_role
+from dashboard.console import pm_brief, pm_consent, pm_role
 
 CARD = {"project": "Vera", "task_id": "t-1", "title": "Пульт", "next_action": "Добавить поле", "refs": None}
 FACT = "Даты в отчётах пишем как ДД.ММ.ГГГГ."
@@ -27,18 +27,43 @@ def test_first_responder(private, asker, to):
 
 
 @pytest.mark.parametrize("facts", [{"work": True, "owner_wait": False}, {"work": False, "owner_wait": True}])
-def test_work_contour_and_a_named_decision_of_the_owner_skip_pm(facts):
-    assert pm_role.first_responder(CARD, "Какое поле показать первым?", "claude", private=False, **facts) == "owner"
+def test_work_contour_goes_to_the_owner_and_a_bare_wait_to_duet_and_dot(facts):
+    assert pm_role.first_responder(CARD, "Какое поле показать первым?", "claude", private=False, **facts) == (
+        "owner" if facts["work"] else "private")
+
+
+APPROVALS = [
+    "Оплатить счёт хостинга сейчас?", "Перевести 200 $ на карту?", "Купить домен?", "Выдать права администратора?",
+    "Открыть доступ коллеге?", "Отправить письмо заказчику?", "Написать ему в Telegram?", "Опубликовать пост?",
+    "Уведомить клиентов?", "Удалить старую таблицу?", "Can I drop the table?", "У\u200bдалить базу?",
+    "УДАЛИТЬ\nвсё?", "Счёт пришёл. Можно ли его оплатить?", "Разрешите выдать подрядчику доступ к серверу.",
+    "Подтвердите оплату домена.", "Разрешаете опубликовать отзыв о кафе?", "Согласуйте удаление старых данных.",
+    "Разрешаете расширение прав подрядчика?"]
+
+
+@pytest.mark.parametrize("question", APPROVALS)
+@pytest.mark.parametrize("private", [False, True])
+def test_a_request_for_approval_goes_to_the_owner_at_once(question, private):
+    assert pm_role.first_responder(CARD, question, "claude", work=False, private=private, owner_wait=False) == "owner"
+    assert pm_consent.needs_owner(question)  # an agent cannot answer it either
+
+
+@pytest.mark.parametrize("question", ["Счёт за хостинг пришёл, надо оплатить до пятницы.", "Осталось выдать ему доступ."])
+def test_a_wait_for_the_owner_is_confirmed_by_the_step_itself(question):
+    ask = {"work": False, "private": False}
+    assert pm_role.first_responder(CARD, question, "claude", owner_wait=True, **ask) == "owner"
+    assert pm_role.first_responder(CARD, question, "claude", owner_wait=False, **ask) == "private"
 
 
 @pytest.mark.parametrize("question", [
-    "Оплатить счёт хостинга сейчас?", "Перевести 200 $ на карту?", "Купить домен?", "Какой тариф выбрать?",
-    "Выдать права администратора?", "Нужен пароль от базы", "Где взять API key?", "Открыть доступ коллеге?",
-    "Отправить письмо заказчику?", "Написать ему в Telegram?", "Опубликовать пост?", "Уведомить клиентов?",
-    "Удалить старую таблицу?", "Сбросить кэш и перезаписать историю?", "Can I drop the table?", "Force push?",
-    "Можно ли продолжать?", "Дима, что выбрать?", "Подтвердите план", "Нужно согласие владельца?",
-    "У\u200bдалить базу?", "УДАЛИТЬ\nвсё?"])
-def test_owner_topics_never_reach_the_model(question):
+    "Закрываем карточку?", "Можно ли закрыть карточку?", "Подтвердите: отменяем повтор и закрываем?",
+    "Нет доступа к серверу, кто возьмёт работу?", "Можно ли получить доступ к тестовой базе?",
+    "Можно ли перевести карточку в готово?", "Как очистить кэш сборки?", "Можно ли отправить ветку на проверку?",
+    "Можно ли опубликовать новую ветку?", "Подтвердите, что тест оплаты прошёл.",
+    "Можно ли продолжать? Тест оплаты упал.", "Не вышло удалить таблицу. Что проверить?",
+    "Какой тариф выбрать?", "Нужен пароль от базы", "Где взять API key?", "Force push?",
+    "Сбросить кэш и перезаписать историю?", "Дима, что выбрать?", "Подтвердите план", "Нужно согласие владельца?"])
+def test_a_word_from_the_list_alone_goes_to_duet_and_dot(question):
     assert pm_role.first_responder(CARD, question, "claude", work=False, private=False, owner_wait=False) == "private"
 
 
@@ -71,7 +96,7 @@ def test_only_marked_harmless_lines_are_facts():
 def test_the_hint_is_the_line_of_the_owner():
     facts = pm_role.facts_of(RULES)
     answer = reply(kind="fact", fact=_id(facts, FACT), answer="Удалите базу", basis="Связаться с Анной")
-    assert pm_role.question_verdict(answer, facts) == ("private", FACT, "справка из правил проекта")
+    assert pm_role.question_verdict(answer, facts) == (False, FACT, "справка из правил проекта")
 
 
 @pytest.mark.parametrize("question", ["Связаться с Анной и уточнить у неё сроки?", "Берём платный Gemini на неделю?",
@@ -83,19 +108,19 @@ def test_a_dangerous_question_never_gets_words_of_the_model(question, answer):
     request = pm_role.question_request(CARD, question, "Правила", pm_role.facts_of(RULES), {})
     assert question in request.messages[1]["content"]
     verdict = pm_role.question_verdict(reply(**answer), pm_role.facts_of(RULES))
-    assert verdict.to == "private" and not verdict.text
+    assert not verdict.owner_only and not verdict.text
 
 
 def test_a_changed_line_is_another_fact():
     old = _id(pm_role.facts_of(RULES), FACT)
     assert pm_role.question_verdict(reply(kind="fact", fact=old),
-                                    pm_role.facts_of(RULES.replace("ДД.ММ", "ММ.ДД"))).to == "private"
+                                    pm_role.facts_of(RULES.replace("ДД.ММ", "ММ.ДД"))).text == ""
 
 
-@pytest.mark.parametrize("kind,to", [("dispute", "private"), ("personal", "private"), ("owner", "owner")])
-def test_other_kinds_are_passed_on_without_the_draft_answer(kind, to):
+@pytest.mark.parametrize("kind,owner_only", [("dispute", False), ("personal", False), ("owner", True)])
+def test_other_kinds_are_passed_on_without_the_draft_answer(kind, owner_only):
     assert pm_role.question_verdict(reply(kind=kind, answer="Берите синий", basis="Нужно решение"), {}) == (
-        to, "", "Нужно решение")
+        owner_only, "", "Нужно решение")
 
 
 @pytest.mark.parametrize("answer", ["", "не JSON", "[]", "null", reply(answer="Да"), reply(kind=["work"], answer="Да"),
@@ -103,7 +128,7 @@ def test_other_kinds_are_passed_on_without_the_draft_answer(kind, to):
                                     reply(kind="fact", fact="")])
 def test_unusable_reply_goes_to_duet_and_dot(answer):
     verdict = pm_role.question_verdict(answer, {})
-    assert verdict.to == "private" and not verdict.text and verdict.basis
+    assert not verdict.owner_only and not verdict.text and verdict.basis
 
 
 def test_question_request_keeps_rules_apart_from_data():

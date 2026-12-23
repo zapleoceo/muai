@@ -17,7 +17,11 @@ from vera_shared.voice_help.policy import AGENT as VOICE
 
 from dashboard.console import pm_brief
 from dashboard.console.department.roles import Request
-from dashboard.console.pm_consent import needs_owner, question_needs_owner
+from dashboard.console.pm_consent import (
+    asks_approval,
+    needs_owner,
+    question_needs_owner,
+)
 
 # Who has the question. PRIVATE is Duet or DOT, see room.personal.
 PM, PRIVATE, OWNER = pm_engine.WITH_PM, pm_engine.WITH_PRIVATE, pm_engine.WITH_OWNER
@@ -34,11 +38,11 @@ _QUESTION = (
 _FACT = re.compile(r"[ \t]*(?:[-*•][ \t]*)?справка pm:[ \t]*(\S.*)", re.I)
 _REFS = ("url", "event", "chunk", "source")
 _PR = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/(\d{1,9})(?:[/?#].*)?")
-_NEXT = {"owner": OWNER}  # the rest is for Duet and DOT
 
 
 class Verdict(NamedTuple):
-    to: str  # PRIVATE or OWNER
+    """The question goes to Duet and DOT in any case."""
+    owner_only: bool  # the model names the owner: a reason for them to check, not a proof
     text: str  # a hint for the executor, the question stays open
     basis: str
 
@@ -49,14 +53,15 @@ def first_responder(card: dict, question: str, asked_by: str, *, work: bool, pri
 
     work: the card belongs to the work contour, whose data stays out of Office.
     private: the card has the «личное» mark.
-    owner_wait: the executor has already named the owner as the one who decides.
+    owner_wait: the executor has named the owner as the one who decides. Alone it proves nothing.
 
     A word about money or access only keeps the question from the model. Duet and DOT read it first, and
     `agent_answer` does not let them decide such a matter for the owner.
     """
-    if asked_by == VOICE or work or owner_wait:
+    if asked_by == VOICE or work or asks_approval(question, named=owner_wait):
         return OWNER
-    return PRIVATE if private or question_needs_owner(question, card.get("title"), card.get("next_action")) else PM
+    ours = private or owner_wait or question_needs_owner(question, card.get("title"), card.get("next_action"))
+    return PRIVATE if ours else PM
 
 
 def brief_request(row: dict, prompt: str, basis: dict) -> Request:
@@ -103,11 +108,11 @@ def question_verdict(answer: str, facts: dict[str, str]) -> Verdict:
     except ValueError:
         data = None
     if not isinstance(data, dict):
-        return Verdict(PRIVATE, "", "Ответ PM не разобран")
+        return Verdict(False, "", "Ответ PM не разобран")
     kind, fact, basis = (value.strip() if isinstance(value := data.get(key), str) else ""
                          for key in ("kind", "fact", "basis"))
     basis = redact_view(basis)
     if kind == "fact":
-        return Verdict(PRIVATE, facts.get(fact, ""), "справка из правил проекта" if fact in facts else
+        return Verdict(False, facts.get(fact, ""), "справка из правил проекта" if fact in facts else
                        "Такой справки в правилах проекта нет")
-    return Verdict(_NEXT.get(kind, PRIVATE), "", basis or "PM не дал ответа")
+    return Verdict(kind == "owner", "", basis or "PM не дал ответа")
