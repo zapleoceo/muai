@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 from console_kit import client, console_app, seed_tasks
 from dashboard.console import studio_broker
-from dashboard.console.department import adapters, documents, factories
+from dashboard.console.department import adapters, documents, economy, factories
 from dashboard.console.studio_team import state as st
 from fastapi import HTTPException
 from sqlalchemy import update
@@ -98,6 +98,39 @@ async def test_office_execution(sqlite_db):
     assert "abcdef123456" not in json.dumps(card) and "session" not in card["item"]["holder"]
     assert "data" not in card["events"][0] and card["questions"]
     assert (await factories.execute("office.sla", {"days": 1}, "sla"))["window_days"] == 1
+
+
+async def test_office_queue_previews_a_long_step_and_the_card_keeps_all_of_it(sqlite_db):
+    await seed_tasks()
+    long = "ш" * adapters.STEP_PREVIEW + "хвост"
+    async with get_session() as session:
+        for task_id, step in (("T-held", long), ("T-free", "ш" * adapters.STEP_PREVIEW)):
+            await session.execute(update(RoomTaskRow).where(RoomTaskRow.task_id == task_id)
+                                  .values(next_action=step))
+    items = {t["task_id"]: t for t in (await factories.execute("office.queue", {}, "queue"))["items"]}
+    assert items["T-held"]["next_step"] == "ш" * adapters.STEP_PREVIEW + "…"
+    assert items["T-held"]["next_step_chars"] == len(long)
+    assert items["T-free"]["next_step"] == "ш" * adapters.STEP_PREVIEW and "next_step_chars" not in items["T-free"]
+    card = await factories.execute("office.task", {"task_id": "T-held"}, "card")
+    assert card["item"]["next_step"] == long
+
+
+async def test_an_edit_of_the_hidden_part_makes_the_queue_new(sqlite_db):
+    await seed_tasks()
+
+    async def seen(tail: str) -> tuple[dict, str]:
+        async with get_session() as session:
+            await session.execute(update(RoomTaskRow).where(RoomTaskRow.task_id == "T-held")
+                                  .values(next_action="ш" * adapters.STEP_PREVIEW + tail))
+        result = await factories.execute("office.queue", {}, "queue")
+        row = {"agent": "a", "version": 1, "policy_rev": 0, "grant_rev": 1, "prompt": "p", "actions": [
+            {"tool": "office.queue", "args": {}, "status": "done", "result": result, "prefetch": True}]}
+        return next(t for t in result["items"] if t["task_id"] == "T-held"), economy.fingerprint(row, [])
+
+    before, same, after = await seen("слить"), await seen("слить"), await seen("ждать")
+    assert before[1] == same[1] != after[1]
+    # Only the digest tells them apart: the visible start and the length are equal.
+    assert {k for k in before[0] if before[0][k] != after[0][k]} == {"next_step_digest"}
 
 
 async def test_office_queue_uses_canonical_project_key(sqlite_db):

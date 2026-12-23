@@ -75,8 +75,10 @@ OFFICE_SECTIONS = ["inbox", "tasks", "connectors", "events", "sites"]
 
 @pytest_asyncio.fixture
 async def served(sqlite_db, monkeypatch, request) -> AsyncIterator[str]:
-    await seed_tasks()
-    await seed_guard_hit()
+    # "unseeded": тест с закреплённым «сейчас» кладёт свои строки, живые часы ему не подмешиваем
+    if getattr(request, "param", None) != "unseeded":
+        await seed_tasks()
+        await seed_guard_hit()
     application = console_app()
     if getattr(request, "param", None) == "retired":
         from dashboard.console.legacy_pages import RetiredPages

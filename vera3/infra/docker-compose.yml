@@ -252,6 +252,8 @@ services:
       #   BRAIN_TRIAGE_REPLICAS=5 docker compose up -d --scale brain-triage=5
       replicas: ${BRAIN_TRIAGE_REPLICAS:-2}
     environment:
+      # Очередь agent.triage: шаг по 12 с вместо 60, зависший вызов не держит входящее минуту.
+      AGENT_QUEUES: ${AGENT_QUEUES:-off}
       VERANDA_PAYMENT_MAILBOX: "${VERANDA_PAYMENT_MAILBOX:-}"
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
