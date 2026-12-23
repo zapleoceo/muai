@@ -130,6 +130,10 @@ function backlogFacts(b) {
     ["Осталось", b.left ? `${b.left} · ${counts(BACKLOG_WHY, b.reasons)}` : "0"],
     ["Последний проход очереди", `${when(b.at)} · ${counts(BACKLOG_RESULT, b.result) || "нечего разбирать"}`],
     ...(b.events?.total ? [["Финансовые события", `решено ${b.events.done} из ${b.events.total} · ждут вашего ответа ${b.events.waiting_owner} · осталось ${b.events.left}`]] : []),
+    ...(b.events?.closed_reports ? [["Вопросы закрыты как отчёты проекта", String(b.events.closed_reports)]] : []),
+    ...(b.events?.no_operation ? [["Нет связанной операции, вопрос не задан", `${b.events.no_operation} · из них закрыто старых вопросов ${b.events.closed_no_operation}`]] : []),
+    ...(b.events?.waiting_recognition ? [["Фото сотрудников ждут распознавания", String(b.events.waiting_recognition)]] : []),
+    ...(b.events?.unread_media ? [["Фото сотрудников не распознаны", String(b.events.unread_media)]] : []),
     ["Версия правил", b.rules_version],
     ...failure];
 }

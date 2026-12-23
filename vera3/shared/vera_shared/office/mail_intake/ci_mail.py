@@ -9,9 +9,8 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-_SENDER = re.compile(
-    r'(?:notifications@github\.com|(?:[^<>,\r\n"]*|"[^"\r\n]*"\s*)<\s*notifications@github\.com\s*>)',
-    re.I)
+from vera_shared.projects.source_identity import GITHUB_NOTIFICATION_SENDER
+
 _SUBJECT = re.compile(
     r"^\[(?P<repo>[A-Za-z0-9-]{1,39}/[A-Za-z0-9_.-]{1,100})\] (?:PR )?[Rr]un failed: .+$")
 _RUN_URL = re.compile(
@@ -27,7 +26,7 @@ class CiMail:
 
 def failure_repo(sender: str | None, subject: str | None) -> str | None:
     """Репозиторий из заголовков уведомления, до чтения текста."""
-    if not _SENDER.fullmatch(str(sender or "").strip()):
+    if not GITHUB_NOTIFICATION_SENDER.fullmatch(str(sender or "").strip()):
         return None
     match = _SUBJECT.match(str(subject or "").strip())
     return match["repo"].lower() if match else None

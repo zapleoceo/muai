@@ -8,6 +8,7 @@ from dashboard.console.financier import (
     backlog,
     deps_ledger,
     engine_role,
+    own_transfer,
     review,
     suggestions,
 )
@@ -268,7 +269,7 @@ async def test_an_account_out_of_scope_expires_the_pair(queue, left):  # noqa: F
     assert not await _open("explanation")
 
 
-@pytest.mark.parametrize("broken", ["operation", "pairs"])
+@pytest.mark.parametrize("broken", ["operation", "pairs", "other half"])
 async def test_an_unavailable_ledger_does_not_expire_the_pair(queue, monkeypatch, broken):  # noqa: F811
     await _leg(queue, 1, "-7")
     await _leg(queue, 2, "7", account=2)
@@ -277,10 +278,39 @@ async def test_an_unavailable_ledger_does_not_expire_the_pair(queue, monkeypatch
     real = deps_ledger.transactions
 
     async def flaky(refs, **filters):
-        fails = "tx_id" in filters if broken == "operation" else "amount" in filters
+        fails = {"operation": "tx_id" in filters, "pairs": False, "other half": filters.get("tx_id") == 2}[broken]
         return Unavailable("F1") if fails else await real(refs, **filters)
-    monkeypatch.setattr(deps_ledger, "transactions", flaky)
-    await backlog.backlog_pass(CTX, ask)
-    monkeypatch.setattr(deps_ledger, "transactions", real)
+
+    async def no_pairs(*_):
+        return Unavailable("F1")
+    with monkeypatch.context() as down:
+        down.setattr(deps_ledger, "transactions", flaky)
+        if broken == "pairs":
+            down.setattr(deps_ledger, "opposite", no_pairs)
+        await backlog.backlog_pass(CTX, ask)
     assert [r["key"] for r in await _open("explanation")] == ["transfer:1:2"]
     assert (await backlog.backlog_pass(CTX, ask))["result"] == {} and not calls
+
+
+async def test_a_review_without_the_other_half_waits_for_it(queue, monkeypatch):  # noqa: F811
+    await _leg(queue, 1, "-7")
+    await _leg(queue, 2, "7", account=2)
+    ask, _ = _model(DONE)
+    real = deps_ledger.transactions
+
+    async def flaky(refs, **filters):
+        return Unavailable("F1") if filters.get("tx_id") == 2 else await real(refs, **filters)
+
+    async def review_first():
+        monkeypatch.setattr(deps_ledger, "transactions", flaky)
+        result = await review.review_tx(await backlog._one(CTX, 1), CTX, ask)
+        monkeypatch.setattr(deps_ledger, "transactions", real)
+        return result
+
+    assert "F1" in (await review_first())["missing"]
+    assert not [r for r in await _open("explanation") if r["key"] == "transfer:1:2"]
+    assert 1 in await own_transfer.unreviewed(CTX.refs)  # пара не забыта, хотя операция разобрана
+    await backlog.backlog_pass(CTX, ask)
+    assert "transfer:1:2" in {r["key"] for r in await _open("explanation")}
+    await review_first()
+    assert "transfer:1:2" in {r["key"] for r in await _open("explanation")}  # готовое предложение не снято

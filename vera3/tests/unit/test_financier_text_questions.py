@@ -142,7 +142,7 @@ async def test_a_payee_in_the_text_is_one_question(queue, change, groups):  # no
 
 async def test_the_answer_of_the_owner_reaches_the_group(queue, clock):  # noqa: F811
     for ident in (1, 2, 3):
-        await _text(queue, ident)
+        await _text(queue, ident, "Зразок І.", amount=f"-{ident}")  # текст банка называет получателя
     await _pass()
     await _answer(queue, 1, "Проезд", NOW + timedelta(hours=1))
     clock.now = NOW + timedelta(hours=2)
@@ -157,6 +157,25 @@ async def test_the_answer_of_the_owner_reaches_the_group(queue, clock):  # noqa:
     assert asked["kind"] == "question" and _ids(asked) == [2, 3]
     await _pass()
     assert await _open() == [asked]
+
+
+@pytest.mark.parametrize("text", [CARD, "Возврат по карте · Bybit", "Перевод", "Переказ на картку", "deposit TRX"])
+async def test_an_answer_about_one_purchase_without_a_merchant_stays_with_it(queue, clock, text):  # noqa: F811
+    for ident in (1, 2, 3):
+        await _text(queue, ident, text)
+    await _pass()
+    asked, = await _open()
+    assert _ids(asked) == [1, 2, 3] and "similar" not in asked["payload"]
+    await _answer(queue, 1, "Проезд", NOW + timedelta(hours=1))
+    clock.now = NOW + timedelta(hours=2)
+    for _ in range(2):
+        await _pass()
+        asked, = await _open()  # та же сумма могла быть в другом месте: ответ остальным не предлагается
+        assert asked["kind"] == "question" and _ids(asked) == [2, 3] and "similar" not in asked["payload"]
+    await _text(queue, 4, text)
+    await _pass()
+    assert [_ids(row) for row in await _open()] == [[2, 3, 4]]
+    assert await sql(queue, "SELECT count(*) FROM fin_explain_rules") == [(0,)]
 
 
 async def test_an_answer_about_one_of_different_amounts_is_not_shared(queue, clock):  # noqa: F811

@@ -19,6 +19,10 @@ _PENDING = re.compile(r" · ожидает$")
 # Заготовка источника вместо магазина: одинаковые слова ещё не значат одного получателя.
 _NO_MERCHANT = re.compile(r"(?:покупка|оплата|возврат) по карте(?: · bybit)?")
 
+# Слова об операции, а не о том, кому она: ответ об одной другим не подходит.
+_NO_PAYEE = re.compile(r"(?:перевод|переказ|плат[её]ж|оплата|покупка|возврат|пополнение|поповнення|снятие|зняття)"
+                       r"(?: (?:с карты|на карту|з картки|на картку|по карте))?(?: · bybit)?|(?:deposit|withdrawal)\b.*|\w+ → \w+")
+
 
 def wording(tx: Mapping[str, Any]) -> str | None:
     """Слова описания, если контрагента нет."""
@@ -31,6 +35,12 @@ def wording(tx: Mapping[str, Any]) -> str | None:
 def without_merchant(tx: Mapping[str, Any]) -> bool:
     text = wording(tx)
     return text is not None and _NO_MERCHANT.fullmatch(text) is not None
+
+
+def names_payee(tx: Mapping[str, Any]) -> bool:
+    """Текст банка сам называет получателя, поэтому ответ об одной операции можно предложить остальным."""
+    text = wording(tx)
+    return text is not None and not without_merchant(tx) and _NO_PAYEE.fullmatch(text) is None
 
 
 def _key(tx: Mapping[str, Any], *more: Any) -> str:
@@ -53,7 +63,7 @@ def mixed_key(tx: Mapping[str, Any]) -> str:
 
 
 def grouped(operations: Iterable[Row]) -> tuple[dict[str, list[Row]], dict[str, list[Row]]]:
-    """Похожие операции, для которых ответ общий, и покупки разных сумм, где каждой нужен свой ответ."""
+    """Операции для одного вопроса: похожие и покупки разных сумм. Общий ли у похожих ответ, решает `names_payee`."""
     alike: dict[str, list[Row]] = {}
     mixed: dict[str, list[Row]] = {}
     texts = [tx for tx in operations if wording(tx)]
@@ -81,5 +91,5 @@ def question(found: list[Row], *, mixed: bool = False) -> str:
     days = [str(tx["day"]) for tx in found]
     when = days[0] if len(found) == 1 else f"с {min(days)} по {max(days)}, операций: {len(found)}"
     if without_merchant(found[0]):
-        return f"Банк не назвал магазин: «{said}», каждый раз {_money(found[0])}, {when}. Что это за платёж?"
+        return f"Банк не назвал магазин: «{said}», каждый раз {_money(found[0])}, {when}. Что это за покупки? Ответ нужен по каждой."
     return f"Получатель не указан, в описании банка: «{said}» ({when}). Кто это и за что платёж?"

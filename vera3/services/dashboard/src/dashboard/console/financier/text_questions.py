@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
@@ -19,6 +20,7 @@ from dashboard.console.financier.tables import suggestions_table
 from dashboard.console.financier.text_groups import (
     PREFIX,
     grouped,
+    names_payee,
     payee_key,
     question,
     without_merchant,
@@ -52,24 +54,29 @@ def _settled(rows: list[Row]) -> set[int]:
             for ident in named_in(row)}
 
 
-async def _askable(refs: set[str], version: str, now: datetime, rows: list[Row]) -> tuple[list[Row], set[int]]:
+async def _askable(refs: set[str], version: str, now: datetime, rows: list[Row],
+                   paired: Iterable[int]) -> tuple[list[Row], set[int]]:
     """Операции без контрагента, которых банк не назвал сам, и номера тех, о которых можно спрашивать."""
     refused = bank_rule.refused(await bank_rule.proposals())
     found = [tx for tx in await backlog_queue.operations(refs, named=False)
              if (key := bank_rule.key_of(tx)) is None or key in refused]
     closed = _settled(rows) | await bank_rule.accepted()
     asked = {ident for row in rows if _mine(row) and row["status"] == "open" for ident in named_in(row)}
-    due = set(await backlog_queue.due(refs, version, now, fresh=now.replace(tzinfo=UTC), limit=100_000))
+    due = set(await backlog_queue.due(refs, version, now, fresh=now.replace(tzinfo=UTC), limit=100_000, paired=paired))
     # Операция уже заданного вопроса остаётся в нём и на время повторного разбора.
     return found, {tx["id"] for tx in found if not tx["known"] and tx["id"] not in closed
                    and (tx["id"] in asked or tx["outcome"] == "done" and tx["id"] not in due)}
 
 
 async def _share(alike: dict[str, list[Row]], free: set[int], rows: list[Row]) -> set[str]:
-    """Ответ владельца по одной операции группы предлагается остальным. Ответ: группы, где вопрос не нужен."""
+    """Ответ владельца по одной операции предлагается остальным, только если текст банка называет получателя.
+
+    Покупки без магазина с одной суммой могли быть в разных местах: ответ касается одной операции, остальные остаются
+    в вопросе. Ответ функции: группы, где вопрос не нужен.
+    """
     answers = {}
     for group, found in alike.items():
-        if given := [tx for tx in found if tx["explanation"]]:
+        if names_payee(found[0]) and (given := [tx for tx in found if tx["explanation"]]):
             last = max(given, key=lambda tx: (tx["explained_at"] or datetime.min, tx["id"]))
             answers[group] = suggestions.GroupAnswer(last["id"], last["explanation"], [tx["id"] for tx in found],
                                                      backlog_queue.summary([tx for tx in found if tx["id"] in free]))
@@ -90,8 +97,10 @@ def _wanted(alike: dict[str, list[Row]], mixed: dict[str, list[Row]], free: set[
     for group, found in alike.items():
         asked = [tx for tx in found if tx["id"] in free]
         if asked and group not in decided:
+            # `similar` означает, что ответ относится ко всем; иначе вопрос только перечисляет операции
+            same = {"similar": backlog_queue.summary(asked)} if names_payee(asked[0]) else {"tx_ids": [tx["id"] for tx in asked]}
             wanted[group] = {"tx_id": asked[0]["id"], "payload": {
-                "question": question(asked), "source": "text_group", "similar": backlog_queue.summary(asked)}}
+                "question": question(asked), "source": "text_group", **same}}
     for group, found in mixed.items():
         asked = [tx for tx in found if tx["id"] in free]
         before = sum(key.partition("#")[0] == group for key in decided)
@@ -119,12 +128,12 @@ async def _save(wanted: dict[str, Row], opened: set[str], now: datetime) -> int:
     return len(fresh)
 
 
-async def refresh(refs: set[str], version: str, now: datetime) -> int:
-    """Привести вопросы к нынешним операциям. Ответ: сколько вопросов новых."""
+async def refresh(refs: set[str], version: str, now: datetime, paired: Iterable[int] = ()) -> int:
+    """Привести вопросы к нынешним операциям. `paired` ждут разбора пары. Ответ: сколько вопросов новых."""
     if not refs or not await has_table("financier_suggestions"):
         return 0
     rows = await journal()
-    found, free = await _askable(refs, version, now, rows)
+    found, free = await _askable(refs, version, now, rows, paired)
     alike, mixed = grouped(found)
     answered = await _share(alike, free, rows)
     wanted = _wanted({group: txs for group, txs in alike.items() if group not in answered}, mixed, free, rows)

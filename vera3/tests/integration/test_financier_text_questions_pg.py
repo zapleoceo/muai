@@ -57,7 +57,7 @@ async def test_text_questions_on_postgres(db, monkeypatch):  # noqa: F811
         assert await text_questions.refresh(REFS, VERSION, NOW) == 3
         assert await text_questions.refresh(REFS, VERSION, NOW) == 0
         _, same, mixed, payee = await opened()
-        assert same["payload"]["similar"]["tx_ids"] == [3, 4, 5] and mixed["payload"]["tx_ids"] == [6]
+        assert same["payload"]["tx_ids"] == [3, 4, 5] and mixed["payload"]["tx_ids"] == [6]
         assert payee["payload"]["similar"]["tx_ids"] == [7]
         found = await backlog_queue.progress(REFS, VERSION, NOW)
         assert (found["unknown"], found["asked"], found["left"]) == (8, 6, 0)
@@ -66,8 +66,12 @@ async def test_text_questions_on_postgres(db, monkeypatch):  # noqa: F811
         assert await suggestions.reject(payee["id"])
         for _ in range(2):
             assert await text_questions.refresh(REFS, VERSION, NOW) == 0
-            assert [row["kind"] for row in await opened()] == ["explanation", "question", "explanation"]
-        shared = (await opened())[-1]
-        assert (shared["payload"]["source"], shared["payload"]["similar"]["tx_ids"]) == ("owner_answer", [4, 5])
+            assert [row["kind"] for row in await opened()] == ["explanation", "question", "question"]
+            left = next(row for row in await opened() if row["key"] == same["key"])
+            assert left["payload"]["tx_ids"] == [4, 5] and "similar" not in left["payload"]  # ответ об одной покупке не общий
+        await conn.execute("UPDATE fin_transactions SET description = 'Зразок Два' WHERE id BETWEEN 3 AND 5")
+        await text_questions.refresh(REFS, VERSION, NOW)
+        shared = next(row for row in await opened() if row["payload"].get("source") == "owner_answer")
+        assert shared["payload"]["similar"]["tx_ids"] == [4, 5]  # получатель назван в тексте
     finally:
         await engine.dispose()

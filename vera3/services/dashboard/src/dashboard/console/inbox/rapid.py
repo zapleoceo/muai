@@ -14,7 +14,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
-from vera_shared.inbox import attempts, policy
+from vera_shared.inbox import attempts, business, policy
 from vera_shared.inbox.answer_intent import NO_TASK_REASON, is_no_task_answer
 from vera_shared.inbox.clarification import owner_answer
 from vera_shared.inbox.sla import DECISION_SLA_MS
@@ -370,6 +370,11 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
                               else ("memory", "Источник скрыт или недоступен · без разбора"))
             jobs.finish(job, "excluded")
             return None
+        if result["route"] == "to_finance" and not result.get("review"):
+            # The locked event: a repeated triage may have found a request after the model was asked.
+            await business.keep_in_project(db, {
+                **row, "triage": fresh.triage_metadata, "status": fresh.triage_status, "nature": fresh.nature,
+                "meta": fresh.metadata_ or {}, "content": fresh.content_text}, result)
         route = "ask" if result.get("review") else result["route"]
         task = None
         level = result.get("importance")
@@ -379,11 +384,14 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
         one = unified()
         settled = result.get("_settled")
         check = result.get("own") or route in (*dispatch.ROLES, "to_finance") or (route == "linked" and row.get("_project_choice"))
+        check = check or result.get("project_rule") == business.RULE
         if route == "to_finance" and row.get("_unplaced"):
             check = False  # Finance finds the project of a payment itself.
         outdated = False
         if check and not await gate.current(db, row, result):
             outdated = await gate.changed(db, row)
+            if result.get("project_rule") == business.RULE:
+                result.pop("project_rule")
             if one and outdated:
                 result.update(review=False, reaction="verify_after_triage", _dispatcher=None)
                 route = "fallback"
@@ -423,6 +431,9 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
         elif result.get("project_rule") == "veranda_mail":
             fresh.project = "veranda"
             reason = VERANDA_REASON
+        elif result.get("project_rule") == business.RULE and not hand:
+            fresh.project = result["project"]
+            reason = business.REASON
         extra = {k: result[k] for k in ("policy", "evidence", "pm_preparing") if k in result}
         if settled:
             extra.update({k: settled[k] for k in ("ci_key", "task_ids") if k in settled})
