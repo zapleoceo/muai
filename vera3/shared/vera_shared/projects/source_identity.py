@@ -6,6 +6,25 @@ from collections.abc import Mapping
 _SEPAY_ID = "5683180860"
 _SEPAY_USERNAME = "autopay_telebot"
 
+# The whole From header must be this one address: a display name or a lookalike domain is not enough.
+GITHUB_NOTIFICATION_SENDER = re.compile(
+    r'(?:notifications@github\.com|(?:[^<>,\r\n"]*|"[^"\r\n]*"\s*)<\s*notifications@github\.com\s*>)',
+    re.I)
+# GitHub writes the repository first; replies in a thread add "Re: ".
+_GITHUB_SUBJECT_REPO = re.compile(r"(?:Re: )?\[([A-Za-z0-9-]{1,39}/[A-Za-z0-9_.-]{1,100})\] ")
+
+
+def is_github_notification(source: str | None, metadata: Mapping[str, object] | None) -> bool:
+    if source != "gmail" or not isinstance(metadata, Mapping):
+        return False
+    return bool(GITHUB_NOTIFICATION_SENDER.fullmatch(str(metadata.get("from") or "").strip()))
+
+
+def github_subject_repo(metadata: Mapping[str, object]) -> str | None:
+    """`owner/repo` from the subject prefix; meaningful only for a GitHub notification."""
+    match = _GITHUB_SUBJECT_REPO.match(str(metadata.get("subject") or "").strip())
+    return match[1] if match else None
+
 
 def is_sepay_sender(source: str | None, metadata: Mapping[str, object] | None) -> bool:
     """The Telegram sender provisioned by the owner for Veranda's SePay notices."""
