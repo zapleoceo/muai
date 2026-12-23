@@ -10,15 +10,16 @@ from vera_shared.office.intake_common import office_room
 from dashboard.console import routes, studio_tasks
 from dashboard.console.areas import Area
 from dashboard.console.department import documents
-from dashboard.console.queue_view import canonical_project, queue_view
+from dashboard.console.queue_view import canonical_project, queue_view, task_journal
 from dashboard.console.studio_team import state as st
 from dashboard.console.studio_team.plans import Form
+from dashboard.tasks_repo import EVENTS_LIMIT
 
 # Office listener recognises this namespace without relying on the editable title or goal.
 _CLIENT_PREFIX = "de9a477e"
 TASK_PREFIX = "studio-" + _CLIENT_PREFIX
 STEP_PREVIEW = 400  # the list shows the start of a long next step, office.task has all of it
-EVENTS = 10          # journal lines of a card by default; the caller asks for more with `events`
+EVENTS = 10          # journal lines of a card by default; earlier ones are read with `before_id`
 
 
 class Queue(Form):
@@ -38,7 +39,8 @@ class Queue(Form):
 class Task(Form):
     task_id: str = Field(min_length=1)
     room: str = Field(default_factory=office_room, min_length=1)
-    events: int = Field(default=EVENTS, ge=1, le=1000, description="Сколько последних записей журнала вернуть")
+    events: int = Field(default=EVENTS, ge=1, le=EVENTS_LIMIT, description="Сколько записей журнала вернуть")
+    before_id: int | None = Field(default=None, ge=1, description="Вернуть записи раньше этой: id первой из уже полученных")
 
 
 class CreateTask(Form):
@@ -83,15 +85,15 @@ async def queue(tab: str, area: Area | None, project: str | None) -> st.Row:
     return view
 
 
-async def task(room: str, task_id: str, events: int) -> st.Row:
+async def task(room: str, task_id: str, events: int, before_id: int | None) -> st.Row:
     card = await routes.get_task(room, task_id)
     view = card.model_dump(mode="json", exclude={
         "actions": True,
         "item": {"holder": {"session", "account"}},
-        "events": {"__all__": {"data"}},
+        "events": True,
     })
-    # Oldest first. The total tells the caller that an earlier part exists.
-    return {**view, "events": view["events"][-events:], "events_total": len(view["events"])}
+    page, total = await task_journal(room, task_id, events, before_id)
+    return {**view, "events": [e.model_dump(mode="json", exclude={"data"}) for e in page], "events_total": total}
 
 
 async def create_task(*, request_id: str, **kwargs: object) -> st.Row:
