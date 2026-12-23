@@ -110,6 +110,10 @@ async def chromium() -> AsyncIterator:
                 raise
             pytest.skip(f"Chromium не установлен: {error}")
         yield browser
+        # A mocked request may still be in flight: its handler must not fail on the closed browser.
+        for context in browser.contexts:
+            for page in context.pages:
+                await page.unroute_all(behavior="ignoreErrors")
         await browser.close()
 
 

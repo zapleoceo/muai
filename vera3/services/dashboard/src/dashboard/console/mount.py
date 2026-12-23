@@ -17,6 +17,7 @@ from dashboard.console import (
     cf_routes,
     connectors,
     direct_login,
+    duet_wake_routes,
     family_api,
     family_public,
     hub_api,
@@ -59,7 +60,7 @@ def mount_console(app: FastAPI) -> None:
     app.add_middleware(PrivateNoStore)
     app.include_router(moved)
     for router in (auth_routes.router, direct_login.router, routes.router, routes.api, actions.router,
-                   cf_routes.router, studio.api, studio_team.router, studio_tasks.router, broker_management.router, broker_queues.router,
+                   cf_routes.router, duet_wake_routes.router, studio.api, studio_team.router, studio_tasks.router, broker_management.router, broker_queues.router,
                    broker_models.router,
                    broker_observability.router, broker_projects.router, broker_resources.router,
                    department.router, documents.router, inbox.router, connectors.router, office_journal.router, office_telemetry.router,

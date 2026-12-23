@@ -189,6 +189,18 @@ async def existing(ids: list[int]) -> dict[int, str]:
     return {**{n: next(iter(items)) for n, items in refs.items() if len(items) == 1}, **linked}
 
 
+async def finished(ids: list[int]) -> set[int]:
+    """События, по которым карточка уже закрыта или отменена: владельцу по ним решать нечего."""
+    linked = await existing(ids)
+    keys = {ident: linked.get(ident, f"vera-inbox-{ident}") for ident in ids}
+    if not keys:
+        return set()
+    async with get_session() as s:
+        over = set(await s.scalars(select(Task.task_id).where(
+            Task.room == office_room(), Task.task_id.in_(keys.values()), Task.status.in_(("done", "cancelled")))))
+    return {ident for ident, key in keys.items() if key in over}
+
+
 async def voice_owned(ident: int) -> bool:
     """Поручение ведёт голосовая очередь: она сама открывает карточку и спрашивает владельца."""
     async with get_session() as s:
