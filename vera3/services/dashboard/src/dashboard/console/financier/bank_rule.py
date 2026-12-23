@@ -61,7 +61,7 @@ async def remember(tx: dict[str, Any], found: str | None) -> None:
 
 async def recognised(refs: set[str]) -> list[dict[str, Any]]:
     """Операции личного контура, которые банк назвал сам, с ключом предложения и отметкой разбора."""
-    if not refs or not await has_table("financier_seen"):
+    if not refs or not all([await has_table(name) for name in ("fin_transactions", "financier_seen")]):
         return []
     stmt = text(
         "SELECT t.id, t.day, t.amount, t.currency, t.counterparty_raw, t.description, s.outcome, b.fingerprint AS mark"
