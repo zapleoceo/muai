@@ -85,7 +85,7 @@ async def _begin(data: Row, ctx: tools.Ctx) -> Row | roles.Done:
         return roles.Done(KNOWN, _reviewed(tx, found, "d", at))
     group = backlog_queue.group_of(tx) if data["backlog"] and not found.evidence else None
     similar = await backlog_queue.similar(ctx.refs, tx) if group else None
-    return tools.plain({"print": found.print, "at": at.isoformat(), "event": review.model_event(tx, found, similar),
+    return tools.plain({"print": found.print, "at": at.isoformat(), "event": review.model_event(tx, found, similar, texts=ctx.texts),
                         "vera": found.vera, "similar": similar, "group": group, "turns": [], "writes": []})
 
 
@@ -195,4 +195,5 @@ async def apply(row: Row, answer: roles.Answer) -> Any:
 
 
 ROLE = roles.Role(id=ID, title=CATALOG[ID][0], queue=CATALOG[ID][2], prepare=prepare, apply=apply,
-                  enabled=flag.engine_on, intake=intake, private=True)
+                  enabled=flag.engine_on, intake=intake, private=True,
+                  billing="subscription_only")  # it reads the texts of the operations, see `service.context`

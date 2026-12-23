@@ -52,7 +52,8 @@ async def _guarded(kind: str, run: passes.Pass, ctx: Ctx, ask: agent.Ask | Hando
 
 
 async def context(now: datetime) -> Ctx:
-    return Ctx(await scope.confirmed_refs(), now.astimezone(ZONE).date())
+    """Тексты операций видит только роль движка. Без неё `_ask` ведёт в общую очередь с бесплатной моделью."""
+    return Ctx(await scope.confirmed_refs(), now.astimezone(ZONE).date(), texts=flag.engine_on())
 
 
 def _ask(capability: str, workflow: str) -> agent.Ask | Handoff:

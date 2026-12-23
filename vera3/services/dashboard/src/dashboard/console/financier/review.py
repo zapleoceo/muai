@@ -151,13 +151,16 @@ async def assess(tx: dict[str, Any], ctx: Ctx) -> Assessment:
                                    sorted(e["event_id"] for e in events),
                                    sorted((e["event_id"], str(e.get("occurred_at")), str(e.get("amount")),
                                            str(e.get("currency")), str(e.get("origin"))) for e in linked))
+    if ctx.texts and linked:  # the model reads these words, so a corrected receipt opens the operation again
+        full = suggestions.fingerprint(full, sorted((e["event_id"], str(e.get("excerpt"))) for e in linked))
     if out["explained"]:
         full = suggestions.fingerprint(full, rule.get("rule"), rule.get("explanation"))
     return Assessment(out, policy, item, linked, events, vera, full)
 
 
-def model_event(tx: dict[str, Any], found: Assessment, similar: dict[str, Any] | None) -> dict[str, Any]:
-    event = {"task": "explain_transaction", "transaction": tx_fields(tx, receipt=bool(found.linked)),
+def model_event(tx: dict[str, Any], found: Assessment, similar: dict[str, Any] | None, *,
+                texts: bool = False) -> dict[str, Any]:
+    event = {"task": "explain_transaction", "transaction": tx_fields(tx, receipt=bool(found.linked), texts=texts),
              "candidate_plan_item": plan_fields(found.item), "vera_reconciliation": found.vera}
     if similar:
         event["similar_transactions"] = {k: v for k, v in similar.items() if k != "tx_ids"}

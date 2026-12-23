@@ -1,6 +1,6 @@
 """F8: что уходит Брокеру. Синтетика с «закладками»: текст в чеках, описании операции и условиях обязательства,
-и несвязанное событие той же суммы и времени из другого источника. Модель видит описание операции, чек, уже
-связанный с ней, и условия обязательства без паролей. Несвязанное событие в запрос к Брокеру не попадает."""
+и несвязанное событие той же суммы и времени из другого источника. Модель видит только чеки, уже связанные с
+текущей операцией; ни одна закладка и ни одно несвязанное событие в запрос к Брокеру не попадает."""
 import json
 from decimal import Decimal
 
@@ -24,8 +24,7 @@ from financier_support import (
 )
 
 pytestmark = pytest.mark.asyncio
-ALLOWED = ("ЗАКЛАДКА-ЧЕК", "ЗАКЛАДКА-ОПИСАНИЕ", "ЗАКЛАДКА-УСЛОВИЯ")
-PLANTED = ("ЗАКЛАДКА-ЧУЖОЙ", "hunter2secret")
+PLANTED = ("ЗАКЛАДКА-ЧЕК", "ЗАКЛАДКА-ОПИСАНИЕ", "ЗАКЛАДКА-УСЛОВИЯ", "ЗАКЛАДКА-ЧУЖОЙ")
 STRANGER = 777001  # событие той же суммы и времени из другого источника: связи с операцией нет
 LINKED = 555001   # чек, связанный владельцем с операцией 2
 
@@ -35,7 +34,7 @@ async def _scene(db, monkeypatch):
     await ddl(db, PLAN_DDL + F5_DDL)
     await create_tables()
     await sql(db, "UPDATE event_money SET excerpt = 'ЗАКЛАДКА-ЧЕК'")
-    await sql(db, "UPDATE fin_transactions SET description = 'ЗАКЛАДКА-ОПИСАНИЕ пароль: hunter2secret'")
+    await sql(db, "UPDATE fin_transactions SET description = 'ЗАКЛАДКА-ОПИСАНИЕ'")
     await sql(db, "DELETE FROM event_money WHERE event_id = 77")  # у операции 1 остаётся один кандидат — чужой
     await sql(db, f"INSERT INTO events (id, triage_status) VALUES ({STRANGER}, 'done'), ({LINKED}, 'done')")
     await sql(db, f"INSERT INTO event_money VALUES (10, {STRANGER}, 500, 'USD', '2026-12-19 11:00:00', 'attachment',"
@@ -74,11 +73,9 @@ async def test_only_linked_receipts_reach_broker(sqlite_db, monkeypatch):
     payload = json.dumps([m for call in sent for m in call["messages"] if m["role"] != "assistant"],
                          ensure_ascii=False)
     for mark in (*PLANTED, str(STRANGER), "attachment"):
-        assert mark not in payload  # ни пароля, ни несвязанного события той же суммы
-    for mark in ALLOWED:
-        assert mark in payload
+        assert mark not in payload  # ни текста, ни несвязанного события той же суммы
     assert "not_linked" in payload
-    assert str(LINKED) in payload  # связанный владельцем чек — с выдержкой
+    assert str(LINKED) in payload  # связанный владельцем чек — структурно (id, сумма, дата, источник)
     # кандидат той же суммы при этом остаётся предложением владельцу, а не уходит модели
     links = [r for r in await suggestions.open_list() if r["kind"] == "event_link"]
     assert [(r["tx_id"], r["target_id"]) for r in links] == [(1, STRANGER)]

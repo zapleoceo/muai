@@ -52,15 +52,13 @@ async def handoffs(db: AsyncSession, *, ids: list[int], lock: bool = False) -> l
         Doc.kind == QUESTION, Doc.id.in_([str(k) for k in keys])))).all())
     facts: dict[int, list[dict]] = {}
     for money in (await db.execute(select(Money.event_id, Money.amount, Money.currency, Money.origin,
-                                          Money.occurred_at, Money.excerpt).where(Money.event_id.in_(keys))
+                                          Money.occurred_at).where(Money.event_id.in_(keys))
                                    .order_by(Money.id))).mappings():
         facts.setdefault(money["event_id"], []).append(dict(money))
     for row in batch:
         row["tx_id"] = row["tx_id"] or linked.get(row["event_id"])
-        money = facts.get(row["event_id"], [])
-        row["money"] = [{k: v for k, v in fact.items() if k != "excerpt"} for fact in money]
-        row["revision"] = fingerprint(row, answers.get(str(row["event_id"])))  # a receipt text reopens no decision
-        row["money"] = money
+        row["money"] = facts.get(row["event_id"], [])
+        row["revision"] = fingerprint(row, answers.get(str(row["event_id"])))
     return batch
 
 

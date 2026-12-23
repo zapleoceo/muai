@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -13,6 +14,7 @@ from dashboard.console.financier import (
     card,
     engine_role,
     event_review,
+    minimal,
     passes,
     resume,
     runs,
@@ -27,6 +29,7 @@ from test_financier_passes import CTX, _sim
 from vera_shared.llm.agent_registry import TEMPLATES
 
 pytestmark = pytest.mark.asyncio
+QUEUE = "agent.office.finance"
 DONE = '{"done":{"summary":"Разобрано"}}'
 QUESTION = '{"tool":"owner.ask","args":{"question":"Что это за платёж?"}}'
 EXPLAIN = '{"tool":"suggest.explanation","args":{"explanation":"Подписка"}}'
@@ -36,6 +39,12 @@ INCLUDE = '{"decision":"include","reason":"Оплата проекта"}'
 class Broker:
     def __init__(self):
         self.replies, self.jobs, self.posts, self.before_answer = [], {}, [], None
+        self.lost = False
+        self.provider, self.steps = "claude-sub", ["claude-sub", "codex-sub"]
+
+    async def detail(self, name):
+        return {"name": name, "active_version": 1,
+                "versions": [{"version": 1, "steps": [{"provider": p} for p in self.steps]}]}
 
     async def request(self, path, *, post=None, key=None, **params):
         if path.startswith("queues/"):
@@ -43,12 +52,16 @@ class Broker:
         if path == "jobs":
             number = len(self.jobs) + 1
             self.posts.append({**post, **params})
+            if self.lost:
+                self.lost = False
+                raise studio_broker.BrokerError(502, "нет ответа")
             text = self.replies.pop(0)
-            self.jobs[number] = {"job_id": number, "status": "done" if text else "error", "text": text, "provider": "free",
-                                 "model_served": "free-model", "labels": post["labels"], "trace_id": post["trace_id"]}
+            self.jobs[number] = {"job_id": number, "status": "done" if text else "error", "text": text,
+                                 "provider": self.provider, "model_served": "sonnet",
+                                 "route": {"queue": QUEUE, "version": 1, "chosen": {"provider": self.provider}}, "labels": post["labels"], "trace_id": post["trace_id"]}
             return {"job_id": number}
         if path == "models":
-            return {"data": [{"id": "free-model", "owned_by": "free"}]}
+            return {"data": [{"id": "sonnet", "owned_by": "claude-sub"}]}
         if self.before_answer:
             change, self.before_answer = self.before_answer, None
             await change()
@@ -65,7 +78,7 @@ async def broker(sqlite_db, monkeypatch):
     monkeypatch.setattr(passes, "utc_naive_now", lambda: NOW)
 
     async def context(_now):
-        return CTX
+        return replace(CTX, texts=True)
 
     async def refs():
         return REFS
@@ -78,6 +91,7 @@ async def broker(sqlite_db, monkeypatch):
     monkeypatch.setattr(agent, "chat_async_via_broker", forbidden)
     fake = Broker()
     monkeypatch.setattr(studio_broker, "request", fake.request)
+    monkeypatch.setattr(role_worker.broker_queues, "queue_detail", fake.detail)
     return fake
 
 
@@ -113,7 +127,7 @@ async def test_a_question_is_written_once_with_the_end_of_the_review(sqlite_db, 
     await _tick(3, intake=True)
     assert len(await _events()) == 1 and len(broker.posts) == 2
     assert await runs.last_value("daily", "cursor") == 1
-    assert (await card.financier_card(NOW)).model == "free-model"
+    assert (await card.financier_card(NOW)).model == "sonnet"
     assert await sql(sqlite_db, "SELECT count(*) FROM fin_tx_links") == [(0,)]
 
 
@@ -124,7 +138,7 @@ async def test_the_request_has_one_instruction_and_no_paid_or_private_fields(sql
     post, = broker.posts
     system = post["messages"][0]["content"]
     assert system.count(TEMPLATES["finance"]) == 1 and "owner.ask" in system
-    assert (post["queue"], post["workflow"], post["max_tokens"]) == ("agent.office", "financier", 800)
+    assert (post["queue"], post["workflow"], post["max_tokens"]) == ("agent.office.finance", "financier", 800)
     assert post["no_paid"] is True and "key_tier" not in post
     assert "скрин перевода" not in json.dumps(post, ensure_ascii=False)
 
@@ -235,7 +249,7 @@ async def test_a_finished_operation_leaves_no_names_or_sums(sqlite_db, monkeypat
     row, = await _events()
     assert row["state"] in ("done", "failed") and row["actions"] == [] and "memo" not in row
     stored = await _engine_tables(sqlite_db)
-    assert "SIM" not in stored and "777.125" not in stored and "free-model" in stored
+    assert "SIM" not in stored and "777.125" not in stored and "sonnet" in stored
 
 
 @pytest.mark.parametrize("place", ["service.cycle", "review.assess", "tools.call", "suggestions.remember_receipts"])
@@ -303,8 +317,7 @@ async def test_inbox_handoff_is_decided_once(sqlite_db, broker):
     assert (await _body(sqlite_db))["decision"] == "include"
     assert await event_review.review_events(CTX, ask, 5) == (0, 0)
     assert len(await _events()) == len(broker.posts) == 1
-    sent = json.dumps(broker.posts)
-    assert "secret receipt" in sent and "secret message" not in sent and "secret summary" not in sent
+    assert "secret" not in json.dumps(broker.posts)
 
 
 async def test_a_retried_handoff_goes_to_the_subscription_first(sqlite_db, broker):
@@ -428,3 +441,94 @@ async def test_backlog_keeps_its_workflow_and_remembers_the_group(sqlite_db, mon
     await _tick(4)
     assert [(post["no_paid"], post["workflow"]) for post in broker.posts] == [(True, resume.BACKLOG)] * 2
     assert (await suggestions.seen(group))["fingerprint"] == engine_role.rules_version(policy)
+
+
+async def _with_texts(db, monkeypatch):
+    await _one_operation(db, monkeypatch)
+    await sql(db, "UPDATE fin_transactions SET description='Аренда за январь'")
+    await sql(db, "INSERT INTO fin_tx_links VALUES (1, 77, 'receipt', 1, 'owner')")
+    await sql(db, "UPDATE event_money SET excerpt='Чек кафе, карта 4111 1111 1111 1111' WHERE event_id=77")
+
+
+async def test_the_role_reads_the_texts_without_card_numbers(sqlite_db, monkeypatch, broker):
+    await _with_texts(sqlite_db, monkeypatch)
+    broker.replies = ['{"tool":"vera.receipts","args":{}}', DONE]
+    await _tick(4, intake=True)
+    sent = json.dumps(broker.posts, ensure_ascii=False)
+    assert "Аренда за январь" in sent and "Чек кафе" in sent and "4111" not in sent
+
+
+async def test_a_corrected_receipt_opens_the_operation_once(sqlite_db, monkeypatch, broker):
+    await _with_texts(sqlite_db, monkeypatch)
+    broker.replies = [DONE, DONE]
+    ctx = replace(CTX, texts=True)
+    tx, = await passes.deps_ledger.transactions(REFS, tx_id=1)
+    ask = service._ask("chat:fast", "financier")
+    with pytest.raises(resume.Deferred):
+        await engine_role.review.review_tx(tx, ctx, ask)
+    await _tick(3)
+    assert (await engine_role.review.review_tx(tx, ctx, ask))["skipped"] is True
+    await sql(sqlite_db, "UPDATE event_money SET excerpt='Чек аптеки' WHERE event_id=77")
+    with pytest.raises(resume.Deferred):
+        await engine_role.review.review_tx(tx, ctx, ask)
+    await _tick(3)
+    assert (await engine_role.review.review_tx(tx, ctx, ask))["skipped"] is True and len(broker.posts) == 2
+
+
+@pytest.mark.parametrize("steps", [["claude-sub", "gemini"], ["anthropic"], []])
+async def test_nothing_is_sent_while_the_queue_has_another_step(sqlite_db, monkeypatch, broker, steps):
+    await _with_texts(sqlite_db, monkeypatch)
+    broker.steps = steps
+    await _tick(3, intake=True)
+    assert broker.posts == [] and [row["state"] for row in await _events()] == ["queued"]
+
+
+async def test_a_lost_request_is_not_repeated_into_a_changed_queue(sqlite_db, monkeypatch, broker):
+    await _with_texts(sqlite_db, monkeypatch)
+    broker.lost, broker.replies = True, [DONE]
+
+    async def again():
+        row, = await _events()
+        await store.save({**row, "due": "2020-01-01T00:00:00+00:00"})
+        await _tick()
+
+    await _tick(intake=True)
+    broker.steps = ["gemini"]
+    await again()
+    assert len(broker.posts) == 1
+    broker.steps = ["codex-sub"]
+    await again()
+    assert len(broker.posts) == 2 and broker.posts[0]["trace_id"] == broker.posts[1]["trace_id"]
+
+
+async def test_an_answer_of_another_model_is_not_used(sqlite_db, monkeypatch, broker):
+    await _with_texts(sqlite_db, monkeypatch)
+    broker.provider, broker.replies = "gemini", [QUESTION]
+    await _tick(3, intake=True)
+    row, = await _events()
+    assert (row["state"], len(broker.posts)) == ("failed", 1) and "подписк" in row["error"]
+    assert ("question", 1) not in await _written(sqlite_db)
+
+
+@pytest.mark.parametrize("engine", ["on", "off"])
+async def test_only_the_engine_gets_the_texts(monkeypatch, engine):
+    async def refs():
+        return REFS
+    monkeypatch.setattr(service.scope, "confirmed_refs", refs)
+    monkeypatch.setenv("FINANCIER", "on")
+    monkeypatch.setenv("FINANCIER_ENGINE", engine)
+    old_cycle = isinstance(service._ask("chat:fast", resume.BACKLOG), resume.Broker)
+    assert (await service.context(datetime.now(UTC))).texts is (engine == "on") is not old_cycle
+
+
+@pytest.mark.parametrize("text", ["OTP: 123456", "Код подтверждения 4821", "CVV 123", "CVV2: 123", "ПИН-код 1234"])
+def test_a_text_with_a_code_is_hidden_whole(text):
+    shown = minimal.tx_fields({"id": 1, "amount": 5, "description": f"Перевод {text}"}, texts=True)["description"]
+    assert shown == minimal.MASK
+
+
+@pytest.mark.parametrize(("text", "secret"), [
+    ("карта 4111111111111111", "4111111111111111"), ("пароль: hunter2secret", "hunter2secret"),
+    ("IBAN UA213223130000026007233566001", "UA2132"), ("ключ sk-ant-abcdefghijklmnop1234", "abcdefghijk")])
+def test_bank_secrets_are_hidden(text, secret):
+    assert secret not in str(minimal.obligation_fields({"id": 1, "terms": text}, texts=True))

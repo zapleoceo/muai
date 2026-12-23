@@ -4,10 +4,12 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from fastapi import HTTPException
 from vera_shared.llm.agent_registry import CATALOG, TEMPLATES, prepare_payload
+from vera_shared.llm.subscription_route import only_subscriptions, served_by
 from vera_shared.llm.usage_receipts import save_receipt
 
-from dashboard.console import studio_broker
+from dashboard.console import broker_queues, studio_broker
 from dashboard.console.department import roles, routing, sending, store
 from dashboard.console.studio_team import state as st
 
@@ -86,9 +88,23 @@ async def payload(role: roles.Role, row: Row, request: roles.Request, ticket: st
 
 async def _ready(role: roles.Role) -> bool:
     try:
-        return await studio_broker.queue_ready(role.queue, subscription=role.billing == "subscription")
-    except studio_broker.BrokerError:
+        if role.billing == "subscription_only" and not only_subscriptions(
+                await broker_queues.queue_detail(role.queue), role.queue):
+            return False
+        return await studio_broker.queue_ready(role.queue, subscription=role.billing != "free")
+    except HTTPException:
         return False
+
+
+def _foreign(role: roles.Role, job: Row) -> bool:
+    """The answer of a subscription-only role came from another queue or model."""
+    if role.billing != "subscription_only":
+        return False
+    try:
+        served_by(job, role.queue)
+    except ValueError:
+        return True
+    return False
 
 
 async def _refused(row: Row, exc: Exception) -> None:
@@ -186,6 +202,9 @@ async def _apply(role: roles.Role, row: Row) -> None:
     if not (received := await _answer(role, row)):
         return
     row, job = received
+    if _foreign(role, job):
+        await _finish(row, roles.Fail("Ответ пришёл не по подписке, он не использован"))
+        return
     outcome = await role.apply(row, roles.Answer(job.get("text") or "", job))
     if isinstance(outcome, (roles.Done, roles.Fail)):
         await _finish(row, outcome)
@@ -218,6 +237,8 @@ async def step(row: Row) -> None:
             await _prepare(role, row)
         elif row["state"] == "running":
             await _apply(role, row)
+        elif role.billing == "subscription_only" and not await _ready(role):  # the same request may go out again
+            await sending.postpone(row, f"Очередь {role.queue} пока не готова", sending.PAUSE)
         else:
             await sending.recover(row, _permit)
     except sending.Superseded:

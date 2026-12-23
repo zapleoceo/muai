@@ -48,10 +48,7 @@ async def test_event_without_tx_then_receipt(sqlite_db, monkeypatch):
     assert await event_review.review_events(CTX, ask, 1) == (0, 0)
     messages = ask.await_args.args[0]
     assert all(label in messages[0]["content"] for label in ("role instruction", "project instruction"))
-    assert "secret receipt" in str(messages)
-    assert "secret message" not in str(messages) and "secret summary" not in str(messages)
-    await sql(sqlite_db, "UPDATE event_money SET excerpt='edited'")
-    assert await event_review.review_events(CTX, ask, 1) == (0, 0)  # the text of a receipt reopens nothing
+    assert "secret" not in str(messages)
     body = await _body(sqlite_db)
     assert (body["project"], body["source"], body["decision"], body["tx_id"]) == ("veranda", "telegram", "include", None)
     assert "Учесть" in (await event_queue.event_results([81]))[81]
