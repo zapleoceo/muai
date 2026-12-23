@@ -15,6 +15,8 @@ from vera_shared.llm import broker_client, queue_route  # noqa: E402
 from vera_shared.llm.client import LLMCallFailed  # noqa: E402
 from vera_shared.memory import find as mf  # noqa: E402
 from vera_shared.memory import judge  # noqa: E402
+from vera_shared.memory import model as memory_model  # noqa: E402
+from vera_shared.memory import neighbour as neighbour_rules  # noqa: E402
 from vera_shared.memory import remember as rem  # noqa: E402
 from vera_shared.memory.neighbour import Neighbour  # noqa: E402
 
@@ -44,7 +46,7 @@ def _flow(*, exact=None, neighbour=None, verdict=None, models=True, unchanged=Tr
         patch.object(rem, "lock_facts", AsyncMock()),
         patch.object(rem, "find_neighbour", embed_search),
         patch.object(rem, "_unchanged", AsyncMock(return_value=unchanged)),
-        patch.object(judge, "models_enabled", lambda: models),
+        patch.object(neighbour_rules, "models_ready", lambda: models),
         patch.object(judge, "same_fact", same),
         patch.object(rem, "_insert", insert),
         patch.object(rem, "_update", update),
@@ -184,7 +186,7 @@ async def test_candidate_changed_while_the_model_was_thinking_is_not_overwritten
     ('{"same": true}', True), ('{"same": false}', False), ("```json\n{\"same\": true}\n```", True),
     ('{"same": "yes"}', None), ("not json", None), ("[]", None)])
 async def test_judge_parses_only_a_strict_verdict(raw, expected):
-    with patch.object(judge, "chat_async", AsyncMock(return_value=(raw, {}))):
+    with patch.object(judge, "memory_chat", AsyncMock(return_value=(raw, {}))):
         assert await judge.same_fact("a", "b") is expected
 
 
@@ -192,10 +194,12 @@ async def test_judge_parses_only_a_strict_verdict(raw, expected):
 async def test_judge_refusal_is_none_and_goes_to_the_memory_queue(monkeypatch):
     call = AsyncMock(side_effect=LLMCallFailed("down"))
     monkeypatch.setenv("MEMORY_AGENT_QUEUE", "agent.memory.custom")
-    with patch.object(judge, "chat_async", call):
+    monkeypatch.setenv("AGENT_QUEUES", "agent.memory.custom")
+    queue_route.reset_absent()
+    with patch.object(memory_model, "chat_async", call):
         assert await judge.same_fact("a", "b") is None
     kwargs = call.await_args.kwargs
-    assert kwargs["queue"] == "agent.memory.custom" and kwargs["agent"] == "memory-judge"
+    assert kwargs["queue"] == "agent.memory.custom" and kwargs["require_queue"] is True and kwargs["agent"] == "memory-judge"
     # без потолков: ни бесплатного пула, ни своего лимита ожидания
     assert "free_only" not in kwargs and "poll_deadline_s" not in kwargs
     assert kwargs["messages"][0]["content"].startswith(judge.PROMPT)
@@ -203,24 +207,61 @@ async def test_judge_refusal_is_none_and_goes_to_the_memory_queue(monkeypatch):
 
 def test_memory_queue_defaults_from_settings(monkeypatch):
     monkeypatch.delenv("MEMORY_AGENT_QUEUE", raising=False)
-    assert judge.memory_queue() == "agent.memory"
+    assert memory_model.memory_queue() == "agent.memory"
 
 
-@pytest.mark.asyncio
-async def test_judge_reaches_the_broker_by_the_memory_queue(monkeypatch):
-    monkeypatch.setenv("AGENT_QUEUES", "agent.memory")
+@pytest.fixture
+def broker(monkeypatch):
+    """Настоящий путь до POST /v1/jobs; ответ Брокера задаёт тест."""
+    from vera_shared.llm import circuit, client
+
+    for key, value in {"AGENT_QUEUES": "agent.memory", "MEMORY_MODELS": "on"}.items():
+        monkeypatch.setenv(key, value)
     monkeypatch.delenv("MEMORY_AGENT_QUEUE", raising=False)
     queue_route.reset_absent()
     post = AsyncMock(return_value={"job_id": 1})
     monkeypatch.setattr(broker_client, "_post", post)
+    monkeypatch.setattr(broker_client, "_client", AsyncMock())
+    monkeypatch.setattr(broker_client, "prepare_payload",
+                        AsyncMock(return_value={"labels": {"prompt_version": "1"}}))
+    monkeypatch.setattr(broker_client, "_poll_job", AsyncMock(return_value=('{"same": true}', {})))
+    monkeypatch.setattr(client, "_require_broker", lambda: None)
+    post.precheck = AsyncMock(return_value=0)
+    post.note = AsyncMock()
+    monkeypatch.setattr(circuit, "llm_cooldown_remaining_s", post.precheck)
+    monkeypatch.setattr(circuit, "note_llm_failure", post.note)
+    monkeypatch.setattr(circuit, "reset_llm_cooldown", AsyncMock())
+    yield post
+    queue_route.reset_absent()
 
-    async def submit(**kwargs):
-        await broker_client._submit_job(object(), kwargs["capability"], kwargs["queue"], {})
-        return '{"same": true}', {}
 
-    monkeypatch.setattr(judge, "chat_async", submit)
+@pytest.mark.asyncio
+async def test_judge_reaches_the_broker_only_by_the_memory_queue(broker):
     assert await judge.same_fact("a", "b") is True
-    assert post.await_args.args[2] == {"queue": "agent.memory"}
+    assert [c.args[2] for c in broker.await_args_list] == [{"queue": "agent.memory"}]
+    broker.precheck.assert_awaited_once_with("agent.memory")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "reason"), [(404, "queue_absent"), (503, "queues_off")])
+async def test_refused_memory_queue_never_falls_back_to_a_capability(broker, status, reason):
+    broker.side_effect = broker_client.BrokerCallFailed(
+        "refused", status, {"type": reason, "stage": "before_job"})
+    assert await judge.same_fact("a", "b") is None
+    assert await judge.same_fact("a", "b") is None  # отказ запомнен, второго запроса нет
+    assert [c.args[2] for c in broker.await_args_list] == [{"queue": "agent.memory"}]
+    broker.note.assert_not_awaited()
+    assert mf.resolve_mode("почему отменили встречу") == "search"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("queues", ["off", "agent.triage"])
+async def test_memory_queue_switched_off_makes_no_call(broker, monkeypatch, queues):
+    monkeypatch.setenv("AGENT_QUEUES", queues)
+    assert not memory_model.models_ready()
+    assert await judge.same_fact("a", "b") is None
+    assert mf.resolve_mode("почему отменили встречу", "answer") == "search"
+    broker.assert_not_awaited()
 
 
 # ─── find ──────────────────────────────────────────────────────────────────
@@ -229,6 +270,8 @@ async def test_judge_reaches_the_broker_by_the_memory_queue(monkeypatch):
 @pytest.fixture
 def memory_models_on(monkeypatch):
     monkeypatch.setenv("MEMORY_MODELS", "on")
+    monkeypatch.setenv("AGENT_QUEUES", "agent.memory")
+    queue_route.reset_absent()
 
 
 @pytest.mark.parametrize("mode", ["auto", "answer"])
@@ -263,11 +306,42 @@ def test_explicit_mode_wins():
 @pytest.mark.parametrize(("query", "agent", "retrieve"), [
     ("телефон Анны", False, True), ("почему отменили встречу", True, False)])
 async def test_find_calls_search_once_with_the_chosen_path(query, agent, retrieve):
-    call = AsyncMock(return_value={"results": [], "answer": ""})
+    call = AsyncMock(return_value={"results": [], "answer": "ответ" if agent else ""})
     with patch.object(mf, "search_brain", call):
         out = await mf.find("http://s", "k", query, 5)
-    assert call.await_args.kwargs == {"use_agent": agent, "retrieve_only": retrieve}
+    assert call.await_args.kwargs == {"use_agent": agent, "retrieve_only": retrieve, "memory_only": agent}
     assert out["mode"] == ("answer" if agent else "search")
+
+
+@pytest.mark.usefixtures("memory_models_on")
+@pytest.mark.asyncio
+async def test_find_without_a_model_answer_is_a_plain_search():
+    with patch.object(mf, "search_brain", AsyncMock(return_value={"results": [1], "answer": ""})):
+        out = await mf.find("http://s", "k", "почему отменили встречу", 5)
+    assert out == {"results": [1], "answer": "", "mode": "search"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("question", ["почему отменили встречу", "итоги за вчера"])
+async def test_memory_only_answer_uses_the_queue_or_nothing(monkeypatch, question):
+    """И агентный цикл, и прямой ответ: общая capability и коннекторы не зовутся."""
+    from brain_search import agent, synthesis
+    from brain_search.models import SearchQuery
+
+    general, connectors = AsyncMock(), AsyncMock()
+    memory = AsyncMock(side_effect=LLMCallFailed("queue is off"))
+    for module in (agent, synthesis):
+        monkeypatch.setattr(module, "chat_async", general)
+        monkeypatch.setattr(module, "read_context", connectors)
+        monkeypatch.setattr(module, "memory_chat", memory)
+    monkeypatch.setattr(agent, "collect_tools", AsyncMock(return_value=[]))
+    monkeypatch.setattr(synthesis, "self_context", AsyncMock(return_value=""))
+    out = await synthesis.answer(SearchQuery(q=question, memory_only=True), [], None,
+                                 summary=question.startswith("итоги"))
+    assert out.answer == "" and out.provider is None
+    memory.assert_awaited_once()
+    general.assert_not_awaited()
+    connectors.assert_not_awaited()
 
 
 # ─── обходы remember закрыты ───────────────────────────────────────────────

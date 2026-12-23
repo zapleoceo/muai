@@ -16,6 +16,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.vectors import VEC_TYPE, as_pg_vector
 from vera_shared.llm.client import LLMCallFailed, embed
 from vera_shared.memory import judge
+from vera_shared.memory.model import models_ready
 from vera_shared.memory.store import OWNER_ACCOUNTS, SKIPPED_STATUSES
 
 log = logging.getLogger(__name__)
@@ -71,4 +72,4 @@ async def is_same(text: str, neighbour: Neighbour) -> bool:
     # Близкий вектор не доказывает тождество: «телефон Анны» и «телефон Ольги» почти совпадают.
     if _words(neighbour.text) == _words(text):
         return True
-    return judge.models_enabled() and await judge.same_fact(text, neighbour.text) is True
+    return models_ready() and await judge.same_fact(text, neighbour.text) is True
