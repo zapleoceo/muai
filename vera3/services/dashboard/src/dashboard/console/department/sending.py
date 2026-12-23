@@ -12,6 +12,7 @@ from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
 from fastapi import HTTPException
+from vera_shared.llm.subscription_route import UNAVAILABLE
 from vera_shared.llm.usage_receipts import usage_fields
 
 from dashboard.console import studio_broker
@@ -119,7 +120,9 @@ async def _uncertain(call: Row, exc: Exception, *, first: bool) -> None:
     """Decide what a failed POST says about the job. A definite refusal of the first POST is raised."""
     row, _ = await _live(call, "sent")
     status = exc.status if isinstance(exc, studio_broker.BrokerError) else None
-    if status == 409:
+    if status == 409 and getattr(exc, "kind", None) == UNAVAILABLE and not first:
+        await postpone(row, UNANSWERED, PAUSE)  # the first POST may still have made a job
+    elif status == 409 and getattr(exc, "kind", None) != UNAVAILABLE:
         await _adopt(row, call, exc.existing_job_id)
     elif status is None or status >= 500 or (status in TEMPORARY and not first):
         await postpone(row, UNANSWERED, PAUSE)

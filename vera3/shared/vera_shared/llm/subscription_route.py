@@ -1,21 +1,35 @@
-"""Proof that a Broker queue has only subscription steps and that a subscription gave the answer."""
+"""A request for named subscription models only, and the proof that a subscription gave the answer."""
 from __future__ import annotations
 
 from typing import Any
 
 PROVIDERS = ("claude-sub", "codex-sub")
+TIER = "subscription"
+UNAVAILABLE = "subscription_only_unavailable"  # the Broker has no allowed step left, nothing was sent
 
 
-def only_subscriptions(detail: Any, queue: str) -> bool:
-    """The active version of the queue, as the Broker describes it, has no other step. Anything unclear is a no."""
-    if not isinstance(detail, dict) or detail.get("name") != queue or type(detail.get("active_version")) is not int:
+def only_these(models: tuple[str, ...]) -> dict[str, Any]:
+    """Broker fields that let a job run on these subscription models and on nothing else.
+
+    The Broker checks them on admission and before every start of the job. An older one refuses the request."""
+    if not models or any(not m.startswith(tuple(f"{p}/" for p in PROVIDERS)) for m in models):
+        raise ValueError("Only subscription models can be named")
+    return {"key_tier": TIER, "subscription_models": list(models)}
+
+
+def _full(provider: str, model: str) -> str:
+    return model if model.startswith(f"{provider}/") else f"{provider}/{model}"
+
+
+def served_in(body: dict[str, Any], queue: str, models: tuple[str, ...]) -> bool:
+    """One of these models gave the answer. A subscription may leave out the served model, another name is a no."""
+    try:
+        route = served_by(body, queue)
+        names = [route["model_selected"], body.get("model"), route["model_served"]]
+        found = {_full(route["provider"], name) for name in names if name}
+    except (ValueError, TypeError, AttributeError):
         return False
-    versions = detail.get("versions")
-    active = [v for v in versions if isinstance(v, dict) and v.get("version") == detail["active_version"]
-              ] if isinstance(versions, list) else []
-    steps = active[0].get("steps") if len(active) == 1 else None
-    return (isinstance(steps, list) and bool(steps)
-            and all(isinstance(s, dict) and s.get("provider") in PROVIDERS for s in steps))
+    return len(found) == 1 and found <= set(models)
 
 
 def served_by(body: dict[str, Any], queue: str) -> dict[str, Any]:

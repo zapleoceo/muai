@@ -9,6 +9,7 @@ from typing import Annotated, Any, Literal
 import httpx
 from fastapi import HTTPException, Query
 from vera_shared.llm.agent_registry import prepare_payload
+from vera_shared.llm.subscription_route import TIER, only_these
 from vera_shared.office.ports.model_gateway import ModelInfo
 from vera_shared.redact_view import redact_view
 
@@ -30,9 +31,9 @@ class BrokerError(HTTPException):
     """`status` is the Broker's own code, None without an answer. `existing_job_id` owns the repeated key."""
 
     def __init__(self, code: int, detail: str, *, status: int | None = None,
-                 existing_job_id: int | None = None) -> None:
+                 existing_job_id: int | None = None, kind: str | None = None) -> None:
         super().__init__(code, detail)
-        self.status, self.existing_job_id = status, existing_job_id
+        self.status, self.existing_job_id, self.kind = status, existing_job_id, kind
 
 
 def _existing_job(response: httpx.Response) -> int | None:
@@ -43,12 +44,22 @@ def _existing_job(response: httpx.Response) -> int | None:
     return ident if type(ident) is int else None
 
 
+def _kind(response: httpx.Response) -> str | None:
+    """`error.type` of a refusal, at the top or inside `detail`."""
+    try:
+        body = response.json()
+        kind = (body.get("error") or body["detail"]["error"])["type"]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return kind if isinstance(kind, str) else None
+
+
 def fields(data: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
     return {k: data[k] for k in keys if k in data}
 
 
 async def request(path: str, *, post: dict[str, Any] | None = None,
-                  key: str | None = None, **params: str) -> dict[str, Any]:
+                  key: str | None = None, **params: str | list[str]) -> dict[str, Any]:
     base = os.getenv("BROKER_URL", "").rstrip("/")
     token = os.getenv("BROKER_PROJECT_KEY", "")
     if not base or not token:
@@ -71,7 +82,8 @@ async def request(path: str, *, post: dict[str, Any] | None = None,
         code = exc.response.status_code
         raise BrokerError(code if code in (404, 409, 429) else 502,
                           ERRORS.get(code, f"Брокер отклонил запрос ({code})"), status=code,
-                          existing_job_id=_existing_job(exc.response) if code == 409 else None) from exc
+                          existing_job_id=_existing_job(exc.response) if code == 409 else None,
+                          kind=_kind(exc.response)) from exc
     except (httpx.HTTPError, ValueError) as exc:
         raise BrokerError(502, "Брокер не ответил или вернул неверные данные") from exc
 
@@ -155,11 +167,15 @@ async def console_usage(start: date | None = None, end: date | None = None) -> d
     return await usage(start=start, end=end, workflows=True)
 
 
-async def queue_ready(queue: str, *, subscription: bool = True) -> bool:
+async def queue_ready(queue: str, *, subscription: bool = True, models: tuple[str, ...] = ()) -> bool:
     """The queue is configured, by default with a subscription step and the ban on paid keys.
 
-    A Broker that does not know `no_paid` ignores the parameter and does not confirm it: the queue is not ready.
+    With `models` one of these subscription models has to be in the queue.
+    A Broker that does not know the condition ignores the parameter and does not confirm it: the queue is not ready.
     It says nothing about who will answer."""
+    if models:
+        reply = await request(f"queues/{queue}/readiness", **only_these(models))
+        return reply.get("ready") is True and reply.get("key_tier") == TIER
     if not subscription:
         return (await request(f"queues/{queue}/readiness")).get("ready") is True
     reply = await request(f"queues/{queue}/readiness", require_subscription="true", no_paid="true")

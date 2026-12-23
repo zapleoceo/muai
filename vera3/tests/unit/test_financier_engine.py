@@ -5,6 +5,7 @@ import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
+import httpx
 import pytest
 import pytest_asyncio
 from dashboard.console import studio_broker
@@ -26,6 +27,7 @@ from fastapi import HTTPException
 from financier_support import NOW, REFS, TODAY, sql
 from test_financier_events import _body, _seed
 from test_financier_passes import CTX, _sim
+from vera_shared.llm import subscription_route
 from vera_shared.llm.agent_registry import TEMPLATES
 
 pytestmark = pytest.mark.asyncio
@@ -40,28 +42,37 @@ class Broker:
     def __init__(self):
         self.replies, self.jobs, self.posts, self.before_answer = [], {}, [], None
         self.lost = False
-        self.provider, self.steps = "claude-sub", ["claude-sub", "codex-sub"]
+        self.steps, self.old, self.after_ready, self.served = list(engine_role.MODELS), False, None, None
 
-    async def detail(self, name):
-        return {"name": name, "active_version": 1,
-                "versions": [{"version": 1, "steps": [{"provider": p} for p in self.steps]}]}
+    def allowed(self, params):
+        """The admission of the Broker: only named models that are steps of the queue now."""
+        assert params["key_tier"] == "subscription"
+        return [m for m in self.steps if m in params["subscription_models"]]
 
     async def request(self, path, *, post=None, key=None, **params):
         if path.startswith("queues/"):
-            return {"ready": True, "no_paid": True}
+            reply = {"ready": True} if self.old else {"ready": bool(self.allowed(params)), "key_tier": "subscription"}
+            if self.after_ready:
+                self.after_ready()
+            return reply
         if path == "jobs":
             number = len(self.jobs) + 1
             self.posts.append({**post, **params})
             if self.lost:
                 self.lost = False
                 raise studio_broker.BrokerError(502, "нет ответа")
-            text = self.replies.pop(0)
+            if self.old:
+                raise studio_broker.BrokerError(502, "Брокер отклонил запрос (422)", status=422)
+            if not (models := self.allowed(post)):
+                raise studio_broker.BrokerError(409, "Конфликт", status=409, kind="subscription_only_unavailable")
+            text, model = self.replies.pop(0), self.served or models[0]
             self.jobs[number] = {"job_id": number, "status": "done" if text else "error", "text": text,
-                                 "provider": self.provider, "model_served": "sonnet",
-                                 "route": {"queue": QUEUE, "version": 1, "chosen": {"provider": self.provider}}, "labels": post["labels"], "trace_id": post["trace_id"]}
+                                 "provider": model.split("/")[0], "model": model, "model_served": model,
+                                 "route": {"queue": QUEUE, "version": 1, "chosen": {"provider": model.split("/")[0], "model": model}},
+                                 "labels": post["labels"], "trace_id": post["trace_id"]}
             return {"job_id": number}
         if path == "models":
-            return {"data": [{"id": "sonnet", "owned_by": "claude-sub"}]}
+            return {"data": [{"id": m, "owned_by": m.split("/")[0]} for m in engine_role.MODELS]}
         if self.before_answer:
             change, self.before_answer = self.before_answer, None
             await change()
@@ -91,7 +102,6 @@ async def broker(sqlite_db, monkeypatch):
     monkeypatch.setattr(agent, "chat_async_via_broker", forbidden)
     fake = Broker()
     monkeypatch.setattr(studio_broker, "request", fake.request)
-    monkeypatch.setattr(role_worker.broker_queues, "queue_detail", fake.detail)
     return fake
 
 
@@ -127,7 +137,7 @@ async def test_a_question_is_written_once_with_the_end_of_the_review(sqlite_db, 
     await _tick(3, intake=True)
     assert len(await _events()) == 1 and len(broker.posts) == 2
     assert await runs.last_value("daily", "cursor") == 1
-    assert (await card.financier_card(NOW)).model == "sonnet"
+    assert (await card.financier_card(NOW)).model == engine_role.MODELS[0]
     assert await sql(sqlite_db, "SELECT count(*) FROM fin_tx_links") == [(0,)]
 
 
@@ -139,8 +149,8 @@ async def test_the_request_has_one_instruction_and_no_paid_or_private_fields(sql
     system = post["messages"][0]["content"]
     assert system.count(TEMPLATES["finance"]) == 1 and "owner.ask" in system
     assert (post["queue"], post["workflow"], post["max_tokens"]) == ("agent.office.finance", "financier", 800)
-    assert post["no_paid"] is True and "key_tier" not in post
-    assert "скрин перевода" not in json.dumps(post, ensure_ascii=False)
+    assert (post["key_tier"], post["subscription_models"]) == ("subscription", list(engine_role.MODELS))
+    assert "no_paid" not in post and "скрин перевода" not in json.dumps(post, ensure_ascii=False)
 
 
 async def test_failed_write_keeps_the_answer_and_repeats_without_the_model(sqlite_db, monkeypatch, broker):
@@ -333,7 +343,7 @@ async def test_a_retried_handoff_goes_to_the_subscription_first(sqlite_db, broke
     broker.replies = [INCLUDE]
     await event_review.review_events(CTX, service._ask("chat:fast", resume.BACKLOG), 5, retry=True)
     await _tick(2)
-    assert [(post["no_paid"], "key_tier" in post) for post in broker.posts] == [(True, False)]
+    assert [post["key_tier"] for post in broker.posts] == ["subscription"]
     assert (await _body(sqlite_db))["decision"] == "include"
 
 
@@ -341,7 +351,7 @@ async def test_old_and_new_operations_use_the_subscription_and_never_a_paid_key(
     for backlog in (True, False):
         request = engine_role._request({"backlog": backlog}, [{"role": "user", "content": "x"}], {})
         post = await role_worker.payload(engine_role.ROLE, {"priority": "batch"}, request, "t")
-        assert post["no_paid"] is True and "key_tier" not in post
+        assert post["key_tier"] == "subscription" and post["subscription_models"] == list(engine_role.MODELS)
 
 
 async def test_the_engine_refuses_a_paid_key():
@@ -439,7 +449,7 @@ async def test_backlog_keeps_its_workflow_and_remembers_the_group(sqlite_db, mon
     assert await resume.pending_transactions(resume.BACKLOG) == [1] and await resume.pending_transactions() == []
     broker.replies = ['{"tool":"tx.get","args":{}}', DONE]
     await _tick(4)
-    assert [(post["no_paid"], post["workflow"]) for post in broker.posts] == [(True, resume.BACKLOG)] * 2
+    assert [(post["key_tier"], post["workflow"]) for post in broker.posts] == [("subscription", resume.BACKLOG)] * 2
     assert (await suggestions.seen(group))["fingerprint"] == engine_role.rules_version(policy)
 
 
@@ -475,39 +485,94 @@ async def test_a_corrected_receipt_opens_the_operation_once(sqlite_db, monkeypat
     assert (await engine_role.review.review_tx(tx, ctx, ask))["skipped"] is True and len(broker.posts) == 2
 
 
-@pytest.mark.parametrize("steps", [["claude-sub", "gemini"], ["anthropic"], []])
-async def test_nothing_is_sent_while_the_queue_has_another_step(sqlite_db, monkeypatch, broker, steps):
+async def _again():
+    row, = await _events()
+    await store.save({**row, "due": "2020-01-01T00:00:00+00:00"})
+    await _tick()
+
+
+@pytest.mark.parametrize("steps", [["gemini/gemini-3.5-flash"], ["claude-sub/claude-haiku-5-5"], []])
+async def test_nothing_is_sent_while_the_queue_has_no_named_model(sqlite_db, monkeypatch, broker, steps):
     await _with_texts(sqlite_db, monkeypatch)
     broker.steps = steps
     await _tick(3, intake=True)
     assert broker.posts == [] and [row["state"] for row in await _events()] == ["queued"]
 
 
+async def test_a_broker_without_the_ban_gets_no_data(sqlite_db, monkeypatch, broker):
+    await _with_texts(sqlite_db, monkeypatch)
+    broker.old = True
+    await _tick(3, intake=True)
+    assert broker.posts == [] and [row["state"] for row in await _events()] == ["queued"]
+
+
+async def test_a_queue_changed_after_the_check_starts_no_model(sqlite_db, monkeypatch, broker):
+    await _with_texts(sqlite_db, monkeypatch)
+    broker.after_ready = lambda: setattr(broker, "steps", ["gemini/gemini-3.5-flash"])
+    await _tick(intake=True)
+    post, = broker.posts
+    assert post["subscription_models"] == list(engine_role.MODELS) and broker.jobs == {}
+    row, = await _events()
+    assert row["state"] == "queued" and "не отправлен" in row["error"]
+
+
 async def test_a_lost_request_is_not_repeated_into_a_changed_queue(sqlite_db, monkeypatch, broker):
     await _with_texts(sqlite_db, monkeypatch)
     broker.lost, broker.replies = True, [DONE]
-
-    async def again():
-        row, = await _events()
-        await store.save({**row, "due": "2020-01-01T00:00:00+00:00"})
-        await _tick()
-
     await _tick(intake=True)
-    broker.steps = ["gemini"]
-    await again()
+    broker.steps = ["gemini/gemini-3.5-flash"]
+    await _again()
     assert len(broker.posts) == 1
-    broker.steps = ["codex-sub"]
-    await again()
-    assert len(broker.posts) == 2 and broker.posts[0]["trace_id"] == broker.posts[1]["trace_id"]
+    broker.steps = ["codex-sub/gpt-6.1-sol"]
+    broker.after_ready = lambda: setattr(broker, "steps", [])  # changed between the check and the repeat
+    await _again()
+    assert len(broker.posts) == 2 and broker.jobs == {} and [r["state"] for r in await _events()] == ["sending"]
+    broker.steps, broker.after_ready = ["codex-sub/gpt-6.1-sol"], None
+    await _again()
+    assert len(broker.jobs) == 1 and len({post["trace_id"] for post in broker.posts}) == 1
+    assert all(post["key_tier"] == "subscription" for post in broker.posts)
 
 
-async def test_an_answer_of_another_model_is_not_used(sqlite_db, monkeypatch, broker):
+@pytest.mark.parametrize("served", ["gemini/gemini-3.5-flash", "claude-sub/claude-haiku-5-5"])
+async def test_an_answer_of_another_model_is_not_used(sqlite_db, monkeypatch, broker, served):
     await _with_texts(sqlite_db, monkeypatch)
-    broker.provider, broker.replies = "gemini", [QUESTION]
+    broker.served, broker.replies = served, [QUESTION]
     await _tick(3, intake=True)
     row, = await _events()
-    assert (row["state"], len(broker.posts)) == ("failed", 1) and "подписк" in row["error"]
+    assert (row["state"], len(broker.posts)) == ("failed", 1) and "не та модель" in row["error"]
     assert ("question", 1) not in await _written(sqlite_db)
+
+
+def _job(**fields):
+    model = engine_role.MODELS[0]
+    return {"provider": "claude-sub", "model": model, "model_served": model,
+            "route": {"queue": QUEUE, "version": 1, "chosen": {"provider": "claude-sub", "model": model}}} | fields
+
+
+@pytest.mark.parametrize(("fields", "ok"), [
+    ({}, True), ({"model_served": None}, True), ({"model_served": "claude-sonnet-5-5"}, True),
+    ({"model_served": "claude-opus-5-6"}, False), ({"model": "codex-sub/gpt-6.1-sol"}, False),
+    ({"route": None}, False), ({"route": {"queue": "agent.office", "version": 1, "chosen": {}}}, False)])
+def test_who_answered(fields, ok):
+    assert subscription_route.served_in(_job(**fields), QUEUE, engine_role.MODELS) is ok
+
+
+@pytest.mark.parametrize("models", [(), ("anthropic/claude-sonnet-5-5",), (*engine_role.MODELS, "gemini/x")])
+def test_only_subscription_models_can_be_named(models):
+    with pytest.raises(ValueError):
+        subscription_route.only_these(models)
+
+
+def test_the_role_needs_its_list_of_models():
+    with pytest.raises(ValueError, match="subscription_only"):
+        roles.register(replace(engine_role.ROLE, models=()))
+
+
+@pytest.mark.parametrize("body", [{"error": {"type": "subscription_only_unavailable"}},
+                                  {"detail": {"error": {"type": "subscription_only_unavailable"}}}])
+def test_the_refusal_of_the_broker_is_recognised(body):
+    assert studio_broker._kind(httpx.Response(409, json=body)) == "subscription_only_unavailable"
+    assert studio_broker._kind(httpx.Response(409, json={"detail": {"existing_job_id": 1}})) is None
 
 
 @pytest.mark.parametrize("engine", ["on", "off"])

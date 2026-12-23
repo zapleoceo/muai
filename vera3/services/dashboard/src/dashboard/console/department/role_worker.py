@@ -6,10 +6,10 @@ from typing import Any
 
 from fastapi import HTTPException
 from vera_shared.llm.agent_registry import CATALOG, TEMPLATES, prepare_payload
-from vera_shared.llm.subscription_route import only_subscriptions, served_by
+from vera_shared.llm.subscription_route import UNAVAILABLE, only_these, served_in
 from vera_shared.llm.usage_receipts import save_receipt
 
-from dashboard.console import broker_queues, studio_broker
+from dashboard.console import studio_broker
 from dashboard.console.department import roles, routing, sending, store
 from dashboard.console.studio_team import state as st
 
@@ -23,7 +23,7 @@ KNOWN_CODES = (
     "billing_refused", "cli_error", "route_disabled", "model_unavailable", "invalid_json", "client_tool_protocol",
     "adapter_error", "adapter_unavailable", "attachment_invalid", "auth_failed", "budget_exhausted", "model_mismatch",
     "model_rerouted", "no_terminal_event", "resume_unsupported", "sandbox_unavailable", "service_unavailable",
-    "settings_refused", "tool_invalid")
+    "settings_refused", "tool_invalid", UNAVAILABLE)
 
 
 def active(row: Row) -> roles.Role | None:
@@ -79,6 +79,8 @@ async def payload(role: roles.Role, row: Row, request: roles.Request, ticket: st
         raise ValueError("A role never asks for a paid key")
     if role.billing == "free":
         options["key_tier"] = "free"
+    elif role.billing == "subscription_only":
+        options |= only_these(role.models)
     else:
         options["no_paid"] = True
     return await prepare_payload(role.id, {
@@ -88,29 +90,20 @@ async def payload(role: roles.Role, row: Row, request: roles.Request, ticket: st
 
 async def _ready(role: roles.Role) -> bool:
     try:
-        if role.billing == "subscription_only" and not only_subscriptions(
-                await broker_queues.queue_detail(role.queue), role.queue):
-            return False
-        return await studio_broker.queue_ready(role.queue, subscription=role.billing != "free")
+        return await studio_broker.queue_ready(role.queue, subscription=role.billing != "free", models=role.models)
     except HTTPException:
         return False
 
 
 def _foreign(role: roles.Role, job: Row) -> bool:
     """The answer of a subscription-only role came from another queue or model."""
-    if role.billing != "subscription_only":
-        return False
-    try:
-        served_by(job, role.queue)
-    except ValueError:
-        return True
-    return False
+    return bool(role.models) and not served_in(job, role.queue, role.models)
 
 
 async def _refused(row: Row, exc: Exception) -> None:
     """The first POST was not accepted. An invalid request stays invalid, any other refusal may pass."""
     message = f"Запрос не отправлен. {reason(row, exc)}"
-    if not isinstance(exc, studio_broker.BrokerError) or exc.status in sending.TEMPORARY:
+    if not isinstance(exc, studio_broker.BrokerError) or exc.status in sending.TEMPORARY or exc.kind == UNAVAILABLE:
         await _again(row, message)
         return
     async with st.atomic():
@@ -203,7 +196,7 @@ async def _apply(role: roles.Role, row: Row) -> None:
         return
     row, job = received
     if _foreign(role, job):
-        await _finish(row, roles.Fail("Ответ пришёл не по подписке, он не использован"))
+        await _finish(row, roles.Fail("Ответила не та модель, ответ не использован"))
         return
     outcome = await role.apply(row, roles.Answer(job.get("text") or "", job))
     if isinstance(outcome, (roles.Done, roles.Fail)):

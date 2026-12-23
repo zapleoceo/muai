@@ -37,6 +37,7 @@ Effect = Callable[[], Awaitable[None]]
 GONE = "Операции больше нет в личном контуре"
 KNOWN = "Уже разобрано, модель не нужна"
 UNUSABLE = "Модель не дала пригодного ответа"
+MODELS = ("claude-sub/claude-sonnet-5-5", "codex-sub/gpt-6.1-sol")  # the decision of the owner of 23.12.2026
 _next_pass = 0.0
 
 
@@ -196,4 +197,4 @@ async def apply(row: Row, answer: roles.Answer) -> Any:
 
 ROLE = roles.Role(id=ID, title=CATALOG[ID][0], queue=CATALOG[ID][2], prepare=prepare, apply=apply,
                   enabled=flag.engine_on, intake=intake, private=True,
-                  billing="subscription_only")  # it reads the texts of the operations, see `service.context`
+                  billing="subscription_only", models=MODELS)  # it reads the texts of the operations, see `service.context`
