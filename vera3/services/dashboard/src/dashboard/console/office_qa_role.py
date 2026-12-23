@@ -1,7 +1,7 @@
 """ОТК as an engine role: takes submissions with a green CI, asks the model, writes the verdict to the card.
 
 `prepare` and `apply` may repeat and write nothing: the card changes only in `intake` and in `Done.effect`.
-`ROLE` is registered in `dashboard.app` and works only with OFFICE_QA_ENGINE=1.
+`ROLE` is registered in `dashboard.app` and works with OFFICE_QA_ENGINE=1, or with `task_id@sha` for one submission.
 """
 from __future__ import annotations
 
@@ -38,11 +38,17 @@ async def _waiting() -> list[Row]:
     items: list[Row] = []
     after = 0
     while page := await qa.pending(ROOM, after, review_only=True):
-        items += [{**item, "room": ROOM} for item in page if not item["job"]]
+        items += [{**item, "room": ROOM} for item in page if not item["job"] and qa.engine_takes(item["task_id"], item["state"], item)]
         after = page[-1]["revision"]
         if len(page) < 30:
             break
     return items
+
+
+def _named(row: Row) -> bool:
+    """In a trial a saved event of any other submission is not continued, sent again or cancelled."""
+    item = row["data"]["payload"]
+    return qa.engine_owns(item["task_id"], item["sha"])
 
 
 async def _finish(item: Row, revision: int, approved: bool | None, reason: str, evidence: Row | None = None) -> None:
@@ -125,7 +131,7 @@ async def _poll(repo: str, items: list[Row]) -> None:
 
 async def intake() -> None:
     """Called on every tick. GitHub is asked only when a submission waits, once in five minutes per repository."""
-    if not qa.engine_on():
+    if not qa.engine_works():
         return
     waiting: dict[str, list[Row]] = {}
     for item in await _waiting():
@@ -234,4 +240,4 @@ async def apply(row: Row, answer: roles.Answer) -> Any:
     return await _with_card(row, _decide(answer))
 
 
-ROLE = roles.Role(ID, "ОТК", qa_broker.QUEUE, prepare, apply, qa.engine_on, intake)
+ROLE = roles.Role(ID, "ОТК", qa_broker.QUEUE, prepare, apply, qa.engine_works, _named, intake)

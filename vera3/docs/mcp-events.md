@@ -9,7 +9,7 @@ SDK: `mcp==2.3.x` (`MCPServer` вместо `FastMCP`), `streamable_http_app(sta
 | Метод | Файл | Что делает |
 |---|---|---|
 | `server/discover` | `events_catalog.AdvertiseEvents` | ответ SDK + `capabilities.events = {}`; SDK 2.3 вырезает неизвестные ключи capabilities, поэтому ключ добавляет ASGI-обёртка `AdvertiseEvents` вокруг приложения комнаты |
-| `events/list` | `events_catalog.list_events` | три события `ready`, `result`, `blocker`; для каждого `inputSchema` (`room`, `task_id`, `kind[]`) и `payloadSchema` |
+| `events/list` | `events_catalog.list_events` | события `EVENT_NAMES`: `ready`, `result`, `blocker` по задачам и `message` по сообщениям; для каждого `inputSchema` (`room`, `task_id`, `kind[]`) и `payloadSchema` |
 
 Регистрация: `events_register.register_events` (публичный `add_request_handler` низкоуровневого сервера).
 Описания собирает `events_catalog.event_definitions`; константы `EVENTS_PROTOCOL` и `TASK_KINDS` лежат там же.
@@ -22,7 +22,7 @@ SDK: `mcp==2.3.x` (`MCPServer` вместо `FastMCP`), `streamable_http_app(sta
 
 ## Подписки (`events/subscribe`, `events/unsubscribe`)
 
-Параметры по спецификации OpenAI: `name` (`ready` | `result` | `blocker`), `arguments`
+Параметры по спецификации OpenAI: `name` (`ready` | `result` | `blocker` | `message`), `arguments`
 (`room`, `task_id`?, `kind[]`?), `delivery` (`mode: "webhook"`, `url`, `secret`), `cursor`, `ttlMs`.
 Разбор: модели `SubscribeParams`, `UnsubscribeParams`, `Delivery`, `RoomArguments` в `events_subscribe.py`.
 
@@ -72,6 +72,11 @@ IP (`events_net.post_pinned`, общий для challenge и доставки): 
 - Самопетля: если актор события и есть подписчик, а этой подписке по задаче уже ставилось событие
   (оно становится `causation_id`), новое событие того же имени не ставится. Результат (`result`) и
   блокер (`blocker`) от того же принципала идут в свои подписки и доставляются.
+
+- Событие `message` (`MESSAGE_EVENT`) ставит `enqueue_message_event` из `post_message`, в транзакции
+  сообщения. Его получает только адресат (`to`), о своих сообщениях агент не узнаёт. `kind` — статус
+  сообщения, `revision` — его номер, `actor` — автор, `task_id` пуст, если карточки нет. Текста в событии
+  нет: приёмник читает его по номеру. Служебные сообщения сервера (`add_message`) события не создают.
 
 ## Доставка (`events_deliver.py`)
 

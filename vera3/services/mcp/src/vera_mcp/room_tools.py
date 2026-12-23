@@ -29,7 +29,7 @@ from vera_shared.room.office_room_attestation import reserved_room_permit
 from vera_shared.room.office_room_permit import stage_room_permit
 from vera_shared.room.passport_poll import request_due
 
-from vera_mcp import office_rules, room_push, room_wake
+from vera_mcp import duet_wake, office_rules, room_push, room_wake
 from vera_mcp.auth import client_of
 from vera_mcp.room_common import (  # noqa: F401
     DEFAULT_LEASE_S,
@@ -122,6 +122,7 @@ async def room_post(
     view = message_view(msg)
     if not deduped:
         room_push.schedule_push(await privacy.push_view(view))
+        duet_wake.schedule_wake(view)
         await room_wake.bump()
     return {**hint, "ok": True, "deduped": deduped, "message": view}
 

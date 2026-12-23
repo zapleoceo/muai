@@ -9,7 +9,7 @@ pytestmark = pytest.mark.asyncio
 BASE = "b" * 40
 HEAD = "a" * 40
 PATCH = "diff --git a/code.py b/code.py\n--- a/code.py\n+++ b/code.py\n@@ -1 +1 @@\n-return 0\n+return 1\n"
-ITEM = {"task_id": "code", "repo": "muai", "pr": 7, "sha": HEAD,
+ITEM = {"state": "qa_submitted", "task_id": "code", "repo": "muai", "pr": 7, "sha": HEAD,
         "revision": 12, "job": None, "ci": None, "tree": None, "base": None}
 
 

@@ -87,11 +87,24 @@ export function permitsOfficeSource(key, area) {
 
 const DEPT_HOLDERS = new Set(["pm","finance","otk","dev","dispatch","vera"]);
 
-/** Only exact role principals and active leases. A name, model or project is not a department. */
-export function departmentOfLease(item, now) {
-  const role = zoneOf(item.holder);
-  return held(item) && DEPT_HOLDERS.has(role) && (utcMs(item.holder.lease_until) ?? 0) > now ? role : null;
+/** Only exact role principals and active leases. A name, model or project is not a role. */
+function roleOfLease(item, now) {
+  return held(item) && (utcMs(item.holder.lease_until) ?? 0) > now ? zoneOf(item.holder) ?? null : null;
 }
+
+export function departmentOfLease(item, now) {
+  const role = roleOfLease(item,now);
+  return DEPT_HOLDERS.has(role) ? role : null;
+}
+
+const cardView = item => ({room:item.room, id:item.task_id, title:item.title, state:statusOf(item).group,
+  until:utcMs(item.holder?.lease_until)});
+
+export const cardsHeldBy = (board, role, now) =>
+  (board?.items ?? []).filter(i => roleOfLease(i,now) === role).map(cardView);
+
+export const ownerQuestions = board =>
+  (board?.items ?? []).filter(i => i.asks_owner && !["done","cancelled"].includes(i.state)).map(cardView);
 
 export function departmentLoad(board, now) {
   if (!Array.isArray(board?.items)) return { groups:new Map(), unattributed:null };
@@ -106,7 +119,7 @@ export function departmentLoad(board, now) {
     }
     const count = groups.get(role) ?? {held:0, work:0, problems:0, cards:[]};
     count.held++;
-    count.cards.push({room:item.room, id:item.task_id, state:statusOf(item).group, until:utcMs(item.holder.lease_until)});
+    count.cards.push(cardView(item));
     if (item.state === "in_progress" && statusOf(item).group === "work") count.work++;
     else if (statusOf(item).group === "stuck") count.problems++;
     groups.set(role, count);

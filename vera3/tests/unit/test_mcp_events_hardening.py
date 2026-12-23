@@ -213,9 +213,9 @@ async def test_slow_endpoint_does_not_stall_others(receiver, monkeypatch):
 async def test_task_id_length_is_capped(monkeypatch):
     monkeypatch.setenv("ROOM_NAMES", "main")
     with pytest.raises(MCPError) as exc:
-        canonical_arguments({"room": "main", "task_id": "t" * 129})
+        canonical_arguments("ready", {"room": "main", "task_id": "t" * 129})
     assert exc.value.error.data["reason"] == "bad_arguments"
-    assert canonical_arguments({"room": "main", "task_id": "t" * 128})["task_id"] == "t" * 128
+    assert canonical_arguments("ready", {"room": "main", "task_id": "t" * 128})["task_id"] == "t" * 128
 
 
 async def test_http_client_ignores_proxy_env(monkeypatch):
