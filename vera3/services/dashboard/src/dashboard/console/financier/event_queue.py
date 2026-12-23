@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import String, bindparam, cast, func, select, text
+from sqlalchemy import ColumnElement, String, and_, bindparam, cast, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow as Event
@@ -24,6 +24,14 @@ LABELS = {"include": "Учесть", "exclude": "Исключить", "clarify":
 NO_OPERATION = "no_operation"  # set by event_outcome, never by the model
 
 
+def in_queue() -> ColumnElement[bool]:
+    """Items of the Financier. One with a project card made by `event_outcome` stays, a statement may come later."""
+    carded = select(Doc.id).where(Doc.kind == KIND, Doc.id == Item.source_ref,
+                                  Doc.body["card"].as_string().is_not(None)).exists()
+    return and_(Item.source_kind == "event", Item.status == "decided",
+                or_(and_(Item.reaction == "to_finance", Item.task_id.is_(None)), carded))
+
+
 async def handoffs(db: AsyncSession, *, ids: list[int], lock: bool = False) -> list[dict[str, Any]]:
     """What the Financier may review. The last guard: reports of a business project never get here."""
     return (await _split(db, ids, lock))[0]
@@ -38,8 +46,7 @@ async def _split(db: AsyncSession, ids: list[int], lock: bool) -> tuple[list[dic
     query = select(Item, Event.id, Event.project, Event.source, Event.account, Event.metadata_, Event.nature,
                    Event.triage_metadata, Event.triage_status, Event.content_text).join(
         Event, Item.source_ref == cast(Event.id, String)).where(
-        Item.source_kind == "event", Item.reaction == "to_finance", Item.status == "decided",
-        Item.task_id.is_(None), Event.triage_status.is_distinct_from("hidden"))
+        in_queue(), Event.triage_status.is_distinct_from("hidden"))
     query = query.where(Event.id.in_(ids))
     if lock:
         await db.execute(select(Event.id).where(Event.id.in_(ids)).with_for_update())
@@ -76,10 +83,16 @@ async def _split(db: AsyncSession, ids: list[int], lock: bool) -> tuple[list[dic
                                           Money.occurred_at).where(Money.event_id.in_(keys))
                                    .order_by(Money.id))).mappings():
         facts.setdefault(money["event_id"], []).append(dict(money))
+    saved = await decisions(db, batch)
     for row in batch:
+        before = saved.get(row["event_id"], {})
+        if before.get("operation"):  # a new input, so the message is reviewed again
+            row["operation"] = before["operation"]
         row["tx_id"] = row["tx_id"] or linked.get(row["event_id"])
         row["money"] = facts.get(row["event_id"], [])
         row["revision"] = fingerprint(row, answers.get(str(row["event_id"])))
+        if before.get("card"):
+            row["card"] = before["card"]
     return [row for row in batch if row["event_id"] not in kept], kept
 
 
@@ -104,9 +117,7 @@ async def progress() -> dict[str, int]:
     before = None
     while True:
         async with get_session() as db:
-            query = select(Item.id, Item.source_ref).where(
-                Item.source_kind == "event", Item.reaction == "to_finance", Item.status == "decided",
-                Item.task_id.is_(None))
+            query = select(Item.id, Item.source_ref).where(in_queue())
             if before is not None:
                 query = query.where(Item.id < before)
             page = (await db.execute(query.order_by(Item.id.desc()).limit(500))).all()

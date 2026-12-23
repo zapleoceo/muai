@@ -1,4 +1,5 @@
 """A finance question about a business message needs an operation, the owner or his own money. Synthetic data only."""
+import json
 from datetime import timedelta
 from unittest.mock import AsyncMock
 
@@ -32,7 +33,8 @@ PLAIN = photo("Чек магазина, итого 50")  # not a report by its w
 SILENT = {
     "photo": PLAIN,
     "request": ("Нужно 50 на продукты", QUIET, {}),
-    "transfer": photo("Bank transfer 50"),
+    "transfer_on_the_bill": photo("Bank transfer 50"),
+    "unclear_photo": photo("Чек, часть неразборчива, итого 50"),
     "handle_on_the_bill": photo("Итого 50, @bar_example"),
 }
 ASK = {
@@ -40,6 +42,10 @@ ASK = {
     "name": ("Дима, касса 50?", QUIET, {}),
     "owner_wrote": ("Касса 50?", QUIET, {"author_role": "self"}),
     "salary": photo("Зарплата 50"),
+    "transfer": ("Перевод 50 отправлен", QUIET, {}),
+    "problem": ("Сломалась касса, в ней 50", QUIET, {}),
+    "anomaly": photo("Чек, итого 50", triage("anomaly")),
+    "question_signal": photo("Чек, итого 50", triage("question")),
     "compensation": photo("Чек, итого 50", caption="компенсация"),
     "refund": photo(found={"needs_action": True, "signals": [{"type": "news", "summary": "Возврат 50"}]}),
     "unread_photo": ("[photo]", VAGUE, SENDER),
@@ -48,8 +54,9 @@ ASK = {
 }
 WORK = {
     "task": ("Касса 50, заказать лёд", triage("task", action=True), {}),
-    "anomaly": photo("Чек, итого 50", triage("anomaly")),
-    "problem": ("Сломалась касса, в ней 50", QUIET, {}),
+    "problem_on_the_photo": photo("Список проблем, итого 50"),
+    # The shape of a real case: request and problem words on the photo, unclear parts, a task, no operation.
+    "mixed_photo": photo("Нужно проверить, проблема с кассой, часть неразборчива, итого 50", triage("task", action=True)),
 }
 
 
@@ -168,6 +175,30 @@ async def test_refused_card_returns_the_question(sqlite_db, monkeypatch):
     monkeypatch.setattr(event_outcome, "hand_to_project", AsyncMock(return_value=False))
     await seed(sqlite_db, WORK["task"])
     assert await review() == (1, 0) and await asked() == "open"
+
+
+@pytest.mark.parametrize("case", [PLAIN, WORK["mixed_photo"]])
+@pytest.mark.parametrize("decision", ["clarify", "include"])
+async def test_late_statement_reviews_the_message_again(sqlite_db, case, decision):
+    await seed(sqlite_db, case)
+    assert await review() == (1, 0) and await asked() is None
+    assert await review() == (0, 0)
+    await posting(sqlite_db)  # a statement line, nobody linked it to the message
+    ask = AsyncMock(return_value=(json.dumps({"decision": decision, "reason": ASKED}), {}))
+    assert await event_review.review_events(CTX, ask, 1) == (1, 0)
+    assert "possible_transaction" in ask.await_args.args[0][1]["content"]
+    assert ((await saved())["decision"], (await saved())["operation"]) == (decision, 1)
+    assert await asked() == ("open" if decision == "clarify" else None)
+    assert await review() == (0, 0)
+    async with sqlite_db() as db:
+        assert len(list(await db.scalars(select(RoomTaskRow)))) == (case is not PLAIN)
+
+
+async def test_another_late_statement_changes_nothing(sqlite_db):
+    await seed(sqlite_db)
+    assert await review() == (1, 0)
+    await posting(sqlite_db, at=NOW + timedelta(days=9))
+    assert await review() == (0, 0) and "operation" not in await saved()
 
 
 async def test_operation_after_the_message_is_matched(sqlite_db):

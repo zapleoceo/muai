@@ -17,7 +17,13 @@ from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.financier import agent, deps_ledger, event_outcome, resume
 from dashboard.console.financier.deps import Unavailable
-from dashboard.console.financier.event_queue import KIND, LABELS, decisions, handoffs
+from dashboard.console.financier.event_queue import (
+    KIND,
+    LABELS,
+    decisions,
+    handoffs,
+    in_queue,
+)
 from dashboard.console.financier.handoff import EVENT, Handoff
 from dashboard.console.financier.minimal import event_fields, tx_fields
 from dashboard.console.financier.suggestions import (
@@ -52,6 +58,11 @@ async def question(row: dict, policy: Policy, ctx: Ctx) -> tuple[str, str] | lis
     payload = {"project": row["project"], "source": row["source"], "transaction": tx,
                "money": [event_fields(m, linked=bool(tx)) for m in row["money"][:10]],
                "owner_answer": redact_view(answer)[:500] if answer else None}
+    if not tx and row.get("operation"):
+        found = await deps_ledger.transactions(ctx.refs, tx_id=row["operation"], limit=1)
+        if not isinstance(found, Unavailable) and found:
+            # The same sum near the date. The link is not confirmed.
+            payload["possible_transaction"] = tx_fields(found[0], receipt=False)
     return [{"role": "system", "content": f"{_PROMPT}\n{policy.prompt}"},
             {"role": "user", "content": json.dumps(payload, default=str, ensure_ascii=False)}]
 
@@ -153,11 +164,11 @@ async def review_events(ctx: Ctx, ask: agent.Ask | Handoff, limit: int, waiting:
     waiting = waiting if waiting is not None else set()
     before = None
     policies = {}
+    if not retry:
+        await event_outcome.reopen_matched(ctx.refs)
     while handled + failed + len(waiting) < limit:
         async with get_session() as db:
-            query = select(Item.id, Item.source_ref).where(
-                Item.source_kind == "event", Item.reaction == "to_finance", Item.status == "decided",
-                Item.task_id.is_(None))
+            query = select(Item.id, Item.source_ref).where(in_queue())
             if before is not None:
                 query = query.where(Item.id < before)
             page = (await db.execute(query.order_by(Item.id.desc()).limit(100))).all()

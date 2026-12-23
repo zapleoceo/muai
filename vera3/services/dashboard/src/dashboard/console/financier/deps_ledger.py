@@ -54,6 +54,19 @@ async def transactions(refs: set[str], *, after_id: int = 0, since: datetime | N
         return rows(await s.execute(stmt, params))
 
 
+async def with_amounts(refs: set[str], amounts: set[Decimal]) -> list[dict[str, Any]] | Unavailable:
+    """Every posting of these accounts with one of the sums, whatever its sign and date."""
+    if not await has_table("fin_transactions"):
+        return Unavailable("F1")
+    if not refs or not amounts:
+        return []
+    stmt = text(_TX + " AND abs(t.amount) IN :amounts ORDER BY t.id").columns(at=DateTime(timezone=True)).bindparams(
+        bindparam("refs", expanding=True), bindparam("kinds", expanding=True),
+        bindparam("amounts", expanding=True, type_=Numeric(38, 8)))
+    async with get_session() as s:
+        return rows(await s.execute(stmt, {"refs": sorted(refs), "kinds": list(POSTINGS), "amounts": sorted(amounts)}))
+
+
 async def transactions_with_new_receipts(refs: set[str], since: date, limit: int) -> list[int]:
     """Find reviewed postings with confirmed Vera receipts that have yet to be reviewed."""
     if not refs or not all([await has_table(name) for name in (

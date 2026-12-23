@@ -108,12 +108,17 @@ async def test_owner_reply_keeps_the_question(ledger):
     assert (await st.find(QUESTION, str(ident)))["status"] == "open"
 
 
-async def test_hidden_task_gets_a_card(ledger):
+async def test_hidden_task_gets_a_card_and_a_late_statement_reviews_it(ledger):
     await bind()
     ident = await handed(signals=("task",))
     assert await event_review.review_events(CTX, ASK, 1) == (1, 0)
     assert not await st.find(QUESTION, str(ident))
     assert await ledger.fetchval("SELECT project FROM room_tasks WHERE task_id = $1", f"vera-inbox-{ident}") == "Veranda"
+    assert await event_review.review_events(CTX, ASK, 1) == (0, 0)
+    await posting(ledger)  # not linked by anybody
+    assert await event_review.review_events(CTX, ASK, 1) == (1, 0)
+    assert (await st.find(QUESTION, str(ident)))["status"] == "open"
+    assert await event_review.review_events(CTX, ASK, 1) == (0, 0)
 
 
 @pytest.mark.parametrize("content,closed_by", [(SHOP, event_queue.NO_OPERATION), (BILL, business.RULE)])

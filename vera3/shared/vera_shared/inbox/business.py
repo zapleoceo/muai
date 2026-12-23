@@ -41,7 +41,7 @@ _TRANSFER = re.compile(
     r"\b(?:выписк|зачисл|поступил|перев[её][лв]|перевод|перечисл|statement|transfer|"
     r"chuyển khoản|chuyển tiền|sao kê)", re.I)
 _OWNER_NAME = re.compile(r"\b(?:дим(?:а|ы|е|у|ой|ою)|дмитри\w*|dima|dmitr\w*)\b", re.I)
-_WORK_SIGNALS = frozenset({"task", "question", "anomaly", "security_alert"})
+_DOUBT_SIGNALS = frozenset({"question", "anomaly", "security_alert"})
 _PAID = re.compile(r"\b(?:(?<!не )(?:оплатил|оплачен|уплачен)|плат[её]ж|(?<!not )paid\b|payment|received)", re.I)
 _BANK = re.compile(
     r"\b(?:банк|bank|p2p|получател|отправител|реквизит|номер сч[её]та|beneficiary|recipient|sender|account|iban|swift|"
@@ -127,21 +127,29 @@ def _summaries(row: Row) -> str:
     return " ".join(str(s.get("summary") or "") for s in signals if isinstance(s, dict))
 
 
+def _signalled(row: Row, kinds: frozenset[str]) -> bool:
+    signals = (row.get("triage") or {}).get("signals") or []
+    return any(isinstance(s, dict) and s.get("type") in kinds for s in signals)
+
+
 def concerns_owner(row: Row, choice: ProjectChoice) -> bool:
-    """A finance question about this message may be about the owner himself. Anything unread counts as yes."""
+    """The question may be about the owner's own money or need him: a stated problem, payment or doubt counts.
+
+    Words a person wrote are taken as they are. Words printed on a photo only count when they name a payout.
+    """
     meta = row.get("meta") or {}
     body = URL.sub(" ", message_body(str(row.get("content") or "")))
     # A handle printed on a photographed bill is not a tag.
     written = body.partition(_PHOTO_MARK)[0]
     unread = not body.strip() or bool(meta.get("media_kind")) and not _FILE_TEXT.search(body)
     return (row.get("source") not in _CHATS or row.get("status") != "done" or unread or _from_owner(row, choice)
-            or _found(written, _TAG, _OWNER_NAME) or _found(f"{body}\n{_summaries(row)}", _PAYOUT))
+            or _signalled(row, _DOUBT_SIGNALS) or _found(written, _TAG, _OWNER_NAME, _PROBLEM, _TRANSFER)
+            or _found(f"{body}\n{_summaries(row)}", _PAYOUT))
 
 
 def needs_work(row: Row) -> bool:
-    """The triage named a task, or the text names a problem. `needs_action` alone names nothing."""
-    signals = (row.get("triage") or {}).get("signals") or []
-    return (any(isinstance(s, dict) and s.get("type") in _WORK_SIGNALS for s in signals)
+    """The triage named a task, or a problem is seen on the photo. `needs_action` alone names nothing."""
+    return (_signalled(row, frozenset({"task"}))
             or _found(f"{message_body(str(row.get('content') or ''))}\n{_summaries(row)}", _PROBLEM))
 
 
