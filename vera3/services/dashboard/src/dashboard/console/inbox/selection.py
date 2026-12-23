@@ -18,7 +18,7 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.inbox.project_rules import inbox_project_key
 from vera_shared.office import common_pool as pool_rules
-from vera_shared.office import pm_access, pm_models, pm_presence
+from vera_shared.office import fitness, pm_access, pm_models, pm_presence
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.pick.rank import limits_exhausted, price_class
 from vera_shared.office.registry import registry_repo
@@ -27,12 +27,9 @@ from vera_shared.room.personal import private_project
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.areas import area_of, load_rules
-from dashboard.console.inbox import fitness, jobs, open_pool, pool_limits
+from dashboard.console.inbox import jobs, open_pool, pool_limits
 
 PM = "PM_Astra_Acer"
-ROLE_LABELS = {"tech": "Разработка", "ops": "Операции", "research": "Аналитика",
-               "reply": "Переписка", "finance": "Финансы", "personal": "Личные дела"}
-_ROLES_BY_LABEL = {label: role for role, label in ROLE_LABELS.items()}
 # Сессии, для которых есть доставка через наблюдателя. Свободный текст не задаёт адрес.
 PROJECTS = {"vera": "Vera", "muai": "Vera", "office": "Office", "aibroker": "AIbroker",
             "veranda": "Veranda", "sim": "SIM"}
@@ -62,25 +59,12 @@ def project_name(project: str | None) -> str:
     return PROJECTS.get(inbox_project_key(project) or "", project or "")
 
 
-def inbox_profile(task: Task) -> str | None:
-    """Recover the assigned profile from the server-generated Inbox title."""
-    if task.created_by != "office_dashboard" or not task.task_id.startswith("vera-inbox-"):
-        return None
-    return _ROLES_BY_LABEL.get((task.title or "").partition(" · ")[0])
-
-
-def direct_role(goal: str) -> str:
-    for role, pattern in (("finance", r"сч[её]т[а]?\b|оплат|плат[её]ж|invoice"),
-                          ("reply", r"ответить|подготовить ответ|переписк"),
-                          ("research", r"исследов|изучить|проанализ|сравнить")):
-        if re.search(pattern, goal, re.I):
-            return role
-    return "tech"
-
 
 def pickup_request(room: str, task_id: str, target: str, recipient: str, *,
-                   attempt: int = 0, reserve: bool = False) -> dict[str, str]:
-    """Both the delivery worker and the route handler can win the first send."""
+                   attempt: int = 0, reserve: bool = False, session: str | None = None) -> dict[str, str]:
+    """Both the delivery worker and the route handler can win the first send.
+
+    session: for a request to a whole account, the session of it that suits the card."""
     digest = sha256(task_id.encode()).hexdigest()
     return {
         "room": room, "message_id": f"inbox-issue-{digest}-{attempt}",
@@ -89,7 +73,7 @@ def pickup_request(room: str, task_id: str, target: str, recipient: str, *,
         "body": (
             f"{target}, карточку никто не взял: назначьте исполнителя или возьмите сами."
             if reserve
-            else f"{target}, карточка назначена вам."
+            else f"{target}, карточка назначена вам." + (f" Подходит сессия {session}." if session else "")
         ),
     }
 
@@ -223,7 +207,7 @@ async def pm_routes(db, now, project, goal, *, private=None, skip_task=None, man
     if private or manual:
         needs = fitness.Needs()
     elif needs is None:
-        needs = fitness.text_needs(goal, direct_role(goal))
+        needs = fitness.text_needs(goal, fitness.direct_role(goal), project=project)
     named = project_name(project)
     specialists = [name for name, pattern in SPECIALTIES.get(named, ()) if re.search(pattern, goal, re.I)]
     if specialist and specialist not in specialists:
@@ -331,7 +315,7 @@ async def select_executor(project: str, role: str, goal: str, hint: str = "acer"
         async with get_session() as db:
             known = await declared_models(db, utc_naive_now())
         candidates = [s for s in candidates if s not in exclude and s in known]
-    needs = fitness.text_needs(goal, role) if needs is None else needs
+    needs = fitness.text_needs(goal, role, project=project) if needs is None else needs
     fit: set[tuple[str, str]] = set()
     if needs:
         async with get_session() as db:

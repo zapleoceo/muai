@@ -1,7 +1,7 @@
 """Single addressed delivery for an explicitly named Office device."""
 from datetime import datetime, timedelta
 
-from vera_shared.office import device_route, pm_models
+from vera_shared.office import device_route, fitness, pm_models
 from vera_shared.office.dispatch import offers_repo
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.registry import registry_repo
@@ -13,6 +13,7 @@ from dashboard.console.inbox import delivery, jobs, pickup_backoff, selection
 
 async def deliver_device(db, item, task, now, machine):
     busy: set[str] = set()
+    needs = await fitness.card_needs(db, task)
     profiles = await pm_models.profiles(db, now)
     regs = {reg.executor_id: reg for reg in await registry_repo.current_executors(db)}
     info = item.body
@@ -24,7 +25,7 @@ async def deliver_device(db, item, task, now, machine):
     account = previous["recipient"] if previous else next(iter(here_dots), None)
     routes = await selection.pm_routes(db, now, task.project, task.title,
                                        private=is_personal(task), skip_task=task.task_id, busy=busy,
-                                       account=account)
+                                       account=account, needs=needs)
     expired = info.get("deadline") and now >= datetime.fromisoformat(info["deadline"])
     # Old two-element entries have no expiry. Give them one bounded cooldown.
     retry_at = jobs.stamp(now + delivery.ACK)
@@ -41,7 +42,7 @@ async def deliver_device(db, item, task, now, machine):
     if backoff.avoid:
         routes = await selection.pm_routes(db, now, task.project, task.title,
                                            private=is_personal(task), skip_task=task.task_id, busy=busy,
-                                           avoid=backoff.avoid)
+                                           avoid=backoff.avoid, needs=needs)
     ready, here = {}, set()
     for ident, (principal, label, _) in profiles.items():
         reg = regs.get(ident)
@@ -69,6 +70,8 @@ async def deliver_device(db, item, task, now, machine):
         exhausted = pickup_backoff.unavailable(backoff, here)
         if exhausted:
             reason = pickup_backoff.reason(exhausted)
+        if needs.code or needs.windows:
+            reason += f" {needs}"
         if machine == "?":
             reason = "Указаны разные устройства. Уточните одно устройство для исполнения."
         item.body = await pickup_backoff.settle(db, task, item.body, exhausted)

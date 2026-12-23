@@ -12,7 +12,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office import device_route, pm_models
+from vera_shared.office import device_route, fitness, pm_models
 from vera_shared.office.dispatcher_names import DISPATCHER
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.self_pickup import in_self_pickup, is_self_pickup
@@ -37,7 +37,6 @@ from dashboard.console.inbox import (
     coordinator,
     delivery,
     delivery_recovery,
-    fitness,
     selection,
 )
 from dashboard.pm_recovery import recover

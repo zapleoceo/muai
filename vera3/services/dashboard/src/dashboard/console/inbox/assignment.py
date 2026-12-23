@@ -10,19 +10,44 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
-from vera_shared.office import common_pool, pm_access, pm_presence
+from vera_shared.office import common_pool, fitness, pm_access, pm_presence
+from vera_shared.office.dispatcher_names import DISPATCHERS
+from vera_shared.office.intake_common import office_room
 from vera_shared.office.pick.rank import limits_exhausted
 from vera_shared.room.personal import is_personal, private_recipient
 
 # A name that nobody has used for a day is a typo or a closed session, not an address.
 _KNOWN = timedelta(days=1)
+# The same window as in pm_models.profiles. A session that listens to Room may be silent for longer.
+_FRESH = timedelta(minutes=15)
 
 
 @dataclass(frozen=True)
 class Assignee:
+    """One session of the named executor. Without an instance nobody can be asked now, the card waits."""
     name: str
     principal: str | None = None  # None: the name is not one known account
-    ready: bool = False  # False: every session is paused or out of quota
+    instance: str | None = None
+    epoch: int | None = None
+    session: str | None = None
+    missing: str = ""  # what no session of this executor proves
+
+    @property
+    def ready(self) -> bool:
+        return self.instance is not None
+
+    @property
+    def ticket(self) -> dict[str, object]:
+        return {"instance": self.instance, "epoch": self.epoch}
+
+
+@dataclass(frozen=True)
+class _Session:
+    inst: Instance
+    label: str | None
+    rank: tuple[bool, datetime]
+    free: bool
+    lacking: fitness.Needs
 
 
 async def _name(db: AsyncSession, task: Task) -> str | None:
@@ -41,11 +66,7 @@ def _paused(reg: Reg | None, now: datetime) -> bool:
                          or limits_exhausted(reg.quota_state, reg.limits or (), now.replace(tzinfo=UTC))))
 
 
-async def assignee(db: AsyncSession, task: Task, now: datetime) -> Assignee | None:
-    """A session or a whole account. Names of the fixed directory keep their usual route."""
-    name = await _name(db, task)
-    if not name or name in common_pool.DIRECTORY:
-        return None
+async def _sessions(db: AsyncSession, task: Task, name: str, now: datetime, needs: fitness.Needs) -> list[_Session]:
     session = Instance.client_info["session"].as_string()
     rows = (await db.scalars(select(Instance).where(
         or_(session == name, Instance.label == name, Instance.principal == name),
@@ -58,14 +79,30 @@ async def assignee(db: AsyncSession, task: Task, now: datetime) -> Assignee | No
         seen = max(inst.last_seen_at, reg.last_seen_at) if reg and reg.last_seen_at else inst.last_seen_at
         if (pm_presence.detached(info, inst.epoch, seen)
                 or is_personal(task) and not private_recipient(inst.principal, label)
+                or label == name and name in common_pool.DIRECTORY and not common_pool.in_directory(inst.principal, label)
                 or await pm_access.server_barred(db, task.project, inst.principal, inst.instance_id, now)):
             continue
-        known.append((label, inst.principal, not _paused(reg, now)))
-    found = [entry for entry in known if entry[0] == name] or [entry for entry in known if entry[1] == name]
-    accounts = {principal for _, principal, _ in found}
-    if len(accounts) != 1:
+        heard = pm_presence.listening_at(info, inst.epoch, office_room(), now) is not None
+        known.append(_Session(inst, label, (heard, seen), not _paused(reg, now) and (heard or seen >= now - _FRESH),
+                              await fitness.missing(db, inst.instance_id, needs)))
+    return [entry for entry in known if entry.label == name] or [entry for entry in known if entry.inst.principal == name]
+
+
+async def assignee(db: AsyncSession, task: Task, now: datetime, needs: fitness.Needs) -> Assignee | None:
+    """A session or a whole account. A name of the fixed directory keeps its usual route while the card needs nothing."""
+    name = await _name(db, task)
+    if not name or name in DISPATCHERS or name in common_pool.DIRECTORY and not needs:
+        return None
+    found = await _sessions(db, task, name, now, needs)
+    able = [entry for entry in found if not entry.lacking]
+    ready = [entry for entry in able if entry.free]
+    accounts = {entry.inst.principal for entry in ready or able or found}
+    if not accounts or len(accounts) > 1 and name not in common_pool.DIRECTORY:
         return Assignee(name)
-    return Assignee(name, accounts.pop(), any(ready for *_, ready in found))
+    best = max(ready or able or found, key=lambda entry: entry.rank)
+    if not ready:
+        return Assignee(name, best.inst.principal, missing=best.lacking.names)
+    return Assignee(name, best.inst.principal, best.inst.instance_id, best.inst.epoch, best.label)
 
 
 def barred_author(chosen: Assignee | None, task: Task) -> str | None:

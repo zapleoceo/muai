@@ -14,6 +14,7 @@ from test_inbox_dispatch import add
 from test_open_pool import _grant, _join
 from test_pool_rules import _claim, _step
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import common_pool, device_route, task_intake
@@ -135,6 +136,14 @@ async def _next(joined, principal, session):
                                       instance=joined["instance"], lease_seconds=120)
 
 
+async def _own(sqlite_db, computer="Acer"):
+    """The project's own session. Its passport names the computer."""
+    joined = await _join(sqlite_db, "dot", "Acer_Vera")
+    await add(sqlite_db, Reg(executor_id=joined["instance_id"], principal="dot", epoch=joined["epoch"],
+                             runtime="Room MCP", machine="", hardware={"name": computer} if computer else None))
+    return joined
+
+
 BODIES = ["Проверь звук на Acer.", "Проверь звук на ноутбуке Acer.", "Сравни звук на Acer и на Asus."]
 
 
@@ -142,11 +151,22 @@ BODIES = ["Проверь звук на Acer.", "Проверь звук на н
 @pytest.mark.parametrize("body", BODIES)
 async def test_intake_without_a_grant_goes_to_the_projects_own_session(sqlite_db, monkeypatch, body):
     fresh = await _join(sqlite_db, "claude", "Fresh")
-    own = await _join(sqlite_db, "dot", "Acer_Vera")
+    own = await _own(sqlite_db)
     key = await _intake(sqlite_db, monkeypatch, body)
     assert await _deliver(sqlite_db, key) == ("Acer_Vera", "sent", "")
     assert await _next(fresh, "claude", "Fresh") is None
     assert (await _claim(own, key, "dot", "Acer_Vera"))["lease_holder"] == "dot"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", BODIES)
+async def test_own_session_without_a_confirmed_computer_waits(sqlite_db, monkeypatch, body):
+    own = await _own(sqlite_db, None)
+    key = await _intake(sqlite_db, monkeypatch, body)
+    target, state, reason = await _deliver(sqlite_db, key)
+    assert (target, state) == (SERVER_DISPATCHER, "waiting_executor") and "устройство acer" in reason
+    assert await _next(own, "dot", "Acer_Vera") is None
+    assert "устройство acer" in (await _claim(own, key, "dot", "Acer_Vera"))["warning"]
 
 
 @pytest.mark.asyncio
@@ -218,7 +238,7 @@ async def test_handoff_of_a_device_card_needs_the_owner(sqlite_db, monkeypatch, 
 
 @pytest.mark.asyncio
 async def test_intake_with_a_grant_but_no_workspace_follows_the_grant(sqlite_db, monkeypatch):
-    own = await _join(sqlite_db, "dot", "Acer_Vera")
+    own = await _own(sqlite_db)
     await add(sqlite_db, _grant("vera", "dot"))
     key = await _intake(sqlite_db, monkeypatch, BODIES[0])
     assert (await _deliver(sqlite_db, key))[:2] == ("Acer_Vera", "sent")
@@ -291,7 +311,7 @@ async def test_brief_of_the_model_does_not_choose_the_device(sqlite_db):
 
 @pytest.mark.asyncio
 async def test_pm_card_with_a_device_never_moves_to_the_pool(sqlite_db):
-    joined = await _join(sqlite_db, "dot", "Acer_Vera")
+    joined = await _own(sqlite_db)
     await _publish(sqlite_db, goal="Проверить звук на Acer")
     await _join(sqlite_db, "claude", "Fresh")
     async with sqlite_db() as db:

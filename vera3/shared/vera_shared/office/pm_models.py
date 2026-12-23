@@ -111,11 +111,12 @@ def waiting(private: bool = False) -> str:
 
 
 async def eligible(db, task, now, ranked):
-    from vera_shared.office import common_pool
+    from vera_shared.office import common_pool, fitness
 
     if await device_route.requested_machine(db, task):
         return ()
     ranked = await common_pool.screen(db, task, ranked, now)
+    ranked = tuple([ident for ident in ranked if not await fitness.withheld(db, task, ident)])
     policy = await policy_for(db, task)
     private = is_personal(task)
     if not policy and not private:
