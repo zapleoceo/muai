@@ -10,6 +10,8 @@ from bot_telegram import office_questions as bot
 from dashboard.console import (
     office_pm,
     pm_brief,
+    pm_questions,
+    pm_role,
     pm_server_role,
     studio_broker,
     studio_tasks,
@@ -29,7 +31,8 @@ pytestmark = pytest.mark.asyncio
 ENDED = ("done", "failed", "cancelled")
 BRIEF = json.dumps({**dict.fromkeys(pm_brief.FIELDS, "Проверить пульт"), "complexity": "standard", "model": "sonnet",
                     "qa_required": True, "decision_reason": "Обычная доработка"})
-WORK = json.dumps({"kind": "work", "answer": "Берите ДД.ММ", "basis": "ТЗ"})
+RULES = "Справка PM: Берите ДД.ММ"
+WORK = json.dumps({"kind": "fact", "fact": next(iter(pm_role.facts_of(RULES)))})
 
 
 class Broker:
@@ -61,7 +64,7 @@ def broker(monkeypatch, sqlite_db):
     monkeypatch.setattr(roles, "ROLES", {})
     roles.register(pm_server_role.ROLE)
     monkeypatch.setattr(office_pm, "_policy", AsyncMock(return_value=SimpleNamespace(
-        allowed=True, prompt="Правила проекта", receipt={"version": 1})))
+        allowed=True, prompt="Правила проекта", project_rules=RULES, receipt={"version": 1})))
     fake = Broker()
     monkeypatch.setattr(studio_broker, "request", fake.request)
     return fake
@@ -110,14 +113,14 @@ async def to_owner(qid):
     return await bot.send_next(AsyncMock(return_value=5), 7, 8)
 
 
-async def test_pm_answers_a_question(broker):
-    await ask()
+async def test_pm_sends_a_fact_and_the_owner_gets_the_question(broker):
+    qid = await ask()
     event = await drive()
-    assert event["state"] == "done" and await answers() == [("pm", "Берите ДД.ММ")]
+    assert event["state"] == "done" and await answers() == []
     body, = broker.bodies
     system = body["messages"][0]["content"]
     assert system.count(TEMPLATES["pm"]) == 1 and "Правила проекта" in system
-    assert not await bot.send_next(AsyncMock(), 7, 8)
+    assert await to_owner(qid)
 
 
 @pytest.mark.parametrize("reply,reason", [
@@ -131,8 +134,8 @@ async def test_a_question_pm_cannot_answer_goes_to_the_owner(broker, reply, reas
     assert not await answers() and await to_owner(qid)
 
 
-async def test_an_answer_that_cannot_be_written_goes_to_the_owner(broker, monkeypatch):
-    monkeypatch.setattr(questions, "answer", AsyncMock(side_effect=RuntimeError))
+async def test_a_hint_that_cannot_be_written_leaves_the_question_to_the_owner(broker, monkeypatch):
+    monkeypatch.setattr(pm_questions, "_hint", AsyncMock(side_effect=RuntimeError))
     qid = await ask()
     event = await drive()
     assert event["state"] == "failed" and event["failures"] == 3 and len(broker.bodies) == 1

@@ -26,16 +26,15 @@ _CONSENT = (r"можно ли|можно\s*\?|разреш|одобр|согла
             r"approv|\bagree|confirm|consent|\bowner|\ballow|\bmay (?:i|we)|\bcan (?:i|we)")
 _OWNER_ONLY = re.compile("|".join((_MONEY, _ACCESS, _PEOPLE, _FINAL, _CONSENT)))
 _INVISIBLE = re.compile("[\u00ad\u200b-\u200f\u2060\ufeff\u0300\u0301]")
-#: “Делаем?” means the card itself, so its next step is checked too.
-SHORT = 6
+#: The word lists know Russian and English. Another alphabet or a word of mixed letters cannot be checked.
+_UNKNOWN = re.compile(r"[^\W\d_a-zа-яё]|[а-яё][a-z]|[a-z][а-яё]")
 
 
 def needs_owner(*texts: str | None) -> bool:
-    """Money, access, a message to other people, an irreversible step or a request for consent."""
-    joined = " ".join(_INVISIBLE.sub("", text or "") for text in texts)
-    return bool(_OWNER_ONLY.search(" ".join(joined.casefold().split())))
+    """Money, access, a message to other people, an irreversible step, a request for consent or unknown letters."""
+    joined = " ".join(" ".join(_INVISIBLE.sub("", text or "") for text in texts).casefold().split())
+    return bool(_OWNER_ONLY.search(joined) or _UNKNOWN.search(joined))
 
 
 def question_needs_owner(question: str, title: str | None, next_action: str | None) -> bool:
-    short = len(re.findall(r"\w+", question)) < SHORT
-    return needs_owner(question, title, next_action if short else None)
+    return needs_owner(question, title, next_action)

@@ -4,6 +4,7 @@ Nothing here reads the database or calls a model. The engine contract is in `dep
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from typing import Any, NamedTuple
@@ -23,20 +24,22 @@ PM, PRIVATE, OWNER = pm_engine.WITH_PM, pm_engine.WITH_PRIVATE, pm_engine.WITH_O
 TEMPERATURE = 0.1
 
 _QUESTION = (
-    "Исполнитель карточки задал вопрос. Верни объект JSON с полями kind, answer, basis.\n"
-    "kind: work — рабочий вопрос, на который ты отвечаешь сам; dispute — спор исполнителей или ОТК; "
+    "Исполнитель карточки задал вопрос. Верни объект JSON с полями kind, fact, basis.\n"
+    "kind: fact — на вопрос полностью отвечает одна справка из списка facts; dispute — спор исполнителей или ОТК; "
     "personal — личное дело владельца или его близких; owner — нужно решение владельца: деньги, доступы, "
-    "сообщение другим людям, необратимое действие, выбор цели.\n"
-    "answer — готовый ответ исполнителю, только при kind=work. "
-    "basis — на чём основан ответ или почему отвечать должен другой.")
+    "сообщение другим людям, необратимое действие, выбор цели или подходящей справки нет.\n"
+    "fact — id этой справки, только при kind=fact. Своего ответа не пиши. "
+    "basis — почему отвечать должен другой.")
+# The owner marks a line of the project rules that PM may repeat to an executor. Nothing else is ever an answer.
+_FACT = re.compile(r"[ \t]*(?:[-*•][ \t]*)?справка pm:[ \t]*(\S.*)", re.I)
 _REFS = ("url", "event", "chunk", "source")
 _PR = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/(\d{1,9})(?:[/?#].*)?")
 _NEXT = {"dispute": PRIVATE, "personal": PRIVATE, "owner": OWNER}
 
 
 class Verdict(NamedTuple):
-    to: str  # PM: `text` is the answer. Otherwise the question goes on to PRIVATE or OWNER with `basis`.
-    text: str
+    to: str  # PRIVATE or OWNER
+    text: str  # a hint for the executor, the question stays open
     basis: str
 
 
@@ -69,29 +72,40 @@ def _pointer(ref: object) -> dict[str, Any]:
     return {"kind": kind, "pr": int(number[1])} if number else {"kind": kind}
 
 
-def question_request(card: dict, question: str, prompt: str) -> Request:
-    """Only the question that passed `first_responder`. Earlier ones and their answers may be private."""
+def facts_of(rules: str) -> dict[str, str]:
+    """The lines of the project rules the owner has marked for PM. A line on an owner's topic is not offered."""
+    lines = (found[1].strip() for line in rules.splitlines() if (found := _FACT.fullmatch(line)))
+    return {hashlib.sha256(line.encode()).hexdigest()[:12]: line for line in lines
+            if len(line) <= MAX_ANSWER_CHARS and not needs_owner(line) and redact_view(line) == line}
+
+
+def question_request(card: dict, question: str, prompt: str, facts: dict[str, str], basis: dict) -> Request:
+    """Only the question that passed `first_responder`. Earlier ones and their answers may be private.
+
+    `basis` holds the versions of the rules. A changed rule sends the question to the owner."""
     data: dict[str, Any] = {k: card.get(k) for k in ("project", "task_id", "title")}
     data["refs"] = [_pointer(ref) for ref in card.get("refs") or ()]
     data["question"] = question
+    data["facts"] = [{"id": key, "text": text} for key, text in facts.items()]
     return Request([{"role": "system", "content": _QUESTION + "\n" + prompt},
                     {"role": "user", "content": redact_view(prompt_json(data))}],
-                   {"temperature": TEMPERATURE})
+                   {"temperature": TEMPERATURE}, {"basis": basis})
 
 
-def question_verdict(answer: str) -> Verdict:
-    """Any doubt passes the question to the owner: an unreadable reply, a missing field, an owner's topic in it."""
+def question_verdict(answer: str, facts: dict[str, str]) -> Verdict:
+    """Where the question goes next. PM never closes it: the model may pick a fact that does not fit.
+
+    The text is a line of the owner, never the words of the model."""
     try:
         data = json.loads(answer)
     except ValueError:
         data = None
     if not isinstance(data, dict):
         return Verdict(OWNER, "", "Ответ PM не разобран")
-    kind, text, basis = (value.strip() if isinstance(value := data.get(key), str) else ""
-                         for key in ("kind", "answer", "basis"))
+    kind, fact, basis = (value.strip() if isinstance(value := data.get(key), str) else ""
+                         for key in ("kind", "fact", "basis"))
     basis = redact_view(basis)
-    if needs_owner(text, basis):
-        return Verdict(OWNER, "", basis or "В ответе PM решение владельца")
-    if kind == "work" and text and len(text := redact_view(text)) <= MAX_ANSWER_CHARS:
-        return Verdict(PM, text, basis)
+    if kind == "fact":
+        return Verdict(OWNER, facts.get(fact, ""), "справка из правил проекта" if fact in facts else
+                       "Такой справки в правилах проекта нет")
     return Verdict(_NEXT.get(kind, OWNER), "", basis or "PM не дал ответа")

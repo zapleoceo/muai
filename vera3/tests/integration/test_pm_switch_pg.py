@@ -17,7 +17,13 @@ for name, value in {"TOKEN_SECRET": "0" * 44, "TELEGRAM_BOT_TOKEN": "1:test", "O
     os.environ.setdefault(name, value)
 
 from bot_telegram import office_questions as bot
-from dashboard.console import office_pm, pm_brief, pm_server_role, studio_broker
+from dashboard.console import (
+    office_pm,
+    pm_brief,
+    pm_role,
+    pm_server_role,
+    studio_broker,
+)
 from dashboard.console.department import role_worker, roles, sending, store, worker
 from dashboard.console.studio_team import repo
 from dashboard.console.studio_team import state as st
@@ -36,7 +42,8 @@ URL = os.environ.get("TEST_DATABASE_URL")
 pytestmark = [pytest.mark.asyncio, pytest.mark.skipif(not URL, reason="requires local PostgreSQL test database")]
 BRIEF = json.dumps({**dict.fromkeys(pm_brief.FIELDS, "Проверить пульт"), "complexity": "standard", "model": "sonnet",
                     "qa_required": True, "decision_reason": "Обычная доработка"})
-WORK = json.dumps({"kind": "work", "answer": "Берите ДД.ММ", "basis": "ТЗ"})
+RULES = "Справка PM: Берите ДД.ММ"
+WORK = json.dumps({"kind": "fact", "fact": next(iter(pm_role.facts_of(RULES)))})
 
 MODE: ContextVar[str] = ContextVar("pm_mode", default="on")  # one value per task, as in two processes
 
@@ -56,7 +63,7 @@ async def pg(monkeypatch, pg_schema_reset):
     monkeypatch.setattr(roles, "ROLES", {})
     roles.register(pm_server_role.ROLE)
     monkeypatch.setattr(office_pm, "_policy", AsyncMock(return_value=SimpleNamespace(
-        allowed=True, prompt="Правила", receipt={"version": 1})))
+        allowed=True, prompt="Правила", project_rules=RULES, receipt={"version": 1})))
     monkeypatch.setattr(studio_broker, "queue_ready", AsyncMock(return_value=True))
     monkeypatch.setattr(studio_broker, "post_job", AsyncMock(return_value={"job_id": 1}))
     yield
