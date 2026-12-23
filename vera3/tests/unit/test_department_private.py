@@ -159,15 +159,17 @@ async def test_the_answer_leaves_only_checked_numbers_and_names(sqlite_db, broke
 
 
 async def test_a_broker_refusal_never_quotes_the_response(sqlite_db, monkeypatch):
+    codes = [400, 401, 403, 404, 409, 422, 429, 500, 503]
+
     class Client(httpx.AsyncClient):
         def __init__(self, **options):
             super().__init__(**options, transport=httpx.MockTransport(
-                lambda _request: httpx.Response(status, json={"detail": SECRET, "error": SECRET})))
+                lambda _request: httpx.Response(codes.pop(), json={"detail": SECRET, "error": SECRET})))
 
     monkeypatch.setenv("BROKER_URL", "http://broker")
     monkeypatch.setenv("BROKER_PROJECT_KEY", "k")
     monkeypatch.setattr(studio_broker.httpx, "AsyncClient", Client)
-    for status in (400, 401, 403, 404, 409, 422, 429, 500, 503):
+    while codes:
         with pytest.raises(studio_broker.BrokerError) as refused:
             await studio_broker.request("jobs", post={})
         assert SECRET not in role_worker.reason({"private": True}, refused.value)
