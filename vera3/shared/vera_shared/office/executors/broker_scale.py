@@ -545,15 +545,21 @@ class ScaleBoard:
         if self.mode == "off" or (not force and time.monotonic() - self._loaded_at < LOAD_EVERY_S):
             return
         self._loaded_at = time.monotonic()
+        self.load = await self._read_load()
+
+    async def _read_load(self) -> Load | None:
         try:
-            self.load = await self._reader(self._clock() - QUOTA_STALE)
+            return await self._reader(self._clock() - QUOTA_STALE)
         except Exception as exc:  # идущие прогоны доводятся и без расчёта
-            self.load = None
             log.warning("broker scale: reservations not read (%s)", type(exc).__name__)
+            return None
 
     def plan(self, member: Scaled, *, own: int = 0) -> ScalePlan:
+        return self._plan(member, self.load, own)
+
+    def _plan(self, member: Scaled, load: Load | None, own: int) -> ScalePlan:
         now = self._clock()
-        return plan_for(member, self._members.values(), self.history.view(now), self.load,
+        return plan_for(member, self._members.values(), self.history.view(now), load,
                         self.settings, now, own=own)
 
     def limit(self, member: Scaled) -> int:
@@ -587,6 +593,6 @@ class ScaleBoard:
 
     async def confirm(self, member: Scaled) -> bool:
         """Перед самой постановкой: под уже взятую аренду место всё ещё есть. Между допуском и
-        постановкой могли измениться лимиты, ёмкость брокера и память сервера."""
-        await self.refresh(force=True)
-        return self.load is not None and self.plan(member, own=1).new > 0
+        постановкой могли измениться лимиты, ёмкость брокера и память сервера. Общие занятые места
+        не меняются: в них осталась бы аренда, которую отказ брокера сейчас же освободит."""
+        return self._plan(member, await self._read_load(), 1).new > 0
