@@ -1,4 +1,5 @@
 import { h } from "../dom.js";
+import { getStored, remember } from "../kit.js";
 
 const money = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:8});
 const dateHeading = new Intl.DateTimeFormat("ru-RU", {day:"numeric", month:"long", year:"numeric", timeZone:"UTC"});
@@ -95,17 +96,34 @@ export function unifiedHistory(report, state, {edit, review, redraw, loadOlder})
 const coverage = rows => rows.length ? h("details",{class:"fin-coverage"},h("summary",{},"Покрытие источников"),
   ...rows.map(c=>note(c.source+" · "+c.status))) : null;
 
-export function unifiedSources(report) {
+const ZERO="finance.zeroBalances";
+const LINK_AGE=3*3600e3; // a direct source is read every hour
+const moment=value=>new Date(typeof value==="number"?value*1000:value).valueOf();
+
+/** Only a zero read today through a working source may be hidden. Unknown, failed and outdated ones stay. */
+function confirmedZero(value,day,source) {
+  const now=Date.now();
+  if(value==null||Number(value)!==0||day!==new Date(now).toLocaleDateString("en-CA",{timeZone:"Asia/Ho_Chi_Minh"})) return false;
+  return !source.connection||Boolean(source.contact)&&now-moment(source.contact)<LINK_AGE;
+}
+
+export function unifiedSources(report,{redraw,stale}) {
   const {days,currencies}=report.balances;
   const time=value=>{
     if(!value)return "не подтверждена";
-    const date=new Date(typeof value==="number"?value*1000:value);
+    const date=new Date(moment(value));
     return Number.isNaN(date.valueOf())?"не подтверждена":date.toLocaleString("ru-RU",{timeZone:"Asia/Ho_Chi_Minh"});
   };
-  const rows=report.connections.map(source=>{
+  const showZero=getStored(ZERO,true);
+  let zeros=0;
+  const rows=report.connections.flatMap(source=>{
     const a=currencies[source.currency]?.accounts.find(x=>x.account===source.account);
     const point=a?.values.findLastIndex((value,i)=>value!=null&&!a.estimated?.[i]&&a.anchors.includes(days[i])) ?? -1;
     const connected=Boolean(source.connection);
+    if(!stale&&confirmedZero(a?.values[point],days[point],source)) {
+      zeros+=1;
+      if(!showZero) return [];
+    }
     return h("li",{class:"fin-source-row"},
       h("div",{class:"fin-source-account"},h("strong",{},source.account),
         note(connected?"Прямое подключение · "+source.connection:"По выпискам / Нет подключения")),
@@ -115,7 +133,10 @@ export function unifiedSources(report) {
       note((connected?"Последняя успешная связь: ":"Получение данных: ")+time(source.contact)));
   });
   return h("section",{class:"fin-card fin-ledger","aria-label":"Источники счетов"},
-    h("header",{class:"fin-panel-header"},h("h2",{},"Источники счетов")),
-    rows.length?h("ul",{class:"fin-source-list bare"},...rows):note("Подтверждённых счетов пока нет."),
+    h("header",{class:"fin-panel-header"},h("h2",{},"Источники счетов"),
+      h("label",{class:"fin-zero-toggle"},h("input",{type:"checkbox",checked:showZero,
+        onchange:event=>{remember(ZERO,event.target.checked);redraw();}}),"Показывать нулевые балансы")),
+    rows.length?h("ul",{class:"fin-source-list bare"},...rows):zeros?null:note("Подтверждённых счетов пока нет."),
+    !showZero&&zeros?note("Скрыто счетов с нулём: "+zeros+". Общий итог не меняется."):null,
     coverage(report.coverage));
 }
