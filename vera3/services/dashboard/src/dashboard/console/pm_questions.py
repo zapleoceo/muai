@@ -6,6 +6,7 @@ get a hint: a fact that the owner has marked in the rules of the project. It nev
 """
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from sqlalchemy import select
@@ -27,6 +28,7 @@ from dashboard.console.department import roles
 from dashboard.console.pm_brief_role import SOURCE
 from dashboard.console.studio_team import state as st
 
+log = logging.getLogger(__name__)
 QUESTION = "question"
 FAILURES = 3  # repeats of writing a ready answer, under two minutes with the pauses of the engine
 _DOWN = "PM недоступен, вопрос передан Дуэту и DOT"
@@ -86,7 +88,10 @@ async def intake() -> None:
                    mark.id.is_(None), delivery.id.is_(None),
                    Question.qid.not_in(await in_jira(db))).order_by(Question.qid)))
     for qid in fresh:
-        await _new(qid)
+        try:
+            await _new(qid)
+        except Exception as exc:  # one question must not hold the others
+            log.warning("Question #%s was not taken: %s", qid, type(exc).__name__)
 
 
 async def _pending(qid: int) -> tuple[Task, Question] | None:

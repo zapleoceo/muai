@@ -152,10 +152,10 @@ async def test_a_question_moves_once_from_pm_to_the_curators_and_then_to_the_own
         sent = [m.to_agent for m in await db.scalars(select(RoomMessageRow)) if m.from_agent == "pm"]
     assert sorted(sent) == ["claude-duet", "dot"] and not send.await_count
     await messages.post_message(room="main", message_id="blank", from_agent="dot", task_id="t", status="blocked",
-                                in_reply_to=pm_engine.request_id(asked["qid"], "dot"), body=" \n\t")
+                                from_session="DOT", in_reply_to=pm_engine.request_id(asked["qid"], "dot"), body=" \n\t")
     assert not await bot.send_next(send, 7, 8)  # no reason, no confirmation
     await messages.post_message(room="main", message_id="c", from_agent="dot", task_id="t", status="blocked",
-                                in_reply_to=pm_engine.request_id(asked["qid"], "dot"), body="Решает только он")
+                                from_session="DOT", in_reply_to=pm_engine.request_id(asked["qid"], "dot"), body="Решает только он")
     assert await bot.send_next(send, 7, 8)
     monkeypatch.setenv("PM_ENGINE", "on")
     await role_worker._finish(event, late)

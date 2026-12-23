@@ -25,15 +25,15 @@ from vera_shared.timeutil import parse_iso_naive
 
 async def _question_helpers(s: AsyncSession, cards: dict[tuple[str, str], RoomTaskRow],
                             ) -> dict[tuple[str, str], tuple[str, datetime | None]]:
-    """Карточки, где ни один открытый вопрос не у владельца: у кого они и с какого времени Duet и Dot молчат.
+    """Карточки, где ни один открытый вопрос не у владельца: у кого они и с какого времени Duet и Dot их не закрыли.
 
-    Молчат: повтор уже был, а ни одного ответа на просьбу нет."""
+    Повтор уже был, а вопрос открыт. Сообщение «разбираюсь» его не закрывает."""
     q, mark, delivery = RoomTaskQuestionRow, aliased(ConsoleStudioItemRow), aliased(ConsoleStudioItemRow)
     found: dict[tuple[str, str], set[str]] = {}
     silent: dict[tuple[str, str], datetime] = {}
-    for room, tid, asked_by, body, told, replied in (await s.execute(
+    for room, tid, asked_by, body, told in (await s.execute(
             select(q.room, q.task_id, q.asked_by, mark.body,
-                   or_(pm_engine.confirmation().is_not(None), delivery.id.is_not(None)), pm_engine.reply())
+                   or_(pm_engine.confirmation().is_not(None), delivery.id.is_not(None)))
             .outerjoin(mark, pm_engine.mark_of(mark)).outerjoin(delivery, pm_engine.sent_to_owner(delivery))
             .where(q.room.in_({room for room, _ in cards}), q.task_id.in_([tid for _, tid in cards]), q.status == "open"))).all():
         body = body or {}
@@ -41,7 +41,7 @@ async def _question_helpers(s: AsyncSession, cards: dict[tuple[str, str], RoomTa
             found.setdefault((room, tid), set()).add(pm_engine.WITH_JIRA)
             continue
         found.setdefault((room, tid), set()).add(pm_engine.holder(body.get("state"), asked_by, told))
-        if body.get(pm_engine.REPEATED) and not replied:
+        if body.get(pm_engine.REPEATED):
             since = parse_iso_naive(body["at"])
             silent[room, tid] = min(silent.get((room, tid), since), since)
     return {key: (" и ".join(pm_engine.HELPERS[name] for name in sorted(names)), silent.get(key))

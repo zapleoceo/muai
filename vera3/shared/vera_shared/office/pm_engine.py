@@ -84,23 +84,24 @@ def request_id(qid: int, principal: str, *, repeat: bool = False) -> str:
     return f"{_REQUEST}{qid}-{principal}{_REPEAT if repeat else ''}"
 
 
-def _reply(*wanted: ColumnElement[bool]) -> ScalarSelect[Any]:
-    """Id of the first reply of Duet or DOT to the request that was sent to them. Not of the author of the question."""
-    own = literal(_REQUEST) + cast(Question.qid, String) + "-" + Reply.from_agent
-    return (select(Reply.id).where(
-        Reply.room == Question.room, Reply.task_id == Question.task_id, *wanted,
-        Reply.from_agent.in_(PRIVATE_RECIPIENTS), Reply.from_agent != Question.asked_by,
-        or_(Reply.in_reply_to == own, Reply.in_reply_to == own + _REPEAT),
-    ).order_by(Reply.id).limit(1).correlate(Question).scalar_subquery())
-
-
-def reply() -> ScalarSelect[Any]:
-    return _reply()
+def asks_curator(message_id: str | None) -> bool:
+    """A reply to this message may decide who gets a question, so its author is checked."""
+    return bool(message_id and message_id.startswith(_REQUEST))
 
 
 def confirmation() -> ScalarSelect[Any]:
-    """The reply that says that the work cannot go on without the owner, and why: status=blocked with a reason."""
-    return _reply(Reply.status == CONFIRMS, func.trim(Reply.body, _BLANK) != "")
+    """The reply that says that the work cannot go on without the owner, and why: status=blocked with a reason.
+
+    Only of Duet or DOT, not of the author of the question. Developers share the account of DOT, so `room_post` writes
+    the verified session into a reply to a request."""
+    own = literal(_REQUEST) + cast(Question.qid, String) + "-" + Reply.from_agent
+    return (select(Reply.id).where(
+        Reply.room == Question.room, Reply.task_id == Question.task_id,
+        Reply.status == CONFIRMS, func.trim(Reply.body, _BLANK) != "",
+        Reply.from_agent.in_(PRIVATE_RECIPIENTS), Reply.from_agent != Question.asked_by,
+        or_(Reply.from_agent != "dot", Reply.from_session == "DOT"),
+        or_(Reply.in_reply_to == own, Reply.in_reply_to == own + _REPEAT),
+    ).order_by(Reply.id).limit(1).correlate(Question).scalar_subquery())
 
 
 def owner_turn(mark: Any) -> ColumnElement[bool]:

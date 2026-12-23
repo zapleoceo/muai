@@ -122,7 +122,7 @@ async def to_owner_when_confirmed(qid):
     with patch.object(bot, "utc_naive_now", lambda: now() + 9 * pm_engine.PRIVATE_WINDOW):
         assert not await bot.send_next(send, 7, 8) and not await bot.send_next(send, 7, 8)
     await messages.post_message(room="main", message_id="c", from_agent="dot", task_id="t", status="blocked",
-                                in_reply_to=pm_engine.request_id(qid, "dot"), body="Выбрать может только он")
+                                from_session="DOT", in_reply_to=pm_engine.request_id(qid, "dot"), body="Выбрать может только он")
     assert await bot.send_next(send, 7, 8) and not await bot.send_next(send, 7, 8)
     return "Выбрать может только он" in send.await_args.args[1]
 

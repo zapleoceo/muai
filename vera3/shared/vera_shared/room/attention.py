@@ -81,7 +81,7 @@ def attention(task: Any, now: datetime, *, open_question_at: datetime | None = N
         return replace(make(WAITING, JIRA_QUESTION, open_question_at), question_with=JIRA, question_blocked=True)
     if open_question_at is not None and question_with and question_silent_since:
         # Only the views show a blocker. For the watchdogs it stays a wait: they must not wake or recover the card.
-        return replace(make(WAITING, f"ждёт {question_with}, нет ответа {humanize(now - question_silent_since)}",
+        return replace(make(WAITING, f"ждёт {question_with}, вопрос открыт {humanize(now - question_silent_since)}",
                             question_silent_since), question_with=question_with, question_blocked=True)
     if open_question_at is not None and question_with:
         return replace(make(WAITING, f"вопрос у {question_with} {humanize(now - open_question_at)}",

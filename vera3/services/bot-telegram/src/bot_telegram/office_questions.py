@@ -85,7 +85,8 @@ async def _claim() -> Delivery | None:
                     or_(Item.id.is_(None), and_(Item.body["state"].as_string() == "rejected",
                                                 Item.body["retry_at"].as_string() <= now)))
              .order_by(Question.qid).limit(1).with_for_update(of=Question, skip_locked=True))
-    query = query.outerjoin(mark, pm_engine.mark_of(mark)).where(pm_engine.owner_turn(mark))
+    query = query.outerjoin(mark, pm_engine.mark_of(mark)).where(
+        or_(pm_engine.owner_turn(mark), Item.id.is_not(None)))  # a refused delivery is repeated here
     async with get_session() as db:
         jira = await in_jira(db)
         found = (await db.execute(query.where(Question.qid.not_in(jira)))).first()
@@ -142,8 +143,9 @@ async def send_next(send: Send, owner: int, bot: int) -> bool:
     if not owner or not bot:
         return False
     try:
+        failed: set[int] = set()
         for _ in range(ROUTED_PER_PASS):
-            if not await route_next(utc_naive_now()):
+            if not await route_next(utc_naive_now(), failed):
                 break
     except Exception as exc:  # a fault here must not stop the questions that are for the owner
         log.warning("Office question handoff failed: %s", type(exc).__name__)

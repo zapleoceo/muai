@@ -17,6 +17,7 @@ from mcp.types import (
     TextContent,
 )
 from pydantic import Field
+from vera_shared.office import pm_engine
 from vera_shared.office.images import read_image
 from vera_shared.office.intake_input import IMAGE_MIMES
 from vera_shared.office.message_files import message_files
@@ -109,12 +110,15 @@ async def room_post(
         if prior is None:
             raise ValueError(f"in_reply_to message {in_reply_to} not found in room {room}")
         reply_id = prior["message_id"]
+    sender = check_session(me, session)
+    if pm_engine.asks_curator(reply_id):
+        sender = await privacy.verified_session(me, instance)
     try:
         msg, deduped = await messages.post_message(
             room=_room(room), message_id=message_id or f"{me}-{uuid.uuid4().hex[:12]}",
             from_agent=me, body=body, to_agent=to, task_id=task_id,
             in_reply_to=reply_id,
-            status=status, from_session=check_session(me, session), instance=instance,
+            status=status, from_session=sender, instance=instance,
             validate_row=(lambda row: validate_runtime_publication(
                 row.body, datetime.now(UTC), created_at=row.created_at)) if runtime_snapshot else None)
     except messages.RequestTaskRequired as exc:

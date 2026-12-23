@@ -16,7 +16,7 @@ from test_inbox_dispatch import add
 from test_inbox_routing import here
 from vera_mcp import room_outgoing_tool
 from vera_shared.db.engine import get_session
-from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_voice import VoiceCommandRow
 from vera_shared.office import outbound, task_intake
 from vera_shared.office.acl import OfficePrincipal
@@ -294,6 +294,26 @@ async def test_only_the_owners_own_yes_to_this_message_replaces_a_check():
     assert await question() != ask, "a new preparation needs a new question"
     await ask_and_answer(task_id, await question(), "да", 6)
     await outbound.start(ROOM, task_id, message.key, AUTHOR, by_answer=True)
+
+
+@pytest.mark.parametrize("words,sent", [("да", True), ("нет", False), ("да, но поменяй текст", False)])
+async def test_a_yes_on_a_work_card_counts_and_its_text_stays_hidden(words, sent):
+    await tasks.open_task(room=ROOM, task_id="work", agent="claude", title="Письмо", project="Vera", paths=None,
+                          refs=[{"kind": "jira", "ref": "X-1"}])
+    held = await tasks.claim(room=ROOM, task_id="work", agent="claude", lease_seconds=900)
+    await outbound.prepare(ROOM, "work", MESSAGE, AUTHOR)
+    code = await outbound.confirm_code(ROOM, "work", MESSAGE.key)
+    asked = await questions.ask(room=ROOM, task_id="work", agent="claude", fencing_token=held["fencing_token"],
+                                question=f"Отправить Ивану? Код {code}")
+    await questions.answer(room=ROOM, task_id="work", qid=asked["qid"], text=words)
+    async with get_session() as db:
+        shown = str(list(await db.scalars(select(RoomTaskEventRow.text))) + list(await db.scalars(select(RoomMessageRow.body))))
+    assert code not in shown and "Отправить Ивану?" not in shown
+    if sent:
+        await outbound.start(ROOM, "work", MESSAGE.key, AUTHOR, by_answer=True)
+    else:
+        with pytest.raises(SendRefused, match="owner_answer_not_found"):
+            await outbound.start(ROOM, "work", MESSAGE.key, AUTHOR, by_answer=True)
 
 
 async def test_one_yes_covers_one_message():

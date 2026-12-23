@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from bot_telegram import office_questions as bot
-from dashboard.console import activity, stuck, writer_kind
+from dashboard.console import activity, agent_answer, stuck, writer_kind
 from dashboard.console.queue_view import board_view
 from sqlalchemy import select
 from vera_shared.db.engine import get_session
@@ -17,11 +17,13 @@ from vera_shared.db.models_room import (
     RoomTaskRow,
 )
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
-from vera_shared.office import pm_engine
+from vera_shared.office import pm_engine, question_handoff
+from vera_shared.pult_bridge import SEAT
 from vera_shared.room import messages, owner_block, question_view, questions, tasks
 from vera_shared.room.answer_requeue import ANSWERED_PRIORITY, requeue_after_answer
 from vera_shared.room.attention import attention_dict
 from vera_shared.room.task_attention import attention_map
+from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_fields import ASSIGNED
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help import hold
@@ -171,9 +173,10 @@ async def _attention():
         return (await attention_map(db, [row], utc_naive_now()))[R, T]
 
 
-async def _reply(qid, agent="dot", status="blocked", to=None, body="Нужен выбор цели", repeat=False):
+async def _reply(qid, agent="dot", status="blocked", to=None, body="Нужен выбор цели", repeat=False, session="DOT"):
     await messages.post_message(
         room=R, message_id=f"{agent}-{status}-{to}-{repeat}", from_agent=agent, task_id=T, status=status, body=body,
+        from_session=session if agent == "dot" else None,
         in_reply_to=to or pm_engine.request_id(qid, agent, repeat=repeat))
 
 
@@ -405,11 +408,72 @@ async def test_the_pult_shows_that_the_curators_are_silent(sqlite_db, monkeypatc
     seen, (item,) = await _attention(), (await board_view(utc_naive_now())).items
     assert seen.state == "waiting"  # the watchdogs do not take it for a block of the executor
     assert not item.asks_owner and item.waits_for.kind == "agent" and item.question_with == "Duet и Dot"
-    if answered:
-        assert item.state == "waiting" and seen.label_ru.startswith("вопрос у Duet и Dot")
-    else:
-        assert item.state == "blocked" and item.state_label == "ждёт Duet и Dot, нет ответа 2 ч"
-        assert attention_dict(seen)["state"] == "blocked" and stuck.bucket(NS(row=(await _all(RoomTaskRow))[0], attention=seen), {}, utc_naive_now()) == "blocked"
+    # A message that settles nothing does not hide it.
+    assert item.state == "blocked" and item.state_label == "ждёт Duet и Dot, вопрос открыт 2 ч"
+    assert attention_dict(seen)["state"] == "blocked" and stuck.bucket(NS(row=(await _all(RoomTaskRow))[0], attention=seen), {}, utc_naive_now()) == "blocked"
+
+
+@pytest.mark.parametrize("work", [False, True])
+async def test_a_delivery_refused_before_the_deploy_is_repeated(sqlite_db, monkeypatch, work):
+    """The question has a claim and no mark of the new rules."""
+    qid = await _ask(**({"refs": [{"kind": "jira", "ref": "X-1"}]} if work else {}))
+    async with get_session() as db:
+        db.add(Item(kind=pm_engine.DELIVERY, id=str(qid), body={
+            "room": R, "task_id": T, "state": "rejected", "attempts": 1, "retry_at": "2020-01-01T00:00:00"}))
+    assert await _sent() is not work and not await _sent() and await _asked() == []
+
+
+async def test_a_failed_question_does_not_hold_the_others(sqlite_db, monkeypatch):
+    bad = await _ask()
+    async with get_session() as db:
+        db.add(second := Question(room=R, task_id=T, asked_by="claude", question="Какой часовой пояс?", status="open"))
+        await db.flush()
+        good = second.qid
+    real = question_handoff.pass_on
+
+    async def broken(db, question, to):
+        if question.qid == bad:
+            raise RuntimeError
+        await real(db, question, to)
+
+    monkeypatch.setattr(question_handoff, "pass_on", broken)
+    assert not await _sent()
+    assert {m.message_id for m in await _all(RoomMessageRow) if m.from_agent == "pm"} == {
+        pm_engine.request_id(good, name) for name in ("dot", "claude-duet")}
+
+
+@pytest.mark.parametrize("repeat", [False, True])
+async def test_a_taken_message_name_does_not_stop_the_handover(sqlite_db, monkeypatch, repeat):
+    qid = await _ask()
+    taken = pm_engine.request_id(qid, "dot", repeat=repeat)
+    await messages.post_message(room=R, message_id=taken, from_agent="codex", body="x")
+    if repeat:
+        await _mark(qid, "private", until="2020-01-01T00:00:00")
+    assert not await _sent()
+    assert await _asked() == [("claude-duet", repeat)] and (await _attention()).question_with == "Duet и Dot"
+
+
+async def test_a_question_dot_only_wrote_about_can_be_closed_and_the_card_taken(sqlite_db):
+    """The lease of the author is over, the first message of DOT settled nothing."""
+    qid = await _ask("Закрываем карточку или доделываем?")
+    assert not await _sent()
+    await _reply(qid, status="info", body="Доделываем")
+    with pytest.raises(TaskBusy, match="owner_question"):
+        await tasks.claim(room=R, task_id=T, agent="codex", lease_seconds=600)
+    seat = SEAT.set({"session": "DOT", "instance": "i"})
+    try:
+        await agent_answer.submit(R, T, qid, "Доделываем", "dot")
+    finally:
+        SEAT.reset(seat)
+    assert (await tasks.claim(room=R, task_id=T, agent="codex", lease_seconds=600))["status"] == "in_progress"
+
+
+async def test_the_request_names_the_call_that_closes_the_question(sqlite_db):
+    qid = await _ask()
+    assert not await _sent()
+    body = next(m.body for m in await _all(RoomMessageRow) if m.from_agent == "pm")
+    assert 'operation="POST tasks/{room}/{task_id}/answer"' in body and f'"qid":{qid}' in body
+    assert f'path={{"room":"{R}","task_id":"{T}"}}' in body and "Какой формат" not in body
 
 
 async def test_a_voice_confirmation_does_not_wait_for_the_dashboard(sqlite_db, monkeypatch):
@@ -435,7 +499,7 @@ async def test_the_owner_gets_a_confirmed_question_once_with_the_reason(sqlite_d
 @pytest.mark.parametrize("asker,reply", [
     ("claude", {"status": "info"}), ("claude", {"status": "in_progress"}), ("claude", {"agent": "codex"}),
     ("claude", {"body": ""}), ("claude", {"body": " \n\t\u00a0"}), ("claude", {"to": "pm-question-1-claude-duet"}),
-    ("claude", {"to": "task-q-1"}), ("claude", {"to": "pm-question-99-dot"}),
+    ("claude", {"to": "task-q-1"}), ("claude", {"session": None}), ("claude", {"session": "SintOS"}), ("claude", {"to": "pm-question-99-dot"}),
     ("dot", {}), ("claude-duet", {"agent": "claude-duet"})])
 async def test_only_an_explicit_reply_of_the_other_curator_confirms(sqlite_db, monkeypatch, asker, reply):
     monkeypatch.setenv("PM_ENGINE", "on")
