@@ -220,6 +220,12 @@ async def test_virtual_office_only_animates_new_confirmed_scoped_transfer(served
         await expect(office.locator(".vo-feed li")).to_have_count(1)
         await expect(routes).to_have_count(0)
         assert fixtures.get("activity_read")
+        # Постоянная линия связи строится только из подтверждённого события журнала.
+        await expect(office.locator(".vo-link")).to_have_count(1)
+        await expect(office.locator(".vo-link[data-from=dispatch][data-to=finance]")).to_have_count(1)
+        await expect(office.locator("[data-vo-room=dispatch][data-talking]")).to_have_count(1)
+        # Минимальный вид: ни декоративной мебели, ни выдуманного примера маршрута.
+        await expect(office.locator(".vo-furniture, [data-vo-control=demo], .vo-queue")).to_have_count(0)
 
         # A different room may contain the same task ID: it cannot light up our map.
         fixtures["new_event"] = {"id": "synthetic-wrong-room", "room": "another-fixture-room"}
@@ -262,6 +268,11 @@ async def test_virtual_office_work_only_reads_scoped_data_and_shows_departments(
         await office.locator("[data-vo-open=inbox]").click()
         await expect(office.locator("[data-vo-dept-window=dispatch]")).to_be_disabled()
         await expect(office.locator("[data-vo-department=dev] strong")).to_have_text("1")
+        # Точка у агента — его реальная карточка с действующей арендой; просроченная аренда точки не даёт.
+        await expect(office.locator("[data-vo-department=dev] .vo-tasks i[data-s=work]")).to_have_count(1)
+        await expect(office.locator("[data-vo-department=pm] .vo-tasks i")).to_have_count(0)
+        await expect(office.locator("[data-vo-department=finance] .vo-tasks i")).to_have_count(0)
+        await expect(office.locator(".vo-link")).to_have_count(0)
         await expect(office.locator("[data-vo-department=vera]")).to_have_attribute("data-state", "unknown")
         await expect(office.locator("[data-vo-department=pm]")).to_have_attribute("data-state", "unknown")
 
