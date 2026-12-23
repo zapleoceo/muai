@@ -1,5 +1,5 @@
 /** «Спросить Веру»: вопрос, ответ и события, на которых он основан. */
-import { api, box, button, h, stamp, sub } from "../kit.js";
+import { api, box, button, fill, h, stamp, sub } from "../kit.js";
 import { eventWindow } from "./vera-event.js";
 
 export function searchView(root) {
@@ -16,7 +16,7 @@ export function searchView(root) {
     result.replaceChildren(h("p", { class: "muted" }, "Вера ищет ответ…"));
     try {
       const data = await api("vera/search", { q: question.value.trim() });
-      result.replaceChildren(
+      fill(result,
         h("div", { class: "story-text" }, data.answer || "Ответа нет"),
         data.sources.length > 0 && box("stack", h("h2", {}, "На чём основан ответ"),
           h("ul", { class: "rows" }, ...data.sources.map((s) => h("li", {},

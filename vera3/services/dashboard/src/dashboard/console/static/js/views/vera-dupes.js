@@ -1,5 +1,5 @@
 /** «Дубли»: пары карточек по одной. «Один человек» объединяет с предпросмотром, «Разные» запоминает отказ. */
-import { api, box, button, form, h, modal, stamp, sub, toast } from "../kit.js";
+import { api, box, button, fill, form, h, modal, stamp, sub, toast } from "../kit.js";
 import { finished } from "./vera-merge.js";
 
 const KINDS = { suggestion: "Предложение Веры", username: "Одинаковый @username", email: "Одинаковый рабочий email" };
@@ -52,7 +52,7 @@ export function dupesView(root) {
           await load();
         } catch (error) { toast(error.message); } finally { busy = false; }
       };
-      stage.replaceChildren(
+      fill(stage,
         box("vera-split", personBox(stay, "останется главной", pair.dossiers[stay.id]), personBox(drop, "вольётся", pair.dossiers[drop.id])),
         sub(`Переедет: ${Object.entries(pair.counts ?? {}).filter(([k]) => COUNT_NAMES[k]).map(([k, v]) => `${COUNT_NAMES[k]} ${v}`).join(", ") || "ничего, кроме карточки"}`),
         ...pair.blockers.map((b) => h("p", { class: "error" }, String(b))),
@@ -65,7 +65,7 @@ export function dupesView(root) {
       if (pair.would_be_refused) stage.querySelector("button.primary").disabled = true;
     } catch (error) {
       if (request !== pairRequest) return;
-      stage.replaceChildren(h("p", { class: "error", role: "alert" }, error.message),
+      fill(stage, h("p", { class: "error", role: "alert" }, error.message),
         items.length > 1 ? button("Следующая пара", () => { at = (at + 1) % items.length; keep = null; show(); }, "plain") : null);
     }
   }

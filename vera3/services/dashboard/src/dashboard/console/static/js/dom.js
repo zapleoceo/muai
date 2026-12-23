@@ -1,5 +1,10 @@
 /** Узлы строятся только через textContent: текст задач и событий не становится разметкой. */
 
+const present = (c) => c !== null && c !== undefined && c !== false;
+
+/** `replaceChildren` с тем же правилом, что у `h`: нативный печатает false и null словами. */
+export const fill = (node, ...children) => node.replaceChildren(...children.filter(present));
+
 /**
  * @param {string} tag
  * @param {Record<string, unknown>} [props] class, свойства DOM, on* — обработчики, data-*, aria-* и role
@@ -14,6 +19,6 @@ export function h(tag, props = {}, ...children) {
     else if (key.startsWith("data-") || key.startsWith("aria-") || key === "role") node.setAttribute(key, String(value));
     else node[key] = value;
   }
-  node.append(...children.filter((c) => c !== null && c !== undefined && c !== false));
+  node.append(...children.filter(present));
   return node;
 }
