@@ -30,7 +30,7 @@ from vera_shared.db.models import EventRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.inbox import alarm
 from vera_shared.inbox.clarification import KIND as QUESTION
-from vera_shared.inbox.media_wake import wake_media
+from vera_shared.inbox.wake import MEDIA, TRIAGE, wake
 from vera_shared.llm.client import LLMJobPending
 from vera_shared.office.intake_common import office_room
 from vera_shared.timeutil import utc_naive_now
@@ -312,13 +312,13 @@ async def test_photo_waits_for_its_text_and_the_text_wakes_the_dispatcher(sqlite
     assert job["due"] > jobs.stamp(utc_naive_now() + timedelta(seconds=30)) and not agent.await_count
 
     await _recognized(sqlite_db)
-    assert await wake_media(1) is True
+    assert await wake(1, MEDIA) is True
     job = await st.find(jobs.INPUT, "1")
     assert job["due"] <= jobs.stamp(utc_naive_now())
     receipt, job = await _photo_pass(agent, rechecks=job["rechecks"])
     assert agent.await_args.args[0]["content"].endswith("счёт за воду")
     assert (receipt["dispatcher_reaction"], job["state"]) == ("no_action", "decided")
-    assert await wake_media(1) is False
+    assert await wake(1, MEDIA) is False
 
 
 @pytest.mark.asyncio
@@ -332,7 +332,7 @@ async def test_late_text_is_still_read_after_many_checks(sqlite_db, one):
         assert job["due"] and not job.get("manual_review")
     assert not agent.await_count
     await _recognized(sqlite_db)
-    assert await wake_media(1) is True
+    assert await wake(1, MEDIA) is True
     receipt, job = await _photo_pass(agent, rechecks=1)
     assert agent.await_args.args[0]["content"].endswith("счёт за воду") and job["state"] == "decided"
     assert agent.await_count == 1
@@ -344,7 +344,7 @@ async def test_refused_recognition_is_decided_by_what_there_is(sqlite_db, one):
     agent = AsyncMock(return_value=said("no_action"))
     await _photo_pass(agent)
     await _recognized(sqlite_db, "[photo]")
-    assert await wake_media(1) is True
+    assert await wake(1, MEDIA) is True
     receipt, _ = await _photo_pass(agent, rechecks=1)
     assert receipt["dispatcher_reaction"] == "no_action" and agent.await_count == 1
 
@@ -356,12 +356,60 @@ async def test_text_that_arrives_during_the_pass_is_not_missed(sqlite_db, one, m
 
     async def late(row, result):
         await _recognized(sqlite_db)
-        assert await wake_media(1) is False
+        assert await wake(1, MEDIA) is False
         await prepare(row, result)
 
     monkeypatch.setattr(rapid, "_prepare", late)
     _, job = await _photo_pass(AsyncMock())
     assert job["state"] == "specialist" and job["due"] <= jobs.stamp(utc_naive_now())
+
+
+EARLY = {"action": False, "status": "pending", "source": "voice", "project": None}
+
+
+async def _triaged(db):
+    async with db() as s:
+        row = await s.get(EventRow, 1)
+        row.triage_status, row.triage_metadata = "done", {"needs_action": True}
+
+
+@pytest.mark.asyncio
+async def test_triage_result_wakes_the_input_that_waits_for_it(sqlite_db, one):
+    await incoming(sqlite_db, **EARLY)
+    agent = AsyncMock(return_value=said("no_action"))
+    receipt, job = await _photo_pass(agent)
+    assert (receipt["decision"], receipt["reaction"], agent.await_count) == ("pending", TRIAGE, 0)
+    assert job["due"] > jobs.stamp(utc_naive_now() + timedelta(seconds=30))
+
+    await _triaged(sqlite_db)
+    assert await wake(1, MEDIA) is False
+    assert await wake(1, TRIAGE) is True
+    assert (await st.find(jobs.INPUT, "1"))["due"] <= jobs.stamp(utc_naive_now())
+    receipt, job = await _photo_pass(agent, rechecks=job["rechecks"])
+    assert (receipt["dispatcher_reaction"], job["state"], agent.await_count) == ("no_action", "decided", 1)
+    assert await wake(1, TRIAGE) is False
+
+
+@pytest.mark.asyncio
+async def test_triage_that_ends_during_the_pass_is_not_missed(sqlite_db, one, monkeypatch):
+    await incoming(sqlite_db, **EARLY)
+    prepare = rapid._prepare
+
+    async def late(row, result):
+        await _triaged(sqlite_db)
+        assert await wake(1, TRIAGE) is False
+        await prepare(row, result)
+
+    monkeypatch.setattr(rapid, "_prepare", late)
+    _, job = await _photo_pass(AsyncMock())
+    assert job["due"] <= jobs.stamp(utc_naive_now()) and job["rechecks"] == 1
+
+
+@pytest.mark.asyncio
+async def test_outage_after_a_finished_triage_keeps_its_pause(sqlite_db, one):
+    await incoming(sqlite_db, status="done")
+    _, job = await _photo_pass(AsyncMock(return_value=said("no_action", by=rapid.MODEL_OUTAGE)))
+    assert job["due"] > jobs.stamp(utc_naive_now() + timedelta(seconds=30))
 
 
 @pytest.mark.asyncio
@@ -376,5 +424,5 @@ async def test_wake_touches_only_a_job_that_waits_for_media(sqlite_db, job, rece
     await st.put(jobs.INPUT, "1", job)
     if receipt:
         await st.put(repo.RECEIPT, "1", receipt)
-    assert await wake_media(1) is False
+    assert await wake(1, MEDIA) is False
     assert (await st.find(jobs.INPUT, "1")).get("due") == job.get("due")

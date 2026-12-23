@@ -268,6 +268,7 @@ AIbroker (маршрут `/management/usage` со скоупом `usage:read`); 
 | `GET /console/api/stream[?after=N]` | `text/event-stream`: `hello` / `change {topic, cursor}` / `resync`, пульс ([console-live-store.md](console-live-store.md)) | `get_stream` → `change_stream` → `last_event_id`, `events_after`, `live_topics.probe_all` |
 | `GET /console/api/queue/changes?since=N` | `QueueChanges`: задачи с событиями после `N` или `full` | `queue_changes` → `live_repo.changed_tasks`, `tasks_service.load_items` |
 | `GET /console/api/prefs`, `PUT /console/api/prefs/{key}` | настройки владельца (`console_prefs`, миграция 100) | `prefs.py` → `prefs_repo`; ключ `windows` проверяет `window_prefs.py` |
+| `GET\|POST /console/api/duet-wake`, `POST /console/api/duet-wake/check` | `WakeStatus` (ключа в ответе нет) | `duet_wake_setup` ([duet-wake.md](duet-wake.md)) |
 | `GET\|POST\|DELETE /console/api/sites/cloudflare` | `CfConnection` (токена в ответе нет) | `cloudflare_status`, `cloudflare_connect`, `cloudflare_disconnect` → `cf_connect` |
 
 Студия Веры (профили E9, права, процессы, запуски, Брокер) — те же `/console/api/studio/...`

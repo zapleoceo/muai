@@ -115,8 +115,8 @@ Code layout (one responsibility per file):
    `metadata.media_recognition='ok_broker'`. Finalize SQL guards on
    `triage_status='media_pending'` so a worker that outlived its lease
    can't append the text a second time.
-9. After a final result (text or degrade, not a retry) `wake_media()` from
-   `vera_shared.inbox.media_wake` makes the waiting inbox job due at once, so the
+9. After a final result (text or degrade, not a retry) `try_wake()` from
+   `vera_shared.inbox.wake` makes the waiting inbox job due at once, so the
    dispatcher judges the photo by its text. A failed wake-up only logs a warning:
    the job keeps its own check time. See [server-dispatcher.md](server-dispatcher.md).
 

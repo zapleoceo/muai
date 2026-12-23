@@ -28,6 +28,8 @@ async def test_review_sends_only_diff_of_confirmed_revision(monkeypatch):
         requests.append(request.url.path)
         if request.url.path.endswith("/pulls/7"):
             return httpx.Response(200, json=pull())
+        if request.url.path.endswith("/pulls/7/files"):
+            return httpx.Response(200, json=[{"filename": "code.py"}])
         assert request.headers["accept"] == "application/vnd.github.diff"
         return httpx.Response(200, text=PATCH)
 
@@ -44,7 +46,8 @@ async def test_review_sends_only_diff_of_confirmed_revision(monkeypatch):
     client = qa_worker.ci_github.client
     monkeypatch.setattr(qa_worker.ci_github, "client", lambda: client(httpx.MockTransport(github)))
     assert await qa_worker.review_pass() == 5
-    assert requests == ["/repos/zapleoceo/muai/pulls/7", f"/repos/zapleoceo/muai/compare/{BASE}...{HEAD}"]
+    assert requests == ["/repos/zapleoceo/muai/pulls/7", "/repos/zapleoceo/muai/pulls/7/files",
+                        f"/repos/zapleoceo/muai/compare/{BASE}...{HEAD}", "/repos/zapleoceo/muai/pulls/7"]
     assert started == [("main", "code", 12, None, BASE, None, PATCH)]
 
 

@@ -15,7 +15,8 @@ done
 REMOTE="${TRAIN_REMOTE:-origin}"
 git fetch -q "$REMOTE" master
 BRANCH="release/$(date -u +%Y%m%d-%H%M%S)"
-git switch -q --no-track -c "$BRANCH" FETCH_HEAD
+BASE="$(git rev-parse FETCH_HEAD)"
+git switch -q --no-track -c "$BRANCH" "$BASE"
 
 TAKEN=""
 SKIPPED=""
@@ -35,6 +36,14 @@ done
 [ -z "$SKIPPED" ] || echo "Не вошли:$SKIPPED"
 [ -n "$TAKEN" ] || { echo "пакет пуст"; exit 1; }
 echo "Вошли:$TAKEN"
+
+# Выкладка миграции не накатывает: код пакета #602 вышел раньше своей миграции 128.
+MIGRATIONS="$(git diff --name-only --diff-filter=A "$BASE" HEAD -- 'vera3/infra/migrations/*.sql' ":(exclude)vera3/infra/migrations/rollback/*")"
+if [ -n "$MIGRATIONS" ]; then
+  TAKEN="$TAKEN"$'\n\n'"Миграции, накатить на сервере ДО слияния (apply_migration.sh):"
+  while IFS= read -r file; do TAKEN="$TAKEN"$'\n'"- $file"; done <<< "$MIGRATIONS"
+  echo "Миграции, накатить ДО слияния:"$'\n'"$MIGRATIONS"
+fi
 [ "${TRAIN_DRY_RUN:-0}" != 1 ] || exit 0
 
 git push -q "$REMOTE" "HEAD:refs/heads/$BRANCH"

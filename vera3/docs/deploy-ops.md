@@ -82,9 +82,13 @@ Production releases run one at a time, so ready pull requests ship together.
    left out and named. The script never writes to `master`. `TRAIN_DRY_RUN=1`
    only shows the result.
 2. The batch passes the full CI once, with every affected image.
-3. Merge it with a merge commit (`gh pr merge <number> --merge --match-head-commit <SHA>`),
+3. The deploy applies no migrations. The script lists the new ones in the pull request:
+   apply each on the server with `scripts/apply_migration.sh` **before** the merge, after
+   checking that the running code works with it. A migration that breaks the running code
+   does not go into a batch.
+4. Merge it with a merge commit (`gh pr merge <number> --merge --match-head-commit <SHA>`),
    not with squash. GitHub then marks the included pull requests as merged.
-4. On `master` the `docs` job runs `ci_reuse_tests.py`. `tested_head` requires a merge
+5. On `master` the `docs` job runs `ci_reuse_tests.py`. `tested_head` requires a merge
    commit whose first parent is the previous `master` and whose tree equals the branch
    commit's tree. `already_tested` requires a successful pull request run of
    `deploy.yml` for that commit, from a `release/*` branch of this repository, not
