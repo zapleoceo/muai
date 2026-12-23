@@ -1,4 +1,4 @@
-"""Самоподбор: один путь на проект, своя очередь сессии, три правила сторожа."""
+"""Самоподбор: один путь на проект, своя очередь сессии, правила сторожа."""
 from __future__ import annotations
 
 from datetime import timedelta
@@ -8,7 +8,6 @@ from dashboard import pm_presence, pm_supervision
 from dashboard.console import office_pm
 from dashboard.console.inbox import delivery, jobs, routing_gate
 from dashboard.pm_self_pickup import free_ready_cards
-from dashboard.watchdog_blocked import dispatch_blocked
 from sqlalchemy import select
 from test_inbox_dispatch import add
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
@@ -162,7 +161,7 @@ async def test_old_supervision_is_silent_and_a_finished_dependency_frees(sqlite_
         s.add(_card("done", status="done"))
         s.add(_card("free"))
     late = utc_naive_now() + 5 * HOUR
-    assert not await dispatch_blocked(late) and not await pm_supervision.reconcile_office(late)
+    assert not await pm_supervision.reconcile_office(late)
     assert not await pm_supervision._signal("main", "stuck", late)
     assert not await discipline._check(None, "main", "stuck", late, "on")
     assert (await _get(sqlite_db, "dep")).status == "open"

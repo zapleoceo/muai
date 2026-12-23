@@ -1,5 +1,6 @@
 """The PM owns every non-terminal deadline including a periodic review of pending owner questions."""
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 from dashboard import pm_supervision as pm
@@ -167,6 +168,20 @@ async def test_released_answer_is_addressed_to_a_free_granted_replacement(sqlite
                         fencing_token=lease["fencing_token"], instance=instance["instance"])
     async with get_session() as db:
         assert (await db.get(RoomTaskRow, ("main", key))).status == "in_progress"
+
+
+@pytest.mark.parametrize("asked", ["First", "Second"])
+async def test_answered_card_stays_with_the_session_already_asked(sqlite_db, monkeypatch, asked):
+    async def routes(db, now, project, goal, **kwargs):
+        return {name: SimpleNamespace(principal="dot", instance_id=None) for name in ("First", "Second")}
+
+    monkeypatch.setattr(pm.selection, "pm_routes", routes)
+    await tasks.open_task(room="main", task_id="answered", agent="claude", title="Проверка", paths=None,
+                          project="Vera", auto_pickup=True)
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, ("main", "answered"))
+        row.responsible = asked
+        assert (await pm._answer_recipient(db, row, utc_naive_now()))[0] == asked
 
 
 async def test_partial_answer_triggers_single_early_review(sqlite_db):

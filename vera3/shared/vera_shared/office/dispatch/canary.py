@@ -15,6 +15,7 @@ from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.office.self_pickup import self_pickup_projects
 
 ENV = "OFFICE_DISPATCH_CANARY"
+MISSED_ENV = "OFFICE_OFFER_MISSED"
 
 
 def _listed() -> frozenset[str]:
@@ -24,6 +25,11 @@ def _listed() -> frozenset[str]:
 
 def canary_projects() -> frozenset[str]:
     return _listed() - self_pickup_projects()
+
+
+def offers_missed() -> bool:
+    """Предлагать ли старые карточки, которые исполнителю брокера ни разу не предлагали (`retry`)."""
+    return os.environ.get(MISSED_ENV, "off").strip().lower() == "on"
 
 
 def is_canary(project: str | None) -> bool:

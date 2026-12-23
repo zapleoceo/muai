@@ -29,6 +29,21 @@ def test_dispatcher_name_keeps_its_default_everywhere() -> None:
         assert services[name]["environment"]["DISPATCHER_NAME"] == "${DISPATCHER_NAME:-Acer_Dispatcher}"
 
 
+def test_offer_settings_are_the_same_in_every_service_that_reads_them() -> None:
+    """One service without them silently stops offering the cards that another one accepts."""
+    services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
+    for name in ("mcp", "bot-telegram", "dashboard", "dispatcher"):
+        for key in ("OFFICE_DISPATCH_CANARY", "OFFICE_EXECUTOR_TIERS"):
+            assert services[name]["environment"].get(key) == f"${{{key}:-}}", (name, key)
+
+
+def test_offering_missed_cards_is_off_by_default_and_only_on_the_dispatching_bot() -> None:
+    services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
+    found = {name: cfg["environment"]["OFFICE_OFFER_MISSED"] for name, cfg in services.items()
+             if "OFFICE_OFFER_MISSED" in (cfg.get("environment") or {})}
+    assert found == {"bot-telegram": "${OFFICE_OFFER_MISSED:-off}"}
+
+
 def test_broker_executor_settings_are_opt_in_and_only_on_bot():
     services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
     for key in ("EXECUTORS", "PROJECT_ACCESS", "URL", "EXECUTOR_KEY", "RELEASE_OWNER"):

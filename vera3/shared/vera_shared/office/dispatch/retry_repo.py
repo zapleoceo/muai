@@ -1,5 +1,5 @@
 """SQL повторов для исполнителей брокера: заявка о свободных проектах, история отказов
-карточки, карточки с временным отказом. Обычные исполнители v2 здесь не участвуют.
+карточки, карточки с временным отказом или без единого предложения. Обычные исполнители v2 здесь не участвуют.
 
 Отдельной таблицы нет. Временный возврат помечен причиной принятого офера (`returned_*`),
 пропуск занятого проекта — событием offer_declined с причиной project_busy, номер повтора —
@@ -57,6 +57,7 @@ class RetryHistory:
     barred: frozenset[str]
     ended: bool
     reopened_epoch: int  # последняя эпоха оферов до возврата человеком
+    offered: bool  # исполнителю брокера карточку хоть раз предлагали
 
 
 def without_give_up(note: str | None) -> str:
@@ -169,7 +170,8 @@ async def history(s: AsyncSession, room: str, task_id: str) -> RetryHistory:
     if barred and await unresolved(s, room, task_id):
         barred = set()  # прежний прогон разберёт только исполнитель брокера, хоть тот же самый
     return RetryHistory(len(counted - busy), len(counted), since, frozenset(retries),
-                        frozenset(skipped), frozenset(barred), ended, reopened_epoch)
+                        frozenset(skipped), frozenset(barred), ended, reopened_epoch,
+                        bool(offers))
 
 
 async def returned_times(s: AsyncSession, room: str, task_id: str, codes: Iterable[str], *,
@@ -183,11 +185,11 @@ async def returned_times(s: AsyncSession, room: str, task_id: str, codes: Iterab
         offer.accepted_fencing != besides, offer.offer_epoch > past.reopened_epoch))).all())
 
 
-async def epoch_start(s: AsyncSession, task: RoomTaskRow) -> tuple[int, datetime] | None:
-    """Эпоха оферов и начало её раундов; None — карточку ещё не предлагали."""
+async def epoch_start(s: AsyncSession, task: RoomTaskRow) -> tuple[int, datetime]:
+    """Эпоха оферов и начало её раундов. Строки нет, если диспетчер пропустил всё первое окно."""
     row = await s.get(OfficeTaskDispatchRow, (task.room, task.task_id), populate_existing=True)
     if row is None:
-        return None
+        return START_EPOCH, task.created_at
     return row.offer_epoch, task.created_at if row.offer_epoch == START_EPOCH else row.updated_at
 
 
@@ -200,9 +202,10 @@ async def with_open_offer(s: AsyncSession, executor_ids: Iterable[str],
 
 
 async def candidates(s: AsyncSession, room: str, *, now: datetime,
-                     projects: frozenset[str]) -> list[str]:
+                     projects: frozenset[str], missed: bool = False) -> list[str]:
     """Свободные карточки канарейки, которые исполнитель брокера не взял по временной причине
-    или чей прежний прогон ещё не разобран."""
+    или чей прежний прогон ещё не разобран. missed — ещё и те, что ему ни разу не предлагали:
+    в первые секунды карточки свободных не было (none_free) или диспетчер не работал."""
     task, offer, ex, ev = RoomTaskRow, OfficeOfferRow, OfficeExecutorRow, RoomTaskEventRow
     later = aliased(RoomTaskEventRow)
     to_broker = and_(offer.room == task.room, offer.task_id == task.task_id,
@@ -220,12 +223,14 @@ async def candidates(s: AsyncSession, room: str, *, now: datetime,
                            ev.data["action"].as_string() == EXHAUSTED,
                            ~exists().where(later.room == ev.room, later.task_id == ev.task_id,
                                            later.id > ev.id, _resets(later)).correlate(ev))
+    offered = exists().where(to_broker)
+    # след ищется только у карточек, которые исполнителю брокера хоть раз предлагали
+    traces = [refused, skipped, and_(offered, has_live_mark()), *([~offered] if missed else [])]
     rows = await s.execute(select(task.task_id, task.project).where(
         task.room == room, task.status == "open", task.auto_pickup.is_(True), ~review_condition(),
         task.recovery_hold.is_(False), task.pending_handoff_to.is_(None),
         or_(task.lease_until.is_(None), task.lease_until <= now),
         or_(task.waiting_until.is_(None), task.waiting_until <= now),
-        # след ищется только у карточек, которые исполнителю брокера хоть раз предлагали
-        or_(refused, skipped, and_(exists().where(to_broker), has_live_mark())), ~ended,
+        or_(*traces), ~ended,
     ).order_by(task.priority, task.created_at, task.task_id))
     return [key for key, project in rows if project_key_or_none(project) in projects]

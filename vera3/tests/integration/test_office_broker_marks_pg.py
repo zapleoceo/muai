@@ -92,14 +92,14 @@ async def test_both_rules_agree_in_every_state(pg_db):
         assert {t for t in CASES if await unresolved(s, "main", t)} == expected
 
 
-async def test_candidates_need_an_offer_to_a_broker_executor(pg_db):
+async def test_candidates_are_never_offered_or_unsettled_cards(pg_db):
     from vera_shared.office.dispatch import retry_repo
     from vera_shared.timeutil import utc_naive_now
 
-    async def found() -> list[str]:
+    async def found(missed: bool = False) -> list[str]:
         async with pg_db() as s:
             return await retry_repo.candidates(s, "main", now=utc_naive_now(),
-                                               projects=frozenset({"office"}))
+                                               projects=frozenset({"office"}), missed=missed)
 
     ordinary = await ready_executor()
     async with pg_db() as s:
@@ -110,7 +110,9 @@ async def test_candidates_need_an_offer_to_a_broker_executor(pg_db):
     for task_id in ("started", "settled", "unreleased"):
         await _card(pg_db, task_id, CASES[task_id][0])
         await _offer(pg_db, task_id, ordinary, 1)
+    # No broker executor has been asked yet: such cards wait for their own switch.
     assert await found() == []
+    assert set(await found(missed=True)) == {"started", "settled", "unreleased"}
     for task_id in ("started", "settled", "unreleased"):
         await _offer(pg_db, task_id, broker, 2)
     assert set(await found()) == {"started", "unreleased"}
