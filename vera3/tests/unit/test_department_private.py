@@ -4,8 +4,10 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 
+import httpx
 import pytest
-from dashboard.console.department import roles, routing, store
+from dashboard.console import studio_broker
+from dashboard.console.department import role_worker, roles, routing, store
 from dashboard.console.studio_team import state as st
 from fastapi import HTTPException
 from sqlalchemy import text
@@ -122,6 +124,53 @@ async def test_the_text_of_an_exception_is_never_recorded(sqlite_db, broker, cap
     row = await store.require(event["id"])
     told = json.dumps([row["trace"], row.get("error")], ensure_ascii=False)
     assert SECRET not in told and SECRET not in caplog.text and type(error).__name__ in told + caplog.text
+
+
+@pytest.mark.parametrize(("code", "shown"), [
+    ("quota_exhausted", "quota_exhausted"), (f"cli_error: {SECRET}", "неизвестный код"),
+    ("ivan_shop", "неизвестный код"), ([SECRET], "неизвестный код")])
+async def test_only_a_known_broker_code_is_recorded(sqlite_db, broker, caplog, code, shown):  # noqa: F811
+    caplog.set_level("INFO")
+    _role()
+    broker.status = {"status": "error", "error_code": code, "error": SECRET, "text": SECRET, "provider": SECRET,
+                     "model_served": SECRET, "billing_type": SECRET, "key_tier": SECRET, "tokens_in": SECRET,
+                     "cost_usd": SECRET, "billed_usd": SECRET}
+    event = await _event()
+    for _ in range(12):
+        await tick()
+        if (row := await store.require(event["id"]))["state"] == "failed":
+            break
+        await store.save({**row, "due": None})
+    assert row["state"] == "failed" and f"({shown})" in row["error"]
+    assert sum(f"({shown})" in entry["message"] for entry in row["trace"]) == 3
+    raw = await _raw(sqlite_db)
+    assert SECRET not in raw + caplog.text and "ivan_shop" not in raw
+
+
+async def test_the_answer_leaves_only_checked_numbers_and_names(sqlite_db, broker):  # noqa: F811
+    _role()
+    broker.status = {"status": "done", "text": SECRET, "error": SECRET, "error_code": SECRET, "provider": SECRET,
+                     "model": SECRET, "model_served": SECRET, "billing_type": SECRET, "key_tier": SECRET,
+                     "tokens_in": SECRET, "tokens_out": SECRET, "cost_usd": SECRET, "billed_usd": SECRET}
+    event = await _event()
+    await tick(2)
+    assert (await store.require(event["id"]))["state"] == "done"
+    assert SECRET not in await _raw(sqlite_db)
+
+
+async def test_a_broker_refusal_never_quotes_the_response(sqlite_db, monkeypatch):
+    class Client(httpx.AsyncClient):
+        def __init__(self, **options):
+            super().__init__(**options, transport=httpx.MockTransport(
+                lambda _request: httpx.Response(status, json={"detail": SECRET, "error": SECRET})))
+
+    monkeypatch.setenv("BROKER_URL", "http://broker")
+    monkeypatch.setenv("BROKER_PROJECT_KEY", "k")
+    monkeypatch.setattr(studio_broker.httpx, "AsyncClient", Client)
+    for status in (400, 401, 403, 404, 409, 422, 429, 500, 503):
+        with pytest.raises(studio_broker.BrokerError) as refused:
+            await studio_broker.request("jobs", post={})
+        assert SECRET not in role_worker.reason({"private": True}, refused.value)
 
 
 async def test_an_unfinished_event_keeps_the_exact_request(sqlite_db, broker):  # noqa: F811
