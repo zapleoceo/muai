@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import String, bindparam, cast, select, text
+from sqlalchemy import String, bindparam, cast, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow as Event
@@ -35,7 +35,7 @@ async def reports(db: AsyncSession, *, ids: list[int], lock: bool = False) -> di
 
 async def _split(db: AsyncSession, ids: list[int], lock: bool) -> tuple[list[dict[str, Any]], dict[int, str]]:
     query = select(Item, Event.id, Event.project, Event.source, Event.account, Event.metadata_, Event.nature,
-                   Event.triage_metadata).join(
+                   Event.triage_metadata, Event.triage_status, Event.content_text).join(
         Event, Item.source_ref == cast(Event.id, String)).where(
         Item.source_kind == "event", Item.reaction == "to_finance", Item.status == "decided",
         Item.task_id.is_(None), Event.triage_status.is_distinct_from("hidden"))
@@ -45,7 +45,7 @@ async def _split(db: AsyncSession, ids: list[int], lock: bool) -> tuple[list[dic
         query = query.with_for_update(of=Item)
     rows = await db.execute(query.order_by(Item.id.desc()))
     batch, events = [], []
-    for item, ident, project, source, account, meta, nature, triage in rows:
+    for item, ident, project, source, account, meta, nature, triage, status, content in rows:
         receipt = item.kv_receipt or {}
         if (is_sepay_sender(source, meta) or is_veranda_mail(source, account, meta)
                 or is_veranda_mail(item.source, item.account, meta)
@@ -55,7 +55,7 @@ async def _split(db: AsyncSession, ids: list[int], lock: bool) -> tuple[list[dic
                       "project": inbox_project_key(receipt.get("project") or project),
                       "tx_id": item.tx_id})
         events.append({"id": ident, "source": source, "account": account, "meta": meta, "nature": nature,
-                       "triage": triage})
+                       "triage": triage, "status": status, "content": content})
     if not batch:
         return [], {}
     keys = [row["event_id"] for row in batch]
@@ -69,8 +69,9 @@ async def _split(db: AsyncSession, ids: list[int], lock: bool) -> tuple[list[dic
     choices = await verified_projects(events, db)
     for event in events:
         event["owner_answer"] = questions.get(str(event["id"]), {}).get("answer")
+    tied = await business.operations(db, keys)
     kept = {event["id"]: choices[event["id"]].project for event in events
-            if business.is_report(event, choices.get(event["id"]))}
+            if event["id"] not in tied and business.is_report(event, choices.get(event["id"]))}
     facts: dict[int, list[dict]] = {}
     for money in (await db.execute(select(Money.event_id, Money.amount, Money.currency, Money.origin,
                                           Money.occurred_at).where(Money.event_id.in_(keys))
@@ -80,8 +81,6 @@ async def _split(db: AsyncSession, ids: list[int], lock: bool) -> tuple[list[dic
         row["tx_id"] = row["tx_id"] or linked.get(row["event_id"])
         row["money"] = facts.get(row["event_id"], [])
         row["revision"] = fingerprint(row, answers.get(str(row["event_id"])))
-    # An event tied to an operation is evidence for the owner's own account, whatever the project.
-    kept = {row["event_id"]: kept[row["event_id"]] for row in batch if row["event_id"] in kept and row["tx_id"] is None}
     return [row for row in batch if row["event_id"] not in kept], kept
 
 
@@ -94,8 +93,11 @@ async def decisions(db: AsyncSession, items: list[dict]) -> dict[int, dict]:
 
 
 async def progress() -> dict[str, int]:
-    """Финансовые события всех дат: сколько всего, решено, ждёт владельца и осталось."""
+    """Финансовые события всех дат: сколько всего, решено, ждёт владельца, осталось и закрыто как отчёты проекта."""
     count = {"total": 0, "done": 0, "waiting_owner": 0, "left": 0}
+    async with get_session() as db:
+        count["closed_reports"] = int(await db.scalar(select(func.count()).select_from(Doc).where(
+            Doc.kind == QUESTION, Doc.body["closed_by"].as_string() == business.RULE)) or 0)
     before = None
     while True:
         async with get_session() as db:

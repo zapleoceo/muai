@@ -220,8 +220,6 @@ async def _prepare(row: Row, result: Row) -> None:
     await gate.stamped(row, result)
     if result.get("_dispatcher", {}).get("reaction") == "to_finance":
         result["route"] = "to_finance"
-    if result["route"] == "to_finance":
-        business.keep_in_project(row, result)
     if result["route"] not in dispatch.ROLES or result["route"] == "tech":
         return
     goal = (row.get("content") or "")[:1000]
@@ -372,6 +370,11 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
                               else ("memory", "Источник скрыт или недоступен · без разбора"))
             jobs.finish(job, "excluded")
             return None
+        if result["route"] == "to_finance" and not result.get("review"):
+            # The locked event: a repeated triage may have found a request after the model was asked.
+            await business.keep_in_project(db, {
+                **row, "triage": fresh.triage_metadata, "status": fresh.triage_status, "nature": fresh.nature,
+                "content": fresh.content_text}, result)
         route = "ask" if result.get("review") else result["route"]
         task = None
         level = result.get("importance")

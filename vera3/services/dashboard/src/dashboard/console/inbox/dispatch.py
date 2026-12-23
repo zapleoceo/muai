@@ -380,14 +380,12 @@ async def process(rows: list[Row], job: int | str | None = None, lock: str | Non
             if item.get("project") in {"itstep", "sinos"}:
                 route = "work"
             if route == "to_finance":
-                business.keep_in_project(row, item)
-                if item.get("project_rule") == business.RULE:
+                async with st._use() as db:
+                    report = await business.keep_in_project(db, row, item)
+                if report:
                     await save_decision(ident, "memory", business.REASON, reaction="memory", project_rule=business.RULE,
                                         dispatcher_reaction="no_action", summary=business.REASON, **facts)
                     continue
-                if item.get("review"):
-                    route = "ask"
-            if route == "to_finance":
                 await save_decision(ident, "memory", "Передано Финансисту", reaction="finance",
                                     dispatcher_reaction="to_finance", summary="Передано Финансисту", **facts)
                 continue
