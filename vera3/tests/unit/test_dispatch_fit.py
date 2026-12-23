@@ -55,7 +55,7 @@ async def _reason(sqlite_db):
 async def test_named_account_is_asked_and_the_author_never_replaces_it(sqlite_db, granted):
     # Even an able author does not get back the card that it gave to somebody else.
     await _member(sqlite_db, "dot", "DOT", {"os": "Windows 11", "name": "CHAT-PC"})
-    await _member(sqlite_db, "helper", "helper-main", {"os": "Windows 11"})
+    await _member(sqlite_db, "helper", "helper-main")
     if granted:
         await add(sqlite_db, _grant("vera", "dot"))
     now = await _card(sqlite_db, responsible="helper", refs=PULL)
