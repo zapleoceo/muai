@@ -218,3 +218,39 @@ async def test_service_runs_both_loops_with_heartbeat(monkeypatch, tmp_path):
     with pytest.raises(RuntimeError):
         await service.main()
     assert events == ["init", "ledger=True", "close"] and (tmp_path / "alive").exists()
+
+
+async def test_console_history_loop_survives_failures(monkeypatch):
+    calls = []
+
+    async def ledger_tick():
+        calls.append("ledger")
+        raise TimeoutError
+
+    monkeypatch.setattr(bybit_worker, "ledger_tick", ledger_tick)
+    monkeypatch.setattr(bybit_worker, "LEDGER_DELAY", 0)
+    monkeypatch.setattr(bybit_worker, "LEDGER_EVERY", 0)
+    task = asyncio.create_task(bybit_worker.ledger_loop())
+    await asyncio.sleep(0.05)
+    assert not task.done() and len(calls) > 1
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_interrupted_pass_continues_from_the_saved_window(fake, monkeypatch):
+    transfer = spec("transfer")
+    starts = []
+
+    class Slow:
+        async def query(self, path, **params):
+            starts.append(params["startTime"])
+            if len(starts) == 3:
+                await asyncio.sleep(10)
+            return {"list": []}
+
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.2):
+            await bybit_ledger._endpoint(Slow(), "s", 7, transfer, NOW)
+    saved = fake.cursors["transfer"]
+    await bybit_ledger._endpoint(Slow(), "s", 7, transfer, NOW)
+    assert saved == starts[2] == starts[3]
