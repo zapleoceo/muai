@@ -25,11 +25,32 @@ from vera_shared.timeutil import utc_naive_now
 REVIEWERS = ("dot", "claude-duet")
 RESERVE = timedelta(minutes=20)
 LEASE = timedelta(minutes=90)
+TRIAL = re.compile(r"\S+@[0-9a-f]{40}")
 
 
 def engine_on() -> bool:
     """The one switch of the reviewer: on — the department engine starts reviews, off — the MCP worker does."""
-    return os.environ.get("OFFICE_QA_ENGINE", "0").strip() == "1"
+    return _switch() == "1"
+
+
+def _switch() -> str:
+    return os.environ.get("OFFICE_QA_ENGINE", "0").strip()
+
+
+def engine_works() -> bool:
+    """The engine may have work: all submissions, or the one named as `task_id@sha` for a trial."""
+    return engine_on() or bool(TRIAL.fullmatch(_switch()))
+
+
+def engine_owns(task_id: str, sha: str | None) -> bool:
+    """The engine may work on events of this submission."""
+    return engine_on() or engine_works() and _switch() == f"{task_id}@{sha}"
+
+
+def engine_takes(task_id: str, state: str, data: dict[str, Any]) -> bool:
+    """Who reviews this submission. A trial is one attempt: after it the MCP worker is in charge again."""
+    return engine_owns(task_id, data.get("sha")) and (
+        engine_on() or state == "qa_running" or not data.get("run"))
 
 
 def _session(db):
@@ -277,7 +298,7 @@ async def start(room, task_id, revision, ci, base, tree, *, run=None, session=No
         row, old = await _server(db, room, task_id, revision)
         if old.kind == "qa_running" and old.data.get("job"):
             return old.id, old.data, ""
-        if engine_on() and run is None:
+        if run is None and engine_takes(task_id, old.kind, old.data):
             raise TaskBusy("Новые проверки начинает движок департаментов")
         if old.kind == "qa_running" and old.at > utc_naive_now() - timedelta(minutes=5):
             raise TaskBusy("ОТК уже выполняется")

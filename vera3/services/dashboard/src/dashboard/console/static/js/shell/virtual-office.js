@@ -1,4 +1,4 @@
-/** Рабочий стол: схема сверху и переходы в существующие отделы; никаких записей и новых полномочий. */
+/** Рабочий стол: минимальная схема Офиса — агенты, их задачи и подтверждённые передачи. Только чтение. */
 import { api } from "../api.js";
 import { AREAS, loadArea, saveArea } from "../area.js";
 import { h } from "../dom.js";
@@ -6,34 +6,38 @@ import { icon, svg } from "../kit.js";
 import { patchChildren } from "../patch.js";
 import { hubData, overviewData, store } from "../store.js";
 import { cardKey, utcMs } from "../views/agents-now-model.js";
-import { dataState, departmentLoad, keysOf, linkedCards, mapData, permitsOfficeSource, routeTracker, zoneOf } from "./virtual-office-model.js";
+import { cardsHeldBy, dataState, departmentLoad, keysOf, linkedCards, mapData, ownerQuestions,
+  permitsOfficeSource, routeTracker, zoneOf } from "./virtual-office-model.js";
 
-const WAIT = 12_000, INTERVAL = 30_000, BACKOFF = 5_500;
+const WAIT = 12_000, INTERVAL = 30_000, BACKOFF = 5_500, LINK_WINDOW = 60 * 60_000, DOTS = 6;
 const fmt = new Intl.DateTimeFormat("ru-RU",{dateStyle:"short",timeStyle:"medium"});
+const short = new Intl.DateTimeFormat("ru-RU",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"});
 const when = value => Number.isFinite(value) ? fmt.format(value) : "время неизвестно";
 const STATUS = {fresh:"обновлено", stale:"данные устарели", unknown:"нет данных"};
-const METRICS = [["inbox","Без решения"],["questions","Вопросы во входящих"],["total","Открытые задачи"],
-  ["work","В работе"],["new","Без исполнителя"],["wait","Ждут"],["problems","Проблемы"]];
+const METRICS = [["total","открыто"],["work","в работе"],["wait","ждут"],["problems","проблемы"],["inbox","входящих"]];
+const QUIET_AT_ZERO = new Set(["wait","problems","inbox"]);
+// Агенты стоят по кругу: линии передач — прямые хорды и не проходят через других агентов.
 const ZONES = {
-  pm:["Координация","Координация","team",["office","agents-now"],14,24],
-  finance:["Финансы","Финансист","wallet",["finance","finance"],36,24],
-  otk:["Контроль","ОТК","check",["team","agents-live",{agent:"otk",routeKey:"agents-live"}],65,24],
-  dev:["Разработка","Разработчики","exec",["office","tasks"],86,24],
-  dot:["Личные помощники","DOT","zones",["team","people"],9,70],
-  duet:["Личные помощники","Duet","links",["team","people"],20,70],
-  owner:["Решения","Владелец","help",["office","tasks",{group:"me"}],36,70],
-  vera:["Серверная","Вера","vera",["vera","sources"],65,70],
-  watch:["Мониторинг","Сторож","clock",["office","agents-now"],86,70],
-  dispatch:["Входящие","Диспетчер","jobs",["office","inbox"],50,91],
+  owner:{name:"Владелец",icon:"help",open:["office","tasks",{group:"me"}],x:50,y:10},
+  dispatch:{name:"Диспетчер",icon:"jobs",open:["office","inbox"],x:74.7,y:16.9},
+  pm:{name:"Координация",icon:"team",open:["office","agents-now"],x:89.9,y:31},
+  dev:{name:"Разработчики",icon:"exec",open:["office","tasks"],x:89.9,y:59},
+  otk:{name:"ОТК",icon:"check",open:["team","agents-live",{agent:"otk",routeKey:"agents-live"}],x:74.7,y:79},
+  finance:{name:"Финансист",icon:"wallet",open:["finance","finance"],x:50,y:82},
+  vera:{name:"Вера",icon:"vera",open:["vera","sources"],x:25.3,y:79},
+  watch:{name:"Сторож",icon:"clock",open:["office","agents-now"],x:10.1,y:59},
+  duet:{name:"Duet",icon:"links",open:["team","people"],x:10.1,y:31},
+  dot:{name:"DOT",icon:"zones",open:["team","people"],x:25.3,y:16.9},
 };
 const DEPARTMENTS = ["dispatch","pm","finance","otk","dev","vera"];
 const DEPT_TITLES = {dispatch:"Входящие",pm:"Координация",finance:"Финансы",otk:"ОТК",dev:"Разработка",vera:"Вера"};
 const count = value => Number.isInteger(value) && value >= 0 ? value : null;
 const PRINCIPAL = {dot:["dot"],duet:["claude-duet","duet"]};
-const SOURCE = {board:"Задачи", inbox:"Входящие, прочитано", agents:"Пульс", finance:"Очередь личного финансиста", hub:"Сводка Хаба"};
+const SOURCE = {board:"Задачи", inbox:"Входящие", agents:"Пульс", finance:"Очередь личного финансиста", hub:"Сводка Хаба"};
 const DEPT_STAGE={work:"В работе",waiting:"Ожидает",stuck:"Проблема",me:"Ждёт владельца",new:"Без исполнителя"};
-const CANONICAL_ACTOR_TEXT = id => ZONES[id]?.[1];
+const CANONICAL_ACTOR_TEXT = id => ZONES[id]?.name;
 const number = n => n == null ? "—" : String(n);
+const segment = (a,b) => `M${ZONES[a].x} ${ZONES[a].y} L${ZONES[b].x} ${ZONES[b].y}`;
 const control = (label,key,fn) => h("button",{type:"button",class:"vo-control","data-vo-control":key,onclick:fn},label);
 
 function withDeadline(promise) {
@@ -44,84 +48,86 @@ function withDeadline(promise) {
 }
 
 function drawing() {
+  const links=svg("g",{class:"vo-links"});
   const path=svg("path",{class:"vo-eventline",d:"M0 0"});
   const motion=svg("animateMotion",{dur:"1.8s",begin:"indefinite",fill:"freeze",path:"M0 0"});
   const point=svg("circle",{class:"vo-dot",r:1.05},motion);
   const routes=svg("svg",{class:"vo-route",viewBox:"0 0 100 100",preserveAspectRatio:"none",
-    "data-active":"false","data-mode":"none","aria-hidden":"true"},
-  svg("path",{class:"vo-guide",d:"M14 24V47H86V24 M36 24V70 M65 24V70 M86 47V70 M14 47V57H9V70 M14 57H20V70 M50 47V97"}),
-  path,point);
-  return {routes,path,motion};
+    "data-active":"false","data-mode":"none","aria-hidden":"true"},links,path,point);
+  return {routes,links,path,motion};
+}
+
+/** Точки — реальные карточки агента; цвет — стадия. Больше шести — «+N». Под точками — главная карточка. */
+function drawTasks({tasks,doing},list) {
+  const shown=list.slice(0,DOTS).map(card=>h("i",{"data-s":card.state||"other",title:card.title||card.id}));
+  if (list.length>DOTS) shown.push(h("small",{},"+"+(list.length-DOTS)));
+  tasks.replaceChildren(...shown);
+  const main=list.find(card=>card.state==="work")??list[0];
+  doing.textContent=doing.title=main?.title||"";
 }
 
 export function virtualOffice(ctx,visible) {
   const root=h("section",{class:"vo-office","aria-label":"Виртуальный офис"});
   const content=h("div",{id:"vo-content",class:"vo-content"});
-  const metrics=h("div",{class:"vo-metrics","aria-label":"Сводка по текущей области"});
+  const metrics=h("p",{class:"vo-metrics","aria-label":"Сводка по текущей области"});
   const scopeLabel=h("span",{class:"vo-scope"});
   const areaSelect=h("select",{class:"vo-control","aria-label":"Область карты",onchange:()=>saveArea(areaSelect.value)},
     ...AREAS.map(([id,label])=>h("option",{value:id},label)));
   const status=h("p",{class:"vo-times"});
-  const feed=h("ol",{class:"vo-feed","aria-label":"Недавние события личного Офиса"});
+  const feed=h("ol",{class:"vo-feed","aria-label":"Недавние передачи между агентами"});
   const feedInfo=h("p",{class:"vo-feed-info"});
-  const routeNote="На карте появляются подтверждённые передачи. Линия между участниками условная.";
-  const routeInfo=h("p",{class:"vo-route-info","aria-live":"polite"},routeNote);
-  const progress=h("div",{class:"vo-route-progress","aria-hidden":"true"},h("i"));
-  const departments=h("section",{class:"vo-departments","aria-label":"Дашборды по отделам"});
-  const cards=h("div",{class:"vo-dept-list"});
-  const deptUnknown=h("p",{class:"vo-dept-missing"});
+  const routeInfo=h("p",{class:"vo-route-info","aria-live":"polite"});
+  const legend=h("p",{class:"vo-legend"},h("i",{"data-s":"work"}),"в работе ",h("i",{"data-s":"waiting"}),"ждёт ",
+    h("i",{"data-s":"stuck"}),"проблема",h("span",{class:"vo-legend-lines"}," · линии: передачи за час"));
   const deptTitle=h("h4",{tabIndex:-1,id:"vo-dept-title"});
   const deptBody=h("div",{class:"vo-dept-body"});
   const departmentDetail=h("section",{class:"vo-dept-detail",id:"vo-dept-detail","data-vo-department-detail":"",
     "aria-labelledby":deptTitle.id,hidden:true},
   h("header",{},deptTitle,control("Закрыть","department-close",()=>selectDepartment(null))),deptBody);
-  departments.append(h("h3",{},"Дашборды по отделам"),cards,departmentDetail,deptUnknown);
   const dialog=h("dialog",{class:"vo-passport","aria-label":"Паспорт роли"});
   const route=drawing(), tracker=routeTracker(), media=matchMedia("(prefers-reduced-motion: reduce)");
-  const details={}, cells={}, deptCells={}, roomLinks={}, avatarLinks={};
+  const cells={}, nodes={};
   let deptSelected=null, deptReturn=null, deptValues=new Map();
-  let focussed, area=loadArea(), data={}, state, muted=false, requestRun=0, busy=false, last=-Infinity, activeRequest=null,
+  let focussed, area=loadArea(), data={}, state, requestRun=0, busy=false, last=-Infinity, activeRequest=null,
     unsub=null, retry=null, routeTimer;
 
   function destination(key) {
     // Only the task board currently supports a bounded drill-down both on mount and aim.
     // Inbox auxiliary screens and the global operations map cannot be constrained the same way.
-    const [app,section,options]=ZONES[key][3];
+    const [app,section,options]=ZONES[key].open;
     if (key==="dev" || key==="pm") {
       if (!deptValues.get(key)?.group?.cards.some(card=>card.until>Date.now()) || sourceState("board")!=="fresh") return null;
       return ["office","tasks",{group:"work",area,department:key}];
     }
     if (section==="tasks") return [app,section,{...options,area}];
-    if (area==="all") return ZONES[key][3];
+    if (area==="all") return ZONES[key].open;
     if (key==="watch") return ["office","tasks",{group:"stuck",area}];
-    if (key==="finance" && area==="personal") return ZONES[key][3];
+    if (key==="finance" && area==="personal") return ZONES[key].open;
     return null;
   }
   function jump(key) {
     const dest=destination(key);
     if (dest) ctx.open(...dest);
   }
-  const panels=[["pm"],["finance"],["otk"],["dev"],["dot","duet"],["owner"],["vera"],["watch"],["dispatch"]].map(keys=>{
-    const key=keys[0];
-    return h("section",{class:"vo-room","data-vo-room":key},
-      roomLinks[key]=h("button",{type:"button",class:"vo-open","data-vo-open":key==="dispatch"?"inbox":key==="dev"?"tasks":key,
-        onclick:()=>DEPARTMENTS.includes(key)?selectDepartment(key,roomLinks[key]):jump(key)},
-      ZONES[key][0],DEPARTMENTS.includes(key)?"":" ↗"),
-      h("div",{class:"vo-furniture","aria-hidden":"true"},h("i"),h("i")),
-      h("div",{class:"vo-seats"},...keys.map(id=>{
-        const title=ZONES[id][1];
-        details[id]=h("small",{},"—");
-        const button=h("button",{type:"button",class:"vo-agent","data-vo-zone":id,
-          "aria-label":`Паспорт: ${title}`,onclick:()=>passport(id,button)},
-        h("span",{class:"vo-avatar","aria-hidden":"true"},icon(ZONES[id][2],20)),h("b",{},title));
-        avatarLinks[id]=button;
-        return h("div",{class:"vo-seat"},button,details[id]);
-      })));
-  });
-  const queue=h("strong",{},"—");
-  const queueTile=h("button",{type:"button",class:"vo-queue","data-vo-open":"queue",onclick:()=>jump("dispatch")},
-    h("span",{},"Очередь"),queue,h("small",{},"без решения"));
-  const plan=h("div",{class:"vo-plan",role:"group","aria-label":"План Офиса сверху"},route.routes,...panels,queueTile);
+
+  for (const [id,zone] of Object.entries(ZONES)) {
+    const dept=DEPARTMENTS.includes(id);
+    const avatar=h("button",{type:"button",class:"vo-agent","data-vo-zone":id,"aria-label":`Паспорт: ${zone.name}`,
+      onclick:()=>passport(id,avatar)},icon(zone.icon,16));
+    const name=h("button",{type:"button",class:"vo-open","data-vo-open":id==="dispatch"?"inbox":id==="dev"?"tasks":id,
+      "data-vo-dept-open":dept?id:null,"aria-controls":dept?departmentDetail.id:null,"aria-expanded":dept?"false":null,
+      onclick:()=>dept?selectDepartment(id,name):jump(id)},zone.name);
+    const value=["dot","duet"].includes(id)?null:h("strong",{},"—");
+    const tasks=h("span",{class:"vo-tasks","aria-hidden":"true"});
+    const doing=h("span",{class:"vo-doing"});
+    const node=h("div",{class:"vo-node","data-vo-room":id,"data-vo-department":dept?id:null,"data-state":"unknown"},
+      avatar,h("span",{class:"vo-label"},name,value),tasks,doing);
+    node.style.setProperty("--x",zone.x+"%");
+    node.style.setProperty("--y",zone.y+"%");
+    nodes[id]={node,avatar,name,value,tasks,doing};
+  }
+  const plan=h("div",{class:"vo-plan",role:"group","aria-label":"Агенты Офиса"},route.routes,
+    ...Object.values(nodes).map(n=>n.node));
   const collapse=control("Свернуть","collapse",()=>{
     content.hidden=!content.hidden;
     collapse.setAttribute("aria-expanded",String(!content.hidden));
@@ -131,50 +137,23 @@ export function virtualOffice(ctx,visible) {
   });
   collapse.setAttribute("aria-controls",content.id);
   collapse.setAttribute("aria-expanded","true");
-  const motion=control("","motion",()=>{muted=!muted;motionLabel();if(muted)clearRoute();});
   const reread=control("Обновить","refresh",()=>refresh(true));
-  const demo=control("Показать пример","demo",()=>{
-    routeInfo.textContent="Пример: вход → диспетчер → очередь → работа. Это не фактическое событие.";
-    animate("M50 98 V91 V68 V47 H86 V24","demo");
-  });
-  const toggle=control("Маршруты вкл.","routes",()=>{
-    const off=route.routes.hasAttribute("hidden");
-    route.routes.toggleAttribute("hidden",!off);
-    toggle.setAttribute("aria-pressed",String(off));
-    toggle.textContent=off?"Маршруты вкл.":"Маршруты выкл.";
-    if (!off) clearRoute();
-  });
-  toggle.setAttribute("aria-pressed","true");
   for (const [key,label] of METRICS) {
-    const strong=h("strong",{},"—"), el=h("div",{"data-vo-metric":key,"data-state":"unknown"},strong,h("small",{},label));
+    const strong=h("strong",{},"—"), el=h("span",{"data-vo-metric":key,"data-state":"unknown"},strong," ",label);
     cells[key]={strong,el}; metrics.append(el);
   }
-  for (const id of DEPARTMENTS) {
-    const value=h("strong",{},"—"), label=h("small",{},"Нет данных");
-    const link=h("button",{type:"button",class:"vo-open","data-vo-dept-open":id,
-      "aria-controls":departmentDetail.id,"aria-expanded":"false",onclick:()=>selectDepartment(id,link)},
-    DEPT_TITLES[id]);
-    const node=h("article",{"data-vo-department":id,"data-state":"unknown"},link,value,label);
-    deptCells[id]={node,link,value,label}; cards.append(node);
-  }
-  content.append(metrics,h("div",{class:"vo-body"},h("div",{class:"vo-floor"},plan),
-    h("aside",{class:"vo-side"},h("h3",{},"Недавнее"),feedInfo,feed,demo,routeInfo,progress)),departments,status);
+  content.append(metrics,h("div",{class:"vo-body"},h("div",{class:"vo-floor"},plan,legend),
+    h("aside",{class:"vo-side"},h("h3",{},"Передачи"),feedInfo,feed,routeInfo)),departmentDetail,status);
   root.append(h("header",{class:"vo-head"},h("div",{},h("h2",{},"Виртуальный офис"),scopeLabel),
-    h("div",{class:"vo-controls"},areaSelect,reread,toggle,motion,collapse)),content,dialog);
+    h("div",{class:"vo-controls"},areaSelect,reread,collapse)),content,dialog);
   dialog.addEventListener("close",()=>focussed?.focus());
-  const reduced=()=>muted||media.matches;
-  function motionLabel() {
-    motion.disabled=media.matches;
-    motion.setAttribute("aria-pressed",String(!reduced()));
-    motion.textContent=media.matches?"Без движения (система)":muted?"Движение выкл.":"Движение вкл.";
-  }
-  const motionChanged=()=>{motionLabel();if(reduced())clearRoute();};
+  const reduced=()=>media.matches;
+  const motionChanged=()=>{if(reduced())clearRoute();};
   media.addEventListener("change",motionChanged);
-  motionLabel();
 
   function clearRoute(reset=false) {
     delete root.dataset.voEvent;
-    if(reset)routeInfo.textContent=area==="work"?"Журнал передач доступен в личной области.":routeNote;
+    if(reset)routeInfo.textContent="";
     clearTimeout(routeTimer);
     route.routes.dataset.active="false";
     route.routes.dataset.mode="none";
@@ -182,7 +161,6 @@ export function virtualOffice(ctx,visible) {
   }
   function animate(path,mode) {
     clearRoute();
-    if (route.routes.hasAttribute("hidden")) return;
     route.routes.dataset.active="true"; route.routes.dataset.mode=mode; root.dataset.voEvent=mode;
     route.path.setAttribute("d",path); route.motion.setAttribute("path",path);
     if (!reduced())route.motion.beginElement?.();
@@ -226,7 +204,7 @@ export function virtualOffice(ctx,visible) {
 
   function passport(id,button) {
     if (area==="work" && PRINCIPAL[id]) return;
-    const now=Date.now(), [,label]=ZONES[id];
+    const now=Date.now(), label=ZONES[id].name;
     const regs=PRINCIPAL[id] && safeData("overview")?.registrations?.filter(r=>PRINCIPAL[id].includes(r.principal)) || [];
     const facts=id==="dispatch" && safeData("agents")?.dispatcher;
     const links=sourceState("board")==="fresh" && sourceState("overview")==="fresh" && sourceState("agents")==="fresh" ?
@@ -253,59 +231,90 @@ export function virtualOffice(ctx,visible) {
     dialog.showModal();
   }
 
+  /** Линии только по журналу: известны оба участника, карточка в текущей области, событие не старше часа. */
+  function drawLinks(items,stale,now) {
+    const pairs=new Map();
+    for (const e of items) {
+      const from=zoneOf(e.source), to=zoneOf(e.target), at=utcMs(e.at);
+      if (!from || !to || from===to || at===null || now-at>LINK_WINDOW || at>now) continue;
+      const key=from+">"+to;
+      pairs.set(key,(pairs.get(key)??0)+1);
+    }
+    route.links.dataset.state=stale?"stale":"fresh";
+    route.links.replaceChildren(...[...pairs].map(([key,n])=>{
+      const [from,to]=key.split(">");
+      return svg("path",{class:"vo-link",d:segment(from,to),"data-from":from,"data-to":to,
+        "stroke-width":String(Math.min(1+n*.5,3))});
+    }));
+    const talking=new Set([...pairs.keys()].flatMap(k=>k.split(">")));
+    for (const [id,{node}] of Object.entries(nodes)) node.toggleAttribute("data-talking",talking.has(id));
+  }
+
   function draw() {
     const now=Date.now();
     state=mapData(safeData("board"),safeData("inbox"),area);
     root.dataset.voScope=area;
     if(areaSelect.value!==area)areaSelect.value=area;
-    for (const [id,link] of Object.entries(roomLinks)) {
-      link.disabled=!DEPARTMENTS.includes(id)&&!destination(id);
-      if (DEPARTMENTS.includes(id)) {
-        link.setAttribute("aria-controls",departmentDetail.id);
-        link.setAttribute("aria-expanded",String(deptSelected===id));
-      }
+    for (const [id,{name}] of Object.entries(nodes)) {
+      name.disabled=!DEPARTMENTS.includes(id)&&!destination(id);
+      if (DEPARTMENTS.includes(id)) name.setAttribute("aria-expanded",String(deptSelected===id));
     }
-    for (const id of Object.keys(PRINCIPAL)) avatarLinks[id].disabled=area==="work";
+    for (const id of Object.keys(PRINCIPAL)) nodes[id].avatar.disabled=area==="work";
     const scope=keysOf(state.scoped);
     scopeLabel.textContent="Область: "+({all:"Все",work:"Работа",personal:"Личное"}[area]||"Все");
     for (const [id,{el,strong}] of Object.entries(cells)) {
-      const from=id==="inbox"||id==="questions"?"inbox":"board";
+      const from=id==="inbox"?"inbox":"board";
       el.dataset.state=state.metrics[id]===null?"unknown":sourceState(from,now);
+      el.toggleAttribute("data-quiet",QUIET_AT_ZERO.has(id)&&el.dataset.state==="fresh"&&state.metrics[id]===0);
       el.title=STATUS[el.dataset.state]; strong.textContent=number(state.metrics[id]);
     }
     drawDepartments(now);
-    queue.textContent=number(state.metrics.inbox);
-    queueTile.dataset.state=cells.inbox.el.dataset.state;
-    queueTile.disabled=!destination("dispatch");
-    queueTile.title=queueTile.disabled?"Штатное окно «Входящие» не ограничено этой областью":cells.inbox.el.title;
-    for (const [id, el] of Object.entries(details)) {
+    drawPeople(now);
+    for (const [id,{avatar}] of Object.entries(nodes)) {
       const from=PRINCIPAL[id]?"overview":["dispatch","finance","otk"].includes(id)?"agents":["vera","dev"].includes(id)?null:"board";
-      el.textContent=note(id,now)+(from&&sourceState(from,now)==="stale"?" · устарело":"");
+      avatar.title=note(id,now)+(from&&sourceState(from,now)==="stale"?" · устарело":"");
     }
     const known=area!=="work" && sourceState("activity",now)!=="unknown" && sourceState("board",now)!=="unknown";
-    const recent=known?(safeData("activity")?.items??[]).filter(e=>e.id && e.at && utcMs(e.at)!==null &&
-      scope.has(cardKey(e.room,e.task_id))).slice(0,4):[];
+    const stale=["activity","board"].some(k=>sourceState(k,now)==="stale");
+    const inScope=known?(safeData("activity")?.items??[]).filter(e=>e.id && e.at && utcMs(e.at)!==null &&
+      scope.has(cardKey(e.room,e.task_id))):[];
+    drawLinks(inScope,stale,now);
+    const recent=inScope.slice(0,4);
     feedInfo.textContent=area==="work"?"Журнал передач относится к личной области.":!known?"Журнал недоступен для области."
-      : ["activity","board"].some(k=>sourceState(k,now)==="stale")?"Последние известные события (устарели)."
-        : recent.length?"":"Событий для этой области нет.";
+      : stale?"Последние известные передачи (устарели)." : recent.length?"":"Передач в этой области нет.";
     patchChildren(feed,recent.map(e=>{
       const from=CANONICAL_ACTOR_TEXT(zoneOf(e.source)),to=CANONICAL_ACTOR_TEXT(zoneOf(e.target));
       return h("li",{"data-key":e.id},h("button",{type:"button",onclick:()=>ctx.task(e.room,e.task_id)},
-        h("time",{dateTime:new Date(utcMs(e.at)).toISOString()},when(utcMs(e.at))),
-        h("span",{},e.label||"Событие",from&&to?" · "+from+" → "+to:"")));
+        h("span",{},from&&to?from+" → "+to:e.label||"Событие"),
+        h("time",{dateTime:new Date(utcMs(e.at)).toISOString()},short.format(utcMs(e.at)))));
     }));
-    status.textContent=Object.entries(SOURCE).filter(([key])=>["board","inbox","agents"].includes(key) && permitsOfficeSource(key,area))
-      .map(([key,label])=>`${label}: ${safeData(key)?
-      when(data[key].at??data[key].readAt):"—"} · ${STATUS[sourceState(key,now)]}`).join(" / ");
+    const doubtful=["board","inbox","agents"].filter(k=>permitsOfficeSource(k,area) && sourceState(k,now)!=="fresh")
+      .map(k=>`${SOURCE[k]}: ${STATUS[sourceState(k,now)]}`);
+    const boardAt=data.board?.at??data.board?.readAt;
+    reread.title=Number.isFinite(boardAt)?"Задачи на "+when(boardAt):"Задачи ещё не получены";
+    status.textContent=doubtful.join(" · ");
+    status.hidden=!doubtful.length;
     return scope;
+  }
+
+  /** Не отделы: у Владельца точки — карточки с вопросом к нему, у DOT и Duet — их аренды, у Сторожа только число проблем. */
+  function drawPeople(now) {
+    const m=state.metrics, board=sourceState("board",now);
+    for (const [id,metric,list] of [["owner",m.owner,ownerQuestions(state.scoped)],["watch",m.problems,[]]]) {
+      const n=nodes[id];
+      n.node.dataset.state=metric===null?"unknown":board;
+      n.value.textContent=number(metric);
+      n.value.title=id==="owner"?"Карточек с вопросом к владельцу":"Проблемных карточек в области";
+      drawTasks(n,metric===null?[]:list);
+    }
+    for (const id of Object.keys(PRINCIPAL)) drawTasks(nodes[id],area==="work"?[]:cardsHeldBy(state.scoped,id,now));
   }
 
   function selectDepartment(id,trigger=null) {
     if (deptSelected===id && trigger) id=null;
     deptSelected=id;
     if(trigger)deptReturn=trigger;
-    for (const [key,{link}] of Object.entries(deptCells)) link.setAttribute("aria-expanded",String(key===id));
-    for (const key of DEPARTMENTS) roomLinks[key].setAttribute("aria-expanded",String(key===id));
+    for (const key of DEPARTMENTS) nodes[key].name.setAttribute("aria-expanded",String(key===id));
     departmentDetail.hidden=!id;
     departmentDetail.dataset.voDepartmentDetail=id||"";
     if(!id){deptBody.replaceChildren();deptTitle.textContent="";if(trigger||deptReturn)deptReturn?.focus();return;}
@@ -354,7 +363,8 @@ export function virtualOffice(ctx,visible) {
   function drawDepartments(now) {
     const observed=departmentLoad(state.scoped,now);
     const finance=safeData("finance"), hub=safeData("hub");
-    for (const [id,{node,link,value,label}] of Object.entries(deptCells)) {
+    for (const id of DEPARTMENTS) {
+      const {node,value}=nodes[id];
       const group=observed.groups.get(id);
       let metric=null, from="board";
       let copy=({
@@ -384,14 +394,11 @@ export function virtualOffice(ctx,visible) {
       })[id] ?? "Нет разреза по рабочей области";
       const fresh=metric===null?"unknown":sourceState(from,now);
       deptValues.set(id,{metric,copy,from,fresh,group});
-      node.dataset.state=fresh; node.title=STATUS[fresh];
+      node.dataset.state=fresh;
       value.textContent=number(metric);
-      label.textContent=copy+(fresh==="stale"?" · устарело":"");
-      link.title="Открыть дашборд отдела";
+      value.title=copy+(fresh==="stale"?" · устарело":"");
+      drawTasks(nodes[id],group?.cards??[]);
     }
-    deptUnknown.textContent=observed.unattributed===null?"Привязка задач к отделам недоступна."
-      : "Открытых без подтверждённой принадлежности отделу: "+observed.unattributed+
-        (sourceState("board",now)==="stale"?" · данные устарели":"");
     renderDepartment(now);
   }
 
@@ -451,9 +458,8 @@ export function virtualOffice(ctx,visible) {
       journalRead=false;
       const recent=tracker.next(safeData("activity")?.items,scope,now);
       if(!recent)return;
-      const [,,,,x,y]=ZONES[recent.from], [,,,,toX,toY]=ZONES[recent.to];
-      routeInfo.textContent=`${when(recent.ms)} · ${ZONES[recent.from][1]} → ${ZONES[recent.to][1]}. Путь условный.`;
-      animate(`M${x} ${y} V47 H${toX} V${toY}`,"confirmed");
+      routeInfo.textContent=`${when(recent.ms)} · ${ZONES[recent.from].name} → ${ZONES[recent.to].name}`;
+      animate(segment(recent.from,recent.to),"confirmed");
     }
     try {
       const cachedBoard=store.get("tasks");
