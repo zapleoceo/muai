@@ -6,12 +6,17 @@ import pytest
 from dashboard.console.department import roles
 from dashboard.console.financier import backlog, engine_role, review, suggestions
 from financier_support import NOW, sql
-from test_financier_backlog import DONE, _add, _model, clock, queue  # noqa: F401 — фикстуры
+from test_finance_explain_rules import tx
 from test_financier_backlog import CTX as ONE_ACCOUNT
+from test_financier_backlog import (  # noqa: F401 — фикстуры
+    DONE,
+    _add,
+    _model,
+    clock,
+    queue,
+)
 from test_financier_engine import QUESTION
 from vera_shared.finance.explain_rules import transfer_pairs
-
-from test_finance_explain_rules import tx
 
 pytestmark = pytest.mark.asyncio
 CTX = replace(ONE_ACCOUNT, refs={"mono:k1", "mono:k2"})
