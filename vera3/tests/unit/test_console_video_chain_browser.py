@@ -69,7 +69,7 @@ async def test_video_chain_steps_and_status_isolation(served, chromium):
         await expect(status).to_have_text("Ошибка chat-smart")
         await select_video.click()
         await expect(status).to_be_empty()
-        await view.locator(".bq-row", has_text="Сложные запросы").click()
+        await view.locator(".bq-row", has_text="Умный чат").click()
         async with page.expect_response("**/chat-smart/save"):
             await save.click()
             await asyncio.wait_for(pending.wait(), 5)

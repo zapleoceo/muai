@@ -1,5 +1,6 @@
 /** Брокер → Цепочки. */
 import { api, box, button, h, icon, number, usd } from "../kit.js";
+import { chainName, chainTitle } from "./broker-labels.js";
 import { stepModelSelect } from "./broker-step-model.js";
 import { stepHandle } from "./broker-step-order.js";
 
@@ -9,24 +10,21 @@ const CAPABILITIES = ["chat:fast", "chat:smart", "chat:sales", "chat:code", "cha
   "structured", "prefilter", "translate", "vision", "video"];
 const VIDEO_TIMEOUT_MS = 420_000;
 const KIND = { system: "Системная", agent: "Для агента", request_type: "Для типа запроса" };
-const NAMES = { "chat-fast": "Быстрые ответы", "chat-smart": "Сложные запросы", "agent.office": "Диспетчер Офиса",
-  "agent.triage": "Разбор входящих", "agent.media-vision": "Распознавание изображений",
-  "agent.session-parser": "Разбор сессий", "agent.pult-smoke-20261220": "Проверка редактора",
-  "video.generate": "Генерация видео" };
 const REQUEST_NAMES = { "chat:fast": "Быстрый ответ", "chat:smart": "Сложный запрос", "chat:sales": "Продажи",
   "chat:code": "Код", "chat:edit": "Редактирование", "chat:batch": "Пакетный запрос",
   structured: "Структурированные данные", prefilter: "Предварительный отбор",
   translate: "Перевод", vision: "Изображения", video: "Видео" };
 const percent = share => Math.round(share * 100) + "%";
 const subscription = provider => provider === "codex-sub" || provider === "claude-sub";
-const queueName = name => Object.hasOwn(NAMES, name) ? NAMES[name] : name;
+const named = name => chainName(name) !== name;
 const requestName = name => Object.hasOwn(REQUEST_NAMES, name) ? REQUEST_NAMES[name] : name;
 const modelName = s => s.model?.startsWith(s.provider + "/") ? s.model : [s.provider, s.model].filter(Boolean).join(" / ");
 const stepText = s => modelName(s) + (s.tier === "free" ? " · бесплатно" : s.tier === "paid" ? " · платно" : "")
   + " · " + s.timeout_ms / 1000 + " с" + (s.follow_latest ? " · автообновление" : "");
 const activeSettings = q => q.versions.find(v => v.version === q.active_version);
+const smoke = q => /(^|[.-])smoke([.-]|$)/.test(q.name);
 const archived = q => q.kind !== "system" && q.active_version == null &&
-  q.versions.length > 0 && q.versions.every(v => v.status === "retired");
+  (smoke(q) || (q.versions.length > 0 && q.versions.every(v => v.status === "retired")));
 const editable = q => q.kind !== "system" || q.editable === true;
 
 function billingType(model) {
@@ -74,8 +72,9 @@ export function brokerQueues(root, ctx) {
       const active = activeSettings(q);
       return h("button", { type: "button", class: "bq-row" + (current?.name === q.name ? " bq-on" : ""),
         onclick: () => select(q.name) },
-        h("strong", {}, queueName(q.name)),
-        h("small", {}, active ? requestName(active.capability) : "Выключена"));
+        h("strong", {}, chainName(q.name)),
+        h("small", {}, named(q.name) && h("span", { class: "bq-key" }, q.name), named(q.name) && " · ",
+          active ? requestName(active.capability) : "Выключена"));
     }));
     if (archivedCount) list.append(button(showArchive ? "Скрыть архив" : "Архив · " + archivedCount, () => {
       showArchive = !showArchive;
@@ -90,7 +89,7 @@ export function brokerQueues(root, ctx) {
         queues = queues.filter(q => q.name === fixed);
         if (!queues.length) {
           current = null;
-          detail.replaceChildren(box("bq-empty", "Цепочка " + fixed + " недоступна"));
+          detail.replaceChildren(box("bq-empty", "Цепочка " + chainTitle(fixed) + " недоступна"));
           return;
         }
         return select(fixed);
@@ -137,7 +136,7 @@ export function brokerQueues(root, ctx) {
     const q = current;
     const active = activeSettings(q);
     detail.replaceChildren(...[
-      box("bq-head", box("bq-heading", h("h3", {}, queueName(q.name)), queueName(q.name) !== q.name && h("small", {}, q.name)),
+      box("bq-head", box("bq-heading", h("h3", {}, chainName(q.name)), named(q.name) && h("small", {}, q.name)),
         h("small", {}, KIND[q.kind] || q.kind)),
       q.kind === "system" ? box("bq-locked", h("small", {},
         "Системная цепочка для обычного чата всех проектов.")) : null,

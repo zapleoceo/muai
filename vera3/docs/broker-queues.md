@@ -30,6 +30,31 @@
 В `test_video_chain_steps_and_status_isolation` проверяются выбор Vivix, перестановка шагов,
 пределы времени и сброс ошибок при переходе на другую цепочку, включая запоздавшие ответы.
 
+## Названия цепочек
+
+Понятные названия лежат в одном месте — `static/js/views/broker-labels.js` (`chainName`, `chainTitle`).
+Их показывают «Цепочки», «Обзор» и карточки агентов. Ключ цепочки всегда виден рядом: по нему
+работают Брокер и код. Название не влияет на маршрут. Для неизвестной цепочки показан только ключ.
+
+| Ключ | Название | Кто вызывает |
+|---|---|---|
+| `agent.office` | Диспетчер | сервис `dispatcher`; разборы Финансиста из `financier/resume.py` |
+| `agent.office.finance` | Финансист | агент `finance` |
+| `agent.office.pm` | PM | `console/office_pm.py` |
+| `agent.office.qa` | ОТК | `room/qa_broker.py`; второй взгляд диспетчера (`DISPATCHER_SECOND_QUEUE`) |
+| `agent.office.nightly` | Ночной аналитик | агент `nightly-analyst` |
+| `agent.memory` | Память Веры | `memory/model.py`, агент `memory-judge` |
+| `agent.sniffer` | Сниффер | проект SnifferBot |
+| `agent.triage` | Разбор входящих | агенты `triage` и `triage-batch` |
+| `agent.media-vision` | Распознавание изображений | агент `media-vision` |
+| `agent.session-parser` | Разбор сессий | агент `claude-session` |
+| `chat-fast`, `chat-smart` | Быстрый чат, Умный чат | обычные запросы всех проектов |
+| `video.generate` | Генерация видео | запуск клипов через `/v1/video/jobs` |
+| `video.recognize` | Распознавание видео | проект Веры в Брокере; в коде Веры вызова пока нет |
+
+Выключенные проверочные цепочки (в ключе есть слово `smoke`) и снятые цепочки скрыты под кнопкой
+«Архив».
+
 ## Сервер пульта
 
 `console/broker_queues.py` (`router`) проверяет сессию владельца и `Origin` для сохранения. Ключ `BROKER_MANAGEMENT_KEY` остаётся на сервере. Обработчики `queues`, `queue_stats` и `queue_save` обслуживают список, `{name}/stats` и `{name}/save` под `/console/api/studio/broker/queues`. Брокер сверяет текущую конфигурацию через `expected_current` и распознаёт повторы по `op`. Сообщение об ошибке передаёт список нарушенных правил без внутренних деталей.

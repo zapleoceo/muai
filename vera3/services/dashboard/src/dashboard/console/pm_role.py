@@ -39,11 +39,11 @@ class Verdict(NamedTuple):
     basis: str
 
 
-def brief_request(row: dict, prompt: str, basis: dict) -> Request:
+def brief_request(row: dict, prompt: str, basis: dict, correction: str | None = None) -> Request:
     """`basis` holds the versions of the rules. Apply compares it and asks again if they changed.
 
     Unlike the old queue it sends nothing about other cards."""
-    return Request(pm_brief.messages(row, prompt, []), {"temperature": TEMPERATURE}, {"basis": basis})
+    return Request(pm_brief.messages(row, prompt, [], correction=correction), {"temperature": TEMPERATURE}, {"basis": basis})
 
 
 def _pointer(ref: object) -> dict[str, Any]:
