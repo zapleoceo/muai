@@ -1,6 +1,7 @@
 """Очередь неразобранных операций. Повод для разбора вычисляет сам запрос, полного обхода разобранных нет.
 
-Поводы: new — не разбиралась; error — был сбой; changed — изменилась сама операция или ответ владельца;
+Поводы: bank_rule — банк сам назвал платёж, а разбор этого ещё не учёл;
+new — не разбиралась; error — был сбой; changed — изменилась сама операция или ответ владельца;
 explained — появилось объяснение F5; owner_rule — новое правило владельца подходит к операции;
 receipt — подтверждён чек; document — в Вере появилась та же сумма; rules — модель решала по прежним правилам.
 """
@@ -17,19 +18,19 @@ from vera_shared.finance.explain_repo import OWNER_ANSWER
 from vera_shared.inbox.finance_source import POSTINGS
 from vera_shared.projects.source_identity import veranda_mail_pattern
 
-from dashboard.console.financier import deps_plan
+from dashboard.console.financier import bank_rule, deps_plan
 from dashboard.console.financier.deps import (
     has_table,
     module,
     personal_event_sql,
     rows,
 )
+from dashboard.console.financier.matching import group_of
 from dashboard.console.financier.suggestions import (
     MAX_ATTEMPTS,
     RETRY_AFTER,
     GroupAnswer,
     answer_key,
-    fingerprint,
     rejections,
 )
 from dashboard.console.studio_team import repo
@@ -42,6 +43,7 @@ _FROM = ("FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id"
 # Номера операций подставляются прямо в запрос: их число не ограничено числом параметров драйвера.
 _LISTS = {"refs": {}, "kinds": {}, "ruled": {"type_": BigInteger(), "literal_execute": True},
           "renewed": {"type_": BigInteger(), "literal_execute": True}}
+_LISTS["banked"] = _LISTS["ruled"]
 
 
 async def ready() -> bool:
@@ -113,6 +115,7 @@ async def _due(s: Any) -> str:
         cases.append("WHEN EXISTS (SELECT 1 FROM event_money m JOIN events e ON e.id = m.event_id"
                      " WHERE m.amount = abs(t.amount) AND upper(m.currency) = upper(t.currency)"
                      f" AND m.created_at > s.updated_at AND {visible}) THEN 'document'")
+    cases.append("WHEN t.id IN :banked THEN 'bank_rule'")
     cases.append("WHEN s.fingerprint LIKE 'm%' AND s.fingerprint NOT LIKE :version THEN 'rules'")
     return (
         "SELECT t.id, t.at, CASE " + " ".join(cases) + " END AS reason,"
@@ -141,7 +144,7 @@ async def due(refs: set[str], version: str, now: datetime, *, fresh: datetime, a
     """
     if not refs:
         return []
-    base = await _params(refs, version, now)
+    base = {**await _params(refs, version, now), "banked": await bank_rule.unreviewed(refs)}
     async with get_session() as s:
         stmt, params = _bound(
             f"SELECT id FROM ({await _due(s)}) q WHERE reason IS NOT NULL AND held = 0"
@@ -156,7 +159,7 @@ async def progress(refs: set[str], version: str, now: datetime) -> dict[str, Any
     """`done` — объяснены, `unknown` — проверены, но объяснения нет, `left` — ждут разбора."""
     if not refs:
         return {"total": 0, "done": 0, "unknown": 0, "left": 0, "reasons": {}}
-    base = await _params(refs, version, now)
+    base = {**await _params(refs, version, now), "banked": await bank_rule.unreviewed(refs)}
     async with get_session() as s:
         stmt, params = _bound(
             "SELECT CASE WHEN held = 1 AND reason IS NOT NULL THEN 'retry_later'"
@@ -168,13 +171,13 @@ async def progress(refs: set[str], version: str, now: datetime) -> dict[str, Any
     return {"total": done + unknown + left, "done": done, "unknown": unknown, "left": left, "reasons": dict(sorted(found.items()))}
 
 
-def group_of(tx: dict[str, Any]) -> str | None:
-    """Похожие — тот же контрагент, валюта и направление. Без контрагента группы нет."""
-    name = " ".join((tx.get("counterparty_raw") or "").split()).casefold()
-    if not name:
-        return None
-    side = "in" if float(tx["amount"]) > 0 else "out"
-    return f"group:{fingerprint(name, side, (tx.get('currency') or '').upper())}"
+async def unexplained(refs: set[str]) -> set[int]:
+    """Операции, которые не объяснил ни владелец, ни его правило, ни F5."""
+    ruled = await _by_rules(refs)
+    async with get_session() as s:
+        stmt, params = _bound(f"SELECT id FROM (SELECT t.id, {await _known()} {_FROM}) q WHERE known = 0",
+                              {"refs": sorted(refs), "kinds": list(POSTINGS), **ruled})
+        return set((await s.execute(stmt, params)).scalars())
 
 
 async def _groups(refs: set[str]) -> dict[str, list[dict[str, Any]]]:
@@ -184,7 +187,7 @@ async def _groups(refs: set[str]) -> dict[str, list[dict[str, Any]]]:
     ruled = await _by_rules(refs)
     async with get_session() as s:
         stmt, params = _bound(
-            "SELECT t.id, t.day, t.amount, t.currency, t.counterparty_raw, t.explained_at,"
+            "SELECT t.id, t.day, t.amount, t.currency, t.counterparty_raw, t.description, t.explained_at,"
             f" CASE WHEN {OWNER_ANSWER} THEN t.explanation END AS explanation, {await _known()} {_FROM}"
             " AND t.counterparty_raw IS NOT NULL ORDER BY t.id",
             {"refs": sorted(refs), "kinds": list(POSTINGS), **ruled})
@@ -205,19 +208,19 @@ async def answers(refs: set[str]) -> dict[str, GroupAnswer]:
         if given:
             last = max(given, key=lambda r: (r["explained_at"] or datetime.min, r["id"]))
             result[group] = GroupAnswer(last["id"], last["explanation"], [r["id"] for r in found],
-                                        _summary([r for r in found if not r["known"]]))
+                                        summary([r for r in found if not r["known"]]))
     keys = {group: answer_key(group, a.explanation) for group, a in result.items()}
     rejected = await rejections(list(keys.values()))
     return {group: replace(a, rejected_at=rejected.get(keys[group])) for group, a in result.items()}
 
 
 async def similar(refs: set[str], tx: dict[str, Any]) -> dict[str, Any] | None:
-    """Операции той же группы: ответ на одну относится ко всем."""
+    """Операции той же группы: ответ на одну относится ко всем. Названные банком разбирает `bank_rule`."""
     group = group_of(tx)
-    return _summary((await _groups(refs)).get(group, [])) if group else None
+    return summary(await bank_rule.without_recognised((await _groups(refs)).get(group, []))) if group else None
 
 
-def _summary(found: list[dict[str, Any]]) -> dict[str, Any] | None:
+def summary(found: list[dict[str, Any]]) -> dict[str, Any] | None:
     if not found:
         return None
     amounts, days = [abs(r["amount"]) for r in found], [r["day"] for r in found]

@@ -1,10 +1,12 @@
-"""Сверка операции с платежом плана — чистая функция. Не угадываем: подходит не ровно один платёж — None."""
+"""Чистые функции сравнения: операция с платежом плана (подходит не ровно один — None) и похожие операции."""
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
+
+from dashboard.console.financier.suggestions import fingerprint
 
 WINDOW = timedelta(days=7)
 ESTIMATE_TOLERANCE = Decimal("0.15")
@@ -49,3 +51,12 @@ def plan_item_for(tx: Mapping[str, Any], items: Iterable[Mapping[str, Any]]) -> 
              if i.get("direction") == direction(amount) and (i.get("currency") or "").upper() == currency
              and _amount_fits(abs(amount), i) and _date_fits(day, i)]
     return found[0] if len(found) == 1 else None
+
+
+def group_of(tx: Mapping[str, Any]) -> str | None:
+    """Похожие — тот же контрагент, валюта и направление. Без контрагента группы нет."""
+    name = " ".join((tx.get("counterparty_raw") or "").split()).casefold()
+    if not name:
+        return None
+    side = "in" if float(tx["amount"]) > 0 else "out"
+    return f"group:{fingerprint(name, side, (tx.get('currency') or '').upper())}"
