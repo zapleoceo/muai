@@ -77,8 +77,8 @@ async def _client(monkeypatch):
 async def test_create_writes_obligation_sources_and_plan_only(pg_schema_reset, monkeypatch):
     conn, _ = await _fresh(pg_schema_reset)
     try:
-        account = await conn.fetchval("INSERT INTO fin_accounts (source, external_hash, provider_ref, owner, name)"
-                                      " VALUES ('mono', 'mono:k1', 'mono:k1', 'self', 'Тестовая карта') RETURNING id")
+        # Счёт уже завело зеркало 095 из данных _seed.
+        account = await conn.fetchval("SELECT id FROM fin_accounts WHERE external_hash = 'mono:k1'")
         tx = await conn.fetchval("INSERT INTO fin_transactions (account_id, external_hash, op_type, at, day, amount,"
                                  " currency) VALUES ($1, 'tx-test-1', 'statement', now(), $2, -100, 'USD') RETURNING id",
                                  account, TODAY)
