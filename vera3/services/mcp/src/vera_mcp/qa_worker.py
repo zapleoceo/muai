@@ -9,7 +9,7 @@ from time import monotonic
 
 import httpx
 from vera_shared.office.mail_intake import ci_github
-from vera_shared.room import qa, qa_broker, qa_source
+from vera_shared.room import qa, qa_broker, qa_coverage, qa_source
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.timeutil import utc_naive_now
 
@@ -19,7 +19,11 @@ _MAX_DIFF = 60_000
 
 
 class ReviewSourceMismatch(ValueError):
-    """The submitted revision is stale or its complete diff is unavailable."""
+    """The submitted revision is stale or its complete diff is unavailable. `cause` is one of `qa_coverage.CAUSES`."""
+
+    def __init__(self, reason: str, cause: str = "source") -> None:
+        super().__init__(reason)
+        self.cause = cause
 
 
 def wake_review() -> None:
@@ -59,23 +63,59 @@ async def manual_proof(item, ci, approved):
     return {"ci": ci, "sha": item["sha"], "base": pull["base"]["sha"], "ci_status": run["conclusion"]}
 
 
-async def review_diff(http: httpx.AsyncClient, item: dict) -> tuple[str, str]:
+def _refused(response: httpx.Response) -> None:
+    """A refusal that is a fact about this revision. Limits, outages and timeouts stay HTTPError: they wait."""
+    if response.status_code == 404:
+        raise ReviewSourceMismatch("Версия не найдена на GitHub, сдайте текущий SHA.", "stale_sha")
+    if response.status_code in (406, 422):
+        raise ReviewSourceMismatch(f"GitHub отказал в полном diff (HTTP {response.status_code}): "
+                                   "изменение больше лимита GitHub.", "github_refused")
+
+
+async def _listed(http: httpx.AsyncClient, source: str, pull: dict) -> list[str]:
+    """All changed files, page by page, read-only. Stops at the first short page or at the GitHub cap."""
+    pages: list = []
+    for page in range(1, qa_coverage.PAGES + 1):
+        response = await http.get(f"{source}/pulls/{pull['number']}/files",
+                                  params={"per_page": qa_coverage.PAGE, "page": page})
+        _refused(response)
+        rows = response.raise_for_status().json()
+        pages.append(rows)
+        if not isinstance(rows, list) or len(rows) < qa_coverage.PAGE:
+            break
+    return qa_coverage.listed(pages, pull["changed_files"])
+
+
+async def review_diff(http: httpx.AsyncClient, item: dict, receipt: dict | None = None) -> tuple[str, str]:
+    """The exact diff of the submitted SHA against the base of its open PR. Fails closed.
+
+    `receipt`, when given, gets the coverage: SHA, base, number of files, length and digest of the diff.
+    """
     pull = await current_pull(http, item)
     source, sha = f"/repos/zapleoceo/{item['repo']}", item["sha"]
     base_sha = pull["base"]["sha"]
-    content = bytearray()
-    async with http.stream("GET", f"{source}/compare/{base_sha}...{sha}",
-                           headers={"Accept": "application/vnd.github.diff"}) as diff:
-        diff.raise_for_status()
-        async for chunk in diff.aiter_bytes():
-            if len(content) + len(chunk) > 4 * _MAX_DIFF:
-                raise ReviewSourceMismatch("Полный diff не помещается в один логический обзор.")
-            content.extend(chunk)
-    patch = content.decode("utf-8", errors="replace")
-    if (not patch.strip() or len(patch) > _MAX_DIFF or "\nBinary files " in patch
-            or "\nGIT binary patch" in patch or
-            sum(line.startswith("diff --git ") for line in patch.splitlines()) != pull["changed_files"]):
-        raise ReviewSourceMismatch("GitHub не вернул полный текст изменений для указанной версии.")
+    try:
+        names = await _listed(http, source, {**pull, "number": item["pr"]})
+        content = bytearray()
+        async with http.stream("GET", f"{source}/compare/{base_sha}...{sha}",
+                               headers={"Accept": "application/vnd.github.diff"}) as diff:
+            _refused(diff)
+            diff.raise_for_status()
+            async for chunk in diff.aiter_bytes():
+                if len(content) + len(chunk) > 4 * _MAX_DIFF:
+                    raise qa_coverage.Incomplete(
+                        "too_long", qa_coverage.too_long(f"больше {4 * _MAX_DIFF} символов", _MAX_DIFF))
+                content.extend(chunk)
+        patch = content.decode("utf-8", errors="replace")
+        covered = qa_coverage.coverage(patch, names, pull["changed_files"], limit=_MAX_DIFF)
+    except qa_coverage.Incomplete as exc:
+        raise ReviewSourceMismatch(f"{exc}.", exc.cause) from exc
+    # The PR may move while the pages are read: the diff counts only if head and base are still the same.
+    again = await current_pull(http, item)
+    if again["base"]["sha"] != base_sha or again["changed_files"] != pull["changed_files"]:
+        raise ReviewSourceMismatch("PR изменился во время чтения diff, проверка повторится.", "base_moved")
+    if receipt is not None:
+        receipt.update(covered, sha=sha, base=base_sha)
     return base_sha, patch
 
 
@@ -85,6 +125,8 @@ async def review_pass(cutoff=None) -> int | None:
     retry = None
     seen: set[str] = set()
     reservations = []
+    # Cards of one batch PR share a SHA: the diff is read once per pass, every card still gets its own review.
+    reads: dict[tuple[str, int, str], tuple[str, str] | ReviewSourceMismatch] = {}
     async with ci_github.client() as http:
         while items := await qa.pending("main", after, review_only=True, urgent_only=cutoff is None,
                                         cutoff=cutoff, reservations=reservations):
@@ -108,11 +150,21 @@ async def review_pass(cutoff=None) -> int | None:
                         result = await qa_broker.check("main", task_id, revision, item["ci"],
                                                        item["base"], item["tree"], "", verify=verify)
                     else:
-                        try:
-                            base, diff = await review_diff(http, item)
-                        except ReviewSourceMismatch as exc:
-                            await qa.reject_source("main", task_id, revision, str(exc))
+                        key = (item["repo"], item["pr"], item["sha"])
+                        if key not in reads:
+                            try:
+                                reads[key] = await review_diff(http, item)
+                            except ReviewSourceMismatch as exc:
+                                reads[key] = exc
+                        read = reads[key]
+                        if isinstance(read, ReviewSourceMismatch):
+                            log.info("Office review source %s for revision %s: %s", read.cause, revision, read)
+                            if read.cause == "base_moved":
+                                retry = retry or 45  # the submission is still current, only the read is not
+                                continue
+                            await qa.reject_source("main", task_id, revision, str(read))
                             continue
+                        base, diff = read
                         result = await qa_broker.check("main", task_id, revision, None, base, None, diff, verify=verify)
                     if result["status"] == "qa_running":
                         retry = 5
