@@ -13,7 +13,7 @@ pytestmark = pytest.mark.asyncio
 @pytest.mark.parametrize(("path", "target"), [
     ("/", "summary"), ("/tasks", "tasks"), ("/events", "inbox"), ("/sources", "connectors"),
     ("/hub", "hub"), ("/approvals", "approvals"), ("/settings", "processing"),
-    ("/graph", "summary"), ("/entities/duplicates", "summary"),
+    ("/graph", "summary"), ("/people", "agents-live"), ("/entities/duplicates", "summary"),
     ("/events/123", "event:123"), ("/events/9223372036854775808", "inbox"),
     ("/sources/gmail", "connectors"), ("/sources/gmail/panel", "connectors"),
     ("/tasks/main/DEMO-1", "task:main:DEMO-1"), ("/tasks/main/a%23b", "task:main:a%23b"),

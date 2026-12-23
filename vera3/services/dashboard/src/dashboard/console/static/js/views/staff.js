@@ -97,7 +97,7 @@ export function profile(ctx,a,tab="card"){
 }
 function access(ctx){
   return box("pad",heading("Доступ агентов",button("Источники Веры",()=>ctx.open("sources"),"plain","links")),
-    !ctx.agents.length?empty("Здесь появится, какие источники Веры получает каждый профиль Vera Studio при запуске. Профили создаются в разделе «Участники»."):sub("Эти данные агент получит при запуске. Выберите агента для изменения доступа."),
+    !ctx.agents.length?empty("Здесь появится, какие источники Веры получает каждый профиль Vera Studio при запуске. Профили создаются на «Карте связей»."):sub("Эти данные агент получит при запуске. Выберите агента для изменения доступа."),
     ctx.agents.length>0&&box("source-access",...Object.entries(channels).map(([k,[title,hint]])=>{
       const ids=ctx.agents.filter(a=>a.policy.sources.includes(k)).map(key);
       const assignee=select([["","Назначить сотрудника…"],...ctx.agents.filter(a=>!ids.includes(key(a))).map(a=>[key(a),a.name])],"");
@@ -114,7 +114,7 @@ function policies(ctx,data){
   const full={...ctx,agents:data.catalog,team:{...data,agents:data.catalog,plans:data.allPlans}};
   full.profile=(a,tab)=>profile(full,a,tab);
   return box("pad",h("h1",{},"Правила Studio"),
-    !ctx.agents.length&&empty("Здесь появятся правила работы профилей Vera Studio: дневной лимит запросов и кому можно передавать результат. Профили создаются в разделе «Участники»."),
+    !ctx.agents.length&&empty("Здесь появятся правила работы профилей Vera Studio: дневной лимит запросов и кому можно передавать результат. Профили создаются на «Карте связей»."),
     ...ctx.agents.map(a=>box("tile stack",box("row",face(key(a)),box("copy",h("b",{},a.name),sub("Сегодня · "+quota(a)+" · получателей "+a.policy.peers.length)),
       button("Настроить",()=>profile(ctx,a,"settings"),"plain","settings")),span(a.policy.rules||"Дополнительных правил нет"))),
     (saved.length+paused.length)>0&&h("details",{class:"tile"},h("summary",{},"Стартовые шаблоны Studio"),
@@ -123,7 +123,7 @@ function policies(ctx,data){
 }
 
 export async function teamView(ctx,section){
-  if(["department","disconnected","people"].includes(section))return teamMap(ctx,section);
+  if(["department","disconnected"].includes(section))return teamMap(ctx,section);
   if(section==="org"){
     const [queue]=await Promise.all([ctx.load("queue?tab=active"),ctx.teamData().catch(()=>null)]);
     return box("pad ag-team",h("h1",{},"Структура по проектам"),structure(ctx,queue));

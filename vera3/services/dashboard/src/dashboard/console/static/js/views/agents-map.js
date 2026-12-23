@@ -2,7 +2,7 @@
 import { h } from "../dom.js";
 import { duration, when } from "../format.js";
 import { icon, svg } from "../kit.js";
-import { participants, orderedNodes, veraId } from "./agents-participants.js";
+import { identity, orderedNodes, participants, registeredId, veraId } from "./agents-participants.js";
 import { accountGeometry, accountMap } from "./agent-accounts.js";
 import { presenceClock } from "./agent-presence.js";
 
@@ -194,10 +194,12 @@ function journal(items, actors, selected, data, open) {
     }));
 }
 
-export function agentMap(data, people, selected, choose, open, passport, controls) {
+export function agentMap(data, people, selected, choose, open, passport, controls, directory) {
   const { actors, events } = participants(data, people);
+  // An agent without a node opens in the panel. The graph itself stays unfocused.
+  const outside = selected && !actors.has(selected) ? directory?.find(selected) : null;
   selected = actors.has(selected) ? selected : null;
-  const current = actors.get(selected);
+  const current = outside || actors.get(selected);
   const group = current?.kind === "group" ? current : actors.get(current?.parent);
   const center = group || actors.get(veraId);
   const project = id => group ? id : actors.get(id)?.parent || id;
@@ -208,15 +210,18 @@ export function agentMap(data, people, selected, choose, open, passport, control
   const development = group?.label === "Разработка" && ordered.some(a=>a.person);
   const make = a=>nodeButton(a,selected,choose,center.id);
   const match = id => selected === id || actors.get(id)?.parent === selected;
-  const items = selected ? events.filter(e => match(e.from) || match(e.to)) : events;
+  const same = a => a && (a.reference ? registeredId(a.reference) : identity(a)) === outside.id;
+  const items = outside ? events.filter(e => same(e.source) || same(e.target))
+    : selected ? events.filter(e => match(e.from) || match(e.to)) : events;
   const known = [...actors.values()].sort((a, b) => a.label.localeCompare(b.label, "ru") || a.id.localeCompare(b.id));
   const labels = new Map();
   for (const a of known) labels.set(a.label, (labels.get(a.label) ?? 0) + 1);
-  const filter = h("select", { "aria-label":"Участник карты", "data-value":selected ?? "",
+  const filter = h("select", { "aria-label":"Участник карты", "data-value":current?.id ?? "",
     onchange:e => choose(e.target.value || null) }, h("option", { value:"" }, "Все участники"),
   ...known.map(a => h("option", { value:a.id },
-    labels.get(a.label) > 1 ? [a.label, a.identity || a.detail].join(" · ") : a.label)));
-  filter.value = selected ?? "";
+    labels.get(a.label) > 1 ? [a.label, a.identity || a.detail].join(" · ") : a.label)),
+  outside && h("option", { value:outside.id }, outside.label + " · " + outside.stateName));
+  filter.value = current?.id ?? "";
   return h("section", { class:"am-shell am-orbit", "aria-label":"Карта связей", "data-key":"agent-map" },
     h("div", { class:"am-graphic" },
       h("header", { class:"am-header" }, group
@@ -232,15 +237,17 @@ export function agentMap(data, people, selected, choose, open, passport, control
         group && data.pulse_interval_s && data.pulse_ttl_s && h("small", {},
           "Без плана ждём сигнал " + duration(data.pulse_ttl_s) + ". После отчёта — до следующего срока и ещё 2 минуты."),
         h("small", {}, group ? `Узлов в группе: ${ordered.length}` : `Узлов: ${nodes.length}`))),
-    h("div", { class:"am-panel", "data-focus":current?.kind },
+    h("div", { class:"am-panel", "data-focus":outside ? "record" : current?.kind },
+      !current && directory?.view(),
       current && h("section", { class:"am-selection", "data-kind":current.kind, "aria-label":"Выбранный участник", "data-key":current.id },
-        current.kind !== "group" && h("button", { class:"am-return", type:"button", onclick:() => choose(current.parent || null) },
-          "К карте"),
-        ...(current.kind === "coordinator" || current.role || current.person ? [] : [
+        outside ? h("button", { class:"am-return am-return-search", type:"button", onclick:directory.back }, "К поиску")
+          : current.kind !== "group" && h("button", { class:"am-return", type:"button",
+            onclick:() => choose(current.parent || null) }, "К карте"),
+        ...(outside || current.kind === "coordinator" || current.role || current.person ? [] : [
           h("p", {}, h("strong", {}, current.label)), h("small", {}, current.detail)]),
         passport(current, actors, items)),
       controls?.(current, actors),
       h("header", { class:"am-header" }, h("h2", {}, "Активность"),
         data.activity?.generated_at && h("small", {}, when(data.activity.generated_at))),
-      journal(items, actors, selected, data, open)));
+      journal(items, actors, current, data, open)));
 }
