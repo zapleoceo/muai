@@ -25,7 +25,6 @@ from dashboard.csrf import same_origin_or_403
 from dashboard.render import esc
 from dashboard.source_registry import resolve_source
 from dashboard.source_state import can_disconnect, disconnect, state_of
-from dashboard.stats import drop_detail_cache
 from dashboard.ui.icons import source_icon
 from dashboard.ui.shell import standalone_html
 
@@ -107,6 +106,5 @@ async def disconnect_apply(key: str, request: Request):
     if not can_disconnect(key):
         return RedirectResponse(f"/sources/{key}", status_code=303)
     stopped = await disconnect(key)
-    drop_detail_cache(key)
     log.info("источник %s отключён из дашборда (погашено строк: %d)", key, stopped)
     return RedirectResponse(f"/sources#open={key}", status_code=303)

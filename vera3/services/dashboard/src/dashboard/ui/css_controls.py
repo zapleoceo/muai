@@ -1,5 +1,5 @@
-"""Компоненты дизайн-системы: кнопки, поля, чипы, карточки, таблицы, диалог,
-тост, скелетон. Разметка страниц использует обычные элементы (`button`,
+"""Компоненты дизайн-системы: кнопки, поля, чипы, карточки, таблицы, диалог.
+Разметка страниц использует обычные элементы (`button`,
 `input`, `table`, `details`) и несколько классов — стили вешаются на них."""
 from __future__ import annotations
 
@@ -100,13 +100,6 @@ table.data tr.ev td.c-src{grid-area:src}table.data tr.ev td.who-cell{grid-area:w
 table.data tr.ev td.c-time{grid-area:time;font-size:.8rem}table.data tr.ev td.c-st{grid-area:st}
 table.data tr.ev td:nth-child(n+6){display:none}
 table.data tr.day-fb{display:block}}
-.htmx-indicator{display:none}.htmx-request .htmx-indicator,.htmx-request.htmx-indicator{display:block}
-.skeleton{position:relative;overflow:hidden;background:var(--surface-2);border-radius:var(--r-sm);min-height:1rem}
-.skeleton::after{content:"";position:absolute;inset:0;transform:translateX(-100%);
-background:linear-gradient(90deg,transparent,rgba(255,255,255,.07),transparent);animation:shimmer 1.3s infinite}
-@keyframes shimmer{to{transform:translateX(100%)}}
-.skel-stack{display:grid;gap:.6rem;margin:1.2rem 0}.skel-stack .skeleton:nth-child(1){height:1.6rem;width:55%}
-.skel-stack .skeleton:nth-child(2){height:1rem;width:92%}.skel-stack .skeleton:nth-child(3){height:1rem;width:78%}
 .empty{text-align:center;color:var(--muted);padding:2.4rem 1rem;border:1px dashed var(--line-strong);border-radius:var(--r-lg)}
 .empty strong{display:block;color:var(--text);font-size:1.02rem;margin-bottom:.3rem}
 dialog.dlg{width:min(27rem,calc(100vw - 2rem));padding:1.4rem 1.5rem;color:var(--text);background:var(--glass);
@@ -117,10 +110,4 @@ dialog.dlg::backdrop{background:rgba(3,4,7,.62);backdrop-filter:blur(3px)}
 dialog.dlg h3{margin:0 0 .5rem}dialog.dlg p{color:var(--muted);margin:0 0 1.2rem;overflow-wrap:anywhere}
 dialog.dlg .dlg-actions{display:flex;gap:.6rem;justify-content:flex-end}
 @keyframes pop{from{opacity:0;transform:translateY(8px) scale(.97)}to{opacity:1;transform:none}}
-#toasts{position:fixed;right:1rem;bottom:1rem;z-index:100;display:grid;gap:.5rem;max-width:min(24rem,calc(100vw - 2rem))}
-.toast{display:flex;align-items:center;gap:.8rem;padding:.7rem .8rem .7rem 1rem;background:var(--glass);
-backdrop-filter:blur(18px) saturate(1.5);border:1px solid var(--line-strong);border-radius:var(--r-md);box-shadow:var(--shadow-2);
-animation:pop .24s var(--ease)}
-.toast.err{border-color:rgba(255,122,136,.5)}.toast.ok{border-color:rgba(95,214,155,.4)}
-.toast span{flex:1;overflow-wrap:anywhere}.toast button{padding:.25rem .65rem;font-size:.8rem}
 """

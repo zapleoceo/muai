@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from datetime import timedelta
-from types import SimpleNamespace
 
 import pytest
 from vera_shared.db.engine import get_session
@@ -121,16 +120,6 @@ async def test_lease_length_has_a_floor():
     assert lease_length(now, None) == MIN_LEASE
 
 
-async def test_stale_indicator_is_red_when_old_or_errored():
-    from dashboard.watchdog_view import watchdog_badge
-    now = utc_naive_now()
-    ok = SimpleNamespace(last_run_at=now - timedelta(seconds=30), last_error=None)
-    assert "ok" in watchdog_badge(ok, now) and "30 с назад" in watchdog_badge(ok, now)
-    old = SimpleNamespace(last_run_at=now - timedelta(minutes=5), last_error=None)
-    err = SimpleNamespace(last_run_at=now, last_error="<b>x</b>")
-    assert "warn" in watchdog_badge(old, now)
-    assert "warn" in watchdog_badge(err, now) and "<b>" not in watchdog_badge(err, now)
-    assert "warn" in watchdog_badge(None, now)
 
 
 async def set_row(task_id: str, **fields) -> None:

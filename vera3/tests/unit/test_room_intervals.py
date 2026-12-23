@@ -1,23 +1,10 @@
-"""Интервалы выполнения из журнала и SVG-диаграммы Ганта `/tasks`."""
+"""Интервалы выполнения из журнала."""
 from __future__ import annotations
 
-import base64
-import os
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
-os.environ.setdefault("TOKEN_SECRET", base64.urlsafe_b64encode(b"0" * 32).decode())
-os.environ.setdefault("TELEGRAM_BOT_TOKEN", "1:test")
-os.environ.setdefault("OWNER_TELEGRAM_ID", "169510539")
-os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
-
-from dashboard.tasks_gantt import (  # noqa: E402
-    GanttRow,
-    parse_span,
-    task_gantt,
-    tasks_gantt,
-)
-from vera_shared.room.intervals import Segment, build_segments  # noqa: E402
+from vera_shared.room.intervals import build_segments
 
 T0 = datetime(2026, 10, 9, 8, 0)
 NOW = datetime(2026, 10, 9, 12, 0)
@@ -81,7 +68,6 @@ def test_open_dead_lease_ends_at_lease_until():
 
 def test_no_events_no_bars():
     assert build_segments([], now=NOW, lease_until=NOW + timedelta(hours=1)) == []
-    assert "Интервалов" in task_gantt([], None)
 
 
 def test_waiting_cap_then_unknown_gap():
@@ -97,35 +83,6 @@ def test_new_claim_closes_other_lane():
     assert [(s.agent, s.start, s.end) for s in segs] == [
         ("claude", T0, T0 + timedelta(minutes=20)),
         ("codex", T0 + timedelta(minutes=20), T0 + timedelta(minutes=30))]
-
-
-def test_plan_drawn_separately_and_hollow():
-    plan = (T0, T0 + timedelta(hours=2))
-    html = task_gantt([Segment("claude", "s1", "work", T0, T0 + timedelta(hours=1))], plan)
-    assert 'fill="none" stroke="var(--muted)"' in html and "план" in html
-    assert 'fill="var(--ok)"' in html
-    only_plan = task_gantt([], plan)
-    assert 'fill="var(--ok)"' not in only_plan and "план" in only_plan
-
-
-def test_svg_escaping():
-    seg = Segment("<img src=x onerror=1>", '"s"', "work", T0, T0 + timedelta(hours=1))
-    html = task_gantt([seg], None)
-    assert "<img" not in html and "&lt;img" in html
-    multi = tasks_gantt([GanttRow("<b>x</b>", [seg])], T0 + timedelta(hours=2), "24h", "work")
-    assert "<b>x</b>" not in multi and "&lt;b&gt;" in multi
-
-
-def test_span_param_and_legend():
-    assert parse_span("7d") == "7d" and parse_span("24h") == "24h"
-    assert parse_span("1y") == "24h" and parse_span(None) == "24h" and parse_span("") == "24h"
-    seg = Segment("a", "", "paused", NOW - timedelta(hours=1), NOW)
-    html = tasks_gantt([GanttRow("t", [seg], (NOW - timedelta(hours=2), NOW))],
-                       NOW, "bogus", "me")
-    assert "span=7d" in html and "tab=me" in html
-    for word in ("работа", "пауза", "проверка", "блок", "ожидание", "неизвестно", "план"):
-        assert word in html
-    assert "интервалов нет" in tasks_gantt([GanttRow("t", [])], NOW, "24h", "work")
 
 
 def test_update_blocked_sequence_draws_block_not_work():

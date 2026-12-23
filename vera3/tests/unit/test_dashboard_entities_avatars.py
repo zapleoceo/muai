@@ -1,6 +1,6 @@
 """Entity links + avatars + real-duplicate (username-collision) detection.
 
-Pure helpers (tg_link, initials_avatar_svg) are tested directly; the DB-backed
+Pure helpers (initials_avatar_svg) are tested directly; the DB-backed
 find_alias_collisions grouping and the avatar serve route are tested with the
 session / storage calls mocked at their boundary (same style as
 test_gateway_query.py)."""
@@ -16,24 +16,7 @@ os.environ.setdefault("OWNER_TELEGRAM_ID", "169510539")
 os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
 
 import pytest  # noqa: E402
-from dashboard.render import initials_avatar_svg, tg_link  # noqa: E402
-
-# ─── tg_link ────────────────────────────────────────────────────────────────
-
-
-def test_tg_link_username_is_web_url():
-    assert tg_link("dimaod", 123) == "https://t.me/dimaod"
-    assert tg_link("@dimaod", 123) == "https://t.me/dimaod"   # strips leading @
-
-
-def test_tg_link_falls_back_to_id_scheme():
-    assert tg_link(None, 6958625248) == "tg://user?id=6958625248"
-
-
-def test_tg_link_none_when_nothing():
-    assert tg_link(None, None) is None
-    assert tg_link("", None) is None
-
+from dashboard.render import initials_avatar_svg  # noqa: E402
 
 # ─── initials_avatar_svg ────────────────────────────────────────────────────
 
@@ -114,35 +97,3 @@ def _owner_cookie() -> str:
     _set_session_cookie(resp)
     ch = resp.headers.get("set-cookie", "")
     return COOKIE_NAME, (ch.split(";")[0].split("=", 1)[1] if "=" in ch else "")
-
-
-def test_avatar_route_serves_stored_image():
-    from dashboard.app import app
-    from fastapi.testclient import TestClient
-    name, val = _owner_cookie()
-    with patch("dashboard.entities_routes.get_avatar",
-               AsyncMock(return_value=(b"\xff\xd8jpegbytes", "image/jpeg"))):
-        r = TestClient(app).get("/entities/42/avatar", cookies={name: val})
-    assert r.status_code == 200
-    assert r.headers["content-type"] == "image/jpeg"
-    assert r.content == b"\xff\xd8jpegbytes"
-
-
-def test_avatar_route_falls_back_to_initials_svg():
-    from dashboard.app import app
-    from fastapi.testclient import TestClient
-    name, val = _owner_cookie()
-    with patch("dashboard.entities_routes.get_avatar", AsyncMock(return_value=None)), \
-         patch("dashboard.entities_routes.get_entity_context",
-               AsyncMock(return_value={"name": "Дима Груздев"})):
-        r = TestClient(app).get("/entities/7/avatar", cookies={name: val})
-    assert r.status_code == 200
-    assert "image/svg" in r.headers["content-type"]
-    assert ">ДГ<" in r.text
-
-
-def test_avatar_route_requires_auth():
-    from dashboard.app import app
-    from fastapi.testclient import TestClient
-    r = TestClient(app).get("/entities/1/avatar")
-    assert r.status_code in (401, 403)

@@ -37,14 +37,14 @@ def post(action, headers=None, cookies=None, data=None):
 
 @pytest.mark.parametrize("action", ["pause", "resume"])
 def test_non_owner_is_refused_before_anything_is_written(action):
-    with patch("dashboard.tasks_routes.owner_pause", AsyncMock()) as op:
+    with patch("dashboard.tasks_owner_routes.owner_pause", AsyncMock()) as op:
         assert post(action, headers=SAME).status_code == 401
         op.assert_not_called()
 
 
 @pytest.mark.parametrize("action", ["pause", "resume"])
 def test_cross_origin_owner_post_is_refused(action):
-    with patch("dashboard.tasks_routes.owner_pause", AsyncMock()) as op:
+    with patch("dashboard.tasks_owner_routes.owner_pause", AsyncMock()) as op:
         evil = post(action, headers={"origin": "https://evil.example"}, cookies=cookie())
         assert evil.status_code == 403
         assert post(action, cookies=cookie()).status_code == 403  # ни Origin, ни Sec-Fetch-Site
@@ -53,23 +53,22 @@ def test_cross_origin_owner_post_is_refused(action):
 
 @pytest.mark.parametrize(("action", "paused"), ACTIONS)
 def test_owner_same_origin_calls_service_with_reason(action, paused):
-    with patch("dashboard.tasks_routes.owner_pause", AsyncMock()) as op, \
-            patch("dashboard.tasks_routes.load_detail", AsyncMock(return_value=None)):
+    with patch("dashboard.tasks_owner_routes.owner_pause", AsyncMock()) as op:
         r = post(action, headers=SAME, cookies=cookie())
         op.assert_awaited_once_with("main", "T-1", "пауза", paused=paused)
-        assert r.status_code == 404  # карточка не найдена -> 404, действие уже записано
+        assert r.status_code == 200
 
 
 @pytest.mark.parametrize("action", ["pause", "resume"])
 def test_service_errors_map_to_http_codes(action):
     for exc, code in ((TaskNotFound("main", "T-1"), 404), (TaskBusy("done"), 409),
                       (ValueError("reason must not be empty"), 422)):
-        with patch("dashboard.tasks_routes.owner_pause", AsyncMock(side_effect=exc)):
+        with patch("dashboard.tasks_owner_routes.owner_pause", AsyncMock(side_effect=exc)):
             assert post(action, headers=SAME, cookies=cookie()).status_code == code
 
 
 @pytest.mark.parametrize("action", ["pause", "resume"])
 def test_missing_reason_is_422(action):
-    with patch("dashboard.tasks_routes.owner_pause", AsyncMock()) as op:
+    with patch("dashboard.tasks_owner_routes.owner_pause", AsyncMock()) as op:
         assert post(action, headers=SAME, cookies=cookie(), data={}).status_code == 422
         op.assert_not_called()
