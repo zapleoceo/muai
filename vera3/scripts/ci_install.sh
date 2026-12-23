@@ -43,7 +43,7 @@ case "$MODE" in
     ;;
   e2e)
     pip install -e "$ROOT/shared[dev]" aiosqlite
-    pip install -e "$ROOT/services/dashboard" playwright==1.66.0 "$XDIST"
+    pip install -e "$ROOT/services/dashboard" playwright==1.66.0
     python -m playwright install --with-deps chromium
     ;;
   *)
