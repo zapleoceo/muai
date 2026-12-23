@@ -46,6 +46,11 @@ if [ -n "$MIGRATIONS" ]; then
 fi
 [ "${TRAIN_DRY_RUN:-0}" != 1 ] || exit 0
 
+# Гейт имён сравнивает весь пакет: PR мог пройти свой CI, а в пакете #637 упал.
+GATES="$(bash "$(dirname "${BASH_SOURCE[0]}")/preflight.sh" --quick --base "$BASE" 2>&1)" || {
+  echo "$GATES" | grep -E 'error|FAIL'
+  echo "быстрые проверки не прошли, ветка $BRANCH не отправлена"; exit 1; }
+
 git push -q "$REMOTE" "HEAD:refs/heads/$BRANCH"
 gh pr create --base master --head "$BRANCH" --title "release: пакет ${BRANCH#release/}" \
   --body "Общий выпуск проверенных PR. Сливать только merge-коммитом, не squash.$TAKEN"
