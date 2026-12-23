@@ -47,6 +47,7 @@ class _Member:
     active: int
     last_capacity: BrokerCapacity | None
     last_account: BrokerAccount | None
+    capacity_at: datetime | None
 
 
 async def _queue() -> Counter[str]:
@@ -90,7 +91,7 @@ async def report(samples: int, every_s: float) -> list[str]:
             lines.append(f"{w.principal}: брокер не дал ёмкость ({exc.code})")
         members.append(_Member(w.principal, (w.capability.removeprefix("agent:"), w.account_id),
                                w.max_parallel, held[w.principal],
-                               cap, cap.account if cap else None))
+                               cap, cap.account if cap else None, datetime.now(UTC)))
     for m in members:
         board.join(m)
     for m in members:

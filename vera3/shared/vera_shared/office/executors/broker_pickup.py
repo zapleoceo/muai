@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -53,6 +54,18 @@ async def _granted(s: AsyncSession, room: str, principal: str) -> frozenset[str]
         if principal in policy_repo.principals_of(grant):
             found.add(key)
     return frozenset(found)
+
+
+async def still_allowed(who: LeaseHolder, room: str, project: str, access: ProjectAccess) -> bool:
+    """Допуск и доказанный доступ к проекту на сейчас: после взятия карточки их могли снять."""
+    async with get_session() as s:
+        ident = await resolve_instance(s, who.principal, who.instance)
+        grant = await policy_repo.current_grant(s, room, project)
+        if ident is None or who.principal not in policy_repo.principals_of(grant):
+            return False
+        verified = await access.verified(ident.instance_id, ident.epoch, datetime.now(UTC),
+                                         session=s)
+        return project in {project_key_or_none(p) for p in verified}
 
 
 async def _candidates(s: AsyncSession, room: str, granted: frozenset[str],

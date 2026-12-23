@@ -27,6 +27,7 @@ from vera_shared.office.executors.broker_http import (  # noqa: E402
     parse_account,
 )
 from vera_shared.office.executors.broker_port import (  # noqa: E402
+    BrokerAbsentWindow,
     BrokerAccount,
     BrokerQuotaWindow,
 )
@@ -117,6 +118,18 @@ async def test_repeated_window_keeps_the_latest_measurement() -> None:
     account = parse_account({"account_id": "owner", "quota_windows": [
         _window("5h", 90, measured=-1), _window("5h", 20, measured=0)]})
     assert [w.percent_used for w in account.quota_windows] == [20.0]
+
+
+async def test_only_an_explicit_answer_marks_a_window_as_absent() -> None:
+    at = _at(0)
+    gone = {"window": "5h", "not_applicable": True, "measured_at": at}
+    account = parse_account({"account_id": "owner", "quota_windows": [gone, _window("week", 30)]})
+    assert account.absent_windows == (BrokerAbsentWindow("5h", at),)
+    assert [w.window for w in account.quota_windows] == ["week"]
+    for raw in ({**gone, "not_applicable": "true"}, {**gone, "not_applicable": 1},
+                {**gone, "not_applicable": False}, {**gone, "measured_at": None},
+                {**gone, "window": "1d"}, {"window": "5h", "measured_at": at}, None):
+        assert parse_account({"account_id": "owner", "quota_windows": [raw]}).absent_windows == ()
 
 
 async def test_reason_of_unknown_limits_is_kept_only_without_windows() -> None:

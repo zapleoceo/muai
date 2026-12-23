@@ -18,6 +18,7 @@ import httpx
 from vera_shared.llm.agent_registry import get_agent
 from vera_shared.office.executors.broker_port import (
     PROFILE,
+    BrokerAbsentWindow,
     BrokerAccount,
     BrokerCapacity,
     BrokerEvent,
@@ -80,6 +81,15 @@ def _quota_window(raw: Any) -> BrokerQuotaWindow | None:
     return BrokerQuotaWindow(raw["window"], float(used), resets, measured)
 
 
+def _absent_window(raw: Any) -> BrokerAbsentWindow | None:
+    """{window, not_applicable: true, measured_at}: только точное true и время подтверждения."""
+    if (not isinstance(raw, dict) or raw.get("window") not in QUOTA_WINDOWS
+            or raw.get("not_applicable") is not True):
+        return None
+    measured = _iso_utc(raw.get("measured_at"))
+    return BrokerAbsentWindow(raw["window"], measured) if measured is not None else None
+
+
 def parse_account(raw: Any) -> BrokerAccount | None:
     """Поле account из capacity. Нет поля, null, не объект или неверный account_id — None.
     Неверный plan — plan=None; неверное окно отбрасывается, остальные остаются."""
@@ -100,10 +110,17 @@ def parse_account(raw: Any) -> BrokerAccount | None:
         if old is None or (datetime.fromisoformat(w.measured_at)
                            > datetime.fromisoformat(old.measured_at)):
             latest[w.window] = w
+    absent: dict[str, BrokerAbsentWindow] = {}
+    for a in filter(None, map(_absent_window, windows if isinstance(windows, list) else [])):
+        seen = absent.get(a.window)
+        if seen is None or (datetime.fromisoformat(a.measured_at)
+                            > datetime.fromisoformat(seen.measured_at)):
+            absent[a.window] = a
     reason = raw.get("quota_unknown")
     return BrokerAccount(account_id, plan.strip() if plan else None,
                          tuple(latest[k] for k in QUOTA_WINDOWS if k in latest),
-                         reason if not latest and reason in QUOTA_UNKNOWN else None)
+                         reason if not latest and reason in QUOTA_UNKNOWN else None,
+                         tuple(absent[k] for k in QUOTA_WINDOWS if k in absent))
 
 
 def _retry_after(r: httpx.Response) -> int | None:

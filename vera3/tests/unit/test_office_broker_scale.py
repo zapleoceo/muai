@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from vera_shared.office.executors import broker_scale as sc  # noqa: E402
 from vera_shared.office.executors.broker_port import (  # noqa: E402
+    BrokerAbsentWindow,
     BrokerAccount,
     BrokerCapacity,
     BrokerQuotaWindow,
@@ -57,6 +58,7 @@ class Member:
     active: int = 0
     last_capacity: BrokerCapacity | None = None
     last_account: BrokerAccount | None = None
+    capacity_at: datetime | None = NOW
 
 
 def _member(**kw) -> Member:
@@ -184,6 +186,24 @@ def test_swap_or_pressure_stops_new_runs_with_enough_memory(kw, why) -> None:
     assert any(why in reason for reason in plan.reasons)
 
 
+def test_the_state_right_after_a_rollout_allows_no_new_run() -> None:
+    """Замер сервера 23.12 14:02:48 UTC, через две минуты после выпуска: памяти на прогон хватает,
+    swap занят на 64,5 % и растёт, давление спадает."""
+    meminfo = "".join(f"{key}: {mb * 1024} kB\n" for key, mb in (
+        ("MemTotal", 7747), ("MemAvailable", 2975), ("SwapTotal", 4095), ("SwapFree", 4095 - 2642)))
+    psi = "some avg10=4.00 avg60=16.00 avg300=32.00 total=1\n"
+
+    def host(pressure: str) -> sc.HostView:
+        return _history(*(sc.parse_host(meminfo, pressure, 4, NOW - timedelta(minutes=m))
+                          for m in (4, 2, 0))).view(NOW)
+
+    assert _plan(_member(), host=host(psi)).new == 0
+    calm = "some avg10=0.00 avg60=0.00 avg300=0.00 total=1\n"  # одного swap достаточно
+    plan = _plan(_member(active=1), host=host(calm))
+    assert (plan.new, plan.limit, plan.known) == (0, 1, True)
+    assert any("swap заполнен" in reason for reason in plan.reasons)
+
+
 def test_unread_pressure_means_no_new_run() -> None:
     plan = _plan(_member(active=1), host=_calm(psi=None))
     assert (plan.known, plan.new, plan.limit) == (False, 0, 1)
@@ -273,6 +293,46 @@ def test_unknown_stale_or_conflicting_quota_means_no_new_run(account, state) -> 
     for m, limit in ((idle, 0), (busy, 1)):  # идущий прогон доводится
         plan = _plan(m, host=_calm(**BIG))
         assert (plan.known, plan.new, plan.limit) == (False, 0, limit)
+
+
+def _without_5h(at: timedelta = -timedelta(minutes=5), usedw: float = 10) -> BrokerAccount:
+    return BrokerAccount("owner", "Max", (_account(usedw=usedw).quota_windows[1],),
+                         absent_windows=(BrokerAbsentWindow("5h", _iso(at)),))
+
+
+def test_a_window_the_provider_says_does_not_exist_is_not_a_limit() -> None:
+    view = sc.quota_view(CLAUDE, [_without_5h()], NOW)
+    assert (view.state, view.used) == ("ok", {"week": 10.0}) and "5h у подписки нет" in view.reason
+    assert _plan(_member(account=_without_5h(usedw=90)), host=_calm(**BIG)).new == 1
+    assert _plan(_member(account=_without_5h(usedw=90.1)), host=_calm(**BIG)).new == 0
+
+
+@pytest.mark.parametrize(("account", "state"), [
+    (_without_5h(-timedelta(hours=1)), "stale"),      # подтверждение старое
+    (_without_5h(timedelta(hours=1)), "conflict"),
+    (replace(_account(), absent_windows=_without_5h().absent_windows), "conflict"),  # и есть, и нет
+    (BrokerAccount("owner", "Max", absent_windows=tuple(
+        BrokerAbsentWindow(name, _iso(timedelta(0))) for name in ("5h", "week"))), "unknown"),
+    (BrokerAccount("owner", "Max", absent_windows=_without_5h().absent_windows), "unknown"),
+])
+def test_an_absent_window_never_hides_an_unknown_limit(account, state) -> None:
+    assert sc.quota_view(CLAUDE, [account], NOW).state == state
+    assert _plan(_member(account=account), host=_calm(**BIG)).new == 0
+
+
+def test_the_latest_answer_decides_whether_the_window_exists() -> None:
+    measured = _account(used5=95)  # тот же момент, что у _without_5h()
+    assert sc.quota_view(CLAUDE, [_without_5h(), measured], NOW).state == "conflict"
+    later = _account(used5=95, measured=-timedelta(minutes=1))
+    assert sc.quota_view(CLAUDE, [_without_5h(), later], NOW).used["5h"] == 95
+    gone = _without_5h(-timedelta(minutes=1))
+    assert "5h" not in sc.quota_view(CLAUDE, [measured, gone], NOW).used
+
+
+def test_an_old_capacity_answer_is_unknown() -> None:
+    for at, new in ((NOW - timedelta(seconds=59), 1), (NOW - timedelta(seconds=61), 0), (None, 0)):
+        plan = _plan(_member(capacity_at=at), host=_calm(avail=2975))
+        assert (plan.new, plan.known) == (new, new == 1)
 
 
 def test_two_readings_of_one_moment_must_agree() -> None:

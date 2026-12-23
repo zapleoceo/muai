@@ -31,7 +31,7 @@ class _Member:
     principal, quota_key, static_parallel, active = BROKER, ("claude", "owner"), 1, 0
 
     def __init__(self) -> None:
-        now = datetime.now(UTC)
+        now = self.capacity_at = datetime.now(UTC)
         at, reset = now.isoformat(), (now + timedelta(hours=2)).isoformat()
         self.last_account = BrokerAccount("owner", "Max", tuple(
             BrokerQuotaWindow(name, 90.0, reset, at) for name in ("5h", "week")))

@@ -15,7 +15,11 @@ from vera_shared.db.models_office_offers import OfficeOfferRow
 from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.dispatch import live
-from vera_shared.office.executors import broker_adapter, broker_scale_cli
+from vera_shared.office.executors import (
+    broker_adapter,
+    broker_scale_cli,
+    broker_submit,
+)
 from vera_shared.office.executors.broker_adapter import BrokerExecutor
 from vera_shared.office.executors.broker_config import parse_workers
 from vera_shared.office.executors.broker_port import BrokerAccount, BrokerQuotaWindow
@@ -24,6 +28,7 @@ from vera_shared.office.executors.broker_scale import (
     ScaleBoard,
     ScaleSettings,
 )
+from vera_shared.office.routing.grants_service import set_project_grants
 from vera_shared.room import watchdog
 from vera_shared.timeutil import utc_naive_now
 
@@ -129,6 +134,41 @@ async def test_an_ended_run_frees_the_host_at_once_and_quota_after_a_measurement
     second._account_at = float("-inf")  # прошло CLAIM_EVERY_S: такт перечитывает ёмкость
     await second.sync_account()
     assert await second._pick() == "accepted"
+
+
+async def _revoke() -> None:
+    await set_project_grants(room="main", project="Office", principals=[SECOND],
+                             changed_by="test", reason="допуск снят")
+
+
+@pytest.mark.parametrize("change", [
+    {"account": _measured(95.0)}, {"account": None}, {"enabled": False}, {"free": 0},
+    {"projects": frozenset()}, {"capacity_refusal": "not_allowed"}, {"down": True}, None])
+async def test_a_change_between_capacity_and_submit_stops_the_run(
+        sqlite_db, pickup, monkeypatch, change) -> None:
+    """change None — у исполнителя сняли допуск к проекту."""
+    broker = FakeBroker()
+    broker.account = _measured(20.0)
+    ex = await _join(_board(), broker)
+    await set_policy(sqlite_db, [FIRST])
+    await open_task(sqlite_db, "t1")
+    assert await ex._pick() == "accepted"
+    await ex.tick()  # объявляет место для второго прогона
+    await open_task(sqlite_db, "t2")
+    policy = broker_submit.load_policy
+
+    async def changed_meanwhile(*args):
+        if change is None:
+            await _revoke()
+        for name, value in (change or {}).items():
+            setattr(broker, name, value)
+        return await policy(*args)
+
+    monkeypatch.setattr(broker_submit, "load_policy", changed_meanwhile)
+    assert await ex._pick() == "no_room"
+    task = await _row(sqlite_db, RoomTaskRow, ("main", "t2"))
+    assert (task.status, task.lease_holder, len(broker.submitted)) == ("open", None, 1)
+    assert list(ex.runs) == [("main", "t1")] and not broker.cancelled  # идущий прогон не тронут
 
 
 async def _crashed(db, broker: FakeBroker) -> None:

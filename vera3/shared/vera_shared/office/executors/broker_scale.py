@@ -98,6 +98,8 @@ MIN_SPAN = timedelta(minutes=2)
 HOST_FRESH = timedelta(minutes=2)
 #: как часто занятые места перечитываются вне допуска (заявка исполнителя и журнал)
 LOAD_EVERY_S = 10.0
+#: ответ capacity старше этого — ёмкость брокера неизвестна
+CAPACITY_FRESH = timedelta(minutes=1)
 
 
 def parse_mode(raw: str | None) -> Mode:
@@ -341,39 +343,51 @@ def _time(raw: str) -> datetime | None:
 def quota_view(key: QuotaKey, seen: Sequence[BrokerAccount | None],
                now: datetime) -> QuotaView:
     """Окна учётки по ответам capacity всех её исполнителей: по каждому окну берётся последний
-    замер. Пусто, нет окна, старый или противоречивый замер — не ok, и новых прогонов нет."""
+    замер. Пусто, нет окна, старый или противоречивый замер — не ok, и новых прогонов нет.
+    Окно, которого по ответу провайдера у подписки нет, не ограничивает; хоть одно окно нужно."""
     who = f"учётка {'/'.join(key)}"
     if not seen or any(a is None for a in seen):
         return QuotaView("unknown", {}, f"{who}: брокер не сообщил лимиты")
-    last: dict[str, tuple[datetime, datetime, float]] = {}  # окно → замер, сброс, процент
+    # окно → замер, сброс, процент; процента нет — такого окна у подписки нет
+    last: dict[str, tuple[datetime, datetime | None, float | None]] = {}
     for account in seen:
         assert account is not None
         if account.account_id != key[1]:
             return QuotaView("conflict", {}, f"{who}: брокер ответил за {account.account_id}")
         windows = {w.window: w for w in account.quota_windows}
-        missing = [w for w in QUOTA_REQUIRED if w not in windows]
+        absent = {a.window: a.measured_at for a in account.absent_windows}
+        if both := windows.keys() & absent.keys():
+            return QuotaView("conflict", {}, f"{who}: окно {', '.join(sorted(both))} и есть, и нет")
+        missing = [w for w in QUOTA_REQUIRED if w not in windows and w not in absent]
         if account.quota_unknown or missing:
             why = account.quota_unknown or "нет окна " + ", ".join(missing)
             return QuotaView("unknown", {}, f"{who}: лимиты неизвестны ({why})")
         for name in QUOTA_REQUIRED:
-            w = windows[name]
-            at, reset = _time(w.measured_at), _time(w.resets_at)
-            if at is None or reset is None:
+            w = windows.get(name)
+            at = _time(w.measured_at if w is not None else absent[name])
+            reset = _time(w.resets_at) if w is not None else None
+            percent = w.percent_used if w is not None else None
+            if at is None or (w is not None and reset is None):
                 return QuotaView("unknown", {}, f"{who}: окно {name} без времени")
             if at > now + CLOCK_SKEW:
                 return QuotaView("conflict", {}, f"{who}: замер {name} из будущего")
             old = last.get(name)
-            if old is not None and old[0] == at and abs(old[2] - w.percent_used) > 1.0:
+            if old is not None and old[0] == at and (
+                    (old[2] is None) != (percent is None)
+                    or abs((old[2] or 0.0) - (percent or 0.0)) > 1.0):
                 return QuotaView("conflict", {}, f"{who}: два разных замера {name} на "
                                                  f"{at:%H:%M} UTC")
-            if old is None or (at, w.percent_used) > (old[0], old[2]):
-                last[name] = (at, reset, w.percent_used)
+            if old is None or (at, percent or 0.0) > (old[0], old[2] or 0.0):
+                last[name] = (at, reset, percent)
     for name, (at, reset, _) in last.items():
-        if now - at > QUOTA_STALE or reset <= now:
+        if now - at > QUOTA_STALE or (reset is not None and reset <= now):
             return QuotaView("stale", {}, f"{who}: замер {name} устарел ({at:%H:%M} UTC)")
-    used = {name: percent for name, (_, _, percent) in last.items()}
-    text = ", ".join(f"{n} осталось {max(0.0, 100 - used[n]):.0f}%" for n in QUOTA_REQUIRED)
-    return QuotaView("ok", used, f"{who}: {text}", min(at for at, _, _ in last.values()))
+    used = {name: percent for name, (_, _, percent) in last.items() if percent is not None}
+    if not used:
+        return QuotaView("unknown", {}, f"{who}: ни одного действующего окна, остаток неизвестен")
+    text = ", ".join(f"{n} осталось {max(0.0, 100 - used[n]):.0f}%" if n in used
+                     else f"{n} у подписки нет" for n in QUOTA_REQUIRED)
+    return QuotaView("ok", used, f"{who}: {text}", min(last[n][0] for n in used))
 
 
 def quota_room(view: QuotaView, held: int, run_quota: dict[str, float]) -> tuple[int | None, str]:
@@ -384,7 +398,7 @@ def quota_room(view: QuotaView, held: int, run_quota: dict[str, float]) -> tuple
     if view.state != "ok":
         return None, f"{view.reason} — новых прогонов нет"
     rooms: list[int] = []
-    for name in QUOTA_REQUIRED:
+    for name in view.used:
         cost = run_quota[name]
         left = 100.0 - view.used[name] - held * cost
         need = max(QUOTA_FLOOR, cost)
@@ -392,7 +406,7 @@ def quota_room(view: QuotaView, held: int, run_quota: dict[str, float]) -> tuple
             return 0, (f"{view.reason}; резервов {held} по {cost:g}% → {name} свободно "
                        f"{max(0.0, left):.0f}%, нужно {need:g}%, новых прогонов нет")
         rooms.append(math.floor((left - need) / cost + 1e-9) + 1)
-    each = ", ".join(f"{n} {run_quota[n]:g}%" for n in QUOTA_REQUIRED)
+    each = ", ".join(f"{n} {run_quota[n]:g}%" for n in view.used)
     return min(rooms), f"{view.reason}; резервов {held}, оценка прогона {each} → новых до {min(rooms)}"
 
 
@@ -430,6 +444,9 @@ class Scaled(Protocol):
     def last_capacity(self) -> BrokerCapacity | None: ...
 
     @property
+    def capacity_at(self) -> datetime | None: ...
+
+    @property
     def last_account(self) -> BrokerAccount | None: ...
 
 
@@ -453,7 +470,9 @@ def plan_for(me: Scaled, everyone: Iterable[Scaled], host: HostView | None, load
     on_host = max(0, max(len(held), sum(p.active for p in peers)) - own)
     on_account = max(0, max(sum(map(mine, held)), sum(p.active for p in same)) - own) + len(unseen)
 
-    cap = me.last_capacity
+    cap, cap_at = me.last_capacity, me.capacity_at
+    if cap_at is None or now - cap_at > CAPACITY_FRESH:
+        cap = None
     by_host, host_why = host_room(host, on_host, settings)
     by_quota, quota_why = quota_room(view, on_account, settings.run_quota)
     rooms = [None if load is None else settings.max_total - on_host,
@@ -461,7 +480,7 @@ def plan_for(me: Scaled, everyone: Iterable[Scaled], host: HostView | None, load
     reasons = (
         "занятые места не прочитаны" if load is None
         else f"потолок {settings.max_total} на сервер, занято {on_host}",
-        "брокер: ёмкость ещё не читалась" if cap is None
+        "брокер: свежей ёмкости нет" if cap is None
         else f"брокер: слотов {cap.slots}, свободно {cap.free}"
              + ("" if cap.enabled else ", профиль выключен"),
         host_why, quota_why)
@@ -565,3 +584,9 @@ class ScaleBoard:
                 yield NO_ROOM_LEFT
                 return
             yield Admission(self.plan(member).new > 0, self.plan(member, own=1).new > 0)
+
+    async def confirm(self, member: Scaled) -> bool:
+        """Перед самой постановкой: под уже взятую аренду место всё ещё есть. Между допуском и
+        постановкой могли измениться лимиты, ёмкость брокера и память сервера."""
+        await self.refresh(force=True)
+        return self.load is not None and self.plan(member, own=1).new > 0
