@@ -1,4 +1,4 @@
-"""Synthetic letter, saved decision, Gmail double and the two services wired in memory."""
+"""Stored letter, saved decision, Gmail double and the two services wired in memory."""
 from __future__ import annotations
 
 import json
@@ -8,6 +8,7 @@ import httpx
 from dashboard.console.inbox import mark_read_permit, repo
 from dashboard.console.studio_team import state as st
 from fastapi import FastAPI
+from gmail_letter import MAILBOX, letter
 from ingestor_gmail import hub_http, mark_read
 from sqlalchemy import select
 from test_inbox_dispatch import add
@@ -21,7 +22,6 @@ from vera_shared.ingest import gmail_mark_read
 from vera_shared.ingest.gmail_ids import event_key
 from vera_shared.timeutil import utc_naive_now
 
-MAILBOX = "owner@example.test"
 WORK = "someone@itstep.org"
 SECRET = "synthetic-internal-secret"
 MODIFY = "https://www.googleapis.com/auth/gmail.modify"
@@ -57,26 +57,6 @@ class Gmail:
         for label in json.loads(request.content)["removeLabelIds"]:
             self.labels.remove(label)
         return httpx.Response(200, json={"id": "abc123", "labelIds": self.labels})
-
-
-def letter(**changes):
-    """An admitted row and receipt; `part__name=value` changes one field."""
-    row = {"source": "gmail", "account": MAILBOX, "project": "personal", "status": "done",
-           "nature": "world_event", "importance": 10,
-           "content": "Weekly digest of garden ideas https://example.test/a?utm=1",
-           "meta": {"bulk": ["list-unsubscribe"], "direction": "received", "subject": "Garden ideas"},
-           "triage": {"needs_action": False, "topics": ["новости"],
-                      "signals": [{"type": "news", "summary": "garden", "date": None}]}}
-    receipt = {"decision": "noise", "reaction": "noise", "importance": 10, "task_id": None}
-    for key, value in changes.items():
-        part, _, name = key.partition("__")
-        if not name:
-            row[part] = value
-        elif part == "receipt":
-            receipt[name] = value
-        else:
-            row[part] = {**row[part], name: value}
-    return row, receipt
 
 
 async def seed_letter(db, *, at=None, status="done", received=None, meta=None):

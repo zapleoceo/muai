@@ -6,12 +6,25 @@ from pathlib import Path
 
 import asyncpg
 import pytest
-from dashboard.console.inbox import jobs, mirror, rapid, repo, store, worker
+import pytest_asyncio
+from dashboard.console.inbox import (
+    jobs,
+    mark_read_permit,
+    marks,
+    mirror,
+    rapid,
+    repo,
+    store,
+    worker,
+)
 from dashboard.console.studio_team import state as st
+from gmail_letter import MAILBOX, letter
 from sqlalchemy.engine import make_url
 from vera_shared.db.engine import close_engine, init_engine
 from vera_shared.inbox.parity import mismatches
 from vera_shared.ingest import insert_events
+from vera_shared.ingest.gmail_ids import event_key
+from vera_shared.ingest.gmail_mark_read import MarkRead
 from vera_shared.timeutil import utc_naive_now
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "infra/migrations"
@@ -25,16 +38,17 @@ def _test_url() -> str:
     return url
 
 
-async def _event(key: str) -> int:
+async def _event(key: str, **changes) -> int:
     now = utc_naive_now()
     return (await insert_events([{
         "source": "telegram", "source_event_id": key, "account": "fixture", "project": "personal",
         "content_text": "synthetic", "occurred_at": now, "received_at": now,
-        "triage_status": "pending"}]))[0]["event_id"]
+        "triage_status": "pending", **changes}]))[0]["event_id"]
 
 
-@pytest.mark.asyncio
-async def test_inbox_items_is_the_truth_and_gaps_are_visible(pg_schema_reset, monkeypatch):
+@pytest_asyncio.fixture
+async def one_triage(pg_schema_reset, monkeypatch):
+    """The real inbox triggers over an empty schema; yields a raw connection."""
     url = _test_url()
     monkeypatch.setenv("OFFICE_ROOM", "one-triage-test")
     monkeypatch.setenv("INBOX_TRIAGE", "one")
@@ -42,10 +56,6 @@ async def test_inbox_items_is_the_truth_and_gaps_are_visible(pg_schema_reset, mo
     await close_engine()
     engine = await init_engine(url)
     conn = await asyncpg.connect(url.replace("postgresql+asyncpg:", "postgresql:"))
-
-    async def agent(row, budget):
-        return {"route": "memory"}
-
     try:
         async with engine.begin() as db:
             await pg_schema_reset(db)
@@ -56,25 +66,7 @@ async def test_inbox_items_is_the_truth_and_gaps_are_visible(pg_schema_reset, mo
         await conn.execute("ALTER TABLE inbox_items ADD personal boolean")  # 124
         await worker.configure(True)
         assert await jobs.activate()
-
-        good = await _event("good")
-        await rapid.process_event(await jobs.reserve(jobs.INPUT), agent=agent)
-        assert await conn.fetchval(
-            "SELECT kv_receipt->>'decision' FROM inbox_items WHERE source_ref=$1", str(good)) == "memory"
-        assert await mismatches() == (0, [])
-        assert await mirror.compare() == 0
-
-        bad = await _event("bad")
-        ticket = await jobs.reserve(jobs.INPUT)
-        await conn.execute("ALTER TABLE console_studio_items DISABLE TRIGGER USER")
-        with pytest.raises(store.MirrorGap):
-            await rapid.process_event(ticket, agent=agent)
-        assert not await st.find(repo.RECEIPT, str(bad))
-        await conn.execute("""UPDATE console_studio_items SET body = body || '{"decision":"noise"}'::jsonb
-                              WHERE kind='inbox_receipt' AND id=$1""", str(good))
-        assert await mismatches() == (1, [f"inbox_receipt:{good}"])
-        assert await mirror.compare() == 1
-        assert (await st.find("inbox", "parity"))["mismatches"] == 1
+        yield conn
     finally:
         await conn.execute("""
             DROP TRIGGER IF EXISTS inbox_dispatch_event ON events;
@@ -83,3 +75,52 @@ async def test_inbox_items_is_the_truth_and_gaps_are_visible(pg_schema_reset, mo
         """)
         await conn.close()
         await close_engine()
+
+
+@pytest.mark.asyncio
+async def test_inbox_items_is_the_truth_and_gaps_are_visible(one_triage):
+    conn = one_triage
+
+    async def agent(row, budget):
+        return {"route": "memory"}
+
+    good = await _event("good")
+    await rapid.process_event(await jobs.reserve(jobs.INPUT), agent=agent)
+    assert await conn.fetchval(
+        "SELECT kv_receipt->>'decision' FROM inbox_items WHERE source_ref=$1", str(good)) == "memory"
+    assert await mismatches() == (0, [])
+    assert await mirror.compare() == 0
+
+    bad = await _event("bad")
+    ticket = await jobs.reserve(jobs.INPUT)
+    await conn.execute("ALTER TABLE console_studio_items DISABLE TRIGGER USER")
+    with pytest.raises(store.MirrorGap):
+        await rapid.process_event(ticket, agent=agent)
+    assert not await st.find(repo.RECEIPT, str(bad))
+    await conn.execute("""UPDATE console_studio_items SET body = body || '{"decision":"noise"}'::jsonb
+                          WHERE kind='inbox_receipt' AND id=$1""", str(good))
+    assert await mismatches() == (1, [f"inbox_receipt:{good}"])
+    assert await mirror.compare() == 1
+    assert (await st.find("inbox", "parity"))["mismatches"] == 1
+
+
+@pytest.mark.asyncio
+async def test_mark_read_permit_reads_the_real_decision(one_triage, monkeypatch):
+    """A decision made by the dispatcher is admitted; the owner's later one withdraws the permit."""
+    monkeypatch.setenv("GMAIL_MARK_READ", "dry_run")
+    row, _ = letter()
+    ident = await _event(event_key(MAILBOX, "abc123"), source="gmail", account=MAILBOX,
+                         content_text=row["content"], metadata=row["meta"], triage_status="done",
+                         importance=10, triage_metadata=row["triage"])
+
+    async def agent(row, budget):
+        return {"route": "noise", "reaction": "noise", "importance": 10}
+
+    await rapid.process_event(await jobs.reserve(jobs.INPUT), agent=agent)
+    receipt = await st.find(repo.RECEIPT, str(ident))
+    asked = MarkRead(event_id=ident, message_id="abc123", account=MAILBOX,
+                     decision=mark_read_permit.stamp(receipt))
+    assert await mark_read_permit.refusal(asked) is None, (receipt, await marks.marks([ident]))
+    await one_triage.execute("""UPDATE inbox_items SET reaction='needs_owner',
+        kv_receipt = kv_receipt - 'dispatcher_reaction' WHERE source_ref=$1""", str(ident))
+    assert await mark_read_permit.refusal(asked) == "decision_changed"
