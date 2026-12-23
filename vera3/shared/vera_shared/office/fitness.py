@@ -19,6 +19,7 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import device_route, pm_access, pm_models
 from vera_shared.office.agent_names import place_title
+from vera_shared.office.device_places import places
 from vera_shared.office.executors.broker_marks import unresolved
 from vera_shared.office.intake_common import office_room
 from vera_shared.room.personal import is_personal
@@ -45,7 +46,8 @@ WARNING = ("Карточка ваша, но паспорт этой сессии
 class Needs:
     code: bool = False
     windows: bool = False
-    devices: frozenset[str] = frozenset()  # any of them
+    devices: frozenset[str] = frozenset()
+    either: bool = False  # any of the devices will do, otherwise every one is needed
     project: str | None = field(default=None, compare=False)
 
     def __bool__(self) -> bool:
@@ -53,11 +55,17 @@ class Needs:
 
     @property
     def names(self) -> str:
+        every = len(self.devices) > 1 and not self.either
+        found = ("устройства " if every else "устройство ") + (" и " if every else " или ").join(sorted(self.devices))
         return ", ".join([*(["среду для работы с кодом"] if self.code else []), *(["Windows"] if self.windows else []),
-                          *(["устройство " + " или ".join(sorted(self.devices))] if self.devices else [])])
+                          *([found] if self.devices else [])])
 
     def __str__(self) -> str:
-        return f"Нужен исполнитель, чей паспорт подтверждает: {self.names}." if self else ""
+        if not self:
+            return ""
+        split = (" Одна сессия подтверждает только одно устройство, разделите карточку по устройствам."
+                 if len(self.devices) > 1 and not self.either else "")
+        return f"Нужен исполнитель, чей паспорт подтверждает: {self.names}.{split}"
 
 
 def inbox_profile(task: Task) -> str | None:
@@ -83,15 +91,16 @@ def text_needs(text: str, role: str = "tech", *, refs: Iterable[Any] | None = No
     code = bool(linked or paths)
     if role in _READERS:
         return Needs(code=code, project=project)
+    devices, either = places(text)
     return Needs(code=bool(code or _CODE_URL.search(text) or _CODE.search(text)),
-                 windows=bool(_WINDOWS.search(text)), devices=frozenset(device_route.devices(text)), project=project)
+                 windows=bool(_WINDOWS.search(text)), devices=devices, either=either, project=project)
 
 
 async def card_needs(db: AsyncSession, task: Task) -> Needs:
     """Only the request itself counts, see owner_text. Personal and voice cards have their own recipients."""
     if task.room != office_room() or task.task_id.startswith(VOICE) or is_personal(task):
         return Needs()
-    text = " ".join(part for part in await device_route.owner_text(db, task) if part)
+    text = "\n".join(part for part in await device_route.owner_text(db, task) if part)
     return text_needs(text, inbox_profile(task) or direct_role(text), refs=task.refs, paths=task.paths,
                       project=task.project)
 
@@ -131,9 +140,11 @@ async def missing(db: AsyncSession, instance_id: str | None, needs: Needs) -> Ne
     codes = not chat and (client in _CODERS or pm_access.is_server(reg.principal)
                           or needs.code and await _repository(db, needs.project, inst.instance_id))
     windows = not chat and "windows" in str((reg.hardware or {}).get("os") or "").casefold()
-    here = {computer(reg), (reg.machine or "").casefold()}
-    return replace(needs, code=needs.code and not codes, windows=needs.windows and not windows,
-                   devices=frozenset() if needs.devices & here else needs.devices)
+    here = needs.devices & {computer(reg), (reg.machine or "").casefold()}
+    if len(here) > 1:  # one session runs on one computer, such a passport contradicts itself
+        here = frozenset()
+    left = frozenset() if here and needs.either else needs.devices - here
+    return replace(needs, code=needs.code and not codes, windows=needs.windows and not windows, devices=left)
 
 
 async def fits(db: AsyncSession, instance_id: str, needs: Needs) -> bool:

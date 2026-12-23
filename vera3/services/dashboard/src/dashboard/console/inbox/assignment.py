@@ -105,6 +105,14 @@ async def assignee(db: AsyncSession, task: Task, now: datetime, needs: fitness.N
     return Assignee(name, best.inst.principal, best.inst.instance_id, best.inst.epoch, best.label)
 
 
+async def unproven(db: AsyncSession, task: Task, now: datetime, needs: fitness.Needs) -> str:
+    """What no session of the executor in the card proves. An executor without a passport proves nothing."""
+    found = await _sessions(db, task, task.responsible or "", now, needs)
+    if any(not entry.lacking for entry in found):
+        return ""
+    return (max(found, key=lambda entry: entry.rank).lacking if found else needs).names
+
+
 def barred_author(chosen: Assignee | None, task: Task) -> str | None:
     """The author's account when the card names somebody else. It must not get the card back as a replacement."""
     return task.created_by if chosen and chosen.principal and chosen.principal != task.created_by else None

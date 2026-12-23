@@ -81,6 +81,8 @@ async def office_accept(principal: str, instance: str, offer_id: str, offer_epoc
             raise OfferLost("an earlier broker run is unresolved")
         if reason := await pm_models.refusal(s, task, now, principal, None, ident):
             raise OfferLost(reason)
+        if await pm_models.owner_chose_other(s, task, ident.instance_id):
+            raise OfferLost("the owner has named another executor")
         if lacking := await fitness.withheld(s, task, ident.instance_id):
             raise OfferLost(str(lacking))  # the passport changed after the offer
         apply_claim(task, agent=principal, now=now, lease_seconds=ACCEPT_LEASE_S,

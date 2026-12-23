@@ -13,6 +13,7 @@ from vera_shared.db.models_office_offers import OfficeOfferRow as Offer
 from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.inbox import live_dispatcher
 from vera_shared.office import common_pool, device_route, fitness, pm_access, pm_models
 from vera_shared.office.dispatch import live, offers_repo
@@ -155,15 +156,42 @@ async def _accepted(db: AsyncSession, task: Task, now: datetime,
         return None
     target = task.responsible
     if target and target not in PRINCIPALS and target == recipient == task.lease_holder:
-        # The card was addressed to the whole account. Any of its sessions that suits the card may take it.
-        return None if await fitness.withheld(db, task, task.holder_instance) else {"via": "lease"}
+        # The card was addressed to the whole account. Any of its live sessions that suits the card may take it.
+        inst = await db.get(Instance, task.holder_instance) if task.holder_instance else None
+        if (task.holder_instance and (not inst or inst.epoch != task.holder_epoch or inst.principal != recipient)
+                or await fitness.withheld(db, task, task.holder_instance)):
+            return None
+        return await _lease_proof(db, task)
     if target and (task.holder_session or task.lease_holder) == target:
         policy = await pm_models.policy_for(db, task)
         principal = (policy["executor_principal"] if policy and policy.get("executor_principal")
                      and policy.get("responsible") == target else recipient or PRINCIPALS.get(target, target))
         if task.lease_holder == principal or target == "DOT" and common_pool.in_directory(task.lease_holder, target):
-            return {"via": "lease"}
+            return await _lease_proof(db, task)
     return None
+
+
+async def _lease_proof(db: AsyncSession, task: Task) -> Row:
+    """The card was taken on purpose, by its number or by the owner's choice. What the holder lacks stays on record."""
+    lacking = await fitness.missing(db, task.holder_instance, await fitness.card_needs(db, task))
+    return {"via": "lease", **({"unproven": lacking.names} if lacking else {})}
+
+
+async def _warn_owner(db: AsyncSession, item: Item, task: Task, now: datetime) -> None:
+    """The executor chosen by the owner is never replaced. A doubt about its passport is shown instead."""
+    warning = None
+    if (task.status == "open" and task.responsible and task.responsible not in DISPATCHERS
+            and (needs := await fitness.card_needs(db, task)) and await pm_models.owner_assigned(db, task)
+            and (lacking := await assignment.unproven(db, task, now, needs))):
+        warning = (f"Исполнителя {task.responsible} назначил владелец, поэтому замены не будет. "
+                   f"Его паспорт не подтверждает: {lacking}.")
+    if warning == item.body.get("warning"):
+        return
+    item.body = {**item.body, "warning": warning}
+    if warning:
+        await record_event(db, room=task.room, task_id=task.task_id, kind="metadata_updated",
+                           agent="office_dashboard", source_kind="service", text=warning,
+                           data={"owner_choice": task.responsible})
 
 
 async def _record_sent(db: AsyncSession, item: Item, task: Task, now: datetime, attempt: int,
@@ -551,6 +579,7 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime, *,
             **proof,
         )
         return False
+    await _warn_owner(db, item, task, now)
     if is_self_pickup(task.project):
         # Executors take the card from the queue themselves. "protected" lets a rollback re-arm the ticket.
         jobs.finish(item, "protected")

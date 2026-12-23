@@ -1,8 +1,10 @@
 """The dispatcher asks the executor named by the author and offers a card only to a session able to do it."""
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 from dashboard.console.inbox import delivery, jobs, selection
+from dashboard.console.inbox.problem_details import active_reasons
 from sqlalchemy import select
 from test_inbox_delivery_recovery import task
 from test_inbox_dispatch import add
@@ -13,14 +15,18 @@ from vera_shared.db.models_office_registry import OfficeExecutorReportRow as Rep
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
-from vera_shared.office import common_pool, fitness, pm_models
+from vera_shared.office import common_pool, fitness, pm_models, waiting_cards
+from vera_shared.office.device_places import places
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.room import task_queue, tasks
+from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
+from vera_shared.voice_help.policy import SOURCE_CONFIRMED, SOURCE_UNCERTAIN_PREFIX
 
 PULL = [{"kind": "url", "ref": "https://github.com/example/demo/pull/7", "excerpt": ""}]
 CHAT = {"name": "CHAT-PC"}
 WINDOWS, LINUX = {"os": "Windows 11"}, {"os": "Ubuntu 24.04"}
+BOTH = frozenset({"acer", "asus"})
 
 
 async def _member(sqlite_db, principal, name, hardware=None, client=None, **fields):
@@ -278,7 +284,174 @@ async def test_passport_of_another_computer_rejects_a_device_card(sqlite_db, nam
     ("Ответить клиенту про Windows", "reply", None, fitness.Needs()),
     ("Ответить клиенту", "reply", PULL, fitness.Needs(code=True)),
     ("Проверить звук на Acer", "tech", None, fitness.Needs(devices=frozenset({"acer"}))),
-    ("Проверить звук на Acer и на Asus", "tech", None, fitness.Needs(devices=frozenset({"acer", "asus"}))),
+    ("Проверить звук на Acer и на Asus", "tech", None, fitness.Needs(devices=BOTH)),
+    ("Проверить звук на Acer или Asus", "tech", None, fitness.Needs(devices=BOTH, either=True)),
 ])
 def test_needs_come_from_the_request(text, role, refs, expected):
     assert fitness.text_needs(text, role, refs=refs) == expected
+
+
+@pytest.mark.parametrize("text", [
+    "Выключи звук на Asus и Acer", "Выключи звук на Асусе и Эйсере", "Проверь на Acer и на Asus",
+    "Проверь на Acer, Asus", "Проверь на ноутбуках Acer и Asus", "Проверь на ноутбуке Acer и Asus",
+    "Проверь оба ноутбука", "Проверь оба моих ноутбука", "Выключи звук на обоих ноутбуках",
+    "Выключи звук на обоих: Acer и Asus", "Обнови на обоих компьютерах, Acer или Asus", "Проверь на Acer и/или Asus",
+    "Проверь на Acer, потом на Asus", "На Acer проверь форму или текст, потом на Asus",
+    "Проверь на Acer или Asus. На Acer сначала", "device=acer; device=asus", "В любом случае проверь на Acer и Asus",
+])
+def test_every_named_device_is_needed(text):
+    assert places(text) == (BOTH, False)
+
+
+@pytest.mark.parametrize("text", [
+    "Проверь на Acer или Asus", "Проверь на Acer или на Asus", "Проверь на Эйсере либо на Асусе",
+    "Проверь на ноутбуке Acer или Asus", "Проверь на любом ноутбуке", "Проверь на любом из моих ноутбуков",
+    "Проверь на любом: Acer, Asus", "Проверь на одном из ноутбуков", "Проверь на любом ноутбуке, Acer и Asus",
+])
+def test_any_of_the_devices_will_do(text):
+    assert places(text) == (BOTH, True)
+
+
+@pytest.mark.parametrize(("text", "names"), [
+    ("Проверь звук на Acer", {"acer"}), ("Цена на Asus и Acer", set()), ("Отзывы на оба ноутбука", set()),
+    ("Исправить оба поля", set()), ("Проверить вёрстку на всех устройствах", set()),
+    ("Проверено на Acer и Asus, осталось выпустить", set()), ("Передать Acer_Vera и Acer Office", set()),
+])
+def test_other_wordings_name_no_list(text, names):
+    assert places(text) == (names, False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["Acer", "Asus", "LAB-7", None])
+async def test_one_session_never_covers_two_devices(sqlite_db, name):
+    joined = await _member(sqlite_db, "dot", "Acer_Vera", {"name": name} if name else None)
+    now = await _card(sqlite_db, text="Выключи звук на Asus и Acer")
+    assert await _step(sqlite_db, now) == (SERVER_DISPATCHER, "waiting_executor")
+    reason = await _reason(sqlite_db)
+    assert "устройства acer и asus" in reason and "разделите карточку" in reason
+    assert await _next(joined, "dot", "Acer_Vera") is None
+    warning = (await _claim(joined, "dot", "Acer_Vera"))["warning"]
+    left = {"Acer": "устройство asus", "Asus": "устройство acer"}.get(name, "устройства acer и asus")
+    assert f"не подтверждает: {left}." in warning
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("name", "able"), [("Acer", True), ("Asus", True), ("LAB-7", False), (None, False)])
+async def test_either_device_is_enough_when_the_request_says_so(sqlite_db, name, able):
+    joined = await _member(sqlite_db, "dot", "Acer_Vera", {"name": name} if name else None)
+    now = await _card(sqlite_db, text="Проверь звук на Asus или Acer")
+    assert await _step(sqlite_db, now) == (("Acer_Vera", "sent") if able else (SERVER_DISPATCHER, "waiting_executor"))
+    assert able or "устройство acer или asus" in await _reason(sqlite_db)
+    assert bool(await _next(joined, "dot", "Acer_Vera")) is able
+
+
+@pytest.mark.asyncio
+async def test_contradictory_passport_does_not_cover_both(sqlite_db):
+    joined = await _member(sqlite_db, "claude", "Fresh", {"name": "Acer"})
+    needs = fitness.Needs(devices=BOTH)
+    async with sqlite_db() as db:
+        (await db.get(Reg, joined["instance_id"])).machine = "asus"
+        await db.flush()
+        assert await fitness.missing(db, joined["instance_id"], needs) == needs
+
+
+async def _owner_choice(sqlite_db, name):
+    async with sqlite_db() as db:
+        await record_event(db, room="main", task_id="work", kind="metadata_updated", agent="owner", source_kind="human",
+                           data={"before": {"responsible": SERVER_DISPATCHER}, "after": {"responsible": name}})
+        (await db.get(RoomTaskRow, ("main", "work"))).responsible = name
+
+
+@pytest.mark.asyncio
+async def test_owner_choice_is_kept_with_a_visible_warning(sqlite_db):
+    chosen = await _member(sqlite_db, "dot", "DOT", LINUX)
+    able = await _member(sqlite_db, "claude", "Fresh", WINDOWS)
+    now = await _card(sqlite_db)
+    await _owner_choice(sqlite_db, "DOT")
+    for wait in (0, 130, 200, 1200):
+        assert (await _step(sqlite_db, now + timedelta(seconds=wait)))[0] == "DOT"
+    warning = (await _ticket(sqlite_db))["warning"]
+    assert "назначил владелец" in warning and "не подтверждает: Windows" in warning
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, ("main", "work"))
+        assert warning in (await active_reasons(db, {("main", "work"): SimpleNamespace(state="unassigned")})).values()
+        assert warning.rstrip(".") in await waiting_cards._reason(db, row, False)
+        assert len(list(await db.scalars(select(RoomTaskEventRow).where(RoomTaskEventRow.text == warning)))) == 1
+        ranked = (able["instance_id"], chosen["instance_id"])
+        assert await pm_models.eligible(db, row, now, ranked) == (chosen["instance_id"],)
+    assert await _next(able, "claude", "Fresh") is None
+    assert "Windows" in (await _claim(chosen, "dot", "DOT"))["warning"]
+    with pytest.raises(tasks.TaskBusy):
+        await _claim(able, "claude", "Fresh")
+    assert await _step(sqlite_db, utc_naive_now()) == ("DOT", "accepted")
+    assert (await _ticket(sqlite_db))["unproven"] == "Windows"
+
+
+@pytest.mark.asyncio
+async def test_suitable_owner_choice_has_no_warning(sqlite_db):
+    await _member(sqlite_db, "dot", "DOT", WINDOWS)
+    now = await _card(sqlite_db)
+    await _owner_choice(sqlite_db, "DOT")
+    assert await _step(sqlite_db, now) == ("DOT", "sent")
+    assert not (await _ticket(sqlite_db)).get("warning")
+
+
+@pytest.mark.asyncio
+async def test_another_suitable_session_of_the_account_accepts(sqlite_db):
+    pair = [await _member(sqlite_db, "helper", f"helper-{n}", WINDOWS, "claude-code") for n in (1, 2)]
+    now = await _card(sqlite_db, responsible="helper", refs=PULL)
+    assert await _step(sqlite_db, now) == ("helper", "sent")
+    asked = (await _ticket(sqlite_db))["instance"]
+    n = next(n for n in (1, 2) if pair[n - 1]["instance_id"] != asked)
+    async with sqlite_db() as db:  # a new registration without a passport of its own
+        (await db.get(Instance, pair[n - 1]["instance_id"])).epoch += 1
+    assert await _next(pair[n - 1], "helper", f"helper-{n}") is None
+    async with sqlite_db() as db:
+        (await db.get(Instance, pair[n - 1]["instance_id"])).epoch -= 1
+    assert await _next(pair[n - 1], "helper", f"helper-{n}")
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, ("main", "work"))
+        moment = utc_naive_now()
+        assert await delivery._accepted(db, row, moment, recipient="helper") == {"via": "lease"}
+        assert await delivery._accepted(db, row, moment, recipient="other") is None
+        row.holder_epoch += 1
+        assert await delivery._accepted(db, row, moment, recipient="helper") is None
+        row.holder_epoch -= 1
+        assert await delivery._accepted(db, row, row.lease_until, recipient="helper") is None
+
+
+@pytest.mark.asyncio
+async def test_personal_card_stays_with_its_two_recipients(sqlite_db):
+    able = await _member(sqlite_db, "claude", "Fresh", WINDOWS, "claude-code")
+    dot = await _member(sqlite_db, "dot", "DOT", LINUX)
+    now = await _card(sqlite_db, responsible="Fresh")
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, ("main", "work"))
+        row.personal = True
+        assert not await fitness.withheld(db, row, dot["instance_id"])
+        assert await pm_models.eligible(db, row, now, (able["instance_id"], dot["instance_id"])) == (
+            dot["instance_id"],)
+    assert await _step(sqlite_db, now) == ("DOT", "sent")
+    assert await _next(able, "claude", "Fresh") is None
+    with pytest.raises(tasks.TaskBusy, match="Личный контур"):
+        await _claim(able, "claude", "Fresh")
+    assert not await task_queue.next_task(room="main", project=None, account=None, lease_seconds=60, agent="vera",
+                                          session=None, relay=True)
+    assert await _next(dot, "dot", "DOT")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("confirmed", [False, True])
+async def test_voice_request_still_waits_for_its_confirmation(sqlite_db, confirmed):
+    able = await _member(sqlite_db, "claude", "Fresh", WINDOWS, "claude-code")
+    row = task("help-vc-7", next_action="Проверить звук в Windows",
+               refs=[{"kind": "event", "ref": SOURCE_UNCERTAIN_PREFIX + "7"},
+                     *([{"kind": "event", "ref": SOURCE_CONFIRMED}] if confirmed else [])])
+    await add(sqlite_db, row)
+    relay = {"room": "main", "project": None, "account": None, "lease_seconds": 60, "agent": "vera", "session": None}
+    if not confirmed:
+        assert await _next(able, "claude", "Fresh") is None
+        with pytest.raises(tasks.TaskBusy, match="unconfirmed voice"):
+            await tasks.claim(room="main", task_id="help-vc-7", agent="claude", session="Fresh",
+                              instance=able["instance"], lease_seconds=60)
+    assert bool(await task_queue.next_task(**relay, relay=True)) is confirmed

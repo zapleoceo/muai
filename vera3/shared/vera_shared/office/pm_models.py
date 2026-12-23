@@ -104,6 +104,15 @@ async def owner_assigned(db, task) -> bool:
     return initial == task.responsible
 
 
+async def owner_chose_other(db, task, instance_id: str) -> bool:
+    """The owner has named the executor, and this session does not belong to it."""
+    if not await owner_assigned(db, task):
+        return False
+    inst = await db.get(Instance, instance_id)
+    return not inst or task.responsible not in (
+        (inst.client_info or {}).get("session") or inst.label, inst.principal)
+
+
 def waiting(private: bool = False) -> str:
     if private:
         return "Личные и семейные карточки берут только Дуэт и DOT. Нужна их свободная сессия, которая слушает Room."
@@ -116,7 +125,8 @@ async def eligible(db, task, now, ranked):
     if await device_route.requested_machine(db, task):
         return ()
     ranked = await common_pool.screen(db, task, ranked, now)
-    ranked = tuple([ident for ident in ranked if not await fitness.withheld(db, task, ident)])
+    ranked = tuple([ident for ident in ranked if not (
+        await owner_chose_other(db, task, ident) or await fitness.withheld(db, task, ident))])
     policy = await policy_for(db, task)
     private = is_personal(task)
     if not policy and not private:

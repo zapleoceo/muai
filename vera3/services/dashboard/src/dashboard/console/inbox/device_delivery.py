@@ -73,7 +73,7 @@ async def deliver_device(db, item, task, now, machine):
         if needs.code or needs.windows:
             reason += f" {needs}"
         if machine == "?":
-            reason = "Указаны разные устройства. Уточните одно устройство для исполнения."
+            reason = f"Работа нужна на нескольких устройствах. {needs}".strip()
         item.body = await pickup_backoff.settle(db, task, item.body, exhausted)
         task.responsible = SERVER_DISPATCHER
         if previous or info.get("reason") != reason:

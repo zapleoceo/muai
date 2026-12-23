@@ -13,7 +13,7 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.inbox.project_rules import inbox_project_key
 from vera_shared.office import device_route, fitness, pm_access, pm_models
-from vera_shared.office.agent_names import place_title
+from vera_shared.office.device_places import places
 from vera_shared.office.dispatcher_names import DISPATCHERS
 from vera_shared.office.intake_common import office_room
 from vera_shared.room.personal import is_personal, private_project
@@ -75,13 +75,13 @@ async def device_refuses(db: AsyncSession, task: Task, principal: str, session: 
 
 
 async def _same_computer(db: AsyncSession, task: Task, inst: Instance) -> bool:
-    """The passport of this registration names the one computer of the card."""
+    """The passport of this registration names the computer of the card, or one of those that will do."""
     reg = await db.get(Reg, inst.instance_id)
     if not reg or reg.epoch != inst.epoch or reg.principal != inst.principal:
         return False
     computer = fitness.computer(reg)
-    named = {place_title(name).casefold() for name in device_route.devices(*await device_route.owner_text(db, task))}
-    return bool(computer) and named == {computer}
+    names, either = places(*await device_route.owner_text(db, task))
+    return bool(computer) and computer in names and (either or len(names) == 1)
 
 
 async def own_executor(db: AsyncSession, project: str | None, instance_id: str, now: datetime) -> bool:
