@@ -418,4 +418,5 @@ async def test_with_off_the_registered_role_takes_nothing(broker, monkeypatch):
     await worker.tick(schedule=False)
     assert await store.rows() == [] and not await st.find(pm_engine.MARK, str(qid))
     assert (await office_pm._claim())["id"] == "c"
-    assert await bot.send_next(AsyncMock(return_value=5), 7, 8)
+    assert not await bot.send_next(AsyncMock(return_value=5), 7, 8)  # the bot gives the question to Duet and DOT
+    assert await to_owner_when_confirmed(qid)

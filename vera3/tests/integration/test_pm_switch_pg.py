@@ -151,9 +151,25 @@ async def test_a_question_moves_once_from_pm_to_the_curators_and_then_to_the_own
     async with get_session() as db:
         sent = [m.to_agent for m in await db.scalars(select(RoomMessageRow)) if m.from_agent == "pm"]
     assert sorted(sent) == ["claude-duet", "dot"] and not send.await_count
+    await messages.post_message(room="main", message_id="blank", from_agent="dot", task_id="t", status="blocked",
+                                in_reply_to=pm_engine.request_id(asked["qid"], "dot"), body=" \n\t")
+    assert not await bot.send_next(send, 7, 8)  # no reason, no confirmation
     await messages.post_message(room="main", message_id="c", from_agent="dot", task_id="t", status="blocked",
                                 in_reply_to=pm_engine.request_id(asked["qid"], "dot"), body="Решает только он")
     assert await bot.send_next(send, 7, 8)
     monkeypatch.setenv("PM_ENGINE", "on")
     await role_worker._finish(event, late)
     assert await _count(RoomTaskAnswerRow) == 0 and await st.find(pm_engine.DELIVERY, str(asked["qid"]))
+
+
+@pytest.mark.parametrize("text,to_owner", [("Оплатить счёт за хостинг?", True), ("Закрываем карточку?", False)])
+async def test_with_off_two_bots_route_a_new_question_once(pg, monkeypatch, text, to_owner):
+    monkeypatch.setenv("PM_ENGINE", "off")
+    claim = await tasks.claim(room="main", task_id="t", agent="claude", title="Отчёт", lease_seconds=600)
+    await questions.ask(room="main", task_id="t", agent="claude", fencing_token=claim["fencing_token"], question=text)
+    send = AsyncMock(return_value=5)
+    await asyncio.gather(bot.send_next(send, 7, 8), bot.send_next(send, 7, 8))
+    await bot.send_next(send, 7, 8)
+    async with get_session() as db:
+        sent = [m.to_agent for m in await db.scalars(select(RoomMessageRow)) if m.from_agent == "pm"]
+    assert send.await_count == to_owner and sorted(sent) == ([] if to_owner else ["claude-duet", "dot"])

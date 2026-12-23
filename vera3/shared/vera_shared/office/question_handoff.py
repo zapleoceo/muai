@@ -1,4 +1,4 @@
-"""A question goes to Duet and DOT. Shared by the dashboard, where PM works, and the bot, which watches the deadlines.
+"""A question gets its next holder. Shared by the dashboard, where PM works, and the bot, which works without it.
 
 Every step runs under the lock of the question, so the mark and the messages are written once by one of them.
 """
@@ -16,11 +16,10 @@ from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import pm_engine
 from vera_shared.office.intake_common import office_room
+from vera_shared.office.question_route import first_responder
 from vera_shared.room.messages import add_message
 from vera_shared.room.questions import question_message_id
 from vera_shared.timeutil import utc_naive_now
-
-REPEATED = "repeated_at"
 
 
 async def _request(db: AsyncSession, question: Question, *, repeat: bool = False) -> None:
@@ -40,40 +39,53 @@ async def _request(db: AsyncSession, question: Question, *, repeat: bool = False
                   "уйдёт ему вместе с ней. Без такого ответа вопрос остаётся у вас."))
 
 
-async def to_curators(db: AsyncSession, question: Question, *, owner_only: bool = False) -> None:
-    """Join the transaction that holds the lock of the question. Does nothing if PM no longer has it."""
+async def pass_on(db: AsyncSession, question: Question, to: str, *, owner_only: bool = False) -> None:
+    """Join the transaction that holds the lock of the question. Does nothing if somebody after PM has it already.
+
+    to: what `first_responder` said. All that is not for the owner at once is for Duet and DOT.
+
+    owner_only: the model left it to the owner. An agent cannot answer it in his place, but the need is not proven.
+    """
     mark = await db.get(Item, (pm_engine.MARK, str(question.qid)), populate_existing=True)
     if mark and mark.body["state"] != pm_engine.WITH_PM:
         return
+    to = to if to == pm_engine.WITH_OWNER else pm_engine.WITH_PRIVATE
     if not mark:
         mark = Item(kind=pm_engine.MARK, id=str(question.qid))
         db.add(mark)
-    mark.body = {"id": str(question.qid), "state": pm_engine.WITH_PRIVATE, "task_id": question.task_id,
-                 "at": datetime.now(UTC).isoformat(timespec="seconds"), "until": pm_engine.private_until(utc_naive_now()),
-                 "owner_only": owner_only}
-    await _request(db, question)
+    mark.body = {"id": str(question.qid), "state": to, "task_id": question.task_id,
+                 "at": datetime.now(UTC).isoformat(timespec="seconds"), "owner_only": owner_only}
+    if to == pm_engine.WITH_PRIVATE:
+        mark.body = {**mark.body, "until": pm_engine.private_until(utc_naive_now())}
+        await _request(db, question)
 
 
-async def pass_overdue(now: datetime) -> bool:
-    """One question whose deadline is over: from PM to Duet and DOT, or one repeat to them. Never to the owner."""
+async def route_next(now: datetime) -> bool:
+    """One question that PM does not handle, or one repeat to Duet and DOT.
+
+    With PM switched off a new question is routed at once, otherwise PM has its time first. The owner gets it only by
+    the rule of `first_responder`, never because the time is over.
+    """
     mark, delivery = aliased(Item), aliased(Item)
     state = mark.body["state"].as_string()
-    with_pm = or_(state == pm_engine.WITH_PM, mark.id.is_(None)) if pm_engine.enabled() else state == pm_engine.WITH_PM
-    query = (select(Question, mark).join(Task, and_(Task.room == Question.room, Task.task_id == Question.task_id))
+    late = Question.asked_at <= now - pm_engine.WINDOW
+    left = and_(or_(mark.id.is_(None), state == pm_engine.WITH_PM), late)
+    if not pm_engine.enabled():
+        left = or_(left, mark.id.is_(None))
+    query = (select(Question, Task, mark).join(Task, and_(Task.room == Question.room, Task.task_id == Question.task_id))
              .outerjoin(mark, pm_engine.mark_of(mark)).outerjoin(delivery, pm_engine.sent_to_owner(delivery))
              .where(Question.room == office_room(), Question.status == "open",
                     Task.status.not_in(("done", "cancelled")), delivery.id.is_(None), ~pm_engine.owner_turn(mark),
-                    or_(and_(with_pm, Question.asked_at <= now - pm_engine.WINDOW),
-                        and_(state == pm_engine.WITH_PRIVATE, mark.body[REPEATED].as_string().is_(None),
-                             mark.body["until"].as_string() <= now.isoformat(timespec="seconds"))))
+                    or_(left, and_(state == pm_engine.WITH_PRIVATE, mark.body[pm_engine.REPEATED].as_string().is_(None),
+                                   mark.body["until"].as_string() <= now.isoformat(timespec="seconds"))))
              .order_by(Question.qid).limit(1).with_for_update(of=(Task, Question), skip_locked=True))
     async with get_session() as db:
         if not (found := (await db.execute(query)).first()):
             return False
-        question, held = found
+        question, task, held = found
         if held and held.body["state"] == pm_engine.WITH_PRIVATE:
-            held.body = {**held.body, REPEATED: now.isoformat(timespec="seconds")}
+            held.body = {**held.body, pm_engine.REPEATED: now.isoformat(timespec="seconds")}
             await _request(db, question, repeat=True)
         else:
-            await to_curators(db, question)
+            await pass_on(db, question, first_responder(task, question))
         return True

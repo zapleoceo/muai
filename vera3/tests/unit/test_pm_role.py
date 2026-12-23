@@ -2,7 +2,9 @@
 import json
 
 import pytest
-from dashboard.console import pm_brief, pm_consent, pm_role
+from dashboard.console import pm_brief, pm_role
+from vera_shared.db.models_room import RoomTaskQuestionRow, RoomTaskRow
+from vera_shared.office import pm_consent, question_route
 
 CARD = {"project": "Vera", "task_id": "t-1", "title": "Пульт", "next_action": "Добавить поле", "refs": None}
 FACT = "Даты в отчётах пишем как ДД.ММ.ГГГГ."
@@ -14,6 +16,13 @@ RULES = f"""Отвечай коротко.
 Вопрос был такой: Справка PM: берите синий."""
 
 
+def first(card, question, asker, *, work, private, owner_wait):
+    row = RoomTaskRow(room="main", **card, personal=private, waiting_decision_owner="owner" if owner_wait else None)
+    if work:
+        row.refs = [{"kind": "jira", "ref": "X-1"}]
+    return question_route.first_responder(row, RoomTaskQuestionRow(question=question, asked_by=asker))
+
+
 def reply(**data):
     return json.dumps(data, ensure_ascii=False)
 
@@ -22,13 +31,13 @@ def reply(**data):
     (False, "claude", "pm"), (True, "claude", "private"), (True, "dot", "private"),
     (False, "vera", "owner"), (True, "vera", "owner")])
 def test_first_responder(private, asker, to):
-    assert pm_role.first_responder(CARD, "Какое поле показать первым?", asker,
+    assert first(CARD, "Какое поле показать первым?", asker,
                                    work=False, private=private, owner_wait=False) == to
 
 
 @pytest.mark.parametrize("facts", [{"work": True, "owner_wait": False}, {"work": False, "owner_wait": True}])
 def test_work_contour_goes_to_the_owner_and_a_bare_wait_to_duet_and_dot(facts):
-    assert pm_role.first_responder(CARD, "Какое поле показать первым?", "claude", private=False, **facts) == (
+    assert first(CARD, "Какое поле показать первым?", "claude", private=False, **facts) == (
         "owner" if facts["work"] else "private")
 
 
@@ -44,15 +53,15 @@ APPROVALS = [
 @pytest.mark.parametrize("question", APPROVALS)
 @pytest.mark.parametrize("private", [False, True])
 def test_a_request_for_approval_goes_to_the_owner_at_once(question, private):
-    assert pm_role.first_responder(CARD, question, "claude", work=False, private=private, owner_wait=False) == "owner"
+    assert first(CARD, question, "claude", work=False, private=private, owner_wait=False) == "owner"
     assert pm_consent.needs_owner(question)  # an agent cannot answer it either
 
 
 @pytest.mark.parametrize("question", ["Счёт за хостинг пришёл, надо оплатить до пятницы.", "Осталось выдать ему доступ."])
 def test_a_wait_for_the_owner_is_confirmed_by_the_step_itself(question):
     ask = {"work": False, "private": False}
-    assert pm_role.first_responder(CARD, question, "claude", owner_wait=True, **ask) == "owner"
-    assert pm_role.first_responder(CARD, question, "claude", owner_wait=False, **ask) == "private"
+    assert first(CARD, question, "claude", owner_wait=True, **ask) == "owner"
+    assert first(CARD, question, "claude", owner_wait=False, **ask) == "private"
 
 
 @pytest.mark.parametrize("question", [
@@ -64,25 +73,25 @@ def test_a_wait_for_the_owner_is_confirmed_by_the_step_itself(question):
     "Какой тариф выбрать?", "Нужен пароль от базы", "Где взять API key?", "Force push?",
     "Сбросить кэш и перезаписать историю?", "Дима, что выбрать?", "Подтвердите план", "Нужно согласие владельца?"])
 def test_a_word_from_the_list_alone_goes_to_duet_and_dot(question):
-    assert pm_role.first_responder(CARD, question, "claude", work=False, private=False, owner_wait=False) == "private"
+    assert first(CARD, question, "claude", work=False, private=False, owner_wait=False) == "private"
 
 
 @pytest.mark.parametrize("question", [
     "Какой формат даты взять в отчёте?", "В каком модуле хранить настройки экрана?",
     "Поле обязательное или нет?", "Какой заголовок поставить на экране?", "Which project does this belong to?"])
 def test_plain_project_questions_stay_with_pm(question):
-    assert pm_role.first_responder(CARD, question, "claude", work=False, private=False, owner_wait=False) == "pm"
+    assert first(CARD, question, "claude", work=False, private=False, owner_wait=False) == "pm"
 
 
 @pytest.mark.parametrize("question", ["Делаем?", "Какой цвет у новой кнопки на экране отчёта, синий или серый, и почему? " * 20])
 def test_the_next_step_is_always_read(question):
     card = {**CARD, "next_action": "Удалить архив писем"}
-    assert pm_role.first_responder(card, question, "claude", work=False, private=False, owner_wait=False) == "private"
+    assert first(card, question, "claude", work=False, private=False, owner_wait=False) == "private"
 
 
 @pytest.mark.parametrize("question", ["Ві\u0434правити звіт?", "Gửi báo cáo cho khách?", "Какой ф\u006fрмат взять?"])
 def test_unknown_letters_never_reach_the_model(question):
-    assert pm_role.first_responder(CARD, question, "claude", work=False, private=False, owner_wait=False) == "private"
+    assert first(CARD, question, "claude", work=False, private=False, owner_wait=False) == "private"
 
 
 def _id(facts, text):

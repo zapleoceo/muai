@@ -30,6 +30,8 @@ PRIVATE_RECIPIENTS = {"claude-duet": "Дуэт", "dot": "DOT"}
 #: The status of a reply that confirms the need for the owner.
 CONFIRMS = "blocked"
 _REQUEST, _REPEAT = "pm-question-", "-2"
+_BLANK = " \t\r\n\u00a0\u200b\ufeff"
+REPEATED = "repeated_at"  # in the mark: Duet and DOT were asked for the second time
 #: PM passes the question on in this time, or the bot gives it to Duet and DOT. A stopped dashboard cannot hide it.
 WINDOW = timedelta(minutes=3)
 #: Duet and DOT are asked once more after this time.
@@ -61,9 +63,9 @@ def holder(state: str | None, asked_by: str, told: bool) -> str:
 
     told: the need for the owner is confirmed, or he already has the message.
     """
-    if told or state == WITH_OWNER or asked_by == VOICE or (state is None and not enabled()):
+    if told or state == WITH_OWNER or asked_by == VOICE:
         return WITH_OWNER
-    return state or WITH_PM
+    return state or (WITH_PM if enabled() else WITH_PRIVATE)
 
 
 def mark_of(mark: Any) -> ColumnElement[bool]:
@@ -81,24 +83,30 @@ def request_id(qid: int, principal: str, *, repeat: bool = False) -> str:
     return f"{_REQUEST}{qid}-{principal}{_REPEAT if repeat else ''}"
 
 
-def confirmation() -> ScalarSelect[Any]:
-    """Id of the reply where Duet or DOT says that the work cannot go on without the owner, and why.
-
-    It is an ordinary Room reply to the request with status=blocked. The author of the question cannot confirm it.
-    """
+def _reply(*wanted: ColumnElement[bool]) -> ScalarSelect[Any]:
+    """Id of the first reply of Duet or DOT to the request that was sent to them. Not of the author of the question."""
     own = literal(_REQUEST) + cast(Question.qid, String) + "-" + Reply.from_agent
     return (select(Reply.id).where(
-        Reply.room == Question.room, Reply.task_id == Question.task_id, Reply.status == CONFIRMS,
+        Reply.room == Question.room, Reply.task_id == Question.task_id, *wanted,
         Reply.from_agent.in_(PRIVATE_RECIPIENTS), Reply.from_agent != Question.asked_by,
         or_(Reply.in_reply_to == own, Reply.in_reply_to == own + _REPEAT),
     ).order_by(Reply.id).limit(1).correlate(Question).scalar_subquery())
 
 
+def reply() -> ScalarSelect[Any]:
+    return _reply()
+
+
+def confirmation() -> ScalarSelect[Any]:
+    """The reply that says that the work cannot go on without the owner, and why: status=blocked with a reason."""
+    return _reply(Reply.status == CONFIRMS, func.trim(Reply.body, _BLANK) != "")
+
+
 def owner_turn(mark: Any) -> ColumnElement[bool]:
-    """The question goes to the owner now. Time alone is never a reason."""
+    """The question goes to the owner now. Neither time nor a switched off PM is a reason."""
     # Never NULL: a question without a mark must also match the negation.
-    told = [func.coalesce(mark.body["state"].as_string(), "") == WITH_OWNER, Question.asked_by == VOICE, confirmation().is_not(None)]
-    return or_(*told) if enabled() else or_(mark.id.is_(None), *told)
+    return or_(func.coalesce(mark.body["state"].as_string(), "") == WITH_OWNER, Question.asked_by == VOICE,
+               confirmation().is_not(None))
 
 
 def sent_to_owner(delivery: Any) -> ColumnElement[bool]:

@@ -28,7 +28,7 @@ from vera_shared.db.models_room import (
     RoomTaskRow,
 )
 from vera_shared.office import pm_engine
-from vera_shared.room import questions, tasks
+from vera_shared.room import messages, questions, tasks
 
 
 @pytest.fixture
@@ -189,11 +189,11 @@ async def _answers(sqlite_db):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("engine,by", [("on", "claude"), ("off", "owner")])
-async def test_an_agent_answers_under_its_own_name(dashboard, sqlite_db, asked, monkeypatch, engine, by):
+@pytest.mark.parametrize("engine", ["on", "drain", "off"])
+async def test_an_agent_answers_under_its_own_name(dashboard, sqlite_db, asked, monkeypatch, engine):
     monkeypatch.setenv("PM_ENGINE", engine)
     assert (await _answer(await asked()))["ok"]
-    assert await _answers(sqlite_db) == [by]
+    assert await _answers(sqlite_db) == ["claude"]
 
 
 @pytest.mark.asyncio
@@ -219,11 +219,12 @@ async def test_agent_then_owner_on_one_question(dashboard, sqlite_db, asked, mon
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("engine", ["on", "off"])
 @pytest.mark.parametrize("fields", [
     {"text": "Удалить старую базу?"}, {"text": "Оплатить хостинг?"}, {"text": "Дать доступ коллеге?"},
     {"text": "Отправить письмо клиенту?"}, {"asked_by": "vera"}, {"waiting_decision_owner": "owner"}])
-async def test_an_agent_cannot_close_a_matter_of_the_owner(dashboard, sqlite_db, asked, monkeypatch, fields):
-    monkeypatch.setenv("PM_ENGINE", "on")
+async def test_an_agent_cannot_close_a_matter_of_the_owner(dashboard, sqlite_db, asked, monkeypatch, fields, engine):
+    monkeypatch.setenv("PM_ENGINE", engine)
     qid = await asked(**fields)
     result = await _answer(qid, "Да")
     assert result["status"] == 409 and "решает только Дима" in json.dumps(result, ensure_ascii=False)
@@ -240,6 +241,15 @@ async def test_a_question_the_model_left_to_the_owner(dashboard, sqlite_db, aske
     async with sqlite_db() as db:
         db.add(ConsoleStudioItemRow(kind=pm_engine.MARK, id=str(qid), body={"state": "owner", "owner_only": owner_only}))
     assert (await _answer(qid))["ok"] is not owner_only
+
+
+@pytest.mark.asyncio
+async def test_an_agent_cannot_answer_what_a_curator_left_to_the_owner(dashboard, sqlite_db, asked, monkeypatch):
+    monkeypatch.setenv("PM_ENGINE", "on")
+    qid = await asked()
+    await messages.post_message(room="main", message_id="c", from_agent="dot", task_id="t", status="blocked",
+                                in_reply_to=pm_engine.request_id(qid, "dot"), body="Выбрать может только он")
+    assert (await _answer(qid))["status"] == 409 and await _answers(sqlite_db) == []
 
 
 @pytest.mark.asyncio

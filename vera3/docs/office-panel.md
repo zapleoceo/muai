@@ -285,7 +285,7 @@ AIbroker (маршрут `/management/usage` со скоупом `usage:read`); 
 
 ### Работа и личное (`QueueItem.area`)
 
-`QueueItem.area` — `work` (IT STEP) или `personal`; правило — `console/areas.py`
+`QueueItem.area` — `work` (IT STEP) или `personal`; правило — `vera_shared/office/areas.py`
 (`area_of`, `load_rules`, `AreaRules`, тип `Area`), без своих таблиц. Это **только фильтр
 отображения** в пульте — не права доступа и не граница сводок. Задача рабочая, если
 

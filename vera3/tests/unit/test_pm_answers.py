@@ -1,10 +1,11 @@
 """An answer of PM continues the work and is never read as a decision of the owner."""
 from datetime import timedelta
+from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock
 
 import pytest
 from bot_telegram import office_questions as bot
-from dashboard.console import activity, writer_kind
+from dashboard.console import activity, stuck, writer_kind
 from dashboard.console.queue_view import board_view
 from sqlalchemy import select
 from vera_shared.db.engine import get_session
@@ -19,6 +20,7 @@ from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.office import pm_engine
 from vera_shared.room import messages, owner_block, question_view, questions, tasks
 from vera_shared.room.answer_requeue import ANSWERED_PRIORITY, requeue_after_answer
+from vera_shared.room.attention import attention_dict
 from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_fields import ASSIGNED
 from vera_shared.timeutil import utc_naive_now
@@ -178,7 +180,7 @@ async def _reply(qid, agent="dot", status="blocked", to=None, body="Нужен �
 async def test_the_card_says_who_has_the_question(sqlite_db, monkeypatch):
     qid = await _ask()
     monkeypatch.delenv("PM_ENGINE", raising=False)
-    assert (await _attention()).state == "needs_owner"
+    assert (await _attention()).question_with == "Duet и Dot"
     monkeypatch.setenv("PM_ENGINE", "on")
     await _mark(qid, "pm")
     seen = await _attention()
@@ -201,15 +203,15 @@ async def test_one_question_with_the_owner_is_enough(sqlite_db, monkeypatch):
     assert (await _attention()).state == "needs_owner"
 
 
-@pytest.mark.parametrize("engine,signal,kind", [("on", None, "agent"), ("off", "question", "owner")])
-async def test_the_board_shows_the_holder(sqlite_db, monkeypatch, engine, signal, kind):
+@pytest.mark.parametrize("engine,holder", [("on", "PM"), ("off", "Duet и Dot")])
+async def test_the_board_shows_the_holder(sqlite_db, monkeypatch, engine, holder):
     monkeypatch.setenv("PM_ENGINE", engine)
     qid = await _ask()
     if engine == "on":
         await _mark(qid, "pm")
     item, = (await board_view(utc_naive_now())).items
-    assert item.owner_signal == signal and item.asks_owner == (engine == "off") and item.waits_for.kind == kind
-    assert item.question_with == ("PM" if engine == "on" else None)
+    assert item.owner_signal is None and not item.asks_owner and item.waits_for.kind == "agent"
+    assert item.question_with == holder
 
 
 async def _old(qid, minutes):
@@ -219,7 +221,8 @@ async def _old(qid, minutes):
 
 async def _mark(qid, state, **body):
     async with get_session() as db:
-        await db.merge(Item(kind=pm_engine.MARK, id=str(qid), body={"state": state, **body}))
+        await db.merge(Item(kind=pm_engine.MARK, id=str(qid), body={
+            "state": state, "at": utc_naive_now().isoformat(timespec="seconds"), **body}))
 
 
 async def _sent(message_id=5):
@@ -262,17 +265,68 @@ async def test_silence_brings_one_repeat_and_never_the_owner(sqlite_db, monkeypa
 
 async def test_a_failed_handover_does_not_stop_a_question_for_the_owner(sqlite_db, monkeypatch):
     monkeypatch.setenv("PM_ENGINE", "on")
-    monkeypatch.setattr(bot, "pass_overdue", AsyncMock(side_effect=RuntimeError))
+    monkeypatch.setattr(bot, "route_next", AsyncMock(side_effect=RuntimeError))
     await _mark(await _ask(), "owner")
     assert await _sent()
 
 
-async def test_with_off_a_new_question_goes_to_the_owner_as_before(sqlite_db, monkeypatch):
-    monkeypatch.delenv("PM_ENGINE", raising=False)
-    await _ask()
-    assert await _sent()
-    monkeypatch.setenv("PM_ENGINE", "on")  # the board does not take it back from the owner after the switch
+MODES = pytest.mark.parametrize("engine,minutes", [("off", 0), ("on", 4), ("drain", 4)])  # off, or a stopped dashboard
+
+
+@MODES
+@pytest.mark.parametrize("card", [
+    {"text": "Закрываем карточку или доделываем?"}, {"text": "Нет доступа к серверу, кто возьмёт?"},
+    {"text": "Какой формат даты?"}, {"waiting_decision_owner": "owner"}, {"personal": True}])
+async def test_without_pm_a_technical_question_goes_to_the_curators(sqlite_db, monkeypatch, engine, minutes, card):
+    monkeypatch.setenv("PM_ENGINE", engine)
+    await _old(await _ask(**card), minutes)
+    for _ in range(3):
+        assert not await _sent()
+    assert await _asked() == [("claude-duet", False), ("dot", False)]
+    assert (await _attention()).question_with == "Duet и Dot"
+
+
+@MODES
+@pytest.mark.parametrize("card", [
+    {"text": "Оплатить счёт за хостинг?"}, {"text": "Разрешаете выдать подрядчику доступ к серверу?"},
+    {"text": "Можно ли отправить письмо клиенту?"}, {"text": "Удалить старую базу?"},
+    {"text": "Надо оплатить домен.", "waiting_decision_owner": "owner"},
+    {"text": "Оплатить подарок?", "personal": True},
+    {"project": "itstep"}, {"refs": [{"kind": "jira", "ref": "X-1"}]}])
+async def test_without_pm_the_matters_of_the_owner_reach_him_once(sqlite_db, monkeypatch, engine, minutes, card):
+    monkeypatch.setenv("PM_ENGINE", engine)
+    await _old(await _ask(**card), minutes)
+    assert await _sent() and not await _sent() and await _asked() == []
     assert (await _attention()).state == "needs_owner"
+
+
+async def test_a_delivered_question_stays_with_the_owner_after_the_switch(sqlite_db, monkeypatch):
+    monkeypatch.setenv("PM_ENGINE", "on")
+    qid = await _ask()
+    async with get_session() as db:
+        db.add(Item(kind=pm_engine.DELIVERY, id=str(qid), body={"state": "sent"}))
+    await _old(qid, 60)
+    assert (await _attention()).state == "needs_owner" and not await _sent() and await _asked() == []
+
+
+@pytest.mark.parametrize("answered", [False, True])
+async def test_the_pult_shows_that_the_curators_are_silent(sqlite_db, monkeypatch, answered):
+    monkeypatch.setenv("PM_ENGINE", "on")
+    qid = await _ask()
+    handed = (utc_naive_now() - timedelta(hours=2)).isoformat(timespec="seconds")
+    await _mark(qid, "private", at=handed, until="2020-01-01T00:00:00")
+    assert (await _attention()).label_ru.startswith("вопрос у Duet и Dot")
+    assert not await _sent()  # the repeat
+    if answered:
+        await _reply(qid, status="in_progress", body="Разбираюсь")
+    seen, (item,) = await _attention(), (await board_view(utc_naive_now())).items
+    assert seen.state == "waiting"  # the watchdogs do not take it for a block of the executor
+    assert not item.asks_owner and item.waits_for.kind == "agent" and item.question_with == "Duet и Dot"
+    if answered:
+        assert item.state == "waiting" and seen.label_ru.startswith("вопрос у Duet и Dot")
+    else:
+        assert item.state == "blocked" and item.state_label == "ждёт Duet и Dot, нет ответа 2 ч"
+        assert attention_dict(seen)["state"] == "blocked" and stuck.bucket(NS(row=(await _all(RoomTaskRow))[0], attention=seen), {}, utc_naive_now()) == "blocked"
 
 
 async def test_a_voice_confirmation_does_not_wait_for_the_dashboard(sqlite_db, monkeypatch):
@@ -297,6 +351,7 @@ async def test_the_owner_gets_a_confirmed_question_once_with_the_reason(sqlite_d
 
 @pytest.mark.parametrize("asker,reply", [
     ("claude", {"status": "info"}), ("claude", {"status": "in_progress"}), ("claude", {"agent": "codex"}),
+    ("claude", {"body": ""}), ("claude", {"body": " \n\t\u00a0"}), ("claude", {"to": "pm-question-1-claude-duet"}),
     ("claude", {"to": "task-q-1"}), ("claude", {"to": "pm-question-99-dot"}),
     ("dot", {}), ("claude-duet", {"agent": "claude-duet"})])
 async def test_only_an_explicit_reply_of_the_other_curator_confirms(sqlite_db, monkeypatch, asker, reply):

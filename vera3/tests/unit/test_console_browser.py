@@ -19,6 +19,7 @@ import pytest_asyncio
 import uvicorn
 from console_kit import console_app, console_token, seed_guard_hit, seed_tasks
 from dashboard.console import session
+from question_kit import for_the_owner
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.room import questions, tasks
 from vera_shared.timeutil import utc_naive_now
@@ -865,6 +866,7 @@ async def test_summary_groups_questions_by_author(served, chromium):
                                    title=task_id))["fencing_token"]
         await questions.ask(room="main", task_id=task_id, agent=agent, fencing_token=token,
                             question=f"Вопрос {task_id}")
+    await for_the_owner()
     page, problems = await open_console(chromium, served, 1280)
     summary = view(page, "summary")
     await summary.get_by_role("heading", name="Тебя ждут 4 вопроса").wait_for()

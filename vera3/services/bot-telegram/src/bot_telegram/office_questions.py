@@ -18,7 +18,7 @@ from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import pm_engine
 from vera_shared.office.intake_common import office_room
-from vera_shared.office.question_handoff import pass_overdue
+from vera_shared.office.question_handoff import route_next
 from vera_shared.office.self_pickup import in_self_pickup
 from vera_shared.redact_view import redact_view
 from vera_shared.room.office_source import task_original_link
@@ -44,6 +44,7 @@ log = logging.getLogger(__name__)
 CLOSED = ("done", "cancelled")
 REMIND_AFTER = timedelta(days=1)
 REMINDED = "reminded_at"
+ROUTED_PER_PASS = 20
 Send = Callable[[str, str], Awaitable[int]]
 
 
@@ -139,7 +140,9 @@ async def send_next(send: Send, owner: int, bot: int) -> bool:
     if not owner or not bot:
         return False
     try:
-        await pass_overdue(utc_naive_now())
+        for _ in range(ROUTED_PER_PASS):
+            if not await route_next(utc_naive_now()):
+                break
     except Exception as exc:  # a fault here must not stop the questions that are for the owner
         log.warning("Office question handoff failed: %s", type(exc).__name__)
     row = await _claim()

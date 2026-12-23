@@ -1,4 +1,4 @@
-"""Pure decisions of the PM role: who answers an executor's question and what the model is asked.
+"""Pure decisions of the PM role: what the model is asked and how its reply is read.
 
 Nothing here reads the database or calls a model. The engine contract is in `department.roles`.
 """
@@ -10,21 +10,13 @@ import re
 from typing import Any, NamedTuple
 
 from vera_shared.llm.prompt_json import prompt_json
-from vera_shared.office import pm_engine
+from vera_shared.office.pm_consent import needs_owner
 from vera_shared.redact_view import redact_view
 from vera_shared.room.questions import MAX_ANSWER_CHARS
-from vera_shared.voice_help.policy import AGENT as VOICE
 
 from dashboard.console import pm_brief
 from dashboard.console.department.roles import Request
-from dashboard.console.pm_consent import (
-    asks_approval,
-    needs_owner,
-    question_needs_owner,
-)
 
-# Who has the question. PRIVATE is Duet or DOT, see room.personal.
-PM, PRIVATE, OWNER = pm_engine.WITH_PM, pm_engine.WITH_PRIVATE, pm_engine.WITH_OWNER
 TEMPERATURE = 0.1
 
 _QUESTION = (
@@ -45,23 +37,6 @@ class Verdict(NamedTuple):
     owner_only: bool  # the model names the owner: a reason for them to check, not a proof
     text: str  # a hint for the executor, the question stays open
     basis: str
-
-
-def first_responder(card: dict, question: str, asked_by: str, *, work: bool, private: bool,
-                    owner_wait: bool) -> str:
-    """Known without a model. Only a plain project question reaches the PM model.
-
-    work: the card belongs to the work contour, whose data stays out of Office.
-    private: the card has the «личное» mark.
-    owner_wait: the executor has named the owner as the one who decides. Alone it proves nothing.
-
-    A word about money or access only keeps the question from the model. Duet and DOT read it first, and
-    `agent_answer` does not let them decide such a matter for the owner.
-    """
-    if asked_by == VOICE or work or asks_approval(question, named=owner_wait):
-        return OWNER
-    ours = private or owner_wait or question_needs_owner(question, card.get("title"), card.get("next_action"))
-    return PRIVATE if ours else PM
 
 
 def brief_request(row: dict, prompt: str, basis: dict) -> Request:
@@ -87,7 +62,7 @@ def facts_of(rules: str) -> dict[str, str]:
 
 
 def question_request(card: dict, question: str, prompt: str, facts: dict[str, str], basis: dict) -> Request:
-    """Only the question that passed `first_responder`. Earlier ones and their answers may be private.
+    """Only the question that passed `question_route.first_responder`. Earlier ones and their answers may be private.
 
     `basis` holds the versions of the rules. A changed rule sends the question on without a hint."""
     data: dict[str, Any] = {k: card.get(k) for k in ("project", "task_id", "title")}

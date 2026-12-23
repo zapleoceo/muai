@@ -19,20 +19,28 @@ from vera_shared.office import pm_engine
 from vera_shared.room.attention import Attention, attention, attention_dict
 from vera_shared.room.owner_block import BY_OWNER, fold_pauses, parse_snooze, snooze_event
 from vera_shared.room.task_view import task_dict
+from vera_shared.timeutil import parse_iso_naive
 
 
-async def _question_helpers(s: AsyncSession, rooms: set[str], ids: list[str]) -> dict[tuple[str, str], str]:
-    """Карточки, где каждый открытый вопрос пока не у владельца, а у PM или у Duet и Dot."""
+async def _question_helpers(s: AsyncSession, rooms: set[str], ids: list[str],
+                            ) -> dict[tuple[str, str], tuple[str, datetime | None]]:
+    """Карточки, где ни один открытый вопрос не у владельца: у кого они и с какого времени Duet и Dot молчат.
+
+    Молчат: повтор уже был, а ни одного ответа на просьбу нет."""
     q, mark, delivery = RoomTaskQuestionRow, aliased(ConsoleStudioItemRow), aliased(ConsoleStudioItemRow)
     found: dict[tuple[str, str], set[str]] = {}
-    for room, tid, asked_by, body, told in (await s.execute(
+    silent: dict[tuple[str, str], datetime] = {}
+    for room, tid, asked_by, body, told, replied in (await s.execute(
             select(q.room, q.task_id, q.asked_by, mark.body,
-                   or_(pm_engine.confirmation().is_not(None), delivery.id.is_not(None)))
+                   or_(pm_engine.confirmation().is_not(None), delivery.id.is_not(None)), pm_engine.reply())
             .outerjoin(mark, pm_engine.mark_of(mark)).outerjoin(delivery, pm_engine.sent_to_owner(delivery))
             .where(q.room.in_(rooms), q.task_id.in_(ids), q.status == "open"))).all():
-        found.setdefault((room, tid), set()).add(
-            pm_engine.holder((body or {}).get("state"), asked_by, told))
-    return {key: " и ".join(pm_engine.HELPERS[name] for name in sorted(names))
+        body = body or {}
+        found.setdefault((room, tid), set()).add(pm_engine.holder(body.get("state"), asked_by, told))
+        if body.get(pm_engine.REPEATED) and not replied:
+            since = parse_iso_naive(body["at"])
+            silent[room, tid] = min(silent.get((room, tid), since), since)
+    return {key: (" и ".join(pm_engine.HELPERS[name] for name in sorted(names)), silent.get(key))
             for key, names in found.items() if pm_engine.WITH_OWNER not in names}
 
 
@@ -81,7 +89,8 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
     paused = {key: any(st.values()) for key, st in folded.items()}
     return {(r.room, r.task_id): attention(
         r, now, open_question_at=asked.get((r.room, r.task_id)),
-        question_with=helpers.get((r.room, r.task_id)),
+        question_with=helpers.get((r.room, r.task_id), (None, None))[0],
+        question_silent_since=helpers.get((r.room, r.task_id), (None, None))[1],
         paused=paused.get((r.room, r.task_id), False),
         owner_paused=folded.get((r.room, r.task_id), {}).get(BY_OWNER, False),
         snoozed_until=snoozed.get((r.room, r.task_id)),

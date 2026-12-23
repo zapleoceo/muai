@@ -7,6 +7,7 @@ import httpx
 from dashboard.console import session
 from dashboard.console.mount import mount_console
 from fastapi import FastAPI
+from question_kit import for_the_owner
 from starlette.responses import Response
 from vera_shared.db import models_office_guards  # noqa: F401
 from vera_shared.office.policy.action import GuardAction, GuardFacts
@@ -48,6 +49,7 @@ async def seed_tasks(now: datetime | None = None) -> int:
     await questions.answer(room="main", task_id="T-held", qid=earlier["qid"], text="8080")
     asked = await questions.ask(room="main", task_id="T-held", agent="claude",
                                 fencing_token=token, question="Какой домен?")
+    await for_the_owner()
     await tasks.claim(room="main", task_id="T-free", agent="codex", lease_seconds=60,
                       title="Свободная <b>задача</b>")
     free = await tasks.release(room="main", task_id="T-free", agent="codex", fencing_token=1,
