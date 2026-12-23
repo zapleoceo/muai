@@ -341,6 +341,29 @@ async def test_a_long_journal_is_asked_about_in_bounded_parts(queue, monkeypatch
     assert checked and all(only is not None and len(only) <= 400 for only in checked)
 
 
+async def test_a_question_names_every_operation_it_covers(queue):  # noqa: F811
+    for ident in range(1, 26):
+        await _text(queue, ident, amount=f"-{ident}")
+    await _pass()
+    row, = await _open()
+    assert len(_ids(row)) == text_questions.SIZE and "и ещё" not in row["payload"]["question"]
+    assert all(f": {ident} USD" in row["payload"]["question"] for ident in _ids(row))
+    assert ": 21 USD" not in row["payload"]["question"]  # не названа, значит и не входит
+
+
+async def test_an_open_question_with_a_shorter_text_is_replaced_once(queue):  # noqa: F811
+    for ident in (1, 2):
+        await _text(queue, ident)
+    await _pass()
+    row, = await _open()
+    await sql(queue, "UPDATE financier_suggestions SET payload = json_set(payload, '$.question', 'Старый текст')")
+    await _pass()
+    fresh, = await _open()
+    assert fresh["payload"] == row["payload"] and fresh["key"] == f"{row['key']}#2"
+    await _pass()
+    assert await _open() == [fresh]
+
+
 async def test_an_unavailable_ledger_keeps_the_place_of_questions(queue, monkeypatch):  # noqa: F811
     await _text(queue, 1)
 
