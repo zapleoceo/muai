@@ -37,6 +37,7 @@ GET hub/status
 GET inbox
 GET inbox/dispatcher-route
 GET inbox/feed
+GET inbox/flow
 GET inbox/owner-actions
 GET inbox/recovery
 GET inbox/rules
