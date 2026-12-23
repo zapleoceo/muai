@@ -191,21 +191,41 @@ FROM sample
 - Режим `GMAIL_MARK_READ` (`vera_shared.ingest.gmail_mark_read.mode`), один на `ingestor-gmail`,
   `dashboard` и `dispatcher`: `off` (по умолчанию и при неизвестном значении) | `dry_run` | `on`.
 - Действие: `POST /internal/mark_read` в `ingestor-gmail` (`ingestor_gmail.mark_read`:
-  `router`, модель `MarkRead`, функция `mark_read`), тело `message_id` и `account`, заголовок
-  `X-Internal-Secret`. Ящик выбирается как в хабе, рабочие ящики IT STEP отклоняются.
-  `off` отвечает 409 `mark_read_off`; `dry_run` читает метки и отвечает `would_mark`; `on`
-  вызывает только `messages/{id}/modify` с `removeLabelIds=["UNREAD"]` и отвечает `marked`.
-  Уже прочитанное письмо даёт `already_read` без записи.
+  `router`, функция `mark_read`), заголовок `X-Internal-Secret`. Тело — модель `MarkRead`
+  (`vera_shared.ingest.gmail_mark_read`): `event_id`, `message_id`, `account`, `decision`
+  (отметка сохранённого решения). Ящик выбирается как в хабе, рабочие ящики IT STEP отклоняются.
+  `off` отвечает 409 `mark_read_off`; `dry_run` проверяет всё и отвечает `would_mark`; `on`
+  вызывает только `messages/{id}/modify` с `removeLabelIds=["UNREAD"]`. `marked` — только если
+  в ответе есть список `labelIds` без `UNREAD`, иначе `not_confirmed`. Уже прочитанное письмо
+  даёт `already_read` без записи.
+- Разрешение перед действием, и в `dry_run`: `ingestor-gmail` (`permit_client`) спрашивает
+  `POST /internal/mark_read/permit` у `dashboard` (`dashboard.console.inbox.mark_read_permit`:
+  `permit`, `refusal`). Там из базы заново читаются событие и решение. Коды отказа:
+  `mark_read_off`, `legacy_triage`, `event_not_found`, `event_mismatch` (источник, ящик или
+  письмо не от этого события), `event_not_fresh` (`fresh`: письмо и приём не старше часа плюс
+  ожидание триажа), `decision_missing`, `decision_changed` (`stamp` всей квитанции другой или в
+  `inbox_items` есть реакция, действие владельца или платёж), `not_admitted`. Нет ответа —
+  502 `permit_unavailable`. Почта не трогается. Правило допуска лежит только в `dashboard`:
+  перенос в `vera_shared` потянул бы видимость, рабочий контекст, гейт и пометки разбора, а
+  `ingestor-gmail` не импортирует `dashboard`. Адрес проверки виден там же, где пульт, и закрыт
+  только `INTERNAL_SECRET`; он лишь читает.
+- По самому письму `ingestor-gmail` отказывает: `labels_unknown` (нет `labelIds`),
+  `kept_for_owner` (`STARRED` или `IMPORTANT`), `has_attachments` (часть с именем файла или
+  `Content-Disposition: attachment`, и встроенные картинки тоже), `attachments_unknown`.
 - `on` требует scope `gmail.modify` у токена, иначе 403 `no_modify_scope`. Сейчас
   `gmail_oauth_service.SCOPES` запрашивает только `gmail.readonly`; расширять доступ и заново
   подключать ящики решает владелец.
 - Журнал `mcp_audit` (`target_kind=gmail_mark_read`): `message_id`, номер ящика в
-  `gmail_accounts`, результат, был ли `UNREAD` до и после. Без текста, темы и адресов.
+  `gmail_accounts`, `event_id`, результат, был ли `UNREAD` до и после (`null` — неизвестно).
+  Без текста, темы и адресов.
 - Допуск письма: чистая функция `may_mark_read` (`dashboard.console.inbox.mark_read_gate`).
-  Нужны входящее Gmail с признаком `metadata.bulk`, окончательное решение `memory` или `noise`
-  без карточки, вопроса, ошибки и пометки безопасности, готовый триаж с `needs_action=false`,
-  важность ниже 50, `routing_gate.is_simple` (ссылки из текста вычеркнуты). Отклоняются темы и
-  слова про деньги, безопасность, вакансии, документы и сроки. Нет поля — нет допуска.
+  Нужны входящее Gmail, `metadata.bulk` — непустой список известных причин (`BULK_REASONS`;
+  приём пишет именно список, не `true`), окончательное решение `memory` или `noise` без
+  карточки, вопроса, ошибки и пометки безопасности, готовый триаж с `needs_action=false`,
+  важность — целое от 0 до 49, `routing_gate.is_simple` (ссылки из текста вычеркнуты). Сигналы
+  только `news`: `offer`, `event` и `decision` могут быть полезны владельцу. Нет
+  `attachment_names`. Отклоняются темы и слова про деньги, безопасность, вакансии, документы и
+  сроки. Нет поля — нет допуска.
 - Вызов: `after_decision` (`dashboard.console.inbox.mark_read`) после сохранения решения в
   `rapid.process_event`, фоном. Только письма моложе часа; хвост истории, ручной повтор и ответы
   владельца не помечаются. Ошибка вызова пишется в лог и решение не меняет.
@@ -213,7 +233,8 @@ FROM sample
   (`TRIAGE_WAITS`, до 15 минут) и затем заново читает письмо и решение. Не дождался или процесс
   перезапущен — письмо остаётся непрочитанным.
 - Живой диспетчер (`services/dispatcher`) идёт через тот же `rapid.process_event`. Прежний
-  пакетный разбор (`INBOX_TRIAGE=legacy`) вызова не делает.
+  пакетный разбор (`INBOX_TRIAGE=legacy`) вызова не делает, и быстрые задания в этом режиме
+  тоже: `after_decision` и проверка разрешения отказывают.
 
 ## instagram
 
