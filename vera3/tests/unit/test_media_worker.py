@@ -814,3 +814,61 @@ async def test_idle_lane_claims_what_it_may(monkeypatch, cooldown, voice_only, p
     monkeypatch.setattr(mw, "llm_cooldown_remaining_s", AsyncMock(return_value=cooldown))
     assert await mw._turn() == pause
     claim.assert_awaited_once_with(1, voice_only=voice_only)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("broken", [
+    "llm_cooldown_remaining_s", "_claim_limit", "_claim_batch", "_process_one", "_on_success", "_on_failure", "wake"])
+async def test_error_in_one_lane_does_not_interrupt_the_other(monkeypatch, broken):
+    import asyncio
+
+    from vera_shared.inbox import wake as inbox_wake
+
+    queue = [11]
+    failed = 0
+    started, release, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    def step(name, result):
+        async def run(*args, **_):
+            nonlocal failed
+            # Only the other lane meets the error, and only while row 11 is being recognized.
+            first = bool(args) and (args[0] == 11 or isinstance(args[0], dict) and args[0]["id"] == 11)
+            if name == broken and started.is_set() and not first:
+                failed += 1
+                raise RuntimeError("db")
+            return await result(*args) if result else None
+        return run
+
+    async def claim(_limit):
+        return [{"id": queue.pop(0), "metadata": {}}] if queue else []
+
+    async def process(row):
+        if row["id"] == 11:
+            started.set()
+            await release.wait()
+            finished.set()
+        return "text", {}, "vision" if broken == "_on_failure" and row["id"] != 11 else None
+
+    monkeypatch.setattr(mw, "POLL_S", 0)
+    monkeypatch.setattr(mw, "llm_cooldown_remaining_s", step("llm_cooldown_remaining_s", AsyncMock(return_value=0)))
+    monkeypatch.setattr(mw, "_claim_limit", step("_claim_limit", AsyncMock(return_value=1)))
+    monkeypatch.setattr(mw, "_claim_batch", step("_claim_batch", claim))
+    monkeypatch.setattr(mw, "_process_one", step("_process_one", process))
+    monkeypatch.setattr(mw, "_on_success", step("_on_success", None))
+    monkeypatch.setattr(mw, "_on_failure", step("_on_failure", AsyncMock(return_value="degraded")))
+    monkeypatch.setattr(inbox_wake, "wake", step("wake", None))
+    for name in ("init_engine", "warm_entity_cache"):
+        monkeypatch.setattr(mw, name, AsyncMock())
+    worker = asyncio.create_task(mw.main_loop())
+    try:
+        async with asyncio.timeout(3):
+            await started.wait()
+            queue.extend((12, 13))
+            while failed < 2 and not worker.done():
+                await asyncio.sleep(0)
+            assert not worker.done(), "the error ended the worker"
+            release.set()
+            await finished.wait()
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)

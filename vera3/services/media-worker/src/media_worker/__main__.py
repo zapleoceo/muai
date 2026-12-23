@@ -49,13 +49,14 @@ async def _lane() -> None:
 
 async def _turn() -> float:
     """Recognize one row and return the pause before the next claim. A lane never waits for its neighbours."""
-    # Circuit breaker: если vision-пул капнут — НЕ клеймим фото (жгли бы
-    # retry-бюджет об заведомые «no provider»), но голосовые/аудио идут
-    # через отдельный whisper-пул, который не капнут — их продолжаем брать.
-    vision_cd = await llm_cooldown_remaining_s("vision")
-    if await _claim_limit(1) <= 0:
-        return POLL_S   # paused or rate budget spent
+    # An error here must not leave the lane: it would end the worker and cut off the row in the other one.
     try:
+        # Circuit breaker: если vision-пул капнут — НЕ клеймим фото (жгли бы
+        # retry-бюджет об заведомые «no provider»), но голосовые/аудио идут
+        # через отдельный whisper-пул, который не капнут — их продолжаем брать.
+        vision_cd = await llm_cooldown_remaining_s("vision")
+        if await _claim_limit(1) <= 0:
+            return POLL_S   # paused or rate budget spent
         rows = await _claim_batch(1, voice_only=vision_cd > 0)
     except Exception as e:
         log.exception("claim failed: %s", e)
