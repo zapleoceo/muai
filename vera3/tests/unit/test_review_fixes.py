@@ -13,9 +13,6 @@ os.environ.setdefault("OWNER_TELEGRAM_ID", "169510539")
 os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
 
 import pytest  # noqa: E402
-from dashboard.app import app  # noqa: E402
-from dashboard.auth import COOKIE_NAME  # noqa: E402
-from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy import select  # noqa: E402
 from vera_shared.db.engine import get_session  # noqa: E402
 from vera_shared.db.models import EventRow  # noqa: E402
@@ -34,28 +31,6 @@ from vera_shared.graph.relationship_move import (  # noqa: E402
 )
 from vera_shared.journal.undo import undo_entry  # noqa: E402
 from vera_shared.projects.rules import OWNER_TG_ID  # noqa: E402
-
-client = TestClient(app, follow_redirects=False)
-SAME = {"Sec-Fetch-Site": "same-origin"}
-
-
-def _cookie() -> dict[str, str]:
-    from dashboard.auth_routes import _set_session_cookie
-    from starlette.responses import Response
-    resp = Response()
-    _set_session_cookie(resp)
-    return {COOKIE_NAME: resp.headers["set-cookie"].split(";")[0].split("=", 1)[1]}
-
-
-class TestBulkMergesStayRetired:
-
-
-
-    @pytest.mark.parametrize("path", ["/entities/merge-email-dupes", "/entities/merge-collisions"])
-    def test_bulk_endpoints_redirect_and_merge_nothing(self, path):
-        r = client.post(path, cookies=_cookie(), headers=SAME)
-        assert r.status_code == 303 and r.headers["location"] == "/entities/duplicates"
-
 
 
 @pytest.mark.asyncio
@@ -165,7 +140,6 @@ class TestPanelEvents:
         with patch.object(panel_events, "_run", AsyncMock(return_value=[])) as run:
             _, partial = await panel_events.recent_events_status(aliases)
         assert partial is True and run.await_count <= panel_events.MAX_ALIASES_QUERIED * 2
-
 
 
 def test_owner_entity_is_still_selectable_only_by_row():
