@@ -81,6 +81,8 @@ async def room_task_claim(
                              session=check_session(client_of(ctx), session), account=account,
                              instance=instance, takeover=takeover, estimate_hours=estimate_hours)
     hint = estimate.hint_field(task.pop("estimate_hint", None))
+    if warning := task.pop("warning", None):
+        hint = {**hint, "warning": warning}
     return {"ok": True, "task": await assignment_view(task_view(task), client_of(ctx)), **hint,
             **rules_reminder()}
 

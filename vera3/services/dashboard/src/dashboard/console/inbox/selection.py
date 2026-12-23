@@ -18,7 +18,7 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.inbox.project_rules import inbox_project_key
 from vera_shared.office import common_pool as pool_rules
-from vera_shared.office import pm_access, pm_models, pm_presence
+from vera_shared.office import fitness, pm_access, pm_models, pm_presence
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.pick.rank import limits_exhausted, price_class
 from vera_shared.office.registry import registry_repo
@@ -30,9 +30,6 @@ from dashboard.console.areas import area_of, load_rules
 from dashboard.console.inbox import jobs, open_pool, pool_limits
 
 PM = "PM_Astra_Acer"
-ROLE_LABELS = {"tech": "Разработка", "ops": "Операции", "research": "Аналитика",
-               "reply": "Переписка", "finance": "Финансы", "personal": "Личные дела"}
-_ROLES_BY_LABEL = {label: role for role, label in ROLE_LABELS.items()}
 # Сессии, для которых есть доставка через наблюдателя. Свободный текст не задаёт адрес.
 PROJECTS = {"vera": "Vera", "muai": "Vera", "office": "Office", "aibroker": "AIbroker",
             "veranda": "Veranda", "sim": "SIM"}
@@ -62,25 +59,12 @@ def project_name(project: str | None) -> str:
     return PROJECTS.get(inbox_project_key(project) or "", project or "")
 
 
-def inbox_profile(task: Task) -> str | None:
-    """Recover the assigned profile from the server-generated Inbox title."""
-    if task.created_by != "office_dashboard" or not task.task_id.startswith("vera-inbox-"):
-        return None
-    return _ROLES_BY_LABEL.get((task.title or "").partition(" · ")[0])
-
-
-def direct_role(goal: str) -> str:
-    for role, pattern in (("finance", r"сч[её]т[а]?\b|оплат|плат[её]ж|invoice"),
-                          ("reply", r"ответить|подготовить ответ|переписк"),
-                          ("research", r"исследов|изучить|проанализ|сравнить")):
-        if re.search(pattern, goal, re.I):
-            return role
-    return "tech"
-
 
 def pickup_request(room: str, task_id: str, target: str, recipient: str, *,
-                   attempt: int = 0, reserve: bool = False) -> dict[str, str]:
-    """Both the delivery worker and the route handler can win the first send."""
+                   attempt: int = 0, reserve: bool = False, session: str | None = None) -> dict[str, str]:
+    """Both the delivery worker and the route handler can win the first send.
+
+    session: for a request to a whole account, the session of it that suits the card."""
     digest = sha256(task_id.encode()).hexdigest()
     return {
         "room": room, "message_id": f"inbox-issue-{digest}-{attempt}",
@@ -89,7 +73,7 @@ def pickup_request(room: str, task_id: str, target: str, recipient: str, *,
         "body": (
             f"{target}, карточку никто не взял: назначьте исполнителя или возьмите сами."
             if reserve
-            else f"{target}, карточка назначена вам."
+            else f"{target}, карточка назначена вам." + (f" Подходит сессия {session}." if session else "")
         ),
     }
 
@@ -211,14 +195,19 @@ class _Route:
 
 async def pm_routes(db, now, project, goal, *, private=None, skip_task=None, manual=None, specialist=None,
                     standby=False, common_pool=False, busy: set[str] | None = None, account=None,
-                    avoid: Collection[str] = ()):
+                    avoid: Collection[str] = (), needs: fitness.Needs | None = None):
     """Live sessions that can take this card. The project's own executors come first.
 
     standby returns only the common pool. common_pool adds it after the project's own sessions.
     busy collects suitable sessions that are left out only because of their load.
-    account is the one to keep for DOT while its sessions under both accounts listen, avoid is left out."""
+    account is the one to keep for DOT while its sessions under both accounts listen, avoid is left out.
+    needs comes from the card, without it from the words of the goal. A manual or a private choice is not checked."""
     room = office_room()
     private = private_project(project) if private is None else private
+    if private or manual:
+        needs = fitness.Needs()
+    elif needs is None:
+        needs = fitness.text_needs(goal, fitness.direct_role(goal), project=project)
     named = project_name(project)
     specialists = [name for name, pattern in SPECIALTIES.get(named, ()) if re.search(pattern, goal, re.I)]
     if specialist and specialist not in specialists:
@@ -261,7 +250,8 @@ async def pm_routes(db, now, project, goal, *, private=None, skip_task=None, man
             continue
         heard = (label, principal) in listening
         if (private and not (heard and pm_models.private_recipient(principal, label))
-                or await pm_access.server_barred(db, project, principal, ident, now)):
+                or await pm_access.server_barred(db, project, principal, ident, now)
+                or not await fitness.fits(db, ident, needs)):
             continue
         # A watcher of another project has its own cards. It is not an extra executor of this one.
         own = ((label in fixed or label not in pool_rules.DIRECTORY)
@@ -300,7 +290,8 @@ async def pm_routes(db, now, project, goal, *, private=None, skip_task=None, man
 async def select_executor(project: str, role: str, goal: str, hint: str = "acer", *,
                           private: bool | None = None, require_profile=False, exclude=(), skip_task=None,
                           inbox_specialist=False, busy: set[str] | None = None,
-                          avoid: Collection[str] = ()) -> tuple[str, str | None, str]:
+                          avoid: Collection[str] = (),
+                          needs: fitness.Needs | None = None) -> tuple[str, str | None, str]:
     if private_project(project) if private is None else private:
         async with get_session() as db:
             routes = await pm_routes(db, utc_naive_now(), project, goal, private=True, skip_task=skip_task, busy=busy,
@@ -324,15 +315,21 @@ async def select_executor(project: str, role: str, goal: str, hint: str = "acer"
         async with get_session() as db:
             known = await declared_models(db, utc_naive_now())
         candidates = [s for s in candidates if s not in exclude and s in known]
+    needs = fitness.text_needs(goal, role, project=project) if needs is None else needs
+    fit: set[tuple[str, str]] = set()
+    if needs:
+        async with get_session() as db:
+            fit = await fitness.fitting(db, needs, utc_naive_now())
     for label in candidates:
         key = label.casefold()
-        if label in exclude or key not in active:
+        if label in exclude or key not in active or needs and (key, active[key]) not in fit:
             continue
         if not load[key]:
             return label, active[key], "Подходит по проекту и профилю, на связи, свободен"
         if busy is not None:
             busy.add(label)
-    return PM, None, "Координатор проверит назначение. Нет свободного специалиста с подтверждённой связью"
+    return PM, None, ("Координатор проверит назначение. Нет свободного специалиста с подтверждённой связью"
+                      + (f". {needs}" if needs else ""))
 
 
 async def active_goal(project: str, title: str, goal: str) -> str | None:

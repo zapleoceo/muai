@@ -25,7 +25,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_offers import OfficeOfferRow
 from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.office import pm_access, pm_models
+from vera_shared.office import fitness, pm_access, pm_models
 from vera_shared.office.dispatch import offers_repo
 from vera_shared.office.dispatch.canary import accepts_offers
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX, unresolved
@@ -81,6 +81,10 @@ async def office_accept(principal: str, instance: str, offer_id: str, offer_epoc
             raise OfferLost("an earlier broker run is unresolved")
         if reason := await pm_models.refusal(s, task, now, principal, None, ident):
             raise OfferLost(reason)
+        if await pm_models.owner_chose_other(s, task, ident.instance_id):
+            raise OfferLost("the owner has named another executor")
+        if lacking := await fitness.withheld(s, task, ident.instance_id):
+            raise OfferLost(str(lacking))  # the passport changed after the offer
         apply_claim(task, agent=principal, now=now, lease_seconds=ACCEPT_LEASE_S,
                     session=None, account=None, identity=ident)
         offer.state, offer.accepted_fencing, offer.answered_at = (

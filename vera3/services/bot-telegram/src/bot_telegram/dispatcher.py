@@ -284,14 +284,14 @@ async def _dispatch_one() -> bool:
     task = await task_queue.next_task(
         room=help_room(), agent=AGENT, project="Veranda", lease_seconds=LEASE_S,
         session=None, account=None, skip_ref_prefix=DISPATCHED_PREFIX,
-        required_ref=OWNER_OFFICE_REF, created_by="veranda_bot")
+        required_ref=OWNER_OFFICE_REF, created_by="veranda_bot", relay=True)
     if task is None:
         task = await task_queue.next_task(
             room=help_room(), agent=AGENT, project=DEFAULT_PROJECT, lease_seconds=LEASE_S,
             # Only voice-help cards. Agent cards go to their own responsible through the
             # Office delivery; leasing them here pinged dot and blocked them after an hour.
             session=None, account=None, skip_ref_prefix=DISPATCHED_PREFIX, created_by=AGENT,
-            skip_origin=("office_dashboard", "vera-inbox-"), skip_office_intake=True)
+            skip_origin=("office_dashboard", "vera-inbox-"), skip_office_intake=True, relay=True)
     if task is None:
         return False
     try:

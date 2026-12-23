@@ -15,6 +15,7 @@ from sqlalchemy import select
 from test_inbox_dispatch import add, event
 from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.office import fitness
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -64,9 +65,9 @@ async def test_profile_project_load_freshness_and_trusted_sender(sqlite_db):
                               lease_until=utc_naive_now() + timedelta(minutes=1)))
     assert (await selection.select_executor("Vera", "tech", "Пульт"))[0] == "Acer_Vera"
     assert selection.project_for("other", "Исправить AIbroker") == "AIbroker"
-    assert selection.direct_role("Подготовить ответ") == "reply"
-    assert selection.direct_role("Сверить оплату") == "finance"
-    assert selection.direct_role("Сравнить результаты") == "research"
+    assert fitness.direct_role("Подготовить ответ") == "reply"
+    assert fitness.direct_role("Сверить оплату") == "finance"
+    assert fitness.direct_role("Сравнить результаты") == "research"
 
 
 async def test_direct_repeat_real_claim_and_close(sqlite_db, monkeypatch):

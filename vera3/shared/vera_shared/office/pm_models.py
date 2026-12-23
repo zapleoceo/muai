@@ -12,6 +12,7 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import device_route, pm_access, pm_presence
+from vera_shared.office.dispatcher_names import DISPATCHERS
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.room.personal import is_personal, private_recipient
@@ -104,6 +105,15 @@ async def owner_assigned(db, task) -> bool:
     return initial == task.responsible
 
 
+async def owner_chose_other(db, task, instance_id: str) -> bool:
+    """The owner has named the executor, and this session does not belong to it."""
+    if task.responsible in DISPATCHERS or not await owner_assigned(db, task):
+        return False
+    inst = await db.get(Instance, instance_id)
+    return not inst or task.responsible not in (
+        (inst.client_info or {}).get("session") or inst.label, inst.principal)
+
+
 def waiting(private: bool = False) -> str:
     if private:
         return "Личные и семейные карточки берут только Дуэт и DOT. Нужна их свободная сессия, которая слушает Room."
@@ -111,11 +121,13 @@ def waiting(private: bool = False) -> str:
 
 
 async def eligible(db, task, now, ranked):
-    from vera_shared.office import common_pool
+    from vera_shared.office import common_pool, fitness
 
     if await device_route.requested_machine(db, task):
         return ()
     ranked = await common_pool.screen(db, task, ranked, now)
+    ranked = tuple([ident for ident in ranked if not (
+        await owner_chose_other(db, task, ident) or await fitness.withheld(db, task, ident))])
     policy = await policy_for(db, task)
     private = is_personal(task)
     if not policy and not private:

@@ -127,6 +127,10 @@ async def requested_machine(db, task):
     # Without a possible workspace proof nobody could ever take a bound card, not even the project's own session.
     if not await pm_access.verifiable(db, task.project):
         return None
+    from vera_shared.office.device_places import places
+    wanted, either = places(*await owner_text(db, task))
+    if len(wanted) > 1:
+        return "|".join(sorted(wanted)) if either else "?"  # "a|b": a proven workspace on any of them
     return names.pop() if len(names) == 1 else "?"
 
 
@@ -140,7 +144,7 @@ async def machine_access(db, task, machine, ident, epoch, label, now):
     reg = await db.get(OfficeExecutorRow, ident)
     inst = await db.get(Instance, ident, populate_existing=True)
     if (not inst or not reg or reg.epoch != epoch or inst.epoch != epoch
-            or reg.machine.casefold() != machine or machine == "?"
+            or reg.machine.casefold() not in machine.split("|") or machine == "?"
             or (reg.paused_until and reg.paused_until > now)
             or (reg.status in {"ready", "busy"} and (not reg.ready_until or reg.ready_until <= now))
             or limits_exhausted(reg.quota_state, reg.limits or (), now.replace(tzinfo=UTC))):

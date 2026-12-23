@@ -12,7 +12,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office import device_route, pm_models
+from vera_shared.office import device_route, fitness, pm_models
 from vera_shared.office.dispatcher_names import DISPATCHER
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.self_pickup import in_self_pickup, is_self_pickup
@@ -33,7 +33,12 @@ from vera_shared.voice_help.attest_state import attestation_for
 
 from dashboard import pm_review_wait, pm_waiting
 from dashboard.console.areas import PERSONAL, area_of, load_rules
-from dashboard.console.inbox import coordinator, delivery, delivery_recovery, selection
+from dashboard.console.inbox import (
+    coordinator,
+    delivery,
+    delivery_recovery,
+    selection,
+)
 from dashboard.pm_recovery import recover
 from dashboard.pm_self_pickup import free_ready_cards
 
@@ -281,7 +286,7 @@ async def _answer_recipient(db: AsyncSession, row: Task, now: datetime, *,
         db, now, row.project, row.title or "", skip_task=row.task_id,
         private=is_personal(row),
         manual=row.responsible if fixed else None, common_pool=bool(await delivery.shared(db, row)),
-        account=(policy or {}).get("executor_principal"))
+        account=(policy or {}).get("executor_principal"), needs=await fitness.card_needs(db, row))
     # The dispatcher may have asked one of them already. A second session must not get the same card.
     for name in sorted(routes, key=lambda name: (name == previous, name != row.responsible)):
         route = routes[name]

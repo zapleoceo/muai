@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import func, select, tuple_
+from sqlalchemy import case, func, select, tuple_
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomMessageRow as Message
@@ -127,11 +127,13 @@ async def active_reasons(db, labels) -> dict[tuple[str, str], str]:
     if waiting:
         body = Item.body
         room, task = body["room"].as_string(), body["task"].as_string()
-        rows = await db.execute(select(room, task, body["reason"].as_string()).where(
+        state, warning = body["state"].as_string(), body["warning"].as_string()
+        rows = await db.execute(select(room, task, case(
+            (state.in_(("waiting_executor", "waiting_model")), body["reason"].as_string())), warning).where(
             Item.kind == "inbox_delivery", tuple_(room, task).in_(waiting),
-            body["state"].as_string().in_(("waiting_executor", "waiting_model")),
         ).order_by(body["at"].as_string()))
-        reasons.update({(r, k): redact_view(reason)[:1600] for r, k, reason in rows if reason})
+        reasons.update({(r, k): redact_view(" ".join(filter(None, texts)))[:1600]
+                        for r, k, *texts in rows if any(texts)})
     for key, reason in (await _parked_reasons(
             db, [key for key, label in labels.items() if label.state in _PARKABLE])).items():
         if key in blocked:

@@ -19,7 +19,7 @@ from vera_shared.llm.broker_client import (
     chat_async_via_broker,
 )
 from vera_shared.llm.templates_dashboard import TEMPLATES
-from vera_shared.office import common_pool, pm_engine, pm_models
+from vera_shared.office import common_pool, fitness, pm_engine, pm_models
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.owner_task import by_owner
@@ -54,10 +54,10 @@ async def required(project: str, title: str, goal: str) -> bool:
         re.search(r"\b(систем|код|пульт|виджет|кноп|форм[ауые]|раздел|интерфейс|функци|очеред|"
                   r"сервис|сайт|панел|приложен|экран|api|баз[ауые]|миграц|обработчик|агент)", text)
         or (project.casefold() in ("vera", "office", "aibroker", "snifferbot", "sim", "veranda")
-            and selection.direct_role(text) == "tech" and not re.search(r"отч[её]т|письм|встреч", text))
+            and fitness.direct_role(text) == "tech" and not re.search(r"отч[её]т|письм|встреч", text))
     ):
         return True
-    return selection.direct_role(text) == "tech" and not re.search(
+    return fitness.direct_role(text) == "tech" and not re.search(
         r"\b(провер|свер|оцен|узна|найти|выясн|отч[её]т|подтверд|напом|запрос|письм|соглас|"
         r"встреч|переписк|позвон|переда|плат[её]ж|ops\b|check\b)", text
     )
@@ -285,6 +285,9 @@ def waiting_reason(row: dict) -> str:
     reason = pm_models.waiting(private_project(row["project"]))
     if common_pool.device_closed(row["project"], row["title"], row["goal"]):
         reason += " " + _DEVICE
+    text = row["title"] + " " + row["goal"]
+    if not private_project(row["project"]) and (needs := fitness.text_needs(text, fitness.direct_role(text))):
+        reason += f" {needs}"
     return reason
 
 
