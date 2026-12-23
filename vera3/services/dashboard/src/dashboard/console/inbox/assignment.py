@@ -66,12 +66,22 @@ def _paused(reg: Reg | None, now: datetime) -> bool:
                          or limits_exhausted(reg.quota_state, reg.limits or (), now.replace(tzinfo=UTC))))
 
 
-async def _sessions(db: AsyncSession, task: Task, name: str, now: datetime, needs: fitness.Needs) -> list[_Session]:
+@dataclass(frozen=True)
+class _Alive:
+    inst: Instance
+    reg: Reg | None
+    label: str | None
+    heard: bool
+    seen: datetime
+
+
+async def _alive(db: AsyncSession, task: Task, name: str, now: datetime) -> list[_Alive]:
+    """Sessions under the name that may hold the card, before the access check of server executors."""
     session = Instance.client_info["session"].as_string()
     rows = (await db.scalars(select(Instance).where(
         or_(session == name, Instance.label == name, Instance.principal == name),
         Instance.last_seen_at >= now - _KNOWN))).all()
-    known = []
+    found = []
     for inst in rows:
         info, reg = inst.client_info or {}, await db.get(Reg, inst.instance_id)
         reg = reg if reg and reg.epoch == inst.epoch and reg.principal == inst.principal else None
@@ -79,13 +89,44 @@ async def _sessions(db: AsyncSession, task: Task, name: str, now: datetime, need
         seen = max(inst.last_seen_at, reg.last_seen_at) if reg and reg.last_seen_at else inst.last_seen_at
         if (pm_presence.detached(info, inst.epoch, seen)
                 or is_personal(task) and not private_recipient(inst.principal, label)
-                or label == name and name in common_pool.DIRECTORY and not common_pool.in_directory(inst.principal, label)
-                or await pm_access.server_barred(db, task.project, inst.principal, inst.instance_id, now)):
+                or label == name and name in common_pool.DIRECTORY and not common_pool.in_directory(inst.principal, label)):
             continue
         heard = pm_presence.listening_at(info, inst.epoch, office_room(), now) is not None
-        known.append(_Session(inst, label, (heard, seen), not _paused(reg, now) and (heard or seen >= now - _FRESH),
+        found.append(_Alive(inst, reg, label, heard, seen))
+    return found
+
+
+async def _sessions(db: AsyncSession, task: Task, name: str, now: datetime, needs: fitness.Needs) -> list[_Session]:
+    known = []
+    for entry in await _alive(db, task, name, now):
+        inst, heard, seen = entry.inst, entry.heard, entry.seen
+        if await pm_access.server_barred(db, task.project, inst.principal, inst.instance_id, now):
+            continue
+        known.append(_Session(inst, entry.label, (heard, seen),
+                              not _paused(entry.reg, now) and (heard or seen >= now - _FRESH),
                               await fitness.missing(db, inst.instance_id, needs)))
     return [entry for entry in known if entry.label == name] or [entry for entry in known if entry.inst.principal == name]
+
+
+async def denied(db: AsyncSession, task: Task, now: datetime) -> str:
+    """The named executor is on line, but no session of it is admitted to the card's project.
+
+    Only the text changes. The sessions stay barred, and the project list comes from the grants in force."""
+    name = await _name(db, task)
+    if not name or name in DISPATCHERS:
+        return ""
+    online = [entry for entry in await _alive(db, task, name, now) if entry.heard or entry.seen >= now - _FRESH]
+    named = [entry for entry in online if entry.label == name] or [
+        entry for entry in online if entry.inst.principal == name]
+    if not named:
+        return ""
+    projects: set[str] = set()
+    for entry in named:
+        if not await pm_access.server_barred(db, task.project, entry.inst.principal, entry.inst.instance_id, now):
+            return ""
+        projects.update(await pm_access.granted_projects(db, entry.inst.instance_id, now))
+    listed = ", ".join(sorted(projects)) or "нет действующих допусков"
+    return f"У {name} нет доступа к проекту {task.project or '(без проекта)'}. Его проекты: {listed}."
 
 
 async def assignee(db: AsyncSession, task: Task, now: datetime, needs: fitness.Needs) -> Assignee | None:
