@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from types import SimpleNamespace
 
 import pytest
 from console_kit import client, console_app
 from dashboard.console import office_telemetry
 from dashboard.console.financier.tables import runs_table
 from dashboard.console.office_telemetry_work import (
+    BrokerMark,
     ModelRequest,
     WorkRun,
     broker_runs,
@@ -35,7 +35,7 @@ def ago(minutes: float) -> datetime:
 
 
 def run(start: float, end: float | None, source: str = "office_broker", **extra) -> WorkRun:
-    return WorkRun("Агент", source, ago(start), None if end is None else ago(end), **extra)
+    return WorkRun("Агент", source, ago(start), () if end is None else ((ago(start), ago(end)),), **extra)
 
 
 def test_overlapping_runs_are_counted_once():
@@ -47,12 +47,12 @@ def test_overlapping_runs_are_counted_once():
     assert row["spans"][0]["sources"] == ["financier", "office_broker"]
 
 
-def test_unknown_end_is_a_boundary_and_adds_no_time():
+def test_unknown_boundaries_add_adds_no_time():
     [row] = work_rows([run(60, None)], [], START, NOW)
     assert row["busy_ms"] is None and row["runs"] == 1 and row["unknown"] == 1
     assert row["spans"][0]["end"] is None and row["spans"][0]["state"] == "unknown"
-    [mixed] = work_rows([run(60, None), run(30, 20), run(5, 6)], [], START, NOW)
-    assert mixed["busy_ms"] == 10 * MINUTE and mixed["unknown"] == 2  # an end before the start proves nothing
+    [mixed] = work_rows([run(60, None), run(30, 20), run(5, None, received=ago(6))], [], START, NOW)
+    assert mixed["busy_ms"] == 10 * MINUTE and mixed["unknown"] == 2  # a result before the start proves nothing
 
 
 def test_the_time_up_to_the_last_observation_is_not_busy_time():
@@ -97,28 +97,61 @@ def test_period_clips_the_total_and_drops_what_did_not_touch_it():
 
 
 def test_runs_shorter_than_a_second_count_but_are_not_drawn():
-    brief = WorkRun("Агент", "financier", ago(5), ago(5) + timedelta(milliseconds=200))
+    brief = WorkRun("Агент", "financier", ago(5), ((ago(5), ago(5) + timedelta(milliseconds=200)),))
     [row] = work_rows([brief], [], START, NOW)
     assert (row["busy_ms"], row["runs"], row["short"], row["spans"]) == (200, 1, 1, [])
 
 
-def mark(state: str, minutes: float, run_id: int = 1, fence: int = 1, task: str = "T"):
-    return SimpleNamespace(task_id=task, at=ago(minutes), agent="broker-claude", fence=fence,
-                           state=state, run_id=run_id)
+def test_queue_and_late_result_are_never_work():
+    # Queued 11:00, started 11:05, worked 12 seconds, result received two minutes later.
+    began, end = ago(55), ago(55) + timedelta(seconds=12)
+    received = end + timedelta(minutes=2)
+    proven = WorkRun("Агент", "office_broker", ago(60), ((began, end),), received)
+    [row] = work_rows([proven], [], START, NOW)
+    assert (row["busy_ms"], row["waited_ms"], row["unknown"]) == (12_000, None, 0)
+    [old] = work_rows([WorkRun("Агент", "office_broker", ago(60), (), received)], [], START, NOW)
+    assert (old["busy_ms"], old["waited_ms"], old["unknown"]) == (None, 7 * MINUTE + 12_000, 1)
+    assert [s["state"] for s in old["spans"]] == ["waited"]
+    [both] = work_rows([proven, WorkRun("Агент", "office_broker", ago(58), (), ago(50))], [], START, NOW)
+    assert (both["busy_ms"], both["waited_ms"], both["runs"]) == (12_000, 8 * MINUTE, 2)
 
 
-def test_broker_run_ends():
+def test_a_quota_wait_inside_one_run_is_not_work():
+    parts = ((ago(60), ago(50)), (ago(20), ago(15)))
+    [row] = work_rows([WorkRun("Агент", "office_broker", ago(61), parts, ago(14))], [], START, NOW)
+    assert (row["busy_ms"], row["runs"], len(row["spans"])) == (15 * MINUTE, 1, 2)
+
+
+def mark(state: str, minutes: float, run_id: int = 1, fence: int = 1, work: tuple = ()) -> BrokerMark:
+    return BrokerMark("T", ago(minutes), "broker-claude", fence, state, run_id, work)
+
+
+def test_broker_run_boundaries():
     sign = {("T", 1, "broker-claude"): ago(25)}
-    [closed], none = broker_runs([mark("started", 30), mark("settled", 20)], sign)
-    assert (closed.end, closed.seen, none) == (ago(20), None, 0)
+    [old], none = broker_runs([mark("started", 30), mark("settled", 20)], sign)
+    assert (old.work, old.received, none) == ((), ago(20), 0)
     [silent], _ = broker_runs([mark("started", 30)], {})
-    assert silent.end is None and silent.seen is None
+    assert (silent.work, silent.received, silent.seen) == ((), None, None)
     [alive], _ = broker_runs([mark("started", 30)], sign)
-    assert alive.end is None and alive.seen == ago(25)
-    # The next holder settles a run left behind long after its real end.
+    assert alive.received is None and alive.seen == ago(25)
+    # The next holder settles a run left behind long after its result: only the Broker's clock helps.
     [late], _ = broker_runs([mark("started", 300), mark("settled", 5, fence=2)], {})
-    assert late.end is None and late.seen is None
+    assert (late.work, late.received) == ((), None)
+    real = ((ago(299), ago(280)),)
+    [known], _ = broker_runs([mark("started", 300), mark("settled", 5, fence=2, work=real)], {})
+    assert known.work == real
+    [headless], none = broker_runs([mark("settled", 5, work=real)], {})
+    assert (headless.start, headless.work, none) == (ago(299), real, 0)
     assert broker_runs([mark("settled", 5)], sign) == ([], 1)
+
+
+def test_runs_under_one_fence_keep_their_own_boundaries():
+    first, second = ((ago(59), ago(50)),), ((ago(39), ago(35)),)
+    runs, _ = broker_runs([mark("started", 60), mark("settled", 49, work=first),
+                           mark("started", 40, run_id=2), mark("settled", 30, run_id=2, work=second)], {})
+    assert [r.work for r in runs] == [first, second]
+    [row] = work_rows(runs, [], START, NOW)
+    assert row["busy_ms"] == 13 * MINUTE
 
 
 def test_a_sign_of_life_is_not_given_to_another_run():
@@ -171,10 +204,14 @@ async def seed_work(monkeypatch) -> None:
         ("T-run", 25, "progress", "broker-claude", 2, None, None),
         ("T-run", 5, "heartbeat", "broker-claude", 2, None, None),
         ("T-left", 600, "progress", "broker-codex", 1, "started", 9),
+        ("T-left", 500, "progress", "broker-codex", 2, "started", 11),
+        ("T-left", 460, "progress", "broker-codex", 2, "settled", 11),
         ("STP-77", 90, "progress", "broker-hidden", 1, "started", 10),
         ("STP-77", 80, "progress", "broker-hidden", 1, "settled", 10),
     ]:
         data = {"broker_run": {"state": state, "run_id": run_id, "card": "raw-card"}} if state else None
+        if run_id == 7 and state == "settled":  # queued 5 minutes, the result came 4 minutes late
+            data["broker_run"]["work"] = [[f"{ago(m).isoformat()}+00:00" for m in (394, 334)]]
         events.append(Event(room="main", task_id=task, at=ago(minutes), kind=kind, agent=agent,
                             fencing_token=fence, data=data,
                             text="broker: raw-tool" if minutes == 25 else "raw-log"))
@@ -207,9 +244,11 @@ async def test_work_row_reads_only_recorded_runs(sqlite_db, monkeypatch):
     assert set(rows) == {"broker-claude", "broker-codex", "Менеджер проекта", "ОТК", "Финансист"}
     assert "DOT" in {s["agent"] for s in data["leases"]["spans"]}  # a lease alone is not work
     server = rows["broker-claude"]
-    assert (server["busy_ms"], server["observed_ms"]) == (69 * MINUTE, 14 * MINUTE)
+    assert (server["busy_ms"], server["observed_ms"]) == (60 * MINUTE, 14 * MINUTE)
     assert [s["state"] for s in rows["broker-claude"]["spans"]] == ["confirmed", "observed"]
-    assert rows["broker-codex"]["busy_ms"] is None and rows["broker-codex"]["unknown"] == 1
+    old = rows["broker-codex"]  # no boundaries in the journal
+    assert (old["busy_ms"], old["waited_ms"], old["unknown"]) == (None, 40 * MINUTE, 2)
+    assert [s["state"] for s in old["spans"]] == ["unknown", "waited"]
     manager, review = rows["Менеджер проекта"], rows["ОТК"]
     assert (manager["busy_ms"], manager["model_ms"], manager["requests"]) == (None, 20_000, 2)
     assert (review["busy_ms"], review["model_ms"], review["untimed"]) == (None, None, 2)  # no result yet

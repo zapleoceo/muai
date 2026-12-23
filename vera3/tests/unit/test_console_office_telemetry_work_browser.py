@@ -37,10 +37,11 @@ async def test_gantt_shows_ownership_and_work_separately(chromium, served, monke
         assert await server.locator('.od-work[data-state="confirmed"]').count() == 1
         assert await server.locator('.od-work[data-state="running"]').count() == 0
         seen = await server.locator('.od-work[data-state="observed"]').get_attribute("aria-label")
-        assert seen.startswith("Работа по отметкам журнала:") and "последняя отметка, конец неизвестен" in seen
-        assert "1 ч 9 мин" in await server.locator(".od-work-total").text_content()
+        assert seen.startswith("От постановки до последней отметки") and "не записаны" in seen
+        total = await server.locator(".od-work-total").text_content()
+        assert total.startswith("Работа: 1 ч ·")
         assert await server.locator(".od-work-seen").text_content() == (
-            "До последней отметки: 14 мин, конец неизвестен")
+            "От постановки до последней отметки (включает очередь): 14 мин")
         manager = lane("Менеджер проекта")
         assert await manager.locator(".od-work-model").text_content() == "Время ответа модели: 20 с, запросов 2"
         assert await manager.locator(".od-work-total").count() == 0
@@ -51,12 +52,17 @@ async def test_gantt_shows_ownership_and_work_separately(chromium, served, monke
         asked = lane("ОТК").locator('.od-work[data-state="sent"]').first
         assert (await asked.get_attribute("aria-label")).endswith("время ответа неизвестно")
         await gantt.locator(".od-gantt-legend").get_by_text("Отправлен запрос к модели", exact=True).wait_for()
-        await panel.get_by_text("ожидание в очереди Брокера может входить", exact=False).wait_for()
-        await server.get_by_text("прогоны Брокера в журнале Офиса", exact=False).wait_for()
-        unknown = lane("broker-codex").locator('.od-work[data-state="unknown"]')
-        assert "конец неизвестен" in await unknown.get_attribute("aria-label")
+        await server.get_by_text("прогоны Брокера, внутри модель и инструменты", exact=False).wait_for()
+        old = lane("broker-codex")
+        assert (await old.locator(".od-work-total").text_content()).startswith("Работа: время неизвестно ·")
+        assert await old.locator(".od-work-wait").text_content() == (
+            "Интервал от постановки до получения результата (включает очередь): 40 мин")
+        waited = old.locator('.od-work[data-state="waited"]')
+        assert "начало и конец работы не записаны" in await waited.get_attribute("aria-label")
+        assert await old.locator('.od-work[data-state="confirmed"]').count() == 0
+        unknown = old.locator('.od-work[data-state="unknown"]')
+        assert "не записаны" in await unknown.get_attribute("aria-label")
         assert (await unknown.bounding_box())["width"] <= 13
-        await lane("broker-codex").get_by_text("длительность неизвестна", exact=False).wait_for()
         assert await lane("Финансист").locator(".od-lease").count() == 0
         assert await panel.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
         await panel.locator(".od-gantt-card").scroll_into_view_if_needed()

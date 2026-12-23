@@ -13,10 +13,12 @@ from vera_shared.db.models_department import DepartmentCallRow as Call
 from vera_shared.db.models_department import DepartmentRunRow as Run
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.llm.agent_registry import CATALOG
+from vera_shared.timeutil import parse_iso_naive
 
 from dashboard.console.financier.tables import runs_table
 from dashboard.console.office_telemetry_timing import agent_label
 from dashboard.console.office_telemetry_work import (
+    BrokerMark,
     ModelRequest,
     WorkRun,
     broker_runs,
@@ -37,7 +39,7 @@ async def _broker(
     rows = (
         await db.execute(
             select(Event.task_id, Event.at, Event.agent, Event.fencing_token.label("fence"),
-                   state.label("state"), run_id.label("run_id"))
+                   state.label("state"), run_id.label("run_id"), mark["work"].label("work"))
             .where(Event.room == room, Event.kind == "progress",
                    Event.at.between(start - LOOKBACK, now),
                    state.in_(("started", "settled")), run_id.is_not(None))
@@ -53,7 +55,11 @@ async def _broker(
                    Event.text.like("broker: %"), Event.text.not_like(_PLACED))
             .group_by(Event.task_id, Event.fencing_token, Event.agent))
     }
-    visible = [row for row in reversed(rows[:MAX_RUNS]) if row.task_id in tasks]
+    visible = [
+        BrokerMark(r.task_id, r.at, r.agent, r.fence, r.state, r.run_id,
+                   tuple((parse_iso_naive(began), parse_iso_naive(end)) for began, end in r.work or ()))
+        for r in reversed(rows[:MAX_RUNS]) if r.task_id in tasks
+    ]
     runs, headless = broker_runs(visible, signs)
     return ([replace(r, agent=agent_label(r.agent)) for r in runs], headless,
             len(rows) > MAX_RUNS)
@@ -104,7 +110,7 @@ async def _financier(
         select(t.started_at, t.finished_at).where(t.finished_at >= start, t.started_at <= now)
         .order_by(t.finished_at.desc()).limit(MAX_RUNS + 1))).all()
     name = CATALOG["finance"][0]
-    return ([WorkRun(name, "financier", r.started_at, r.finished_at) for r in rows[:MAX_RUNS]],
+    return ([WorkRun(name, "financier", r.started_at, ((r.started_at, r.finished_at),)) for r in rows[:MAX_RUNS]],
             len(rows) > MAX_RUNS)
 
 

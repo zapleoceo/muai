@@ -107,9 +107,11 @@ function lanesFor(spans) {
   return agents;
 }
 
-const SOURCES = { office_broker:"прогоны Брокера в журнале Офиса", department:"запросы агента к модели, время ответа вернул Брокер без очереди",
+const SOURCES = { office_broker:"прогоны Брокера, внутри модель и инструменты", department:"запросы агента к модели, время ответа вернул Брокер без очереди",
   financier:"журнал прогонов Финансиста" };
-const LEASE = "Владение задачей", WORK = "Работа по отметкам журнала", SENT = "Отправлен запрос к модели",
+const LEASE = "Владение задачей", WORK = "Работа", UNPROVEN = "начало и конец работы не записаны",
+  WAITED = "Интервал от постановки до получения результата (включает очередь)", SEEN = "От постановки до последней отметки (включает очередь)",
+  SENT = "Отправлен запрос к модели",
   NO_WORK = "нет данных о времени работы";
 const sourceText = row => row.sources.map(id => SOURCES[id] || id).join("; ");
 
@@ -134,31 +136,31 @@ function leaseLanes(lanes, pos) {
 function workBar(row, i, rows, pos) {
   const from = pos(row.start), data = {"data-state":row.state, "data-start":row.start};
   if (row.state === "unknown") return bar("od-work od-work-unknown",
-    WORK+": начало "+timeLabel(row.start)+", конец неизвестен · "+sourceText(row), "--at:"+from+"%", data);
+    "Поставлен "+timeLabel(row.start)+", "+UNPROVEN+" · "+sourceText(row), "--at:"+from+"%", data);
   if (row.state === "sent") return bar("od-work od-work-sent", SENT+" "+timeLabel(row.start)+" · "
     +(row.model_ms === null ? "время ответа неизвестно" : "время ответа "+duration(row.model_ms)+", начало не записано"),
   "--at:"+from+"%", data);
-  const to = pos(row.end), observed = row.state === "observed";
+  const to = pos(row.end), loose = {waited:WAITED, observed:SEEN}[row.state];
   // A minimum width only where the neighbours are far: frequent short runs must not look like one long run.
   const gap = 1, prev = rows[i-1], next = rows[i+1];
   const alone = (!prev || from-pos(prev.end) > gap) && (!next || pos(next.start)-to > gap);
-  return bar("od-work"+(observed ? " od-work-observed" : "")+(alone ? " od-work-alone" : ""),
-    WORK+": "+timeLabel(row.start)+" → "+timeLabel(row.end)+(observed ? " (последняя отметка, конец неизвестен)" : "")
-      +" · "+duration(time(row.end)-time(row.start))+" · "+sourceText(row),
+  return bar("od-work"+(loose ? " od-work-"+row.state : "")+(alone ? " od-work-alone" : ""),
+    (loose || WORK)+": "+timeLabel(row.start)+" → "+timeLabel(row.end)
+      +" · "+duration(time(row.end)-time(row.start))+(loose ? " · "+UNPROVEN : "")+" · "+sourceText(row),
     "left:"+from+"%;width:"+(to-from)+"%", {...data, "data-end":row.end});
 }
 
 function workLane(work, pos) {
   if (!work) return [h("small", {class:"od-work-none"}, "Работа: "+NO_WORK)];
   const facts = [
-    work.busy_ms === null ? "длительность неизвестна" : duration(work.busy_ms),
+    work.busy_ms === null ? "время неизвестно" : duration(work.busy_ms),
     "запусков: "+count(work.runs),
-    work.unknown ? "из них без записи о конце: "+count(work.unknown) : "", work.short ? "короче секунды: "+count(work.short) : "",
+    work.unknown ? "из них без записанных начала и конца: "+count(work.unknown) : "", work.short ? "короче секунды: "+count(work.short) : "",
   ].filter(Boolean).join(" · ");
   const bars = work.spans.filter(row => row.end), marks = work.spans.filter(row => !row.end);
   return [work.runs ? h("small", {class:"od-work-total"}, WORK+": "+facts) : null,
-    work.observed_ms ? h("small", {class:"od-work-seen"},
-      "До последней отметки: "+duration(work.observed_ms)+", конец неизвестен") : null,
+    work.waited_ms === null ? null : h("small", {class:"od-work-wait"}, WAITED+": "+duration(work.waited_ms)),
+    work.observed_ms ? h("small", {class:"od-work-seen"}, SEEN+": "+duration(work.observed_ms)) : null,
     work.requests ? h("small", {class:"od-work-model"}, "Время ответа модели: "
       +(work.model_ms === null ? "неизвестно" : duration(work.model_ms))+", запросов "+count(work.requests)
       +(work.untimed && work.model_ms !== null ? ", без времени ответа "+count(work.untimed) : "")) : null,
@@ -168,7 +170,7 @@ function workLane(work, pos) {
 
 function ganttLegend() {
   return box("od-legend od-gantt-legend", ...[["od-lease",LEASE],["od-lease od-live-lease","Владение продолжается"],
-    ["od-work",WORK],["od-work od-work-observed","До последней отметки, конец неизвестен"],["od-work od-work-unknown","Конец работы неизвестен"],
+    ["od-work",WORK],["od-work od-work-waited",WAITED],["od-work od-work-observed",SEEN],["od-work od-work-unknown","Поставлен, "+UNPROVEN],
     ["od-work od-work-sent",SENT]]
     .map(([cls, label]) => h("span", {}, h("i", {class:"od-key "+cls}), label)));
 }
