@@ -62,9 +62,7 @@ async def _turn() -> float:
         log.exception("claim failed: %s", e)
         return POLL_S
     if not rows:
-        # Vision капнут и голосовых в очереди нет — ждём конца кулдауна
-        # (кусками ≤60с), иначе обычный poll.
-        return min(vision_cd, 60) if vision_cd > 0 else POLL_S
+        return POLL_S   # also while vision cools down: a voice may arrive any moment
     await _handle_row(rows[0])
     return 0
 
