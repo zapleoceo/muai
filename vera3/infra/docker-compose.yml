@@ -645,6 +645,10 @@ services:
       # История биржи Bybit в цикле пульта (docs/finance-store.md): off | on.
       FINANCE_BYBIT_LEDGER: "${FINANCE_BYBIT_LEDGER:-off}"
       FINANCE_BYBIT_BACKFILL_DAYS: ${FINANCE_BYBIT_BACKFILL_DAYS:-365}
+      # Личный депозит владельца в Poster (docs/finance-store.md); пусто — источник выключен.
+      VERA_POSTER_TOKEN: "${VERA_POSTER_TOKEN:-}"
+      VERA_POSTER_ACCOUNT: "${VERA_POSTER_ACCOUNT:-}"
+      VERA_POSTER_CLIENT_ID: "${VERA_POSTER_CLIENT_ID:-}"
       FINANCE_EXPLAIN: "${FINANCE_EXPLAIN:-off}"
       # Чтение ручных записей Финансов (docs/finance-store.md): kv | shadow | pg_fallback.
       FINANCE_READ: "${FINANCE_READ:-kv}"
@@ -771,6 +775,10 @@ services:
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       FINANCE_SYNC: "${FINANCE_SYNC:-inproc}"
       FINANCE_BYBIT_BACKFILL_DAYS: ${FINANCE_BYBIT_BACKFILL_DAYS:-365}
+      # Личный депозит владельца в Poster (docs/finance-store.md); пусто — источник выключен.
+      VERA_POSTER_TOKEN: "${VERA_POSTER_TOKEN:-}"
+      VERA_POSTER_ACCOUNT: "${VERA_POSTER_ACCOUNT:-}"
+      VERA_POSTER_CLIENT_ID: "${VERA_POSTER_CLIENT_ID:-}"
       FINANCIER: "${FINANCIER:-off}"
       FINANCIER_BACKLOG: "${FINANCIER_BACKLOG:-off}"
       FINANCIER_ENGINE: "${FINANCIER_ENGINE:-off}"

@@ -33,6 +33,7 @@ from dashboard.console.office_telemetry_timing import (
     event_buckets,
     lease_spans,
 )
+from dashboard.console.office_telemetry_work_repo import work_data
 
 SNAPSHOT_KIND = "office_telemetry_snapshot"
 SAMPLE_SECONDS = 300
@@ -479,10 +480,11 @@ async def office_telemetry_data(
     db: AsyncSession, room: str, start: datetime, now: datetime, hours: int
 ) -> dict[str, Any]:
     tasks = await _tasks(db, room, start)
+    by_id = {t.task_id: t for t in tasks}
     current = await _current(db, room, now, tasks)
     history = await _history(db, room, start, now)
     inbox, task_flow, flow_limited = await _flow(
-        db, room, start, now, {t.task_id: t for t in tasks}, hours
+        db, room, start, now, by_id, hours
     )
     return {
         "start": at_iso(start),
@@ -494,5 +496,6 @@ async def office_telemetry_data(
         "inbox_flow": inbox,
         "task_flow": task_flow,
         "flow_truncated": flow_limited,
-        "leases": await _leases(db, room, start, now, {t.task_id: t for t in tasks}),
+        "leases": await _leases(db, room, start, now, by_id),
+        "work": await work_data(db, room, start, now, by_id),
     }

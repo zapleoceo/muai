@@ -15,6 +15,10 @@ from vera_shared.db.models_room import (
     RoomTaskQuestionRow,
     RoomTaskRow,
 )
+from vera_shared.db.models_room_events import (
+    RoomEventOutboxRow,
+    RoomEventSubscriptionRow,
+)
 from vera_shared.room.messages import add_message
 
 
@@ -51,7 +55,8 @@ async def test_publish_waits_until_confirmed_batch_commits(monkeypatch):
     try:
         async with engine.begin() as conn:
             await conn.execute(text(f"CREATE SCHEMA {schema}"))
-            for cls in (RoomMessageRow, RoomTaskRow, RoomTaskEventRow, RoomTaskQuestionRow):
+            for cls in (RoomMessageRow, RoomTaskRow, RoomTaskEventRow, RoomTaskQuestionRow,
+                        RoomEventSubscriptionRow, RoomEventOutboxRow):
                 await conn.run_sync(cls.__table__.create)
         async with sessions.begin() as s:
             s.add(RoomTaskRow(room="main", task_id="sample", created_by="test"))
