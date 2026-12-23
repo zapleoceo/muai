@@ -4,7 +4,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 from dashboard.console.finance import scope
-from dashboard.console.financier import event_outcome, event_queue, event_review
+from dashboard.console.financier import (
+    event_outcome,
+    event_queue,
+    event_review,
+    media_wait,
+    owner_evidence,
+)
+from dashboard.console.financier.deps import Unavailable
 from dashboard.console.inbox import dispatch, finance_reports, repo
 from dashboard.console.studio_team import state as st
 from financier_support import NOW, sql
@@ -60,8 +67,6 @@ REPORTS = {
     "bill_paid_by_transfer": photo("Гостевой счёт. Стол 5, итого 50, bank transfer"),
     "translated_receipt": photo("Чек. Перевод: лёд, итого 50"),
     "salary_caption": photo("Список, итого 50", caption="зарплата"),
-    "unread_photo": ("[photo]", VAGUE, SENDER),
-    "failed_photo": photo("", media_recognition="failed"),
     "file": ("[document] a.pdf\n--- document ---\nСрочно оплатите 50", VAGUE, {**SENDER, "media_kind": "document"}),
 }
 # The photo is read only for this: proof of the owner's own money, which the sender did not mention.
@@ -74,6 +79,7 @@ SHOWN = {
     "no_payer": photo("Bank transfer 50, получатель: Склад Пример"),
     "unread_recipient": photo("Перевод 50. Отправитель: Кафе Пример, получатель: неразборчиво"),
     "statement": ("[document] a.pdf\n--- document ---\nВыписка, 50", VAGUE, {**SENDER, "media_kind": "document"}),
+    "bought_by_him": photo("Чек, наличные 50, покупатель: Дмитрий"),
     "salary_to_him": photo("Ведомость. Зарплата 50, Дмитрий"),
     "deposit_to_him": photo("Депозит 50, Дмитрий"),
 }
@@ -253,11 +259,9 @@ async def test_a_guessed_intent_does_not_make_the_sender_the_owner(sqlite_db, se
 @pytest.mark.parametrize("before", [True, False])
 async def test_a_matching_operation_goes_to_the_financier(sqlite_db, before):
     await seed(sqlite_db, photo(SHOP))
-    if before:
-        await posting(sqlite_db)
-    assert await review() == (1, 0) and await asked() is None
     if not before:
-        await posting(sqlite_db)
+        assert await review() == (1, 0) and await asked() is None
+    await posting(sqlite_db)
     ask = AsyncMock(return_value=CLARIFY)
     assert await event_review.review_events(CTX, ask, 1) == (1, 0)
     assert "possible_transaction" in ask.await_args.args[0][1]["content"] and await asked() == "open"
@@ -308,3 +312,108 @@ async def test_the_sweep_makes_a_card_only_for_a_recent_request(sqlite_db, monke
     await finance_reports.close_reports()
     assert await asked() == ("resolved" if made else "open")
     assert await cards(sqlite_db) == (["vera-inbox-81"] if made else [])
+
+
+async def test_a_failed_card_leaves_an_old_question(sqlite_db, monkeypatch):
+    monkeypatch.setattr(dispatch, "submit", AsyncMock(side_effect=RuntimeError("synthetic")))
+    await configure()
+    await old_question(sqlite_db, WORK["request"])
+    before = await saved()
+    await finance_reports.close_reports()
+    assert await asked() == "open" and await saved() == before and await cards(sqlite_db) == []
+
+
+@pytest.mark.parametrize("old", [False, True])
+async def test_an_unavailable_ledger_closes_nothing_and_asks_nobody_new(sqlite_db, monkeypatch, old):
+    await (old_question if old else seed)(sqlite_db, photo(SHOP))
+    monkeypatch.setattr(owner_evidence, "matched", AsyncMock(return_value=Unavailable("F1")))
+    if old:
+        await finance_reports.close_reports()
+        assert await asked() == "open"
+        return
+    assert await review() == (0, 1)
+    assert "decision" not in await saved() and await asked() is None
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    def move(**ahead):
+        for module in (event_outcome, event_queue):
+            monkeypatch.setattr(module, "utc_naive_now", lambda: NOW + timedelta(**ahead))
+    move(hours=1)
+    return move
+
+
+PENDING = ("[photo]", VAGUE, {**SENDER, "media_recognition": None})
+FAILED = ("[photo]", VAGUE, {**SENDER, "media_recognition": "failed"})
+GONE = ("[photo]", VAGUE, {**SENDER, "media_recognition": "failed", "media_permanent": True})
+
+
+async def recognize(db, case):
+    async with db() as s:
+        event = await s.get(EventRow, 81)
+        event.content_text, event.metadata_ = case[0], {**CHAT, **case[2]}
+
+
+async def state_of(case, old, db):
+    await (old_question if old else seed)(db, case)
+    if old:
+        await finance_reports.close_reports()
+    else:
+        assert await review() == (1, 0)
+    assert await asked() == ("resolved" if old else None)
+    return (await saved())["decision"]
+
+
+@pytest.mark.parametrize("old", [False, True])
+@pytest.mark.parametrize("case", [PENDING, FAILED])
+@pytest.mark.parametrize("text,open_", [(SHOP, False), ("Чек, наличные 50, покупатель: Дмитрий", True), (None, True)])
+async def test_a_photo_waits_for_its_text(sqlite_db, clock, case, old, text, open_):
+    """`None`: the text names the shop of a posting that is already there."""
+    assert await state_of(case, old, sqlite_db) == media_wait.WAITING
+    count = await event_queue.progress()
+    assert (count["waiting_recognition"], count["left"], count["waiting_owner"], count["no_operation"]) == (1, 1, 0, 0)
+    assert await review() == (0, 0)
+    if text is None:
+        await posting(sqlite_db, amount=-7)
+        await sql(sqlite_db, "UPDATE fin_transactions SET counterparty_raw = 'Synthetic Store'")
+    clock(days=30)  # however long it took
+    await recognize(sqlite_db, photo(text or "Чек, Synthetic Store, 900.000 VND"))
+    assert await review() == (1, 0)
+    assert await asked() == ("open" if open_ else "resolved" if old else None)
+    assert (await saved())["decision"] == ("clarify" if open_ else event_queue.NO_OPERATION)
+    assert await review() == (0, 0)
+
+
+@pytest.mark.parametrize("old", [False, True])
+@pytest.mark.parametrize("case", [GONE, ("[photo]", VAGUE, SENDER), ("[photo]", VAGUE, {**FAILED[2], "media_skip_reason": "x"})])
+async def test_a_photo_that_cannot_be_read_is_counted(sqlite_db, clock, case, old):
+    assert await state_of(case, old, sqlite_db) == media_wait.UNREAD
+    count = await event_queue.progress()
+    assert (count["unread_media"], count["done"], count["waiting_owner"]) == (1, 1, 0)
+    assert await review() == (0, 0) and await cards(sqlite_db) == []
+    await recognize(sqlite_db, photo(SHOP))  # read by a later repeat after all
+    assert await review() == (1, 0) and (await saved())["decision"] == event_queue.NO_OPERATION
+
+
+async def test_waiting_ends_after_a_week(sqlite_db, clock):
+    assert await state_of(PENDING, False, sqlite_db) == media_wait.WAITING
+    clock(days=8)
+    assert await review() == (1, 0) and (await saved())["decision"] == media_wait.UNREAD
+    assert await review() == (0, 0) and await asked() is None
+
+
+@pytest.mark.parametrize("case", [PENDING, GONE])
+async def test_an_unread_photo_with_a_posting_goes_to_the_financier(sqlite_db, clock, case):
+    await seed(sqlite_db, case)
+    await posting(sqlite_db)
+    assert await review() == (1, 0) and await asked() == "open"
+
+
+async def test_a_request_in_the_caption_does_not_wait(sqlite_db, clock):
+    await seed(sqlite_db, ("[photo] нужно решение", VAGUE, PENDING[2]))
+    assert await review() == (1, 0) and await cards(sqlite_db) == ["vera-inbox-81"]
+    assert (await saved())["decision"] == media_wait.WAITING
+    await recognize(sqlite_db, photo(SHOP, caption="нужно решение"))
+    assert await review() == (1, 0) and await cards(sqlite_db) == ["vera-inbox-81"]
+    assert (await saved())["decision"] == event_queue.NO_OPERATION and await asked() is None

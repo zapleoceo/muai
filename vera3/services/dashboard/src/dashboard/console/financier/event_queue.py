@@ -25,8 +25,9 @@ from vera_shared.inbox.clarification import KIND as QUESTION
 from vera_shared.inbox.policy import verified_projects
 from vera_shared.inbox.project_rules import inbox_project_key
 from vera_shared.projects.source_identity import is_sepay_sender, is_veranda_mail
+from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.financier import flag
+from dashboard.console.financier import flag, media_wait
 from dashboard.console.financier.suggestions import fingerprint
 
 KIND = "finance_event_result"
@@ -54,7 +55,7 @@ async def reports(db: AsyncSession, *, ids: list[int], lock: bool = False) -> di
 
 async def _split(db: AsyncSession, ids: list[int], lock: bool) -> tuple[list[dict[str, Any]], dict[int, str]]:
     query = select(Item, Event.id, Event.project, Event.source, Event.account, Event.metadata_, Event.nature,
-                   Event.triage_metadata, Event.triage_status, Event.content_text).join(
+                   Event.triage_metadata, Event.triage_status, Event.content_text, Event.occurred_at).join(
         Event, Item.source_ref == cast(Event.id, String)).where(
         in_queue(), Event.triage_status.is_distinct_from("hidden"))
     query = query.where(Event.id.in_(ids))
@@ -63,7 +64,7 @@ async def _split(db: AsyncSession, ids: list[int], lock: bool) -> tuple[list[dic
         query = query.with_for_update(of=Item)
     rows = await db.execute(query.order_by(Item.id.desc()))
     batch, events = [], []
-    for item, ident, project, source, account, meta, nature, triage, status, content in rows:
+    for item, ident, project, source, account, meta, nature, triage, status, content, at in rows:
         receipt = item.kv_receipt or {}
         if (is_sepay_sender(source, meta) or is_veranda_mail(source, account, meta)
                 or is_veranda_mail(item.source, item.account, meta)
@@ -73,7 +74,7 @@ async def _split(db: AsyncSession, ids: list[int], lock: bool) -> tuple[list[dic
                       "project": inbox_project_key(receipt.get("project") or project),
                       "tx_id": item.tx_id})
         events.append({"id": ident, "source": source, "account": account, "meta": meta, "nature": nature,
-                       "triage": triage, "status": status, "content": content})
+                       "triage": triage, "status": status, "content": content, "at": at})
     if not batch:
         return [], {}
     keys = [row["event_id"] for row in batch]
@@ -94,10 +95,17 @@ async def _split(db: AsyncSession, ids: list[int], lock: bool) -> tuple[list[dic
                                    .order_by(Money.id))).mappings():
         facts.setdefault(money["event_id"], []).append(dict(money))
     saved = await decisions(db, batch)
+    media = {event["id"]: event for event in events}
     for row in batch:
         before = saved.get(row["event_id"], {})
         if before.get("operation"):  # a new input, so the message is reviewed again
             row["operation"] = before["operation"]
+        if before.get("media"):
+            row["media"] = before["media"]
+        if before.get("decision") in media_wait.REASONS:  # recognized, failed for good or queued again
+            state = media_wait.state(media[row["event_id"]], utc_naive_now())
+            if state != before["decision"]:
+                row["media"] = state
         row["tx_id"] = row["tx_id"] or linked.get(row["event_id"])
         row["money"] = facts.get(row["event_id"], [])
         row["revision"] = fingerprint(row, answers.get(str(row["event_id"])))
@@ -123,7 +131,9 @@ async def progress() -> dict[str, int]:
         for name, kind, field, value in (
                 ("closed_reports", QUESTION, "closed_by", business.RULE),
                 ("closed_no_operation", QUESTION, "closed_by", NO_OPERATION),
-                ("no_operation", KIND, "decision", NO_OPERATION)):
+                ("no_operation", KIND, "decision", NO_OPERATION),
+                ("waiting_recognition", KIND, "decision", media_wait.WAITING),
+                ("unread_media", KIND, "decision", media_wait.UNREAD)):
             count[name] = int(await db.scalar(select(func.count()).select_from(Doc).where(
                 Doc.kind == kind, Doc.body[field].as_string() == value)) or 0)
     before = None
@@ -143,7 +153,7 @@ async def progress() -> dict[str, int]:
             body = docs.get(item["event_id"], {})
             decided = body.get("decision") if body.get("revision") == item["revision"] else None
             count["total"] += 1
-            count["left" if not decided else "waiting_owner" if decided == "clarify" else "done"] += 1
+            count["left" if not decided or decided == media_wait.WAITING else "waiting_owner" if decided == "clarify" else "done"] += 1
 
 
 async def event_results(ids: list[int]) -> dict[int, str]:
@@ -155,7 +165,7 @@ async def event_results(ids: list[int]) -> dict[int, str]:
     results = {}
     for item in items:
         body = docs.get(item["event_id"], {})
-        label = {**LABELS, NO_OPERATION: "Информация проекта"}.get(body.get("decision"))
+        label = {**LABELS, **dict.fromkeys((NO_OPERATION, *media_wait.REASONS), "Информация проекта")}.get(body.get("decision"))
         if label and body.get("revision") == item["revision"]:
             results[item["event_id"]] = f"Финансист · {label} · {body['reason']}"
     return results

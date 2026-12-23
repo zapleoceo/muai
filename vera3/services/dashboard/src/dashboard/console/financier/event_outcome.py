@@ -22,7 +22,7 @@ from vera_shared.inbox.policy import Policy, ProjectChoice, verified_projects
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.finance import scope
-from dashboard.console.financier import owner_evidence, statement_coverage
+from dashboard.console.financier import media_wait, owner_evidence, statement_coverage
 from dashboard.console.financier.deps import Unavailable, naive
 from dashboard.console.financier.event_queue import KIND, NO_OPERATION
 from dashboard.console.financier.owner_evidence import MATCH
@@ -36,6 +36,7 @@ CARD_NOTE = "Финансовый вопрос не задан, в сообще�
 THREAD = timedelta(days=7)
 LATE = timedelta(days=45)  # how long a closed message without a stored sum waits for a posting
 CARD_AGE = timedelta(days=7)  # an older message keeps the question, so a backlog never becomes a pile of cards
+SETTLED = (NO_OPERATION, *media_wait.REASONS)  # no question was asked, a posting reviews the message again
 Row = dict[str, Any]
 
 
@@ -48,7 +49,7 @@ async def reopen_matched(refs: set[str]) -> int:
             messages: dict[int, Row] = {m["id"]: {**m, "money": []} for m in (await db.execute(
                 select(Event.id, Event.occurred_at.label("at"), Event.content_text.label("content"))
                 .join(Doc, Doc.id == cast(Event.id, String))
-                .where(Doc.kind == KIND, Doc.body["decision"].as_string() == NO_OPERATION,
+                .where(Doc.kind == KIND, Doc.body["decision"].as_string().in_(SETTLED),
                        Doc.body["operation"].as_string().is_(None), Event.triage_status.is_distinct_from("hidden"),
                        or_(Event.occurred_at >= utc_naive_now() - LATE,
                            Event.id.in_(select(Money.event_id)))))).mappings()}
@@ -65,7 +66,7 @@ async def reopen_matched(refs: set[str]) -> int:
     for ident, tx_id in found.items():
         async with st.atomic(), st._use() as db:
             body = await repo.get_body(db, KIND, str(ident), lock=True) or {}
-            if body.get("decision") == NO_OPERATION and not body.get("operation"):
+            if body.get("decision") in SETTLED and not body.get("operation"):
                 await repo.upsert(db, KIND, str(ident), {**body, "operation": tx_id})
                 count += 1
     if count:
@@ -95,11 +96,20 @@ async def _operation_possible(row: Row) -> bool:
         return True
 
 
+async def _posting(row: Row, message: Row) -> int | None:
+    """The posting that already matches. A missing statement is no obstacle: it reopens the message later.
+
+    Without the ledger this fails, so the review is repeated: nothing is closed and nobody is asked.
+    """
+    found = await owner_evidence.matched(await scope.confirmed_refs(), [{**message, "money": row["money"]}])
+    if isinstance(found, Unavailable):
+        raise LookupError("no ledger")
+    return found.get(message["id"])
+
+
 async def _posted(row: Row, message: Row) -> bool:
-    """A posting already matches the message. A missing statement is no obstacle: it reopens the message later."""
     try:
-        found = await owner_evidence.matched(await scope.confirmed_refs(), [{**message, "money": row["money"]}])
-        return isinstance(found, Unavailable) or bool(found)
+        return await _posting(row, message) is not None
     except Exception as exc:  # noqa: BLE001 — without the ledger an open question stays
         log.warning("financier: operations unavailable: %s", type(exc).__name__)
         return True
@@ -159,11 +169,19 @@ async def _read(db: AsyncSession, row: Row) -> tuple[Row, ProjectChoice] | None:
     return message, choice
 
 
-async def staff_report(row: Row) -> bool:
-    """Settled by code: the model is not asked about a message of the staff report chat without an operation."""
+async def staff_report(row: Row) -> tuple[bool, int | None]:
+    """A message of the staff report chat, and its posting. Without a posting the model is not asked."""
     async with get_session() as db:
         found = await _read(db, row)
-    return bool(found and found[0]["staff"])
+    if not found or not found[0]["staff"]:
+        return False, None
+    return True, await _posting(row, found[0])
+
+
+def _settled(message: Row) -> Row:
+    """Why nobody is asked: no operation, or the photo of a staff member is not read yet."""
+    state = media_wait.state(message, utc_naive_now()) if message["staff"] else media_wait.READ
+    return {"decision": NO_OPERATION if state == media_wait.READ else state, "reason": media_wait.REASONS.get(state, REASON)}
 
 
 async def dropped(db: AsyncSession, row: Row, policy: Policy) -> Row | None:
@@ -216,6 +234,8 @@ async def _card(message: Row) -> str | None:
 async def settle(db: AsyncSession, row: Row, policy: Policy, reason: str) -> Row:
     """Fields of the saved review for a "clarify" verdict. Caller holds the Studio transaction."""
     message = await dropped(db, row, policy)
+    if message and message["staff"] and await _posting(row, message) is not None:
+        message = None
     card = row.get("card")
     if message and not card and business.needs_work(message):
         card = await _card(message)
@@ -223,7 +243,7 @@ async def settle(db: AsyncSession, row: Row, policy: Policy, reason: str) -> Row
             message = None
     if message is None:
         return {"decision": "clarify", "reason": reason, "waiting": await ask(db, row, reason)}
-    return {"decision": NO_OPERATION, "reason": REASON, "unasked": reason, "waiting": False,
+    return {**_settled(message), "unasked": reason, "waiting": False,
             **({"card": card} if card else {})}
 
 
@@ -241,5 +261,5 @@ async def close_question(db: AsyncSession, row: Row, policy: Policy, question: D
         if not card:
             return None
     question.body = {**question.body, "status": "resolved", "closed_by": NO_OPERATION}
-    return {**review, "decision": NO_OPERATION, "reason": REASON, "unasked": review["reason"], "waiting": False,
+    return {**review, **_settled(message), "unasked": review["reason"], "waiting": False,
             "at": utc_naive_now().isoformat(), **({"card": card} if card else {})}

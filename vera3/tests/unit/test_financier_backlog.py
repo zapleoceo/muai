@@ -434,7 +434,7 @@ async def test_tired_event_returns_only_with_the_switch_and_on_free_keys(sqlite_
     assert (await _body(sqlite_db))["decision"] == "include"
     assert (await backlog_queue.state())["events"] == {
         "total": 1, "done": 1, "waiting_owner": 0, "left": 0, "closed_reports": 0,
-        "closed_no_operation": 0, "no_operation": 0, "retried": 1, "failed": 0}
+        "closed_no_operation": 0, "no_operation": 0, "waiting_recognition": 0, "unread_media": 0, "retried": 1, "failed": 0}
 
 
 async def test_dry_run_waits_for_sources_and_sees_answers(queue, monkeypatch):

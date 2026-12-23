@@ -16,7 +16,7 @@ from vera_shared.db.models_inbox import InboxItemRow
 from vera_shared.inbox.policy import URL, ProjectChoice, named_project
 from vera_shared.inbox.spoken_sums import is_receipt, spoken_sum
 from vera_shared.ingest.envelope import message_body
-from vera_shared.media_policy import classify_chat_kind
+from vera_shared.media_policy import RECOGNIZED_MEDIA_KINDS, classify_chat_kind
 from vera_shared.money.amounts import MONEY
 from vera_shared.projects.rules import is_owner
 from vera_shared.projects.source_identity import is_sepay_sender
@@ -93,6 +93,7 @@ _DEPOSIT = re.compile(r"\b(?:депозит|пополнен|deposit|top.?up)", 
 _SIDE = r"\w*\s*[:—-]?\s+(?=\w)(?!сумм|итог|дата|банк|сч[её]т|amount|total|date|bank|account)(?P<name>[^,.;\n]{2,40})"
 _SIDES = (re.compile(r"\b(?:отправител|плательщик|sender|payer|from\b|người (?:gửi|chuyển))" + _SIDE, re.I),
           re.compile(r"\b(?:получател|recipient|beneficiary|payee|to\b|người nhận)" + _SIDE, re.I))
+_BUYER = re.compile(r"\b(?:покупател|плательщик|оплатил|buyer|payer|paid by|người mua)" + _SIDE, re.I)
 _NO_NAME = re.compile(r"[?*…]|скрыт|не указ|не распозн|неизвест|сомнит|hidden|unknown|" + _UNCLEAR.pattern, re.I)
 Row = dict[str, Any]
 
@@ -205,9 +206,21 @@ def seen(row: Row) -> str:
     return "".join(_SEEN.split(URL.sub(" ", message_body(str(row.get("content") or ""))), maxsplit=1)[1:])
 
 
+def not_recognized(row: Row) -> bool:
+    """A photo, a voice message or a file without its text, or a message that is only a placeholder like "[photo]"."""
+    meta, body = row.get("meta") or {}, message_body(str(row.get("content") or "")).strip()
+    kind = meta.get("media_kind")
+    if kind not in RECOGNIZED_MEDIA_KINDS | {"document"} and (kind or not re.fullmatch(r"\[[^\]]*\]", body)):
+        return False
+    file = _FILE_TEXT.search(body)
+    return meta.get("media_recognition") == "failed" or not (file and body[file.end():].partition("\n")[2].strip())
+
+
 def owner_payment(body: str) -> bool:
-    """Recognized text shows money to or from the owner by name, or a transfer with a side that cannot be read."""
+    """Recognized text shows money to or from the owner by name, his purchase, or a transfer with a side that cannot be read."""
     if _OWNER_NAME.search(body) and _found(body, _PAYOUT, _TRANSFER, _DEPOSIT):
+        return True
+    if any(_OWNER_NAME.search(buyer["name"]) for buyer in _BUYER.finditer(body)):
         return True
     return bool(_SLIP.search(body) and not _PAPER.search(body[:_KIND]) and not all(
         any(not _NO_NAME.search(side["name"]) for side in pattern.finditer(body)) for pattern in _SIDES))

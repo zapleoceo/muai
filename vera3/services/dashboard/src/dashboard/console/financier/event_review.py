@@ -46,8 +46,12 @@ _NO_SUM = "Какую операцию и сумму учитывать по э�
 
 async def question(row: dict, policy: Policy, ctx: Ctx) -> tuple[str, str] | list[dict[str, str]] | None:
     """Решение по коду, запрос к модели без общей инструкции агента или None, если операция недоступна."""
-    if row.get("business") and await event_outcome.staff_report(row):
-        return "clarify", _NO_SUM
+    operation = row.get("operation")
+    if row.get("business"):
+        staff, posting = await event_outcome.staff_report(row)
+        if staff and posting is None:
+            return "clarify", _NO_SUM
+        operation = operation or posting
     if not policy.allowed:
         return "clarify", "К какому проекту отнести финансовое событие?"
     tx = None
@@ -57,13 +61,13 @@ async def question(row: dict, policy: Policy, ctx: Ctx) -> tuple[str, str] | lis
             return None
         tx = tx_fields(found[0], receipt=True)
     answer = await owner_answer(row["event_id"])
-    if not tx and not row["money"] and not answer and not row.get("operation"):
+    if not tx and not row["money"] and not answer and not operation:
         return "clarify", _NO_SUM
     payload = {"project": row["project"], "source": row["source"], "transaction": tx,
                "money": [event_fields(m, linked=bool(tx)) for m in row["money"][:10]],
                "owner_answer": redact_view(answer)[:500] if answer else None}
-    if not tx and row.get("operation"):
-        found = await deps_ledger.transactions(ctx.refs, tx_id=row["operation"], limit=1)
+    if not tx and operation:
+        found = await deps_ledger.transactions(ctx.refs, tx_id=operation, limit=1)
         if not isinstance(found, Unavailable) and found:
             # The same sum near the date. The link is not confirmed.
             payload["possible_transaction"] = tx_fields(found[0], receipt=False)
