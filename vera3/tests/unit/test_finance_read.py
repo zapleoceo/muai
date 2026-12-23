@@ -3,12 +3,19 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import asynccontextmanager
 
 import pytest
 from dashboard.console.studio_team import finance_read as fr
 from dashboard.console.studio_team import finance_read_stats as stats
 
 KV = [{"id": "a", "amount": "1"}, {"id": "b", "amount": "2"}]
+
+
+@pytest.fixture(autouse=True)
+def own_totals(monkeypatch):
+    for name, empty in (("_totals", {}), ("_unsaved", set()), ("_writers", set())):
+        monkeypatch.setattr(stats, name, empty)
 
 
 @pytest.fixture
@@ -229,11 +236,11 @@ async def test_failed_counter_does_not_break_the_page(sqlite_db, monkeypatch, ca
     async def records():
         return [{"id": "p"}]
 
-    async def broken(*args):
+    def broken():
         raise RuntimeError("secret detail")
 
     monkeypatch.setattr(fr.repo, "records_if_fresh", records)
-    monkeypatch.setattr(stats.repo, "add_counts", broken)
+    monkeypatch.setattr(stats, "get_session", broken)
     with caplog.at_level(logging.WARNING, logger="dashboard.finance_read"):
         assert await fr.rows("finance") == [{"id": "p"}]
         await stats.drain()
@@ -243,23 +250,27 @@ async def test_failed_counter_does_not_break_the_page(sqlite_db, monkeypatch, ca
 @pytest.mark.asyncio
 async def test_slow_counter_never_delays_the_page_and_does_not_pile_up(sqlite_db, monkeypatch):
     monkeypatch.setenv("FINANCE_READ", "pg_fallback")
-    release, started = asyncio.Event(), []
+    release, started, session = asyncio.Event(), [], stats.get_session
 
     async def records():
         return [{"id": "p"}]
 
-    async def slow(*args):
+    @asynccontextmanager
+    async def slow():
         started.append(1)
         await release.wait()
+        async with session() as s:
+            yield s
 
     monkeypatch.setattr(fr.repo, "records_if_fresh", records)
-    monkeypatch.setattr(stats.repo, "add_counts", slow)
-    monkeypatch.setattr(stats, "MAX_PENDING", 2)
+    monkeypatch.setattr(stats, "get_session", slow)
     for _ in range(4):
         assert await asyncio.wait_for(fr.rows("finance"), 1) == [{"id": "p"}]
+    await asyncio.sleep(0.05)
+    assert len(started) == 1  # пишет одна задача, очереди нет
     release.set()
     await stats.drain()
-    assert len(started) == 2
+    assert stats._unsaved == set()
 
 
 @pytest.mark.asyncio
@@ -269,14 +280,63 @@ async def test_failed_counter_leaves_the_transaction_of_the_caller_alone(sqlite_
     async def records():
         return [{"id": "p"}]
 
-    async def broken(*args):
+    def broken():
         raise RuntimeError
 
     monkeypatch.setattr(fr.repo, "records_if_fresh", records)
-    monkeypatch.setattr(stats.repo, "add_counts", broken)
+    monkeypatch.setattr(stats, "get_session", broken)
     async with fr.st.atomic():
         await fr.st.put("note", "n1", {"text": "x"})
         assert await fr.rows("finance") == [{"id": "p"}]
         await stats.drain()
         await fr.st.put("note", "n2", {"text": "y"})
     assert {d["id"] for d in await fr.st.rows("note")} == {"n1", "n2"}
+
+
+@pytest.mark.asyncio
+async def test_reads_during_a_database_failure_are_saved_later_and_the_failure_is_visible(sqlite_db, monkeypatch):
+    session, down = stats.get_session, [True]
+
+    def connect():
+        if down:
+            raise ConnectionError("secret detail")
+        return session()
+
+    monkeypatch.setattr(stats, "get_session", connect)
+    monkeypatch.setattr(stats, "RETRY_S", 0.01)
+    for _ in range(30):
+        stats.record("shadow", "same")
+    stats.record("shadow", "differ", differ=2)
+    await asyncio.sleep(0.05)
+    assert await fr.st.rows(stats.STORE) == []
+    down.clear()
+    async with asyncio.timeout(2):
+        while stats._unsaved:  # без новых чтений: задача повторяет сама
+            await asyncio.sleep(0.01)
+    [doc] = await fr.st.rows(stats.STORE)
+    assert (doc["reads"], doc["same"], doc["differ"], doc["documents_differ"]) == (31, 30, 1, 2)
+    assert doc["failed_writes"] >= 1 and doc["last_failed_write"]["error"] == "ConnectionError"
+    assert "stopped_at" not in doc and "secret" not in str(doc)
+
+
+@pytest.mark.asyncio
+async def test_restart_opens_new_documents_and_a_clean_stop_is_marked(sqlite_db, monkeypatch):
+    stats.record("shadow", "differ", differ=1)
+    await stats.stop()
+    monkeypatch.setattr(stats, "PROCESS", "next")
+    stats._totals.clear()
+    stats.record("shadow", "same")
+    await stats.drain()
+    docs = {d["process"]: d for d in await fr.st.rows(stats.STORE)}
+    first = next(d for name, d in docs.items() if name != "next")
+    assert len(docs) == 2 and first["differ"] == 1 and first["stopped_at"]
+    assert docs["next"]["differ"] == 0 and "stopped_at" not in docs["next"]
+
+
+@pytest.mark.asyncio
+async def test_repeated_write_does_not_double_the_count(sqlite_db):
+    stats.record("shadow", "same")
+    await stats.drain()
+    stats._unsaved.update(stats._totals)
+    await stats.drain()
+    assert (await _day("shadow"))["reads"] == 1

@@ -106,7 +106,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await stop_scheduler(inbox_task)
         await stop_scheduler(studio_worker)
         await stop_watchdog(watchdog)
-        await finance_read_stats.drain()
+        await finance_read_stats.stop()
         await close_engine()
 
 

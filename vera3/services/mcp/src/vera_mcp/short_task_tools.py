@@ -84,7 +84,7 @@ async def task_claim(
                                    session=await session_of(client_of(ctx), instance), takeover=takeover)
     if not result["ok"]:
         return result
-    return {"ok": True, "task": taken_card(result["task"]), "next": START}
+    return {"ok": True, **filled({"warning": result.get("warning")}), "task": taken_card(result["task"]), "next": START}
 
 
 async def task_finish(
