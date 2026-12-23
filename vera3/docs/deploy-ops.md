@@ -37,7 +37,9 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    at 0.05 s per unit test and 0.4 s per Postgres test). Without the variable a local `pytest tests/` runs
    everything. Inside a job pytest-xdist runs one process per runner core
    (`-n auto --dist loadfile`); `use_worker_database` in `tests/ci_worker_db.py`
-   gives each process its own Postgres database (`worker_database_url`). Coverage
+   gives each process its own Postgres database (`worker_database_url`). It
+   connects only with `PYTEST_WORKER_DATABASES=1` and the `vera` / `vera_test`
+   database on localhost, and refuses anything else before connecting. Coverage
    uses `sys.monitoring` (`COVERAGE_CORE=sysmon`). GitHub Free runs 20 jobs at
    once across all runs, so speed comes from processes inside a job, not from
    more jobs.
