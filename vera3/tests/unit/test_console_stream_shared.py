@@ -225,3 +225,13 @@ async def test_a_stopped_ticker_never_leaves_a_stream_waiting():
         live_ticker._ticker.task.cancel()
         with pytest.raises(RuntimeError, match="live ticker stopped"):
             await waiting
+
+
+async def test_a_database_blink_in_the_session_check_keeps_the_stream_open():
+    async def allowed() -> bool:
+        raise OperationalError("SELECT 1", {}, Exception("db down"))
+
+    async with opened(1, allowed=allowed) as [stream]:
+        await frame(stream)
+        await claim("T-1")
+        assert parse(await frame(stream))[0] == "change"

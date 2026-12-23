@@ -151,6 +151,14 @@ def _topic_frames(at: int, seen: dict[str, str], fresh: dict[str, str],
                    if value != seen.get(topic) or versions.get(topic) != notified.get(topic))
 
 
+async def _signed_in(allowed: Callable[[], Awaitable[bool]]) -> bool:
+    try:
+        return await allowed()
+    except (SQLAlchemyError, OSError):
+        # база моргнула: поток не рвём, экран продолжает обновляться
+        return True
+
+
 async def change_stream(after: int | None, disconnected: Callable[[], Awaitable[bool]],
                         allowed: Callable[[], Awaitable[bool]], *,
                         poll_s: float = POLL_S, heartbeat_s: float = HEARTBEAT_S,
@@ -175,7 +183,7 @@ async def change_stream(after: int | None, disconnected: Callable[[], Awaitable[
         last_frame = time.monotonic()
         while not await disconnected():
             snap = await ticker.after(seen)
-            if not await allowed() or time.monotonic() - started >= max_s:
+            if not await _signed_in(allowed) or time.monotonic() - started >= max_s:
                 break
             cursor, frame = await _tick(cursor, snap)
             lost = live_hub.reconnects() != reconnects
