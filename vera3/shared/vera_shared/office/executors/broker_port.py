@@ -40,6 +40,8 @@ class BrokerAccount:
     account_id: str
     plan: str | None = None
     quota_windows: tuple[BrokerQuotaWindow, ...] = ()
+    #: почему окон нет (QUOTA_UNKNOWN); None — окна есть или брокер причину не назвал
+    quota_unknown: str | None = None
 
 
 @dataclass(frozen=True)

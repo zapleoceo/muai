@@ -10,6 +10,7 @@ from typing import Annotated, Any, Literal
 from mcp.server.mcpserver import Context
 from pydantic import Field
 from vera_shared.office import outbound
+from vera_shared.office.send_topics import owner_topic
 from vera_shared.room.lease_instances import instance_profile
 
 from vera_mcp.auth import client_of
@@ -51,7 +52,7 @@ async def room_task_outgoing(task_id: Ident, step: Step, channel: Channel, recip
     key = outbound.message_digest(channel, recipient, text)
     if step == "prepare":
         # Бота по адресу не узнать (@wallet, номер, ссылка), это видит только путь через хаб.
-        message = outbound.Message(key, key, channel, to, owner_only=channel == "telegram")
+        message = outbound.Message(key, key, channel, to, owner_only=channel == "telegram" or owner_topic(text))
         enough = await outbound.prepare(room, task_id, message, me)
         code = await outbound.confirm_code(room, task_id, key)
         return {"task_id": task_id, "step": outbound.PREPARED, "check_enough": enough,

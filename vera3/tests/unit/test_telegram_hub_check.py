@@ -135,7 +135,8 @@ async def test_a_bot_and_a_command_always_wait_for_the_owner(monkeypatch, sqlite
         command = await prepare(a, task_id, text="/pay 100")
         a.telegram.bot = True
         to_bot = await prepare(a, task_id, request_id="req-0002-abcdef")
-        assert command["status"] == to_bot["status"] == "pending"
+        money = await prepare(a, task_id, text="Скинь на карту", request_id="req-0003-abcdef")
+        assert command["status"] == to_bot["status"] == money["status"] == "pending"
         assert "to_bot" not in to_bot["preview"] and not a.telegram.sends
 
 
