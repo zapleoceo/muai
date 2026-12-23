@@ -17,6 +17,7 @@ from vera_shared.timeutil import utc_naive_now
 MESSAGE_EVENT = "message"
 # Клиент со старым списком событий не видит message, поэтому сообщения можно попросить и через blocker.
 MESSAGE_CARRIER = "blocker"
+DOT = "dot"
 EVENT_NAMESPACE = uuid.UUID("6f1c3a52-0b7e-5d4f-9a31-7e2b8c4d1f90")
 
 # kind журнала задачи -> имя события MCP Events
@@ -52,9 +53,10 @@ def _active(room: str, *names: str) -> Select[tuple[RoomEventSubscriptionRow]]:
         RoomEventSubscriptionRow.expires_at > utc_naive_now())
 
 
-async def may_notify(db: AsyncSession, principal: str, room: str, task_id: str) -> bool:
-    """Подписка принадлежит учётке, а не сессии: о личной карточке узнаёт только Дуэт."""
-    if private_recipient(principal, None):
+async def may_notify(db: AsyncSession, principal: str, room: str, task_id: str, *,
+                     message: bool = False) -> bool:
+    """О личной карточке узнаёт Дуэт, а DOT только из сообщения, которое адресовано ему (решение владельца)."""
+    if private_recipient(principal, None) or (message and principal == DOT):
         return True
     card = await db.get(RoomTaskRow, (room, task_id))
     return card is None or not is_personal(card)
@@ -123,13 +125,18 @@ async def enqueue_message_event(db: AsyncSession, row: RoomMessageRow) -> None:
     for sub in (await db.execute(subs)).scalars():
         kind = _message_kind(sub, row.status)
         if (kind is not None and _matches(sub, row.task_id, kind)
-                and await may_notify(db, sub.principal, row.room, task_id)):
+                and await may_notify(db, sub.principal, row.room, task_id, message=True)):
             db.add(RoomEventOutboxRow(
                 subscription_id=sub.id, event_id=event_id, event_name=sub.event_name, task_id=task_id,
                 body=build_body(event_id=event_id, name=sub.event_name, room=row.room, task_id=task_id,
                                 kind=kind, actor=row.from_agent, revision=row.id),
                 source_event_id=row.id, next_attempt_at=utc_naive_now()))
     await db.flush()
+
+
+def announces_message(row: RoomEventOutboxRow, room: str) -> bool:
+    return row.source_event_id is not None and row.event_id == event_id_for(
+        room, row.task_id, row.source_event_id, MESSAGE_EVENT)
 
 
 def parse_body(body: str) -> dict[str, Any]:

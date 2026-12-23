@@ -24,12 +24,12 @@ from vera_mcp.events_catalog import is_stale_event
 from vera_mcp.events_deliver import MAX_ATTEMPTS, backoff_delay, deliver_due
 from vera_shared.crypto import encrypt
 from vera_shared.db.engine import get_session
-from vera_shared.db.models_room import RoomTaskEventRow
+from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow
 from vera_shared.db.models_room_events import (
     RoomEventOutboxRow,
     RoomEventSubscriptionRow,
 )
-from vera_shared.room import messages, privacy, task_events, tasks
+from vera_shared.room import handoff, messages, privacy, task_events, tasks
 from vera_shared.room.event_outbox import enqueue_task_event
 from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
@@ -267,10 +267,11 @@ def test_backoff_is_bounded_and_jittered():
     assert backoff_delay(3, rand=lambda: 1.0) == 2 * backoff_delay(3, rand=lambda: 0.0)
 
 
-async def _subscription(principal: str, secret: str) -> None:
+async def _subscription(principal: str, secret: str, *, event_name: str = "ready",
+                        kinds: list[str] | None = None) -> None:
     async with get_session() as s:
         s.add(RoomEventSubscriptionRow(
-            id=f"sub_{principal}", principal=principal, room="main", event_name="ready", kinds=[],
+            id=f"sub_{principal}", principal=principal, room="main", event_name=event_name, kinds=kinds or [],
             callback_url=f"https://hooks.example.test/{principal}",
             encrypted_secret=encrypt(secret, secret=os.environ["ROOM_OAUTH_KEY"]),
             expires_at=utc_naive_now() + LATER))
@@ -346,6 +347,50 @@ async def test_client_with_an_old_event_list_gets_messages_through_blocker(recei
     assert "личный текст" not in event["body"].decode()
 
 
+async def test_both_message_paths_share_one_event_id(receiver):
+    await subscribed(receiver, name="message")
+    await subscribed(receiver, name="blocker", kind=["message"])
+    await _write("m-1")
+    queued = await rows()
+    assert {r.event_name for r in queued} == {"message", "blocker"}
+    assert len({r.event_id for r in queued}) == 1
+
+
+async def test_card_offered_by_the_dispatcher_wakes_its_recipient(receiver):
+    await subscribed(receiver, name="blocker", kind=["message"])
+    await new_task("t-1")
+    card = await tasks.claim(room="main", task_id="t-1", agent="codex", lease_seconds=600)
+    offer = await handoff.offer(room="main", task_id="t-1", agent="codex", to_agent="claude",
+                                fencing_token=card["fencing_token"], note="личный текст")
+    await deliver_due()
+    [event] = receiver.events
+    assert event["verified"] and event["json"]["data"]["actor"] == "codex"
+    assert event["json"]["data"]["task_id"] == "t-1" and "личный текст" not in event["body"].decode()
+    async with get_session() as s:
+        told = await s.get(RoomMessageRow, event["json"]["data"]["revision"])
+    assert told.message_id == offer["offer_id"]
+
+
+@pytest.mark.parametrize(("status", "to_agent", "woken"), [
+    ("request", "claude", 1), ("info", "claude", 1), ("request", None, 0), ("request", "other", 0)])
+async def test_server_message_wakes_only_its_recipient(receiver, status, to_agent, woken):
+    await subscribed(receiver, name="blocker", kind=["message"])
+    async with get_session() as s:
+        await messages.add_message(s, room="main", message_id="srv-1", from_agent="watchdog",
+                                   body="текст", to_agent=to_agent, status=status)
+    assert len(await rows()) == woken
+
+
+async def test_rolled_back_server_message_leaves_no_event(receiver):
+    await subscribed(receiver, name="blocker", kind=["message"])
+    with pytest.raises(RuntimeError):
+        async with get_session() as s:
+            await messages.add_message(s, room="main", message_id="srv-1", from_agent="watchdog",
+                                       body="текст", to_agent="claude", status="request")
+            raise RuntimeError
+    assert await rows() == []
+
+
 @pytest.mark.parametrize("kind", [[], ["question"]])
 async def test_blocker_without_message_kind_stays_about_tasks(receiver, kind):
     await subscribed(receiver, name="blocker", kind=kind)
@@ -368,3 +413,31 @@ async def test_message_on_a_personal_card_is_not_announced(receiver, sub):
                           project="personal")
     await _write("m-1", task_id="closed")
     assert await rows() == []
+
+
+async def test_dot_hears_about_personal_messages_addressed_to_it_and_nothing_else(receiver, monkeypatch):
+    monkeypatch.setenv("ROOM_TOKENS", "dot:room-dot-0123456789-0123456789-01,"
+                                      "claude:room-claude-0123456789-0123456789")
+    for principal in ("dot", "claude"):
+        await _subscription(principal, receiver.secret, event_name="blocker", kinds=["message", "blocked"])
+    await tasks.open_task(room="main", task_id="closed", agent="codex", title=None, paths=None,
+                          project="personal")
+    message = await _write("m-1", task_id="closed", to_agent="dot")
+    await _write("m-2", task_id="closed", to_agent="claude")
+    async with get_session() as s:
+        await record_event(s, room="main", task_id="closed", kind="blocked", agent="codex")
+    await deliver_due()
+    [event] = receiver.events
+    data = event["json"]["data"]
+    assert event["headers"]["x-mcp-subscription-id"] == "sub_dot"
+    assert (data["revision"], data["kind"]) == (message["id"], "message")
+    assert "личный текст" not in event["body"].decode()
+
+
+async def test_task_event_queued_before_the_mark_stays_closed_to_dot(receiver, monkeypatch):
+    monkeypatch.setenv("ROOM_TOKENS", "dot:room-dot-0123456789-0123456789-01")
+    await _subscription("dot", receiver.secret)
+    await new_task("later")
+    await privacy.mark_card(room="main", task_id="later", personal=True, agent="owner")
+    await deliver_due()
+    assert [(r.status, r.last_error) for r in await rows()] == [("dropped", "personal_card")]
