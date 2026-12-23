@@ -126,6 +126,8 @@ async def test_an_ended_run_frees_the_host_at_once_and_quota_after_a_measurement
     assert not first.runs
     assert await second._pick() is None  # замер расхода этого прогона ещё не видел
     broker.account = _measured(85.0)
+    second._account_at = float("-inf")  # прошло CLAIM_EVERY_S: такт перечитывает ёмкость
+    await second.sync_account()
     assert await second._pick() == "accepted"
 
 
