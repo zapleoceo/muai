@@ -13,11 +13,7 @@ from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.office import pm_engine
-from vera_shared.office.pm_consent import (
-    asks_approval,
-    names_money,
-    question_needs_owner,
-)
+from vera_shared.office.pm_consent import owner_decides, question_needs_owner
 from vera_shared.pult_bridge import ACTOR, SEAT
 from vera_shared.room import questions
 from vera_shared.room.owner_block import owner_wait
@@ -33,8 +29,8 @@ OWN = ("Автор не отвечает на свой вопрос. Друга�
        "Ненужный вопрос автор снимает сам.")
 UNVERIFIED = ("Ответ не записан: вопрос закрывает или передаёт владельцу только сессия DOT. "
               "Передай свой instance из hello.")
-ANOTHER = ("Ответ не записан: закрыть или передать вопрос можно только ответом на просьбу о нём, адресованную тебе, "
-           "с task_id той же карточки или без него.")
+ANOTHER = ("Ответ не записан: закрыть или передать вопрос можно только ответом на просьбу о нём, адресованную твоей учётной "
+           "записи (dot или claude-duet), с task_id той же карточки или без него.")
 PRIVATE = "На вопрос личной карточки отвечают только DOT и Claude Duet. DOT передаёт свой instance."
 
 
@@ -81,8 +77,7 @@ async def submit_in(db: AsyncSession, room: str, task_id: str, qid: int, text: s
             raise questions.QuestionState(OWN)
         mark = await db.get(Item, (pm_engine.MARK, str(qid)))
         # Duet and DOT decide what only sounds like a matter of the owner. The wide word list is for the others.
-        matter = (asks_approval(question.question) or names_money(question.question) if curator
-                  else question_needs_owner(question.question, task.title, task.next_action))
+        matter = (owner_decides if curator else question_needs_owner)(question.question, task.title, task.next_action)
         if (matter or question.asked_by == VOICE or owner_wait(task) or (mark and mark.body.get("owner_only"))
                 or await db.scalar(select(pm_engine.confirmation()).where(Question.qid == qid))):
             raise questions.QuestionState(REFUSED)

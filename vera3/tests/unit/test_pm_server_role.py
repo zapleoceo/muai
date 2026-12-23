@@ -219,7 +219,7 @@ async def test_rules_changed_after_the_request_pass_the_question_on(sqlite_db, e
     assert await _state(qid) == "private" and await _answers() == [] and await _hints() == []
 
 
-@pytest.mark.parametrize("question", ["Связаться с Анной и уточнить у неё сроки?", "Берём платный Gemini на неделю?",
+@pytest.mark.parametrize("question", ["Связаться с Анной и уточнить у неё сроки?", "Берём Gemini Pro на неделю?",
                                       "Слить ветку в master и выложить на прод сейчас?"])
 async def test_a_real_fact_never_closes_an_unrelated_question(sqlite_db, engine, monkeypatch, question):
     _rules(monkeypatch)

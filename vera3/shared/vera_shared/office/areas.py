@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.room.jira_only import JIRA_ONLY_PROJECTS
 
 Area = Literal["work", "personal"]
 WORK: Area = "work"
@@ -94,6 +95,19 @@ def _mentions_work_host(text: str, rules: AreaRules) -> bool:
 
 def _path_in_work_repo(path: str, rules: AreaRules) -> bool:
     return any(rules.is_work_folder(part) for part in _SEGMENT.split(path) if part)
+
+
+def names_work(text: str, rules: AreaRules) -> bool:
+    """Рабочее имя или адрес в свободном тексте, например в заголовке окна: те же списки, что у карточек.
+
+    SIN и STEP — только с номером задачи: сами по себе это обычные слова."""
+    low = text.casefold()
+    words = re.split(r"[\W_]+", low)
+    names = {*words, *(first + second for first, second in zip(words, words[1:], strict=False))}
+    prefixes = "|".join(re.escape(prefix.casefold()) for prefix in WORK_TASK_PREFIXES)
+    return (any(rules.is_work_folder(name) for name in names) or bool(names & {_key(p) for p in JIRA_ONLY_PROJECTS})
+            or any(rules.is_work_host(host) for host in re.findall(r"[a-z0-9][a-z0-9.-]*", low))
+            or re.search(rf"(?<!\w)(?:{prefixes})\d", low) is not None)
 
 
 def area_of(row: RoomTaskRow, rules: AreaRules) -> Area:

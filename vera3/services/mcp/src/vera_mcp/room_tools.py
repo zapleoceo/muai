@@ -116,21 +116,21 @@ async def room_post(
     sender = check_session(me, session)
     if pm_engine.asks_curator(reply_id):
         sender = await privacy.verified_session(me, instance)
-    settle = None
-    if (me in pm_engine.PRIVATE_RECIPIENTS and status in (pm_engine.CONFIRMS, pm_engine.CLOSES)
-            and (qid := pm_engine.question_of(reply_id))):
-        if not private_recipient(me, sender):
+    settle, qid = None, pm_engine.question_of(reply_id)
+    card = await agent_answer.card_of(_room(room), qid) if qid else None
+    curator = private_recipient(me, sender)
+    if qid and status in (pm_engine.CONFIRMS, pm_engine.CLOSES) and (curator or me in pm_engine.PRIVATE_RECIPIENTS):
+        if not curator:
             raise ToolError(agent_answer.UNVERIFIED)
-        card = await agent_answer.card_of(_room(room), qid)
         own = {pm_engine.request_id(qid, me), pm_engine.request_id(qid, me, repeat=True)}
-        if card is None or task_id not in (None, card) or reply_id not in own:
+        if card is None or task_id not in (None, card) or reply_id not in own or me not in pm_engine.PRIVATE_RECIPIENTS:
             raise ToolError(agent_answer.ANOTHER)
-        task_id = card  # the mark of the card hides the text of a personal one
         if status == pm_engine.CLOSES:
             seat = {"session": sender or "", "instance": (instance or "").partition(SEPARATOR)[0]}
 
             async def settle(db: AsyncSession) -> None:
                 await agent_answer.submit_in(db, _room(room), card, qid, body, me, seat)
+    task_id = card or task_id  # any reply to a request: the mark of the card hides the text of a personal one
     try:
         msg, deduped = await messages.post_message(
             room=_room(room), message_id=message_id or f"{me}-{uuid.uuid4().hex[:12]}",

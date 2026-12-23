@@ -6,24 +6,56 @@ from __future__ import annotations
 
 import re
 
-_MONEY = (r"плат[иеёя]|плач[уе]|оплат|заплат|плат[её]ж|деньг|денеж|средств|переве[дс]|перевод|банк|реквизит|"
-          r"кошел|куп(?:и|л|ю)|покуп|приобре|подписк|тариф|бюджет|стоимост|сколько стоит|цен[аыуе]\b|расход|долг|кредит|возврат|"
-          r"возмест|списа|комисси|зарплат|налог|сч[её]т(?:а|у|ом|ов)?\b|инвойс|договор|"
+_MONEY = (r"плат[иеёя]|платн|плач[уе]|оплат|заплат(?!к)|плат[её]ж|деньг|денеж|\bгрош|реквизит|\bбанк|баланс(?!ир)|попол?вн|пополн|"
+          r"кошел|\b(?:до|за|от|вы|по)?куп(?:и|л|ю|а[етюл]|к|у[вєй])|приобре|придба|подписк|підписк|тариф|бюджет|стоимост|"
+          r"сколько стоит|\bцен[аыуе]\b|расход|\bдолг(?:а|у|и|ом|ов|ами)?\b|кредит|возмест|списа|комисси|зарплат|налог|"
+          r"аренд(?!\w* (?:карточ|задач))|инвойс|договор(?!ил)|"
           r"\bpay(?!load)|\bpaid|purchas|\bbuy|\bprice|\bcost|budget|billing|refund|invoice|subscri|salary|transfer|money|"
-          r"\bcharge|руб|грн|гривн|доллар|евро|\busd|\beur|\buah|\bidr|usdt|[$€₴₽]")
+          r"\bspend|\brent(?:s|al|ed|ing)?\b|\btop.?up\b|\bcharge|\bруб(?:л|\b)|\bгрн|гривн|доллар|долар|евро|"
+          r"\busd|\beur|\buah|\bidr|usdt|[$€₴₽]")
+#: Words with a technical meaning too: they mean money only together with a word from the second list.
+_MONEY_PAIRS = (
+    (r"перевод|переве[дс]|переказ|возврат|верн[иуё]|средств|\bсч[её]т(?:а|у|е|ом|ов)?\b",
+     r"сумм|карт[ауеы]\b|картой|хостинг|домен|клиент|заказчик|подрядчик|поставщик|\d{3}"),
+    (r"перевод|переве[дс]|возврат|верн[иуё]|выстав", r"средств|\bсч[её]т(?:а|у|е|ом|ов)?\b"),
+    (r"продл|продовж|\bextend|\brenew", r"домен|сервер|\bплан|хостинг|лиценз|ліценз|domain|server|\bplan|hosting|licen[sc]e"))
 _ACCESS = (r"доступ|\bправ(?:а|о|ам|ами|ах|у)?\b|полномоч|парол|токен|секрет|\bключ|логин|авториз|аутентиф|"
-           r"уч[её]тн|уч[её]тк|аккаунт|админ|\bрол[ьияе]|шифр|сертификат|access|permission|privileg|password|token|secret|"
+           r"уч[её]тн|уч[её]тк|аккаунт|адм[иі]н|повноважен|\bрол[ьияе]|шифр|сертификат|access|permission|privileg|password|token|secret|"
            r"credential|\blog.?in|account|\bgrant|oauth|\bssh|\bkeys?\b|\badmin|\.env")
 _PEOPLE = (r"сообщени|отправ|отошл|посла|послать|переслать|перешл|письм|почт|позвон|звон|уведом|рассыл|"
            r"опублик|публик|постить|приглас|ответ(?:ить|ь|им) (?:ему|ей|им|клиент|заказчик|люд|в )|клиент|заказчик|"
            r"напи(?:сать|ши|шу|шем) (?:ему|ей|им|в |на |о |люд|про )|\bлюд|контакт|"
            r"\bsend|\bsent|message|e-?mail|\bnotify|publish|\bpost\b|invite|\bcall\b|customer|client|\bshare")
-_FINAL = (r"удал|стер|стир|очист|снес|сн[её]с|сброс|переза?пис|перепис|необратим|безвозврат|уничтож|закры|отмен|откат|"
+_FINAL = (r"удал|видал|знищ|стер|стир|очист|снес|сн[её]с|сброс|переза?пис|перепис|необратим|безвозврат|уничтож|закры|отмен|откат|"
           r"отклон|отключ|выключ|останов|заблок|"
           r"\bdrop|delet|remov|truncat|purge|wipe|\breset|\bforce|destroy|overwrit|rollback|roll back|revert|cancel|"
           r"irrevers|disable|shut ?down")
 _CONSENT = (r"можно ли|можно\s*\?|разреш|одобр|соглас|подтверд|утверд|позвол|владел|\bдим[аыеу]|дмитри|"
             r"approv|\bagree|confirm|consent|\bowner|\ballow|\bmay (?:i|we)|\bcan (?:i|we)")
+#: The words that ask. "Should" alone does not keep a question from PM.
+_ASKS = _CONSENT + r"|\bможна\b|дозвол|погод(?:и|ж)|\bshould\b|\bshall\b"
+#: A question about how something works. It does not ask to do it.
+_HOW = re.compile(r"(?:как|какой|какая|какое|какие|какую|где|куда|почему|зачем|кто|когда|сколько|что|чем|"
+                  r"як|який|яка|яке|які|де|чому|навіщо|хто|коли|що|how|where|why|which|what|who|when)\b")
+#: The verb and the noun of a step, in any order within a sentence.
+_STEP_PAIRS = (
+    (r"\bвыда(?:ть|ч|[её]м|дим|ва)|\bвида(?:ти|[єй]|мо)|\bда(?:ть|[её]м|дим|ти|[єй]мо|вать)\b|\bнада(?:ти|[єй]мо)|предостав|"
+     r"\bоткры(?:ть|ва)|\bоткро|\bвідкри|расшир|розшир|отозва|отзыв|отзов|відкли|\bзабра|\bзабер|\bзабир|назнач|признач|"
+     r"\bсдела(?:ть|ем)|\bзроб|\bgrant|\brevoke|\bgive",
+     r"(?<!нет )(?<!без )(?<!немає )доступ(?!\w* нет)|\bправ(?:а|о)?\b|полномоч|повноважен|\bадм[иі]н|\bрол[ьи]\b|"
+     r"\baccess\b|permission|\badmin|\brole\b"),
+    (r"удал|видал|\bстере|\bстира|\bсотр|\bстерт|уничтож|знищ|очист|очища|\bснес|\bснос|"
+     r"\bdelet|\bremov|\bdrop\b|\bwipe|\bpurge|\btruncat|\berase",
+     r"\bбаз[ауыи]\b|таблиц|\bданны|\bдан[іи]\b|\bарх[иі]в|б[эе]кап|акк?аунт|уч[её]тн|\bистори|\bісторі|письм|пользовател|"
+     r"користувач|\bпрод[аеу]?\b|продакш|\bсервер[аы]?\b|\busers?\b|\btables?\b|database|\bdata\b|backup|account|"
+     r"\bprod(?:uction)?\b"),
+    (r"отправ|\bпосла|\bпосыла|\bпошл|перешл|\bнапи(?:са|ш)|\bпиш[еу]м|\bответ(?:ить|им)|отвеча|сообщ(?:ить|а|им)|уведом|"
+     r"позвон|надісл|надсила|відправ|повідом|подзвон",
+     r"\b(?:клиент|клієнт)(?:у|а|ам|ов|[иі]в|к[аеуи])\b|заказчик|замовник|партн[её]р"))
+#: The question names only the choice, so what is chosen stands in the card.
+_CHOICE = re.compile(r"вариант|вар[иі]ант|\boption|\bвыбер|\bвыбир|\bвыбра|\bобра(?:ти|ть)\b|\bобира|\bchoose|\bwhich\b|"
+                     r"\bкак(?:ой|ую|ое|ие) (?:\S+ ){0,2}(?:взять|брать|бер[её]м)|"
+                     r"\b[а-гa-d\d] (?:или|чи|або|or) [а-гa-d\d]\b|\b(?:перв|втор)\w+ или ")
 #: Steps only the owner can approve, named by the verb and its object. Closing a card or a missing access is not here.
 _STEP = re.compile(
     r"\b(?:оплатить|оплату|оплачива(?:ть|ем)|заплатить|купить|докупить|покупку|покупа(?:ть|ем)|приобрести|"
@@ -58,19 +90,35 @@ def _plain(*texts: str | None) -> str:
     return " ".join(" ".join(_INVISIBLE.sub("", text or "") for text in texts).casefold().split())
 
 
+def _pair(text: str, pairs: tuple[tuple[str, str], ...]) -> bool:
+    return any(re.search(one, text) and re.search(other, text) for one, other in pairs)
+
+
+def names_money(*texts: str | None) -> bool:
+    """Money is always the owner's, in any form of the verb. Duet and DOT hand it over, they do not decide it."""
+    return any(re.search(_MONEY, part) or _pair(part, _MONEY_PAIRS)
+               for text in texts for part in _SENTENCE.split(_plain(text)))
+
+
 def needs_owner(*texts: str | None) -> bool:
     """Money, access, a message to other people, an irreversible step, a request for consent or unknown letters."""
     joined = _plain(*texts)
-    return bool(_OWNER_ONLY.search(joined) or _UNKNOWN.search(joined))
+    return bool(_OWNER_ONLY.search(joined) or _UNKNOWN.search(joined)) or names_money(*texts)
 
 
 def question_needs_owner(question: str, title: str | None, next_action: str | None) -> bool:
     return needs_owner(question, title, next_action)
 
 
-def names_money(question: str) -> bool:
-    """Money is always the owner's, in any form of the verb. Duet and DOT hand it over, they do not decide it."""
-    return bool(re.search(_MONEY, _plain(question)))
+def owner_decides(question: str, title: str | None, next_action: str | None) -> bool:
+    """What Duet and DOT may not answer. A list of words is never complete: they still hand over what it misses."""
+    parts = _SENTENCE.split(_plain(question))
+    step = any(_pair(part, _STEP_PAIRS) and (re.search(_ASKS, part) or part.endswith("?") and not _HOW.match(part))
+               for part in parts)
+    if step or names_money(question) or asks_approval(question):
+        return True
+    card = [part for text in (title, next_action) for part in _SENTENCE.split(_plain(text))]
+    return bool(_CHOICE.search(_plain(question))) and any(names_money(part) or _pair(part, _STEP_PAIRS) for part in card)
 
 
 def asks_approval(question: str, *, named: bool = False) -> bool:
@@ -79,6 +127,6 @@ def asks_approval(question: str, *, named: bool = False) -> bool:
     Asking is a word of consent, a question that starts with the step, or `named`: the card waits for the owner.
     What it misses is not lost, Duet and DOT read every other question.
     """
-    return any((step := _STEP.search(part)) and (named or re.search(_CONSENT, part)
+    return any((step := _STEP.search(part)) and (named or re.search(_ASKS, part)
                                                  or (step.start() == 0 and part.endswith("?")))
                for part in _SENTENCE.split(_plain(question)))

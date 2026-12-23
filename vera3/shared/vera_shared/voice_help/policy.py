@@ -15,6 +15,7 @@ from datetime import timedelta
 from typing import Any
 
 from vera_shared.listener_device import TRUSTED, UNPAIRED
+from vera_shared.office.areas import load_rules, names_work
 from vera_shared.projects.rules import match_context, project_from_query
 from vera_shared.room.jira_only import is_jira_only
 
@@ -96,8 +97,9 @@ def project_for(app: str | None, window_title: str | None) -> str:
 def in_work_window(source: dict[str, Any] | None) -> bool:
     """Поручение сказано при открытом окне IT STEP. Личное оно или рабочее, по окну не узнать:
     до результата владелец получает только нейтральный текст, без цитаты и ответа Веры."""
-    src = source or {}
-    return is_jira_only(match_context(f"{src.get('app') or ''} {src.get('window_title') or ''}"))
+    src, rules = source or {}, load_rules()
+    return any(is_jira_only(match_context(text)) or names_work(text, rules)
+               for text in (src.get("app") or "", src.get("window_title") or ""))
 
 
 def about_it_step(instruction: str) -> bool:

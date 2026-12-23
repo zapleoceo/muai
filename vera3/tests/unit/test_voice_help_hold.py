@@ -309,8 +309,15 @@ async def test_a_personal_voice_question_is_delivered_answered_and_executed(monk
     assert JIRA_NOTICE not in rec.sent and (await _pick())["task_id"] == "help-vc-h"
 
 
+WINDOWS = pytest.mark.parametrize("window,quoted", [
+    *((name, False) for name in (
+        "SIN-1 — Jira", "IT STEP — Google Docs", "SinHRM — Google Chrome", "SINOS-12 — board", "SintOS — VS Code",
+        "Stepan2 — VS Code", "Merge requests · GitLab", "mail.itstep.org — Edge")),
+    *((name, True) for name in ("myAI — vera3", "Step 2 of 3 — Setup", "Sin City — YouTube"))])
+
+
 @uses_db
-@pytest.mark.parametrize("window,quoted", [("SIN-1 — Jira", False), ("myAI — vera3", True)])
+@WINDOWS
 async def test_a_failed_request_is_quoted_only_outside_a_work_window(window, quoted):
     await accept_voice_command(help_cmd("vc-j", window_title=window), x_internal_secret=SECRET)
     async with get_session() as s:
@@ -319,9 +326,6 @@ async def test_a_failed_request_is_quoted_only_outside_a_work_window(window, quo
     rec = Recorder()
     assert await voice_worker.notify_failed(rec) == 1 and not await voice_worker.notify_failed(rec)
     assert len(rec.sent) == 1 and rec.sent[0].startswith("Не смогла") and ("упал деплой" in rec.sent[0]) is quoted
-
-
-WINDOWS = pytest.mark.parametrize("window,quoted", [("SIN-1 — Jira", False), ("myAI — vera3", True)])
 
 
 @uses_db

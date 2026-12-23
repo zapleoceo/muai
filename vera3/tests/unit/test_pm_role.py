@@ -63,11 +63,35 @@ def test_a_request_for_approval_goes_to_the_owner_at_once(question, private):
     assert pm_consent.needs_owner(question)  # an agent cannot answer it either
 
 
+TITLE, STEP = "Починить вход по паролю", "Добавить поле"
+
+
 @pytest.mark.parametrize("question", [
     "Какие поля в payload?", "Payload переименовать?", "Пишем клиент на Python?", "Меняем валидацию пароля?",
-    "Удалить лишний импорт?", "Какой ключ в конфиге переименовать?", "Сбросить кэш сборки?"])
+    "Удалить лишний импорт?", "Какой ключ в конфиге переименовать?", "Сбросить кэш сборки?", "Почему долго идёт тест?",
+    "Нужен перевод строк интерфейса?", "Ускорить за счёт кэша?", "Возврат из функции оставить?", "Ставим заплатку?",
+    "Какими средствами мерить скорость?", "Балансировщик оставить?", "Нет доступа, кому отдать задачу?",
+    "Как дать роль в тестовой фикстуре?", "Продлить аренду карточки?", "Should the button be blue?",
+    "Какой вариант взять, А или Б?", "Закрываем карточку или доделываем?"])
 def test_a_technical_question_is_left_to_the_curators(question):
-    assert not pm_consent.asks_approval(question) and not pm_consent.names_money(question)
+    assert not pm_consent.owner_decides(question, TITLE, STEP)
+
+
+@pytest.mark.parametrize("question", [
+    "Вернуть долг?", "Купить домен?", "Докупаем место?", "500 руб. хватит?", "Перевод на карту делаем?", "Возврат средств?",
+    "Выставить счёт клиенту?", "Продлить домен?", "Продлеваем сервер?", "Берём сервер в аренду?", "Поповнити рахунок?",
+    "Придбати ліцензію?", "Top up the account?", "Should we spend more?", "Ивану доступ даём?", "Чи можна надати Івану доступ?",
+    "Базу старую удаляем?", "Видалити користувача?", "Should I delete the user?", "Клиенту написать сегодня?"])
+def test_the_matters_of_the_owner_in_other_words(question):
+    assert pm_consent.owner_decides(question, TITLE, STEP)
+
+
+@pytest.mark.parametrize("card,refused", [
+    (("Оплата хостинга", ""), True), (("", "Выдать доступ подрядчику"), True), (("", "Удалить базу клиентов"), True),
+    ((TITLE, STEP), False), ((None, None), False)])
+def test_a_bare_choice_is_judged_by_the_card(card, refused):
+    assert pm_consent.owner_decides("Какой вариант взять, А или Б?", *card) is refused
+    assert not pm_consent.owner_decides("Какое поле показать первым?", *card)
 
 
 @pytest.mark.parametrize("question", ["Счёт за хостинг пришёл, надо оплатить до пятницы.", "Осталось выдать ему доступ."])

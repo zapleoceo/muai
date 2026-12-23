@@ -281,7 +281,9 @@ async def _as(agent, qid, text="Да", instance=None):
 #: The answers that a curator could give before, because only some forms of the verb were known.
 OWNERS = ["Платим подрядчику 500 долларов?", "Согласовать бюджет 2000 долларов на рекламу?",
           "Можно ли списать 300 евро с карты?", "Продлеваем подписку на Figma за 45$?",
-          "Даём подрядчику права администратора?", "Сбросить пароль Ивану?", "Пишем клиенту, что задержимся?"]
+          "Даём подрядчику права администратора?", "Сбросить пароль Ивану?", "Пишем клиенту, что задержимся?",
+          "Берём платный план?", "Пополнить баланс?", "Should I grant access to Ivan?", "Можно ли дать Ивану админку?",
+          "Можно ли удалить пользователя из прода?"]
 
 
 @pytest.mark.asyncio
@@ -385,9 +387,12 @@ async def test_a_curator_closes_a_question_in_room_and_the_card_can_be_taken(sql
     *(({"text": text}, {}, "status=blocked") for text in OWNERS),
     ({"waiting_decision_owner": "owner"}, {}, "решает только Дима"), ({"asked_by": "vera"}, {}, "решает только Дима"),
     ({"asked_by": "dot"}, {}, "Автор не отвечает"),
+    ({"text": "Какой вариант взять, А или Б?", "title": "Оплата хостинга"}, {}, "status=blocked"),
+    ({"text": "Какой вариант взять, А или Б?", "next_action": "Выдать доступ подрядчику"}, {}, "status=blocked"),
+    ({}, {"me": "codex"}, "твоей учётной записи"), ({}, {"me": "codex", "to": "pm-question-1-dot"}, "твоей учётной записи"),
     ({}, {"seat": "SintOS"}, "instance"), ({}, {"seat": None}, "instance"), ({}, {"task_id": "other"}, "просьбу о нём"),
     ({}, {"task_id": "other", "status": "blocked"}, "просьбу о нём"),
-    ({}, {"to": "pm-question-1-claude-duet"}, "адресованную тебе"), ({}, {"to": "pm-question-99-dot"}, "просьбу о нём")])
+    ({}, {"to": "pm-question-1-claude-duet"}, "адресованную твоей"), ({}, {"to": "pm-question-99-dot"}, "просьбу о нём")])
 async def test_a_refused_reply_leaves_no_answer_and_no_message(sqlite_db, asked, curator, fields, how, why):
     qid = await asked(**fields)
     with pytest.raises((ToolError, TaskNotFound), match=why):
@@ -433,11 +438,13 @@ async def test_a_closed_question_keeps_its_answer(sqlite_db, asked, curator):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", ["done", "blocked"])
+@pytest.mark.parametrize("status", ["done", "blocked", "info"])
 async def test_the_answer_of_a_personal_card_is_not_shown_in_the_common_room(sqlite_db, asked, curator, status):
-    """No task_id in the call: the card is found by the question, so its mark still hides the text."""
+    """The card is found by the question, not by the call, so its mark still hides the text."""
     qid = await asked(personal=True)
-    view = (await curator(qid, "Тайный ответ", status=status))["message"]
+    other = {"task_id": "public"} if status == "info" else {}
+    view = (await curator(qid, "Тайный ответ", status=status, **other))["message"]
+    assert view["task_id"] == "t"
     assert (await privacy.push_view({**view, "to": None}))["body"] == ""
     assert "Тайный ответ" in str(await messages.history(room="main", limit=50))  # Duet and DOT
     with privacy.reading_as(False):
