@@ -70,12 +70,15 @@ def _own_ids() -> frozenset[str]:
     return frozenset(x.strip() for x in raw if x.strip().isdecimal())
 
 
+def _own_bot_id(row: Row) -> bool:
+    return row["source"] == "telegram" and str((row["meta"] or {}).get("sender_id")) in _own_ids()
+
+
 def own_bot(row: Row) -> bool:
     if row["source"] != "telegram":
         return False
-    meta = row["meta"] or {}
-    name = str(meta.get("sender_username") or "").strip().lstrip("@").casefold()
-    return (bool(name) and name in _own_names()) or str(meta.get("sender_id")) in _own_ids()
+    name = str((row["meta"] or {}).get("sender_username") or "").strip().lstrip("@").casefold()
+    return (bool(name) and name in _own_names()) or _own_bot_id(row)
 
 
 _VOICE = {"voice": "запись обсуждения со слушателя: это контекст, а не личное поручение Дмитрия",
@@ -143,13 +146,15 @@ def _office_question(body: str) -> bool:
 
 
 def own_service_notice(row: Row) -> bool:
-    """Only complete owner notices from our Telegram bot, never a whole conversation."""
+    """What our bot wrote to the owner: any text when its id proves the sender, else only a known template."""
     if not own_bot(row):
         return False
     meta = row["meta"] or {}
     if (meta.get("direction", "received") != "received" or meta.get("chat_kind", "private") != "private"
             or meta.get("author_role") == "self" or meta.get("from_me")):
         return False
+    if _own_bot_id(row):
+        return True
     # The userbot prefixes a Telegram link preview even for a plain closure_report.
     body = message_body(row.get("content")).strip().removeprefix("[messagemediawebpage] ")
     if body.startswith(("⚠️ Вера\n", "✅ Вера · восстановление\n",

@@ -636,6 +636,8 @@ services:
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?TELEGRAM_BOT_TOKEN must be set}
       TELEGRAM_BOT_USERNAME: ${TELEGRAM_BOT_USERNAME:-Dimondra_Ai_Bot}
+      # Числовые id других наших ботов через запятую: их сообщения не становятся карточками (docs/owner-inbox.md).
+      OWN_BOT_IDS: ${OWN_BOT_IDS:-}
       OWNER_TELEGRAM_ID: ${OWNER_TELEGRAM_ID}
       # userbot re-auth flow (/api/telegram/*) — StringSession login
       TELEGRAM_API_ID: ${TELEGRAM_API_ID}
