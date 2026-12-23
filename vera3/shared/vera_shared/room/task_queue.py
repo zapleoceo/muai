@@ -155,8 +155,8 @@ async def _delivery_reserved(s, row, now, identity) -> bool:
     if not reserved:
         return False
     registered = await s.get(RoomLeaseInstanceRow, identity.instance_id) if identity else None
-    if not registered or (registered.client_info or {}).get("session") != row.responsible:
-        return True
+    if not registered or row.responsible not in ((registered.client_info or {}).get("session"), registered.principal):
+        return True  # A request to a whole account is open to each of its sessions.
     recipient = reserved.get("recipient")
     if not recipient:
         key = sha256(row.task_id.encode()).hexdigest()

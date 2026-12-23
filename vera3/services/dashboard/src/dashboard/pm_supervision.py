@@ -33,7 +33,13 @@ from vera_shared.voice_help.attest_state import attestation_for
 
 from dashboard import pm_review_wait, pm_waiting
 from dashboard.console.areas import PERSONAL, area_of, load_rules
-from dashboard.console.inbox import coordinator, delivery, delivery_recovery, selection
+from dashboard.console.inbox import (
+    coordinator,
+    delivery,
+    delivery_recovery,
+    fitness,
+    selection,
+)
 from dashboard.pm_recovery import recover
 from dashboard.pm_self_pickup import free_ready_cards
 
@@ -281,7 +287,7 @@ async def _answer_recipient(db: AsyncSession, row: Task, now: datetime, *,
         db, now, row.project, row.title or "", skip_task=row.task_id,
         private=is_personal(row),
         manual=row.responsible if fixed else None, common_pool=bool(await delivery.shared(db, row)),
-        account=(policy or {}).get("executor_principal"))
+        account=(policy or {}).get("executor_principal"), needs=await fitness.card_needs(db, row))
     # The dispatcher may have asked one of them already. A second session must not get the same card.
     for name in sorted(routes, key=lambda name: (name == previous, name != row.responsible)):
         route = routes[name]

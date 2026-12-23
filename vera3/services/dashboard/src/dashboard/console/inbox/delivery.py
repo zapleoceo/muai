@@ -42,7 +42,9 @@ from vera_shared.voice_help.attest_state import attestation_for
 
 from dashboard.console.areas import area_of, load_rules
 from dashboard.console.inbox import (
+    assignment,
     coordinator,
+    fitness,
     jobs,
     pickup_backoff,
     pool_limits,
@@ -152,6 +154,8 @@ async def _accepted(db: AsyncSession, task: Task, now: datetime,
             }
         return None
     target = task.responsible
+    if target and target not in PRINCIPALS and target == recipient == task.lease_holder:
+        return {"via": "lease"}  # The card was addressed to the whole account, any of its sessions may take it.
     if target and (task.holder_session or task.lease_holder) == target:
         policy = await pm_models.policy_for(db, task)
         principal = (policy["executor_principal"] if policy and policy.get("executor_principal")
@@ -162,7 +166,8 @@ async def _accepted(db: AsyncSession, task: Task, now: datetime,
 
 
 async def _record_sent(db: AsyncSession, item: Item, task: Task, now: datetime, attempt: int,
-                       *, recipient: str | None = None, pool: Row | None = None) -> None:
+                       *, recipient: str | None = None, pool: Row | None = None,
+                       assigned: str | None = None) -> None:
     deadline = now + ACK
     if not task.next_checkpoint_at or task.next_checkpoint_at > deadline:
         task.next_checkpoint_at = deadline
@@ -170,7 +175,7 @@ async def _record_sent(db: AsyncSession, item: Item, task: Task, now: datetime, 
         db, room=task.room, task_id=task.task_id, kind="metadata_updated",
         agent="office_dashboard", source_kind="service",
         data={"responsible": task.responsible, "next_checkpoint_at": task.next_checkpoint_at.isoformat(),
-              **({"pool": pool} if pool else {})},
+              **({"pool": pool} if pool else {}), **({"assigned": assigned} if assigned else {})},
     )
     dropped = {"escalated_at", "reason", "pool", "verify_access", pickup_backoff.EXHAUSTED, pickup_backoff.WAIT}
     item.body = {key: value for key, value in item.body.items() if key not in dropped} | ({"pool": pool} if pool else {})
@@ -237,10 +242,11 @@ async def _deliver_pm(db, item, task, now, policy):
     renewed = "deadline" in item.body and "deadline" not in details
     busy: set[str] = set()
     pool = None if policy.get("manual") else await shared(db, task)
+    needs = await fitness.card_needs(db, task)
     find = partial(
         selection.pm_routes, db, now, task.project, policy["title"] + " " + policy["goal"],
         skip_task=task.task_id, manual=policy.get("manual"), common_pool=bool(pool), busy=busy,
-        account=policy.get("executor_principal"))
+        account=policy.get("executor_principal"), needs=needs)
     routes = await find()
     target = task.responsible
     deadline = datetime.fromisoformat(details["deadline"]) if details.get("deadline") else None
@@ -308,6 +314,8 @@ async def _deliver_pm(db, item, task, now, policy):
             reason = pickup_backoff.reason(exhausted)
         if not policy.get("manual") and await common_pool.card_closed(db, task):
             reason += " " + common_pool.DEVICE
+        if not policy.get("manual") and needs:
+            reason += f" {needs}"
         if automatic:
             if target != SERVER_DISPATCHER:
                 task.responsible, task.updated_at = SERVER_DISPATCHER, now
@@ -353,16 +361,18 @@ async def _reroute(db, item, task, now, policy) -> bool | None:
     expired = details.get("deadline") and datetime.fromisoformat(details["deadline"]) <= now
     if valid and not expired and details["state"] != "waiting_model":
         return None
+    needs = await fitness.card_needs(db, task)
     target, principal, _ = await selection.select_executor(
         task.project, "tech", policy["title"] + " " + policy["goal"],
-        private=is_personal(task), require_profile=True, skip_task=task.task_id,
+        private=is_personal(task), require_profile=True, skip_task=task.task_id, needs=needs,
         exclude=[task.responsible] if expired and valid and not details.get("profile_lost") else [])
     if not principal or target not in known:
         if valid and expired and await _hold(db, item, task, now, details):
             return False
         if not valid:
             await offers_repo.withdraw_open(db, task.room, task.task_id, now, "reassigned")
-        jobs.finish(item, "waiting_model", reason=pm_models.waiting(), profile_lost=not valid, due=now + timedelta(seconds=15))
+        jobs.finish(item, "waiting_model", reason=f"{pm_models.waiting()} {needs}".strip(),
+                    profile_lost=not valid, due=now + timedelta(seconds=15))
         return task.auto_pickup and is_canary(task.project)
     await offers_repo.withdraw_open(db, task.room, task.task_id, now, "reassigned")
     attempt = details.get("attempt", 0) + 3
@@ -377,8 +387,13 @@ async def _reroute(db, item, task, now, policy) -> bool | None:
     return False
 
 
+def _role(task: Task) -> tuple[str, str]:
+    goal = " ".join(part for part in (task.title, task.next_action) if part)
+    return goal, selection.inbox_profile(task) or selection.direct_role(goal)
+
+
 async def _retry_automatic(db, item, task, now, *, server_routing=False) -> bool:
-    """Move an unanswered system assignment to a different available executor."""
+    """Ask the executor named by the author, then move an unanswered card to a different suitable one."""
     if not task.auto_pickup or not (task.project or server_routing) or await pm_models.owner_assigned(db, task):
         return False
     details = item.body
@@ -394,16 +409,19 @@ async def _retry_automatic(db, item, task, now, *, server_routing=False) -> bool
         if not await pickup_backoff.unread_until(db, task.room, details, now):
             await pool_limits.missed(db, task, details, missed[task.responsible])
 
-    goal = " ".join(part for part in (task.title, task.next_action) if part)
+    goal, role = _role(task)
     profile = selection.inbox_profile(task)
-    role = profile or selection.direct_role(goal)
     specialist = "Acer_Inbox" if profile in {"ops", "personal", "reply", "finance"} else None
     grant = server_routing and await pm_access.configured(db, task.project)
     ranked = grant or server_routing and is_personal(task)
     basis = await shared(db, task) if server_routing else None
+    needs = await fitness.card_needs(db, task, role)
+    chosen = await assignment.assignee(db, task, now) if server_routing else None
+    author = assignment.barred_author(chosen, task)
+    own_names = [name for name in PRINCIPALS if author and common_pool.in_directory(author, name)]
     busy: set[str] = set()
     find = partial(selection.pm_routes, db, now, task.project, goal, private=is_personal(task),
-                   skip_task=task.task_id, busy=busy)
+                   skip_task=task.task_id, busy=busy, needs=needs)
     routes = await find(specialist=specialist, common_pool=bool(basis)) if ranked else {}
     avoid: frozenset[str] = frozenset()
     facts, backoff, pool = {}, None, None
@@ -420,19 +438,22 @@ async def _retry_automatic(db, item, task, now, *, server_routing=False) -> bool
         facts = {pickup_backoff.MISSES: backoff.misses, pickup_backoff.EXHAUSTED: backoff.exhausted}
     item.body = {**details, **facts, "unanswered": sorted(missed),
                  "unanswered_at": {name: jobs.stamp(at) for name, at in missed.items()}}
-    if ranked:
-        target = next((name for name in routes if name not in missed), None)
+    if chosen and chosen.ready and backoff and chosen.name not in backoff.blocked:
+        target, recipient = chosen.name, chosen.principal
+    elif ranked:
+        target = next((name for name, route in routes.items() if name not in missed
+                       and name not in own_names and route.principal != author), None)
         recipient = routes[target].principal if target else None
         pool = basis if target and routes[target].pooled else None
     else:
         target, recipient, _ = await selection.select_executor(
-            task.project, role, goal, private=is_personal(task), exclude=missed, skip_task=task.task_id,
-            require_profile=server_routing, inbox_specialist=bool(specialist), busy=busy,
-            avoid=avoid)
+            task.project, role, goal, private=is_personal(task), exclude={*missed, *own_names},
+            skip_task=task.task_id, require_profile=server_routing, inbox_specialist=bool(specialist),
+            busy=busy, avoid=avoid, needs=needs)
         if basis and not recipient:
             standby = await find(standby=True, avoid=avoid)
             for name, route in standby.items():
-                if name not in missed:
+                if name not in missed and name not in own_names and route.principal != author:
                     target, recipient, pool = name, route.principal, basis
                     break
     if not recipient or target == selection.PM:
@@ -445,7 +466,8 @@ async def _retry_automatic(db, item, task, now, *, server_routing=False) -> bool
     task.updated_at = now
     task.next_checkpoint_at = now + ACK
     await issue(db, task, attempt, recipient=recipient)
-    await _record_sent(db, item, task, now, attempt, recipient=recipient, pool=pool)
+    await _record_sent(db, item, task, now, attempt, recipient=recipient, pool=pool,
+                       assigned=chosen.name if chosen else None)
     return True
 
 
@@ -471,17 +493,25 @@ async def _wait_with_server(db: AsyncSession, item: Item, task: Task, now: datet
         reason = prefix + await _private_wait(db, now)
     if await common_pool.card_closed(db, task):
         reason += " " + common_pool.DEVICE
-    if task.responsible != SERVER_DISPATCHER or item.body.get("reason") != reason:
-        task.responsible, task.updated_at = SERVER_DISPATCHER, now
+    if needs := await fitness.card_needs(db, task, _role(task)[1]):
+        reason += f" {needs}"
+    chosen = await assignment.assignee(db, task, now)
+    # The card keeps the executor chosen by its author. Without a valid one it returns to the queue.
+    keeper = chosen.name if chosen and chosen.principal else SERVER_DISPATCHER
+    if chosen and chosen.principal:
+        reason += f" Карточка остаётся за назначенным исполнителем: {chosen.name}."
+    if task.responsible != keeper or item.body.get("reason") != reason:
+        task.responsible, task.updated_at = keeper, now
         await record_event(
             db, room=task.room, task_id=task.task_id, kind="metadata_updated",
             agent="office_dashboard", source_kind="service", text=reason,
-            data={"responsible": SERVER_DISPATCHER, "delivery": "server_dispatcher"},
+            data={"responsible": keeper, "delivery": "server_dispatcher",
+                  **({"assigned": chosen.name} if chosen else {})},
         )
     pending = {k: v for k, v in item.body.items()
                if k not in {"deadline", "sent_at", "recipient", "pool", pickup_backoff.WAIT}}
     item.body = await pickup_backoff.settle(db, task, pending, exhausted)
-    jobs.finish(item, "waiting_executor", target=SERVER_DISPATCHER, reason=reason,
+    jobs.finish(item, "waiting_executor", target=keeper, reason=reason,
                 due=now + timedelta(seconds=30))
     return is_canary(task.project)
 

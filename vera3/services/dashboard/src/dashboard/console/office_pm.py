@@ -32,7 +32,7 @@ from vera_shared.room.task_open import open_in_session
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.department import roles, store
-from dashboard.console.inbox import delivery, repo, selection
+from dashboard.console.inbox import delivery, fitness, repo, selection
 from dashboard.console.pm_brief import InvalidBrief, brief, messages, old_pm_finishes
 from dashboard.console.studio_team import state as st
 
@@ -285,6 +285,9 @@ def waiting_reason(row: dict) -> str:
     reason = pm_models.waiting(private_project(row["project"]))
     if common_pool.device_closed(row["project"], row["title"], row["goal"]):
         reason += " " + _DEVICE
+    text = row["title"] + " " + row["goal"]
+    if not private_project(row["project"]) and (needs := fitness.text_needs(text, selection.direct_role(text))):
+        reason += f" {needs}"
     return reason
 
 
