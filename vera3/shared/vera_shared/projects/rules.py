@@ -24,6 +24,16 @@ import re
 PROJECTS: tuple[str, ...] = ("itstep", "veranda", "family", "personal", "news", "other")
 VALID_PROJECTS: frozenset[str] = frozenset(PROJECTS)
 
+# Репозиторий GitHub (нижний регистр) → проект писем-уведомлений: по тексту
+# письма модель путает CI репозитория с рестораном. Stepan — продукт IT STEP,
+# veranda_my — система самого ресторана.
+GITHUB_REPO_TO_PROJECT: dict[str, str] = {
+    "zapleoceo/muai": "other",
+    "zapleoceo/aibroker": "other",
+    "zapleoceo/stepan2": "itstep",
+    "zapleoceo/veranda_my": "veranda",
+}
+
 # Владелец (Дима) — ось всего, из «людей проекта» исключается.
 OWNER_TG_ID = int(os.environ.get("OWNER_TELEGRAM_ID", "169510539"))
 
@@ -85,6 +95,17 @@ def project_key(name: str | None) -> str | None:
     Хранимые значения не переписываются."""
     key = (name or "").strip().casefold()
     return key if key in VALID_PROJECTS else None
+
+
+def github_mail_project(repo: str | None, guess: str) -> str:
+    """Проект уведомления GitHub поверх ответа модели.
+
+    Без записи в карте гасится только `veranda`: догадку `itstep` нельзя терять,
+    от неё зависит, попадёт ли письмо в Офис."""
+    mapped = GITHUB_REPO_TO_PROJECT.get((repo or "").casefold())
+    if mapped:
+        return mapped
+    return "other" if guess == "veranda" else guess
 
 
 def match_context(text: str | None) -> str | None:

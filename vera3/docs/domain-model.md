@@ -145,6 +145,17 @@ is `itstep`. The LLM guess failed systematically on short replies — «)))» an
 2026-08-27. Short messages carry no signal, so this is not a prompt problem;
 it needs a deterministic rule.
 
+**GitHub notification mail** is corrected right after the model answer, in
+`brain_triage/postprocess.py`. It applies to a `gmail` event whose whole `From`
+header is `notifications@github.com`; the repository comes from the
+`[owner/repo]` subject prefix, never from the body.
+`vera_shared.projects.rules.GITHUB_REPO_TO_PROJECT` maps repositories to the
+existing vocabulary (software repositories are `other`: a new project key would
+ripple through the schema, prompts and screens). For an unmapped or unreadable
+repository only a `veranda` guess becomes `other`. The `account` rule above and
+the Veranda recipient-address rule are owner rules and still apply afterwards.
+Events triaged earlier are not rewritten.
+
 **Jira is not ingested at all.** There is no Jira connector — only its email
 notifications reach the brain (`jira@itstep.atlassian.net`, already classified
 `itstep` because the sender domain is a strong signal). Issues, comments and
