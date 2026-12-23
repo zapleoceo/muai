@@ -21,7 +21,7 @@ export function duetWakeSection() {
   const [token, tokenField] = field("Ключ", "password");
   const save = h("button", { type: "submit", class: "primary" }, "Сохранить");
   const check = h("button", { type: "button", disabled: true }, "Проверить");
-  const result = h("p", { role: "status" });
+  const result = h("p", { "aria-live": "polite" });
   let connected = false;
 
   function show(next) {
