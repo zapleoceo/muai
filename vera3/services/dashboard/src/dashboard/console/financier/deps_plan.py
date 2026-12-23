@@ -56,12 +56,15 @@ async def revoked_rules() -> list[Any]:
     return await repo.revoked()
 
 
+def as_tx(rules_mod: ModuleType, tx: dict[str, Any]) -> Any:
+    at = tx["at"] if tx["at"].tzinfo else tx["at"].replace(tzinfo=UTC)
+    return rules_mod.Tx(tx["id"], tx["account_id"], at, Decimal(str(tx["amount"])), tx.get("currency"),
+                        tx.get("counterparty_raw"), tx.get("description"))
+
+
 def by_rules(rules_mod: ModuleType, tx: dict[str, Any], rules: list[Any]) -> Any:
     """Применить правила владельца к операции кодом F5 (подстрока, направление, валюта)."""
-    at = tx["at"] if tx["at"].tzinfo else tx["at"].replace(tzinfo=UTC)
-    return rules_mod.explain(
-        rules_mod.Tx(tx["id"], tx["account_id"], at, Decimal(str(tx["amount"])), tx.get("currency"),
-                     tx.get("counterparty_raw"), tx.get("description")), [], rules)
+    return rules_mod.explain(as_tx(rules_mod, tx), [], rules)
 
 
 async def rule_explanation(tx: dict[str, Any]) -> dict[str, Any] | None | Unavailable:

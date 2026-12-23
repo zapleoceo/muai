@@ -12,6 +12,7 @@ from vera_shared.timeutil import utc_naive_now
 from dashboard.console.financier import backlog_queue, resume, suggestions
 
 MODEL, KNOWN, ANSWERED, NO_DATA, WAIT = "model", "known_group", "group_answer", "no_data", "wait"
+OWN_TRANSFER = "own_transfer"
 
 
 def rules_version(policy: Policy) -> str:

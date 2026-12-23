@@ -82,7 +82,7 @@ async def _begin(data: Row, ctx: tools.Ctx) -> Row | roles.Done:
     found = await review.assess(tx, ctx)
     if suggestions.settled(await suggestions.seen(f"tx:{tx['id']}"), found.print):
         return roles.Done(KNOWN)
-    if found.out["explained"]:
+    if found.out["explained"] or found.transfer:
         return roles.Done(KNOWN, _reviewed(tx, found, "d", at))
     if found.out["bank_rule"]:
         return roles.Done(KNOWN, _reviewed(tx, found, "d", at))

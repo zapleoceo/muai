@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -128,6 +129,24 @@ def answer_key(group: str, explanation: str) -> str:
     return f"{group}:{fingerprint(explanation)}"
 
 
+async def withdraw_questions(tx_ids: Iterable[int]) -> None:
+    """Снять открытые вопросы о самих операциях. Общие вопросы для группы похожих остаются."""
+    t = suggestions_table.c
+    async with st._use() as s:
+        opened = (await s.execute(select(t.id, t.payload).where(
+            t.status == "open", t.kind == "question", t.tx_id.in_(tuple(tx_ids))))).all()
+        if stale := [r.id for r in opened if "similar" not in r.payload]:
+            await s.execute(delete(suggestions_table).where(t.id.in_(stale), t.status == "open"))
+
+
+async def withdraw(kind: str, key: str) -> bool:
+    """Снять одно открытое предложение. Решённое владельцем не меняется."""
+    t = suggestions_table.c
+    async with st._use() as s:
+        return bool((await s.execute(delete(suggestions_table).where(
+            t.kind == kind, t.key == key, t.status == "open"))).rowcount)
+
+
 async def rejections(keys: list[str]) -> dict[str, datetime]:
     """Какие из общих предложений владелец отклонил и когда."""
     if not keys or not await has_table("financier_suggestions"):
@@ -219,6 +238,23 @@ async def open_list(limit: int = 100) -> list[dict[str, Any]] | Unavailable:
         return [dict(r) for r in rows.mappings()]
 
 
+async def open_with(kind: str, prefix: str, *, after: int, limit: int) -> list[dict[str, Any]]:
+    """Открытые предложения вида, чей ключ начинается с `prefix`, от старых к новым, после номера `after`."""
+    t = suggestions_table.c
+    async with get_session() as s:
+        found = await s.execute(select(suggestions_table).where(
+            t.status == "open", t.kind == kind, t.key.startswith(prefix), t.id > after).order_by(t.id).limit(limit))
+        return [dict(r) for r in found.mappings()]
+
+
+async def reviewed_by_code(subjects: list[str]) -> list[str]:
+    """Что из перечисленного разобрано без модели: снова разобрать это ничего не стоит и ничего не теряет."""
+    t = seen_table.c
+    async with st._use() as s:
+        return list((await s.execute(select(t.subject).where(
+            t.subject.in_(subjects), t.outcome == "done", t.fingerprint.startswith("d:")))).scalars())
+
+
 async def count(kind: str | None = None) -> int:
     found = await open_list(1000)
     return 0 if isinstance(found, Unavailable) else sum(1 for r in found if kind in (None, r["kind"]))
@@ -230,6 +266,16 @@ async def seen(subject: str) -> dict[str, Any] | None:
     async with st._use() as s:
         row = (await s.execute(select(seen_table).where(seen_table.c.subject == subject))).mappings().first()
     return dict(row) if row else None
+
+
+async def seen_at(subjects: list[str]) -> dict[str, datetime]:
+    """Когда разобрано каждое из перечисленного."""
+    if not subjects or not await has_table("financier_seen"):
+        return {}
+    t = seen_table.c
+    async with get_session() as s:
+        return dict((await s.execute(select(t.subject, t.updated_at).where(
+            t.subject.in_(subjects), t.outcome == "done"))).all())
 
 
 async def failure_subject(tx_id: int) -> str:
@@ -251,9 +297,8 @@ async def settled_before(subjects: list[str], moment: datetime) -> list[str]:
 async def forget(subjects: list[str]) -> None:
     """Вернуть в очередь: отметки разбора нет, операция снова новая."""
     if subjects:
-        async with get_session() as s:
+        async with st._use() as s:
             await s.execute(delete(seen_table).where(seen_table.c.subject.in_(subjects)))
-            await s.commit()
 
 
 def _core(print_: str) -> str:
