@@ -35,8 +35,11 @@ async def test_gantt_shows_ownership_and_work_separately(chromium, served, monke
         assert await dot.locator(".od-work-lane").count() == 0
         server = lane("broker-claude")
         assert await server.locator('.od-work[data-state="confirmed"]').count() == 1
-        assert await server.locator('.od-work[data-state="running"]').count() == 1
-        await server.get_by_text("1 ч 48 мин", exact=False).wait_for()
+        assert await server.locator('.od-work[data-state="running"]').count() == 0
+        seen = await server.locator('.od-work[data-state="observed"]').get_attribute("aria-label")
+        assert seen.startswith("Работа по отметкам журнала:") and "последняя отметка, конец неизвестен" in seen
+        await server.get_by_text("1 ч 23 мин", exact=False).wait_for()
+        await panel.get_by_text("ожидание в очереди Брокера может входить", exact=False).wait_for()
         await server.get_by_text("прогоны Брокера в журнале Офиса", exact=False).wait_for()
         unknown = lane("broker-codex").locator('.od-work[data-state="unknown"]')
         assert "конец неизвестен" in await unknown.get_attribute("aria-label")

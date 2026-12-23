@@ -6,25 +6,23 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import String, and_, cast, inspect, literal, select
+from sqlalchemy import String, cast, func, inspect, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased
+from vera_shared.db.models import UsageLogRow as Receipt
 from vera_shared.db.models_agents import AgentDefRow
 from vera_shared.db.models_department import DepartmentCallRow as Call
 from vera_shared.db.models_department import DepartmentRunRow as Run
-from vera_shared.db.models_department import DepartmentStepRow as Step
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.llm.agent_registry import CATALOG
 
-from dashboard.console.department.store import ACCEPTED, RESULT_DELAYED
 from dashboard.console.financier.tables import runs_table
 from dashboard.console.office_telemetry_timing import agent_label
 from dashboard.console.office_telemetry_work import WorkRun, broker_runs, work_rows
 
 MAX_RUNS = 10_000
 LOOKBACK = timedelta(days=1)  # a run started before the period may end inside it
-_ANSWERED = ("done", "error")
-_SENT = (*_ANSWERED, "sent", "accepted", "unconfirmed")
+_SENT = ("sent", "accepted", "unconfirmed", "done", "error")
+_PLACED = "broker: прогон % поставлен%"  # the submission itself, not a sign of work
 
 
 async def _broker(
@@ -42,8 +40,17 @@ async def _broker(
             .order_by(Event.at.desc(), Event.id.desc()).limit(MAX_RUNS + 1)
         )
     ).all()
+    signs = {
+        (task_id, fence, agent): at
+        for task_id, fence, agent, at in await db.execute(
+            select(Event.task_id, Event.fencing_token, Event.agent, func.max(Event.at))
+            .where(Event.room == room, Event.kind == "progress",
+                   Event.at.between(start - LOOKBACK, now), state.is_(None),
+                   Event.text.like("broker: %"), Event.text.not_like(_PLACED))
+            .group_by(Event.task_id, Event.fencing_token, Event.agent))
+    }
     visible = [row for row in reversed(rows[:MAX_RUNS]) if row.task_id in tasks]
-    runs, headless = broker_runs(visible, tasks, now)
+    runs, headless = broker_runs(visible, signs)
     return ([replace(r, agent=agent_label(r.agent)) for r in runs], headless,
             len(rows) > MAX_RUNS)
 
@@ -59,20 +66,17 @@ async def _names(db: AsyncSession, ids: set[str]) -> dict[str, str]:
 async def _department(
     db: AsyncSession, room: str, start: datetime, now: datetime, tasks: dict[str, Any]
 ) -> tuple[list[WorkRun], bool]:
-    """A model turn, not the whole event: an event also holds pauses before its next attempt."""
-    accepted, after = aliased(Step), aliased(Step)
+    """A model turn, not the whole event: an event also holds pauses before its next attempt.
+
+    The turn ends only with the usage receipt of the same Broker job. Journal steps carry no job id."""
     payload = Run.data["payload"]
     rows = (
         await db.execute(
-            select(Run.agent, Run.state.label("run_state"), Call.state, Call.sent_at,
-                   after.at.label("answered_at"),
-                   (after.message == RESULT_DELAYED).label("delayed"), payload["task_id"].as_string().label("task_id"),
+            select(Run.agent, Call.sent_at, Receipt.created_at.label("received_at"),
+                   payload["task_id"].as_string().label("task_id"),
                    payload["room"].as_string().label("room"))
             .join(Run, Run.id == Call.run_id)
-            .outerjoin(accepted, and_(
-                accepted.run_id == Call.run_id,
-                accepted.message == literal(ACCEPTED) + cast(Call.job_id, String)))
-            .outerjoin(after, and_(after.run_id == Call.run_id, after.n == accepted.n + 1))
+            .outerjoin(Receipt, Receipt.receipt_key == literal("job:") + cast(Call.job_id, String))
             .where(Call.sent_at.between(start - LOOKBACK, now), Call.state.in_(_SENT),
                    Run.agent.is_not(None))
             .order_by(Call.sent_at.desc()).limit(MAX_RUNS + 1)
@@ -82,12 +86,8 @@ async def _department(
     found = [r for r in rows[:MAX_RUNS]
              if r.task_id is None or ((r.room or room) == room and r.task_id in tasks)]
     names = await _names(db, {r.agent for r in found})
-    return [
-        WorkRun(names[r.agent], "department", r.sent_at,
-                r.answered_at if r.state in _ANSWERED and not r.delayed else None,
-                r.state == "accepted" and r.run_state == "running")
-        for r in found
-    ], len(rows) > MAX_RUNS
+    return [WorkRun(names[r.agent], "department", r.sent_at, r.received_at) for r in found], (
+        len(rows) > MAX_RUNS)
 
 
 async def _financier(

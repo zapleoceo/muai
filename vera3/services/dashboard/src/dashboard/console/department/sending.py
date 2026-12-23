@@ -92,7 +92,7 @@ async def _accepted(call: Row, job: int) -> None:
             row, last = await _live(call, "sent")
             await store.save_call({**last, "state": "accepted", "job_id": job})
             await engine.accept(call["ticket"], job)
-            await routing.record(row, "running", "agent", f"{store.ACCEPTED}{job}", jobs=[*row["jobs"], job],
+            await routing.record(row, "running", "agent", f"Запрос №{job}", jobs=[*row["jobs"], job],
                                  started_at=row.get("started_at") or st.clock(), due=None, error=None)
     except Superseded:
         if (await store.require(call["run_id"]))["state"] == "cancelled":

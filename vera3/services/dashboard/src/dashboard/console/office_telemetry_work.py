@@ -15,30 +15,36 @@ SHORT = timedelta(seconds=1)
 
 @dataclass(frozen=True)
 class WorkRun:
-    """`end` is None when no record confirms it; `running` only when the stored state says so."""
+    """`end` is None when no record confirms it; `seen` is the last stored sign of life of this very run."""
 
     agent: str
     source: str
     start: datetime
     end: datetime | None = None
-    running: bool = False
+    seen: datetime | None = None
 
 
 @dataclass
 class _Interval:
     start: datetime
     end: datetime
-    running: bool
+    open: bool  # the end is the last observation, not a recorded end
     sources: set[str] = field(default_factory=set)
 
 
 def broker_runs(
-    marks: Iterable[Any], holders: dict[str, Any], now: datetime
+    marks: Iterable[Any], signs: dict[tuple[str, int, str], datetime]
 ) -> tuple[list[WorkRun], int]:
-    """Runs of the Office broker executor and the number of ends that have no recorded start."""
+    """Runs of the Office broker executor and the number of ends that have no recorded start.
+
+    A live lease proves nothing about the run. `signs` holds the last broker event journalled per
+    task, fence and agent; it belongs to a run only if no other run was started under that fence."""
     grouped: dict[tuple[str, int], list[Any]] = defaultdict(list)
+    placed: dict[tuple[str, int], set[int]] = defaultdict(set)
     for mark in marks:
         grouped[(mark.task_id, mark.run_id)].append(mark)
+        if mark.state == "started":
+            placed[(mark.task_id, mark.fence)].add(mark.run_id)
     runs, headless = [], 0
     for (task_id, _), rows in grouped.items():
         started = [m for m in rows if m.state == "started"]
@@ -46,19 +52,12 @@ def broker_runs(
         if not started:
             headless += 1
             continue
-        first, last = started[0], started[-1]
+        first = started[0]
         # A later holder settles an adopted run when it finds it, not when the run ended.
         end = settled[0].at if settled and len({m.fence for m in rows}) == 1 else None
-        task = holders.get(task_id)
-        running = bool(
-            not settled
-            and task
-            and task.holder == last.agent
-            and task.fence == last.fence
-            and task.until
-            and task.until > now
-        )
-        runs.append(WorkRun(first.agent, "office_broker", first.at, end, running))
+        alone = len(placed[(task_id, first.fence)]) == 1
+        seen = signs.get((task_id, first.fence, first.agent)) if alone and end is None else None
+        runs.append(WorkRun(first.agent, "office_broker", first.at, end, seen))
     return runs, headless
 
 
@@ -67,8 +66,9 @@ def _merge(intervals: list[_Interval]) -> list[_Interval]:
     for item in sorted(intervals, key=lambda i: (i.start, i.end)):
         tail = merged[-1] if merged else None
         if tail and item.start <= tail.end:
-            tail.end = max(tail.end, item.end)
-            tail.running |= item.running
+            if item.end >= tail.end:
+                tail.open = item.open and (tail.open or item.end > tail.end)
+                tail.end = item.end
             tail.sources |= item.sources
         else:
             merged.append(item)
@@ -76,16 +76,19 @@ def _merge(intervals: list[_Interval]) -> list[_Interval]:
 
 
 def _agent_row(agent: str, runs: list[WorkRun], start: datetime, now: datetime) -> dict | None:
-    known, unknown, short = [], [], 0
+    known, unknown, endless, short = [], [], 0, 0
     for run in runs:
-        end = now if run.running else run.end
         if run.start > now:
             continue
-        if end is None or end < run.start:
+        closed = run.end is not None and run.end >= run.start
+        end = run.end if closed else run.seen
+        if end is None or end <= run.start and not closed:
             if run.start >= start:  # an older open run may have ended before this period
                 unknown.append(run)
+                endless += 1
         elif end >= start:
-            interval = _Interval(run.start, min(now, end), run.running, {run.source})
+            endless += not closed
+            interval = _Interval(run.start, min(now, end), not closed, {run.source})
             known.append(interval)
             short += interval.end - interval.start < SHORT
     if not known and not unknown:
@@ -95,8 +98,8 @@ def _agent_row(agent: str, runs: list[WorkRun], start: datetime, now: datetime) 
     merged, count = _merge(known), len(known)
     spans = [
         {"start": at_iso(i.start), "end": at_iso(i.end),
-         "state": "running" if i.running else "confirmed", "sources": sorted(i.sources)}
-        for i in merged if i.running or i.end - i.start >= SHORT
+         "state": "observed" if i.open else "confirmed", "sources": sorted(i.sources)}
+        for i in merged if i.open or i.end - i.start >= SHORT
     ]
     spans += [{"start": at_iso(r.start), "end": None, "state": "unknown", "sources": [r.source]}
               for r in unknown]
@@ -104,9 +107,9 @@ def _agent_row(agent: str, runs: list[WorkRun], start: datetime, now: datetime) 
     return {
         "agent": agent,
         "busy_ms": round(busy.total_seconds() * 1000) if count else None,
-        "runs": count,
+        "runs": count + len(unknown),
         "short": short,
-        "unknown": len(unknown),
+        "unknown": endless,
         "sources": sorted(sources),
         "spans": sorted(spans, key=lambda s: s["start"]),
     }
