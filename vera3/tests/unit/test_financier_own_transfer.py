@@ -278,12 +278,16 @@ async def test_an_unavailable_ledger_does_not_expire_the_pair(queue, monkeypatch
     real = deps_ledger.transactions
 
     async def flaky(refs, **filters):
-        fails = {"operation": "tx_id" in filters, "pairs": "amount" in filters,
-                 "other half": filters.get("tx_id") == 2}[broken]
+        fails = {"operation": "tx_id" in filters, "pairs": False, "other half": filters.get("tx_id") == 2}[broken]
         return Unavailable("F1") if fails else await real(refs, **filters)
-    monkeypatch.setattr(deps_ledger, "transactions", flaky)
-    await backlog.backlog_pass(CTX, ask)
-    monkeypatch.setattr(deps_ledger, "transactions", real)
+
+    async def no_pairs(*_):
+        return Unavailable("F1")
+    with monkeypatch.context() as down:
+        down.setattr(deps_ledger, "transactions", flaky)
+        if broken == "pairs":
+            down.setattr(deps_ledger, "opposite", no_pairs)
+        await backlog.backlog_pass(CTX, ask)
     assert [r["key"] for r in await _open("explanation")] == ["transfer:1:2"]
     assert (await backlog.backlog_pass(CTX, ask))["result"] == {} and not calls
 

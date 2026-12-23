@@ -8,6 +8,7 @@ transfer — нашлась вторая половина перевода ме�
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import replace
 from datetime import datetime
 from typing import Any
@@ -19,7 +20,7 @@ from vera_shared.finance.explain_repo import OWNER_ANSWER
 from vera_shared.inbox.finance_source import POSTINGS
 from vera_shared.projects.source_identity import veranda_mail_pattern
 
-from dashboard.console.financier import bank_rule, deps_plan, own_transfer
+from dashboard.console.financier import bank_rule, deps_plan
 from dashboard.console.financier.deps import (
     has_table,
     module,
@@ -127,8 +128,8 @@ async def _due(s: Any) -> str:
         f" {_FROM}")
 
 
-async def _params(refs: set[str], version: str, now: datetime) -> dict[str, Any]:
-    return {**await _by_rules(refs), "paired": await own_transfer.unreviewed(refs), "refs": sorted(refs), "kinds": list(POSTINGS), "version": f"m{version}:%", "attempts": MAX_ATTEMPTS,
+async def _params(refs: set[str], version: str, now: datetime, paired: Iterable[int]) -> dict[str, Any]:
+    return {**await _by_rules(refs), "paired": sorted(paired), "refs": sorted(refs), "kinds": list(POSTINGS), "version": f"m{version}:%", "attempts": MAX_ATTEMPTS,
             "retry": now - RETRY_AFTER, "veranda_mail_pattern": veranda_mail_pattern()}
 
 
@@ -138,14 +139,15 @@ def _bound(sql: str, params: dict[str, Any]) -> Any:
 
 
 async def due(refs: set[str], version: str, now: datetime, *, fresh: datetime, after: int = 0,
-              limit: int = 50, skip: set[int] | None = None) -> list[int]:
+              limit: int = 50, skip: set[int] | None = None, paired: Iterable[int] = ()) -> list[int]:
     """Следующая пачка по кругу от курсора. Свежие новые операции разбирает дневной проход.
 
     `skip` — операции, которые ждут ответа модели: они не занимают места в пачке.
+    `paired` — операции, у которых нашлась пара (`transfer_scan`): это отдельный повод для разбора.
     """
     if not refs:
         return []
-    base = {**await _params(refs, version, now), "banked": await bank_rule.unreviewed(refs)}
+    base = {**await _params(refs, version, now, paired), "banked": await bank_rule.unreviewed(refs)}
     async with get_session() as s:
         stmt, params = _bound(
             f"SELECT id FROM ({await _due(s)}) q WHERE reason IS NOT NULL AND held = 0"
@@ -156,11 +158,11 @@ async def due(refs: set[str], version: str, now: datetime, *, fresh: datetime, a
             bindparam("fresh", type_=DateTime(timezone=True)), bindparam("skip", expanding=True)), params)).scalars())
 
 
-async def progress(refs: set[str], version: str, now: datetime) -> dict[str, Any]:
+async def progress(refs: set[str], version: str, now: datetime, paired: Iterable[int] = ()) -> dict[str, Any]:
     """`done` — объяснены, `unknown` — проверены, но объяснения нет, `left` — ждут разбора."""
     if not refs:
         return {"total": 0, "done": 0, "unknown": 0, "left": 0, "reasons": {}}
-    base = {**await _params(refs, version, now), "banked": await bank_rule.unreviewed(refs)}
+    base = {**await _params(refs, version, now, paired), "banked": await bank_rule.unreviewed(refs)}
     async with get_session() as s:
         stmt, params = _bound(
             "SELECT CASE WHEN held = 1 AND reason IS NOT NULL THEN 'retry_later'"

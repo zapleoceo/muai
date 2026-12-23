@@ -206,12 +206,12 @@ async def open_list(limit: int = 100) -> list[dict[str, Any]] | Unavailable:
         return [dict(r) for r in rows.mappings()]
 
 
-async def open_with(kind: str, prefix: str) -> list[dict[str, Any]]:
-    """Все открытые предложения вида, чей ключ начинается с `prefix`, от старых к новым."""
+async def open_with(kind: str, prefix: str, *, after: int, limit: int) -> list[dict[str, Any]]:
+    """Открытые предложения вида, чей ключ начинается с `prefix`, от старых к новым, после номера `after`."""
     t = suggestions_table.c
     async with get_session() as s:
         found = await s.execute(select(suggestions_table).where(
-            t.status == "open", t.kind == kind, t.key.startswith(prefix)).order_by(t.id))
+            t.status == "open", t.kind == kind, t.key.startswith(prefix), t.id > after).order_by(t.id).limit(limit))
         return [dict(r) for r in found.mappings()]
 
 

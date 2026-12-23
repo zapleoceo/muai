@@ -10,6 +10,7 @@ from dashboard.console.financier import (
     deps_ledger,
     own_transfer,
     suggestions,
+    transfer_scan,
 )
 from dashboard.console.studio_team import state as st
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -100,7 +101,17 @@ async def test_queue_selection_on_postgres(db, monkeypatch):  # noqa: F811
                            " 7, 'UAH', NULL, NULL, '2026-01-06')")
         refs = {*REFS, "mono:second"}
         assert await own_transfer.unreviewed(REFS) == [] and await own_transfer.unreviewed(refs) == [7, 20]
-        assert (await backlog_queue.progress(refs, "aaaaaaaa", NOW))["reasons"]["transfer"] == 1  # вторая половина новая
+        found = await backlog_queue.progress(refs, "aaaaaaaa", NOW, await own_transfer.unreviewed(refs))
+        assert found["reasons"]["transfer"] == 1  # вторая половина новая
+        monkeypatch.setattr(transfer_scan, "PAGE", 4)
+        scan, seen = await transfer_scan.advance(refs, {}), set()
+        while scan.cursor:
+            seen |= {*scan.waiting}
+            scan = await transfer_scan.advance(refs, {"cursor": scan.cursor})
+        assert seen | {*scan.waiting} == {7, 20}
+        near = await deps_ledger.opposite(refs, [7, 20], timedelta(hours=2))
+        assert [(row["for_id"], row["id"]) for row in near] == [(7, 20), (20, 7)]
+        assert await deps_ledger.opposite(refs, [7, 20], timedelta(seconds=0)) == []
         pair = await own_transfer.pair_of({"id": 20, "amount": 7, "currency": "UAH"}, refs)
         assert pair.ids == [7, 20] and pair.evidence()["seconds_apart"] == 1
         assert await own_transfer.propose(pair) == 1 and await own_transfer.propose(pair) == 0
@@ -111,7 +122,7 @@ async def test_queue_selection_on_postgres(db, monkeypatch):  # noqa: F811
         await own_transfer.retract(20, pair)  # у одной половины появилось сильное объяснение: другая разбирается снова
         assert await own_transfer.unreviewed(refs) == [7] and await own_transfer.propose(pair) == 1
         await suggestions.remember("tx:20", "d:x", "done")
-        (key, ids), = await own_transfer.opened()
+        (_, key, ids), = await own_transfer.opened()
         await own_transfer.expire(key, ids)  # пара перестала быть верной: разобранная кодом половина снова новая
         assert await own_transfer.opened() == [] and await suggestions.seen("tx:20") is None
         await suggestions.remember("tx:7", "d:x", "done")
