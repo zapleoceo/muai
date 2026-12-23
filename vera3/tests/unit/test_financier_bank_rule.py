@@ -86,6 +86,22 @@ async def test_reviewed_operations_return_once_and_the_rest_does_not(queue):  # 
     assert (await backlog.backlog_pass(CTX, ask))["result"] == {} and not calls
 
 
+async def test_old_interest_and_breach_return_once_as_two_proposals(queue):  # noqa: F811
+    texts = ("Списання відсотків за березень", "Списання відсотків за сiчень", "Списання відсотків Кредит До завтра на 14 днів",
+             "Відповідальність за порушення грошового зобов’язання", "Штраф за порушення погашення заборгованості")
+    for ident, text in enumerate(texts, start=1):
+        await _said(queue, ident, text)
+    await _said(queue, 6, "Переказ за березень")
+    await _reviewed_before(queue, *range(1, 7), mark=f"m{await _version()}")
+    await suggestions.ask_owner(2, {"question": "Что это?"})
+    ask, calls = _model(DONE)
+    assert (await backlog.backlog_pass(CTX, ask))["result"] == {"bank_rule": 5}
+    found = await _open()
+    assert [(r["payload"]["rule"], r["payload"]["similar"]["tx_ids"]) for r in found] == [
+        ("interest", [1, 2, 3]), ("breach", [4, 5])]
+    assert (await backlog.backlog_pass(CTX, ask))["result"] == {} and await _open() == found and not calls
+
+
 async def test_a_shared_question_keeps_only_operations_the_bank_did_not_name(queue):  # noqa: F811
     await _said(queue, 1, name=BANK)
     await _said(queue, 2, "Інше", name=BANK)

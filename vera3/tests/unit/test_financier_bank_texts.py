@@ -14,6 +14,12 @@ def _kind(party=None, description=None, amount="-5"):
     ("За прострочення по кредиту згідно з договором № А-1 від 01.02.2026", "late_loan"), ("Пеня по кредиту", "late_loan"),
     ("За порушення зобов’язання", "breach"), ("Штраф за нарушение обязательств", "breach"),
     ("Штраф за прострочення виконання зобов'язань", "breach"), ("Порушення грошових зобов'язань", "breach"),
+    ("Відповідальність за порушення грошового зобов’язання", "breach"),
+    ("Відповідальність за порушення грошового зобовʼязання", "breach"),
+    ("Відповідальність за порушення грошового зобов`язання", "breach"),
+    ("Штраф за порушення погашення заборгованості", "breach"),
+    ("Списання відсотків Кредит До завтра на 14 днів", "interest"), ("Списання відсотків за сiчень", "interest"),
+    ("Cпиcaння вiдcоткiв зa бepeзeнь", "interest"),  # похожие латинские буквы внутри слов
     ("Late payment fee", "late_fee"), ("Credit card late charge", "late_fee"),
     ("Відсотки за користування кредитним лімітом", "interest"), ("Проценты по кредиту", "interest"),
     ("Нараховані відсотки за кредитом за 01.2026", "interest"), ("Interest charged", "interest"),
@@ -44,6 +50,26 @@ def test_budget_codes_count_only_at_the_end_of_a_treasury_name(party, kind):
     assert _kind(party) == _kind(description=party) == kind
     assert _kind(party, amount="5") is None
     assert _kind("ТОВ Зразок", party) is None
+
+
+MONTHS = ("січень", "лютий", "березень", "квітень", "травень", "червень", "липень", "серпень", "вересень",
+          "жовтень", "листопад", "грудень")
+
+
+def test_interest_of_every_month_is_one_kind():
+    assert {_kind(description=f"Списання відсотків за {month}") for month in MONTHS} == {"interest"}
+    assert {_kind(description=f"Списання відсотків за {month}", amount="5") for month in MONTHS} == {None}
+
+
+.mark.parametrize("party,text", [
+    (None, "За березень"), (None, "Переказ за березень"), (None, "Книга Списання відсотків за березень"),
+    (None, "Списання відсотків за березень та подарунок"), (None, "Списання відсотків"),
+    (None, "Кредит До завтра на 14 днів"), (None, "Штраф за порушення правил"),
+    (None, "Відповідальність за порушення правил"), (None, "Погашення заборгованості"),
+    ("Зразок Іван", "Списання відсотків за березень"),
+])
+def test_near_misses_of_the_bank_phrases(party, text):
+    assert _kind(party, text) is None
 
 
 def test_a_tax_claims_neither_the_period_nor_the_payer():
