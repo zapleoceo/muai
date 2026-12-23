@@ -21,6 +21,7 @@ NON_IMAGE_FILES = {
     "vera3/infra/deploy_entrypoint.sh",
 }
 COMPOSE_ALIASES = {"dashboard": "finance"}
+BUILD_INPUTS = {"Dockerfile", ".dockerignore", "pyproject.toml", "package.json", "package-lock.json"}
 
 
 def _commit(revision: str) -> str:
@@ -78,6 +79,13 @@ def _selected_services(paths: list[str] | None, services: set[str]) -> set[str] 
     return selected
 
 
+def _early_build_needed(branch: str, paths: list[str] | None) -> bool:
+    """A release branch checks every affected image; other branches only changed build inputs."""
+    if not branch or branch.startswith("release/") or paths is None:
+        return True
+    return any(PurePosixPath(path).name in BUILD_INPUTS for path in paths)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("base")
@@ -88,8 +96,11 @@ def main() -> None:
     available = {file.parent.name for file in (ROOT / SERVICE_DIR).glob("*/Dockerfile")}
     if not available:
         parser.exit(1, "No service image definitions found\n")
-    selected = _selected_services(_changed_paths(args.base, args.head), available)
+    paths = _changed_paths(args.base, args.head)
+    selected = _selected_services(paths, available)
     if args.format == "ci":
+        if not _early_build_needed(os.environ.get("CI_HEAD_REF", ""), paths):
+            selected = set()
         print(json.dumps(sorted(available if selected is None else selected)))
     elif selected is None:
         print("*")

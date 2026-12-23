@@ -50,6 +50,9 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    begin after docs and quality pass.
 4. **`image-plan` and `build` jobs** — on pull requests only, the exact
    diff selects Docker images for an early build check (`push: false`).
+   A `release/*` branch checks every affected image. Any other branch checks
+   them only when a Dockerfile or a dependency list changed: the images are
+   checked once per batch, not once per pull request.
    Dashboard changes also test the Dispatcher image, which copies Dashboard
    sources. Shared changes affect every Python image. Unknown inputs,
    Dockerfile changes, and an unavailable comparison base check all known
@@ -59,13 +62,39 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    Dashboard Dockerfile and builds when that image changes and its profile
    is active. The release still verifies every running service.
 5. **`deploy` job** — only for a push (or manual run) on `master`;
-   `needs: [docs, quality, test-shard, test, console-e2e]`. SSH to the server
+   `needs: [docs, quality, test-shard, test, console-e2e]`. The tests may be
+   skipped only when `ci_reuse_tests.py` proved the same tree was tested, see
+   [Release batch](#release-batch). SSH to the server
    with a restricted key wired in `/root/.ssh/authorized_keys` to
    `command="/usr/local/bin/vera3-deploy"`. The client sends the tested
    `GITHUB_SHA`, and the job requires the exact `deployed-sha:` after health checks.
 6. **`notify` job** — if ANY job above failed or was cancelled on a
    non-PR run, DMs the owner via the bot (`TELEGRAM_BOT_TOKEN_VERA`,
    `OWNER_TELEGRAM_ID`) with the names of the failed jobs.
+
+### Release batch
+
+Production releases run one at a time, so ready pull requests ship together.
+
+1. `bash vera3/scripts/release_train.sh 585:<full SHA> 593:<full SHA>` in a clean
+   checkout merges the reviewed commits into a new `release/<UTC time>` branch and
+   opens one pull request. A pull request whose head moved or that conflicts is
+   left out and named. The script never writes to `master`. `TRAIN_DRY_RUN=1`
+   only shows the result.
+2. The batch passes the full CI once, with every affected image.
+3. Merge it with a merge commit (`gh pr merge <number> --merge --match-head-commit <SHA>`),
+   not with squash. GitHub then marks the included pull requests as merged.
+4. On `master` the `docs` job runs `ci_reuse_tests.py`. `tested_head` requires a merge
+   commit whose first parent is the previous `master` and whose tree equals the branch
+   commit's tree. `already_tested` requires a successful pull request run of
+   `deploy.yml` for that commit, from a `release/*` branch of this repository, not
+   older than 24 hours, with every test job green. Then `test-shard`, `test` and
+   `console-e2e` are skipped; docs, quality, the deploy and its health checks run.
+   Any doubt or API error means the full test run.
+
+If `master` moved while the batch was tested, the full tests run after the merge.
+If the batch fails, build a new one without the pull request that broke it. To roll
+back, revert the merge commit (`git revert -m 1 <SHA>`) through a pull request.
 
 **A job hit its time limit.** Every job has its own `timeout-minutes` in
 `deploy.yml` (`docs` 3, `quality` 10, `test-shard` 25, `test` 10,
