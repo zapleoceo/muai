@@ -445,4 +445,4 @@ async def test_new_phrases_leave_an_accepted_offer_alone(queue, monkeypatch):  #
     assert (await backlog.backlog_pass(CTX, ask))["result"] == {} and not calls
     assert kept in await sql(queue, "SELECT * FROM financier_suggestions")
     asked, = await _open()  # банк операцию больше не называет: о ней один вопрос по тексту
-    assert (asked["kind"], asked["payload"]["similar"]["tx_ids"]) == ("question", [2])
+    assert (asked["kind"], asked["payload"]["tx_ids"]) == ("question", [2])
