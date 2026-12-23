@@ -16,9 +16,11 @@ from dashboard.console.inbox import (
     delivery_recovery,
     finance_reports,
     jobs,
+    media_wait,
     recovery,
     repo,
     second_pass,
+    stuck_signal,
 )
 from dashboard.console.inbox.policy import Row, linked_history, visible, work
 from dashboard.console.studio_team import state as st
@@ -124,6 +126,16 @@ async def loop() -> None:
                 pending = await continuity.restore_pending(pending)
         except Exception as exc:
             log.warning("pending inbox recovery unavailable: %s", type(exc).__name__)
+        try:
+            if _since(await st.find("inbox", "config")):
+                await media_wait.wake_recognized()
+        except Exception as exc:
+            log.warning("recognised media wake-up unavailable: %s", type(exc).__name__)
+        try:
+            if _since(await st.find("inbox", "config")):
+                await stuck_signal.check()
+        except Exception as exc:
+            log.warning("stuck inbox signal unavailable: %s", type(exc).__name__)
         try:
             if _since(await st.find("inbox", "config")):
                 closing = await continuity.close_clear_answers(closing)

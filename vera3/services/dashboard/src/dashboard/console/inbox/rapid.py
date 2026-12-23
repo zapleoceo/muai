@@ -34,6 +34,7 @@ from dashboard.console.inbox import (
     jobs,
     mark_read,
     markers,
+    media_wait,
     payments,
     project_sources,
     repo,
@@ -177,6 +178,8 @@ async def _reaction(row: Row, budget: float, agent: DecisionAgent | None = None)
         or meta.get("kind") in ("notification", "digest", "summary")
     ):
         return {"route": "memory", "reaction": "notice"}
+    if media_wait.awaiting(row):
+        return media_wait.wait()
     if not (row.get("content") or "").strip():
         if not unified():
             return {"route": "specialist", "reaction": "media"}
@@ -495,6 +498,9 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             reason = "Ответ получен. Диспетчер повторит разбор."
         now = utc_naive_now()
         facts = jobs.receipt_time(fresh.received_at, now, target_ms)
+        # A recheck rewrites decision_ms. The SLA is about the first reaction, so keep it.
+        first = (previous or {}).get("first_ms", (previous or {}).get("decision_ms"))
+        facts["first_ms"] = first if type(first) is int else facts["decision_ms"]
         if "_issued" in result:
             facts["delivery_ms"] = jobs.elapsed(fresh.received_at, result["_issued"])
         audit = result.get("_dispatcher")

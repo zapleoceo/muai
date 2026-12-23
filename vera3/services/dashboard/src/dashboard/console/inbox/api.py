@@ -17,6 +17,7 @@ from dashboard.console.areas import Area
 from dashboard.console.inbox import (
     clarifications,
     feed,
+    flow,
     live_feed,
     marks,
     message,
@@ -43,6 +44,12 @@ router.add_api_route("/{event_id}/files/{index}", message.attachment, methods=["
 @router.get("/recovery")
 async def backlog(before: int = Query(0, ge=0)) -> dict:
     return await recovery.backlog(before)
+
+
+@router.get("/flow")
+async def flow_report() -> dict:
+    """Stages of the last 24 h, first-reaction SLA and stuck event numbers. No content."""
+    return await flow.report()
 
 
 @router.post("/{event_id}/retry", dependencies=[Depends(actions.require_same_origin)])
