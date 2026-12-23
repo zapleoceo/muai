@@ -11,6 +11,7 @@ os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
 import pytest  # noqa: E402
 import yaml  # noqa: E402
 from fastapi import HTTPException  # noqa: E402
+from vera_shared.llm import broker_client, queue_route  # noqa: E402
 from vera_shared.llm.client import LLMCallFailed  # noqa: E402
 from vera_shared.memory import find as mf  # noqa: E402
 from vera_shared.memory import judge  # noqa: E402
@@ -205,6 +206,23 @@ def test_memory_queue_defaults_from_settings(monkeypatch):
     assert judge.memory_queue() == "agent.memory"
 
 
+@pytest.mark.asyncio
+async def test_judge_reaches_the_broker_by_the_memory_queue(monkeypatch):
+    monkeypatch.setenv("AGENT_QUEUES", "agent.memory")
+    monkeypatch.delenv("MEMORY_AGENT_QUEUE", raising=False)
+    queue_route.reset_absent()
+    post = AsyncMock(return_value={"job_id": 1})
+    monkeypatch.setattr(broker_client, "_post", post)
+
+    async def submit(**kwargs):
+        await broker_client._submit_job(object(), kwargs["capability"], kwargs["queue"], {})
+        return '{"same": true}', {}
+
+    monkeypatch.setattr(judge, "chat_async", submit)
+    assert await judge.same_fact("a", "b") is True
+    assert post.await_args.args[2] == {"queue": "agent.memory"}
+
+
 # ─── find ──────────────────────────────────────────────────────────────────
 
 
@@ -307,4 +325,7 @@ def test_every_service_that_remembers_gets_the_model_switch():
     compose = Path(__file__).resolve().parents[2] / "infra" / "docker-compose.yml"
     services = yaml.safe_load(compose.read_text(encoding="utf-8"))["services"]
     for name in ("gateway", "mcp", "brain-search"):
-        assert services[name]["environment"]["MEMORY_MODELS"] == "${MEMORY_MODELS:-off}", name
+        env = services[name]["environment"]
+        assert env["MEMORY_MODELS"] == "${MEMORY_MODELS:-off}", name
+        assert env["AGENT_QUEUES"] == "${AGENT_QUEUES:-off}", name
+        assert env["MEMORY_AGENT_QUEUE"] == "${MEMORY_AGENT_QUEUE:-agent.memory}", name

@@ -28,11 +28,22 @@ def _paths(post):
 
 def test_unset_or_other_value_means_off(monkeypatch):
     monkeypatch.delenv("AGENT_QUEUES", raising=False)
-    assert not qr.queues_enabled()
-    monkeypatch.setenv("AGENT_QUEUES", "1")
-    assert not qr.queues_enabled()
+    assert not qr.queue_enabled(qr.TRIAGE_QUEUE)
+    for value in ("", "1", "off"):
+        monkeypatch.setenv("AGENT_QUEUES", value)
+        assert not qr.queue_enabled(qr.TRIAGE_QUEUE)
     monkeypatch.setenv("AGENT_QUEUES", "on")
-    assert qr.queues_enabled()
+    assert qr.queue_enabled(qr.TRIAGE_QUEUE)
+
+
+@pytest.mark.asyncio
+async def test_a_named_queue_does_not_switch_the_others(monkeypatch):
+    monkeypatch.setenv("AGENT_QUEUES", "agent.memory, agent.other")
+    post = AsyncMock(return_value={"job_id": 1})
+    monkeypatch.setattr(bc, "_post", post)
+    for queue in ("agent.memory", qr.SESSION_PARSER_QUEUE, "chat-smart"):
+        await bc._submit_job(object(), "chat:smart", queue, {})
+    assert _paths(post) == [{"queue": "agent.memory"}, {"capability": "chat:smart"}, {"capability": "chat:smart"}]
 
 
 @pytest.mark.asyncio

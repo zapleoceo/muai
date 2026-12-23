@@ -1,6 +1,7 @@
 """Очереди маршрутов Брокера для агентов Веры: имена и откат на capability.
 
-Включается только `AGENT_QUEUES=on`; без неё все вызовы идут по capability.
+`AGENT_QUEUES=on` включает все очереди, список имён через запятую — только названные;
+без неё все вызовы идут по capability.
 Агент зовёт Брокер по `queue=`; если Брокер прямо отвечает «очереди нет»
 или «очереди выключены» (структурный `error`: 404 queue_absent или 503 queues_off, stage=before_job), вызов идёт по capability, как раньше. Текст отказа смотрим
 только у старого Брокера без `error.type`. Любой другой отказ откатом не считается. Отсутствие очереди запоминается на минуту.
@@ -26,8 +27,10 @@ _ABSENT_TTL_S = 60.0
 _absent_until: dict[str, float] = {}
 
 
-def queues_enabled() -> bool:
-    return os.environ.get("AGENT_QUEUES", "off").strip().lower() == "on"
+def queue_enabled(queue: str) -> bool:
+    """Включена ли очередь: `on` — любая, иначе только названная в списке `AGENT_QUEUES`."""
+    names = {name.strip().lower() for name in os.environ.get("AGENT_QUEUES", "off").split(",")}
+    return names == {"on"} or queue.lower() in names
 
 
 def system_queue_for(capability: str) -> str | None:
@@ -47,7 +50,7 @@ def is_queue_absent(status: int | None, message: str, refusal: dict | None = Non
 
 
 def queue_usable(queue: str) -> bool:
-    return queues_enabled() and _absent_until.get(queue, 0.0) <= time.monotonic()
+    return queue_enabled(queue) and _absent_until.get(queue, 0.0) <= time.monotonic()
 
 
 def mark_absent(queue: str) -> None:
