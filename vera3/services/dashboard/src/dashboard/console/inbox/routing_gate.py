@@ -11,6 +11,7 @@ from vera_shared.db.models import EventRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
 from vera_shared.inbox import policy
 from vera_shared.inbox.clarification import owner_answer, request_clarification
+from vera_shared.inbox.wake import TRIAGE
 from vera_shared.office import pm_access
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.self_pickup import is_self_pickup
@@ -115,7 +116,7 @@ async def prepare(row: Row, *, automatic: bool = True) -> Row | None:
     if choice.question or not rules.allowed:
         if (choice.reason == "unknown_project" and row.get("status") in ("pending", "processing")
                 and not row.get("owner_answer") and not _important(row) and not routine(row)):
-            return {"route": "specialist", "reaction": "verify_after_triage",
+            return {"route": "specialist", "reaction": TRIAGE,
                     "reason": "Ждём признаки первичного разбора"}
         quiet = routine(row)
         return {"route": "memory", "save": True, "review": not quiet, "project": choice.project,
