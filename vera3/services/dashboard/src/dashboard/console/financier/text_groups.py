@@ -95,7 +95,7 @@ def question(found: list[Row], *, mixed: bool = False) -> str:
     listed = "; ".join(f"{tx['day']}: {_money(tx)}" for tx in found)
     if mixed:
         return f"Банк не назвал магазин: «{said}». Суммы разные: {listed}. Что это за операции?"
-    when = str(found[0]["day"]) if len(found) == 1 else f"операций: {len(found)} — {listed}"
+    when = listed if len(found) == 1 else f"операций: {len(found)} — {listed}"
     more = " Ответ нужен по каждой." if len(found) > 1 else ""
     if without_merchant(found[0]):
         return f"Банк не назвал магазин: «{said}», {when}. Что это за покупки? Ответ нужен по каждой."
