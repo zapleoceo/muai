@@ -19,7 +19,8 @@ _pending: set[asyncio.Task[None]] = set()
 
 
 def schedule_wake(message: dict[str, Any]) -> None:
-    if message["from"] != SENDER or message["status"] not in WAKE_STATUSES or not message.get("to"):
+    if (message.get("from") != SENDER or message.get("status") not in WAKE_STATUSES
+            or not message.get("to")):
         return
     task = asyncio.get_running_loop().create_task(
         _wake(message["to"], message["id"]), name="duet-wake")
