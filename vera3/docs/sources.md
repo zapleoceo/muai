@@ -80,6 +80,8 @@ telegram/slack/trello свои `[:8000]` сохранили: у них до по
 ## gmail
 
 - Container: `vera3-ingestor-gmail`
+- Пометка прочитанным (2026-12-23), выключена по умолчанию. Подробности ниже, раздел
+  «gmail: пометка прочитанным».
 - Thread keys (2026-12-18): `metadata.thread_id` (Gmail `threadId`),
   `metadata.message_id` (`Message-ID`) and `metadata.in_reply_to`
   (`In-Reply-To`), parsed by `vera_shared.ingest.gmail_thread.thread_fields`.
@@ -180,6 +182,35 @@ FROM sample
   marks new events; the raw HTML is not stored, so existing events are
   re-marked only by a Gmail re-fetch: `scripts/reingest_jira_diff.py`
   (dry-run by default, backup + rollback, see `deploy-ops.md`).
+
+## gmail: пометка прочитанным
+
+Единственная запись в Gmail: снять `UNREAD` у одного письма. Архивации, удаления, отправки и
+других меток нет, инструмента в MCP-хабе нет.
+
+- Режим `GMAIL_MARK_READ` (`vera_shared.ingest.gmail_mark_read.mode`), один на `ingestor-gmail`
+  и `dashboard`: `off` (по умолчанию и при неизвестном значении) | `dry_run` | `on`.
+- Действие: `POST /internal/mark_read` в `ingestor-gmail` (`ingestor_gmail.mark_read`:
+  `router`, модель `MarkRead`, функция `mark_read`), тело `message_id` и `account`, заголовок
+  `X-Internal-Secret`. Ящик выбирается как в хабе, рабочие ящики IT STEP отклоняются.
+  `off` отвечает 409 `mark_read_off`; `dry_run` читает метки и отвечает `would_mark`; `on`
+  вызывает только `messages/{id}/modify` с `removeLabelIds=["UNREAD"]` и отвечает `marked`.
+  Уже прочитанное письмо даёт `already_read` без записи.
+- `on` требует scope `gmail.modify` у токена, иначе 403 `no_modify_scope`. Сейчас
+  `gmail_oauth_service.SCOPES` запрашивает только `gmail.readonly`; расширять доступ и заново
+  подключать ящики решает владелец.
+- Журнал `mcp_audit` (`target_kind=gmail_mark_read`): `message_id`, номер ящика в
+  `gmail_accounts`, результат, был ли `UNREAD` до и после. Без текста, темы и адресов.
+- Допуск письма: чистая функция `may_mark_read` (`dashboard.console.inbox.mark_read_gate`).
+  Нужны входящее Gmail с признаком `metadata.bulk`, окончательное решение `memory` или `noise`
+  без карточки, вопроса, ошибки и пометки безопасности, готовый триаж с `needs_action=false`,
+  важность ниже 50, `routing_gate.is_simple` (ссылки из текста вычеркнуты). Отклоняются темы и
+  слова про деньги, безопасность, вакансии, документы и сроки. Нет поля — нет допуска.
+- Вызов: `after_decision` (`dashboard.console.inbox.mark_read`) после сохранения решения в
+  `rapid.process_event`, фоном. Только письма моложе часа; хвост истории, ручной повтор и ответы
+  владельца не помечаются. Ошибка вызова пишется в лог и решение не меняет. Повтора нет.
+- Ограничения: письмо, решение по которому принято раньше конца триажа, не помечается. Решения
+  прежнего пакетного разбора и живого диспетчера (`services/dispatcher`) вызов не делают.
 
 ## instagram
 
