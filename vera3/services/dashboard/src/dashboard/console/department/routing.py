@@ -14,6 +14,8 @@ from dashboard.console.studio_team import state as st
 
 DUTY = "dep_duty"
 GRANT = "dep_grant"
+FINAL = ("done", "failed", "cancelled")
+_TEXTS = ("memo", "correction")
 
 
 def _stable(values: object) -> str:
@@ -27,7 +29,12 @@ async def grant(key: str) -> st.Row:
 async def record(row: st.Row, state: str, stage: str, message: str, **updates: object) -> st.Row:
     at = st.clock()
     entry = {"at": at, "stage": stage, "message": message}
-    return await store.save({**row, **updates, "state": state, "at": at, "trace": [*row["trace"], entry]})
+    row = {**row, **updates, "state": state, "at": at, "trace": [*row["trace"], entry]}
+    if not row.get("private") or state not in FINAL:
+        return await store.save(row)
+    async with st.atomic():
+        await store.erase_texts(row["id"])
+        return await store.save({k: v for k, v in row.items() if k not in _TEXTS})
 
 
 def _matches(expected: st.Row, data: st.Row) -> bool:

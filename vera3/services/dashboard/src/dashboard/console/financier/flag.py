@@ -1,6 +1,7 @@
 """Переключатели Финансиста: off | on, по умолчанию off.
 
 FINANCIER — весь агент: ничего не читает, не пишет и не зовёт модель.
+FINANCIER_ENGINE — вопросы к модели ведёт движок департамента, прежний цикл модель не зовёт.
 FINANCIER_BACKLOG — очередь старых операций, работает только вместе с FINANCIER.
 Незнакомое значение = off (безопасная сторона): опечатка ничего не включит.
 """
@@ -10,6 +11,7 @@ import os
 
 ENV = "FINANCIER"
 BACKLOG_ENV = "FINANCIER_BACKLOG"
+ENGINE_ENV = "FINANCIER_ENGINE"
 
 
 def _on(name: str) -> bool:
@@ -18,6 +20,10 @@ def _on(name: str) -> bool:
 
 def enabled() -> bool:
     return _on(ENV)
+
+
+def engine_on() -> bool:
+    return enabled() and _on(ENGINE_ENV)
 
 
 def backlog_enabled() -> bool:

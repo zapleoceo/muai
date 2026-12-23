@@ -19,6 +19,7 @@ from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.financier.deps import Unavailable, has_table
 from dashboard.console.financier.tables import seen_table, suggestions_table
+from dashboard.console.studio_team import state as st
 
 KINDS = ("plan_paid", "event_link", "explanation", "obligation", "question")
 MAX_ATTEMPTS = 3
@@ -41,13 +42,35 @@ async def suggest(kind: str, key: str, payload: dict[str, Any], *, tx_id: int | 
         raise ValueError(f"неизвестный вид предложения {kind!r}")
     if not await has_table("financier_suggestions"):
         return NO_JOURNAL
-    async with get_session() as s:
+    async with st._use() as s:
         stmt = _insert(s).values(kind=kind, key=key[:200], tx_id=tx_id, target_id=target_id,
                                  payload=json.loads(json.dumps(payload, default=str)),
                                  confidence=confidence, status="open", created_at=utc_naive_now())
         result = await s.execute(stmt.on_conflict_do_nothing())
-        await s.commit()
     return bool(result.rowcount)
+
+
+async def available(kind: str, key: str, *, tx_id: int | None = None, target_id: int | None = None,
+                    **_: Any) -> bool | Unavailable:
+    """Примет ли хранилище такое предложение сейчас. Те же условия, что у `suggest` и `ask_owner`."""
+    if not await has_table("financier_suggestions"):
+        return NO_JOURNAL
+    t = suggestions_table.c
+    taken = (t.kind == kind) & (t.key == key[:200])
+    if kind == "question":
+        taken &= t.status != "open"
+    elif kind == "plan_paid":
+        taken |= (t.kind == kind) & (t.status != "rejected") & ((t.tx_id == tx_id) | (t.target_id == target_id))
+    async with st._use() as s:
+        return (await s.execute(select(t.id).where(taken).limit(1))).first() is None
+
+
+async def apply(write: dict[str, Any]) -> None:
+    """Сохранить предложение, которое модель выбрала во время разбора."""
+    if write["kind"] == "question":
+        await ask_owner(write["tx_id"], write["payload"])
+    else:
+        await suggest(**write)
 
 
 async def reject(suggestion_id: int, by: str = "owner") -> bool | Unavailable:
@@ -66,13 +89,12 @@ async def ask_owner(tx_id: int, payload: dict[str, Any]) -> bool | Unavailable:
     """Keep one open question per transaction and preserve owner decisions."""
     if not await has_table("financier_suggestions"):
         return NO_JOURNAL
-    async with get_session() as s:
+    async with st._use() as s:
         stmt = _insert(s).values(kind="question", key=str(tx_id), tx_id=tx_id, payload=payload,
                                  status="open", created_at=utc_naive_now())
         result = await s.execute(stmt.on_conflict_do_update(
             index_elements=["kind", "key"], set_={"payload": stmt.excluded.payload},
             where=suggestions_table.c.status == "open"))
-        await s.commit()
         return bool(result.rowcount)
 
 
@@ -147,14 +169,13 @@ async def share_answer(group: str, answer: GroupAnswer) -> None:
 async def remember_receipts(tx_id: int, event_ids: set[int], print_: str) -> None:
     if not event_ids or not await has_table("financier_seen"):
         return
-    async with get_session() as s:
+    async with st._use() as s:
         factory = pg_insert if s.bind.dialect.name == "postgresql" else sqlite_insert
         stmt = factory(seen_table).values([
             {"subject": f"receipt:{tx_id}:{event_id}", "fingerprint": print_, "outcome": "done",
              "updated_at": utc_naive_now()} for event_id in sorted(event_ids)
         ])
         await s.execute(stmt.on_conflict_do_nothing(index_elements=["subject"]))
-        await s.commit()
 
 
 async def open_list(limit: int = 100) -> list[dict[str, Any]] | Unavailable:
@@ -174,9 +195,15 @@ async def count(kind: str | None = None) -> int:
 async def seen(subject: str) -> dict[str, Any] | None:
     if not await has_table("financier_seen"):
         return None
-    async with get_session() as s:
+    async with st._use() as s:
         row = (await s.execute(select(seen_table).where(seen_table.c.subject == subject))).mappings().first()
     return dict(row) if row else None
+
+
+async def failure_subject(tx_id: int) -> str:
+    """Где считаются сбои: сбой повторного разбора не стирает прежний подтверждённый результат."""
+    memory = await seen(f"tx:{tx_id}")
+    return f"retry:tx:{tx_id}" if memory and memory["outcome"] == "done" else f"tx:{tx_id}"
 
 
 async def settled_before(subjects: list[str], moment: datetime) -> list[str]:
@@ -217,9 +244,8 @@ async def remember(subject: str, print_: str, outcome: str, *, at: datetime | No
     attempts = 0 if outcome == "done" else (before["attempts"] if before and before["fingerprint"] == print_ else 0) + 1
     values = {"fingerprint": print_, "attempts": attempts, "outcome": outcome,
               "updated_at": at or utc_naive_now()}
-    async with get_session() as s:
+    async with st._use() as s:
         if before is None:
             await s.execute(insert(seen_table).values(subject=subject, **values))
         else:
             await s.execute(update(seen_table).where(seen_table.c.subject == subject).values(**values))
-        await s.commit()

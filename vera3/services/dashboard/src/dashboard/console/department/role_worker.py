@@ -13,6 +13,15 @@ from dashboard.console.studio_team import state as st
 
 log = logging.getLogger(__name__)
 Row = dict[str, Any]
+# error_code of the Broker (AIbroker docs/api.md and its run errors). A private event records only these,
+# any other value may be free text.
+KNOWN_CODES = (
+    "subscription_disabled", "auth_refresh_failed", "quota_exhausted", "project_disabled", "tool_call_expired",
+    "tool_not_called", "worker_restarted", "capacity_busy", "sent_call_not_retried", "cancelled", "internal_error",
+    "billing_refused", "cli_error", "route_disabled", "model_unavailable", "invalid_json", "client_tool_protocol",
+    "adapter_error", "adapter_unavailable", "attachment_invalid", "auth_failed", "budget_exhausted", "model_mismatch",
+    "model_rerouted", "no_terminal_event", "resume_unsupported", "sandbox_unavailable", "service_unavailable",
+    "settings_refused", "tool_invalid")
 
 
 def active(row: Row) -> roles.Role | None:
@@ -82,7 +91,7 @@ async def _ready(role: roles.Role) -> bool:
 
 async def _refused(row: Row, exc: Exception) -> None:
     """The first POST was not accepted. An invalid request stays invalid, any other refusal may pass."""
-    message = f"Запрос не отправлен. {reason(exc)}"
+    message = f"Запрос не отправлен. {reason(row, exc)}"
     if not isinstance(exc, studio_broker.BrokerError) or exc.status in sending.TEMPORARY:
         await _again(row, message)
         return
@@ -115,22 +124,30 @@ async def _prepare(role: roles.Role, row: Row) -> None:
     except sending.Superseded:
         raise
     except Exception as exc:
-        last = await store.last_call(row["id"])
-        if last["state"] == "sent":
-            raise  # it may have reached the Broker: `recover` finds out
-        await store.save_call({**last, "state": "refused"})
+        async with st.atomic():
+            last = await store.last_call(row["id"])
+            if last["state"] == "sent":
+                raise  # it may have reached the Broker: `recover` finds out
+            await store.save_call({**last, "state": "refused"})
         await _refused(row, exc)
+
+
+def _code(row: Row, job: Row) -> str:
+    code = job.get("error_code")
+    if row.get("private") and code and code not in KNOWN_CODES:
+        code = "неизвестный код"
+    return f" ({code})" if code else ""
 
 
 async def _broken(row: Row, job: Row) -> None:
     """The Broker itself says the turn has failed. It is repeated a few times, a cancelled one never."""
-    code = job.get("error_code")
+    code = _code(row, job)
     broken = row.get("broken", 0) + 1
     if job["status"] != "cancelled" and broken <= sending.REPAIRS:
-        await _again(row, "Брокер не завершил запрос" + (f" ({code})" if code else ""), broken=broken)
+        await _again(row, f"Брокер не завершил запрос{code}", broken=broken)
         return
     state, message = (("cancelled", "Запуск отменён у Брокера") if job["status"] == "cancelled" else
-                      ("failed", f"Брокер не завершил запрос {broken} раза подряд" + (f" ({code})" if code else "")))
+                      ("failed", f"Брокер не завершил запрос {broken} раза подряд{code}"))
     async with st.atomic():
         if current := await store.current(row):
             await routing.record(current, state, "error", message, error=message, broken=broken)
@@ -179,7 +196,10 @@ async def _permit(row: Row) -> None:
         raise sending.Superseded
 
 
-def reason(exc: Exception) -> str:
+def reason(row: Row, exc: Exception) -> str:
+    """A private event names the kind of the error only: its text may quote the data. Broker refusals are our words."""
+    if row.get("private") and not isinstance(exc, studio_broker.BrokerError):
+        return f"Ошибка шага ({type(exc).__name__})"
     detail = getattr(exc, "detail", None)
     return detail if isinstance(detail, str) else f"Ошибка шага ({type(exc).__name__})"
 
@@ -198,7 +218,7 @@ async def step(row: Row) -> None:
         raise
     except Exception as exc:
         log.warning("Role %s, event %s: %s", role.id, row["id"], type(exc).__name__)
-        await failed(row, reason(exc))
+        await failed(row, reason(row, exc))
 
 
 async def intake() -> None:

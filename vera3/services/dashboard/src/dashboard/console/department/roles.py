@@ -89,6 +89,9 @@ class Role:
     # "subscription": the queue must have a subscription step. "free": the Broker uses free keys only.
     # There is no value for paid runs. What the Broker really guarantees is in docs/ai-department.md.
     billing: Literal["subscription", "free"] = "subscription"
+    # True: requests, replies and `memo` are erased together with the final state. Model, spend and outcome stay,
+    # so the role puts no personal data into the texts of `Done`, `Fail`, `Again` and `Wait`.
+    private: bool = False
 
 
 ROLES: dict[str, Role] = {}
@@ -112,4 +115,5 @@ async def enqueue(role: str, source: str, kind: str, external_id: str, payload: 
         row, fresh = await routing.receive(source, kind, external_id, {"payload": payload}, priority)
         if not fresh:
             return row
-        return await routing.record({**row, "agent": role, "role": role, "rank": rank}, "queued", "route", target.title)
+        row |= {"agent": role, "role": role, "rank": rank, **({"private": True} if target.private else {})}
+        return await routing.record(row, "queued", "route", target.title)

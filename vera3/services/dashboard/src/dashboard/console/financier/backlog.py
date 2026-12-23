@@ -48,11 +48,7 @@ async def _step(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | None, gate: Gate)
         return out["reason"] if out else "pending"
     except Exception as exc:  # noqa: BLE001 — одна операция не роняет проход; тип ошибки — в журнал
         log.warning("financier backlog: tx %s: %s", tx["id"], type(exc).__name__)
-        subject = f"tx:{tx['id']}"
-        known = await suggestions.seen(subject)
-        if known and known["outcome"] == "done":
-            subject = f"retry:{subject}"
-        await suggestions.remember(subject, tx_print(tx), "error")
+        await suggestions.remember(await suggestions.failure_subject(tx["id"]), tx_print(tx), "error")
         return "failed"
     return "unchanged" if out["skipped"] else out["reason"] or ("explained" if out["explained"] else "reviewed")
 

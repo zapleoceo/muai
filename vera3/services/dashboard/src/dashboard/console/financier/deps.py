@@ -28,6 +28,8 @@ from vera_shared.projects.source_identity import (
     veranda_mail_sql,
 )
 
+from dashboard.console.studio_team import state as st
+
 NOT_YET = "not available yet"
 
 
@@ -50,7 +52,7 @@ def module(path: str) -> ModuleType | None:
 
 
 async def has_table(name: str) -> bool:
-    async with get_session() as s:
+    async with st._use() as s:
         conn = await s.connection()
         return await conn.run_sync(lambda c: inspect(c).has_table(name))
 
