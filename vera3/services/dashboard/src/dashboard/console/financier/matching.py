@@ -60,3 +60,9 @@ def group_of(tx: Mapping[str, Any]) -> str | None:
         return None
     side = "in" if float(tx["amount"]) > 0 else "out"
     return f"group:{fingerprint(name, side, (tx.get('currency') or '').upper())}"
+
+
+def account_group(tx: Mapping[str, Any]) -> str | None:
+    """Похожие в пределах одного счёта: ответ владельца, как и правило из него, на другой счёт не переходит."""
+    group = group_of(tx)
+    return group and f"{group}@{tx['account_id']}"

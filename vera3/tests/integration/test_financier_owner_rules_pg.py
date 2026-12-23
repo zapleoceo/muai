@@ -9,7 +9,13 @@ from datetime import UTC, datetime, timedelta
 
 import asyncpg
 import pytest
-from dashboard.console.financier import backlog_queue, deps, deps_plan, owner_rules, suggestions
+from dashboard.console.financier import (
+    backlog_queue,
+    deps,
+    deps_plan,
+    owner_rules,
+    suggestions,
+)
 from dashboard.console.studio_team import state as st
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_financier_runs_migration_pg import (  # noqa: F401 — фикстура схемы
@@ -99,6 +105,27 @@ async def test_owner_answer_rule_on_postgres(db, monkeypatch):  # noqa: F811
         found, = (await backlog_queue.answers(REFS)).values()
         assert found.tx_id == 2 and found.rejected_at is not None
         assert await owner_rules.learn(REFS) == 0  # отозванный ответ правилом снова не становится
+
+        # два одинаковых ответа, отзыв, ещё одна операция: текст не предлагается, новый ответ снова действует
+        await conn.execute("INSERT INTO fin_transactions SELECT n, 1, 'statement', '2026-01-09 09:00+00', '2026-01-09', -5,"
+                           " 'UAH', 'Shop Two' FROM generate_series(5, 7) n")
+        await conn.execute(ANSWER, 5, "Книги", datetime(2026, 12, 22, 10))
+        await conn.execute(ANSWER, 6, "Книги", datetime(2026, 12, 22, 11))
+        assert await owner_rules.learn(REFS) == 1
+        assert await owner_rules._answers(REFS, explain_repo.PATTERN_MAX) == []  # оба ответа записаны и не читаются
+        rule, = await explain_repo.rules()
+        assert await explain_repo.revoke_rule(rule.id)
+        await conn.execute("UPDATE fin_explain_rules SET revoked_at = '2026-12-22 12:00' WHERE id = $1", rule.id)
+
+        async def books():
+            return next(a for a in (await backlog_queue.answers(REFS)).values() if a.explanation == "Книги")
+
+        assert await owner_rules.learn(REFS) == 0 and await explain_repo.rules() == []
+        assert ((await books()).tx_id, (await books()).rejected_at) == (6, datetime(2026, 12, 22, 12))
+        await conn.execute(ANSWER, 7, "Книги", datetime(2026, 12, 22, 13))
+        assert await owner_rules.learn(REFS) == 1 and (await books()).rejected_at is None
+        rule, = await explain_repo.rules()
+        assert await explain_repo.revoke_rule(rule.id)
 
         # гонка двух ответов о новом получателе: действующее правило одно
         await conn.execute(ANSWER, 3, "Хобби", datetime(2026, 12, 22, 11))

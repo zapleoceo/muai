@@ -152,7 +152,8 @@ async def share_answer(group: str, answer: GroupAnswer) -> None:
         opened = (await s.execute(select(t.id, t.kind, t.key, t.tx_id, t.payload).where(
             t.status == "open", t.kind.in_(("question", "explanation"))))).all()
         members = set(answer.tx_ids) if answer.rejected_at is None else set()
-        stale = [r.id for r in opened if (r.key.startswith(f"{group}:") and (r.key != key or not similar))
+        stale = [r.id for r in opened if ((r.key.startswith(f"{group}:") or r.payload.get("answered_tx_id") in answer.tx_ids)
+                                          and (r.key != key or not similar))
                  or (r.tx_id in members and "similar" in r.payload)]
         if stale:
             await s.execute(delete(suggestions_table).where(t.id.in_(stale), t.status == "open"))

@@ -127,8 +127,9 @@ async def add_rule(pattern: str, explanation: str, direction: str | None = None,
     Без `source_ref` — прежнее правило по подстроке. С `source_ref` — правило из ответа владельца (миграция 128):
     получатель `pattern` целиком на счёте `account_id`, ссылка на ответ, его дата и версия. Действует последний по
     дате ответ: более поздний с другим текстом заменяет действующее правило (оно остаётся в истории), более ранний
-    или данный до отзыва ложится в историю сразу. Возвращает номер записанной строки или None: ответ уже записан,
-    такое же действующее правило уже есть, запись проиграла параллельной или хранилище без 128.
+    или данный до отзыва ложится в историю сразу. Повтор действующего ответа тоже ложится в историю: так каждый ответ
+    записан один раз и заново не читается. Возвращает номер записанной строки или None: ответ уже записан, повторяет
+    действующее правило, запись проиграла параллельной или хранилище без 128.
     """
     if source_ref is None:
         async with get_session() as s:
@@ -152,10 +153,9 @@ async def add_rule(pattern: str, explanation: str, direction: str | None = None,
             "SELECT id, explanation, archived, version, answered_at, revoked_at FROM fin_explain_rules"
             f" WHERE rule_key = :k ORDER BY id{lock}").columns(**_TIMES), {"k": key})).all()
         live = next((r for r in rows if not r.archived), None)
-        if live is not None and " ".join(live.explanation.split()) == words:
-            return None  # тот же ответ ещё раз: второе правило не нужно
+        repeated = live is not None and " ".join(live.explanation.split()) == words
         moments = [at for r in rows for at in (r.answered_at, r.revoked_at) if at is not None]
-        acts = not moments or answered_at > max(moments)
+        acts = not repeated and (not moments or answered_at > max(moments))
         if acts and live is not None:
             await s.execute(text("UPDATE fin_explain_rules SET archived = true WHERE id = :i"), {"i": live.id})
         ident = await s.scalar(text(
@@ -172,7 +172,7 @@ async def add_rule(pattern: str, explanation: str, direction: str | None = None,
             await s.execute(text("UPDATE fin_explain_rules SET superseded_by = :n WHERE id = :i"),
                             {"n": ident, "i": live.id})
         await s.commit()
-    return ident
+    return None if repeated else ident
 
 
 async def revoke_rule(rule_id: int) -> bool:

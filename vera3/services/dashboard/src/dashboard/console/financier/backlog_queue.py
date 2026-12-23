@@ -25,7 +25,7 @@ from dashboard.console.financier.deps import (
     personal_event_sql,
     rows,
 )
-from dashboard.console.financier.matching import group_of
+from dashboard.console.financier.matching import account_group
 from dashboard.console.financier.suggestions import (
     MAX_ATTEMPTS,
     RETRY_AFTER,
@@ -188,20 +188,21 @@ async def unexplained(refs: set[str]) -> set[int]:
 
 
 async def _groups(refs: set[str]) -> dict[str, list[dict[str, Any]]]:
-    """Операции по группам. Правило группы одно, `group_of`, SQL его не повторяет."""
+    """Операции по группам. Правило группы одно, `account_group`, SQL его не повторяет."""
     if not refs:
         return {}
     ruled = await _by_rules(refs)
     async with get_session() as s:
         stmt, params = _bound(
-            "SELECT t.id, t.day, t.amount, t.currency, t.counterparty_raw, t.description, t.explained_at,"
+            "SELECT t.id, t.account_id, t.at, t.day, t.amount, t.currency, t.counterparty_raw, t.description, t.explained_at,"
             f" CASE WHEN {OWNER_ANSWER} THEN t.explanation END AS explanation, {await _known()} {_FROM}"
             " AND t.counterparty_raw IS NOT NULL ORDER BY t.id",
             {"refs": sorted(refs), "kinds": list(POSTINGS), **ruled})
-        found = rows(await s.execute(stmt.columns(amount=Numeric(38, 8), explained_at=DateTime()), params))
+        found = rows(await s.execute(stmt.columns(
+            at=DateTime(timezone=True), amount=Numeric(38, 8), explained_at=DateTime()), params))
     groups: dict[str, list[dict[str, Any]]] = {}
     for row in found:
-        group = group_of(row)
+        group = account_group(row)
         if group:
             groups.setdefault(group, []).append(row)
     return groups
@@ -209,34 +210,32 @@ async def _groups(refs: set[str]) -> dict[str, list[dict[str, Any]]]:
 
 async def answers(refs: set[str]) -> dict[str, GroupAnswer]:
     """Группы, где владелец объяснил хотя бы одну операцию, с последним ответом и его отказом, если он был. Только чтение."""
-    result = {}
+    result, gone = {}, await deps_plan.revoked_rules()
     for group, found in (await _groups(refs)).items():
         given = [r for r in found if r["explanation"]]
         if given:
             last = max(given, key=lambda r: (r["explained_at"] or datetime.min, r["id"]))
             result[group] = GroupAnswer(last["id"], last["explanation"], [r["id"] for r in found],
-                                        summary([r for r in found if not r["known"]]))
-    keys = {group: answer_key(group, a.explanation) for group, a in result.items()}
-    rejected = await rejections(list(keys.values()))
-    revoked = await _revoked_answers()
-    return {group: replace(a, rejected_at=rejected.get(keys[group]) or revoked.get(a.tx_id))
+                                        summary([r for r in found if not r["known"]]), _revoked_at(last, gone))
+    # Отказы, данные до разделения групп по счетам, записаны с ключом без счёта и остаются в силе.
+    keys = {group: [answer_key(g, a.explanation) for g in (group, group.partition("@")[0])] for group, a in result.items()}
+    rejected = await rejections([key for pair in keys.values() for key in pair])
+    return {group: replace(a, rejected_at=next((rejected[k] for k in keys[group] if k in rejected), a.rejected_at))
             for group, a in result.items()}
 
 
-async def _revoked_answers() -> dict[int, datetime]:
-    """Владелец отозвал правило из этого ответа: ответ не распространяется и на группу, как после отказа."""
-    found: dict[int, datetime] = {}
-    for rule in await deps_plan.revoked_rules():
-        via, _, rest = (rule.source_ref or "").partition(":")
-        ident = rest.split("@", 1)[0]
-        if via == "tx" and ident.isdigit():
-            found[int(ident)] = max(found.get(int(ident), rule.revoked_at), rule.revoked_at)
-    return found
+def _revoked_at(answer: dict[str, Any], gone: list[Any]) -> datetime | None:
+    """Когда владелец отозвал правило с этим же текстом для этого получателя и счёта. Отзыв относится ко всем таким
+    ответам, данным до него, из какого бы из них ни было взято правило: на группу они не распространяются."""
+    rules_mod = module("vera_shared.finance.explain_rules")
+    words, given = " ".join(answer["explanation"].split()), answer["explained_at"] or datetime.min
+    return max((r.revoked_at for r in gone if r.exact and r.explanation == words and given <= r.revoked_at
+                and deps_plan.by_rules(rules_mod, answer, [r])), default=None)
 
 
 async def similar(refs: set[str], tx: dict[str, Any], offered: set[int] | None = None) -> dict[str, Any] | None:
     """Операции той же группы: ответ на одну относится ко всем. Уже вошедшие в предложения `bank_rule` не считаются."""
-    group = group_of(tx)
+    group = account_group(tx)
     if not group:
         return None
     found = (await _groups(refs)).get(group, [])

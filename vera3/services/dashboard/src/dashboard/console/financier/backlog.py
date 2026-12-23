@@ -22,7 +22,7 @@ from dashboard.console.financier import (
     resume,
     suggestions,
 )
-from dashboard.console.financier.backlog_queue import group_of
+from dashboard.console.financier.backlog_queue import account_group
 from dashboard.console.financier.gate import WAIT, Gate, by_code, rules_version
 from dashboard.console.financier.review import assess, review_tx, tx_print
 from dashboard.console.financier.tools import Ctx
@@ -146,7 +146,7 @@ async def dry_run(ctx: Ctx, now: datetime) -> dict[str, Any]:
         if found.out["bank_rule"]:
             outcome[bank_rule.REASON] += 1
             continue
-        decision, group = by_code(tx, found, answered), group_of(tx)
+        decision, group = by_code(tx, found, answered), account_group(tx)
         if found.out["explained"]:
             outcome["explained"] += 1
         elif found.evidence:
