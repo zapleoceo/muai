@@ -51,7 +51,7 @@ function change(ctx,s){
     box("note",explain(s))));
 }
 async function processing(ctx){
-  const options=await ctx.load("studio/settings");
+  const [options,deployed]=await Promise.all([ctx.load("studio/settings"),ctx.load("vera/deploy-params")]);
   function group(title,sym,rows) {
     return rows.length > 0 && box("control-group",h("h2",{},icon(sym,18),title),
       ...rows.map(s=>h("button",{class:"control-row",onclick:()=>change(ctx,s)},
@@ -60,7 +60,11 @@ async function processing(ctx){
   const alert = s => s.key.startsWith("monitor_");
   return box("pad vera-page control-page",h("h1",{},"Правила работы Веры"),
     box("control-grid",group("Когда предупредить","broker",options.filter(alert)),
-      group("Обработка и повторы","clock",options.filter(s=>!alert(s)))),
+      group("Обработка и повторы","clock",options.filter(s=>!alert(s))),
+      box("control-group",h("h2",{},icon("settings",18),"Параметры развёртывания"),
+        ...deployed.map(p=>box("control-row",box("copy",h("b",{},p.title),sub(p.name)),
+          span(p.value==null?"Не задано":[p.value,p.unit].filter(Boolean).join(" "),"tag"))),
+        box("note","Только просмотр: меняются на сервере."))),
     !options.length&&empty("Нет доступных настроек."));
 }
 function backfill(ctx,data){
