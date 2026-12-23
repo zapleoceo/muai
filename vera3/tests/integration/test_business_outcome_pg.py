@@ -1,0 +1,127 @@
+"""PostgreSQL: the queries behind the finance question of a business project. Synthetic data only."""
+from __future__ import annotations
+
+from datetime import UTC, date, timedelta
+from decimal import Decimal
+from unittest.mock import AsyncMock
+
+import pytest
+import pytest_asyncio
+from dashboard.console.finance import scope
+from dashboard.console.financier import deps, event_queue, event_review
+from dashboard.console.financier.tools import Ctx
+from dashboard.console.inbox import finance_reports, jobs, repo
+from dashboard.console.studio_team import state as st
+from test_inbox_one_triage_pg import _event, one_triage  # noqa: F401 — фикстура схемы
+from vera_shared.db.engine import get_session
+from vera_shared.db.models import ProjectMembershipRow
+from vera_shared.db.models_money import EventMoneyRow
+from vera_shared.inbox import business
+from vera_shared.inbox.clarification import KIND as QUESTION
+from vera_shared.timeutil import utc_naive_now
+
+pytestmark = pytest.mark.asyncio
+REFS = {"mono:mine"}
+CTX = Ctx(REFS, date.today())
+TABLES = ("fin_tx_links", "fin_transactions", "fin_accounts")
+LEDGER = """
+CREATE TABLE fin_accounts (id bigint PRIMARY KEY, name text, provider_ref text);
+CREATE TABLE fin_transactions (id bigint PRIMARY KEY, account_id bigint, op_type varchar(32), at timestamptz, day date,
+  amount numeric(38, 8), currency varchar(16), counterparty_raw text, description text);
+CREATE TABLE fin_tx_links (tx_id bigint, event_id bigint, kind text, confidence real, decided_by text,
+  PRIMARY KEY (tx_id, event_id));
+INSERT INTO fin_accounts VALUES (1, 'Mine', 'mono:mine');
+"""
+META = {"chat_id": -1000000000903, "chat_type": "channel", "chat_kind": "group", "media_kind": "photo", "msg_id": 7,
+        "media_recognition": "ok_broker", "sender_id": 7000000001, "author_role": "counterparty", "direction": "received"}
+SHOP = "[photo]\n--- recognized photo ---\nЧек магазина, итого 50"
+BILL = "[photo]\n--- recognized photo ---\nГостевой счёт. Стол 5, итого 50"
+ASK = AsyncMock(return_value=('{"decision":"clarify","reason":"Какую сумму учесть?"}', {}))
+
+
+@pytest_asyncio.fixture
+async def ledger(one_triage, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("TOKEN_SECRET", "x" * 64)
+    monkeypatch.setattr(scope, "confirmed_refs", AsyncMock(return_value=REFS))
+    drop = f"DROP TABLE IF EXISTS {', '.join(TABLES)}"
+    await one_triage.execute(drop + ";" + LEDGER)
+    try:
+        yield one_triage
+    finally:
+        await one_triage.execute(drop)
+
+
+async def bind():
+    async with get_session() as db:
+        db.add(ProjectMembershipRow(project="veranda", kind="chat", key="903", source="test"))
+        db.add(ProjectMembershipRow(project="veranda", kind="person", key="7000000001", source="test"))
+
+
+async def handed(content=SHOP, signals=(), **meta):
+    ident = await _event("report", content_text=content, metadata_={**META, **meta}, project="veranda",
+                         triage_status="done",
+                         triage_metadata={"needs_action": True, "signals": [{"type": kind} for kind in signals]})
+    async with get_session() as db:
+        db.add(EventMoneyRow(event_id=ident, amount=Decimal(50), currency="USD", origin="media",
+                             occurred_at=utc_naive_now(), excerpt="synthetic"))
+    await st.put(jobs.INPUT, str(ident), {"state": "decided"})
+    await st.put(repo.RECEIPT, str(ident), {"decision": "memory", "reaction": "finance", "project": "veranda",
+                                            "dispatcher_reaction": "to_finance", "reason": "synthetic"})
+    return ident
+
+
+async def posting(conn, ident=None):
+    await conn.execute("INSERT INTO fin_transactions VALUES (1, 1, 'statement', $1, $2, -50, 'USD', 'shop', NULL)",
+                       utc_naive_now().replace(tzinfo=UTC), date.today())
+    if ident:
+        await conn.execute("INSERT INTO fin_tx_links VALUES (1, $1, 'receipt', 1, 'owner')", ident)
+
+
+async def test_no_operation_then_a_late_posting(ledger):
+    await bind()
+    ident = await handed()
+    assert await event_review.review_events(CTX, ASK, 1) == (1, 0)
+    assert (await st.find(event_queue.KIND, str(ident)))["decision"] == event_queue.NO_OPERATION
+    assert not await st.find(QUESTION, str(ident))
+    assert (await event_queue.progress())["no_operation"] == 1
+    near = await deps.money_near(Decimal(-50), "USD", utc_naive_now())
+    assert [found["event_id"] for found in near] == [ident]
+    await posting(ledger, ident)
+    assert await event_review.review_events(CTX, ASK, 1) == (1, 0)
+    assert (await st.find(QUESTION, str(ident)))["status"] == "open"
+
+
+async def test_candidate_posting_keeps_the_question(ledger):
+    await bind()
+    ident = await handed()
+    await posting(ledger)
+    assert await event_review.review_events(CTX, ASK, 1) == (1, 0)
+    assert (await st.find(QUESTION, str(ident)))["status"] == "open"
+
+
+async def test_owner_reply_keeps_the_question(ledger):
+    await bind()
+    ident = await handed()
+    await _event("reply", triage_status="done", occurred_at=utc_naive_now() + timedelta(minutes=1),
+                 metadata_={"chat_id": META["chat_id"], "direction": "sent", "reply_to_msg_id": 7})
+    assert await event_review.review_events(CTX, ASK, 1) == (1, 0)
+    assert (await st.find(QUESTION, str(ident)))["status"] == "open"
+
+
+async def test_hidden_task_gets_a_card(ledger):
+    await bind()
+    ident = await handed(signals=("task",))
+    assert await event_review.review_events(CTX, ASK, 1) == (1, 0)
+    assert not await st.find(QUESTION, str(ident))
+    assert await ledger.fetchval("SELECT project FROM room_tasks WHERE task_id = $1", f"vera-inbox-{ident}") == "Veranda"
+
+
+@pytest.mark.parametrize("content,closed_by", [(SHOP, event_queue.NO_OPERATION), (BILL, business.RULE)])
+async def test_sweep_closes_an_old_question(ledger, content, closed_by):
+    ident = await handed(content)
+    assert await event_review.review_events(CTX, ASK, 1) == (1, 0)
+    assert (await st.find(QUESTION, str(ident)))["status"] == "open"
+    await bind()
+    await finance_reports.close_reports()
+    question = await st.find(QUESTION, str(ident))
+    assert (question["status"], question["closed_by"]) == ("resolved", closed_by) and "answer" not in question

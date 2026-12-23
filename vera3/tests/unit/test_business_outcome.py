@@ -1,0 +1,198 @@
+"""A finance question about a business message needs an operation, the owner or his own money. Synthetic data only."""
+from datetime import timedelta
+from unittest.mock import AsyncMock
+
+import pytest
+from dashboard.console.finance import scope
+from dashboard.console.financier import deps, event_outcome, event_queue, event_review
+from dashboard.console.inbox import finance_reports, jobs, repo
+from dashboard.console.studio_team import state as st
+from financier_support import NOW, REFS, TODAY, sql
+from sqlalchemy import select
+from test_business_reports import CHAT, QUIET, SENDER, VAGUE, bind, hand_over, photo, triage
+from test_financier_events import CTX
+from test_inbox_recovery import configure
+from vera_shared.db.models import EventRow
+from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.inbox.clarification import KIND as QUESTION
+
+pytestmark = pytest.mark.asyncio
+ASKED = "Какую сумму учесть?"
+CLARIFY = (f'{{"decision":"clarify","reason":"{ASKED}"}}', {})
+PLAIN = photo("Чек магазина, итого 50")  # not a report by its wording, and nothing to ask about
+SILENT = {
+    "photo": PLAIN,
+    "request": ("Нужно 50 на продукты", QUIET, {}),
+    "transfer": photo("Bank transfer 50"),
+    "handle_on_the_bill": photo("Итого 50, @bar_example"),
+}
+ASK = {
+    "tag": ("@owner_name касса 50?", QUIET, {}),
+    "name": ("Дима, касса 50?", QUIET, {}),
+    "owner_wrote": ("Касса 50?", QUIET, {"author_role": "self"}),
+    "salary": photo("Зарплата 50"),
+    "compensation": photo("Чек, итого 50", caption="компенсация"),
+    "refund": photo(found={"needs_action": True, "signals": [{"type": "news", "summary": "Возврат 50"}]}),
+    "unread_photo": ("[photo]", VAGUE, SENDER),
+    "unread_file": ("[document] счёт", VAGUE, {**SENDER, "media_kind": "document"}),
+    "mail": ("Касса 50?", QUIET, {}),
+}
+WORK = {
+    "task": ("Касса 50, заказать лёд", triage("task", action=True), {}),
+    "anomaly": photo("Чек, итого 50", triage("anomaly")),
+    "problem": ("Сломалась касса, в ней 50", QUIET, {}),
+}
+
+
+@pytest.fixture(autouse=True)
+def accounts(monkeypatch):
+    monkeypatch.setattr(scope, "confirmed_refs", AsyncMock(return_value=REFS))
+
+
+async def review(reply=CLARIFY):
+    return await event_review.review_events(CTX, AsyncMock(return_value=reply), 1)
+
+
+async def seed(db, case=PLAIN, **over):
+    await configure()
+    await hand_over(db, case, **over)
+    await bind(db)
+    await st.put(repo.RECEIPT, "81", {"decision": "memory", "reaction": "finance", "project": "veranda",
+                                      "dispatcher_reaction": "to_finance"})
+
+
+async def posting(db, amount=-50, at=NOW, link=None):
+    await sql(db, "INSERT INTO fin_accounts VALUES (1,'Mine','USD','mono:k1')")
+    await sql(db, "INSERT INTO fin_transactions VALUES (1,1,'statement',:at,:day,:amount,'USD','shop',NULL)",
+              {"at": at, "day": TODAY, "amount": amount})
+    if link:
+        await sql(db, f"INSERT INTO fin_tx_links VALUES (1,81,'{link}',1,'owner')")
+
+
+async def saved():
+    return await st.find(event_queue.KIND, "81")
+
+
+async def asked():
+    question = await st.find(QUESTION, "81")
+    return question["status"] if question else None
+
+
+@pytest.mark.parametrize("name", SILENT)
+async def test_no_operation_no_question(sqlite_db, monkeypatch, name):
+    monkeypatch.setenv("FINANCIER", "on")
+    await seed(sqlite_db, SILENT[name])
+    assert await review() == (1, 0)
+    body = await saved()
+    assert (body["decision"], body["reason"], body["unasked"]) == (event_queue.NO_OPERATION, event_outcome.REASON, ASKED)
+    assert await asked() is None and event_outcome.REASON in (await event_queue.event_results([81]))[81]
+    count = await event_queue.progress()
+    assert (count["no_operation"], count["waiting_owner"], count["done"]) == (1, 0, 1)
+    assert await review() == (0, 0)
+
+
+async def test_no_sum_at_all_asks_nothing(sqlite_db):
+    await seed(sqlite_db)
+    await sql(sqlite_db, "DELETE FROM event_money")
+    ask = AsyncMock()
+    assert await event_review.review_events(CTX, ask, 1) == (1, 0)
+    ask.assert_not_awaited()
+    assert (await saved())["decision"] == event_queue.NO_OPERATION and await asked() is None
+
+
+@pytest.mark.parametrize("name", ASK)
+async def test_question_about_the_owner_is_kept(sqlite_db, name):
+    await seed(sqlite_db, ASK[name], source="gmail" if name == "mail" else "telegram")
+    assert await review() == (1, 0)
+    assert (await saved())["decision"] == "clarify" and await asked() == "open"
+
+
+@pytest.mark.parametrize("reply_to,own", [("message", {"reply_to_msg_id": 7}), ("owner", {"msg_id": 5})])
+async def test_question_in_a_thread_with_the_owner_is_kept(sqlite_db, reply_to, own):
+    content, found, meta = PLAIN
+    await seed(sqlite_db, (content, found, {**meta, "msg_id": 7, "reply_to_msg_id": 5}))
+    async with sqlite_db() as db:
+        db.add(EventRow(id=82, source="telegram", source_event_id="82", occurred_at=NOW + timedelta(hours=1),
+                        content_text="ok", triage_status="done", metadata_={**CHAT, "direction": "sent", **own}))
+    assert await review() == (1, 0) and await asked() == "open"
+
+
+@pytest.mark.parametrize("posted,open_", [
+    ({}, True), ({"at": NOW - timedelta(days=2)}, True), ({"link": "receipt_candidate", "amount": -7}, True),
+    ({"amount": -51}, False), ({"at": NOW + timedelta(days=9)}, False),
+    ({"link": "receipt_rejected", "amount": -7}, False),
+])
+async def test_candidate_operation_keeps_the_question(sqlite_db, posted, open_):
+    await seed(sqlite_db)
+    await posting(sqlite_db, **posted)
+    assert await review() == (1, 0)
+    assert await asked() == ("open" if open_ else None)
+
+
+@pytest.mark.parametrize("refs", [set(), RuntimeError("unavailable")])
+async def test_unknown_accounts_keep_the_question(sqlite_db, monkeypatch, refs):
+    fake = AsyncMock(side_effect=refs) if isinstance(refs, Exception) else AsyncMock(return_value=refs)
+    monkeypatch.setattr(scope, "confirmed_refs", fake)
+    await seed(sqlite_db)
+    assert await review() == (1, 0) and await asked() == "open"
+
+
+async def test_a_guessed_or_personal_project_keeps_the_question(sqlite_db):
+    await hand_over(sqlite_db, PLAIN)
+    assert await review() == (1, 0) and await asked() == "open"
+
+
+@pytest.mark.parametrize("name", WORK)
+async def test_hidden_work_gets_a_project_card(sqlite_db, name):
+    await seed(sqlite_db, WORK[name])
+    assert await review() == (1, 0)
+    assert (await saved())["decision"] == event_queue.NO_OPERATION and await asked() is None
+    receipt = await st.find(repo.RECEIPT, "81")
+    assert (receipt["decision"], receipt["task_id"], receipt["dispatcher_reaction"]) == (
+        "action", "vera-inbox-81", "assign")
+    async with sqlite_db() as db:
+        card, = await db.scalars(select(RoomTaskRow))
+        assert (card.task_id, card.project) == ("vera-inbox-81", "Veranda")
+
+
+async def test_refused_card_returns_the_question(sqlite_db, monkeypatch):
+    monkeypatch.setattr(event_outcome, "hand_to_project", AsyncMock(return_value=False))
+    await seed(sqlite_db, WORK["task"])
+    assert await review() == (1, 0) and await asked() == "open"
+
+
+async def test_operation_after_the_message_is_matched(sqlite_db):
+    await seed(sqlite_db)
+    assert await review() == (1, 0) and await asked() is None
+    assert [e["event_id"] for e in await deps.money_near(-50, "USD", NOW)] == [81]  # still a possible receipt
+    await posting(sqlite_db, link="receipt")
+    assert await review(('{"decision":"include","reason":"Чек операции"}', {})) == (1, 0)
+    assert ((await saved())["decision"], (await saved())["tx_id"]) == ("include", 1)
+
+
+async def old_question(db, case=PLAIN):
+    """Asked before this rule: the project was not confirmed yet."""
+    await hand_over(db, case)
+    assert await review() == (1, 0) and await asked() == "open"
+    await bind(db)
+
+
+async def test_old_question_is_closed_and_a_late_operation_asks_again(sqlite_db):
+    await old_question(sqlite_db)
+    await finance_reports.close_reports()
+    question = await st.find(QUESTION, "81")
+    assert (question["status"], question["closed_by"]) == ("resolved", event_queue.NO_OPERATION)
+    assert "answer" not in question and (await saved())["unasked"] == ASKED
+    count = await event_queue.progress()
+    assert (count["closed_no_operation"], count["closed_reports"]) == (1, 0)
+    await finance_reports.close_reports()
+    assert await st.find(QUESTION, "81") == question
+    await posting(sqlite_db, link="receipt")
+    assert await review() == (1, 0) and await asked() == "open"
+
+
+@pytest.mark.parametrize("case", [*WORK.values(), *(ASK[k] for k in ("tag", "salary", "unread_photo"))])
+async def test_old_question_about_work_or_the_owner_stays(sqlite_db, case):
+    await old_question(sqlite_db, case)
+    await finance_reports.close_reports()
+    assert await asked() == "open" and not await st.find(jobs.INPUT, "81")

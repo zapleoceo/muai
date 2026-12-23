@@ -433,7 +433,8 @@ async def test_tired_event_returns_only_with_the_switch_and_on_free_keys(sqlite_
     assert submit.await_count == 4 and submit.await_args.args[3]["key_tier"] == "free"
     assert (await _body(sqlite_db))["decision"] == "include"
     assert (await backlog_queue.state())["events"] == {
-        "total": 1, "done": 1, "waiting_owner": 0, "left": 0, "closed_reports": 0, "retried": 1, "failed": 0}
+        "total": 1, "done": 1, "waiting_owner": 0, "left": 0, "closed_reports": 0,
+        "closed_no_operation": 0, "no_operation": 0, "retried": 1, "failed": 0}
 
 
 async def test_dry_run_waits_for_sources_and_sees_answers(queue, monkeypatch):

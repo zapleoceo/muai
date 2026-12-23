@@ -9,13 +9,13 @@ from datetime import datetime
 from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_inbox import InboxItemRow as Item
-from vera_shared.inbox.clarification import owner_answer, request_clarification
+from vera_shared.inbox.clarification import owner_answer
 from vera_shared.inbox.policy import Policy, load_policy
 from vera_shared.llm.templates_dashboard import TEMPLATES
 from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.financier import agent, deps_ledger, resume
+from dashboard.console.financier import agent, deps_ledger, event_outcome, resume
 from dashboard.console.financier.deps import Unavailable
 from dashboard.console.financier.event_queue import KIND, LABELS, decisions, handoffs
 from dashboard.console.financier.handoff import EVENT, Handoff
@@ -82,7 +82,7 @@ async def _decide(row: dict, policy: Policy, ctx: Ctx, ask: agent.Ask | Handoff)
 
 async def save(row: dict, policy: Policy, previous: dict, result: tuple[str, str] | None) -> bool:
     ident = row["event_id"]
-    async with st._use() as db:
+    async with st.atomic(), st._use() as db:
         current = await handoffs(db, ids=[ident], lock=True)
         if not current or current[0]["revision"] != row["revision"]:
             return False
@@ -94,9 +94,8 @@ async def save(row: dict, policy: Policy, previous: dict, result: tuple[str, str
         body.update(policy=policy.receipt, at=utc_naive_now().isoformat())
         if result:
             decision, reason = result
-            body.update(decision=decision, reason=reason)
-            if decision == "clarify":
-                body["waiting"] = await request_clarification(db, ident, reason, project=row["project"])
+            body.update(await event_outcome.settle(db, row, policy, reason) if decision == "clarify"
+                        else {"decision": decision, "reason": reason})
         else:
             same = _same(row, policy, previous)
             body.update(attempts=1 + (previous.get("attempts", 0) if same else 0))

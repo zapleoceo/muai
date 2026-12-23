@@ -33,11 +33,15 @@ _REQUEST = re.compile(
 _PROBLEM = re.compile(
     r"\b(?:проблем|слома|поломк|не работа|авари|жалоб|ошибк|украл|краж|недостач|не хвата|протеч|пожар|травм|"
     r"broken|problem|issue|complain|missing|shortage|stolen|leak|error|not working)", re.I)
-_PERSONAL = re.compile(
-    r"\b(?:зарплат|заработн|зп\b|аванс|преми[яюей]|компенс|возмещ|возврат|верну|выпла|дивиденд|выписк|зачисл|поступил|"
-    r"перев[её][лв]|перевод|перечисл|"
-    r"salary|payroll|wage|bonus|compensat|reimburs|refund|payout|dividend|statement|transfer|"
-    r"lương|chuyển khoản|chuyển tiền|hoàn tiền|sao kê)", re.I)
+# Money between a person and the project. Only these words keep a finance question without an operation.
+_PAYOUT = re.compile(
+    r"\b(?:зарплат|заработн|зп\b|аванс|преми[яюей]|компенс|возмещ|возврат|верну|выпла|дивиденд|"
+    r"salary|payroll|wage|bonus|compensat|reimburs|refund|payout|dividend|lương|hoàn tiền)", re.I)
+_TRANSFER = re.compile(
+    r"\b(?:выписк|зачисл|поступил|перев[её][лв]|перевод|перечисл|statement|transfer|"
+    r"chuyển khoản|chuyển tiền|sao kê)", re.I)
+_OWNER_NAME = re.compile(r"\b(?:дим(?:а|ы|е|у|ой|ою)|дмитри\w*|dima|dmitr\w*)\b", re.I)
+_WORK_SIGNALS = frozenset({"task", "question", "anomaly", "security_alert"})
 _PAID = re.compile(r"\b(?:(?<!не )(?:оплатил|оплачен|уплачен)|плат[её]ж|(?<!not )paid\b|payment|received)", re.I)
 _BANK = re.compile(
     r"\b(?:банк|bank|p2p|получател|отправител|реквизит|номер сч[её]та|beneficiary|recipient|sender|account|iban|swift|"
@@ -87,7 +91,7 @@ def _plain(row: Row) -> bool:
     body = _text(row)
     return bool(body and _signals(row) is not None and (row.get("triage") or {}).get("needs_action") is False
                 and not (row.get("meta") or {}).get("media_kind")
-                and not _found(body, _FILE_TEXT, _TAG, _REQUEST, _PROBLEM, _PERSONAL, _PAID))
+                and not _found(body, _FILE_TEXT, _TAG, _REQUEST, _PROBLEM, _PAYOUT, _TRANSFER, _PAID))
 
 
 def _photo(row: Row) -> bool:
@@ -107,7 +111,7 @@ def _photo(row: Row) -> bool:
     summary = " ".join(str(s.get("summary") or "") for s in signals)
     return bool(mark and _SHIFT.search(seen) and not _found(caption, _FILE_TEXT, _TAG, _PAID)
                 and not _found(seen, _FILE_TEXT, _UNCLEAR)
-                and not _found(f"{caption}\n{seen}\n{summary}", _REQUEST, _PROBLEM, _PERSONAL, _BANK))
+                and not _found(f"{caption}\n{seen}\n{summary}", _REQUEST, _PROBLEM, _PAYOUT, _TRANSFER, _BANK))
 
 
 def is_report(row: Row, choice: ProjectChoice | None) -> bool:
@@ -118,7 +122,30 @@ def is_report(row: Row, choice: ProjectChoice | None) -> bool:
                 and not meta.get("notification") and not _from_owner(row, choice) and (_plain(row) or _photo(row)))
 
 
-async def _operations(db: AsyncSession, ids: list[int]) -> set[int]:
+def _summaries(row: Row) -> str:
+    signals = (row.get("triage") or {}).get("signals") or []
+    return " ".join(str(s.get("summary") or "") for s in signals if isinstance(s, dict))
+
+
+def concerns_owner(row: Row, choice: ProjectChoice) -> bool:
+    """A finance question about this message may be about the owner himself. Anything unread counts as yes."""
+    meta = row.get("meta") or {}
+    body = URL.sub(" ", message_body(str(row.get("content") or "")))
+    # A handle printed on a photographed bill is not a tag.
+    written = body.partition(_PHOTO_MARK)[0]
+    unread = not body.strip() or bool(meta.get("media_kind")) and not _FILE_TEXT.search(body)
+    return (row.get("source") not in _CHATS or row.get("status") != "done" or unread or _from_owner(row, choice)
+            or _found(written, _TAG, _OWNER_NAME) or _found(f"{body}\n{_summaries(row)}", _PAYOUT))
+
+
+def needs_work(row: Row) -> bool:
+    """The triage named a task, or the text names a problem. `needs_action` alone names nothing."""
+    signals = (row.get("triage") or {}).get("signals") or []
+    return (any(isinstance(s, dict) and s.get("type") in _WORK_SIGNALS for s in signals)
+            or _found(f"{message_body(str(row.get('content') or ''))}\n{_summaries(row)}", _PROBLEM))
+
+
+async def operations(db: AsyncSession, ids: list[int]) -> set[int]:
     """Events tied to an operation of the owner's accounts."""
     refs = [str(ident) for ident in ids]
     found = {int(ref) for ref in await db.scalars(select(InboxItemRow.source_ref).where(
@@ -137,7 +164,7 @@ async def confirmed(db: AsyncSession, rows: list[Row], choices: Mapping[int, Pro
     found = {row["id"]: row for row in rows if is_report(row, choices.get(row["id"]))}
     if not found:
         return {}
-    tied = await _operations(db, list(found))
+    tied = await operations(db, list(found))
     photos = {ident: str(row["meta"]["sender_id"]) for ident, row in found.items()
               if (row.get("meta") or {}).get("media_kind")}
     people = set((await db.execute(select(Member.project, Member.key).where(

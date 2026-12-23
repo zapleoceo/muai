@@ -21,6 +21,7 @@ from dashboard.console.financier.suggestions import fingerprint
 
 KIND = "finance_event_result"
 LABELS = {"include": "Учесть", "exclude": "Исключить", "clarify": "Уточнить"}
+NO_OPERATION = "no_operation"  # set by event_outcome, never by the model
 
 
 async def handoffs(db: AsyncSession, *, ids: list[int], lock: bool = False) -> list[dict[str, Any]]:
@@ -94,8 +95,12 @@ async def progress() -> dict[str, int]:
     """Финансовые события всех дат: сколько всего, решено, ждёт владельца, осталось и закрыто как отчёты проекта."""
     count = {"total": 0, "done": 0, "waiting_owner": 0, "left": 0}
     async with get_session() as db:
-        count["closed_reports"] = int(await db.scalar(select(func.count()).select_from(Doc).where(
-            Doc.kind == QUESTION, Doc.body["closed_by"].as_string() == business.RULE)) or 0)
+        for name, kind, field, value in (
+                ("closed_reports", QUESTION, "closed_by", business.RULE),
+                ("closed_no_operation", QUESTION, "closed_by", NO_OPERATION),
+                ("no_operation", KIND, "decision", NO_OPERATION)):
+            count[name] = int(await db.scalar(select(func.count()).select_from(Doc).where(
+                Doc.kind == kind, Doc.body[field].as_string() == value)) or 0)
     before = None
     while True:
         async with get_session() as db:
@@ -127,7 +132,7 @@ async def event_results(ids: list[int]) -> dict[int, str]:
     results = {}
     for item in items:
         body = docs.get(item["event_id"], {})
-        label = LABELS.get(body.get("decision"))
+        label = {**LABELS, NO_OPERATION: "Информация проекта"}.get(body.get("decision"))
         if label and body.get("revision") == item["revision"]:
             results[item["event_id"]] = f"Финансист · {label} · {body['reason']}"
     return results
