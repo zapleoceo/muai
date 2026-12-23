@@ -19,6 +19,8 @@ Model = Annotated[
     Field(min_length=2, max_length=100, pattern=r"^[A-Za-z0-9][A-Za-z0-9 ./_:+-]*$"),
 ]
 Handle = Annotated[str, Field(min_length=1, max_length=200)]
+RecoveryDigest = Annotated[str | None, Field(pattern=r"^[0-9a-f]{64}$")]
+RecoveryKey = Annotated[str | None, Field(min_length=32, max_length=200)]
 RULES_HINT = (
     "Прочти памятку через room_inbox(include_rules=true) и подтверди room_rules_ack. "
     "Работу это не останавливает."
@@ -69,8 +71,10 @@ async def room_executor_register(
     label: DisplayName = None,
     resume: Instance = None,
     session: Ident | None = None,
+    recovery_sha256: RecoveryDigest = None,
+    recovery: RecoveryKey = None,
 ) -> dict[str, Any]:
-    """Первый вход в Офис Веры. Сохрани выданный instance и используй его во всех вызовах Room. При переподключении укажи resume со своим последним instance и прежнюю session. Проверка папки для регистрации не нужна. Параметры: label — имя от владельца, session — метка из room_post, model — точная версия модели. Фоновая служба передаёт своё имя, метку процесса и, если модели нет, версию клиента. Сверь label с названием чата или именем из инструкции владельца. Сохрани instance, прочти rules и вызови room_rules_ack. При входе и каждые 30 минут сообщай известный email подписки приватно через room_executor_report в provider_account.label. Не угадывай и не передавай секреты."""
+    """Первый вход в Офис Веры. Сохрани выданный instance и используй его во всех вызовах Room. При переподключении укажи resume со своим последним instance и прежнюю session. Проверка папки для регистрации не нужна. Параметры: label — имя от владельца, session — метка из room_post, model — точная версия модели. Фоновая служба передаёт своё имя, метку процесса и, если модели нет, версию клиента. Сверь label с названием чата или именем из инструкции владельца. Сохрани instance, прочти rules и вызови room_rules_ack. При входе и каждые 30 минут сообщай известный email подписки приватно через room_executor_report в provider_account.label. Не угадывай и не передавай секреты. Самовосстановление: создай локально случайный ключ (не меньше 32 символов), сохрани его приватно и передай recovery_sha256 (sha256 ключа, hex) при первом входе или с resume. Если instance потерян и resume отвечает stale_instance, вызови регистрацию с прежней session и recovery=<ключ> без resume: вернётся тот же экземпляр с новой эпохой. Ключ никому не передавай, кроме этого вызова."""
     model = model.strip()
     if not any(c.isalpha() for c in model) or not any(c.isdigit() for c in model):
         raise ValueError("Provide the actual model or background client ID with its version")
@@ -81,6 +85,8 @@ async def room_executor_register(
         resume=resume,
         client_info={"executor_model": model},
         session=check_session(principal, session),
+        recovery=None if resume else recovery,
+        recovery_sha256=recovery_sha256,
     )
     return {
         "ok": True,

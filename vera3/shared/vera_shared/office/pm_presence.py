@@ -93,6 +93,8 @@ def pool_ready(info: dict, epoch: int, room: str, now: datetime) -> bool:
 
 
 def detached(info: dict, epoch: int, seen: datetime) -> bool:
+    if isinstance(info.get("_archived"), dict):  # server mark, see room.registration_cleanup
+        return True
     if str(info.get("archived", "")).casefold() == "true" or info.get("status") == "archived":
         return True
     state = info.get(KEY)

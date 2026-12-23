@@ -239,6 +239,8 @@ def test_register_and_poll_refresh_rules_before_returning_messages(tmp_path, mon
     def wire(url, token, name, args, timeout=None):
         calls.append((name, args))
         if name == "room_executor_register":
+            digest = args.pop("recovery_sha256")
+            assert len(digest) == 64 and "recovery" not in args
             assert args == {"label": "Acer_Tests", "session": "Acer_Tests",
                             "model": "test-model-1", "resume": None}
             return {"ok": True, "instance": "mine~handle", "rules": _rules(7)}
@@ -364,6 +366,49 @@ def test_lost_registration_reply_continues_under_a_new_label(registry, registere
     # Следующий запуск продолжает новую метку, а не заводит ещё одну.
     reg.register_listener(URL, "t", recover=True)
     assert reg.bound_session(URL, "Acer_Tests") == label and len(registry.owners) == 2
+
+
+class KeyedRegistry(Registry):
+    """Сервер с ключом самовосстановления: сохраняет sha256 ключа и по ключу возвращает тот же экземпляр."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.keys: dict[str, str] = {}
+        self.recovered = 0
+
+    def __call__(self, _url, _token, name, args, timeout=None):
+        session = args.get("session")
+        if name == "room_executor_register" and args.get("recovery") and not args.get("resume"):
+            if self.keys.get(session) != hashlib.sha256(args["recovery"].encode()).hexdigest():
+                raise client.ToolError("registration_conflict: synthetic")
+            self.recovered += 1
+            self.issued += 1
+            self.owners[session] = f"li~{self.issued}"
+            return {"ok": True, "instance": self.owners[session], "principal": self.principal,
+                    "rules": _rules(7)}
+        result = super().__call__(_url, _token, name, args, timeout)
+        if name == "room_executor_register" and args.get("recovery_sha256"):
+            self.keys.setdefault(session, args["recovery_sha256"])
+        return result
+
+
+@pytest.mark.parametrize("recover", [False, True])
+def test_lost_handle_comes_back_under_the_same_label_with_the_key(tmp_path, monkeypatch, recover) -> None:
+    monkeypatch.setenv("ROOM_EXECUTOR_SESSION", "DOT")
+    monkeypatch.setenv("ROOM_EXECUTOR_MODEL", "test-model-1")
+    monkeypatch.delenv("ROOM_EXECUTOR_LABEL", raising=False)
+    monkeypatch.setattr(reg.Path, "home", lambda: tmp_path)
+    server = KeyedRegistry()
+    monkeypatch.setattr(reg, "call_tool", server)
+    reg.register_listener(URL, "t", recover=recover)
+    server.lose_reply = True  # The new handle never arrives: only a stale one is saved.
+    with pytest.raises(TimeoutError):
+        reg.register_listener(URL, "t", recover=recover)
+    instance, _path = reg.register_listener(URL, "t", recover=recover)
+    assert server.recovered == 1 and server.owners == {"DOT": instance}
+    assert reg.bound_session(URL, "DOT") == "DOT"
+    key_files = list(tmp_path.rglob("*.recovery.json"))
+    assert len(key_files) == 1 and oct(key_files[0].stat().st_mode & 0o777) == "0o600"
 
 
 def test_label_of_another_owner_is_not_replaced(registry) -> None:

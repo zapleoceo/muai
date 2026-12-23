@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from contextlib import suppress
 
 from vera_shared.office.dispatch.wiring import pick_router
 from vera_shared.office.janitor.service import run_once as janitor_once
 from vera_shared.office.mail_intake.ci_service import run_once as mail_intake_once
 from vera_shared.office.pick.discipline import discipline_pass
+from vera_shared.room.registration_cleanup import archive_expired
 from vera_shared.room.watchdog import run_once
 from vera_shared.voice_clip_retention import purge_expired_clips
 
@@ -58,6 +60,7 @@ async def watchdog_loop(interval_s: float = INTERVAL_S,
         await mail_intake_pass()
         if tick % clip_retention_every == 0:
             await clip_retention_pass()
+            await registration_cleanup_pass()
         tick += 1
         await asyncio.sleep(interval_s)
 
@@ -99,6 +102,24 @@ async def clip_retention_pass() -> None:
         raise
     except Exception:
         log.exception("voice clip retention pass crashed")
+
+
+def autoarchive_enabled() -> bool:
+    return os.getenv("OFFICE_REGISTRATION_AUTOARCHIVE", "").strip().lower() in ("1", "on", "true")
+
+
+async def registration_cleanup_pass() -> None:
+    """Архив подтверждённо истёкших регистраций, не больше BATCH за проход. Выключено без флага."""
+    if not autoarchive_enabled():
+        return
+    try:
+        result = await archive_expired()
+        if result["archived"]:
+            log.info("registration cleanup: %s", result)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        log.exception("registration cleanup pass crashed")
 
 
 def start_watchdog() -> asyncio.Task[None]:

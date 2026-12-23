@@ -26,7 +26,7 @@ from vera_mcp.room_common import (
     Ident,
     Instance,
 )
-from vera_mcp.room_enrollment import Model, room_executor_register
+from vera_mcp.room_enrollment import Model, RecoveryDigest, RecoveryKey, room_executor_register
 from vera_mcp.room_event_tools import room_inbox_event
 from vera_mcp.room_inbox_wait import MAX_WAIT_S, room_inbox_wait
 from vera_mcp.room_passport import room_executor_report
@@ -83,11 +83,13 @@ async def _report_passport(ctx: Context, instance: str, computer: str | None,
 async def hello(
     ctx: Context, model: Model, label: DisplayName = None, session: Ident | None = None,
     computer: Annotated[str | None, Field(max_length=128)] = None, resume: Instance = None,
+    recovery_sha256: RecoveryDigest = None, recovery: RecoveryKey = None,
 ) -> dict[str, Any]:
-    """Вход в Офис: выдаёт instance, правила и твои карточки. model это точная модель с версией, label имя от владельца, session постоянная метка, при повторном входе передай resume с последним instance."""
+    """Вход в Офис: выдаёт instance, правила и твои карточки. model это точная модель с версией, label имя от владельца, session постоянная метка, при повторном входе передай resume с последним instance. recovery_sha256 — sha256 твоего приватного ключа восстановления; если instance потерян, передай recovery=<ключ> и прежнюю session без resume."""
     principal = client_of(ctx)
     known = await _rules_known(principal, resume)
-    issued = await room_executor_register(ctx, model=model, label=label, resume=resume, session=session)
+    issued = await room_executor_register(ctx, model=model, label=label, resume=resume, session=session,
+                                          recovery_sha256=recovery_sha256, recovery=recovery)
     instance = issued["instance"]
     await mark_rules_read(principal, instance)
     with privacy.reading_as(await privacy.reader(principal, instance)):
