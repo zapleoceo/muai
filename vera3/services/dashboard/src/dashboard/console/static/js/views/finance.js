@@ -543,7 +543,7 @@ export function financeView(root,ctx) {
       btn(icon("refresh",16),()=>refresh(),"plain fin-refresh",{"aria-label":"Обновить финансы"})),
       switcher,staleOverview?note("Обновление недоступно. Показаны ранее прочитанные данные."):null,
       primary==="history"?balanceLines(unified,{finance,reload:async()=>{unified=await finance("/overview");preserve(page,draw);}}):null,
-      primary==="calendar"?financeCalendar({data,forecast,edit,add}):primary==="feed"&&feedOn?.enabled?feedPanel({finance,onReview:n=>{feedOn.review=n;}}):primary==="sources"?unifiedSources(unified,{redraw:()=>preserve(page,draw)}):unifiedHistory(combined,filters,{
+      primary==="calendar"?financeCalendar({data,forecast,edit,add}):primary==="feed"&&feedOn?.enabled?feedPanel({finance,onReview:n=>{feedOn.review=n;}}):primary==="sources"?unifiedSources(unified,{stale:staleOverview,redraw:()=>preserve(page,draw)}):unifiedHistory(combined,filters,{
         edit:row=>edit(row),review:row=>edit({...drafts?.find(item=>item.id===row.id),...row,
           kind:row.classification==="unverified"?"unknown":row.kind},true),redraw:()=>preserve(page,draw),
         async loadOlder() {
@@ -674,7 +674,7 @@ export function financeView(root,ctx) {
     } catch(err) {
       if(seq!==generation)return;
       // Фоновая ошибка не стирает последние данные: предупреждение ложится сверху до следующего чтения.
-      if(background){page.querySelector(":scope > .fin-warning.fin-background")?.remove();page.prepend(div("warning fin-background",err.message));}
+      if(background){staleOverview=Boolean(unified);repaint();page.querySelector(":scope > .fin-warning.fin-background")?.remove();page.prepend(div("warning fin-background",err.message));}
       else page.replaceChildren(div("warning",err.message),btn("Повторить",()=>refresh()));
     }
   }

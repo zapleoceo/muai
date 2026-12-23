@@ -97,12 +97,21 @@ const coverage = rows => rows.length ? h("details",{class:"fin-coverage"},h("sum
   ...rows.map(c=>note(c.source+" · "+c.status))) : null;
 
 const ZERO="finance.zeroBalances";
+const LINK_AGE=3*3600e3; // a direct source is read every hour
+const moment=value=>new Date(typeof value==="number"?value*1000:value).valueOf();
 
-export function unifiedSources(report,{redraw}) {
+/** Only a zero read today through a working source may be hidden. Unknown, failed and outdated ones stay. */
+function confirmedZero(value,day,source) {
+  const now=Date.now();
+  if(value==null||Number(value)!==0||day!==new Date(now).toLocaleDateString("en-CA",{timeZone:"Asia/Ho_Chi_Minh"})) return false;
+  return !source.connection||Boolean(source.contact)&&now-moment(source.contact)<LINK_AGE;
+}
+
+export function unifiedSources(report,{redraw,stale}) {
   const {days,currencies}=report.balances;
   const time=value=>{
     if(!value)return "не подтверждена";
-    const date=new Date(typeof value==="number"?value*1000:value);
+    const date=new Date(moment(value));
     return Number.isNaN(date.valueOf())?"не подтверждена":date.toLocaleString("ru-RU",{timeZone:"Asia/Ho_Chi_Minh"});
   };
   const showZero=getStored(ZERO,true);
@@ -111,8 +120,7 @@ export function unifiedSources(report,{redraw}) {
     const a=currencies[source.currency]?.accounts.find(x=>x.account===source.account);
     const point=a?.values.findLastIndex((value,i)=>value!=null&&!a.estimated?.[i]&&a.anchors.includes(days[i])) ?? -1;
     const connected=Boolean(source.connection);
-    // Only a zero confirmed today by a working source may be hidden. Unknown and outdated balances always stay.
-    if(point===days.length-1&&point>=0&&Number(a.values[point])===0&&(!connected||source.contact)) {
+    if(!stale&&confirmedZero(a?.values[point],days[point],source)) {
       zeros+=1;
       if(!showZero) return [];
     }
