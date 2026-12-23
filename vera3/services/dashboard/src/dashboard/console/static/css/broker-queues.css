@@ -49,7 +49,7 @@
   .bq-bar { gap: 6px; padding-inline: 8px; }
   .bq-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr);
     gap: 6px; padding: 6px 8px 8px; }
-  .bq-list { max-height: 11rem; }
+  .bq-list { max-height: 11rem; border-bottom: 1px solid var(--separator); }
 }
 
 .bq-locked { padding: 8px 10px; border-radius: var(--radius-control); background: var(--pane); }

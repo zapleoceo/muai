@@ -5,6 +5,7 @@ import { h } from "../dom.js";
 import { button, icon, modal, sub, toast } from "../kit.js";
 import { agentForm, rotateHubToken } from "./vera-hub-edit.js";
 import { snifferChainState } from "./sniffer-overview.js";
+import { chainTitle } from "./broker-labels.js";
 import { inboxRulesEditor } from "./inbox-rules.js";
 
 function editor(node, load) {
@@ -27,7 +28,7 @@ export function queueEditor(name, saved, dispatcher = false) {
     });
   }}, h("summary", {class:"ag-node-head", role:"button"}, icon("broker", 18),
     h("span", {class:"ag-node-copy"}, h("strong", {}, dispatcher ? "Брокер" : "Настроить цепочку"),
-      sub(name || "Цепочка не подтверждена")), icon("next", 14)),
+      sub(name ? chainTitle(name) : "Цепочка не подтверждена")), icon("next", 14)),
     name === "agent.office" && sub("Общая цепочка диспетчера и Финансиста. Изменения применятся к обоим агентам."),
     panel);
 }
@@ -72,7 +73,7 @@ export function connectedAgents(data, ctx, reload, saved, mounted, finance, regi
     const sniffer = project === "sniffer" && a.id === "sniffer";
     const chain = data.sniffer;
     const detail = [sniffer ? snifferChainState(chain) : a.description,
-      a.enabled === true ? "Включён" : a.enabled === false ? "Выключен" : null, a.queue_name];
+      a.enabled === true ? "Включён" : a.enabled === false ? "Выключен" : null, a.queue_name && chainTitle(a.queue_name)];
     if (sniffer && chain.last_served_model) detail.push("Модель ответа · " + chain.last_served_model);
     if (sniffer && chain.jobs_24h != null) detail.push("Заданий за сутки · " + chain.jobs_24h);
     const identity = a.project ? project + ":" + a.id : a.id;

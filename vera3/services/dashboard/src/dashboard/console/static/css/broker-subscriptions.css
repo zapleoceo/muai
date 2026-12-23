@@ -17,6 +17,10 @@
 .bs-settings { display:grid; min-width:0; gap:8px; padding:12px; overflow-wrap:anywhere; }
 .bs-settings p { margin:0; }
 .bs-settings .primary { justify-self:start; white-space:normal; }
+.bam { display:grid; gap:7px; padding-top:9px; border-top:1px solid var(--line); }
+.bam h3 { margin:0; font-size:var(--fs-base); }
+.bam-line { display:grid; gap:2px; font-size:var(--fs-m); }
+.bam-line b { font-weight:var(--fw-semibold); }
 @container (max-width:620px) {
   .bs-layout.bs-has-details { grid-template-columns:minmax(0,1fr); }
   .bs-has-details .bs-grid { display:none; }

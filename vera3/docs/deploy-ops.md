@@ -29,13 +29,18 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    - **Monitor smoke** runs all `test_monitor*.py` with only pytest when the
      monitor, its tests or CI configuration change. It covers OOM reports,
      sustained alerts and recovery. A failure blocks both test matrices.
-3. **`test-shard` jobs** — pytest split into six parallel jobs (live
+3. **`test-shard` jobs** — pytest split into three parallel jobs (live
    `pgvector/pgvector:pg16` service each, `RUN_INTEGRATION_TESTS=1`).
    `PYTEST_SHARD=k/n` keeps one shard's files (`tests/conftest.py`, layout in
    `tests/ci_shard.py`: a whole file goes to one shard, greedy by measured file
    time from `tests/ci_shard_timings.json`; a file missing there is estimated
    at 0.05 s per unit test and 0.4 s per Postgres test). Without the variable a local `pytest tests/` runs
-   everything. One process took 15–23 of a 21–30 minute run (20.12.2026).
+   everything. Inside a job pytest-xdist runs one process per runner core
+   (`-n auto --dist loadfile`); `use_worker_database` in `tests/ci_worker_db.py`
+   gives each process its own Postgres database (`worker_database_url`). Coverage
+   uses `sys.monitoring` (`COVERAGE_CORE=sysmon`). GitHub Free runs 20 jobs at
+   once across all runs, so speed comes from processes inside a job, not from
+   more jobs.
 3b. **`test` job** — combines the shards' coverage data and feeds it to:
    - **per-package coverage floors** (`scripts/check_coverage.py`);
    - **Diff-cover** — every new/changed line in `vera_shared`, `gateway`,
@@ -45,7 +50,8 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    - informational (`continue-on-error`): whole-tree `ruff`.
 3a. **`typecheck` job** — informational `mypy shared/vera_shared`
    (`continue-on-error`, not in `deploy`'s `needs`).
-3c. **`console-e2e` jobs** — browser tests in Chromium, three shards the same way.
+3c. **`console-e2e` jobs** — browser tests in Chromium, two shards the same way,
+   three xdist processes each.
    The docs, quality and typecheck jobs start together. Both test matrices
    begin after docs and quality pass.
 4. **`image-plan` and `build` jobs** — on pull requests only, the exact
@@ -92,7 +98,7 @@ Production releases run one at a time, so ready pull requests ship together.
    commit whose first parent is the previous `master` and whose tree equals the branch
    commit's tree. `already_tested` requires a successful pull request run of
    `deploy.yml` for that commit, from a `release/*` branch of this repository, not
-   older than 24 hours. Each of the six `test-shard`, three `console-e2e`, `docs`,
+   older than 24 hours. Each of the three `test-shard`, two `console-e2e`, `docs`,
    `quality` and `test` jobs must be listed exactly once and green, in a complete
    listing. The run must also have recorded the tree it checked out (the
    `tested-tree-<SHA>` artifact), and that tree must be the one on `master`. Then `test-shard`, `test` and

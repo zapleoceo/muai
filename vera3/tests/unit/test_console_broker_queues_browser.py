@@ -81,7 +81,7 @@ async def test_queues_view_hides_revision_controls_and_locks_system_queue(served
     assert await view.locator(REVISION_CONTROLS).count() == 0
     assert await view.get_by_text(re.compile(r"История версий|Черновик|нет активной версии")).count() == 0
 
-    await view.get_by_role("button", name=re.compile("Быстрые ответы")).click()
+    await view.get_by_role("button", name=re.compile("Быстрый чат")).click()
     await view.get_by_text("Системная цепочка").wait_for()
     await view.get_by_text("Данные о расходе временно недоступны.").wait_for()
     assert await view.locator("form").count() == 0
@@ -155,7 +155,7 @@ async def test_office_queue_saves_and_activates_in_one_request(served, chromium)
         "capability": "chat:smart", "steps": steps, "deadline_ms": 55000,
         "json_required": False, "data_policy": "personal_ok", "kind": "agent",
     })
-    await view.get_by_role("heading", name="Диспетчер Офиса").wait_for()
+    await view.get_by_role("heading", name="Диспетчер", exact=True).wait_for()
     assert await view.locator(REVISION_CONTROLS).count() == 0
     await context.close()
 
@@ -208,7 +208,7 @@ async def test_reorder_steps_and_keep_settings(served, chromium, touch):
     page = await context.new_page()
     await page.goto(f"{served}/console/#queues")
     view = page.locator(".bq-wrap").first
-    await view.get_by_role("heading", name="Диспетчер Офиса").wait_for()
+    await view.get_by_role("heading", name="Диспетчер", exact=True).wait_for()
     assert await view.locator(REVISION_CONTROLS).count() == 0
     assert not await view.locator(".bq-parameters").evaluate("(node) => node.open")
     assert await view.locator(".bq-row").first.evaluate("(node) => getComputedStyle(node).display") == "grid"
@@ -272,7 +272,7 @@ async def test_reorder_steps_and_keep_settings(served, chromium, touch):
         "data_policy": "no_personal", "json_required": True,
     })
 
-    await view.get_by_role("button", name=re.compile("Быстрые ответы")).click()
+    await view.get_by_role("button", name=re.compile("Быстрый чат")).click()
     await view.get_by_role("button", name=SAVE).wait_for()
     assert await view.get_by_label("Тип запроса").is_disabled()
     assert await view.get_by_label("Тип запроса").input_value() == "chat:fast"
