@@ -85,6 +85,7 @@ class Role:
     prepare: Callable[[Row], Awaitable[Request | Done | Fail | Wait]]
     apply: Callable[[Row, Answer], Awaitable[Done | Fail | Again | Wait]]  # may repeat: put every write into `effect`
     enabled: Callable[[], bool] = lambda: True  # off: the engine leaves the role's events in the queue
+    takes: Callable[[Row], bool] = lambda _row: True  # False: this saved event stays untouched, whatever its state
     intake: Callable[[], Awaitable[object]] | None = None  # called on every tick to `enqueue` new work
     # "subscription": subscription steps, then free keys (`no_paid`). "free": the Broker uses free keys only.
     # "subscription_only": the Broker may start only `models`, otherwise the event waits.

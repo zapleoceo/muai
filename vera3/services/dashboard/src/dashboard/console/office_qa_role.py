@@ -45,6 +45,12 @@ async def _waiting() -> list[Row]:
     return items
 
 
+def _named(row: Row) -> bool:
+    """In a trial a saved event of any other submission is not continued, sent again or cancelled."""
+    item = row["data"]["payload"]
+    return qa.engine_owns(item["task_id"], item["sha"])
+
+
 async def _finish(item: Row, revision: int, approved: bool | None, reason: str, evidence: Row | None = None) -> None:
     async with st._use() as db:
         await qa.finish(item["room"], item["task_id"], revision, approved, reason, evidence=evidence, session=db)
@@ -234,4 +240,4 @@ async def apply(row: Row, answer: roles.Answer) -> Any:
     return await _with_card(row, _decide(answer))
 
 
-ROLE = roles.Role(ID, "ОТК", qa_broker.QUEUE, prepare, apply, qa.engine_works, intake)
+ROLE = roles.Role(ID, "ОТК", qa_broker.QUEUE, prepare, apply, qa.engine_works, _named, intake)

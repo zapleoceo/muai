@@ -29,7 +29,7 @@ KNOWN_CODES = (
 def active(row: Row) -> roles.Role | None:
     """The role that may work on this event now."""
     role = roles.ROLES.get(row["role"])
-    return role if role and role.enabled() else None
+    return role if role and role.enabled() and role.takes(row) else None
 
 
 def _pause(failures: int) -> int:

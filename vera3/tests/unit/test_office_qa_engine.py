@@ -211,6 +211,40 @@ async def test_the_engine_leaves_other_submissions(engine, github, monkeypatch, 
     assert await state() == "qa_running"
 
 
+@pytest.mark.parametrize("saved", ["queued", "sending", "running"])
+async def test_a_trial_never_touches_a_saved_event_of_another_card(engine, github, monkeypatch, saved):
+    model = studio_broker.request.__self__
+    await card(engine)
+    await submit()
+    await poll()
+    [old] = await store.rows()
+    if saved != "queued":
+        await worker.tick(schedule=False)
+        old = await store.require(old["id"])
+        assert old["state"] == "running"
+        model.jobs[1] |= {"status": "done", "text": answer().text, **answer().job}  # a reply waits for the old event
+    if saved == "sending":  # the receipt was lost: the engine would repeat this request
+        async with st.atomic():
+            await store.save_call({**await store.last_call(old["id"]), "state": "sent", "job_id": None})
+            await store.save({**old, "state": "sending", "due": "2026-01-01T00:00:00+00:00"})
+        model.keys.clear()  # a repeated request would be seen as a new body
+    old, call, sent = await store.require(old["id"]), await store.last_call(old["id"]), len(model.bodies)
+
+    monkeypatch.setitem(KEY, "task_id", "trial")
+    monkeypatch.setenv("OFFICE_QA_ENGINE", f"trial@{SHA}")
+    await card(engine)
+    await submit()
+    await poll()
+    asked, _ = await drive([answer()])
+    [passed] = await events(engine, "qa_passed")
+    assert passed.task_id == "trial" and len(asked) == 1 and len(model.bodies) == sent + 1
+    assert (await store.require(old["id"]), await store.last_call(old["id"])) == (old, call)
+
+    monkeypatch.setenv("OFFICE_QA_ENGINE", "1")  # the full mode continues it from the same place
+    await worker.tick(schedule=False)
+    assert await store.require(old["id"]) != old
+
+
 async def test_github_is_asked_only_for_waiting_cards_and_once_per_repository(engine, github):
     await office_qa_role.intake()
     assert github.calls == []

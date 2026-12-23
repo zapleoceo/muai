@@ -42,12 +42,15 @@ def engine_works() -> bool:
     return engine_on() or bool(TRIAL.fullmatch(_switch()))
 
 
+def engine_owns(task_id: str, sha: str | None) -> bool:
+    """The engine may work on events of this submission."""
+    return engine_on() or engine_works() and _switch() == f"{task_id}@{sha}"
+
+
 def engine_takes(task_id: str, state: str, data: dict[str, Any]) -> bool:
     """Who reviews this submission. A trial is one attempt: after it the MCP worker is in charge again."""
-    if engine_on():
-        return True
-    named = engine_works() and _switch() == f"{task_id}@{data.get('sha')}"
-    return named and (state == "qa_running" or not data.get("run"))
+    return engine_owns(task_id, data.get("sha")) and (
+        engine_on() or state == "qa_running" or not data.get("run"))
 
 
 def _session(db):
