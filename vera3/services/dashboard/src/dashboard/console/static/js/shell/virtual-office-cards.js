@@ -40,7 +40,7 @@ export function cardsPanel({area, close, openTask, changed}) {
   const root = h("section", {class:"vo-dept-detail", id:"vo-dept-detail", "data-vo-department-detail":"",
     "aria-labelledby":title.id, hidden:true,
     onkeydown:event=>{ if (event.key === "Escape") { event.stopPropagation(); close(); } }},
-  h("header", {}, title, h("button", {type:"button", class:"vo-control", "data-vo-control":"department-close", onclick:close}, "Закрыть")), search, body);
+  h("header", {}, title, h("button", {type:"button", class:"plain vo-control", "data-vo-control":"department-close", onclick:close}, "Закрыть")), search, body);
   let opened = null, path = null, readAt = 0, limit = SHOWN, source;
 
   async function read(card, key) {
@@ -107,7 +107,7 @@ export function cardsPanel({area, close, openTask, changed}) {
         cards.length ? h("ul", {class:"vo-dept-leases", "data-key":"cards", "aria-label":"Карточки"},
           ...cards.slice(0, limit).map(row))
           : h("p", {"data-key":"none"}, words ? view.more ? "Среди загруженных не найдено." : "Не найдено." : view.empty),
-        more ? h("button", {type:"button", class:"vo-control", "data-key":"more", "data-vo-control":"more", onclick:more.run}, more.label) : null,
+        more ? h("button", {type:"button", class:"plain vo-control", "data-key":"more", "data-vo-control":"more", onclick:more.run}, more.label) : null,
         h("p", {class:"vo-note", "data-key":"source"}, view.source),
         view.passport ? h("button", {type:"button", class:"vo-open", "data-key":"passport:" + id, "data-vo-control":"passport",
           onclick:view.passport}, "Паспорт и настройки ↗") : null,

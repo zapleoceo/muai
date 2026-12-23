@@ -44,7 +44,7 @@ const PERSON = "person:";
 const SOURCE = {board:"Задачи", inbox:"Входящие", agents:"Пульс", finance:"Очередь личного финансиста", hub:"Сводка Хаба"};
 const number = n => n == null ? "—" : String(n);
 const segment = (a,b) => `M${ZONES[a].x} ${ZONES[a].y} L${ZONES[b].x} ${ZONES[b].y}`;
-const control = (label,key,fn) => h("button",{type:"button",class:"vo-control","data-vo-control":key,onclick:fn},label);
+const control = (label,key,fn) => h("button",{type:"button",class:"plain vo-control","data-vo-control":key,onclick:fn},label);
 
 function withDeadline(promise) {
   let timer;
@@ -76,7 +76,7 @@ export function virtualOffice(ctx,visible) {
   const root=h("section",{class:"vo-office","aria-label":"Виртуальный офис"});
   const content=h("div",{id:"vo-content",class:"vo-content"});
   const metrics=h("p",{class:"vo-metrics","aria-label":"Сводка по текущей области"});
-  const filtered=h("button",{type:"button",class:"vo-control vo-scope",hidden:true,onclick:()=>saveArea("all")});
+  const filtered=h("button",{type:"button",class:"plain vo-control vo-scope",hidden:true,onclick:()=>saveArea("all")});
   const status=h("p",{class:"vo-times"});
   const feed=h("ol",{class:"vo-feed","aria-label":"Недавние передачи между агентами"});
   const feedInfo=h("p",{class:"vo-feed-info"});

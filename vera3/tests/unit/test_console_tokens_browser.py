@@ -133,9 +133,8 @@ def _saturated(rgb: list[float], amount: float = 1.8) -> list[float]:
     return [min(255, max(0, grey + (c - grey) * amount)) for c in rgb]
 
 
-# самые тёмные и самые яркие места обоев и карта офиса; под светлое окно попадает и белое
+# самые тёмные и самые яркие места обоев; под светлое окно попадает и белое
 WALLPAPER = ("desktop", "glow", "glass-lamp", "glass-sky")
-OFFICE_MAP = "#0f1c26"
 MATERIALS = ["glass-window", "glass", "glass-dialog", "bg", "elevated"]
 TINTS = ["pane", "surface", "glass-card", "control", "field", "hover", "tint"]
 TEXTS = ["ink", "muted", "text-3", "accent", "green", "red", "serious"]
@@ -143,7 +142,7 @@ TEXTS = ["ink", "muted", "text-3", "accent", "green", "red", "serious"]
 
 def _grounds(theme: dict[str, str]) -> list[tuple[str, list[float]]]:
     """Все фоны под текстом: материал над каждым местом обоев, сам и с подкраской."""
-    behind = [theme[name] for name in WALLPAPER] + [OFFICE_MAP]
+    behind = [theme[name] for name in WALLPAPER]
     behind += ["#ffffff"] if theme is LIGHT else []
     found = []
     for material in MATERIALS:
