@@ -172,7 +172,7 @@ async def test_old_links_open_the_map(served, chromium, monkeypatch, width, frag
     assert not await team.get_by_role("heading", name="Участники").count()
     assert await fits(page)
     await shot(page, f"{width}-map-{fragment[1:]}")
-    # the virtual office still sends its two places through the old key
+    # a saved link with the old key still opens the map
     await page.evaluate("location.hash = 'tasks'")
     await window(page, "office").locator("[data-view=tasks]").wait_for()
     await page.evaluate("location.hash = 'people'")
@@ -198,7 +198,7 @@ async def test_old_page_address_redirects_without_data(sqlite_db, monkeypatch, s
 def test_no_link_to_the_removed_screen_remains():
     from dashboard.console.pages import STATIC_DIR
 
-    old = re.compile(r"""open\([^)\n]*["'](?:people|executors)["']|#(?:people|executors)\b"""
+    old = re.compile(r"""open(?:\(|:\[)[^)\]\n]*["'](?:people|executors)["']|#(?:people|executors)\b"""
                      r"""|\[\s*["'](?:people|executors)["'],\s*["']|разделе «Участники»""")
     found = {path.name for path in STATIC_DIR.rglob("*.js") if old.search(path.read_text(encoding="utf-8"))}
     # the login page keeps an old fragment only to pass it on; apps.js maps it to the new screen

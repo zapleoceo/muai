@@ -30,8 +30,8 @@ const ZONES = {
   finance:{name:"Финансист",icon:"wallet",open:["finance","finance"],x:50,y:82},
   vera:{name:"Вера",icon:"vera",open:["vera","sources"],x:25.3,y:79},
   watch:{name:"Сторож",icon:"clock",open:["office","agents-now"],x:10.1,y:59},
-  duet:{name:"Duet",icon:"links",open:["team","people"],x:10.1,y:31},
-  dot:{name:"DOT",icon:"zones",open:["team","people"],x:25.3,y:16.9},
+  duet:{name:"Duet",icon:"links",open:["team","agents-live"],x:10.1,y:31},
+  dot:{name:"DOT",icon:"zones",open:["team","agents-live"],x:25.3,y:16.9},
 };
 const DEPARTMENTS = ["dispatch","pm","finance","otk","dev","vera"];
 const count = value => Number.isInteger(value) && value >= 0 ? value : null;
