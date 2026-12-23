@@ -101,9 +101,11 @@ async def test_queue_selection_on_postgres(db, monkeypatch):  # noqa: F811
         refs = {*REFS, "mono:second"}
         assert await own_transfer.unreviewed(REFS) == [] and await own_transfer.unreviewed(refs) == [7, 20]
         assert (await backlog_queue.progress(refs, "aaaaaaaa", NOW))["reasons"]["transfer"] == 1  # вторая половина новая
-        assert await own_transfer.propose(20, 7) == 1 and await own_transfer.propose(7, 20) == 0
-        for one, other in ((7, 20), (20, 7)):
-            await own_transfer.remember(one, other, "d:x")
+        pair = await own_transfer.pair_of({"id": 20, "amount": 7, "currency": "UAH"}, refs)
+        assert pair.ids == [7, 20] and pair.evidence()["seconds_apart"] == 1
+        assert await own_transfer.propose(pair) == 1 and await own_transfer.propose(pair) == 0
+        for one in pair.ids:
+            await own_transfer.remember(one, pair, "d:x")
         assert await own_transfer.unreviewed(refs) == []
         offer = next(r for r in await suggestions.open_list() if r["key"] == "transfer:7:20")
         assert await suggestions.reject(offer["id"]) and await own_transfer.unreviewed(refs) == [7]

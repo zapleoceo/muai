@@ -48,13 +48,15 @@ async def test_a_pair_is_one_proposal_without_the_model(queue):  # noqa: F811
     assert state["result"] == {"own_transfer": 2} and state["left"] == 0 and not calls
     found, = await _open()
     assert (found["kind"], found["key"], found["payload"]["tx_ids"]) == ("explanation", "transfer:1:2", [1, 2])
+    assert found["payload"]["evidence"] == {"amount": "7", "currency": "USD", "from_account_id": 1, "to_account_id": 2,
+                                            "seconds_apart": 1}
     assert (await backlog.backlog_pass(CTX, ask))["result"] == {}
     assert await sql(queue, "SELECT count(*) FROM fin_explanations") == [(0,)]  # объяснение даёт только владелец
 
 
 @pytest.mark.parametrize("change", [
     "UPDATE fin_transactions SET account_id=1 WHERE id=2", "UPDATE fin_transactions SET amount=7.01 WHERE id=2",
-    "UPDATE fin_transactions SET currency='UAH' WHERE id=2", "UPDATE fin_transactions SET at='2026-01-05 12:00:00' WHERE id=2",
+    "UPDATE fin_transactions SET currency='UAH' WHERE id=2", "UPDATE fin_transactions SET at='2026-01-05 09:06:00' WHERE id=2",
     "UPDATE fin_accounts SET provider_ref='mono:foreign' WHERE id=2"])
 async def test_anything_less_than_a_pair_goes_the_usual_way(queue, change):  # noqa: F811
     await _leg(queue, 1, "-7")
@@ -63,6 +65,14 @@ async def test_anything_less_than_a_pair_goes_the_usual_way(queue, change):  # n
     ask, calls = _model(DONE)
     state = await backlog.backlog_pass(CTX, ask)
     assert "own_transfer" not in state["result"] and calls and not await _open("explanation")
+
+
+async def test_a_distant_rival_makes_a_close_pair_ambiguous(queue):  # noqa: F811
+    await _leg(queue, 1, "-7")
+    await _leg(queue, 2, "7", account=2)
+    await _leg(queue, 3, "7", account=2, at="2026-01-05 10:00:00")
+    ask, _ = _model(DONE)
+    assert "own_transfer" not in (await backlog.backlog_pass(CTX, ask))["result"] and not await _open("explanation")
 
 
 async def test_the_second_half_withdraws_an_earlier_question(queue, clock):  # noqa: F811

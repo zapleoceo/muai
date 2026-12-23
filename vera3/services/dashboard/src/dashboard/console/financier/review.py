@@ -128,12 +128,12 @@ class Assessment:
     events: list[dict[str, Any]]
     vera: dict[str, Any]
     print: str
-    partner: int | None = None  # вторая половина перевода между своими счетами
+    pair: own_transfer.Pair | None = None  # перевод между своими счетами, половиной которого может быть операция
 
     @property
-    def transfer(self) -> int | None:
+    def transfer(self) -> own_transfer.Pair | None:
         """Пара объясняет операцию вместо модели. Объяснение и платёж плана сильнее догадки о паре."""
-        return None if self.out["explained"] or self.item else self.partner
+        return None if self.out["explained"] or self.item else self.pair
 
     @property
     def evidence(self) -> bool:
@@ -169,10 +169,10 @@ async def assess(tx: dict[str, Any], ctx: Ctx) -> Assessment:
         full = suggestions.fingerprint(full, sorted((e["event_id"], str(e.get("excerpt"))) for e in linked))
     if out["explained"]:
         full = suggestions.fingerprint(full, rule.get("rule"), rule.get("explanation"))
-    partner = await own_transfer.partner_of(tx, ctx.refs)
-    if partner:
-        full = suggestions.fingerprint(full, "own_transfer", partner)
-    return Assessment(out, policy, item, linked, events, vera, full, partner)
+    pair = await own_transfer.pair_of(tx, ctx.refs)
+    if pair:
+        full = suggestions.fingerprint(full, pair.key)
+    return Assessment(out, policy, item, linked, events, vera, full, pair)
 
 
 def model_event(tx: dict[str, Any], found: Assessment, similar: dict[str, Any] | None, *,
@@ -209,7 +209,7 @@ async def propose(tx: dict[str, Any], found: Assessment) -> int:
     """Предложения по коду: платёж плана, объяснение по нему, единственный чек рядом и пара перевода."""
     near = found.events if found.vera.get("window") == "operation" else []
     made = await _suggest(tx, found.item, near, found.out["explained"])
-    return made + (await own_transfer.propose(tx["id"], found.transfer) if found.transfer else 0)
+    return made + (await own_transfer.propose(found.transfer) if found.transfer else 0)
 
 
 async def settle(tx: dict[str, Any], found: Assessment, mark: str, at: datetime) -> None:
@@ -218,7 +218,7 @@ async def settle(tx: dict[str, Any], found: Assessment, mark: str, at: datetime)
     previous = await suggestions.seen(subject)
     await suggestions.remember(subject, print_, "done", at=at)
     await suggestions.remember_receipts(tx["id"], {e["event_id"] for e in found.linked}, print_)
-    await own_transfer.remember(tx["id"], found.partner, print_)
+    await own_transfer.remember(tx["id"], found.pair, print_)
     if previous and previous["outcome"] == "done":
         await suggestions.remember(f"retry:{subject}", tx_print(tx), "done")
 
