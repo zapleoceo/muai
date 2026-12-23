@@ -4,11 +4,15 @@ from __future__ import annotations
 from datetime import timedelta
 
 import pytest
+import pytest_asyncio
 from console_kit import client, console_app
 from dashboard import watchdog_loop
 from dashboard.console import session_release
 from dashboard.console.registrations import registration_reference
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.exc import IntegrityError, OperationalError
+from vera_shared.control import REGISTRATION_ARCHIVE, SETTINGS
+from vera_shared.db.models import AppControlRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_office_offers import OfficeOfferRow
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
@@ -29,6 +33,16 @@ from vera_shared.timeutil import utc_naive_now
 pytestmark = pytest.mark.asyncio
 
 
+@pytest_asyncio.fixture(autouse=True)
+async def _office_at_work(sqlite_db):
+    """The archive needs proof that the sources are alive: a fresh contact and a fresh card."""
+    await register_instance(principal="watch", session="Watch")
+    async with sqlite_db() as db:
+        db.add(RoomTaskRow(room="main", task_id="fresh", title="t", status="done", created_by="watch",
+                           updated_at=utc_naive_now()))
+        await db.commit()
+
+
 async def _silent(sqlite_db, principal="dot", hours=30.0, **kw):
     issued = await register_instance(principal=principal, **kw)
     async with sqlite_db() as db:
@@ -36,6 +50,17 @@ async def _silent(sqlite_db, principal="dot", hours=30.0, **kw):
                          .values(last_seen_at=utc_naive_now() - timedelta(hours=hours)))
         await db.commit()
     return issued
+
+
+async def _switch(sqlite_db, value):
+    async with sqlite_db() as db:
+        await db.merge(AppControlRow(key=REGISTRATION_ARCHIVE, value=str(value)))
+        await db.commit()
+
+
+async def _marked(sqlite_db):
+    async with sqlite_db() as db:
+        return sum(ARCHIVED_KEY in row.client_info for row in await db.scalars(select(Instance)))
 
 
 async def _decisions(sqlite_db):
@@ -75,7 +100,7 @@ async def test_plan_names_every_reason_and_changes_nothing(sqlite_db):
         plan = await cleanup.build_plan(db)
         assert not [i for i in await db.scalars(select(Instance)) if ARCHIVED_KEY in i.client_info]
     summary = cleanup.plan_summary(plan)
-    assert (summary["total"], summary["to_archive"], summary["listed"]) == (7, 2, 5)
+    assert (summary["total"], summary["to_archive"], summary["listed"]) == (8, 2, 6)
     assert all(x["instance"] not in str(plan) for x in (live, silent, old, new))
 
 
@@ -149,8 +174,8 @@ async def test_archive_keeps_the_name_the_handle_and_history_and_the_agent_retur
         await after_write("dot", gone["instance"])
     assert await _decision(sqlite_db, gone) == "keep:recent"
     async with sqlite_db() as db:
-        await db.execute(update(Instance).values(last_seen_at=utc_naive_now() - timedelta(days=2)))
-        row = await db.scalar(select(Instance))
+        await db.execute(update(Instance).where(Instance.principal == "dot").values(last_seen_at=utc_naive_now() - timedelta(days=2)))
+        row = await db.get(Instance, gone["instance_id"], populate_existing=True)
         row.client_info = {k: v for k, v in row.client_info.items() if k != ARCHIVED_KEY}
         await db.commit()
     assert await cleanup.archive_inactive() == {"expired": 1}  # The same epoch may be archived again.
@@ -159,14 +184,17 @@ async def test_archive_keeps_the_name_the_handle_and_history_and_the_agent_retur
 async def test_agents_list_hides_the_archive_and_the_overview_marks_it(sqlite_db):
     await register_instance(principal="dot", session="DOT", label="DOT")
     await _silent(sqlite_db, session="Dev", label="Dev")
+    await _switch(sqlite_db, 1)
     await watchdog_loop.registration_cleanup_pass()
     async with client(console_app()) as http:
         agents = (await http.get("/console/api/agents")).json()
         overview = (await http.get("/console/api/overview")).json()
-    assert [s["session_name"] for g in agents["accounts"] for s in g["sessions"]] == ["DOT"]
-    assert (agents["counters"]["total"], agents["counters"]["archived"]) == (1, 1)
+    assert [s["session_name"] for g in agents["accounts"] for s in g["sessions"]
+            if s["session_name"] != "Watch"] == ["DOT"]
+    assert (agents["counters"]["total"], agents["counters"]["archived"]) == (2, 1)
     # The owner still finds the archived one and can free its name.
-    assert {r["session_name"]: r["archived"] for r in overview["registrations"]} == {"DOT": False, "Dev": True}
+    assert {r["session_name"]: r["archived"] for r in overview["registrations"]} == {
+        "Watch": False, "DOT": False, "Dev": True}
 
 
 async def test_a_marked_row_with_work_is_listed_even_while_silent(sqlite_db):
@@ -177,7 +205,8 @@ async def test_a_marked_row_with_work_is_listed_even_while_silent(sqlite_db):
     async def listed():
         async with client(console_app()) as http:
             agents = (await http.get("/console/api/agents")).json()
-        return [s["session_name"] for g in agents["accounts"] for s in g["sessions"]]
+        return [s["session_name"] for g in agents["accounts"] for s in g["sessions"]
+                if s["session_name"] != "Watch"]
 
     assert await listed() == []
     await _card(sqlite_db, idle, live=True, session="Dev")
@@ -186,6 +215,101 @@ async def test_a_marked_row_with_work_is_listed_even_while_silent(sqlite_db):
         (await db.get(RoomTaskRow, ("main", "work"))).lease_until = utc_naive_now() - timedelta(hours=1)
         await db.commit()
     assert await listed() == ["Dev"]
+
+
+async def test_archive_is_off_then_one_checked_batch_then_hourly(sqlite_db, monkeypatch):
+    monkeypatch.setattr(cleanup.archive_inactive, "__defaults__", (2,))
+    assert next(s for s in SETTINGS if s.key == REGISTRATION_ARCHIVE).default == "0"
+    for n in range(5):
+        await _silent(sqlite_db, session=f"s{n}")
+    held = await _silent(sqlite_db, session="Busy")
+    await _card(sqlite_db, held, live=True, session="Busy")
+
+    async def passes(count=2):
+        for _ in range(count):
+            await watchdog_loop.registration_cleanup_pass()
+        return await _marked(sqlite_db)
+
+    assert await passes() == 0  # Not set.
+    for value in (0, "on", 2):  # The hourly mode does not start before the checked batch.
+        await _switch(sqlite_db, value)
+        assert await passes() == 0
+    await _switch(sqlite_db, 1)
+    assert await passes(3) == 2  # One batch, then a stop.
+    async with sqlite_db() as db:
+        plan = await cleanup.build_plan(db)
+        report = await cleanup.first_batch_readback(db, plan)
+    protected = {"live_lease": 1, "open_card": 0, "pending_handoff": 0, "pending_offer": 0}
+    assert cleanup.plan_summary(plan)["protected"] == report["protected_before"] == protected
+    assert (report["archived"], report["candidates_before"], report["now"]) == (
+        {"expired": 2}, 5, {"keep:archived": 2})
+    await _switch(sqlite_db, 2)
+    assert await passes(1) == 4
+    assert await passes(2) == 5
+    assert await _decision(sqlite_db, held) == "keep:live_lease"
+
+
+async def _no_data(db, monkeypatch):
+    await db.execute(delete(RoomTaskRow))
+
+
+async def _stale_cards(db, monkeypatch):
+    await db.execute(update(RoomTaskRow).values(updated_at=utc_naive_now() - timedelta(days=2)))
+
+
+async def _stale_contacts(db, monkeypatch):
+    await db.execute(update(Instance).values(last_seen_at=utc_naive_now() - timedelta(days=2)))
+
+
+async def _partial_data(db, monkeypatch):
+    db.add(RoomTaskRow(room="main", task_id="lost", title="t", status="in_progress", created_by="watch",
+                       holder_instance="li_missing", updated_at=utc_naive_now()))
+
+
+async def _unnamed_lease(db, monkeypatch):
+    db.add(RoomTaskRow(room="main", task_id="lost", title="t", status="in_progress", created_by="watch",
+                       lease_holder="dot", lease_until=utc_naive_now() + timedelta(minutes=5),
+                       updated_at=utc_naive_now()))
+
+
+async def _source_error(db, monkeypatch):
+    async def broken(*_):
+        raise OperationalError("select", {}, Exception("connection lost"))
+    monkeypatch.setattr(cleanup, "obligations", broken)
+
+
+@pytest.mark.parametrize(("spoil", "why"), [
+    (_no_data, "no_data"), (_stale_cards, "stale_data"), (_stale_contacts, "stale_data"),
+    (_partial_data, "partial_data"), (_unnamed_lease, "partial_data"), (_source_error, "source_error")])
+async def test_without_reliable_data_counts_are_unknown_and_nothing_is_archived(sqlite_db, monkeypatch, spoil, why):
+    await _silent(sqlite_db, session="Dev", hours=50)
+    async with sqlite_db() as db:
+        report, _plan = await cleanup.cleanup_report(db)
+        assert report["to_archive"] == 1 and report["protected"]["live_lease"] == 0  # Known before the damage.
+        await spoil(db, monkeypatch)
+        await db.commit()
+    async with sqlite_db() as db:
+        report, plan = await cleanup.cleanup_report(db)
+    assert report == {"unknown": why, "total": "неизвестно", "to_archive": "неизвестно", "listed": "неизвестно",
+                      "protected": dict.fromkeys(cleanup.PROTECTED, "неизвестно")}
+    assert plan == []
+    await _switch(sqlite_db, 1)
+    await watchdog_loop.registration_cleanup_pass()
+    async with sqlite_db() as db:
+        db.add(Item(kind=cleanup.FIRST_BATCH[0], id=cleanup.FIRST_BATCH[1], body={"instances": []}))
+        await db.commit()
+    await _switch(sqlite_db, 2)
+    await watchdog_loop.registration_cleanup_pass()
+    assert await _marked(sqlite_db) == 0
+
+
+async def test_two_parallel_checked_batches_leave_one(sqlite_db):
+    for n in range(4):
+        await _silent(sqlite_db, session=f"s{n}")
+    assert await cleanup.archive_inactive(2, first=True) == {"expired": 2}
+    with pytest.raises(IntegrityError):  # The second one passed the check before the first was committed.
+        await cleanup.archive_inactive(2, first=True)
+    assert await _marked(sqlite_db) == 2
 
 
 async def test_one_pass_is_bounded(sqlite_db):

@@ -16,7 +16,7 @@ from vera_shared.office.dispatch.wiring import pick_router
 from vera_shared.office.janitor.service import run_once as janitor_once
 from vera_shared.office.mail_intake.ci_service import run_once as mail_intake_once
 from vera_shared.office.pick.discipline import discipline_pass
-from vera_shared.room.registration_cleanup import archive_inactive
+from vera_shared.room.registration_cleanup import cleanup_step
 from vera_shared.room.watchdog import run_once
 from vera_shared.voice_clip_retention import purge_expired_clips
 
@@ -104,9 +104,9 @@ async def clip_retention_pass() -> None:
 
 
 async def registration_cleanup_pass() -> None:
-    """Архив неактивных регистраций, одна пачка за проход."""
+    """Архив неактивных регистраций, одна пачка за проход. По умолчанию выключен."""
     try:
-        if archived := await archive_inactive():
+        if archived := await cleanup_step():
             log.info("registrations archived: %s", archived)
     except asyncio.CancelledError:
         raise

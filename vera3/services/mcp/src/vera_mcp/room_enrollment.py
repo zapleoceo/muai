@@ -73,8 +73,9 @@ async def room_executor_register(
     session: Ident | None = None,
     recovery_sha256: RecoveryDigest = None,
     recovery: RecoveryKey = None,
+    issue_recovery: bool = False,
 ) -> dict[str, Any]:
-    """Первый вход в Офис Веры. Сохрани выданный instance и используй его во всех вызовах Room. При переподключении укажи resume со своим последним instance и прежнюю session. Проверка папки для регистрации не нужна. Параметры: label — имя от владельца, session — метка из room_post, model — точная версия модели. Фоновая служба передаёт своё имя, метку процесса и, если модели нет, версию клиента. Сверь label с названием чата или именем из инструкции владельца. Сохрани instance, прочти rules и вызови room_rules_ack. При входе и каждые 30 минут сообщай известный email подписки приватно через room_executor_report в provider_account.label. Не угадывай и не передавай секреты. Ответ один раз содержит recovery_key: сохрани его рядом с instance и никому не показывай. Если instance потерян, вызови регистрацию с прежней session и recovery=<recovery_key> без resume, вернётся твоя же запись. Клиент с файловым хранилищем может создать ключ сам и передать только recovery_sha256 (hex)."""
+    """Первый вход в Офис Веры. Сохрани выданный instance и используй его во всех вызовах Room. При переподключении укажи resume со своим последним instance и прежнюю session. Проверка папки для регистрации не нужна. Параметры: label — имя от владельца, session — метка из room_post, model — точная версия модели. Фоновая служба передаёт своё имя, метку процесса и, если модели нет, версию клиента. Сверь label с названием чата или именем из инструкции владельца. Сохрани instance, прочти rules и вызови room_rules_ack. При входе и каждые 30 минут сообщай известный email подписки приватно через room_executor_report в provider_account.label. Не угадывай и не передавай секреты. issue_recovery=true передавай, только если у тебя есть закрытое хранилище секретов: ответ один раз содержит recovery_key. Не пиши его в чат, инструкции проекта, Git и журналы; без такого хранилища ключ не запрашивай. Если instance потерян, вызови регистрацию с прежней session и recovery=<recovery_key> без resume, вернётся твоя же запись. Клиент с файловым хранилищем может создать ключ сам и передать только recovery_sha256 (hex)."""
     model = model.strip()
     if not any(c.isalpha() for c in model) or not any(c.isdigit() for c in model):
         raise ValueError("Provide the actual model or background client ID with its version")
@@ -87,7 +88,8 @@ async def room_executor_register(
         session=check_session(principal, session),
         recovery=None if resume else recovery,
         recovery_sha256=recovery_sha256,
-        issue_recovery=True,
+        # A client that sends a digest keeps keys itself: it gets a new one after its own was withdrawn.
+        issue_recovery=issue_recovery or recovery_sha256 is not None,
     )
     return {
         "ok": True,

@@ -52,18 +52,30 @@ async def _live(pg_db, *issued):
     return found
 
 
+async def _office_at_work(pg_db):
+    """The archive needs a fresh contact and a fresh card, otherwise it does not trust the data."""
+    from vera_shared.db.models_room import RoomTaskRow
+    from vera_shared.room.lease_instances import register_instance
+    from vera_shared.timeutil import utc_naive_now
+    await register_instance(principal="watch", session="Watch")
+    async with pg_db() as db:
+        db.add(RoomTaskRow(room="main", task_id="fresh", title="t", status="done", created_by="watch",
+                           updated_at=utc_naive_now()))
+        await db.commit()
+
+
 async def _silence(pg_db):
     from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
     from vera_shared.timeutil import utc_naive_now
     async with pg_db() as db:
-        await db.execute(update(RoomLeaseInstanceRow).values(last_seen_at=utc_naive_now() - timedelta(days=2)))
+        await db.execute(update(RoomLeaseInstanceRow).where(RoomLeaseInstanceRow.principal == "dot").values(last_seen_at=utc_naive_now() - timedelta(days=2)))
         await db.commit()
 
 
 async def _row(pg_db):
     from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
     async with pg_db() as db:
-        return await db.scalar(select(RoomLeaseInstanceRow))
+        return await db.scalar(select(RoomLeaseInstanceRow).where(RoomLeaseInstanceRow.principal == "dot"))
 
 
 async def test_parallel_recoveries_leave_one_live_handle(pg_db):
@@ -104,6 +116,7 @@ async def test_archive_skips_an_instance_that_is_calling_right_now(pg_db):
     from vera_shared.office.pm_presence import ARCHIVED_KEY
     from vera_shared.room.lease_instances import verified_for_update
     from vera_shared.room.registration_cleanup import archive_inactive
+    await _office_at_work(pg_db)
     first = await _dot()
     await _silence(pg_db)
     async with pg_db() as db:  # An unfinished call of this instance holds its row.
@@ -118,6 +131,7 @@ async def test_heartbeat_racing_the_archive_always_leaves_the_agent_listed(pg_db
     from vera_shared.room.passport_poll import after_write
     from vera_shared.room.registration_cleanup import archive_inactive
     from vera_shared.room.source_kind import AGENT, writing_as
+    await _office_at_work(pg_db)
     first = await _dot()
     for _ in range(5):
         await _silence(pg_db)

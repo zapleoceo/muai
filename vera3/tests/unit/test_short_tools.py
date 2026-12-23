@@ -243,11 +243,13 @@ async def test_every_room_call_is_contact_and_leaves_the_archive(office, sqlite_
     async def silent(**ago):
         async with sqlite_db() as db:
             for model in (RoomLeaseInstanceRow, OfficeExecutorRow):
-                await db.execute(update(model).values(last_seen_at=utc_naive_now() - timedelta(**ago)))
+                await db.execute(update(model).where(model.principal == "codex").values(last_seen_at=utc_naive_now() - timedelta(**ago)))
             await db.commit()
 
     async with office() as o:
         instance = await o.enter("codex", session="Dev", label="Dev")
+        await o.call("claude", "task_open", **{**CARD, "task_id": "fresh"},
+                     instance=await o.enter("claude", session="Watch", label="Watch"))
         await silent(days=2)
         assert await registration_cleanup.archive_inactive() == {"expired": 1}
         assert is_archived((await row()).client_info, (await row()).last_seen_at)

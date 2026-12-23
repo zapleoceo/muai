@@ -260,6 +260,41 @@ async def test_withdrawn_key_is_never_bound_again(sqlite_db, release):
     assert len(await _audit(sqlite_db, REVOKED_KEY)) == 1
 
 
+@pytest.mark.parametrize("release", [session_release.revoke_recovery, session_release.free_session])
+@pytest.mark.parametrize("stranger", ["codex", "claude", "broker"])
+async def test_revocation_gives_nothing_to_another_principal(sqlite_db, release, stranger):
+    first = await _dot(recovery_sha256=_sha(KEY))
+    await _claim(first["instance"])
+    async with sqlite_db() as db:
+        (await db.get(RoomTaskRow, ("main", "work"))).lease_until = utc_naive_now()
+        await db.commit()
+    await release(registration_reference(first["instance_id"], first["epoch"]))
+    for proof in ({"recovery": KEY}, {"resume": first["instance"]}):
+        with pytest.raises((RegistrationConflict, StaleInstance)):
+            await register_instance(principal=stranger, session="DOT", label="DOT", **proof)
+    own = await register_instance(principal=stranger, session="Own", recovery_sha256=_sha(KEY))
+    assert own["instance_id"] != first["instance_id"] and not own["recovery_bound"]
+    async with sqlite_db() as db:
+        row = await db.get(Instance, first["instance_id"])
+        card = await db.get(RoomTaskRow, ("main", "work"))
+        assert row.principal == "dot" and card.holder_instance == first["instance_id"]
+        with pytest.raises(StaleInstance):
+            await resolve_instance(db, stranger, first["instance"])
+
+
+async def test_owner_starts_a_session_that_lost_its_handle_before_the_keys(sqlite_db):
+    """DOT today: no key, the handle is lost. The owner frees the name, then DOT enters and asks for a key."""
+    old = await _dot()
+    ask = {"model": "gpt-6.1", "label": "DOT", "session": "DOT", "issue_recovery": True}
+    with pytest.raises(RegistrationConflict):
+        await room_enrollment.room_executor_register(_ctx("dot"), **ask)
+    await session_release.free_session(registration_reference(old["instance_id"], old["epoch"]))
+    first = await room_enrollment.room_executor_register(_ctx("dot"), **ask)
+    woken = await room_enrollment.room_executor_register(
+        _ctx("dot"), model="gpt-6.1", session="DOT", recovery=first["recovery_key"])
+    assert woken["instance_id"] == first["instance_id"] != old["instance_id"]
+
+
 def _ctx(principal: str) -> SimpleNamespace:
     request = SimpleNamespace(scope={CLIENT_SCOPE_KEY: principal})
     return SimpleNamespace(request_context=SimpleNamespace(request=request))
@@ -276,9 +311,15 @@ async def test_mcp_registration_recovers_and_ignores_the_key_with_resume(sqlite_
     assert again["epoch"] == back["epoch"] + 1 and not again["recovered"]
 
 
-async def test_chat_client_gets_its_key_once_and_returns_with_it(sqlite_db, caplog):
-    """ChatGPT cannot keep a file or hash, so the server makes the key and stores only the digest."""
-    call = {"model": "gpt-6.1", "label": "DOT", "session": "DOT"}
+async def test_no_key_is_shown_to_a_client_that_did_not_ask(sqlite_db):
+    first = await room_enrollment.room_executor_register(_ctx("dot"), model="gpt-6.1", label="DOT", session="DOT")
+    short = await short_tools.hello(_ctx("dot"), model="gpt-6.1", session="DOT", resume=first["instance"])
+    assert "recovery_key" not in first and not first["recovery_bound"] and "recovery_key" not in short
+
+
+async def test_client_that_asks_gets_its_key_once_and_returns_with_it(sqlite_db, caplog):
+    """The server makes the key for a client that cannot hash, and stores only the digest."""
+    call = {"model": "gpt-6.1", "label": "DOT", "session": "DOT", "issue_recovery": True}
     first = await room_enrollment.room_executor_register(_ctx("dot"), **call)
     key = first["recovery_key"]
     resumed = await room_enrollment.room_executor_register(_ctx("dot"), **call, resume=first["instance"])
@@ -299,12 +340,13 @@ async def test_session_registered_before_the_keys_gets_one_with_its_live_handle(
     old = await _dot()
     assert "recovery_key" not in old
     now = await room_enrollment.room_executor_register(
-        _ctx("dot"), model="gpt-6.1", session="DOT", resume=old["instance"])
+        _ctx("dot"), model="gpt-6.1", session="DOT", resume=old["instance"], issue_recovery=True)
     assert (await _dot(recovery=now["recovery_key"]))["instance_id"] == old["instance_id"]
 
 
 async def test_short_hello_passes_the_key_to_the_client(sqlite_db):
-    first = await short_tools.hello(_ctx("dot"), model="gpt-6.1", label="DOT", session="DOT")
+    first = await short_tools.hello(_ctx("dot"), model="gpt-6.1", label="DOT", session="DOT",
+                                    issue_recovery=True)
     back = await short_tools.hello(_ctx("dot"), model="gpt-6.1", session="DOT", recovery=first["recovery_key"])
     assert back["instance"] != first["instance"] and "recovery_key" not in back
 

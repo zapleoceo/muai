@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""План архива неактивных регистраций Офиса. Только чтение, handle, ключи и подписи не печатаются.
+"""План архива неактивных регистраций Офиса и сверка проверочной пачки. Только чтение, handle, ключи и подписи не печатаются.
 
     docker exec -i vera3-dashboard python - [--rows] < scripts/registration_cleanup.py
 """
@@ -12,15 +12,15 @@ from dataclasses import asdict
 
 from sqlalchemy import text
 from vera_shared.db.engine import get_session, init_engine
-from vera_shared.room.registration_cleanup import build_plan, plan_summary
+from vera_shared.room.registration_cleanup import cleanup_report
 
 
 async def main(rows: bool) -> None:
     await init_engine()
     async with get_session() as s:
         await s.execute(text("SET TRANSACTION READ ONLY"))
-        plan = await build_plan(s)
-    out = {**plan_summary(plan), **({"rows": [asdict(d) for d in plan]} if rows else {})}
+        report, plan = await cleanup_report(s)
+    out = {**report, **({"rows": [asdict(d) for d in plan]} if rows else {})}
     print(json.dumps(out, ensure_ascii=False, indent=2, default=str))
 
 
