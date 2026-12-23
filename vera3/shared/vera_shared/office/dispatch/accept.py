@@ -25,7 +25,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_offers import OfficeOfferRow
 from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.office import fitness, pm_access, pm_models
+from vera_shared.office import file_barrier, fitness, pm_access, pm_models
 from vera_shared.office.dispatch import offers_repo
 from vera_shared.office.dispatch.canary import accepts_offers
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX, unresolved
@@ -54,6 +54,7 @@ ACCEPT_LEASE_S = 900
 async def office_accept(principal: str, instance: str, offer_id: str, offer_epoch: int, *,
                         access: ProjectAccess | None = None) -> Accepted:
     async with get_session() as s:
+        await file_barrier.enter(s)
         ident = await resolve_instance(s, principal, instance)
         if ident is None:
             raise ValueError("office_accept needs the instance handle from room_instance_hello")
@@ -85,6 +86,9 @@ async def office_accept(principal: str, instance: str, offer_id: str, offer_epoc
             raise OfferLost("the owner has named another executor")
         if lacking := await fitness.withheld(s, task, ident.instance_id):
             raise OfferLost(str(lacking))  # the passport changed after the offer
+        if reason := await file_barrier.refusal(
+                s, task, file_barrier.Taker(principal, ident.instance_id), via="offer"):
+            raise OfferLost(reason)
         apply_claim(task, agent=principal, now=now, lease_seconds=ACCEPT_LEASE_S,
                     session=None, account=None, identity=ident)
         offer.state, offer.accepted_fencing, offer.answered_at = (

@@ -2,6 +2,7 @@
 освобождение (`release`)."""
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 
@@ -9,7 +10,9 @@ from sqlalchemy.exc import IntegrityError
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.office import fitness, pm_models
+from vera_shared.office import file_barrier, fitness, pm_models
+from vera_shared.office.batches import Card, batch_mode, clean_files, new_files
+from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.room import estimate
 from vera_shared.room.claim_gate import answered_questions, check_new_lease
 from vera_shared.room.jira_only import JiraOnly, is_jira_only, require_not_jira_only
@@ -47,6 +50,7 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
                 ) -> dict[str, Any]:
     try:
         async with get_session() as s:
+            await file_barrier.enter(s)
             identity = await resolve_instance(s, agent, instance)
             require_instance_if_canary(agent, identity)
             row = await _locked(s, room, task_id)
@@ -78,6 +82,10 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
                            or session and session != row.holder_session)
             if new_binding and (reason := await pm_models.refusal(
                     s, row, now, agent, session, identity, explicit=True)):
+                raise TaskBusy(reason)
+            taker = file_barrier.Taker(agent, identity.instance_id if identity else None, session)
+            if batch_mode() != "off" and (card := _new_work(row, paths, own_live=own_live)) and (
+                    reason := await file_barrier.refusal(s, row, taker, via="claim", card=card)):
                 raise TaskBusy(reason)
             warning = (await fitness.claim_warning(s, row, identity.instance_id if identity else None)
                        if new_binding else None)
@@ -119,6 +127,16 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
                        ) from None
 
 
+def _new_work(row: RoomTaskRow, paths: list[str] | None, *, own_live: bool) -> Card | None:
+    """What the barrier has to check. A live lease of the caller is always renewed, only files that the
+    call adds to it are new work. With an empty list the files the card named before are checked."""
+    card, named = Card.of(row), clean_files(paths)
+    if own_live:
+        added = new_files(named, card.files)
+        return replace(card, files=added) if added else None
+    return replace(card, files=named) if named else card
+
+
 def _claim_data(outcome: str, prev_instance: str | None, row: RoomTaskRow,
                answered: list[dict[str, Any]]) -> dict[str, Any] | None:
     if outcome in ("rebind", "takeover"):
@@ -148,6 +166,8 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
     if status is not None and status not in HELD_STATUSES:
         raise ValueError(f"status while holding must be one of {', '.join(HELD_STATUSES)}")
     async with get_session() as s:
+        if clean_project is not None:
+            await file_barrier.enter(s)
         row = await held_row(s, room, task_id, agent, fencing_token, instance)
         if (await attestation_for(s, room, task_id)
                 and (agent != "dot" or status is not None or note is not None
@@ -165,6 +185,13 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
         if (clean_project is not None and is_jira_only(project=clean_project)
                 and not is_jira_only(project=row.project)):
             raise JiraOnly()  # перенос в IT STEP; старая карточка IT STEP живёт как раньше
+        key = project_key_or_none(clean_project) if batch_mode() != "off" else None
+        if key is not None and key != project_key_or_none(row.project):
+            # files collide inside one project, so a card that moves with its holder is checked again
+            taker = file_barrier.Taker(agent, row.holder_instance, row.holder_session)
+            if reason := await file_barrier.refusal(s, row, taker, via="move",
+                                                    card=replace(Card.of(row), project=key)):
+                raise TaskBusy(reason)
         now = utc_naive_now()
         prev_status = row.status
         renewal = renewal_note(row, now)
