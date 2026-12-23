@@ -10,6 +10,7 @@ from datetime import timedelta
 
 from dashboard.console.finance import (
     bybit,
+    bybit_guard,
     bybit_ledger,
     bybit_setup,
     bybit_sync,
@@ -65,7 +66,10 @@ async def tick() -> int:
 
 async def ledger_tick() -> None:
     async with bybit_setup.active(), asyncio.timeout(LEDGER_BUDGET):
-        await bybit_ledger.sync()
+        try:
+            await bybit_ledger.sync()
+        except bybit_guard.Busy:
+            log.warning("Bybit ledger: the key is busy, the next pass continues")
 
 
 def ledger_enabled() -> bool:

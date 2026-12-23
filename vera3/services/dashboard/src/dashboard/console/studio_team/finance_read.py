@@ -47,22 +47,22 @@ async def rows(kind: str) -> list[dict]:
         try:
             found = await repo.records_if_fresh()
         except Exception as error:
-            await _failed(chosen, kind, error)
+            _failed(chosen, kind, error)
             return await st.rows(kind)
         if found is not None:
-            await stats.record(chosen, "table")
+            stats.record(chosen, "table")
             return found
-        await _stale(chosen, kind)
+        _stale(chosen, kind)
         return await st.rows(kind)
     kv = await st.rows(kind)
     try:
         pg = await repo.records_all()
         differ = _differences(kv, pg)
     except Exception as error:
-        await _failed(chosen, kind, error)
+        _failed(chosen, kind, error)
         return kv
     log.info("finance_read shadow store=%s kv=%d pg=%d differ=%d", kind, len(kv), len(pg), differ)
-    await _compared(chosen, differ)
+    _compared(chosen, differ)
     return kv
 
 
@@ -74,35 +74,35 @@ async def find(kind: str, key: str) -> dict | None:
         try:
             fresh, found = await repo.record_if_fresh(key)
         except Exception as error:
-            await _failed(chosen, kind, error)
+            _failed(chosen, kind, error)
             return await st.find(kind, key)
         if fresh:
-            await stats.record(chosen, "table")
+            stats.record(chosen, "table")
             return found
-        await _stale(chosen, kind)
+        _stale(chosen, kind)
         return await st.find(kind, key)
     kv = await st.find(kind, key)
     try:
         differ = int(_canon(kv) != _canon(await repo.record_all(key)))
     except Exception as error:
-        await _failed(chosen, kind, error)
+        _failed(chosen, kind, error)
         return kv
     log.info("finance_read shadow store=%s key_differs=%d", kind, differ)
-    await _compared(chosen, differ)
+    _compared(chosen, differ)
     return kv
 
 
-async def _compared(chosen: str, differ: int) -> None:
-    await stats.record(chosen, "differ" if differ else "same", differ=differ)
+def _compared(chosen: str, differ: int) -> None:
+    stats.record(chosen, "differ" if differ else "same", differ=differ)
 
 
-async def _stale(chosen: str, kind: str) -> None:
+def _stale(chosen: str, kind: str) -> None:
     log.warning("finance_read fallback to kv store=%s reason=mirror_stale", kind)
-    await stats.record(chosen, "stale")
+    stats.record(chosen, "stale")
 
 
-async def _failed(chosen: str, kind: str, error: Exception) -> None:
+def _failed(chosen: str, kind: str, error: Exception) -> None:
     """Только тип ошибки: её текст может нести содержимое записи."""
     what = "fallback to kv" if chosen == "pg_fallback" else "shadow table read failed"
     log.warning("finance_read %s store=%s error=%s", what, kind, type(error).__name__)
-    await stats.record(chosen, "error", error=type(error).__name__)
+    stats.record(chosen, "error", error=type(error).__name__)

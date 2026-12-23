@@ -1,6 +1,7 @@
 """Переключатель FINANCE_READ: kv / shadow / pg_fallback."""
 from __future__ import annotations
 
+import asyncio
 import logging
 
 import pytest
@@ -12,10 +13,7 @@ KV = [{"id": "a", "amount": "1"}, {"id": "b", "amount": "2"}]
 
 @pytest.fixture
 def stores(monkeypatch):
-    async def no_stats(*args, **kwargs):
-        return None
-
-    monkeypatch.setattr(fr.stats, "record", no_stats)
+    monkeypatch.setattr(fr.stats, "record", lambda *args, **kwargs: None)
     calls = {"kv": 0, "pg": 0}
 
     async def kv_rows(kind):
@@ -157,9 +155,11 @@ async def test_route_with_pg_fallback_reads_pg_and_survives_failure(sqlite_db, m
         monkeypatch.setattr(fr.repo, "records_if_fresh", failing)  # сбой таблиц: тот же ответ из KV
         after = await c.get(url)
         assert after.status_code == 200 and after.json() == before.json()
+    await stats.drain()
 
 
 async def _day(mode: str) -> dict:
+    await stats.drain()
     [doc] = [d for d in await fr.st.rows(stats.STORE) if d["mode"] == mode]
     return doc
 
@@ -218,6 +218,7 @@ async def test_pg_fallback_counts_table_reads_and_fallbacks(sqlite_db, monkeypat
 async def test_kv_mode_writes_no_counts(sqlite_db, monkeypatch):
     monkeypatch.delenv("FINANCE_READ", raising=False)
     await fr.rows("finance")
+    await stats.drain()
     assert await fr.st.rows(stats.STORE) == []
 
 
@@ -232,7 +233,50 @@ async def test_failed_counter_does_not_break_the_page(sqlite_db, monkeypatch, ca
         raise RuntimeError("secret detail")
 
     monkeypatch.setattr(fr.repo, "records_if_fresh", records)
-    monkeypatch.setattr(stats.st, "put", broken)
+    monkeypatch.setattr(stats.repo, "add_counts", broken)
     with caplog.at_level(logging.WARNING, logger="dashboard.finance_read"):
         assert await fr.rows("finance") == [{"id": "p"}]
+        await stats.drain()
     assert "stats not saved: RuntimeError" in caplog.text and "secret detail" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_slow_counter_never_delays_the_page_and_does_not_pile_up(sqlite_db, monkeypatch):
+    monkeypatch.setenv("FINANCE_READ", "pg_fallback")
+    release, started = asyncio.Event(), []
+
+    async def records():
+        return [{"id": "p"}]
+
+    async def slow(*args):
+        started.append(1)
+        await release.wait()
+
+    monkeypatch.setattr(fr.repo, "records_if_fresh", records)
+    monkeypatch.setattr(stats.repo, "add_counts", slow)
+    monkeypatch.setattr(stats, "MAX_PENDING", 2)
+    for _ in range(4):
+        assert await asyncio.wait_for(fr.rows("finance"), 1) == [{"id": "p"}]
+    release.set()
+    await stats.drain()
+    assert len(started) == 2
+
+
+@pytest.mark.asyncio
+async def test_failed_counter_leaves_the_transaction_of_the_caller_alone(sqlite_db, monkeypatch):
+    monkeypatch.setenv("FINANCE_READ", "pg_fallback")
+
+    async def records():
+        return [{"id": "p"}]
+
+    async def broken(*args):
+        raise RuntimeError
+
+    monkeypatch.setattr(fr.repo, "records_if_fresh", records)
+    monkeypatch.setattr(stats.repo, "add_counts", broken)
+    async with fr.st.atomic():
+        await fr.st.put("note", "n1", {"text": "x"})
+        assert await fr.rows("finance") == [{"id": "p"}]
+        await stats.drain()
+        await fr.st.put("note", "n2", {"text": "y"})
+    assert {d["id"] for d in await fr.st.rows("note")} == {"n1", "n2"}
