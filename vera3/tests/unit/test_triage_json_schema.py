@@ -37,6 +37,7 @@ def _stub_capability():
 class _FakeEvent:
     id = 1
     source = "telegram"
+    metadata_ = None
     account = "demoniwwwe"
     occurred_at = None
     content_text = "тестовое сообщение достаточной длины для триажа"
