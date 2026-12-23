@@ -82,7 +82,7 @@ export function virtualOffice(ctx,visible) {
   const routeInfo=h("p",{class:"vo-route-info","aria-live":"polite"});
   const legend=h("p",{class:"vo-legend"},h("i",{"data-s":"work"}),"в работе ",h("i",{"data-s":"waiting"}),"ждёт ",
     h("i",{"data-s":"stuck"}),"проблема",h("span",{class:"vo-legend-lines"}," · линии: передачи за час"));
-  const panel=cardsPanel({close:()=>select(null),openTask:(room,id)=>ctx.task(room,id),changed:()=>renderPanel(Date.now())});
+  const panel=cardsPanel({area:()=>area,close:()=>select(null),openTask:(room,id)=>ctx.task(room,id),changed:()=>renderPanel(Date.now())});
   const dialog=h("dialog",{class:"vo-passport","aria-label":"Паспорт роли"});
   const route=drawing(), tracker=routeTracker(), media=matchMedia("(prefers-reduced-motion: reduce)");
   const cells={}, nodes={};

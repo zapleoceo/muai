@@ -12,7 +12,7 @@ const STAGES = {
 const EXPECTED = [["ОТК",["qa_submitted","qa_passed","qa_rejected"]],["выкладка",["qa_deployed"]]];
 const SHOWN = 12;
 
-/** source — входящее, из которого выросла карточка: {at,name}; null, если его нет; undefined, если не прочитано. */
+/** source — входящее, из которого выросла карточка: {at,name}; null, если его нет; undefined, если недоступно. */
 export function cardPath(card, source) {
   const events = card?.events ?? [], kinds = new Set(events.map(e=>e.kind));
   const steps = source ? [{id:"inbox", at:source.at, group:"inbox", word:"Входящее", tone:"", name:source.name}] : [];
@@ -28,7 +28,7 @@ export function cardPath(card, source) {
   steps.sort((a, b) => utcMs(a.at) - utcMs(b.at));
   return {
     steps:steps.slice(-SHOWN), earlier:Math.max(0,steps.length-SHOWN), cut:events.length > 0 && !kinds.has("created"),
-    source:source === undefined ? "входящее не прочитано" : source === null ? "входящее сообщение не привязано" : null,
+    source:source === undefined ? "источник входящего недоступен" : source === null ? "входящее сообщение не привязано" : null,
     missing:EXPECTED.filter(([,need])=>!need.some(kind=>kinds.has(kind))).map(([name])=>name),
   };
 }

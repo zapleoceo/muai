@@ -12,13 +12,11 @@ const SHOWN = 8, STEP = 20, REREAD = 15_000;
 const SERVICES = {dispatcher:"Диспетчер", "office-dispatcher":"Диспетчер", "office-qa":"ОТК", janitor:"Сторож", watchdog:"Сторож"};
 const actorLabel = agent => SERVICES[agent] ?? agentName(agent);
 
-/** Из входящего берём только канал и время: текст и отправитель остаются в полной карточке. */
-async function incoming({room, id}) {
+/** Сервер отдаёт только канал и время. Текст и отправитель остаются в полной карточке. */
+async function incoming({room, id}, area) {
   try {
-    const {events} = await api.taskSource(room, id);
-    if (!events.length) return null;
-    const {at, source} = await api.inboxMessage(events[0]);
-    return at ? {at, name:source} : undefined;
+    const {state, channel, at} = await api.taskOrigin(room, id, area);
+    return state === "ready" ? {at, name:channel} : state === "none" ? null : undefined;
   } catch {
     return undefined;
   }
@@ -34,7 +32,7 @@ function pathView(path) {
     gap ? h("p", {class:"vo-note"}, "Журнал карточки: " + gap) : null);
 }
 
-export function cardsPanel({close, openTask, changed}) {
+export function cardsPanel({area, close, openTask, changed}) {
   const title = h("h4", {tabIndex:-1, id:"vo-dept-title"});
   const search = h("input", {type:"search", class:"vo-search", placeholder:"Найти карточку", "aria-label":"Найти карточку",
     hidden:true, oninput:()=>{ limit = SHOWN; changed(); }});
@@ -48,7 +46,7 @@ export function cardsPanel({close, openTask, changed}) {
     readAt = Date.now();
     let next;
     try {
-      const [data, from] = await Promise.all([taskData(card.room, card.id), source ?? incoming(card)]);
+      const [data, from] = await Promise.all([taskData(card.room, card.id), source ?? incoming(card, area())]);
       if (opened !== key) return;
       source = from;
       next = {view:cardPath(data, from)};

@@ -297,6 +297,11 @@ async def test_virtual_office_work_only_reads_scoped_data_and_shows_departments(
         panel = office.locator("[data-vo-department-detail=dev]")
         await expect(panel).to_be_visible()
         await expect(panel.locator(".vo-dept-leases li")).to_have_count(1)
+        # Область уходит на сервер: он решает, можно ли назвать источник рабочей карточки.
+        await page.route("**/console/api/tasks/main/FIXTURE-SAME", lambda route: route.fulfill(
+            json={"events": [], "questions": [], "actions": []}))
+        async with page.expect_request(re.compile(r"/tasks/main/FIXTURE-SAME/origin\?area=work$")):
+            await panel.locator(".vo-card").click()
         await expect(panel).not_to_contain_text("PERSONAL_ROW_SENTINEL")
         await office.locator("[data-vo-dept-window=dev]").click()
         await page.wait_for_url("**/#tasks")
@@ -378,12 +383,12 @@ async def test_virtual_office_lists_unclaimed_and_closed_cards(served, chromium,
                 {"id": n, "kind": kind, "agent": "claude", "at": f"2026-12-22T10:0{n}:00", "text": None, "data": None}
                 for n, kind in enumerate(("created", "claimed", "qa_passed", "qa_deployed", "done"), 1)]})
 
-        async def source(route):
-            await route.fulfill(json={"events": [], "links": [], "message": None})
+        async def origin(route):
+            await route.fulfill(json={"state": "none", "channel": None, "at": None})
 
         await page.route(re.compile(r"/console/api/queue/completed"), archive)
         await page.route("**/console/api/tasks/main/DONE-3", task)
-        await page.route("**/console/api/tasks/main/DONE-3/source", source)
+        await page.route("**/console/api/tasks/main/DONE-3/origin", origin)
 
         # Число сводки и список за ним считаются одним правилом.
         total = office.locator("[data-vo-metric=total]")
@@ -422,7 +427,7 @@ async def test_virtual_office_lists_unclaimed_and_closed_cards(served, chromium,
 
 @pytest.mark.parametrize("width", [320, 1280])
 async def test_virtual_office_shows_card_path_from_its_journal(served, chromium, width):
-    fixtures = {"inbox_error": False, "scope_board": True}
+    fixtures = {"inbox_error": False, "record_requests": [], "scope_board": True}
     page, errors = await _open(chromium, served, width, fixtures)
     try:
         office = page.locator("#launcher .vo-office")
@@ -436,16 +441,11 @@ async def test_virtual_office_shows_card_path_from_its_journal(served, chromium,
         async def task(route):
             await route.fulfill(json={"events": journal, "questions": [], "actions": []})
 
-        async def source(route):
-            await route.fulfill(json={"events": ["77"], "links": [], "message": None})
-
-        async def message(route):
-            await route.fulfill(json={"source": "Telegram", "at": "2026-12-23T09:58:00", "sender": "SENDER_SENTINEL",
-                                      "text": "BODY_SENTINEL", "attachments": []})
+        async def origin(route):
+            await route.fulfill(json={"state": "ready", "channel": "Telegram", "at": "2026-12-23T09:58:00"})
 
         await page.route("**/console/api/tasks/main/FIXTURE-DUET", task)
-        await page.route("**/console/api/tasks/main/FIXTURE-DUET/source", source)
-        await page.route("**/console/api/inbox/77/message", message)
+        await page.route("**/console/api/tasks/main/FIXTURE-DUET/origin", origin)
         await office.locator("[data-vo-open=duet]").click()
         panel = office.locator("[data-vo-department-detail=duet]")
         card = panel.locator(".vo-card")
@@ -459,7 +459,8 @@ async def test_virtual_office_shows_card_path_from_its_journal(served, chromium,
         await expect(panel.locator(".vo-path")).to_contain_text("нет записей: выкладка")
         await expect(panel.locator(".vo-path")).not_to_contain_text("Invalid Date")
         await expect(panel.locator(".vo-path li").first).to_contain_text("Telegram")
-        await expect(office).not_to_contain_text(re.compile("SENDER_SENTINEL|BODY_SENTINEL"))
+        # Ради канала и времени само сообщение не запрашивается.
+        assert not [path for path in fixtures["record_requests"] if path.endswith(("/message", "/source"))]
         await expect(panel.locator(".vo-path li").last).to_contain_text("ОТК")
         assert await browser.no_sideways_scroll(page)
         await card.click()
