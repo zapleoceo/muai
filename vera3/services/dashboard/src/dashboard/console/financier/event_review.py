@@ -46,7 +46,7 @@ _NO_SUM = "Какую операцию и сумму учитывать по э�
 
 async def question(row: dict, policy: Policy, ctx: Ctx) -> tuple[str, str] | list[dict[str, str]] | None:
     """Решение по коду, запрос к модели без общей инструкции агента или None, если операция недоступна."""
-    if await event_outcome.staff_report(row):
+    if row.get("business") and await event_outcome.staff_report(row):
         return "clarify", _NO_SUM
     if not policy.allowed:
         return "clarify", "К какому проекту отнести финансовое событие?"

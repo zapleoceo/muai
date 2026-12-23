@@ -103,6 +103,8 @@ async def _split(db: AsyncSession, ids: list[int], lock: bool) -> tuple[list[dic
         row["revision"] = fingerprint(row, answers.get(str(row["event_id"])))
         if before.get("card"):
             row["card"] = before["card"]
+        choice = choices.get(row["event_id"])
+        row["business"] = bool(choice and choice.project in business.BUSINESS_PROJECTS)
     return [row for row in batch if row["event_id"] not in kept], kept
 
 

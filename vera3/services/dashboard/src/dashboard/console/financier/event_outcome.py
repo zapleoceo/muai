@@ -41,6 +41,8 @@ Row = dict[str, Any]
 
 async def reopen_matched(refs: set[str]) -> int:
     """A statement came after the message: mark the closed review with the posting, and the pass reviews it again."""
+    if not refs:
+        return 0
     try:
         async with get_session() as db:
             messages: dict[int, Row] = {m["id"]: {**m, "money": []} for m in (await db.execute(
@@ -53,7 +55,7 @@ async def reopen_matched(refs: set[str]) -> int:
             for m in (await db.execute(select(Money.event_id, Money.amount, Money.currency, Money.occurred_at).where(
                     Money.event_id.in_(list(messages))).order_by(Money.id))).mappings():
                 messages[m["event_id"]]["money"].append(dict(m))
-        found = await owner_evidence.matched(refs, messages.values()) if messages and refs else {}
+        found = await owner_evidence.matched(refs, messages.values()) if messages else {}
     except Exception as exc:  # noqa: BLE001 — the rest of the pass goes on, the next one tries again
         log.warning("financier: late operations unavailable: %s", type(exc).__name__)
         return 0
@@ -139,7 +141,7 @@ async def _read(db: AsyncSession, row: Row) -> tuple[Row, ProjectChoice] | None:
 
     `staff` marks one from the staff report chat. Where it came from and who wrote it decide there, not the receipt.
     """
-    event = await db.get(Event, row["event_id"]) if row["tx_id"] is None else None
+    event = await db.get(Event, row["event_id"]) if row.get("business") and row["tx_id"] is None else None
     if event is None:
         return None
     asked = await db.get(Doc, (QUESTION, str(event.id)))
