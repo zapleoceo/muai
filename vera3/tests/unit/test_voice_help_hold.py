@@ -13,11 +13,12 @@ from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from bot_telegram import help_worker, voice_worker
+from bot_telegram import help_worker, office_questions, voice_worker
 from gateway.voice_command import accept_voice_command
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.room import questions, tasks
+from vera_shared.room.jira_only import JIRA_NOTICE
 from vera_shared.room.task_queue import next_task
 from vera_shared.room.tasks import TaskBusy
 from vera_shared.timeutil import utc_naive_now
@@ -257,3 +258,66 @@ async def test_already_confirmed_task_gets_its_bot_question_acked_idempotently()
     assert (q["status"], q["ack_by"]) == ("acked", "vera")
     assert await lift_hold(ROOM, "help-vc-h", "act") is False  # повтор безвреден
     assert (await _pick())["task_id"] == "help-vc-h"
+
+
+@uses_db
+@pytest.mark.parametrize("asked_before", [False, True])
+async def test_a_request_that_became_work_ends_with_one_neutral_notice(monkeypatch, asked_before):
+    monkeypatch.setenv("OFFICE_ROOM", ROOM)
+    rec = await _open(doubts=["blind"])
+    assert not asked_before or await office_questions.send_next(rec, OWNER, 1)
+    before = len(rec.sent)
+    async with get_session() as s:
+        (await s.get(RoomTaskRow, (ROOM, "help-vc-h"))).refs = [
+            {"kind": "source", "ref": "source_uncertain: blind"}, {"kind": "jira", "ref": "X-1"}]
+    assert not await office_questions.send_next(rec, OWNER, 1)
+    now = (await queue_row("vc-h")).task_opened_at
+    assert await help_worker.track_help(rec, now + timedelta(seconds=30)) == 1
+    row = await queue_row("vc-h")
+    assert (row.status, row.help_state, row.instruction) == ("cancelled", "cancelled", "")
+    [q] = await questions.questions_of(ROOM, "help-vc-h")
+    assert q["status"] == "open"  # the Pult keeps the blocker
+    await questions.answer(room=ROOM, task_id="help-vc-h", qid=q["qid"], text="да, я")
+    assert await help_worker.track_help(rec, now + timedelta(minutes=9)) == 0
+    assert not await voice_worker.process_one(rec, OWNER) and not await voice_worker.notify_failed(rec)
+    assert rec.sent[before:] == [JIRA_NOTICE]
+    [task] = await tasks_in(ROOM)
+    assert SOURCE_CONFIRMED not in str(task.refs) and not task.auto_pickup and await _pick() is None
+
+
+@uses_db
+async def test_a_failed_notice_is_not_repeated():
+    await _open(doubts=["blind"])
+    async with get_session() as s:
+        (await s.get(RoomTaskRow, (ROOM, "help-vc-h"))).refs = [{"kind": "jira", "ref": "X-1"}]
+    send = AsyncMock(side_effect=RuntimeError)
+    now = (await queue_row("vc-h")).task_opened_at
+    await help_worker.track_help(send, now)
+    await help_worker.track_help(send, now + timedelta(minutes=9))
+    assert send.await_count == 1 and (await queue_row("vc-h")).status == "cancelled"
+
+
+@uses_db
+async def test_a_personal_voice_question_is_delivered_answered_and_executed(monkeypatch):
+    monkeypatch.setenv("OFFICE_ROOM", ROOM)
+    rec = await _open(doubts=["blind"])
+    assert await office_questions.send_next(rec, OWNER, 1) and "Это ты сказал?" in rec.sent[-1]
+    [q] = await questions.questions_of(ROOM, "help-vc-h")
+    await questions.answer(room=ROOM, task_id="help-vc-h", qid=q["qid"], text="да, я")
+    await help_worker.track_help(rec, (await queue_row("vc-h")).task_opened_at)
+    assert JIRA_NOTICE not in rec.sent and (await _pick())["task_id"] == "help-vc-h"
+
+
+@uses_db
+@pytest.mark.parametrize("window,notice", [("SIN-1 — Jira", JIRA_NOTICE), ("myAI — vera3", None)])
+async def test_a_refused_work_request_is_reported_without_its_text(window, notice):
+    await accept_voice_command(help_cmd("vc-j", doubts=["blind"], window_title=window), x_internal_secret=SECRET)
+    rec = Recorder()
+    assert await voice_worker.process_one(rec, OWNER)
+    row = await queue_row("vc-j")
+    assert row.error == ("JiraOnly" if notice else None) and not rec.sent
+    async with get_session() as s:
+        failed = await s.get(type(row), "vc-j")
+        failed.status, failed.error = "error", failed.error or "BrainError"
+    assert await voice_worker.notify_failed(rec) == 1 and not await voice_worker.notify_failed(rec)
+    assert rec.sent == [notice] if notice else "упал деплой" in rec.sent[0]

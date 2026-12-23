@@ -17,6 +17,7 @@ from html import escape
 
 from vera_shared.db.models_voice import VoiceCommandRow
 from vera_shared.redact import redact_secrets
+from vera_shared.room.jira_only import JIRA_NOTICE, JiraOnly
 from vera_shared.room.office_report import task_link
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_commands import (
@@ -236,7 +237,8 @@ async def notify_failed(send: Send) -> int:
                     await mark_escalated(command_id, utc_naive_now())
                 await mark_notified(command_id)
                 continue
-        text = failed_text(instruction)
+        refused = row and row.error == JiraOnly.__name__  # see `_reason`
+        text = JIRA_NOTICE if refused else failed_text(instruction)
         if row and row.task_id:
             text += "\n" + task_link(row.task_id, help_room())
         try:

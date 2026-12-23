@@ -14,6 +14,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.db.models_voice import VoiceCommandRow
 from vera_shared.redact import redact_secrets
+from vera_shared.room.jira_only import JIRA_NOTICE
 from vera_shared.room.task_number import task_number
 from vera_shared.voice_help.delivery_claim import classify_send_error, settle
 from vera_shared.voice_help.fact_route import PREFIX as FRESH_PREFIX
@@ -23,6 +24,7 @@ from vera_shared.voice_help.hold import (
     is_confirmed,
     lift_hold,
     take_details,
+    waits_in_jira,
 )
 from vera_shared.voice_help.policy import help_room, source_trusted
 from vera_shared.voice_help.preliminary import (
@@ -210,6 +212,12 @@ async def _track_one(send: Send, row: VoiceCommandRow, now: datetime) -> str | N
             return None
         await _result_unknown(row.command_id, "stale reservation", now)
         return UNKNOWN
+    if await waits_in_jira(help_room(), row.task_id):
+        # Closed before the notice: it is never repeated and the request is not executed later.
+        if not await cancel_help(row.command_id, row.help_state, now):
+            return None
+        await say(send, JIRA_NOTICE)
+        return CLOSED
     if row.instruction and await lift_hold(
             help_room(), row.task_id, normal_action(redact_secrets(row.instruction), reference_at=row.created_at)):
         log.info("help-worker: %s источник подтверждён владельцем", row.command_id)

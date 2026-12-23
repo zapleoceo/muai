@@ -37,7 +37,7 @@ async def _question_helpers(s: AsyncSession, cards: dict[tuple[str, str], RoomTa
             .outerjoin(mark, pm_engine.mark_of(mark)).outerjoin(delivery, pm_engine.sent_to_owner(delivery))
             .where(q.room.in_({room for room, _ in cards}), q.task_id.in_([tid for _, tid in cards]), q.status == "open"))).all():
         body = body or {}
-        if (card := cards.get((room, tid))) and jira_only(card, asked_by):
+        if (card := cards.get((room, tid))) and jira_only(card):
             found.setdefault((room, tid), set()).add(pm_engine.WITH_JIRA)
             continue
         found.setdefault((room, tid), set()).add(pm_engine.holder(body.get("state"), asked_by, told))

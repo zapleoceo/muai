@@ -198,7 +198,7 @@ async def load_report(now: datetime | None = None,
     rows, controls = inputs.rows, inputs.controls
     cards = {(row.room, row.task_id): row for row in rows}
     questions = [q for q in inputs.questions if not (
-        (card := cards.get((q.room, q.task_id))) and jira_only(card, q.asked_by))]
+        (card := cards.get((q.room, q.task_id))) and jira_only(card))]
     scope_record = _latest_scope_record(inputs.scope_rows)
     pending_decisions, excluded_backlog, current_handoffs = (
         scope_record[1] if scope_record else ({}, {}, {}))

@@ -41,9 +41,9 @@ def test_work_contour_stays_in_jira_and_a_bare_wait_goes_to_duet_and_dot(facts):
         "jira" if facts["work"] else "private")
 
 
-def test_a_voice_confirmation_and_an_approval_of_the_work_contour():
+def test_nothing_of_the_work_contour_goes_to_the_owner():
     facts = {"work": True, "private": False, "owner_wait": True}
-    assert first(CARD, "Это ты сказал?", "vera", **facts) == "owner"
+    assert first(CARD, "Это ты сказал?", "vera", **facts) == "jira"
     assert first(CARD, "Оплатить счёт хостинга сейчас?", "claude", **facts) == "jira"
 
 

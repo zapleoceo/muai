@@ -18,26 +18,19 @@ from vera_shared.room.personal import is_personal
 from vera_shared.voice_help.policy import AGENT as VOICE
 
 
-def _work(task: Any) -> bool:
-    """The card belongs to the work contour, whose data stays out of Office. Needs task_id, project, refs and paths."""
+def jira_only(task: Any) -> bool:
+    """A card of the work contour: its questions are settled in Jira, a voice confirmation too. Office shows only that
+    there is one: no message, no model, no copy of the text. Needs task_id, project, refs and paths."""
     return (is_jira_only(task.project, task.task_id) or area_of(task, load_rules()) != PERSONAL or inbox_project_key(task.project) in {"itstep", "sinos"}
             or any(isinstance(ref, dict) and ref.get("kind") == "jira" for ref in task.refs or ()))
-
-
-def jira_only(task: Any, asked_by: str) -> bool:
-    """The question is settled in Jira. Office shows only that it exists: no message, no model, no copy of the text.
-
-    A voice confirmation asks who spoke, so it stays with the owner.
-    """
-    return asked_by != VOICE and _work(task)
 
 
 async def in_jira(db: AsyncSession) -> list[int]:
     """Open questions that nobody in Office may get. Read before every hand-over: a card may get its Jira ref later."""
     rows = await db.execute(
-        select(Question.qid, Question.asked_by, Task.task_id, Task.project, Task.refs, Task.paths)
+        select(Question.qid, Task.task_id, Task.project, Task.refs, Task.paths)
         .join(Task, and_(Task.room == Question.room, Task.task_id == Question.task_id)).where(Question.status == "open"))
-    return [row.qid for row in rows if jira_only(row, row.asked_by)]
+    return [row.qid for row in rows if jira_only(row)]
 
 
 def first_responder(task: Task, question: Question) -> str:
@@ -47,7 +40,7 @@ def first_responder(task: Task, question: Question) -> str:
     `agent_answer` does not let them decide such a matter for the owner. The same goes for a card that waits for the
     owner: the wait alone proves nothing.
     """
-    if jira_only(task, question.asked_by):
+    if jira_only(task):
         return WITH_JIRA
     named = owner_wait(task)
     if question.asked_by == VOICE or asks_approval(question.question, named=named):

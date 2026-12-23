@@ -48,7 +48,7 @@ async def pass_on(db: AsyncSession, question: Question, to: str, *, owner_only: 
     owner_only: the model left it to the owner. An agent cannot answer it in his place, but the need is not proven.
     """
     task = await db.get(Task, (question.room, question.task_id))
-    if task is None or jira_only(task, question.asked_by):
+    if task is None or jira_only(task):
         return
     mark = await db.get(Item, (pm_engine.MARK, str(question.qid)), populate_existing=True)
     if mark and mark.body["state"] != pm_engine.WITH_PM:

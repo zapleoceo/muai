@@ -360,13 +360,27 @@ async def test_the_text_of_a_work_question_is_not_copied(sqlite_db, tid, copied)
     assert sum("секретный" in text for text in texts) == (4 if copied else 0)
 
 
-async def test_a_voice_confirmation_on_a_work_card_is_sent_as_before(sqlite_db):
+@pytest.mark.parametrize("work", [False, True])
+async def test_a_voice_confirmation_is_sent_only_from_a_personal_card(sqlite_db, monkeypatch, work):
+    monkeypatch.setattr(bot, "awake", lambda now: True)
     await tasks.open_task(room=R, task_id=T, agent="vera", title="Просьба", paths=None, project="muai", next_action="x",
                           responsible="Claude", priority=0)
     await hold.ask_owner_once(R, T)
+    if not work:
+        assert await _sent() and (await _attention()).state == "needs_owner"
     async with get_session() as db:
         (await db.get(RoomTaskRow, (R, T))).refs = [{"kind": "jira", "ref": "X-1"}]
-    assert await _sent() and (await _attention()).state == "needs_owner"
+    await _old(1, 60 * 48)
+    assert not await _sent()  # neither the question nor the reminder about a sent one
+    assert (await _attention()).label_ru == "рабочий вопрос, решается в Jira"
+
+
+async def test_a_voice_question_of_a_work_card_is_not_copied(sqlite_db):
+    async with get_session() as db:
+        db.add(RoomTaskRow(room=R, task_id="itstep-77", title="Просьба", created_by="vera", status="open", fencing_token=0))
+    await hold.ask_owner_once(R, "itstep-77", SECRET)
+    texts = [m.body for m in await _all(RoomMessageRow)] + [e.text or "" for e in await _all(RoomTaskEventRow)]
+    assert len(texts) == 2 and "секретный" not in str(texts)
 
 
 async def test_a_delivered_question_stays_with_the_owner_after_the_switch(sqlite_db, monkeypatch):

@@ -119,7 +119,7 @@ async def ask(*, room: str, task_id: str, agent: str, fencing_token: int, questi
         s.add(q)
         await s.flush()
         row.status, row.owner, row.updated_at = "blocked", OWNER, utc_naive_now()
-        shown = JIRA_QUESTION if jira_only(row, agent) else question  # the text of a work question stays in its record
+        shown = JIRA_QUESTION if jira_only(row) else question  # the text of a work question stays in its record
         await record_event(s, room=room, task_id=task_id, kind="question", agent=agent,
                            session=row.holder_session, account=row.holder_account,
                            fencing_token=fencing_token, text=shown,
@@ -171,7 +171,7 @@ async def _answer_in(s: AsyncSession, room: str, task_id: str, qid: int, text: s
     s.add(row)
     q.status = "answered"
     await s.flush()
-    work = task is not None and jira_only(task, q.asked_by)
+    work = task is not None and jira_only(task)
     shown = f"{JIRA_QUESTION}, ответ в карточке" if work else text
     await record_event(s, room=room, task_id=task_id, kind="answered", agent=by,
                        source_kind=SERVICE if by == PM else AGENT if instead else None, text=shown, data={"qid": qid, **({"answer_id": row.id} if VIA_MCP.get() else {})})

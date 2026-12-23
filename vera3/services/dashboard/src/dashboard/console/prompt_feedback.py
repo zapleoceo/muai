@@ -218,7 +218,7 @@ async def _tasks(db, start, end):
                     Answer.answered_at >= start, Answer.answered_at < end))
     for row in await db.execute(query):
         ident, at, text, task, question, asker, project, refs, _ = row
-        if ident in ignored or jira_only(row, asker) or inbox_project_key(project) in {"sim", "veranda"} or asker == "nightly-analyst":
+        if ident in ignored or jira_only(row) or inbox_project_key(project) in {"sim", "veranda"} or asker == "nightly-analyst":
             continue
         agent = asker if asker in ROLES or asker in ROLE_BY_TOOL else "pm"
         links[f"answer-{ident}"] = _source_ids(task, refs)
