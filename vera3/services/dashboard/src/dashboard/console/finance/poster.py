@@ -116,13 +116,15 @@ def _check(row: dict) -> list[Check] | None:
     """Чек делится на списание с депозита и заказ, оплаченный иначе: вместе они дают сумму чека один раз.
 
     В ответах Poster payed_sum включает депозит, хотя документация описывает его как наличные плюс карта.
-    None — списано больше, чем оплачено: такой чек пропускается, прежние данные остаются.
+    None — списано больше, чем оплачено, или нет признака возврата: чек пропускается, прежние данные остаются.
     """
     number, status = str(int(row["transaction_id"])), str(row["status"])
     if status != _CLOSED:
         # Незнакомый статус ничего не говорит о списании: прежние данные остаются.
         return [Check(number, _STATES[status], op=op) for op in (OP_TYPE, ORDER)] if status in _STATES else []
-    if str(row["print_fiscal"]) == _REFUND:
+    if (fiscal := row.get("print_fiscal")) is None:
+        return None
+    if str(fiscal) == _REFUND:
         return [Check(number, "refunded", op=op) for op in (OP_TYPE, ORDER)]
     paid = _minor(row["payed_ewallet"])
     total = _minor(row["payed_sum"])
@@ -138,12 +140,17 @@ def _check(row: dict) -> list[Check] | None:
     ]
 
 
-async def checks(start: date, end: date) -> tuple[list[Check], int]:
-    """Чеки за дни и число пропущенных. Ответ приходит целиком: предела строк у метода нет, next_tr не нужен."""
+async def checks(start: date, end: date) -> tuple[list[Check], set[str]]:
+    """Чеки за дни и номера пропущенных. Ответ приходит целиком: предела строк у метода нет, next_tr не нужен."""
     rows = await _query(CHECKS, type="clients", id=_env("CLIENT_ID"), status=0, timezone="client",
                         dateFrom=f"{start:%Y%m%d}", dateTo=f"{end:%Y%m%d}")
-    parts = [_check(row) for row in rows]
-    return [check for part in parts if part for check in part], parts.count(None)
+    found, skipped = [], set()
+    for row in rows:
+        if (part := _check(row)) is None:
+            skipped.add(str(int(row["transaction_id"])))
+        else:
+            found += part
+    return found, skipped
 
 
 @dataclass

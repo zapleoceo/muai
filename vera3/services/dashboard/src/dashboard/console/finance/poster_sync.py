@@ -74,10 +74,12 @@ def _end_ms(end: date) -> int:
     return int(datetime.combine(end, time(), st.TZ).timestamp() * 1000)
 
 
-async def _checks(start: date, end: date, scope: str) -> SyncResult:
-    found, skipped = await poster.checks(start, end)
+async def _checks(skipped: set[str], start: date, end: date, scope: str) -> SyncResult:
+    """skipped копится за весь проход. Пока он не пуст, курсор стоит, и следующий проход снова читает с этого места."""
+    found, unclear = await poster.checks(start, end)
+    skipped |= unclear
     written = await _save(scope, found, poster.CHECKS)
-    return SyncResult(ok=True, imported=written, cursor_ms=_end_ms(end), ret_msg=f"skipped:{skipped}")
+    return SyncResult(ok=True, imported=written, cursor_ms=None if skipped else _end_ms(end), ret_msg=f"skipped:{len(skipped)}")
 
 
 async def _cashflow(start: date, end: date, scope: str) -> SyncResult:
@@ -104,17 +106,18 @@ async def _read(endpoint: str, scope: str, step: Callable[[str], Awaitable[SyncR
 
 
 async def _history(endpoint: str, scope: str, step: Callable[[date, date, str], Awaitable[SyncResult]]) -> bool:
-    """Вся история окнами по году; курсор двигается после каждого окна, поэтому обрыв продолжается с того же места."""
+    """Вся история окнами по году от сохранённого курсора; его двигает сам шаг, поэтому обрыв продолжается с того же места."""
     today = ledger.today()
+    cursor = (_flow_cursor.get(scope) if endpoint == poster.CASHFLOW
+              else (await repo.sync_position(SOURCE, scope, endpoint)).cursor_ms)
     while True:
-        cursor = (_flow_cursor.get(scope) if endpoint == poster.CASHFLOW
-                  else (await repo.sync_position(SOURCE, scope, endpoint)).cursor_ms)
         start = datetime.fromtimestamp(cursor / 1000, st.TZ).date() - OVERLAP if cursor else BEGIN
         end = min(start + WINDOW, today)
         if not await _read(endpoint, scope, partial(step, start, end)):
             return False
+        cursor = _end_ms(end)
         if endpoint == poster.CASHFLOW:
-            _flow_cursor[scope] = _end_ms(end)
+            _flow_cursor[scope] = cursor
         if end == today:
             return True
         await asyncio.sleep(PAUSE)
@@ -124,7 +127,7 @@ async def tick() -> int:
     if not poster.configured():
         return HOUR
     scope = poster.account_scope()
-    done = [await _read(poster.CLIENT, scope, _balance), await _history(CHECKS, scope, _checks)]
+    done = [await _read(poster.CLIENT, scope, _balance), await _history(CHECKS, scope, partial(_checks, set()))]
     if poster.cashflow_enabled():
         done.append(await _history(poster.CASHFLOW, scope, _cashflow))
     return HOUR if all(done) else RETRY
