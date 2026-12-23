@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -488,8 +489,17 @@ async def test_deposit_checks_keep_the_row_its_explanation_and_the_transition(pg
         assert (row["amount"], row["explanation"], len(json.loads(row["raw"])["changes"])) == (Decimal(-150), "Обед", 2)
 
         assert await conn.fetchval("SELECT count(*) FROM fin_postings WHERE op_type='deposit_charge'") == 0
-        assert [(r["amount"], r["state"]) for r in await deposit_repo.charges("poster:other")] == [(Decimal(-300), "charged")]
-        assert len(await deposit_repo.charges("poster:mine")) == 2
+        assert [(r["amount"], r["state"]) for r in await deposit_repo.entries("poster:other")] == [(Decimal(-300), "charged")]
+        assert len(await deposit_repo.entries("poster:mine")) == 2
+
+        cafe = await deposit_repo.account("poster:mine:cafe", "Veranda", "VND", "cafe")
+        await save(cafe, replace(charged("1", "70"), op=deposit_repo.ORDER, method="card"),
+                   replace(charged("1", "900"), op=deposit_repo.DIVIDEND, method="cash", proof="payee"))
+        assert {(r["op"], r["amount"], r["method"]) for r in await deposit_repo.entries("poster:mine")} >= {
+            ("cafe_order", Decimal(-70), "card"), ("dividend", Decimal(900), "cash")}
+        day = charged("1", "1").day
+        assert await deposit_repo.active("poster:mine:cafe", "dividend", day, day) == {"1": "payee"}
+        assert await conn.fetchval("SELECT count(*) FROM fin_postings WHERE account_id=$1", cafe) == 0
         await repo.record_sync("poster", "mine", "clients.getClient", SyncResult(ok=False, ret_code=10))
         [state] = await repo.scope_report("poster", "mine")
         assert state["last_ok_at"] is None and state["ret_code"] == 10

@@ -1,6 +1,6 @@
-"""Списания с депозита (Poster) в fin_transactions. Строка не удаляется: правка и отмена чека остаются в raw.changes.
+"""Личная история Poster в fin_transactions. Строка не удаляется: правка и отмена остаются в raw.changes.
 
-`deposit_charge` не входит в fin_postings: пока источник пополнений неизвестен, списание — не расход.
+Ни один тип отсюда не входит в fin_postings: сами деньги проходят по банку и наличным, здесь — сторона кафе.
 """
 
 from __future__ import annotations
@@ -18,13 +18,24 @@ from vera_shared.db.engine import get_session
 from vera_shared.timeutil import utc_naive_now
 
 OP_TYPE = "deposit_charge"
+TOPUP = "deposit_topup"
+ORDER = "cafe_order"
+DIVIDEND = "dividend"
 CHARGED = "charged"
-_FACTS = ("state", "amount", "at", "check_sum")
+CAFE = ":cafe"  # заказы и дивиденды лежат на отдельном счёте: депозит они не меняют
+_FACTS = ("state", "amount", "at", "check_sum", "method", "proof")
+# тип → приставка ключа, знак суммы, описание
+_OPS = {OP_TYPE: ("", -1, "Veranda, чек № {}"), ORDER: ("order:", -1, "Veranda, заказ № {}"),
+        TOPUP: ("topup:", 1, "Пополнение депозита, операция № {}"),
+        DIVIDEND: ("dividend:", 1, "Дивиденды Veranda, операция № {}")}
 
 
 @dataclass(frozen=True)
 class Check:
-    """Чек, как его отдал источник. state: charged | open | removed | paid_otherwise; у последних трёх at и amount пусты."""
+    """Чек или операция источника. Действует только state=charged; у прочих состояний at и amount пусты.
+
+    method — чем оплачено; proof — почему операция кафе признана личной.
+    """
 
     number: str
     state: str
@@ -32,15 +43,19 @@ class Check:
     day: date | None = None
     amount: Decimal | None = None
     check_sum: Decimal | None = None
+    op: str = OP_TYPE
+    method: str | None = None
+    proof: str | None = None
 
     def facts(self) -> dict[str, Any]:
         return {"state": self.state, "amount": None if self.amount is None else format(self.amount, "f"),
                 "at": self.at.astimezone(UTC).isoformat() if self.at else None,
-                "check_sum": None if self.check_sum is None else format(self.check_sum, "f")}
+                "check_sum": None if self.check_sum is None else format(self.check_sum, "f"),
+                "method": self.method, "proof": self.proof}
 
 
 def transition(old: dict[str, Any] | None, check: Check, seen_at: str, source: str) -> dict[str, Any] | None:
-    """Новый raw строки или None, если менять нечего. Чек, который ни разу не списывал депозит, строки не получает."""
+    """Новый raw строки или None, если менять нечего. То, что ни разу не действовало, строки не получает."""
     new = check.facts()
     if old is None:
         return {"number": check.number, **new, "changes": []} if check.state == CHARGED else None
@@ -51,11 +66,11 @@ def transition(old: dict[str, Any] | None, check: Check, seen_at: str, source: s
     return {**old, **new, "changes": [*old.get("changes", []), change]}
 
 
-async def account(ref: str, name: str, currency: str) -> int:
+async def account(ref: str, name: str, currency: str, kind: str = "deposit") -> int:
     async with get_session() as s:
         return await s.scalar(
-            text("SELECT fin_account_upsert('poster', :name, :currency, 'self', 'deposit', :ref)"),
-            {"name": name, "currency": currency, "ref": ref},
+            text("SELECT fin_account_upsert('poster', :name, :currency, 'self', :kind, :ref)"),
+            {"name": name, "currency": currency, "kind": kind, "ref": ref},
         )
 
 
@@ -65,7 +80,8 @@ async def save_checks(account_id: int, checks: Iterable[Check], *, currency: str
     async with get_session() as s:
         await s.execute(text("SELECT id FROM fin_accounts WHERE id = :id FOR UPDATE"), {"id": account_id})
         for check in checks:
-            key = f"poster:{account_id}:{check.number}"
+            prefix, sign, title = _OPS[check.op]
+            key = f"poster:{account_id}:{prefix}{check.number}"
             row = (await s.execute(text(
                 "SELECT at, day, amount, description, raw FROM fin_transactions WHERE external_hash = :key"),
                 {"key": key})).first()
@@ -77,19 +93,31 @@ async def save_checks(account_id: int, checks: Iterable[Check], *, currency: str
             await s.execute(text(
                 "SELECT fin_tx_upsert(:account, :key, :type, :at, :day, :amount, :currency, NULL, :description,"
                 " CAST(:raw AS jsonb), NULL)"), {
-                "account": account_id, "key": key, "type": OP_TYPE, "currency": currency,
+                "account": account_id, "key": key, "type": check.op, "currency": currency,
                 "at": check.at if charged else row.at, "day": check.day if charged else row.day,
-                "amount": -check.amount if charged else row.amount,
-                "description": f"Veranda, чек № {check.number}", "raw": json.dumps(raw, ensure_ascii=False)})
+                "amount": sign * check.amount if charged else row.amount,
+                "description": title.format(check.number), "raw": json.dumps(raw, ensure_ascii=False)})
             written += 1
     return written
 
 
-async def charges(ref: str) -> list[dict[str, Any]]:
-    """Списания одного счёта по точному provider_ref, вместе с отменёнными."""
+async def active(ref: str, op: str, start: date, end: date) -> dict[str, str | None]:
+    """Действующие операции счёта за дни: номер → основание."""
     async with get_session() as s:
         rows = await s.execute(text(
-            "SELECT t.id, t.day, t.amount, t.currency, t.description, t.raw->>'state' AS state FROM fin_transactions t"
+            "SELECT t.raw->>'number' AS number, t.raw->>'proof' AS proof FROM fin_transactions t"
             " JOIN fin_accounts a ON a.id = t.account_id WHERE a.provider_ref = :ref AND t.op_type = :type"
-            " ORDER BY t.at DESC, t.id DESC"), {"ref": ref, "type": OP_TYPE})
+            " AND t.raw->>'state' = :state AND t.day BETWEEN :start AND :end"),
+            {"ref": ref, "type": op, "state": CHARGED, "start": start, "end": end})
+        return {r.number: r.proof for r in rows}
+
+
+async def entries(ref: str) -> list[dict[str, Any]]:
+    """Вся история одного подключения по точному provider_ref, вместе с отменёнными."""
+    async with get_session() as s:
+        rows = await s.execute(text(
+            "SELECT t.id, t.op_type AS op, t.day, t.amount, t.currency, t.description, t.raw->>'state' AS state,"
+            " t.raw->>'method' AS method FROM fin_transactions t"
+            " JOIN fin_accounts a ON a.id = t.account_id WHERE a.provider_ref IN (:ref, :cafe)"
+            " ORDER BY t.at DESC, t.id DESC"), {"ref": ref, "cafe": ref + CAFE})
         return [dict(r) for r in rows.mappings()]
