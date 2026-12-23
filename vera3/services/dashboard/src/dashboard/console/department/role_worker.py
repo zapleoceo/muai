@@ -77,6 +77,8 @@ async def payload(role: roles.Role, row: Row, request: roles.Request, ticket: st
         raise ValueError("A role never asks for a paid key")
     if role.billing == "free":
         options["key_tier"] = "free"
+    else:
+        options["no_paid"] = True
     return await prepare_payload(role.id, {
         "workflow": CATALOG[role.id][1], **options, "messages": messages, "priority": row["priority"],
         "trace_id": ticket, "labels": {"source": studio_broker.SOURCE}})
@@ -166,13 +168,17 @@ async def _answer(role: roles.Role, row: Row) -> tuple[Row, Row] | None:
         else:
             await sending.postpone(row, "Брокер не отдаёт результат, запрос состояния повторяется", sending.PAUSE)
         return None
-    if job.get("status") in ("error", "cancelled", "failed"):
-        if closed := await sending.close(row, "error", job):
+    if job.get("status") not in ("done", "error", "cancelled", "failed"):
+        return None
+    # A private event keeps no free text of the Broker. The role still gets the whole reply.
+    known = await studio_broker.registered(job) if row.get("private") else job
+    if job["status"] != "done":
+        if closed := await sending.close(row, "error", known):
             await _broken(closed, job)
         return None
-    if job.get("status") != "done" or not (closed := await sending.close(row, "done", job, reply=job)):
+    if not (closed := await sending.close(row, "done", known, reply=job)):
         return None
-    await save_receipt(CATALOG[role.id][1], call["job_id"], job, agent=role.id)
+    await save_receipt(CATALOG[role.id][1], call["job_id"], known, agent=role.id)
     return closed, job
 
 

@@ -156,9 +156,25 @@ async def console_usage(start: date | None = None, end: date | None = None) -> d
 
 
 async def queue_ready(queue: str, *, subscription: bool = True) -> bool:
-    """The queue is configured, by default with a subscription step. It says nothing about who will answer."""
-    params = {"require_subscription": "true"} if subscription else {}
-    return (await request(f"queues/{queue}/readiness", **params)).get("ready") is True
+    """The queue is configured, by default with a subscription step and the ban on paid keys.
+
+    A Broker that does not know `no_paid` ignores the parameter and does not confirm it: the queue is not ready.
+    It says nothing about who will answer."""
+    if not subscription:
+        return (await request(f"queues/{queue}/readiness")).get("ready") is True
+    reply = await request(f"queues/{queue}/readiness", require_subscription="true", no_paid="true")
+    return reply.get("ready") is True and reply.get("no_paid") is True
+
+
+async def registered(job: dict[str, Any]) -> dict[str, Any]:
+    """The reply with the model and the provider only as the Broker catalogue names them."""
+    served, provider = job.get("model_served"), job.get("provider")
+    try:
+        rows = await models()
+    except HTTPException:
+        rows = []
+    return {**job, "model_served": served if any(m["id"] == served for m in rows) else None,
+            "provider": provider if any(m.get("owned_by") == provider for m in rows) else None}
 
 
 async def resolve_model(model_id: str) -> dict[str, Any]:

@@ -40,7 +40,7 @@ class Broker:
 
     async def request(self, path, *, post=None, key=None, **params):
         if path.startswith("queues/"):
-            return {"ready": True}
+            return {"ready": True, "no_paid": True}
         if path != "jobs":
             return self.jobs[int(path.split("/")[1])]
         assert params == {"queue": "agent.office.pm"}
@@ -218,6 +218,8 @@ async def test_other_cards_and_excerpts_do_not_reach_the_model(broker):
     await neighbour("СЕКРЕТ-1", "Отчёт", "muai", personal=True)
     await neighbour("СЕКРЕТ-2", "Пульт", "muai")
     await neighbour("СЕКРЕТ-3", "Отчёт", "Семья")
+    before = await ask("СЕКРЕТ прежнего вопроса?")
+    await questions.answer(room="main", task_id="t", qid=before, text="СЕКРЕТ прежнего ответа", by="owner")
     await ask()
     async with get_session() as db:
         (await db.get(RoomTaskRow, ("main", "t"))).refs = [

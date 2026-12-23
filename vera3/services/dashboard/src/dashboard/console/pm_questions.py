@@ -20,7 +20,6 @@ from vera_shared.room import questions
 from vera_shared.room.messages import add_message
 from vera_shared.room.owner_block import owner_wait
 from vera_shared.room.personal import is_personal
-from vera_shared.room.question_view import list_questions
 from vera_shared.room.task_store import _locked
 from vera_shared.timeutil import utc_naive_now
 
@@ -147,9 +146,7 @@ async def prepare(event: Row) -> roles.Request | roles.Done | roles.Fail:
     policy = await office_pm._policy(task.project)
     if not policy.allowed:
         return _to(qid, pm_role.OWNER, "Нет правил проекта, вопрос передан владельцу")
-    async with st._use() as db:
-        earlier = [q for q in await list_questions(db, task.room, task.task_id) if q["qid"] != qid]
-    return pm_role.question_request(_card(task), question.question, earlier, policy.prompt)
+    return pm_role.question_request(_card(task), question.question, policy.prompt)
 
 
 async def apply(event: Row, answer: roles.Answer) -> roles.Done | roles.Fail:
