@@ -12,6 +12,7 @@ from vera_shared.room import office_rules
 
 from dashboard.console import session, studio_broker
 from dashboard.console.actions import require_same_origin
+from dashboard.console.department import plan_runs
 from dashboard.console.finance.sources import BudgetAgent
 from dashboard.console.studio_team import catalog, engine, plans, scheduler, sources
 from dashboard.console.studio_team import state as st
@@ -119,7 +120,8 @@ async def plan_action(key: PlanID, action: Literal["pause", "archive"], body: Re
 
 @router.get("/runs/{key}")
 async def run_detail(key: PlanID) -> st.Row:
-    return await st.require("run", key)
+    row = await st.require("run", key)
+    return {**row, "answer": await plan_runs.answer(row)} if row.get("department") else row
 
 
 @router.post("/runs/{key}", dependencies=WRITE)
@@ -133,10 +135,13 @@ async def decision(key: PlanID, body: Decision) -> st.Row:
                 raise HTTPException(409, "Этот запуск не ждёт подтверждения")
             return await engine.change(row, "queued", "Владелец подтвердил передачу",
                                        index=row["index"] + 1)
+        job = row["jobs"][-1] if row["state"] == "running" and row["jobs"] else None
+        if row.get("department"):
+            job = await plan_runs.stop(row, "Владелец остановил процесс")
         result = await engine.change(row, "cancelled", "Владелец остановил процесс")
-    if row["state"] == "running":
+    if job:
         try:
-            await studio_broker.job_detail(row["jobs"][-1], cancel=True)
+            await studio_broker.job_detail(job, cancel=True)
         except HTTPException as exc:
             raise HTTPException(
                 502, "Цепочка остановлена. Отмену текущего запроса проверьте у Брокера") from exc

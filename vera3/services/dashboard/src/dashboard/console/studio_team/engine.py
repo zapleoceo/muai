@@ -20,6 +20,13 @@ log = logging.getLogger(__name__)
 HANDOFF_CHARS = 24_000
 
 
+class LimitReached(HTTPException):
+    """The daily limit is used up. It resets by itself, unlike other refusals."""
+
+    def __init__(self) -> None:
+        super().__init__(409, "Дневной лимит агента исчерпан. Новые запросы доступны после полуночи (UTC+7)")
+
+
 async def check_agent(agent: st.Row, version: int, rev: int) -> st.Row:
     policy = await st.policy(agent["agent_def_id"])
     if not agent["active"] or agent["version"] != version or policy["rev"] != rev:
@@ -38,7 +45,7 @@ async def _reserve(key: str, ticket: str, fingerprint: str, policy: st.Row,
             raise HTTPException(409, "Повторная отправка запрещена. Проверьте журнал запусков")
         cap = policy.get("limit")
         if cap is not None and await st.used_today(key) >= cap:
-            raise HTTPException(409, "Дневной лимит агента исчерпан")
+            raise LimitReached
         return await st.put("attempt", ticket, {**values, "digest": fingerprint, "status": "sending"})
 
 

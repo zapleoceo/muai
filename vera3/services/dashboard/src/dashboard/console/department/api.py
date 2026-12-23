@@ -23,7 +23,6 @@ from dashboard.console.studio_team import plans, scheduler
 from dashboard.console.studio_team import state as st
 
 router = APIRouter(prefix="/console/api/department", dependencies=[Depends(session.require_console)])
-STOPPABLE = ("queued", "sending", "running")
 WRITE = [Depends(require_same_origin)]
 Key = Annotated[str, Path(pattern=r"^[a-zA-Z0-9_-]{1,128}$")]
 Kind = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
@@ -173,7 +172,7 @@ async def route_again(key: Key) -> st.Row:
 async def stop_event(key: Key) -> st.Row:
     async with st.atomic():
         row = await store.require(key)
-        if row["state"] not in STOPPABLE:
+        if row["state"] not in routing.STOPPABLE:
             raise HTTPException(409, "Этап изменился, обновите журнал")
         saved = await routing.record(row, "cancelled", "control", "Владелец остановил обработку")
     if row["state"] == "running":

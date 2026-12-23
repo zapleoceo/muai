@@ -20,6 +20,7 @@ LIMIT = 12  # reads per scheduled run
 ROUNDS = 1  # extra model-requested rounds after the prefetched data
 UNCHANGED = "Без изменений: данные совпадают с прошлым запуском. Модель не вызывалась"
 EXHAUSTED = "Экономный режим: дополнительный круг операций уже использован"
+PREVIOUS = "В conversation твой прошлый отчёт этого процесса. Сообщи, что изменилось, и не повторяй прежнее"
 # Time and age do not make the data new: `pulse_at`, `age_s`, `minutes_ago`, `updated` …
 _VOLATILE = re.compile(r"(^|_)(at|ts|time|timestamp|date|now|updated|created|seen|checked|generated|"
                        r"age|ago|elapsed|since|uptime|idle|remaining|duration)(_|$)", re.I)

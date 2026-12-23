@@ -1730,6 +1730,29 @@ async def test_department_console_roundtrip(served, chromium, monkeypatch, width
     assert errors == []
 
 
+async def test_department_plan_run_shows_its_answer_without_a_broker_job(served, chromium):
+    from dashboard.console.department import routing
+    from dashboard.console.studio_team import engine
+    from dashboard.console.studio_team import state as st
+    from studio_kit import install_staff
+
+    await install_staff()
+    fixed = {"id": None, "rev": 0, "source": "schedule", "title": "Контроль", "agent": "staff-pulse", "prompt": "Отчёт"}
+    event = await routing.accept("schedule", "plan", "hour", {}, fixed=fixed)
+    await routing.record(event, "done", "result", "Готово", answer="Без изменений за час")
+    plan = {**await st.require("plan", "health"), "title": "Ежечасный контроль"}
+    run = await engine.enqueue(plan, "hour-run", "schedule")
+    await engine.change(run, "done", "Без изменений", department=event["id"])
+    context = await chromium.new_context(viewport={"width": 1280, "height": 830}, reduced_motion="reduce")
+    await context.add_cookies([{"name": session.CONSOLE_COOKIE, "value": console_token(), "url": served}])
+    page = await context.new_page()
+    page.set_default_timeout(5500)
+    await page.goto(f"{served}/console/#department")
+    await open_legacy_team(page, "log")
+    await window(page, "team").locator("button.record").filter(has_text="Ежечасный контроль").click()
+    await page.locator(".note").get_by_text("Без изменений за час", exact=True).wait_for()
+
+
 async def test_tasks_first_paint_timeout_and_retry(served, chromium):
     page = await chromium.new_page()
     await page.goto(f"{served}/console/static/js/view.js")
