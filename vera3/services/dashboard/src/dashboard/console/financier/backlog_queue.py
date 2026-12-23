@@ -2,7 +2,8 @@
 
 Поводы: new — не разбиралась; error — был сбой; changed — изменилась сама операция или ответ владельца;
 explained — появилось объяснение F5; owner_rule — новое правило владельца подходит к операции;
-receipt — подтверждён чек; document — в Вере появилась та же сумма; rules — модель решала по прежним правилам.
+transfer — нашлась вторая половина перевода между своими
+счетами или владелец отклонил эту пару; receipt — подтверждён чек; document — в Вере появилась та же сумма; rules — модель решала по прежним правилам.
 """
 from __future__ import annotations
 
@@ -17,7 +18,7 @@ from vera_shared.finance.explain_repo import OWNER_ANSWER
 from vera_shared.inbox.finance_source import POSTINGS
 from vera_shared.projects.source_identity import veranda_mail_pattern
 
-from dashboard.console.financier import deps_plan
+from dashboard.console.financier import deps_plan, own_transfer
 from dashboard.console.financier.deps import (
     has_table,
     module,
@@ -41,7 +42,8 @@ _FROM = ("FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id"
          " WHERE a.provider_ref IN :refs AND t.op_type IN :kinds")
 # Номера операций подставляются прямо в запрос: их число не ограничено числом параметров драйвера.
 _LISTS = {"refs": {}, "kinds": {}, "ruled": {"type_": BigInteger(), "literal_execute": True},
-          "renewed": {"type_": BigInteger(), "literal_execute": True}}
+          "renewed": {"type_": BigInteger(), "literal_execute": True},
+          "paired": {"type_": BigInteger(), "literal_execute": True}}
 
 
 async def ready() -> bool:
@@ -103,7 +105,7 @@ async def _due(s: Any) -> str:
     if await has_table("fin_explanations"):
         cases.append("WHEN EXISTS (SELECT 1 FROM fin_explanations x WHERE x.tx_id = t.id"
                      " AND x.explained_at > s.updated_at) THEN 'explained'")
-    cases.append("WHEN t.id IN :renewed THEN 'owner_rule'")
+    cases += ["WHEN t.id IN :renewed THEN 'owner_rule'", "WHEN t.id IN :paired THEN 'transfer'"]
     if await has_table("fin_tx_links"):
         cases.append("WHEN EXISTS (SELECT 1 FROM fin_tx_links l JOIN events e ON e.id = l.event_id"
                      f" WHERE l.tx_id = t.id AND l.kind = 'receipt' AND {visible} AND NOT EXISTS (SELECT 1"
@@ -124,7 +126,7 @@ async def _due(s: Any) -> str:
 
 
 async def _params(refs: set[str], version: str, now: datetime) -> dict[str, Any]:
-    return {**await _by_rules(refs), "refs": sorted(refs), "kinds": list(POSTINGS), "version": f"m{version}:%", "attempts": MAX_ATTEMPTS,
+    return {**await _by_rules(refs), "paired": await own_transfer.unreviewed(refs), "refs": sorted(refs), "kinds": list(POSTINGS), "version": f"m{version}:%", "attempts": MAX_ATTEMPTS,
             "retry": now - RETRY_AFTER, "veranda_mail_pattern": veranda_mail_pattern()}
 
 

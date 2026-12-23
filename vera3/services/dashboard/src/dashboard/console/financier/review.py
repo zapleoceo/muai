@@ -1,6 +1,6 @@
 """Разбор одной операции (T1 §17.3, «днём»). Финансист только предлагает, денежных фактов не пишет.
 
-Порядок: объяснение по коду F5 (правило владельца первым) → кандидат платежа плана (сумма и окно —
+Порядок: объяснение по коду F5 (правило владельца первым) → пара перевода между своими счетами (без модели) → кандидат платежа плана (сумма и окно —
 это лишь кандидат) → кандидат чека (видимое событие, не занятое D3 и не отклонённое владельцем) →
 модель, если операция осталась неизвестной (видит минимальные поля операции, связанных чеков и статус
 сверки без текста и идентификаторов кандидатов). Результаты сохраняются в `financier_suggestions`.
@@ -16,11 +16,19 @@ from typing import Any
 from vera_shared.inbox.policy import Policy, load_policy
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.financier import agent, deps, deps_plan, resume, suggestions
+from dashboard.console.financier import (
+    agent,
+    deps,
+    deps_plan,
+    own_transfer,
+    resume,
+    suggestions,
+)
 from dashboard.console.financier.deps import Unavailable
 from dashboard.console.financier.gate import (
     KNOWN,
     MODEL,
+    OWN_TRANSFER,
     WAIT,
     Gate,
     exhausted,
@@ -120,6 +128,12 @@ class Assessment:
     events: list[dict[str, Any]]
     vera: dict[str, Any]
     print: str
+    partner: int | None = None  # вторая половина перевода между своими счетами
+
+    @property
+    def transfer(self) -> int | None:
+        """Пара объясняет операцию вместо модели. Объяснение и платёж плана сильнее догадки о паре."""
+        return None if self.out["explained"] or self.item else self.partner
 
     @property
     def evidence(self) -> bool:
@@ -155,7 +169,10 @@ async def assess(tx: dict[str, Any], ctx: Ctx) -> Assessment:
         full = suggestions.fingerprint(full, sorted((e["event_id"], str(e.get("excerpt"))) for e in linked))
     if out["explained"]:
         full = suggestions.fingerprint(full, rule.get("rule"), rule.get("explanation"))
-    return Assessment(out, policy, item, linked, events, vera, full)
+    partner = await own_transfer.partner_of(tx, ctx.refs)
+    if partner:
+        full = suggestions.fingerprint(full, "own_transfer", partner)
+    return Assessment(out, policy, item, linked, events, vera, full, partner)
 
 
 def model_event(tx: dict[str, Any], found: Assessment, similar: dict[str, Any] | None, *,
@@ -189,9 +206,10 @@ async def _judge(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | Handoff, found: 
 
 
 async def propose(tx: dict[str, Any], found: Assessment) -> int:
-    """Предложения по коду: платёж плана, объяснение по нему и единственный чек рядом с операцией."""
+    """Предложения по коду: платёж плана, объяснение по нему, единственный чек рядом и пара перевода."""
     near = found.events if found.vera.get("window") == "operation" else []
-    return await _suggest(tx, found.item, near, found.out["explained"])
+    made = await _suggest(tx, found.item, near, found.out["explained"])
+    return made + (await own_transfer.propose(tx["id"], found.transfer) if found.transfer else 0)
 
 
 async def settle(tx: dict[str, Any], found: Assessment, mark: str, at: datetime) -> None:
@@ -200,6 +218,7 @@ async def settle(tx: dict[str, Any], found: Assessment, mark: str, at: datetime)
     previous = await suggestions.seen(subject)
     await suggestions.remember(subject, print_, "done", at=at)
     await suggestions.remember_receipts(tx["id"], {e["event_id"] for e in found.linked}, print_)
+    await own_transfer.remember(tx["id"], found.partner, print_)
     if previous and previous["outcome"] == "done":
         await suggestions.remember(f"retry:{subject}", tx_print(tx), "done")
 
@@ -219,7 +238,9 @@ async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | Handoff | Non
         return out
     out["suggested"] = await propose(tx, found)
     mark = "d"
-    if not out["explained"] and ask is not None:
+    if found.transfer:
+        out["reason"] = OWN_TRANSFER
+    elif not out["explained"] and ask is not None:
         resumed = isinstance(ask, resume.Broker) and bool(ask.steps)
         decision, similar = await gate.decide(tx, ctx.refs, found, resumed=resumed) if gate else (MODEL, None)
         out["reason"] = None if decision == MODEL else decision

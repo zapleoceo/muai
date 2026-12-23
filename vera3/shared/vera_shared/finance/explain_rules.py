@@ -68,6 +68,16 @@ def transfer_candidate(tx: Tx, others: Iterable[Tx]) -> Candidate | None:
     return Candidate("own_transfer", pairs[0].id) if len(pairs) == 1 else None
 
 
+def transfer_pairs(operations: Iterable[Tx]) -> dict[int, int]:
+    """Взаимные кандидаты: каждая из двух операций подходит только другой. Обе стороны есть в ответе."""
+    alike: dict[tuple[Decimal, str], list[Tx]] = {}
+    for tx in operations:
+        alike.setdefault((abs(tx.amount), tx.currency or ""), []).append(tx)
+    found = {tx.id: pair.linked_tx_id for group in alike.values() for tx in group
+             if (pair := transfer_candidate(tx, group))}
+    return {one: other for one, other in found.items() if found.get(other) == one}
+
+
 def own_transfer(tx: Tx, others: Iterable[Tx], confirmed: Iterable[frozenset[int]] = ()) -> Explained | None:
     """Перевод между своими счетами — только для подтверждённой пары (общий идентификатор или иной признак,
     который устанавливает вызывающий). Совпавшая по сумме и времени пара без подтверждения — лишь кандидат."""

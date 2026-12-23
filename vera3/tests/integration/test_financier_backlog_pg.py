@@ -4,7 +4,13 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from dashboard.console.financier import backlog_queue, deps, suggestions
+from dashboard.console.financier import (
+    backlog_queue,
+    deps,
+    deps_ledger,
+    own_transfer,
+    suggestions,
+)
 from dashboard.console.studio_team import state as st
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_financier_runs_migration_pg import (  # noqa: F401 — фикстура схемы
@@ -43,7 +49,7 @@ async def test_queue_selection_on_postgres(db, monkeypatch):  # noqa: F811
     engine = create_async_engine(_url().replace("postgresql:", "postgresql+asyncpg:", 1),
                                  connect_args={"server_settings": {"search_path": schema}})
     factory = async_sessionmaker(engine)
-    for module in (backlog_queue, deps, explain_repo, st, suggestions):
+    for module in (backlog_queue, deps, deps_ledger, explain_repo, st, suggestions):
         monkeypatch.setattr(module, "get_session", factory.begin)
     fresh = (NOW - timedelta(days=2)).replace(tzinfo=UTC)
 
@@ -89,5 +95,17 @@ async def test_queue_selection_on_postgres(db, monkeypatch):  # noqa: F811
         await conn.execute("UPDATE fin_transactions SET status = 'explained', explained_by = 'owner' WHERE id = 7")
         after = await backlog_queue.progress(REFS, "aaaaaaaa", NOW)
         assert (after["done"], after["unknown"]) == (1, 0)
+        await conn.execute("INSERT INTO fin_accounts VALUES (3, 'mono:second');"
+                           "INSERT INTO fin_transactions VALUES (20, 3, 'statement', '2026-01-05 09:00:01+00', '2026-01-05',"
+                           " 7, 'UAH', NULL, NULL, '2026-01-06')")
+        refs = {*REFS, "mono:second"}
+        assert await own_transfer.unreviewed(REFS) == [] and await own_transfer.unreviewed(refs) == [7, 20]
+        assert (await backlog_queue.progress(refs, "aaaaaaaa", NOW))["reasons"]["transfer"] == 1  # вторая половина новая
+        assert await own_transfer.propose(20, 7) == 1 and await own_transfer.propose(7, 20) == 0
+        for one, other in ((7, 20), (20, 7)):
+            await own_transfer.remember(one, other, "d:x")
+        assert await own_transfer.unreviewed(refs) == []
+        offer = next(r for r in await suggestions.open_list() if r["key"] == "transfer:7:20")
+        assert await suggestions.reject(offer["id"]) and await own_transfer.unreviewed(refs) == [7]
     finally:
         await engine.dispose()

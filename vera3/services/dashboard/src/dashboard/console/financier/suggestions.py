@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -128,6 +129,16 @@ def answer_key(group: str, explanation: str) -> str:
     return f"{group}:{fingerprint(explanation)}"
 
 
+async def withdraw(tx_ids: Iterable[int], *, keep: str) -> None:
+    """Снять открытые вопросы и объяснения самих операций. Общие для группы похожих и предложение `keep` остаются."""
+    t = suggestions_table.c
+    async with st._use() as s:
+        opened = (await s.execute(select(t.id, t.payload).where(
+            t.status == "open", t.kind.in_(("question", "explanation")), t.tx_id.in_(tuple(tx_ids)), t.key != keep))).all()
+        if stale := [r.id for r in opened if "similar" not in r.payload]:
+            await s.execute(delete(suggestions_table).where(t.id.in_(stale), t.status == "open"))
+
+
 async def rejections(keys: list[str]) -> dict[str, datetime]:
     """Какие из общих предложений владелец отклонил и когда."""
     if not keys or not await has_table("financier_suggestions"):
@@ -198,6 +209,16 @@ async def seen(subject: str) -> dict[str, Any] | None:
     async with st._use() as s:
         row = (await s.execute(select(seen_table).where(seen_table.c.subject == subject))).mappings().first()
     return dict(row) if row else None
+
+
+async def seen_at(subjects: list[str]) -> dict[str, datetime]:
+    """Когда разобрано каждое из перечисленного."""
+    if not subjects or not await has_table("financier_seen"):
+        return {}
+    t = seen_table.c
+    async with get_session() as s:
+        return dict((await s.execute(select(t.subject, t.updated_at).where(
+            t.subject.in_(subjects), t.outcome == "done"))).all())
 
 
 async def failure_subject(tx_id: int) -> str:

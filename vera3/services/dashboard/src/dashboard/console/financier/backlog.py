@@ -20,7 +20,13 @@ from dashboard.console.financier import (
     suggestions,
 )
 from dashboard.console.financier.backlog_queue import group_of
-from dashboard.console.financier.gate import WAIT, Gate, by_code, rules_version
+from dashboard.console.financier.gate import (
+    OWN_TRANSFER,
+    WAIT,
+    Gate,
+    by_code,
+    rules_version,
+)
 from dashboard.console.financier.review import assess, review_tx, tx_print
 from dashboard.console.financier.tools import Ctx
 
@@ -140,6 +146,8 @@ async def dry_run(ctx: Ctx, now: datetime) -> dict[str, Any]:
         decision, group = by_code(tx, found, answered), group_of(tx)
         if found.out["explained"]:
             outcome["explained"] += 1
+        elif found.transfer:
+            outcome[OWN_TRANSFER] += 1
         elif found.evidence:
             outcome["plan" if found.item else "receipt" if found.linked else f"vera_{found.vera['status']}"] += 1
         elif decision:
