@@ -3,9 +3,13 @@ from datetime import timedelta
 from unittest.mock import AsyncMock
 
 import pytest
-from dashboard.console.inbox import flow, jobs, marks, recovery
+from dashboard.console.inbox import flow, jobs, marks, stuck, stuck_signal
+from test_inbox_dispatch import add, event
+from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_inbox import InboxAttemptRow, InboxItemRow
+from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.office.intake_common import office_room
 from vera_shared.timeutil import utc_naive_now
 
 FACTS = {"ms": 60_000, "receipt": {}, "job": {}, "media": False, "failed": False, "asked": False}
@@ -54,7 +58,7 @@ async def test_pending_receipt_is_not_a_decision(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_report_groups_sources_and_reads_every_stuck_page(sqlite_db, monkeypatch):
+async def test_report_groups_sources_without_content(sqlite_db, monkeypatch):
     now = utc_naive_now()
     async with sqlite_db() as s:
         s.add_all([
@@ -67,13 +71,74 @@ async def test_report_groups_sources_and_reads_every_stuck_page(sqlite_db, monke
             InboxItemRow(id=3, source_kind="event", source_ref="3", source="gmail", received_at=now, status="decided",
                          decision_ms=40_000, sla_state="late", kv_receipt={"decision": "memory"}),
             InboxAttemptRow(item_id=3, n=1, outcome="error"), InboxAttemptRow(item_id=3, n=2, outcome="ok")])
-    page = {"event_id": 7, "reason": "Разбор задержан", "received_at": (now - timedelta(hours=1)).isoformat()}
-    monkeypatch.setattr(recovery, "backlog", AsyncMock(side_effect=[
-        {"items": [], "more": True, "next": 50}, {"items": [page], "more": False, "next": None}]))
+    monkeypatch.setattr(stuck, "find_stuck", AsyncMock(return_value=[{"id": 7, "stage": "no_job", "age_s": 90}]))
     report = await flow.flow_report(24)
     assert (report["total"], report["within"], report["share_pct"]) == (3, 1, 33.3)
     assert report["sources"]["telegram"]["late"] == {"media": 1}
     assert report["sources"]["gmail"]["late"] == {"model_error": 1}
-    assert [item["event_id"] for item in report["stuck"]] == [7] and report["stuck"][0]["age_s"] >= 3600
-    assert recovery.backlog.await_args.args == (50,) and report["stuck_more"] is False
+    assert (report["stuck"]["count"], report["stuck"]["stages"]) == (1, {"no_job": 1})
     assert "private" not in str(report)
+
+
+NOW = utc_naive_now()
+PENDING = {"decision": "pending"}
+
+
+def _at(**delta):
+    return jobs.stamp(NOW + timedelta(**delta))
+
+
+@pytest.mark.parametrize("age,receipt,job,status,stage", [
+    (30, None, None, "done", None),
+    (90, None, None, "done", "no_job"),
+    (900, None, {"state": "excluded"}, "done", None),
+    (900, None, {"state": "queued", "due": _at(minutes=-6)}, "done", "no_attempt"),
+    (900, None, {"state": "queued", "due": _at(minutes=-1)}, "done", None),
+    (900, {"decision": "memory"}, {"state": "decided"}, "done", None),
+    (900, {"decision": "memory", "answer_unresolved": True}, {"state": "decided"}, "done", "answer_unresolved"),
+    (900, PENDING, {"state": "specialist", "due": _at(minutes=3)}, "done", None),
+    (900, PENDING, {"state": "specialist"}, "done", "no_attempt"),
+    (900, PENDING, None, "done", "no_attempt"),
+    (900, PENDING, {"state": "fallback", "manual_review": True, "due": _at(minutes=9)}, "done", "slow_lane"),
+    (900, PENDING, {"state": "specialist", "due": _at(minutes=3)}, "media_pending", None),
+    (4000, PENDING, {"state": "specialist", "due": _at(minutes=3)}, "media_pending", "media_stalled"),
+])
+def test_stuck_stage(age, receipt, job, status, stage):
+    row = {"received_at": NOW - timedelta(seconds=age), "receipt": receipt, "status": status}
+    assert stuck.stuck_stage(row, job, NOW) == stage
+
+
+@pytest.mark.asyncio
+async def test_find_stuck_skips_fresh_hidden_and_old_inputs(sqlite_db):
+    now = utc_naive_now()
+    await add(sqlite_db, event(1, received_at=now - timedelta(minutes=10)), event(2, received_at=now),
+              event(3, received_at=now - timedelta(minutes=10), status="hidden"),
+              event(4, received_at=now - timedelta(days=3), at=now - timedelta(days=3)))
+    found = await stuck.find_stuck(timedelta(days=2))
+    assert [(item["id"], item["stage"]) for item in found] == [(1, "no_job")]
+    assert "private" not in str(found)
+
+
+@pytest.mark.asyncio
+async def test_new_numbers_reach_dot_and_duet_once(sqlite_db):
+    now = utc_naive_now()
+    items = [{"id": 7, "stage": "no_job", "age_s": 90}]
+    key = await stuck_signal.signal(items, now)
+    async with get_session() as db:
+        card = await db.get(RoomTaskRow, (office_room(), key))
+    assert card.project == "personal" and card.auto_pickup and "№7" in card.next_action
+    more = [*items, {"id": 9, "stage": "slow_lane", "age_s": 400}]
+    assert await stuck_signal.signal(items, now + timedelta(hours=1)) is None
+    assert await stuck_signal.signal(more, now + timedelta(minutes=1)) is None
+    again = await stuck_signal.signal(more, now + stuck_signal.GAP + timedelta(seconds=1))
+    async with get_session() as db:
+        card = await db.get(RoomTaskRow, (office_room(), again))
+    assert "№9" in card.next_action and "№7" not in card.next_action
+
+
+@pytest.mark.asyncio
+async def test_check_is_throttled(sqlite_db, monkeypatch):
+    find = AsyncMock(return_value=[])
+    monkeypatch.setattr(stuck, "find_stuck", find)
+    assert await stuck_signal.check() is None and await stuck_signal.check() is None
+    find.assert_awaited_once()

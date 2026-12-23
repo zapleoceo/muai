@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Annotated
 
 from fastapi import Query
@@ -15,13 +15,14 @@ from vera_shared.db.models_inbox import InboxItemRow as Item
 from vera_shared.inbox.sla import DECISION_SLA_MS
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.inbox import recovery
+from dashboard.console.inbox import stuck
 from dashboard.console.inbox.marks import decision_samples
 from dashboard.console.inbox.policy import Row
 from dashboard.console.sla import percentile
 
 OK_OUTCOMES = ("ok", "success")
-STUCK_PAGES = 10
+STUCK_SCAN = timedelta(days=7)
+STUCK_LIMIT = 200
 _CHUNK = 500
 
 
@@ -72,21 +73,6 @@ def _group(rows: list[Row]) -> Row:
             "late": dict(Counter(late_cause(row) for row in rows if not row["ok"]).most_common())}
 
 
-async def _stuck(now: datetime) -> tuple[list[Row], bool]:
-    """A page can be empty after the filters while older ones are not, so the cursor decides when to stop."""
-    items: list[Row] = []
-    before = 0
-    for _ in range(STUCK_PAGES):
-        page = await recovery.backlog(before)
-        items += [{"event_id": item["event_id"], "reason": item["reason"],
-                   "age_s": int((now - datetime.fromisoformat(item["received_at"])).total_seconds())}
-                  for item in page["items"]]
-        if not page["more"]:
-            return items, False
-        before = page["next"]
-    return items, True
-
-
 async def flow_report(hours: Annotated[int, Query(ge=1, le=168)] = 24) -> Row:
     now = utc_naive_now()
     async with get_session() as s:
@@ -94,7 +80,8 @@ async def flow_report(hours: Annotated[int, Query(ge=1, le=168)] = 24) -> Row:
     sources: dict[str, list[Row]] = {}
     for row in rows:
         sources.setdefault(row["source"], []).append(row)
-    stuck, more = await _stuck(now)
+    found = await stuck.find_stuck(STUCK_SCAN)
     return {"generated_at": now.isoformat(), "window_h": hours, "target_s": DECISION_SLA_MS // 1000,
             **_group(rows), "sources": {name: _group(part) for name, part in sorted(sources.items())},
-            "stuck": stuck, "stuck_more": more}
+            "stuck": {"count": len(found), "stages": dict(Counter(item["stage"] for item in found)),
+                      "items": found[:STUCK_LIMIT]}}

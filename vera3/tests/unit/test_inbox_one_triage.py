@@ -26,6 +26,7 @@ from test_inbox_dispatch import add, event
 from test_inbox_recovery import configure, lease
 from test_server_dispatcher_core import T0, Clock, FakeQueue, item, ok_result, ports
 from vera_shared.db.engine import get_session
+from vera_shared.db.models import EventRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.inbox import alarm
 from vera_shared.inbox.clarification import KIND as QUESTION
@@ -277,7 +278,9 @@ async def test_pulse_releases_events_of_an_interrupted_batch(sqlite_db):
 
 @pytest.mark.asyncio
 async def test_answer_of_the_owner_keeps_the_clock_of_the_first_decision(sqlite_db, one):
-    await incoming(sqlite_db, received_at=utc_naive_now() - timedelta(hours=2))
+    await incoming(sqlite_db)
+    async with sqlite_db() as s:
+        (await s.get(EventRow, 1)).received_at = utc_naive_now() - timedelta(hours=2)
     await st.put(repo.RECEIPT, "1", {"decision": "pending", "clarification": True, "reason": "", "task_id": None,
                                      "decision_ms": 900, "late": False})
     await rapid.process_event(await lease(1, clarification=True), agent=AsyncMock(return_value=said("no_action")))
