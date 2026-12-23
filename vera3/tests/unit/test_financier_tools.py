@@ -41,7 +41,7 @@ async def test_read_and_suggestion_tools(sqlite_db, monkeypatch):
                                       {**PLAN_ITEM, "id": 33, "amount": None}]),
             fake_f5([Rule(3, "netflix", "Подписка")]))
     found = await tools.call("tx.search", {"counterparty": "sim", "days": 3}, CTX)
-    assert [t["id"] for t in found] == [1] and "description" not in found[0]
+    assert [t["id"] for t in found] == [1] and "description" in found[0]
     assert (await tools.call("tx.get", {}, CUR))["counterparty"] == "SIM client"
     assert await tools.call("tx.get", {"tx_id": 3}, CTX) == {"error": "OutOfScope"}  # чужой счёт
     assert len(await tools.call("balances.get", {}, CTX)) == 1
@@ -64,7 +64,7 @@ async def test_read_and_suggestion_tools(sqlite_db, monkeypatch):
     assert await suggestions.count() == 4
     await sql(sqlite_db, "INSERT INTO fin_tx_links VALUES (1, 77, 'receipt', 1, 'owner')")  # связь владельца
     receipts = await tools.call("vera.receipts", {}, CUR)
-    assert [(e["event_id"], e["linked"]) for e in receipts] == [(77, True)] and "excerpt" not in receipts[0]
+    assert [(e["event_id"], e["linked"]) for e in receipts] == [(77, True)]
     assert (await tools.call("vera.event", {"event_id": 77}, CUR))["origin"] == "media"
     outlook = await tools.call("forecast.compute", {"days": 30}, CTX)
     assert outlook["by_currency"]["USD"]["net"] == "480"

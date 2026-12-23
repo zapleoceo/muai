@@ -59,7 +59,7 @@ async def _operation(ctx: tools.Ctx, tx_id: int) -> Row | None:
 def _request(data: Row, messages: list[Row], memo: Row) -> roles.Request:
     options: Row = {"response_format": {"type": "json_object"}, "max_tokens": 800, "temperature": 0}
     if data["backlog"]:
-        options |= {"workflow": resume.BACKLOG, "key_tier": "free"}  # the Broker takes no paid key on any step
+        options["workflow"] = resume.BACKLOG
     return roles.Request(messages, options, memo)
 
 

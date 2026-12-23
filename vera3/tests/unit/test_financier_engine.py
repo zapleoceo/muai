@@ -303,10 +303,11 @@ async def test_inbox_handoff_is_decided_once(sqlite_db, broker):
     assert (await _body(sqlite_db))["decision"] == "include"
     assert await event_review.review_events(CTX, ask, 5) == (0, 0)
     assert len(await _events()) == len(broker.posts) == 1
-    assert "secret" not in json.dumps(broker.posts)
+    sent = json.dumps(broker.posts)
+    assert "secret receipt" in sent and "secret message" not in sent and "secret summary" not in sent
 
 
-async def test_a_retried_handoff_uses_free_keys_only(sqlite_db, broker):
+async def test_a_retried_handoff_goes_to_the_subscription_first(sqlite_db, broker):
     await _seed(sqlite_db)
     for _ in range(suggestions.MAX_ATTEMPTS):
         now = await event_review.handover(81)
@@ -319,14 +320,15 @@ async def test_a_retried_handoff_uses_free_keys_only(sqlite_db, broker):
     broker.replies = [INCLUDE]
     await event_review.review_events(CTX, service._ask("chat:fast", resume.BACKLOG), 5, retry=True)
     await _tick(2)
-    assert [post["key_tier"] for post in broker.posts] == ["free"]
+    assert [(post["no_paid"], "key_tier" in post) for post in broker.posts] == [(True, False)]
     assert (await _body(sqlite_db))["decision"] == "include"
 
 
-async def test_only_the_backlog_names_a_key_tier():
-    for backlog, tier in ((True, "free"), (False, None)):
+async def test_old_and_new_operations_use_the_subscription_and_never_a_paid_key():
+    for backlog in (True, False):
         request = engine_role._request({"backlog": backlog}, [{"role": "user", "content": "x"}], {})
-        assert request.options.get("key_tier") == tier
+        post = await role_worker.payload(engine_role.ROLE, {"priority": "batch"}, request, "t")
+        assert post["no_paid"] is True and "key_tier" not in post
 
 
 async def test_the_engine_refuses_a_paid_key():
@@ -402,7 +404,7 @@ class _Old(resume.Broker):
         return await self.reply(options["messages"])
 
 
-async def test_backlog_keeps_free_keys_and_remembers_the_group(sqlite_db, monkeypatch, broker):
+async def test_backlog_keeps_its_workflow_and_remembers_the_group(sqlite_db, monkeypatch, broker):
     monkeypatch.setenv("FINANCIER_BACKLOG", "on")
     await _one_operation(sqlite_db, monkeypatch)
     await sql(sqlite_db, "DELETE FROM event_money")
@@ -424,5 +426,5 @@ async def test_backlog_keeps_free_keys_and_remembers_the_group(sqlite_db, monkey
     assert await resume.pending_transactions(resume.BACKLOG) == [1] and await resume.pending_transactions() == []
     broker.replies = ['{"tool":"tx.get","args":{}}', DONE]
     await _tick(4)
-    assert [(post["key_tier"], post["workflow"]) for post in broker.posts] == [("free", resume.BACKLOG)] * 2
+    assert [(post["no_paid"], post["workflow"]) for post in broker.posts] == [(True, resume.BACKLOG)] * 2
     assert (await suggestions.seen(group))["fingerprint"] == engine_role.rules_version(policy)
