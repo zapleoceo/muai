@@ -5,7 +5,15 @@ import pytest
 import test_console_browser as browser
 from console_kit import client, console_app
 from playwright.async_api import expect
-from test_console_browser import ATLAS, STUDIO, WIDTHS, open_console, open_directory, shot, window
+from test_console_browser import (
+    ATLAS,
+    STUDIO,
+    WIDTHS,
+    open_console,
+    open_directory,
+    shot,
+    window,
+)
 from test_console_dispatcher_passport_browser import BASE
 from vera_shared.room import messages, tasks
 
@@ -71,7 +79,7 @@ async def test_registry_without_activity(served, chromium, monkeypatch, width):
 @pytest.mark.parametrize("width", [320, 1280])
 async def test_connected_agent_keeps_registration_in_its_panel(served, chromium, monkeypatch, width):
     """The panel holds the registration of a live agent and of the same agent after it goes offline."""
-    from datetime import UTC, datetime, timedelta
+    from datetime import UTC, datetime
 
     monkeypatch.setitem(WIDTHS, width, 840)
     at = datetime.now(UTC).isoformat()
