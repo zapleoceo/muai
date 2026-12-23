@@ -26,6 +26,7 @@ from dashboard.console.financier import (
     review,
     service,
     suggestions,
+    text_questions,
     tools,
 )
 from dashboard.console.financier.deps import Unavailable
@@ -85,6 +86,8 @@ async def _begin(data: Row, ctx: tools.Ctx) -> Row | roles.Done:
     if found.out["explained"] or found.transfer:
         return roles.Done(KNOWN, _reviewed(tx, found, "d", at))
     if found.out["bank_rule"]:
+        return roles.Done(KNOWN, _reviewed(tx, found, "d", at))
+    if not found.evidence and await text_questions.settles(tx):
         return roles.Done(KNOWN, _reviewed(tx, found, "d", at))
     group = backlog_queue.group_of(tx) if data["backlog"] and not found.evidence else None
     similar = await backlog_queue.similar(ctx.refs, tx) if group else None

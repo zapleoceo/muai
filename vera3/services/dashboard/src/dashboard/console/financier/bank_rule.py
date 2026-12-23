@@ -33,8 +33,13 @@ VERSION = version_of(Path(bank_texts.__file__).read_text(encoding="utf-8"))
 
 
 def key_of(tx: dict[str, Any]) -> str | None:
-    """Ключ общего предложения: вид платежа и группа похожих. Без контрагента группу заменяет валюта."""
+    """Ключ общего предложения: вид платежа и группа похожих. Без контрагента группу заменяет валюта.
+
+    У каждой отмены своя покупка, поэтому её предложение отдельное.
+    """
     said = recognise(tx)
+    if said and said.kind == bank_texts.CANCELLED:
+        return f"{PREFIX}{said.kind}:{tx['id']}"
     return said and f"{PREFIX}{said.kind}:{group_of(tx) or (tx.get('currency') or '').upper()}"
 
 
@@ -116,11 +121,10 @@ async def recognised(refs: set[str]) -> list[dict[str, Any]] | None:
         " FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id"
         " LEFT JOIN financier_seen s ON s.subject = 'tx:' || CAST(t.id AS TEXT)"
         " LEFT JOIN financier_seen b ON b.subject = 'bank:' || CAST(t.id AS TEXT)"
-        " WHERE a.provider_ref IN :refs AND t.op_type IN :kinds"
-        " AND (t.amount < 0 OR b.fingerprint LIKE :offered) ORDER BY t.id"
+        " WHERE a.provider_ref IN :refs AND t.op_type IN :kinds ORDER BY t.id"
     ).columns(amount=Numeric(38, 8)).bindparams(bindparam("refs", expanding=True), bindparam("kinds", expanding=True))
     async with st._use() as s:
-        found = rows(await s.execute(stmt, {"refs": sorted(refs), "kinds": list(POSTINGS), "offered": f"%{OFFER}"}))
+        found = rows(await s.execute(stmt, {"refs": sorted(refs), "kinds": list(POSTINGS)}))
     keyed = [{**tx, "key": key_of(tx), "mark": tx["mark"] or ""} for tx in found]
     return [tx for tx in keyed if tx["key"] or tx["mark"].endswith(OFFER)]
 

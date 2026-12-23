@@ -26,11 +26,13 @@ from dashboard.console.financier import (
     own_transfer,
     resume,
     suggestions,
+    text_questions,
 )
 from dashboard.console.financier.deps import Unavailable
 from dashboard.console.financier.gate import (
     KNOWN,
     MODEL,
+    NO_DATA,
     OWN_TRANSFER,
     WAIT,
     Gate,
@@ -267,6 +269,8 @@ async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | Handoff | Non
         return out
     if out["bank_rule"]:
         out["reason"], ask = bank_rule.REASON, None  # платёж назвал сам банк: модель и вопрос не нужны
+    elif ask is not None and gate is None and not (out["explained"] or found.evidence) and await text_questions.settles(tx):
+        out["reason"], ask = NO_DATA, None  # в очереди старых операций то же самое решает `gate.by_code`
     out["suggested"] = await propose(tx, found)
     mark = "d"
     if found.transfer:

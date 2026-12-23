@@ -1,0 +1,73 @@
+"""PostgreSQL: операции без контрагента получают предложение или один вопрос на группу. Данные выдуманы."""
+from __future__ import annotations
+
+from datetime import datetime
+
+import pytest
+from dashboard.console.financier import (
+    backlog_queue,
+    bank_offers,
+    bank_rule,
+    deps,
+    deps_ledger,
+    suggestions,
+    text_questions,
+)
+from dashboard.console.studio_team import state as st
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from test_financier_backlog_pg import REFS, TABLES
+from test_financier_runs_migration_pg import (  # noqa: F401 — фикстура схемы
+    _apply,
+    _url,
+    db,
+)
+from vera_shared.finance import explain_repo
+
+NOW = datetime(2026, 12, 22, 12, 0)
+VERSION = "aaaaaaaa"
+
+
+@pytest.mark.asyncio
+async def test_text_questions_on_postgres(db, monkeypatch):  # noqa: F811
+    conn, schema = db
+    await _apply(conn, schema)
+    await conn.execute(TABLES)
+    await conn.execute(
+        "UPDATE fin_transactions SET description = 'Покупка по карте · Bybit' WHERE id BETWEEN 3 AND 6;"
+        "UPDATE fin_transactions SET amount = -5 WHERE id BETWEEN 3 AND 5;"
+        "UPDATE fin_transactions SET description = 'Зразок' WHERE id = 7;"
+        "UPDATE fin_transactions SET description = 'Скасування. Зразок', amount = 7 WHERE id = 8;"
+        "INSERT INTO financier_seen SELECT 'tx:' || n, 'd:x', 0, 'done', '2026-12-20' FROM generate_series(1, 8) n")
+    engine = create_async_engine(_url().replace("postgresql:", "postgresql+asyncpg:", 1),
+                                 connect_args={"server_settings": {"search_path": schema}})
+    factory = async_sessionmaker(engine)
+    for module in (backlog_queue, deps, explain_repo, deps_ledger, st, suggestions):
+        monkeypatch.setattr(module, "get_session", factory.begin)
+
+    async def opened():
+        return sorted(await suggestions.open_list(), key=lambda row: row["id"])
+
+    try:
+        assert await bank_rule.unreviewed(REFS) == [8]
+        tx, = await bank_rule.recognised(REFS)
+        await bank_rule.remember(tx, await bank_rule.find(tx))
+        assert await bank_offers.refresh(REFS) == 1
+        offer, = await opened()
+        assert offer["payload"]["evidence"] == {"purchase_tx_id": 7, "purchase_day": "2026-01-05"}
+        assert await text_questions.refresh(REFS, VERSION, NOW) == 3
+        assert await text_questions.refresh(REFS, VERSION, NOW) == 0
+        _, same, mixed, payee = await opened()
+        assert same["payload"]["similar"]["tx_ids"] == [3, 4, 5] and mixed["payload"]["tx_ids"] == [6]
+        assert payee["payload"]["similar"]["tx_ids"] == [7]
+        found = await backlog_queue.progress(REFS, VERSION, NOW)
+        assert (found["unknown"], found["asked"], found["left"]) == (8, 6, 0)
+        await conn.execute("UPDATE fin_transactions SET status = 'explained', explained_by = 'owner', explanation = 'Проезд',"
+                           " explained_at = '2026-12-21' WHERE id = 3")
+        assert await suggestions.reject(payee["id"])
+        for _ in range(2):
+            assert await text_questions.refresh(REFS, VERSION, NOW) == 0
+            assert [row["kind"] for row in await opened()] == ["explanation", "question", "explanation"]
+        shared = (await opened())[-1]
+        assert (shared["payload"]["source"], shared["payload"]["similar"]["tx_ids"]) == ("owner_answer", [4, 5])
+    finally:
+        await engine.dispose()

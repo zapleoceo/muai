@@ -21,6 +21,7 @@ from dashboard.console.financier import (
     own_transfer,
     resume,
     suggestions,
+    text_questions,
 )
 from dashboard.console.financier.backlog_queue import group_of
 from dashboard.console.financier.deps import Unavailable
@@ -135,6 +136,7 @@ async def backlog_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]
         if tx is not None:
             result[await _step(tx, ctx, ask, gate)] += 1
     await bank_offers.refresh(ctx.refs)
+    await text_questions.refresh(ctx.refs, version, utc_naive_now())
     events = await _retry_events(ctx, ask, gate)
     body = {"at": now.isoformat(), "cursor": cursor, "rules_version": version, "result": dict(sorted(result.items())),
             **await backlog_queue.progress(ctx.refs, version, utc_naive_now()), "events": {**await event_queue.progress(), **events}}

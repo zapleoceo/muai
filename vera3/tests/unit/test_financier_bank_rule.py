@@ -98,7 +98,7 @@ async def test_old_interest_and_breach_return_once_as_two_proposals(queue):  # n
              "Відповідальність за порушення грошового зобов’язання", "Штраф за порушення погашення заборгованості")
     for ident, text in enumerate(texts, start=1):
         await _said(queue, ident, text)
-    await _said(queue, 6, "Переказ за березень")
+    await _said(queue, 6, "Переказ за березень", name="Shop")
     await _reviewed_before(queue, *range(1, 7), mark=f"m{await _version()}")
     await suggestions.ask_owner(2, {"question": "Что это?"})
     ask, calls = _model(DONE)
@@ -411,7 +411,7 @@ async def test_new_phrases_leave_an_accepted_offer_alone(queue, monkeypatch):  #
     ask, calls = _model(DONE)
     await backlog.backlog_pass(CTX, ask)
     await _accept(queue, (await _open())[0]["id"])
-    kept = await sql(queue, "SELECT * FROM financier_suggestions")
+    kept, = await sql(queue, "SELECT * FROM financier_suggestions")
     await _said(queue, 2)
     await backlog.backlog_pass(CTX, ask)
     monkeypatch.setattr(bank_rule, "VERSION", "v-next")
@@ -420,4 +420,6 @@ async def test_new_phrases_leave_an_accepted_offer_alone(queue, monkeypatch):  #
     state = await backlog.backlog_pass(CTX, ask)
     assert state["result"] == {"no_data": 1} and (state["unknown"], state["left"]) == (2, 0)
     assert (await backlog.backlog_pass(CTX, ask))["result"] == {} and not calls
-    assert await sql(queue, "SELECT * FROM financier_suggestions") == kept
+    assert kept in await sql(queue, "SELECT * FROM financier_suggestions")
+    asked, = await _open()  # банк операцию больше не называет: о ней один вопрос по тексту
+    assert (asked["kind"], asked["tx_id"]) == ("question", 2)

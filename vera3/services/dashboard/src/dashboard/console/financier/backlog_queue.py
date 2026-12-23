@@ -26,6 +26,7 @@ from dashboard.console.financier.deps import (
     personal_event_sql,
     rows,
 )
+from dashboard.console.financier.journal import waiting_for_owner
 from dashboard.console.financier.matching import group_of
 from dashboard.console.financier.suggestions import (
     MAX_ATTEMPTS,
@@ -44,7 +45,7 @@ _FROM = ("FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id"
 # Номера операций подставляются прямо в запрос: их число не ограничено числом параметров драйвера.
 _LISTS = {"refs": {}, "kinds": {}, "ruled": {"type_": BigInteger(), "literal_execute": True},
           "renewed": {"type_": BigInteger(), "literal_execute": True}}
-_LISTS["banked"] = _LISTS["paired"] = _LISTS["ruled"]
+_LISTS["banked"] = _LISTS["paired"] = _LISTS["asked"] = _LISTS["ruled"]
 
 
 async def ready() -> bool:
@@ -157,19 +158,25 @@ async def due(refs: set[str], version: str, now: datetime, *, fresh: datetime, a
 
 
 async def progress(refs: set[str], version: str, now: datetime) -> dict[str, Any]:
-    """`done` — объяснены, `unknown` — проверены, но объяснения нет, `left` — ждут разбора."""
+    """`done` — объяснены, `unknown` — проверены, но объяснения нет, `left` — ждут разбора.
+
+    `asked` — та часть `unknown`, о которой уже открыт вопрос или предложение. Об остальных нет ничего.
+    """
     if not refs:
-        return {"total": 0, "done": 0, "unknown": 0, "left": 0, "reasons": {}}
-    base = {**await _params(refs, version, now), "banked": await bank_rule.unreviewed(refs)}
+        return {"total": 0, "done": 0, "unknown": 0, "asked": 0, "left": 0, "reasons": {}}
+    base = {**await _params(refs, version, now), "banked": await bank_rule.unreviewed(refs),
+            "asked": sorted(await waiting_for_owner())}
     async with get_session() as s:
         stmt, params = _bound(
             "SELECT CASE WHEN held = 1 AND reason IS NOT NULL THEN 'retry_later'"
-            " WHEN reason IS NOT NULL THEN reason WHEN known = 1 THEN '' ELSE 'unknown' END AS why, count(*) AS n"
+            " WHEN reason IS NOT NULL THEN reason WHEN known = 1 THEN '' WHEN id IN :asked THEN 'asked' ELSE 'unknown' END AS why, count(*) AS n"
             f" FROM ({await _due(s)}) q GROUP BY 1", base)
         found = {why: int(n) for why, n in await s.execute(stmt, params)}
-    done, unknown = found.pop("", 0), found.pop("unknown", 0)
+    done, asked = found.pop("", 0), found.pop("asked", 0)
+    unknown = asked + found.pop("unknown", 0)
     left = sum(found.values())
-    return {"total": done + unknown + left, "done": done, "unknown": unknown, "left": left, "reasons": dict(sorted(found.items()))}
+    return {"total": done + unknown + left, "done": done, "unknown": unknown, "asked": asked, "left": left,
+            "reasons": dict(sorted(found.items()))}
 
 
 async def unexplained(refs: set[str]) -> set[int]:
@@ -181,20 +188,25 @@ async def unexplained(refs: set[str]) -> set[int]:
         return set((await s.execute(stmt, params)).scalars())
 
 
-async def _groups(refs: set[str]) -> dict[str, list[dict[str, Any]]]:
-    """Операции по группам. Правило группы одно, `group_of`, SQL его не повторяет."""
+async def operations(refs: set[str], *, named: bool) -> list[dict[str, Any]]:
+    """Операции с контрагентом (`named`) или без него, с ответом владельца, если он есть."""
     if not refs:
-        return {}
+        return []
     ruled = await _by_rules(refs)
     async with get_session() as s:
         stmt, params = _bound(
-            "SELECT t.id, t.day, t.amount, t.currency, t.counterparty_raw, t.description, t.explained_at,"
+            "SELECT t.id, t.account_id, t.day, t.amount, t.currency, t.counterparty_raw, t.description, t.explained_at,"
+            " s.outcome,"
             f" CASE WHEN {OWNER_ANSWER} THEN t.explanation END AS explanation, {await _known()} {_FROM}"
-            " AND t.counterparty_raw IS NOT NULL ORDER BY t.id",
+            f" AND coalesce(trim(t.counterparty_raw), '') {'<>' if named else '='} '' ORDER BY t.id",
             {"refs": sorted(refs), "kinds": list(POSTINGS), **ruled})
-        found = rows(await s.execute(stmt.columns(amount=Numeric(38, 8), explained_at=DateTime()), params))
+        return rows(await s.execute(stmt.columns(amount=Numeric(38, 8), explained_at=DateTime()), params))
+
+
+async def _groups(refs: set[str]) -> dict[str, list[dict[str, Any]]]:
+    """Операции по группам. Правило группы одно, `group_of`, SQL его не повторяет."""
     groups: dict[str, list[dict[str, Any]]] = {}
-    for row in found:
+    for row in await operations(refs, named=True):
         group = group_of(row)
         if group:
             groups.setdefault(group, []).append(row)
