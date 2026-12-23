@@ -32,7 +32,7 @@ LEDGER_DDL = (
     "CREATE TABLE event_money (id INTEGER PRIMARY KEY, event_id INTEGER, amount NUMERIC, currency TEXT,"
     " occurred_at TIMESTAMP, origin TEXT, excerpt TEXT)",
 )
-PLAN_DDL = ("CREATE TABLE fin_plan_items (id INTEGER PRIMARY KEY, obligation_id INTEGER, status TEXT)",)
+PLAN_DDL = ("CREATE TABLE fin_plan_items (id INTEGER PRIMARY KEY, obligation_id INTEGER, status TEXT, tx_id INTEGER)",)
 F5_DDL = ("CREATE TABLE fin_explain_rules (id INTEGER PRIMARY KEY)", "CREATE TABLE fin_explanations (tx_id INTEGER PRIMARY KEY)")
 
 
