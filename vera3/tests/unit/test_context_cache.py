@@ -39,7 +39,16 @@ def _setup(monkeypatch):
 
 
 @pytest.fixture
-def computed(monkeypatch) -> list[int]:
+def unhurried(monkeypatch) -> None:
+    """Проверяем сам кеш, а не сроки: занятая машина не должна влиять на итог. Сроки проверяют отдельные тесты."""
+    async def run(_self, _part, step, _fallback):
+        return await step()
+    monkeypatch.setattr(cached.Deadline, "run", run)
+    monkeypatch.setattr(cached.Deadline, "remaining_ms", lambda _self: 1500)
+
+
+@pytest.fixture
+def computed(monkeypatch, unhurried) -> list[int]:
     seen: list[int] = []
     real = cached.event_context
 
@@ -129,7 +138,7 @@ async def test_missing_event_is_not_cached(sqlite_db, computed, monkeypatch):
     assert computed == [42, 42]
 
 
-async def test_transaction_cache_and_new_event_invalidates(sqlite_db, monkeypatch):
+async def test_transaction_cache_and_new_event_invalidates(sqlite_db, monkeypatch, unhurried):
     monkeypatch.setenv("CONTEXT_CACHE", "on")
     await add(event(1, 0))
     answer = TransactionContext(degraded=False, candidates=[Candidate(
@@ -235,6 +244,7 @@ async def test_hidden_check_after_hit_is_bounded_by_the_same_deadline(sqlite_db,
     await add(event(3, 0))
     computed = AsyncMock(side_effect=lambda q: _empty(q.event_id))
     monkeypatch.setattr(cached, "event_context", computed)
+    monkeypatch.setattr(cached, "_event_key", AsyncMock(return_value=("k",)))  # срок здесь тратит только проверка скрытых
     await cached.cached_event_context(EventContextQuery(event_id=3, budget_ms=300))
     assert computed.await_count == 1
 
