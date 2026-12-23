@@ -146,9 +146,10 @@ is `itstep`. The LLM guess failed systematically on short replies — «)))» an
 it needs a deterministic rule.
 
 **GitHub notification mail** is corrected right after the model answer, in
-`brain_triage/postprocess.py`. It applies to a `gmail` event whose whole `From`
-header is `notifications@github.com`; the repository comes from the
-`[owner/repo]` subject prefix, never from the body.
+`brain_triage/postprocess.py`. `is_github_notification` accepts a `gmail` event
+whose whole `From` header is `notifications@github.com`; `github_subject_repo`
+reads the repository from the `[owner/repo]` subject prefix, never from the body;
+`github_mail_project` picks the project.
 `vera_shared.projects.rules.GITHUB_REPO_TO_PROJECT` maps repositories to the
 existing vocabulary (software repositories are `other`: a new project key would
 ripple through the schema, prompts and screens). For an unmapped or unreadable
