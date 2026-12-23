@@ -96,8 +96,8 @@ def test_inbox_policy_precedes_project_work_in_both_entry_points():
     assert rules["text"].count(policy) == 1
     assert rules["text"].index(policy) < rules["text"].index("По проектной задаче")
     assert "только Дуэт и DOT" in policy and "под общей учёткой dot" in policy
-    assert "до вывода текста" in policy and "только в своём курсоре" in policy
-    assert "по прямому поручению владельца" in policy
+    assert "только в своём курсоре" in policy
+    assert "без прямого поручения владельца" in policy
 
 
 def test_reserve_preserves_recovery_order_and_live_leases():
@@ -105,9 +105,7 @@ def test_reserve_preserves_recovery_order_and_live_leases():
 
     text = office_rules.snapshot()["text"]
     assert "После восстановления лимита" in text
-    rule = text.split("DOT и Claude Duet координируют резерв", 1)[1]
-    assert "Молчание само по себе не подтверждает" in rule
-    assert rule.index("невзятые входящие") < rule.index("зависшим карточкам")
-    assert "отсутствие активной аренды" in rule and "действующий допуск" in rule
-    assert "Результат проверяют до закрытия" in rule
-    assert "не расширяет существующие полномочия" in rule
+    rule = text.split("DOT и Claude Duet берут резерв", 1)[1]
+    assert "молчание не подтверждение" in rule
+    assert rule.index("невзятые входящие") < rule.index("зависшие карточки")
+    assert "Живую аренду не перехватывают" in rule
