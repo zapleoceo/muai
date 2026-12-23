@@ -13,13 +13,12 @@
 .vo-office .vo-head { display:flex; justify-content:space-between; align-items:center; gap:10px; }
 .vo-office .vo-head h2 { font-size:16px; font-weight:650; letter-spacing:-.01em; display:inline; margin-right:8px; }
 .vo-office .vo-metrics [data-quiet] { display:none; }
-/* Область уже видна в списке выбора, числа — в точках; для чтения с экрана текст остаётся. */
-.vo-office :is(.vo-scope,.vo-label strong) {
+/* Числа уже видны у точек; для чтения с экрана общий показатель остаётся. */
+.vo-office .vo-label strong {
   position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap;
 }
 .vo-office .vo-times { color:var(--vo-muted); font-size:11px; }
 .vo-office .vo-controls { display:flex; gap:4px; flex:none; }
-.vo-office .vo-controls select { width:auto; }
 .vo-office .vo-control {
   padding:3px 8px; border:0; border-radius:6px; background:#ffffff0d; font-size:11px; min-height:26px;
 }
@@ -54,8 +53,17 @@
   display:grid; place-items:center; width:30px; height:30px; padding:0; border-radius:50%;
   border:0; background:#1d3140; color:var(--vo-glint);
 }
-.vo-office .vo-node[data-talking] .vo-agent { box-shadow:0 0 0 2px #5aa9ff66; }
-.vo-office .vo-agent:hover { background:#27445a; }
+/* Кольцо — доли карточек агента: в работе, ждут, проблемы. */
+.vo-office .vo-node[data-loaded] .vo-agent {
+  outline-offset:5px; box-shadow:0 0 0 2px #0f1c26;
+  background:linear-gradient(#1d3140,#1d3140) padding-box,
+    conic-gradient(var(--vo-work) 0 var(--work),var(--vo-wait) 0 var(--calm),var(--vo-stuck) 0) border-box;
+  border:3px solid transparent; width:36px; height:36px; margin:-3px 0;
+}
+.vo-office .vo-node[data-talking] .vo-agent { color:#fff; }
+.vo-office .vo-node[data-pulse] .vo-agent { animation:vo-pulse 1s ease-out 2; }
+@keyframes vo-pulse { from { box-shadow:0 0 0 0 #9fefffb0; } to { box-shadow:0 0 0 14px #9fefff00; } }
+.vo-office .vo-agent:hover { color:#fff; }
 .vo-office .vo-label { display:inline-flex; align-items:baseline; gap:4px; }
 .vo-office .vo-open {
   display:inline-flex; padding:0 2px; border:0; background:transparent; border-radius:4px;
@@ -64,17 +72,18 @@
 .vo-office .vo-open:hover { text-decoration:underline; }
 .vo-office .vo-open[aria-expanded="true"] { color:var(--vo-glint); text-decoration:underline; }
 .vo-office :is(.vo-open,.vo-agent):disabled { cursor:default; color:var(--vo-muted); text-decoration:none; }
-.vo-office .vo-tasks { display:flex; gap:3px; align-items:center; min-height:6px; }
+.vo-office .vo-tasks { display:flex; gap:7px; align-items:center; font-size:11px; line-height:1.2; }
+.vo-office .vo-tasks span { display:inline-flex; gap:3px; align-items:center; }
+.vo-office .vo-tasks b { font-weight:600; }
 .vo-office .vo-doing {
   max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--vo-muted); font-size:10px;
 }
 .vo-office .vo-doing:empty { display:none; }
-.vo-office .vo-tasks small { color:var(--vo-muted); font-size:9px; line-height:1; }
-.vo-office :is(.vo-tasks,.vo-legend) i {
+.vo-office :is(.vo-tasks,.vo-legend,.vo-card) i {
   display:inline-block; width:6px; height:6px; border-radius:50%; background:var(--vo-wait);
 }
-.vo-office :is(.vo-tasks,.vo-legend) i[data-s="work"] { background:var(--vo-work); }
-.vo-office :is(.vo-tasks,.vo-legend) i[data-s="stuck"] { background:var(--vo-stuck); }
+.vo-office :is(.vo-tasks,.vo-legend,.vo-card) i[data-s="work"] { background:var(--vo-work); }
+.vo-office :is(.vo-tasks,.vo-legend,.vo-card) i[data-s="stuck"] { background:var(--vo-stuck); }
 .vo-office .vo-legend { color:var(--vo-muted); font-size:10px; margin-top:2px; }
 .vo-office .vo-legend i { margin:0 3px 0 6px; }
 .vo-office .vo-legend i:first-child { margin-left:0; }
@@ -103,18 +112,32 @@
 
 /* Сводка отдела открывается по имени агента и закрывается тут же. */
 .vo-office .vo-dept-detail { margin-top:10px; padding-top:8px; border-top:1px solid var(--vo-line); }
-.vo-office .vo-dept-detail header,.vo-office .vo-dept-actions,.vo-office .vo-dept-leases li {
-  display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;
-}
+.vo-office .vo-dept-detail header { display:flex; justify-content:space-between; align-items:center; gap:6px; }
 .vo-office .vo-dept-detail h4 { margin:0; font-size:13px; }
-.vo-office .vo-dept-body { display:grid; gap:3px; }
-.vo-office .vo-dept-figures { display:flex; gap:7px; align-items:baseline; }
-.vo-office .vo-dept-figures strong { color:var(--vo-glint); font-size:18px; }
-.vo-office .vo-dept-figures[data-state="stale"] strong { color:#ffcb98; }
-.vo-office .vo-dept-figures[data-state="unknown"] strong { color:var(--vo-muted); }
-.vo-office .vo-dept-source { color:var(--vo-muted); font-size:10px; }
-.vo-office .vo-dept-leases { margin:2px 0; padding:0; list-style:none; }
-.vo-office .vo-dept-leases li { padding:2px 0; font-size:11px; }
+.vo-office .vo-dept-body { display:grid; gap:4px; justify-items:start; }
+.vo-office .vo-note { color:var(--vo-muted); font-size:10px; }
+.vo-office .vo-dept-leases { width:100%; margin:2px 0; padding:0; list-style:none; }
+.vo-office .vo-card {
+  display:flex; width:100%; gap:7px; align-items:baseline; padding:4px 0; border:0; background:transparent; text-align:left; font-size:12px;
+}
+.vo-office .vo-card i { flex:none; }
+.vo-office .vo-card span { min-width:0; overflow-wrap:anywhere; }
+.vo-office .vo-card small { flex:none; margin-left:auto; color:var(--vo-muted); font-size:10px; }
+.vo-office .vo-card:hover span,.vo-office .vo-card[aria-expanded="true"] span { color:var(--vo-glint); }
+.vo-office .vo-card-path { padding:2px 0 8px 13px; }
+/* Путь: этапы по порядку, между ними линия; переносится на узком экране. */
+.vo-office .vo-path ol { display:flex; flex-wrap:wrap; gap:8px 0; margin:0 0 4px; padding:0; list-style:none; }
+.vo-office .vo-path li { position:relative; display:grid; padding:11px 16px 0 0; }
+.vo-office .vo-path li::before { content:""; position:absolute; top:3px; left:0; right:0; height:1px; background:var(--vo-line); }
+.vo-office .vo-path li:last-child::before { right:auto; width:7px; }
+.vo-office .vo-path li::after {
+  content:""; position:absolute; top:0; left:0; width:7px; height:7px; border-radius:50%; background:var(--vo-wait);
+}
+.vo-office .vo-path li[data-tone="work"]::after { background:var(--vo-work); }
+.vo-office .vo-path li[data-tone="stuck"]::after { background:var(--vo-stuck); }
+.vo-office .vo-path li[data-tone="done"]::after { background:#6fd39a; }
+.vo-office .vo-path b { font-size:11px; font-weight:600; }
+.vo-office .vo-path small { color:var(--vo-muted); font-size:10px; }
 
 @media (max-width:1080px) {
   .vo-office .vo-body { grid-template-columns:minmax(0,1fr); }
@@ -130,6 +153,10 @@
     grid-template-columns:auto minmax(0,1fr); justify-items:start; text-align:left; column-gap:6px;
   }
   .vo-office .vo-agent { grid-row:span 3; width:26px; height:26px; }
+  .vo-office .vo-node[data-loaded] .vo-agent { width:32px; height:32px; }
   .vo-office .vo-label { flex-wrap:wrap; min-width:0; }
 }
-@media (prefers-reduced-motion: reduce) { .vo-office .vo-dot { display:none; } }
+@media (prefers-reduced-motion: reduce) {
+  .vo-office .vo-dot { display:none; }
+  .vo-office .vo-node[data-pulse] .vo-agent { animation:none; box-shadow:0 0 0 3px #9fefff; }
+}
