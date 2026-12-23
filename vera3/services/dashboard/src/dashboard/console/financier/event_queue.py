@@ -69,9 +69,7 @@ async def _split(db: AsyncSession, ids: list[int], lock: bool) -> tuple[list[dic
     choices = await verified_projects(events, db)
     for event in events:
         event["owner_answer"] = questions.get(str(event["id"]), {}).get("answer")
-    tied = await business.operations(db, keys)
-    kept = {event["id"]: choices[event["id"]].project for event in events
-            if event["id"] not in tied and business.is_report(event, choices.get(event["id"]))}
+    kept = await business.confirmed(db, events, choices)
     facts: dict[int, list[dict]] = {}
     for money in (await db.execute(select(Money.event_id, Money.amount, Money.currency, Money.origin,
                                           Money.occurred_at).where(Money.event_id.in_(keys))

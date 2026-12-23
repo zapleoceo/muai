@@ -374,7 +374,7 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             # The locked event: a repeated triage may have found a request after the model was asked.
             await business.keep_in_project(db, {
                 **row, "triage": fresh.triage_metadata, "status": fresh.triage_status, "nature": fresh.nature,
-                "content": fresh.content_text}, result)
+                "meta": fresh.metadata_ or {}, "content": fresh.content_text}, result)
         route = "ask" if result.get("review") else result["route"]
         task = None
         level = result.get("importance")

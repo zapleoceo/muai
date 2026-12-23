@@ -5,11 +5,13 @@ Losing a real operation is worse than one extra question, so any doubt keeps the
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from typing import Any
 
-from sqlalchemy import String, bindparam, cast, inspect, select, text
+from sqlalchemy import bindparam, inspect, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from vera_shared.db.models import ProjectMembershipRow as Member
 from vera_shared.db.models_inbox import InboxItemRow
 from vera_shared.inbox.policy import URL, ProjectChoice, named_project
 from vera_shared.ingest.envelope import message_body
@@ -31,11 +33,23 @@ _REQUEST = re.compile(
 _PROBLEM = re.compile(
     r"\b(?:проблем|слома|поломк|не работа|авари|жалоб|ошибк|украл|краж|недостач|не хвата|протеч|пожар|травм|"
     r"broken|problem|issue|complain|missing|shortage|stolen|leak|error|not working)", re.I)
-_PAYMENT = re.compile(
+_PERSONAL = re.compile(
     r"\b(?:зарплат|заработн|зп\b|аванс|преми[яюей]|компенс|возмещ|возврат|верну|выпла|дивиденд|выписк|зачисл|поступил|"
-    r"перев[её][лв]|перевод|перечисл|(?<!не )(?:оплатил|оплачен|уплачен)|плат[её]ж|"
-    r"salary|payroll|wage|bonus|compensat|reimburs|refund|payout|dividend|statement|transfer|(?<!not )paid\b|"
-    r"payment|received|lương|chuyển khoản|hoàn tiền|sao kê)", re.I)
+    r"перев[её][лв]|перевод|перечисл|"
+    r"salary|payroll|wage|bonus|compensat|reimburs|refund|payout|dividend|statement|transfer|"
+    r"lương|chuyển khoản|chuyển tiền|hoàn tiền|sao kê)", re.I)
+_PAID = re.compile(r"\b(?:(?<!не )(?:оплатил|оплачен|уплачен)|плат[её]ж|(?<!not )paid\b|payment|received)", re.I)
+_BANK = re.compile(
+    r"\b(?:банк|bank|p2p|получател|отправител|реквизит|номер сч[её]та|beneficiary|recipient|sender|account|iban|swift|"
+    r"крипто|crypto|usdt|bybit|binance|wallet|кошел|ngân hàng|giao dịch|tài khoản)", re.I)
+# A photo needs a positive sign: a shift report or a guest bill with its table. A plain shop receipt has none.
+_SHIFT = re.compile(
+    r"\b(?:отч[её]т\w* (?:о|по|за) (?:\w+ )?смен|закрыти\w* смен|смена закрыта|кассов\w* смен|[zx]-отч[её]т|"
+    r"shift report|end of day|sales report|гостев\w* сч[её]т|предч[её]к|guest (?:check|bill)|"
+    r"(?:стол|table|bàn)\s*(?:№|no\.?|#|:)?\s*\d)", re.I)
+_UNCLEAR = re.compile(r"неразборч|нечита|не вид|размыт|обрезан|частичн|unread|illegib|blur|unclear|cropped", re.I)
+_FILE_TEXT = re.compile(r"^--- (?:attachment:|document|recognized|voice|audio)", re.M)
+_PHOTO_MARK = "\n--- recognized photo ---\n"
 Row = dict[str, Any]
 
 
@@ -49,53 +63,94 @@ def _from_owner(row: Row, choice: ProjectChoice) -> bool:
                 or meta.get("direction") in ("sent", "outgoing"))
 
 
-def _informational(row: Row) -> bool:
-    """The triage is finished and says that nobody has to do anything."""
-    triage = row.get("triage") or {}
-    signals = triage.get("signals") or []
-    return (row.get("status") == "done" and triage.get("needs_action") is False and isinstance(signals, list)
-            and all(isinstance(s, dict) and s.get("type") in _QUIET_SIGNALS for s in signals))
+def _signals(row: Row) -> list[Row] | None:
+    """Signals of a finished triage. None: not finished, or somebody may have to do something concrete."""
+    signals = (row.get("triage") or {}).get("signals") or []
+    if (row.get("status") != "done" or not isinstance(signals, list)
+            or not all(isinstance(s, dict) and s.get("type") in _QUIET_SIGNALS for s in signals)):
+        return None
+    return signals
+
+
+def _found(body: str, *patterns: re.Pattern[str]) -> bool:
+    return any(pattern.search(body) for pattern in patterns)
+
+
+def _text(row: Row) -> str:
+    """The whole message without links. Empty when a part of it could not be checked."""
+    raw = str(row.get("content") or "")
+    return URL.sub(" ", message_body(raw)).strip() if len(raw) < _MAX_TEXT else ""
 
 
 def _plain(row: Row) -> bool:
     """Readable text without a tag, a request, a problem or a payment. A file may be a bank statement."""
+    body = _text(row)
+    return bool(body and _signals(row) is not None and (row.get("triage") or {}).get("needs_action") is False
+                and not (row.get("meta") or {}).get("media_kind")
+                and not _found(body, _FILE_TEXT, _TAG, _REQUEST, _PROBLEM, _PERSONAL, _PAID))
+
+
+def _photo(row: Row) -> bool:
+    """A recognized photo of a shift report or a guest bill, sent by a person in a group.
+
+    `needs_action` alone is not trusted here: the triage sets it without naming a task. An empty field is a doubt.
+    """
     meta = row.get("meta") or {}
-    raw = str(row.get("content") or "")
-    body = URL.sub(" ", message_body(raw)).strip()
-    return bool(body and len(raw) < _MAX_TEXT and not meta.get("media_kind") and not meta.get("notification")
-                and not any(p.search(body) for p in (_TAG, _REQUEST, _PROBLEM, _PAYMENT)))
+    signals = _signals(row)
+    if (signals is None or type((row.get("triage") or {}).get("needs_action")) is not bool
+            or row.get("source") != "telegram" or meta.get("media_kind") != "photo"
+            or meta.get("media_recognition") != "ok_broker" or meta.get("chat_kind") != "group"
+            or meta.get("author_role") != "counterparty" or not meta.get("sender_id")
+            or str(meta.get("sender_username") or "").casefold().endswith("bot")):
+        return False
+    caption, mark, seen = _text(row).partition(_PHOTO_MARK)
+    summary = " ".join(str(s.get("summary") or "") for s in signals)
+    return bool(mark and _SHIFT.search(seen) and not _found(caption, _FILE_TEXT, _TAG, _PAID)
+                and not _found(seen, _FILE_TEXT, _UNCLEAR)
+                and not _found(f"{caption}\n{seen}\n{summary}", _REQUEST, _PROBLEM, _PERSONAL, _BANK))
 
 
 def is_report(row: Row, choice: ProjectChoice | None) -> bool:
-    """A confirmed ordinary report: every sign has to agree. Check `operations` as well."""
+    """An ordinary report by its own fields: every sign has to agree. `confirmed` also checks the database."""
+    meta = row.get("meta") or {}
     return bool(choice is not None and choice.reason == "verified" and choice.project in BUSINESS_PROJECTS
-                and row.get("source") in _CHATS and not is_sepay_sender(row.get("source"), row.get("meta"))
-                and not _from_owner(row, choice) and _informational(row) and _plain(row))
+                and row.get("source") in _CHATS and not is_sepay_sender(row.get("source"), meta)
+                and not meta.get("notification") and not _from_owner(row, choice) and (_plain(row) or _photo(row)))
 
 
-async def operations(db: AsyncSession, ids: list[int]) -> set[int]:
-    """Events tied to an operation, or with a sum read from a file or a picture (a possible statement)."""
-    if not ids:
-        return set()
+async def _operations(db: AsyncSession, ids: list[int]) -> set[int]:
+    """Events tied to an operation of the owner's accounts."""
     refs = [str(ident) for ident in ids]
-    found = {int(ref) for ref in await db.scalars(select(cast(InboxItemRow.source_ref, String)).where(
+    found = {int(ref) for ref in await db.scalars(select(InboxItemRow.source_ref).where(
         InboxItemRow.source_kind == "event", InboxItemRow.source_ref.in_(refs), InboxItemRow.tx_id.is_not(None)))}
     connection = await db.connection()
-    tables = await connection.run_sync(lambda c: set(inspect(c).get_table_names()))
-    # A link rejected by the owner is not evidence.
-    for table, condition in (("fin_tx_links", "kind <> 'receipt_rejected'"), ("event_money", "origin <> 'text'")):
-        if table in tables:
-            found.update(await db.scalars(text(
-                f"SELECT DISTINCT event_id FROM {table} WHERE {condition} AND event_id IN :ids").bindparams(
-                bindparam("ids", expanding=True)), {"ids": ids}))
+    if await connection.run_sync(lambda c: inspect(c).has_table("fin_tx_links")):
+        # A link rejected by the owner is not evidence.
+        found.update(await db.scalars(text(
+            "SELECT DISTINCT event_id FROM fin_tx_links WHERE kind <> 'receipt_rejected' AND event_id IN :ids"
+        ).bindparams(bindparam("ids", expanding=True)), {"ids": ids}))
     return found
+
+
+async def confirmed(db: AsyncSession, rows: list[Row], choices: Mapping[int, ProjectChoice]) -> dict[int, str]:
+    """Confirmed ordinary reports of this page and their projects."""
+    found = {row["id"]: row for row in rows if is_report(row, choices.get(row["id"]))}
+    if not found:
+        return {}
+    tied = await _operations(db, list(found))
+    photos = {ident: str(row["meta"]["sender_id"]) for ident, row in found.items()
+              if (row.get("meta") or {}).get("media_kind")}
+    people = set((await db.execute(select(Member.project, Member.key).where(
+        Member.kind == "person", Member.key.in_(sorted(set(photos.values())))))).tuples()) if photos else set()
+    return {ident: str(choices[ident].project) for ident in found
+            if ident not in tied and (ident not in photos or (choices[ident].project, photos[ident]) in people)}
 
 
 async def keep_in_project(db: AsyncSession, row: Row, result: Row) -> bool:
     """Replace a "to finance" decision about an ordinary report. Otherwise the decision stays as it was."""
     choice = row.get("_project_choice")
     if (result.get("linked") or result.get("same") or (row.get("receipt") or {}).get("tx_id")
-            or not is_report(row, choice) or await operations(db, [row["id"]])):
+            or not choice or not await confirmed(db, [row], {row["id"]: choice})):
         return False
     result.update(route="memory", project=choice.project, own=False, question=None, project_rule=RULE,
                   reaction="memory")

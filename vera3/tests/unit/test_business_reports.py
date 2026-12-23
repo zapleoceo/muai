@@ -46,7 +46,45 @@ PAYMENTS = {
     "transfer": ("Перевод 100 отправлен", QUIET, {}),
     "statement_file": (REPORT, QUIET, {"media_kind": "document"}),
 }
-KEPT = {**PROBLEMS, **PAYMENTS}
+SENDER = {"media_kind": "photo", "media_recognition": "ok_broker", "chat_kind": "group", "sender_id": 700001,
+          "sender_username": "staff_example", "author_role": "counterparty", "direction": "received"}
+VAGUE = triage("news", action=True)  # an action without a concrete signal behind it
+BILL = "Гостевой счёт. Текст: Стол 5, итого 100, оплачено наличными"
+
+
+def photo(seen=BILL, found=VAGUE, caption="", **meta):
+    return (f"[photo] {caption}\n--- recognized photo ---\n{seen}", found, {**SENDER, **meta})
+
+
+ORDINARY_PHOTOS = {
+    "guest_bill": photo(),
+    "shift": photo("Отчёт о смене. Текст: гостей 10, выручка 100", caption="Смена закрыта"),
+    "no_signals": photo(found=triage(action=True)),
+}
+KEPT_PHOTOS = {
+    "p2p": photo("Скриншот перевода. Текст: Transfer 100, получатель Имя", triage("task", action=True)),
+    "p2p_without_a_signal": photo("Скриншот приложения. Текст: P2P 100 USDT"),
+    "compensation": photo("Отчёт о смене. Текст: компенсация 100"),
+    "bill_paid_by_transfer": photo("Стол 5, итого 100, bank transfer"),
+    "caption_payment": photo(caption="Оплатил сам"),
+    "task": photo(found=triage("task", action=True)),
+    "shop_receipt": photo("Кассовый чек магазина, итого 100"),
+    "tag": photo(caption="@owner_name"),
+    "request": photo(caption="нужно решение"),
+    "problem": photo("Отчёт о смене. Недостача 40"),
+    "signal_text": photo(found={"needs_action": True, "signals": [{"type": "news", "summary": "Возврат 100"}]}),
+    "unreadable": photo("Стол 5, сумма неразборчива"),
+    "not_recognized": ("[photo]", VAGUE, SENDER),
+    "no_recognition_mark": photo(media_recognition=None),
+    "no_sender": photo(sender_id=None),
+    "unknown_person": photo(sender_id=700002),
+    "bot": photo(sender_username="example_bot"),
+    "private_chat": photo(chat_kind="private"),
+    "no_verdict": photo(found={"signals": []}),
+    "document": photo(media_kind="document"),
+}
+QUIETED = {"text": ORDINARY, **ORDINARY_PHOTOS}
+KEPT = {**PROBLEMS, **PAYMENTS, **{f"photo_{name}": case for name, case in KEPT_PHOTOS.items()}}
 
 
 @pytest.fixture
@@ -58,6 +96,7 @@ def one(monkeypatch):
 async def bind(db, project="veranda"):
     async with db() as s:
         s.add(ProjectMembershipRow(project=project, kind="chat", key="903", source="test"))
+        s.add(ProjectMembershipRow(project=project, kind="person", key="700001", source="test"))
 
 
 def message(case, **over):
@@ -99,9 +138,10 @@ async def queued(db):
         return [row["event_id"] for row in await event_queue.handoffs(s, ids=[81])]
 
 
-async def test_ordinary_report_asks_nothing_fast(sqlite_db, one):
+@pytest.mark.parametrize("name", QUIETED)
+async def test_ordinary_report_asks_nothing_fast(sqlite_db, one, name):
     await bind(sqlite_db)
-    receipt = await decide_fast(sqlite_db)
+    receipt = await decide_fast(sqlite_db, QUIETED[name])
     assert (receipt["decision"], receipt["project"], receipt["project_rule"]) == ("memory", "veranda", business.RULE)
     assert receipt["dispatcher_reaction"] == "no_action" and receipt["reason"] == business.REASON
     assert receipt["reaction"] == "memory" and not receipt["task_id"] and not await st.find(QUESTION, "1")
@@ -109,18 +149,20 @@ async def test_ordinary_report_asks_nothing_fast(sqlite_db, one):
         assert (await db.get(EventRow, 1)).project == "veranda"
 
 
-async def test_ordinary_report_asks_nothing_batch(sqlite_db, monkeypatch):
+@pytest.mark.parametrize("name", QUIETED)
+async def test_ordinary_report_asks_nothing_batch(sqlite_db, monkeypatch, name):
     await bind(sqlite_db)
-    receipt = await decide_batch(sqlite_db, monkeypatch)
+    receipt = await decide_batch(sqlite_db, monkeypatch, QUIETED[name])
     assert (receipt["decision"], receipt["project_rule"]) == ("memory", business.RULE)
     assert receipt["dispatcher_reaction"] == "no_action" and not await st.find(QUESTION, "1")
     async with sqlite_db() as db:
         assert (await db.get(EventRow, 1)).project == "veranda"
 
 
-async def test_ordinary_report_asks_nothing_at_the_financier(sqlite_db, monkeypatch):
+@pytest.mark.parametrize("name", QUIETED)
+async def test_ordinary_report_asks_nothing_at_the_financier(sqlite_db, monkeypatch, name):
     monkeypatch.setenv("FINANCIER", "on")
-    await hand_over(sqlite_db)
+    await hand_over(sqlite_db, QUIETED[name])
     assert await deps_io.inbox_count() == 1  # the project is only a guess
     await bind(sqlite_db)
     ask = AsyncMock()
@@ -164,15 +206,14 @@ async def test_a_problem_sent_to_people_is_not_touched(sqlite_db, one):
     assert receipt["decision"] == "action" and receipt["task_id"] and "project_rule" not in receipt
 
 
-@pytest.mark.parametrize("tie", ["tx_id", "one_link", "two_links", "file_sum"])
-async def test_a_tied_operation_reaches_the_financier(sqlite_db, tie):
-    await hand_over(sqlite_db, tx_id=5 if tie == "tx_id" else None)
+@pytest.mark.parametrize("name", QUIETED)
+@pytest.mark.parametrize("tie", ["tx_id", "one_link", "two_links"])
+async def test_a_tied_operation_reaches_the_financier(sqlite_db, tie, name):
+    await hand_over(sqlite_db, QUIETED[name], tx_id=5 if tie == "tx_id" else None)
     await bind(sqlite_db)
     assert await queued(sqlite_db) == ([81] if tie == "tx_id" else [])
     for tx in {"one_link": (5,), "two_links": (5, 6)}.get(tie, ()):
         await sql(sqlite_db, f"INSERT INTO fin_tx_links VALUES ({tx},81,'receipt',1,'owner')")
-    if tie == "file_sum":
-        await sql(sqlite_db, "UPDATE event_money SET origin='attachment'")
     assert await queued(sqlite_db) == [81]
 
 
@@ -209,6 +250,7 @@ async def test_bank_operations_keep_their_rule():
     ({"status": "pending"}, False),
     ({"triage": triage("decision")}, False),
     ({"content": ""}, False),
+    ({"content": f"{REPORT}\n--- document ---\nСумма 100"}, False),
     ({"content": "Касса 40 " * 500}, False),
     ({"source": "gmail"}, False),
     ({"source": "voice_command"}, False),
@@ -235,8 +277,9 @@ async def open_question(db, case=ORDINARY):
     assert (await st.find(QUESTION, "81"))["status"] == "open"
 
 
-async def test_open_question_closes_itself_once(sqlite_db):
-    await open_question(sqlite_db)
+@pytest.mark.parametrize("name", QUIETED)
+async def test_open_question_closes_itself_once(sqlite_db, name):
+    await open_question(sqlite_db, QUIETED[name])
     await finance_reports.close_reports()
     assert (await st.find(QUESTION, "81"))["status"] == "open"  # the project is not confirmed
     assert (await event_queue.progress())["closed_reports"] == 0
