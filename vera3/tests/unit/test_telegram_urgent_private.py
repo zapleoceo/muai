@@ -232,10 +232,7 @@ def test_an_echo_from_vera_does_not_create_another_office_item(monkeypatch):
     assert own_service_notice(event)
     assert visible(event)
     assert not own_service_notice({**event, "meta": {"sender_id": 201}})
-    # Without the numeric id only the complete template counts.
-    named = {**event, "meta": {"sender_username": "Dimondra_Ai_Bot"}}
-    assert own_service_notice(named)
-    assert not own_service_notice({**named, "content": "Ответ на твой вопрос"})
+    assert not own_service_notice({**event, "content": "Ответ на твой вопрос"})
 
 
 def test_old_question_does_not_classify_unrelated_time_as_an_answer():

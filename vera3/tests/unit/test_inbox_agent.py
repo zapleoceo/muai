@@ -177,11 +177,14 @@ async def test_only_the_sender_id_of_our_bot_closes_a_message_without_a_card(sql
 
 def test_the_owner_writing_to_our_bot_is_not_a_notice(monkeypatch):
     monkeypatch.setenv("OWN_BOT_IDS", "200")
-    row = {"source": "telegram", "content": WAITING, "meta": {"sender_id": 200, "chat_kind": "private"}}
+    meta = {"sender_id": 200, "chat_id": 200, "chat_kind": "private", "direction": "received"}
+    row = {"source": "telegram", "content": WAITING, "meta": meta}
     assert markers.own_service_notice(row)
+    for missing in ("direction", "chat_kind", "chat_id"):  # неполная запись ничего не доказывает
+        assert not markers.own_service_notice({**row, "meta": {k: v for k, v in meta.items() if k != missing}})
     for override in ({"sender_id": 7, "direction": "sent"}, {"author_role": "self"}, {"from_me": True},
-                     {"sender_id": 201}, {"chat_kind": "group"}):
-        assert not markers.own_service_notice({**row, "meta": {**row["meta"], **override}})
+                     {"sender_id": 201, "chat_id": 201}, {"chat_kind": "group"}, {"chat_id": -100200}):
+        assert not markers.own_service_notice({**row, "meta": {**meta, **override}})
 
 
 async def test_candidates_by_thread_and_ref_are_hints(sqlite_db):
@@ -200,7 +203,7 @@ async def test_candidates_by_thread_and_ref_are_hints(sqlite_db):
 
 
 async def test_agent_actions_are_applied_without_closing_cards(sqlite_db, monkeypatch):
-    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "200:secret")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "85:secret")
     await worker.configure(True)
     await add(sqlite_db, *card_from(7),
               event(1, CLOSURE, chat_id=85, chat_type="user", sender_id=85),
@@ -301,6 +304,8 @@ async def test_comparative_run(sqlite_db, monkeypatch):
     seen = {}
 
     def answer(row):
+        if row.get("note", "").startswith("отправитель — наш бот"):
+            return {"action": "noise", "reason": "наше уведомление о карточке, не поручение"}
         if row.get("candidates"):
             return {"action": "fact_to_card", "card": row["candidates"][0]["card"], "reason": "статус по карточке"}
         return {"action": "new_task", "route": "reply", "brief": "Подготовить договор аренды", "reason": "прямое поручение"}
@@ -309,13 +314,13 @@ async def test_comparative_run(sqlite_db, monkeypatch):
     await worker.tick()
     got = {r["id"]: r for r in await st.rows(repo.RECEIPT)}
     lines = ["| № | Входящее | Контекст агенту | Действие | Итог |", "|---|---|---|---|---|"]
-    assert 1 not in seen  # отчёт нашего бота закрыт без модели
-    for n, label in ((2, "статус по существующей карточке"), (3, "обычное прямое поручение")):
+    for n, label in ((1, "дубль нашего отчёта о закрытии"), (2, "статус по существующей карточке"),
+                     (3, "обычное прямое поручение")):
         hint = {k: seen[n][k] for k in ("note", "refs", "candidates") if k in seen[n]}
         lines.append(f"| {n} | {label} | `{json.dumps(hint, ensure_ascii=False)}` | {answer(seen[n])['action']} | "
                      f"{got[str(n)]['decision']} · {got[str(n)].get('task_id') or '—'} |")
     print("\n" + "\n".join(lines))  # видно с pytest -s: таблица для сравнения в PR
-    assert [got[str(n)]["decision"] for n in (1, 2, 3)] == ["memory", "action", "action"]
+    assert [got[str(n)]["decision"] for n in (1, 2, 3)] == ["noise", "action", "action"]
     assert got["2"]["task_id"] == "vera-inbox-100" and got["3"]["task_id"] == "vera-inbox-3"
 
 

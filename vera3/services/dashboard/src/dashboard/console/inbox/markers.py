@@ -145,15 +145,22 @@ def _office_question(body: str) -> bool:
     return False
 
 
+def _direct_from_own_bot(row: Row) -> bool:
+    """The metadata itself proves our bot wrote to the owner in their private chat; a missing field proves nothing."""
+    meta = row["meta"] or {}
+    return (_own_bot_id(row) and meta.get("direction") == "received" and meta.get("chat_kind") == "private"
+            and str(meta.get("chat_id")) == str(meta["sender_id"]))
+
+
 def own_service_notice(row: Row) -> bool:
-    """What our bot wrote to the owner: any text when its id proves the sender, else only a known template."""
+    """What our bot wrote to the owner: any text in a proven private chat, else only a known template."""
     if not own_bot(row):
         return False
     meta = row["meta"] or {}
     if (meta.get("direction", "received") != "received" or meta.get("chat_kind", "private") != "private"
             or meta.get("author_role") == "self" or meta.get("from_me")):
         return False
-    if _own_bot_id(row):
+    if _direct_from_own_bot(row):
         return True
     # The userbot prefixes a Telegram link preview even for a plain closure_report.
     body = message_body(row.get("content")).strip().removeprefix("[messagemediawebpage] ")
