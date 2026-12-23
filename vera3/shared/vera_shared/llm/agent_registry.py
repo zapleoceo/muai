@@ -32,7 +32,7 @@ CATALOG = {
     "legacy-dispatcher": ("Резервный диспетчер", "inbox-dispatch", None),
     "otk": ("ОТК", "office-qa", "agent.office.qa"),
     "pm": ("Менеджер проекта", "office.pm", "agent.office.pm"),
-    "finance": ("Финансист", "financier", "agent.office"),
+    "finance": ("Финансист", "financier", "agent.office.finance"),
     "embedding": ("Поисковый индекс Веры", "embed", None),
     "studio": ("Студия", "vera-studio", None),
     "office_executor": ("Исполнитель Офиса", "office_executor", None),
