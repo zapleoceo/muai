@@ -9,7 +9,16 @@ from dashboard.console.inbox import finance_reports, jobs, repo
 from dashboard.console.studio_team import state as st
 from financier_support import NOW, REFS, TODAY, sql
 from sqlalchemy import select
-from test_business_reports import CHAT, QUIET, SENDER, VAGUE, bind, hand_over, photo, triage
+from test_business_reports import (
+    CHAT,
+    QUIET,
+    SENDER,
+    VAGUE,
+    bind,
+    hand_over,
+    photo,
+    triage,
+)
 from test_financier_events import CTX
 from test_inbox_recovery import configure
 from vera_shared.db.models import EventRow
