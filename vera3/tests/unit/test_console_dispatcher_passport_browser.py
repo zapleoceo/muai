@@ -501,7 +501,7 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         inline = connected.locator('[data-key="managed:sniffer"]')
         await expect(inline.get_by_text("Сессия Telegram", exact=True)).to_be_visible()
         await inline.get_by_text("Настроить цепочку", exact=True).click()
-        await expect(inline.get_by_text("Цепочка agent.sniffer недоступна", exact=True)).to_be_visible()
+        await expect(inline.get_by_text("Цепочка Сниффер · agent.sniffer недоступна", exact=True)).to_be_visible()
         assert not await inline.get_by_text("agent.office", exact=True).count()
         assert not await inline.locator(".bq-save").count()
         await expect(page).to_have_url(re.compile("#agents-live$"))
