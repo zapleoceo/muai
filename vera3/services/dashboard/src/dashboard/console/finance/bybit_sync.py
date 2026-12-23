@@ -7,11 +7,12 @@ from decimal import Decimal
 
 from fastapi import HTTPException
 
-from dashboard.console.finance import balances, bybit, ledger, sources
+from dashboard.console.finance import balances, bybit, bybit_guard, ledger, sources
 from dashboard.console.studio_team import state as st
 
 STORE = "finance_bybit"
 CHANNEL = balances.BYBIT_CARD_CHANNEL
+CARD_WAIT = 20  # seconds; longer than bybit_ledger.REQUEST_BUDGET, so the card gets the key before history goes on
 
 
 async def status() -> dict:
@@ -66,7 +67,11 @@ async def sync(month: str, *, rollover: bool = False) -> dict:
         return {**await status(), "errors": ["config"]}
     left, right = (int(datetime.combine(d, time(), st.TZ).timestamp()*1000) for d in (start, end))
     right = min(right, int(datetime.now(UTC).timestamp()*1000))
-    result = await bybit.snapshot(left, right)
+    try:
+        async with bybit_guard.hold(scope, wait_s=CARD_WAIT):
+            result = await bybit.snapshot(left, right)
+    except bybit_guard.Busy:
+        raise HTTPException(409, "Bybit уже читается. Повторите через минуту") from None
     errors = list(result["errors"])
     counts = {k: result.get(k, 0) for k in ("pending", "declined", "ignored")}
     counts.update(received=len(result["transactions"]), added=0)
