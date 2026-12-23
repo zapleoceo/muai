@@ -72,6 +72,38 @@ export function obligationsPanel({finance}) {
     }, () => { open = ""; draw(); });
   }
 
+  function creator() {
+    // Один ключ на открытую форму: повторное нажатие или повтор после сбоя сети не создаст вторую запись.
+    const key = "owner:" + (globalThis.crypto?.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2));
+    const who = h("select", {}, h("option", {value:"i_owe"}, "Я должен"), h("option", {value:"owed_to_me"}, "Мне должны"));
+    const name = h("input", {maxLength:160, required:true, placeholder:"Например, долг другу"});
+    const sum = h("input", {inputMode:"decimal", placeholder:"0"});
+    const rest = h("input", {inputMode:"decimal", placeholder:"если часть уже отдали"});
+    const currency = h("input", {value:"USD", maxLength:8, required:true, autocapitalize:"characters"});
+    const day = h("input", {type:"date"});
+    const monthly = h("input", {type:"checkbox"});
+    const terms = h("textarea", {maxLength:2000, placeholder:"Как договорились"});
+    const num = input => input.value.trim().replace(",", ".");
+    return form([["Кто кому", who], ["Название", name], ["Сумма", sum], ["Осталось", rest], ["Валюта", currency],
+      ["Когда платить", day], ["Каждый месяц", monthly], ["Условия", terms]], async () => {
+      const amount = num(sum), left = num(rest);
+      const body = {direction:who.value, kind:monthly.checked ? (who.value === "i_owe" ? "subscription" : "other") : "debt",
+        title:name.value.trim(), currency:currency.value.trim().toUpperCase(), origin_ref:key};
+      if (terms.value.trim()) body.terms = terms.value.trim();
+      if (left && !amount) throw new Error("Чтобы указать, сколько осталось, укажите и сумму.");
+      if (monthly.checked) {
+        if (!amount || !day.value) throw new Error("Для платежа каждый месяц укажите сумму и дату первого платежа.");
+        body.schedule = {period:"monthly", day:Number(day.value.slice(8)), start:day.value.slice(0, 7), amount};
+      } else {
+        if (amount) body.total_amount = amount;
+        if (left) body.remaining_amount = left;
+        if (day.value) body.schedule = amount ? {period:"once", due_on:day.value, amount:left || amount} : {period:"once", due_on:day.value};
+      }
+      await finance("/obligations", body);
+      await load();
+    }, () => { open = ""; draw(); });
+  }
+
   function itemEditor(item) {
     const day = h("input", {type:"date", value:item.due_on || item.due_latest || ""});
     const amount = h("input", {value:item.amount ?? "", inputMode:"decimal"});
@@ -96,7 +128,8 @@ export function obligationsPanel({finance}) {
       pair(h("strong", {}, row.title), h("span", {}, left)),
       note("Следующий платёж: " + next),
       row.terms ? note(row.terms) : null,
-      row.edited?.length ? note("Изменено вами: правка сохраняется при пересчёте") : null,
+      row.source === "owner" ? note("Добавлено вами: пересчёт и перенос из календаря это не меняют") :
+        row.edited?.length ? note("Изменено вами: правка сохраняется при пересчёте") : null,
       row.status === "paused" ? note("Приостановлено") : null,
       open === key ? obligationEditor(row) : action);
   }
@@ -117,12 +150,16 @@ export function obligationsPanel({finance}) {
   }
 
   function draw() {
-    root.replaceChildren(
+    const canAdd = ![...state.mine, ...state.theirs].some(row => row.can_edit === false);
+    root.replaceChildren(...[
+      !canAdd ? null : open === "new" ? h("section", {"aria-label":"Новое обязательство"}, title("Новое обязательство"),
+        note("Прошлые оплаты здесь не заводятся: укажите, сколько осталось."), creator()) :
+        div("actions", button("Добавить", () => { open = "new"; draw(); }, "primary")),
       section("Я должен", state.mine, obligationLine, "Обязательств нет."),
       section("Мне должны", state.theirs, obligationLine, "Обязательств нет."),
       section("Лента платежей", state.feed, feedLine, "Платежей в ближайшие 90 дней нет."),
-      note("Плавающий срок стоит в ленте по крайней дате. Ваши правки пересчёт не меняет."));
-    if ([...state.mine, ...state.theirs].some(row => row.can_edit === false)) {
+      note("Плавающий срок стоит в ленте по крайней дате. Ваши правки пересчёт не меняет.")].filter(Boolean));
+    if (!canAdd) {
       root.prepend(note("Правка обязательств будет доступна после обновления хранилища."));
     }
   }
