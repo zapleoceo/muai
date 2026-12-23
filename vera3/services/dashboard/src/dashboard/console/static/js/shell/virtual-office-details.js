@@ -72,7 +72,7 @@ export function personFacts(person, {area, now, events, sources}) {
     ["Среда", private_ ? HIDDEN : joined(person.runtime, person.machine) || "сессия не сообщила"],
     ["Связь", private_ ? HIDDEN : person.alive === null ? "сессия не найдена в реестре"
       : joined(person.alive ? "на связи" : "нет сигнала", "отметка " + time(person.seenAt), sources === "stale" && "данные устарели")],
-    sent || got ? ["Передачи за час", joined("отдал " + sent, "получил " + got)] : null,
+    sent || got ? ["Передачи за час", joined("отдал " + sent, "получил " + got, "по карточкам доски")] : null,
     person.limit ? ["Лимит аккаунта", h("span", {}, h("progress", {max:100, value:Math.round(person.limit.percent_used)}),
       ` ${person.limit.window}: использовано ${Math.round(person.limit.percent_used)}%`)] : null,
     person.done7d != null ? ["Закрыто за 7 дней", String(person.done7d)] : null,

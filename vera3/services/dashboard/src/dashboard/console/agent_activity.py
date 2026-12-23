@@ -22,6 +22,7 @@ from dashboard.console.areas import PERSONAL, area_of, load_rules
 from dashboard.console.employee_tasks import recent_choices
 
 WINDOW = timedelta(hours=6)
+HANDOFF_WINDOW = timedelta(hours=1)
 LIMIT = 35
 SCAN_LIMIT = 512
 TRANSFERS = ("handoff_offer", "handoff_accept")
@@ -60,6 +61,8 @@ class BrokerActivity(BaseModel):
 class AgentActivityView(BaseModel):
     generated_at: datetime
     items: list[AgentActivityItem]
+    #: все предложения и принятия за час: счётчику мало последних записей из items
+    handoffs: list[AgentActivityItem]
     broker: list[BrokerActivity]
 
 
@@ -138,9 +141,13 @@ async def agent_activity() -> AgentActivityView:
         .order_by(journal.c.at.desc(), journal.c.stream, journal.c.id.desc())
     )
     items: list[AgentActivityItem] = []
+    handoffs: list[AgentActivityItem] = []
+    hour_ago = until - HANDOFF_WINDOW
     async with get_session() as db:
         for row in await db.execute(query):
             data = row._mapping
+            if len(items) == LIMIT and data.at < hour_ago:
+                break
             task, principal, prior_session = row[-3:]
             if area_of(task, rules) != PERSONAL or redact_view(task.task_id) != task.task_id:
                 continue
@@ -151,13 +158,15 @@ async def agent_activity() -> AgentActivityView:
             if len(title) > 160:
                 title = title[:159].rstrip() + "…"
             kind = data.kind
-            items.append(AgentActivityItem(
+            item = AgentActivityItem(
                 id=f"{data.stream}:{data.id}", at=data.at.replace(tzinfo=UTC), kind=kind,
                 label=DIRECT[kind] if data.stream == "message" else LABELS[kind],
                 room=room, task_id=task.task_id, title=title or task.task_id, source=source, target=target,
-            ))
-            if len(items) == LIMIT:
-                break
+            )
+            if len(items) < LIMIT:
+                items.append(item)
+            if kind in (*TRANSFERS, *OFFERS) and data.at >= hour_ago:
+                handoffs.append(item)
         # Limit by receipt id first. No scan of the entire accounting history on each refresh.
         receipts = await db.execute(
             select(Call.id, Call.created_at, Call.meter["agent"].as_string(), Call.success)
@@ -171,4 +180,4 @@ async def agent_activity() -> AgentActivityView:
     choices = await recent_choices(since.replace(tzinfo=UTC))
     broker.extend(BrokerActivity(**row) for row in choices)
     broker.sort(key=lambda call: call.at, reverse=True)
-    return AgentActivityView(generated_at=now, items=items, broker=broker)
+    return AgentActivityView(generated_at=now, items=items, handoffs=handoffs, broker=broker)

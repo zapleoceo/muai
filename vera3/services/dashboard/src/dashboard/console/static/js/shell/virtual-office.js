@@ -82,7 +82,7 @@ export function virtualOffice(ctx,visible) {
   const feedInfo=h("p",{class:"vo-feed-info"});
   const routeInfo=h("p",{class:"vo-route-info","aria-live":"polite"});
   const legend=h("p",{class:"vo-legend"},h("i",{"data-s":"work"}),"в работе ",h("i",{"data-s":"waiting"}),"ждёт ",
-    h("i",{"data-s":"stuck"}),"проблема",h("span",{class:"vo-legend-lines"}," · линии: передачи за час"));
+    h("i",{"data-s":"stuck"}),"проблема",h("span",{class:"vo-legend-lines"}," · линии: передачи за час по карточкам доски"));
   const panel=cardsPanel({area:()=>area,close:()=>select(null),openTask:(room,id)=>ctx.task(room,id),changed:()=>renderPanel(Date.now())});
   const hops=h("div",{class:"vo-hops"});
   const roster=h("ul",{class:"vo-people","aria-label":"Кто чем занят"}), rosterInfo=h("p",{class:"vo-note"});
@@ -91,7 +91,7 @@ export function virtualOffice(ctx,visible) {
   const closed=closedCards(()=>renderPanel(Date.now()));
   let selected=null, returnTo=null, known=new Set();
   const facts={}, held={};
-  let people=[], calls={}, events=[], lastSeen=null;
+  let people=[], calls={}, events=[], moved=[], lastSeen=null;
   let area=loadArea(), data={}, state, requestRun=0, busy=false, last=-Infinity, activeRequest=null,
     unsub=null, retry=null, routeTimer;
 
@@ -212,12 +212,12 @@ export function virtualOffice(ctx,visible) {
 
   /** Линии только по журналу: известны оба участника, карточка в текущей области, событие не старше часа. */
   function drawLinks(stale,now) {
-    const pairs=handoffs(events,now);
+    const pairs=handoffs(moved,now);
     route.links.dataset.state=stale?"stale":"fresh";
     route.links.replaceChildren(...pairs.map(({from,to,count:n})=>
       svg("path",{class:"vo-link",d:segment(from,to),"data-from":from,"data-to":to,"stroke-width":String(Math.min(1+n*.5,3))})));
     patchChildren(hops,pairs.map(({from,to,count:n,last})=>{
-      const text=`${zoneName(from)} → ${zoneName(to)}: передач за час ${n}. Последняя: ${last.title}`;
+      const text=`${zoneName(from)} → ${zoneName(to)}: передач за час по карточкам доски ${n}. Последняя: ${last.title}`;
       return h("button",{type:"button",class:"vo-hop","data-key":from+">"+to,"data-from":from,"data-to":to,title:text,"aria-label":text,
         onclick:()=>ctx.task(last.room,last.task_id)},h("i",{},"→"),h("b",{},n));
     }),true);
@@ -267,8 +267,9 @@ export function virtualOffice(ctx,visible) {
     }
     const readable=area!=="work" && sourceState("activity",now)!=="unknown" && sourceState("board",now)!=="unknown";
     const stale=["activity","board"].some(k=>sourceState(k,now)==="stale");
-    events=readable?(safeData("activity")?.items??[]).filter(e=>e.id && e.at && utcMs(e.at)!==null &&
+    const journal=list=>readable?(safeData("activity")?.[list]??[]).filter(e=>e.id && e.at && utcMs(e.at)!==null &&
       scope.has(cardKey(e.room,e.task_id))):[];
+    events=journal("items"); moved=journal("handoffs");
     drawAgents(now);
     drawLinks(stale,now);
     const recent=events.slice(0,6);
@@ -407,7 +408,7 @@ export function virtualOffice(ctx,visible) {
     const sources=peopleSources(now);
     panel.show(selected,{
       title:person.name, portrait:avatar(person.face,person.name), word:person.gone?"не на связи":person.word, chart:chart(person.activity),
-      facts:person.gone?[]:personFacts(person,{area,now,events,sources}), cards:person.cards,
+      facts:person.gone?[]:personFacts(person,{area,now,events:moved,sources}), cards:person.cards,
       empty:person.gone?"Участник больше не на связи и карточек не держит.":!state?.scoped?"Доска задач сейчас недоступна.":"Карточек в этой области нет.",
       source:"Задачи: "+STATUS[sourceState("board",now)]+(area==="work"?"":" · сессии: "+STATUS[sources]),
       passport:area!=="work"&&person.link?()=>openPassport(person.link):null,

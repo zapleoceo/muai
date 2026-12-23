@@ -28,7 +28,7 @@ def _card(key, title, agent, session, state="in_progress"):
             "holder": {"agent": agent, "session": session, "lease_until": _iso(minutes=-10)}}
 
 
-def _routes(count=len(NAMES), down=()):
+def _routes(count=len(NAMES), down=(), moves=None, twin=False):
     """Синтетический Офис: занятые, с проблемой, свободные, на паузе по квоте и держатель без регистрации."""
     cards = [
         _card("T-1", "Собрать отчёт по сверке операций за прошлую неделю", "claude", "Claude-A"),
@@ -65,7 +65,8 @@ def _routes(count=len(NAMES), down=()):
     async def overview(route):
         await route.fulfill(json={
             "generated_at": _iso(), "flow": [], "sla_days": [], "executors": [],
-            "registrations": [registration(n) for n in range(count)],
+            "registrations": [registration(n) for n in range(count)] + ([
+                {**registration(4), "reference": "ref-old", "last_seen_at": _iso(minutes=3)}] if twin else []),
             "role_activity": [{"role": "otk", "label": "ОТК", "model": "sonnet-fixture", "activity": [
                 {"at": _iso(minutes=7), "kind": "done", "label": "Ответ получен", "title": "Проверка кода",
                  "room": None, "task_id": None}]}] if count else []})
@@ -75,10 +76,14 @@ def _routes(count=len(NAMES), down=()):
             return {"id": f"event:{n}", "at": _iso(minutes=minutes), "kind": "handoff_accept", "label": "Передача принята",
                     "room": "main", "task_id": "T-1", "title": "Собрать отчёт", "source": source, "target": target}
         duet, lead = {"agent": "claude-duet", "session": "Duet-1"}, {"agent": "claude", "session": "Claude-A"}
-        await route.fulfill(json={"generated_at": _iso(), "broker": [], "items": [
+        items = [
             move(1, {"agent": "dispatcher"}, lead, 2), move(2, duet, lead, 5), move(3, lead, duet, 6), move(4, duet, lead, 9),
             move(5, {"agent": "dot", "session": "DOT"}, duet, 11), move(6, lead, {"agent": "otk"}, 12),
-            move(7, {"agent": "vera"}, {"agent": "finance"}, 13)] if count else []})
+            move(7, {"agent": "vera"}, {"agent": "finance"}, 13)] if count else []
+        if moves is not None:
+            items = [{**move(n, lead, {"agent": "pm"}, n), "kind": kind, "task_id": card}
+                     for n, (kind, card) in enumerate(moves, 1)]
+        await route.fulfill(json={"generated_at": _iso(), "broker": [], "items": items, "handoffs": items})
 
     async def board(route):
         await route.fulfill(json={"generated_at": _iso(), "items": cards, "cursor": 0, "completed_count": 0,
@@ -224,6 +229,47 @@ async def test_missing_portrait_is_asked_once_and_leaves_initials(served, chromi
         await office.locator("[data-vo-dept-open=dev]").click()
         await expect(office.locator(".portrait img")).to_have_count(0)
         assert asked and len(asked) == len(set(asked))
+        assert not errors
+    finally:
+        await page.context.close()
+
+
+@pytest.mark.parametrize("moves,line,sent", [
+    ([("question", "T-1"), ("request", "T-2")], None, None),
+    ([("handoff_offer", "T-2"), ("handoff_accept", "T-1")], "→2", "отдал 2"),
+    ([("handoff_accept", "T-1"), ("handoff_offer", "T-1"), ("question", "T-1")], "→1", "отдал 1"),
+])
+async def test_only_handoffs_are_counted_and_each_card_separately(served, chromium, moves, line, sent):
+    page, errors = await _open(chromium, served, 1280, {"inbox_error": False, "routes": _routes(moves=moves)})
+    try:
+        office = page.locator("#launcher .vo-office")
+        # Журнал уже на экране: отсутствие линии ниже — это ответ, а не ожидание.
+        await expect(office.get_by_text("Claude-A → Координация")).to_have_count(len(moves))
+        hop = office.locator(".vo-hop[data-from=dev][data-to=pm]")
+        await expect(hop).to_have_count(1 if line else 0)
+        await expect(office.locator(".vo-link")).to_have_count(1 if line else 0)
+        await office.locator(".vo-person", has_text="Claude-A").click()
+        panel = office.locator("#vo-dept-detail")
+        await expect(panel.locator("h4")).to_have_text("Claude-A")
+        if line:
+            await expect(hop).to_have_text(line)
+            await expect(panel).to_contain_text(sent)
+        else:
+            await expect(panel).not_to_contain_text("Передачи за час")
+        assert not errors
+    finally:
+        await page.context.close()
+
+
+async def test_a_session_that_came_back_without_resume_is_one_row(served, chromium):
+    page, errors = await _open(chromium, served, 1280, {"inbox_error": False, "routes": _routes(twin=True)})
+    try:
+        people = page.locator("#launcher .vo-office .vo-floor .vo-person")
+        await expect(people).to_have_count(11)
+        lead = people.filter(has_text="Claude-A")
+        await expect(lead).to_have_count(1)
+        await expect(lead).to_have_attribute("data-state", "work")
+        await expect(lead).to_contain_text("claude-opus-5-6")
         assert not errors
     finally:
         await page.context.close()
