@@ -61,6 +61,41 @@ ORDINARY_PHOTOS = {
     "shift": photo("Отчёт о смене. Текст: гостей 10, выручка 100", caption="Смена закрыта"),
     "no_signals": photo(found=triage(action=True)),
 }
+LABEL = "Наклейка доставки. Получатель: Кафе Пример, отправитель: Склад. Телефон 0900000000. Сумма 70.000 VND"
+STAFF = {key: value for key, value in SENDER.items() if not key.startswith("media_")}
+
+
+def note(body, found=VAGUE, **meta):
+    return body, found, {**STAFF, **meta}
+
+
+TILL = {
+    "till_note": note("30.000 бенз из кассы"),
+    "till_note_quiet": note("30.000 бенз из кассы", QUIET),
+    "till_label": photo(LABEL, caption="Кас"),
+    "till_label_full_word": photo(LABEL, caption="Касса"),
+}
+KEPT_TILL = {
+    "request": note("30.000 бенз из кассы, нужно решение"),
+    "question": note("30.000 бенз из кассы?"),
+    "problem": note("30.000 из кассы, недостача"),
+    "task": note("30.000 бенз из кассы", triage("task", action=True)),
+    "owner": note("30.000 бенз из кассы для Димы"),
+    "owner_quiet": note("30.000 бенз из кассы для Димы", QUIET),
+    "salary": note("30.000 зарплата из кассы"),
+    "taken": note("30.000 взял себе из кассы"),
+    "own_money": note("30.000 бенз за свой счёт, не из кассы"),
+    "no_purpose": note("из кассы 30000"),
+    "unknown_person": note("30.000 бенз из кассы", sender_id=700002),
+    "private_chat": note("30.000 бенз из кассы", chat_kind="private"),
+    "label_no_caption": photo(LABEL),
+    "label_other_caption": photo(LABEL, caption="Кас, нужно решение"),
+    "label_owner": photo(LABEL + ", для: Дима", caption="Кас"),
+    "label_bank": photo(LABEL + ", bank transfer", caption="Кас"),
+    "label_unclear": photo(LABEL + ", часть неразборчива", caption="Кас"),
+    "label_unknown_person": photo(LABEL, caption="Кас", sender_id=700002),
+    "caption_only": photo("Флакон духов, 70.000 VND", caption="Кас"),
+}
 KEPT_PHOTOS = {
     "p2p": photo("Скриншот перевода. Текст: Transfer 100, получатель Имя", triage("task", action=True)),
     "p2p_without_a_signal": photo("Скриншот приложения. Текст: P2P 100 USDT"),
@@ -83,8 +118,9 @@ KEPT_PHOTOS = {
     "no_verdict": photo(found={"signals": []}),
     "document": photo(media_kind="document"),
 }
-QUIETED = {"text": ORDINARY, **ORDINARY_PHOTOS}
-KEPT = {**PROBLEMS, **PAYMENTS, **{f"photo_{name}": case for name, case in KEPT_PHOTOS.items()}}
+QUIETED = {"text": ORDINARY, **ORDINARY_PHOTOS, **TILL}
+KEPT = {**PROBLEMS, **PAYMENTS, **{f"photo_{name}": case for name, case in KEPT_PHOTOS.items()},
+        **{f"till_{name}": case for name, case in KEPT_TILL.items()}}
 
 
 @pytest.fixture

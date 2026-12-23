@@ -59,14 +59,24 @@ _OWNER_NAME = re.compile(r"\b(?:дим(?:а|ы|е|у|ой|ою)|дмитри\w*|
 _DOUBT_SIGNALS = frozenset({"question", "anomaly", "security_alert"})
 _PAID = re.compile(r"\b(?:(?<!не )(?:оплатил|оплачен|уплачен)|плат[её]ж|(?<!not )paid\b|payment|received)", re.I)
 _BANK = re.compile(
-    r"\b(?:банк|bank|p2p|получател|отправител|реквизит|номер сч[её]та|beneficiary|recipient|sender|account|iban|swift|"
+    r"\b(?:банк|bank|p2p|реквизит|номер сч[её]та|account|iban|swift|"
     r"крипто|crypto|usdt|bybit|binance|wallet|кошел|ngân hàng|giao dịch|tài khoản)", re.I)
+_PARTY = re.compile(r"\b(?:получател|отправител|beneficiary|recipient|sender)", re.I)  # also printed on a parcel
 # A photo needs a positive sign: a shift report or a guest bill with its table. A plain shop receipt has none.
 _SHIFT = re.compile(
     r"\b(?:отч[её]т\w* (?:о|по|за) (?:\w+ )?смен|закрыти\w* смен|смена закрыта|кассов\w* смен|[zx]-отч[её]т|"
     r"shift report|end of day|sales report|гостев\w* сч[её]т|предч[её]к|guest (?:check|bill)|"
     r"(?:стол|table|bàn)\s*(?:№|no\.?|#|:)?\s*\d)", re.I)
 _UNCLEAR = re.compile(r"неразборч|нечита|не вид|размыт|обрезан|частичн|unread|illegib|blur|unclear|cropped", re.I)
+# What staff pay from the till: a short note with a sum and a purpose, or a delivery label under the caption "касса".
+_FROM_TILL = re.compile(r"\b(?:из касс\w*|с касс\w*|from the (?:till|register)|từ (?:két|quầy))\b", re.I)
+_TAKEN = re.compile(r"\b(?:себе|взял\w*|забрал\w*|долг\w*|одолж\w*|личн\w*|myself|borrow\w*|personal\w*|mượn|vay|nợ)\b", re.I)
+_SUM_PART = re.compile(r"\d[\d.,\s]*(?:тыс\w*|[кk]|tr|triệu|nghìn|vnd|vnđ|đ|₫)?(?!\w)", re.I)
+_NOTE_LENGTH = 80
+_TILL_CAPTION = re.compile(r"\s*(?:\[photo\])?\s*(?:касс?|касс[аыу]|till|két)[\s.]*", re.I)
+_LABEL = re.compile(
+    r"\b(?:доставк|накладн|наложенн\w* плат|посылк|delivery|shipping|waybill|parcel|cod\b|"
+    r"vận đơn|giao hàng|đơn hàng|thu hộ)", re.I)
 _FILE_TEXT = re.compile(r"^--- (?:attachment:|document|recognized|voice|audio)", re.M)
 _PHOTO_MARK = "\n--- recognized photo ---\n"
 Row = dict[str, Any]
@@ -106,27 +116,48 @@ def _plain(row: Row) -> bool:
     body = _text(row)
     return bool(body and _signals(row) is not None and (row.get("triage") or {}).get("needs_action") is False
                 and not (row.get("meta") or {}).get("media_kind")
-                and not _found(body, _FILE_TEXT, _TAG, _REQUEST, _PROBLEM, _PAYOUT, _TRANSFER, _PAID, _PAYING, _BANK, _OWN_MONEY))
+                and not _found(body, _FILE_TEXT, _TAG, _OWNER_NAME, _REQUEST, _PROBLEM, _PAYOUT, _TRANSFER, _PAID, _PAYING, _BANK,
+                               _PARTY, _OWN_MONEY))
 
 
-def _photo(row: Row) -> bool:
-    """A recognized photo of a shift report or a guest bill, sent by a person in a group.
+def _by_person(row: Row) -> bool:
+    """A person wrote it in a group, and the triage found nothing concrete. `confirmed` checks that he is staff.
 
     `needs_action` alone is not trusted here: the triage sets it without naming a task. An empty field is a doubt.
     """
     meta = row.get("meta") or {}
-    signals = _signals(row)
-    if (signals is None or type((row.get("triage") or {}).get("needs_action")) is not bool
-            or row.get("source") != "telegram" or meta.get("media_kind") != "photo"
-            or meta.get("media_recognition") != "ok_broker" or meta.get("chat_kind") != "group"
-            or meta.get("author_role") != "counterparty" or not meta.get("sender_id")
-            or str(meta.get("sender_username") or "").casefold().endswith("bot")):
+    return (_signals(row) is not None and type((row.get("triage") or {}).get("needs_action")) is bool
+            and row.get("source") == "telegram" and meta.get("chat_kind") == "group"
+            and meta.get("author_role") == "counterparty" and bool(meta.get("sender_id"))
+            and not str(meta.get("sender_username") or "").casefold().endswith("bot"))
+
+
+def _till_note(row: Row) -> bool:
+    """A short staff note: a sum, what it was spent on, and that it came from the till."""
+    body = _text(row)
+    if (not _by_person(row) or (row.get("meta") or {}).get("media_kind") or len(body) > _NOTE_LENGTH
+            or not _FROM_TILL.search(body) or not _SUM_PART.search(body)):
+        return False
+    purpose = _SUM_PART.sub(" ", _FROM_TILL.sub(" ", body))
+    return bool(re.search(r"[^\W\d_]{3}", purpose)) and not _found(
+        f"{body}\n{_summaries(row)}", _FILE_TEXT, _TAG, _OWNER_NAME, _REQUEST, _PROBLEM, _PAYOUT, _TRANSFER, _PAID, _PAYING,
+        _BANK, _PARTY, _OWN_MONEY, _TAKEN)
+
+
+def _photo(row: Row) -> bool:
+    """A recognized photo of a shift report or a guest bill, or a delivery label that staff marked as paid by the till."""
+    meta = row.get("meta") or {}
+    if not _by_person(row) or meta.get("media_kind") != "photo" or meta.get("media_recognition") != "ok_broker":
         return False
     caption, mark, seen = _text(row).partition(_PHOTO_MARK)
-    summary = " ".join(str(s.get("summary") or "") for s in signals)
-    return bool(mark and _SHIFT.search(seen) and not _found(caption, _FILE_TEXT, _TAG, _PAID, _PAYING, _OWN_MONEY)
+    summary = _summaries(row)
+    if mark and _TILL_CAPTION.fullmatch(caption) and _LABEL.search(seen):
+        # The label names a sender and a recipient. The owner as one of them makes the parcel personal.
+        return not _found(f"{seen}\n{summary}", _FILE_TEXT, _UNCLEAR, _OWNER_NAME, _REQUEST, _PROBLEM, _PAYOUT, _TRANSFER,
+                          _BANK, _TAKEN)
+    return bool(mark and _SHIFT.search(seen) and not _found(caption, _FILE_TEXT, _TAG, _OWNER_NAME, _PAID, _PAYING, _OWN_MONEY)
                 and not _found(seen, _FILE_TEXT, _UNCLEAR)
-                and not _found(f"{caption}\n{seen}\n{summary}", _REQUEST, _PROBLEM, _PAYOUT, _TRANSFER, _BANK))
+                and not _found(f"{caption}\n{seen}\n{summary}", _REQUEST, _PROBLEM, _PAYOUT, _TRANSFER, _BANK, _PARTY))
 
 
 def is_report(row: Row, choice: ProjectChoice | None) -> bool:
@@ -134,7 +165,8 @@ def is_report(row: Row, choice: ProjectChoice | None) -> bool:
     meta = row.get("meta") or {}
     return bool(choice is not None and choice.reason == "verified" and choice.project in BUSINESS_PROJECTS
                 and row.get("source") in _CHATS and not is_sepay_sender(row.get("source"), meta)
-                and not meta.get("notification") and not _from_owner(row, choice) and (_plain(row) or _photo(row)))
+                and not meta.get("notification") and not _from_owner(row, choice)
+                and (_plain(row) or _till_note(row) or _photo(row)))
 
 
 def _summaries(row: Row) -> str:
@@ -169,7 +201,7 @@ def concerns_owner(row: Row, choice: ProjectChoice) -> bool:
     written = body.partition(_PHOTO_MARK)[0]
     return (row.get("source") not in _CHATS or row.get("status") != "done" or _unread(meta, body) or _from_owner(row, choice)
             or _signalled(row, _DOUBT_SIGNALS)
-            or _found(written, _TAG, _OWNER_NAME, _PROBLEM, _TRANSFER, _PAID, _PAYING, _BANK, _OWN_MONEY)
+            or _found(written, _TAG, _OWNER_NAME, _PROBLEM, _TRANSFER, _PAID, _PAYING, _BANK, _PARTY, _OWN_MONEY)
             or _found(f"{body}\n{_summaries(row)}", _PAYOUT))
 
 
@@ -218,12 +250,11 @@ async def confirmed(db: AsyncSession, rows: list[Row], choices: Mapping[int, Pro
     if not found:
         return {}
     tied = await operations(db, list(found))
-    photos = {ident: str(row["meta"]["sender_id"]) for ident, row in found.items()
-              if (row.get("meta") or {}).get("media_kind")}
+    staff = {ident: str(row["meta"]["sender_id"]) for ident, row in found.items() if not _plain(row)}
     people = set((await db.execute(select(Member.project, Member.key).where(
-        Member.kind == "person", Member.key.in_(sorted(set(photos.values())))))).tuples()) if photos else set()
+        Member.kind == "person", Member.key.in_(sorted(set(staff.values())))))).tuples()) if staff else set()
     return {ident: str(choices[ident].project) for ident in found
-            if ident not in tied and (ident not in photos or (choices[ident].project, photos[ident]) in people)}
+            if ident not in tied and (ident not in staff or (choices[ident].project, staff[ident]) in people)}
 
 
 async def keep_in_project(db: AsyncSession, row: Row, result: Row) -> bool:
