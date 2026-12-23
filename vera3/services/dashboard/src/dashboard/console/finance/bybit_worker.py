@@ -75,7 +75,7 @@ def ledger_enabled() -> bool:
 
 async def ledger_loop() -> None:
     """History reads of the console in their own task: a long backfill must not delay the card or Mono loops."""
-    await asyncio.sleep(LEDGER_DELAY)  # the card read of a fresh start goes first: Bybit limits the rate per key
+    await asyncio.sleep(LEDGER_DELAY)  # the card read goes first: Bybit limits the rate per key
     while True:
         try:
             await ledger_tick()
