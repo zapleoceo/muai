@@ -4,6 +4,7 @@ import { buildNow, cardKey, utcMs } from "../views/agents-now-model.js";
 
 const held = i => i.holder && (i.holder.agent !== "vera" || i.holder.session) && !["done","cancelled"].includes(i.state);
 const ROUTED = new Set(["handoff_offer","handoff_accept","offer_sent","offer_accepted"]);
+const STEPS = new Set(["claimed","blocked","unblocked","done"]);
 const ACTOR = new Map([
   ["dispatcher","dispatch"],["office-dispatcher","dispatch"],["pm","pm"],["finance","finance"],
   ["financier","finance"],["otk","otk"],["office_executor","dev"],["owner","owner"],["vera","vera"],
@@ -18,6 +19,15 @@ export function dataState(record, now) {
   return record.failed || !Number.isFinite(at) || Math.abs(now - at) > 120_000 ? "stale" : "fresh";
 }
 
+/** Место открытой карточки в потоке. Одно правило для чисел сводки и для списков за ними. */
+export function flowStage(item) {
+  const {group} = statusOf(item);
+  if (group === "new") return "new";
+  if (group === "stuck") return "problems";
+  if (group === "waiting" || ["waiting","handoff_pending","paused"].includes(item.state)) return "wait";
+  return group === "work" && item.state === "in_progress" && item.holder ? "work" : null;
+}
+
 export function mapData(board, inbox, area) {
   const scoped = Array.isArray(board?.items) ? {...board, items:board.items.filter(i => inArea(i,area))} : null;
   const keys = ["total","work","new","wait","problems","owner"];
@@ -25,13 +35,11 @@ export function mapData(board, inbox, area) {
   for (const item of scoped?.items ?? []) {
     if (["done","cancelled"].includes(item.state)) continue;
     metrics.total++;
-    const {group} = statusOf(item);
+    const stage = flowStage(item);
     if (item.asks_owner) metrics.owner++;
-    if (group === "new") metrics.new++;
-    else if (group === "stuck") metrics.problems++;
-    else if (group === "waiting" || ["waiting","handoff_pending","paused"].includes(item.state)) metrics.wait++;
-    else if (group === "work" && item.state === "in_progress" && item.holder) metrics.work++;
+    if (stage) metrics[stage]++;
   }
+  metrics.closed = Number.isInteger(board?.done_day?.[area]) ? board.done_day[area] : null;
   metrics.inbox = Number.isInteger(inbox?.undecided) && inbox.undecided >= 0 ? inbox.undecided : null;
   metrics.questions = Number.isInteger(inbox?.questions) ? inbox.questions : null;
   return {scoped, metrics};
@@ -66,14 +74,15 @@ export function routeTracker() {
       }).sort((a,b)=>b.ms-a.ms);
       const match = started && valid.find(e => {
         const from = zoneOf(e.source), to = zoneOf(e.target);
-        return ROUTED.has(e.kind) && !seen.has(e.id) && e.ms >= newest && now - e.ms <= 90_000 && from && to && from !== to &&
+        const moved = ROUTED.has(e.kind) ? to && from !== to : STEPS.has(e.kind);
+        return moved && from && !seen.has(e.id) && e.ms >= newest && now - e.ms <= 90_000 &&
           e.room && e.task_id && scope.has(cardKey(e.room,e.task_id));
       });
       started = true;
       newest = Math.max(newest,valid[0]?.ms ?? 0);
       for (const e of valid) seen.add(e.id);
       while (seen.size > 128) seen.delete(seen.values().next().value);
-      return match ? {...match, from:zoneOf(match.source), to:zoneOf(match.target)} : null;
+      return match ? {...match, from:zoneOf(match.source), to:ROUTED.has(match.kind) ? zoneOf(match.target) : null} : null;
     },
   };
 }
@@ -85,44 +94,35 @@ export function permitsOfficeSource(key, area) {
   return area !== "work" && ["agents","overview","activity","finance"].includes(key);
 }
 
-const DEPT_HOLDERS = new Set(["pm","finance","otk","dev","dispatch","vera"]);
-
-/** Only exact role principals and active leases. A name, model or project is not a role. */
+/** Только точный принципал и действующая аренда. Имя, модель или проект роль не доказывают. */
 function roleOfLease(item, now) {
   return held(item) && (utcMs(item.holder.lease_until) ?? 0) > now ? zoneOf(item.holder) ?? null : null;
 }
 
+const DEPT_HOLDERS = new Set(["pm","finance","otk","dev","dispatch","vera"]);
+
+/** Отдел карточки для суженного канбана. */
 export function departmentOfLease(item, now) {
   const role = roleOfLease(item,now);
   return DEPT_HOLDERS.has(role) ? role : null;
 }
 
-const cardView = item => ({room:item.room, id:item.task_id, title:item.title, state:statusOf(item).group,
-  until:utcMs(item.holder?.lease_until)});
+const STAGE_OF_GROUP = {work:"work", stuck:"stuck", done:"done"};
+export function cardView(item) {
+  const status = statusOf(item);
+  return {room:item.room, id:item.task_id, title:item.title, word:status.word,
+    stage:item.state === "waiting" || item.state === "paused" ? "waiting" : STAGE_OF_GROUP[status.group] ?? "waiting"};
+}
+export const openCards = board => (board?.items ?? []).filter(i => !["done","cancelled"].includes(i.state));
 
-export const cardsHeldBy = (board, role, now) =>
-  (board?.items ?? []).filter(i => roleOfLease(i,now) === role).map(cardView);
+/** Карточки агента: у Владельца вопросы к нему, у Сторожа все проблемные, у остальных действующие аренды. */
+export function agentCards(board, id, now) {
+  const mine = {owner:i=>i.asks_owner, watch:i=>statusOf(i).group === "stuck"}[id] ?? (i=>roleOfLease(i,now) === id);
+  return openCards(board).filter(mine).map(cardView);
+}
 
-export const ownerQuestions = board =>
-  (board?.items ?? []).filter(i => i.asks_owner && !["done","cancelled"].includes(i.state)).map(cardView);
-
-export function departmentLoad(board, now) {
-  if (!Array.isArray(board?.items)) return { groups:new Map(), unattributed:null };
-  const groups = new Map();
-  let unattributed = 0;
-  for (const item of new Map(board.items.map(i=>[cardKey(i.room,i.task_id),i])).values()) {
-    if (["done","cancelled"].includes(item.state)) continue;
-    const role = departmentOfLease(item,now);
-    if (!role) {
-      unattributed++;
-      continue;
-    }
-    const count = groups.get(role) ?? {held:0, work:0, problems:0, cards:[]};
-    count.held++;
-    count.cards.push(cardView(item));
-    if (item.state === "in_progress" && statusOf(item).group === "work") count.work++;
-    else if (statusOf(item).group === "stuck") count.problems++;
-    groups.set(role, count);
-  }
-  return {groups, unattributed};
+export function cardLoad(cards) {
+  const load = {work:0, waiting:0, stuck:0};
+  for (const card of cards) load[card.stage]++;
+  return load;
 }

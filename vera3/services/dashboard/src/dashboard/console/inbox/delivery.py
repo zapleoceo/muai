@@ -524,8 +524,14 @@ async def _private_wait(db: AsyncSession, now: datetime) -> str:
 
 async def _wait_with_server(db: AsyncSession, item: Item, task: Task, now: datetime) -> bool:
     exhausted = item.body.get(pickup_backoff.EXHAUSTED) or []
+    needs = await fitness.card_needs(db, task)
+    chosen = await assignment.assignee(db, task, now, needs)
+    # The named executor may be on line and free, only not admitted to this project. Say so instead of "nobody".
+    denied = (await assignment.denied(db, task, now)
+              if chosen and not chosen.principal and not item.body.get("unanswered") else "")
     reason = ("Получатель не подтвердил приём. Диспетчер повторит подбор."
               if item.body.get("unanswered") else
+              f"{denied} Диспетчер повторит подбор." if denied else
               "Сейчас нет свободного исполнителя на связи. Общую работу получают сессии, "
               "которые слушают Room с pool=true. Диспетчер повторит подбор.")
     if exhausted:
@@ -536,9 +542,8 @@ async def _wait_with_server(db: AsyncSession, item: Item, task: Task, now: datet
         reason = prefix + await _private_wait(db, now)
     if await common_pool.card_closed(db, task):
         reason += " " + common_pool.DEVICE
-    if needs := await fitness.card_needs(db, task):
+    if needs:
         reason += f" {needs}"
-    chosen = await assignment.assignee(db, task, now, needs)
     # The card keeps the executor chosen by its author. Without a valid one it returns to the queue.
     keeper = chosen.name if chosen and chosen.principal else SERVER_DISPATCHER
     if chosen and chosen.missing:

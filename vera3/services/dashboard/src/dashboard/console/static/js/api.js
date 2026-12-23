@@ -108,6 +108,8 @@ export const api = {
     method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ value }), ...options }),
   taskSource: (room, id, signal) => request(taskPath(room, id) + "/source",
     {signal, cache:"no-store", redirect:"error"}),
+  taskOrigin: (room, id, area) => request(taskPath(room, id) + "/origin" + (area === "all" ? "" : "?area=" + enc(area)),
+    {cache:"no-store", redirect:"error"}),
   task: (room, id) => request(taskPath(room, id)),
   act: (room, id, action, reason) => post(`${taskPath(room, id)}/actions/${enc(action)}`, { reason }),
   handoff: (room, id, to, hours, version) => post(taskPath(room, id) + "/handoff",
