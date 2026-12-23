@@ -8,7 +8,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import bindparam, text
+from sqlalchemy import text
 
 from vera_shared.db.engine import get_session
 from vera_shared.timeutil import utc_naive_now
@@ -56,33 +56,6 @@ async def bybit_account(scope: str) -> int:
             text("SELECT fin_account_upsert('bybit', 'Bybit', 'USD', NULL, 'exchange', :ref)"),
             {"ref": "bybit:" + scope},
         )
-
-
-async def poster_account(scope: str, name: str, currency: str) -> int:
-    async with get_session() as s:
-        return await s.scalar(
-            text("SELECT fin_account_upsert('poster', :name, :currency, 'self', 'deposit', :ref)"),
-            {"name": name, "currency": currency, "ref": "poster:" + scope},
-        )
-
-
-async def delete_operations(account_id: int, hashes: list[str]) -> None:
-    if not hashes:
-        return
-    statement = text("DELETE FROM fin_transactions WHERE account_id = :account AND external_hash IN :hashes"
-                     ).bindparams(bindparam("hashes", expanding=True))
-    async with get_session() as s:
-        await s.execute(statement, {"account": account_id, "hashes": hashes})
-
-
-async def account_operations(ref: str) -> list[dict[str, Any]]:
-    """Проводки одного счёта по точному provider_ref."""
-    async with get_session() as s:
-        rows = await s.execute(text(
-            "SELECT t.external_hash, t.day, t.amount, t.currency, t.description FROM fin_transactions t"
-            " JOIN fin_accounts a ON a.id = t.account_id WHERE a.provider_ref = :ref"
-            " AND t.op_type IN ('deposit', 'withdrawal') ORDER BY t.at DESC, t.id DESC"), {"ref": ref})
-        return [dict(r) for r in rows.mappings()]
 
 
 async def upsert_operations(account_id: int, operations: list[Operation]) -> int:
@@ -152,12 +125,20 @@ async def record_sync(source: str, scope: str, endpoint: str, result: SyncResult
             "missing": result.missing_permission, "imported": result.imported})
 
 
-async def sync_report(source: str, scope: str = "") -> list[dict[str, Any]]:
+async def sync_report(source: str) -> list[dict[str, Any]]:
     async with get_session() as s:
         rows = await s.execute(text(
             "SELECT endpoint, cursor_ms, last_attempt_at, last_ok_at, ret_code, ret_msg, missing_permission,"
-            " imported FROM fin_sync_state WHERE source=:source" + (" AND scope=:scope" if scope else "") + " ORDER BY endpoint"
-        ), {"source": source, **({"scope": scope} if scope else {})})
+            " imported FROM fin_sync_state WHERE source=:source ORDER BY endpoint"
+        ), {"source": source})
+        return [dict(r) for r in rows.mappings()]
+
+
+async def scope_report(source: str, scope: str) -> list[dict[str, Any]]:
+    async with get_session() as s:
+        rows = await s.execute(text(
+            "SELECT endpoint, last_attempt_at, last_ok_at, ret_code FROM fin_sync_state"
+            " WHERE source=:source AND scope=:scope"), {"source": source, "scope": scope})
         return [dict(r) for r in rows.mappings()]
 
 

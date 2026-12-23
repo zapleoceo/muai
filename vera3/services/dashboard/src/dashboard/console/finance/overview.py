@@ -146,10 +146,10 @@ async def read(before_day: str = "", before_id: str = "") -> dict:
                                    "account": "Bybit", "account_id": account_id("bybit", scope), "account_source": "Bybit",
                                    "movement_day": tx["day"], "origin": "candidate"})
 
-    if poster.configured():
-        charges, connection, reading = await poster_sync.overview(through)
+    if poster.requested():
+        charges, connected, reading = await poster_sync.overview(through)
         operations.extend({**row, "account_id": account_id("poster", poster.account_scope())} for row in charges)
-        connections.append(connection)
+        connections.extend(connected)
         coverage.append(reading)
 
     dates = [date.fromisoformat(row["day"]) for row in rows if row.get("day")]

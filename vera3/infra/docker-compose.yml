@@ -647,6 +647,7 @@ services:
       FINANCE_BYBIT_BACKFILL_DAYS: ${FINANCE_BYBIT_BACKFILL_DAYS:-365}
       # Личный депозит владельца в Poster (docs/finance-store.md); пусто — источник выключен.
       VERA_POSTER_TOKEN: "${VERA_POSTER_TOKEN:-}"
+      VERA_POSTER_ACCOUNT: "${VERA_POSTER_ACCOUNT:-}"
       VERA_POSTER_CLIENT_ID: "${VERA_POSTER_CLIENT_ID:-}"
       FINANCE_EXPLAIN: "${FINANCE_EXPLAIN:-off}"
       # Чтение ручных записей Финансов (docs/finance-store.md): kv | shadow | pg_fallback.
@@ -777,6 +778,7 @@ services:
       FINANCE_BYBIT_BACKFILL_DAYS: ${FINANCE_BYBIT_BACKFILL_DAYS:-365}
       # Личный депозит владельца в Poster (docs/finance-store.md); пусто — источник выключен.
       VERA_POSTER_TOKEN: "${VERA_POSTER_TOKEN:-}"
+      VERA_POSTER_ACCOUNT: "${VERA_POSTER_ACCOUNT:-}"
       VERA_POSTER_CLIENT_ID: "${VERA_POSTER_CLIENT_ID:-}"
       FINANCIER: "${FINANCIER:-off}"
       FINANCIER_BACKLOG: "${FINANCIER_BACKLOG:-off}"

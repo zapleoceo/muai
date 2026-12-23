@@ -14,7 +14,8 @@ from dashboard.console.finance import bybit_ops
 from dashboard.console.studio_team import state as st
 from sqlalchemy.engine import make_url
 from vera_shared.db.engine import close_engine, init_engine
-from vera_shared.finance import repo
+from vera_shared.finance import deposit_repo, repo
+from vera_shared.finance.deposit_repo import Check
 from vera_shared.finance.repo import Operation, SyncResult
 from vera_shared.inbox import finance_intake
 from vera_shared.inbox import repo as inbox_repo
@@ -457,26 +458,42 @@ async def test_read_counter_does_not_wait_for_locks_or_touch_the_caller(pg_schem
 
 
 @pytest.mark.asyncio
-async def test_poster_operations_are_repeatable_and_kept_per_client(pg_schema_reset):
+async def test_deposit_checks_keep_the_row_its_explanation_and_the_transition(pg_schema_reset):
     conn = await _migrated(pg_schema_reset)
     try:
-        def charge(number: str, amount: str) -> Operation:
-            return Operation("poster:" + number, "withdrawal", datetime(2026, 12, 2, 5, tzinfo=UTC), date(2026, 12, 2),
-                             Decimal(amount), "VND", "Veranda, чек № " + number, raw={"transaction_id": number})
+        def charged(number: str, amount: str) -> Check:
+            at = datetime(2026, 12, 2, 5, tzinfo=UTC)
+            return Check(number, "charged", at, at.date(), Decimal(amount), Decimal(amount))
 
-        mine = await repo.poster_account("mine", "Депозит Veranda", "VND")
-        other = await repo.poster_account("other", "Депозит Veranda", "VND")
-        assert mine != other and mine == await repo.poster_account("mine", "Депозит Veranda", "VND")
-        for _ in range(2):
-            await repo.upsert_operations(mine, [charge("1", "-100"), charge("2", "-200")])
-        await repo.upsert_operations(other, [charge("3", "-300")])
-        await repo.delete_operations(mine, ["poster:2", "poster:3"])
-        assert [r["external_hash"] for r in await repo.account_operations("poster:mine")] == ["poster:1"]
-        assert [r["external_hash"] for r in await repo.account_operations("poster:other")] == ["poster:3"]
+        async def save(account: int, *checks: Check) -> int:
+            return await deposit_repo.save_checks(account, checks, currency="VND", source="poster:dash.getTransactions")
+
+        mine = await deposit_repo.account("poster:mine", "Депозит Veranda", "VND")
+        other = await deposit_repo.account("poster:other", "Депозит Veranda", "VND")
+        assert mine != other and mine == await deposit_repo.account("poster:mine", "Депозит Veranda", "VND")
+        assert [await save(mine, charged("1", "100"), charged("2", "200")) for _ in range(2)] == [2, 0]
+        await save(other, charged("1", "300"))  # тот же номер чека в другом аккаунте
+        tx = await conn.fetchval("UPDATE fin_transactions SET status='explained', explanation='Обед', explained_by='owner'"
+                                 " WHERE account_id=$1 AND amount=-100 RETURNING id", mine)
+        await conn.execute("INSERT INTO fin_tx_links (tx_id, event_id, kind) VALUES ($1, 77, 'receipt')", tx)
+
+        assert await save(mine, Check("1", "removed"), Check("9", "removed")) == 1
+        row = await conn.fetchrow("SELECT * FROM fin_transactions WHERE id=$1", tx)
+        raw = json.loads(row["raw"])
+        assert (row["amount"], row["explanation"], row["explained_by"]) == (Decimal(-100), "Обед", "owner")
+        assert raw["state"] == "removed" and raw["changes"][0]["old"]["state"] == "charged"
+        assert await conn.fetchval("SELECT count(*) FROM fin_tx_links WHERE tx_id=$1", tx) == 1
+        await save(mine, charged("1", "150"))
+        row = await conn.fetchrow("SELECT amount, raw, explanation FROM fin_transactions WHERE id=$1", tx)
+        assert (row["amount"], row["explanation"], len(json.loads(row["raw"])["changes"])) == (Decimal(-150), "Обед", 2)
+
+        assert await conn.fetchval("SELECT count(*) FROM fin_postings WHERE op_type='deposit_charge'") == 0
+        assert [(r["amount"], r["state"]) for r in await deposit_repo.charges("poster:other")] == [(Decimal(-300), "charged")]
+        assert len(await deposit_repo.charges("poster:mine")) == 2
         await repo.record_sync("poster", "mine", "clients.getClient", SyncResult(ok=False, ret_code=10))
-        [state] = await repo.sync_report("poster", "mine")
+        [state] = await repo.scope_report("poster", "mine")
         assert state["last_ok_at"] is None and state["ret_code"] == 10
-        assert await repo.sync_report("poster", "other") == []
+        assert await repo.scope_report("poster", "other") == []
         await _parity_ok()
     finally:
         await conn.close()
