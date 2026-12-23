@@ -26,6 +26,14 @@ def test_debt_remainder_caps_last_payment_and_skips_held_slots():
     assert desired(MONTHLY, Decimal(0), TODAY) == []
 
 
+def test_monthly_debt_ends_with_the_remainder_however_far_the_horizon():
+    rule = {"period": "monthly", "day": 15, "start": "2027-01", "amount": "120"}
+    slots = desired(rule, Decimal(500), TODAY, horizon=24)
+    assert [(s.slot, s.amount) for s in slots] == [
+        ("2027-01", 120), ("2027-02", 120), ("2027-03", 120), ("2027-04", 120), ("2027-05", 20)]
+    assert [s.amount for s in desired({**rule, "until": "2027-02"}, Decimal(500), TODAY, horizon=24)] == [120, 120]
+
+
 def test_floating_due_is_text_and_sorts_by_latest_day():
     [slot] = desired({"period": "once", "due_latest": "2027-01-15", "amount": "100", "estimate": True}, None, TODAY)
     assert slot.due_on is None and slot.due_text == "крайний срок 15.01.2027"

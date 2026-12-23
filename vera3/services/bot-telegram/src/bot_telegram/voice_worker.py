@@ -1,8 +1,8 @@
 """Voice intake: help belongs to the existing Room executor; non-help uses memory.
 
-A verified help command first gets Vera's own preliminary answer (`preliminary`,
-one message within seconds); the Room task then goes to the executor for review
-and an optional supplement, carrying what the owner already received.
+A verified help command gets Vera's own preliminary message (`preliminary`, within
+seconds): an answer before the Room task, a handoff notice only after the task exists.
+The executor reviews and may supplement, seeing what the owner already received.
 
 Help intake notices and finals use separate conservative delivery reservations.
 Uncertain sources remain on the existing owner-confirmation hold. No historic
@@ -38,8 +38,12 @@ from vera_shared.voice_help.completeness import (
     undecided,
     waited,
 )
-from vera_shared.voice_help.policy import help_room, source_trusted
-from vera_shared.voice_help.preliminary import PRELIMINARY_KEY, preliminary_note
+from vera_shared.voice_help.policy import about_it_step, help_room, source_trusted
+from vera_shared.voice_help.preliminary import (
+    HANDOFF,
+    PRELIMINARY_KEY,
+    preliminary_note,
+)
 from vera_shared.voice_help.queue_state import (
     WATCHED,
     hold_command,
@@ -59,7 +63,11 @@ from bot_telegram.help_worker import (
     say,
     track_help,
 )
-from bot_telegram.preliminary import send_preliminary
+from bot_telegram.preliminary import (
+    drop_preliminary,
+    reserve_preliminary,
+    send_preliminary,
+)
 
 log = logging.getLogger(__name__)
 
@@ -85,6 +93,11 @@ def stale_text(instruction: str, age: timedelta) -> str:
             f"„{instruction}“. Скажи ещё раз, если ещё нужно.")
 
 
+#: Рабочая тема владельца: в общей комнате её текста быть не должно.
+IT_STEP_TEXT = ("Это про IT STEP, такие задачи ведём только в Jira. "
+                "В Офис не записала и никому не передала.")
+
+
 def ack_text(instruction: str) -> str:
     return f"Услышала: „{instruction}“. Делаю."
 
@@ -107,6 +120,7 @@ async def open_and_notify(send: Send, row: VoiceCommandRow, now: datetime,
     """→ task_id. Обрывок сюда приходит уже разобранным (`completeness.resolve`).
 
     Подтверждённый источник: предварительный ответ Веры, затем задача на проверку.
+    «Завела задачу» — наоборот, после задачи: до неё это было бы неправдой.
     Если не хватает содержания — задача с одним вопросом о нём.
     Неподтверждённый источник — только задача с пометкой и вопросом об авторстве:
     ответ мозга не запускается, ничего не исполняется. Вопрос владельцу доставляет
@@ -116,14 +130,24 @@ async def open_and_notify(send: Send, row: VoiceCommandRow, now: datetime,
     uncertain = not source_trusted(row.confidence, source)
     verdict, instruction = decision(row), row.instruction
     question = verdict.question if verdict.kind == CLARIFY and not uncertain else ""
-    prelim = source.get(PRELIMINARY_KEY)
+    prelim, notice = source.get(PRELIMINARY_KEY), False
     if not uncertain and not question and not row.task_id and (prelim is None or prelim.get("state") == "error"):
-        prelim = await send_preliminary(send, row.command_id, owner_id, instruction, now)
-    task_id = await open_help_task(
-        command_id=row.command_id, event_id=row.event_id,
-        instruction=instruction, source=row.source, uncertain=uncertain,
-        reference_at=row.created_at, question=question,
-        preliminary="" if uncertain else preliminary_note(prelim))
+        prelim, mine = await reserve_preliminary(row.command_id, owner_id, instruction, now)
+        notice = mine and prelim["kind"] == HANDOFF
+        if mine and not notice:
+            prelim = await send_preliminary(send, row.command_id, prelim)
+    try:
+        task_id = await open_help_task(
+            command_id=row.command_id, event_id=row.event_id,
+            instruction=instruction, source=row.source, uncertain=uncertain,
+            reference_at=row.created_at, question=question,
+            preliminary="" if uncertain else preliminary_note(prelim))
+    except Exception:
+        if notice:
+            await drop_preliminary(row.command_id)
+        raise
+    if notice:
+        await send_preliminary(send, row.command_id, prelim)
     if row.help_state != "opened":
         await mark_opened(row.command_id, task_id, now)
     opened = utc_naive_now()
@@ -180,6 +204,11 @@ async def process_one(send: Send, owner_id: int,
                 await mark_answered(row.command_id)
         elif row.answered_at is None:
             if row.help_state in HELP_TO_OPEN:
+                if row.task_id is None and about_it_step(row.instruction):
+                    await say(send, IT_STEP_TEXT)
+                    await mark_answered(row.command_id)
+                    await finish_command(row.command_id)
+                    return True
                 held = True
                 await open_and_notify(send, row, now, owner_id)
                 await hold_command(row.command_id, now)

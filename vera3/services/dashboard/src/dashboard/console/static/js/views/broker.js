@@ -50,7 +50,7 @@ function showModel(ctx,m) {
       hide();
       ctx.open("broker", "pool", { key: m.owned_by, provider: m.owned_by, addKey: true });
     }, "plain", "lock"),
-    m.eligible ? button("Создать агента",()=>{hide();ctx.open("team","people");editAgent(ctx,{model:m.id});},"primary","plus") :
+    m.eligible ? button("Создать агента",()=>{hide();ctx.open("team","agents-live");editAgent(ctx,{model:m.id});},"primary","plus") :
       sub("Для ручного запуска нужна доступная подписочная модель чата.")));
 }
 
@@ -175,15 +175,15 @@ async function assignments(ctx){
   if (!agents.length) {
     return box("pad",h("h1",{},"Назначения моделей"),
       box("tile stack",h("h2",{},"Нет профилей Vera Studio"),
-        sub("Модель назначается профилю Vera Studio. Действующие исполнители Офиса видны в разделе «Участники» и не получают профиль автоматически."),
+        sub("Модель назначается профилю Vera Studio. Действующие исполнители Офиса видны на «Карте связей» и не получают профиль автоматически."),
         box("row wrap",button("Создать профиль",()=>editAgent(ctx),"primary","plus"),
-          button("Участники",()=>ctx.open("team","people"),"plain","team"))));
+          button("Карта связей",()=>ctx.open("team","agents-live"),"plain","team"))));
   }
   return box("pad",h("h1",{},"Модели сотрудников"),
     sub("Назначения Веры · "+eligible.length+" доступных моделей по подписке"),
     box("",...agents.map(a=>{
       const ok=eligible.some(m=>m.id===a.model);
-      return h("button",{class:"record",onclick:()=>a.zone&&a.persona?assign(a):ctx.open("team","people")},
+      return h("button",{class:"record",onclick:()=>a.zone&&a.persona?assign(a):ctx.openAgent({profile:a.agent_def_id,search:a.name})},
         box("copy",h("b",{},a.name),sub(a.model)),span(!a.active?"Черновик":ok?"Доступна":"Недоступна","tag "+(!a.active?"":ok?"ok":"warn")),icon("edit",16));
     })),
     button("Открыть каталог",()=>ctx.open("broker","models"),"text","zones"));

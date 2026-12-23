@@ -12,7 +12,7 @@ from bot_telegram import help_worker, voice_worker
 from gateway.voice_command import accept_voice_command
 from vera_shared.room import tasks
 from vera_shared.room.tasks import TaskBusy
-from vera_shared.voice_help.policy import project_for
+from vera_shared.voice_help.policy import about_it_step, project_for
 from vera_shared.voice_help.tracking import CLOSED, ESCALATE, TAKEN, next_step
 from voice_help_kit import (
     OWNER,
@@ -152,11 +152,28 @@ def test_next_step_rules():
 @pytest.mark.parametrize(("app", "window", "project"), [
     ("Code.exe", "myAI — vera3", "Vera"),
     (None, None, "Vera"),
-    ("chrome.exe", "SIN-4792 — Jira", "itstep"),
+    ("chrome.exe", "SIN-4792 — Jira", "Vera"),  # окно IT STEP не мешает завести карточку
     ("Telegram.exe", "Веранда — финансы", "veranda"),
 ])
 def test_project_routing(app, window, project):
     assert project_for(app, window) == project
+
+
+@pytest.mark.parametrize(("text", "work"), [
+    ("Выключи звук на ноутбуке, где сейчас открыта Jira", False),
+    ("Выключи звук на ноутбуке, на котором открыта джира.", False),
+    ("Пока Jira открыта, выключи экран", False),
+    ("Выключи звук там, где у меня открыто окно с Jira", False),
+    ("Заведи задачу в Jira", True),
+    ("Закрой Jira", True),
+    ("Где открыта Jira, там закрой задачу", True),
+    ("Выключи звук, где открыта Jira, и закрой SIN-12", True),
+    ("На ноутбуке, где открыта Jira, посмотри бюджет Sintegrum", True),
+    ("Найди, где открыта вакансия в Jira", True),
+    ("Проверь, где в Jira открыта ошибка", True),
+])
+def test_open_work_window_is_a_place_not_a_topic(text, work):
+    assert about_it_step(text) is work
 
 
 @uses_db

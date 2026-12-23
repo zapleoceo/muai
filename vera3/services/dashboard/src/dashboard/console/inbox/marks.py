@@ -11,9 +11,15 @@ from vera_shared.inbox.routing import sla_state
 from vera_shared.inbox.sla import DECISION_SLA_MS
 from vera_shared.timeutil import utc_naive_now
 
+from dashboard.console.inbox import repo
+
 REACTIONS = ("assign", "reply_needed", "no_action", "spam", "expected", "security_alert", "to_finance", "needs_owner")
 WAITING = ("needs_owner", "reply_needed", "security_alert")
 UNDECIDED_LIMIT = 1000
+# A pending receipt already carries a clock, but nobody has decided yet. After the owner's answer the first
+# decision stands, and only its follow-up is pending.
+_PROVISIONAL = (Item.kv_receipt["decision"].as_string() == "pending") & (
+    Item.kv_receipt["clarification"].as_boolean().is_not(True))
 _EVENT_REACTION = case(
     (Item.reaction.in_(("expected", "security_alert")), Item.reaction),
     (Item.source_kind == "event",
@@ -27,7 +33,7 @@ _EVENT_AUTHOR = case(
 
 
 def waits_for_owner(mark: dict | None) -> bool:
-    return bool(mark) and mark["reaction"] in WAITING and mark["status"] != "closed"
+    return bool(mark) and mark["reaction"] in WAITING and mark["status"] != "closed" and not mark.get("finished")
 
 
 def matches_filters(mark: dict | None, reaction: str, waiting: bool) -> bool:
@@ -46,9 +52,12 @@ async def marks(event_ids: list[int]) -> dict[int, dict]:
                                       Item.status, Item.decision_ms, Item.sla_state, _EVENT_AUTHOR,
                                       Item.tx_id, Item.owner_action_id)
                                .where(Item.source_kind == "event", Item.source_ref.in_(refs)))
-    return {int(ref): {"item_id": item, "system": source, "account": account, "reaction": reaction, "status": status, "decision_ms": ms, "sla_state": sla,
+    found = {int(ref): {"item_id": item, "system": source, "account": account, "reaction": reaction, "status": status, "decision_ms": ms, "sla_state": sla,
                        "decided_by": by, "tx_id": tx, "expected": action is not None}
             for ref, item, source, account, reaction, status, ms, sla, by, tx, action in rows}
+    for ident in await repo.finished([ident for ident, mark in found.items() if waits_for_owner(mark)]):
+        found[ident]["finished"] = True
+    return found
 
 
 async def undecided_ids(asked: set[int]) -> set[int]:
@@ -77,12 +86,14 @@ async def undecided_ids(asked: set[int]) -> set[int]:
 async def decision_samples(s, since, now):
     """One cohort and one clock for the dashboard, inbox and dispatcher passport."""
     rows = await s.execute(select(Item.id, Item.received_at, Item.decided_at, Item.decision_ms,
-                                  Item.sla_state, Item.status)
+                                  Item.sla_state, Item.status, _PROVISIONAL)
                            .where(Item.source_kind != "transaction",
                                   or_(Item.received_at.between(since, now),
                                       Item.received_at.is_(None) & Item.decided_at.between(since, now))))
     result = []
-    for ident, received, decided, ms, state, status in rows:
+    for ident, received, decided, ms, state, status, provisional in rows:
+        if provisional:
+            ms = decided = None
         if ms is None and decided is not None and received is not None:
             ms = max(0, int((decided - received).total_seconds() * 1000))
         if ms is None:
@@ -100,11 +111,12 @@ async def sla_summary() -> dict:
     since = now - timedelta(days=1)
     async with get_session() as s:
         rows = await decision_samples(s, since, now)
-        waiting = await s.scalar(select(func.count()).select_from(Item)
-                                 .where(_EVENT_REACTION.in_(WAITING), Item.status != "closed", Item.received_at >= since))
+        waiting = (await s.execute(select(Item.source_kind, Item.source_ref).where(
+            _EVENT_REACTION.in_(WAITING), Item.status != "closed", Item.received_at >= since))).all()
+    finished = await repo.finished([int(ref) for kind, ref in waiting if kind == "event"])
     times = [ms for _, ms, _ in rows if ms is not None]
     late = sum(not ok for _, _, ok in rows)
     return {"target_ms": DECISION_SLA_MS, "decided": len(times), "total": len(rows), "late": late,
             "pending_late": len(rows) - len(times),
             "in_time_share": round(1 - late / len(rows), 3) if rows else None,
-            "median_ms": int(median(times)) if times else None, "waiting": waiting or 0}
+            "median_ms": int(median(times)) if times else None, "waiting": len(waiting) - len(finished)}

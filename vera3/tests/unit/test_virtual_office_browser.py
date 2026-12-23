@@ -46,7 +46,8 @@ async def _open(chromium, served, width, fixtures):
                 gate.set()
         else:
             await route.fulfill(json={"generated_at": datetime.now(UTC).isoformat(), "etag": "virtual-office-test",
-                                      "items": [], "next": None, "clarifications": [], "counts": {"undecided": 0},
+                                      "items": fixtures.get("inbox_items", []), "next": None, "clarifications": [],
+                                      "counts": {"undecided": fixtures.get("undecided", 0)},
                                       "owners": {}, "sources": [], "projects": [], "sla": {}})
 
     async def agents(route):
@@ -368,15 +369,16 @@ async def test_virtual_office_lists_unclaimed_and_closed_cards(served, chromium,
     page, errors = await _open(chromium, served, width, fixtures)
     try:
         office = page.locator("#launcher .vo-office")
-        asked = []
+        asked, total_closed = [], [40]
 
         async def archive(route):
-            before = parse_qs(urlsplit(route.request.url).query).get("before")
-            asked.append(before)
-            first = 1 if before else 21
+            asked.append(parse_qs(urlsplit(route.request.url).query))
+            # Сервер отдаёт сутки, а следом архив: старая карточка в список за сутки не входит.
             items = [{"room": "main", "task_id": f"DONE-{n}", "area": "work", "title": f"Закрытая {n:02}", "state": "done",
-                      "asks_owner": False, "holder": None} for n in range(first + 19, first - 1, -1)]
-            await route.fulfill(json={"items": items, "total": None, "next": None if before else "page-2"})
+                      "asks_owner": False, "holder": None, "closed_24h": n > 0} for n in range(40, -1, -1)]
+            await route.fulfill(json={"generated_at": datetime.now(UTC).isoformat(), "tab": "done", "cursor": 0,
+                                      "items": items, "counts": {}, "done_day": {"all": total_closed[0]},
+                                      "done_projects": {}})
 
         async def task(route):
             await route.fulfill(json={"questions": [], "actions": [], "events": [
@@ -386,7 +388,7 @@ async def test_virtual_office_lists_unclaimed_and_closed_cards(served, chromium,
         async def origin(route):
             await route.fulfill(json={"state": "none", "channel": None, "at": None})
 
-        await page.route(re.compile(r"/console/api/queue/completed"), archive)
+        await page.route(re.compile(r"/console/api/queue\?tab=done"), archive)
         await page.route("**/console/api/tasks/main/DONE-3", task)
         await page.route("**/console/api/tasks/main/DONE-3/origin", origin)
 
@@ -407,11 +409,13 @@ async def test_virtual_office_lists_unclaimed_and_closed_cards(served, chromium,
         await expect(cards).to_have_count(8)
         more = panel.locator("[data-vo-control=more]")
         await more.click()
-        await expect(cards).to_have_count(20)
+        await expect(cards).to_have_count(28)
         await more.click()
         await expect(cards).to_have_count(40)
         await expect(more).to_have_count(0)
-        assert asked == [None, ["page-2"]]
+        assert asked == [{"tab": ["done"]}]
+        await expect(panel).not_to_contain_text("Закрытая 00")
+        await expect(panel).not_to_contain_text("Показаны последние")
         await panel.get_by_label("Найти карточку").fill("Закрытая 03")
         await expect(cards).to_have_count(1)
         await cards.click()
@@ -420,6 +424,43 @@ async def test_virtual_office_lists_unclaimed_and_closed_cards(served, chromium,
         await expect(panel.locator(".vo-path")).to_contain_text("входящее сообщение не привязано")
         await expect(panel.locator(".vo-path")).not_to_contain_text("нет записей")
         assert await browser.no_sideways_scroll(page)
+
+        # Список короче числа сводки только с явным пояснением.
+        total_closed[0] = 130
+        await office.locator("[data-vo-metric=closed]").click()
+        await office.locator("[data-vo-metric=closed]").click()
+        await expect(panel).to_contain_text("Показаны последние 40 из 130")
+        assert not errors
+    finally:
+        await page.context.close()
+
+
+@pytest.mark.parametrize("width", [320, 1280])
+async def test_virtual_office_inbox_number_opens_the_same_messages(served, chromium, width):
+    def message(number):
+        return {"id": f"{number:019}", "event_number": str(number), "title": f"Синтетическое письмо {number}",
+                "text": "BODY_SENTINEL", "source": "gmail", "at": "2026-12-23T10:00:00Z"}
+
+    fixtures = {"inbox_error": False, "undecided": 5, "inbox_items": [message(n) for n in range(905, 900, -1)]}
+    page, errors = await _open(chromium, served, width, fixtures)
+    try:
+        office = page.locator("#launcher .vo-office")
+        metric = office.locator("[data-vo-metric=inbox]")
+        await expect(metric.locator("strong")).to_have_text("5")
+        await metric.click()
+        panel = office.locator("[data-vo-department-detail=inbox]")
+        await expect(panel.locator(".vo-card")).to_have_count(5)
+        await expect(panel.locator(".vo-card").first).to_contain_text("Синтетическое письмо 905")
+        await expect(panel.locator(".vo-card").first).to_contain_text("Почта")
+        await expect(panel).not_to_contain_text("BODY_SENTINEL")
+        assert await browser.no_sideways_scroll(page)
+        async with page.expect_request(re.compile(r"/console/api/.*905")):
+            await panel.locator(".vo-card").first.click()
+        await page.keyboard.press("Escape")
+
+        fixtures["undecided"] = 9
+        await office.locator("[data-vo-control=refresh]").click()
+        await expect(panel).to_contain_text("Показаны последние 5 из 9")
         assert not errors
     finally:
         await page.context.close()

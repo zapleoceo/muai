@@ -17,6 +17,7 @@ import logging
 import os
 
 from vera_shared.db.engine import init_engine
+from vera_shared.inbox.wake import MEDIA, try_wake
 
 from media_worker.recognize import _process_one, warm_entity_cache
 from media_worker.repository import (
@@ -28,7 +29,7 @@ from media_worker.repository import (
 )
 
 log = logging.getLogger("media-worker")
-POLL_S = int(os.environ.get("MEDIA_POLL_S", "10"))
+POLL_S = int(os.environ.get("MEDIA_POLL_S", "3"))
 
 
 async def main_loop() -> None:  # pragma: no cover — glue, pieces unit-tested
@@ -78,6 +79,7 @@ async def _handle_row(row: dict) -> None:
     except Exception as e:
         append, extra_meta, err = "", {}, f"unexpected: {type(e).__name__}: {e}"
 
+    action = "recognized"
     try:
         if err:
             action = await _on_failure(row["id"], row.get("metadata") or {}, err,
@@ -90,6 +92,10 @@ async def _handle_row(row: dict) -> None:
                      extra_meta.get("media_recognition", "ok"))
     except Exception as e:
         log.exception("finalize event %s failed: %s", row["id"], e)
+        return
+    # После повтора текста ещё нет: диспетчер вернётся сам по своему сроку.
+    if not action.startswith("retry"):
+        await try_wake(row["id"], MEDIA)
 
 
 if __name__ == "__main__":

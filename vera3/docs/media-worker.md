@@ -21,7 +21,7 @@ Code layout (one responsibility per file):
    resolves rare peers only after seeing them once — without the warm-up,
    `/media/download` on such peers fails with "Could not find the input
    entity". Best-effort: the worker starts either way.
-3. media-worker polls pending events (batch of 3, every 10s), **voice/audio
+3. media-worker polls pending events (batch of 3, every 3s), **voice/audio
    first, then newest** (`ORDER BY (media_kind IN ('voice','audio')) DESC,
    id DESC`). Speech goes through the fast, cheap whisper pool and is the
    most valuable content, so it is never stuck behind slow free-tier vision;
@@ -115,6 +115,10 @@ Code layout (one responsibility per file):
    `metadata.media_recognition='ok_broker'`. Finalize SQL guards on
    `triage_status='media_pending'` so a worker that outlived its lease
    can't append the text a second time.
+9. After a final result (text or degrade, not a retry) `try_wake()` from
+   `vera_shared.inbox.wake` makes the waiting inbox job due at once, so the
+   dispatcher judges the photo by its text. A failed wake-up only logs a warning:
+   the job keeps its own check time. See [server-dispatcher.md](server-dispatcher.md).
 
 ## Retry + degrade (no more queue stalls)
 
@@ -147,7 +151,7 @@ lost. When keys are added later, re-seed degraded events if desired.
 - `BROKER_URL` — broker base, e.g. `https://aib.zapleo.com`
 - `BROKER_PROJECT_KEY` — `aib_prj_…`; project must hold `llm:vision` +
   `llm:audio` scopes (set on the `vera` project)
-- `MEDIA_POLL_S` (default 10), `MEDIA_BATCH` (default 3)
+- `MEDIA_POLL_S` (default 3), `MEDIA_BATCH` (default 3)
 - `MEDIA_VISION_DEADLINE_S` (default 900) — per-photo broker poll ceiling
 - `MEDIA_LEASE_MIN` (default 50) — claim lease; must cover
   `MEDIA_BATCH * MEDIA_VISION_DEADLINE_S`

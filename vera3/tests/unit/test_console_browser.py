@@ -111,6 +111,10 @@ async def chromium() -> AsyncIterator:
                 raise
             pytest.skip(f"Chromium не установлен: {error}")
         yield browser
+        # A mocked request may still be in flight: its handler must not fail on the closed browser.
+        for context in browser.contexts:
+            for page in context.pages:
+                await page.unroute_all(behavior="ignoreErrors")
         await browser.close()
 
 
@@ -173,6 +177,17 @@ async def go(page, app: str, section: str) -> None:
         await pane.locator(f"aside [data-section='{parent}']").click()
         await pane.locator(f"[data-tab='{section}']").click()
     assert await pane.is_visible()
+
+
+async def open_directory(page, term: str = ""):
+    """Поиск по всем агентам в правой панели карты."""
+    await page.evaluate("location.hash = 'agents-live'")
+    directory = window(page, "team").locator(".ag-directory")
+    await directory.wait_for()
+    if not await directory.evaluate("e => e.open"):
+        await directory.locator("summary").click()
+    await directory.get_by_role("searchbox", name="Поиск агентов").fill(term)
+    return directory
 
 
 async def open_legacy_team(page, section: str) -> None:
@@ -638,8 +653,8 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
     assert await card.count() == 0
     assert page.url.endswith("#tasks")
 
-    await open_legacy_team(page, "people")
-    await window(page, "team").locator('[data-studio-section="people"]').locator("[data-agent='claude'][data-session='s-1']").wait_for()
+    directory = await open_directory(page, "s-1")
+    await directory.locator(".ag-found").filter(has_text="s-1").wait_for()
     await shot(page, f"{width}-executors")
 
     await go(page, "office", "tasks")
@@ -702,10 +717,9 @@ async def test_studio_apps_render_their_sections(served, chromium, width):
         await shot(page, f"{width}-{app}")
     await go(page, "broker", "pool")
     await page.get_by_text("23 из 24 работают", exact=True).wait_for()
-    await open_legacy_team(page, "people")
-    await window(page, "team").locator("[data-profile=atlas]").click()
-    await window(page, "team").locator(".inspector").get_by_text("Права и связи", exact=True).wait_for()
-    await page.keyboard.press("Escape")
+    directory = await open_directory(page, "Атлас")
+    await directory.locator(".ag-found").click()
+    await window(page, "team").locator(".am-panel").get_by_role("button", name="Права и связи").wait_for()
 
     # «Новая задача» у доски (на телефоне «Создать» в верхней панели скрыт) — форма Studio,
     # задача уходит в очередь и открывается наша карточка
@@ -1102,12 +1116,11 @@ async def test_screens_update_live_without_reload_and_keep_typed_answer(served, 
 
 
 async def open_atlas_editor(page):
-    await open_legacy_team(page, "people")
+    directory = await open_directory(page, "Атлас")
+    await directory.locator(".ag-found").click()
     team = window(page, "team")
-    await team.locator("[data-profile=atlas]").click()
-    panel = team.locator(".inspector")
-    await panel.get_by_role("button", name="Изменить агента").click()
-    return panel
+    await team.locator(".am-panel").get_by_role("button", name="Изменить агента").click()
+    return team.locator(".inspector")
 
 
 async def test_agent_form_keeps_active_state_when_the_model_catalog_fails(served, chromium):
@@ -1197,12 +1210,12 @@ async def test_hash_follows_the_visible_app_while_a_task_card_stays_open(served,
     await page.locator("#bar").get_by_role("button", name="Создать").click()
     await page.locator("#popover").get_by_role("button", name="Новый агент").click()
     await window(page, "team").locator(".inspector").get_by_placeholder("Например, Ирис").wait_for()
-    assert page.url.endswith("#people")
+    assert page.url.endswith("#agents-live")
     await page.locator("#dock [data-id='broker']").click()
     await window(page, "broker").locator(".content h1").first.wait_for()
     assert page.url.endswith("#usage")
     await page.locator("#dock [data-id='team']").click()
-    assert page.url.endswith("#people")
+    assert page.url.endswith("#agents-live")
     # в Офисе карточка всё ещё открыта — адрес снова её
     await page.locator("#dock [data-id='office']").click()
     assert page.url.endswith("#task:main:T-held")
@@ -1295,35 +1308,31 @@ async def test_executors_distinguish_two_sessions_and_responsibility(served, chr
     await tasks.open_task(room="main", task_id="explicit-dot", agent="dot", paths=None,
                           title="Задача Dot", responsible="DOT")
     page, problems = await open_console(chromium, served, 375, "#executors")
-    people = window(page, "team").locator('[data-studio-section="people"]')
-    holder = people.locator("[data-agent='dot'][data-session='Fixture_Local']")
-    assigned = people.locator("[data-agent='dot'][data-session='Fixture_Remote']")
-    root = people.locator("[data-agent='dot'][data-session='']")
-    panel = window(page, "team").locator(".inspector")
-    named = people.locator("[data-agent='dot'][data-session='Dot']")
-    await holder.wait_for()
-    assert page.url.endswith("#people")
-    assert await people.locator("[data-agent='dot']").count() == 4
-    await holder.click()
-    assert "В работе" in await panel.locator(".ag-work").inner_text()
-    assert "Общая задача" in await panel.inner_text()
+    directory = await open_directory(page, "dot")
+    assert page.url.endswith("#agents-live")
+    rows = directory.locator(".ag-found")
+    panel = window(page, "team").locator(".am-panel")
+    await rows.first.wait_for()
+    assert await rows.count() == 4
+    await rows.filter(has_text="Fixture_Local").click()
+    work = panel.get_by_role("button", name=re.compile("^Общая задача"))
+    assert await work.inner_text() == "Общая задача · В работе"
     assert "Устройство или облако" in await panel.inner_text()
-    await page.keyboard.press("Escape")
-    await named.click()
-    assert "Задача Dot" in await panel.locator(".ag-work").inner_text()
-    assert "Отвечает" in await panel.inner_text()
+    await panel.get_by_role("button", name="К поиску").click()
+    await rows.filter(has=page.get_by_text("Dot", exact=True)).click()
+    assert "Задача Dot · Отвечает" in await panel.inner_text()
     assert "без сессии" not in await panel.inner_text()
     await shot(page, "375-explicit-dot")
-    await page.keyboard.press("Escape")
-    await root.click()
+    await panel.get_by_role("button", name="К поиску").click()
+    await rows.filter(has_text="без сессии").click()
     assert "Общая задача" not in await panel.inner_text()
-    assert await panel.locator(".ag-work").count() == 0
-    await page.keyboard.press("Escape")
-    await assigned.click()
-    assert "Отвечает" in await panel.locator(".ag-work").inner_text()
+    await panel.get_by_text("Открытых задач нет").wait_for()
+    await panel.get_by_role("button", name="К поиску").click()
+    await rows.filter(has_text="Fixture_Remote").click()
+    assert await work.inner_text() == "Общая задача · Отвечает"
     assert await no_sideways_scroll(page)
     await shot(page, "375-sessions")
-    await panel.get_by_text("Общая задача").click()
+    await work.click()
     detail = page.locator("[data-card='task:main:session-live']")
     assert "Держит Fixture_Local (Dot)" in await detail.locator(".meta").inner_text()
     assert "Fixture_Remote" in await detail.locator(".facts").first.inner_text()
@@ -1363,18 +1372,14 @@ async def test_office_people_structure_and_studio_templates(served, chromium, wi
     page, problems = await open_console(chromium, served, width)
     team = {**STUDIO["team"], "templates": {"agents": ["atlas"], "plans": ["morning"]}}
     await page.route(re.compile(r"/api/studio/team$"), lambda route: route.fulfill(json=team))
-    await open_legacy_team(page, "people")
     content = window(page, "team").locator(".content")
-    await content.get_by_role("heading", name="Участники", exact=True).first.wait_for(timeout=5000)
+    directory = await open_directory(page)
+    await directory.locator(".ag-found").first.wait_for(timeout=5000)
     assert "Атлас" not in await content.inner_text()
-    executors = window(page, "team").locator('[data-studio-section="people"]')
-    await executors.get_by_placeholder("Найти исполнителя или задачу").wait_for()
-    assert "Атлас" not in await content.inner_text()
-    await executors.get_by_placeholder("Найти исполнителя или задачу").fill("Local")
-    await executors.locator("[data-session=Local]").click()
-    await window(page, "team").locator(".inspector").get_by_text("Проверить отчёт", exact=True).wait_for(timeout=4000)
+    await directory.get_by_role("searchbox").fill("Проверить отчёт")
+    await directory.locator(".ag-found").filter(has_text="Local").click()
+    await content.locator(".am-panel").get_by_role("button", name="Проверить отчёт · В работе").wait_for(timeout=4000)
     await shot(page, f"{width}-office-staff")
-    await page.keyboard.press("Escape")
     await open_legacy_team(page, "org")
     await content.get_by_role("heading", name="Структура по проектам").wait_for(timeout=5000)
     row = content.get_by_role("button").filter(has_text="Проверить отчёт")
@@ -1404,13 +1409,13 @@ async def test_office_people_structure_and_studio_templates(served, chromium, wi
     assert problems == []
 
 
-async def test_people_keeps_office_when_studio_is_down(served, chromium):
+async def test_directory_keeps_office_when_studio_is_down(served, chromium):
     page, _ = await open_console(chromium, served, 375)
     await page.route(re.compile(r"/api/studio/team$"), lambda route: route.fulfill(status=503, json={}))
-    await open_legacy_team(page, "people")
-    content = window(page, "team").locator(".content")
-    await content.get_by_text("Studio не отвечает", exact=False).wait_for(timeout=5000)
-    await window(page, "team").locator('[data-studio-section="people"]').locator("[data-session=s-1]").first.wait_for()
+    await page.reload()
+    directory = await open_directory(page, "s-1")
+    await directory.get_by_text("Studio не отвечает", exact=False).wait_for(timeout=5000)
+    await directory.locator(".ag-found").filter(has_text="s-1").wait_for()
 
 
 @pytest.mark.parametrize("width", [320, 375, 1280])
@@ -2177,8 +2182,8 @@ async def test_empty_broker_sections(served, chromium, monkeypatch, width):
         panel = app.locator(".inspector")
         await panel.get_by_role("button", name="Создать агента", exact=True).wait_for()
         await panel.get_by_label("Закрыть карточку").click()
-        await content.get_by_role("button", name="Участники", exact=True).click()
-        await window(page, "team").get_by_role("heading", name="Участники", exact=True).first.wait_for()
+        await content.get_by_role("button", name="Карта связей", exact=True).click()
+        await window(page, "team").get_by_role("heading", name="Карта связей", exact=True).first.wait_for()
         await page.evaluate("location.hash = 'jobs'")
         await content.get_by_role("heading", name="Запросы", exact=True).wait_for()
         await content.get_by_text("Нет запросов по этим фильтрам.").wait_for()

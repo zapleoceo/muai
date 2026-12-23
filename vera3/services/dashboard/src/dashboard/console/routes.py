@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 
 from dashboard.console import (
     agent_connectors,
@@ -72,6 +72,13 @@ async def console_index(request: Request) -> HTMLResponse:
     except session.SessionCheckUnavailable:
         return HTMLResponse(UNAVAILABLE_PAGE, status_code=503, headers=SECURITY_HEADERS)
     return HTMLResponse(shell_page() if signed_in else login_page(), headers=SECURITY_HEADERS)
+
+
+@router.get("/console/people", include_in_schema=False)
+async def retired_people_page() -> RedirectResponse:
+    """Old address of the participants page. The console itself decides who may see the map."""
+    return RedirectResponse(f"{session.console_base_url()}/#agents-live", status_code=303,
+                            headers={"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer"})
 
 
 @api.get("/activity", response_model=ActivityView)

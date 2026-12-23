@@ -1,9 +1,10 @@
 import { h } from "../dom.js";
+import { getStored, remember } from "../kit.js";
 
 const money = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:8});
 const dateHeading = new Intl.DateTimeFormat("ru-RU", {day:"numeric", month:"long", year:"numeric", timeZone:"UTC"});
 const note = text => h("p", {class:"fin-note"}, text);
-const direction = row => row.origin!=="ledger" && row.classification==="unverified" ? "unknown" :
+const direction = row => row.kind==="deposit_charge" ? "deposit" : row.origin!=="ledger" && row.classification==="unverified" ? "unknown" :
   ["income","refund","receivable"].includes(row.kind) ? "income" :
   ["expense","bill","payable"].includes(row.kind) ? "expense" : row.kind==="transfer" ? "transfer" : "unknown";
 const accountOf = (row, id) => !id || row.account_id === id || row.target_id === id;
@@ -14,7 +15,7 @@ function select(label, choices, value, onChange) {
 }
 
 function missingFields(row) {
-  if (row.origin==="statement") return [];
+  if (["statement","deposit"].includes(row.origin)) return [];
   const missing=[];
   if (direction(row)==="unknown") missing.push("направление");
   if (!row.amount) missing.push("сумма");
@@ -39,6 +40,8 @@ function accountChoices(accounts) {
 }
 
 function evidenceLabel(row) {
+  if(row.origin==="deposit") return row.status==="cancelled" ? "Чек отменён или изменён, списания нет" :
+    "Оплата с депозита · источник пополнения неизвестен, в расходы не входит";
   if(row.origin==="statement") {
     if(row.status==="hold") return "Удержание из выписки";
     if(row.status==="transfer_hint") return "Выписка · возможный перевод";
@@ -56,7 +59,7 @@ export function unifiedHistory(report, state, {edit, review, redraw, loadOlder})
   const accounts=select("Счёт", [["","Все счета"],...accountChoices(report.account_options||[])],state.account,
     value=>{state.account=value;state.visible=50;redraw();});
   const movement=select("Направление",[["","Все операции"],["income","Доход"],["expense","Расход"],
-    ["transfer","Перевод"],["unknown","Не подтверждено"]],
+    ["transfer","Перевод"],["deposit","С депозита"],["unknown","Не подтверждено"]],
     state.direction,value=>{state.direction=value;state.visible=50;redraw();});
   const rows=items.filter(row=>(!state.unresolved || missingFields(row).length || row.origin==="candidate")&&accountOf(row,state.account)&&(!state.direction || direction(row)===state.direction));
   let group, lastDay;
@@ -69,7 +72,7 @@ export function unifiedHistory(report, state, {edit, review, redraw, loadOlder})
       body.append(group);
     }
     const type=direction(row);
-    const sign=type==="income" ? "+ " : type==="expense" ? "− " : "";
+    const sign=type==="income" ? "+ " : type==="expense" || row.status==="funding_unknown" ? "− " : "";
     const missing=missingFields(row);
     const account=[row.account,row.target].filter(Boolean).join(" → ");
     const amount=row.amount&&row.currency ? sign+money.format(row.amount)+" "+row.currency : "Сумма не указана";
@@ -81,6 +84,7 @@ export function unifiedHistory(report, state, {edit, review, redraw, loadOlder})
     const props={class:"fin-entry","data-key":row.id,"data-kind":type,"data-direction":type};
     if (row.origin==="statement") group.append(h("details",props,h("summary",{},label),
       note(`Источник: выписка ${row.account_source || "банка"}. ${account}, ${row.movement_day}, ${amount}.`)));
+    else if (row.origin==="deposit") group.append(h("div",props,label));
     else group.append(h("button",{...props,type:"button",onclick:()=>row.origin==="ledger"?edit(row):review(row)},label));
   }
   if (!rows.length) body.append(note("Нет записей по этому отбору. Это не подтверждает отсутствие операций в банке."));
@@ -95,17 +99,34 @@ export function unifiedHistory(report, state, {edit, review, redraw, loadOlder})
 const coverage = rows => rows.length ? h("details",{class:"fin-coverage"},h("summary",{},"Покрытие источников"),
   ...rows.map(c=>note(c.source+" · "+c.status))) : null;
 
-export function unifiedSources(report) {
+const ZERO="finance.zeroBalances";
+const LINK_AGE=3*3600e3; // a direct source is read every hour
+const moment=value=>new Date(typeof value==="number"?value*1000:value).valueOf();
+
+/** Only a zero read today through a working source may be hidden. Unknown, failed and outdated ones stay. */
+function confirmedZero(value,day,source) {
+  const now=Date.now();
+  if(value==null||Number(value)!==0||day!==new Date(now).toLocaleDateString("en-CA",{timeZone:"Asia/Ho_Chi_Minh"})) return false;
+  return !source.connection||Boolean(source.contact)&&now-moment(source.contact)<LINK_AGE;
+}
+
+export function unifiedSources(report,{redraw,stale}) {
   const {days,currencies}=report.balances;
   const time=value=>{
     if(!value)return "не подтверждена";
-    const date=new Date(typeof value==="number"?value*1000:value);
+    const date=new Date(moment(value));
     return Number.isNaN(date.valueOf())?"не подтверждена":date.toLocaleString("ru-RU",{timeZone:"Asia/Ho_Chi_Minh"});
   };
-  const rows=report.connections.map(source=>{
+  const showZero=getStored(ZERO,true);
+  let zeros=0;
+  const rows=report.connections.flatMap(source=>{
     const a=currencies[source.currency]?.accounts.find(x=>x.account===source.account);
     const point=a?.values.findLastIndex((value,i)=>value!=null&&!a.estimated?.[i]&&a.anchors.includes(days[i])) ?? -1;
     const connected=Boolean(source.connection);
+    if(!stale&&confirmedZero(a?.values[point],days[point],source)) {
+      zeros+=1;
+      if(!showZero) return [];
+    }
     return h("li",{class:"fin-source-row"},
       h("div",{class:"fin-source-account"},h("strong",{},source.account),
         note(connected?"Прямое подключение · "+source.connection:"По выпискам / Нет подключения")),
@@ -115,7 +136,10 @@ export function unifiedSources(report) {
       note((connected?"Последняя успешная связь: ":"Получение данных: ")+time(source.contact)));
   });
   return h("section",{class:"fin-card fin-ledger","aria-label":"Источники счетов"},
-    h("header",{class:"fin-panel-header"},h("h2",{},"Источники счетов")),
-    rows.length?h("ul",{class:"fin-source-list bare"},...rows):note("Подтверждённых счетов пока нет."),
+    h("header",{class:"fin-panel-header"},h("h2",{},"Источники счетов"),
+      h("label",{class:"fin-zero-toggle"},h("input",{type:"checkbox",checked:showZero,
+        onchange:event=>{remember(ZERO,event.target.checked);redraw();}}),"Показывать нулевые балансы")),
+    rows.length?h("ul",{class:"fin-source-list bare"},...rows):zeros?null:note("Подтверждённых счетов пока нет."),
+    !showZero&&zeros?note("Скрыто счетов с нулём: "+zeros+". Общий итог не меняется."):null,
     coverage(report.coverage));
 }

@@ -27,6 +27,7 @@ from vera_shared.room.personal import is_personal
 from vera_shared.room.task_number import task_number
 from vera_shared.timeutil import utc_naive_now
 
+from dashboard import tasks_repo
 from dashboard.console import live_repo, pm_handoff, task_effort, task_estimate
 from dashboard.console.areas import Area, AreaRules, area_of, load_rules
 from dashboard.console.contracts import (
@@ -256,6 +257,13 @@ def _actions(item: TaskItem, owner_paused: bool) -> list[str]:
     pause = "resume" if owner_paused else "pause"
     wait = ["wait_resolve"] if item.row.waiting_until is not None else []
     return ["continue", "snooze", pause, *wait, "cancel"]
+
+
+async def task_journal(room: str, task_id: str, limit: int, before_id: int | None) -> tuple[list[EventView], int]:
+    """One page of the card journal, oldest first, and the size of the whole journal."""
+    async with get_session() as s:
+        page = await tasks_repo.story_page(s, room, task_id, limit=limit, before_id=before_id)
+        return [_event(e) for e in page], await tasks_repo.story_size(s, room, task_id)
 
 
 async def task_card(room: str, task_id: str, now: datetime | None = None) -> TaskCard | None:

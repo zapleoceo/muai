@@ -6,7 +6,7 @@ from typing import Any
 from vera_shared.room import qa
 
 #: The workflow whose result on the pull request is the CI of the project.
-WORKFLOWS = {"muai": "deploy", "sniffer": "quality", "AIbroker": "ci"}
+WORKFLOWS = {"muai": "deploy", "sniffer": "quality", "AIbroker": "deploy"}
 Row = dict[str, Any]
 
 

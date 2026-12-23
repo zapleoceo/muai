@@ -8,12 +8,15 @@ confirmed_refs (vera_shared.finance.scope) или равен manual:self. Про
 from __future__ import annotations
 
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import bindparam, text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.timeutil import utc_naive_now
@@ -66,13 +69,26 @@ class ObligationDraft:
     confidence: float | None = None
     origin_ref: str | None = None
     paid: tuple[PaidSlot, ...] = field(default_factory=tuple)
+    # Отметки владельца (миграция 111) — только для записи, которую завёл сам владелец.
+    owner_fields: dict[str, Any] | None = None
 
 
 def allowed_scope(refs: set[str]) -> list[str]:
     return sorted({*refs, MANUAL_SELF})
 
 
-async def upsert_obligation(draft: ObligationDraft, refs: set[str], batch: str | None = None) -> tuple[int, bool] | None:
+@asynccontextmanager
+async def in_session(session: AsyncSession | None) -> AsyncIterator[AsyncSession]:
+    """Своя транзакция или транзакция вызывающего: тогда фиксирует и откатывает он."""
+    if session is not None:
+        yield session
+        return
+    async with get_session() as s:
+        yield s
+
+
+async def upsert_obligation(draft: ObligationDraft, refs: set[str], batch: str | None = None, *,
+                            session: AsyncSession | None = None) -> tuple[int, bool] | None:
     """(id, создано). None — вне личного контура. Повтор с тем же origin_ref ничего не меняет."""
     if draft.scope_ref not in allowed_scope(refs):
         return None
@@ -83,12 +99,17 @@ async def upsert_obligation(draft: ObligationDraft, refs: set[str], batch: str |
         "status": draft.status, "source": draft.source, "confidence": draft.confidence,
         "scope": draft.scope_ref, "origin": draft.origin_ref, "batch": batch,
     }
-    async with get_session() as s:
+    # Колонка owner_fields (111) называется только при отметках: перенос работает и на схеме 101.
+    owner_col, owner_val = "", ""
+    if draft.owner_fields is not None:
+        owner_col, owner_val = ", owner_fields", ", CAST(:owner AS jsonb)"
+        values["owner"] = json.dumps(draft.owner_fields, default=str)
+    async with in_session(session) as s:
         created = await s.scalar(text(
             "INSERT INTO fin_obligations (direction, kind, title, currency, total_amount, remaining_amount, terms,"
-            " schedule, status, source, confidence, scope_ref, origin_ref, import_batch)"
+            f" schedule, status, source, confidence, scope_ref, origin_ref, import_batch{owner_col})"
             " VALUES (:direction, :kind, :title, :currency, :total, :remaining, :terms, CAST(:schedule AS jsonb),"
-            " :status, :source, :confidence, :scope, :origin, :batch)"
+            f" :status, :source, :confidence, :scope, :origin, :batch{owner_val})"
             " ON CONFLICT (origin_ref) WHERE origin_ref IS NOT NULL DO NOTHING RETURNING id"), values)
         ident = created or await s.scalar(
             text("SELECT id FROM fin_obligations WHERE origin_ref = :origin"), {"origin": draft.origin_ref})
@@ -102,8 +123,9 @@ async def upsert_obligation(draft: ObligationDraft, refs: set[str], batch: str |
     return ident, created is not None
 
 
-async def add_source(obligation_id: int, event_id: int, excerpt: str) -> bool:
-    async with get_session() as s:
+async def add_source(obligation_id: int, event_id: int, excerpt: str, *,
+                     session: AsyncSession | None = None) -> bool:
+    async with in_session(session) as s:
         added = await s.scalar(text(
             "INSERT INTO fin_obligation_sources (obligation_id, event_id, excerpt) VALUES (:id, :event, :excerpt)"
             " ON CONFLICT DO NOTHING RETURNING obligation_id"),

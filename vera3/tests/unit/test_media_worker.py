@@ -749,3 +749,21 @@ async def test_one_bad_row_does_not_sink_its_neighbours():
     assert {c.args[0] for c in ok.await_args_list} == {1, 3}
     assert fail.await_args.args[0] == 2
     assert "unexpected: RuntimeError" in fail.await_args.args[2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("err,action,woken", [
+    (None, "", True), ("vision", "degraded", True), ("vision", "retry#1 in 2m", False)])
+async def test_dispatcher_is_woken_only_when_the_text_is_final(monkeypatch, err, action, woken):
+    from unittest.mock import AsyncMock
+
+    from media_worker import __main__ as worker
+    from vera_shared.inbox import wake as inbox_wake
+
+    wake = AsyncMock(side_effect=RuntimeError("db"))
+    monkeypatch.setattr(worker, "_process_one", AsyncMock(return_value=("text", {}, err)))
+    monkeypatch.setattr(worker, "_on_success", AsyncMock())
+    monkeypatch.setattr(worker, "_on_failure", AsyncMock(return_value=action))
+    monkeypatch.setattr(inbox_wake, "wake", wake)
+    await worker._handle_row({"id": 7, "metadata": {}})
+    assert wake.await_count == int(woken)

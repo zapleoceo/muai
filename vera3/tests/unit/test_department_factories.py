@@ -12,10 +12,10 @@ from dashboard.console import studio_broker
 from dashboard.console.department import adapters, documents, economy, factories
 from dashboard.console.studio_team import state as st
 from fastapi import HTTPException
-from sqlalchemy import update
+from sqlalchemy import select, update
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_hub import HubUpstreamRow
-from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 
 pytestmark = pytest.mark.asyncio
 URL = "/console/api/department/documents"
@@ -194,3 +194,28 @@ async def test_vera_reads_local_hub_without_credentials(sqlite_db):
     assert data["items"][0]["tool_count"] == 7
     assert "private" not in json.dumps(data)
     assert "secret_enc" not in data["items"][0]
+
+
+async def test_office_task_pages_the_whole_journal(sqlite_db):
+    await seed_tasks()
+    long = adapters.EVENTS_LIMIT + 15
+    async with get_session() as session:
+        session.add_all([RoomTaskEventRow(room="main", task_id="T-free", agent="codex", text=f"запись {n}",
+                                          kind="heartbeat" if n % 50 == 0 else "progress", at=datetime(2026, 12, 23))
+                         for n in range(long)])
+    async with get_session() as session:
+        story = list((await session.scalars(select(RoomTaskEventRow.id).where(
+            RoomTaskEventRow.room == "main", RoomTaskEventRow.task_id == "T-free",
+            RoomTaskEventRow.kind != "heartbeat").order_by(RoomTaskEventRow.id))).all())
+    assert len(story) > adapters.EVENTS_LIMIT
+    card = await factories.execute("office.task", {"task_id": "T-free"}, "card")
+    assert [e["id"] for e in card["events"]] == story[-adapters.EVENTS:] and "data" not in card["events"][0]
+    pages, before = [], None
+    while page := (await factories.execute(
+            "office.task", {"task_id": "T-free", "events": 90, "before_id": before}, "card")):
+        assert page["events_total"] == card["events_total"] == len(story)
+        if not page["events"]:
+            break
+        pages = [e["id"] for e in page["events"]] + pages
+        before = page["events"][0]["id"]
+    assert pages == story
