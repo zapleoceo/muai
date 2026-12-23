@@ -147,6 +147,8 @@ services:
       OFFICE_DISPATCH_CANARY: ${OFFICE_DISPATCH_CANARY:-}
       # projects whose executors take cards themselves; an empty value returns the old hand-out
       OFFICE_SELF_PICKUP: ${OFFICE_SELF_PICKUP-muai}
+      # related ready cards are offered together (docs/office-batches.md): off | shadow | on
+      OFFICE_PM_BATCHES: ${OFFICE_PM_BATCHES:-off}
       ROOM_OAUTH_REDIRECT_HOSTS: ${ROOM_OAUTH_REDIRECT_HOSTS:-chatgpt.com}
       ROOM_OAUTH_KEY: ${ROOM_OAUTH_KEY:-}
       # Кому владелец может выдать ЛИЧНУЮ ПАМЯТЬ по OAuth (ресурс /mcp/memory). Пусто — никому.
@@ -361,6 +363,8 @@ services:
       OFFICE_DISPATCH_CANARY: ${OFFICE_DISPATCH_CANARY:-}
       # projects whose executors take cards themselves; an empty value returns the old hand-out
       OFFICE_SELF_PICKUP: ${OFFICE_SELF_PICKUP-muai}
+      # related ready cards are offered together (docs/office-batches.md): off | shadow | on
+      OFFICE_PM_BATCHES: ${OFFICE_PM_BATCHES:-off}
       # Dedicated Office executor profile, disabled until explicitly provisioned.
       # broker-claude=claude:<model>@<account>[/n]: the exact model is required.
       OFFICE_BROKER_EXECUTORS: ${OFFICE_BROKER_EXECUTORS:-}
