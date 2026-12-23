@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from dashboard.console.inbox import flow, jobs, marks, stuck, stuck_signal
+from dashboard.console.studio_team import state as st
 from test_inbox_dispatch import add, event
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
@@ -150,6 +151,38 @@ async def test_every_number_is_named_in_some_card(sqlite_db):
             named += re.findall(r"№(\d+)", (await db.get(RoomTaskRow, (office_room(), key))).next_action)
         now += stuck_signal.GAP + timedelta(seconds=1)
     assert sorted(named) == [str(item["id"]) for item in items]
+
+
+@pytest.mark.asyncio
+async def test_number_is_not_repeated_after_thousands_of_others(sqlite_db):
+    now = utc_naive_now()
+    items = [{"id": n, "stage": "no_job", "age_s": 90} for n in range(1, 2501)]
+    sent = {str(item["id"]): jobs.stamp(now) for item in items}
+    await st.put(*stuck_signal.KEY, {"sent": {**sent, "9999": jobs.stamp(now - timedelta(days=3))}})
+    assert await stuck_signal.signal(items, now) is None
+    assert await stuck_signal.signal([*items, {"id": 3000, "stage": "no_job", "age_s": 90}], now)
+    kept = (await st.find(*stuck_signal.KEY))["sent"]
+    assert set(kept) == {*sent, "3000"}
+
+
+@pytest.mark.asyncio
+async def test_old_list_of_numbers_is_still_known(sqlite_db):
+    now = utc_naive_now()
+    await st.put(*stuck_signal.KEY, {"ids": [7]})
+    assert await stuck_signal.signal([{"id": 7, "stage": "no_job", "age_s": 90}], now) is None
+
+
+@pytest.mark.asyncio
+async def test_stuck_pages_cover_every_number_once(sqlite_db, monkeypatch):
+    found = [{"id": n, "stage": "no_job", "age_s": 90} for n in range(450, 0, -1)]
+    monkeypatch.setattr(stuck, "find_stuck", AsyncMock(return_value=found))
+    seen, after = [], 0
+    while after is not None:
+        page = (await flow.flow_report(24, after))["stuck"]
+        assert page["count"] == 450 and len(page["items"]) <= flow.STUCK_PAGE
+        seen += [item["id"] for item in page["items"]]
+        after = page["next_after"]
+    assert seen == list(range(1, 451))
 
 
 @pytest.mark.asyncio
