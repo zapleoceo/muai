@@ -274,7 +274,7 @@ async def test_a_request_that_became_work_ends_with_one_neutral_notice(monkeypat
     now = (await queue_row("vc-h")).task_opened_at
     assert await help_worker.track_help(rec, now + timedelta(seconds=30)) == 1
     row = await queue_row("vc-h")
-    assert (row.status, row.help_state, row.instruction) == ("cancelled", "cancelled", "")
+    assert (row.status, row.help_state, row.instruction) == ("done", "closed", "")
     [q] = await questions.questions_of(ROOM, "help-vc-h")
     assert q["status"] == "open"  # the Pult keeps the blocker
     await questions.answer(room=ROOM, task_id="help-vc-h", qid=q["qid"], text="да, я")
@@ -294,7 +294,7 @@ async def test_a_failed_notice_is_not_repeated():
     now = (await queue_row("vc-h")).task_opened_at
     await help_worker.track_help(send, now)
     await help_worker.track_help(send, now + timedelta(minutes=9))
-    assert send.await_count == 1 and (await queue_row("vc-h")).status == "cancelled"
+    assert send.await_count == 1 and (await queue_row("vc-h")).help_state == "result_unknown"
 
 
 @uses_db
@@ -309,15 +309,29 @@ async def test_a_personal_voice_question_is_delivered_answered_and_executed(monk
 
 
 @uses_db
-@pytest.mark.parametrize("window,notice", [("SIN-1 — Jira", JIRA_NOTICE), ("myAI — vera3", None)])
-async def test_a_refused_work_request_is_reported_without_its_text(window, notice):
-    await accept_voice_command(help_cmd("vc-j", doubts=["blind"], window_title=window), x_internal_secret=SECRET)
-    rec = Recorder()
-    assert await voice_worker.process_one(rec, OWNER)
-    row = await queue_row("vc-j")
-    assert row.error == ("JiraOnly" if notice else None) and not rec.sent
+@pytest.mark.parametrize("window,quoted", [("SIN-1 — Jira", False), ("myAI — vera3", True)])
+async def test_a_failed_request_is_quoted_only_outside_a_work_window(window, quoted):
+    await accept_voice_command(help_cmd("vc-j", window_title=window), x_internal_secret=SECRET)
     async with get_session() as s:
-        failed = await s.get(type(row), "vc-j")
-        failed.status, failed.error = "error", failed.error or "BrainError"
+        failed = await s.get(type(await queue_row("vc-j")), "vc-j")
+        failed.status, failed.error = "error", "RuntimeError"
+    rec = Recorder()
     assert await voice_worker.notify_failed(rec) == 1 and not await voice_worker.notify_failed(rec)
-    assert rec.sent == [notice] if notice else "упал деплой" in rec.sent[0]
+    assert len(rec.sent) == 1 and rec.sent[0].startswith("Не смогла") and ("упал деплой" in rec.sent[0]) is quoted
+
+
+@uses_db
+@pytest.mark.parametrize("doubts", [[], ["blind"]])
+async def test_a_question_about_a_request_in_a_work_window_does_not_quote_it(monkeypatch, doubts):
+    from vera_shared.voice_help import room_intake
+
+    monkeypatch.setenv("OFFICE_ROOM", ROOM)
+    await room_intake.open_help_task(
+        command_id="vc-w", event_id=None, instruction="упал деплой бота",
+        source={"window_title": "SIN-1 — Jira", "doubts": doubts}, uncertain=bool(doubts),
+        question="" if doubts else "Какой деплой упал?")
+    rec = Recorder()
+    assert await office_questions.send_next(rec, OWNER, 1)
+    assert "Голосовая просьба" in rec.sent[0] and "деплой" not in rec.sent[0].casefold()
+    [task] = await tasks_in(ROOM)
+    assert "упал деплой бота" in task.next_action  # the executor still sees the request

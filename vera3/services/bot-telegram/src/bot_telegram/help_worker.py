@@ -21,10 +21,10 @@ from vera_shared.voice_help.fact_route import PREFIX as FRESH_PREFIX
 from vera_shared.voice_help.fact_route import external_facts, fresh_result
 from vera_shared.voice_help.hold import (
     awaits_owner,
+    became_work,
     is_confirmed,
     lift_hold,
     take_details,
-    waits_in_jira,
 )
 from vera_shared.voice_help.policy import help_room, source_trusted
 from vera_shared.voice_help.preliminary import (
@@ -153,19 +153,28 @@ async def deliver_result(send: Send, row: VoiceCommandRow, now: datetime) -> boo
         # Последний рубеж до заявки: после reserve_result review уже не сработал бы.
         await review_result(row.command_id, "internal_marker_in_result", now)
         return False
-    errors = result_errors(row)
-    if errors >= RESULT_MAX_ERRORS:
-        return False
     if fresh:
         text = result_text(body)
         html = escape(text, quote=False)
     else:
         html, text = await _closure_message(row.task_id or "", owner_result)
+    return await _send_final(send, row, html, text, now)
+
+
+async def _send_final(send: Send, row: VoiceCommandRow, html: str, text: str, now: datetime) -> bool:
+    """Последнее сообщение по просьбе: заявка, отправка, квитанция. → True, если доставлено.
+
+    Карточку перечитываем уже под заявкой: рабочей она могла стать, пока готовился текст."""
+    errors = result_errors(row)
+    if errors >= RESULT_MAX_ERRORS:
+        return False
     held = await reserve_result(row.command_id, now)
     if held is not None:
         if held.get("owner") == "brain":
             await review_result(row.command_id, "legacy_brain_final", now)
         return False
+    if await became_work(help_room(), row.task_id or ""):
+        html = text = JIRA_NOTICE
     try:
         message_id = await send(html, text)
     except Exception as e:
@@ -212,12 +221,8 @@ async def _track_one(send: Send, row: VoiceCommandRow, now: datetime) -> str | N
             return None
         await _result_unknown(row.command_id, "stale reservation", now)
         return UNKNOWN
-    if await waits_in_jira(help_room(), row.task_id):
-        # Closed before the notice: it is never repeated and the request is not executed later.
-        if not await cancel_help(row.command_id, row.help_state, now):
-            return None
-        await say(send, JIRA_NOTICE)
-        return CLOSED
+    if await became_work(help_room(), row.task_id or ""):
+        return CLOSED if await _send_final(send, row, JIRA_NOTICE, JIRA_NOTICE, now) else None
     if row.instruction and await lift_hold(
             help_room(), row.task_id, normal_action(redact_secrets(row.instruction), reference_at=row.created_at)):
         log.info("help-worker: %s источник подтверждён владельцем", row.command_id)

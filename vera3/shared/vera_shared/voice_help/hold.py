@@ -52,11 +52,11 @@ async def awaits_owner(room: str, task_id: str) -> bool:
             RoomTaskQuestionRow.status == "open").limit(1))).first() is not None
 
 
-async def waits_in_jira(room: str, task_id: str) -> bool:
-    """Вопрос Веры открыт, а карточка рабочая: владелец его не получит, ждать ответа незачем."""
+async def became_work(room: str, task_id: str) -> bool:
+    """Карточка сейчас рабочая: ни вопрос, ни название, ни результат владельцу не уходят."""
     async with get_session() as s:
         task = await s.get(RoomTaskRow, (room, task_id))
-    return task is not None and jira_only(task) and await awaits_owner(room, task_id)
+    return task is not None and task.status != "cancelled" and jira_only(task)
 
 
 async def ask_owner_once(room: str, task_id: str, question: str = UNCERTAIN_QUESTION) -> bool:
