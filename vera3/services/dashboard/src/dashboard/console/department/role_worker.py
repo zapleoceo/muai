@@ -100,6 +100,16 @@ def _foreign(role: roles.Role, job: Row) -> bool:
     return bool(role.models) and not served_in(job, role.queue, role.models)
 
 
+async def _unprotected(role: roles.Role, row: Row) -> Row | None:
+    """The stored call that may go out again but does not carry the ban of its role, for example of an older version."""
+    call = await store.last_call(row["id"]) if role.models else None
+    if not call or call["state"] != "sent":
+        return None
+    request = call["request"] or {}
+    bound = {key: request.get(key) for key in only_these(role.models)} == only_these(role.models)
+    return None if bound and call["target"] == {"queue": role.queue} else call
+
+
 async def _refused(row: Row, exc: Exception) -> None:
     """The first POST was not accepted. An invalid request stays invalid, any other refusal may pass."""
     message = f"Запрос не отправлен. {reason(row, exc)}"
@@ -230,6 +240,8 @@ async def step(row: Row) -> None:
             await _prepare(role, row)
         elif row["state"] == "running":
             await _apply(role, row)
+        elif call := await _unprotected(role, row):
+            await sending.give_up(call, "Прежний запрос не ограничен подпиской и не повторён. Сверьте запуск вручную")
         elif role.billing == "subscription_only" and not await _ready(role):  # the same request may go out again
             await sending.postpone(row, f"Очередь {role.queue} пока не готова", sending.PAUSE)
         else:

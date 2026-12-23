@@ -533,6 +533,25 @@ async def test_a_lost_request_is_not_repeated_into_a_changed_queue(sqlite_db, mo
     assert all(post["key_tier"] == "subscription" for post in broker.posts)
 
 
+@pytest.mark.parametrize("legacy", [
+    {"request": {"no_paid": True}, "target": {"queue": "agent.office"}}, {"target": {"queue": "agent.office"}},
+    {"request": {"no_paid": True}}, {"request": {"key_tier": "free"}},
+    {"request": {"key_tier": "subscription", "subscription_models": ["claude-sub/claude-haiku-5-5"]}}])
+async def test_an_unprotected_stored_request_never_goes_out(sqlite_db, monkeypatch, broker, legacy):
+    await _with_texts(sqlite_db, monkeypatch)
+    broker.lost = True
+    await _tick(intake=True)
+    row, = await _events()
+    call = await store.last_call(row["id"])
+    base = {k: v for k, v in call["request"].items() if k not in ("key_tier", "subscription_models")}
+    changed = {"request": base | legacy["request"]} if "request" in legacy else {}
+    await store.save_call({**call, **changed, "target": legacy.get("target", call["target"])})
+    await _again()
+    row, = await _events()
+    assert len(broker.posts) == 1 and broker.jobs == {}
+    assert row["state"] == "failed" and "не повторён" in row["error"]
+
+
 @pytest.mark.parametrize("served", ["gemini/gemini-3.5-flash", "claude-sub/claude-haiku-5-5"])
 async def test_an_answer_of_another_model_is_not_used(sqlite_db, monkeypatch, broker, served):
     await _with_texts(sqlite_db, monkeypatch)
@@ -552,6 +571,7 @@ def _job(**fields):
 @pytest.mark.parametrize(("fields", "ok"), [
     ({}, True), ({"model_served": None}, True), ({"model_served": "claude-sonnet-5-5"}, True),
     ({"model_served": "claude-opus-5-6"}, False), ({"model": "codex-sub/gpt-6.1-sol"}, False),
+    ({"provider": "gemini"}, False), ({"provider": "codex-sub"}, False), ({"provider": None}, False),
     ({"route": None}, False), ({"route": {"queue": "agent.office", "version": 1, "chosen": {}}}, False)])
 def test_who_answered(fields, ok):
     assert subscription_route.served_in(_job(**fields), QUEUE, engine_role.MODELS) is ok

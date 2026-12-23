@@ -29,7 +29,7 @@ def served_in(body: dict[str, Any], queue: str, models: tuple[str, ...]) -> bool
         found = {_full(route["provider"], name) for name in names if name}
     except (ValueError, TypeError, AttributeError):
         return False
-    return len(found) == 1 and found <= set(models)
+    return body.get("provider") == route["provider"] and len(found) == 1 and found <= set(models)
 
 
 def served_by(body: dict[str, Any], queue: str) -> dict[str, Any]:
