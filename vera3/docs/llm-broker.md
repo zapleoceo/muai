@@ -97,6 +97,14 @@ Vera bug) sailed straight through as `None` into `usage_log`'s `NOT NULL`
 columns and crashed the insert. Fixed via `meta.get(...) or fallback`,
 which catches both "missing" and "present but null/empty".
 
+### Long poll (2026-12-23)
+
+Plain polling sleeps 5–10 s between polls (`poll_after_s` of the broker), so a finished answer waited for the
+next one. `chat_async(long_poll=True)` holds the poll open instead (`?wait=`, `LONG_POLL_S` = 10 s) and gets the
+answer as soon as the job ends. A job that is still pending, a network error or a 429 is polled again after
+`LONG_POLL_RETRY_S` = 2 s. The job priority does not change, unlike `interactive=True`, which is only for a first
+decision. brain-triage uses it for both its calls.
+
 ### Resuming a job the broker is still working on (2026-09-12)
 
 When the client's poll ceiling (`poll_deadline_s`) passes while the job is
