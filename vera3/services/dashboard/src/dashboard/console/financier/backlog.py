@@ -18,11 +18,20 @@ from dashboard.console.financier import (
     event_queue,
     event_review,
     flag,
+    own_transfer,
     resume,
     suggestions,
+    transfer_scan,
 )
 from dashboard.console.financier.backlog_queue import group_of
-from dashboard.console.financier.gate import WAIT, Gate, by_code, rules_version
+from dashboard.console.financier.deps import Unavailable
+from dashboard.console.financier.gate import (
+    OWN_TRANSFER,
+    WAIT,
+    Gate,
+    by_code,
+    rules_version,
+)
 from dashboard.console.financier.review import assess, review_tx, tx_print
 from dashboard.console.financier.tools import Ctx
 
@@ -30,6 +39,7 @@ log = logging.getLogger(__name__)
 
 BATCH = 50
 MODEL_REVIEWS = 5
+RECHECK = 20  # открытых предложений о переводах сверяется за проход
 FRESH = timedelta(days=2)
 
 
@@ -78,6 +88,31 @@ async def _share_answers(refs: set[str]) -> set[str]:
     return _accepted(found)
 
 
+async def _still_pair(ctx: Ctx, key: str, tx_id: int) -> bool | None:
+    """Верна ли пара сейчас. None — проверить нельзя: недоступный источник не доказывает, что пары нет."""
+    found = await deps_ledger.transactions(ctx.refs, tx_id=tx_id, limit=1)
+    if isinstance(found, Unavailable):
+        return None
+    if not found:
+        return False  # операции нет или её счёт вышел из подтверждённого контура
+    checked = await assess(found[0], ctx)
+    if checked.out["missing"]:
+        return None
+    return bool(checked.transfer and checked.transfer.key == key)
+
+
+async def _recheck_transfers(ctx: Ctx, after: int) -> int:
+    """Открытые пары сверяются с нынешними данными: банк мог уточнить операцию, могла прийти третья похожая.
+
+    За проход не больше `RECHECK`, по кругу. Ответ: после какого предложения продолжать.
+    """
+    batch = await own_transfer.opened(after, RECHECK)
+    for _, key, tx_ids in batch:
+        if await _still_pair(ctx, key, tx_ids[0]) is False:
+            await own_transfer.expire(key, tx_ids)
+    return batch[-1][0] if len(batch) == RECHECK else 0
+
+
 async def _retry_events(ctx: Ctx, ask: agent.Ask | None, gate: Gate) -> dict[str, int]:
     """События, у которых кончились попытки дневного прохода, — на бесплатных ключах и в остатке предела разборов."""
     if ask is None or gate.failed or gate.left <= 0:
@@ -90,14 +125,17 @@ async def backlog_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]
     """Одна пачка. Курсор хранится в базе: перезапуск продолжает круг, ни одна запись из очереди не выпадает."""
     if not await backlog_queue.ready():
         return None
+    before = await backlog_queue.state()
+    saved = before.get("transfers") or {}
+    recheck = await _recheck_transfers(ctx, int(saved.get("recheck") or 0))
+    scan = await transfer_scan.advance(ctx.refs, saved)
     now = utc_naive_now()
-    policy = await load_policy("personal", "finance")
-    version, before = rules_version(policy), await backlog_queue.state()
+    version = rules_version(await load_policy("personal", "finance"))
     cursor, gate = int(before.get("cursor") or 0), Gate(MODEL_REVIEWS, await _share_answers(ctx.refs))
     waiting = await resume.pending_transactions(resume.BACKLOG)
     elsewhere = set(await resume.pending_transactions())
     queue = await backlog_queue.due(ctx.refs, version, now, fresh=(now - FRESH).replace(tzinfo=UTC), after=cursor,
-                                    limit=BATCH, skip=elsewhere.union(waiting))
+                                    limit=BATCH, skip=elsewhere.union(waiting), paired=scan.waiting)
     result: Counter[str] = Counter()
     for tx_id in [*waiting, *queue]:
         if tx_id in queue:
@@ -107,8 +145,11 @@ async def backlog_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]
             result[await _step(tx, ctx, ask, gate)] += 1
     await bank_offers.refresh(ctx.refs)
     events = await _retry_events(ctx, ask, gate)
+    scan = scan.without({*waiting, *queue})
     body = {"at": now.isoformat(), "cursor": cursor, "rules_version": version, "result": dict(sorted(result.items())),
-            **await backlog_queue.progress(ctx.refs, version, utc_naive_now()), "events": {**await event_queue.progress(), **events}}
+            **await backlog_queue.progress(ctx.refs, version, utc_naive_now(), scan.waiting),
+            "transfers": {"recheck": recheck, "cursor": scan.cursor, "waiting": scan.waiting},
+            "events": {**await event_queue.progress(), **events}}
     await backlog_queue.save_state(body)
     return body
 
@@ -133,7 +174,8 @@ async def dry_run(ctx: Ctx, now: datetime) -> dict[str, Any]:
     groups: set[str] = set()
     answers = await backlog_queue.answers(ctx.refs)
     answered = _accepted(answers)
-    ids = await backlog_queue.due(ctx.refs, version, now, fresh=now.replace(tzinfo=UTC), limit=100_000)
+    paired = await own_transfer.unreviewed(ctx.refs)
+    ids = await backlog_queue.due(ctx.refs, version, now, fresh=now.replace(tzinfo=UTC), limit=100_000, paired=paired)
     ids = sorted({*ids, *(int(subject[3:]) for subject in await _reopened(answers) if subject.startswith("tx:"))})
     for tx_id in ids:
         tx = await _one(ctx, tx_id)
@@ -146,6 +188,8 @@ async def dry_run(ctx: Ctx, now: datetime) -> dict[str, Any]:
         decision, group = by_code(tx, found, answered), group_of(tx)
         if found.out["explained"]:
             outcome["explained"] += 1
+        elif found.transfer:
+            outcome[OWN_TRANSFER] += 1
         elif found.evidence:
             outcome["plan" if found.item else "receipt" if found.linked else f"vera_{found.vera['status']}"] += 1
         elif decision:
@@ -154,4 +198,4 @@ async def dry_run(ctx: Ctx, now: datetime) -> dict[str, Any]:
             outcome["group"] += 1
             groups.add(group)
     return {"queue": len(ids), "outcome": dict(sorted(outcome.items())), "groups": len(groups),
-            **await backlog_queue.progress(ctx.refs, version, now)}
+            **await backlog_queue.progress(ctx.refs, version, now, paired)}
