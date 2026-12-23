@@ -62,7 +62,7 @@
 (`rebind`, fencing +1). Другим сессиям права не передаются.
 
 Отзыв ключа: «Освободить имя сессии» в Пульте снимает ключ вместе с именем, а
-`POST /console/api/registrations/revoke-recovery` (`revoke_recovery`) снимает только ключ. Клиент с живым handle
+`POST /console/api/registrations/revoke-recovery` (`revoke_recovery`, тело `Revoke`) снимает только ключ. Клиент с живым handle
 меняет ключ новым `recovery_sha256` (`recovery_digest` проверяет формат) вместе с resume.
 
 Если у сессии нет ключа и она потеряла последний instance, вернуться сама она не может: старый
