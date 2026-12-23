@@ -32,6 +32,7 @@ from dashboard.console.financier import engine_role as financier_role
 from dashboard.console.financier import flag as financier_flag
 from dashboard.console.financier import service as financier
 from dashboard.console.inbox import finance_worker as finance_inbox
+from dashboard.console.inbox import mark_read_permit
 from dashboard.console.inbox import worker as inbox_worker
 from dashboard.console.legacy_pages import RetiredPages, console_only
 from dashboard.console.mount import mount_console
@@ -125,6 +126,7 @@ for router in (
 
 mount_console(app)
 app.include_router(pult_bridge_router)
+app.include_router(mark_read_permit.router)
 
 
 @app.get("/favicon.svg")

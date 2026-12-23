@@ -1,32 +1,66 @@
 """Internal action `POST /internal/mark_read`: remove UNREAD from one message of a personal mailbox.
 
 Not a hub operation: agents cannot reach it. The only Gmail write is `messages/{id}/modify`
-with `removeLabelIds=["UNREAD"]`; no mail text, subject or address reaches the audit row.
+with `removeLabelIds=["UNREAD"]`, after the dashboard confirmed the event, letter and decision.
+No mail text, subject or address reaches the audit row.
 """
 from __future__ import annotations
 
 import os
-from typing import Annotated, Any
+from typing import Any
 
 import httpx
 from fastapi import APIRouter, HTTPException
 from fastapi import Request as HttpRequest
-from pydantic import BaseModel, Field
 from vera_shared.auth import internal_secret_ok
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_mcp import McpAuditRow
 from vera_shared.ingest import gmail_mark_read
+from vera_shared.ingest.gmail_mark_read import MarkRead
 
 from ingestor_gmail import hub_http
 
 MODIFY_SCOPES = frozenset({"https://www.googleapis.com/auth/gmail.modify", "https://mail.google.com/"})
 AUDIT_KIND = "gmail_mark_read"
 UNREAD = "UNREAD"
+# Gmail's own marks that the owner may want this letter.
+_KEPT = frozenset({"STARRED", "IMPORTANT"})
 
 
-class MarkRead(BaseModel):
-    message_id: Annotated[str, Field(pattern=r"^[0-9a-fA-F]{1,32}$")]
-    account: Annotated[str, Field(min_length=3, max_length=255)]
+def permit_client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(timeout=10, trust_env=False)
+
+
+async def _permit(asked: MarkRead) -> None:
+    """Fail closed: only an explicit `refused: null` lets the action continue."""
+    try:
+        async with permit_client() as client:
+            response = await client.post(
+                gmail_mark_read.DASHBOARD_URL + gmail_mark_read.PERMIT_PATH,
+                json=asked.model_dump(),
+                headers={"X-Internal-Secret": os.environ.get("INTERNAL_SECRET", "")})
+        answer = response.json() if response.status_code == 200 else None
+    except (httpx.RequestError, ValueError):
+        answer = None
+    if not isinstance(answer, dict) or "refused" not in answer:
+        raise HTTPException(502, "permit_unavailable")
+    if answer["refused"] is not None:
+        raise HTTPException(409, str(answer["refused"]))
+
+
+def _has_file(part: dict[str, Any]) -> bool:
+    disposition = next((str(h.get("value", "")) for h in part.get("headers") or []
+                        if str(h.get("name", "")).lower() == "content-disposition"), "")
+    return (bool(part.get("filename")) or disposition.strip().lower().startswith("attachment")
+            or any(_has_file(child) for child in part.get("parts") or []))
+
+
+def _keep_reason(message: dict[str, Any]) -> str | None:
+    if _KEPT & set(message["labelIds"]):
+        return "kept_for_owner"
+    if not isinstance(message.get("payload"), dict):
+        return "attachments_unknown"
+    return "has_attachments" if _has_file(message["payload"]) else None
 
 
 async def _audit(message_id: str, facts: dict[str, Any]) -> None:
@@ -35,13 +69,14 @@ async def _audit(message_id: str, facts: dict[str, Any]) -> None:
         db.add(McpAuditRow(
             client="internal/inbox", tool="mark_read", target_kind=AUDIT_KIND, target_id=None,
             args={"message_id": message_id, "account_id": facts.get("account_id"),
-                  "result": facts["result"]},
+                  "event_id": facts["event_id"], "result": facts["result"]},
             before=None if before is None else {"unread": before},
             after=None if after is None else {"unread": after}))
 
 
-async def _modify(client: httpx.AsyncClient, headers: dict[str, str], message_id: str) -> bool:
-    """Returns whether the message is still unread."""
+async def _modify(client: httpx.AsyncClient, headers: dict[str, str],
+                  message_id: str) -> bool | None:
+    """Whether the message is still unread; None when Gmail's answer does not tell."""
     try:
         response = await client.post(f"{hub_http.API}messages/{message_id}/modify",
                                      json={"removeLabelIds": [UNREAD]}, headers=headers)
@@ -49,7 +84,11 @@ async def _modify(client: httpx.AsyncClient, headers: dict[str, str], message_id
         raise HTTPException(502, "google_unavailable") from None
     if response.status_code != 200:
         raise HTTPException(502, f"google_http_{response.status_code}")
-    return UNREAD in response.json().get("labelIds", [])
+    try:
+        labels = response.json().get("labelIds")
+    except (ValueError, AttributeError):
+        return None
+    return UNREAD in labels if isinstance(labels, list) else None
 
 
 async def _perform(body: MarkRead, mode: str, facts: dict[str, Any]) -> str:
@@ -57,26 +96,31 @@ async def _perform(body: MarkRead, mode: str, facts: dict[str, Any]) -> str:
         raise HTTPException(409, "mark_read_off")
     row = await hub_http._account(body.account)
     facts["account_id"] = row.id
+    await _permit(body)
     async with hub_http.google_client() as client:
         grant = await hub_http._grant(client, row)
         if mode == "on" and not MODIFY_SCOPES & set(str(grant.get("scope", "")).split()):
             raise HTTPException(403, "no_modify_scope")
         headers = hub_http._bearer(grant)
         message = await hub_http._get(client, headers, f"messages/{body.message_id}",
-                                      format="minimal")
-        unread = facts["before"] = facts["after"] = UNREAD in message.get("labelIds", [])
+                                      format="full")
+        if not isinstance(message.get("labelIds"), list):
+            raise HTTPException(409, "labels_unknown")
+        unread = facts["before"] = facts["after"] = UNREAD in message["labelIds"]
         if not unread:
             return "already_read"
+        if reason := _keep_reason(message):
+            raise HTTPException(409, reason)
         if mode == "dry_run":
             return "would_mark"
         facts["after"] = None  # unknown if the write fails halfway
         facts["after"] = await _modify(client, headers, body.message_id)
-    return "marked"
+    return "marked" if facts["after"] is False else "not_confirmed"
 
 
 async def mark_read(body: MarkRead) -> dict[str, Any]:
     """Repeatable: a message that is already read is left alone. Every attempt is audited."""
-    facts: dict[str, Any] = {"result": "error"}
+    facts: dict[str, Any] = {"result": "error", "event_id": body.event_id}
     try:
         facts["result"] = await _perform(body, gmail_mark_read.mode(), facts)
     except HTTPException as error:

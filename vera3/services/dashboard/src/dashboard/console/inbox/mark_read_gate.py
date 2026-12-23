@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import re
 
+from vera_shared.ingest.gmail_mark_read import BULK_REASONS
+
 from dashboard.console.inbox import markers, security
 from dashboard.console.inbox import routing_gate as gate
 from dashboard.console.inbox.policy import Row, visible, work
@@ -35,7 +37,13 @@ def _final(receipt: Row) -> bool:
 
 
 def _low(value: object) -> bool:
-    return type(value) is int and value < _LOW
+    return type(value) is int and 0 <= value < _LOW
+
+
+def _bulk(value: object) -> bool:
+    """The ingestor writes a list of reasons; anything else is not proof of a mailing."""
+    return (isinstance(value, list) and bool(value)
+            and all(isinstance(reason, str) and reason in BULK_REASONS for reason in value))
 
 
 def may_mark_read(row: Row, receipt: Row | None) -> bool:
@@ -44,10 +52,13 @@ def may_mark_read(row: Row, receipt: Row | None) -> bool:
     if row.get("source") != "gmail" or not receipt or not meta or not triage:
         return False
     signals, topics, content = triage.get("signals"), triage.get("topics"), row.get("content")
-    if (not isinstance(signals, list) or not all(isinstance(s, dict) for s in signals)
-            or not isinstance(topics, list) or not content or not meta.get("subject")):
+    # An offer, an event or a decision may be of use to the owner: only plain news passes.
+    if (not isinstance(signals, list)
+            or not all(isinstance(s, dict) and s.get("type") == "news" for s in signals)
+            or not isinstance(topics, list) or not content or not meta.get("subject")
+            or meta.get("attachment_names")):
         return False
-    if not (meta.get("bulk") and meta.get("direction") == "received" and _final(receipt)
+    if not (_bulk(meta.get("bulk")) and meta.get("direction") == "received" and _final(receipt)
             and _low(row.get("importance")) and _low(receipt.get("importance"))):
         return False
     subject = _URL.sub(" ", str(meta["subject"]))
