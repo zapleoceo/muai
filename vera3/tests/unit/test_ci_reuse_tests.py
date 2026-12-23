@@ -15,7 +15,7 @@ import yaml
 VERA = Path(__file__).resolve().parents[2]
 SCRIPT = VERA / "scripts" / "ci_reuse_tests.py"
 module = runpy.run_path(str(SCRIPT))
-tested_head, already_tested = module["tested_head"], module["already_tested"]
+head_of, already_tested = module["tested_head"], module["already_tested"]
 NOW = datetime(2026, 12, 24, 12, tzinfo=UTC)
 REPO, SHA, TREE = "owner/repo", "a" * 40, "d" * 40
 JOBS = ["typecheck", *module["REQUIRED"]]
@@ -47,26 +47,26 @@ def repo(tmp_path, monkeypatch):
 def test_merge_commit_with_the_same_tree_names_the_tested_commit(repo):
     git, _, before, topic = repo
     git("merge", "-q", "--no-ff", "-m", "release", topic)
-    assert tested_head(git("rev-parse", "HEAD"), before) == topic
+    assert head_of(git("rev-parse", "HEAD"), before) == topic
 
 
 def test_squash_moved_master_and_edited_merge_run_every_test(repo):
     git, commit, before, topic = repo
     git("merge", "-q", "--squash", topic)
     git("commit", "-qm", "squash")
-    assert tested_head(git("rev-parse", "HEAD"), before) is None
+    assert head_of(git("rev-parse", "HEAD"), before) is None
     git("reset", "-q", "--hard", before)
     git("merge", "-q", "--no-ff", "--no-commit", topic)
     (Path.cwd() / "feature").write_text("changed while merging")
     git("add", ".")
     git("commit", "-qm", "edited")
-    assert tested_head(git("rev-parse", "HEAD"), before) is None
+    assert head_of(git("rev-parse", "HEAD"), before) is None
     git("reset", "-q", "--hard", before)
     moved = commit("other")
     git("merge", "-q", "--no-ff", "-m", "release", topic)
     head = git("rev-parse", "HEAD")
-    assert tested_head(head, moved) is None
-    assert tested_head(head, before) is None
+    assert head_of(head, moved) is None
+    assert head_of(head, before) is None
 
 
 def api(run=None, jobs=None, trees=(TREE,), missing=0):
