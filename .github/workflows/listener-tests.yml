@@ -31,3 +31,25 @@ jobs:
         run: PYTHONPATH=src pytest tests -q
       - name: Ruff
         run: ruff check --select E,F,W,I,B,UP,SIM,C4,RET --ignore E501 src tests
+
+  # «Экран» работает только через вызовы Windows: на ubuntu их заменяет заглушка.
+  windows-tray:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: vera-listener
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: vera-listener/requirements-test.txt
+      - name: Install test deps
+        run: pip install -r requirements-test.txt
+      - name: Pytest
+        env:
+          PYTHONPATH: src
+          PYTHONUTF8: "1"
+        run: pytest tests/test_screen.py tests/test_tray_status.py -q -rA
