@@ -107,7 +107,7 @@ function lanesFor(spans) {
   return agents;
 }
 
-const SOURCES = { office_broker:"прогоны Брокера в журнале Офиса", department:"запросы агента к модели, от отправки до квитанции о результате; очередь Брокера может входить",
+const SOURCES = { office_broker:"прогоны Брокера в журнале Офиса", department:"запросы агента к модели, время ответа вернул Брокер, очередь не входит",
   financier:"журнал прогонов Финансиста" };
 const LEASE = "Владение задачей", WORK = "Работа по отметкам журнала", NO_WORK = "нет данных о времени работы";
 const sourceText = row => row.sources.map(id => SOURCES[id] || id).join("; ");

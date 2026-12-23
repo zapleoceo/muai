@@ -11,7 +11,6 @@ from dashboard.console import office_telemetry
 from dashboard.console.financier.tables import runs_table
 from dashboard.console.office_telemetry_work import WorkRun, broker_runs, work_rows
 from vera_shared.db.engine import get_session
-from vera_shared.db.models import UsageLogRow as Receipt
 from vera_shared.db.models_department import (
     DepartmentCallRow,
     DepartmentRunRow,
@@ -107,21 +106,19 @@ def _task(task_id: str, **extra) -> Task:
 
 
 def _turn(db_rows: list, key: str, agent: str, state: str, call: str, sent: float, received: float | None,
-          *, payload: dict | None = None, receipt_job: int | None = None) -> None:
+          *, payload: dict | None = None) -> None:
     job = 100 + len(db_rows)
     db_rows.append(DepartmentRunRow(
         id=key, source="office", kind="brief", external_id=key, agent=agent, state=state, priority="batch",
         rank=2, created_at=ago(200), updated_at=ago(1), started_at=ago(sent), digest="d",
         data={"payload": payload or {}}, actions=[], details={}))
     db_rows.append(DepartmentCallRow(run_id=key, n=0, ticket=key, state=call, job_id=job,
-                                     created_at=ago(sent), sent_at=ago(sent), latency_ms=1))
+                                     created_at=ago(sent), sent_at=ago(sent),
+                                     latency_ms=None if received is None else int((sent - received) * MINUTE)))
     # Steps carry no job id: the pause after acceptance and the late result must not become an end.
     for n, (minutes, stage, message) in enumerate([
         (sent, "agent", f"Запрос №{job}"), (sent - 1, "agent", "raw-unrelated"), (1, "result", "raw-end")]):
         db_rows.append(DepartmentStepRow(run_id=key, n=n, at=ago(minutes), stage=stage, message=message))
-    if received is not None:
-        db_rows.append(Receipt(provider="broker", model="", capability="job", workflow="raw-flow",
-                               success=True, receipt_key=f"job:{receipt_job or job}", created_at=ago(received)))
 
 
 async def seed_work(monkeypatch) -> None:
@@ -157,7 +154,7 @@ async def seed_work(monkeypatch) -> None:
     _turn(turns, "pm-1", "pm", "done", "done", 150, 147, payload={"task_id": "T-dot"})
     _turn(turns, "pm-2", "pm", "done", "done", 149, 145)
     _turn(turns, "otk-1", "otk", "running", "accepted", 70, None)
-    _turn(turns, "otk-2", "otk", "done", "done", 50, 40, receipt_job=999)
+    _turn(turns, "otk-2", "otk", "done", "accepted", 50, 40)
     _turn(turns, "hidden", "hidden-role", "done", "done", 30, 20, payload={"task_id": "STP-77"})
     async with get_session() as db:
         db.add_all(tasks)
@@ -184,8 +181,8 @@ async def test_work_row_reads_only_recorded_runs(sqlite_db, monkeypatch):
     assert rows["broker-claude"]["busy_ms"] == (69 + 14) * MINUTE  # up to the last sign, not to now
     assert [s["state"] for s in rows["broker-claude"]["spans"]] == ["confirmed", "observed"]
     assert rows["broker-codex"]["busy_ms"] is None and rows["broker-codex"]["unknown"] == 1
-    assert rows["Менеджер проекта"]["busy_ms"] == 5 * MINUTE  # overlapping turns, each ends with its own receipt
-    assert rows["ОТК"]["busy_ms"] is None and rows["ОТК"]["unknown"] == 2  # none, another job
+    assert rows["Менеджер проекта"]["busy_ms"] == 5 * MINUTE  # overlapping turns, each lasts as long as its own job
+    assert rows["ОТК"]["busy_ms"] is None and rows["ОТК"]["unknown"] == 2  # no time returned, no result yet
     assert rows["Финансист"]["runs"] == 3 and len(rows["Финансист"]["spans"]) == 1
     assert data["work"]["missing_starts"] == 0 and data["work"]["truncated"] is False
     assert "raw-" not in reply.text and "hidden" not in reply.text and "STP-77" not in reply.text
