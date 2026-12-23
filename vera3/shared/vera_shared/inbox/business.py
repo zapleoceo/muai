@@ -58,7 +58,7 @@ _OWN_MONEY = re.compile(
     r"\b(?:за сво[йи]\b|из своих\b|на свои(?=\s*(?:день|сред|[.,!]|$))|сво(?:ими|их|и) ден|out of (?:my )?pocket|my own (?:money|cash)|"
     r"tiền túi|tiền của (?:tôi|em|mình|anh|chị))", re.I)
 _OWNER_NAME = re.compile(
-    r"\b(?:дим(?:а|ы|е|у|ой|ою)|дмитри\w*|dima|dmitr\w*|владел(?:ец|ьц)\w*|собственник\w*|хозя[ие]\w*|босс\w*|"
+    r"\b(?:дим(?:а|ы|е|у|ой|ою)|дмитр\w*|dima|dm[iy]tr\w*|владел(?:ец|ьц)\w*|собственник\w*|хозя[ие]\w*|босс\w*|"
     r"owner|boss|sếp)\b", re.I)
 # Written to the owner about his own money.
 _OWNER_MONEY = re.compile(
@@ -79,6 +79,21 @@ _UNCLEAR = re.compile(r"неразборч|нечита|не вид|размыт
 _FILE_TEXT = re.compile(r"^--- (?:attachment:|document|recognized|voice|audio)", re.M)
 _SEEN = re.compile(r"^--- (?:attachment:|document|recognized)", re.M)  # a voice message is what the person said
 _PHOTO_MARK = "\n--- recognized photo ---\n"
+# Proof of a bank transfer, unlike a till receipt, a bill or a label. The description of the photo starts with its kind.
+_SLIP = re.compile(
+    r"\b(?:перев[её][лв]|перевод(?!\w*(?:\s*:|\s+(?:текст|надпис|с (?:вьет|англ)|на рус)))|перечисл|зачисл|"
+    r"поступил\w*\s+(?:перев|плат|сред|ден|сумм)|выписк|плат[её]жн\w* (?:поруч|квитанц)|квитанц\w* об оплат|"
+    r"банковск\w* (?:чек|квитанц)|p2p\b|transfer|payment (?:receipt|success|detail)|bank receipt|statement|"
+    r"chuyển (?:khoản|tiền)|giao dịch|sao kê)", re.I)
+_PAPER = re.compile(
+    r"\b(?:кассов\w* чек|чек (?:магазин|касс)|товарн\w* чек|наклейк|накладн|delivery|waybill|till receipt|shop receipt|"
+    r"vận đơn)|" + _SHIFT.pattern, re.I)
+_KIND = 80
+_DEPOSIT = re.compile(r"\b(?:депозит|пополнен|deposit|top.?up)", re.I)
+_SIDE = r"\w*\s*[:—-]?\s+(?=\w)(?!сумм|итог|дата|банк|сч[её]т|amount|total|date|bank|account)(?P<name>[^,.;\n]{2,40})"
+_SIDES = (re.compile(r"\b(?:отправител|плательщик|sender|payer|from\b|người (?:gửi|chuyển))" + _SIDE, re.I),
+          re.compile(r"\b(?:получател|recipient|beneficiary|payee|to\b|người nhận)" + _SIDE, re.I))
+_NO_NAME = re.compile(r"[?*…]|скрыт|не указ|не распозн|неизвест|сомнит|hidden|unknown|" + _UNCLEAR.pattern, re.I)
 Row = dict[str, Any]
 
 
@@ -183,6 +198,19 @@ def names_sum(row: Row) -> bool:
 def _written(row: Row) -> str:
     """What the person wrote or said, without the text recognized on a photo or in a file."""
     return _SEEN.split(URL.sub(" ", message_body(str(row.get("content") or ""))), maxsplit=1)[0]
+
+
+def seen(row: Row) -> str:
+    """What was recognized on a photo or in a file."""
+    return "".join(_SEEN.split(URL.sub(" ", message_body(str(row.get("content") or ""))), maxsplit=1)[1:])
+
+
+def owner_payment(body: str) -> bool:
+    """Recognized text shows money to or from the owner by name, or a transfer with a side that cannot be read."""
+    if _OWNER_NAME.search(body) and _found(body, _PAYOUT, _TRANSFER, _DEPOSIT):
+        return True
+    return bool(_SLIP.search(body) and not _PAPER.search(body[:_KIND]) and not all(
+        any(not _NO_NAME.search(side["name"]) for side in pattern.finditer(body)) for pattern in _SIDES))
 
 
 def for_owner(row: Row) -> bool:

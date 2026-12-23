@@ -22,9 +22,10 @@ from vera_shared.inbox.policy import Policy, ProjectChoice, verified_projects
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.finance import scope
-from dashboard.console.financier import deps_ledger, statement_coverage
+from dashboard.console.financier import owner_evidence, statement_coverage
 from dashboard.console.financier.deps import Unavailable, naive
 from dashboard.console.financier.event_queue import KIND, NO_OPERATION
+from dashboard.console.financier.owner_evidence import MATCH
 from dashboard.console.inbox.store import RECEIPT
 from dashboard.console.studio_team import repo
 from dashboard.console.studio_team import state as st
@@ -32,36 +33,27 @@ from dashboard.console.studio_team import state as st
 log = logging.getLogger(__name__)
 REASON = "Нет связанной операции, вопрос не задан"
 CARD_NOTE = "Финансовый вопрос не задан, в сообщении есть поручение или проблема."
-MATCH = timedelta(days=3)  # the same window as the receipt matching
 THREAD = timedelta(days=7)
+LATE = timedelta(days=45)  # how long a closed message without a stored sum waits for a posting
 CARD_AGE = timedelta(days=7)  # an older message keeps the question, so a backlog never becomes a pile of cards
 Row = dict[str, Any]
-
-
-async def _matching(refs: set[str], money: list[Row]) -> dict[int, int] | Unavailable:
-    """Event -> the first posting with the same sum and currency within `MATCH` of it."""
-    found = await deps_ledger.with_amounts(refs, {abs(m["amount"]) for m in money})
-    if isinstance(found, Unavailable):
-        return found
-    result: dict[int, int] = {}
-    for m in money:
-        for tx in found:
-            if (abs(tx["amount"]) == abs(m["amount"]) and str(tx["currency"]).upper() == str(m["currency"]).upper()
-                    and abs(naive(tx["at"]) - naive(m["occurred_at"])) <= MATCH):
-                result.setdefault(m["event_id"], tx["id"])
-    return result
 
 
 async def reopen_matched(refs: set[str]) -> int:
     """A statement came after the message: mark the closed review with the posting, and the pass reviews it again."""
     try:
         async with get_session() as db:
-            money = [dict(m) for m in (await db.execute(
-                select(Money.event_id, Money.amount, Money.currency, Money.occurred_at)
-                .join(Doc, Doc.id == cast(Money.event_id, String))
+            messages: dict[int, Row] = {m["id"]: {**m, "money": []} for m in (await db.execute(
+                select(Event.id, Event.occurred_at.label("at"), Event.content_text.label("content"))
+                .join(Doc, Doc.id == cast(Event.id, String))
                 .where(Doc.kind == KIND, Doc.body["decision"].as_string() == NO_OPERATION,
-                       Doc.body["operation"].as_string().is_(None)).order_by(Money.id))).mappings()]
-        found = await _matching(refs, money) if money and refs else {}
+                       Doc.body["operation"].as_string().is_(None), Event.triage_status.is_distinct_from("hidden"),
+                       or_(Event.occurred_at >= utc_naive_now() - LATE,
+                           Event.id.in_(select(Money.event_id)))))).mappings()}
+            for m in (await db.execute(select(Money.event_id, Money.amount, Money.currency, Money.occurred_at).where(
+                    Money.event_id.in_(list(messages))).order_by(Money.id))).mappings():
+                messages[m["event_id"]]["money"].append(dict(m))
+        found = await owner_evidence.matched(refs, messages.values()) if messages and refs else {}
     except Exception as exc:  # noqa: BLE001 — the rest of the pass goes on, the next one tries again
         log.warning("financier: late operations unavailable: %s", type(exc).__name__)
         return 0
@@ -79,11 +71,10 @@ async def reopen_matched(refs: set[str]) -> int:
     return count
 
 
-async def _operation_possible(row: Row, *, statements: bool = True) -> bool:
+async def _operation_possible(row: Row) -> bool:
     """A posting of the owner's accounts with the same sum and currency near the message. Unknown counts as yes.
 
     Without a sum nothing can match, so even a complete statement would prove nothing and is not asked for.
-    `statements=False` looks only for the posting itself: a later statement reopens the message.
     """
     try:
         refs = await scope.confirmed_refs()
@@ -92,13 +83,22 @@ async def _operation_possible(row: Row, *, statements: bool = True) -> bool:
         if not row["money"]:
             return False
         days = [naive(m["occurred_at"]) for m in row["money"]]
-        if statements and (missing := await statement_coverage.gaps(
-                refs, min(days) - MATCH, max(days) + MATCH, utc_naive_now())):
+        if missing := await statement_coverage.gaps(refs, min(days) - MATCH, max(days) + MATCH, utc_naive_now()):
             log.info("financier: statements not read in full: %s", ", ".join(missing))
             return True
-        found = await _matching(refs, [{**m, "event_id": row["event_id"]} for m in row["money"]])
+        found = await owner_evidence.same_sum(refs, [{**m, "event_id": row["event_id"]} for m in row["money"]])
         return isinstance(found, Unavailable) or bool(found)
     except Exception as exc:  # noqa: BLE001 — without the ledger the question stays
+        log.warning("financier: operations unavailable: %s", type(exc).__name__)
+        return True
+
+
+async def _posted(row: Row, message: Row) -> bool:
+    """A posting already matches the message. A missing statement is no obstacle: it reopens the message later."""
+    try:
+        found = await owner_evidence.matched(await scope.confirmed_refs(), [{**message, "money": row["money"]}])
+        return isinstance(found, Unavailable) or bool(found)
+    except Exception as exc:  # noqa: BLE001 — without the ledger an open question stays
         log.warning("financier: operations unavailable: %s", type(exc).__name__)
         return True
 
@@ -109,7 +109,7 @@ def _same_id(left: Any, right: Any) -> bool:
 
 
 async def _owner_in_thread(db: AsyncSession, event: Event) -> bool:
-    """The owner answered this message in the chat, or it answers a message of the owner."""
+    """The owner answered this message, or it answers the owner or a message that waits for him."""
     meta = event.metadata_ or {}
     chat, message, parent = meta.get("chat_id"), meta.get("msg_id"), meta.get("reply_to_msg_id")
     if not chat or not (message or parent):
@@ -118,9 +118,20 @@ async def _owner_in_thread(db: AsyncSession, event: Event) -> bool:
         Event.source == event.source, Event.account == event.account,
         Event.occurred_at.between(event.occurred_at - THREAD, event.occurred_at + THREAD),
         or_(Event.metadata_["direction"].as_string().in_(("sent", "outgoing")), Event.metadata_["author_role"].as_string() == "self")))
-    return any(_same_id(m.get("chat_id"), chat)
-               and (_same_id(m.get("reply_to_msg_id"), message) or _same_id(m.get("msg_id"), parent))
-               for m in own)
+    if any(_same_id(m.get("chat_id"), chat)
+           and (_same_id(m.get("reply_to_msg_id"), message) or _same_id(m.get("msg_id"), parent)) for m in own):
+        return True
+    if not parent:
+        return False
+    # Numbers and strings again, so both sides are compared as text.
+    above = await db.execute(select(Event.id, Event.content_text, Event.metadata_, Doc.body).outerjoin(
+        Doc, (Doc.kind == QUESTION) & (Doc.id == cast(Event.id, String))).where(
+        Event.source == event.source, Event.account == event.account, Event.id != event.id,
+        Event.occurred_at.between(event.occurred_at - THREAD, event.occurred_at + THREAD),
+        cast(Event.metadata_["msg_id"].as_string(), String) == str(parent)))
+    return any(_same_id((m or {}).get("chat_id"), chat)
+               and ((question or {}).get("status") == "open" or business.for_owner({"content": content}))
+               for _, content, m, question in above)
 
 
 async def _read(db: AsyncSession, row: Row) -> tuple[Row, ProjectChoice] | None:
@@ -140,7 +151,8 @@ async def _read(db: AsyncSession, row: Row) -> tuple[Row, ProjectChoice] | None:
             or await business.operations(db, [event.id]) or await _owner_in_thread(db, event)):
         return None
     message["staff"] = bool(await business.staff_messages(db, [message], {event.id: choice}))
-    if message["staff"] and (row.get("operation") or business.for_owner(message)):
+    if row.get("operation") or message["staff"] and (
+            business.for_owner(message) or await owner_evidence.shown(message)):
         return None
     return message, choice
 
@@ -219,7 +231,7 @@ async def close_question(db: AsyncSession, row: Row, policy: Policy, question: D
     Only a recent request of the staff report chat becomes a card here, and a known posting keeps the question.
     """
     message = await dropped(db, row, policy)
-    if message is None or message["staff"] and row["money"] and await _operation_possible(row, statements=False):
+    if message is None or message["staff"] and await _posted(row, message):
         return None
     card = row.get("card")
     if business.needs_work(message) and not card:

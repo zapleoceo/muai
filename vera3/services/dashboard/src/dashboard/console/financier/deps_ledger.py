@@ -67,6 +67,27 @@ async def with_amounts(refs: set[str], amounts: set[Decimal]) -> list[dict[str, 
         return rows(await s.execute(stmt, {"refs": sorted(refs), "kinds": list(POSTINGS), "amounts": sorted(amounts)}))
 
 
+async def since(refs: set[str], day: date) -> list[dict[str, Any]] | Unavailable:
+    """Every posting of these accounts from this day on."""
+    if not await has_table("fin_transactions"):
+        return Unavailable("F1")
+    if not refs:
+        return []
+    stmt = text(_TX + " AND t.day >= :day ORDER BY t.id").columns(at=DateTime(timezone=True)).bindparams(
+        bindparam("refs", expanding=True), bindparam("kinds", expanding=True))
+    async with get_session() as s:
+        return rows(await s.execute(stmt, {"refs": sorted(refs), "kinds": list(POSTINGS), "day": day}))
+
+
+async def account_names(refs: set[str]) -> list[str] | Unavailable:
+    """Names of these accounts. A bank account is named by the last digits of its cards."""
+    if not await has_table("fin_accounts"):
+        return Unavailable("F1")
+    stmt = text("SELECT name FROM fin_accounts WHERE provider_ref IN :refs").bindparams(bindparam("refs", expanding=True))
+    async with get_session() as s:
+        return [str(name) for name in await s.scalars(stmt, {"refs": sorted(refs)})]
+
+
 async def transactions_with_new_receipts(refs: set[str], since: date, limit: int) -> list[int]:
     """Find reviewed postings with confirmed Vera receipts that have yet to be reviewed."""
     if not refs or not all([await has_table(name) for name in (

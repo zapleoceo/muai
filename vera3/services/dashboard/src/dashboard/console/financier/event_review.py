@@ -57,7 +57,7 @@ async def question(row: dict, policy: Policy, ctx: Ctx) -> tuple[str, str] | lis
             return None
         tx = tx_fields(found[0], receipt=True)
     answer = await owner_answer(row["event_id"])
-    if not tx and not row["money"] and not answer:
+    if not tx and not row["money"] and not answer and not row.get("operation"):
         return "clarify", _NO_SUM
     payload = {"project": row["project"], "source": row["source"], "transaction": tx,
                "money": [event_fields(m, linked=bool(tx)) for m in row["money"][:10]],

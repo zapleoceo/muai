@@ -3,6 +3,7 @@ from datetime import timedelta
 from unittest.mock import AsyncMock
 
 import pytest
+from dashboard.console.finance import scope
 from dashboard.console.financier import event_outcome, event_queue, event_review
 from dashboard.console.inbox import dispatch, finance_reports, repo
 from dashboard.console.studio_team import state as st
@@ -54,11 +55,27 @@ REPORTS = {
     "words_on_the_label": photo(PRINTED, TASK, caption="Кас"),
     "owner_name_on_the_label": photo("Наклейка, получатель Дима, @shop_example, 50"),
     "unclear_part": photo("Чек, сумма сомнительно, часть неразборчива"),
-    "transfer": photo("Bank transfer 50, получатель Имя"),
+    "transfer_with_both_sides": photo("Bank transfer 50, отправитель: Кафе Пример, получатель: Склад Пример"),
+    "shift": photo("Отчёт о смене. Гостей 10, выручка 50", caption="Смена закрыта"),
+    "bill_paid_by_transfer": photo("Гостевой счёт. Стол 5, итого 50, bank transfer"),
+    "translated_receipt": photo("Чек. Перевод: лёд, итого 50"),
     "salary_caption": photo("Список, итого 50", caption="зарплата"),
     "unread_photo": ("[photo]", VAGUE, SENDER),
     "failed_photo": photo("", media_recognition="failed"),
     "file": ("[document] a.pdf\n--- document ---\nСрочно оплатите 50", VAGUE, {**SENDER, "media_kind": "document"}),
+}
+# The photo is read only for this: proof of the owner's own money, which the sender did not mention.
+SHOWN = {
+    "his_card": photo("Оплата картой **** 1234, итого 50"),
+    "his_other_card": photo("Чек, card ending 9876, 50"),
+    "his_card_in_full": photo("Чек, 4000 0000 0000 1234, итого 50"),
+    "his_bank": photo("Экран приложения monobank, 50"),
+    "bank_receipt": photo("Банковская квитанция, 50"),
+    "no_payer": photo("Bank transfer 50, получатель: Склад Пример"),
+    "unread_recipient": photo("Перевод 50. Отправитель: Кафе Пример, получатель: неразборчиво"),
+    "statement": ("[document] a.pdf\n--- document ---\nВыписка, 50", VAGUE, {**SENDER, "media_kind": "document"}),
+    "salary_to_him": photo("Ведомость. Зарплата 50, Дмитрий"),
+    "deposit_to_him": photo("Депозит 50, Дмитрий"),
 }
 OWNER = {
     "tag": note("@owner_name касса 50"),
@@ -103,6 +120,65 @@ async def test_a_staff_report_asks_nobody(sqlite_db, name, extracted):
 async def test_the_owner_and_his_money_stay_a_question(sqlite_db, name):
     await seed(sqlite_db, OWNER[name])
     assert await review() == (1, 0) and await asked() == "open"
+
+
+async def cards_of_the_owner(db):
+    await sql(db, "INSERT INTO fin_accounts VALUES (1,'mono · Мои · 1234 / 9876 · abcdef','USD','mono:k1')")
+    await sql(db, "INSERT INTO fin_accounts VALUES (2,'mono · Мама · 5555 · abcdef','USD','mono:k2')")
+
+
+@pytest.mark.parametrize("extracted", [True, False])
+@pytest.mark.parametrize("name", SHOWN)
+async def test_the_owner_on_the_photo_stays_a_question(sqlite_db, name, extracted):
+    await seed(sqlite_db, SHOWN[name])
+    await cards_of_the_owner(sqlite_db)
+    if not extracted:
+        await sql(sqlite_db, "DELETE FROM event_money")
+    assert await review() == (1, 0) and await asked() == "open"
+    await finance_reports.close_reports()
+    assert await asked() == "open"
+
+
+@pytest.mark.parametrize("seen", ["Оплата картой **** 5555, итого 50", "Чек 1234, итого 50", "Чек, тел 0900001234, итого 50"])
+async def test_other_numbers_on_the_photo_are_not_his(sqlite_db, seen):
+    await seed(sqlite_db, photo(seen))
+    await cards_of_the_owner(sqlite_db)
+    assert await review() == (1, 0) and await asked() is None
+
+
+@pytest.mark.parametrize("refs,open_", [({"mono:k1", "bybit:key"}, True), ({"mono:k1"}, False)])
+async def test_compensation_to_a_confirmed_wallet_stays_a_question(sqlite_db, monkeypatch, refs, open_):
+    monkeypatch.setattr(scope, "confirmed_refs", AsyncMock(return_value=refs))
+    await seed(sqlite_db, photo("Bybit, компенсация 50 USDT"))
+    assert await review() == (1, 0)
+    assert await asked() == ("open" if open_ else None)
+
+
+@pytest.mark.parametrize("parent", ["7", 7])
+@pytest.mark.parametrize("text,open_", [("@owner_name можно оплатить?", True), ("Касса закрыта", False)])
+async def test_a_thread_that_waits_for_the_owner_stays_a_question(sqlite_db, parent, text, open_):
+    content, found, meta = photo(SHOP)
+    await seed(sqlite_db, (content, found, {**meta, "msg_id": 8, "reply_to_msg_id": parent}))
+    async with sqlite_db() as db:
+        db.add(EventRow(id=82, source="telegram", source_event_id="82", occurred_at=NOW, content_text=text,
+                        triage_status="done", metadata_={**CHAT, "sender_id": 700002, "msg_id": 7}))
+    assert await review() == (1, 0)
+    assert await asked() == ("open" if open_ else None)
+
+
+@pytest.mark.parametrize("seen", ["Чек, источник сомнительно, 50 USD", "Чек, Synthetic Store, 900.000 VND"])
+async def test_new_evidence_reviews_a_message_without_a_stored_sum(sqlite_db, seen):
+    """The sum of the text or the name of the shop matches a posting that came later."""
+    await seed(sqlite_db, photo(seen))
+    await statements(recent=0)
+    await sql(sqlite_db, "DELETE FROM event_money")
+    assert await review() == (1, 0) and await asked() is None
+    assert await review() == (0, 0)
+    await posting(sqlite_db)
+    await sql(sqlite_db, "UPDATE fin_transactions SET counterparty_raw = 'SYNTHETIC STORE'")
+    ask = AsyncMock(return_value=CLARIFY)
+    assert await event_review.review_events(CTX, ask, 1) == (1, 0)
+    assert "possible_transaction" in ask.await_args.args[0][1]["content"] and await asked() == "open"
 
 
 async def test_a_reply_to_the_owner_stays_a_question(sqlite_db):

@@ -61,8 +61,8 @@ async def bind():
         db.add(ProjectMembershipRow(project="veranda", kind="person", key="7000000001", source="test"))
 
 
-async def handed(content=SHOP, signals=(), **meta):
-    ident = await _event("report", content_text=content, metadata_={**META, **meta}, project="veranda",
+async def handed(content=SHOP, signals=(), key="report", **meta):
+    ident = await _event(key, content_text=content, metadata_={**META, **meta}, project="veranda",
                          triage_status="done",
                          triage_metadata={"needs_action": True, "signals": [{"type": kind} for kind in signals]})
     async with get_session() as db:
@@ -176,3 +176,19 @@ async def test_sweep_turns_a_staff_request_into_one_card(ledger):
     assert (await st.find(QUESTION, str(ident)))["closed_by"] == event_queue.NO_OPERATION
     assert (await st.find(event_queue.KIND, str(ident)))["card"] == f"vera-inbox-{ident}"
     assert await ledger.fetchval("SELECT count(*) FROM room_tasks WHERE task_id = $1", f"vera-inbox-{ident}") == 1
+
+
+async def test_proof_on_the_photo_and_a_late_match_by_name(ledger):
+    await ledger.execute("UPDATE fin_accounts SET name = 'mono · Мои · 1234 · abcdef'")
+    await bind()
+    card = await handed(SHOP + ", карта **** 1234")
+    assert await event_review.review_events(CTX, ASK, 1) == (1, 0)
+    assert (await st.find(QUESTION, str(card)))["status"] == "open"
+    shop = await handed(SHOP + ", Synthetic Store", key="shop", msg_id=9)
+    await ledger.execute("DELETE FROM event_money WHERE event_id = $1", shop)
+    assert await event_review.review_events(CTX, ASK, 1) == (1, 0)
+    assert not await st.find(QUESTION, str(shop))
+    await posting(ledger)
+    await ledger.execute("UPDATE fin_transactions SET counterparty_raw = 'Synthetic Store'")
+    assert await event_review.review_events(CTX, ASK, 1) == (1, 0)
+    assert (await st.find(QUESTION, str(shop)))["status"] == "open"
