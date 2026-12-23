@@ -5,12 +5,17 @@ import logging
 
 import pytest
 from dashboard.console.studio_team import finance_read as fr
+from dashboard.console.studio_team import finance_read_stats as stats
 
 KV = [{"id": "a", "amount": "1"}, {"id": "b", "amount": "2"}]
 
 
-@pytest.fixture
+@pytest@pytest.fixture
 def stores(monkeypatch):
+    async def no_stats(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(fr.stats, "record", no_stats)
     calls = {"kv": 0, "pg": 0}
 
     async def kv_rows(kind):
@@ -152,3 +157,82 @@ async def test_route_with_pg_fallback_reads_pg_and_survives_failure(sqlite_db, m
         monkeypatch.setattr(fr.repo, "records_if_fresh", failing)  # сбой таблиц: тот же ответ из KV
         after = await c.get(url)
         assert after.status_code == 200 and after.json() == before.json()
+
+
+async def _day(mode: str) -> dict:
+    [doc] = [d for d in await fr.st.rows(stats.STORE) if d["mode"] == mode]
+    return doc
+
+
+@pytest.mark.asyncio
+async def test_shadow_counts_survive_in_the_database(sqlite_db, monkeypatch):
+    monkeypatch.setenv("FINANCE_READ", "shadow")
+    await fr.st.put("finance", "a", {"amount": "777.77", "title": "Секретная покупка"})
+    tables = [dict(d) for d in await fr.st.rows("finance")]
+
+    async def records():
+        return tables
+
+    async def record(key):
+        return tables[0]
+
+    async def boom():
+        raise RuntimeError("777.77")
+
+    monkeypatch.setattr(fr.repo, "records_all", records)
+    monkeypatch.setattr(fr.repo, "record_all", record)
+    await fr.rows("finance")
+    await fr.find("finance", "a")
+    doc = await _day("shadow")
+    assert (doc["same"], doc["differ"], doc["error"], doc["documents_differ"]) == (2, 0, 0, 0)
+    assert "last_problem" not in doc
+    tables = [{**tables[0], "amount": "1"}, {"id": "extra"}]
+    await fr.rows("finance")
+    assert (await _day("shadow"))["last_problem"]["outcome"] == "differ"
+    monkeypatch.setattr(fr.repo, "records_all", boom)
+    assert [d["id"] for d in await fr.rows("finance")] == ["a"]
+    doc = await _day("shadow")
+    assert (doc["same"], doc["differ"], doc["error"], doc["documents_differ"]) == (2, 1, 1, 2)
+    assert doc["last_problem"]["error"] == "RuntimeError"
+    assert "777" not in str(doc) and "Секретная" not in str(doc)
+
+
+@pytest.mark.asyncio
+async def test_pg_fallback_counts_table_reads_and_fallbacks(sqlite_db, monkeypatch):
+    monkeypatch.setenv("FINANCE_READ", "pg_fallback")
+    answers = [[{"id": "p"}], None]
+
+    async def fresh():
+        if not answers:
+            raise RuntimeError
+        return answers.pop(0)
+
+    monkeypatch.setattr(fr.repo, "records_if_fresh", fresh)
+    assert await fr.rows("finance") == [{"id": "p"}]
+    assert await fr.rows("finance") == [] and await fr.rows("finance") == []
+    doc = await _day("pg_fallback")
+    assert (doc["table"], doc["stale"], doc["error"]) == (1, 1, 1)
+
+
+@pytest.mark.asyncio
+async def test_kv_mode_writes_no_counts(sqlite_db, monkeypatch):
+    monkeypatch.delenv("FINANCE_READ", raising=False)
+    await fr.rows("finance")
+    assert await fr.st.rows(stats.STORE) == []
+
+
+@pytest.mark.asyncio
+async def test_failed_counter_does_not_break_the_page(sqlite_db, monkeypatch, caplog):
+    monkeypatch.setenv("FINANCE_READ", "pg_fallback")
+
+    async def records():
+        return [{"id": "p"}]
+
+    async def broken(*args):
+        raise RuntimeError("secret detail")
+
+    monkeypatch.setattr(fr.repo, "records_if_fresh", records)
+    monkeypatch.setattr(stats.st, "put", broken)
+    with caplog.at_level(logging.WARNING, logger="dashboard.finance_read"):
+        assert await fr.rows("finance") == [{"id": "p"}]
+    assert "stats not saved: RuntimeError" in caplog.text and "secret detail" not in caplog.text

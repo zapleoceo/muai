@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
+import yaml
 from dashboard import app
 from dashboard.console.finance import service
 
@@ -30,6 +31,8 @@ async def test_single_financier_owner(monkeypatch, mode, flag, expected):
                    service.explain_worker):
         monkeypatch.setattr(module, "loop", AsyncMock())
     monkeypatch.setattr(service, "_heartbeat", AsyncMock())
+    refuse = AsyncMock()
+    monkeypatch.setattr(service, "_refuse", refuse)
     monkeypatch.setattr(app, "start_watchdog", lambda: None)
     monkeypatch.setattr(app, "stop_watchdog", AsyncMock())
     monkeypatch.setattr(app, "start_scheduler", lambda: None)
@@ -47,6 +50,7 @@ async def test_single_financier_owner(monkeypatch, mode, flag, expected):
     current = "finance"
     await service.main()
     assert owners == expected
+    assert refuse.await_count == (mode == "inproc")
 
 
 def test_compose_has_same_switches_for_both_processes():
@@ -58,6 +62,14 @@ def test_compose_has_same_switches_for_both_processes():
                        'FINANCIER_ENGINE: "${FINANCIER_ENGINE:-off}"',
                        'FINANCIER_NIGHT_HOUR: "${FINANCIER_NIGHT_HOUR:-3}"'):
             assert switch in block
+
+
+def test_compose_gives_the_service_the_sources_and_the_room_of_the_console():
+    """Financier moves to the service with the loops and reads the same personal sources and owner answers."""
+    services = yaml.safe_load((Path(__file__).parents[2] / "infra/docker-compose.yml").read_text(encoding="utf8"))["services"]
+    for name in ("VERA_FINANCE_SOURCES", "OFFICE_ROOM", "VERANDA_PAYMENT_MAILBOX", "BROKER_URL", "BROKER_PROJECT_KEY"):
+        assert services["finance"]["environment"][name] == services["dashboard"]["environment"][name], name
+    assert services["finance"]["profiles"] == ["finance"]
 
 
 def test_the_finance_service_starts_without_dashboard_login_settings():

@@ -750,12 +750,16 @@ services:
       dockerfile: services/dashboard/Dockerfile
     container_name: vera3-finance
     # Выключена до наката 094/095 и сверки: включение — COMPOSE_PROFILES=finance и FINANCE_SYNC=service.
+    # При другом FINANCE_SYNC служба циклы не запускает и остаётся unhealthy.
     profiles: ["finance"]
     command: ["python", "-m", "dashboard.console.finance.service"]
     depends_on:
       postgres:
         condition: service_healthy
     environment:
+      VERA_FINANCE_SOURCES: "${VERA_FINANCE_SOURCES:-}"
+      # Финансист ищет ответы владельца в той же комнате, что и пульт.
+      OFFICE_ROOM: ${OFFICE_ROOM:-main}
       FINANCE_EXPLAIN: "${FINANCE_EXPLAIN:-off}"
       VERANDA_PAYMENT_MAILBOX: "${VERANDA_PAYMENT_MAILBOX:-}"
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera

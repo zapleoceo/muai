@@ -210,6 +210,7 @@ async def test_service_runs_both_loops_with_heartbeat(monkeypatch, tmp_path):
     async def mono_loop():
         await asyncio.sleep(1)
 
+    monkeypatch.setenv("FINANCE_SYNC", "service")
     monkeypatch.setattr(service, "HEARTBEAT", tmp_path / "alive")
     monkeypatch.setattr(service, "init_engine", engine)
     monkeypatch.setattr(service, "close_engine", closed)
@@ -218,3 +219,30 @@ async def test_service_runs_both_loops_with_heartbeat(monkeypatch, tmp_path):
     with pytest.raises(RuntimeError):
         await service.main()
     assert events == ["init", "ledger=True", "close"] and (tmp_path / "alive").exists()
+
+
+@pytest.mark.parametrize("value", [None, "", "inproc", "nonsense"])
+async def test_service_stays_idle_and_unhealthy_while_console_runs_the_loops(monkeypatch, tmp_path, caplog, value):
+    if value is None:
+        monkeypatch.delenv("FINANCE_SYNC", raising=False)
+    else:
+        monkeypatch.setenv("FINANCE_SYNC", value)
+    started = []
+
+    async def touched(*args, **kwargs):
+        started.append(args)
+
+    alive = tmp_path / "alive"
+    alive.touch()  # пульс прошлого запуска не должен показывать здоровье
+    monkeypatch.setattr(service, "HEARTBEAT", alive)
+    monkeypatch.setattr(service, "init_engine", touched)
+    for module in (service.bybit_worker, service.mono_sync, service.fx_worker, service.explain_worker,
+                   service.financier):
+        monkeypatch.setattr(module, "loop", touched)
+    task = asyncio.create_task(service.main())
+    done, _ = await asyncio.wait([task], timeout=0.3)
+    assert not done  # процесс жив: Docker не перезапускает его по кругу
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    assert started == [] and not alive.exists()
+    assert "FINANCE_SYNC is not 'service'" in caplog.text
