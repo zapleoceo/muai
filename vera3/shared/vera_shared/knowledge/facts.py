@@ -150,11 +150,24 @@ def stale_derived(facts: dict[str, Fact]) -> set[str]:
                                  if f.status in LIVE and any(broken(e) for e in f.derived_from)})
 
 
-def retract_source(facts: dict[str, Fact], event: SourceRef) -> tuple[dict[str, Fact], set[str]]:
-    """Отзыв события в любой его ревизии: его факты — retracted, всё выведенное из них — тоже.
+def unconfirmed_basis(facts: dict[str, Fact]) -> set[str]:
+    """Выводы, у которых хоть одно основание не confirmed, по цепочке: выдавать их подтверждёнными нельзя."""
+    def confirmed(evidence: Evidence) -> bool:
+        base = facts.get(evidence.fact_id)
+        return base is not None and base.status is FactStatus.CONFIRMED
 
-    Возвращает новые факты и id всех снятых: по ним пересобираются страницы."""
-    hit = _with_derived(facts, {fid for fid, f in facts.items()
-                                if f.status in LIVE and f.source.event == event.event})
+    return _with_derived(facts, {fid for fid, f in facts.items()
+                                 if f.status in LIVE and not all(confirmed(e) for e in f.derived_from)})
+
+
+def retract_source(facts: dict[str, Fact], mutation: Mutation) -> tuple[dict[str, Fact], set[str]]:
+    """Отзыв события: его факты старше отзыва — retracted, всё выведенное из них — тоже.
+
+    Факты более новой мутации опоздавший отзыв не трогает. Возвращает новые факты и id
+    всех снятых: по ним пересобираются страницы."""
+    if mutation.change is not Change.RETRACTED:
+        raise ValueError(f"{mutation.change} is not a retraction")
+    hit = _with_derived(facts, {fid for fid, f in facts.items() if f.status in LIVE
+                                and f.source.event == mutation.ref.event and f.seq < mutation.seq})
     out = {fid: (move(f, FactStatus.RETRACTED) if fid in hit else f) for fid, f in facts.items()}
     return out, hit

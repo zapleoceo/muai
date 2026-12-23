@@ -1,6 +1,7 @@
 """vera_shared.knowledge.facts — статусы, версии, откат и отзыв с производными."""
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 
 import pytest
@@ -20,6 +21,7 @@ from vera_shared.knowledge.facts import (
     revise,
     rollback,
     stale_derived,
+    unconfirmed_basis,
 )
 from vera_shared.knowledge.queue import Change, Mutation, SourceRef
 
@@ -76,7 +78,7 @@ def test_retraction_invalidates_derived_chain_only():
     derived = _fact(attribute="yearly_rent", source=SourceRef("wiki", None, "calc-1", "r1"), derived=(evidence_of(base),))
     second = _fact(attribute="budget", source=SourceRef("wiki", None, "calc-2", "r1"), derived=(evidence_of(derived),))
     facts = {f.fact_id: f for f in (base, other, derived, second)}
-    out, hit = retract_source(facts, SourceRef("gmail", "dima", "m-1", "any"))
+    out, hit = retract_source(facts, Mutation(SourceRef("gmail", "dima", "m-1", "any"), Change.RETRACTED, 2))
     assert hit == {base.fact_id, derived.fact_id, second.fact_id}
     assert out[other.fact_id].status is FactStatus.PROPOSED
     assert all(out[fid].status is FactStatus.RETRACTED for fid in hit)
@@ -84,7 +86,7 @@ def test_retraction_invalidates_derived_chain_only():
 
 def test_retraction_of_unknown_event_changes_nothing():
     facts = {_fact().fact_id: _fact()}
-    out, hit = retract_source(facts, SourceRef("gmail", "vera", "m-1", "r1"))
+    out, hit = retract_source(facts, Mutation(SourceRef("gmail", "vera", "m-1", "r1"), Change.RETRACTED, 2))
     assert hit == set() and out == facts
 
 
@@ -127,3 +129,24 @@ def test_derived_goes_stale_when_evidence_revision_changes_but_not_on_confirm():
     assert stale_derived(facts | {base.fact_id: move(base, FactStatus.CONFIRMED)}) == set()
     assert stale_derived(facts | {base.fact_id: revise([base], "950", R2)[-1]}) == {calc.fact_id, top.fact_id}
     assert stale_derived({calc.fact_id: calc}) == {calc.fact_id}
+
+
+def test_late_retraction_keeps_the_newer_version():
+    reborn = revise([move(_fact(), FactStatus.RETRACTED)], "950", Mutation(R2.ref, Change.NEW, 3))[-1]
+    facts = {reborn.fact_id: reborn}
+    assert retract_source(facts, Mutation(SRC, Change.RETRACTED, 2)) == (facts, set())
+    assert retract_source(facts, Mutation(SRC, Change.RETRACTED, 4))[1] == {reborn.fact_id}
+    with pytest.raises(ValueError, match="not a retraction"):
+        retract_source(facts, R2)
+
+
+@pytest.mark.parametrize("status", [FactStatus.DISPUTED, FactStatus.PROPOSED])
+def test_conclusion_on_unconfirmed_evidence_is_flagged_through_the_chain(status):
+    base = _fact()
+    calc = _fact("yearly_rent", source=SourceRef("wiki", None, "calc-1", "r1"), derived=(evidence_of(base),))
+    top = _fact("budget", source=SourceRef("wiki", None, "calc-2", "r1"), derived=(evidence_of(calc),))
+    good = {f.fact_id: move(f, FactStatus.CONFIRMED) for f in (base, calc, top)}
+    assert unconfirmed_basis(good) == set()
+    shaky = good | {base.fact_id: replace(good[base.fact_id], status=status)}
+    assert unconfirmed_basis(shaky) == {calc.fact_id, top.fact_id}
+    assert stale_derived(shaky) == set()

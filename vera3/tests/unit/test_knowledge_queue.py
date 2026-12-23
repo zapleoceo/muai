@@ -16,6 +16,7 @@ from vera_shared.knowledge.queue import (
     advance,
     advance_changes,
     after_failure,
+    applies,
     next_mutation,
     priority,
     queue_key,
@@ -106,3 +107,14 @@ def test_change_cursor_waits_for_uncommitted_and_never_goes_back():
     assert moved == ChangeCursor(2)
     assert advance_changes(moved, [1, 4], safe_below=3) == moved
     assert advance_changes(moved, [3, 4], safe_below=5) == ChangeCursor(4)
+
+
+def test_mutations_processed_in_reverse_order_leave_the_newest():
+    order = [Mutation(REF, Change.NEW, 3), Mutation(REF, Change.RETRACTED, 2), Mutation(REF, Change.NEW, 1)]
+    processed, done = 0, []
+    for mutation in order:
+        if applies(processed, mutation):
+            processed = mutation.seq
+            done.append(mutation.seq)
+    assert done == [3]
+    assert not applies(2, Mutation(REF, Change.NEW, 1))

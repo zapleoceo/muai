@@ -99,6 +99,13 @@ def next_mutation(state: EventState | None, ref: SourceRef, *, retracted: bool) 
     return None if state.revision == ref.revision else Mutation(ref, Change.CHANGED, state.seq + 1)
 
 
+def applies(processed_seq: int, mutation: Mutation) -> bool:
+    """Обработка идёт по приоритету, а не по порядку: старше уже обработанной мутации — пропустить.
+
+    `processed_seq` хранится и после отзыва (tombstone), иначе старый NEW оживил бы снятое."""
+    return mutation.seq > processed_seq
+
+
 def state_after(mutation: Mutation) -> EventState:
     return EventState(mutation.ref.revision, mutation.seq, mutation.change is Change.RETRACTED)
 
