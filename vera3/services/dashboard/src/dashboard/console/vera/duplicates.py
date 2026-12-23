@@ -19,6 +19,7 @@ from dashboard.console.vera.gate import CLIENT, WRITE, section_router
 from dashboard.console.vera.suggestions_repo import decide_suggestion
 from dashboard.duplicates_repo import load_queue, pair_dossiers
 from dashboard.people_undo import CONSOLE_UNDO, remember_edit
+from dashboard.roster_sync import RosterSyncUnavailable, start_roster_sync
 
 log = logging.getLogger(__name__)
 router = section_router()
@@ -108,3 +109,12 @@ async def vera_duplicates_analyze() -> dict[str, bool]:
         _background.add(task)
         task.add_done_callback(_background.discard)
     return {"running": True, "started": started}
+
+
+@router.post("/duplicates/roster-sync", dependencies=WRITE)
+async def vera_roster_sync() -> dict[str, Any]:
+    """Опросить участников проектных групп; второй опрос поверх идущего юзербот не начнёт."""
+    try:
+        return await start_roster_sync()
+    except RosterSyncUnavailable as error:
+        raise HTTPException(502, "Опрос не запущен: приём Telegram сейчас не отвечает") from error
