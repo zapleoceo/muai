@@ -11,42 +11,46 @@
 - `shadow` — расчёт идёт и пишется в журнал при каждой смене N, а работает прежнее `/n`;
 - `on` — новый прогон ставится, только если расчёт оставляет место.
 
-Новый прогон — только если выполнены все известные условия:
+Расчёт строгий: чего не знаем, то запрещает. Новый прогон — только если выполнены все условия:
 
-1. Лимиты подписки (`quota_view`). Каждое окно `5h` и `week` учётки известно, свежее и
-   непротиворечиво, в нём остаётся не меньше `QUOTA_FLOOR` (10 %), и оценка расхода всех
-   прогонов учётки — идущих и нового — помещается в остаток выше этих 10 %. Оценка
-   (`RunQuota`, `OFFICE_BROKER_RUN_QUOTA`) — резерв на прогон, а не измерение: до accept
-   офер непрозрачен, задачу прочитать нельзя. Прогоны всех исполнителей одной учётки
-   считаются вместе (общий аккаунт).
-2. Ресурсы сервера (`HostHistory`). Один замер не норма: нужно не меньше `MIN_SAMPLES` замеров
-   за `MIN_SPAN`, и берётся худшее за `HOST_WINDOW` — наименьшая доступная память, наибольший
-   swap и давление. Новый прогон получает `run_peak_mb` памяти сверх запаса системы и брокера
-   `reserve_mb`, а прогонов на сервере не больше ядер минус `CPU_RESERVE`. Давление памяти,
-   заполненный или растущий swap останавливают новые прогоны.
+1. Лимиты подписки (`quota_view`, `quota_room`). Окна `5h` и `week` учётки известны, свежие и
+   непротиворечивы. После вычета резервов в каждом остаётся не меньше `QUOTA_FLOOR` (10 %), и
+   оценка нового прогона помещается в остаток. Оценка (`OFFICE_BROKER_RUN_QUOTA`) одна на все
+   карточки. Резерв держит каждый идущий прогон и каждый, что закончился после замера: замер
+   его расхода ещё не видел. Учётка — это провайдер и имя: `owner` у Claude и у Codex разные.
+2. Ресурсы сервера (`HostHistory`, `host_room`). Нужны свежие замеры: не меньше `MIN_SAMPLES` за
+   `MIN_SPAN`, берётся худшее за `HOST_WINDOW`. Память резервируется под полный пик каждого
+   занятого места и нового прогона сверх запаса `reserve_mb`; первый прогон не исключение.
+   Прогонов не больше ядер минус `CPU_RESERVE`. Давление памяти, заполненный или растущий swap
+   останавливают новые прогоны.
 3. Брокер: `free` его ёмкости (там же его собственный `max_parallel` воркера) и общий потолок
    `OFFICE_BROKER_SCALE_MAX` на всех исполнителей сервера (по умолчанию 4, не больше `HARD_MAX`).
 
-Лимиты неизвестны, устарели или противоречат друг другу, либо замеров мало — автоматически
-не масштабируется: остаётся прежнее `/n` исполнителя, и то лишь если известные условия его
-пропускают. Исчерпанное окно (меньше 10 %) или давление на сервере — новых прогонов нет совсем.
-Платных запасных путей, новых учёток и расширения допусков здесь нет.
-
-Цикл исполнителей работает одной копией под сеансовой блокировкой, такты исполнителей идут
-по очереди, поэтому между расчётом и постановкой прогона другой исполнитель места не займёт."""
+Занятые места (`Load`) читаются из базы, и допуск идёт по одному: `ScaleBoard.admission` и
+broker_reservations.py. Платных запасных путей, новых учёток и расширения допусков здесь нет."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import os
 import time
 from collections import deque
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Literal, Protocol
 
 from vera_shared.office.executors.broker_port import BrokerAccount, BrokerCapacity
+from vera_shared.office.executors.broker_reservations import (
+    NO_ROOM_LEFT,
+    UNGATED,
+    Admission,
+    Load,
+    one_at_a_time,
+    read_load,
+)
 
 log = logging.getLogger(__name__)
 
@@ -90,6 +94,10 @@ SAMPLE_EVERY_S = 30.0
 HOST_WINDOW = timedelta(minutes=15)
 MIN_SAMPLES = 3
 MIN_SPAN = timedelta(minutes=2)
+#: последний замер старше этого — сервер неизвестен
+HOST_FRESH = timedelta(minutes=2)
+#: как часто занятые места перечитываются вне допуска (заявка исполнителя и журнал)
+LOAD_EVERY_S = 10.0
 
 
 def parse_mode(raw: str | None) -> Mode:
@@ -224,6 +232,8 @@ class HostView:
     """Худшее за окно замеров."""
     samples: int
     span: timedelta
+    #: сколько прошло с последнего замера
+    age: timedelta
     cpus: int
     mem_total_mb: float
     mem_available_mb: float
@@ -234,7 +244,8 @@ class HostView:
 
     @property
     def measured(self) -> bool:
-        return self.samples >= MIN_SAMPLES and self.span >= MIN_SPAN
+        return (self.samples >= MIN_SAMPLES and self.span >= MIN_SPAN
+                and self.age <= HOST_FRESH)
 
     def text(self) -> str:
         psi = "нет" if self.psi_memory is None else f"{self.psi_memory:.1f}%"
@@ -242,7 +253,8 @@ class HostView:
                 f"{self.mem_available_mb:.0f} из {self.mem_total_mb:.0f} МБ, swap до "
                 f"{self.swap_used_mb:.0f}/{self.swap_total_mb:.0f} МБ (рост "
                 f"{self.swap_growth_mb:+.0f}), давление памяти {psi}; замеров "
-                f"{self.samples} за {int(self.span.total_seconds() // 60)} мин")
+                f"{self.samples} за {int(self.span.total_seconds() // 60)} мин, последний "
+                f"{int(self.age.total_seconds())} с назад")
 
 
 class HostHistory:
@@ -264,21 +276,25 @@ class HostHistory:
         if not s:
             return None
         psi = [x.psi_memory for x in s if x.psi_memory is not None]
-        return HostView(len(s), s[-1].at - s[0].at, min(x.cpus for x in s),
+        return HostView(len(s), s[-1].at - s[0].at, now - s[-1].at, min(x.cpus for x in s),
                         min(x.mem_total_mb for x in s), min(x.mem_available_mb for x in s),
                         min(x.swap_total_mb for x in s), max(x.swap_used_mb for x in s),
                         s[-1].swap_used_mb - min(x.swap_used_mb for x in s),
                         max(psi) if psi else None)
 
 
-def host_room(view: HostView | None, active_host: int,
+def host_room(view: HostView | None, held: int,
               settings: ScaleSettings) -> tuple[int | None, str]:
-    """Сколько новых прогонов выдержит сервер. None — замеров мало, автоматически не решаем."""
+    """Сколько новых прогонов выдержит сервер, когда занято held мест. None — сервер неизвестен.
+
+    Часть памяти идущих прогонов уже вычтена из доступной, и полный пик под каждого считает её
+    второй раз. Это намеренно: сколько прогон ещё возьмёт, не измерено."""
     if view is None:
         return None, "сервер: замеров нет"
     if not view.measured:
         return None, (f"{view.text()} — мало для решения (нужно {MIN_SAMPLES} за "
-                      f"{int(MIN_SPAN.total_seconds() // 60)} мин)")
+                      f"{int(MIN_SPAN.total_seconds() // 60)} мин, последний не старше "
+                      f"{int(HOST_FRESH.total_seconds())} с)")
     if view.psi_memory is not None and view.psi_memory >= PSI_MEMORY_MAX:
         return 0, f"{view.text()} — давление памяти, новых прогонов нет"
     if view.swap_total_mb > 0 and view.swap_used_mb / view.swap_total_mb >= SWAP_MAX_SHARE:
@@ -286,25 +302,27 @@ def host_room(view: HostView | None, active_host: int,
     if view.swap_growth_mb >= SWAP_GROWTH_MB:
         return 0, f"{view.text()} — swap растёт, новых прогонов нет"
     by_memory = math.floor((view.mem_available_mb - settings.reserve_mb) / settings.run_peak_mb)
-    by_cpu = max(1, view.cpus - CPU_RESERVE)
-    # один прогон сервер держал всегда: без давления первый не запрещается
-    total = max(1, min(by_cpu, active_host + max(0, by_memory)))
-    room = max(0, total - active_host)
-    return room, (f"{view.text()}; на прогон {settings.run_peak_mb:.0f} МБ, запас "
-                  f"{settings.reserve_mb:.0f} МБ → прогонов на сервере до {total}")
+    total = max(0, min(max(1, view.cpus - CPU_RESERVE), by_memory))
+    return max(0, total - held), (
+        f"{view.text()}; на прогон {settings.run_peak_mb:.0f} МБ, запас "
+        f"{settings.reserve_mb:.0f} МБ → прогонов на сервере до {total}, занято {held}")
 
 
 # --- лимиты подписки ---------------------------------------------------------------------
 
+#: провайдер и имя учётки: одно имя у разных провайдеров — разные подписки
+QuotaKey = tuple[str, str]
 QuotaState = Literal["ok", "unknown", "stale", "conflict"]
 
 
 @dataclass(frozen=True)
 class QuotaView:
     state: QuotaState
-    #: окно → использовано, процентов (самое осторожное из замеров исполнителей учётки)
+    #: окно → использовано, процентов
     used: dict[str, float]
     reason: str
+    #: самый старый из учтённых замеров: прогоны, законченные позже, в нём не видны
+    measured_at: datetime | None = None
 
 
 def _time(raw: str) -> datetime | None:
@@ -315,60 +333,62 @@ def _time(raw: str) -> datetime | None:
     return at if at.tzinfo else at.replace(tzinfo=UTC)
 
 
-def quota_view(account_id: str, seen: Sequence[BrokerAccount | None],
+def quota_view(key: QuotaKey, seen: Sequence[BrokerAccount | None],
                now: datetime) -> QuotaView:
-    """Окна учётки по ответам capacity всех её исполнителей. Пусто, нет окна, старый или
-    противоречивый замер — не ok: тогда автоматически не масштабируется."""
+    """Окна учётки по ответам capacity всех её исполнителей: по каждому окну берётся последний
+    замер. Пусто, нет окна, старый или противоречивый замер — не ok, и новых прогонов нет."""
+    who = f"учётка {'/'.join(key)}"
     if not seen or any(a is None for a in seen):
-        return QuotaView("unknown", {}, f"учётка {account_id}: брокер не сообщил лимиты")
-    used: dict[str, float] = {}
-    measured: dict[str, dict[datetime, float]] = {}
+        return QuotaView("unknown", {}, f"{who}: брокер не сообщил лимиты")
+    last: dict[str, tuple[datetime, datetime, float]] = {}  # окно → замер, сброс, процент
     for account in seen:
         assert account is not None
-        if account.account_id != account_id:
-            return QuotaView("conflict", {}, f"учётка {account_id}: брокер ответил за "
-                                             f"{account.account_id}")
+        if account.account_id != key[1]:
+            return QuotaView("conflict", {}, f"{who}: брокер ответил за {account.account_id}")
         windows = {w.window: w for w in account.quota_windows}
         missing = [w for w in QUOTA_REQUIRED if w not in windows]
         if account.quota_unknown or missing:
             why = account.quota_unknown or "нет окна " + ", ".join(missing)
-            return QuotaView("unknown", {}, f"учётка {account_id}: лимиты неизвестны ({why})")
+            return QuotaView("unknown", {}, f"{who}: лимиты неизвестны ({why})")
         for name in QUOTA_REQUIRED:
             w = windows[name]
             at, reset = _time(w.measured_at), _time(w.resets_at)
             if at is None or reset is None:
-                return QuotaView("unknown", {}, f"учётка {account_id}: окно {name} без времени")
+                return QuotaView("unknown", {}, f"{who}: окно {name} без времени")
             if at > now + CLOCK_SKEW:
-                return QuotaView("conflict", {}, f"учётка {account_id}: замер {name} из будущего")
-            if now - at > QUOTA_STALE or reset <= now:
-                return QuotaView("stale", {}, f"учётка {account_id}: замер {name} устарел "
-                                              f"({at:%H:%M} UTC)")
-            earlier = measured.setdefault(name, {}).get(at)
-            if earlier is not None and abs(earlier - w.percent_used) > 1.0:
-                return QuotaView("conflict", {}, f"учётка {account_id}: два разных замера "
-                                                 f"{name} на {at:%H:%M} UTC")
-            measured[name][at] = w.percent_used
-            used[name] = max(used.get(name, 0.0), w.percent_used)
+                return QuotaView("conflict", {}, f"{who}: замер {name} из будущего")
+            old = last.get(name)
+            if old is not None and old[0] == at and abs(old[2] - w.percent_used) > 1.0:
+                return QuotaView("conflict", {}, f"{who}: два разных замера {name} на "
+                                                 f"{at:%H:%M} UTC")
+            if old is None or (at, w.percent_used) > (old[0], old[2]):
+                last[name] = (at, reset, w.percent_used)
+    for name, (at, reset, _) in last.items():
+        if now - at > QUOTA_STALE or reset <= now:
+            return QuotaView("stale", {}, f"{who}: замер {name} устарел ({at:%H:%M} UTC)")
+    used = {name: percent for name, (_, _, percent) in last.items()}
     text = ", ".join(f"{n} осталось {max(0.0, 100 - used[n]):.0f}%" for n in QUOTA_REQUIRED)
-    return QuotaView("ok", used, f"учётка {account_id}: {text}")
+    return QuotaView("ok", used, f"{who}: {text}", min(at for at, _, _ in last.values()))
 
 
-def quota_room(view: QuotaView, active_account: int,
-               run_quota: dict[str, float]) -> tuple[int | None, str]:
-    """Сколько новых прогонов учётки помещается выше 10 % каждого окна с резервом на идущие."""
+def quota_room(view: QuotaView, held: int, run_quota: dict[str, float]) -> tuple[int | None, str]:
+    """Сколько новых прогонов учётки можно поставить при held резервах. None — лимиты неизвестны.
+
+    Перед каждым новым прогоном в окне остаётся не меньше QUOTA_FLOOR за вычетом резервов, и его
+    оценка помещается в этот остаток."""
     if view.state != "ok":
-        return None, view.reason
-    fits: list[int] = []
+        return None, f"{view.reason} — новых прогонов нет"
+    rooms: list[int] = []
     for name in QUOTA_REQUIRED:
-        left = 100.0 - view.used[name]
-        if left < QUOTA_FLOOR:
-            return 0, f"{view.reason} — окно {name} меньше {QUOTA_FLOOR:.0f}%, новых прогонов нет"
-        fits.append(math.floor((left - QUOTA_FLOOR) / run_quota[name]))
-    total = min(fits)
-    room = max(0, total - active_account)
-    cost = ", ".join(f"{n} {run_quota[n]:g}%" for n in QUOTA_REQUIRED)
-    return room, (f"{view.reason}; оценка прогона {cost} → прогонов учётки до {total}, "
-                  f"идёт {active_account}")
+        cost = run_quota[name]
+        left = 100.0 - view.used[name] - held * cost
+        need = max(QUOTA_FLOOR, cost)
+        if left < need:
+            return 0, (f"{view.reason}; резервов {held} по {cost:g}% → {name} свободно "
+                       f"{max(0.0, left):.0f}%, нужно {need:g}%, новых прогонов нет")
+        rooms.append(math.floor((left - need) / cost + 1e-9) + 1)
+    each = ", ".join(f"{n} {run_quota[n]:g}%" for n in QUOTA_REQUIRED)
+    return min(rooms), f"{view.reason}; резервов {held}, оценка прогона {each} → новых до {min(rooms)}"
 
 
 # --- решение ------------------------------------------------------------------------------
@@ -379,12 +399,12 @@ class ScalePlan:
     limit: int
     new: int
     reasons: tuple[str, ...]
-    #: False — часть сведений неизвестна, действует прежнее /n исполнителя
-    automatic: bool
+    #: False — часть сведений неизвестна, и новых прогонов нет поэтому
+    known: bool
 
     def text(self) -> str:
-        how = "по расчёту" if self.automatic else "без автомасштаба, прежнее /n"
-        return f"N={self.limit}, новых {self.new} ({how}): " + "; ".join(self.reasons)
+        how = "" if self.known else " (сведений не хватает)"
+        return f"N={self.limit}, новых {self.new}{how}: " + "; ".join(self.reasons)
 
 
 class Scaled(Protocol):
@@ -393,7 +413,7 @@ class Scaled(Protocol):
     def principal(self) -> str: ...
 
     @property
-    def account_id(self) -> str: ...
+    def quota_key(self) -> QuotaKey: ...
 
     @property
     def static_parallel(self) -> int: ...
@@ -408,54 +428,67 @@ class Scaled(Protocol):
     def last_account(self) -> BrokerAccount | None: ...
 
 
-def plan_for(me: Scaled, everyone: Iterable[Scaled], host: HostView | None,
-             settings: ScaleSettings, now: datetime) -> ScalePlan:
+def plan_for(me: Scaled, everyone: Iterable[Scaled], host: HostView | None, load: Load | None,
+             settings: ScaleSettings, now: datetime, *, own: int = 0) -> ScalePlan:
+    """load None — занятые места не прочитаны. own=1 — прогон ставится взамен своего же резерва."""
     peers = list(everyone)
     if me not in peers:
         peers.append(me)
-    active_host = sum(p.active for p in peers)
-    same = [p for p in peers if p.account_id == me.account_id]
-    active_account = sum(p.active for p in same)
-    reasons: list[str] = []
+    keys = {p.principal: p.quota_key for p in peers}
+    same = [p for p in peers if p.quota_key == me.quota_key]
 
-    rooms: list[int] = [settings.max_total - active_host]
-    reasons.append(f"потолок {settings.max_total} на сервер, идёт {active_host}")
+    def mine(principal: str) -> bool:
+        # исполнителя убрали из настройки: чья это учётка, неизвестно, и резерв держат все
+        return keys.get(principal, me.quota_key) == me.quota_key
+
+    held = load.held if load is not None else ()
+    view = quota_view(me.quota_key, [p.last_account for p in same], now)
+    unseen = [p for p, at in (load.finished if load is not None else ())
+              if view.measured_at is not None and at > view.measured_at and mine(p)]
+    on_host = max(0, max(len(held), sum(p.active for p in peers)) - own)
+    on_account = max(0, max(sum(map(mine, held)), sum(p.active for p in same)) - own) + len(unseen)
+
     cap = me.last_capacity
-    if cap is not None:
-        rooms.append(cap.free if cap.enabled else 0)
-        reasons.append(f"брокер: слотов {cap.slots}, свободно {cap.free}"
-                       + ("" if cap.enabled else ", профиль выключен"))
-    else:
-        reasons.append("брокер: ёмкость ещё не читалась")
-    by_host, why = host_room(host, active_host, settings)
-    reasons.append(why)
-    q_view = quota_view(me.account_id, [p.last_account for p in same], now)
-    by_quota, why = quota_room(q_view, active_account, settings.run_quota)
-    reasons.append(why)
-    automatic = by_host is not None and by_quota is not None and cap is not None
-    rooms += [r for r in (by_host, by_quota) if r is not None]
-    if not automatic:
-        rooms.append(me.static_parallel - me.active)
-    new = max(0, min(rooms))
-    return ScalePlan(me.active + new, new, tuple(reasons), automatic)
+    by_host, host_why = host_room(host, on_host, settings)
+    by_quota, quota_why = quota_room(view, on_account, settings.run_quota)
+    rooms = [None if load is None else settings.max_total - on_host,
+             None if cap is None else cap.free if cap.enabled else 0, by_host, by_quota]
+    reasons = (
+        "занятые места не прочитаны" if load is None
+        else f"потолок {settings.max_total} на сервер, занято {on_host}",
+        "брокер: ёмкость ещё не читалась" if cap is None
+        else f"брокер: слотов {cap.slots}, свободно {cap.free}"
+             + ("" if cap.enabled else ", профиль выключен"),
+        host_why, quota_why)
+    known = [room for room in rooms if room is not None]
+    new = max(0, min(known)) if len(known) == len(rooms) else 0
+    return ScalePlan(me.active + new, new, reasons, len(known) == len(rooms))
 
 
 class ScaleBoard:
-    """Общий для цикла: замеры сервера и решение для каждого исполнителя."""
+    """Общий для цикла: замеры сервера, занятые места и решение для каждого исполнителя."""
 
     def __init__(self, settings: ScaleSettings | None = None, *,
                  sampler: Callable[[], HostSample | None] = read_host,
-                 clock: Callable[[], datetime] = lambda: datetime.now(UTC)) -> None:
+                 clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+                 reader: Callable[[datetime], Awaitable[Load]] = read_load) -> None:
         self.settings = settings if settings is not None else configured_settings()
-        self._sampler, self._clock = sampler, clock
+        self._sampler, self._clock, self._reader = sampler, clock, reader
         self.history = HostHistory()
+        self.load: Load | None = None
+        self._turn = asyncio.Lock()
         self._members: dict[str, Scaled] = {}
-        self._sampled_at = float("-inf")
+        self._sampled_at = self._loaded_at = float("-inf")
         self._said: dict[str, tuple[int, bool]] = {}
 
     @property
     def mode(self) -> Mode:
         return self.settings.mode
+
+    @property
+    def gated(self) -> bool:
+        """Решает расчёт, а не `/n`."""
+        return self.mode == "on"
 
     def join(self, member: Scaled) -> None:
         self._members[member.principal] = member
@@ -480,18 +513,47 @@ class ScaleBoard:
         if got is not None:
             self.history.add(got)
 
-    def plan(self, member: Scaled) -> ScalePlan:
+    async def refresh(self, *, force: bool = False) -> None:
+        """Занятые места из базы. Не прочитались — неизвестны, и новых прогонов нет."""
+        if self.mode == "off" or (not force and time.monotonic() - self._loaded_at < LOAD_EVERY_S):
+            return
+        self._loaded_at = time.monotonic()
+        try:
+            self.load = await self._reader(self._clock() - QUOTA_STALE)
+        except Exception as exc:  # идущие прогоны доводятся и без расчёта
+            self.load = None
+            log.warning("broker scale: reservations not read (%s)", type(exc).__name__)
+
+    def plan(self, member: Scaled, *, own: int = 0) -> ScalePlan:
         now = self._clock()
-        return plan_for(member, self._members.values(), self.history.view(now),
-                        self.settings, now)
+        return plan_for(member, self._members.values(), self.history.view(now), self.load,
+                        self.settings, now, own=own)
 
     def limit(self, member: Scaled) -> int:
         """Предел прогонов исполнителя: off — /n; shadow — /n, расчёт в журнал; on — расчёт."""
         if self.mode == "off":
             return member.static_parallel
         plan = self.plan(member)
-        said = (plan.limit, plan.automatic)
+        said = (plan.limit, plan.known)
         if self._said.get(member.principal) != said:
             self._said[member.principal] = said
             log.info("broker scale %s %s: %s", self.mode, member.principal, plan.text())
-        return plan.limit if self.mode == "on" else member.static_parallel
+        return plan.limit if self.gated else member.static_parallel
+
+    def resumes(self, principal: str) -> bool:
+        """Исполнителя ждёт карточка с его незакрытым прогоном: её берут и без места."""
+        return self.gated and self.load is not None and principal in self.load.resumable
+
+    @asynccontextmanager
+    async def admission(self, member: Scaled) -> AsyncIterator[Admission]:
+        """Внутри блока берётся аренда карточки: она и есть резерв. Следующий допуск на этом
+        сервере начнётся после блока и увидит её в базе."""
+        if not self.gated:
+            yield UNGATED
+            return
+        async with self._turn, one_at_a_time():
+            await self.refresh(force=True)
+            if self.load is None:
+                yield NO_ROOM_LEFT
+                return
+            yield Admission(self.plan(member).new > 0, self.plan(member, own=1).new > 0)

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import time
+from contextlib import AbstractAsyncContextManager, nullcontext, suppress
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
@@ -50,9 +51,10 @@ from vera_shared.office.executors.broker_repo import (
     offered_task,
     open_submission,
 )
+from vera_shared.office.executors.broker_reservations import UNGATED, Admission, offered_mark
 from vera_shared.office.executors.broker_run_state import ActiveRun, LeaseHolder
 from vera_shared.office.executors.broker_runs import pump_run, release_run, report
-from vera_shared.office.executors.broker_scale import ScaleBoard
+from vera_shared.office.executors.broker_scale import QuotaKey, ScaleBoard
 from vera_shared.office.executors.broker_stop import stop_runs
 from vera_shared.office.executors.broker_submit import submit_run
 from vera_shared.office.ports.executor import DeclineReason, NotAllowed, OfferLost
@@ -155,8 +157,8 @@ class BrokerExecutor:
         return self.worker.principal
 
     @property
-    def account_id(self) -> str:
-        return self.worker.account_id
+    def quota_key(self) -> QuotaKey:
+        return self.worker.capability.removeprefix("agent:"), self.worker.account_id
 
     @property
     def static_parallel(self) -> int:
@@ -180,7 +182,14 @@ class BrokerExecutor:
         return self.worker.max_parallel if self._board is None else self._board.limit(self)
 
     def _full(self) -> bool:
-        return len(self.runs) >= self.parallel()
+        return not self._resumes() and len(self.runs) >= self.parallel()
+
+    def _resumes(self) -> bool:
+        return self._board is not None and self._board.resumes(self.principal)
+
+    def _admission(self) -> AbstractAsyncContextManager[Admission]:
+        """Допуск нового прогона: аренда карточки берётся внутри блока (broker_scale.py)."""
+        return nullcontext(UNGATED) if self._board is None else self._board.admission(self)
 
     async def register(self) -> dict[str, Any]:
         w = self.worker
@@ -189,6 +198,9 @@ class BrokerExecutor:
         self.holder = LeaseHolder(w.principal, issued["instance"], issued["instance_id"],
                                   issued["epoch"], w.capability)
         self._reported, self._reported_at = None, float("-inf")  # новая эпоха — лимиты пусты
+        if self._board is not None and self._board.gated and self._capacity is None:
+            with suppress(BrokerRefused):  # без ёмкости места нет, и первая заявка вышла бы пустой
+                self._seen(await self._broker.capacity(w.capability))
         return await self._hello()
 
     async def _hello(self, free: frozenset[str] | None = None) -> dict[str, Any]:
@@ -202,8 +214,8 @@ class BrokerExecutor:
 
     def _hello_parallel(self) -> int:
         """Диспетчер сверяет живые аренды с этим числом; в базе оно от 1 до 16. Ноль не
-        объявляется: без места заявка и так пустая, оферов нет."""
-        return max(1, min(HELLO_PARALLEL_MAX, self.parallel()))
+        объявляется: без места заявка и так пустая, оферов нет. Свой незакрытый прогон доводится и без места."""
+        return max(1, min(HELLO_PARALLEL_MAX, self.parallel() + self._resumes()))
 
     async def sync_account(self) -> bool:
         """Учётка и окна лимитов брокера → office_report (limits_source=broker_spend).
@@ -337,7 +349,10 @@ class BrokerExecutor:
         try:
             cap = self._seen(await self._broker.capacity(w.capability))
             cap = replace(cap, projects=cap.projects - held)
-            reason = capacity_decline(cap, len(self.runs), self.parallel(), executor_projects())
+            # при расчёте место проверяет допуск ниже: по свежим резервам и под блокировкой
+            gated = self._board is not None and self._board.gated
+            limit = len(self.runs) + 1 if gated else self.parallel()
+            reason = capacity_decline(cap, len(self.runs), limit, executor_projects())
         except BrokerRefused as exc:
             log.warning("%s: capacity refused (%s), offer %s declined", w.principal,
                         exc.code, offer_id)
@@ -345,12 +360,16 @@ class BrokerExecutor:
         if reason is not None:
             self._claim_at = 0.0
             return await self._decline(offer_id, epoch, reason)
-        try:
-            acc = await office_accept(w.principal, h.instance, offer_id, epoch,
-                                      access=self._access)
-        except (OfferLost, NotAllowed) as exc:
-            log.info("%s: offer %s not taken: %s", w.principal, offer_id, type(exc).__name__)
-            return "lost"
+        async with self._admission() as room:
+            if room != UNGATED and not room.admits(await offered_mark(h.instance_id, offer_id)):
+                self._claim_at = 0.0
+                return await self._decline(offer_id, epoch, "busy")
+            try:
+                acc = await office_accept(w.principal, h.instance, offer_id, epoch,
+                                          access=self._access)
+            except (OfferLost, NotAllowed) as exc:
+                log.info("%s: offer %s not taken: %s", w.principal, offer_id, type(exc).__name__)
+                return "lost"
         async with get_session() as s:  # задачу читаем только после подтверждённого accept
             task = await offered_task(s, h.instance_id, offer_id)
             prior = await open_submission(s, task) if task is not None else None
@@ -366,7 +385,7 @@ class BrokerExecutor:
                 or is_personal(task)):
             await release_run(h, run, "blocked", "checkpoint: check broker project and room")
             return "out_of_scope"
-        return await self._submit(task, acc.fencing_token, prior)
+        return await self._submit(task, acc.fencing_token, prior, room)
 
     async def _pick(self) -> str | None:
         """Берёт карточку сам, без офера; None — брать нечего или исполнитель занят."""
@@ -383,20 +402,23 @@ class BrokerExecutor:
             return None
         if not cap.enabled or cap.free <= 0 or self._full():  # расчёт по свежей ёмкости
             return None
-        picked = await pick_task(h, cap.projects - held, self._access)
+        async with self._admission() as room:
+            picked = await pick_task(h, cap.projects - held, self._access, admission=room)
         if picked is None:
             return None
-        result = await self._submit(picked.task, picked.fencing, picked.prior)
+        result = await self._submit(picked.task, picked.fencing, picked.prior, room)
         if result in ("accepted", "adopted"):
             self._pick_at = 0.0  # свободный слот может остаться: следующий такт проверит сразу
         return result
 
-    async def _submit(self, task: OfferedTask, fencing: int, prior: Submission | None) -> str:
+    async def _submit(self, task: OfferedTask, fencing: int, prior: Submission | None,
+                      room: Admission) -> str:
         w, h = self.worker, self._held()
         # прежняя аренда истекла, пока такт стоял: прогон доводится под новой
         self.runs.pop((task.room, task.task_id), None)
         self._claim_at = 0.0
-        result, run = await submit_run(h, w, self._broker, task, fencing, prior)
+        result, run = await submit_run(h, w, self._broker, task, fencing, prior,
+                                       may_start=room.fresh if prior is None else room.again)
         if run is None:
             await note_refusal(self._faults, h, task.room, task.task_id,
                                project_key_or_none(task.project) or "", result)

@@ -1,7 +1,5 @@
-"""Число серверных исполнителей по ресурсам и лимитам (broker_scale, поручение 23.12):
-общий потолок и общая учётка, гонка двух исполнителей, нехватка памяти, давление и swap,
-один замер — не норма, устаревшие, сброшенные и противоречивые лимиты, отказ брокера,
-уменьшение без срыва идущих прогонов, режимы off/shadow/on и связка с исполнителем."""
+"""Расчёт числа серверных исполнителей (broker_scale, поручение 23.12): ресурсы сервера, лимиты
+учётки, резервы и режимы. Допуск исполнителей на базе — test_office_broker_admission.py."""
 from __future__ import annotations
 
 import logging
@@ -20,8 +18,16 @@ from vera_shared.office.executors.broker_port import (  # noqa: E402
     BrokerCapacity,
     BrokerQuotaWindow,
 )
+from vera_shared.office.executors.broker_reservations import (  # noqa: E402
+    NO_ROOM_LEFT,
+    UNGATED,
+    Admission,
+    Load,
+)
 
 NOW = datetime(2026, 12, 23, 13, 0, tzinfo=UTC)
+CLAUDE, CODEX = ("claude", "owner"), ("codex", "owner")
+EMPTY = Load()
 ON = sc.ScaleSettings(mode="on", max_total=10)
 
 
@@ -46,7 +52,7 @@ def _cap(free: int = 8, slots: int = 8, enabled: bool = True,
 @dataclass(eq=False)
 class Member:
     principal: str = "broker-claude"
-    account_id: str = "owner"
+    quota_key: sc.QuotaKey = CLAUDE
     static_parallel: int = 1
     active: int = 0
     last_capacity: BrokerCapacity | None = None
@@ -78,8 +84,11 @@ def _calm(**kw) -> sc.HostView:
     return _history(*(_sample(-timedelta(minutes=m), **kw) for m in (6, 3, 0))).view(NOW)
 
 
-def _plan(me, everyone=(), host=None, settings=ON):
-    return sc.plan_for(me, list(everyone) or [me], host if host is not None else _calm(),
+BIG = {"avail": 60000, "cpus": 32}
+
+
+def _plan(me, everyone=(), host=None, settings=ON, load=EMPTY):
+    return sc.plan_for(me, list(everyone) or [me], host if host is not None else _calm(), load,
                        settings, NOW)
 
 
@@ -115,32 +124,38 @@ def test_host_sample_is_read_from_proc_text() -> None:
 
 # --- ресурсы сервера ----------------------------------------------------------------------
 
-def test_one_sample_is_not_a_norm_and_keeps_the_static_n() -> None:
+def test_too_few_or_old_samples_leave_no_room() -> None:
     one = _history(_sample(timedelta(0))).view(NOW)
     plan = _plan(_member(static_parallel=2), host=one)
-    assert (plan.automatic, plan.limit) == (False, 2)
+    assert (plan.known, plan.new, plan.limit) == (False, 0, 0)
     assert any("мало для решения" in r for r in plan.reasons)
     short = _history(*(_sample(-timedelta(seconds=s)) for s in (60, 30, 0))).view(NOW)
-    assert _plan(_member(), host=short).automatic is False  # три замера за минуту — тоже мало
+    assert _plan(_member(), host=short).new == 0  # три замера за минуту — тоже мало
+    old = _history(*(_sample(-timedelta(minutes=m)) for m in (12, 8, 3))).view(NOW)
+    plan = _plan(_member(active=1), host=old)  # замеры прервались три минуты назад
+    assert (plan.known, plan.new, plan.limit) == (False, 0, 1)
+    assert sc.plan_for(_member(), [], None, EMPTY, ON, NOW).new == 0
 
 
 def test_the_worst_sample_of_the_window_decides() -> None:
     host = _history(_sample(-timedelta(minutes=10), avail=1500),
                     _sample(-timedelta(minutes=5), avail=7000),
                     _sample(timedelta(0), avail=7000)).view(NOW)
-    assert host.mem_available_mb == 1500
-    # (1500 - 1024) // 1024 = 0 сверх идущих, но первый прогон без давления разрешён
-    assert _plan(_member(), host=host).limit == 1
-    assert _plan(_member(active=1), host=host).new == 0
-    old = _history(_sample(-timedelta(minutes=20), avail=100)).view(NOW)
-    assert old is None  # старше окна замер забывается
+    assert host.mem_available_mb == 1500 and _plan(_member(), host=host).new == 0
+    assert _history(_sample(-timedelta(minutes=20), avail=100)).view(NOW) is None
+
+
+@pytest.mark.parametrize(("avail", "new"), [(2047, 0), (2048, 1), (3071, 1), (3072, 2)])
+def test_the_first_run_also_needs_reserve_and_peak(avail, new) -> None:
+    assert _plan(_member(), host=_calm(avail=avail)).new == new
 
 
 def test_memory_and_cores_limit_the_host_total() -> None:
     plan = _plan(_member(), host=_calm(avail=6000))
     # память: (6000-1024)//1024 = 4; ядра: 4-1 = 3
-    assert (plan.automatic, plan.limit) == (True, 3)
-    assert _plan(_member(), host=_calm(avail=2213)).limit == 1  # замер 12:52: один прогон
+    assert (plan.known, plan.limit) == (True, 3)
+    # занятое место держит полный пик
+    assert _plan(_member(active=2), host=_calm(avail=6000)).new == 1
     small = _member(account=_account(used5=0))
     small.last_capacity = _cap(free=12, slots=12, account=small.last_account)
     ten = _plan(small, host=_calm(avail=30000, cpus=12),
@@ -151,7 +166,7 @@ def test_memory_and_cores_limit_the_host_total() -> None:
 @pytest.mark.parametrize("kw", [{"psi": 12.0}, {"swap": 2600}])
 def test_pressure_or_full_swap_stops_new_runs_but_not_running_ones(kw) -> None:
     plan = _plan(_member(active=2), host=_calm(**kw))
-    assert (plan.new, plan.limit, plan.automatic) == (0, 2, True)
+    assert (plan.new, plan.limit, plan.known) == (0, 2, True)
     assert _plan(_member(), host=_calm(**kw)).limit == 0
 
 
@@ -163,64 +178,81 @@ def test_growing_swap_stops_new_runs() -> None:
 
 # --- лимиты подписки ----------------------------------------------------------------------
 
-def test_quota_fits_runs_above_the_ten_percent_floor() -> None:
-    # 5h: осталось 45%, выше 10% — 35%, по 10% на прогон — 3; week: (90-10)/2 = 40
-    plan = _plan(_member(account=_account(used5=55)), host=_calm(avail=30000, cpus=16))
-    assert plan.limit == 3 and any("прогонов учётки до 3" in r for r in plan.reasons)
+@pytest.mark.parametrize(("used5", "usedw", "new"), [
+    (90, 10, 1),      # ровно 10 %: оценка 10 % помещается
+    (90.1, 10, 0),    # чуть меньше
+    (55, 10, 4),      # 45 → 35 → 25 → 15, перед пятым остаётся 5
+    (10, 90, 1),      # недельное окно: 10 %, после одного прогона 8 %
+    (10, 90.1, 0), (100, 10, 0), (120, 10, 0),
+])
+def test_ten_percent_stays_before_every_new_run(used5, usedw, new) -> None:
+    plan = _plan(_member(account=_account(used5, usedw)), host=_calm(**BIG))
+    assert (plan.new, plan.known) == (new, True)
 
 
-@pytest.mark.parametrize(("used5", "usedw"), [(91, 10), (10, 95), (100, 10), (120, 10)])
-def test_a_window_below_ten_percent_stops_new_runs(used5, usedw) -> None:
-    plan = _plan(_member(account=_account(used5, usedw)))
-    assert (plan.new, plan.automatic) == (0, True)
-    # ровно 10% и меньше одной оценки сверху — тоже нет места
-    assert _plan(_member(account=_account(85, 10))).new == 0
+def test_ten_percent_counts_after_existing_reservations() -> None:
+    assert _plan(_member(active=1, account=_account(80)), host=_calm(**BIG)).new == 1
+    assert _plan(_member(active=1, account=_account(80.1)), host=_calm(**BIG)).new == 0
+    held = Load(held=("broker-claude",))  # в памяти прогона нет: процесс перезапущен
+    assert _plan(_member(account=_account(80.1)), host=_calm(**BIG), load=held).new == 0
 
 
-def test_shared_account_counts_runs_of_every_executor() -> None:
+def test_the_estimate_must_fit_as_well() -> None:
+    dear = replace(ON, run_quota={"5h": 20.0, "week": 2.0})
+    assert _plan(_member(account=_account(80)), host=_calm(**BIG), settings=dear).new == 1
+    assert _plan(_member(account=_account(81)), host=_calm(**BIG), settings=dear).new == 0
+
+
+def test_a_run_ended_after_the_measurement_still_holds_its_share() -> None:
+    m = _member(account=_account(80.1))  # замер был 5 минут назад
+    after = Load(finished=(("broker-claude", NOW - timedelta(minutes=1)),))
+    before = Load(finished=(("broker-claude", NOW - timedelta(minutes=9)),))
+    assert _plan(m, host=_calm(**BIG), load=after).new == 0
+    assert _plan(m, host=_calm(**BIG), load=before).new == 1
+
+
+def test_one_account_is_shared_and_the_same_name_elsewhere_is_not() -> None:
     a = _member(principal="broker-claude", active=1, account=_account(used5=60))
     b = _member(principal="broker-claude2", account=_account(used5=60))
-    other = _member(principal="broker-codex", account_id="codex-1",
-                    account=_account(used5=60, account_id="codex-1"))
-    # 5h: (40-10)/10 = 3 прогона на учётку, один уже идёт у соседа
-    assert _plan(b, [a, b, other], host=_calm(avail=30000, cpus=16)).new == 2
-    assert _plan(other, [a, b, other], host=_calm(avail=30000, cpus=16)).new == 3
+    other = _member(principal="broker-codex", quota_key=CODEX, account=_account(used5=60))
+    everyone = [a, b, other]
+    assert _plan(b, everyone, host=_calm(**BIG)).new == 3
+    assert _plan(other, everyone, host=_calm(**BIG)).new == 4  # тоже owner, но у Codex
+    # чья учётка у снятого исполнителя, неизвестно: его прогон держит место у всех
+    gone = Load(held=("broker-claude", "broker-gone"))
+    assert _plan(b, everyone, host=_calm(**BIG), load=gone).new == 2
+    assert _plan(other, everyone, host=_calm(**BIG), load=gone).new == 3
 
 
-def test_two_executors_race_for_the_last_quota_slot() -> None:
-    account = _account(used5=70)  # (30-10)/10 = 2 прогона
-    a = _member(principal="broker-claude", active=1, account=account)
-    b = _member(principal="broker-claude2", account=account)
-    board = sc.ScaleBoard(ON, sampler=lambda: None, clock=lambda: NOW)
-    board.history = _history(*(_sample(-timedelta(minutes=m), avail=30000, cpus=16)
-                               for m in (6, 3, 0)))
-    board.join(a)
-    board.join(b)
-    assert board.limit(b) == 1 and board.limit(a) == 2
-    b.active = 1  # b взял последний слот учётки на своём такте
-    assert board.limit(a) == 1 and board.limit(b) == 1  # у a нового нет
-
-
-@pytest.mark.parametrize("account", [
-    None,
-    BrokerAccount("owner", "Max", (), "not_measured"),
-    BrokerAccount("owner", "Max", (_account().quota_windows[0],)),  # нет недельного окна
+@pytest.mark.parametrize(("account", "state"), [
+    (None, "unknown"),
+    (BrokerAccount("owner", "Max", (), "not_measured"), "unknown"),
+    (BrokerAccount("owner", "Max", (_account().quota_windows[0],)), "unknown"),  # нет недельного
+    (_account(measured=-timedelta(hours=1)), "stale"),        # брокер давно не мерил
+    (_account(resets=-timedelta(minutes=1)), "stale"),        # окно сброшено, процент прежний
+    (_account(account_id="claude-2"), "conflict"),            # ответ за другую учётку
+    (_account(measured=timedelta(hours=1)), "conflict"),      # замер из будущего
 ])
-def test_unknown_quota_does_not_scale(account) -> None:
-    m = _member(static_parallel=2)
-    m.last_account = account
-    plan = _plan(m, host=_calm(avail=30000, cpus=16))
-    assert (plan.automatic, plan.limit) == (False, 2)
+def test_unknown_stale_or_conflicting_quota_means_no_new_run(account, state) -> None:
+    idle, busy = _member(static_parallel=2), _member(static_parallel=2, active=1)
+    idle.last_account = busy.last_account = account
+    assert sc.quota_view(CLAUDE, [account], NOW).state == state
+    for m, limit in ((idle, 0), (busy, 1)):  # идущий прогон доводится
+        plan = _plan(m, host=_calm(**BIG))
+        assert (plan.known, plan.new, plan.limit) == (False, 0, limit)
 
 
-@pytest.mark.parametrize("account", [
-    _account(measured=-timedelta(hours=1)),        # брокер давно не мерил
-    _account(resets=-timedelta(minutes=1)),         # окно уже сброшено, процент прежний
-])
-def test_stale_quota_does_not_scale(account) -> None:
-    plan = _plan(_member(static_parallel=1, account=account), host=_calm(avail=30000, cpus=16))
-    assert (plan.automatic, plan.limit) == (False, 1)
-    assert sc.quota_view("owner", [account], NOW).state == "stale"
+def test_two_readings_of_one_moment_must_agree() -> None:
+    a = _member(principal="broker-claude", account=_account(used5=20))
+    b = _member(principal="broker-claude2", account=_account(used5=60))
+    assert sc.quota_view(CLAUDE, [a.last_account, b.last_account], NOW).state == "conflict"
+    assert _plan(a, [a, b], host=_calm(**BIG)).new == 0
+    view = sc.quota_view(CLAUDE, [a.last_account, a.last_account], NOW)
+    assert (view.state, view.used["5h"]) == ("ok", 20.0)
+    b.last_account = _account(used5=60, measured=-timedelta(minutes=1))  # новее, он и верен
+    view = sc.quota_view(CLAUDE, [b.last_account, a.last_account], NOW)
+    assert (view.state, view.used["5h"], view.measured_at) == (
+        "ok", 60.0, NOW - timedelta(minutes=1))
 
 
 def test_after_the_reset_a_fresh_measurement_scales_again() -> None:
@@ -228,24 +260,6 @@ def test_after_the_reset_a_fresh_measurement_scales_again() -> None:
     assert _plan(m).new == 0
     m.last_account = _account(used5=3, measured=-timedelta(minutes=1), resets=timedelta(hours=5))
     assert _plan(m).new == 3  # ограничивают ядра
-
-
-def test_conflicting_quota_does_not_scale() -> None:
-    wrong = _member(static_parallel=1, account=_account(account_id="claude-2"))
-    assert sc.quota_view("owner", [wrong.last_account], NOW).state == "conflict"
-    assert _plan(wrong).automatic is False
-    future = _account(measured=timedelta(hours=1))
-    assert sc.quota_view("owner", [future], NOW).state == "conflict"
-    a = _member(principal="broker-claude", account=_account(used5=20))
-    b = _member(principal="broker-claude2", account=_account(used5=60))  # тот же замер, другой %
-    assert sc.quota_view("owner", [a.last_account, b.last_account], NOW).state == "conflict"
-    assert _plan(a, [a, b]).automatic is False
-
-
-def test_duplicate_windows_of_one_executor_are_not_a_conflict() -> None:
-    same = _account(used5=40)
-    view = sc.quota_view("owner", [same, same], NOW)
-    assert view.state == "ok" and view.used["5h"] == 40.0
 
 
 # --- брокер и потолок -------------------------------------------------------------------
@@ -260,16 +274,16 @@ def test_broker_refusal_or_no_free_slot_stops_new_runs() -> None:
     assert plan.new == 0 and any("слотов 1, свободно 0" in r for r in plan.reasons)
     unknown = _member(static_parallel=1)
     unknown.last_capacity = None
-    assert (_plan(unknown).automatic, _plan(unknown).limit) == (False, 1)
+    assert (_plan(unknown).known, _plan(unknown).new) == (False, 0)
+    unread = _plan(_member(), load=None)
+    assert (unread.known, unread.new) == (False, 0)
 
 
 def test_total_ceiling_covers_all_executors_of_the_server() -> None:
     a = _member(principal="broker-claude", active=2)
-    b = _member(principal="broker-codex", account_id="codex-1", active=1,
-                account=_account(account_id="codex-1"))
-    big = _calm(avail=60000, cpus=32)
-    assert _plan(b, [a, b], host=big, settings=replace(ON, max_total=3)).new == 0
-    assert _plan(b, [a, b], host=big, settings=replace(ON, max_total=5)).new == 2
+    b = _member(principal="broker-codex", quota_key=CODEX, active=1)
+    assert _plan(b, [a, b], host=_calm(**BIG), settings=replace(ON, max_total=3)).new == 0
+    assert _plan(b, [a, b], host=_calm(**BIG), settings=replace(ON, max_total=5)).new == 2
 
 
 def test_shrinking_never_cuts_running_work() -> None:
@@ -282,28 +296,68 @@ def test_shrinking_never_cuts_running_work() -> None:
 
 # --- режимы ---------------------------------------------------------------------------
 
-def test_modes_off_shadow_on(caplog) -> None:
+def _board(mode: str, samples=(), load: Load | None = EMPTY) -> sc.ScaleBoard:
+    source = iter(samples)
+
+    async def reader(since: datetime) -> Load:
+        assert since == NOW - sc.QUOTA_STALE
+        if load is None:
+            raise OSError("no database")
+        return load
+
+    return sc.ScaleBoard(replace(ON, mode=mode), sampler=lambda: next(source),
+                         clock=lambda: NOW, reader=reader)
+
+
+def _three():
+    return [_sample(-timedelta(minutes=m), avail=30000, cpus=16) for m in (6, 3, 0)]
+
+
+@pytest.mark.asyncio
+async def test_off_and_shadow_keep_the_static_number(caplog) -> None:
     m = _member(static_parallel=1)
-    samples = iter([_sample(-timedelta(minutes=m_), avail=30000, cpus=16) for m_ in (6, 3, 0)])
-    board = sc.ScaleBoard(replace(ON, mode="off"), sampler=lambda: next(samples),
-                          clock=lambda: NOW)
-    board.join(m)
-    board.sample(force=True)
-    assert board.limit(m) == 1 and board.history.view(NOW) is None  # off: даже не мерит
-    shadow = sc.ScaleBoard(replace(ON, mode="shadow"), sampler=lambda: next(samples),
-                           clock=lambda: NOW)
+    off = _board("off", _three())
+    off.sample(force=True)
+    await off.refresh(force=True)
+    assert off.limit(m) == 1 and off.history.view(NOW) is None and off.load is None
+    shadow = _board("shadow", _three())
     shadow.join(m)
     for _ in range(3):
         shadow.sample(force=True)
+    await shadow.refresh(force=True)
     with caplog.at_level(logging.INFO, logger=sc.__name__):
         assert shadow.limit(m) == 1  # работает прежнее /n
         shadow.limit(m)
+        m.last_account = None
+        assert shadow.limit(m) == 1  # лимиты неизвестны: shadow это только пишет
     lines = [r.message for r in caplog.records if "broker scale shadow" in r.message]
-    assert len(lines) == 1 and "N=7" in lines[0]  # пишет только смену
-    on = sc.ScaleBoard(ON, sampler=lambda: None, clock=lambda: NOW)
-    on.history = shadow.history
+    assert len(lines) == 2 and "N=8" in lines[0] and "N=0" in lines[1]  # пишет только смену
+    for board in (off, shadow):
+        async with board.admission(m) as room:
+            assert room == UNGATED
+        assert not board.gated and not board.resumes(m.principal)
+
+
+@pytest.mark.asyncio
+async def test_on_decides_by_the_plan_and_fails_closed() -> None:
+    m = _member(static_parallel=1)
+    on = _board("on", _three())
     on.join(m)
-    assert on.limit(m) == 7  # 5h: (80-10)/10 = 7
+    assert on.limit(m) == 0  # ни замеров, ни резервов ещё нет
+    for _ in range(3):
+        on.sample(force=True)
+    async with on.admission(m) as room:
+        assert room == Admission(fresh=True, again=True)
+    assert on.limit(m) == 8
+    m.last_account = None
+    async with on.admission(m) as room:
+        assert room == Admission(fresh=False, again=False)
+    unread = _board("on", _three(), load=None)
+    for _ in range(3):
+        unread.sample(force=True)
+    async with unread.admission(_member()) as room:
+        assert room == NO_ROOM_LEFT
+    assert unread.limit(_member()) == 0
 
 
 def test_a_failing_sampler_does_not_break_the_tick() -> None:
@@ -311,85 +365,7 @@ def test_a_failing_sampler_does_not_break_the_tick() -> None:
         raise OSError("no proc")
 
     board = sc.ScaleBoard(ON, sampler=boom, clock=lambda: NOW)
+    board.load = EMPTY
     board.sample(force=True)
-    m = _member(static_parallel=1)
-    board.join(m)
-    assert board.limit(m) == 1  # замеров нет — прежнее /n
-
-
-# --- связка с исполнителем (SQLite) --------------------------------------------------------
-
-@pytest.fixture
-def env(monkeypatch):
-    from vera_shared.office.dispatch import shadow
-
-    monkeypatch.setattr(shadow, "ROUTER_TIMEOUT_S", 5.0)
-    monkeypatch.setenv("OFFICE_EXECUTOR_TIERS", "broker-claude:primary")
-    monkeypatch.setenv("OFFICE_DISPATCH_CANARY", "Office")
-    monkeypatch.setenv("OFFICE_SELF_PICKUP", "")
-    monkeypatch.setenv("OFFICE_BROKER_EXECUTORS", "broker-claude=claude:claude-sonnet-5-5@owner")
-
-
-async def _offered_executor(db, board):
-    from office_broker_fake import FakeBroker
-    from office_e4_synthetic import SyntheticAccess, open_task, router, set_policy
-    from vera_shared.db import (  # noqa: F401 — таблицы для sqlite_db
-        models_office_access,
-        models_office_dispatch,
-        models_office_offers,
-        models_office_registry,
-        models_office_routing,
-        models_room_lease,
-    )
-    from vera_shared.office.dispatch import live
-    from vera_shared.office.executors.broker_adapter import BrokerExecutor
-    from vera_shared.office.executors.broker_config import parse_workers
-
-    broker = FakeBroker()
-    now = datetime.now(UTC)  # расчёт в связке идёт по настоящим часам
-    broker.account = BrokerAccount("owner", "Max", (
-        BrokerQuotaWindow("5h", 20.0, (now + timedelta(hours=2)).isoformat(), now.isoformat()),
-        BrokerQuotaWindow("week", 10.0, (now + timedelta(days=3)).isoformat(), now.isoformat())))
-    (worker,) = parse_workers("broker-claude=claude:claude-sonnet-5-5@owner")
-    ex = BrokerExecutor(worker, broker, access=SyntheticAccess(), board=board)
-    board.join(ex)
-    await ex.register()
-    await ex.tick()
-    await set_policy(db, ["broker-claude"])
-    await open_task(db, "t1")
-    await live.offer_due(router(), "main", "t1")
-    await ex.tick()
-    return ex, broker
-
-
-@pytest.mark.asyncio
-async def test_executor_declines_when_memory_is_short(sqlite_db, env) -> None:
-    from sqlalchemy import select
-    from vera_shared.db.models_office_offers import OfficeOfferRow
-
-    board = sc.ScaleBoard(sc.ScaleSettings(mode="on"), sampler=lambda: None,
-                          clock=lambda: datetime.now(UTC))
-    now = datetime.now(UTC)
-    for m in (6, 3, 0):
-        board.history.add(replace(_sample(timedelta(0), psi=25.0), at=now - timedelta(minutes=m)))
-    ex, broker = await _offered_executor(sqlite_db, board)
-    async with sqlite_db() as s:
-        offers = (await s.execute(select(OfficeOfferRow))).scalars().all()
-    # давление памяти: заявка пустая или офер отклонён, прогона нет
-    assert broker.submitted == [] and ex.runs == {}
-    assert all(o.state == "declined" for o in offers)
-    assert ex._announced == 1  # в базе max_parallel не бывает 0
-
-
-@pytest.mark.asyncio
-async def test_executor_takes_the_offer_when_the_plan_allows(sqlite_db, env) -> None:
-    board = sc.ScaleBoard(sc.ScaleSettings(mode="on"), sampler=lambda: None,
-                          clock=lambda: datetime.now(UTC))
-    now = datetime.now(UTC)
-    for m in (6, 3, 0):
-        board.history.add(replace(_sample(timedelta(0), avail=30000, cpus=16),
-                                  at=now - timedelta(minutes=m)))
-    ex, broker = await _offered_executor(sqlite_db, board)
-    assert len(broker.submitted) == 1 and len(ex.runs) == 1
-    # FakeBroker всегда показывает один свободный слот: идёт 1, можно ещё 1
-    assert board.plan(ex).automatic is True and ex.parallel() == 2
+    assert board.limit(_member(static_parallel=1)) == 0  # замеров нет — новых прогонов нет
+    assert board.limit(_member(static_parallel=1, active=1)) == 1

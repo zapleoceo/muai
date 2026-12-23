@@ -1,0 +1,76 @@
+"""Допуск прогонов на живом Postgres: два процесса не займут одно последнее место."""
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from test_office_broker_marks_pg import (  # noqa: F401
+    BROKER,
+    CASES,
+    _card,
+    pg_db,
+    pytestmark,
+)
+from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.office.executors.broker_port import (
+    BrokerAccount,
+    BrokerCapacity,
+    BrokerQuotaWindow,
+)
+from vera_shared.office.executors.broker_reservations import read_load
+from vera_shared.office.executors.broker_scale import (
+    HostSample,
+    ScaleBoard,
+    ScaleSettings,
+)
+from vera_shared.timeutil import utc_naive_now
+
+
+class _Member:
+    principal, quota_key, static_parallel, active = BROKER, ("claude", "owner"), 1, 0
+
+    def __init__(self) -> None:
+        now = datetime.now(UTC)
+        at, reset = now.isoformat(), (now + timedelta(hours=2)).isoformat()
+        self.last_account = BrokerAccount("owner", "Max", tuple(
+            BrokerQuotaWindow(name, 90.0, reset, at) for name in ("5h", "week")))
+        self.last_capacity = BrokerCapacity("agent:claude", True, 4, 0, 0, 4,
+                                            frozenset({"office"}), self.last_account)
+
+
+async def _process(db, task_id: str) -> bool:
+    """Отдельная доска — как отдельный процесс: общая у них только база."""
+    now = datetime.now(UTC)
+    board = ScaleBoard(ScaleSettings(mode="on", run_quota={"5h": 10.0, "week": 10.0}),
+                       sampler=lambda: None)
+    for minutes in (6, 3, 0):
+        board.history.add(HostSample(now - timedelta(minutes=minutes), 16, 64000, 60000, 0, 0))
+    async with board.admission(_Member()) as room:
+        await asyncio.sleep(0.05)
+        if not room.fresh:
+            return False
+        async with db() as s:
+            task = await s.get(RoomTaskRow, ("main", task_id))
+            task.lease_holder = BROKER
+            task.lease_until = utc_naive_now() + timedelta(minutes=15)
+    return True
+
+
+@pytest.mark.asyncio
+async def test_two_processes_share_one_last_place(pg_db):  # noqa: F811
+    for task_id in ("t1", "t2"):
+        await _card(pg_db, task_id, ())
+    assert sorted(await asyncio.gather(_process(pg_db, "t1"), _process(pg_db, "t2"))) == [
+        False, True]
+
+
+@pytest.mark.asyncio
+async def test_open_marks_hold_places_and_ended_runs_are_listed(pg_db):  # noqa: F811
+    for task_id, (steps, _) in CASES.items():
+        await _card(pg_db, task_id, steps)
+    load = await read_load(datetime.now(UTC) - timedelta(minutes=30))
+    assert load.held == (BROKER,) * sum(is_open for _, is_open in CASES.values())
+    assert load.resumable == {BROKER}
+    ended = sum(state in ("settled", "checked") for steps, _ in CASES.values() for state, _ in steps)
+    assert [who for who, _ in load.finished] == [BROKER] * ended

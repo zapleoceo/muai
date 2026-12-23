@@ -1,7 +1,7 @@
 """След прогона брокера в журнале карточки (поле broker_run события progress): только чтение.
 Нужен исполнителю, диспетчеру и воротам аренды, поэтому здесь нет других модулей исполнителя.
 
-Правило «постановка не закрыта» одно на всех (`_last_open`). `refused` (брокер точно ничего не
+Правило «постановка не закрыта» одно на всех (`last_open`). `refused` (брокер точно ничего не
 создал) и `checked` (прогон сверил владелец) закрывают её сами, `settled` — вместе с освобождением
 карточки той же арендой. `submitting` и `started` не закрывает ничто: прогон мог начаться."""
 from __future__ import annotations
@@ -53,7 +53,7 @@ def unfinished(mark: RoomTaskEventRow) -> bool:
     return (mark.data or {})["broker_run"]["state"] != "settled"
 
 
-def _last_open(ev: Any) -> Any:
+def last_open(ev: Any) -> Any:
     """SQL-условие: событие — последний след карточки, и постановка не закрыта."""
     newer, freed = aliased(RoomTaskEventRow), aliased(RoomTaskEventRow)
     is_newer = exists().where(
@@ -71,7 +71,7 @@ async def open_mark(s: AsyncSession, room: str, task_id: str) -> RoomTaskEventRo
     """Последняя постановка, не доведённая до карточки; None — новый прогон безопасен."""
     ev = RoomTaskEventRow
     return await s.scalar(select(ev).where(ev.room == room, ev.task_id == task_id,
-                                           _last_open(ev)))
+                                           last_open(ev)))
 
 
 async def unresolved(s: AsyncSession, room: str, task_id: str) -> bool:
@@ -82,7 +82,7 @@ def has_live_mark() -> Any:
     """То же правило условием для выборки карточек (RoomTaskRow)."""
     ev = RoomTaskEventRow
     return exists().where(ev.room == RoomTaskRow.room, ev.task_id == RoomTaskRow.task_id,
-                          _last_open(ev))
+                          last_open(ev))
 
 
 async def submitted_card(s: AsyncSession, mark: RoomTaskEventRow) -> dict[str, Any] | None:

@@ -4,7 +4,7 @@
 
 Делает несколько замеров /proc (по умолчанию 3 раза с шагом 60 с — меньше расчёт не примет),
 спрашивает у брокера ёмкость каждого исполнителя из OFFICE_BROKER_EXECUTORS (GET, прогонов не
-ставит), считает в базе идущие аренды `broker-*` и открытые карточки проектов исполнителей.
+ставит), читает из базы занятые места и открытые карточки проектов исполнителей.
 Печатает N каждого исполнителя и причины. Ничего не пишет: ни в базу, ни брокеру, ни в .env."""
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from collections import Counter
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
@@ -28,33 +28,25 @@ from vera_shared.office.executors.broker_port import (
 )
 from vera_shared.office.executors.broker_scale import (
     MIN_SAMPLES,
+    QuotaKey,
     ScaleBoard,
     configured_settings,
     read_host,
 )
 from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.office.self_pickup import self_pickup_projects
-from vera_shared.timeutil import utc_naive_now
 
 ROOM = "main"
 
 
 @dataclass
-class Member:
+class _Member:
     principal: str
-    account_id: str
+    quota_key: QuotaKey
     static_parallel: int
     active: int
     last_capacity: BrokerCapacity | None
     last_account: BrokerAccount | None
-
-
-async def _leases(principals: list[str]) -> Counter[str]:
-    async with get_session() as s:
-        rows = await s.execute(select(RoomTaskRow.lease_holder, func.count()).where(
-            RoomTaskRow.room == ROOM, RoomTaskRow.lease_holder.in_(principals),
-            RoomTaskRow.lease_until > utc_naive_now()).group_by(RoomTaskRow.lease_holder))
-        return Counter({holder: n for holder, n in rows.all()})
 
 
 async def _queue() -> Counter[str]:
@@ -77,7 +69,8 @@ async def report(samples: int, every_s: float) -> list[str]:
     workers = configured_workers()
     lines = [f"режим {settings.mode}; потолок {settings.max_total}; "
              f"оценка прогона: память {settings.run_peak_mb:g} МБ, "
-             f"запас {settings.reserve_mb:g} МБ, квота " +", ".join(f"{k} {v:g}%" for k, v in settings.run_quota.items())]
+             f"запас {settings.reserve_mb:g} МБ, квота "
+             + ", ".join(f"{k} {v:g}%" for k, v in settings.run_quota.items())]
     queue = await _queue()
     lines.append("очередь: " + (", ".join(f"{k} {n}" for k, n in sorted(queue.items()))
                                 or "открытых карточек нет")
@@ -85,23 +78,25 @@ async def report(samples: int, every_s: float) -> list[str]:
     if not workers:
         lines.append("OFFICE_BROKER_EXECUTORS пуст: исполнителей нет")
         return lines
-    leases = await _leases([w.principal for w in workers])
+    await board.refresh(force=True)
+    held = Counter(board.load.held if board.load else ())
     broker = HttpBrokerJobs()
-    members: list[Member] = []
+    members: list[_Member] = []
     for w in workers:
         try:
             cap: BrokerCapacity | None = await broker.capacity(w.capability)
         except BrokerRefused as exc:
             cap = None
             lines.append(f"{w.principal}: брокер не дал ёмкость ({exc.code})")
-        members.append(Member(w.principal, w.account_id, w.max_parallel, leases[w.principal],
-                              cap, cap.account if cap else None))
+        members.append(_Member(w.principal, (w.capability.removeprefix("agent:"), w.account_id),
+                               w.max_parallel, held[w.principal],
+                               cap, cap.account if cap else None))
     for m in members:
         board.join(m)
     for m in members:
         plan = board.plan(m)
-        lines.append(f"{m.principal} (учётка {m.account_id}, /n={m.static_parallel}, "
-                     f"идёт {m.active}): {plan.text()}")
+        lines.append(f"{m.principal} (учётка {'/'.join(m.quota_key)}, /n={m.static_parallel}, "
+                     f"занято {m.active}): {plan.text()}")
     lines.append(f"посчитано {datetime.now(UTC):%Y-%m-%d %H:%M} UTC, ничего не изменено")
     return lines
 

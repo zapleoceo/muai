@@ -144,8 +144,10 @@ async def _refused(who: LeaseHolder, run: ActiveRun, exc: BrokerRefused, again: 
 
 
 async def submit_run(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, task: OfferedTask,
-                     fencing: int, prior: Submission | None = None) -> Result:
-    """(исход, прогон); прогона нет — карточка уже освобождена или аренда потеряна."""
+                     fencing: int, prior: Submission | None = None, *,
+                     may_start: bool = True) -> Result:
+    """(исход, прогон); прогона нет — карточка уже освобождена или аренда потеряна.
+    may_start=False — места новому прогону нет (broker_scale): прежний ещё можно довести."""
     project = project_key_or_none(task.project) or ""
     run = ActiveRun(task.room, task.task_id, fencing, 0, project,
                     f"office:{task.room}:{task.task_id}:{fencing}", card=card_of(task))
@@ -161,6 +163,13 @@ async def submit_run(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, task
             if prior.card and not prior.changed and not prior.retaken:
                 run.card = {name: prior.card.get(name) for name in CARD_FIELDS}
                 task = replace(task, **run.card)
+        if not may_start:
+            note = "checkpoint: no room for a new broker run on this server or subscription"
+            if prior is not None:
+                await release_run(who, run, "blocked", f"{note}, verify broker key {run.key}{CLOSE_HINT}")
+            else:
+                await release_run(who, run, "open", note, "busy")
+            return "no_room", None
         policy = await load_policy(task.project, w.principal)
         if not policy.allowed:
             await release_run(who, run, "blocked" if prior else "open", "checkpoint: project or "
