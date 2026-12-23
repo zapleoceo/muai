@@ -92,10 +92,22 @@ def test_truncated_change_is_refused(diff):
 def test_small_change_is_one_question():
     diff = file("a.py")
     memo, asked = read_all(role.begin(ITEM, pull(), run(), diff), diff, [answer()])
-    assert asked == [{"goal": "Цель", "sha": SHA, "diff": diff}]
+    assert asked == [{"goal": "Цель", "sha": SHA, "diff": diff, "ci": {"status": "success", "run": 29},
+                      "pull": {"title": "", "text": "", "cut": False}}]
     approved, reason, evidence = role.verdict(memo)
     assert (approved, reason) == (True, "Проверено")
     assert evidence["model_served"] == CHOICE["model"] and evidence["ci"] == 29 and evidence["base"] == BASE
+
+
+def test_the_model_knows_the_ci_result_and_what_the_author_says():
+    token = "ghp_" + "a" * 36
+    about = pull(title="Правила банка", body=f"Закрывает часть цели {token} " + "я" * role.ABOUT)
+    diff = file("a.py")
+    rules, facts = (m["content"] for m in role.request(role.begin(ITEM, about, run(), diff), diff, "Цель", "").messages)
+    facts = json.loads(facts)
+    assert facts["ci"] == {"status": "success", "run": run()["id"]} and "итог CI" in rules
+    assert facts["pull"]["title"] == "Правила банка" and facts["pull"]["cut"] and token not in facts["pull"]["text"]
+    assert len(facts["pull"]["text"]) == role.ABOUT
 
 
 def test_large_change_is_read_whole_before_the_verdict():
