@@ -1,6 +1,7 @@
 """Private passport cadence, verified sessions and provider-independent reporting."""
 from datetime import timedelta
 from types import SimpleNamespace
+from typing import get_args
 
 import pytest
 from dashboard.console.agents_screen import agents_screen
@@ -25,7 +26,7 @@ from vera_shared.db.models_office_registry import (
     OfficeExecutorRow,
 )
 from vera_shared.db.models_room import RoomMessageRow
-from vera_shared.office.registry import enrollment, probing
+from vera_shared.office.registry import enrollment, passport, probing
 from vera_shared.office.registry.refusals import HelloRequired
 from vera_shared.room import passport_poll as poll
 from vera_shared.room import tasks
@@ -208,3 +209,39 @@ async def test_unknown_subscriptions_never_share_windows(sqlite_db):
     assert len({group.key for group in groups}) == len(groups) == 4
     assert all(group.label != "dot" and len(group.sessions) == 1 for group in groups)
     assert sorted(group.windows[0].percent_used for group in groups) == [0, 1, 2, 3]
+
+
+async def test_request_and_tool_description_match_the_runtime_settings_schema():
+    for text in (poll.FIELDS["runtime_settings"], room_passport.room_executor_report.__doc__):
+        for name, field in passport.RuntimeSettings.model_fields.items():
+            assert name in text
+            assert all(value in text for value in get_args(field.annotation))
+
+
+async def test_stale_epoch_cannot_overwrite_current_runtime_settings(sqlite_db):
+    current = passport.RuntimeSettings(client="claude-code", prompt="local", tools="local")
+    outdated = passport.RuntimeSettings(client="codex-cli", prompt="unavailable")
+
+    async def stored():
+        async with sqlite_db() as db:
+            return list(await db.scalars(select(OfficeExecutorReportRow.body).order_by(OfficeExecutorReportRow.id)))
+
+    with writing_as(AGENT):
+        old = await room_instance_tools.room_instance_hello(ctx(), session="one")
+        await room_passport.room_executor_report(ctx(), old["instance"], runtime_settings=outdated)
+        new = await room_instance_tools.room_instance_hello(ctx(), resume=old["instance"])
+        assert new["instance_id"] == old["instance_id"] and new["epoch"] == 2
+        await room_passport.room_executor_report(ctx(), new["instance"], runtime_settings=current)
+        before = await stored()
+        assert before[-1]["runtime_settings"] == {"epoch": 2, "declaration": current.model_dump()}
+
+        # The tool checks the handle first. The locked write must refuse it on its own too.
+        with pytest.raises(StaleInstance):
+            await room_passport.room_executor_report(ctx(), old["instance"], runtime_settings=outdated)
+        for principal, handle in (("dot", old["instance"]), ("other", new["instance"])):
+            with pytest.raises(StaleInstance):
+                await passport.office_report(principal, handle, passport.UsageReport(runtime_settings=outdated),
+                                             room_only=True)
+        assert await stored() == before
+        [session] = [s for group in (await agents_screen()).accounts for s in group.sessions]
+        assert session.runtime_settings == current
