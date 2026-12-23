@@ -1,0 +1,128 @@
+"""Races of self-recovery and of the archive on Postgres: row locks decide, SQLite cannot show it."""
+from __future__ import annotations
+
+import asyncio
+import os
+from datetime import timedelta
+
+import pytest
+import pytest_asyncio
+from sqlalchemy import select, update
+
+TEST_DB_URL = os.environ.get(
+    "TEST_DATABASE_URL", "postgresql+asyncpg://vera:test@localhost:5433/vera_test")
+
+pytestmark = [
+    pytest.mark.skipif(not os.environ.get("RUN_INTEGRATION_TESTS"),
+                       reason="Set RUN_INTEGRATION_TESTS=1 + provide TEST_DATABASE_URL"),
+    pytest.mark.asyncio,
+]
+
+
+@pytest_asyncio.fixture
+async def pg_db(monkeypatch, pg_schema_reset):
+    monkeypatch.setenv("DATABASE_URL", TEST_DB_URL)
+    import vera_shared.db.engine as engine_mod
+    from vera_shared.db import models, models_console, models_room  # noqa: F401
+    from vera_shared.db.engine import close_engine, get_session, init_engine
+
+    if engine_mod._engine is not None:
+        await close_engine()
+    engine = await init_engine(TEST_DB_URL)
+    async with engine.begin() as conn:
+        await pg_schema_reset(conn)
+    yield get_session
+    await close_engine()
+
+
+async def _dot(**kw):
+    from vera_shared.room.lease_instances import register_instance
+    return await register_instance(principal="dot", session="DOT", label="DOT", issue_recovery=True, **kw)
+
+
+async def _live(pg_db, *issued):
+    from vera_shared.room.lease_instances import StaleInstance, resolve_instance
+    found = []
+    for item in issued:
+        try:
+            async with pg_db() as db:
+                found.append((await resolve_instance(db, "dot", item["instance"])).epoch)
+        except StaleInstance:
+            pass
+    return found
+
+
+async def _silence(pg_db):
+    from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
+    from vera_shared.timeutil import utc_naive_now
+    async with pg_db() as db:
+        await db.execute(update(RoomLeaseInstanceRow).values(last_seen_at=utc_naive_now() - timedelta(days=2)))
+        await db.commit()
+
+
+async def _row(pg_db):
+    from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
+    async with pg_db() as db:
+        return await db.scalar(select(RoomLeaseInstanceRow))
+
+
+async def test_parallel_recoveries_leave_one_live_handle(pg_db):
+    first = await _dot()
+    issued = await asyncio.gather(*(_dot(recovery=first["recovery_key"]) for _ in range(5)))
+    assert sorted(x["epoch"] for x in issued) == [2, 3, 4, 5, 6]
+    assert {x["instance_id"] for x in issued} == {first["instance_id"]}
+    assert await _live(pg_db, first, *issued) == [6]
+
+
+async def test_recovery_against_resume_of_the_old_handle(pg_db):
+    from vera_shared.room.lease_instances import StaleInstance
+    first = await _dot()
+    results = await asyncio.gather(_dot(recovery=first["recovery_key"]), _dot(resume=first["instance"]),
+                                   return_exceptions=True)
+    assert all(isinstance(r, dict | StaleInstance) for r in results)
+    issued = [r for r in results if isinstance(r, dict)]
+    assert await _live(pg_db, first, *issued) == [max(r["epoch"] for r in issued)]
+
+
+async def test_owner_release_against_recovery_never_leaves_two_owners(pg_db):
+    from dashboard.console import session_release
+    from dashboard.console.registrations import registration_reference
+    from fastapi import HTTPException
+    from vera_shared.room.lease_instances import SESSION_KEY, RegistrationConflict
+    first = await _dot()
+    back, freed = await asyncio.gather(
+        _dot(recovery=first["recovery_key"]),
+        session_release.free_session(registration_reference(first["instance_id"], 1)), return_exceptions=True)
+    row = await _row(pg_db)
+    if isinstance(back, dict):
+        assert isinstance(freed, HTTPException) and row.client_info[SESSION_KEY] == "DOT"
+    else:
+        assert isinstance(back, RegistrationConflict) and SESSION_KEY not in row.client_info
+
+
+async def test_archive_skips_an_instance_that_is_calling_right_now(pg_db):
+    from vera_shared.office.pm_presence import ARCHIVED_KEY
+    from vera_shared.room.lease_instances import verified_for_update
+    from vera_shared.room.registration_cleanup import archive_inactive
+    first = await _dot()
+    await _silence(pg_db)
+    async with pg_db() as db:  # An unfinished call of this instance holds its row.
+        await verified_for_update(db, "dot", first["instance"])
+        assert await asyncio.wait_for(archive_inactive(), 10) == {}
+    assert ARCHIVED_KEY not in (await _row(pg_db)).client_info
+    assert await archive_inactive() == {"expired": 1}
+
+
+async def test_heartbeat_racing_the_archive_always_leaves_the_agent_listed(pg_db):
+    from vera_shared.office.pm_presence import is_archived
+    from vera_shared.room.passport_poll import after_write
+    from vera_shared.room.registration_cleanup import archive_inactive
+    from vera_shared.room.source_kind import AGENT, writing_as
+    first = await _dot()
+    for _ in range(5):
+        await _silence(pg_db)
+        with writing_as(AGENT):
+            await asyncio.gather(after_write("dot", first["instance"]), archive_inactive(), archive_inactive())
+        row = await _row(pg_db)
+        assert not is_archived(row.client_info, row.last_seen_at)
+    assert await _live(pg_db, first) == [1]

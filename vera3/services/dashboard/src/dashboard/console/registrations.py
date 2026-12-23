@@ -17,7 +17,6 @@ from vera_shared.office import pm_presence
 from vera_shared.office.agent_names import agent_name
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
-from vera_shared.room.lease_instances import ARCHIVED_KEY
 
 from dashboard.console.overview_contracts import PassportView, RegisteredExecutor
 from dashboard.console.passport_view import passport_view
@@ -82,19 +81,8 @@ def _state(reg: Reg | None, current: bool, now: datetime) -> tuple[str, str]:
     return reg.status, "registry"
 
 
-def is_archived(info: dict | None) -> bool:
-    """Серверная отметка архива (room.registration_cleanup). Клиентская подпись её не ставит."""
-    return isinstance((info or {}).get(ARCHIVED_KEY), dict)
-
-
-async def archived_count(s: AsyncSession) -> int:
-    return sum(is_archived(info) for info in await s.scalars(select(Instance.client_info)))
-
-
-async def registrations(s: AsyncSession, now: datetime, *, include_archived: bool = False) -> list[RegisteredExecutor]:
-    """Одна выборка для всех экземпляров, без соединения по подписям сессий.
-
-    По умолчанию только актуальные: архивные экземпляры скрыты, их история и аудит остаются в БД."""
+async def registrations(s: AsyncSession, now: datetime) -> list[RegisteredExecutor]:
+    """Одна выборка для всех экземпляров, без соединения по подписям сессий."""
     verified = _verified(now)
     access = verified.c
     query = (select(Instance.instance_id, Instance.label, Instance.principal, Instance.epoch,
@@ -109,9 +97,7 @@ async def registrations(s: AsyncSession, now: datetime, *, include_archived: boo
              .execution_options(populate_existing=True))
     result: dict[str, RegisteredExecutor] = {}
     for ident, label, principal, epoch, seen, info, reg, hello, report, project, principals in await s.execute(query):
-        if not include_archived and is_archived(info):
-            continue
-        current =reg is not None and reg.epoch == epoch and reg.principal == principal
+        current = reg is not None and reg.epoch == epoch and reg.principal == principal
         if ident not in result:
             status, source = _state(reg, current, now)
             pulse = max(seen, reg.last_seen_at) if current else seen
@@ -129,6 +115,7 @@ async def registrations(s: AsyncSession, now: datetime, *, include_archived: boo
             result[ident] = RegisteredExecutor(
                 reference=registration_reference(ident, epoch),
                 configured_model=display_text((info or {}).get("executor_model")) or passport.declared_model,
+                archived=pm_presence.is_archived(info, pulse),
                 label=visible_name(own, info, reg if current else None, passport), raw_label=own,
                 session_name=display_text((info or {}).get("session")),
                 principal=display_text(principal) or "Не указано",

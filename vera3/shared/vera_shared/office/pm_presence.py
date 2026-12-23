@@ -12,6 +12,8 @@ MAX_POLL_S = 1800
 REPORT_INTERVAL = timedelta(minutes=30)
 SYNC_GRACE = timedelta(minutes=2)
 POLL_KEY = "_passport_poll"
+#: Server-only archive mark: {"at", "reason"}, see room.registration_cleanup.
+ARCHIVED_KEY = "_archived"
 EXCLUDED = {"disabled", "offline", "sleeping", "expired", "reconnect", "archived"}
 
 
@@ -92,8 +94,14 @@ def pool_ready(info: dict, epoch: int, room: str, now: datetime) -> bool:
     return bool(listening_at(info, epoch, room, now) and info[LISTENER].get("pool") is True)
 
 
+def is_archived(info: dict | None, seen: datetime) -> bool:
+    """The mark holds while the instance stays silent. Any later contact brings it back."""
+    mark = (info or {}).get(ARCHIVED_KEY)
+    return isinstance(mark, dict) and seen.isoformat() <= mark.get("at", "")
+
+
 def detached(info: dict, epoch: int, seen: datetime) -> bool:
-    if isinstance(info.get("_archived"), dict):  # server mark, see room.registration_cleanup
+    if is_archived(info, seen):
         return True
     if str(info.get("archived", "")).casefold() == "true" or info.get("status") == "archived":
         return True

@@ -88,6 +88,7 @@ class RegisteredExecutor(BaseModel):
     """Один экземпляр, включая неактивные. Не ключ для назначения или доступа."""
     reference: str
     alive: bool = False
+    archived: bool = False
     activity: list[TimelinePoint] = []
     next_sync_at: datetime | None = None
     presence_until: datetime | None = None

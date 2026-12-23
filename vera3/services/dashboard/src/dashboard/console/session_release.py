@@ -19,14 +19,19 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.pult_bridge import VIA_MCP
-from vera_shared.room.lease_instances import RECOVERY_KEY, SESSION_KEY, lock_names
+from vera_shared.room.lease_instances import (
+    NAME_FREED,
+    RECOVERY_KEY,
+    SESSION_KEY,
+    lock_names,
+)
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console import session
 from dashboard.console.actions import require_same_origin
 from dashboard.console.registrations import registration_reference
 
-AUDIT = "session_freed"
+AUDIT = NAME_FREED
 _GONE = "Регистрация изменилась или имя уже освобождено. Обновите данные."
 
 

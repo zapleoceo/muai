@@ -42,7 +42,7 @@ from dashboard.console.agents_contracts import (
 from dashboard.console.agents_dispatcher import dispatcher_card
 from dashboard.console.overview_contracts import RegisteredExecutor
 from dashboard.console.overview_repo import task_brief
-from dashboard.console.registrations import archived_count, registration_reference, registrations
+from dashboard.console.registrations import registration_reference, registrations
 
 PULSE_TTL_S = pm_presence.PULSE_TTL_S
 STALE_AFTER_S = int(pm_presence.REPORT_INTERVAL.total_seconds())
@@ -285,17 +285,17 @@ async def agents_screen() -> AgentsScreen:
     now = utc_naive_now()
     async with get_session() as s:
         rows = await registrations(s, now)
-        hidden = await archived_count(s)
         work, reported, settings = await _self_reports(s)
         leases = await _live_tasks(s, now)
         cards = await _unassigned(s, now)
         dispatcher = await _dispatcher(s, now)
-    groups = build_groups(rows, work, reported, now, leases, settings)
+    current = [r for r in rows if not r.archived]
+    groups = build_groups(current, work, reported, now, leases, settings)
     sessions = [x for g in groups for x in g.sessions]
     counters = AgentCounters(
         total=len(sessions), alive=sum(x.alive for x in sessions),
         busy=sum(x.alive and (x.status in BUSY or x.cards_in_work > 0) for x in sessions),
-        unassigned_cards=cards, archived=hidden)
+        unassigned_cards=cards, archived=len(rows) - len(current))
     return AgentsScreen(generated_at=now, pulse_ttl_s=PULSE_TTL_S,
                         pulse_interval_s=pm_presence.PULSE_INTERVAL_S, stale_after_s=STALE_AFTER_S,
                         counters=counters, dispatcher=dispatcher, accounts=groups, managed=_managed())

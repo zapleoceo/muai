@@ -1,168 +1,177 @@
-"""Plan and archive of stale registrations: a dry run changes nothing, live sessions and history stay."""
+"""Archive of silent registrations: reversible, nothing is deleted, whoever still has work stays listed."""
 from __future__ import annotations
 
-import hashlib
 from datetime import timedelta
 
 import pytest
+from console_kit import client, console_app
 from dashboard import watchdog_loop
-from dashboard.console.registrations import archived_count, registrations
+from dashboard.console import session_release
+from dashboard.console.registrations import registration_reference
 from sqlalchemy import func, select, update
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.db.models_office_offers import OfficeOfferRow
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
+from vera_shared.office.pm_presence import ARCHIVED_KEY
+from vera_shared.room import questions, tasks
 from vera_shared.room import registration_cleanup as cleanup
-from vera_shared.room import tasks
 from vera_shared.room.lease_instances import (
-    ARCHIVED_KEY,
-    SESSION_KEY,
     RegistrationConflict,
-    StaleInstance,
     register_instance,
     resolve_instance,
 )
+from vera_shared.room.passport_poll import after_write
+from vera_shared.room.source_kind import AGENT, writing_as
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
-KEY = "k" * 40
 
 
-async def _age(sqlite_db, issued, days):
+async def _silent(sqlite_db, principal="dot", hours=30.0, **kw):
+    issued = await register_instance(principal=principal, **kw)
     async with sqlite_db() as db:
         await db.execute(update(Instance).where(Instance.instance_id == issued["instance_id"])
-                         .values(last_seen_at=utc_naive_now() - timedelta(days=days)))
+                         .values(last_seen_at=utc_naive_now() - timedelta(hours=hours)))
         await db.commit()
+    return issued
 
 
-async def _fixture(sqlite_db):
-    """Thirteen registrations of five clients, like the chaotic list: duplicates, revoked, silent, live."""
-    made = {}
-    made["live"] = await register_instance(principal="dot", session="DOT", label="DOT",
-                                           recovery_sha256=hashlib.sha256(KEY.encode()).hexdigest())
-    for n in range(6):  # Old sessions of one machine label, without session names.
-        made[f"old{n}"] = await register_instance(principal="claude", label="Acer Broker",
-                                                  client_info={"executor_model": "m-1"})
-        await _age(sqlite_db, made[f"old{n}"], 30 + n)
-    made["fresh_acer"] = await register_instance(principal="claude", label="Acer Broker")
-    made["lease"] = await register_instance(principal="claude", session="Worker", label="Worker")
-    await tasks.claim(room="main", task_id="held", agent="claude", title="Работа", lease_seconds=600,
-                      session="Worker", instance=made["lease"]["instance"])
-    await _age(sqlite_db, made["lease"], 40)
-    made["disabled"] = await register_instance(principal="claude", session="Off", label="Off")
+async def _decisions(sqlite_db):
     async with sqlite_db() as db:
-        db.add(Reg(executor_id=made["disabled"]["instance_id"], principal="claude", epoch=1,
-                   runtime="Room MCP", machine="cloud", status="disabled"))
+        return {d.instance_id: d.decision for d in await cleanup.build_plan(db)}
+
+
+async def _decision(sqlite_db, issued):
+    return (await _decisions(sqlite_db))[issued["instance_id"]]
+
+
+async def _card(sqlite_db, issued, *, live=False, session=None, **fields):
+    held = await tasks.claim(room="main", task_id="work", agent=issued["principal"], title="Работа",
+                             lease_seconds=600, session=session, instance=issued["instance"])
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, ("main", "work"))
+        if not live:
+            row.lease_until = utc_naive_now() - timedelta(hours=20)
+        for name, value in fields.items():
+            setattr(row, name, value)
         await db.commit()
-    await _age(sqlite_db, made["disabled"], 40)
-    made["revoked"] = await register_instance(principal="codex")  # no name, no session
-    await _age(sqlite_db, made["revoked"], 1)
-    made["silent_keyed"] = await register_instance(principal="dot", session="Duet", label="Duet",
-                                                   recovery_sha256=hashlib.sha256(KEY.encode()).hexdigest())
-    await _age(sqlite_db, made["silent_keyed"], 9)
-    made["silent"] = await register_instance(principal="codex", session="Dev", label="Dev")
-    await _age(sqlite_db, made["silent"], 9)
-    return made
+    return held
 
 
-def _by_id(plan):
-    return {d.instance_id: d.decision for d in plan.decisions}
-
-
-async def test_dry_run_plan_aggregates_and_changes_nothing(sqlite_db):
-    made = await _fixture(sqlite_db)
+async def test_plan_names_every_reason_and_changes_nothing(sqlite_db):
+    live = await register_instance(principal="dot", session="DOT", label="DOT")
+    silent = await _silent(sqlite_db, session="Dev", label="Dev")
+    old = await _silent(sqlite_db, "broker", hours=2, label="Worker")
+    new = await register_instance(principal="broker", label="worker")
+    quiet = await _silent(sqlite_db, hours=20, session="Night", label="Night")
+    unnamed = [await _silent(sqlite_db, "codex", hours=h) for h in (2, 3)]
+    got = await _decisions(sqlite_db)
+    assert [got[x["instance_id"]] for x in (live, silent, old, new, quiet)] == [
+        "keep:recent", "archive:expired", "archive:superseded", "keep:recent", "keep:recent"]
+    assert {got[x["instance_id"]] for x in unnamed} == {"keep:recent"}  # No name, so not duplicates of each other.
     async with sqlite_db() as db:
-        before = [(r.instance_id, r.epoch, r.secret_sha256, dict(r.client_info)) for r in await db.scalars(select(Instance))]
         plan = await cleanup.build_plan(db)
-        after = [(r.instance_id, r.epoch, r.secret_sha256, dict(r.client_info)) for r in await db.scalars(select(Instance))]
-    assert before == after
-    got = _by_id(plan)
-    ids = {name: item["instance_id"] for name, item in made.items()}
-    assert got[ids["live"]] == "keep:recent" and got[ids["fresh_acer"]] == "keep:recent"
-    assert got[ids["lease"]] == "keep:live_lease" and got[ids["disabled"]] == "keep:disabled"
-    assert got[ids["revoked"]] == "archive:revoked"
-    assert {got[ids[f"old{n}"]] for n in range(6)} == {"archive:superseded"}
-    assert got[ids["silent"]] == "archive:expired" and got[ids["silent_keyed"]] == "archive:expired"
-    summary = plan.summary()
-    assert (summary["total"], summary["to_archive"], summary["remain"]) == (13, 9, 4)
-    assert summary["duplicated_identities"] == 1
-    assert summary["duplicates_top"]["claude/label:acer broker"] == {"archive": 6, "keep": 1}
-    assert summary["frees_names"] == 7  # six old Acer rows and Dev; Duet keeps its keyed name
-    text = str(plan.rows())
-    for item in made.values():
-        assert item["instance"] not in text
+        assert not [i for i in await db.scalars(select(Instance)) if ARCHIVED_KEY in i.client_info]
+    summary = cleanup.plan_summary(plan)
+    assert (summary["total"], summary["to_archive"], summary["listed"]) == (7, 2, 5)
+    assert all(x["instance"] not in str(plan) for x in (live, silent, old, new))
 
 
-async def test_archive_hides_kills_handles_and_keeps_history(sqlite_db):
-    made = await _fixture(sqlite_db)
+async def test_a_card_a_lease_a_handoff_or_an_offer_keeps_a_long_silent_executor(sqlite_db):
+    idle = await _silent(sqlite_db, session="Dev", label="Dev")
+    assert await _decision(sqlite_db, idle) == "archive:expired"
+    held = await _card(sqlite_db, idle, live=True, session="Dev")
+    assert await _decision(sqlite_db, idle) == "keep:live_lease"
+    await questions.ask(room="main", task_id="work", agent="dot", fencing_token=held["fencing_token"],
+                        question="Какой вариант выбрать?", instance=idle["instance"])
+    async with sqlite_db() as db:  # The lease ran out, the question is still open.
+        (await db.get(RoomTaskRow, ("main", "work"))).lease_until = utc_naive_now() - timedelta(hours=9)
+        await db.commit()
+    assert await _decision(sqlite_db, idle) == "keep:open_card"
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, ("main", "work"))
+        row.holder_instance = row.holder_session = row.lease_holder = None
+        row.responsible = "dev"
+        await db.commit()
+    assert await _decision(sqlite_db, idle) == "keep:open_card"  # Assigned by the session name only.
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, ("main", "work"))
+        row.responsible, row.pending_handoff_to = None, "dot"
+        await db.commit()
+    assert await _decision(sqlite_db, idle) == "keep:pending_handoff"
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, ("main", "work"))
+        row.pending_handoff_to, row.status = None, "done"
+        db.add(Reg(executor_id=idle["instance_id"], principal="dot", epoch=1, runtime="r", machine="m",
+                   status="offline", last_seen_at=utc_naive_now() - timedelta(days=3)))
+        await db.flush()
+        db.add(OfficeOfferRow(offer_id="o", room="main", task_id="work", executor_id=idle["instance_id"], round=1,
+                              offer_epoch=1, state="sent", expires_at=utc_naive_now() + timedelta(minutes=5)))
+        await db.commit()
+    assert await _decision(sqlite_db, idle) == "keep:pending_offer"
+    async with sqlite_db() as db:
+        (await db.get(OfficeOfferRow, "o")).expires_at = utc_naive_now() - timedelta(minutes=5)
+        await db.commit()
+    assert await _decision(sqlite_db, idle) == "archive:expired"
+
+
+async def test_owner_ban_stays_and_a_freed_name_goes_at_once(sqlite_db):
+    banned = await _silent(sqlite_db, session="Off")
+    async with sqlite_db() as db:
+        db.add(Reg(executor_id=banned["instance_id"], principal="dot", epoch=1, runtime="r", machine="m",
+                   status="disabled", last_seen_at=utc_naive_now() - timedelta(days=3)))
+        await db.commit()
+    freed = await register_instance(principal="dot", session="DOT", label="DOT")
+    await session_release.free_session(registration_reference(freed["instance_id"], 1))
+    got = await _decisions(sqlite_db)
+    assert (got[banned["instance_id"]], got[freed["instance_id"]]) == ("keep:disabled", "archive:revoked")
+
+
+async def test_archive_keeps_the_name_the_handle_and_history_and_the_agent_returns(sqlite_db):
+    gone = await _silent(sqlite_db, session="DOT", label="DOT")
+    await _card(sqlite_db, gone, session="DOT", status="done")
     async with sqlite_db() as db:
         events = await db.scalar(select(func.count()).select_from(RoomTaskEventRow))
-    result = await cleanup.archive_expired(limit=100)
-    assert result["archived"] == 9 and result["skipped"] == 0
+    assert await cleanup.archive_inactive() == {"expired": 1}
+    assert await cleanup.archive_inactive() == {}  # Idempotent.
+    with pytest.raises(RegistrationConflict):  # Silence does not hand DOT's name to its neighbours.
+        await register_instance(principal="dot", session="DOT", label="DOT")
     async with sqlite_db() as db:
-        assert await db.scalar(select(func.count()).select_from(Instance)) == 13  # nothing deleted
+        assert (await db.get(RoomTaskRow, ("main", "work"))).holder_instance == gone["instance_id"]
         assert await db.scalar(select(func.count()).select_from(RoomTaskEventRow)) == events
-        assert (await db.get(RoomTaskRow, ("main", "held"))).holder_instance == made["lease"]["instance_id"]
-        listed = {r.raw_label for r in await registrations(db, utc_naive_now())}
-        assert listed == {"DOT", "Acer Broker", "Worker", "Off"}
-        assert len(await registrations(db, utc_naive_now(), include_archived=True)) == 13
-        assert await archived_count(db) == 9
-        audit = list(await db.scalars(select(Item).where(Item.kind == cleanup.AUDIT)))
-        assert len(audit) == 9
-        silent = await db.get(Instance, made["silent"]["instance_id"])
-        assert silent.label is None and SESSION_KEY not in silent.client_info and silent.client_info[ARCHIVED_KEY]
-        keyed = await db.get(Instance, made["silent_keyed"]["instance_id"])
-        assert keyed.client_info[SESSION_KEY] == "Duet" and keyed.client_info[ARCHIVED_KEY]
-    for name in ("silent", "silent_keyed", "old0"):
-        with pytest.raises(StaleInstance):
-            async with sqlite_db() as db:
-                await resolve_instance(db, made[name]["principal"], made[name]["instance"])
+        (entry,) = await db.scalars(select(Item.body).where(Item.kind == cleanup.AUDIT))
+        assert (entry["reason"], entry["session"], entry["epoch"]) == ("expired", "DOT", 1)
+        assert gone["instance"].split("~")[1] not in str(entry)
+        assert (await resolve_instance(db, "dot", gone["instance"])).epoch == 1
+    with writing_as(AGENT):
+        await after_write("dot", gone["instance"])  # Any call of the same client brings it back.
+    assert await _decision(sqlite_db, gone) == "keep:recent"
     async with sqlite_db() as db:
-        assert await resolve_instance(db, "dot", made["live"]["instance"])
-        assert await resolve_instance(db, "claude", made["lease"]["instance"])
-    # A freed name is free again; a keyed name returns only to its key and leaves the archive.
-    assert (await register_instance(principal="codex", session="Dev", label="Dev"))["instance_id"]
-    with pytest.raises(RegistrationConflict):
-        await register_instance(principal="dot", session="Duet", label="Duet")
-    back = await register_instance(principal="dot", session="Duet", label="Duet", recovery=KEY)
-    assert back["instance_id"] == made["silent_keyed"]["instance_id"]
-    async with sqlite_db() as db:
-        assert ARCHIVED_KEY not in (await db.get(Instance, back["instance_id"])).client_info
-    again = await cleanup.archive_expired(limit=100)
-    assert again["archived"] == 0  # Idempotent: nothing left to do.
+        await db.execute(update(Instance).values(last_seen_at=utc_naive_now() - timedelta(days=2)))
+        row = await db.scalar(select(Instance))
+        row.client_info = {k: v for k, v in row.client_info.items() if k != ARCHIVED_KEY}
+        await db.commit()
+    assert await cleanup.archive_inactive() == {"expired": 1}  # The same epoch may be archived again.
 
 
-async def test_a_session_that_came_back_after_the_plan_is_not_archived(sqlite_db):
-    stale = await register_instance(principal="codex", session="Dev", label="Dev")
-    await _age(sqlite_db, stale, 9)
-    async with sqlite_db() as db:
-        plan = await cleanup.build_plan(db)
-    (decision,) = plan.decisions
-    assert decision.to_archive
-    back = await register_instance(principal="codex", session="Dev", resume=stale["instance"])
-    assert not await cleanup._archive_one(decision.instance_id, decision.epoch, "expired",
-                                          cleanup.ARCHIVE_AFTER, "test")
-    async with sqlite_db() as db:
-        assert await resolve_instance(db, "codex", back["instance"])
+async def test_agents_list_hides_the_archive_and_the_overview_marks_it(sqlite_db, monkeypatch):
+    await register_instance(principal="dot", session="DOT", label="DOT")
+    await _silent(sqlite_db, session="Dev", label="Dev")
+    await watchdog_loop.registration_cleanup_pass()
+    app = console_app(monkeypatch)
+    async with client(app) as http:
+        agents = (await http.get("/console/api/agents")).json()
+        overview = (await http.get("/console/api/overview")).json()
+    assert [s["session_name"] for g in agents["accounts"] for s in g["sessions"]] == ["DOT"]
+    assert (agents["counters"]["total"], agents["counters"]["archived"]) == (1, 1)
+    # The owner still finds the archived one and can free its name.
+    assert {r["session_name"]: r["archived"] for r in overview["registrations"]} == {"DOT": False, "Dev": True}
 
 
-async def test_limit_bounds_one_pass(sqlite_db):
+async def test_one_pass_is_bounded(sqlite_db):
     for n in range(5):
-        issued = await register_instance(principal="codex", session=f"s{n}", label=f"s{n}")
-        await _age(sqlite_db, issued, 30)
-    first = await cleanup.archive_expired(limit=2)
-    assert (first["archived"], first["candidates"]) == (2, 5)
-    assert (await cleanup.archive_expired(limit=10))["archived"] == 3
-
-
-async def test_watchdog_pass_is_off_without_the_flag(sqlite_db, monkeypatch):
-    issued = await register_instance(principal="codex", session="Dev", label="Dev")
-    await _age(sqlite_db, issued, 30)
-    monkeypatch.delenv("OFFICE_REGISTRATION_AUTOARCHIVE", raising=False)
-    await watchdog_loop.registration_cleanup_pass()
-    async with sqlite_db() as db:
-        assert await archived_count(db) == 0
-    monkeypatch.setenv("OFFICE_REGISTRATION_AUTOARCHIVE", "on")
-    await watchdog_loop.registration_cleanup_pass()
-    async with sqlite_db() as db:
-        assert await archived_count(db) == 1
+        await _silent(sqlite_db, session=f"s{n}")
+    assert await cleanup.archive_inactive(limit=2) == {"expired": 2}
+    assert await cleanup.archive_inactive() == {"expired": 3}

@@ -12,7 +12,7 @@ import pytest
 from dashboard.console import session_release
 from dashboard.console.registrations import registration_reference
 from sqlalchemy import select
-from vera_mcp import room_enrollment
+from vera_mcp import room_enrollment, short_tools
 from vera_mcp.auth import CLIENT_SCOPE_KEY
 from vera_mcp.tool_errors import refusal_text
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
@@ -47,8 +47,7 @@ async def _dot(**kw):
 
 async def _lose(first):
     """The reply with the newest handle is lost: only the first handle is left, and it is stale."""
-    lost = await _dot(resume=first["instance"])
-    return lost
+    return await _dot(resume=first["instance"])
 
 
 async def _rows(sqlite_db):
@@ -251,6 +250,39 @@ async def test_mcp_registration_recovers_and_ignores_the_key_with_resume(sqlite_
     again = await room_enrollment.room_executor_register(
         _ctx("dot"), model="gpt-6.1", session="DOT", resume=back["instance"], recovery="z" * 40)
     assert again["epoch"] == back["epoch"] + 1 and not again["recovered"]
+
+
+async def test_chat_client_gets_its_key_once_and_returns_with_it(sqlite_db, caplog):
+    """ChatGPT cannot keep a file or hash, so the server makes the key and stores only the digest."""
+    call = {"model": "gpt-6.1", "label": "DOT", "session": "DOT"}
+    first = await room_enrollment.room_executor_register(_ctx("dot"), **call)
+    key = first["recovery_key"]
+    resumed = await room_enrollment.room_executor_register(_ctx("dot"), **call, resume=first["instance"])
+    assert "recovery_key" not in resumed and resumed["recovery_bound"]
+    # A neighbour from the same OAuth client knows the account, the name and the public id.
+    for attempt in ({}, {"recovery": first["instance_id"].ljust(40, "x")}, {"resume": first["instance"]}):
+        with pytest.raises((RegistrationConflict, StaleInstance)):
+            await room_enrollment.room_executor_register(_ctx("dot"), **call, **attempt)
+    back = await room_enrollment.room_executor_register(_ctx("dot"), **call, recovery=key)
+    assert back["instance_id"] == first["instance_id"] and "recovery_key" not in back
+    async with sqlite_db() as db:
+        row = await db.get(Instance, first["instance_id"])
+        assert key not in str(row.client_info) and row.client_info[RECOVERY_KEY]["sha256"] == _sha(key)
+    assert key not in str(await _audit(sqlite_db)) and key not in caplog.text
+
+
+async def test_session_registered_before_the_keys_gets_one_with_its_live_handle(sqlite_db):
+    old = await _dot()
+    assert "recovery_key" not in old
+    now = await room_enrollment.room_executor_register(
+        _ctx("dot"), model="gpt-6.1", session="DOT", resume=old["instance"])
+    assert (await _dot(recovery=now["recovery_key"]))["instance_id"] == old["instance_id"]
+
+
+async def test_short_hello_passes_the_key_to_the_client(sqlite_db):
+    first = await short_tools.hello(_ctx("dot"), model="gpt-6.1", label="DOT", session="DOT")
+    back = await short_tools.hello(_ctx("dot"), model="gpt-6.1", session="DOT", recovery=first["recovery_key"])
+    assert back["instance"] != first["instance"] and "recovery_key" not in back
 
 
 def test_refusals_point_to_the_recovery_key_and_still_to_the_owner():

@@ -26,11 +26,11 @@ SEPARATOR = "~"
 SESSION_KEY = "session"
 #: Server-only binding of a revocable recovery key to the session: {"sha256", "bound_at", "epoch"}.
 RECOVERY_KEY = "_recovery"
-#: Server-only archive mark: {"at", "reason", "epoch"}. The row stays, history is untouched.
-ARCHIVED_KEY = "_archived"
+#: Audit kind of the owner's release of a name (console session_release).
+NAME_FREED = "session_freed"
 MAX_CLIENT_INFO_KEYS = 20
 RECOVERY_AUDIT = "session_recovered"
-_SERVER_KEYS = (SESSION_KEY, RECOVERY_KEY, ARCHIVED_KEY, "_passport_poll", "_pm_presence", "_office_listener")
+_SERVER_KEYS = (SESSION_KEY, RECOVERY_KEY, "_archived", "_passport_poll", "_pm_presence", "_office_listener")
 _HEX = frozenset("0123456789abcdef")
 
 
@@ -267,7 +267,6 @@ async def _recover(s: AsyncSession, *, principal: str, session: str | None, reco
             or not isinstance(stored.get("sha256"), str)
             or not hmac.compare_digest(stored["sha256"], _digest(recovery))):
         raise RegistrationConflict("recovery key does not match this session")
-    # An archived session that kept its name returns with its key; the archive mark is dropped below.
     reg = await s.get(Reg, row.instance_id, with_for_update=True)
     if reg is not None and reg.status == "disabled":
         raise RegistrationConflict("this executor is disabled by the owner")
@@ -301,12 +300,17 @@ async def register_instance(*, principal: str, label: str | None = None,
                             check_display_name: bool = False,
                             session: str | None = None,
                             recovery: str | None = None,
-                            recovery_sha256: str | None = None) -> dict[str, Any]:
+                            recovery_sha256: str | None = None,
+                            issue_recovery: bool = False) -> dict[str, Any]:
     """label — имя, которое владелец дал исполнителю; пульт добавляет к нему модель и место.
 
     recovery_sha256 binds (or, with a live handle, rotates) the session's recovery key.
-    recovery — the key itself, used only when the handle is lost: returns the same instance with a new epoch."""
+    recovery — the key itself, used only when the handle is lost: returns the same instance with a new epoch.
+    issue_recovery — make a key for a named session that has none and brought no digest (a chat cannot hash).
+    The answer carries it once as recovery_key; only its sha256 is stored."""
     rotate = recovery_digest(recovery_sha256)
+    fresh_key = secrets.token_urlsafe(32) if issue_recovery and not rotate else None
+    first_digest = _digest(fresh_key) if fresh_key else rotate
     secret = secrets.token_urlsafe(24)
     now = utc_naive_now()
     async with get_session() as s:
@@ -317,9 +321,12 @@ async def register_instance(*, principal: str, label: str | None = None,
             if label and label != row.label:
                 await _check_name(s, principal, label, row.instance_id)
             info = _clean_info(client_info) if client_info is not None else row.client_info
-            info = {**info, **_kept_recovery(row.client_info)}
-            if rotate:
-                info[RECOVERY_KEY] = _recovery_binding(rotate, row.epoch + 1, now)
+            kept = _kept_recovery(row.client_info)
+            info = {**info, **kept}
+            digest = rotate if kept else first_digest
+            fresh_key = None if kept or not bound else fresh_key
+            if digest and bound:
+                info[RECOVERY_KEY] = _recovery_binding(digest, row.epoch + 1, now)
             row.client_info = {**info, SESSION_KEY: bound} if bound else info
             row.epoch += 1
             row.secret_sha256, row.last_seen_at = _digest(secret), now
@@ -328,7 +335,7 @@ async def register_instance(*, principal: str, label: str | None = None,
         elif recovery is not None:
             row = await _recover(s, principal=principal, session=session, recovery=recovery, label=label,
                                  client_info=client_info, rotate=rotate, secret=secret, now=now)
-            recovered = True
+            recovered, fresh_key = True, None
         else:
             bound = await _bind_session(s, principal, session)
             named = bool(session or (client_info or {}).get("executor_model"))
@@ -337,8 +344,9 @@ async def register_instance(*, principal: str, label: str | None = None,
             info = _clean_info(client_info)
             if bound is not None:
                 info[SESSION_KEY] = bound
-                if rotate:
-                    info[RECOVERY_KEY] = _recovery_binding(rotate, 1, now)
+                if first_digest:
+                    info[RECOVERY_KEY] = _recovery_binding(first_digest, 1, now)
+            fresh_key = fresh_key if bound else None
             row = RoomLeaseInstanceRow(
                 instance_id=f"li_{secrets.token_hex(8)}", principal=principal, epoch=1,
                 secret_sha256=_digest(secret), label=label,
@@ -348,7 +356,8 @@ async def register_instance(*, principal: str, label: str | None = None,
                   "label": row.label, "resumed": resume is not None or recovered,
                   "recovered": recovered,
                   "recovery_bound": bool((row.client_info or {}).get(RECOVERY_KEY)),
-                  "instance": f"{row.instance_id}{SEPARATOR}{secret}"}
+                  "instance": f"{row.instance_id}{SEPARATOR}{secret}",
+                  **({"recovery_key": fresh_key} if fresh_key else {})}
         await s.commit()
     return issued
 
