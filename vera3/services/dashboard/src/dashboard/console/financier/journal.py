@@ -3,22 +3,41 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import BigInteger, bindparam, func, or_, select, text
 
 from dashboard.console.financier.deps import has_table
 from dashboard.console.financier.tables import suggestions_table
 from dashboard.console.studio_team import state as st
 
 Row = dict[str, Any]
+# Строку закрыл код, а не владелец: её сменила следующая ревизия или спрашивать стало не о чем.
+REVISION = "financier:revision"
+_NAMED = {
+    "postgresql": "EXISTS (SELECT 1 FROM jsonb_array_elements_text("
+                  "coalesce(financier_suggestions.payload -> 'tx_ids', CAST('[]' AS jsonb))"
+                  " || coalesce(financier_suggestions.payload #> '{similar,tx_ids}', CAST('[]' AS jsonb))) AS x(ident)"
+                  " WHERE CAST(x.ident AS bigint) IN :named)",
+    "sqlite": "(EXISTS (SELECT 1 FROM json_each(financier_suggestions.payload, '$.tx_ids') x WHERE x.value IN :named)"
+              " OR EXISTS (SELECT 1 FROM json_each(financier_suggestions.payload, '$.similar.tx_ids') y WHERE y.value IN :named))",
+}
 
 
-async def journal() -> list[Row]:
-    """Все предложения и вопросы, включая решённые владельцем, от старых к новым."""
-    if not await has_table("financier_suggestions"):
+def columns() -> Any:
+    """Поля предложения, которые нужны коду без решения владельца."""
+    t = suggestions_table.c
+    return select(t.id, t.kind, t.key, t.tx_id, t.status, t.payload)
+
+
+async def naming(ids: list[int]) -> list[Row]:
+    """Предложения и вопросы, где названа хотя бы одна из операций, кроме прежних ревизий."""
+    if not ids or not await has_table("financier_suggestions"):
         return []
     t = suggestions_table.c
     async with st._use() as s:
-        found = await s.execute(select(t.id, t.kind, t.key, t.tx_id, t.status, t.payload).order_by(t.id))
+        named = text(_NAMED[s.bind.dialect.name]).bindparams(
+            bindparam("named", ids, type_=BigInteger(), expanding=True, literal_execute=True))
+        found = await s.execute(columns().where(
+            func.coalesce(t.decided_by, "") != REVISION, or_(t.tx_id.in_(ids), named)).order_by(t.id))
         return [dict(row) for row in found.mappings()]
 
 
@@ -31,4 +50,8 @@ def named_in(row: Row) -> set[int]:
 
 async def waiting_for_owner() -> set[int]:
     """Операции, о которых уже есть открытое предложение или вопрос."""
-    return {ident for row in await journal() if row["status"] == "open" for ident in named_in(row)}
+    if not await has_table("financier_suggestions"):
+        return set()
+    async with st._use() as s:
+        found = await s.execute(columns().where(suggestions_table.c.status == "open"))
+        return {ident for row in found.mappings() for ident in named_in(dict(row))}

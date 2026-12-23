@@ -14,6 +14,7 @@ from typing import Any
 from dashboard.console.financier.suggestions import fingerprint
 
 PREFIX = "text:"
+GROUP = len(PREFIX) + 32  # длина ключа группы, дальше в ключе предложения идут ответ и номер ревизии
 Row = dict[str, Any]
 _PENDING = re.compile(r" · ожидает$")
 # Заготовка источника вместо магазина: одинаковые слова ещё не значат одного получателя.
@@ -53,8 +54,20 @@ def payee_key(tx: Mapping[str, Any]) -> str:
     return _key(tx, "payee")
 
 
-def _amount_key(tx: Mapping[str, Any]) -> str:
+def amount_key(tx: Mapping[str, Any]) -> str:
     return _key(tx, "amount", format(Decimal(str(tx["amount"])).normalize(), "f"))
+
+
+def mark(tx: Mapping[str, Any]) -> str:
+    """Отпечаток операции в вопросе: решение владельца действует, пока операция та же."""
+    return amount_key(tx)[len(PREFIX):][:8]
+
+
+def candidates(tx: Mapping[str, Any]) -> tuple[str, ...]:
+    """В вопросах каких групп может быть операция."""
+    if not wording(tx):
+        return ()
+    return (amount_key(tx), mixed_key(tx)) if without_merchant(tx) else (payee_key(tx),)
 
 
 def mixed_key(tx: Mapping[str, Any]) -> str:
@@ -62,16 +75,19 @@ def mixed_key(tx: Mapping[str, Any]) -> str:
     return _key(tx, "mixed")
 
 
-def grouped(operations: Iterable[Row]) -> tuple[dict[str, list[Row]], dict[str, list[Row]]]:
-    """Операции для одного вопроса: похожие и покупки разных сумм. Общий ли у похожих ответ, решает `names_payee`."""
+def grouped(operations: Iterable[Row], known: frozenset[str] = frozenset()) -> tuple[dict[str, list[Row]], dict[str, list[Row]]]:
+    """Операции для одного вопроса: похожие и покупки разных сумм. Общий ли у похожих ответ, решает `names_payee`.
+
+    `known` — группы одной суммы, о которых уже спрашивали: в них остаётся и единственная операция.
+    """
     alike: dict[str, list[Row]] = {}
     mixed: dict[str, list[Row]] = {}
     texts = [tx for tx in operations if wording(tx)]
-    amounts = Counter(_amount_key(tx) for tx in texts if without_merchant(tx))
+    amounts = Counter(amount_key(tx) for tx in texts if without_merchant(tx))
     for tx in texts:
         if not without_merchant(tx):
             alike.setdefault(payee_key(tx), []).append(tx)
-        elif amounts[key := _amount_key(tx)] > 1:
+        elif amounts[key := amount_key(tx)] > 1 or key in known:
             alike.setdefault(key, []).append(tx)
         else:
             mixed.setdefault(mixed_key(tx), []).append(tx)

@@ -14,7 +14,7 @@ from vera_shared.inbox.finance_source import POSTINGS
 
 from dashboard.console.financier import bank_texts, suggestions
 from dashboard.console.financier.bank_texts import recognise
-from dashboard.console.financier.deps import has_table, rows
+from dashboard.console.financier.deps import Unavailable, has_table, rows
 from dashboard.console.financier.matching import group_of
 from dashboard.console.financier.tables import suggestions_table
 from dashboard.console.studio_team import state as st
@@ -68,6 +68,23 @@ def covered(found: list[dict[str, Any]], *statuses: str) -> set[int]:
     return {ident for row in found if row["status"] in statuses for ident in row["payload"]["similar"]["tx_ids"]}
 
 
+async def refused_keys() -> set[str]:
+    """Группы, в которых владелец отклонил предложение. Содержание предложений не читается."""
+    t = suggestions_table.c
+    async with st._use() as s:
+        found = await s.scalars(select(t.key).where(t.kind == "explanation", t.status == "rejected", t.key.startswith(PREFIX)))
+        return {group_key(key) for key in found}
+
+
+async def planned(ids: list[int]) -> set[int]:
+    """Какие из операций уже оплачивают платёж плана."""
+    if not ids or not await has_table("fin_plan_items"):
+        return set()
+    stmt = text("SELECT tx_id FROM fin_plan_items WHERE tx_id IN :ids").bindparams(bindparam("ids", expanding=True))
+    async with st._use() as s:
+        return set((await s.execute(stmt, {"ids": ids})).scalars())
+
+
 async def accepted() -> set[int]:
     """Операции, о которых владелец уже решил иначе: принял объяснение или платёж плана."""
     t, found, plan = suggestions_table.c, set[int](), await has_table("fin_plan_items")
@@ -109,10 +126,10 @@ def was_offered(memory: dict[str, Any] | None) -> bool:
     return memory is not None and memory["fingerprint"].endswith(OFFER)
 
 
-async def recognised(refs: set[str]) -> list[dict[str, Any]] | None:
+async def recognised(refs: set[str], only: list[int] | None = None) -> list[dict[str, Any]] | None:
     """Операции личного контура, которые банк назвал сам, с ключом группы и отметкой. None: прочитать их сейчас нельзя.
 
-    Операция с отметкой о предложении входит сюда и тогда, когда нынешние фразы её не узнают: её ключ None.
+    Операция с отметкой о предложении входит сюда и тогда, когда нынешние фразы её не узнают: её ключ None. `only` — прочитать лишь эти.
     """
     if not refs or not all([await has_table(name) for name in ("fin_transactions", "financier_seen")]):
         return None
@@ -121,21 +138,29 @@ async def recognised(refs: set[str]) -> list[dict[str, Any]] | None:
         " FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id"
         " LEFT JOIN financier_seen s ON s.subject = 'tx:' || CAST(t.id AS TEXT)"
         " LEFT JOIN financier_seen b ON b.subject = 'bank:' || CAST(t.id AS TEXT)"
-        " WHERE a.provider_ref IN :refs AND t.op_type IN :kinds ORDER BY t.id"
-    ).columns(amount=Numeric(38, 8)).bindparams(bindparam("refs", expanding=True), bindparam("kinds", expanding=True))
+        f" WHERE a.provider_ref IN :refs AND t.op_type IN :kinds{'' if only is None else ' AND t.id IN :only'} ORDER BY t.id"
+    ).columns(amount=Numeric(38, 8)).bindparams(*(
+        bindparam(name, expanding=True) for name in ("refs", "kinds", *(() if only is None else ("only",)))))
     async with st._use() as s:
-        found = rows(await s.execute(stmt, {"refs": sorted(refs), "kinds": list(POSTINGS)}))
+        found = rows(await s.execute(stmt, {"refs": sorted(refs), "kinds": list(POSTINGS),
+                                            **({} if only is None else {"only": only})}))
     keyed = [{**tx, "key": key_of(tx), "mark": tx["mark"] or ""} for tx in found]
     return [tx for tx in keyed if tx["key"] or tx["mark"].endswith(OFFER)]
 
 
-async def unreviewed(refs: set[str]) -> list[int]:
+async def waiting(operations: list[dict[str, Any]], refs: set[str]) -> list[int] | Unavailable:
+    """Какие из операций пора разобрать снова, для частичного обхода (`transfer_scan.advance`)."""
+    only = [tx["id"] for tx in operations]
+    return Unavailable("F1") if await recognised(refs, only) is None else await unreviewed(refs, only)
+
+
+async def unreviewed(refs: set[str], only: list[int] | None = None) -> list[int]:
     """Разобранные операции, которым нужен один новый проход.
 
     Слой их ещё не видел, фразы с тех пор изменились, или предложение больше не действует: фраза не узнаётся либо владелец
-    отказал. Операции принятых предложений не возвращаются.
+    отказал. Операции принятых предложений не возвращаются. Без `only` сверяется весь журнал: это для отчёта.
     """
-    found, made = await recognised(refs) or [], await proposals()
+    found, made = await recognised(refs, only) or [], await proposals()
     no, yes = refused(made) | {None}, covered(made, "accepted")
 
     def waits(tx: dict[str, Any]) -> bool:

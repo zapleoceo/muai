@@ -130,13 +130,14 @@ async def backlog_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]
     saved = before.get("transfers") or {}
     recheck = await _recheck_transfers(ctx, int(saved.get("recheck") or 0))
     scan = await transfer_scan.advance(ctx.refs, saved)
+    bank = await transfer_scan.advance(ctx.refs, before.get("bank") or {}, bank_rule.waiting)
     now = utc_naive_now()
     version = rules_version(await load_policy("personal", "finance"))
     cursor, gate = int(before.get("cursor") or 0), Gate(MODEL_REVIEWS, await _share_answers(ctx.refs))
     waiting = await resume.pending_transactions(resume.BACKLOG)
     elsewhere = set(await resume.pending_transactions())
     queue = await backlog_queue.due(ctx.refs, version, now, fresh=(now - FRESH).replace(tzinfo=UTC), after=cursor,
-                                    limit=BATCH, skip=elsewhere.union(waiting), paired=scan.waiting)
+                                    limit=BATCH, skip=elsewhere.union(waiting), paired=scan.waiting, banked=bank.waiting)
     result: Counter[str] = Counter()
     for tx_id in [*waiting, *queue]:
         if tx_id in queue:
@@ -145,11 +146,15 @@ async def backlog_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]
         if tx is not None:
             result[await _step(tx, ctx, ask, gate)] += 1
     await bank_offers.refresh(ctx.refs)
-    scan = scan.without({*waiting, *queue})
-    await text_questions.refresh(ctx.refs, version, utc_naive_now(), scan.waiting)
+    handled = {*waiting, *queue}
+    scan = scan.without(handled)
+    asked = await text_questions.refresh(ctx.refs, version, utc_naive_now(), before.get("texts") or {},
+                                         touched=handled, paired=scan.waiting)
     events = await _retry_events(ctx, ask, gate)
     body = {"at": now.isoformat(), "cursor": cursor, "rules_version": version, "result": dict(sorted(result.items())),
-            **await backlog_queue.progress(ctx.refs, version, utc_naive_now(), scan.waiting),
+            **await backlog_queue.progress(ctx.refs, version, utc_naive_now(), scan.waiting,
+                                           await bank_rule.unreviewed(ctx.refs, bank.waiting)),
+            "bank": {"cursor": bank.cursor, "waiting": bank.without(handled).waiting}, "texts": asked.place,
             "transfers": {"recheck": recheck, "cursor": scan.cursor, "waiting": scan.waiting},
             "events": {**await event_queue.progress(), **events}}
     await backlog_queue.save_state(body)

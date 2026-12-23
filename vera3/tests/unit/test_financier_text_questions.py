@@ -6,13 +6,19 @@ import pytest
 from dashboard.console.department import roles
 from dashboard.console.financier import (
     backlog,
+    backlog_queue,
+    bank_rule,
     engine_role,
+    journal,
     passes,
     suggestions,
     text_questions,
+    text_scan,
 )
+from dashboard.console.financier.tables import suggestions_table
 from dashboard.console.financier.text_groups import grouped
 from financier_support import NOW, sql
+from sqlalchemy import select
 from test_financier_backlog import CTX as ONE_ACCOUNT
 from test_financier_backlog import (  # noqa: F401 — фикстуры
     DONE,
@@ -113,7 +119,7 @@ async def test_purchases_without_a_merchant_take_two_questions(queue):  # noqa: 
     await _text(queue, 17, f"{CARD} · ожидает")
     await _text(queue, 18, amount="-13")
     await _pass(ask)
-    assert [_ids(row) for row in await _open()] == [[*range(1, 13), 17], [14, 15, 16], [13, 18]] and not calls
+    assert [_ids(row) for row in await _open()] == [[*range(1, 13), 17], [13, 18], [14, 15, 16]] and not calls
     assert await sql(queue, "SELECT count(*) FROM fin_explanations") == [(0,)]
     assert await sql(queue, "SELECT count(*) FROM fin_explain_rules") == [(0,)]
 
@@ -189,7 +195,7 @@ async def test_an_answer_about_one_of_different_amounts_is_not_shared(queue, clo
     assert asked["kind"] == "question" and _ids(asked) == [2, 3]
 
 
-async def test_a_refused_question_is_not_asked_again(queue):  # noqa: F811
+async def test_a_refusal_closes_only_the_operations_it_names(queue):  # noqa: F811
     for ident, amount in ((1, "-3"), (2, "-3"), (3, "-5")):
         await _text(queue, ident, amount=amount)
     await _pass()
@@ -198,12 +204,123 @@ async def test_a_refused_question_is_not_asked_again(queue):  # noqa: F811
     kept = await sql(queue, "SELECT * FROM financier_suggestions ORDER BY id")
     state = await _pass()
     assert not await _open() and (state["unknown"], state["asked"]) == (3, 0)
-    await _text(queue, 4)  # та же группа: владелец уже отказался
-    await _text(queue, 5, amount="-9")  # новая сумма: о ней ещё не спрашивали
+    await _text(queue, 4)  # та же сумма, но операция новая: о ней ещё не спрашивали
+    await _text(queue, 5, amount="-9")
+    for _ in range(2):
+        await _pass()
+        found = await _open()
+        assert [_ids(row) for row in found] == [[4], [5]] and all(row["key"].endswith("#2") for row in found)
+    assert (await sql(queue, "SELECT * FROM financier_suggestions ORDER BY id"))[:2] == kept
+
+
+async def test_a_refused_payee_is_asked_about_new_operations(queue):  # noqa: F811
+    await _text(queue, 1, "Зразок І.")
     await _pass()
     asked, = await _open()
-    assert _ids(asked) == [5] and asked["key"].endswith("#2")
-    assert (await sql(queue, "SELECT * FROM financier_suggestions ORDER BY id"))[:2] == kept
+    assert await suggestions.reject(asked["id"])
+    await _text(queue, 2, "Зразок І.")
+    await _pass()
+    assert [_ids(row) for row in await _open()] == [[2]]
+
+
+async def test_a_changed_operation_is_asked_about_again(queue, clock):  # noqa: F811
+    for ident in (1, 2):
+        await _text(queue, ident)
+    await _pass()
+    asked, = await _open()
+    assert await suggestions.reject(asked["id"])
+    clock.now = NOW + timedelta(hours=2)
+    await sql(queue, "UPDATE fin_transactions SET amount = -8, updated_at = :at WHERE id = 1", {"at": NOW + timedelta(hours=1)})
+    await _pass()
+    assert [_ids(row) for row in await _open()] == [[1]]  # прежний отказ был о другой сумме, операция 2 не менялась
+
+
+async def test_what_was_shown_stays_in_the_history(queue, clock):  # noqa: F811
+    for ident in (1, 2):
+        await _text(queue, ident)
+    await _pass()
+    first, = await _open()
+    await _answer(queue, 1, "Проезд", NOW + timedelta(hours=1))
+    clock.now = NOW + timedelta(hours=2)
+    await _pass()
+    await _text(queue, 3)
+    await _pass()
+    last, = await _open()
+    assert (_ids(first), _ids(last), last["key"]) == ([1, 2], [2, 3], f"{first['key']}#3")
+    rows = await journal.naming([1, 2, 3])
+    assert [row["id"] for row in rows] == [last["id"]]  # закрытая кодом ревизия решением владельца не считается
+    async with queue() as s:
+        old, middle, _ = (await s.execute(select(suggestions_table).order_by(suggestions_table.c.id))).mappings().all()
+    closed = old["payload"]["closed"]
+    assert {k: v for k, v in old["payload"].items() if k != "closed"} == first["payload"] and _ids(middle) == [2]
+    assert (old["status"], old["decided_by"], closed["reason"]) == ("rejected", journal.REVISION, "revision")
+    assert closed["next"] == middle["key"] and old["decided_at"] == clock.now
+    assert not await suggestions.reject(old["id"])  # ответ на прежний вопрос к новым операциям не относится
+    for ident in (2, 3):
+        await _answer(queue, ident, "Проезд", clock.now + timedelta(hours=1))
+    clock.now += timedelta(hours=2)
+    await _pass()
+    assert not await _open() and len(await sql(queue, "SELECT id FROM financier_suggestions")) == 3
+
+
+async def test_a_long_journal_is_asked_about_in_bounded_parts(queue, monkeypatch):  # noqa: F811
+    size = 600
+    await sql(queue, "INSERT INTO fin_transactions (id, account_id, op_type, at, day, amount, currency, description)"
+                     " VALUES (:i, 1, 'statement', '2026-01-05 09:00:00', '2026-01-05', :m, 'USD', :d)",
+              [{"i": i, "m": -(1 + i % 60), "d": CARD} for i in range(1, size + 1)])
+    await sql(queue, "INSERT INTO financier_seen (subject, fingerprint, attempts, outcome, updated_at)"
+                     " VALUES (:s, 'd:old', 0, 'done', :at)", [{"s": f"tx:{i}", "at": NOW} for i in range(1, size + 1)])
+    for module, name, value in ((text_scan, "PAGE", 50), (text_scan, "MEMBERS", 300), (text_questions, "NEW_QUESTIONS", 50)):
+        monkeypatch.setattr(module, name, value)
+    read, checked = [], []
+
+    def counted(real):
+        async def call(*args, **kwargs):
+            found = await real(*args, **kwargs)
+            read.append(len(found))
+            return found
+        return call
+    for name in ("unnamed", "operations"):
+        monkeypatch.setattr(backlog_queue, name, counted(getattr(backlog_queue, name)))
+    real = bank_rule.unreviewed
+
+    async def unreviewed(refs, only=None):
+        checked.append(only)
+        return await real(refs, only)
+    monkeypatch.setattr(bank_rule, "unreviewed", unreviewed)
+
+    async def circle():
+        for count in range(1, 60):
+            read.clear()
+            state = await _pass()  # место берётся из базы, как после перезапуска
+            assert sum(read) <= 500
+            if not state["texts"]["cursor"]:
+                return count
+        raise AssertionError("круг не закончен")
+    assert await circle() > 5
+    found = await suggestions.open_list(1000)
+    assert sorted(ident for row in found for ident in _ids(row)) == list(range(1, size + 1)) and len(found) == 60
+    await circle()
+    assert await suggestions.open_list(1000) == found  # второй круг ничего не меняет
+    assert checked and all(only is not None and len(only) <= 400 for only in checked)
+
+
+async def test_an_unavailable_ledger_keeps_the_place_of_questions(queue, monkeypatch):  # noqa: F811
+    await _text(queue, 1)
+
+    async def away(name):
+        return name != "fin_transactions"
+    monkeypatch.setattr(text_questions, "has_table", away)
+    place = {"cursor": 7, "recheck": 3}
+    assert await text_questions.refresh(CTX.refs, "v", NOW, place) == text_questions.Outcome(0, place)
+
+
+async def test_a_question_about_a_vanished_operation_is_closed(queue):  # noqa: F811
+    await _text(queue, 1)
+    await _pass()
+    await sql(queue, "DELETE FROM fin_transactions")
+    await _pass()
+    assert not await _open() and len(await sql(queue, "SELECT id FROM financier_suggestions")) == 1
 
 
 async def test_other_proposals_and_questions_are_left_alone(queue):  # noqa: F811

@@ -54,8 +54,8 @@ async def test_text_questions_on_postgres(db, monkeypatch):  # noqa: F811
         assert await bank_offers.refresh(REFS) == 1
         offer, = await opened()
         assert offer["payload"]["evidence"] == {"purchase_tx_id": 7, "purchase_day": "2026-01-05"}
-        assert await text_questions.refresh(REFS, VERSION, NOW) == 3
-        assert await text_questions.refresh(REFS, VERSION, NOW) == 0
+        assert (await text_questions.refresh(REFS, VERSION, NOW)).new == 3
+        assert (await text_questions.refresh(REFS, VERSION, NOW)).new == 0
         _, same, mixed, payee = await opened()
         assert same["payload"]["tx_ids"] == [3, 4, 5] and mixed["payload"]["tx_ids"] == [6]
         assert payee["payload"]["similar"]["tx_ids"] == [7]
@@ -65,9 +65,12 @@ async def test_text_questions_on_postgres(db, monkeypatch):  # noqa: F811
                            " explained_at = '2026-12-21' WHERE id = 3")
         assert await suggestions.reject(payee["id"])
         for _ in range(2):
-            assert await text_questions.refresh(REFS, VERSION, NOW) == 0
+            assert (await text_questions.refresh(REFS, VERSION, NOW)).new == 0
             assert [row["kind"] for row in await opened()] == ["explanation", "question", "question"]
-            left = next(row for row in await opened() if row["key"] == same["key"])
+            left = next(row for row in await opened() if row["key"] == f"{same['key']}#2")
+            assert (await conn.fetchrow("SELECT status, decided_by FROM financier_suggestions WHERE id = $1", same["id"])
+                    )["decided_by"] == "financier:revision"
+            assert await bank_rule.unreviewed(REFS, [8]) == []
             assert left["payload"]["tx_ids"] == [4, 5] and "similar" not in left["payload"]  # ответ об одной покупке не общий
         await conn.execute("UPDATE fin_transactions SET description = 'Зразок Два' WHERE id BETWEEN 3 AND 5")
         await text_questions.refresh(REFS, VERSION, NOW)

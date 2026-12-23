@@ -46,7 +46,8 @@ _FROM = ("FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id"
 # Номера операций подставляются прямо в запрос: их число не ограничено числом параметров драйвера.
 _LISTS = {"refs": {}, "kinds": {}, "ruled": {"type_": BigInteger(), "literal_execute": True},
           "renewed": {"type_": BigInteger(), "literal_execute": True}}
-_LISTS["banked"] = _LISTS["paired"] = _LISTS["asked"] = _LISTS["ruled"]
+_LISTS["banked"] = _LISTS["paired"] = _LISTS["asked"] = _LISTS["only"] = _LISTS["ruled"]
+_ONLY = " AND t.id IN :only"
 
 
 async def ready() -> bool:
@@ -66,7 +67,7 @@ async def save_state(body: dict[str, Any]) -> None:
         await s.commit()
 
 
-async def _by_rules(refs: set[str]) -> dict[str, list[int]]:
+async def _by_rules(refs: set[str], only: Iterable[int] | None = None) -> dict[str, list[int]]:
     """Операции под живыми правилами владельца: `ruled` — все, `renewed` — где правило новее разбора.
 
     Правила применяет код F5, как и при самом разборе: своей копии условий у очереди нет.
@@ -80,7 +81,8 @@ async def _by_rules(refs: set[str]) -> dict[str, list[int]]:
                                         .columns(created_at=DateTime()))).all())
         stmt, params = _bound(
             "SELECT t.id, t.account_id, t.at, t.amount, t.currency, t.counterparty_raw, t.description,"
-            f" s.updated_at AS seen_at {_FROM}", {"refs": sorted(refs), "kinds": list(POSTINGS)})
+            f" s.updated_at AS seen_at {_FROM}{'' if only is None else _ONLY}",
+            {"refs": sorted(refs), "kinds": list(POSTINGS), "only": sorted(only or ())})
         operations = rows(await s.execute(stmt.columns(
             at=DateTime(timezone=True), amount=Numeric(38, 8), seen_at=DateTime()), params))
     for tx in operations:
@@ -129,8 +131,9 @@ async def _due(s: Any) -> str:
         f" {_FROM}")
 
 
-async def _params(refs: set[str], version: str, now: datetime, paired: Iterable[int]) -> dict[str, Any]:
-    return {**await _by_rules(refs), "paired": sorted(paired), "refs": sorted(refs), "kinds": list(POSTINGS), "version": f"m{version}:%", "attempts": MAX_ATTEMPTS,
+async def _params(refs: set[str], version: str, now: datetime, paired: Iterable[int],
+                  only: Iterable[int] | None = None) -> dict[str, Any]:
+    return {**await _by_rules(refs, only), "paired": sorted(paired), "refs": sorted(refs), "kinds": list(POSTINGS), "version": f"m{version}:%", "attempts": MAX_ATTEMPTS,
             "retry": now - RETRY_AFTER, "veranda_mail_pattern": veranda_mail_pattern()}
 
 
@@ -140,33 +143,39 @@ def _bound(sql: str, params: dict[str, Any]) -> Any:
 
 
 async def due(refs: set[str], version: str, now: datetime, *, fresh: datetime, after: int = 0,
-              limit: int = 50, skip: set[int] | None = None, paired: Iterable[int] = ()) -> list[int]:
+              limit: int = 50, skip: set[int] | None = None, paired: Iterable[int] = (),
+              banked: Iterable[int] | None = None, only: list[int] | None = None) -> list[int]:
     """Следующая пачка по кругу от курсора. Свежие новые операции разбирает дневной проход.
 
     `skip` — операции, которые ждут ответа модели: они не занимают места в пачке.
     `paired` — операции, у которых нашлась пара (`transfer_scan`): это отдельный повод для разбора.
+    `banked` — то же для операций, которые назвал банк; None: сверить журнал целиком, для отчёта.
+    `only` — ответить лишь об этих операциях, остальной журнал не читать.
     """
     if not refs:
         return []
-    base = {**await _params(refs, version, now, paired), "banked": await bank_rule.unreviewed(refs)}
+    base = {**await _params(refs, version, now, paired, only), "only": only or [],
+            "banked": await bank_rule.unreviewed(refs, only) if banked is None else sorted(banked)}
     async with get_session() as s:
         stmt, params = _bound(
             f"SELECT id FROM ({await _due(s)}) q WHERE reason IS NOT NULL AND held = 0"
             " AND (reason NOT IN ('new', 'error') OR at < :fresh) AND id NOT IN :skip"
+            f"{'' if only is None else ' AND id IN :only'}"
             " ORDER BY CASE WHEN id > :after THEN 0 ELSE 1 END, id LIMIT :limit",
             {**base, "fresh": fresh, "after": after, "limit": limit, "skip": sorted(skip or ())})
         return list((await s.execute(stmt.bindparams(
             bindparam("fresh", type_=DateTime(timezone=True)), bindparam("skip", expanding=True)), params)).scalars())
 
 
-async def progress(refs: set[str], version: str, now: datetime, paired: Iterable[int] = ()) -> dict[str, Any]:
+async def progress(refs: set[str], version: str, now: datetime, paired: Iterable[int] = (),
+                   banked: Iterable[int] | None = None) -> dict[str, Any]:
     """`done` — объяснены, `unknown` — проверены, но объяснения нет, `left` — ждут разбора.
 
     `asked` — та часть `unknown`, о которой уже открыт вопрос или предложение. Об остальных нет ничего.
     """
     if not refs:
         return {"total": 0, "done": 0, "unknown": 0, "asked": 0, "left": 0, "reasons": {}}
-    base = {**await _params(refs, version, now, paired), "banked": await bank_rule.unreviewed(refs),
+    base = {**await _params(refs, version, now, paired), "banked": await bank_rule.unreviewed(refs) if banked is None else sorted(banked),
             "asked": sorted(await waiting_for_owner())}
     async with get_session() as s:
         stmt, params = _bound(
@@ -190,18 +199,30 @@ async def unexplained(refs: set[str]) -> set[int]:
         return set((await s.execute(stmt, params)).scalars())
 
 
-async def operations(refs: set[str], *, named: bool) -> list[dict[str, Any]]:
-    """Операции с контрагентом (`named`) или без него, с ответом владельца, если он есть."""
+async def unnamed(refs: set[str], *, after: int = 0, limit: int, answered: bool = False) -> list[int]:
+    """Номера операций без контрагента после `after` либо последние, на которые ответил владелец."""
     if not refs:
         return []
-    ruled = await _by_rules(refs)
+    order = f"AND {OWNER_ANSWER} ORDER BY t.explained_at IS NULL, t.explained_at DESC, t.id DESC" if answered else "ORDER BY t.id"
+    stmt, params = _bound(f"SELECT t.id {_FROM} AND coalesce(trim(t.counterparty_raw), '') = '' AND t.id > :after {order} LIMIT :limit",
+                          {"refs": sorted(refs), "kinds": list(POSTINGS), "after": after, "limit": limit})
+    async with get_session() as s:
+        return list((await s.execute(stmt, params)).scalars())
+
+
+async def operations(refs: set[str], *, named: bool, only: Iterable[int] | None = None) -> list[dict[str, Any]]:
+    """Операции с контрагентом (`named`) или без него, с ответом владельца, если он есть. `only` — лишь эти."""
+    only = None if only is None else sorted(only)
+    if not refs or only == []:
+        return []
+    ruled = await _by_rules(refs, only)
     async with get_session() as s:
         stmt, params = _bound(
             "SELECT t.id, t.account_id, t.day, t.amount, t.currency, t.counterparty_raw, t.description, t.explained_at,"
             " s.outcome,"
             f" CASE WHEN {OWNER_ANSWER} THEN t.explanation END AS explanation, {await _known()} {_FROM}"
-            f" AND coalesce(trim(t.counterparty_raw), '') {'<>' if named else '='} '' ORDER BY t.id",
-            {"refs": sorted(refs), "kinds": list(POSTINGS), **ruled})
+            f" AND coalesce(trim(t.counterparty_raw), '') {'<>' if named else '='} ''{'' if only is None else _ONLY} ORDER BY t.id",
+            {"refs": sorted(refs), "kinds": list(POSTINGS), "only": only or [], **ruled})
         return rows(await s.execute(stmt.columns(amount=Numeric(38, 8), explained_at=DateTime()), params))
 
 
