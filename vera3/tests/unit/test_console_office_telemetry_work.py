@@ -15,6 +15,7 @@ from dashboard.console.office_telemetry_work import (
     broker_runs,
     work_rows,
 )
+from dashboard.console.office_telemetry_work_repo import _spans
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_department import (
     DepartmentCallRow,
@@ -122,8 +123,9 @@ def test_a_quota_wait_inside_one_run_is_not_work():
     assert (row["busy_ms"], row["runs"], len(row["spans"])) == (15 * MINUTE, 1, 2)
 
 
-def mark(state: str, minutes: float, run_id: int = 1, fence: int = 1, work: tuple = ()) -> BrokerMark:
-    return BrokerMark("T", ago(minutes), "broker-claude", fence, state, run_id, work)
+def mark(state: str, minutes: float, run_id: int = 1, fence: int = 1, work: tuple = (),
+         agent: str = "broker-claude", principal: str | None = None) -> BrokerMark:
+    return BrokerMark("T", ago(minutes), agent, fence, state, run_id, work, principal)
 
 
 def test_broker_run_boundaries():
@@ -140,9 +142,23 @@ def test_broker_run_boundaries():
     real = ((ago(299), ago(280)),)
     [known], _ = broker_runs([mark("started", 300), mark("settled", 5, fence=2, work=real)], {})
     assert known.work == real
-    [headless], none = broker_runs([mark("settled", 5, work=real)], {})
-    assert (headless.start, headless.work, none) == (ago(299), real, 0)
+    # Without the start only the recorded submitter owns the time, not the holder who wrote the result.
+    adopted = mark("settled", 5, fence=2, work=real, agent="broker-codex", principal="broker-claude")
+    [headless], none = broker_runs([adopted], {})
+    assert (headless.agent, headless.start, headless.work, none) == ("broker-claude", ago(299), real, 0)
+    [taken], _ = broker_runs([mark("started", 300, principal="broker-claude"), adopted], {})
+    assert (taken.agent, taken.work, taken.received) == ("broker-claude", real, None)
+    assert broker_runs([mark("settled", 5, work=real, agent="broker-codex")], {}) == ([], 1)
     assert broker_runs([mark("settled", 5)], sign) == ([], 1)
+
+
+@pytest.mark.parametrize("raw", [
+    None, [], {"began": 1}, "text", 5, [["2026-12-23T10:00:00+00:00"]], [["2026-12-23T10:00:00+00:00", None]],
+    [["not a time", "2026-12-23T10:00:00+00:00"]], [["2026-12-23T11:00:00+00:00", "2026-12-23T10:00:00+00:00"]],
+    [["2026-12-23T10:00:00+00:00", "2026-12-23T10:30:00+00:00"], ["2026-12-23T10:20:00+00:00", "2026-12-23T11:00:00+00:00"]],
+])
+def test_broken_boundaries_mean_unknown_time(raw):
+    assert _spans(raw) == ()
 
 
 def test_runs_under_one_fence_keep_their_own_boundaries():
@@ -212,6 +228,8 @@ async def seed_work(monkeypatch) -> None:
         data = {"broker_run": {"state": state, "run_id": run_id, "card": "raw-card"}} if state else None
         if run_id == 7 and state == "settled":  # queued 5 minutes, the result came 4 minutes late
             data["broker_run"]["work"] = [[f"{ago(m).isoformat()}+00:00" for m in (394, 334)]]
+        if run_id == 11 and state == "settled":  # a damaged record must not break the page
+            data["broker_run"]["work"] = [["not a time", None]]
         events.append(Event(room="main", task_id=task, at=ago(minutes), kind=kind, agent=agent,
                             fencing_token=fence, data=data,
                             text="broker: raw-tool" if minutes == 25 else "raw-log"))

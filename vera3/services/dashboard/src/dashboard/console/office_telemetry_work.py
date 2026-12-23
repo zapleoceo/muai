@@ -24,6 +24,7 @@ class BrokerMark:
     state: str
     run_id: int
     work: tuple[tuple[datetime, datetime], ...] = ()
+    principal: str | None = None  # who submitted the run; `agent` only wrote this line down
 
 
 @dataclass(frozen=True)
@@ -77,7 +78,9 @@ def broker_runs(
         started = [m for m in rows if m.state == "started"]
         settled = [m for m in rows if m.state == "settled"]
         work = next((m.work for m in settled if m.work), ())
-        if not started and not work:
+        owner = next((m.principal for m in rows if m.principal), started[0].agent if started else None)
+        # Without the submitter the time is nobody's: `agent` of the result may be a later holder.
+        if owner is None or not (started or work):
             headless += 1
             continue
         first = (started or settled)[0]
@@ -85,7 +88,7 @@ def broker_runs(
         received = settled[0].at if settled and len({m.fence for m in rows}) == 1 else None
         alone = len(placed[(task_id, first.fence)]) == 1
         seen = signs.get((task_id, first.fence, first.agent)) if alone else None
-        runs.append(WorkRun(first.agent, "office_broker", first.at if started else work[0][0],
+        runs.append(WorkRun(owner, "office_broker", first.at if started else work[0][0],
                             work, received, seen))
     return runs, headless
 
