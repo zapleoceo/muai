@@ -10,7 +10,7 @@ from typing import Literal
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import and_, or_
+from sqlalchemy import or_
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow as E
 from vera_shared.redact_view import redact_view
@@ -126,7 +126,7 @@ async def _month(month: str, state: dict, rows=st.rows) -> tuple[list[dict], dic
     left, right = (datetime.combine(d, time(), st.TZ).astimezone(UTC).replace(tzinfo=None) for d in (start, end))
     ids = {int(r["id"].split("-")[1]) for r in existing.values()
            if r["id"].startswith("evt-") and not r["archived"] and r["day"].startswith(month)}
-    stmt = sources.query().where(or_(and_(E.occurred_at >= left, E.occurred_at < right), E.id.in_(ids)))
+    stmt = sources.query().where(or_(sources.received(left, right), E.id.in_(ids)))
     chats = await repo.work_chats()
     candidates = {}
     async with get_session() as db:
@@ -148,7 +148,7 @@ async def _month(month: str, state: dict, rows=st.rows) -> tuple[list[dict], dic
     candidates.update(await _card_candidates(month, existing))
     counts = defaultdict(int)
     for item in candidates.values():
-        if item["id"] not in existing:
+        if item["id"] not in existing and sources.moved(item):
             counts[sources.signature(item)] += 1
     report, originals = [], {}
     for item in candidates.values():
