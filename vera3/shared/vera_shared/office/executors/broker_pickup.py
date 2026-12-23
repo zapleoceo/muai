@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.office import pm_models
+from vera_shared.office import fitness, pm_models
 from vera_shared.office.dispatch import offers_repo
 from vera_shared.office.dispatch.accept import ACCEPT_LEASE_S, _check_eligible
 from vera_shared.office.executors.broker_marks import has_live_mark, unresolved
@@ -88,7 +88,8 @@ async def _suits(s: AsyncSession, task: RoomTaskRow, who: LeaseHolder, ident: Le
         await _check_eligible(s, task, executor, who.principal, ident, now, access)
     except NotAllowed:
         return False
-    return not await pm_models.refusal(s, task, now, who.principal, None, ident)
+    return not (await pm_models.refusal(s, task, now, who.principal, None, ident)
+                or await fitness.withheld(s, task, ident.instance_id))
 
 
 async def _take(room: str, task_id: str, who: LeaseHolder, free: frozenset[str],

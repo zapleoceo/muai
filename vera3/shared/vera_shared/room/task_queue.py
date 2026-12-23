@@ -12,7 +12,7 @@ from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.db.models_office import RoomTaskOriginRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskQuestionRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
-from vera_shared.office import pm_models
+from vera_shared.office import fitness, pm_models
 from vera_shared.office.self_pickup import in_self_pickup, is_self_pickup
 from vera_shared.room.claim_gate import answered_questions, check_new_lease
 from vera_shared.room.lease_instances import LeaseIdentity, resolve_instance
@@ -155,8 +155,8 @@ async def _delivery_reserved(s, row, now, identity) -> bool:
     if not reserved:
         return False
     registered = await s.get(RoomLeaseInstanceRow, identity.instance_id) if identity else None
-    if not registered or (registered.client_info or {}).get("session") != row.responsible:
-        return True
+    if not registered or row.responsible not in ((registered.client_info or {}).get("session"), registered.principal):
+        return True  # A request to a whole account is open to each of its sessions that suits the card.
     recipient = reserved.get("recipient")
     if not recipient:
         key = sha256(row.task_id.encode()).hexdigest()
@@ -194,9 +194,11 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
                     skip_origin: tuple[str, str] | None = None,
                     skip_office_intake: bool = False,
                     instance: str | None = None, visit=None,
-                    probe_only: bool = False) -> dict[str, Any] | None:
+                    probe_only: bool = False, relay: bool = False) -> dict[str, Any] | None:
     """Берёт одну подходящую задачу. Каждый кандидат блокируется FOR UPDATE SKIP LOCKED
-    и перепроверяется под блокировкой: параллельный подбор не отдаст одну задачу двоим."""
+    и перепроверяется под блокировкой: параллельный подбор не отдаст одну задачу двоим.
+
+    relay: служба только передаёт карточку дальше и сама её не выполняет, пригодность не проверяется."""
     async with get_session() as s:
         first = await resolve_instance(s, agent, instance)
         require_instance_if_canary(agent, first)
@@ -268,6 +270,11 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
                     or await pm_models.refusal(s, row, now, agent, session, identity)):
                 if visit:
                     visit.reasons.add("требования к сессии и доступу")
+                continue
+            if not relay and (lacking := await fitness.withheld(
+                    s, row, identity.instance_id if identity else None)):
+                if visit:
+                    visit.reasons.add(f"требования карточек, которых нет в паспорте сессии ({lacking.names})")
                 continue
             if probe_only:
                 return {"available": True}

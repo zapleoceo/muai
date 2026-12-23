@@ -86,15 +86,17 @@ async def _reason(db: AsyncSession, task: Task, answered: bool) -> str | None:
         if instead := answered_instead(await answered_questions(db, task)):
             return f"{instead} ответил на вопрос, но продолжить некому"
         return "вы ответили на вопрос, но продолжить некому"
-    if task.waiting_reason == ASSIGNED and task.responsible:
-        return f"назначен {task.responsible}, но задачу не берёт"
-    if machine := await device_route.requested_machine(db, task):
-        return ("в тексте названы разные устройства, неясно, где выполнять" if machine == "?"
-                else f"нужен исполнитель на устройстве {machine}")
     body = Item.body
     ticket = await db.scalar(select(body).where(
         Item.kind == "inbox_delivery", body["room"].as_string() == task.room,
         body["task"].as_string() == task.task_id).order_by(body["at"].as_string().desc()).limit(1)) or {}
+    if warning := ticket.get("warning"):
+        return f"назначен {task.responsible}, но задачу не берёт. {warning.rstrip('.')}"
+    if task.waiting_reason == ASSIGNED and task.responsible:
+        return f"назначен {task.responsible}, но задачу не берёт"
+    if machine := await device_route.requested_machine(db, task):
+        return ("работа нужна на нескольких устройствах, а одна сессия подтверждает только одно. Разделите карточку"
+                if machine == "?" else f"нужен исполнитель на устройстве {machine.replace('|', ' или ')}")
     if ticket.get("exhausted") or ticket.get("state") == "escalated":
         return "исполнители не отвечают на запросы"
     if ticket.get("state") == "unroutable":

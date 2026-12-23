@@ -87,6 +87,25 @@ async def test_offer_reaches_wait_and_is_accepted_with_one_lease(sqlite_db, cana
     assert (await probing.office_wait("claude", handle))["offers"] == []
 
 
+async def test_unsuitable_session_gets_no_offer_and_accepts_none(sqlite_db, canary) -> None:
+    from vera_shared.db.models_room import RoomTaskRow
+    from vera_shared.office.dispatch import live
+
+    async def rename(title: str) -> None:
+        async with sqlite_db() as s:
+            (await s.get(RoomTaskRow, ("main", "t1"))).title = title
+
+    handle = await _ready(sqlite_db)
+    await open_task(sqlite_db, "t1")
+    await rename("Собрать выпуск для Windows")
+    assert await live.offer_due(router(), "main", "t1") == 0
+    await rename("Поправить форму")
+    offer = await offered(sqlite_db, "t1")
+    await rename("Собрать выпуск для Windows")  # the request was corrected after the offer
+    with pytest.raises(OfferLost, match="Windows"):
+        await accept_offer(handle, offer)
+
+
 async def test_stalled_delivery_reissues_on_assignment_and_reaches_real_acceptance(
     sqlite_db, canary, monkeypatch,
 ) -> None:

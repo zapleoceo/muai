@@ -39,6 +39,7 @@ QUESTION = (
 )
 FIELDS = {
     "model.declared": "Модель", "hardware.name": "Компьютер",
+    "hardware.os": "Операционная система. Без неё карточки для Windows этой сессии не выдаются.",
     "provider_account.label": ("Email текущей подписки, если известен. "
                                "Если нет — provider_account=null."),
     "provider_account.provider": "Провайдер этой подписки, если известен.",
@@ -48,7 +49,8 @@ FIELDS = {
     "limits_source": "Если лимиты неизвестны, передайте unknown и null в limits.",
     "runtime_settings": ("Тип клиента и где меняются его настройки. client: codex-desktop, codex-cli, claude-code, "
                          "claude-desktop или other. prompt, tools, connectors: local (в самом клиенте), "
-                         "unavailable или unknown. Передавайте в каждом отчёте, без содержимого настроек."),
+                         "unavailable или unknown. Передавайте в каждом отчёте, без содержимого настроек. "
+                         "Без client карточки с кодом этой сессии не выдаются."),
 }
 
 

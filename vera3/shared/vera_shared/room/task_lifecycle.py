@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.office import pm_models
+from vera_shared.office import fitness, pm_models
 from vera_shared.room import estimate
 from vera_shared.room.claim_gate import answered_questions, check_new_lease
 from vera_shared.room.jira_only import JiraOnly, is_jira_only, require_not_jira_only
@@ -79,6 +79,8 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
             if new_binding and (reason := await pm_models.refusal(
                     s, row, now, agent, session, identity, explicit=True)):
                 raise TaskBusy(reason)
+            warning = (await fitness.claim_warning(s, row, identity.instance_id if identity else None)
+                       if new_binding else None)
             answered = await answered_questions(s, row)
             prev_instance = row.holder_instance
             previous_until = row.lease_until
@@ -100,7 +102,8 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
                           ("heartbeat", renewal)]
             else:
                 data = _claim_data(outcome, prev_instance, row, answered)
-                events = [(claim_event(outcome), {**(data or {}), **estimated})]
+                events = [(claim_event(outcome), {**(data or {}), **estimated,
+                                                  **({"warning": warning} if warning else {})})]
             for kind, data in events:
                 if data or outcome != "heartbeat":
                     await record_event(s, room=room, task_id=task_id, kind=kind, agent=agent,
@@ -109,6 +112,7 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
             await s.flush()  # an empty renewal writes no event, so nothing else flushes it
             await s.refresh(row)
             return {**task_dict(row), **({"answered_questions": answered} if answered else {}),
+                    **({"warning": warning} if warning else {}),
                     **estimate.hint_field(estimate.claim_hint(row, estimate_hours, estimated))}
     except IntegrityError:
         raise TaskBusy(f"task {task_id!r} was created concurrently; retry the claim"

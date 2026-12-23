@@ -14,6 +14,7 @@ from vera_shared.inbox.policy import confidence_threshold
 from vera_shared.llm.client import chat_async
 from vera_shared.llm.prompt_json import prompt_json
 from vera_shared.llm.templates_dashboard import TEMPLATES
+from vera_shared.office import fitness
 from vera_shared.office.acl import OfficePrincipal
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.intake_common import office_room
@@ -42,7 +43,7 @@ from dashboard.console.inbox.project_sources import (
 from dashboard.console.inbox.store import DELEGATED, JOB
 from dashboard.console.studio_team import state as st
 
-ROLES = selection.ROLE_LABELS
+ROLES = fitness.ROLE_LABELS
 SKIP = {"work": "Рабочий контекст IT STEP · Jira", "memory": "Информация без открытого поручения",
         "noise": "Нет полезного действия · реклама, массовое уведомление или шум"}
 # Эти профили всегда ведёт исполнитель: код и деньги диспетчер сам не закрывает.

@@ -9,6 +9,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
+from vera_shared.office import fitness
 from vera_shared.office.acl import OfficePrincipal
 from vera_shared.office.intake_common import IntakeConflict, office_room
 from vera_shared.office.owner_task import console_origin, owner_acts
@@ -71,7 +72,7 @@ async def create_office_task(body: NewTask) -> dict[str, Any]:
                          "reason": "Готовится ТЗ PM" if pending else "Повтор действующей цели"})
             return {"task_id": key, "room": room, "created": key == task_id, "preparing": pending}
         description = title + " " + goal
-        role = selection.direct_role(description)
+        role = fitness.direct_role(description)
         target, recipient, why = await selection.select_executor(body.project, role, description)
         try:
             made = await submit(
