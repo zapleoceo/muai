@@ -14,7 +14,7 @@ from vera_shared.timeutil import utc_naive_now
 from dashboard.console.financier import backlog_queue, bank_rule, suggestions
 from dashboard.console.financier.bank_texts import recognise
 from dashboard.console.financier.deps import has_table
-from dashboard.console.financier.matching import group_of
+from dashboard.console.financier.matching import account_group
 from dashboard.console.financier.tables import suggestions_table
 from dashboard.console.studio_team import state as st
 
@@ -124,7 +124,7 @@ async def refresh(refs: set[str]) -> int:
         rest = await backlog_queue.similar(refs, covered[named], settled) if shared else None
         if rest is None:
             stale.append(row["id"])
-            if shared and (group := group_of(covered[named])):
+            if shared and (group := account_group(covered[named])):
                 asked.add(group)  # без вопроса группа не разобрана: после отказа владельца её нужно спросить заново
         else:
             tx_id = row["tx_id"] if row["tx_id"] in rest["tx_ids"] else rest["tx_ids"][0]

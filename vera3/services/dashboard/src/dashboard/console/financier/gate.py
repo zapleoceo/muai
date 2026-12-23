@@ -31,7 +31,7 @@ def by_code(tx: dict[str, Any], found: Any, answered: set[str]) -> str | None:
         return None
     if not found.searched:
         return WAIT  # источник чеков недоступен: «нет данных» ещё не установлено
-    group = backlog_queue.group_of(tx)
+    group = backlog_queue.account_group(tx)
     if group is None:
         return NO_DATA
     return ANSWERED if group in answered else None
@@ -49,7 +49,7 @@ class Gate:
                      resumed: bool = False) -> tuple[str, dict[str, Any] | None]:
         """`resumed` — задание уже у Брокера: предел новых разборов его не останавливает, сбой модели откладывает."""
         # Своё основание у операции (платёж плана, чек, кандидат) — разбирается отдельно, не как часть группы.
-        self.group = None if found.evidence else backlog_queue.group_of(tx)
+        self.group = None if found.evidence else backlog_queue.account_group(tx)
         decision = by_code(tx, found, self.answered)
         if decision:
             return decision, None

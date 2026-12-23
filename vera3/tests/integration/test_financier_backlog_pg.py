@@ -76,7 +76,8 @@ async def test_queue_selection_on_postgres(db, monkeypatch):  # noqa: F811
         await conn.execute("UPDATE fin_explain_rules SET created_at = '2026-12-21'")
         assert (await backlog_queue.progress(REFS, "aaaaaaaa", NOW))["reasons"]["owner_rule"] == 2
         assert 8 in await backlog_queue.due(REFS, "aaaaaaaa", NOW + timedelta(days=2), fresh=fresh)
-        found = await backlog_queue.similar(REFS, {"amount": "-1", "currency": "UAH", "counterparty_raw": "магазин "})
+        found = await backlog_queue.similar(REFS, {"account_id": 1, "amount": "-1", "currency": "UAH",
+                                                  "counterparty_raw": "магазин "})
         assert found["count"] == 2 and found["tx_ids"] == [1, 2] and found["amount_max"] == 2
         assert await backlog_queue.answers(REFS) == {}
         await conn.execute("UPDATE fin_transactions SET status = 'explained', explained_by = 'owner', explanation = 'Продукты',"

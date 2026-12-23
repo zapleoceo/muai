@@ -434,7 +434,7 @@ async def test_backlog_keeps_its_workflow_and_remembers_the_group(sqlite_db, mon
     monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["telegram","me"]]')
     monkeypatch.setattr(engine_role.review, "plan_item_for", lambda *_: None)
     tx, = await passes.deps_ledger.transactions(REFS, tx_id=1)
-    group = engine_role.backlog_queue.group_of(tx)
+    group = engine_role.backlog_queue.account_group(tx)
     policy = await engine_role.review.finance_policy()
     found = await engine_role.review.assess(tx, CTX)
     gate = engine_role.review.Gate(1)

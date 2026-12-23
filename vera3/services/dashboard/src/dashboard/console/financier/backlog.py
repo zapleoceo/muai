@@ -19,11 +19,12 @@ from dashboard.console.financier import (
     event_review,
     flag,
     own_transfer,
+    owner_rules,
     resume,
     suggestions,
     transfer_scan,
 )
-from dashboard.console.financier.backlog_queue import group_of
+from dashboard.console.financier.backlog_queue import account_group
 from dashboard.console.financier.deps import Unavailable
 from dashboard.console.financier.gate import (
     OWN_TRANSFER,
@@ -125,6 +126,7 @@ async def backlog_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]
     """Одна пачка. Курсор хранится в базе: перезапуск продолжает круг, ни одна запись из очереди не выпадает."""
     if not await backlog_queue.ready():
         return None
+    learned = await owner_rules.learn_quietly(ctx.refs)  # до отбора: новое правило сразу возвращает свои операции
     before = await backlog_queue.state()
     saved = before.get("transfers") or {}
     recheck = await _recheck_transfers(ctx, int(saved.get("recheck") or 0))
@@ -147,6 +149,7 @@ async def backlog_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]
     events = await _retry_events(ctx, ask, gate)
     scan = scan.without({*waiting, *queue})
     body = {"at": now.isoformat(), "cursor": cursor, "rules_version": version, "result": dict(sorted(result.items())),
+            "owner_rules": learned,
             **await backlog_queue.progress(ctx.refs, version, utc_naive_now(), scan.waiting),
             "transfers": {"recheck": recheck, "cursor": scan.cursor, "waiting": scan.waiting},
             "events": {**await event_queue.progress(), **events}}
@@ -185,7 +188,7 @@ async def dry_run(ctx: Ctx, now: datetime) -> dict[str, Any]:
         if found.out["bank_rule"]:
             outcome[bank_rule.REASON] += 1
             continue
-        decision, group = by_code(tx, found, answered), group_of(tx)
+        decision, group = by_code(tx, found, answered), account_group(tx)
         if found.out["explained"]:
             outcome["explained"] += 1
         elif found.transfer:
