@@ -148,3 +148,10 @@ def test_card_wait_and_read_fit_the_proxy_limit():
     conf = Path(__file__).resolve().parents[2] / "infra/nginx/my.zapleo.com.conf"
     limit = min(int(s) for s in re.findall(r"proxy_read_timeout (\d+)s", conf.read_text(encoding="utf8")))
     assert limit > bybit_sync.CARD_WAIT + bybit_sync.CARD_BUDGET
+
+
+async def test_history_state_is_unknown_when_it_cannot_be_read(sqlite_db, exchange, monkeypatch):
+    async with client(console_app()) as c:
+        assert (await c.get(BASE + "/bybit/history")).json() == {"endpoints": None}  # таблиц в SQLite нет
+        monkeypatch.setattr(bybit, "account_scope", lambda: "")
+        assert (await c.get(BASE + "/bybit/history")).json() == {"endpoints": []}

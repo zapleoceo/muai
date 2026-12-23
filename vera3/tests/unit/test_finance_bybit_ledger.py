@@ -3,6 +3,7 @@ import asyncio
 import tracemalloc
 from contextlib import nullcontext
 from dataclasses import replace
+from datetime import UTC, datetime
 from decimal import Decimal
 
 import pytest
@@ -14,6 +15,7 @@ from dashboard.console.finance import (
     bybit_worker,
     service,
 )
+from vera_shared.finance import bybit_history
 from vera_shared.finance.repo import SyncPosition, SyncResult
 
 pytestmark = pytest.mark.asyncio
@@ -25,6 +27,7 @@ class FakeRepo:
         self.cursors = dict(cursors or {})
         self.resumes = {}
         self.revs = {}
+        self.gaps = {}
         self.ops = {}
         self.records = []
 
@@ -37,7 +40,8 @@ class FakeRepo:
         return len(ops)
 
     async def sync_position(self, source, scope, endpoint):
-        return SyncPosition(self.cursors.get(endpoint), self.resumes.get(endpoint), self.revs.get(endpoint, 0))
+        return SyncPosition(self.cursors.get(endpoint), self.resumes.get(endpoint), self.revs.get(endpoint, 0),
+                            self.gaps.get(endpoint))
 
     async def save_position(self, source, scope, endpoint, new):
         if self.revs.get(endpoint, 0) != new.rev:
@@ -45,7 +49,14 @@ class FakeRepo:
         if new.cursor_ms is not None:
             self.cursors[endpoint] = new.cursor_ms
         self.resumes[endpoint], self.revs[endpoint] = new.resume, new.rev + 1
+        self.gaps[endpoint] = new.gap
         return replace(new, rev=new.rev + 1)
+
+    async def stored(self, hashes):
+        return sum(h in self.ops for h in hashes)
+
+    async def convert_coins(self, account):
+        return sorted({op.raw[side] for op in self.ops.values() for side in ("fromCoin", "toCoin")})
 
     async def record_sync(self, source, scope, endpoint, result):
         if result.cursor_ms is not None:
@@ -67,6 +78,7 @@ class FakeReader:
 def fake(monkeypatch):
     repo = FakeRepo()
     monkeypatch.setattr(bybit_ledger, "repo", repo)
+    monkeypatch.setattr(bybit_ledger, "bybit_history", repo)
     monkeypatch.setattr(bybit_ledger, "PAUSE", 0)
     monkeypatch.setattr(bybit_guard, "hold", lambda scope, wait_s=0: nullcontext())
     monkeypatch.setattr(bybit_ledger.time, "time", lambda: NOW / 1000)
@@ -413,3 +425,87 @@ async def test_repeated_page_cursor_is_an_error_not_an_endless_read(fake):
         "toAmount": "1"}], "nextPageCursor": "same"})
     result = await bybit_ledger._guarded(reader, "s", 7, spec("exchange"), NOW)
     assert not result.ok and "does not move" in result.ret_msg and len(reader.calls) == 2
+
+
+class Orders:
+    """Список обменов без дат: новые сверху, по одному на страницу. Общий список теряет курсор на странице `lost`."""
+
+    def __init__(self, rows, lost):
+        self.rows, self.lost, self.calls = rows, lost, []
+
+    async def query(self, path, **params):
+        coins = {name: params[name] for name in ("fromCoin", "toCoin") if name in params}
+        page = int(params.get("cursor") or 0)
+        self.calls.append((*coins.items(), page))
+        if not coins and page == self.lost:
+            raise bybit.BybitError(path, 10001, "invalid cursor")
+        found = [row for row in self.rows if all(row[name] == coin for name, coin in coins.items())]
+        return {"orderBody": found[page:page + 1], "nextPageCursor": str(page + 1) if page + 1 < len(found) else ""}
+
+
+def order(ident, coin, to="USDT"):
+    return {"exchangeTxId": ident, "createdTime": "1700000000", "fromCoin": coin, "toCoin": to, "fromAmount": "1",
+            "toAmount": "1"}
+
+
+async def test_lost_page_of_a_list_without_dates_is_never_complete_and_never_loops(fake, monkeypatch):
+    monkeypatch.setattr(bybit_ledger, "MAX_PAGES", 3)
+    exchange = spec("exchange")
+    hidden = order("hidden", "SOL", "ADA")  # ни одна из этих монет больше нигде не встречается
+    rows = [order("1", "BTC"), order("2", "ETH"), order("3", "BTC"), order("4", "XRP"), hidden, order("6", "BTC")]
+    reader = Orders(rows, lost=3)
+    first = await bybit_ledger._guarded(reader, "s", 7, exchange, NOW)
+    assert first.ok and fake.resumes["exchange"]["token"] == "3"  # 3 страницы, продолжение в следующем проходе
+    lost = await bybit_ledger._guarded(reader, "s", 7, exchange, NOW)
+    assert not lost.ok and lost.ret_code == 10001 and fake.gaps["exchange"] and "exchange" not in fake.cursors
+    for _ in range(4):
+        result = await bybit_ledger._guarded(reader, "s", 7, exchange, NOW)
+        assert not result.ok and result.ret_msg == bybit_ledger.UNCONFIRMED
+    found = {key.split(":")[1] for key in fake.ops}
+    assert found == {"1", "2", "3", "4", "6"}  # фильтры по монетам достали всё, кроме неизвестной пары
+    assert "exchange" not in fake.cursors
+    reader.calls.clear()
+    await bybit_ledger._guarded(reader, "s", 7, exchange, NOW)
+    assert reader.calls == [(0,)]  # дальше только первая страница: новостей нет
+    rows.insert(0, order("7", "DOGE"))
+    await bybit_ledger._guarded(reader, "s", 7, exchange, NOW)
+    assert "bybit-convert:7" in fake.ops and (("fromCoin", "DOGE"), 0) in reader.calls
+
+
+async def test_whole_list_read_in_one_go_closes_the_gap(fake):
+    fake.gaps["exchange"] = {"code": 10001, "since": 1, "done": [], "failed": []}
+    result = await bybit_ledger._guarded(Orders([order("1", "BTC"), order("2", "ETH")], None), "s", 7,
+                                         spec("exchange"), NOW)
+    assert result.ok and fake.gaps["exchange"] is None and fake.cursors["exchange"] == NOW
+
+
+async def test_refused_coin_is_skipped_and_a_rate_limit_is_not(fake, monkeypatch):
+    codes = {"BTC": 10001, "USDT": 10006}
+
+    class Refusing(Orders):
+        async def query(self, path, **params):
+            if code := codes.get(params.get("fromCoin")):
+                raise bybit.BybitError(path, code, "refused")
+            return await super().query(path, **params)
+
+    monkeypatch.setattr(bybit_ledger, "MAX_PAGES", 1)
+    fake.gaps["exchange"] = {"code": 10001, "since": 1, "done": [], "failed": []}
+    reader = Refusing([order("1", "BTC"), order("2", "BTC")], lost=1)
+    limited = await bybit_ledger._guarded(reader, "s", 7, spec("exchange"), NOW)
+    assert limited.ret_code == 10006 and fake.gaps["exchange"]["failed"] == [["fromCoin", "BTC"]]
+    codes.pop("USDT")
+    for _ in range(3):
+        await bybit_ledger._guarded(reader, "s", 7, spec("exchange"), NOW)
+    gap = fake.gaps["exchange"]
+    assert gap["failed"] == [["fromCoin", "BTC"]] and ["fromCoin", "USDT"] in gap["done"]
+
+
+@pytest.mark.parametrize("change, state", [
+    ({}, "complete"), ({"kv": {"rev": 1, "gap": {"code": 1}}}, "unconfirmed"), ({"kv": '{"resume": {"token": "2"}}'}, "reading"),
+    ({"cursor_ms": NOW - bybit_ledger.DAY}, "reading"), ({"cursor_ms": None}, "reading"),
+    ({"ret_msg": "TimeoutError"}, "refused"), ({"ret_code": 10005}, "refused"),
+    ({"ret_code": 10005, "kv": {"gap": {"code": 1}}}, "unconfirmed")])
+async def test_only_a_fully_read_endpoint_is_complete(change, state):
+    row = {"kv": {"rev": 1}, "ret_msg": None, "ret_code": None, "cursor_ms": NOW - bybit_ledger.OVERLAP,
+           "last_attempt_at": datetime.fromtimestamp(NOW / 1000, UTC).replace(tzinfo=None)}
+    assert bybit_history.endpoint_state({**row, **change}) == state

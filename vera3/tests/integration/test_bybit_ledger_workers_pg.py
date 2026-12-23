@@ -134,3 +134,42 @@ async def test_long_window_resumes_from_the_database_without_duplicates(pg_schem
     finally:
         await conn.close()
         await close_engine()
+
+
+@pytest.mark.asyncio
+async def test_unconfirmed_history_is_visible_to_readers_until_the_list_is_read_whole(pg_schema_reset, monkeypatch):
+    conn, account = await _prepare(pg_schema_reset, monkeypatch)
+    spec = next(e for e in bybit_ledger.ENDPOINTS if e.key == "exchange")
+    monkeypatch.setattr(bybit_ledger.bybit, "account_scope", lambda: SCOPE)
+    lost = [True]
+
+    class Orders:
+        async def query(self, path, **params):
+            page = int(params.get("cursor") or 0)
+            if page == 3 and lost and "fromCoin" not in params and "toCoin" not in params:
+                raise bybit_ledger.bybit.BybitError(path, 10001, "invalid cursor")
+            row = {"exchangeTxId": f"x{page}", "createdTime": "1764000000", "fromCoin": "BTC", "toCoin": "USDT",
+                   "fromAmount": "1", "toAmount": "2"}
+            return {"orderBody": [row], "nextPageCursor": str(page + 1) if page < 3 else ""}
+
+    async def state() -> dict:
+        result = await bybit_ledger._guarded(Orders(), SCOPE, account, spec, NOW)
+        await repo.record_sync("bybit", SCOPE, spec.key, result)
+        return next(e for e in await bybit_ledger.completeness() if e["endpoint"] == "exchange")
+
+    try:
+        assert {e["state"] for e in await bybit_ledger.completeness()} == {"not_read", "reading"}
+        assert (await state())["state"] == "reading"
+        for _ in range(6):
+            assert await state() == {"endpoint": "exchange", "state": "unconfirmed", "through": None}
+        assert await conn.fetchval("SELECT last_ok_at IS NULL OR cursor_ms IS NULL FROM fin_sync_state"
+                                   " WHERE endpoint='exchange'")
+        assert await conn.fetchval("SELECT count(*) FROM fin_transactions WHERE op_type='convert'"
+                                   " AND account_id=$1", account) == 4  # фильтр по монете дочитал список
+        await conn.execute("DELETE FROM fin_transactions WHERE op_type='convert'")
+        lost.clear()
+        monkeypatch.setattr(bybit_ledger, "MAX_PAGES", 10)
+        assert (await state())["through"] is not None
+    finally:
+        await conn.close()
+        await close_engine()
