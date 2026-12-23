@@ -141,6 +141,7 @@ async def chat_async(
     resume_job_id: int | str | None = None,
     free_only: bool = False,
     interactive: bool = False,
+    long_poll: bool = False,
     redact_input: bool = True,
     queue: str | None = None,
     require_queue: bool = False,
@@ -153,6 +154,7 @@ async def chat_async(
     ярлыки кластеров, могут ждать занятый free-пул дольше дефолтных 120с).
     `resume_job_id` — вернуться за результатом джобы из прошлого
     LLMJobPending вместо повторной отправки.
+    `long_poll` — забрать ответ сразу, как он готов: Брокер держит запрос открытым, приоритет задания прежний.
     `require_queue` — только эта очередь, без отката на capability; circuit тогда свой, у очереди.
     При открытом circuit breaker — мгновенный LLMCoolingDown."""
     _require_broker()
@@ -172,6 +174,7 @@ async def chat_async(
             free_only=free_only,
             interactive=interactive,
             queue=queue,
+            **({"long_poll": True} if long_poll else {}),
             **({"no_shell": True} if no_shell else {}),
             **({"require_queue": True} if require_queue else {}),
         )

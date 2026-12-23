@@ -97,6 +97,14 @@ Vera bug) sailed straight through as `None` into `usage_log`'s `NOT NULL`
 columns and crashed the insert. Fixed via `meta.get(...) or fallback`,
 which catches both "missing" and "present but null/empty".
 
+### Long poll (2026-12-23)
+
+Plain polling sleeps 5–10 s between polls (`poll_after_s` of the broker), so a finished answer waited for the
+next one. `chat_async(long_poll=True)` holds the poll open instead (`?wait=`, `LONG_POLL_S` = 10 s) and gets the
+answer as soon as the job ends. A job that is still pending, a network error or a 429 is polled again after
+`LONG_POLL_RETRY_S` = 2 s. The job priority does not change, unlike `interactive=True`, which is only for a first
+decision. brain-triage uses it for both its calls.
+
 ### Resuming a job the broker is still working on (2026-09-12)
 
 When the client's poll ceiling (`poll_deadline_s`) passes while the job is
@@ -350,6 +358,14 @@ step 2, after B2, defines the queues with measured steps. A queue is defined in
 the broker (`/management/queues`, part B2), not here; a non-system queue has at
 most 5 steps and no free-first reshaping, so it is not a copy of `vision` or
 `chat:fast` — measure before activating.
+
+**`agent.triage` (2026-12-23).** The first pass of an incoming event waited 60 s on a hung
+provider call before the next step, so slow events took 65-75 s. The queue has the free
+providers of `chat:fast` with 6-18 s per step and a 65 s deadline, no paid step. The
+deadline stays above 60 s on purpose: below that the broker fails the job instead of
+requeueing it. `brain-triage` reads `AGENT_QUEUES` from the server env. Turn it on with
+`AGENT_QUEUES=agent.memory,agent.triage`, turn it off by removing the name; both need the
+containers recreated.
 
 Memory (plan 6.3, [memory-entry.md](memory-entry.md)): `memory-judge` and the
 memory `find` call only the queue `memory_queue()` — `MEMORY_AGENT_QUEUE`, default
