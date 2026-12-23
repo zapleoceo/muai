@@ -151,6 +151,8 @@ services:
       ROOM_OAUTH_KEY: ${ROOM_OAUTH_KEY:-}
       # Кому владелец может выдать ЛИЧНУЮ ПАМЯТЬ по OAuth (ресурс /mcp/memory). Пусто — никому.
       MEMORY_OAUTH_ACTORS: ${MEMORY_OAUTH_ACTORS:-}
+      # запуск облачной задачи Duet по вопросу DOT (docs/duet-wake.md): "claude-duet|trig_id|токен"; пусто = выключено
+      DUET_WAKE_ROUTINE: ${DUET_WAKE_ROUTINE:-}
       TELEGRAM_DUET_SETUP: ${TELEGRAM_DUET_SETUP:-0}
       TELEGRAM_DUET_CLIENT_ID: ${TELEGRAM_DUET_CLIENT_ID:-}
       # Callback-хосты, которым можно регистрироваться публичным клиентом (так делают claude.ai и ChatGPT).
