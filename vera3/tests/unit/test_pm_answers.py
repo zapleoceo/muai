@@ -220,9 +220,14 @@ async def _sent(message_id=5):
     return await bot.send_next(AsyncMock(return_value=message_id), 7, 8)
 
 
-async def test_with_off_the_bot_sends_at_once_and_ignores_marks(sqlite_db, monkeypatch):
+@pytest.mark.parametrize("taken", [False, True])
+async def test_with_off_only_a_question_the_engine_has_taken_waits(sqlite_db, monkeypatch, taken):
     monkeypatch.delenv("PM_ENGINE", raising=False)
-    await _mark(await _ask(), "pm")
+    qid = await _ask()
+    if taken:
+        await _mark(qid, "pm")
+        assert not await _sent()
+        await _old(qid, 4)
     assert await _sent()
 
 
