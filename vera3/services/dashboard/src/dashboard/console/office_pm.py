@@ -100,9 +100,9 @@ async def preparing(task_id: str) -> bool:
 log = logging.getLogger(__name__)
 
 
-async def _policy(project: str):
+async def _policy(project: str, db=None):
     from vera_shared.inbox.policy import load_policy
-    return await load_policy(project, "pm")
+    return await load_policy(project, "pm", db)
 
 
 async def _version() -> dict:

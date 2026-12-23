@@ -1,4 +1,5 @@
-"""The PM role is the first to see the questions of executors. It answers plain project questions only.
+"""The PM role is the first to see the questions of executors. It answers only with a fact
+that the owner has marked in the rules of the project.
 
 Everything else goes on at once: private matters and disputes to Duet and DOT, the rest to the owner.
 An answer is written as `pm` and never counts as consent of the owner.
@@ -146,14 +147,21 @@ async def prepare(event: Row) -> roles.Request | roles.Done | roles.Fail:
     policy = await office_pm._policy(task.project)
     if not policy.allowed:
         return _to(qid, pm_role.OWNER, "Нет правил проекта, вопрос передан владельцу")
-    return pm_role.question_request(_card(task), question.question, policy.prompt)
+    if not (facts := pm_role.facts_of(policy.project_rules)):
+        return _to(qid, pm_role.OWNER, "В правилах проекта нет справок для PM, вопрос передан владельцу")
+    return pm_role.question_request(_card(task), question.question, policy.prompt, facts, policy.receipt)
 
 
 async def apply(event: Row, answer: roles.Answer) -> roles.Done | roles.Fail:
     qid = event["data"]["payload"]["qid"]
     if event.get("failures", 0) >= FAILURES:
         return _to(qid, pm_role.OWNER, f"{_DOWN}: {event['error']}")
-    verdict = pm_role.question_verdict(answer.text)
+    if not (found := await _pending(qid)):
+        return roles.Done("Вопрос уже не ждёт PM")
+    policy = await office_pm._policy(found[0].project)
+    if not policy.allowed or policy.receipt != event["memo"]["basis"]:
+        return _to(qid, pm_role.OWNER, "Правила проекта изменились, вопрос передан владельцу")
+    verdict = pm_role.question_verdict(answer.text, pm_role.facts_of(policy.project_rules))
     if verdict.to != pm_role.PM:
         return _to(qid, verdict.to, f"PM передал вопрос дальше: {verdict.basis}", owner_only=True)
 
@@ -162,8 +170,11 @@ async def apply(event: Row, answer: roles.Answer) -> roles.Done | roles.Fail:
             if not (found := await _open(db, qid)):
                 return
             task, question = found
-            # The card may have changed while the model was thinking.
-            if (to := _first(task, question)) != pm_role.PM:
+            # The card or the rules may have changed while the model was thinking.
+            to = _first(task, question)
+            if to == pm_role.PM and (await office_pm._policy(task.project, db)).receipt != policy.receipt:
+                to = pm_role.OWNER
+            if to != pm_role.PM:
                 await _pass_on(db, question, to)
                 return
             await questions.answer(room=task.room, task_id=task.task_id, qid=qid, text=verdict.text,

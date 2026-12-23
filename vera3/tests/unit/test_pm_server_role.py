@@ -1,6 +1,7 @@
 """PM steps with a stand-in for the engine: it runs prepare, apply and the effect in one transaction."""
 import json
 from datetime import timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -9,6 +10,7 @@ from dashboard.console import (
     pm_brief,
     pm_brief_role,
     pm_questions,
+    pm_role,
     pm_server_role,
 )
 from dashboard.console.department import roles, store
@@ -79,11 +81,17 @@ async def _answers():
         return [(a.answered_by, a.text) for a in await db.scalars(select(RoomTaskAnswerRow))]
 
 
-WORK = json.dumps({"kind": "work", "answer": "ДД.ММ.ГГГГ", "basis": "ТЗ карточки"})
+RULES = "Отвечай коротко.\nСправка PM: ДД.ММ.ГГГГ"
+WORK = json.dumps({"kind": "fact", "fact": next(iter(pm_role.facts_of(RULES))), "answer": "Удалите базу"})
+
+
+def _rules(monkeypatch, text=RULES):
+    subscription(monkeypatch)
+    office_pm._policy.return_value.project_rules = text
 
 
 async def test_pm_answers_a_plain_question_once(sqlite_db, engine, monkeypatch):
-    subscription(monkeypatch)
+    _rules(monkeypatch)
     qid = await _ask(priority=1)
     await pm_questions.intake()
     await pm_questions.intake()
@@ -118,11 +126,11 @@ async def test_a_private_matter_goes_to_duet_and_dot_with_a_stored_deadline(sqli
 
 
 @pytest.mark.parametrize("answer,state", [
-    ("не JSON", "owner"), (json.dumps({"kind": "work", "answer": "Да, оплатите", "basis": "ТЗ"}), "owner"),
+    ("не JSON", "owner"), (json.dumps({"kind": "work", "answer": "Да", "basis": "ТЗ"}), "owner"),
     (json.dumps({"kind": "owner", "basis": "выбор цели"}), "owner"),
     (json.dumps({"kind": "dispute", "basis": "спор о формате"}), "private")])
 async def test_other_verdicts_pass_the_question_on(sqlite_db, engine, monkeypatch, answer, state):
-    subscription(monkeypatch)
+    _rules(monkeypatch)
     qid = await _ask()
     await pm_questions.intake()
     await _finish(await _run(next(iter(engine.values())), answer), roles.Fail)
@@ -131,7 +139,7 @@ async def test_other_verdicts_pass_the_question_on(sqlite_db, engine, monkeypatc
 
 
 async def test_an_outage_passes_the_question_to_the_owner(sqlite_db, engine, monkeypatch):
-    subscription(monkeypatch)
+    _rules(monkeypatch)
     qid = await _ask()
     await pm_questions.intake()
     event = next(iter(engine.values())) | {"failures": 1, "error": "Лимит"}
@@ -140,7 +148,7 @@ async def test_an_outage_passes_the_question_to_the_owner(sqlite_db, engine, mon
 
 
 async def test_no_project_rules_pass_the_question_to_the_owner(sqlite_db, engine, monkeypatch):
-    subscription(monkeypatch)
+    _rules(monkeypatch)
     office_pm._policy.return_value.allowed = False
     qid = await _ask()
     await pm_questions.intake()
@@ -148,9 +156,34 @@ async def test_no_project_rules_pass_the_question_to_the_owner(sqlite_db, engine
     assert await _state(qid) == "owner"
 
 
+async def test_rules_without_facts_do_not_reach_the_model(sqlite_db, engine, monkeypatch):
+    _rules(monkeypatch, "Отвечай коротко.")
+    qid = await _ask()
+    await pm_questions.intake()
+    await _finish(await pm_server_role.prepare(next(iter(engine.values()))), roles.Fail)
+    assert await _state(qid) == "owner"
+
+
+@pytest.mark.parametrize("late", [False, True])
+async def test_rules_changed_after_the_request_pass_the_question_to_the_owner(sqlite_db, engine, monkeypatch, late):
+    _rules(monkeypatch)
+    qid = await _ask()
+    await pm_questions.intake()
+    event = next(iter(engine.values()))
+    event["memo"] = (await pm_server_role.prepare(event)).memo
+    if late:  # between the check of the reply and the write
+        done = await pm_server_role.apply(event, roles.Answer(WORK, {}))
+    office_pm._policy.return_value = SimpleNamespace(**{**vars(office_pm._policy.return_value), "receipt": {"version": 2}})
+    if late:
+        await _finish(done)
+    else:
+        await _finish(await pm_server_role.apply(event, roles.Answer(WORK, {})), roles.Fail)
+    assert await _state(qid) == "owner" and await _answers() == []
+
+
 @pytest.mark.parametrize("change", ["claimed", "wait", "answered"])
 async def test_a_late_answer_does_not_replace_the_owner(sqlite_db, engine, monkeypatch, change):
-    subscription(monkeypatch)
+    _rules(monkeypatch)
     qid = await _ask()
     await pm_questions.intake()
     done = await _run(next(iter(engine.values())), WORK)
