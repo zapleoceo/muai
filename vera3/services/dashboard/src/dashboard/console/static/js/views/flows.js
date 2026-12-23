@@ -131,7 +131,7 @@ export function attemptList(ctx,rows){
       sub((x.run?"Этап "+(x.index+1):"Разовое задание")+" · источников "+x.sources.length+(x.previous?" · от №"+x.previous:""))),icon("next",14))),!rows.length&&empty("Запросов пока нет"));
 }
 export function flowView(ctx,k,data){
-  const add=ctx.agents.length?button("Новый процесс",()=>editFlow(ctx),"primary","plus"):button("К агентам",()=>ctx.open("people"),"plain","team");
+  const add=ctx.agents.length?button("Новый процесс",()=>editFlow(ctx),"primary","plus"):button("К агентам",()=>ctx.open("team","agents-live"),"plain","team");
   if(k==="flows")return box("pad",box("row wrap between",h("h1",{},"Процессы"),add),data.plans.length>0&&box("row wrap",sub("→ Передать автоматически"),sub("✓ → Запросить согласование"),sub("Итог доступен в журнале")),
     ...data.plans.map(p=>flowLine(ctx,p)),!data.plans.length&&empty("Нет настроенных процессов."));
   if(k==="schedule"){

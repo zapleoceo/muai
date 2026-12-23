@@ -44,8 +44,8 @@ export async function libraryView(ctx, section) {
             h("pre", {class:"note"}, JSON.stringify(t.schema, null, 2))));
       })))),
     h("h2", {}, "Назначения агентам"),
-    !data.agents.length && box("note", "Сначала создайте агента в разделе «Участники».",
-      button("К участникам", () => ctx.open("team", "people"), "text", "team")),
+    !data.agents.length && box("note", "Сначала создайте агента на «Карте связей».",
+      button("К карте связей", () => ctx.open("team", "agents-live"), "text", "team")),
     box("", ...data.agents.map(a => {
       const g = grantFor(data, a);
       return button(box("row", face(a.agent_def_id),

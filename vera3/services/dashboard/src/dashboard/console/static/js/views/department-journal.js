@@ -118,10 +118,10 @@ function report(ctx, data, e) {
         action.error && box("error", text(action.error)));
     }),
     e.answer && box("note", text(e.answer)), e.error && box("error", text(e.error)),
-    unmatched && missing && sub("Нет включённых агентов. Проверьте настройки в разделе «Участники»."),
+    unmatched && missing && sub("Нет включённых агентов. Проверьте настройки на «Карте связей»."),
     box("row wrap",
-      unmatched && button(missing ? "К участникам" : "Обязанности",
-        () => ctx.open("team", missing ? "people" : "duties"), "plain", missing ? "team" : "links"),
+      unmatched && button(missing ? "К карте связей" : "Обязанности",
+        () => ctx.open("team", missing ? "agents-live" : "duties"), "plain", missing ? "team" : "links"),
       unmatched && !["schedule", "owner"].includes(e.source) && control(ctx, e, "retry", "Назначить повторно", "refresh"),
       ["queued", "sending", "running"].includes(e.state) && control(ctx, e, "stop", "Остановить", "pause"),
       ...(e.jobs || []).map(job => button("Запрос · " + job, () => ctx.job(job), "text", "broker"))));
