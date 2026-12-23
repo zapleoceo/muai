@@ -120,6 +120,7 @@ retain separate delivery reservations.
 For a real, owner-verified `help-vc-…` in the configured help Room, a dedicated
 **authenticated Dot receiver** can call `room_task_handoff_accept(task_id,
 receive_voice_dispatch=true)` as its first action on the existing `ready` wake.
+Leave `offer_id` empty; the `dispatch-…` message number is accepted too and means the live offer.
 Run a distinct handler per task ID instead of awaiting unrelated work in the
 interactive root. This is an opt-in input on the existing tool, not a new
 credential, route, daemon or permission. Without a receiver actually scheduled

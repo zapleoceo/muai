@@ -152,7 +152,7 @@ def test_next_step_rules():
 @pytest.mark.parametrize(("app", "window", "project"), [
     ("Code.exe", "myAI — vera3", "Vera"),
     (None, None, "Vera"),
-    ("chrome.exe", "SIN-4792 — Jira", "itstep"),
+    ("chrome.exe", "SIN-4792 — Jira", "Vera"),  # окно IT STEP не мешает завести карточку
     ("Telegram.exe", "Веранда — финансы", "veranda"),
 ])
 def test_project_routing(app, window, project):
