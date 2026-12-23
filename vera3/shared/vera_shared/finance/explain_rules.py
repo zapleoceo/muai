@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -26,15 +27,26 @@ class Tx:
     description: str | None = None
 
 
+def recipient(name: str | None) -> str:
+    """Получатель для сравнения целиком: без различия регистра и пробелов, как группа похожих у Финансиста."""
+    return " ".join((name or "").split()).casefold()
+
+
 @dataclass(frozen=True)
 class OwnerRule:
     """Правило владельца: ответ на разбор «неизвестной» становится правилом для похожих операций."""
 
     id: int
-    pattern: str  # подстрока контрагента или описания без учёта регистра
+    pattern: str  # подстрока контрагента или описания без учёта регистра; при exact — получатель целиком
     explanation: str
     direction: str | None = None  # "in" | "out" | None — любое
     currency: str | None = None
+    exact: bool = False  # правило из ответа владельца: тот же получатель целиком и тот же счёт
+    account_id: int | None = None
+    version: int = 1
+    source_ref: str | None = None  # ответ владельца, из которого взято правило
+    answered_at: datetime | None = None
+    revoked_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -68,6 +80,26 @@ def transfer_candidate(tx: Tx, others: Iterable[Tx]) -> Candidate | None:
     return Candidate("own_transfer", pairs[0].id) if len(pairs) == 1 else None
 
 
+# Слова банка, которые прямо называют другой смысл операции: такая пара — совпадение сумм, а не перевод себе.
+_OTHER_PURPOSE = re.compile(
+    r"\b(зарплат|заробітн|salary|payroll|покупк|купівл|purchase|возврат|повернення|refund|cashback|кэшб|кешб"
+    r"|процент|відсотк|interest|штраф|налог|подат)", re.IGNORECASE)
+
+
+def names_other_purpose(tx: Tx) -> bool:
+    return bool(_OTHER_PURPOSE.search(f"{tx.counterparty_raw or ''} {tx.description or ''}"))
+
+
+def transfer_pairs(operations: Iterable[Tx]) -> dict[int, int]:
+    """Взаимные кандидаты: каждая из двух операций подходит только другой. Обе стороны есть в ответе."""
+    alike: dict[tuple[Decimal, str], list[Tx]] = {}
+    for tx in operations:
+        alike.setdefault((abs(tx.amount), tx.currency or ""), []).append(tx)
+    found = {tx.id: pair.linked_tx_id for group in alike.values() for tx in group
+             if (pair := transfer_candidate(tx, group))}
+    return {one: other for one, other in found.items() if found.get(other) == one}
+
+
 def own_transfer(tx: Tx, others: Iterable[Tx], confirmed: Iterable[frozenset[int]] = ()) -> Explained | None:
     """Перевод между своими счетами — только для подтверждённой пары (общий идентификатор или иной признак,
     который устанавливает вызывающий). Совпавшая по сумме и времени пара без подтверждения — лишь кандидат."""
@@ -77,15 +109,23 @@ def own_transfer(tx: Tx, others: Iterable[Tx], confirmed: Iterable[frozenset[int
     return Explained("Перевод между своими счетами", "rule", 0.95, "own_transfer", found.linked_tx_id)
 
 
+def _fits(rule: OwnerRule, tx: Tx, text: str, name: str, direction: str) -> bool:
+    if not rule.pattern.strip() or rule.direction not in (None, direction) or rule.currency not in (None, tx.currency):
+        return False
+    if rule.exact:  # похожий, но другой получатель и чужой счёт не подходят; без счёта правила нет
+        return rule.account_id is not None and rule.account_id == tx.account_id and name == recipient(rule.pattern)
+    return rule.pattern.casefold() in text
+
+
 def owner_rule(tx: Tx, rules: Iterable[OwnerRule]) -> Explained | None:
     text = f"{tx.counterparty_raw or ''} {tx.description or ''}".casefold()
     direction = "in" if tx.amount > 0 else "out"
-    found = [r for r in rules
-             if r.pattern.strip() and r.pattern.casefold() in text
-             and r.direction in (None, direction) and r.currency in (None, tx.currency)]
+    name = recipient(tx.counterparty_raw)
+    found = [r for r in rules if _fits(r, tx, text, name, direction)]
     if not found:
         return None
-    best = max(found, key=lambda r: (len(r.pattern), r.id))  # самое конкретное, при равенстве — свежее
+    # Точное правило из ответа сильнее подстроки; затем самое конкретное, при равенстве — свежее.
+    best = max(found, key=lambda r: (r.exact, len(r.pattern), r.id))
     return Explained(best.explanation, "owner", 1.0, f"owner_rule:{best.id}")
 
 

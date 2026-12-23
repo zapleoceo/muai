@@ -1,6 +1,6 @@
 """Разбор одной операции (T1 §17.3, «днём»). Финансист только предлагает, денежных фактов не пишет.
 
-Порядок: объяснение по коду F5 (правило владельца первым) → кандидат платежа плана (сумма и окно —
+Порядок: объяснение по коду F5 (правило владельца первым) → пара перевода между своими счетами (без модели) → кандидат платежа плана (сумма и окно —
 это лишь кандидат) → кандидат чека (видимое событие, не занятое D3 и не отклонённое владельцем) →
 модель, если операция осталась неизвестной (видит минимальные поля операции, связанных чеков и статус
 сверки без текста и идентификаторов кандидатов). Результаты сохраняются в `financier_suggestions`.
@@ -21,7 +21,9 @@ from dashboard.console.financier import (
     agent,
     bank_rule,
     deps,
+    deps_ledger,
     deps_plan,
+    own_transfer,
     resume,
     suggestions,
 )
@@ -29,6 +31,7 @@ from dashboard.console.financier.deps import Unavailable
 from dashboard.console.financier.gate import (
     KNOWN,
     MODEL,
+    OWN_TRANSFER,
     WAIT,
     Gate,
     exhausted,
@@ -128,6 +131,15 @@ class Assessment:
     events: list[dict[str, Any]]
     vera: dict[str, Any]
     print: str
+    rule: dict[str, Any] | None = None  # объяснение кодом F5, если есть
+    pair: own_transfer.Pair | None = None  # перевод между своими счетами, половиной которого может быть операция
+    contested: bool = False  # у одной из половин есть объяснение, платёж плана, чек или платёж назвал сам банк
+    unsure: bool = False  # вторую половину проверить не удалось: пару пока не предлагаем, но и не снимаем
+
+    @property
+    def transfer(self) -> own_transfer.Pair | None:
+        """Пара объясняет операцию вместо модели, если ни у одной из половин нет ничего сильнее догадки."""
+        return None if self.contested else self.pair
 
     @property
     def evidence(self) -> bool:
@@ -143,6 +155,21 @@ async def finance_policy() -> Policy:
     if not policy.allowed:
         raise RuntimeError("finance policy unavailable")
     return policy
+
+
+async def _claimed(tx_id: int, ctx: Ctx) -> tuple[bool, list[str]]:
+    """Есть ли у второй половины пары что-то сильнее догадки и какие источники не ответили."""
+    found = await deps_ledger.transactions(ctx.refs, tx_id=tx_id, limit=1)
+    if isinstance(found, Unavailable):
+        return False, [found.dep]
+    if not found:
+        return True, []
+    check: dict[str, Any] = {"missing": []}
+    item = await _plan_candidate(found[0], check, ctx)
+    rule, linked = await deps_plan.rule_explanation(found[0]), await deps.linked_receipts(tx_id)
+    missing = [*check["missing"], *(source.dep for source in (rule, linked) if isinstance(source, Unavailable))]
+    strong = item or isinstance(rule, dict) or isinstance(linked, list) and linked or await bank_rule.find(found[0])
+    return bool(strong), missing
 
 
 async def assess(tx: dict[str, Any], ctx: Ctx) -> Assessment:
@@ -166,7 +193,20 @@ async def assess(tx: dict[str, Any], ctx: Ctx) -> Assessment:
         full = suggestions.fingerprint(full, out["bank_rule"])
     if out["explained"]:
         full = suggestions.fingerprint(full, rule.get("rule"), rule.get("explanation"))
-    return Assessment(out, policy, item, linked, events, vera, full)
+    pair = await own_transfer.pair_of(tx, ctx.refs)
+    if isinstance(pair, Unavailable):
+        out["missing"].append(pair.dep)
+        pair = None
+    contested, unsure = bool(out["explained"] or item or linked or out["bank_rule"]), False
+    if pair and not contested:
+        claimed, missing = await _claimed(pair.other(tx["id"]), ctx)
+        out["missing"].extend(missing)
+        unsure = bool(missing) and not claimed
+        contested = claimed or unsure
+    if pair:
+        full = suggestions.fingerprint(full, pair.key, contested)
+    return Assessment(out, policy, item, linked, events, vera, full, rule if out["explained"] else None,
+                      pair, contested, unsure)
 
 
 def model_event(tx: dict[str, Any], found: Assessment, similar: dict[str, Any] | None, *,
@@ -200,9 +240,16 @@ async def _judge(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | Handoff, found: 
 
 
 async def propose(tx: dict[str, Any], found: Assessment) -> int:
-    """Предложения по коду: платёж плана, объяснение по нему и единственный чек рядом с операцией."""
+    """Предложения по коду: платёж плана, объяснение по нему, единственный чек рядом с операцией, объяснение
+    по правилу из ответа владельца (`suggestions.rule_offer`, сама операция не меняется) и пара перевода."""
     near = found.events if found.vera.get("window") == "operation" else []
-    return await _suggest(tx, found.item, near, found.out["explained"])
+    made = await _suggest(tx, found.item, near, found.out["explained"])
+    made += await suggestions.rule_offer(tx["id"], found.rule)
+    if found.transfer:
+        return made + await own_transfer.propose(found.transfer)
+    if found.pair and not found.unsure:
+        await own_transfer.retract(tx["id"], found.pair)
+    return made
 
 
 async def settle(tx: dict[str, Any], found: Assessment, mark: str, at: datetime) -> None:
@@ -211,6 +258,8 @@ async def settle(tx: dict[str, Any], found: Assessment, mark: str, at: datetime)
     previous = await suggestions.seen(subject)
     await suggestions.remember(subject, print_, "done", at=at)
     await suggestions.remember_receipts(tx["id"], {e["event_id"] for e in found.linked}, print_)
+    if not found.unsure:  # без отметки операция вернётся в очередь, когда источник ответит
+        await own_transfer.remember(tx["id"], found.pair, print_)
     if previous and previous["outcome"] == "done":
         await suggestions.remember(f"retry:{subject}", tx_print(tx), "done")
     await bank_rule.remember(tx, found.out["bank_rule"])
@@ -234,7 +283,9 @@ async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | Handoff | Non
         out["reason"], ask = bank_rule.REASON, None  # платёж назвал сам банк: модель и вопрос не нужны
     out["suggested"] = await propose(tx, found)
     mark = "d"
-    if not out["explained"] and ask is not None:
+    if found.transfer:
+        out["reason"] = OWN_TRANSFER
+    elif not out["explained"] and ask is not None:
         resumed = isinstance(ask, resume.Broker) and bool(ask.steps)
         decision, similar = await gate.decide(tx, ctx.refs, found, resumed=resumed) if gate else (MODEL, None)
         out["reason"] = None if decision == MODEL else decision
