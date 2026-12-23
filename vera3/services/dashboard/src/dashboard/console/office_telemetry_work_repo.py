@@ -51,7 +51,7 @@ async def _broker(
 async def _names(db: AsyncSession, ids: set[str]) -> dict[str, str]:
     rows = await db.execute(select(AgentDefRow.agent_def_id, AgentDefRow.name)
                             .where(AgentDefRow.agent_def_id.in_(ids)).order_by(AgentDefRow.version))
-    named = {key: name for key, name in rows}
+    named = dict(rows.tuples().all())
     return {key: agent_label(CATALOG[key][0] if key in CATALOG else named.get(key, key))
             for key in ids}
 

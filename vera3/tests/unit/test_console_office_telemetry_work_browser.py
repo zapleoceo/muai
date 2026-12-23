@@ -2,7 +2,13 @@
 
 # ruff: noqa: F811
 import pytest
-from test_console_browser import chromium, open_console, served, shot, window  # noqa: F401
+from test_console_browser import (  # noqa: F401
+    chromium,
+    open_console,
+    served,
+    shot,
+    window,
+)
 from test_console_office_telemetry_work import seed_work
 
 
