@@ -1,10 +1,13 @@
 """Bybit history → fin_transactions: synthetic rows, fake repository, no network."""
 import asyncio
+import tracemalloc
+from contextlib import nullcontext
 from decimal import Decimal
 
 import pytest
 from dashboard.console.finance import (
     bybit,
+    bybit_guard,
     bybit_ledger,
     bybit_ops,
     bybit_worker,
@@ -54,6 +57,7 @@ def fake(monkeypatch):
     repo = FakeRepo()
     monkeypatch.setattr(bybit_ledger, "repo", repo)
     monkeypatch.setattr(bybit_ledger, "PAUSE", 0)
+    monkeypatch.setattr(bybit_guard, "hold", lambda scope, wait_s=0: nullcontext())
     monkeypatch.setattr(bybit_ledger.time, "time", lambda: NOW / 1000)
     return repo
 
@@ -254,3 +258,64 @@ async def test_interrupted_pass_continues_from_the_saved_window(fake, monkeypatc
     saved = fake.cursors["transfer"]
     await bybit_ledger._endpoint(Slow(), "s", 7, transfer, NOW)
     assert saved == starts[2] == starts[3]
+
+
+async def test_history_stops_without_a_mark_when_the_key_is_busy(fake, monkeypatch, caplog):
+    def busy(scope, wait_s=0):
+        assert wait_s == 0  # история не ждёт карту
+        raise bybit_guard.Busy
+
+    class Context:
+        async def __aenter__(self):
+            return FakeReader(lambda path, params: pytest.fail("запрос без ключа"))
+
+        async def __aexit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(bybit_guard, "hold", busy)
+    monkeypatch.setattr(bybit, "account_scope", lambda: "scope")
+    monkeypatch.setattr(bybit, "reader", Context)
+    monkeypatch.setattr(bybit_worker.bybit_setup, "active", nullcontext)
+    await bybit_worker.ledger_tick()
+    assert fake.records == [] and fake.cursors == {} and "the key is busy" in caplog.text
+
+
+async def test_stuck_request_frees_the_key_and_is_reported(fake, monkeypatch):
+    class Stuck:
+        async def query(self, path, **params):
+            await asyncio.sleep(10)
+
+    monkeypatch.setattr(bybit_ledger, "REQUEST_BUDGET", 0.05)
+    result = await bybit_ledger._guarded(Stuck(), "s", 7, spec("transfer"), NOW)
+    assert not result.ok and result.ret_msg == "TimeoutError"
+
+
+async def test_full_window_is_stored_page_by_page_in_bounded_memory(monkeypatch, fake):
+    sizes = []
+
+    async def store(account, ops):
+        sizes.append(len(ops))
+        return len(ops)
+
+    def page(path, params):
+        first = len(sizes) * 50
+        rows = [{"id": f"id-{first + i:040d}", "transactionTime": str(NOW), "change": "0.12345678", "currency": "USDT",
+                 **{name: f"{name}-{first + i:040d}" for name in (
+                     "type", "category", "symbol", "side", "qty", "size", "fee", "funding", "cashFlow", "tradePrice",
+                     "feeRate", "tradeId", "orderId")}} for i in range(50)]
+        return {"list": rows, "nextPageCursor": "next" if len(sizes) < bybit_ledger.MAX_PAGES - 1 else ""}
+
+    monkeypatch.setattr(fake, "upsert_operations", store)
+    reader = type("Reader", (), {"query": staticmethod(lambda path, **params: _answer(page(path, params)))})
+    tracemalloc.start()
+    try:
+        imported = await bybit_ledger._load(reader, "s", 7, spec("transaction_log"), {"startTime": 0, "endTime": 1})
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert imported == 2000 and sizes == [50] * bybit_ledger.MAX_PAGES
+    assert peak < 1_500_000, peak
+
+
+async def _answer(value):
+    return value

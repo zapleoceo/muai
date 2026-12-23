@@ -374,6 +374,7 @@ async def test_pg_fallback_reads_kv_while_mirror_lags(pg_schema_reset, monkeypat
         assert await repo.records_if_fresh() is None
         assert {r["id"] for r in await fr.rows("finance")} == {"r1"}
         assert await fr.find("finance", "r9") is None
+        await fr.stats.drain()
         [counts] = await st.rows("finance_read_stats")
         assert (counts["table"], counts["stale"], counts["error"]) == (1, 6, 0)
     finally:
@@ -405,5 +406,45 @@ async def test_fresh_read_is_one_snapshot_under_concurrent_edit(pg_schema_reset,
         assert await repo.records_if_fresh() == await st.rows("finance")
     finally:
         await other.close()
+        await conn.close()
+        await close_engine()
+
+
+@pytest.mark.asyncio
+async def test_read_counter_does_not_wait_for_locks_or_touch_the_caller(pg_schema_reset, monkeypatch):
+    from dashboard.console.studio_team import finance_read as fr
+    from dashboard.console.studio_team import repo as studio
+
+    async def total() -> int:
+        await fr.stats.drain()
+        return sum(d["table"] for d in await st.rows(fr.stats.STORE))
+
+    conn = await _migrated(pg_schema_reset)
+    monkeypatch.setenv("FINANCE_READ", "pg_fallback")
+    try:
+        expected = await st.rows("finance")
+        await asyncio.gather(*(fr.rows("finance") for _ in range(8)))
+        assert await total() == 8  # одновременные чтения не теряют друг друга
+        held = conn.transaction()
+        await held.start()
+        await conn.execute("SELECT pg_advisory_xact_lock($1)", studio.LOCK_KEY)
+        assert await asyncio.wait_for(fr.rows("finance"), 1) == expected
+        assert await total() == 9  # общая блокировка Студии счётчику не нужна
+        monkeypatch.setattr(fr.stats, "TIMEOUT_S", 0.3)
+        await conn.execute("SELECT 1 FROM console_studio_items WHERE kind = 'finance_read_stats' FOR UPDATE")
+        assert await asyncio.wait_for(fr.rows("finance"), 1) == expected
+        assert await total() == 9  # строка занята: страница верна, потерян только счёт
+        await held.rollback()
+        held = conn.transaction()
+        await held.start()
+        await conn.execute("SELECT 1 FROM console_studio_items WHERE kind = 'finance_read_stats' FOR UPDATE")
+        async with st.atomic():
+            await st.put("note", "n1", {"text": "x"})
+            assert await fr.rows("finance") == expected
+            await fr.stats.drain()
+            await st.put("note", "n2", {"text": "y"})
+        await held.rollback()
+        assert {d["id"] for d in await st.rows("note")} == {"n1", "n2"}
+    finally:
         await conn.close()
         await close_engine()
