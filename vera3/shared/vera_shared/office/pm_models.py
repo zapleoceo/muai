@@ -12,6 +12,7 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import device_route, pm_access, pm_presence
+from vera_shared.office.dispatcher_names import DISPATCHERS
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.room.personal import is_personal, private_recipient
@@ -106,7 +107,7 @@ async def owner_assigned(db, task) -> bool:
 
 async def owner_chose_other(db, task, instance_id: str) -> bool:
     """The owner has named the executor, and this session does not belong to it."""
-    if not await owner_assigned(db, task):
+    if task.responsible in DISPATCHERS or not await owner_assigned(db, task):
         return False
     inst = await db.get(Instance, instance_id)
     return not inst or task.responsible not in (

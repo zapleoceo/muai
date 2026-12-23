@@ -388,6 +388,19 @@ async def test_owner_choice_is_kept_with_a_visible_warning(sqlite_db):
 
 
 @pytest.mark.asyncio
+async def test_owner_returning_the_card_to_the_dispatcher_names_nobody(sqlite_db):
+    able = await _member(sqlite_db, "claude", "Fresh", WINDOWS)
+    now = await _card(sqlite_db)
+    async with sqlite_db() as db:
+        await record_event(db, room="main", task_id="work", kind="metadata_updated", agent="owner", source_kind="human",
+                           data={"before": {"responsible": "DOT"}, "after": {"responsible": SERVER_DISPATCHER}})
+        row = await db.get(RoomTaskRow, ("main", "work"))
+        row.responsible = SERVER_DISPATCHER
+        assert await pm_models.owner_assigned(db, row)
+        assert await pm_models.eligible(db, row, now, (able["instance_id"],)) == (able["instance_id"],)
+
+
+@pytest.mark.asyncio
 async def test_suitable_owner_choice_has_no_warning(sqlite_db):
     await _member(sqlite_db, "dot", "DOT", WINDOWS)
     now = await _card(sqlite_db)
