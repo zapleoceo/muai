@@ -71,7 +71,7 @@ def _pointer(ref: object) -> dict[str, Any]:
 
 def question_request(card: dict, question: str, prompt: str) -> Request:
     """Only the question that passed `first_responder`. Earlier ones and their answers may be private."""
-    data: dict[str, Any] = {k: card.get(k) for k in ("project", "task_id", "title", "next_action")}
+    data: dict[str, Any] = {k: card.get(k) for k in ("project", "task_id", "title")}
     data["refs"] = [_pointer(ref) for ref in card.get("refs") or ()]
     data["question"] = question
     return Request([{"role": "system", "content": _QUESTION + "\n" + prompt},

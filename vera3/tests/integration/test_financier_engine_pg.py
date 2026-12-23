@@ -66,10 +66,12 @@ def broker(monkeypatch) -> list[dict]:
 
     async def request(path, *, post=None, key=None, **params):
         if path.startswith("queues/"):
-            return {"ready": True}
+            return {"ready": True, "no_paid": True}
         if path == "jobs":
             posts.append(post)
             return {"job_id": len(posts)}
+        if path == "models":
+            return {"data": [{"id": "free-model", "owned_by": "free"}]}
         number = int(path.split("/")[1])
         return {"job_id": number, "status": "done", "text": REPLIES[number - 1], "provider": "free",
                 "model_served": "free-model", "tokens_in": 10, "tokens_out": 1, "labels": posts[number - 1]["labels"]}

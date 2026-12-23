@@ -82,7 +82,7 @@ def test_question_request_keeps_rules_apart_from_data():
     data = json.loads(user["content"])
     assert system["content"].endswith("Правила проекта") and "Поле обязательное?" not in system["content"]
     assert data["question"] == "Поле обязательное?" and data["task_id"] == "t-1"
-    assert set(data) == {"project", "task_id", "title", "next_action", "refs", "question"}
+    assert set(data) == {"project", "task_id", "title", "refs", "question"}
 
 
 @pytest.mark.parametrize("ref,sent", [

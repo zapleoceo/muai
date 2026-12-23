@@ -81,7 +81,7 @@ class Model:
 
     async def request(self, path, *, post=None, key=None, **params):
         if path.startswith("queues/"):
-            return {"ready": True}
+            return {"ready": True, "no_paid": True}
         if path != "jobs":
             return self.jobs[int(path.split("/")[1])]
         assert params == {"queue": qa_broker.QUEUE}
