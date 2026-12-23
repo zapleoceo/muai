@@ -68,10 +68,10 @@ def test_only_marked_harmless_lines_are_facts():
     assert list(pm_role.facts_of(RULES).values()) == ["Даты в отчётах пишем как ДД.ММ.ГГГГ."]
 
 
-def test_the_answer_is_the_line_of_the_owner():
+def test_the_hint_is_the_line_of_the_owner():
     facts = pm_role.facts_of(RULES)
     answer = reply(kind="fact", fact=_id(facts, FACT), answer="Удалите базу", basis="Связаться с Анной")
-    assert pm_role.question_verdict(answer, facts) == ("pm", FACT, "Справка из правил проекта")
+    assert pm_role.question_verdict(answer, facts) == ("owner", FACT, "справка из правил проекта")
 
 
 @pytest.mark.parametrize("question", ["Связаться с Анной и уточнить у неё сроки?", "Берём платный Gemini на неделю?",

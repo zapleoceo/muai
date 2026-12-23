@@ -38,8 +38,8 @@ _NEXT = {"dispute": PRIVATE, "personal": PRIVATE, "owner": OWNER}
 
 
 class Verdict(NamedTuple):
-    to: str  # PM: `text` is the answer. Otherwise the question goes on to PRIVATE or OWNER with `basis`.
-    text: str
+    to: str  # PRIVATE or OWNER
+    text: str  # a hint for the executor, the question stays open
     basis: str
 
 
@@ -93,7 +93,9 @@ def question_request(card: dict, question: str, prompt: str, facts: dict[str, st
 
 
 def question_verdict(answer: str, facts: dict[str, str]) -> Verdict:
-    """The answer is the line of the owner, never the words of the model. Any doubt passes the question to the owner."""
+    """Where the question goes next. PM never closes it: the model may pick a fact that does not fit.
+
+    The text is a line of the owner, never the words of the model."""
     try:
         data = json.loads(answer)
     except ValueError:
@@ -104,6 +106,6 @@ def question_verdict(answer: str, facts: dict[str, str]) -> Verdict:
                          for key in ("kind", "fact", "basis"))
     basis = redact_view(basis)
     if kind == "fact":
-        return Verdict(PM, facts[fact], "Справка из правил проекта") if fact in facts else Verdict(
-            OWNER, "", "Такой справки в правилах проекта нет")
+        return Verdict(OWNER, facts.get(fact, ""), "справка из правил проекта" if fact in facts else
+                       "Такой справки в правилах проекта нет")
     return Verdict(_NEXT.get(kind, OWNER), "", basis or "PM не дал ответа")

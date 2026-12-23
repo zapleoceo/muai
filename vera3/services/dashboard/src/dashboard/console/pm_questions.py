@@ -1,8 +1,7 @@
-"""The PM role is the first to see the questions of executors. It answers only with a fact
-that the owner has marked in the rules of the project.
+"""The PM role is the first to see the questions of executors. It closes none of them.
 
-Everything else goes on at once: private matters and disputes to Duet and DOT, the rest to the owner.
-An answer is written as `pm` and never counts as consent of the owner.
+Private matters and disputes go to Duet and DOT, the rest to the owner. The executor may get a hint at once:
+a fact that the owner has marked in the rules of the project. It never counts as an answer or consent.
 """
 from __future__ import annotations
 
@@ -74,6 +73,14 @@ async def _pass_on(db: AsyncSession, question: Question, to: str, *, owner_only:
             body=(f"{name}, вопрос №{question.qid} карточки {question.task_id} не для PM: личное или спор. "
                   "Без ответа за 10 минут он уйдёт Диме. Деньги, доступы, сообщения другим людям "
                   "и необратимое решает только Дима."))
+
+
+async def _hint(db: AsyncSession, question: Question, fact: str) -> None:
+    await add_message(
+        db, room=question.room, task_id=question.task_id, from_agent=pm_engine.PM, to_agent=question.asked_by,
+        message_id=f"pm-fact-{question.qid}", status="info", in_reply_to=questions.question_message_id(question.qid),
+        body=(f"Справка из правил проекта к вопросу №{question.qid}: «{fact}» Это сведение, а не решение и не "
+              "разрешение. Вопрос открыт, ответит Дима."))
 
 
 async def _open(db: AsyncSession, qid: int) -> tuple[Task, Question] | None:
@@ -162,7 +169,7 @@ async def apply(event: Row, answer: roles.Answer) -> roles.Done | roles.Fail:
     if not policy.allowed or policy.receipt != (event.get("memo") or {}).get("basis"):
         return _to(qid, pm_role.OWNER, "Правила проекта изменились, вопрос передан владельцу")
     verdict = pm_role.question_verdict(answer.text, pm_role.facts_of(policy.project_rules))
-    if verdict.to != pm_role.PM:
+    if not verdict.text:
         return _to(qid, verdict.to, f"PM передал вопрос дальше: {verdict.basis}", owner_only=True)
 
     async def effect() -> None:
@@ -172,13 +179,9 @@ async def apply(event: Row, answer: roles.Answer) -> roles.Done | roles.Fail:
             task, question = found
             # The card or the rules may have changed while the model was thinking.
             to = _first(task, question)
-            if to == pm_role.PM and (await office_pm._policy(task.project, db)).receipt != policy.receipt:
-                to = pm_role.OWNER
-            if to != pm_role.PM:
-                await _pass_on(db, question, to)
-                return
-            await questions.answer(room=task.room, task_id=task.task_id, qid=qid, text=verdict.text,
-                                   by=pm_engine.PM, s=db, require_open=True)
-            await _mark(question, pm_engine.CLOSED)
+            fits = to == pm_role.PM and (await office_pm._policy(task.project, db)).receipt == policy.receipt
+            await _pass_on(db, question, pm_role.PRIVATE if to == pm_role.PRIVATE else pm_role.OWNER, owner_only=True)
+            if fits:
+                await _hint(db, question, verdict.text)
 
-    return roles.Done(verdict.text, effect)
+    return roles.Done("Справка отправлена исполнителю, вопрос передан владельцу", effect)

@@ -19,7 +19,12 @@ from office_pm_helpers import subscription
 from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
-from vera_shared.db.models_room import RoomMessageRow, RoomTaskAnswerRow, RoomTaskRow
+from vera_shared.db.models_room import (
+    RoomMessageRow,
+    RoomTaskAnswerRow,
+    RoomTaskQuestionRow,
+    RoomTaskRow,
+)
 from vera_shared.office import pm_engine
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.room import questions, tasks
@@ -82,6 +87,11 @@ async def _answers():
 
 
 RULES = "Отвечай коротко.\nСправка PM: ДД.ММ.ГГГГ"
+async def _hints():
+    async with get_session() as db:
+        return [m for m in await db.scalars(select(RoomMessageRow)) if m.message_id.startswith("pm-fact-")]
+
+
 WORK = json.dumps({"kind": "fact", "fact": next(iter(pm_role.facts_of(RULES))), "answer": "Удалите базу"})
 
 
@@ -90,7 +100,7 @@ def _rules(monkeypatch, text=RULES):
     office_pm._policy.return_value.project_rules = text
 
 
-async def test_pm_answers_a_plain_question_once(sqlite_db, engine, monkeypatch):
+async def test_pm_sends_a_fact_once_and_leaves_the_question_to_the_owner(sqlite_db, engine, monkeypatch):
     _rules(monkeypatch)
     qid = await _ask(priority=1)
     await pm_questions.intake()
@@ -100,7 +110,10 @@ async def test_pm_answers_a_plain_question_once(sqlite_db, engine, monkeypatch):
     done = await _run(event, WORK)
     assert await _answers() == []  # nothing is written before the effect
     await _finish(done)
-    assert await _answers() == [("pm", "ДД.ММ.ГГГГ")] and await _state(qid) == "closed"
+    hint, = await _hints()
+    assert hint.to_agent == "claude" and "«ДД.ММ.ГГГГ»" in hint.body and "Удалите" not in hint.body
+    mark = await st.require(pm_engine.MARK, str(qid))
+    assert await _answers() == [] and (mark["state"], mark["owner_only"]) == ("owner", True)
     assert isinstance(await pm_server_role.prepare(event), roles.Done)
 
 
@@ -178,7 +191,31 @@ async def test_rules_changed_after_the_request_pass_the_question_to_the_owner(sq
         await _finish(done)
     else:
         await _finish(await pm_server_role.apply(event, roles.Answer(WORK, {})), roles.Fail)
-    assert await _state(qid) == "owner" and await _answers() == []
+    assert await _state(qid) == "owner" and await _answers() == [] and await _hints() == []
+
+
+@pytest.mark.parametrize("question", ["Связаться с Анной и уточнить у неё сроки?", "Берём платный Gemini на неделю?",
+                                      "Слить ветку в master и выложить на прод сейчас?"])
+async def test_a_real_fact_never_closes_an_unrelated_question(sqlite_db, engine, monkeypatch, question):
+    _rules(monkeypatch)
+    qid = await _ask(question)
+    await pm_questions.intake()
+    await _finish(await _run(next(iter(engine.values())), WORK))
+    mark = await st.require(pm_engine.MARK, str(qid))
+    assert await _answers() == [] and (mark["state"], mark["owner_only"]) == ("owner", True)
+    async with get_session() as db:
+        assert (await db.get(RoomTaskQuestionRow, qid)).status == "open"
+
+
+async def test_a_changed_card_gets_no_hint(sqlite_db, engine, monkeypatch):
+    _rules(monkeypatch)
+    qid = await _ask()
+    await pm_questions.intake()
+    done = await _run(next(iter(engine.values())), WORK)
+    async with get_session() as db:
+        (await db.get(RoomTaskRow, ("main", "t"))).next_action = "Удалить архив писем"
+    await _finish(done)
+    assert await _state(qid) == "owner" and await _hints() == [] and await _answers() == []
 
 
 @pytest.mark.parametrize("change", ["claimed", "wait", "answered"])
@@ -195,7 +232,7 @@ async def test_a_late_answer_does_not_replace_the_owner(sqlite_db, engine, monke
     if change == "answered":
         await questions.answer(room="main", task_id="t", qid=qid, text="Иначе", by="owner")
     await _finish(done)
-    assert await _answers() == ([("owner", "Иначе")] if change == "answered" else [])
+    assert await _answers() == ([("owner", "Иначе")] if change == "answered" else []) and await _hints() == []
 
 
 async def test_a_question_already_sent_to_the_owner_is_left_alone(sqlite_db, engine):
