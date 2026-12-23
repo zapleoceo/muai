@@ -22,7 +22,6 @@ from dashboard.console.sla import percentile
 
 OK_OUTCOMES = ("ok", "success")
 STUCK_SCAN = timedelta(days=7)
-STUCK_LIMIT = 200
 _CHUNK = 500
 
 
@@ -84,4 +83,4 @@ async def flow_report(hours: Annotated[int, Query(ge=1, le=168)] = 24) -> Row:
     return {"generated_at": now.isoformat(), "window_h": hours, "target_s": DECISION_SLA_MS // 1000,
             **_group(rows), "sources": {name: _group(part) for name, part in sorted(sources.items())},
             "stuck": {"count": len(found), "stages": dict(Counter(item["stage"] for item in found)),
-                      "items": found[:STUCK_LIMIT]}}
+                      "items": found}}

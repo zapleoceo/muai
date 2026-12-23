@@ -42,8 +42,8 @@ def stuck_stage(row: Row, job: Row | None, now: datetime) -> str | None:
         return None
     if not receipt and not job:
         return "no_job" if age > NO_JOB_AFTER else None
-    if row.get("status") == "media_pending" and age > MEDIA_AFTER:
-        return "media_stalled"
+    if row.get("status") == "media_pending":
+        return "media_stalled" if age > MEDIA_AFTER else None
     if job.get("manual_review"):
         return "slow_lane"
     if age <= ATTEMPT_LATE or due and due >= now - ATTEMPT_LATE:

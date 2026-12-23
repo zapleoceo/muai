@@ -1,4 +1,5 @@
 """The flow report names the stage that lost time and never shows the content."""
+import re
 from datetime import timedelta
 from unittest.mock import AsyncMock
 
@@ -53,6 +54,8 @@ async def test_pending_receipt_is_not_a_decision(sqlite_db):
         s.add(InboxItemRow(source_kind="event", source_ref="9", received_at=now, status="deciding",
                            decision_ms=900, sla_state="in_time", kv_receipt={"decision": "pending"}))
     async with sqlite_db() as s:
+        (await s.get(InboxItemRow, 1)).decided_at = now
+    async with sqlite_db() as s:
         samples = await marks.decision_samples(s, now - timedelta(days=1), now)
     assert [(ms, ok) for _, ms, ok in samples] == [(None, False), (900, True), (900, True), (900, True)]
 
@@ -100,7 +103,8 @@ def _at(**delta):
     (900, PENDING, {"state": "specialist"}, "done", "no_attempt"),
     (900, PENDING, None, "done", "no_attempt"),
     (900, PENDING, {"state": "fallback", "manual_review": True, "due": _at(minutes=9)}, "done", "slow_lane"),
-    (900, PENDING, {"state": "specialist", "due": _at(minutes=3)}, "media_pending", None),
+    (900, None, {"state": "fallback", "manual_review": True, "due": _at(minutes=9)}, "processing", "slow_lane"),
+    (900, PENDING, {"state": "specialist", "manual_review": True, "due": _at(minutes=3)}, "media_pending", None),
     (4000, PENDING, {"state": "specialist", "due": _at(minutes=3)}, "media_pending", "media_stalled"),
 ])
 def test_stuck_stage(age, receipt, job, status, stage):
@@ -134,6 +138,18 @@ async def test_new_numbers_reach_dot_and_duet_once(sqlite_db):
     async with get_session() as db:
         card = await db.get(RoomTaskRow, (office_room(), again))
     assert "№9" in card.next_action and "№7" not in card.next_action
+
+
+@pytest.mark.asyncio
+async def test_every_number_is_named_in_some_card(sqlite_db):
+    now = utc_naive_now()
+    items = [{"id": 1000 + n, "stage": "no_job", "age_s": 90} for n in range(205)]
+    named: list[str] = []
+    while key := await stuck_signal.signal(items, now):
+        async with get_session() as db:
+            named += re.findall(r"№(\d+)", (await db.get(RoomTaskRow, (office_room(), key))).next_action)
+        now += stuck_signal.GAP + timedelta(seconds=1)
+    assert sorted(named) == [str(item["id"]) for item in items]
 
 
 @pytest.mark.asyncio

@@ -88,7 +88,7 @@ async def decision_samples(s, since, now):
     result = []
     for ident, received, decided, ms, state, status, provisional in rows:
         if provisional:
-            ms = None
+            ms = decided = None
         if ms is None and decided is not None and received is not None:
             ms = max(0, int((decided - received).total_seconds() * 1000))
         if ms is None:

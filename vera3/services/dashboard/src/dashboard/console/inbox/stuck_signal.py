@@ -30,12 +30,12 @@ LABELS = {
 }
 
 
-def _step(fresh: list[Row]) -> str:
+def _step(fresh: list[Row], rest: int) -> str:
     counts = Counter(item["stage"] for item in fresh)
     stages = "; ".join(f"{LABELS.get(name, name)}: {n}" for name, n in counts.most_common())
-    numbers = ", ".join(f"№{item['id']}" for item in fresh[:SHOWN])
-    more = f" и ещё {len(fresh) - SHOWN}" if len(fresh) > SHOWN else ""
-    return (f"Входящие не дошли до решения: {numbers}{more}. Этапы: {stages}. "
+    numbers = ", ".join(f"№{item['id']}" for item in fresh)
+    more = f" Ещё {rest} придут следующими карточками." if rest else ""
+    return (f"Входящие не дошли до решения: {numbers}.{more} Этапы: {stages}. "
             "Найти причину, довести каждое до решения и записать итог здесь. "
             "Сводка по этапам: операция Пульта GET inbox/flow. Содержимое смотреть во входящих Офиса. "
             "Владельцу передавать только то, что без него не решить.")
@@ -53,12 +53,14 @@ async def signal(items: list[Row], now: datetime) -> str | None:
         if not fresh or (opened and datetime.fromisoformat(opened) > now - GAP):
             await st.put(*KEY, {**mark, "checked": jobs.stamp(now)})
             return None
+        # Only the numbers named in this card count as signalled.
+        fresh, rest = fresh[:SHOWN], len(fresh[SHOWN:])
         # Not "vera-inbox-<n>": that prefix means one event number to delivery recovery and the feed.
         key = f"vera-inflow-stuck-{now:%Y%m%d-%H%M%S}"
         await task_open.open_in_session(
             db, room=office_room(), task_id=key, agent="office_dashboard",
             title=f"Застряли входящие · {len(fresh)}", project=handover.PRIVATE, priority=1,
-            auto_pickup=True, responsible=SERVER_DISPATCHER, next_action=_step(fresh))
+            auto_pickup=True, responsible=SERVER_DISPATCHER, next_action=_step(fresh, rest))
         await st.put(*KEY, {"ids": (sent + [item["id"] for item in fresh])[-REMEMBER:],
                             "checked": jobs.stamp(now), "opened": jobs.stamp(now), "task_id": key})
         return key
