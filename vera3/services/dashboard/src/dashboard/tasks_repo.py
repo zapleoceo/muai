@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import and_, func, or_, select, tuple_
+from sqlalchemy import ColumnElement, and_, func, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 
@@ -64,14 +64,32 @@ async def one_task(s: AsyncSession, room: str, task_id: str) -> RoomTaskRow | No
     return await s.get(RoomTaskRow, (room, task_id))
 
 
+def _story(room: str, task_id: str) -> tuple[ColumnElement[bool], ...]:
+    # The console hides heartbeats. They must not displace a recent proposal or receipt.
+    event = RoomTaskEventRow
+    return event.room == room, event.task_id == task_id, event.kind != "heartbeat"
+
+
+async def story_page(s: AsyncSession, room: str, task_id: str, *, limit: int = EVENTS_LIMIT,
+                     before_id: int | None = None) -> list[RoomTaskEventRow]:
+    """The latest journal lines older than `before_id`, oldest first."""
+    event = RoomTaskEventRow
+    q = select(event).where(*_story(room, task_id))
+    if before_id is not None:
+        q = q.where(event.id < before_id)
+    return list(reversed((await s.execute(q.order_by(event.id.desc()).limit(limit))).scalars().all()))
+
+
+async def story_size(s: AsyncSession, room: str, task_id: str) -> int:
+    return await s.scalar(select(func.count()).select_from(RoomTaskEventRow).where(*_story(room, task_id))) or 0
+
+
 async def task_events(s: AsyncSession, room: str, task_id: str, *,
                       recent_story: bool = False) -> list[RoomTaskEventRow]:
+    if recent_story:
+        return await story_page(s, room, task_id)
     event = RoomTaskEventRow
     q = select(event).where(event.room == room, event.task_id == task_id)
-    if recent_story:
-        # The console hides heartbeats. They must not displace a recent proposal or receipt.
-        q = q.where(event.kind != "heartbeat").order_by(event.id.desc()).limit(EVENTS_LIMIT)
-        return list(reversed((await s.execute(q)).scalars().all()))
     return list((await s.execute(q.order_by(event.id).limit(EVENTS_LIMIT))).scalars().all())
 
 
