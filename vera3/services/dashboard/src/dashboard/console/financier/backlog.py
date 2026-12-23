@@ -16,6 +16,7 @@ from dashboard.console.financier import (
     event_queue,
     event_review,
     flag,
+    own_transfer,
     resume,
     suggestions,
 )
@@ -82,6 +83,15 @@ async def _share_answers(refs: set[str]) -> set[str]:
     return _accepted(found)
 
 
+async def _recheck_transfers(ctx: Ctx) -> None:
+    """Открытые пары сверяются с нынешними данными: банк мог уточнить операцию, могла прийти третья похожая."""
+    for key, tx_ids in await own_transfer.opened():
+        tx = await _one(ctx, tx_ids[0])
+        found = await assess(tx, ctx) if tx else None
+        if found and not found.out["missing"] and not (found.transfer and found.transfer.key == key):
+            await own_transfer.expire(key, tx_ids)
+
+
 async def _retry_events(ctx: Ctx, ask: agent.Ask | None, gate: Gate) -> dict[str, int]:
     """События, у которых кончились попытки дневного прохода, — на бесплатных ключах и в остатке предела разборов."""
     if ask is None or gate.failed or gate.left <= 0:
@@ -94,6 +104,7 @@ async def backlog_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]
     """Одна пачка. Курсор хранится в базе: перезапуск продолжает круг, ни одна запись из очереди не выпадает."""
     if not await backlog_queue.ready():
         return None
+    await _recheck_transfers(ctx)
     now = utc_naive_now()
     policy = await load_policy("personal", "finance")
     version, before = rules_version(policy), await backlog_queue.state()

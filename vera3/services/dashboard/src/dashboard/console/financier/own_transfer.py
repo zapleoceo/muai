@@ -15,6 +15,7 @@ from vera_shared.finance import explain_rules
 from dashboard.console.financier import deps_ledger, suggestions
 from dashboard.console.financier.deps import Unavailable
 from dashboard.console.financier.deps_plan import as_tx
+from dashboard.console.studio_team import state as st
 
 TEXT = "Перевод между своими счетами"
 CONFIDENCE = 0.8
@@ -95,6 +96,19 @@ async def propose(pair: Pair) -> int:
     if made is True:
         await suggestions.withdraw_questions(pair.ids)
     return int(made is True)
+
+
+async def opened() -> list[tuple[str, list[int]]]:
+    """Открытые предложения пар: ключ и номера операций."""
+    return [(r["key"], r["payload"]["tx_ids"]) for r in await suggestions.open_with("explanation", "transfer:")]
+
+
+async def expire(key: str, tx_ids: list[int]) -> None:
+    """Пары больше нет: предложение снимается, половины, разобранные как пара, один раз возвращаются в очередь."""
+    async with st.atomic():
+        if await suggestions.withdraw("explanation", key):
+            again = await suggestions.reviewed_by_code([f"tx:{ident}" for ident in tx_ids])
+            await suggestions.forget([*again, *(f"{key}:{ident}" for ident in tx_ids)])
 
 
 async def retract(tx_id: int, pair: Pair) -> None:

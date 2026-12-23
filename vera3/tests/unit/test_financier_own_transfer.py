@@ -199,3 +199,40 @@ async def test_the_engine_retracts_in_one_transaction(queue):  # noqa: F811
     async with st.atomic():
         await done.effect()
     assert not await suggestions.seen("transfer:1:2:1") and not await _open("explanation")
+
+
+@pytest.mark.parametrize("late", ["purpose", "third"])
+async def test_a_pair_that_is_no_longer_true_expires_once(queue, clock, late):  # noqa: F811
+    await _leg(queue, 1, "-7")
+    await _leg(queue, 2, "7", account=2, name="Salon")
+    await _leg(queue, 5, "-9")
+    await _leg(queue, 6, "9", account=2)
+    ask, calls = _model(DONE)
+    await backlog.backlog_pass(CTX, ask)
+    await suggestions.suggest("explanation", "1", {"explanation": "Ответ модели"}, tx_id=1)
+    clock.now += timedelta(hours=1)
+    if late == "purpose":
+        await sql(queue, STRONG["purpose"])
+    else:
+        await _leg(queue, 3, "-7", at="2026-01-05 09:30:00")
+    result = (await backlog.backlog_pass(CTX, ask))["result"]
+    assert "own_transfer" not in result and sum(result.values()) == (2 if late == "purpose" else 3) and calls
+    assert {r["key"] for r in await _open("explanation")} == {"1", "transfer:5:6"}  # верная пара не тронута
+    spent = len(calls)
+    assert (await backlog.backlog_pass(CTX, ask))["result"] == {} and len(calls) == spent
+
+
+@pytest.mark.parametrize("decision", ["reject", "accepted"])
+async def test_a_decided_pair_is_not_touched(queue, decision):  # noqa: F811
+    await _leg(queue, 1, "-7")
+    await _leg(queue, 2, "7", account=2)
+    ask, _ = _model(DONE)
+    await backlog.backlog_pass(CTX, ask)
+    if decision == "reject":
+        await suggestions.reject((await _open())[0]["id"])
+    else:
+        await sql(queue, "UPDATE financier_suggestions SET status='accepted'")
+    before = await sql(queue, "SELECT id, status FROM financier_suggestions")
+    await sql(queue, STRONG["purpose"])
+    await backlog.backlog_pass(CTX, ask)
+    assert await sql(queue, "SELECT id, status FROM financier_suggestions WHERE key LIKE 'transfer:%'") == before

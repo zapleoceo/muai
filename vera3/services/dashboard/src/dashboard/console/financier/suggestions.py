@@ -206,6 +206,23 @@ async def open_list(limit: int = 100) -> list[dict[str, Any]] | Unavailable:
         return [dict(r) for r in rows.mappings()]
 
 
+async def open_with(kind: str, prefix: str) -> list[dict[str, Any]]:
+    """Все открытые предложения вида, чей ключ начинается с `prefix`, от старых к новым."""
+    t = suggestions_table.c
+    async with get_session() as s:
+        found = await s.execute(select(suggestions_table).where(
+            t.status == "open", t.kind == kind, t.key.startswith(prefix)).order_by(t.id))
+        return [dict(r) for r in found.mappings()]
+
+
+async def reviewed_by_code(subjects: list[str]) -> list[str]:
+    """Что из перечисленного разобрано без модели: снова разобрать это ничего не стоит и ничего не теряет."""
+    t = seen_table.c
+    async with st._use() as s:
+        return list((await s.execute(select(t.subject).where(
+            t.subject.in_(subjects), t.outcome == "done", t.fingerprint.startswith("d:")))).scalars())
+
+
 async def count(kind: str | None = None) -> int:
     found = await open_list(1000)
     return 0 if isinstance(found, Unavailable) else sum(1 for r in found if kind in (None, r["kind"]))
