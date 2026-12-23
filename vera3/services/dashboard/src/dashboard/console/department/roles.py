@@ -86,8 +86,8 @@ class Role:
     apply: Callable[[Row, Answer], Awaitable[Done | Fail | Again | Wait]]  # may repeat: put every write into `effect`
     enabled: Callable[[], bool] = lambda: True  # off: the engine leaves the role's events in the queue
     intake: Callable[[], Awaitable[object]] | None = None  # called on every tick to `enqueue` new work
-    # "subscription": the queue must have a subscription step. "free": the Broker uses free keys only.
-    # There is no value for paid runs. What the Broker really guarantees is in docs/ai-department.md.
+    # "subscription": subscription steps, then free keys (`no_paid`). "free": the Broker uses free keys only.
+    # There is no value for paid runs. The Broker has to confirm the ban, see docs/ai-department.md.
     billing: Literal["subscription", "free"] = "subscription"
     # True: requests, replies and `memo` are erased together with the final state. Model, spend and outcome stay,
     # so the role puts no personal data into the texts of `Done`, `Fail`, `Again` and `Wait`.

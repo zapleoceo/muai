@@ -43,6 +43,8 @@ class Broker:
         self.lost = False
         self.ready: bool | Exception = True
         self.subscription = True
+        self.no_paid: object = True
+        self.models: list[dict] | Exception = [{"id": "sonnet", "owned_by": "claude-sub"}]
         self.status: dict = {}
         self.text = json.dumps({"answer": "Готово"})
 
@@ -59,10 +61,14 @@ class Broker:
                 raise self.fail.pop(0)
             return {"job_id": self.keys[key]}
         if path.startswith("queues/"):
-            assert params == ({"require_subscription": "true"} if self.subscription else {})
+            assert params == ({"require_subscription": "true", "no_paid": "true"} if self.subscription else {})
             if isinstance(self.ready, Exception):
                 raise self.ready
-            return {"queue": path.split("/")[1], "ready": self.ready}
+            return {"queue": path.split("/")[1], "ready": self.ready, "no_paid": self.no_paid}
+        if path == "models":
+            if isinstance(self.models, Exception):
+                raise self.models
+            return {"data": self.models}
         if self.fail:
             raise self.fail.pop(0)
         if int(path.split("/")[1]) not in self.jobs:
@@ -360,6 +366,17 @@ async def test_broker_error_starts_a_new_turn_after_a_pause(broker, role):
     assert row["state"] == "done" and row["jobs"] == [1, 2] and row["spend"]["turns"] == 2
 
 
+@pytest.mark.parametrize("answer", [None, False, "true"])
+async def test_nothing_is_sent_until_the_broker_confirms_the_ban_on_paid_keys(broker, role, answer):
+    broker.no_paid = answer
+    event = await add()
+    await tick(2)
+    assert (await store.require(event["id"]))["state"] == "queued" and not broker.posts
+    broker.no_paid = True
+    await tick(2, wait=True)
+    assert (await store.require(event["id"]))["state"] == "done" and broker.posts[0][1]["no_paid"] is True
+
+
 @pytest.mark.parametrize("ready", [False, refusal(503), refusal(404)])
 async def test_role_waits_until_its_queue_is_ready(broker, role, ready):
     broker.ready = ready
@@ -468,7 +485,7 @@ async def test_free_role_never_gets_a_paid_key(broker, role, monkeypatch):
     broker.subscription = False
     await add()
     await tick()
-    assert broker.posts[0][1]["key_tier"] == "free"
+    assert broker.posts[0][1]["key_tier"] == "free" and "no_paid" not in broker.posts[0][1]
 
 
 @pytest.mark.parametrize("billing", ["subscription", "free"])

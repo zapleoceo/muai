@@ -207,3 +207,21 @@ async def test_other_roles_keep_their_texts(sqlite_db, broker):  # noqa: F811
     await tick(2)
     row, call = await store.require(event["id"]), await store.last_call(event["id"])
     assert row["state"] == "done" and row["memo"] and call["request"] and call["reply"]
+
+
+@pytest.mark.parametrize("status", ["done", "error"])
+@pytest.mark.parametrize("known", [True, False, None])
+async def test_only_a_model_of_the_catalogue_is_recorded(sqlite_db, broker, status, known):  # noqa: F811
+    _role()
+    if known is None:
+        broker.models = refusal(503)
+    elif not known:
+        broker.models = [{"id": "other", "owned_by": "other"}]
+    broker.status = {"status": status}
+    event = await _event()
+    await tick(2)
+    assert (await store.last_call(event["id"]))["model_served"] == ("sonnet" if known else None)
+    if status == "done":
+        async with sqlite_db() as s:
+            receipt = (await s.execute(text("SELECT provider, model, tokens_in FROM usage_log"))).one()
+        assert tuple(receipt) == (("claude-sub", "sonnet", 100) if known else ("broker", "", 100))

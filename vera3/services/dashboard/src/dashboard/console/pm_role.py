@@ -69,11 +69,10 @@ def _pointer(ref: object) -> dict[str, Any]:
     return {"kind": kind, "pr": int(number[1])} if number else {"kind": kind}
 
 
-def question_request(card: dict, question: str, earlier: list[dict], prompt: str) -> Request:
-    """`earlier` holds the previous questions of this card only, in the form of `question_view.question_dict`."""
+def question_request(card: dict, question: str, prompt: str) -> Request:
+    """Only the question that passed `first_responder`. Earlier ones and their answers may be private."""
     data: dict[str, Any] = {k: card.get(k) for k in ("project", "task_id", "title", "next_action")}
     data["refs"] = [_pointer(ref) for ref in card.get("refs") or ()]
-    data["earlier"] = [{"question": q["question"], "answers": [a["text"] for a in q["answers"]]} for q in earlier]
     data["question"] = question
     return Request([{"role": "system", "content": _QUESTION + "\n" + prompt},
                     {"role": "user", "content": redact_view(prompt_json(data))}],

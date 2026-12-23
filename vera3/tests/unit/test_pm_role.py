@@ -77,13 +77,12 @@ def test_unusable_reply_goes_to_the_owner(answer):
 
 
 def test_question_request_keeps_rules_apart_from_data():
-    earlier = [{"question": "Какой цвет?", "answers": [{"text": "Синий"}]}]
-    request = pm_role.question_request(CARD, "Поле обязательное?", earlier, "Правила проекта")
+    request = pm_role.question_request(CARD, "Поле обязательное?", "Правила проекта")
     system, user = request.messages
     data = json.loads(user["content"])
     assert system["content"].endswith("Правила проекта") and "Поле обязательное?" not in system["content"]
     assert data["question"] == "Поле обязательное?" and data["task_id"] == "t-1"
-    assert data["earlier"] == [{"question": "Какой цвет?", "answers": ["Синий"]}]
+    assert set(data) == {"project", "task_id", "title", "next_action", "refs", "question"}
 
 
 @pytest.mark.parametrize("ref,sent", [
@@ -92,7 +91,7 @@ def test_question_request_keeps_rules_apart_from_data():
     ({"kind": "event", "ref": "8381", "excerpt": "Диагноз"}, {"kind": "event"}),
     ({"kind": "диагноз", "ref": "x"}, {"kind": "other"}), ({"kind": ["url"]}, {"kind": "other"}), ("Диагноз", {"kind": "other"})])
 def test_a_link_reaches_the_model_without_its_text(ref, sent):
-    request = pm_role.question_request({**CARD, "refs": [ref]}, "Поле обязательное?", [], "Правила")
+    request = pm_role.question_request({**CARD, "refs": [ref]}, "Поле обязательное?", "Правила")
     assert json.loads(request.messages[1]["content"])["refs"] == [sent]
 
 

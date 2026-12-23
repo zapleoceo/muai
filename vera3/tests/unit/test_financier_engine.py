@@ -39,7 +39,7 @@ class Broker:
 
     async def request(self, path, *, post=None, key=None, **params):
         if path.startswith("queues/"):
-            return {"ready": True}
+            return {"ready": True, "no_paid": True}
         if path == "jobs":
             number = len(self.jobs) + 1
             self.posts.append({**post, **params})
@@ -47,6 +47,8 @@ class Broker:
             self.jobs[number] = {"job_id": number, "status": "done" if text else "error", "text": text, "provider": "free",
                                  "model_served": "free-model", "labels": post["labels"], "trace_id": post["trace_id"]}
             return {"job_id": number}
+        if path == "models":
+            return {"data": [{"id": "free-model", "owned_by": "free"}]}
         if self.before_answer:
             change, self.before_answer = self.before_answer, None
             await change()
@@ -123,7 +125,7 @@ async def test_the_request_has_one_instruction_and_no_paid_or_private_fields(sql
     system = post["messages"][0]["content"]
     assert system.count(TEMPLATES["finance"]) == 1 and "owner.ask" in system
     assert (post["queue"], post["workflow"], post["max_tokens"]) == ("agent.office", "financier", 800)
-    assert "key_tier" not in post
+    assert post["no_paid"] is True and "key_tier" not in post
     assert "скрин перевода" not in json.dumps(post, ensure_ascii=False)
 
 
