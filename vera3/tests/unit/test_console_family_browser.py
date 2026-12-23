@@ -33,11 +33,13 @@ async def test_family_full_graph_and_editor(chromium, served, width):
         assert await graph.locator(".ft-edge").count() == 4
         assert await panel.evaluate("el=>el.scrollWidth <= el.clientWidth + 1")
         assert await no_sideways_scroll(page)
-        initial_scale = await panel.locator(".ft-graph-scale").inner_text()
+        scale = panel.locator(".ft-graph-scale")
+        await scale.filter(has_text="%").wait_for()  # the first layout fills it after the nodes appear
+        initial_scale = await scale.inner_text()
         await panel.get_by_label("Приблизить").click()
-        assert initial_scale != await panel.locator(".ft-graph-scale").inner_text()
+        assert initial_scale != await scale.inner_text()
         await panel.get_by_label("Показать всё").click()
-        overview = await panel.locator(".ft-graph-scale").inner_text()
+        overview = await scale.inner_text()
         assert int(overview.rstrip("%")) <= int(initial_scale.rstrip("%"))
         first = graph.get_by_role("button", name="Персона 1", exact=True)
         await first.click()
