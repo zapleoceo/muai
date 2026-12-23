@@ -9,7 +9,6 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Reques
 from dashboard.console import actions, session, studio_broker
 from dashboard.console.finance import (
     balances,
-    bidv,
     bybit_setup,
     bybit_sync,
     calendar_api,
@@ -178,7 +177,8 @@ async def save(key: Key, record: ledger.Record) -> dict:
         if record.kind in ("opening", "budget"):
             ledger.validate_unique(record, key, await st.rows(ledger.STORE))
         body = {**record.clean(), "source": original.get("source", "Вручную"),
-                "proof": original.get("proof", ""), "classification": original.get("classification")}
+                "proof": original.get("proof", ""), "classification": original.get("classification"),
+                "account_key": original.get("account_key", "")}
         if old and not old.get("reopened"):
             for field in ("purpose", "rule_exception", "applied_rule", "verified_recipient"):
                 if field in old:
@@ -203,8 +203,6 @@ async def save(key: Key, record: ledger.Record) -> dict:
             await st.put("finance_undo", key, old)
         elif proposal:
             await st.put("finance_undo", key, {"reopened": True, "archived": True})
-        if original.get("account_key") and not record.archived:
-            await bidv.remember(original["account_key"], record.account_owner, record.payer)
         body["can_undo"] = bool(old or proposal)
         return await st.edit(ledger.STORE, key, record.rev, body)
 

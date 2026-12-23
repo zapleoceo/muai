@@ -178,26 +178,60 @@ def test_confirming_an_account_keeps_the_key_of_posted_letters(target):
     assert parse(body, BETWEEN)["proof"] == parse(body, BETWEEN, own=OWN)["proof"] != ""
 
 
+async def _post(ident, **fields):
+    async with client(console_app()) as web:
+        path = f"{BASE}/evt-{ident}-0" + ("/undo" if set(fields) == {"rev"} else "")
+        body = fields if path.endswith("undo") else {
+            "rev": 0, "kind": "expense", "currency": "VND", "day": "2026-01-03", "title": "Проба",
+            "payer": "self", "account_owner": "self", **fields}
+        return await web.post(path, json=body)
+
+
+async def _three():
+    return [await _letter(code, card(f"{n}0,000 VND", code=code), CARD, datetime(2026, 1, 3, 5))
+            for n, code in ((1, "AAAA"), (2, "BBBB"), (3, "CCCC"))]
+
+
+async def _owner(ident):
+    return (await sources.proposal(f"evt-{ident}-0"))["account_owner"]
+
+
 @pytest.mark.asyncio
-async def test_owner_confirms_an_account_by_confirming_its_operation(sqlite_db):
-    at = datetime(2026, 1, 3, 5)
-    first, second, third = [await _letter(code, card(f"{n}0,000 VND", code=code), CARD, at)
-                            for n, code in ((1, "AAAA"), (2, "BBBB"), (3, "CCCC"))]
-
-    async def save(ident, amount, **people):
-        async with client(console_app()) as web:
-            return (await web.post(f"{BASE}/evt-{ident}-0", json={
-                "rev": 0, "kind": "expense", "amount": amount, "currency": "VND", "day": "2026-01-03",
-                "title": "Проба", **people})).status_code
-
-    async def owner(ident):
-        return (await sources.proposal(f"evt-{ident}-0"))["account_owner"]
-
-    assert await save(first, "10000", payer="self", account_owner="unknown") in (200, 422)
-    assert await bidv.owned() == frozenset()
-    assert await save(second, "20000", payer="self", account_owner="self") == 200
-    assert await owner(third) == "self"
+async def test_confirming_one_operation_makes_the_account_own(sqlite_db):
+    first, _, third = await _three()
+    assert (await _post(first, amount="10000")).status_code == 200
+    assert await _owner(third) == "self"
+    owners = {i["account_owner"] for i in (await history.history_preview("2026-01"))["items"]}
+    assert owners == {"self"}
     page = await sources.BudgetAgent.review("2026-01")
     assert "account_key" not in str(page) and "1111xx2222" not in str(page)
-    assert await save(third, "30000", payer="other", account_owner="other") == 200
-    assert await owner(first) == "unknown"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [
+    {"account_owner": "other", "payer": "other"}, {"account_owner": "unknown"}, {"archived": True}, None])
+async def test_correcting_the_same_record_takes_the_trust_back(sqlite_db, change):
+    first, _, third = await _three()
+    saved = (await _post(first, amount="10000")).json()
+    stale = await _post(first, amount="10000", rev=saved["rev"] + 5, account_owner="other", payer="other")
+    assert stale.status_code == 409 and await _owner(third) == "self"
+    answer = await _post(first, rev=saved["rev"], **({"amount": "10000", **change} if change else {}))
+    assert answer.status_code == 200, answer.text
+    assert await _owner(third) == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_undo_leaves_an_independent_confirmation(sqlite_db):
+    first, second, third = await _three()
+    saved = (await _post(first, amount="10000")).json()
+    assert (await _post(second, amount="20000")).status_code == 200
+    assert (await _post(first, rev=saved["rev"])).status_code == 200
+    assert await _owner(third) == "self"
+
+
+@pytest.mark.asyncio
+async def test_an_account_named_foreign_once_is_not_trusted(sqlite_db):
+    first, second, third = await _three()
+    await _post(first, amount="10000")
+    assert (await _post(second, amount="20000", account_owner="other", payer="other")).status_code == 200
+    assert await _owner(third) == "unknown"

@@ -127,7 +127,7 @@ async def _month(month: str, state: dict, rows=st.rows) -> tuple[list[dict], dic
     ids = {int(r["id"].split("-")[1]) for r in existing.values()
            if r["id"].startswith("evt-") and not r["archived"] and r["day"].startswith(month)}
     stmt = sources.query().where(or_(sources.received(left, right), E.id.in_(ids)))
-    chats, own = await repo.work_chats(), await bidv.owned()
+    chats, own = await repo.work_chats(), bidv.owned(book)
     candidates = {}
     async with get_session() as db:
         result = await db.stream(stmt.order_by(E.occurred_at.desc(), E.id.desc()).execution_options(yield_per=200))
@@ -253,7 +253,7 @@ async def apply_history(choice: HistoryChoice) -> dict:
                                        day=row["day"], title=label["name"], payer=row["payer"],
                                        account_owner=row["account_owner"])
                 body = {**record.clean(), "source": row["source"], "proof": item["proof"],
-                        "classification": item["classification"]}
+                        "classification": item["classification"], "account_key": item.get("account_key", "")}
             body.pop("applied_rule", None)
             body.update(title=label["name"], category=label["category"], purpose=label["name"],
                         rule_exception=choice.action == "except", can_undo=False)

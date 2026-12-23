@@ -10,8 +10,6 @@ from typing import Literal
 
 from vera_shared.money.amounts import parse_money
 
-from dashboard.console.studio_team import state as st
-
 TRANSFER = re.compile(r"(?:interbank|win?thin bidv) transfer receipt", re.I)
 CARD = re.compile(r"BIDV - THÔNG BÁO (?P<refund>HOÀN TRẢ )?GIAO DỊCH THẺ (?:KHÔNG )?THÀNH CÔNG", re.I)
 REFUSED = re.compile(r"không\s+thành\s+công|\bunsuccess|\bnot\s+successful", re.I)
@@ -33,8 +31,6 @@ SHOP = re.compile(r"\btại/\s*at\s*:\s*(.{2,80}?)\s+(?:mã|trạng\s+thái)\s+g
 #: Время в письмах вьетнамское. Письма приходят и через неделю, поэтому месяц ищем с запасом.
 ZONE = timezone(timedelta(hours=7))
 EARLY, LATE = timedelta(days=1), timedelta(days=31)
-#: Счета, которые владелец сам назвал своими: `{"self": [отпечатки номеров]}`. Самих номеров здесь нет.
-OWNED = ("finance_accounts", "bidv")
 SENDER = r"@bidv\.com\.vn>?\s*$"
 
 
@@ -117,19 +113,11 @@ def fingerprint(mailbox: str, number: str) -> str:
     return hashlib.sha256(f"bidv:{mailbox}:{number}".encode()).hexdigest() if number else ""
 
 
-async def owned() -> frozenset[str]:
-    """Отпечатки карт и счетов, принадлежность которых подтвердил владелец."""
-    return frozenset((await st.find(*OWNED) or {}).get("self", []))
-
-
-async def remember(key: str, account_owner: str, payer: str) -> None:
-    """Запоминает ответ владельца о счёте, когда он сам подтверждает операцию в пульте."""
-    if not key or account_owner == "unknown":
-        return
-    own = set(await owned())
-    changed = own | {key} if account_owner == payer == "self" else own - {key} if account_owner == "other" else own
-    if changed != own:
-        await st.put(*OWNED, {"self": sorted(changed)})
+def owned(book: list[dict]) -> frozenset[str]:
+    """Свои счета видны по журналу: правка, отмена или архив подтверждения действуют сразу, спор снимает доверие."""
+    live = [r for r in book if r.get("account_key") and not r["archived"] and not r.get("reopened")]
+    own = {r["account_key"] for r in live if r.get("account_owner") == r.get("payer") == "self"}
+    return frozenset(own - {r["account_key"] for r in live if r.get("account_owner") == "other"})
 
 
 def between_own(letter: Letter, mailbox: str, own: frozenset[str]) -> bool:

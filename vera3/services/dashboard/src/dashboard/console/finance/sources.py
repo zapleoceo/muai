@@ -383,7 +383,7 @@ async def proposal(key: str) -> dict | None:
     async with get_session() as db:
         row = (await db.execute(query().where(E.id == ident))).mappings().first()
     if row:
-        return next((r for r in extract(dict(row), await repo.work_chats(), await bidv.owned()) if r["id"] == key), None)
+        return next((r for r in extract(dict(row), await repo.work_chats(), bidv.owned(await st.rows(STORE))) if r["id"] == key), None)
     return None
 
 
@@ -445,8 +445,9 @@ class BudgetAgent:
                 stmt = stmt.where(tuple_(E.occurred_at, E.id) < (anchor, int(before)))
             result = await db.execute(stmt.order_by(E.occurred_at.desc(), E.id.desc()).limit(201))
             batch = result.mappings().all()
-        chats, own = await repo.work_chats(), await bidv.owned()
+        chats = await repo.work_chats()
         rows = await st.rows(STORE)
+        own = bidv.owned(rows)
         seen = {r["id"]: r for r in rows}
         posted = {r["proof"] for r in rows if r.get("proof") and not r.get("reopened")}
         known = known_signatures(rows)
