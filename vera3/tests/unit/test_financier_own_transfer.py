@@ -5,6 +5,7 @@ from datetime import timedelta
 import pytest
 from dashboard.console.department import roles
 from dashboard.console.financier import backlog, engine_role, review, suggestions
+from dashboard.console.studio_team import state as st
 from financier_support import NOW, sql
 from test_finance_explain_rules import tx
 from test_financier_backlog import CTX as ONE_ACCOUNT
@@ -182,3 +183,19 @@ async def test_a_later_explanation_retracts_the_proposal_once(queue, clock):  # 
     assert not await _open("explanation")
     assert (await backlog.backlog_pass(CTX, ask))["result"] == {"reviewed": 1} and len(calls) == 1
     assert (await backlog.backlog_pass(CTX, ask))["result"] == {}
+
+
+async def test_the_engine_retracts_in_one_transaction(queue):  # noqa: F811
+    await _leg(queue, 1, "-7")
+    await _leg(queue, 2, "7", account=2, name="Salon")
+    await backlog.backlog_pass(CTX, _model(DONE)[0])
+    await sql(queue, STRONG["rule"])
+    done = await engine_role._prepare_operation({"data": {"payload": {"tx_id": 2, "backlog": False}}}, CTX)
+    with pytest.raises(RuntimeError):
+        async with st.atomic():
+            await done.effect()
+            raise RuntimeError("rollback")
+    assert await suggestions.seen("transfer:1:2:1") and len(await _open("explanation")) == 1
+    async with st.atomic():
+        await done.effect()
+    assert not await suggestions.seen("transfer:1:2:1") and not await _open("explanation")

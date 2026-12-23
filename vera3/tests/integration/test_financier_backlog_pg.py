@@ -108,6 +108,10 @@ async def test_queue_selection_on_postgres(db, monkeypatch):  # noqa: F811
             await own_transfer.remember(one, pair, "d:x")
         assert await own_transfer.unreviewed(refs) == []
         offer = next(r for r in await suggestions.open_list() if r["key"] == "transfer:7:20")
+        await own_transfer.retract(20, pair)  # у одной половины появилось сильное объяснение: другая разбирается снова
+        assert await own_transfer.unreviewed(refs) == [7] and await own_transfer.propose(pair) == 1
+        await own_transfer.remember(7, pair, "d:x")
+        offer = next(r for r in await suggestions.open_list() if r["key"] == "transfer:7:20")
         assert await suggestions.reject(offer["id"]) and await own_transfer.unreviewed(refs) == [7]
     finally:
         await engine.dispose()

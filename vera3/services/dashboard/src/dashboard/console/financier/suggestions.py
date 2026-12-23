@@ -248,9 +248,8 @@ async def settled_before(subjects: list[str], moment: datetime) -> list[str]:
 async def forget(subjects: list[str]) -> None:
     """Вернуть в очередь: отметки разбора нет, операция снова новая."""
     if subjects:
-        async with get_session() as s:
+        async with st._use() as s:
             await s.execute(delete(seen_table).where(seen_table.c.subject.in_(subjects)))
-            await s.commit()
 
 
 def _core(print_: str) -> str:
