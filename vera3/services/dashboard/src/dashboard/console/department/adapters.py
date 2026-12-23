@@ -75,8 +75,9 @@ async def queue(tab: str, area: Area | None, project: str | None) -> st.Row:
     for item in view["items"]:
         step = item["next_step"] or ""
         if len(step) > STEP_PREVIEW:
-            # The full length tells the reader about the cut and marks an edit of the hidden part.
-            item |= {"next_step": step[:STEP_PREVIEW].rstrip() + "…", "next_step_chars": len(step)}
+            # The digest marks an edit of the hidden part, or the hour would look unchanged.
+            item |= {"next_step": step[:STEP_PREVIEW].rstrip() + "…", "next_step_chars": len(step),
+                     "next_step_digest": sha256(step.encode()).hexdigest()[:16]}
     return view
 
 
