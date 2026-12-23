@@ -9,7 +9,12 @@ import pytest
 from console_kit import seed_guard_hit, seed_tasks
 from dashboard.console import cf_connect, deps, routes, sites, studio, studio_broker
 from dashboard.console.department import factories, mcp
-from dashboard.console.overview_contracts import ActiveTask, Executor, Overview, TaskBrief
+from dashboard.console.overview_contracts import (
+    ActiveTask,
+    Executor,
+    Overview,
+    TaskBrief,
+)
 from dashboard.console.sites_contracts import SitesView
 from fastapi import HTTPException
 from vera_shared import control
