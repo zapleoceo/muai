@@ -19,7 +19,8 @@ EVERY = timedelta(minutes=2)
 GAP = timedelta(minutes=15)
 # Older stuck inputs were already signalled while they were inside this scan.
 SCAN = timedelta(days=2)
-REMEMBER = 2000
+# A number is forgotten only after it has left the scan, so it cannot be signalled twice.
+REMEMBER = SCAN + timedelta(hours=1)
 SHOWN = 40
 LABELS = {
     "no_job": "нет задания диспетчера",
@@ -41,13 +42,18 @@ def _step(fresh: list[Row], rest: int) -> str:
             "Владельцу передавать только то, что без него не решить.")
 
 
+def _remembered(mark: Row, now: datetime) -> dict[str, str]:
+    """Signalled numbers with the time each input was received."""
+    sent = mark.get("sent") or dict.fromkeys(map(str, mark.get("ids") or []), jobs.stamp(now))
+    return {ident: at for ident, at in sent.items() if at >= jobs.stamp(now - REMEMBER)}
+
+
 async def signal(items: list[Row], now: datetime) -> str | None:
     """One card per batch of newly stuck numbers. A number is signalled once."""
     async with st.atomic(), st._use() as db:
         mark = await st.find(*KEY) or {}
-        sent = list(mark.get("ids") or [])
-        known = set(sent)
-        fresh = [item for item in items if item["id"] not in known]
+        sent = _remembered(mark, now)
+        fresh = [item for item in items if str(item["id"]) not in sent]
         opened = mark.get("opened")
         # Unsignalled numbers wait for the next card instead of a card every two minutes.
         if not fresh or (opened and datetime.fromisoformat(opened) > now - GAP):
@@ -61,8 +67,9 @@ async def signal(items: list[Row], now: datetime) -> str | None:
             db, room=office_room(), task_id=key, agent="office_dashboard",
             title=f"Застряли входящие · {len(fresh)}", project=handover.PRIVATE, priority=1,
             auto_pickup=True, responsible=SERVER_DISPATCHER, next_action=_step(fresh, rest))
-        await st.put(*KEY, {"ids": (sent + [item["id"] for item in fresh])[-REMEMBER:],
-                            "checked": jobs.stamp(now), "opened": jobs.stamp(now), "task_id": key})
+        sent |= {str(item["id"]): jobs.stamp(now - timedelta(seconds=item["age_s"])) for item in fresh}
+        await st.put(*KEY, {"sent": sent, "checked": jobs.stamp(now), "opened": jobs.stamp(now),
+                            "task_id": key})
         return key
 
 
