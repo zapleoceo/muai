@@ -87,8 +87,10 @@ class Role:
     enabled: Callable[[], bool] = lambda: True  # off: the engine leaves the role's events in the queue
     intake: Callable[[], Awaitable[object]] | None = None  # called on every tick to `enqueue` new work
     # "subscription": subscription steps, then free keys (`no_paid`). "free": the Broker uses free keys only.
+    # "subscription_only": the Broker may start only `models`, otherwise the event waits.
     # There is no value for paid runs. The Broker has to confirm the ban, see docs/ai-department.md.
-    billing: Literal["subscription", "free"] = "subscription"
+    billing: Literal["subscription", "subscription_only", "free"] = "subscription"
+    models: tuple[str, ...] = ()  # exact ids for "subscription_only", as in the Broker catalogue
     # True: requests, replies and `memo` are erased together with the final state. Model, spend and outcome stay,
     # so the role puts no personal data into the texts of `Done`, `Fail`, `Again` and `Wait`.
     private: bool = False
@@ -98,6 +100,8 @@ ROLES: dict[str, Role] = {}
 
 
 def register(role: Role) -> Role:
+    if (role.billing == "subscription_only") != bool(role.models):
+        raise ValueError(f"Role {role.id}: subscription_only and the list of models go together")
     if ROLES.setdefault(role.id, role) is not role:
         raise ValueError(f"Role {role.id} is already registered")
     return role

@@ -12,6 +12,7 @@ from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
 from fastapi import HTTPException
+from vera_shared.llm.subscription_route import UNAVAILABLE
 from vera_shared.llm.usage_receipts import usage_fields
 
 from dashboard.console import studio_broker
@@ -107,7 +108,7 @@ async def lost(row: Row, reason: str) -> None:
             await routing.record(row, "failed", "error", reason, error=reason, due=None)
 
 
-async def _check(call: Row, reason: str) -> None:
+async def give_up(call: Row, reason: str) -> None:
     """The job cannot be confirmed: a final visible state, no new POST."""
     async with st.atomic():
         row, last = await _live(call, "sent")
@@ -119,7 +120,9 @@ async def _uncertain(call: Row, exc: Exception, *, first: bool) -> None:
     """Decide what a failed POST says about the job. A definite refusal of the first POST is raised."""
     row, _ = await _live(call, "sent")
     status = exc.status if isinstance(exc, studio_broker.BrokerError) else None
-    if status == 409:
+    if status == 409 and getattr(exc, "kind", None) == UNAVAILABLE and not first:
+        await postpone(row, UNANSWERED, PAUSE)  # the first POST may still have made a job
+    elif status == 409 and getattr(exc, "kind", None) != UNAVAILABLE:
         await _adopt(row, call, exc.existing_job_id)
     elif status is None or status >= 500 or (status in TEMPORARY and not first):
         await postpone(row, UNANSWERED, PAUSE)
@@ -129,13 +132,13 @@ async def _uncertain(call: Row, exc: Exception, *, first: bool) -> None:
             await store.save_call({**last, "state": "refused"})
         raise exc
     else:
-        await _check(call, f"Брокер отклонил повтор запроса ({status}). Сверьте запуск вручную")
+        await give_up(call, f"Брокер отклонил повтор запроса ({status}). Сверьте запуск вручную")
 
 
 async def _adopt(row: Row, call: Row, job: int | None) -> None:
     """The key is taken. Join that job only when it carries the ticket of this turn."""
     if job is None:
-        await _check(call, "Брокер знает этот запрос, но не назвал запуск. Сверьте его вручную")
+        await give_up(call, "Брокер знает этот запрос, но не назвал запуск. Сверьте его вручную")
         return
     try:
         ours = (await studio_broker.job(job)).get("trace_id") == call["ticket"]
@@ -147,7 +150,7 @@ async def _adopt(row: Row, call: Row, job: int | None) -> None:
     if ours:
         await _accepted(call, job)
     else:
-        await _check(call, f"Ключ запроса занят запуском №{job}, он не подтверждён как наш. Сверьте вручную")
+        await give_up(call, f"Ключ запроса занят запуском №{job}, он не подтверждён как наш. Сверьте вручную")
 
 
 async def deliver(call: Row, post: Callable[[], Awaitable[Row]]) -> None:
@@ -179,7 +182,7 @@ async def recover(row: Row, permit: Callable[[Row], Awaitable[object]]) -> None:
     if not call or call["state"] != "sent":
         raise HTTPException(409, "После прерывания нет подтверждения операции. Проверьте журнал и источник")
     if _now() - call["sent_at"] > KEY_LIFE:
-        await _check(call, "Брокер мог уже удалить этот запуск. Новый не создан, сверьте вручную")
+        await give_up(call, "Брокер мог уже удалить этот запуск. Новый не создан, сверьте вручную")
         return
     await permit(row)
     try:

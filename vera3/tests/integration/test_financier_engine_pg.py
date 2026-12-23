@@ -23,6 +23,8 @@ from test_financier_runs_migration_pg import (  # noqa: F401 — фикстур�
 
 pytestmark = pytest.mark.asyncio
 REFS = {"mono:mine"}
+QUEUE = "agent.office.finance"
+SONNET = "claude-sub/claude-sonnet-5-5"
 LEDGER = """
 CREATE TABLE fin_accounts (id bigint PRIMARY KEY, name text, provider_ref text);
 CREATE TABLE fin_transactions (id bigint PRIMARY KEY, account_id bigint, op_type varchar(32), at timestamptz, day date,
@@ -66,18 +68,19 @@ def broker(monkeypatch) -> list[dict]:
 
     async def request(path, *, post=None, key=None, **params):
         if path.startswith("queues/"):
-            return {"ready": True, "no_paid": True}
+            return {"ready": True, "key_tier": params["key_tier"]}
         if path == "jobs":
             posts.append(post)
             return {"job_id": len(posts)}
         if path == "models":
-            return {"data": [{"id": "free-model", "owned_by": "free"}]}
+            return {"data": [{"id": SONNET, "owned_by": "claude-sub"}]}
         number = int(path.split("/")[1])
-        return {"job_id": number, "status": "done", "text": REPLIES[number - 1], "provider": "free",
-                "model_served": "free-model", "tokens_in": 10, "tokens_out": 1, "labels": posts[number - 1]["labels"]}
+        return {"job_id": number, "status": "done", "text": REPLIES[number - 1], "provider": "claude-sub",
+                "route": {"queue": QUEUE, "version": 1, "chosen": {"provider": "claude-sub", "model": SONNET}},
+                "model_served": SONNET, "tokens_in": 10, "tokens_out": 1, "labels": posts[number - 1]["labels"]}
 
     async def context(_now):
-        return Ctx(REFS, date.today())
+        return Ctx(REFS, date.today(), texts=True)
 
     monkeypatch.setattr(studio_broker, "request", request)
     monkeypatch.setattr(service, "context", context)
@@ -108,7 +111,7 @@ async def test_one_review_one_question_no_texts(ledger, broker):
     row, = await store.rows()
     assert row["state"] == "done" and row["spend"]["turns"] == len(broker) == 2
     stored = await _stored(ledger)
-    assert "Secret" not in stored and "777.125" not in stored and "free-model" in stored
+    assert "Secret" not in stored and "777.125" not in stored and "sonnet" in stored
     assert await ledger.fetchval("SELECT count(*) FROM department_calls WHERE request IS NULL AND reply IS NULL") == 2
     assert await ledger.fetchval("SELECT count(*) FROM financier_suggestions WHERE kind = 'question' AND tx_id = 1") == 1
     assert await ledger.fetchval("SELECT outcome FROM financier_seen WHERE subject = 'tx:1'") == "done"

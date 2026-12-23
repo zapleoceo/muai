@@ -18,6 +18,7 @@ from vera_shared.db.models_office_registry import OfficeExecutorReportRow as Rep
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
+from vera_shared.llm.agent_registry import CATALOG
 from vera_shared.llm.queue_route import (
     MEDIA_VISION_QUEUE,
     SESSION_PARSER_QUEUE,
@@ -269,8 +270,8 @@ def _managed() -> list[ManagedAgent]:
                      description="Ищет объявления в каталоге и проверяет соответствие запросу."),
         ManagedAgent(id="otk", name="ОТК", queue_name=OFFICE_QA_QUEUE,
                      description="Серверный агент логической проверки изменений в коде."),
-        ManagedAgent(id="finance", name="Финансист", queue_name="agent.office",
-                     description="Сверяет платежи и обязательства. Цепочка общая с диспетчером."),
+        ManagedAgent(id="finance", name="Финансист", queue_name=CATALOG["finance"][2],
+                     description="Сверяет платежи и обязательства. Отвечают только модели по подписке."),
         ManagedAgent(id="triage", name="Разбор входящих", queue_name=TRIAGE_QUEUE,
                      description="Определяет тему и содержание поступивших событий."),
         ManagedAgent(id="media-vision", name="Распознавание изображений", queue_name=MEDIA_VISION_QUEUE,

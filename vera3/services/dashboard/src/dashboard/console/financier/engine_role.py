@@ -37,6 +37,7 @@ Effect = Callable[[], Awaitable[None]]
 GONE = "Операции больше нет в личном контуре"
 KNOWN = "Уже разобрано, модель не нужна"
 UNUSABLE = "Модель не дала пригодного ответа"
+MODELS = ("claude-sub/claude-sonnet-5-5", "codex-sub/gpt-6.1-sol")  # the decision of the owner of 23.12.2026
 _next_pass = 0.0
 
 
@@ -59,7 +60,7 @@ async def _operation(ctx: tools.Ctx, tx_id: int) -> Row | None:
 def _request(data: Row, messages: list[Row], memo: Row) -> roles.Request:
     options: Row = {"response_format": {"type": "json_object"}, "max_tokens": 800, "temperature": 0}
     if data["backlog"]:
-        options |= {"workflow": resume.BACKLOG, "key_tier": "free"}  # the Broker takes no paid key on any step
+        options["workflow"] = resume.BACKLOG
     return roles.Request(messages, options, memo)
 
 
@@ -85,7 +86,7 @@ async def _begin(data: Row, ctx: tools.Ctx) -> Row | roles.Done:
         return roles.Done(KNOWN, _reviewed(tx, found, "d", at))
     group = backlog_queue.group_of(tx) if data["backlog"] and not found.evidence else None
     similar = await backlog_queue.similar(ctx.refs, tx) if group else None
-    return tools.plain({"print": found.print, "at": at.isoformat(), "event": review.model_event(tx, found, similar),
+    return tools.plain({"print": found.print, "at": at.isoformat(), "event": review.model_event(tx, found, similar, texts=ctx.texts),
                         "vera": found.vera, "similar": similar, "group": group, "turns": [], "writes": []})
 
 
@@ -195,4 +196,5 @@ async def apply(row: Row, answer: roles.Answer) -> Any:
 
 
 ROLE = roles.Role(id=ID, title=CATALOG[ID][0], queue=CATALOG[ID][2], prepare=prepare, apply=apply,
-                  enabled=flag.engine_on, intake=intake, private=True)
+                  enabled=flag.engine_on, intake=intake, private=True,
+                  billing="subscription_only", models=MODELS)  # it reads the texts of the operations, see `service.context`

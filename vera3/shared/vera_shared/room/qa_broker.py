@@ -6,6 +6,7 @@ import os
 
 import httpx
 
+from vera_shared.llm import subscription_route
 from vera_shared.llm.agent_registry import prepare_payload
 from vera_shared.llm.templates_core import TEMPLATES
 from vera_shared.redact_view import redact_view
@@ -16,27 +17,12 @@ PROMPT = TEMPLATES["otk"]
 
 
 def verdict(body):
-    route = body.get("route") or {}
-    chosen = route.get("chosen") or {}
-    provider = chosen.get("provider")
-    served = body.get("model_served")
-    selected = chosen.get("model")
-    if (route.get("queue") != QUEUE or provider not in ("claude-sub", "codex-sub")
-            or type(route.get("version")) is not int):
-        raise ValueError("unverified model")
-    if served is None:
-        # Some subscription adapters report the selected route without a served-model field.
-        if (not isinstance(selected, str) or not selected.strip() or body.get("model") != selected
-                or body.get("provider") != provider):
-            raise ValueError("unverified model")
-    elif not isinstance(served, str) or not served.strip():
-        raise ValueError("unverified model")
+    route = subscription_route.served_by(body, QUEUE)
     output = json.loads(body["text"])
     if (type(output["approved"]) is not bool or not isinstance(output["reason"], str)
             or not output["reason"].strip()):
         raise ValueError("missing verdict")
-    return output["approved"], output["reason"], {"model_served": served, "model_selected": selected,
-                                                 "provider": provider, "queue": QUEUE, "version": route["version"]}
+    return output["approved"], output["reason"], route
 
 
 def question(rules, facts):
