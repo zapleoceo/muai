@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Annotated
 
 from fastapi import Query
@@ -46,14 +46,22 @@ def late_cause(facts: Row) -> str:
 _RECOGNIZED = Event.metadata_["media_recognition"].as_string().is_not(None) | (Event.triage_status == "media_pending")
 
 
+async def _model_failed(s: AsyncSession, ids: list[int]) -> dict[int, bool]:
+    """True for an input with a pass that got no answer. A step that the next model covered is not a failure."""
+    passes: dict[int, dict[datetime, bool]] = {}
+    for ident, at, outcome in await s.execute(
+            select(Attempt.item_id, Attempt.at, Attempt.outcome).where(Attempt.item_id.in_(ids))):
+        # The attempts of one pass are stored together and share their time.
+        found = passes.setdefault(ident, {})
+        found[at] = found.get(at, False) or outcome in OK_OUTCOMES
+    return {ident: not all(found.values()) for ident, found in passes.items()}
+
+
 async def _facts(s: AsyncSession, samples: list[tuple[int, int | None, bool]]) -> list[Row]:
     result: list[Row] = []
     for start in range(0, len(samples), _CHUNK):
         part = {ident: (ms, ok) for ident, ms, ok in samples[start:start + _CHUNK]}
-        asked: dict[int, bool] = {}
-        for ident, outcome in await s.execute(
-                select(Attempt.item_id, Attempt.outcome).where(Attempt.item_id.in_(part))):
-            asked[ident] = asked.get(ident, False) or outcome not in OK_OUTCOMES
+        asked = await _model_failed(s, list(part))
         rows = await s.execute(
             select(Item.id, Item.source, Item.received_at, Item.kv_receipt, Item.kv_job,
                    _RECOGNIZED)
