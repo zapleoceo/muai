@@ -11,7 +11,7 @@ from test_pool_rules import _step
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_office_registry import OfficeExecutorReportRow as Report
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
-from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
+from vera_shared.db.models_room import RoomMessageRow
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.room import task_queue
 from vera_shared.timeutil import utc_naive_now
