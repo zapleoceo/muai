@@ -7,7 +7,10 @@ from __future__ import annotations
 from typing import Any
 
 from vera_shared.projects.rules import VALID_PROJECTS, github_mail_project, project_key
-from vera_shared.projects.source_identity import github_subject_repo, is_github_notification
+from vera_shared.projects.source_identity import (
+    github_subject_repo,
+    is_github_notification,
+)
 
 # Детерминированная nature по источнику — надёжнее LLM там где источник
 # сам по себе определяет природу. Для новых источников решает LLM-поле.
