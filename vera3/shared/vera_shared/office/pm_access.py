@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_office_access import OfficeAccessResultRow as Proof
 from vera_shared.db.models_office_access import OfficeAccessWorkspaceRow as Workspace
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Executor
+from vera_shared.db.models_office_routing import OfficeProjectGrantRow as Grant
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.registry.access_probes import binding_of
@@ -75,3 +76,10 @@ async def server_barred(db: AsyncSession, project: str | None, principal: str, i
     """A server executor runs without a person, so it stays inside the projects configured for it."""
     return is_server(principal) and not (
         instance_id and await can_execute(db, project or "", instance_id, now))
+
+
+async def granted_projects(db: AsyncSession, instance_id: str, now: datetime) -> list[str]:
+    """Projects this session may execute now, by the check of server_barred. Grants nothing."""
+    query = select(Grant.project).where(Grant.room == office_room()).distinct()
+    keys = set(await db.scalars(query))
+    return sorted([key for key in keys if await can_execute(db, key, instance_id, now)])

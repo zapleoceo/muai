@@ -130,3 +130,39 @@ async def test_author_label_without_technical_metadata(sqlite_db):
         response = await c.get("/console/api/inbox/74/message")
         assert response.json()["sender"] == "Мария"
         assert not any(value in response.text for value in ("example.org", "hidden-id", "private-slot"))
+
+
+async def test_origin_gives_only_channel_and_time(sqlite_db, monkeypatch):
+    from datetime import datetime
+
+    from vera_shared.db.models_inbox import InboxItemRow
+
+    at = datetime(2026, 12, 23, 9, 58)
+    await add(sqlite_db, task("vera-inbox-42"), task("open", [{"kind": "event", "ref": "43"}]), task("plain"),
+              task("gone", [{"kind": "event", "ref": "44"}]),
+              event(42, at=at, meta={"sender_name": "Анна"}), event(43, at=at, source="gmail"),
+              event(44, status="hidden"),
+              InboxItemRow(source_kind="event", source_ref="42", personal=None),
+              InboxItemRow(source_kind="event", source_ref="43", personal=False))
+
+    async def never(*args, **kwargs):
+        raise AssertionError("текст входящего не читается")
+
+    monkeypatch.setattr("dashboard.console.inbox.repo.events", never)
+    path = "/console/api/tasks/main/{}/origin{}"
+    async with client(console_app(), signed_in=False) as c:
+        assert (await c.get(path.format("plain", ""))).status_code == 401
+    async with client(console_app()) as c:
+        assert (await c.get(path.format("plain", ""), headers={"Sec-Fetch-Site": "cross-site"})).status_code == 403
+        assert (await c.get(path.format("missing", ""))).status_code == 404
+
+        async def origin(key, query=""):
+            return (await c.get(path.format(key, query))).json()
+
+        hidden = {"state": "hidden", "channel": None, "at": None}
+        assert await origin("vera-inbox-42") == {"state": "ready", "channel": "Telegram", "at": "2026-12-23T09:58:00"}
+        # Рабочая область: личное или ещё не разобранное входящее даже канала не раскрывает.
+        assert await origin("vera-inbox-42", "?area=work") == hidden
+        assert (await origin("open", "?area=work"))["channel"] == "Почта · Gmail"
+        assert await origin("gone") == hidden
+        assert (await origin("plain"))["state"] == "none"

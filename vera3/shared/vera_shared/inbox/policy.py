@@ -163,41 +163,80 @@ def _key(name: str) -> str | None:
     return inbox_project_key(ALIASES.get(name.strip().casefold(), name))
 
 
-async def resolve_project(row: dict[str, Any], session: AsyncSession | None = None) -> ProjectChoice:
-    if session is None:
-        async with get_session() as db:
-            return await resolve_project(row, db)
+def _chat(row: dict[str, Any]) -> str | None:
+    """The membership key of a Telegram chat. ValueError or TypeError when the id is broken."""
+    chat = (row.get("meta") or {}).get("chat_id")
+    return str(chat_key(chat)) if row.get("source") == "telegram" and chat else None
+
+
+def _refs(row: dict[str, Any]) -> list[tuple[str, str]]:
+    identity = source_identity(row.get("source") or "", row.get("account") or "", row.get("meta") or {})
+    return [(EVENT_KIND, str(row.get("id"))), *([(SOURCE_KIND, identity)] if identity else [])]
+
+
+async def _bindings(rows: list[dict[str, Any]],
+                    session: AsyncSession) -> tuple[dict[str, list[str]], dict[tuple[str, str], dict[str, Any]]]:
+    """Confirmed projects of these chats and the owner's answers, in two queries for any number of rows."""
+    chats: set[str] = set()
+    for row in rows:
+        try:
+            chats.add(_chat(row) or "")
+        except (ValueError, TypeError):
+            continue
+    members: dict[str, list[str]] = {}
+    if chats := chats - {""}:
+        membership = ProjectMembershipRow
+        for key, project in await session.execute(select(membership.key, membership.project).where(
+                membership.kind == "chat", membership.key.in_(sorted(chats)))):
+            members.setdefault(key, []).append(project)
+    refs = sorted({ref for row in rows for ref in _refs(row)})
+    docs = await session.execute(select(Doc.kind, Doc.id, Doc.body).where(tuple_(Doc.kind, Doc.id).in_(refs)))
+    return members, {(kind, ident): body for kind, ident, body in docs}
+
+
+def _verified(row: dict[str, Any], members: dict[str, list[str]],
+              docs: dict[tuple[str, str], dict[str, Any]]) -> ProjectChoice | None:
+    """The project by trusted signs only. None: there are none, and the text may only hint at one."""
     meta, source, account = row.get("meta") or {}, row.get("source") or "", row.get("account") or ""
     verified: dict[str, str] = {}
     if is_veranda_mail(source, account, meta) or is_sepay_sender(source, meta):
         verified["connector"] = "veranda"
-    if source == "telegram" and meta.get("chat_id"):
-        try:
-            chat = str(chat_key(meta["chat_id"]))
-        except (ValueError, TypeError):
-            return ProjectChoice(None, "invalid_chat", QUESTION, [])
-        membership = ProjectMembershipRow
-        projects = await session.scalars(select(membership.project).where(
-            membership.kind == "chat", membership.key == chat))
-        for name in sorted(projects):
-            if key := _key(name):
-                verified["chat:" + key] = key
+    try:
+        chat = _chat(row)
+    except (ValueError, TypeError):
+        return ProjectChoice(None, "invalid_chat", QUESTION, [])
+    for name in sorted(members.get(chat or "", ())):
+        if key := _key(name):
+            verified["chat:" + key] = key
     if source == "gmail" and account.casefold().endswith("@itstep.org"):
         verified["account"] = "itstep"
-    identity = source_identity(source, account, meta)
-    refs = [(EVENT_KIND, str(row.get("id")))]
-    if identity:
-        refs.append((SOURCE_KIND, identity))
-    answers = dict((await session.execute(select(Doc.kind, Doc.body).where(
-        tuple_(Doc.kind, Doc.id).in_(refs)))).all())
-    for kind in (EVENT_KIND, SOURCE_KIND):
-        if key := _key(answers.get(kind, {}).get("project", "")):
-            verified[kind] = key
+    for ref in _refs(row):
+        if key := _key(docs.get(ref, {}).get("project", "")):
+            verified[ref[0]] = key
             break
-    if verified:
-        if len(set(verified.values())) != 1:
-            return ProjectChoice(None, "project_conflict", QUESTION, sorted(verified))
-        return ProjectChoice(next(iter(verified.values())), "verified", None, sorted(verified))
+    if not verified:
+        return None
+    if len(set(verified.values())) != 1:
+        return ProjectChoice(None, "project_conflict", QUESTION, sorted(verified))
+    return ProjectChoice(next(iter(verified.values())), "verified", None, sorted(verified))
+
+
+async def verified_projects(rows: list[dict[str, Any]], session: AsyncSession) -> dict[int, ProjectChoice]:
+    """Same trusted signs as `resolve_project`, for a page of events."""
+    if not rows:
+        return {}
+    members, docs = await _bindings(rows, session)
+    return {row["id"]: choice for row in rows
+            if (choice := _verified(row, members, docs)) and choice.reason == "verified"}
+
+
+async def resolve_project(row: dict[str, Any], session: AsyncSession | None = None) -> ProjectChoice:
+    if session is None:
+        async with get_session() as db:
+            return await resolve_project(row, db)
+    if choice := _verified(row, *await _bindings([row], session)):
+        return choice
+    meta = row.get("meta") or {}
     hints: dict[str, str] = {}
     key = _key(row.get("project") or "")
     if key and (key in KNOWN or await session.get(Doc, (PROJECT_RULES_KIND, key))):
@@ -213,16 +252,21 @@ async def resolve_project(row: dict[str, Any], session: AsyncSession | None = No
     return ProjectChoice(next(iter(hints.values())), "matched", None, sorted(hints))
 
 
-async def record_answer(db: AsyncSession, event_id: int, project: str | None, text: str,
-                        question: str) -> str | None:
-    """Called only from an authenticated owner reply, in the same transaction."""
-    del question  # The owner’s answer determines the project. Never infer it from the question.
+def named_project(text: str) -> tuple[str | None, bool]:
+    """The project when the whole answer is its name, and whether the owner asked to remember it."""
     answer = text.strip().casefold().rstrip(".!")
     persistent = re.match(r"^(?:всегда|запомни|на будущее)\b[\s,:-]*", answer)
     if persistent:
         answer = answer[persistent.end():]
     name = re.sub(r"^(?:(?:разово|только сейчас|это)\b[\s,:-]*)?(?:(?:в )?проект\b[\s,:-]*)?", "", answer)
-    key = _key(name)
+    return _key(name), bool(persistent)
+
+
+async def record_answer(db: AsyncSession, event_id: int, project: str | None, text: str,
+                        question: str) -> str | None:
+    """Called only from an authenticated owner reply, in the same transaction."""
+    del question  # The owner’s answer determines the project. Never infer it from the question.
+    key, persistent = named_project(text)
     channel_reading = memory_answer_scope(text) == "channel"
     if not channel_reading and (not key or (key not in KNOWN and not await db.get(Doc, (PROJECT_RULES_KIND, key)))):
         return None

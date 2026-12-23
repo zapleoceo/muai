@@ -14,6 +14,7 @@ from dashboard.console.inbox import (
     answered,
     continuity,
     delivery_recovery,
+    finance_reports,
     jobs,
     recovery,
     repo,
@@ -108,6 +109,7 @@ async def loop() -> None:
     first = True
     cursor = ""
     replies = ""
+    reports = ""
     pending = 0
     closing = 0
     again = 0
@@ -132,6 +134,11 @@ async def loop() -> None:
                 replies = await answered.settle_answered(replies)
         except Exception as exc:
             log.warning("answered inbox replies unavailable: %s", type(exc).__name__)
+        try:
+            if _since(await st.find("inbox", "config")):
+                reports = await finance_reports.close_reports(reports)
+        except Exception as exc:
+            log.warning("project report closing unavailable: %s", type(exc).__name__)
         try:
             if _since(await st.find("inbox", "config")):
                 again = await second_pass.requeue_old(again)
