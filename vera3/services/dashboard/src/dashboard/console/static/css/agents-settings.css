@@ -53,12 +53,7 @@
 .am-identity,.am-person {display:flex; gap:11px; align-items:center}
 .am-identity h2,.am-person h2 {margin:0 0 2px; font-size:var(--fs-l); line-height:1.2; letter-spacing:-.02em}
 .am-identity h2 {font-size:var(--fs-xl)}
-.am-star,.am-badge {display:grid; place-items:center; flex:none; color:var(--accent)}
-.am-star {
-  width:48px; height:48px; border-radius:50%; color:#e7ebff;
-  background:var(--am-sphere); box-shadow:var(--am-glow); border:1px solid #d2eaffca;
-}
-.am-badge {width:35px; height:35px; border-radius:var(--radius-control); background:var(--tint)}
+.am-identity > .portrait {--portrait:48px; box-shadow:0 0 0 1px #d2eaffca,0 0 18px #65aeff74}
 .am-panel :is(.am-staff,.am-system) small {color:var(--muted); text-align:left; font-size:var(--fs-s)}
 .am-system {display:grid; grid-template-columns:minmax(0,1fr); padding-block:3px}
 .am-system .am-signals {

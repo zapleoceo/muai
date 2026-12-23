@@ -1,6 +1,7 @@
 /** Registration and session facts for the map panel. The same rows serve live and offline agents. */
 import { h } from "../dom.js";
-import { button, face, sub } from "../kit.js";
+import { button, sub } from "../kit.js";
+import { avatar, sessionKey } from "../portraits.js";
 import { accessRows, assignments, freeSession, projectRows, registrationRows, sessionRows } from "./executors.js";
 
 export const facts = rows => h("dl", {class:"ag-facts"},
@@ -28,7 +29,7 @@ export function assignedTasks(person, open) {
 }
 
 export function recordHeading(item) {
-  return h("div", {class:"am-person"}, face(item.id),
+  return h("div", {class:"am-person"}, avatar(sessionKey(item.registration ?? item.person), item.label),
     h("div", {}, h("h2", {}, item.label), h("small", {}, item.stateName)));
 }
 

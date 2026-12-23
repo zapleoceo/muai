@@ -87,3 +87,6 @@ button.desk-metric:hover,.desk-timeline button:hover { background:var(--pane); }
   .desk-metrics,.now { border-radius:var(--radius-widget); }
 }
 @media(max-width:365px){ .desk-metric { padding-inline:5px; } }
+
+/* The office map keeps its dark plate in both themes, so shared text rules inside it need its own colours. */
+.vo-office { --ink:var(--vo-ink); --muted:var(--vo-muted); }

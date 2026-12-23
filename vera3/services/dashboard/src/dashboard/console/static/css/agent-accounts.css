@@ -72,7 +72,7 @@
 .am-panel .am-developer > small,.am-worker small {color:var(--muted); font-size:var(--fs-s)}
 .am-panel .am-developer .ag-window {display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center}
 .am-panel .am-developer button {text-align:left; color:var(--accent)}
-.am-panel .am-person.am-worker .face {width:38px; height:38px; flex:none}
+.am-panel .am-person > .portrait {--portrait:44px}
 .am-orbit .am-quota progress,.am-orbit .ag-window progress {appearance:none; background:var(--line)}
 .am-orbit progress::-webkit-progress-bar {background:var(--line)}
 .am-orbit progress::-webkit-progress-value {border-radius:var(--radius-xs); background:var(--account-accent,var(--green))}

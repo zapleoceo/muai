@@ -15,8 +15,8 @@
 .ag-node-head::-webkit-details-marker { display:none }
 .ag-screen :is(button,summary).ag-node-head:hover { background:var(--hover); }
 .ag-screen .ag-node-head:focus-visible { outline:2px solid var(--focus); outline-offset:-2px; }
-.ag-node-head .face, .ag-route-icon { width:36px; height:36px; border-radius:var(--radius-control); }
-.ag-node-head .bot { transform:scale(.78) }
+.ag-node-head .portrait { --portrait:36px; }
+.ag-route-icon { width:36px; height:36px; border-radius:var(--radius-control); }
 .ag-route-icon { display:grid; place-items:center; background:var(--tint); color:var(--accent); }
 .ag-node-copy { display:grid; gap:1px; min-width:0 }
 .ag-node-copy small { line-height:1.25 }
