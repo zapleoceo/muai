@@ -21,6 +21,7 @@ from dashboard.console.studio_team import state as st
 from gmail_letter import MAILBOX, letter
 from sqlalchemy.engine import make_url
 from vera_shared.db.engine import close_engine, init_engine
+from vera_shared.inbox.media_wake import wake_media
 from vera_shared.inbox.parity import mismatches
 from vera_shared.ingest import insert_events
 from vera_shared.ingest.gmail_ids import event_key
@@ -124,3 +125,26 @@ async def test_mark_read_permit_reads_the_real_decision(one_triage, monkeypatch)
     await one_triage.execute("""UPDATE inbox_items SET reaction='needs_owner',
         kv_receipt = kv_receipt - 'dispatcher_reaction' WHERE source_ref=$1""", str(ident))
     assert await mark_read_permit.refusal(asked) == "decision_changed"
+
+
+@pytest.mark.asyncio
+async def test_recognized_photo_reaches_the_dispatcher_at_once(one_triage):
+    """The wake-up works with the real mirror trigger and the real queue order."""
+    seen = []
+
+    async def agent(row, budget):
+        seen.append(row["content"])
+        return {"route": "memory"}
+
+    ident = await _event("photo", content_text="[photo]", triage_status="media_pending",
+                         metadata={"media_kind": "photo"})
+    await rapid.process_event(await jobs.reserve(jobs.INPUT), agent=agent)
+    assert await jobs.reserve(jobs.INPUT) is None and not seen
+    await one_triage.execute(
+        "UPDATE events SET content_text='bill', triage_status='pending' WHERE id=$1", ident)
+    assert await wake_media(ident) is True
+    await rapid.process_event(await jobs.reserve(jobs.INPUT), agent=agent)
+    assert seen == ["bill"]
+    assert await one_triage.fetchval(
+        "SELECT kv_receipt->>'decision' FROM inbox_items WHERE source_ref=$1", str(ident)) == "memory"
+    assert await mismatches() == (0, [])

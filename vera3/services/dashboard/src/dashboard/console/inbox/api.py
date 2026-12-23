@@ -17,6 +17,7 @@ from dashboard.console.areas import Area
 from dashboard.console.inbox import (
     clarifications,
     feed,
+    flow,
     live_feed,
     marks,
     message,
@@ -36,6 +37,7 @@ router.add_api_route("/clarifications/revisit", reread.revisit_open, methods=["P
                      dependencies=[Depends(actions.require_same_origin)])
 router.add_api_route("/{event_id}/clarification", clarifications.answer, methods=["POST"],
                      dependencies=[Depends(actions.require_same_origin)])
+router.add_api_route("/flow", flow.flow_report, methods=["GET"])
 router.add_api_route("/{event_id}/message", message.detail, methods=["GET"])
 router.add_api_route("/{event_id}/files/{index}", message.attachment, methods=["GET"])
 

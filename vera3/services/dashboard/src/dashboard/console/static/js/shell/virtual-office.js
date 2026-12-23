@@ -9,7 +9,7 @@ import { cardKey, utcMs } from "../views/agents-now-model.js";
 import { agentCards, cardLoad, dataState, keysOf, linkedCards, mapData, permitsOfficeSource, routeTracker,
   zoneOf } from "./virtual-office-model.js";
 import { cardsPanel } from "./virtual-office-cards.js";
-import { closedCards, FLOW, flowCards } from "./virtual-office-flow.js";
+import { closedCards, FLOW, flowCards, inboxEntries, inboxList } from "./virtual-office-flow.js";
 
 const WAIT = 12_000, INTERVAL = 30_000, BACKOFF = 5_500, LINK_WINDOW = 60 * 60_000;
 const fmt = new Intl.DateTimeFormat("ru-RU",{dateStyle:"short",timeStyle:"medium"});
@@ -18,7 +18,7 @@ const when = value => Number.isFinite(value) ? fmt.format(value) : "время �
 const LOAD = [["work","в работе"],["waiting","ждут"],["stuck","проблемы"]];
 const STATUS = {fresh:"обновлено", stale:"данные устарели", unknown:"нет данных"};
 // Порядок потока: от входящего до закрытия. Каждое число открывает свой список.
-const METRICS = [["inbox","входящих ждут решения"],...Object.entries(FLOW).map(([key,{label}])=>[key,label])];
+const METRICS = Object.entries(FLOW).map(([key,{label}])=>[key,label]);
 const QUIET_AT_ZERO = new Set(["inbox","new","wait","problems"]);
 // Агенты стоят по кругу: линии передач — прямые хорды и не проходят через других агентов.
 const ZONES = {
@@ -140,7 +140,7 @@ export function virtualOffice(ctx,visible) {
   const reread=control("Обновить","refresh",()=>refresh(true));
   for (const [key,label] of METRICS) {
     const strong=h("strong",{},"—"), el=h("button",{type:"button","data-vo-metric":key,"data-state":"unknown",
-      "aria-controls":panel.root.id,"aria-expanded":"false",onclick:()=>select(key==="inbox"?"dispatch":key,el)},strong," ",label);
+      "aria-controls":panel.root.id,"aria-expanded":"false",onclick:()=>select(key,el)},strong," ",label);
     cells[key]={strong,el}; metrics.append(el);
   }
   content.append(metrics,h("div",{class:"vo-body"},h("div",{class:"vo-floor"},plan,legend),
@@ -359,13 +359,13 @@ export function virtualOffice(ctx,visible) {
   }
 
   function renderFlow(id,now) {
-    const {title,group}=FLOW[id], record=data.board;
-    const list=id==="closed"?closed.view(area):{cards:flowCards(state?.scoped,id),
+    const {title,group}=FLOW[id], from=id==="inbox"?"inbox":"board", record=data[from];
+    const list=id==="closed"?closed.view(area):id==="inbox"?inboxList(safeData("inbox")):{cards:flowCards(state?.scoped,id),
       empty:state?.scoped?"Таких карточек сейчас нет.":"Доска задач сейчас недоступна."};
-    panel.show(id,{...list,title,search:true,
-      source:id==="closed"?"Архив задач, читается при открытии списка":
-        "Задачи · "+(record?when(record.at??record.readAt):"время неизвестно")+" · "+STATUS[sourceState("board",now)],
-      window:true,jump:()=>ctx.open("office","tasks",{area,...(group&&{group})})});
+    const source=SOURCE[from]+" · "+(record?when(record.at??record.readAt):"время неизвестно")+" · "+STATUS[sourceState(from,now)];
+    panel.show(id,{source,...list,title,search:true,...(from==="inbox"
+      ?{window:!!destination("dispatch"),jump:()=>jump("dispatch")}
+      :{window:true,jump:()=>ctx.open("office","tasks",{area,...(group&&{group})})})});
   }
 
   function board(current) {
@@ -406,7 +406,8 @@ export function virtualOffice(ctx,visible) {
     const signal=AbortSignal.any([controller.signal, AbortSignal.timeout(WAIT)]);
     const reads=[
       ["inbox",()=>api.inbox({decision:"undecided",cards:"0",...(area!=="all"&&{area})},{signal})
-        .then(d=>({undecided:d.counts?.undecided,questions:Array.isArray(d.clarifications)?d.clarifications.length:null}))],
+        .then(d=>({undecided:d.counts?.undecided,entries:inboxEntries(d.items),
+          questions:Array.isArray(d.clarifications)?d.clarifications.length:null}))],
       ["agents",()=>api.agents(signal)],
       ["overview",overviewData],["activity",()=>api.agentActivity(signal)],
       ["finance",()=>api.financier(signal).then(r=>({available:r?.available,queue:r?.queue}))],

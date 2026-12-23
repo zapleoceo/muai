@@ -88,3 +88,61 @@ async def test_obligations_screen_shows_feed_and_saves_owner_edit(served, chromi
         assert not errors
     finally:
         await page.context.close()
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_obligations_screen_adds_new_obligation_with_one_key(served, chromium, width):
+    page, errors = await browser.open_console(chromium, served, width, "#finance")
+    posted: list[tuple[str, dict]] = []
+    created: list[dict] = []
+
+    async def api(route) -> None:
+        request, status = route.request, 200
+        if request.method == "POST":
+            posted.append((request.url.split("/api/finance")[1], request.post_data_json))
+            if len(posted) == 1:  # первый ответ — сбой: форма остаётся, повтор идёт с тем же ключом
+                status, body = 500, {"detail": "Не удалось сохранить, попробуйте ещё раз"}
+            else:
+                created.append({**THEIRS, "can_edit": True, "id": 5, "direction": "i_owe", "kind": "debt",
+                                "source": "owner", "title": "Долг Ивану", "total_amount": "300",
+                                "remaining_amount": "200", "next_id": None, "next_due_text": None,
+                                "next_amount": None, "next_estimate": False})
+                status, body = 201, {"ok": True, "id": 5, "created": True}
+        elif "/feed" in request.url:
+            body = FEED
+        elif "owed_to_me" in request.url:
+            body = {"items": [{**THEIRS, "can_edit": True}]}
+        else:
+            body = {"items": created}
+        await route.fulfill(status=status, content_type="application/json", body=json.dumps(body))
+
+    await page.context.route(re.compile(r"/api/finance/obligations"), api)
+    try:
+        view = browser.window(page, "finance").locator(".fin-page")
+        await view.get_by_role("button", name="Ручной журнал и исключения").click()
+        await view.get_by_role("button", name="Обязательства", exact=True).click()
+        await view.get_by_role("button", name="Добавить", exact=True).click()
+        new = view.get_by_role("region", name="Новое обязательство")
+        await new.get_by_label("Название", exact=True).fill("Долг Ивану")
+        await new.get_by_label("Сумма", exact=True).fill("300")
+        await new.get_by_label("Осталось", exact=True).fill("200")
+        await new.get_by_label("Когда платить", exact=True).fill("2027-01-15")
+        await new.get_by_role("button", name="Сохранить").click()
+        await new.get_by_text("Не удалось сохранить, попробуйте ещё раз").wait_for()
+        await browser.shot(page, f"finance-obligations-add-{width}")
+        await new.get_by_role("button", name="Сохранить").click()
+        mine = view.get_by_role("region", name="Я должен")
+        await mine.get_by_text("Долг Ивану", exact=True).wait_for()
+        await mine.get_by_text("Добавлено вами", exact=False).wait_for()
+        assert await view.get_by_role("region", name="Новое обязательство").count() == 0
+        assert [path for path, _ in posted] == ["/obligations", "/obligations"]
+        first, second = (body for _, body in posted)
+        assert first == second and first.pop("origin_ref").startswith("owner:")
+        assert first == {"direction": "i_owe", "kind": "debt", "title": "Долг Ивану", "currency": "USD",
+                         "total_amount": "300", "remaining_amount": "200",
+                         "schedule": {"period": "once", "due_on": "2027-01-15", "amount": "200"}}
+        assert await browser.no_sideways_scroll(page)
+        # Сбой первого сохранения задан нарочно: Chromium пишет о нём в консоль, другого быть не должно.
+        assert [e for e in errors if "status of 500" not in e] == []
+    finally:
+        await page.context.close()
