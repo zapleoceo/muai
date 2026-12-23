@@ -179,7 +179,7 @@ BRIEF = json.dumps({**dict.fromkeys(pm_brief.FIELDS, "Проверить пул�
 
 async def _card(**fields):
     row = {"id": "c", "state": "queued", "project": "Vera", "title": "Пульт", "goal": "Добавить поле", "event_id": None,
-           "trusted": False, "priority": 0, "sources": [], "reason": "Готовится ТЗ PM", **fields}
+           "trusted": False, "priority": 0, "attempts": 0, "sources": [], "reason": "Готовится ТЗ PM", **fields}
     async with st.atomic():
         await st.put(office_pm.KIND, "c", row)
 

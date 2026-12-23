@@ -93,6 +93,8 @@ async def _new(qid: int) -> None:
             return
         task, question = found
         to = _first(task, question)
+        if to == pm_role.PM and not pm_engine.takes_new():
+            to = pm_role.OWNER
         if to != pm_role.PM:
             await _pass_on(db, question, to)
             return
@@ -116,7 +118,8 @@ async def _pending(qid: int) -> tuple[Task, Question] | None:
     async with st._use() as db:
         mark = await st.find(pm_engine.MARK, str(qid))
         question = await db.get(Question, qid, populate_existing=True)
-        if not mark or mark["state"] != pm_role.PM or not question or question.status != "open":
+        if (not mark or mark["state"] != pm_role.PM or not question or question.status != "open"
+                or await st.find(pm_engine.DELIVERY, str(qid))):
             return None
         task = await db.get(Task, (question.room, question.task_id), populate_existing=True)
         return (task, question) if task and task.status not in _FINAL else None

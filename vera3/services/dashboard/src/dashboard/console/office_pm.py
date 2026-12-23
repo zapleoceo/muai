@@ -31,13 +31,14 @@ from vera_shared.room.task_events import record_event
 from vera_shared.room.task_open import open_in_session
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.department import roles
+from dashboard.console.department import roles, store
 from dashboard.console.inbox import delivery, repo, selection
 from dashboard.console.pm_brief import InvalidBrief, brief, messages, old_pm_finishes
 from dashboard.console.studio_team import state as st
 
 KIND = "office_pm"
 ACTIVE = ("queued", "running", "retry")
+ENDED = ("done", "failed", "cancelled")  # final states of an engine event
 FAILED = "failed"  # the role gave up: the reason stays visible until the owner sends the assignment again
 
 
@@ -163,9 +164,15 @@ def _after(seconds: int) -> str:
     return (datetime.now(UTC) + timedelta(seconds=seconds)).isoformat(timespec="seconds")
 
 
+async def _engine_has(row: dict) -> bool:
+    """An unfinished event of the engine owns the brief, whatever PM_ENGINE says in this process."""
+    event = await store.find(row["engine"]) if row.get("engine") else None
+    return bool(event and event["state"] not in ENDED)
+
+
 async def _claim() -> dict | None:
     async with st.atomic():
-        rows = await st.rows(KIND, states=ACTIVE)
+        rows = [r for r in await st.rows(KIND, states=ACTIVE) if not await _engine_has(r)]
         if pm_engine.enabled() and pm_engine.PM in roles.ROLES:
             rows = [r for r in rows if old_pm_finishes(r)]
         now = st.clock()
@@ -175,6 +182,7 @@ async def _claim() -> dict | None:
         row = min(ready, key=lambda r: (r["priority"], r["at"], r["id"]), default=None)
         if not row:
             return None
+        row.pop("engine", None)  # a late step of the ended event no longer finds its brief
         return await st.put(KIND, row["id"], dict(row, state="running", attempts=row["attempts"] + 1,
                                           until=_after(210), reason="PM проверяет контекст и ТЗ"))
 

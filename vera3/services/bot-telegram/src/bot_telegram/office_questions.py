@@ -68,9 +68,11 @@ async def _claim() -> Delivery | None:
                     or_(Item.id.is_(None), and_(Item.body["state"].as_string() == "rejected",
                                                 Item.body["retry_at"].as_string() <= now)))
              .order_by(Question.qid).limit(1).with_for_update(of=Question, skip_locked=True))
-    if pm_engine.enabled():
-        mark = aliased(Item)
-        query = query.outerjoin(mark, pm_engine.mark_of(mark)).where(pm_engine.owner_turn(mark, at))
+    mark = aliased(Item)
+    turn = pm_engine.owner_turn(mark, at)
+    # With off a question the engine has already taken still waits for its deadline: one holder at a time.
+    query = query.outerjoin(mark, pm_engine.mark_of(mark)).where(
+        turn if pm_engine.enabled() else or_(mark.id.is_(None), turn))
     async with get_session() as db:
         found = (await db.execute(query)).first()
         if not found:

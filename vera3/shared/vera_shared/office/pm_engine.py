@@ -1,6 +1,8 @@
 """PM_ENGINE decides who works as PM: off, the default, keeps the old queue; on starts the role of the engine.
+drain is the step between them: both sides finish what they have and take nothing new.
 
-The bot and the dashboard read the same variable. With off the marks of the role are ignored.
+The bot, the dashboard and mcp read the variable, and during a rollout their values may differ. So it only decides
+who takes new work. Who has a started turn is stored in the database: `engine` in the brief, the mark of a question.
 """
 from __future__ import annotations
 
@@ -29,8 +31,17 @@ WINDOW = timedelta(minutes=3)
 PRIVATE_WINDOW = timedelta(minutes=10)
 
 
+def _mode() -> str:
+    return os.environ.get("PM_ENGINE", "off").strip().lower()
+
+
 def enabled() -> bool:
-    return os.environ.get("PM_ENGINE", "off").strip().lower() == "on"
+    """The role works, at least on what it already has."""
+    return _mode() in ("on", "drain")
+
+
+def takes_new() -> bool:
+    return _mode() == "on"
 
 
 def stand_in(by: str | None) -> str | None:

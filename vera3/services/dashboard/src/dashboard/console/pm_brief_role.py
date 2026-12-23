@@ -14,7 +14,8 @@ SOURCE = "office"
 BRIEF = "brief"
 RETRY = 15
 FAILURES = 6  # repeats in a row, about a quarter of an hour with the pauses of the engine
-ENDED = ("failed", "cancelled")
+GONE = "ТЗ уже выдано или передано прежней очереди"
+RULES = "Ожидаются правила проекта и PM"
 Row = dict[str, Any]
 
 
@@ -28,15 +29,18 @@ async def intake() -> None:
             if row.get("engine"):
                 await _follow(row)
                 continue
-            event = await roles.enqueue(pm_engine.PM, SOURCE, BRIEF, row["id"], {"task_id": row["id"]},
-                                        rank=row["priority"])
+            if not pm_engine.takes_new():
+                continue
+            # `attempts` grows with every claim of the old PM, so a brief that comes back gets a new event.
+            event = await roles.enqueue(pm_engine.PM, SOURCE, BRIEF, f"{row['id']}:{row['attempts']}",
+                                        {"task_id": row["id"]}, rank=row["priority"])
             await st.put(office_pm.KIND, row["id"], dict(row, state="queued", engine=event["id"]))
 
 
 async def _follow(row: Row) -> None:
     """Show on the card what its event waits for. The engine may also end the event without asking the role."""
     event = await store.require(row["engine"])
-    if event["state"] in ENDED:
+    if event["state"] in office_pm.ENDED:
         await office_pm.give_up(row["id"], event["error"] or "Обработка остановлена")
         return
     error = event.get("error")
@@ -51,12 +55,31 @@ def _stop(event: Row) -> roles.Fail | None:
     if event.get("failures", 0) < FAILURES:
         return None
     reason = f"Не удалось {event['failures']} раз подряд: {event['error']}"
-    return roles.Fail(reason, lambda: office_pm.give_up(event["data"]["payload"]["task_id"], reason))
+
+    async def effect() -> None:
+        if row := await _live(event):
+            await office_pm.give_up(row["id"], reason)
+
+    return roles.Fail(reason, effect)
 
 
 async def _live(event: Row) -> Row | None:
+    """The brief while this very event owns it. The old PM clears `engine` when it takes the brief."""
     row = await st.find(office_pm.KIND, event["data"]["payload"]["task_id"])
-    return row if row and row["state"] in office_pm.ACTIVE else None
+    return row if row and row["state"] in office_pm.ACTIVE and row.get("engine") == event["id"] else None
+
+
+def _wait(event: Row, reason: str, ready: Row, seconds: int = 60) -> roles.Done | roles.Wait:
+    """In drain a wait without an end returns the brief to the queue, a finished text included."""
+    if pm_engine.takes_new():
+        return roles.Wait(reason, seconds)
+
+    async def effect() -> None:
+        if row := await _live(event):
+            await st.put(office_pm.KIND, row["id"], {**row, **ready, "engine": None, "state": "retry",
+                                                     "reason": reason, "attempts": row["attempts"] + 1})
+
+    return roles.Done(reason, effect)
 
 
 async def _basis(project: str) -> tuple[Any, Row]:
@@ -64,15 +87,14 @@ async def _basis(project: str) -> tuple[Any, Row]:
     return policy, {"policy": policy.receipt, **await office_pm._version()} if policy.allowed else {}
 
 
-async def _issue(row: Row, ready: Row) -> roles.Done | roles.Wait:
+async def _issue(event: Row, row: Row, ready: Row) -> roles.Done | roles.Wait:
     async with st._use() as db:
         if not await office_pm.executor(db, row):
-            return roles.Wait(office_pm.waiting_reason(row), RETRY)
+            return _wait(event, office_pm.waiting_reason(row), ready, RETRY)
 
     async def effect() -> None:
         async with st._use() as db:
-            live = await st.require(office_pm.KIND, row["id"])
-            if live["state"] in office_pm.ACTIVE:
+            if live := await _live(event):
                 await office_pm.issue(db, {**live, **ready})
 
     return roles.Done(ready["brief"], effect)
@@ -80,33 +102,29 @@ async def _issue(row: Row, ready: Row) -> roles.Done | roles.Wait:
 
 async def prepare(event: Row) -> roles.Request | roles.Done | roles.Fail | roles.Wait:
     if not (row := await _live(event)):
-        return roles.Done("ТЗ уже выдано")
+        return roles.Done(GONE)
     if stop := _stop(event):
         return stop
-    if old_pm_finishes(row):
-        return roles.Wait("ТЗ завершает прежняя очередь PM", RETRY)
     policy, basis = await _basis(row["project"])
     if not policy.allowed:
-        return roles.Wait("Ожидаются правила проекта и PM")
+        return _wait(event, RULES, {})
     if row.get("brief") and row.get("models") and all(row.get(k) == v for k, v in basis.items()):
-        return await _issue(row, {"brief": row["brief"]})  # the old PM wrote it, no model call
-    async with st._use() as db:
-        related = await office_pm.related(db, row)
-    return pm_role.brief_request(row, policy.prompt, basis, related)
+        return await _issue(event, row, {"brief": row["brief"]})  # the old PM wrote it, no model call
+    return pm_role.brief_request(row, policy.prompt, basis)
 
 
 async def apply(event: Row, answer: roles.Answer) -> roles.Done | roles.Fail | roles.Again | roles.Wait:
     if not (row := await _live(event)):
-        return roles.Done("ТЗ уже выдано")
+        return roles.Done(GONE)
     if stop := _stop(event):
         return stop
     policy, basis = await _basis(row["project"])
     if not policy.allowed:
-        return roles.Wait("Ожидаются правила проекта и PM")
+        return _wait(event, RULES, {})
     if basis != event["memo"]["basis"]:
         return roles.Again("Изменились правила проекта или инструкция PM")
     try:
         ready = brief(row, answer.text)
     except (ValueError, TypeError) as exc:
         return roles.Again(f"ТЗ не принято: {exc}")
-    return await _issue(row, {**basis, **ready})
+    return await _issue(event, row, {**basis, **ready})

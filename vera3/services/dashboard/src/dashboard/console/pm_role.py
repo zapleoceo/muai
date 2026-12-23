@@ -5,6 +5,7 @@ Nothing here reads the database or calls a model. The engine contract is in `dep
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, NamedTuple
 
 from vera_shared.llm.prompt_json import prompt_json
@@ -28,6 +29,8 @@ _QUESTION = (
     "сообщение другим людям, необратимое действие, выбор цели.\n"
     "answer — готовый ответ исполнителю, только при kind=work. "
     "basis — на чём основан ответ или почему отвечать должен другой.")
+_REFS = ("url", "event", "chunk", "source")
+_PR = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/(\d{1,9})(?:[/?#].*)?")
 _NEXT = {"dispute": PRIVATE, "personal": PRIVATE, "owner": OWNER}
 
 
@@ -51,14 +54,25 @@ def first_responder(card: dict, question: str, asked_by: str, *, work: bool, pri
     return PRIVATE if private else PM
 
 
-def brief_request(row: dict, prompt: str, basis: dict, related: list[dict]) -> Request:
-    """`basis` holds the versions of the rules. Apply compares it and asks again if they changed."""
-    return Request(pm_brief.messages(row, prompt, related), {"temperature": TEMPERATURE}, {"basis": basis})
+def brief_request(row: dict, prompt: str, basis: dict) -> Request:
+    """`basis` holds the versions of the rules. Apply compares it and asks again if they changed.
+
+    Unlike the old queue it sends nothing about other cards."""
+    return Request(pm_brief.messages(row, prompt, []), {"temperature": TEMPERATURE}, {"basis": basis})
+
+
+def _pointer(ref: object) -> dict[str, Any]:
+    """The kind of a link and the number of a PR. Its address and excerpt may hold a private text."""
+    data = ref if isinstance(ref, dict) else {}
+    kind = data["kind"] if data.get("kind") in _REFS else "other"
+    number = _PR.fullmatch(str(data.get("ref") or ""))
+    return {"kind": kind, "pr": int(number[1])} if number else {"kind": kind}
 
 
 def question_request(card: dict, question: str, earlier: list[dict], prompt: str) -> Request:
-    """`earlier` holds the previous questions of the card in the form of `question_view.question_dict`."""
-    data: dict[str, Any] = {k: card.get(k) for k in ("project", "task_id", "title", "next_action", "refs")}
+    """`earlier` holds the previous questions of this card only, in the form of `question_view.question_dict`."""
+    data: dict[str, Any] = {k: card.get(k) for k in ("project", "task_id", "title", "next_action")}
+    data["refs"] = [_pointer(ref) for ref in card.get("refs") or ()]
     data["earlier"] = [{"question": q["question"], "answers": [a["text"] for a in q["answers"]]} for q in earlier]
     data["question"] = question
     return Request([{"role": "system", "content": _QUESTION + "\n" + prompt},

@@ -86,9 +86,19 @@ def test_question_request_keeps_rules_apart_from_data():
     assert data["earlier"] == [{"question": "Какой цвет?", "answers": ["Синий"]}]
 
 
+@pytest.mark.parametrize("ref,sent", [
+    ({"kind": "url", "ref": "https://github.com/zapleoceo/muai/pull/530/files", "excerpt": "Диагноз"}, {"kind": "url", "pr": 530}),
+    ({"kind": "url", "ref": "https://mail.example/диагноз/pull/5"}, {"kind": "url"}),
+    ({"kind": "event", "ref": "8381", "excerpt": "Диагноз"}, {"kind": "event"}),
+    ({"kind": "диагноз", "ref": "x"}, {"kind": "other"}), ({"kind": ["url"]}, {"kind": "other"}), ("Диагноз", {"kind": "other"})])
+def test_a_link_reaches_the_model_without_its_text(ref, sent):
+    request = pm_role.question_request({**CARD, "refs": [ref]}, "Поле обязательное?", [], "Правила")
+    assert json.loads(request.messages[1]["content"])["refs"] == [sent]
+
+
 def test_brief_request_is_the_request_of_the_queue():
     row = {"project": "Vera", "title": "Пульт", "goal": "Добавить поле", "event_id": 5, "trusted": True}
-    request = pm_role.brief_request(row, "Правила", {"policy": {"version": 1}}, [])
+    request = pm_role.brief_request(row, "Правила", {"policy": {"version": 1}})
     assert request.messages == pm_brief.messages(row, "Правила", [])
     assert request.options == {"temperature": 0.1}
 
