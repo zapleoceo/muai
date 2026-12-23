@@ -313,18 +313,32 @@ async def test_total_counts_an_account_without_data_as_zero(served, chromium):
     await rates(3)
     await fx_repo.upsert([("EUR", "USD", Decimal("1.1"), src.MONOBANK, datetime.now(UTC).replace(tzinfo=None))])
     await st.put(balances.STORE, "EUR", {"snapshots": [
-        {"day": ledger.today().isoformat(), "account": "Евро-карта", "balance": None}], "rev": 1})
+        {"day": ledger.today().isoformat(), "account": "Евро-карта", "balance": None},
+        *({"day": (ledger.today() - timedelta(days=n)).isoformat(), "account": "Конверт", "balance": "100"}
+          for n in range(9, 1, -1))], "rev": 1})
     page, errors = await opened(chromium, served, 1280)
     try:
         view = browser.window(page, "finance").locator(".fin-page")
         await view.get_by_role("group", name="Валюта графика").get_by_role("button", name="Общий $").click()
         total = view.get_by_role("figure", name="Остатки счетов в Общий $")
         await total.locator(".fin-lines-plot").press("End")
-        assert (await total.locator(".fin-lines-total").inner_text()).replace("\xa0", " ").startswith("6 126")
-        note = view.get_by_role("status").filter(has_text="В сегодняшнем итоге")
-        assert "EUR «Евро-карта» — данных нет, считается 0" in await note.inner_text()
+        value = total.locator(".fin-lines-total")
+        assert (await value.inner_text()).replace("\xa0", " ").startswith("≈ 6 236")
+        note = total.get_by_role("status").filter(has_text="Итог приблизительный")
+        text = await note.inner_text()
+        assert "EUR «Евро-карта» — данных нет, считается 0" in text and "EUR «Конверт» — остаток от" in text
+        for _ in range(3):
+            await total.locator(".fin-lines-plot").press("ArrowLeft")
+        text = await note.inner_text()
+        assert "Евро-карта" in text and "Конверт" not in text
+        await total.locator(".fin-lines-plot").press("End")
         assert await browser.no_sideways_scroll(page)
         await browser.shot(page, "fin-lines-carried")
+        await view.get_by_role("group", name="Валюта графика").get_by_role("button", name="USD", exact=True).click()
+        usd = view.get_by_role("figure", name="Остатки счетов в USD")
+        await usd.locator(".fin-lines-plot").press("End")
+        assert "≈" not in await usd.locator(".fin-lines-total").inner_text()
+        assert await usd.get_by_text("Итог приблизительный").count() == 0
         assert not errors
     finally:
         await page.context.close()

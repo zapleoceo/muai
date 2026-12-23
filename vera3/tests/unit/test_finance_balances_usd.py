@@ -99,11 +99,33 @@ def test_total_takes_last_known_balance_and_zero_when_there_never_was_one():
     assert next(a for a in euro["accounts"] if a["account"] == "Наличные")["values"] == ["50", None]
     out = balances_usd.combine(data, {"USD": rate("USD", "1"), "EUR": rate("EUR", "2")})
     assert out["totals"] == [None, "200.00"]
+    assert out["carried"] == [True, True]  # «Новый» без остатка никогда — допущение на каждый день
+
+
+def test_carried_is_marked_per_day_and_a_real_zero_is_not():
+    cfg = [{"id": "USD", "snapshots": [{"day": "2026-01-01", "account": "Нал", "balance": "5"},
+                                       {"day": "2026-01-01", "account": "Mono", "balance": "0"},
+                                       {"day": "2026-01-02", "account": "Mono", "balance": "0"}]},
+           {"id": "EUR", "snapshots": [{"day": f"2026-01-0{n}", "account": "Mono EUR", "balance": "0"} for n in (1, 2)]}]
+    data = balances.timeline([], cfg, "2026-01", confirmed=True)
+    usd, eur = data["currencies"]["USD"], data["currencies"]["EUR"]
+    assert usd["carried"] == [False, True] and eur["carried"] == [False, False]
+    assert [(r["start"], r["estimated"]) for r in balances.lines(usd)["total"]] == [(0, False), (1, True)]
+    out = balances_usd.combine(data, {"USD": rate("USD", "1"), "EUR": rate("EUR", None, gap=True)})
+    assert out["totals"] == ["5.00", "5.00"] and out["gaps"] == []  # нулю курс не нужен
+    assert out["carried"] == [False, True] and [m["account"] for m in out["missing"]] == ["Нал"]
+
+
+def test_nonzero_carried_balance_still_needs_a_rate():
+    data = balances.timeline([row("USD", "100"), row("EUR", "50")], [], "2026-01", confirmed=True)
+    out = balances_usd.combine(data, {"USD": rate("USD", "1"), "EUR": rate("EUR", None, gap=True)})
+    assert out["totals"] == [None, None] and [g["currency"] for g in out["gaps"]] == ["EUR"]
 
 
 def test_estimate_today_does_not_replace_the_last_confirmed_balance():
     account = {"values": ["5", None, "7", "8"], "estimated": [False, False, False, True]}
-    assert balances_carry.forward(account) == {"values": ["5", None, "7", "7"], "estimated": [False] * 4}
+    assert balances_carry.forward(account) == {"values": ["5", None, "7", "7"], "estimated": [False] * 4,
+                                               "carried": [False, False, False, True]}
 
 
 def estimated_report(snapshots):

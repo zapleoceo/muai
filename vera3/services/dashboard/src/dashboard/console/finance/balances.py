@@ -117,7 +117,7 @@ def lines(group: dict) -> dict:
                  "hidden": a.get("hidden", False), "runs": _runs(a["values"], a["estimated"])}
                 for a in group["accounts"]]
     totals = group["totals"]
-    return {"accounts": accounts, "total": _runs(totals, [False] * len(totals))}
+    return {"accounts": accounts, "total": _runs(totals, group.get("carried") or [False] * len(totals))}
 
 
 def timeline(rows: list[dict], settings: list[dict], month: str, *,
@@ -184,7 +184,8 @@ def timeline(rows: list[dict], settings: list[dict], month: str, *,
             accounts.append(item)
         summed = [balances_carry.forward(a) for a in accounts] if confirmed else accounts
         currencies[cur] = {"accounts": accounts, "rev": config.get("rev", 0),
-                           "totals": [_total(summed, i) for i in range(len(days))]}
+                           "totals": [_total(summed, i) for i in range(len(days))],
+                           "carried": balances_carry.flags(summed, len(days)) if confirmed else []}
     return {"month": start.isoformat()[:7], "today": today.isoformat(),
             "days": [d.isoformat() for d in days], "currencies": currencies}
 
