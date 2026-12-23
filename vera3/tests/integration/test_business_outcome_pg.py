@@ -103,8 +103,9 @@ async def test_candidate_posting_keeps_the_question(ledger):
     assert (await st.find(QUESTION, str(ident)))["status"] == "open"
 
 
-@pytest.mark.parametrize("behind,open_", [(0, False), (3, True), (None, True)])
-async def test_history_of_the_exchange_has_to_be_read(ledger, monkeypatch, behind, open_):
+@pytest.mark.parametrize("behind,extracted,open_", [
+    (0, True, False), (3, True, True), (None, True, True), (None, False, False)])
+async def test_history_of_the_exchange_has_to_be_read(ledger, monkeypatch, behind, extracted, open_):
     monkeypatch.setattr(scope, "confirmed_refs", AsyncMock(return_value={"bybit:key"}))
     now = utc_naive_now().replace(tzinfo=UTC)
     if behind is not None:
@@ -115,6 +116,8 @@ async def test_history_of_the_exchange_has_to_be_read(ledger, monkeypatch, behin
         await st.put("finance_bybit", f"key/{day.astimezone(st.TZ):%Y-%m}", {"items": {}, "at": st.clock()})
     await bind()
     ident = await handed()
+    if not extracted:
+        await ledger.execute("DELETE FROM event_money WHERE event_id = $1", ident)
     assert await event_review.review_events(CTX, ASK, 1) == (1, 0)
     assert bool(await st.find(QUESTION, str(ident))) is open_
 

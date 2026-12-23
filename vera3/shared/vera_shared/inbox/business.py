@@ -15,6 +15,7 @@ from vera_shared.db.models import ProjectMembershipRow as Member
 from vera_shared.db.models_inbox import InboxItemRow
 from vera_shared.inbox.policy import URL, ProjectChoice, named_project
 from vera_shared.ingest.envelope import message_body
+from vera_shared.money.amounts import MONEY
 from vera_shared.projects.rules import is_owner
 from vera_shared.projects.source_identity import is_sepay_sender
 
@@ -44,6 +45,11 @@ _TRANSFER = re.compile(
 _PAYING = re.compile(
     r"\b(?:\w*оплат|(?<!не )\w*оплач|(?:за|у|до|рас)?плат(?:и|[её]ж)|pay(?:ing|ment)?\b|invoice|инвойс|"
     r"перев(?:ес|ед)|скин(?:ь|у)|thanh toán|trả tiền)", re.I)
+# Spellings `money.amounts` does not read: currency words and a multiplier before the currency.
+_SUM_WORDS = re.compile(
+    r"\d\s*(?:тыс\w*\.?|млн\.?|[кk]\b|tr\b|triệu|nghìn)?\s*"
+    r"(?:доллар|долар|бакс|евро\b|рубл|гривн|гривен|донг|тенге|рупи|euros?\b|dollars?\b|bucks\b|dong\b|vnđ|đồng|usdt\b|"
+    r"usd\b|eur\b|rub\b|vnd\b|uah\b|thb\b|idr\b|руб\b|грн\b|đ\b|[₫₽€$₴฿])", re.I)
 _OWNER_NAME = re.compile(r"\b(?:дим(?:а|ы|е|у|ой|ою)|дмитри\w*|dima|dmitr\w*)\b", re.I)
 _DOUBT_SIGNALS = frozenset({"question", "anomaly", "security_alert"})
 _PAID = re.compile(r"\b(?:(?<!не )(?:оплатил|оплачен|уплачен)|плат[её]ж|(?<!not )paid\b|payment|received)", re.I)
@@ -160,6 +166,12 @@ def concerns_owner(row: Row, choice: ProjectChoice) -> bool:
             or _signalled(row, _DOUBT_SIGNALS)
             or _found(written, _TAG, _OWNER_NAME, _PROBLEM, _TRANSFER, _PAID, _PAYING, _BANK)
             or _found(f"{body}\n{_summaries(row)}", _PAYOUT))
+
+
+def names_sum(row: Row) -> bool:
+    """The text or the recognized photo has an amount with a currency, whether or not it was extracted."""
+    body = message_body(str(row.get("content") or ""))
+    return _found(body, MONEY, _SUM_WORDS)
 
 
 def needs_work(row: Row) -> bool:

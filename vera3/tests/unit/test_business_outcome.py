@@ -198,6 +198,35 @@ async def test_partial_statements_keep_the_question(sqlite_db, over):
     assert await asked() == "resolved"
 
 
+async def without_sums(db, case=PLAIN):
+    await seed(db, case)
+    await sql(db, "DELETE FROM event_money")
+
+
+@pytest.mark.parametrize("extracted", [False, True])
+async def test_unread_exchange_matters_only_for_a_message_with_a_sum(sqlite_db, monkeypatch, extracted):
+    monkeypatch.setattr(scope, "confirmed_refs", AsyncMock(return_value=REFS | {"bybit:key"}))
+    await (seed if extracted else without_sums)(sqlite_db)
+    assert await review() == (1, 0)
+    assert await asked() == ("open" if extracted else None)
+
+
+@pytest.mark.parametrize("case", [
+    photo("Чек, итого 50 USD"), photo("Чек, итого 500.000₫"), photo("Итого 50", caption="$50"),
+    photo("Итого 200k VND"), *((text, VAGUE, {}) for text in (
+        "Продукты 50 долларов", "Продукты 500 рублей", "Продукты 300 тыс донгов", "Продукты 1,5 млн vnđ")),
+])
+async def test_a_sum_nobody_extracted_keeps_the_question(sqlite_db, case):
+    await without_sums(sqlite_db, case)
+    assert await review() == (1, 0) and await asked() == "open"
+
+
+async def test_no_sum_without_known_accounts_keeps_the_question(sqlite_db, monkeypatch):
+    monkeypatch.setattr(scope, "confirmed_refs", AsyncMock(return_value=set()))
+    await without_sums(sqlite_db)
+    assert await review() == (1, 0) and await asked() == "open"
+
+
 async def test_a_guessed_or_personal_project_keeps_the_question(sqlite_db):
     await hand_over(sqlite_db, PLAIN)
     assert await review() == (1, 0) and await asked() == "open"

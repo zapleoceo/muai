@@ -6,7 +6,7 @@ project, so the owner is not asked about it. When a matching posting comes later
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Any
 
 from sqlalchemy import String, cast, or_, select
@@ -79,13 +79,18 @@ async def reopen_matched(refs: set[str]) -> int:
     return count
 
 
-async def _operation_possible(row: Row, at: datetime) -> bool:
-    """A posting of the owner's accounts with the same sum and currency near the message. Unknown counts as yes."""
+async def _operation_possible(row: Row) -> bool:
+    """A posting of the owner's accounts with the same sum and currency near the message. Unknown counts as yes.
+
+    Without a sum nothing can match, so even a complete statement would prove nothing and is not asked for.
+    """
     try:
         refs = await scope.confirmed_refs()
         if not refs:
             return True
-        days = [naive(m["occurred_at"]) for m in row["money"]] or [naive(at)]
+        if not row["money"]:
+            return False
+        days = [naive(m["occurred_at"]) for m in row["money"]]
         if missing := await statement_coverage.gaps(refs, min(days) - MATCH, max(days) + MATCH, utc_naive_now()):
             log.info("financier: statements not read in full: %s", ", ".join(missing))
             return True
@@ -129,8 +134,9 @@ async def dropped(db: AsyncSession, row: Row, policy: Policy) -> Row | None:
                "content": event.content_text, "owner_answer": asked.body.get("answer") if asked else None}
     choice = (await verified_projects([message], db)).get(event.id)
     if (choice is None or choice.project != row["project"] or business.concerns_owner(message, choice)
+            or not row["money"] and business.names_sum(message)
             or await business.operations(db, [event.id]) or await _owner_in_thread(db, event)
-            or await _operation_possible(row, event.occurred_at)):
+            or await _operation_possible(row)):
         return None
     return message
 
