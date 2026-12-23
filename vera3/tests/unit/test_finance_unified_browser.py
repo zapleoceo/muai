@@ -207,7 +207,8 @@ async def test_a_zero_that_lost_its_proof_comes_back(served, chromium):
 
     async def linked(route):
         if contact.get("down"):
-            return await route.fulfill(status=503, body="{}")
+            await route.fulfill(status=503, body="{}")
+            return
         response = await route.fetch()
         body = await response.json()
         for row in body["connections"]:
