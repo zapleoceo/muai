@@ -758,11 +758,12 @@ async def test_dispatcher_is_woken_only_when_the_text_is_final(monkeypatch, err,
     from unittest.mock import AsyncMock
 
     from media_worker import __main__ as worker
+    from vera_shared.inbox import wake as inbox_wake
 
     wake = AsyncMock(side_effect=RuntimeError("db"))
     monkeypatch.setattr(worker, "_process_one", AsyncMock(return_value=("text", {}, err)))
     monkeypatch.setattr(worker, "_on_success", AsyncMock())
     monkeypatch.setattr(worker, "_on_failure", AsyncMock(return_value=action))
-    monkeypatch.setattr(worker, "wake_media", wake)
+    monkeypatch.setattr(inbox_wake, "wake", wake)
     await worker._handle_row({"id": 7, "metadata": {}})
     assert wake.await_count == int(woken)

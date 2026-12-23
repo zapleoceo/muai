@@ -29,6 +29,7 @@ from vera_shared.control import is_backfill_paused, reserve_backfill_allowance
 from vera_shared.db.engine import get_session, init_engine
 from vera_shared.db.models import EventRow
 from vera_shared.graph.rel_policy import rel_extract_skip_reason
+from vera_shared.inbox.wake import TRIAGE, try_wake
 from vera_shared.text_chunks import llm_excerpt
 from vera_shared.text_quality import is_contentless
 
@@ -124,6 +125,7 @@ async def process_pending() -> int:
     processed = 0
     llm_exhausted = 0
     accepted_ids: list[int] = []
+    done_ids: list[int] = []
     fenced_out = 0
     emb_writes: list[tuple[int, list[float]]] = []  # → event_embeddings upsert
     rel_candidates: list[tuple[int, str]] = []       # → rel-extract после коммита триажа
@@ -189,6 +191,7 @@ async def process_pending() -> int:
                 llm_exhausted += 1
             elif status == "done":
                 processed += 1
+                done_ids.append(event_id)
             embedding = embeddings_by_id.get(event_id)
             if embedding is not None and status in ("done", "error"):
                 emb_writes.append((event_id, embedding))
@@ -217,6 +220,9 @@ async def process_pending() -> int:
     # транзакция, см. project_override.py.
     if accepted_ids:
         await apply_project_override(accepted_ids)
+    # После оверрайда: диспетчер должен увидеть уже окончательный проект.
+    for eid in done_ids:
+        await try_wake(eid, TRIAGE)
 
     log.info("[%s] processed: %d done, %d exhausted, %d errors",
              WORKER_ID, processed, llm_exhausted, len(accepted_ids) - processed - llm_exhausted)

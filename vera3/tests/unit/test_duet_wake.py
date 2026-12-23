@@ -1,12 +1,17 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 from vera_mcp import duet_wake
+from vera_shared import duet_wake as target
+from vera_shared.db import console_secrets
 
+KEY = "ab" * 32
 RAW = "claude-duet|trig_01ABC|sk-ant-oat01-test"
 MESSAGE = {"id": 7, "room": "main", "from": "dot", "to": "claude-duet", "body": "личный текст",
            "message_id": "dot-7", "status": "question"}
@@ -36,7 +41,9 @@ def wake(monkeypatch: pytest.MonkeyPatch) -> Harness:
     h = Harness()
     client = httpx.AsyncClient
     monkeypatch.setenv("DUET_WAKE_ROUTINE", RAW)
-    monkeypatch.setattr(duet_wake.httpx, "AsyncClient",
+    monkeypatch.setenv("PULT_MCP_KEY", KEY)
+    monkeypatch.setattr(console_secrets, "read", AsyncMock(return_value=None))
+    monkeypatch.setattr(target.httpx, "AsyncClient",
                         lambda **kw: client(transport=httpx.MockTransport(h.handle), **kw))
     return h
 
@@ -84,4 +91,34 @@ def test_empty_or_broken_setting_disables_wake(
 
 
 def test_token_is_hidden_in_repr() -> None:
-    assert "sk-ant" not in repr(duet_wake.parse_wake_target(RAW))
+    assert "sk-ant" not in repr(target.parse_wake_target(RAW))
+
+
+def _store(monkeypatch: pytest.MonkeyPatch, sealed: str) -> None:
+    monkeypatch.setattr(console_secrets, "read",
+                        AsyncMock(return_value=(sealed, datetime(2026, 12, 23))))
+
+
+def test_console_value_beats_the_server_one(wake: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    saved = target.WakeTarget("claude-duet", "trig_NEW", "sk-ant-oat01-new")
+    _store(monkeypatch, target.seal_target(saved))
+    wake.post(MESSAGE)
+    [request] = wake.requests
+    assert "/trig_NEW/" in str(request.url)
+    assert request.headers["authorization"] == "Bearer sk-ant-oat01-new"
+
+
+def test_unreadable_console_value_falls_back_to_the_server_one(
+        wake: Harness, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    _store(monkeypatch, target.seal_target(target.WakeTarget("claude-duet", "trig_NEW", "sk-ant-new")))
+    monkeypatch.setenv("PULT_MCP_KEY", "cd" * 32)
+    wake.post(MESSAGE)
+    assert "/trig_01ABC/" in str(wake.requests[0].url)
+    assert "InvalidToken" in caplog.text and "sk-ant" not in caplog.text
+
+
+def test_database_failure_falls_back_to_the_server_one(
+        wake: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(console_secrets, "read", AsyncMock(side_effect=OSError("db")))
+    wake.post(MESSAGE)
+    assert "/trig_01ABC/" in str(wake.requests[0].url)
