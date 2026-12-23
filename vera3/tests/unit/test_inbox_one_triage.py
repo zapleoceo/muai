@@ -310,10 +310,30 @@ async def test_photo_waits_for_its_text_and_the_text_wakes_the_dispatcher(sqlite
 
 
 @pytest.mark.asyncio
-async def test_photo_that_nobody_reads_is_still_decided(sqlite_db, one):
+async def test_late_text_is_still_read_after_many_checks(sqlite_db, one):
+    """A slow recognition must not end as "no action" by the placeholder."""
     await incoming(sqlite_db, **PHOTO)
     agent = AsyncMock(return_value=said("no_action"))
-    receipt, _ = await _photo_pass(agent, rechecks=rapid.MEDIA_RECHECKS)
+    for _ in range(4):
+        receipt, job = await _photo_pass(agent, rechecks=1)
+        assert (receipt["decision"], job["state"]) == ("pending", "specialist")
+        assert job["due"] and not job.get("manual_review")
+    assert not agent.await_count
+    await _recognized(sqlite_db)
+    assert await wake_media(1) is True
+    receipt, job = await _photo_pass(agent, rechecks=1)
+    assert agent.await_args.args[0]["content"].endswith("счёт за воду") and job["state"] == "decided"
+    assert agent.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_refused_recognition_is_decided_by_what_there_is(sqlite_db, one):
+    await incoming(sqlite_db, **PHOTO)
+    agent = AsyncMock(return_value=said("no_action"))
+    await _photo_pass(agent)
+    await _recognized(sqlite_db, "[photo]")
+    assert await wake_media(1) is True
+    receipt, _ = await _photo_pass(agent, rechecks=1)
     assert receipt["dispatcher_reaction"] == "no_action" and agent.await_count == 1
 
 
