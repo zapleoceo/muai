@@ -6,7 +6,11 @@ from datetime import datetime
 
 import httpx
 import pytest
-from vera_shared.office.executors.broker_http import HttpBrokerJobs, _event_at, refusal_for
+from vera_shared.office.executors.broker_http import (
+    HttpBrokerJobs,
+    _event_at,
+    refusal_for,
+)
 from vera_shared.office.executors.broker_port import (
     BrokerEvent,
     BrokerRefused,
