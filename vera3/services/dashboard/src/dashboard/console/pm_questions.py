@@ -159,7 +159,7 @@ async def apply(event: Row, answer: roles.Answer) -> roles.Done | roles.Fail:
     if not (found := await _pending(qid)):
         return roles.Done("Вопрос уже не ждёт PM")
     policy = await office_pm._policy(found[0].project)
-    if not policy.allowed or policy.receipt != event["memo"]["basis"]:
+    if not policy.allowed or policy.receipt != (event.get("memo") or {}).get("basis"):
         return _to(qid, pm_role.OWNER, "Правила проекта изменились, вопрос передан владельцу")
     verdict = pm_role.question_verdict(answer.text, pm_role.facts_of(policy.project_rules))
     if verdict.to != pm_role.PM:
