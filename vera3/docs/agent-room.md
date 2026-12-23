@@ -294,7 +294,8 @@ MCP-инструменты поверх журнала шага 1 (код — `v
 - `room_task_update` принимает ещё `next_action`, `priority` (0..3) и `refs` — список
   `{kind, ref, excerpt}`: `kind` из `REF_KINDS` (jira, url, event, chunk; voice_event, voice_command, source — срочная просьба голосом, см. voice-commands.md), `ref` 1..500,
   `excerpt` ≤ 300 символов, не более `MAX_REFS`=20; `validate_refs` отвергает всё
-  остальное (`InvalidRefs`, клиенту — `invalid_refs: <правило>` без повтора переданного значения). Refs — только указатели: по ним ничего не читается из памяти и журналов.
+  остальное (`InvalidRefs`, клиенту — `invalid_refs: refs[N].<поле>: <правило>. Allowed refs: <формат>`, формат в `REFS_FORMAT`, без повтора переданного значения).
+  Аргумент `refs` всех инструментов комнаты имеет общий тип `Refs` (`room_common.py`): отказ по форме (не список, не объект, больше 20) отдаёт ту же причину. Refs — только указатели: по ним ничего не читается из памяти и журналов.
   Правка этих полей без `note`/`status` пишет `metadata_updated` с `data.metadata_changed=true`.
   В строках до миграции 123 такая правка записана как `heartbeat` с тем же признаком.
 - `room_task_history(task_id, since_id=None, limit=100)` — события задачи по возрастанию
