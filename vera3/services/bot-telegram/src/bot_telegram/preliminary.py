@@ -1,7 +1,8 @@
-"""Предварительный ответ Веры владельцу — сразу, одним сообщением, до задачи исполнителю.
+"""Предварительный ответ Веры владельцу — сразу, одним сообщением.
 
 Короткий справочный вопрос (`quick_route.quick_question`) — ответ мозга в быстром
-режиме; поручение с действиями, отказ мозга или сбой — «Поняла… Передала Dot».
+режиме, до задачи; поручение с действиями, отказ мозга или сбой — «Поняла… Завела
+задачу для Dot»: это уходит только после того, как задача действительно заведена.
 Отправка через заявку `PRELIMINARY_KEY` (claim до отправки, квитанция после):
 повтор после рестарта не шлёт второй раз, неясный исход не повторяется.
 """
@@ -37,7 +38,7 @@ Send = Callable[[str, str], Awaitable[int]]
 
 
 async def compose_preliminary(instruction: str, owner_id: int) -> tuple[str, str]:
-    """→ (вид, текст): ответ по сути или «передала Dot»."""
+    """→ (вид, текст): ответ по сути или «завела задачу для Dot»."""
     if quick_question(instruction):
         try:
             answer = await ask_brain(quick_text(instruction), owner_id, owner_id, quick=True)
@@ -49,13 +50,23 @@ async def compose_preliminary(instruction: str, owner_id: int) -> tuple[str, str
     return HANDOFF, handoff_text(instruction)
 
 
-async def send_preliminary(send: Send, command_id: str, owner_id: int, instruction: str,
-                           now: datetime) -> dict[str, Any]:
-    """→ итоговая заявка (вид, текст, состояние, message_id). Чужая/старая — как есть."""
+async def reserve_preliminary(command_id: str, owner_id: int, instruction: str,
+                              now: datetime) -> tuple[dict[str, Any], bool]:
+    """→ (заявка, наша ли она). Чужая/старая — как есть, её не отправляем."""
     kind, text = await compose_preliminary(instruction, owner_id)
-    held = await claim(command_id, "vera", now, PRELIMINARY_KEY, {"kind": kind, "text": text})
-    if held is not None:
-        return held
+    draft = {"kind": kind, "text": text}
+    held = await claim(command_id, "vera", now, PRELIMINARY_KEY, draft)
+    return (held, False) if held is not None else ({**draft, "state": "claimed"}, True)
+
+
+async def drop_preliminary(command_id: str) -> None:
+    """Задача не завелась, сообщение не отправлялось: следующая попытка возьмёт заявку снова."""
+    await settle(command_id, "vera", "error", key=PRELIMINARY_KEY)
+
+
+async def send_preliminary(send: Send, command_id: str, draft: dict[str, Any]) -> dict[str, Any]:
+    """Отправить свою заявку. → итоговая заявка (вид, текст, состояние, message_id)."""
+    kind, text = draft["kind"], draft["text"]
     try:
         msg_id = await send(escape(text, quote=False), text)
     except Exception as exc:

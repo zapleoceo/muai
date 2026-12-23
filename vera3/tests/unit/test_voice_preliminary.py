@@ -37,7 +37,16 @@ from vera_shared.voice_help.quick_route import (
     quick_question,
 )
 from vera_shared.voice_help.status_read import voice_status_for_task
-from voice_help_kit import OWNER, ROOM, SECRET, Recorder, help_cmd, queue_row, tasks_in
+from voice_help_kit import (
+    OWNER,
+    ROOM,
+    SECRET,
+    Recorder,
+    help_cmd,
+    messages_in,
+    queue_row,
+    tasks_in,
+)
 
 QUESTION = "17 в квадрате сколько"
 TASK = "help-vc-q1"
@@ -222,6 +231,59 @@ async def test_send_failure_is_recorded_and_task_still_opens(exc, state):
     assert row.source["preliminary"]["state"] == state and row.task_id == TASK
     [task] = await tasks_in(ROOM)
     assert "не годится" in task.next_action
+
+
+ACTION = "упал деплой бота, посмотри логи"
+
+
+@uses_db
+async def test_open_jira_window_does_not_lose_the_command():
+    """23.12.2026: открытая задача Jira IT STEP давала JiraOnly, поручение пропадало."""
+    rec, _, _ = await _open(ACTION, app="chrome.exe",
+                            window_title="[SINOS-1] Задача - ITStep - Google Chrome")
+    [task] = await tasks_in(ROOM)
+    assert (task.task_id, task.project) == (TASK, "Vera")
+    assert rec.sent == [handoff_text(ACTION)]
+
+
+@pytest.mark.parametrize("text", [
+    "заведи в джире задачу про отчёт", "проверь SINOS-1", "напиши в ит степ про отчёт",
+])
+@uses_db
+async def test_it_step_command_stays_out_of_the_room(text):
+    rec, quick, _ = await _open(text, app="Code.exe", window_title="myAI")
+    quick.assert_not_awaited()
+    assert rec.sent == [voice_worker.IT_STEP_TEXT]
+    assert await tasks_in(ROOM) == [] and await messages_in(ROOM) == []
+    row = await queue_row("vc-q1")
+    assert (row.status, row.task_id) == ("done", None) and row.answered_at is not None
+
+
+@uses_db
+async def test_handoff_notice_waits_for_the_task():
+    seen: list[int] = []
+
+    class Watching(Recorder):
+        async def __call__(self, html: str, plain: str) -> int:
+            seen.append(len(await tasks_in(ROOM)))
+            return await super().__call__(html, plain)
+
+    await _open(ACTION, send=Watching())
+    assert seen == [1]
+    prelim = (await queue_row("vc-q1")).source["preliminary"]
+    assert (prelim["kind"], prelim["state"], prelim["message_id"]) == (HANDOFF, "sent", 1)
+
+
+@uses_db
+async def test_no_handoff_notice_when_the_task_was_not_created():
+    broken = AsyncMock(side_effect=RuntimeError("room"))
+    with patch.object(voice_worker, "open_help_task", broken):
+        rec, _, _ = await _open(ACTION)
+    assert rec.sent == [] and await tasks_in(ROOM) == []
+    row = await queue_row("vc-q1")
+    assert row.source["preliminary"]["state"] == "error" and row.task_id is None
+    await voice_worker.open_and_notify(rec, row, row.created_at, OWNER)
+    assert rec.sent == [handoff_text(ACTION)] and len(await tasks_in(ROOM)) == 1
 
 
 VERANDA = "Что сегодня на веранде? Какие события"
