@@ -68,13 +68,16 @@ def _charge(text: str) -> BankText | None:
 
 
 def recognise(tx: Mapping[str, Any]) -> BankText | None:
-    """Плата банку распознаётся, только если второе поле пустое, повторяет её или называет банк."""
+    """Плата банку распознаётся, только если второе поле пустое, повторяет её или называет банк.
+
+    Для налога второе поле пустое или повторяет контрагента: код бюджета называет счёт, а не назначение платежа.
+    """
     if Decimal(str(tx["amount"])) >= 0:
         return None
     party, description = _plain(tx.get("counterparty_raw")), _plain(tx.get("description"))
     office = _OFFICE.fullmatch(party or description)
     if office:
-        return _TAXES.get(office[1])
+        return _TAXES.get(office[1]) if not party or party.startswith(description) else None
     fields = [text for text in (party, description) if text]
     found = [_charge(text) for text in fields]
     named = {charge for charge in found if charge}

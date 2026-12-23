@@ -52,6 +52,15 @@ def test_budget_codes_count_only_at_the_end_of_a_treasury_name(party, kind):
     assert _kind("ТОВ Зразок", party) is None
 
 
+@pytest.mark.parametrize("text,kind", [
+    ("ГУК у Зразковій обл/Зразок/18050400", "tax_18050400"), ("ГУК у  Зразковій обл", "tax_18050400"),
+    ("Штраф за несвоєчасну сплату", None), ("Пеня", None), ("Подарунок", None), ("АТ «ЗРАЗОК БАНК»", None),
+    ("ГУК у Зразковій обл/Зразок/11011700", None),
+])
+def test_a_tax_needs_a_second_field_that_says_nothing_else(text, kind):
+    assert _kind("ГУК у Зразковій обл/Зразок/18050400", text) == kind
+
+
 MONTHS = ("січень", "лютий", "березень", "квітень", "травень", "червень", "липень", "серпень", "вересень",
           "жовтень", "листопад", "грудень")
 
