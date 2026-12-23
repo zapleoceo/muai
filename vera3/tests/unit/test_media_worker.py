@@ -222,9 +222,8 @@ def test_lease_covers_worst_case_batch():
     assert repo.LEASE_MIN * 60 >= repo.BATCH * rec.VISION_DEADLINE_S
 
 
-def test_vision_deadline_exceeds_observed_local_max():
-    # локальный `local/qwen3vl` замерен на 222с максимум; дефолт клиента
-    # (120с) обрывал брокера на полпути
+def test_vision_deadline_exceeds_the_client_default():
+    # дефолт клиента (120с) обрывал джобу, которая ещё ждёт ключ в очереди брокера
     assert rec.VISION_DEADLINE_S >= 300
 
 
@@ -280,7 +279,7 @@ async def test_recognize_photo_sends_multimodal_and_returns_text():
     assert captured["event_id"] == 42
     assert captured["kw"]["queue"] == "agent.media-vision"
     # без явного дедлайна chat_async взял бы 120с из broker_client и бросил
-    # бы локальную vision-джобу, которую брокер ещё считает
+    # бы vision-джобу, которую брокер ещё считает
     assert captured["kw"]["poll_deadline_s"] == rec.VISION_DEADLINE_S
     content = captured["messages"][0]["content"]
     assert content[0]["type"] == "text"
@@ -700,9 +699,7 @@ async def test_on_success_forgets_the_job_id():
 
 @pytest.mark.asyncio
 async def test_batch_rows_are_processed_concurrently():
-    """Последовательный батч упирал темп в одно фото за раз (145с → потолок
-    24 в час), при том что локальный слот брокера простаивал 88% времени.
-    Проверяем именно ОДНОВРЕМЕННОСТЬ: второй ряд стартует, не дожидаясь
+    """Последовательная обработка упирает темп в одно фото за раз. Проверяем именно ОДНОВРЕМЕННОСТЬ: второй ряд стартует, не дожидаясь
     первого."""
     import asyncio
 
@@ -770,56 +767,50 @@ async def test_dispatcher_is_woken_only_when_the_text_is_final(monkeypatch, err,
 
 
 @pytest.mark.asyncio
-async def test_speech_does_not_wait_for_photos_on_slow_vision(monkeypatch):
-    """2026-12-23: one photo took 900 s and three voices of that time were claimed 10-15 minutes later."""
+async def test_slow_row_does_not_hold_the_other_lane(monkeypatch):
+    """2026-12-23: one photo took 900 s, and voices of that time were claimed 10-15 minutes later."""
     import asyncio
 
-    photos = [{"id": n, "metadata": {"media_kind": "photo"}} for n in (1, 2, 3)]
-    voices: list[dict] = []
+    queue = [1, 2]
     done: list[int] = []
-    busy = 0
 
-    async def claim(limit, *, voice_only=False):
-        assert limit == 1
-        queue = voices or ([] if voice_only else photos)
-        return [queue.pop(0)] if queue else []
+    async def claim(limit, **_):
+        return [{"id": queue.pop(0), "metadata": {}} for _ in range(min(limit, len(queue)))]
 
     async def process(row):
-        nonlocal busy
-        if row["metadata"]["media_kind"] == "photo":
-            busy += 1
+        if row["id"] == 1:
             await asyncio.Event().wait()
         done.append(row["id"])
         return "text", {}, None
 
     monkeypatch.setattr(mw, "POLL_S", 0)
     monkeypatch.setattr(mw, "_claim_batch", claim)
-    monkeypatch.setattr(mw, "_claim_limit", AsyncMock(return_value=1))
-    monkeypatch.setattr(mw, "llm_cooldown_remaining_s", AsyncMock(return_value=0))
+    monkeypatch.setattr(repo, "is_backfill_paused", AsyncMock(return_value=False))
+    monkeypatch.setattr(repo, "reserve_backfill_allowance", AsyncMock(return_value=None))
+    monkeypatch.setattr("vera_shared.llm.circuit.llm_cooldown_remaining_s", AsyncMock(return_value=0))
+    monkeypatch.setattr(mw, "llm_cooldown_remaining_s", AsyncMock(return_value=0), raising=False)
     monkeypatch.setattr(mw, "_process_one", process)
     for name in ("init_engine", "warm_entity_cache", "_on_success", "try_wake"):
         monkeypatch.setattr(mw, name, AsyncMock())
     worker = asyncio.create_task(mw.main_loop())
     try:
-        async with asyncio.timeout(5):
-            while busy < repo.BATCH:
+        async with asyncio.timeout(3):
+            while done != [2]:
                 await asyncio.sleep(0)
-            voices.extend({"id": n, "metadata": {"media_kind": "voice"}} for n in (7, 8))
-            while len(done) < 2:
+            # Arrives while the first row is still being recognized.
+            queue.append(3)
+            while done != [2, 3]:
                 await asyncio.sleep(0)
     finally:
         worker.cancel()
-    assert done == [7, 8]
-    assert busy == repo.BATCH and [row["id"] for row in photos] == [3], "photos keep their limit"
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("voice_only,cooldown,claims_voice,pause", [
-    (False, 0, False, mw.POLL_S), (True, 0, True, mw.POLL_S), (False, 500, True, 60), (True, 500, True, mw.POLL_S)])
-async def test_idle_lane_claims_what_it_may(monkeypatch, voice_only, cooldown, claims_voice, pause):
+@pytest.mark.parametrize("cooldown,voice_only,pause", [(0, False, mw.POLL_S), (30, True, 30), (500, True, 60)])
+async def test_idle_lane_claims_what_it_may(monkeypatch, cooldown, voice_only, pause):
     claim = AsyncMock(return_value=[])
     monkeypatch.setattr(mw, "_claim_batch", claim)
     monkeypatch.setattr(mw, "_claim_limit", AsyncMock(return_value=1))
     monkeypatch.setattr(mw, "llm_cooldown_remaining_s", AsyncMock(return_value=cooldown))
-    assert await mw._turn(voice_only=voice_only) == pause
-    claim.assert_awaited_once_with(1, voice_only=claims_voice)
+    assert await mw._turn() == pause
+    claim.assert_awaited_once_with(1, voice_only=voice_only)

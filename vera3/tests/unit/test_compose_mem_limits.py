@@ -82,8 +82,6 @@ def test_every_service_has_a_limit():
 #: Пик RSS на ОДНО фото в полёте, МБ: raw 25 (потолок скачивания) + base64 33
 #: + data-URI внутри JSON 33 + сериализация тела httpx 33.
 PHOTO_PEAK_MB = 124
-#: Пик отдельной полосы речи: JSON 33 + base64 33 + raw 25.
-SPEECH_PEAK_MB = 91
 #: Рантайм поверх пика: пул SQLAlchemy, буферы httpx, сам интерпретатор.
 MEDIA_RUNTIME_MB = 50
 
@@ -100,7 +98,7 @@ def test_batch_fits_the_container_memory_ceiling():
     """С 12.09.2026 батч идёт параллельно, и пик памяти умножается на его
     размер. Раньше это ничего не значило (фото шли по одному), поэтому
     поднять MEDIA_BATCH было безобидной правкой — теперь нет."""
-    need = _media_batch() * PHOTO_PEAK_MB + SPEECH_PEAK_MB + MEDIA_RUNTIME_MB
+    need = _media_batch() * PHOTO_PEAK_MB + MEDIA_RUNTIME_MB
     limit = _limits()["media-worker"]
     assert need <= limit, (
         f"media-worker: MEDIA_BATCH={_media_batch()} требует ~{need} МБ пика "

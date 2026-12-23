@@ -37,27 +37,26 @@ async def main_loop() -> None:  # pragma: no cover — glue, pieces unit-tested
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     await init_engine()
-    log.info("media-worker started, poll=%ss lanes=%s+voice", POLL_S, BATCH)
+    log.info("media-worker started, poll=%ss lanes=%s", POLL_S, BATCH)
     await warm_entity_cache()
-    # Speech has its own lane: photos on the slow local vision may hold all the others for minutes.
-    await asyncio.gather(*(_lane() for _ in range(BATCH)), _lane(voice_only=True))
+    await asyncio.gather(*(_lane() for _ in range(BATCH)))
 
 
-async def _lane(*, voice_only: bool = False) -> None:
+async def _lane() -> None:
     while True:
-        await asyncio.sleep(await _turn(voice_only=voice_only))
+        await asyncio.sleep(await _turn())
 
 
-async def _turn(*, voice_only: bool = False) -> float:
+async def _turn() -> float:
     """Recognize one row and return the pause before the next claim. A lane never waits for its neighbours."""
     # Circuit breaker: если vision-пул капнут — НЕ клеймим фото (жгли бы
     # retry-бюджет об заведомые «no provider»), но голосовые/аудио идут
     # через отдельный whisper-пул, который не капнут — их продолжаем брать.
-    vision_cd = 0.0 if voice_only else await llm_cooldown_remaining_s("vision")
+    vision_cd = await llm_cooldown_remaining_s("vision")
     if await _claim_limit(1) <= 0:
         return POLL_S   # paused or rate budget spent
     try:
-        rows = await _claim_batch(1, voice_only=voice_only or vision_cd > 0)
+        rows = await _claim_batch(1, voice_only=vision_cd > 0)
     except Exception as e:
         log.exception("claim failed: %s", e)
         return POLL_S

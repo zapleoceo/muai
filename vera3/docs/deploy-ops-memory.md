@@ -19,7 +19,7 @@ RSS питона сразу после импорта точки входа се
 | ingestor-slack | 59 | 192m | 3.3× |
 | ingestor-gmail | 59 | 192m | 3.3× |
 | ingestor-trello | 51 | 160m | 3.1× |
-| media-worker | 50 | 448m | 9.0× |
+| media-worker | 50 | 384m | 7.7× |
 | brain-triage | 50 | 256m | 5.1× |
 
 `postgres` (1280m, shared_buffers 512 МБ) и `prune` (64m) в таблице нет: это чужие образы, не наш
