@@ -90,7 +90,7 @@ async def hello(
     computer: Annotated[str | None, Field(max_length=128)] = None, resume: Instance = None,
     recovery_sha256: RecoveryDigest = None, recovery: RecoveryKey = None,
 ) -> dict[str, Any]:
-    """Вход в Офис: выдаёт instance, правила и твои карточки. model это точная модель с версией, label имя от владельца, session постоянная метка, при повторном входе передай resume с последним instance. Сохрани recovery_key из ответа и никому не показывай: если instance потерян, передай recovery=<recovery_key> и прежнюю session без resume."""
+    """Вход в Офис: выдаёт instance, правила и твои карточки. model это точная модель с версией, label имя от владельца, session постоянная метка, при повторном входе передай resume с последним instance, recovery_key из ответа сохрани и никому не показывай: если instance потерян, передай recovery=<recovery_key> и прежнюю session без resume."""
     principal = client_of(ctx)
     known = await _rules_known(principal, resume)
     issued = await room_executor_register(ctx, model=model, label=label, resume=resume, session=session,
