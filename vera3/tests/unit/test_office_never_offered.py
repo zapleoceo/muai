@@ -20,9 +20,20 @@ from test_office_broker_retry import _age, _claim, _events, _offers  # noqa: E40
 from vera_shared.db.models_room import RoomTaskRow  # noqa: E402
 from vera_shared.office.dispatch import live, retry, shadow  # noqa: E402
 from vera_shared.office.ports.router import RouteContext, RouteOutcome  # noqa: E402
+from vera_shared.room.owner_actions import (  # noqa: E402
+    pause_by_owner,
+    resume_by_owner,
+)
 from vera_shared.timeutil import utc_naive_now  # noqa: E402
 
 pytestmark = pytest.mark.asyncio
+
+
+@pytest.fixture(autouse=True)
+def offer_missed(monkeypatch):
+    monkeypatch.setenv("OFFICE_OFFER_MISSED", "on")
+
+
 AFTER_ROUNDS = timedelta(seconds=25)  # the first offer window lasts 20 seconds
 
 
@@ -68,6 +79,31 @@ async def test_card_the_dispatcher_never_saw_is_offered_too(sqlite_db, env) -> N
     await _ready(sqlite_db, FakeBroker())
     await open_task(sqlite_db, "t1")
     await _age(sqlite_db, AFTER_ROUNDS)  # the process was restarting during the first window
+    assert await retry.retry_pass(router()) == 1
+
+
+@pytest.mark.parametrize("value", [None, "", "off", "1"])
+async def test_missed_cards_are_left_alone_until_switched_on(sqlite_db, env, monkeypatch, value) -> None:  # noqa: F811
+    if value is None:
+        monkeypatch.delenv("OFFICE_OFFER_MISSED")
+    else:
+        monkeypatch.setenv("OFFICE_OFFER_MISSED", value)
+    await _ready(sqlite_db, FakeBroker())
+    await open_task(sqlite_db, "t1")
+    await _age(sqlite_db, AFTER_ROUNDS)
+    assert await retry.retry_pass(router()) == 0
+    assert await retry.retry_due(router(), "main", "t1") == 0
+    assert await _offers(sqlite_db) == []
+
+
+async def test_card_paused_by_the_owner_gets_no_offer_until_resumed(sqlite_db, env) -> None:  # noqa: F811
+    await _ready(sqlite_db, FakeBroker())
+    await open_task(sqlite_db, "t1")
+    await _age(sqlite_db, AFTER_ROUNDS)
+    await pause_by_owner(room="main", task_id="t1", reason="подождать")
+    assert await retry.retry_pass(router()) == 0
+    assert await _offers(sqlite_db) == []
+    await resume_by_owner(room="main", task_id="t1", reason="можно")
     assert await retry.retry_pass(router()) == 1
 
 

@@ -1,6 +1,6 @@
 """Повтор офера исполнителю брокера после временного отказа: занят, квота, выключен, брокер
-молчал, сбой сервера. Сюда же попадает карточка, которую ему ни разу не предложили: пока шли
-её раунды, свободных не было. Она ждёт без паузы и получает офер первым же проходом.
+молчал, сбой сервера. При `OFFICE_OFFER_MISSED=on` сюда же попадает карточка, которую ему ни разу
+не предложили: пока шли её раунды, свободных не было. Она получает офер первым же проходом.
 
 Обычные раунды эпохи идут как прежде. Если карточка после них свободна, а исполнитель
 брокера не взял её по временной причине, она предлагается снова новой эпохой: один офер,
@@ -23,7 +23,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office import pm_models
 from vera_shared.office.dispatch import offers_repo, retry_repo, waits_repo
-from vera_shared.office.dispatch.canary import canary_projects, is_canary
+from vera_shared.office.dispatch.canary import canary_projects, is_canary, offers_missed
 from vera_shared.office.dispatch.give_up_summary import summarise_give_ups
 from vera_shared.office.dispatch.issue import awaits_executor, issue_offer, offer_deadline
 from vera_shared.office.dispatch.schedule import LAST_ROUND
@@ -93,7 +93,8 @@ async def retry_pass(router: Router, *, room: str = ROOM) -> int:
     async with get_session() as s:
         if not await retry_repo.has_broker_executors(s):
             return 0
-        waiting = await retry_repo.candidates(s, room, now=utc_naive_now(), projects=projects)
+        waiting = await retry_repo.candidates(s, room, now=utc_naive_now(), projects=projects,
+                                            missed=offers_missed())
     sent, deadline = 0, time.monotonic() + RETRY_BUDGET_S
     for task_id in _batch(room, waiting):
         _seen[room].add(task_id)
@@ -114,7 +115,10 @@ async def _plan(s: AsyncSession, row: RoomTaskRow | None, now: datetime) -> Retr
            for o in await offers_repo.task_offers(s, row.room, row.task_id, epoch)):
         return None
     past = await retry_repo.history(s, row.room, row.task_id)
-    pause = (timedelta(0) if not past.offered or past.attempts >= len(RETRY_DELAYS)
+    missed = not past.offered and offers_missed()
+    if not (past.offered or past.since or missed):
+        return None  # ни разу не предлагали, а их раздача выключена
+    pause = (timedelta(0) if missed or past.attempts >= len(RETRY_DELAYS)
              else RETRY_DELAYS[min(past.tries, len(RETRY_DELAYS) - 1)])
     if past.ended or now < offer_deadline(start, LAST_ROUND) + pause:
         return None
@@ -123,7 +127,7 @@ async def _plan(s: AsyncSession, row: RoomTaskRow | None, now: datetime) -> Retr
             or await _delivery_reserved(s, row, now, None)):
         return None  # пауза, зависимость или адресное назначение повтор не тратят
     # ожидание считается от первого предложения: старую карточку без него предел не закрывает
-    since = past.since or (start if past.offered else None)
+    since = past.since or (None if missed else start)
     # до предела паузы ничего не решают, и журнал исполнителей не читается
     pauses = (await waits_repo.quota_pauses(s, since, past.barred)
               if since and now - since >= WAIT_LIMIT else ())

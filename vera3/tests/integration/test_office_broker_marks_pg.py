@@ -96,10 +96,10 @@ async def test_candidates_are_never_offered_or_unsettled_cards(pg_db):
     from vera_shared.office.dispatch import retry_repo
     from vera_shared.timeutil import utc_naive_now
 
-    async def found() -> list[str]:
+    async def found(missed: bool = False) -> list[str]:
         async with pg_db() as s:
             return await retry_repo.candidates(s, "main", now=utc_naive_now(),
-                                               projects=frozenset({"office"}))
+                                               projects=frozenset({"office"}), missed=missed)
 
     ordinary = await ready_executor()
     async with pg_db() as s:
@@ -110,8 +110,9 @@ async def test_candidates_are_never_offered_or_unsettled_cards(pg_db):
     for task_id in ("started", "settled", "unreleased"):
         await _card(pg_db, task_id, CASES[task_id][0])
         await _offer(pg_db, task_id, ordinary, 1)
-    # No broker executor has been asked yet, so each of them still has to get its first offer.
-    assert set(await found()) == {"started", "settled", "unreleased"}
+    # No broker executor has been asked yet: such cards wait for their own switch.
+    assert await found() == []
+    assert set(await found(missed=True)) == {"started", "settled", "unreleased"}
     for task_id in ("started", "settled", "unreleased"):
         await _offer(pg_db, task_id, broker, 2)
     assert set(await found()) == {"started", "unreleased"}

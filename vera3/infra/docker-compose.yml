@@ -337,6 +337,8 @@ services:
       OFFICE_NOTICE_CUTOVER_UTC: ${OFFICE_NOTICE_CUTOVER_UTC:-}
       # диспетчер Офиса v2: old (по умолчанию) | shadow (пишет office_dispatch_shadow, миграция 068)
       OFFICE_DISPATCH: ${OFFICE_DISPATCH:-old}
+      # on — предлагать и старые карточки, которых исполнителям ни разу не предлагали (docs/office-dispatch.md)
+      OFFICE_OFFER_MISSED: ${OFFICE_OFFER_MISSED:-off}
       OFFICE_EXECUTOR_TIERS: ${OFFICE_EXECUTOR_TIERS:-}
       OFFICE_DISPATCH_CANARY: ${OFFICE_DISPATCH_CANARY:-}
       # projects whose executors take cards themselves; an empty value returns the old hand-out

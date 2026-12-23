@@ -202,10 +202,10 @@ async def with_open_offer(s: AsyncSession, executor_ids: Iterable[str],
 
 
 async def candidates(s: AsyncSession, room: str, *, now: datetime,
-                     projects: frozenset[str]) -> list[str]:
-    """Свободные карточки канарейки, которые исполнитель брокера не взял по временной причине,
-    чей прежний прогон ещё не разобран или которые ему ни разу не предлагали: в первые
-    секунды карточки свободных не было (none_free) или диспетчер не работал."""
+                     projects: frozenset[str], missed: bool = False) -> list[str]:
+    """Свободные карточки канарейки, которые исполнитель брокера не взял по временной причине
+    или чей прежний прогон ещё не разобран. missed — ещё и те, что ему ни разу не предлагали:
+    в первые секунды карточки свободных не было (none_free) или диспетчер не работал."""
     task, offer, ex, ev = RoomTaskRow, OfficeOfferRow, OfficeExecutorRow, RoomTaskEventRow
     later = aliased(RoomTaskEventRow)
     to_broker = and_(offer.room == task.room, offer.task_id == task.task_id,
@@ -223,12 +223,14 @@ async def candidates(s: AsyncSession, room: str, *, now: datetime,
                            ev.data["action"].as_string() == EXHAUSTED,
                            ~exists().where(later.room == ev.room, later.task_id == ev.task_id,
                                            later.id > ev.id, _resets(later)).correlate(ev))
+    offered = exists().where(to_broker)
+    # след ищется только у карточек, которые исполнителю брокера хоть раз предлагали
+    traces = [refused, skipped, and_(offered, has_live_mark()), *([~offered] if missed else [])]
     rows = await s.execute(select(task.task_id, task.project).where(
         task.room == room, task.status == "open", task.auto_pickup.is_(True), ~review_condition(),
         task.recovery_hold.is_(False), task.pending_handoff_to.is_(None),
         or_(task.lease_until.is_(None), task.lease_until <= now),
         or_(task.waiting_until.is_(None), task.waiting_until <= now),
-        # след ищется только у карточек, которые исполнителю брокера хоть раз предлагали
-        or_(~exists().where(to_broker), refused, skipped, has_live_mark()), ~ended,
+        or_(*traces), ~ended,
     ).order_by(task.priority, task.created_at, task.task_id))
     return [key for key, project in rows if project_key_or_none(project) in projects]
