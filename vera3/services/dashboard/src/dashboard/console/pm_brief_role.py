@@ -110,7 +110,7 @@ async def prepare(event: Row) -> roles.Request | roles.Done | roles.Fail | roles
         return _wait(event, RULES, {})
     if row.get("brief") and row.get("models") and all(row.get(k) == v for k, v in basis.items()):
         return await _issue(event, row, {"brief": row["brief"]})  # the old PM wrote it, no model call
-    return pm_role.brief_request(row, policy.prompt, basis)
+    return pm_role.brief_request(row, policy.prompt, basis, event.get("correction"))
 
 
 async def apply(event: Row, answer: roles.Answer) -> roles.Done | roles.Fail | roles.Again | roles.Wait:

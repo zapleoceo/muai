@@ -163,6 +163,17 @@ async def test_a_brief_opens_the_card(broker):
     assert "Проверить пульт" in card.next_action
 
 
+@pytest.mark.parametrize("bad,told", [
+    (json.dumps({**json.loads(BRIEF), "Контекст": "я" * 2000}), "сократи поля минимум на"),
+    (json.dumps({**json.loads(BRIEF), "Тесты": ""}), "не заполнены поля: Тесты")])
+async def test_a_refused_brief_tells_the_model_what_to_fix(broker, bad, told):
+    broker.replies = [bad, BRIEF]
+    await order()
+    assert (await drive())["state"] == "done"
+    first, second = (body["messages"][0]["content"] for body in broker.bodies)
+    assert told not in first and second.startswith(first) and told in second
+
+
 @pytest.mark.parametrize("fault,turns,reason", [
     ("answer", 6, "ТЗ не принято"), ("effect", 1, "Ошибка шага"), ("broker", 3, "host_fault"), ("refusal", 1, "Плохой запрос")])
 async def test_a_constant_failure_stops_and_shows_the_reason(broker, monkeypatch, fault, turns, reason):
