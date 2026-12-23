@@ -31,7 +31,7 @@ _SENT = ("sent", "accepted", "unconfirmed", "done", "error")
 _PLACED = "broker: прогон % поставлен%"  # the submission itself, not a sign of work
 
 
-def _spans(raw: Any) -> tuple[tuple[datetime, datetime], ...]:
+def work_spans(raw: Any) -> tuple[tuple[datetime, datetime], ...]:
     """Stored work boundaries. Anything incomplete or out of order means that the time is unknown."""
     try:
         spans = tuple((parse_iso_naive(began), parse_iso_naive(end)) for began, end in raw or ())
@@ -68,7 +68,7 @@ async def _broker(
     }
     visible = [
         BrokerMark(r.task_id, r.at, r.agent, r.fence, r.state, r.run_id,
-                   _spans(r.work), r.principal)
+                   work_spans(r.work), r.principal)
         for r in reversed(rows[:MAX_RUNS]) if r.task_id in tasks
     ]
     runs, headless = broker_runs(visible, signs)

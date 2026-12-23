@@ -290,8 +290,10 @@ async def _server(db, room, task_id, revision):
     return row, old
 
 
-async def start(room, task_id, revision, ci, base, tree, *, run=None, session=None):
-    """`run` is the engine event that performs the review. Without it the caller is the MCP worker."""
+async def start(room, task_id, revision, ci, base, tree, *, run=None, session=None, ci_span=None):
+    """`run` is the engine event that performs the review. Without it the caller is the MCP worker.
+
+    `ci_span` is the start and the end of the CI run as GitHub recorded them."""
     if not SHA.fullmatch(base) or (ci is not None and (ci <= 0 or not SHA.fullmatch(tree))):
         raise ValueError("Не подтверждена версия PR")
     async with _session(session) as db:
@@ -308,6 +310,9 @@ async def start(room, task_id, revision, ci, base, tree, *, run=None, session=No
         data.pop("run", None)
         if run is not None:
             data["run"] = run
+        data.pop("ci_span", None)
+        if ci_span:
+            data["ci_span"] = ci_span
         # The engine may need several turns for a long change, so it holds the lease like the submission did.
         row.lease_until = max(row.lease_until, utc_naive_now() + (RESERVE if run is None else LEASE))
         event = await _write(db, row, "qa_running", data, "Независимый ОТК")

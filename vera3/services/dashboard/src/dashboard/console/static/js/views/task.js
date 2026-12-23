@@ -6,6 +6,7 @@ import { invalidate, taskData } from "../store.js";
 import { actorName, agentName, checkpointText, firstSentence, plain, statusPill } from "../ui.js";
 import { liveView, reasonForm } from "../view.js";
 import { estimateFacts, estimateHistory } from "./task-estimate.js";
+import { taskAccounting } from "./task-accounting.js";
 import { personalMark } from "./personal-mark.js";
 import { taskSource } from "./task-source.js";
 
@@ -87,7 +88,7 @@ function facts(card) {
     ["Причина", item.attention_reason && !item.waiting_until && item.attention_reason],
     ["Выполняли", card.performers?.length > 1 && card.performers.join(", ")],
     ["Исполнитель", card.performers?.length === 1 && card.performers[0]],
-    ["Время работы", card.work_seconds != null && workDuration(card.work_seconds)],
+    ["Владение без пауз", card.work_seconds != null && workDuration(card.work_seconds)],
     ["Токены по квитанциям", card.tokens != null && card.tokens.toLocaleString("ru-RU")],
     ["Отвечает", card.responsible === "Server_Dispatcher" && !item.holder
       ? (item.waiting_until && !item.wait_elapsed ? "Диспетчер" : "Диспетчер подбирает исполнителя")
@@ -239,6 +240,7 @@ export function taskView(root, { params }) {
       taskSource(card),
       facts({...card, item}),
       estimateHistory(card),
+      taskAccounting(item),
       handoff(card, reload),
       actions(card, reload),
       personalMark(card.personal, async (personal) => {

@@ -5,13 +5,10 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
-from sqlalchemy import String, and_, cast, or_, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from vera_shared.db.models import UsageLogRow as Call
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.inbox.repo import event_task_links
-from vera_shared.office.intake_common import office_room
 from vera_shared.room.intervals import WORK, build_segments
 from vera_shared.room.owner_block import (
     BY_OWNER,
@@ -19,6 +16,8 @@ from vera_shared.room.owner_block import (
     SNOOZE_ACTION,
     parse_snooze,
 )
+
+from dashboard.console import card_accounting_repo as repo
 
 
 def timeline(events, lease_until: datetime | None, now: datetime) -> tuple[list, list]:
@@ -95,34 +94,11 @@ async def load_events(db: AsyncSession, room: str, task_id: str, now: datetime):
 
 
 async def _tokens(db: AsyncSession, room: str, task_id: str, now: datetime) -> int | None:
-    task = Call.meter["task"].as_string()
-    scope = Call.meter["room"].as_string()
-    # Office runner receipts are only written for main. D1 and inbox links
-    # belong to the configured Office room. No attribution by time or agent.
-    conditions = [and_(scope == room, task == task_id)]
-    if room == "main":
-        conditions.append(and_(scope.is_(None), task == task_id, Call.workflow == "office-run"))
-    if room == office_room():
-        links = event_task_links()
-        direct = and_(task == task_id, Call.workflow.is_distinct_from("office-run"))
-        # A batch can report just its first event. Only single-event workflows
-        # with no explicit task receipt may inherit the task of that event.
-        linked = and_(
-            task.is_(None),
-            Call.workflow.in_(("media_vision", "rel_verify")),
-            cast(Call.event_id, String).in_(select(links.c.source_ref).where(links.c.task_id == task_id)),
-        )
-        conditions.append(and_(scope.is_(None), or_(direct, linked)))
-    rows = await db.execute(
-        select(Call.tokens_in, Call.tokens_out, Call.meter["counted"].as_boolean().label("counted"))
-        .where(Call.created_at <= now, or_(*conditions))
-    )
-    total = None
-    for incoming, outgoing, counted in rows:
-        if counted is False or (counted is None and not (incoming or outgoing)):
-            return None
-        total = (total or 0) + incoming + outgoing
-    return total
+    inputs = await repo.read_inputs(db, room, [task_id])
+    receipts = (await repo.read_receipts(db, room, [task_id], inputs, now)).get(task_id, [])
+    if not receipts or not all(r.counted for r in receipts):
+        return None
+    return sum(r.tokens_in + r.tokens_out for r in receipts)
 
 
 async def task_effort(db: AsyncSession, room: str, task_id: str, now: datetime) -> dict:
