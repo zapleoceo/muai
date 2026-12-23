@@ -63,6 +63,13 @@ async def _linked(db: AsyncSession, key: str) -> list[str]:
                    and int(v) < 2**63}, key=int)
 
 
+async def source_events(db: AsyncSession, task: Task) -> tuple[list[str], list[str]]:
+    events, links = _refs(task)
+    if task.room == office_room():
+        events = list(dict.fromkeys([*events, *await _linked(db, task.task_id)]))
+    return events, links
+
+
 async def task_source(request: Request, room: str, task_id: str) -> dict:
     if request.headers.get("sec-fetch-site") not in (None, "same-origin", "none"):
         raise HTTPException(403, "Источник недоступен")
@@ -70,9 +77,7 @@ async def task_source(request: Request, room: str, task_id: str) -> dict:
         task = await db.get(Task, (room, task_id))
         if not task:
             raise HTTPException(404, "Задача не найдена")
-        events, links = _refs(task)
-        if room == office_room():
-            events = list(dict.fromkeys([*events, *await _linked(db, task_id)]))
+        events, links = await source_events(db, task)
         # Inbox permissions belong to /inbox/{id}/message. Do not fall back to
         # a mirrored Room body when an event has been hidden or reclassified.
         message = None
