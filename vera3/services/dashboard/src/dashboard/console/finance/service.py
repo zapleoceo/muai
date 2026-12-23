@@ -8,7 +8,13 @@ from pathlib import Path
 
 from vera_shared.db.engine import close_engine, init_engine
 
-from dashboard.console.finance import bybit_worker, explain_worker, fx_worker, mono_sync
+from dashboard.console.finance import (
+    bybit_worker,
+    explain_worker,
+    fx_worker,
+    mono_sync,
+    poster_sync,
+)
 from dashboard.console.financier import flag as financier_flag
 from dashboard.console.financier import service as financier
 
@@ -35,7 +41,7 @@ async def main() -> None:
         review = [financier.loop()] if not runs_in_console() and financier_flag.enabled() else []
         await asyncio.gather(
             _heartbeat(), bybit_worker.loop(asyncio.Event(), ledger=True), mono_sync.loop(), fx_worker.loop(),
-            explain_worker.loop(),
+            explain_worker.loop(), poster_sync.loop(),
             *review,
         )
     finally:

@@ -12,6 +12,8 @@ from dashboard.console.finance import (
     bybit_sync,
     ledger,
     mono_sync,
+    poster,
+    poster_sync,
 )
 from dashboard.console.studio_team import finance_read as fr
 from dashboard.console.studio_team import state as st
@@ -143,6 +145,12 @@ async def read(before_day: str = "", before_id: str = "") -> dict:
                 operations.append({**{k: tx[k] for k in ("id", "day", "amount", "currency", "kind", "title")},
                                    "account": "Bybit", "account_id": account_id("bybit", scope), "account_source": "Bybit",
                                    "movement_day": tx["day"], "origin": "candidate"})
+
+    if poster.configured():
+        charges, connection, reading = await poster_sync.overview(through)
+        operations.extend({**row, "account_id": account_id("poster", poster.account_scope())} for row in charges)
+        connections.append(connection)
+        coverage.append(reading)
 
     dates = [date.fromisoformat(row["day"]) for row in rows if row.get("day")]
     dates.extend(date.fromisoformat(point["day"]) for doc in settings for point in doc.get("snapshots", []))

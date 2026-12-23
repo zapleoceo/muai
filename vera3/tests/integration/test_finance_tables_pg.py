@@ -454,3 +454,30 @@ async def test_read_counter_does_not_wait_for_locks_or_touch_the_caller(pg_schem
     finally:
         await conn.close()
         await close_engine()
+
+
+@pytest.mark.asyncio
+async def test_poster_operations_are_repeatable_and_kept_per_client(pg_schema_reset):
+    conn = await _migrated(pg_schema_reset)
+    try:
+        def charge(number: str, amount: str) -> Operation:
+            return Operation("poster:" + number, "withdrawal", datetime(2026, 12, 2, 5, tzinfo=UTC), date(2026, 12, 2),
+                             Decimal(amount), "VND", "Veranda, чек № " + number, raw={"transaction_id": number})
+
+        mine = await repo.poster_account("mine", "Депозит Veranda", "VND")
+        other = await repo.poster_account("other", "Депозит Veranda", "VND")
+        assert mine != other and mine == await repo.poster_account("mine", "Депозит Veranda", "VND")
+        for _ in range(2):
+            await repo.upsert_operations(mine, [charge("1", "-100"), charge("2", "-200")])
+        await repo.upsert_operations(other, [charge("3", "-300")])
+        await repo.delete_operations(mine, ["poster:2", "poster:3"])
+        assert [r["external_hash"] for r in await repo.account_operations("poster:mine")] == ["poster:1"]
+        assert [r["external_hash"] for r in await repo.account_operations("poster:other")] == ["poster:3"]
+        await repo.record_sync("poster", "mine", "clients.getClient", SyncResult(ok=False, ret_code=10))
+        [state] = await repo.sync_report("poster", "mine")
+        assert state["last_ok_at"] is None and state["ret_code"] == 10
+        assert await repo.sync_report("poster", "other") == []
+        await _parity_ok()
+    finally:
+        await conn.close()
+        await close_engine()

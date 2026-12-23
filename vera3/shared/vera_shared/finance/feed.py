@@ -23,7 +23,7 @@ STATUSES = ("explained", "unknown", "pending")  # unknown — вся очере�
 SIGNS = {"in": "t.amount > 0", "out": "t.amount < 0"}
 MAX_LIMIT = 200
 MAX_EXPLANATION = 300
-SOURCE_LABELS = {"mono": "Mono", "bybit": "Bybit"}
+SOURCE_LABELS = {"mono": "Mono", "bybit": "Bybit", "poster": "Poster"}
 # Быстрые ответы «в одно нажатие»; «Другое» — свой текст. Список только для интерфейса.
 PRESETS = ("Еда и кафе", "Транспорт", "Подписки и сервисы", "Дом и быт", "Перевод между своими", "Доход", "Налоги и сборы")
 
