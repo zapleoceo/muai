@@ -2,7 +2,7 @@
 from datetime import date
 
 import pytest
-from dashboard.console.finance import balances, balances_usd, ledger
+from dashboard.console.finance import balances, balances_carry, balances_usd, ledger
 
 
 @pytest.fixture(autouse=True)
@@ -89,20 +89,59 @@ def test_missing_lists_included_accounts_without_todays_balance():
     assert [m["account"] for m in out["missing"]] == ["Карта"]
 
 
+def test_total_takes_last_known_balance_and_zero_when_there_never_was_one():
+    rows = [row("USD", "100"), row("EUR", "50", "Наличные")]
+    cfg = [{"id": "EUR", "snapshots": [{"day": "2026-01-02", "account": "Новый", "balance": None},
+                                       {"day": "2026-01-02", "account": "Mono", "balance": "0"}]}]
+    data = balances.timeline(rows, cfg, "2026-01", confirmed=True)
+    euro = data["currencies"]["EUR"]
+    assert euro["totals"] == [None, "50"]  # до первого остатка Mono итог неизвестен, прошлое не достраивается
+    assert next(a for a in euro["accounts"] if a["account"] == "Наличные")["values"] == ["50", None]
+    out = balances_usd.combine(data, {"USD": rate("USD", "1"), "EUR": rate("EUR", "2")})
+    assert out["totals"] == [None, "200.00"]
+    assert out["carried"] == [True, True]  # «Новый» без остатка никогда — допущение на каждый день
+
+
+def test_carried_is_marked_per_day_and_a_real_zero_is_not():
+    cfg = [{"id": "USD", "snapshots": [{"day": "2026-01-01", "account": "Нал", "balance": "5"},
+                                       {"day": "2026-01-01", "account": "Mono", "balance": "0"},
+                                       {"day": "2026-01-02", "account": "Mono", "balance": "0"}]},
+           {"id": "EUR", "snapshots": [{"day": f"2026-01-0{n}", "account": "Mono EUR", "balance": "0"} for n in (1, 2)]}]
+    data = balances.timeline([], cfg, "2026-01", confirmed=True)
+    usd, eur = data["currencies"]["USD"], data["currencies"]["EUR"]
+    assert usd["carried"] == [False, True] and eur["carried"] == [False, False]
+    assert [(r["start"], r["estimated"]) for r in balances.lines(usd)["total"]] == [(0, False), (1, True)]
+    out = balances_usd.combine(data, {"USD": rate("USD", "1"), "EUR": rate("EUR", None, gap=True)})
+    assert out["totals"] == ["5.00", "5.00"] and out["gaps"] == []  # нулю курс не нужен
+    assert out["carried"] == [False, True] and [m["account"] for m in out["missing"]] == ["Нал"]
+
+
+def test_nonzero_carried_balance_still_needs_a_rate():
+    data = balances.timeline([row("USD", "100"), row("EUR", "50")], [], "2026-01", confirmed=True)
+    out = balances_usd.combine(data, {"USD": rate("USD", "1"), "EUR": rate("EUR", None, gap=True)})
+    assert out["totals"] == [None, None] and [g["currency"] for g in out["gaps"]] == ["EUR"]
+
+
+def test_estimate_today_does_not_replace_the_last_confirmed_balance():
+    account = {"values": ["5", None, "7", "8"], "estimated": [False, False, False, True]}
+    assert balances_carry.forward(account) == {"values": ["5", None, "7", "7"], "estimated": [False] * 4,
+                                               "carried": [False, False, False, True]}
+
+
 def estimated_report(snapshots):
     rows = [row("USD", "100")]
     cfg = [{"id": "USD", "snapshots": snapshots}]
     return balances.timeline(rows, cfg, "2026-01", confirmed=True)
 
 
-def test_estimated_today_counts_as_missing_like_the_total():
+def test_estimated_today_is_replaced_by_the_last_confirmed_balance():
     snaps = [{"day": "2026-01-01", "account": "Мono", "balance": "7"},
              {"day": "2026-01-02", "account": "Мono", "balance": "8", "estimated": True}]
     report = estimated_report(snaps)
     out = balances_usd.combine(report, {"USD": rate("USD", "1")})
     mono = next(m for m in out["missing"] if m["account"] == "Мono")
     assert mono["last_known"] == "2026-01-01"  # оценка 2 января не считается подтверждённой
-    assert out["totals"][-1] is None            # итог исключает те же оценочные точки
+    assert out["totals"][-1] == "107.00"  # в итог вошёл подтверждённый остаток 7, а не оценка 8
 
 
 def test_last_known_skips_estimated_points():

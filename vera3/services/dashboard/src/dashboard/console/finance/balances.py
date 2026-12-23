@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from vera_shared.redact_view import redact_view
 
-from dashboard.console.finance import ledger
+from dashboard.console.finance import balances_carry, ledger
 from dashboard.console.studio_team import finance_read as fr
 from dashboard.console.studio_team import state as st
 
@@ -117,7 +117,7 @@ def lines(group: dict) -> dict:
                  "hidden": a.get("hidden", False), "runs": _runs(a["values"], a["estimated"])}
                 for a in group["accounts"]]
     totals = group["totals"]
-    return {"accounts": accounts, "total": _runs(totals, [False] * len(totals))}
+    return {"accounts": accounts, "total": _runs(totals, group.get("carried") or [False] * len(totals))}
 
 
 def timeline(rows: list[dict], settings: list[dict], month: str, *,
@@ -182,8 +182,10 @@ def timeline(rows: list[dict], settings: list[dict], month: str, *,
             item["color"] = colors.get(key)
             item["hidden"] = key in set(config.get("hidden", []))
             accounts.append(item)
+        summed = [balances_carry.forward(a) for a in accounts] if confirmed else accounts
         currencies[cur] = {"accounts": accounts, "rev": config.get("rev", 0),
-                           "totals": [_total(accounts, i) for i in range(len(days))]}
+                           "totals": [_total(summed, i) for i in range(len(days))],
+                           "carried": balances_carry.flags(summed, len(days)) if confirmed else []}
     return {"month": start.isoformat()[:7], "today": today.isoformat(),
             "days": [d.isoformat() for d in days], "currencies": currencies}
 

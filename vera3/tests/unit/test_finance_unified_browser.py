@@ -52,7 +52,7 @@ async def test_unified_finance_history_keeps_filters(served, chromium, monkeypat
         await direction.scroll_into_view_if_needed()
         filters = await direction.bounding_box()
         window = await browser.window(page, "finance").bounding_box()
-        assert filters and window and filters["y"] + filters["height"] <= window["y"] + window["height"]
+        assert filters and window and filters["y"] + filters["height"] <= window["y"] + window["height"] + 1  # прокрутка округляет до пикселя
         await browser.shot(page, f"synthetic-finance-history-{width}")
         await view.get_by_role("button", name="На разбор", exact=True).click()
         await history.get_by_text("Уточнить:", exact=False).wait_for()
