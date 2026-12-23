@@ -192,8 +192,9 @@ def test_unread_pressure_means_no_new_run() -> None:
     assert _plan(_member(), host=host).new == 0
 
 
-def test_an_unread_host_forgets_the_earlier_samples() -> None:
-    board = _board("on", [*_three(), None])
+@pytest.mark.parametrize("unread", [None, _sample(timedelta(0), avail=30000, cpus=16, psi=None)])
+def test_an_unread_host_forgets_the_earlier_samples(unread) -> None:
+    board = _board("on", [*_three(), unread])
     board.load = EMPTY
     for _ in range(3):
         board.sample(force=True)

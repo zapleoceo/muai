@@ -516,7 +516,7 @@ class ScaleBoard:
         except Exception as exc:  # замер — справка, такт прогонов важнее
             log.warning("broker scale: host not sampled (%s)", type(exc).__name__)
             got = None
-        if got is None:
+        if got is None or got.psi_memory is None:
             self.history.forget()
         else:
             self.history.add(got)
