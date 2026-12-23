@@ -37,7 +37,16 @@ from vera_shared.voice_help.quick_route import (
     quick_question,
 )
 from vera_shared.voice_help.status_read import voice_status_for_task
-from voice_help_kit import OWNER, ROOM, SECRET, Recorder, help_cmd, queue_row, tasks_in
+from voice_help_kit import (
+    OWNER,
+    ROOM,
+    SECRET,
+    Recorder,
+    help_cmd,
+    messages_in,
+    queue_row,
+    tasks_in,
+)
 
 QUESTION = "17 в квадрате сколько"
 TASK = "help-vc-q1"
@@ -235,6 +244,19 @@ async def test_open_jira_window_does_not_lose_the_command():
     [task] = await tasks_in(ROOM)
     assert (task.task_id, task.project) == (TASK, "Vera")
     assert rec.sent == [handoff_text(ACTION)]
+
+
+@pytest.mark.parametrize("text", [
+    "заведи в джире задачу про отчёт", "проверь SINOS-1", "напиши в ит степ про отчёт",
+])
+@uses_db
+async def test_it_step_command_stays_out_of_the_room(text):
+    rec, quick, _ = await _open(text, app="Code.exe", window_title="myAI")
+    quick.assert_not_awaited()
+    assert rec.sent == [voice_worker.IT_STEP_TEXT]
+    assert await tasks_in(ROOM) == [] and await messages_in(ROOM) == []
+    row = await queue_row("vc-q1")
+    assert (row.status, row.task_id) == ("done", None) and row.answered_at is not None
 
 
 @uses_db

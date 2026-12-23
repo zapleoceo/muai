@@ -199,7 +199,8 @@
 `project=project_for(app, window)` (подстроки из общего словаря
 `vera_shared.projects.rules`: `APP_RULES`, затем `NAME_RULES` через
 `match_context`; иначе `Vera`; окно IT STEP тоже даёт `Vera`: по окну тему поручения не
-узнать, а карточку IT STEP Офис не заводит, `JiraOnly`), `priority=0`, `auto_pickup=True` только для
+узнать, а карточку IT STEP Офис не заводит, `JiraOnly`; если про IT STEP говорит само поручение,
+`about_it_step`, карточки и сообщения в комнате нет, владелец получает `IT_STEP_TEXT`), `priority=0`, `auto_pickup=True` только для
 подтверждённого источника (задачу выдаёт `room_task_next`). Неподтверждённая
 задача создаётся с `auto_pickup=False` до вопроса; явное «да, это я» включает
 `auto_pickup` под блокировкой строки вместе с `source_confirmed`.

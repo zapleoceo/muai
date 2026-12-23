@@ -37,8 +37,12 @@ from vera_shared.voice_help.completeness import (
     undecided,
     waited,
 )
-from vera_shared.voice_help.policy import help_room, source_trusted
-from vera_shared.voice_help.preliminary import HANDOFF, PRELIMINARY_KEY, preliminary_note
+from vera_shared.voice_help.policy import about_it_step, help_room, source_trusted
+from vera_shared.voice_help.preliminary import (
+    HANDOFF,
+    PRELIMINARY_KEY,
+    preliminary_note,
+)
 from vera_shared.voice_help.queue_state import (
     WATCHED,
     hold_command,
@@ -58,7 +62,11 @@ from bot_telegram.help_worker import (
     say,
     track_help,
 )
-from bot_telegram.preliminary import drop_preliminary, reserve_preliminary, send_preliminary
+from bot_telegram.preliminary import (
+    drop_preliminary,
+    reserve_preliminary,
+    send_preliminary,
+)
 
 log = logging.getLogger(__name__)
 
@@ -82,6 +90,11 @@ def stale_text(instruction: str, age: timedelta) -> str:
     minutes = int(age.total_seconds() // 60)
     return (f"Поручение дошло с опозданием ({minutes} мин), не выполняю: "
             f"„{instruction}“. Скажи ещё раз, если ещё нужно.")
+
+
+#: Рабочая тема владельца: в общей комнате её текста быть не должно.
+IT_STEP_TEXT = ("Это про IT STEP, такие задачи ведём только в Jira. "
+                "В Офис не записала и никому не передала.")
 
 
 def ack_text(instruction: str) -> str:
@@ -190,6 +203,11 @@ async def process_one(send: Send, owner_id: int,
                 await mark_answered(row.command_id)
         elif row.answered_at is None:
             if row.help_state in HELP_TO_OPEN:
+                if row.task_id is None and about_it_step(row.instruction):
+                    await say(send, IT_STEP_TEXT)
+                    await mark_answered(row.command_id)
+                    await finish_command(row.command_id)
+                    return True
                 held = True
                 await open_and_notify(send, row, now, owner_id)
                 await hold_command(row.command_id, now)
