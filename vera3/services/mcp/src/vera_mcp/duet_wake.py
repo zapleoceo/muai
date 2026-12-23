@@ -1,6 +1,6 @@
-"""Будит облачную задачу Claude Duet, когда DOT ждёт ответа: HTTP-запуск вместо опроса.
+"""Сразу будит облачную задачу Claude Duet, когда DOT ждёт ответа.
 
-Наружу уходят только номера сообщений. У API запуска нет ключа идемпотентности, повтор
+Наружу уходит только номер сообщения. У API запуска нет ключа идемпотентности, повтор
 создал бы вторую сессию, поэтому попытка одна: пропущенное заберёт ежечасный обход.
 """
 from __future__ import annotations
@@ -10,23 +10,19 @@ import logging
 import os
 import re
 from dataclasses import dataclass, field
-from time import monotonic
 from typing import Any
 
 import httpx
-from sqlalchemy.exc import SQLAlchemyError
-from vera_shared.room import messages
 
 log = logging.getLogger(__name__)
 
 SENDER = "dot"
 WAKE_STATUSES = frozenset({"request", "question", "blocked"})
-GRACE_S = 120.0
-COOLDOWN_S = 600.0
 FIRE_URL = "https://api.anthropic.com/v1/claude_code/routines/{routine}/fire"
 FIRE_HEADERS = {"anthropic-version": "2023-06-01",
                 "anthropic-beta": "experimental-cc-routine-2026-04-01"}
 _ROUTINE = re.compile(r"trig_[A-Za-z0-9]+")
+_pending: set[asyncio.Task[None]] = set()
 
 
 @dataclass(frozen=True)
@@ -34,11 +30,6 @@ class WakeTarget:
     agent: str
     routine: str
     token: str = field(repr=False)
-
-
-_waiting: list[dict[str, Any]] = []
-_task: asyncio.Task[None] | None = None
-_last_fire: float | None = None
 
 
 def parse_wake_target(raw: str) -> WakeTarget | None:
@@ -59,52 +50,27 @@ def _target() -> WakeTarget | None:
 
 
 def schedule_wake(message: dict[str, Any]) -> None:
-    global _task
     if message["from"] != SENDER or message["status"] not in WAKE_STATUSES:
         return
     target = _target()
     if target is None or message["to"] != target.agent:
         return
-    _waiting.append(message)
-    if _task is None or _task.done():
-        _task = asyncio.get_running_loop().create_task(_drain(target), name="duet-wake")
+    task = asyncio.get_running_loop().create_task(_fire(target, message["id"]), name="duet-wake")
+    _pending.add(task)
+    task.add_done_callback(_pending.discard)
 
 
-def _delay() -> float:
-    if _last_fire is None:
-        return GRACE_S
-    return max(GRACE_S, _last_fire + COOLDOWN_S - monotonic())
-
-
-async def _drain(target: WakeTarget) -> None:
-    global _last_fire
-    while _waiting:
-        await asyncio.sleep(_delay())
-        batch = _waiting[:]
-        _waiting.clear()
-        try:
-            unanswered = [m["id"] for m in batch if not await messages.has_reply(
-                room=m["room"], in_reply_to=m["message_id"], from_agent=target.agent)]
-        except (SQLAlchemyError, OSError) as exc:
-            log.warning("duet wake: reply check failed: %s", type(exc).__name__)
-            continue
-        if unanswered:
-            _last_fire = monotonic()
-            await _fire(target, unanswered)
-
-
-async def _fire(target: WakeTarget, ids: list[int]) -> None:
-    text = ("DOT ждёт ответа Claude Duet в Офисе Веры. Номера сообщений: "
-            + ", ".join(map(str, ids)))
+async def _fire(target: WakeTarget, message_id: int) -> None:
+    text = f"DOT ждёт ответа Claude Duet в Офисе Веры. Номер сообщения: {message_id}"
     try:
         async with httpx.AsyncClient(timeout=30) as http:
             response = await http.post(
                 FIRE_URL.format(routine=target.routine), json={"text": text},
                 headers={**FIRE_HEADERS, "Authorization": f"Bearer {target.token}"})
     except httpx.HTTPError as exc:
-        log.warning("duet wake: outcome unknown messages=%s reason=%s", ids, type(exc).__name__)
+        log.warning("duet wake: outcome unknown message=%s reason=%s", message_id, type(exc).__name__)
         return
     if response.is_success:
-        log.info("duet wake: started for messages=%s", ids)
+        log.info("duet wake: started for message=%s", message_id)
     else:
-        log.warning("duet wake: refused messages=%s status=%s", ids, response.status_code)
+        log.warning("duet wake: refused message=%s status=%s", message_id, response.status_code)
