@@ -25,7 +25,7 @@ from vera_shared.hub.connector_reads import Observation, read_context
 from vera_shared.llm.client import LLMCallFailed, chat_async
 from vera_shared.llm.prompt_json import prompt_json
 from vera_shared.llm.templates_search import TEMPLATES
-from vera_shared.memory.model import memory_chat, memory_queue
+from vera_shared.memory.model import memory_chat
 from vera_shared.timeutil import utc_naive_now
 
 from brain_search.agent_tools import (
@@ -120,7 +120,7 @@ async def run_agent(
     memory_only: bool = False,
 ) -> AgentTrace:
     """`memory_only` — модель только по очереди памяти, её отказ уходит вызывающему."""
-    ask = memory_chat if memory_only else partial(chat_async, capability="chat:smart", queue=memory_queue())
+    ask = memory_chat if memory_only else partial(chat_async, capability="chat:smart")
     evidence = await read_context("tool:vera:agent-loop", user_query) if allow_connectors else Observation()
     # A connector observation may only lead to an answer, never to another tool or memory write.
     if evidence.text:

@@ -195,6 +195,7 @@ async def test_judge_refusal_is_none_and_goes_to_the_memory_queue(monkeypatch):
     call = AsyncMock(side_effect=LLMCallFailed("down"))
     monkeypatch.setenv("MEMORY_AGENT_QUEUE", "agent.memory.custom")
     monkeypatch.setenv("AGENT_QUEUES", "agent.memory.custom")
+    monkeypatch.setenv("MEMORY_MODELS", "on")
     queue_route.reset_absent()
     with patch.object(memory_model, "chat_async", call):
         assert await judge.same_fact("a", "b") is None
@@ -262,6 +263,33 @@ async def test_memory_queue_switched_off_makes_no_call(broker, monkeypatch, queu
     assert await judge.same_fact("a", "b") is None
     assert mf.resolve_mode("почему отменили встречу", "answer") == "search"
     broker.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("queues", ["agent.memory", "on"])
+async def test_models_off_make_no_call_even_with_the_queue_on(broker, monkeypatch, queues):
+    from brain_search import agent
+
+    monkeypatch.setenv("AGENT_QUEUES", queues)
+    monkeypatch.setenv("MEMORY_MODELS", "off")
+    monkeypatch.setattr(agent, "collect_tools", AsyncMock(return_value=[]))
+    assert await judge.same_fact("a", "b") is None
+    with pytest.raises(LLMCallFailed):
+        await agent.run_agent(user_query="почему", initial_context="", self_context="",
+                              history_block="", allow_connectors=False, memory_only=True)
+    broker.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_ordinary_agent_loop_never_takes_the_memory_queue(broker, monkeypatch):
+    from brain_search import agent
+
+    monkeypatch.setattr(agent, "collect_tools", AsyncMock(return_value=[]))
+    broker_client._poll_job.return_value = ('{"action": "answer", "text": "да"}', {})
+    trace = await agent.run_agent(user_query="почему", initial_context="", self_context="",
+                                  history_block="", allow_connectors=False)
+    assert trace.answer == "да"
+    assert [c.args[2] for c in broker.await_args_list] == [{"capability": "chat:smart"}]
 
 
 # ─── find ──────────────────────────────────────────────────────────────────

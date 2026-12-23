@@ -25,9 +25,8 @@ def models_ready() -> bool:
 
 
 async def memory_chat(messages: list[dict[str, Any]], **options: Any) -> tuple[str, dict[str, Any]]:
-    """`chat_async` строго по очереди памяти."""
-    queue = memory_queue()
-    if not queue_usable(queue):
-        raise LLMCallFailed(f"memory queue {queue} is not available")
-    return await chat_async(messages=messages, capability="chat:smart", queue=queue,
+    """`chat_async` строго по очереди памяти; модели памяти выключены — вызова нет."""
+    if not models_ready():
+        raise LLMCallFailed(f"memory models are off or queue {memory_queue()} is not available")
+    return await chat_async(messages=messages, capability="chat:smart", queue=memory_queue(),
                             require_queue=True, **options)
