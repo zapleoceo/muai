@@ -24,7 +24,6 @@ from vera_shared.db.models_sources import SlackAuthRow
 
 from dashboard.auth import COOKIE_NAME, require_owner
 from dashboard.csrf import same_origin_or_403
-from dashboard.stats import drop_detail_cache
 from dashboard.ui.shell import standalone_html
 
 log = logging.getLogger(__name__)
@@ -75,7 +74,6 @@ async def save_token(token: str, who: dict) -> None:
         row.username = str(who.get("user") or "")[:255]
         row.is_active = True
         row.last_error = None
-    drop_detail_cache("slack")
 
 
 def _page(body: str, *, code: int = 200) -> HTMLResponse:

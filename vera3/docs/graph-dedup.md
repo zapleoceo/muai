@@ -37,7 +37,7 @@ name. Returns groups of ≥2 candidates ordered by size.
 5. Delete the merged entity row
 Returns count of what moved. Idempotent on the uniqueness constraints.
 
-### Owner UI — `/entities/duplicates`
+### Owner UI — «Вера» → «Дубли»
 С 2026-10-05 это очередь проверки: одна пара за раз, три кнопки («Это один человек», «Разные люди»,
 «Пропустить»), только настоящие предложения и точные совпадения идентификаторов (`load_queue`), без дампа групп по имени.
 Подробности — `api.md`, «Объединение людей».

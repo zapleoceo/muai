@@ -1,42 +1,51 @@
-"""Retire a closed set of dashboard pages, never a host or an API prefix."""
+"""Закладки на удалённые страницы Веры и старого Офиса: GET уходит в раздел пульта (303).
+
+Вход и SSO, OAuth, MCP, отчёты и файлы Офиса, `/office/hourly`, голосовые просьбы, формы
+подключения источников, POST и JSON-ручки сюда не попадают. Параметры запроса не переносятся.
+"""
 from __future__ import annotations
 
-import os
 import re
 from urllib.parse import quote
 
 from starlette.responses import RedirectResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-# Keep login, SSO, OAuth, reports, uploads, voice receipts and connector forms
-# on the original origin. No POST, JSON, static file or media route is moved.
-_SECTIONS = {
-    "/": "summary", "/tasks": "tasks", "/events": "inbox", "/sources": "connectors",
-    "/settings": "processing", "/approvals": "approvals", "/hub": "hub",
-    "/graph": "summary", "/entities/duplicates": "summary", "/people": "agents-live",
+# Точные пути. Ключи разделов: `console/static/js/apps.js`.
+SECTIONS = {
+    "/": "summary",
+    "/tasks": "tasks",
+    "/events": "vera-events",
+    "/sources": "connectors",
+    "/settings": "processing",
+    "/approvals": "vera-approvals",
+    "/hub": "hub",
+    "/graph": "vera-people",
+    "/entities/duplicates": "vera-dupes",
+    "/people": "agents-live",
+    "/search-ui": "vera-search",
+    "/_progress": "vera-progress",
+    "/office/hourly/mobile": "summary",
 }
 
 
-def console_only() -> bool:
-    return os.environ.get("CONSOLE_ONLY_HTML") == "1"
-
-
 def _destination(path: str) -> str | None:
-    if path in _SECTIONS:
-        return _SECTIONS[path]
+    if path in SECTIONS:
+        return SECTIONS[path]
     if re.fullmatch(r"/sources/[^/]+(?:/panel)?", path):
         return "connectors"
     if event := re.fullmatch(r"/events/([^/]+)", path):
         ident = event[1]
         if re.fullmatch(r"[1-9][0-9]{0,18}", ident) and int(ident) < 2**63:
             return f"event:{ident}"
-        return "inbox"
-    if task := re.fullmatch(r"/tasks/([^/]+)/([^/]+)", path):
-        room, ident = task.groups()
-        encoded = quote(ident, safe="")
-        if re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}", room) and len(encoded) <= 512:
-            return f"task:{room}:{encoded}"
-        return "tasks"
+        return "vera-events"
+    for pattern in (r"/tasks/([^/]+)/([^/]+)", r"/office/hourly/mobile/([^/]+)/([^/]+)"):
+        if task := re.fullmatch(pattern, path):
+            room, ident = task.groups()
+            encoded = quote(ident, safe="")
+            if re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}", room) and len(encoded) <= 512:
+                return f"task:{room}:{encoded}"
+            return "tasks"
     return None
 
 

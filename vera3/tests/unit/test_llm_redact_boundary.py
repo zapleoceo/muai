@@ -173,23 +173,6 @@ def test_save_event_log_masks_upstream_body(caplog):
     assert "HTTP 500" in caplog.text and CANARY not in caplog.text
 
 
-def test_search_proxy_log_masks_upstream_body(caplog):
-    from dashboard.app import app
-    from dashboard.auth import COOKIE_NAME
-    from dashboard.auth_routes import _set_session_cookie
-    from fastapi.testclient import TestClient
-    from starlette.responses import Response
-    resp = Response()
-    _set_session_cookie(resp)
-    cookie = resp.headers["set-cookie"].split(";")[0].split("=", 1)[1]
-    reply = MagicMock(status_code=502, text=BODY)
-    http = MagicMock()
-    http.__aenter__.return_value.post = AsyncMock(return_value=reply)
-    with patch("dashboard.search_routes.httpx.AsyncClient", return_value=http), \
-            caplog.at_level(logging.WARNING):
-        TestClient(app).post("/search-ui", data={"q": "x"}, cookies={COOKIE_NAME: cookie},
-                             headers={"Sec-Fetch-Site": "same-origin"})
-    assert "HTTP 502" in caplog.text and CANARY not in caplog.text
 
 
 @pytest.mark.asyncio

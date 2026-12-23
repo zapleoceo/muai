@@ -182,15 +182,3 @@ async def test_deleted_clip_wav_is_404(sqlite_db):
         r = client.get("/voice/commands/vc-1/audio.wav", cookies=_owner_cookie())
     assert r.status_code == 404
 
-@pytest.mark.parametrize("live", [True, False])
-def test_event_links_only_to_live_audio_for_owner(live):
-    row = {"source": "voice_command", "source_event_id": "vc-1"}
-    clip = StoredClip(1234, 4200, "a" * 64, None if live else datetime(2026, 12, 14))
-    with patch("dashboard.events_routes.load_event_card", AsyncMock(return_value=(row, {}))), \
-         patch("dashboard.events_routes.event_card", return_value="event"), \
-         patch("dashboard.events_routes.stored_clip", AsyncMock(return_value=clip)) as load:
-        assert client.get("/events/42").status_code == 303
-        load.assert_not_called()
-        response = client.get("/events/42", cookies=_owner_cookie())
-        assert response.status_code == 200
-        assert ('href="/voice/commands/vc-1"' in response.text) is live
