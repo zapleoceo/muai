@@ -48,7 +48,9 @@ async def take(key: str, owner_id: int) -> pending.Pending | None:
         if row is None or row.status != QUEUED:
             return None
         item = pending._snapshot(row)
-        if item.chat_id != owner_id or not pending.intact(item):
+        if item.expires_at <= utc_naive_now():
+            to = "expired"
+        elif item.chat_id != owner_id or not pending.intact(item):
             to = "rejected"
         elif not (await family_may_send(db, item.grant_family)
                   or await family_may_send(db, item.grant_family, duet.DIRECT)):

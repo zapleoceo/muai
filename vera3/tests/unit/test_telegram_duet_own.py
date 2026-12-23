@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 from aiogram.exceptions import TelegramNetworkError, TelegramRetryAfter
-from bot_telegram import duet_approval
+from bot_telegram import duet_approval, own_messages
 from sqlalchemy import select, update
 from telegram_duet_support import bearer, connect, revoke
 from test_telegram_duet_approval import OWNER, BotDouble
@@ -151,3 +151,20 @@ async def test_the_tool_says_when_it_delivers():
     assert "sends nothing by itself" in telegram_tools.telegram_send_prepare.__doc__
     assert "this call DOES deliver" in telegram_tools.telegram_send_prepare.__doc__
     assert "this call DOES deliver" in telegram_hub_tools.telegram_send_prepare.__doc__
+
+
+async def test_message_that_expires_after_it_was_listed_is_not_sent(monkeypatch, sqlite_db):
+    async with in_process_apps(monkeypatch) as apps:
+        bot = BotDouble()
+        made = await invoke(apps, await _token(apps), "send_prepare", chat_id=OWNER, text=TEXT)
+        listed = await duet_own.queued()
+        async with get_session() as db:
+            await db.execute(update(DuetPendingSend).values(expires_at=utc_naive_now()))
+
+        async def stale_list():
+            return listed
+
+        monkeypatch.setattr(duet_own, "queued", stale_list)
+        await own_messages.deliver_queued(bot, OWNER)
+        item = await duet_pending.get(made["pending_id"])
+        assert item.status == "expired" and item.text is None and not bot.sent
