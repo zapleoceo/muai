@@ -107,9 +107,10 @@ function lanesFor(spans) {
   return agents;
 }
 
-const SOURCES = { office_broker:"прогоны Брокера в журнале Офиса", department:"запросы агента к модели, время ответа вернул Брокер, очередь не входит",
+const SOURCES = { office_broker:"прогоны Брокера в журнале Офиса", department:"запросы агента к модели, время ответа вернул Брокер без очереди",
   financier:"журнал прогонов Финансиста" };
-const LEASE = "Владение задачей", WORK = "Работа по отметкам журнала", NO_WORK = "нет данных о времени работы";
+const LEASE = "Владение задачей", WORK = "Работа по отметкам журнала", SENT = "Отправлен запрос к модели",
+  NO_WORK = "нет данных о времени работы";
 const sourceText = row => row.sources.map(id => SOURCES[id] || id).join("; ");
 
 function duration(ms) {
@@ -134,10 +135,13 @@ function workBar(row, i, rows, pos) {
   const from = pos(row.start), data = {"data-state":row.state, "data-start":row.start};
   if (row.state === "unknown") return bar("od-work od-work-unknown",
     WORK+": начало "+timeLabel(row.start)+", конец неизвестен · "+sourceText(row), "--at:"+from+"%", data);
+  if (row.state === "sent") return bar("od-work od-work-sent", SENT+" "+timeLabel(row.start)+" · "
+    +(row.model_ms === null ? "время ответа неизвестно" : "время ответа "+duration(row.model_ms)+", начало не записано"),
+  "--at:"+from+"%", data);
   const to = pos(row.end), observed = row.state === "observed";
   // A minimum width only where the neighbours are far: frequent short runs must not look like one long run.
   const gap = 1, prev = rows[i-1], next = rows[i+1];
-  const alone = (!prev?.end || from-pos(prev.end) > gap) && (!next || pos(next.start)-to > gap);
+  const alone = (!prev || from-pos(prev.end) > gap) && (!next || pos(next.start)-to > gap);
   return bar("od-work"+(observed ? " od-work-observed" : "")+(alone ? " od-work-alone" : ""),
     WORK+": "+timeLabel(row.start)+" → "+timeLabel(row.end)+(observed ? " (последняя отметка, конец неизвестен)" : "")
       +" · "+duration(time(row.end)-time(row.start))+" · "+sourceText(row),
@@ -151,14 +155,21 @@ function workLane(work, pos) {
     "запусков: "+count(work.runs),
     work.unknown ? "из них без записи о конце: "+count(work.unknown) : "", work.short ? "короче секунды: "+count(work.short) : "",
   ].filter(Boolean).join(" · ");
-  return [h("small", {class:"od-work-total"}, WORK+": "+facts), box("od-work-lane",
-    ...work.spans.map((row, i) => workBar(row, i, work.spans, pos))),
+  const bars = work.spans.filter(row => row.end), marks = work.spans.filter(row => !row.end);
+  return [work.runs ? h("small", {class:"od-work-total"}, WORK+": "+facts) : null,
+    work.observed_ms ? h("small", {class:"od-work-seen"},
+      "До последней отметки: "+duration(work.observed_ms)+", конец неизвестен") : null,
+    work.requests ? h("small", {class:"od-work-model"}, "Время ответа модели: "
+      +(work.model_ms === null ? "неизвестно" : duration(work.model_ms))+", запросов "+count(work.requests)
+      +(work.untimed && work.model_ms !== null ? ", без времени ответа "+count(work.untimed) : "")) : null,
+    box("od-work-lane", ...bars.map((row, i) => workBar(row, i, bars, pos)), ...marks.map(row => workBar(row, 0, [], pos))),
   h("small", {class:"od-work-source"}, "Источник: "+sourceText(work))];
 }
 
 function ganttLegend() {
   return box("od-legend od-gantt-legend", ...[["od-lease",LEASE],["od-lease od-live-lease","Владение продолжается"],
-    ["od-work",WORK],["od-work od-work-observed","До последней отметки, конец неизвестен"],["od-work od-work-unknown","Конец работы неизвестен"]]
+    ["od-work",WORK],["od-work od-work-observed","До последней отметки, конец неизвестен"],["od-work od-work-unknown","Конец работы неизвестен"],
+    ["od-work od-work-sent",SENT]]
     .map(([cls, label]) => h("span", {}, h("i", {class:"od-key "+cls}), label)));
 }
 

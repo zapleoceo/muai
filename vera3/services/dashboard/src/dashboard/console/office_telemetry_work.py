@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -24,12 +24,24 @@ class WorkRun:
     seen: datetime | None = None
 
 
+@dataclass(frozen=True)
+class ModelRequest:
+    """The Broker returns how long the model worked, not when it began: a moment and a duration, no interval."""
+
+    agent: str
+    sent: datetime
+    model_ms: int | None = None
+
+
 @dataclass
 class _Interval:
     start: datetime
     end: datetime
-    open: bool  # the end is the last observation, not a recorded end
-    sources: set[str] = field(default_factory=set)
+    sources: set[str]
+
+    def span(self, state: str) -> dict[str, Any]:
+        return {"start": at_iso(self.start), "end": at_iso(self.end), "state": state,
+                "sources": sorted(self.sources)}
 
 
 def broker_runs(
@@ -61,64 +73,78 @@ def broker_runs(
     return runs, headless
 
 
-def _merge(intervals: list[_Interval]) -> list[_Interval]:
+def _merge(runs: Iterable[tuple[datetime, datetime, str]]) -> list[_Interval]:
     merged: list[_Interval] = []
-    for item in sorted(intervals, key=lambda i: (i.start, i.end)):
+    for start, end, source in sorted(runs):
         tail = merged[-1] if merged else None
-        if tail and item.start <= tail.end:
-            if item.end >= tail.end:
-                tail.open = item.open and (tail.open or item.end > tail.end)
-                tail.end = item.end
-            tail.sources |= item.sources
+        if tail and start <= tail.end:
+            tail.end = max(tail.end, end)
+            tail.sources.add(source)
         else:
-            merged.append(item)
+            merged.append(_Interval(start, end, {source}))
     return merged
 
 
-def _agent_row(agent: str, runs: list[WorkRun], start: datetime, now: datetime) -> dict | None:
-    known, unknown, endless, short = [], [], 0, 0
+def _total_ms(intervals: list[_Interval], start: datetime) -> int:
+    total = sum((i.end - max(start, i.start) for i in intervals), timedelta())
+    return round(total.total_seconds() * 1000)
+
+
+def _mark(at: datetime, state: str, source: str, **extra: Any) -> dict[str, Any]:
+    return {"start": at_iso(at), "end": None, "state": state, "sources": [source], **extra}
+
+
+def _agent_row(agent: str, runs: list[WorkRun], requests: list[ModelRequest],
+               start: datetime, now: datetime) -> dict[str, Any] | None:
+    confirmed, observed, unknown = [], [], []
     for run in runs:
         if run.start > now:
             continue
-        closed = run.end is not None and run.end >= run.start
-        end = run.end if closed else run.seen
-        if end is None or end <= run.start and not closed:
-            if run.start >= start:  # an older open run may have ended before this period
-                unknown.append(run)
-                endless += 1
-        elif end >= start:
-            endless += not closed
-            interval = _Interval(run.start, min(now, end), not closed, {run.source})
-            known.append(interval)
-            short += interval.end - interval.start < SHORT
-    if not known and not unknown:
+        if run.end is not None and run.end >= run.start:
+            if run.end >= start:
+                confirmed.append((run.start, min(now, run.end), run.source))
+        elif run.seen is not None and run.seen > run.start:
+            if run.seen >= start:
+                observed.append((run.start, min(now, run.seen), run.source))
+        elif run.start >= start:  # an older open run may have ended before this period
+            unknown.append(run)
+    requests = [r for r in requests if start <= r.sent <= now]
+    if not (confirmed or observed or unknown or requests):
         return None
-    # `_merge` extends its items in place: the sources are collected before it.
-    sources = {s for i in known for s in i.sources} | {r.source for r in unknown}
-    merged, count = _merge(known), len(known)
+    busy = _merge(confirmed)
+    busy_ms = _total_ms(busy, start)
+    timed = [r.model_ms for r in requests if r.model_ms is not None]
     spans = [
-        {"start": at_iso(i.start), "end": at_iso(i.end),
-         "state": "observed" if i.open else "confirmed", "sources": sorted(i.sources)}
-        for i in merged if i.open or i.end - i.start >= SHORT
+        *(i.span("confirmed") for i in busy if i.end - i.start >= SHORT),
+        *(i.span("observed") for i in _merge(observed)),
+        *(_mark(r.start, "unknown", r.source) for r in unknown),
+        *(_mark(r.sent, "sent", "department", model_ms=r.model_ms) for r in requests),
     ]
-    spans += [{"start": at_iso(r.start), "end": None, "state": "unknown", "sources": [r.source]}
-              for r in unknown]
-    busy = sum((i.end - max(start, i.start) for i in merged), timedelta())
     return {
         "agent": agent,
-        "busy_ms": round(busy.total_seconds() * 1000) if count else None,
-        "runs": count + len(unknown),
-        "short": short,
-        "unknown": endless,
-        "sources": sorted(sources),
+        "busy_ms": busy_ms if confirmed else None,
+        # Only what the confirmed time does not already cover; idle time inside is possible.
+        "observed_ms": _total_ms(_merge([*confirmed, *observed]), start) - busy_ms if observed else None,
+        "runs": len(confirmed) + len(observed) + len(unknown),
+        "short": sum(end - began < SHORT for began, end, _ in confirmed),
+        "unknown": len(observed) + len(unknown),
+        # Parallel requests are summed: their real overlap is not recorded.
+        "model_ms": sum(timed) if timed else None,
+        "requests": len(requests),
+        "untimed": len(requests) - len(timed),
+        "sources": sorted({r[2] for r in [*confirmed, *observed]} | {r.source for r in unknown}
+                          | ({"department"} if requests else set())),
         "spans": sorted(spans, key=lambda s: s["start"]),
     }
 
 
-def work_rows(runs: Iterable[WorkRun], start: datetime, now: datetime) -> list[dict[str, Any]]:
+def work_rows(runs: Iterable[WorkRun], requests: Iterable[ModelRequest], start: datetime,
+              now: datetime) -> list[dict[str, Any]]:
     """One row per agent. Overlapping runs are counted once, an unknown end adds nothing."""
-    by_agent: dict[str, list[WorkRun]] = defaultdict(list)
+    by_agent: dict[str, tuple[list[WorkRun], list[ModelRequest]]] = defaultdict(lambda: ([], []))
     for run in runs:
-        by_agent[run.agent].append(run)
-    rows = (_agent_row(agent, found, start, now) for agent, found in sorted(by_agent.items()))
+        by_agent[run.agent][0].append(run)
+    for request in requests:
+        by_agent[request.agent][1].append(request)
+    rows = (_agent_row(agent, *found, start, now) for agent, found in sorted(by_agent.items()))
     return [row for row in rows if row]

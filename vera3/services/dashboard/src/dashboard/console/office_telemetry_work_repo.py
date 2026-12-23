@@ -16,7 +16,12 @@ from vera_shared.llm.agent_registry import CATALOG
 
 from dashboard.console.financier.tables import runs_table
 from dashboard.console.office_telemetry_timing import agent_label
-from dashboard.console.office_telemetry_work import WorkRun, broker_runs, work_rows
+from dashboard.console.office_telemetry_work import (
+    ModelRequest,
+    WorkRun,
+    broker_runs,
+    work_rows,
+)
 
 MAX_RUNS = 10_000
 LOOKBACK = timedelta(days=1)  # a run started before the period may end inside it
@@ -64,11 +69,10 @@ async def _names(db: AsyncSession, ids: set[str]) -> dict[str, str]:
 
 async def _department(
     db: AsyncSession, room: str, start: datetime, now: datetime, tasks: dict[str, Any]
-) -> tuple[list[WorkRun], bool]:
-    """A model turn, not the whole event: an event also holds pauses before its next attempt.
+) -> tuple[list[ModelRequest], bool]:
+    """Requests, not the whole event: an event also holds pauses before its next attempt.
 
-    A finished turn holds the model time the Broker returned for its own job, without the queue. The
-    moment of the start is not recorded, so the time is drawn from the submission."""
+    A finished request holds the model time the Broker returned for its own job, without the queue."""
     payload = Run.data["payload"]
     rows = (
         await db.execute(
@@ -76,7 +80,7 @@ async def _department(
                    payload["task_id"].as_string().label("task_id"),
                    payload["room"].as_string().label("room"))
             .join(Run, Run.id == Call.run_id)
-            .where(Call.sent_at.between(start - LOOKBACK, now), Call.state.in_(_SENT),
+            .where(Call.sent_at.between(start, now), Call.state.in_(_SENT),
                    Run.agent.is_not(None))
             .order_by(Call.sent_at.desc()).limit(MAX_RUNS + 1)
         )
@@ -85,9 +89,8 @@ async def _department(
     found = [r for r in rows[:MAX_RUNS]
              if r.task_id is None or ((r.room or room) == room and r.task_id in tasks)]
     names = await _names(db, {r.agent for r in found})
-    return [WorkRun(names[r.agent], "department", r.sent_at,
-                    r.sent_at + timedelta(milliseconds=r.latency_ms)
-                    if r.state == "done" and r.latency_ms else None) for r in found], len(rows) > MAX_RUNS
+    return [ModelRequest(names[r.agent], r.sent_at, r.latency_ms if r.state == "done" else None)
+            for r in found], len(rows) > MAX_RUNS
 
 
 async def _financier(
@@ -109,10 +112,10 @@ async def work_data(
     db: AsyncSession, room: str, start: datetime, now: datetime, tasks: dict[str, Any]
 ) -> dict[str, Any]:
     broker, headless, broker_cut = await _broker(db, room, start, now, tasks)
-    turns, turns_cut = await _department(db, room, start, now, tasks)
+    requests, requests_cut = await _department(db, room, start, now, tasks)
     passes, passes_cut = await _financier(db, start, now)
     return {
-        "agents": work_rows([*broker, *turns, *passes], start, now),
+        "agents": work_rows([*broker, *passes], requests, start, now),
         "missing_starts": headless,
-        "truncated": broker_cut or turns_cut or passes_cut,
+        "truncated": broker_cut or requests_cut or passes_cut,
     }
