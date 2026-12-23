@@ -15,8 +15,8 @@ from sqlalchemy import func, or_, select, update
 
 from dashboard.console.financier import backlog_queue, flag, suggestions, text_scan
 from dashboard.console.financier.deps import has_table
-from dashboard.console.financier.journal import REVISION, named_in, naming
-from dashboard.console.financier.tables import suggestions_table
+from dashboard.console.financier.journal import named_in, naming
+from dashboard.console.financier.tables import REVISION, suggestions_table
 from dashboard.console.financier.text_groups import (
     amount_key,
     grouped,

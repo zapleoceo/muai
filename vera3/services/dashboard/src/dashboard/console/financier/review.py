@@ -263,6 +263,14 @@ async def settle(tx: dict[str, Any], found: Assessment, mark: str, at: datetime)
     await bank_rule.remember(tx, found.out["bank_rule"])
 
 
+async def _ask_rest(tx: dict[str, Any], similar: dict[str, Any]) -> None:
+    """Прежний отказ касался других операций: о новых задаётся свой вопрос, без модели."""
+    if tx["id"] in similar["tx_ids"]:
+        await suggestions.ask_owner(tx["id"], {
+            "question": f"Новые операции получателя «{tx['counterparty_raw']}», о них ещё не спрашивали. Что это за платежи?",
+            "source": "group_rest", "similar": plain(similar)})
+
+
 async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | Handoff | None = None,
                     gate: Gate | None = None) -> dict[str, Any]:
     started = utc_naive_now()
@@ -297,8 +305,8 @@ async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | Handoff | Non
                     await _judge(tx, ctx, ask, found, similar)
             else:
                 await _judge(tx, ctx, ask, found, similar)
-        if decision == KNOWN and similar:
-            await suggestions.widen_group(similar)
+        if decision == KNOWN and similar and not await suggestions.widen_group(similar) and gate and gate.refused:
+            await _ask_rest(tx, similar)
         if decision in (MODEL, KNOWN):
             mark = f"m{rules_version(found.policy)}"
     await settle(tx, found, mark, started)

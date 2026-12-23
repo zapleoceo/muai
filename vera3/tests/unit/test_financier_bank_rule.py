@@ -236,6 +236,29 @@ async def test_after_a_rejection_new_operations_are_asked_about(queue):  # noqa:
     assert asked["kind"] == "question" and asked["payload"]["similar"]["tx_ids"] == [2, 3]
 
 
+async def test_new_operations_after_two_refusals_get_their_own_question(queue):  # noqa: F811
+    for ident in (1, 2):
+        await _said(queue, ident, None, name=TAX)
+    ask, calls = _model(ASK, DONE)
+    await backlog.backlog_pass(CTX, ask)
+    for kind in ("explanation", "question"):  # отказ от предложения банка, затем от вопроса
+        row, = await _open()
+        assert row["kind"] == kind and row["payload"]["similar"]["tx_ids"] == [1, 2] and await suggestions.reject(row["id"])
+        await backlog.backlog_pass(CTX, ask)
+    kept = await sql(queue, "SELECT * FROM financier_suggestions ORDER BY id")
+    spent = len(calls)
+    assert not await _open() and len(kept) == 2
+    for ident, named in ((3, [3]), (4, [3, 4])):
+        await _said(queue, ident, None, name=TAX)
+        assert (await backlog.backlog_pass(CTX, ask))["result"] == {"known_group": 1}
+        for _ in range(2):
+            asked, = await _open()
+            assert (asked["kind"], asked["key"], asked["payload"]["similar"]["tx_ids"]) == ("question", "3", named)
+            assert (await backlog.backlog_pass(CTX, ask))["result"] == {}
+    assert len(calls) == spent and (await sql(queue, "SELECT * FROM financier_suggestions ORDER BY id"))[:2] == kept
+    assert await sql(queue, "SELECT count(*) FROM fin_transactions WHERE status IS NOT NULL") == [(0,)]
+
+
 async def test_an_accepted_answer_covers_only_its_own_operations(queue, clock):  # noqa: F811
     for ident in (1, 2):
         await _said(queue, ident, None, name=TAX)
@@ -422,4 +445,4 @@ async def test_new_phrases_leave_an_accepted_offer_alone(queue, monkeypatch):  #
     assert (await backlog.backlog_pass(CTX, ask))["result"] == {} and not calls
     assert kept in await sql(queue, "SELECT * FROM financier_suggestions")
     asked, = await _open()  # банк операцию больше не называет: о ней один вопрос по тексту
-    assert (asked["kind"], asked["tx_id"]) == ("question", 2)
+    assert (asked["kind"], asked["payload"]["similar"]["tx_ids"]) == ("question", [2])

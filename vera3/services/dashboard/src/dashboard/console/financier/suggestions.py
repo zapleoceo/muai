@@ -19,7 +19,11 @@ from vera_shared.db.engine import get_session
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.financier.deps import Unavailable, has_table
-from dashboard.console.financier.tables import seen_table, suggestions_table
+from dashboard.console.financier.tables import (
+    refused_by_owner,
+    seen_table,
+    suggestions_table,
+)
 from dashboard.console.studio_team import state as st
 
 KINDS = ("plan_paid", "event_link", "explanation", "obligation", "question")
@@ -99,19 +103,25 @@ async def ask_owner(tx_id: int, payload: dict[str, Any]) -> bool | Unavailable:
         return bool(result.rowcount)
 
 
-async def widen_group(similar: dict[str, Any]) -> None:
-    """Новая операция группы входит в уже открытый вопрос или объяснение: решение владельца относится и к ней."""
+async def widen_group(similar: dict[str, Any]) -> bool:
+    """Новая операция группы входит в уже открытый вопрос или объяснение: решение владельца относится и к ней.
+
+    False: открытого нет.
+    """
+    widened = False
     if not await has_table("financier_suggestions"):
-        return
+        return widened
     t = suggestions_table.c
     async with get_session() as s:
         open_rows = (await s.execute(select(t.id, t.payload).where(
             t.status == "open", t.kind.in_(("question", "explanation")), t.tx_id.in_(similar["tx_ids"])))).all()
         for ident, payload in open_rows:
             if "similar" in payload:
+                widened = True
                 await s.execute(update(suggestions_table).where(t.id == ident, t.status == "open").values(
                     payload={**payload, "similar": json.loads(json.dumps(similar, default=str))}))
         await s.commit()
+    return widened
 
 
 @dataclass(frozen=True)
@@ -154,7 +164,7 @@ async def rejections(keys: list[str]) -> dict[str, datetime]:
     t = suggestions_table.c
     async with get_session() as s:
         return dict((await s.execute(select(t.key, t.decided_at).where(
-            t.kind == "explanation", t.status == "rejected", t.key.in_(keys)))).all())
+            t.kind == "explanation", refused_by_owner(), t.key.in_(keys)))).all())
 
 
 async def share_answer(group: str, answer: GroupAnswer) -> None:

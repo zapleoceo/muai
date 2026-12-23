@@ -15,7 +15,7 @@ from dashboard.console.financier import (
     text_questions,
     text_scan,
 )
-from dashboard.console.financier.tables import suggestions_table
+from dashboard.console.financier.tables import REVISION, suggestions_table
 from dashboard.console.financier.text_groups import grouped
 from financier_support import NOW, sql
 from sqlalchemy import select
@@ -261,7 +261,7 @@ async def test_what_was_shown_stays_in_the_history(queue, clock):  # noqa: F811
         old, middle, _ = (await s.execute(select(suggestions_table).order_by(suggestions_table.c.id))).mappings().all()
     closed = old["payload"]["closed"]
     assert {k: v for k, v in old["payload"].items() if k != "closed"} == first["payload"] and _ids(middle) == [2]
-    assert (old["status"], old["decided_by"], closed["reason"]) == ("rejected", journal.REVISION, "revision")
+    assert (old["status"], old["decided_by"], closed["reason"]) == ("rejected", REVISION, "revision")
     assert closed["next"] == middle["key"] and old["decided_at"] == clock.now
     assert not await suggestions.reject(old["id"])  # ответ на прежний вопрос к новым операциям не относится
     for ident in (2, 3):
@@ -269,6 +269,59 @@ async def test_what_was_shown_stays_in_the_history(queue, clock):  # noqa: F811
     clock.now += timedelta(hours=2)
     await _pass()
     assert not await _open() and len(await sql(queue, "SELECT id FROM financier_suggestions")) == 3
+
+
+async def test_a_widened_question_keeps_the_first_operation(queue, clock):  # noqa: F811
+    await _text(queue, 1)
+    await _pass()
+    first, = await _open()
+    await _text(queue, 2)
+    await _pass()
+    wide, = await _open()
+    assert _ids(first) == [1] and _ids(wide) == [1, 2]
+    for _ in range(4):  # первую ревизию закрыл код: отказом владельца она не становится
+        await _pass()
+        assert await _open() == [wide]
+    await _answer(queue, 1, "Проезд", NOW + timedelta(hours=1))
+    clock.now = NOW + timedelta(hours=2)
+    for _ in range(3):
+        await _pass()
+        left, = await _open()
+        assert _ids(left) == [2]
+    assert await sql(queue, "SELECT id, explanation FROM fin_transactions ORDER BY id") == [(1, "Проезд"), (2, None)]
+
+
+async def test_every_reader_tells_a_closed_revision_from_a_refusal(queue):  # noqa: F811
+    async def readers():
+        return (await suggestions.rejections(["bank:tax:USD"]), await bank_rule.refused_keys(),
+                bank_rule.refused(await bank_rule.proposals()), await journal.refused_in([1]),
+                [row["status"] for row in await journal.naming([1])], await suggestions.count())
+    similar = {"similar": {"tx_ids": [1]}}
+    await suggestions.suggest("explanation", "bank:tax:USD", similar)
+    await suggestions.suggest("question", "text:one", similar)
+    for row in await _open():
+        assert await suggestions.reject(row["id"], by=REVISION)
+    assert await readers() == ({}, set(), set(), set(), [], 0)
+    await sql(queue, "UPDATE financier_suggestions SET decided_by = 'owner'")
+    said, *others = await readers()
+    assert said.keys() == {"bank:tax:USD"} and others == [{"bank:tax:USD"}, {"bank:tax:USD"}, {1}, ["rejected"] * 2, 0]
+
+
+async def test_a_refused_bank_offer_is_not_a_rule_for_the_group(queue):  # noqa: F811
+    await _text(queue, 1, "Списання MONO_percent")
+    await _pass()
+    offer, = await _open()
+    assert offer["kind"] == "explanation" and await suggestions.reject(offer["id"])
+    await _pass()
+    asked, = await _open()
+    assert asked["kind"] == "question" and _ids(asked) == [1] and await suggestions.reject(asked["id"])
+    await _text(queue, 2, "Списання MONO_percent")
+    for _ in range(3):
+        await _pass()
+        rest, = await _open()
+        assert rest["kind"] == "question" and _ids(rest) == [2]  # новая не потеряна, прежнее предложение не вернулось
+    assert await sql(queue, "SELECT count(*) FROM fin_explanations") == [(0,)]
+    assert await sql(queue, "SELECT count(*) FROM fin_transactions WHERE status IS NOT NULL") == [(0,)]
 
 
 async def test_a_long_journal_is_asked_about_in_bounded_parts(queue, monkeypatch):  # noqa: F811

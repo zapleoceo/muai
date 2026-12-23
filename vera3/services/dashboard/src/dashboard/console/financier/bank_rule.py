@@ -16,7 +16,11 @@ from dashboard.console.financier import bank_texts, suggestions
 from dashboard.console.financier.bank_texts import recognise
 from dashboard.console.financier.deps import Unavailable, has_table, rows
 from dashboard.console.financier.matching import group_of
-from dashboard.console.financier.tables import suggestions_table
+from dashboard.console.financier.tables import (
+    decision,
+    refused_by_owner,
+    suggestions_table,
+)
 from dashboard.console.studio_team import state as st
 
 REASON = "bank_rule"
@@ -54,7 +58,7 @@ async def proposals() -> list[dict[str, Any]]:
         return []
     t = suggestions_table.c
     async with st._use() as s:
-        found = await s.execute(select(t.key, t.status, t.payload).where(
+        found = await s.execute(select(t.key, decision().label("status"), t.payload).where(
             t.kind == "explanation", t.key.startswith(PREFIX)).order_by(t.id))
         return [dict(row) for row in found.mappings()]
 
@@ -72,7 +76,7 @@ async def refused_keys() -> set[str]:
     """Группы, в которых владелец отклонил предложение. Содержание предложений не читается."""
     t = suggestions_table.c
     async with st._use() as s:
-        found = await s.scalars(select(t.key).where(t.kind == "explanation", t.status == "rejected", t.key.startswith(PREFIX)))
+        found = await s.scalars(select(t.key).where(t.kind == "explanation", refused_by_owner(), t.key.startswith(PREFIX)))
         return {group_key(key) for key in found}
 
 

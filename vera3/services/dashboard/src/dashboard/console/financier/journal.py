@@ -3,15 +3,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import BigInteger, bindparam, func, or_, select, text
+from sqlalchemy import BigInteger, bindparam, or_, select, text
 
 from dashboard.console.financier.deps import has_table
-from dashboard.console.financier.tables import suggestions_table
+from dashboard.console.financier.tables import CLOSED, decision, suggestions_table
 from dashboard.console.studio_team import state as st
 
 Row = dict[str, Any]
-# Строку закрыл код, а не владелец: её сменила следующая ревизия или спрашивать стало не о чем.
-REVISION = "financier:revision"
 _NAMED = {
     "postgresql": "EXISTS (SELECT 1 FROM jsonb_array_elements_text("
                   "coalesce(financier_suggestions.payload -> 'tx_ids', CAST('[]' AS jsonb))"
@@ -25,7 +23,7 @@ _NAMED = {
 def columns() -> Any:
     """Поля предложения, которые нужны коду без решения владельца."""
     t = suggestions_table.c
-    return select(t.id, t.kind, t.key, t.tx_id, t.status, t.payload)
+    return select(t.id, t.kind, t.key, t.tx_id, decision().label("status"), t.payload)
 
 
 async def naming(ids: list[int]) -> list[Row]:
@@ -37,7 +35,7 @@ async def naming(ids: list[int]) -> list[Row]:
         named = text(_NAMED[s.bind.dialect.name]).bindparams(
             bindparam("named", ids, type_=BigInteger(), expanding=True, literal_execute=True))
         found = await s.execute(columns().where(
-            func.coalesce(t.decided_by, "") != REVISION, or_(t.tx_id.in_(ids), named)).order_by(t.id))
+            decision() != CLOSED, or_(t.tx_id.in_(ids), named)).order_by(t.id))
         return [dict(row) for row in found.mappings()]
 
 
@@ -46,6 +44,12 @@ def named_in(row: Row) -> set[int]:
     payload = row["payload"]
     own = set() if row["tx_id"] is None else {row["tx_id"]}
     return own.union(payload.get("tx_ids") or (), (payload.get("similar") or {}).get("tx_ids") or ())
+
+
+async def refused_in(ids: list[int]) -> set[int]:
+    """О каких операциях владелец отказался отвечать. На другие операции той же группы отказ не действует."""
+    return {ident for row in await naming(ids) if (row["kind"], row["status"]) == ("question", "rejected")
+            for ident in named_in(row)}
 
 
 async def waiting_for_owner() -> set[int]:
