@@ -204,6 +204,21 @@ def test_the_state_right_after_a_rollout_allows_no_new_run() -> None:
     assert any("swap заполнен" in reason for reason in plan.reasons)
 
 
+@pytest.mark.parametrize("avail", [822, 1064, 30000])  # 30000: и одного swap достаточно
+def test_the_state_during_a_rollout_allows_no_new_run(avail) -> None:
+    """Замер сервера 23.12 15:07–15:09 UTC, выпуск ещё шёл: доступно 822–1064 МБ, swap 3904–4095
+    из 4095 МБ. Из давления записан только avg10 (20–58 %), расчёт его не читает: здесь PSI тихий."""
+    def view(now: datetime, psi: float | None = 0.0) -> sc.HostView:
+        return _history(*(_sample(-timedelta(minutes=m), avail=avail, swap=swap, psi=psi)
+                          for m, swap in ((2, 3904), (1, 4000), (0, 4095)))).view(now)
+
+    plan = _plan(_member(active=1), host=view(NOW))
+    assert (plan.new, plan.limit, plan.known) == (0, 1, True)  # идущий прогон доводится
+    for unusable in (view(NOW, None), view(NOW + sc.HOST_FRESH + timedelta(seconds=1))):
+        plan = _plan(_member(), host=unusable)  # давление не прочиталось; последний замер устарел
+        assert (plan.new, plan.known) == (0, False)
+
+
 def test_unread_pressure_means_no_new_run() -> None:
     plan = _plan(_member(active=1), host=_calm(psi=None))
     assert (plan.known, plan.new, plan.limit) == (False, 0, 1)
