@@ -18,6 +18,7 @@ from dashboard.console.financier import (
     event_queue,
     event_review,
     flag,
+    hidden_offers,
     own_transfer,
     owner_rules,
     pair_questions,
@@ -138,6 +139,7 @@ async def backlog_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]
     bank = await transfer_scan.advance(ctx.refs, before.get("bank") or {}, bank_rule.waiting)
     now = utc_naive_now()
     version = rules_version(await load_policy("personal", "finance"))
+    await hidden_offers.narrow(ctx.refs, now)
     cursor, gate = int(before.get("cursor") or 0), Gate(MODEL_REVIEWS, await _share_answers(ctx.refs))
     waiting = await resume.pending_transactions(resume.BACKLOG)
     elsewhere = set(await resume.pending_transactions())

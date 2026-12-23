@@ -52,6 +52,12 @@ async def refused_in(ids: list[int]) -> set[int]:
             for ident in named_in(row)}
 
 
+async def explained_alone(ids: list[int]) -> set[int]:
+    """У каких операций уже есть своё объяснение модели, каким бы ни было решение владельца о нём."""
+    return {row["tx_id"] for row in await naming(ids)
+            if row["kind"] == "explanation" and row["tx_id"] in ids and row["key"] == str(row["tx_id"])}
+
+
 async def in_pairs(ids: list[int], *statuses: str) -> set[int]:
     """Какие из операций названы в открытом или принятом предложении перевода: о них отдельно не спрашивают."""
     return {ident for row in await naming(ids) if row["key"].startswith("transfer:")

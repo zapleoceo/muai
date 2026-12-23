@@ -1,4 +1,5 @@
 """Ответ владельца переходит к похожим операциям, только если источник назвал получателя. Данные выдуманы."""
+import json
 from dataclasses import replace
 from datetime import timedelta
 
@@ -22,6 +23,7 @@ from vera_shared.finance.explain_rules import identifies
 pytestmark = pytest.mark.asyncio
 HOUR = timedelta(hours=1)
 HIDDEN = "4441 11** **** 1234"
+EXPLAIN = json.dumps({"tool": "suggest.explanation", "args": {"explanation": "Долг"}})
 
 
 async def _named(db, ident, name, description=None):
@@ -37,7 +39,14 @@ async def _pass(clock, ask):  # noqa: F811
 @pytest.mark.parametrize("name,expected", [
     ("Shop One", True), ("Іван З.", True), ("PAYPAL *SHOP 12", True), ("Іван 4441****1234", True), ("Cà phê 24", True),
     (None, False), ("  ", False), (HIDDEN, False), ("*1234", False), ("Visa ****1234", False), ("На карту *1234", False),
-    ("Счёт •••• 1234", False), ("UA12****3456", False), ("XXXX1234", False), ("4441111122223333", False)])
+    ("Счёт •••• 1234", False), ("UA12****3456", False), ("XXXX1234", False), ("4441111122223333", False),
+    ("PAYPAL *1234", True), ("ГУК у Зразковій обл/18050400", True), ("Nguyễn Văn Zrazok", True), ("Salon", True),
+    ("Перевод Іван З.", True), ("Debit card *1234", False), ("GB29NWBK****1234", False), ("GB29 NWBK 6016 1331 9268 19", False),
+    ("Visa Gold ****1234", False), ("Monobank *1234", False), ("Карта", False), ("Visa", False), ("Перевод", False),
+    ("Card purchase", False), ("Debit card", False), ("Оплата", False), ("Покупка", False), ("Перевод на карту", False),
+    ("Платёж", False), ("Платіж", False), ("Переказ", False), ("Купівля", False), ("Переказ на картку", False),
+    ("Payment", False), ("Bank transfer", False), ("POS purchase", False), ("Thanh toán", False), ("Thanh toán QR", False),
+    ("Chuyển khoản", False), ("CHUYEN KHOAN", False), ("Thẻ ghi nợ *1234", False), ("Giao dịch", False), ("Mua hàng", False)])
 async def test_a_number_is_not_a_recipient(name, expected):
     assert identifies(name) is expected
 
@@ -99,3 +108,48 @@ async def test_an_earlier_rule_with_a_number_explains_nothing(rules_db, clock): 
     assert await explain_repo.add_rule(HIDDEN, "Долг", "out", "USD", account_id=1, source_ref="tx:9@a", answered_at=NOW)
     ask, calls = _model(DONE)
     assert await _pass(clock, ask) == {"reviewed": 1} and calls and not await _open()
+
+
+async def test_a_model_explanation_of_a_hidden_account_covers_one_operation(rules_db, clock):  # noqa: F811
+    for ident in (1, 2, 3):
+        await _named(rules_db, ident, HIDDEN)
+    ask, calls = _model(EXPLAIN, DONE)
+    assert await _pass(clock, ask) == {"known_group": 2, "reviewed": 1}
+    offer, = await _open("explanation")
+    assert offer["tx_id"] == 1 and "similar" not in offer["payload"]
+    asked, = await _open("question")
+    assert asked["payload"]["similar"]["tx_ids"] == [2, 3]
+    assert await suggestions.reject(offer["id"])  # отказ относится к одной операции
+    assert await _pass(clock, ask) == {} and await _open() == [asked]
+    await _named(rules_db, 4, HIDDEN)
+    assert await _pass(clock, ask) == {"known_group": 1} and len(calls) == 2
+    asked, = await _open()
+    assert (asked["kind"], asked["payload"]["similar"]["tx_ids"]) == ("question", [2, 3, 4])
+
+
+async def test_the_answer_withdraws_only_the_explanation_of_its_operation(rules_db, clock):  # noqa: F811
+    for ident in (1, 2):
+        await _named(rules_db, ident, HIDDEN)
+    ask, calls = _model(EXPLAIN, DONE)
+    await _pass(clock, ask)
+    asked, = await _open("question")
+    await _answer(rules_db, 1, "Подарок", clock.now + HOUR / 2)
+    assert await _pass(clock, ask) == {"explained": 1} and await _open() == [asked] and len(calls) == 2
+
+
+async def test_an_earlier_group_explanation_is_narrowed_to_its_operation(rules_db, clock):  # noqa: F811
+    for ident in (1, 2, 3):
+        await _named(rules_db, ident, HIDDEN)
+    ask, calls = _model(DONE)
+    await _pass(clock, ask)
+    await sql(rules_db, "DELETE FROM financier_suggestions")
+    await suggestions.suggest("explanation", "1", {"explanation": "Долг", "similar": {"tx_ids": [1, 2, 3]}}, tx_id=1)
+    assert await _pass(clock, ask) == {"known_group": 2} and len(calls) == 1
+    offer, = await _open("explanation")
+    assert (offer["key"], offer["payload"]) == ("1", {"explanation": "Долг"})
+    asked, = await _open("question")
+    assert asked["payload"]["similar"]["tx_ids"] == [2, 3]
+    assert await sql(rules_db, "SELECT status, decided_by FROM financier_suggestions WHERE key LIKE 'past:%'") == [
+        ("rejected", "financier:revision")]
+    before = await _open()
+    assert await _pass(clock, ask) == {} and await _open() == before

@@ -102,20 +102,20 @@ async def ask_owner(tx_id: int, payload: dict[str, Any]) -> bool | Unavailable:
         return bool(result.rowcount)
 
 
-async def widen_group(similar: dict[str, Any]) -> bool:
+async def widen_group(similar: dict[str, Any], kinds: tuple[str, ...] = ("question", "explanation")) -> bool:
     """Новая операция группы входит в уже открытый вопрос или объяснение: решение владельца относится и к ней.
 
-    False: открытого нет.
+    Получатель не назван: `kinds` только вопрос, объяснение остаётся своей операции. False: открытого нет.
     """
     widened = False
     if not await has_table("financier_suggestions"):
         return widened
-    t = suggestions_table.c
+    t, ids = suggestions_table.c, set(similar["tx_ids"])
     async with get_session() as s:
-        open_rows = (await s.execute(select(t.id, t.payload).where(
-            t.status == "open", t.kind.in_(("question", "explanation")), t.tx_id.in_(similar["tx_ids"])))).all()
-        for ident, payload in open_rows:
-            if "similar" in payload:
+        open_rows = (await s.execute(select(t.id, t.tx_id, t.payload).where(
+            t.status == "open", t.kind.in_(kinds), t.tx_id.is_not(None)))).all()
+        for ident, tx_id, payload in open_rows:
+            if "similar" in payload and ids.intersection([tx_id, *payload["similar"].get("tx_ids", ())]):
                 widened = True
                 await s.execute(update(suggestions_table).where(t.id == ident, t.status == "open").values(
                     payload={**payload, "similar": json.loads(json.dumps(similar, default=str))}))
@@ -179,8 +179,11 @@ async def share_answer(group: str, answer: GroupAnswer) -> bool:
         stale = [r.id for r in opened if ((r.key.startswith(f"{group}:") or r.payload.get("answered_tx_id") in answer.tx_ids)
                                           and (r.key != key or not similar))
                  or (r.tx_id in members and "similar" in r.payload)]
-        if stale:
-            await s.execute(delete(suggestions_table).where(t.id.in_(stale), t.status == "open"))
+        # Получатель не назван: предложение модели снимается только у самой операции с ответом, группу это не меняет.
+        known = set() if answer.shared else set(answer.tx_ids).difference((answer.rest or {}).get("tx_ids", ()))
+        own = [r.id for r in opened if r.kind == "explanation" and r.tx_id in known and r.key == str(r.tx_id)]
+        if stale or own:
+            await s.execute(delete(suggestions_table).where(t.id.in_([*stale, *own]), t.status == "open"))
         if similar:
             payload = json.loads(json.dumps({"explanation": answer.explanation, "source": "owner_answer",
                                              "answered_tx_id": answer.tx_id, "similar": similar}, default=str))

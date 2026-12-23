@@ -28,7 +28,12 @@ from dashboard.console.financier.deps import (
     personal_event_sql,
     rows,
 )
-from dashboard.console.financier.journal import in_pairs, refused_in, waiting_for_owner
+from dashboard.console.financier.journal import (
+    explained_alone,
+    in_pairs,
+    refused_in,
+    waiting_for_owner,
+)
 from dashboard.console.financier.matching import account_group
 from dashboard.console.financier.suggestions import (
     MAX_ATTEMPTS,
@@ -282,6 +287,8 @@ async def remainder(refs: set[str], tx: dict[str, Any]) -> tuple[dict[str, Any] 
     ids = [r["id"] for r in found]
     refused = await refused_in(ids)
     gone = refused | await in_pairs(ids) | {r["id"] for r in found if settled_alone(r)}
+    if not identifies(tx["counterparty_raw"]):
+        gone |= await explained_alone(ids)  # объяснение одной операции других не касается, о них спрашивают дальше
     return summary([r for r in await bank_rule.askable(found) if r["id"] not in gone]), bool(refused)
 
 

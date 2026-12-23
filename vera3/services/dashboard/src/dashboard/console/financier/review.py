@@ -14,6 +14,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
+from vera_shared.finance.explain_rules import identifies
 from vera_shared.inbox.policy import Policy, load_policy
 from vera_shared.timeutil import utc_naive_now
 
@@ -270,9 +271,21 @@ async def settle(tx: dict[str, Any], found: Assessment, mark: str, at: datetime)
 async def _ask_rest(tx: dict[str, Any], similar: dict[str, Any]) -> None:
     """Прежний отказ касался других операций: о новых задаётся свой вопрос, без модели."""
     if tx["id"] in similar["tx_ids"]:
+        name = tx["counterparty_raw"]
+        question = (f"Новые операции получателя «{name}», о них ещё не спрашивали. Что это за платежи?" if identifies(name)
+                    else f"Операции, где вместо имени получателя указано «{name}». Что это за платежи? Ответ нужен на каждую.")
         await suggestions.ask_owner(tx["id"], {
-            "question": f"Новые операции получателя «{tx['counterparty_raw']}», о них ещё не спрашивали. Что это за платежи?",
-            "source": "group_rest", "similar": plain(similar)})
+            "question": question, "source": "group_rest", "similar": plain(similar)})
+
+
+async def _join_group(tx: dict[str, Any], similar: dict[str, Any], refused: bool) -> None:
+    """Группу уже разбирали. Получатель не назван: разбор одной операции других не объясняет, о них спрашивают всегда."""
+    if identifies(tx["counterparty_raw"]):
+        asked = await suggestions.widen_group(similar) or not refused
+    else:
+        asked = await suggestions.widen_group(similar, ("question",))
+    if not asked:
+        await _ask_rest(tx, similar)
 
 
 async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | Handoff | None = None,
@@ -309,8 +322,8 @@ async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | Handoff | Non
                     await _judge(tx, ctx, ask, found, similar)
             else:
                 await _judge(tx, ctx, ask, found, similar)
-        if decision == KNOWN and similar and not await suggestions.widen_group(similar) and gate and gate.refused:
-            await _ask_rest(tx, similar)
+        if decision == KNOWN and similar:
+            await _join_group(tx, similar, bool(gate and gate.refused))
         if decision in (MODEL, KNOWN):
             mark = f"m{rules_version(found.policy)}"
     await settle(tx, found, mark, started)

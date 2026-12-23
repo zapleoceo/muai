@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
 
+from vera_shared.finance.recipient_name import identifies, recipient
+
 OWN_TRANSFER_WINDOW = timedelta(hours=2)
 
 
@@ -25,26 +27,6 @@ class Tx:
     currency: str | None
     counterparty_raw: str | None = None
     description: str | None = None
-
-
-def recipient(name: str | None) -> str:
-    """Получатель для сравнения целиком: без различия регистра и пробелов, как группа похожих у Финансиста."""
-    return " ".join((name or "").split()).casefold()
-
-
-_MASK = "*•●∙#"
-_NUMBER_WORDS = frozenset((
-    "карта карту карты карте картка картку картки card visa mastercard счет счёт счета счёта рахунок рахунку"
-    " account iban перевод переказ transfer from").split())
-
-
-def identifies(name: str | None) -> bool:
-    """Называет ли поле получателя кого-то. Номер карты или счёта, в том числе скрытый звёздочками, — нет."""
-    said = recipient(name)
-    words = re.findall(r"[^\W\d_]+", said)
-    if not any(sign.isdigit() or sign in _MASK for sign in said):
-        return bool(words)
-    return any(len(word) > 2 and word not in _NUMBER_WORDS and set(word) - set("xх") for word in words)
 
 
 @dataclass(frozen=True)
@@ -128,7 +110,8 @@ def _fits(rule: OwnerRule, tx: Tx, text: str, name: str, direction: str) -> bool
     if not rule.pattern.strip() or rule.direction not in (None, direction) or rule.currency not in (None, tx.currency):
         return False
     if rule.exact:  # похожий, но другой получатель, чужой счёт и номер вместо имени не подходят; без счёта правила нет
-        return identifies(rule.pattern) and rule.account_id is not None and rule.account_id == tx.account_id and name == recipient(rule.pattern)
+        return (rule.account_id is not None and rule.account_id == tx.account_id and name == recipient(rule.pattern)
+                and identifies(rule.pattern))
     return rule.pattern.casefold() in text
 
 

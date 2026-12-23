@@ -1,6 +1,8 @@
 """PostgreSQL: операции без контрагента получают предложение или один вопрос на группу. Данные выдуманы."""
 from __future__ import annotations
 
+import asyncio
+from contextlib import suppress
 from datetime import datetime
 
 import pytest
@@ -12,6 +14,7 @@ from dashboard.console.financier import (
     deps_ledger,
     suggestions,
     text_questions,
+    text_scan,
 )
 from dashboard.console.studio_team import state as st
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -76,5 +79,49 @@ async def test_text_questions_on_postgres(db, monkeypatch):  # noqa: F811
         await text_questions.refresh(REFS, VERSION, NOW)
         assert all(row["payload"].get("source") != "owner_answer" for row in await opened())
         assert [4, 5] in [row["payload"].get("tx_ids") for row in await opened()]  # ответ о 3 остаётся своей операции
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_two_passes_at_once_ask_each_question_once(db, monkeypatch):  # noqa: F811
+    conn, schema = db
+    await _apply(conn, schema)
+    await conn.execute(TABLES)
+    await conn.execute(
+        "UPDATE fin_transactions SET description = 'Покупка по карте · Bybit' WHERE id BETWEEN 3 AND 6;"
+        "UPDATE fin_transactions SET amount = -5 WHERE id BETWEEN 3 AND 5;"
+        "UPDATE fin_transactions SET description = 'Зразок' WHERE id = 7;"
+        "INSERT INTO financier_seen SELECT 'tx:' || n, 'd:x', 0, 'done', '2026-12-20' FROM generate_series(1, 8) n")
+    engine = create_async_engine(_url().replace("postgresql:", "postgresql+asyncpg:", 1),
+                                 connect_args={"server_settings": {"search_path": schema}})
+    factory = async_sessionmaker(engine)
+    for module in (backlog_queue, deps, explain_repo, deps_ledger, st, suggestions):
+        monkeypatch.setattr(module, "get_session", factory.begin)
+    monkeypatch.setattr(st, "_local_lock", asyncio.Lock)  # как в двух процессах: общий замок только в базе
+    read, second_read, first_saved = text_scan.read, asyncio.Event(), asyncio.Event()
+    reads = []
+
+    async def staged(*args):
+        view = await read(*args)
+        reads.append(view)
+        if len(reads) == 1:  # без общего замка второй проход успевает прочитать до записи первого
+            with suppress(TimeoutError):
+                await asyncio.wait_for(second_read.wait(), 2)
+        else:
+            second_read.set()
+            await asyncio.wait_for(first_saved.wait(), 10)
+        return view
+
+    async def one_pass():
+        found = await text_questions.refresh(REFS, VERSION, NOW)
+        first_saved.set()
+        return found.new
+
+    monkeypatch.setattr(text_scan, "read", staged)
+    try:
+        assert sorted(await asyncio.gather(one_pass(), one_pass())) == [0, 3] and len(reads) == 2
+        rows = await conn.fetch("SELECT key, status FROM financier_suggestions WHERE kind = 'question'")
+        assert len(rows) == 3 and all(row["status"] == "open" and "#" not in row["key"] for row in rows)
     finally:
         await engine.dispose()

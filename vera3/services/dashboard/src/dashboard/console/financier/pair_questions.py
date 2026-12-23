@@ -145,5 +145,6 @@ async def _return(refs: set[str], version: str, now: datetime, paired: Iterable[
 async def refresh(refs: set[str], version: str, now: datetime, paired: Iterable[int] = ()) -> None:
     """Сверить открытые вопросы с парами. Повтор без перемен ничего не пишет."""
     if refs:
-        await _release(refs, now)
-        await _return(refs, version, now, paired)
+        async with st.atomic():  # как в `text_questions.refresh`: два прохода не вернут операцию дважды
+            await _release(refs, now)
+            await _return(refs, version, now, paired)

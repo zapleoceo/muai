@@ -138,8 +138,10 @@ async def refresh(refs: set[str], version: str, now: datetime, saved: Row | None
     saved = saved or {}
     if not refs or not all([await has_table(name) for name in NEEDS]):
         return Outcome(0, saved)
-    view = await text_scan.read(refs, version, now, saved, touched, paired)
-    new, left = await _save(await _wanted(view), view.opened, now)
+    # Чтение открытых вопросов и запись под одним замком: второй проход видит уже заданное первым. Внутри только база.
+    async with st.atomic():
+        view = await text_scan.read(refs, version, now, saved, touched, paired)
+        new, left = await _save(await _wanted(view), view.opened, now)
     # Группы сверх предела не пропускаются: следующий проход начнёт с первой из них.
     cursor = min(left & view.page) - 1 if left & view.page else view.cursor
     return Outcome(new, {"cursor": cursor, "recheck": view.recheck})
