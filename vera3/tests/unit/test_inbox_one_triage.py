@@ -84,6 +84,18 @@ async def _look(second):
 
 
 @pytest.mark.asyncio
+async def test_answer_of_the_owner_keeps_the_clock_of_the_first_decision(sqlite_db, one):
+    await incoming(sqlite_db)
+    async with sqlite_db() as s:
+        (await s.get(EventRow, 1)).received_at = utc_naive_now() - timedelta(hours=2)
+    await st.put(repo.RECEIPT, "1", {"decision": "pending", "clarification": True, "reason": "", "task_id": None,
+                                     "decision_ms": 900, "late": False})
+    await rapid.process_event(await lease(1, clarification=True), agent=AsyncMock(return_value=said("no_action")))
+    receipt = await st.find(repo.RECEIPT, "1")
+    assert receipt["decision"] != "pending" and (receipt["decision_ms"], receipt["late"]) == (900, False)
+
+
+@pytest.mark.asyncio
 async def test_unsure_input_gets_a_second_look(sqlite_db):
     second = FakeQueue(verdict(0.95, "spam"))
     second.queue = "agent.stronger"
@@ -274,15 +286,3 @@ async def test_pulse_releases_events_of_an_interrupted_batch(sqlite_db):
     await mirror.pulse()
     assert (await st.find("inbox", "config"))["ids"] == [1]
     assert await mirror.compare() is None
-
-
-@pytest.mark.asyncio
-async def test_answer_of_the_owner_keeps_the_clock_of_the_first_decision(sqlite_db, one):
-    await incoming(sqlite_db)
-    async with sqlite_db() as s:
-        (await s.get(EventRow, 1)).received_at = utc_naive_now() - timedelta(hours=2)
-    await st.put(repo.RECEIPT, "1", {"decision": "pending", "clarification": True, "reason": "", "task_id": None,
-                                     "decision_ms": 900, "late": False})
-    await rapid.process_event(await lease(1, clarification=True), agent=AsyncMock(return_value=said("no_action")))
-    receipt = await st.find(repo.RECEIPT, "1")
-    assert receipt["decision"] != "pending" and (receipt["decision_ms"], receipt["late"]) == (900, False)
