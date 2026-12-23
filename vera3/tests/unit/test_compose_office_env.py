@@ -64,3 +64,10 @@ def test_self_pickup_reaches_every_office_process_and_can_be_emptied() -> None:
     services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
     for name in ("mcp", "bot-telegram", "dashboard", "dispatcher"):
         assert services[name]["environment"]["OFFICE_SELF_PICKUP"] == "${OFFICE_SELF_PICKUP-muai}"
+
+
+def test_every_inbox_process_knows_our_bot_ids() -> None:
+    services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
+    for name in ("dashboard", "dispatcher"):
+        assert services[name]["environment"]["OWN_BOT_IDS"] == "${OWN_BOT_IDS:-}"
+    assert "TELEGRAM_BOT_TOKEN" not in services["dispatcher"]["environment"]
