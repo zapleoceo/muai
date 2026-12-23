@@ -210,8 +210,6 @@ Compose передаёт флаг, час ночного пересчёта, `FI
    (`docker compose up -d --no-deps dashboard`), проверить значение внутри контейнера
    через `docker exec vera3-dashboard printenv FINANCE_SYNC`. Затем добавить `finance`
    к `COMPOSE_PROFILES` и выполнить `docker compose up -d --no-deps finance`.
-   Прежние профили в списке сохранить. Если `FINANCE_SYNC` не `service`, служба циклы не запустит и останется
-   `unhealthy` (`finance-store.md`, «Служба vera3-finance»).
    Подтвердить единственный цикл синхронизации и здоровье службы через
    `docker compose ps dashboard finance`. Проверить сверку сумм и отсутствие дублей.
 4. Включить сначала `FINANCE_EXPLAIN=on`, затем `FINANCIER=on`. После каждого изменения

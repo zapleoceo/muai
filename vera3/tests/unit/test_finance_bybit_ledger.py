@@ -210,7 +210,6 @@ async def test_service_runs_both_loops_with_heartbeat(monkeypatch, tmp_path):
     async def mono_loop():
         await asyncio.sleep(1)
 
-    monkeypatch.setenv("FINANCE_SYNC", "service")
     monkeypatch.setattr(service, "HEARTBEAT", tmp_path / "alive")
     monkeypatch.setattr(service, "init_engine", engine)
     monkeypatch.setattr(service, "close_engine", closed)
@@ -221,28 +220,37 @@ async def test_service_runs_both_loops_with_heartbeat(monkeypatch, tmp_path):
     assert events == ["init", "ledger=True", "close"] and (tmp_path / "alive").exists()
 
 
-@pytest.mark.parametrize("value", [None, "", "inproc", "nonsense"])
-async def test_service_stays_idle_and_unhealthy_while_console_runs_the_loops(monkeypatch, tmp_path, caplog, value):
-    if value is None:
-        monkeypatch.delenv("FINANCE_SYNC", raising=False)
-    else:
-        monkeypatch.setenv("FINANCE_SYNC", value)
-    started = []
+async def test_console_history_loop_survives_failures(monkeypatch):
+    calls = []
 
-    async def touched(*args, **kwargs):
-        started.append(args)
+    async def ledger_tick():
+        calls.append("ledger")
+        raise TimeoutError
 
-    alive = tmp_path / "alive"
-    alive.touch()  # пульс прошлого запуска не должен показывать здоровье
-    monkeypatch.setattr(service, "HEARTBEAT", alive)
-    monkeypatch.setattr(service, "init_engine", touched)
-    for module in (service.bybit_worker, service.mono_sync, service.fx_worker, service.explain_worker,
-                   service.financier):
-        monkeypatch.setattr(module, "loop", touched)
-    task = asyncio.create_task(service.main())
-    done, _ = await asyncio.wait([task], timeout=0.3)
-    assert not done  # процесс жив: Docker не перезапускает его по кругу
+    monkeypatch.setattr(bybit_worker, "ledger_tick", ledger_tick)
+    monkeypatch.setattr(bybit_worker, "LEDGER_DELAY", 0)
+    monkeypatch.setattr(bybit_worker, "LEDGER_EVERY", 0)
+    task = asyncio.create_task(bybit_worker.ledger_loop())
+    await asyncio.sleep(0.05)
+    assert not task.done() and len(calls) > 1
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
-    assert started == [] and not alive.exists()
-    assert "FINANCE_SYNC is not 'service'" in caplog.text
+
+
+async def test_interrupted_pass_continues_from_the_saved_window(fake, monkeypatch):
+    transfer = spec("transfer")
+    starts = []
+
+    class Slow:
+        async def query(self, path, **params):
+            starts.append(params["startTime"])
+            if len(starts) == 3:
+                await asyncio.sleep(10)
+            return {"list": []}
+
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.2):
+            await bybit_ledger._endpoint(Slow(), "s", 7, transfer, NOW)
+    saved = fake.cursors["transfer"]
+    await bybit_ledger._endpoint(Slow(), "s", 7, transfer, NOW)
+    assert saved == starts[2] == starts[3]
