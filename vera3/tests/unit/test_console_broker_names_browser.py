@@ -115,7 +115,7 @@ async def test_account_shows_its_own_dated_model_list(served, chromium, sqlite_d
     text = await models.inner_text()
     assert "23 дек" in text and "Подключены" not in text
     assert ("Доступность сейчас не подтверждена." in text) is not current
-    await models.scroll_into_view_if_needed()
+    await models.evaluate("e => e.scrollIntoView({block: 'nearest'})")
     assert await page.locator(".bs-settings").evaluate("e => e.scrollWidth <= e.clientWidth + 1")
     settings = await page.locator(".bs-settings").inner_text()
     assert not any(word in settings for word in ("undefined", "null", "false"))
