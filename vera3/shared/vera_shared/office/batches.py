@@ -1,26 +1,26 @@
 """Which ready cards go together (docs/office-batches.md). Pure: no database, no clock.
 
-A batch is a view of the queue. It changes the order in which executors are offered cards and
-holds back a card whose files are in work elsewhere. The cards themselves stay as they are."""
+A batch is the cards related to one that an executor holds or has just finished. It changes the order
+in which cards are offered and holds back a card whose files are in work. The cards stay as they are."""
 from __future__ import annotations
 
 import os
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime
-from itertools import combinations
 from typing import Any, Literal
 
 from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.room.jira_only import is_jira_only
 from vera_shared.room.personal import is_personal
+from vera_shared.room.stall_scope import jira_tracked
 
 BatchMode = Literal["off", "shadow", "on"]
 ENV = "OFFICE_PM_BATCHES"
-#: dependencies and links join up to this many cards. Shared files join any number.
-MAX_LINKED = 6
 URGENT = 0
+#: places in the order of one executor
+OWN, FREE, TAKEN = range(3)
 
 
 def batch_mode() -> BatchMode:
@@ -43,7 +43,7 @@ def clean_path(path: Any) -> str:
 def _area(row: Any) -> str | None:
     """Cards of one access area may share a batch. None: the card always stays alone."""
     if (not is_self_pickup(row.project) or is_personal(row) or is_jira_only(row.project, row.task_id)
-            or any(isinstance(ref, dict) and ref.get("kind") == "jira" for ref in row.refs or ())):
+            or jira_tracked(row.task_id, row.refs)):
         return None
     return project_key_or_none(row.project)
 
@@ -78,32 +78,9 @@ def share_files(one: Card, two: Card) -> bool:
                for a in one.files for b in two.files)
 
 
-def _linked(one: Card, two: Card) -> bool:
-    return one.area is not None and one.area == two.area and bool(one.links & two.links)
-
-
-def group(cards: Iterable[Card]) -> list[list[Card]]:
-    """Batches in the order of their most urgent card, cards inside in the order of the queue."""
-    ordered = sorted(cards, key=lambda card: card.queue_key)
-    batch = {card.task_id: [card] for card in ordered}
-    for related, limit in ((share_files, len(ordered)), (_linked, MAX_LINKED)):
-        for one, two in combinations(ordered, 2):
-            left, right = batch[one.task_id], batch[two.task_id]
-            if left is not right and len(left) + len(right) <= limit and related(one, two):
-                left.extend(right)
-                batch.update({card.task_id: left for card in right})
-    unique = {id(cards): sorted(cards, key=lambda card: card.queue_key) for cards in batch.values()}
-    return sorted(unique.values(), key=lambda cards: cards[0].queue_key)
-
-
-@dataclass(frozen=True)
-class Plan:
-    order: tuple[str, ...] = ()
-    #: the batch of these cards is in work by another executor: offered only when nothing else is left
-    taken: frozenset[str] = frozenset()
-    #: files of these cards are in work right now
-    withheld: frozenset[str] = frozenset()
-    batches: tuple[tuple[str, ...], ...] = ()
+def related(one: Card, two: Card) -> bool:
+    return one.area is not None and one.area == two.area and (
+        bool(one.links & two.links) or share_files(one, two))
 
 
 def waits_for_files(card: Card, busy: Iterable[Card]) -> bool:
@@ -112,29 +89,19 @@ def waits_for_files(card: Card, busy: Iterable[Card]) -> bool:
                for other in busy)
 
 
-def arrange(ready: Iterable[Card], *, held: Iterable[Card] = (), finished: Iterable[Card] = (),
-            others: Iterable[Card] = (), parallel: bool = False) -> Plan:
-    """The queue as one executor should see it: urgent cards, its own batch, free batches, taken ones.
+def ahead(card: Card, queue: Iterable[Card], in_work: Collection[Card]) -> Iterator[Card]:
+    """Cards of the queue that wait for files of `in_work`, stand before this one and want its files too.
 
-    held and finished: its own cards. others: cards held by the rest.
-    parallel: it works on its own cards at the same time, so their files are busy for it too."""
-    ready, held, finished, others = list(ready), list(held), list(finished), list(others)
-    held_ids, done_ids, other_ids = ({card.task_id for card in cards} for cards in (held, finished, others))
-    waiting = {card.task_id for card in ready}
-    order, taken, batches = [], set(), []
-    for rank, cards in enumerate(group([*ready, *held, *finished, *others])):
-        ids = {card.task_id for card in cards}
-        place = 0 if ids & held_ids else 2 if ids & other_ids else 0 if ids & done_ids else 1
-        members = [card for card in cards if card.task_id in waiting]
-        if place == 2:
-            taken |= {card.task_id for card in members}
-        if members:
-            batches.append((members[0].queue_key, tuple(card.task_id for card in members)))
-        order += [((card.priority != URGENT, place, members[0].queue_key, rank, card.queue_key), card)
-                  for card in members]
-    busy = [*others, *held] if parallel else others
-    withheld = {card.task_id for card in ready if waits_for_files(card, busy)}
-    return Plan(tuple(card.task_id for _, card in sorted(order, key=lambda item: item[0])
-                      if card.task_id not in withheld),
-                frozenset(taken), frozenset(withheld),
-                tuple(ids for _, ids in sorted(batches)))
+    Without them a stream of small cards would keep the files of a large one busy for ever."""
+    return (other for other in queue if other.queue_key < card.queue_key
+            and waits_for_files(card, (other,)) and waits_for_files(other, in_work))
+
+
+def place(card: Card, *, held: Iterable[Card] = (), finished: Iterable[Card] = (),
+          others: Iterable[Card] = ()) -> int:
+    """held and finished: cards of the executor who asks. others: cards in work by the rest."""
+    if any(related(card, other) for other in held):
+        return OWN
+    if any(related(card, other) for other in others):
+        return TAKEN
+    return OWN if any(related(card, other) for other in finished) else FREE

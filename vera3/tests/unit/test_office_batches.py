@@ -8,12 +8,16 @@ from types import SimpleNamespace
 import pytest
 import yaml
 from vera_shared.office.batches import (
-    MAX_LINKED,
+    FREE,
+    OWN,
+    TAKEN,
     Card,
-    arrange,
+    ahead,
     batch_mode,
     clean_path,
-    group,
+    place,
+    related,
+    waits_for_files,
 )
 
 START = datetime(2026, 12, 24)
@@ -26,10 +30,6 @@ def card(key, priority=2, *, at=0, project="muai", personal=False, **fields) -> 
                                    created_at=START + timedelta(minutes=at), **row))
 
 
-def ids(cards):
-    return [[item.task_id for item in batch] for batch in group(cards)]
-
-
 @pytest.mark.parametrize(("one", "two"), [
     ({"paths": ["vera3/a.py"]}, {"paths": ["./vera3/a.py"]}),
     ({"paths": ["vera3/office"]}, {"paths": ["vera3/office/a.py"]}),
@@ -38,8 +38,8 @@ def ids(cards):
     ({"depends_on": ["b"]}, {}),
     ({"refs": [PR]}, {"refs": [PR | {"ref": PR["ref"] + "/"}]}),
 ])
-def test_related_cards_make_one_batch(one, two) -> None:
-    assert ids([card("a", **one), card("b", at=1, **two), card("c", at=2)]) == [["a", "b"], ["c"]]
+def test_what_makes_cards_related(one, two) -> None:
+    assert related(card("a", **one), card("b", **two)) and related(card("b", **two), card("a", **one))
 
 
 @pytest.mark.parametrize(("one", "two"), [
@@ -49,72 +49,47 @@ def test_related_cards_make_one_batch(one, two) -> None:
     ({"refs": [{"kind": "event", "ref": "7"}]}, {"refs": [{"kind": "event", "ref": "7"}]}),
 ])
 def test_the_same_project_alone_is_not_a_relation(one, two) -> None:
-    assert ids([card("a", **one), card("b", at=1, **two)]) == [["a"], ["b"]]
+    assert not related(card("a", **one), card("b", **two))
 
 
 @pytest.mark.parametrize("other", [
-    {"project": "vera"}, {"project": None}, {"personal": True},
-    {"refs": [PR, {"kind": "jira", "ref": "X-1"}]}, {"project": "sintos"},
+    {"project": "vera"}, {"project": None}, {"personal": True}, {"project": "sintos"},
+    {"refs": [PR, {"kind": "jira", "ref": "X-1"}]},
+    {"refs": [PR, {"kind": "url", "ref": "https://x.atlassian.net/browse/AB-12"}]},
 ])
 def test_other_access_areas_stay_apart(monkeypatch, other) -> None:
     monkeypatch.setenv("OFFICE_SELF_PICKUP", "muai,vera,sintos")
     same = {"paths": ["a.py"], "refs": [PR]}
-    assert ids([card("a", **same), card("b", at=1, **(same | other))]) == [["a"], ["b"]]
-    plan = arrange([card("b", **(same | other))], others=[card("a", **same)])
-    assert plan.order == ("b",) and not plan.taken and not plan.withheld
+    one, two = card("a", **same), card("b", **(same | other))
+    assert not related(one, two) and not waits_for_files(two, [one])
 
 
 def test_two_private_cards_are_never_joined() -> None:
-    assert ids([card("a", personal=True, refs=[PR]), card("b", personal=True, refs=[PR])]) == [["a"], ["b"]]
+    assert not related(card("a", personal=True, refs=[PR]), card("b", personal=True, refs=[PR]))
 
 
-def test_links_stop_growing_and_files_do_not() -> None:
-    linked = [card(f"c{n:02}", at=n, refs=[PR]) for n in range(MAX_LINKED + 2)]
-    assert [len(batch) for batch in ids(linked)] == [MAX_LINKED, 2]
-    files = [card(f"c{n:02}", at=n, paths=["a.py"]) for n in range(MAX_LINKED + 2)]
-    assert [len(batch) for batch in ids(files)] == [MAX_LINKED + 2]
-
-
-def test_a_chain_of_files_never_ends_up_in_two_batches() -> None:
-    chain = [card("a", refs=[PR], paths=["x"]), card("b", at=1, paths=["x", "y"]), card("c", at=2, paths=["y"])]
-    assert ids(chain) == [["a", "b", "c"]]
-
-
-def test_a_batch_stands_where_its_most_urgent_card_stands() -> None:
-    cards = [card("old", 2), card("mate", 3, at=1, refs=[PR]), card("top", 1, at=9, refs=[PR])]
-    assert arrange(cards).order == ("top", "mate", "old")
-    assert arrange(cards).batches == (("top", "mate"), ("old",))
-
-
-def test_own_batch_goes_first_but_an_urgent_card_beats_it() -> None:
-    cards = [card("p1", 1), card("mate", 3, refs=[PR]), card("p0", 0, at=9)]
-    for own in ({"held": [card("mine", refs=[PR])]}, {"finished": [card("mine", refs=[PR])]}):
-        assert arrange(cards, **own).order == ("p0", "mate", "p1")
-
-
-def test_a_batch_in_work_elsewhere_is_the_last_choice() -> None:
-    cards = [card("mate", 1, refs=[PR]), card("free", 3)]
-    plan = arrange(cards, others=[card("held", refs=[PR])], finished=[card("mine", refs=[PR])])
-    assert plan.order == ("free", "mate") and plan.taken == {"mate"}
-
-
-def test_files_in_work_hold_the_card() -> None:
-    cards = [card("same", 1, paths=["a.py"]), card("free", 3, paths=["b.py"])]
-    plan = arrange(cards, others=[card("held", 3, paths=["a.py"])])
-    assert plan.order == ("free",) and plan.withheld == {"same"}
+def test_place_of_a_card() -> None:
+    mate, near = card("mate", refs=[PR]), [card("near", refs=[PR])]
+    assert place(mate) == FREE
+    assert place(mate, held=near, others=near) == place(mate, finished=near) == OWN
+    assert place(mate, others=near, finished=near) == TAKEN
 
 
 def test_an_urgent_card_waits_for_files_only_behind_an_urgent_one() -> None:
-    urgent = card("p0", 0, paths=["a.py"])
-    assert arrange([urgent], others=[card("held", 1, paths=["a.py"])]).order == ("p0",)
-    assert arrange([urgent], others=[card("held", 0, paths=["a.py"])]).withheld == {"p0"}
+    urgent, small = card("p0", 0, paths=["a.py"]), card("p3", 3, paths=["a.py"])
+    assert not waits_for_files(urgent, [card("held", 1, paths=["a.py"])])
+    assert waits_for_files(urgent, [card("held", 0, paths=["a.py"])])
+    assert waits_for_files(small, [card("held", 3, paths=["a.py"])])
 
 
-def test_own_files_are_busy_only_for_parallel_runs() -> None:
-    cards, mine = [card("next", paths=["a.py"])], [card("mine", paths=["a.py"])]
-    assert arrange(cards, held=mine).order == ("next",)
-    assert arrange(cards, held=mine, parallel=True).withheld == {"next"}
-    assert arrange(cards, finished=mine, parallel=True).order == ("next",)
+def test_a_waiting_card_keeps_its_files_from_later_ones() -> None:
+    work, large = [card("held", 3, paths=["src/a.py"])], card("large", 1, at=5, paths=["src"])
+    small, urgent = card("small", 3, paths=["src/b.py"]), card("p0", 0, at=9, paths=["src/b.py"])
+    assert list(ahead(small, [small, large], work)) == [large]
+    assert not list(ahead(small, [large], []))  # nothing holds the large card, it may go itself
+    assert not list(ahead(urgent, [large], work))
+    assert not list(ahead(card("earlier", 1, paths=["src/b.py"]), [large], work))
+    assert not list(ahead(card("aside", 3, paths=["docs"]), [large], work))
 
 
 def test_paths_that_name_no_place_are_ignored() -> None:

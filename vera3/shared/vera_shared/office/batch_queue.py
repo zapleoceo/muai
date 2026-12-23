@@ -2,25 +2,27 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+from collections.abc import AsyncIterator, Iterable
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import or_, select, text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.batches import (
+    TAKEN,
     URGENT,
     BatchMode,
     Card,
-    Plan,
-    arrange,
     batch_mode,
+    place,
+    related,
     waits_for_files,
 )
-from vera_shared.office.executors.broker_marks import has_live_mark
+from vera_shared.office.files_in_work import FIELDS, Ready, Waiting, in_work
 from vera_shared.office.self_pickup import in_self_pickup
 from vera_shared.timeutil import utc_naive_now
 
@@ -28,66 +30,66 @@ log = logging.getLogger(__name__)
 #: a finished card keeps its executor in the batch this long
 RECENT = timedelta(hours=12)
 LOCK_KEY = 7_365_020_402
-Ready = Callable[[AsyncSession, RoomTaskRow], Awaitable[bool]]
-_logged: dict[str, tuple[Any, ...]] = {}
-_FIELDS = tuple(getattr(RoomTaskRow, name) for name in (
-    "task_id", "project", "personal", "priority", "created_at", "paths", "refs", "depends_on"))
+_logged: dict[str, str] = {}
 
 
-async def _in_work(s: AsyncSession, room: str, now: datetime) -> list[Any]:
-    """Leased cards, and cards whose broker run goes on without a lease."""
-    task = RoomTaskRow
-    return list((await s.execute(select(
-        *_FIELDS, task.lease_holder, task.holder_instance, task.holder_session,
-        has_live_mark().label("running"),
-    ).where(task.room == room, in_self_pickup(task.project), task.status.not_in(("done", "cancelled")),
-            or_(task.lease_until > now, has_live_mark())))).all())
+@dataclass(frozen=True)
+class Work:
+    """What is in work now, as the executor who asks sees it."""
+    held: list[Card]
+    others: list[Card]
+    running: frozenset[str]
 
-
-async def held_by_files(s: AsyncSession, row: RoomTaskRow, now: datetime) -> bool:
-    """The rule itself keeps this free card waiting, so nobody has to be alarmed."""
-    if batch_mode() != "on":
-        return False
-    return waits_for_files(Card.of(row), [Card.of(other) for other in await _in_work(s, row.room, now)
-                                          if other.task_id != row.task_id])
+    @property
+    def cards(self) -> list[Card]:
+        return [*self.held, *self.others]
 
 
 class BatchQueue:
-    """`walk` gives the order, `enter` and `allows` repeat the check inside the claiming transaction.
+    """`walk` plans once and gives the order, `enter` and `allows` check one card inside its claim.
 
     Two executors who asked at once saw the same free batches. `enter` lets their claims through one
     by one, so the second one already sees the lease of the first and turns to another batch."""
 
     def __init__(self, *, room: str, agent: str, instance_id: str | None, session: str | None = None,
                  parallel: bool = False, mode: BatchMode | None = None) -> None:
+        """parallel: it works on its own cards at the same time, so their files are busy for it too."""
         self.mode = batch_mode() if mode is None else mode
+        self.files_busy = False  # some card was passed over because of its files
         self._room, self._agent, self._instance, self._session = room, agent, instance_id, session
         self._parallel = parallel
-        self._ready: dict[str, Card] = {}
-        self._late: list[str] = []
-        self._offered_late: set[str] = set()
+        self._finished: list[Card] = []
+        self._waiting = Waiting(room, (), _nobody)
+        self._last: list[str] = []
+        self._known_taken: set[str] = set()
 
-    async def walk(self, ids: AsyncIterator[str] | Iterable[str], ready: Ready) -> AsyncIterator[str]:
-        """Every id once, except cards whose batch was taken meanwhile: those return at the end."""
+    async def walk(self, ids: AsyncIterator[str], ready: Ready) -> AsyncIterator[str]:
+        """Cards that wait for files are left out. A batch taken by another executor comes last."""
         if self.mode == "off":
-            async for task_id in _each(ids):
+            async for task_id in ids:
                 yield task_id
             return
-        queue = [task_id async for task_id in _each(ids)]
+        queue = [task_id async for task_id in ids]
         if self.mode == "shadow":
-            await self._log_plan(queue, ready)
+            await self._log_plan(queue)
             for task_id in queue:
                 yield task_id
             return
         async with get_session() as s:
-            running, plan = await self._look(s, queue, ready)
-        self._offered_late = set(plan.taken)
-        first = [task_id for task_id in queue if task_id in running]
-        # the rest was not ready or not free a moment ago: the check under the lock decides and explains
-        for task_id in dict.fromkeys((*first, *plan.order, *queue)):
-            yield task_id
-        self._offered_late |= set(self._late)
-        for task_id in self._late:
+            work, cards = await self._look(s, queue)
+        self._waiting = Waiting(self._room, cards, ready)
+        self._known_taken = {card.task_id for card in cards if self._place(card, work) == TAKEN}
+        for task_id in (key for key in queue if key in work.running):
+            yield task_id  # the run is already there, its broker only has to finish it
+        for card in self._in_order(cards, work):
+            if card.task_id in work.running:
+                continue
+            async with get_session() as s:
+                free = await self._files_free(s, card, work)
+            if free:
+                yield card.task_id
+        self._known_taken |= set(self._last)
+        for task_id in self._last:
             yield task_id
 
     async def enter(self, s: AsyncSession) -> None:
@@ -96,36 +98,51 @@ class BatchQueue:
             await s.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": LOCK_KEY})
 
     async def allows(self, s: AsyncSession, row: RoomTaskRow) -> bool:
+        """The plan may be older than the lease of a neighbour: look at the work again."""
         if self.mode != "on":
             return True
-        self._ready[row.task_id] = card = Card.of(row)
-        running, plan = await self._plan(s)
-        if row.task_id in running:
+        work, card = await self._work(s, utc_naive_now()), Card.of(row)
+        if card.task_id in work.running:
             return True
-        if row.task_id in plan.withheld:
+        if not await self._files_free(s, card, work):
             return False
-        if (card.priority != URGENT and row.task_id in plan.taken
-                and row.task_id not in self._offered_late):
-            self._late.append(row.task_id)
+        if (card.priority == URGENT or card.task_id in self._known_taken
+                or self._place(card, work) != TAKEN):
+            return True
+        self._last.append(card.task_id)
+        return False
+
+    async def _look(self, s: AsyncSession, ids: list[str]) -> tuple[Work, list[Card]]:
+        now, task = utc_naive_now(), RoomTaskRow
+        cards = [Card.of(row) for row in await s.execute(select(*FIELDS).where(
+            task.room == self._room, task.task_id.in_(ids)))]
+        self._finished = await self._done(s, now)
+        return await self._work(s, now), cards
+
+    async def _work(self, s: AsyncSession, now: datetime) -> Work:
+        rows = await in_work(s, self._room, now)
+        held, others = [], []
+        for row in rows:
+            (held if self._holds(row) else others).append(Card.of(row))
+        return Work(held, others, frozenset(row.task_id for row in rows if row.running))
+
+    async def _files_free(self, s: AsyncSession, card: Card, work: Work) -> bool:
+        if not card.area or not card.files:
+            return True
+        if waits_for_files(card, self._busy(work)) or await self._waiting.before(s, card, work.cards):
+            self.files_busy = True
             return False
         return True
 
-    async def _look(self, s: AsyncSession, ids: list[str], ready: Ready) -> tuple[set[str], Plan]:
-        rows = await s.scalars(select(RoomTaskRow).where(
-            RoomTaskRow.room == self._room, RoomTaskRow.task_id.in_(ids)))
-        self._ready = {row.task_id: Card.of(row) for row in list(rows) if await ready(s, row)}
-        return await self._plan(s)
+    def _busy(self, work: Work) -> list[Card]:
+        return work.cards if self._parallel else work.others
 
-    async def _plan(self, s: AsyncSession) -> tuple[set[str], Plan]:
-        """The unfinished broker runs, and the plan around everything that is in work now."""
-        now = utc_naive_now()
-        rows = await _in_work(s, self._room, now)
-        mine = [Card.of(row) for row in rows if self._holds(row)]
-        others = [Card.of(row) for row in rows if not self._holds(row)]
-        busy = {row.task_id for row in rows}
-        plan = arrange([card for key, card in self._ready.items() if key not in busy], held=mine,
-                       finished=await self._finished(s, now), others=others, parallel=self._parallel)
-        return {row.task_id for row in rows if row.running}, plan
+    def _place(self, card: Card, work: Work) -> int:
+        return place(card, held=work.held, finished=self._finished, others=work.others)
+
+    def _in_order(self, cards: Iterable[Card], work: Work) -> list[Card]:
+        return sorted(cards, key=lambda card: (
+            card.priority != URGENT, self._place(card, work), card.queue_key))
 
     def _holds(self, row: Any) -> bool:
         if row.lease_holder != self._agent:
@@ -134,38 +151,40 @@ class BatchQueue:
             return row.holder_instance == self._instance
         return row.holder_session == self._session
 
-    async def _finished(self, s: AsyncSession, now: datetime) -> list[Card]:
+    async def _done(self, s: AsyncSession, now: datetime) -> list[Card]:
         if not self._instance:
             return []
         task, event = RoomTaskRow, RoomTaskEventRow
         claimed = select(event.task_id).where(
             event.room == self._room, event.kind == "claimed", event.at > now - RECENT,
             event.data["instance_id"].as_string() == self._instance)
-        rows = await s.execute(select(*_FIELDS).where(
+        return [Card.of(row) for row in await s.execute(select(*FIELDS).where(
             task.room == self._room, in_self_pickup(task.project), task.status == "done",
-            task.task_id.in_(claimed)))
-        return [Card.of(row) for row in rows]
+            task.task_id.in_(claimed)))]
 
-    async def _log_plan(self, ids: list[str], ready: Ready) -> None:
+    async def _log_plan(self, ids: list[str]) -> None:
         """Shadow only reports. Its failure must not cost the executor a card."""
         try:
             async with get_session() as s:
-                _, plan = await self._look(s, ids, ready)
+                work, cards = await self._look(s, ids)
         except Exception as exc:
             log.warning("batch plan failed: %s", type(exc).__name__)
             return
-        who, seen = self._instance or self._agent, (plan.batches, plan.order, plan.withheld)
-        if _logged.get(who) != seen:
-            _logged[who] = seen
-            log.info("batch plan for %s: next=%s batches=%s withheld=%s", who,
-                     plan.order[0] if plan.order else "-",
-                     " | ".join("+".join(batch) for batch in plan.batches), sorted(plan.withheld))
+        # cards without an area are personal or belong to Jira: not even their ids go to the log
+        cards = [card for card in self._in_order(cards, work) if card.area]
+        withheld = [card for card in cards if waits_for_files(card, self._busy(work))]
+        free = [card for card in cards if card not in withheld]
+        mates = [card for card in free[1:] if related(free[0], card)]
+        plan = f"next={_ids(free[:1])} batch={_ids(free[:1] + mates)} withheld={_ids(withheld)}"
+        who = self._instance or self._agent
+        if _logged.get(who) != plan:
+            _logged[who] = plan
+            log.info("batch plan for %s: %s", who, plan)
 
 
-async def _each(ids: AsyncIterator[str] | Iterable[str]) -> AsyncIterator[str]:
-    if isinstance(ids, AsyncIterator):
-        async for task_id in ids:
-            yield task_id
-    else:
-        for task_id in ids:
-            yield task_id
+def _ids(cards: Iterable[Card]) -> str:
+    return "+".join(card.task_id for card in cards) or "-"
+
+
+async def _nobody(_s: AsyncSession, _row: RoomTaskRow) -> bool:
+    return False

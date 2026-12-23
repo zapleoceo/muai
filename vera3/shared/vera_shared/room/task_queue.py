@@ -33,6 +33,7 @@ from vera_shared.voice_help.attest_state import attestation_for
 
 Queue = Literal["open", "unclaimed"]
 CANDIDATES = 50
+WHOLE_QUEUE = 1000  # batches need every card at once
 
 
 def _no_live_lease(now: Any) -> Any:
@@ -170,12 +171,12 @@ async def _delivery_reserved(s, row, now, identity) -> bool:
     return registered.principal != recipient
 
 
-async def _candidate_ids(query, *, sqlite):
+async def _candidate_ids(query, *, sqlite, size=CANDIDATES):
     # Page in stable order. An entire page may belong to projects this instance cannot enter.
     created = RoomTaskRow.created_at
     # SQLite CURRENT_TIMESTAMP lacks fractional seconds, unlike a rebound datetime.
     order = (RoomTaskRow.priority, cast(created, String) if sqlite else created, RoomTaskRow.task_id)
-    page = query.add_columns(*order[:2]).order_by(*order).limit(CANDIDATES)
+    page = query.add_columns(*order[:2]).order_by(*order).limit(size)
     cursor = None
     while True:
         current = page if cursor is None else page.where(tuple_(*order) > cursor)
@@ -184,7 +185,7 @@ async def _candidate_ids(query, *, sqlite):
         for ident, priority, created in rows:
             cursor = (priority, created, ident)
             yield ident
-        if len(rows) < CANDIDATES:
+        if len(rows) < size:
             return
 
 
@@ -238,7 +239,8 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
     async def ready(s: AsyncSession, row: RoomTaskRow) -> bool:
         return await _still_eligible(s, row, utc_naive_now(), agent, named=_named_for(row, label))
 
-    async for task_id in batches.walk(_candidate_ids(q, sqlite=sqlite), ready):
+    async for task_id in batches.walk(_candidate_ids(
+            q, sqlite=sqlite, size=CANDIDATES if batches.mode == "off" else WHOLE_QUEUE), ready):
         async with get_session() as s:
             if not probe_only:
                 await batches.enter(s)
@@ -289,8 +291,6 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
                     visit.reasons.add(f"требования карточек, которых нет в паспорте сессии ({lacking.names})")
                 continue
             if not await batches.allows(s, row):
-                if visit:
-                    visit.reasons.add("файлы карточек, которые сейчас меняет другой исполнитель")
                 continue
             if probe_only:
                 return {"available": True}
@@ -305,4 +305,6 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
                                         if answered else {})})
             await s.refresh(row)
             return {**task_dict(row), **({"answered_questions": answered} if answered else {})}
+    if visit and batches.files_busy:
+        visit.reasons.add("файлы карточек, которые сейчас меняет другой исполнитель")
     return None

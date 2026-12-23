@@ -6,6 +6,7 @@
 Карточку с незакрытым прогоном берёт тот, кто его ставил: прогон доводится, а не ставится заново."""
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
 from sqlalchemy import or_, select
@@ -125,13 +126,18 @@ async def pick_task(who: LeaseHolder, free: frozenset[str], access: ProjectAcces
     async with get_session() as s:
         granted = await _granted(s, room, who.principal)
         waiting = await _candidates(s, room, granted, free) if granted else []
+
+    async def queue() -> AsyncIterator[str]:
+        for task_id in waiting:
+            yield task_id
+
     batches = BatchQueue(room=room, agent=who.principal, instance_id=who.instance_id,
                          parallel=True)
 
     async def ready(s: AsyncSession, task: RoomTaskRow) -> bool:
         return await offers_repo.can_receive_offer(s, task, utc_naive_now(), who.principal)
 
-    async for task_id in batches.walk(waiting, ready):
+    async for task_id in batches.walk(queue(), ready):
         if (picked := await _take(room, task_id, who, free, access, batches)) is not None:
             return picked
     return None

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from hashlib import sha256
 from typing import Any
 
@@ -17,6 +18,9 @@ from sqlalchemy.orm import aliased
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 
 BROKER_PREFIX = "broker-"
+#: столько без единого ответа о событиях — прогон давно кончился по своему сроку (час,
+#: BrokerRunRequest.wall_timeout_s)
+UNREAD_MAX_S = 4500
 #: владелец сверил прогон у брокера и закрыл постановку (broker_close.py)
 CHECKED = "checked"
 _CLOSED = ("refused", CHECKED)
@@ -78,11 +82,12 @@ async def unresolved(s: AsyncSession, room: str, task_id: str) -> bool:
     return await open_mark(s, room, task_id) is not None
 
 
-def has_live_mark() -> Any:
-    """То же правило условием для выборки карточек (RoomTaskRow)."""
+def has_live_mark(since: datetime | None = None) -> Any:
+    """То же правило условием для выборки карточек (RoomTaskRow). since: только след не старше."""
     ev = RoomTaskEventRow
+    fresh = () if since is None else (ev.at > since,)
     return exists().where(ev.room == RoomTaskRow.room, ev.task_id == RoomTaskRow.task_id,
-                          _last_open(ev))
+                          _last_open(ev), *fresh)
 
 
 async def submitted_card(s: AsyncSession, mark: RoomTaskEventRow) -> dict[str, Any] | None:
