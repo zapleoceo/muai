@@ -146,7 +146,7 @@
 - **MCP**: `search`, `recent_events`, `timeline` получили фильтры по людям; новые `event_participants`
   и `co_occurrence` (`link_tools.py`, `link_filter`); `entity_context(include_mentions=true)` отдаёт
   упоминания. Записи — `voice_speaker_set`, `entity_add_nickname` (`link_write_tools.py`).
-- **Карточка человека** (`/api/graph/entity/{id}`) — поле `mentions`: события, где его упомянули, с
+- **Карточка человека** (`/console/api/vera/people/{id}`) — поле `mentions`: события, где его упомянули, с
   чатом, фрагментом, `via` и уверенностью — отдельно от его собственных сообщений.
 
 ## Вопросы владельца как проверка универсальности

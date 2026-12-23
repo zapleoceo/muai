@@ -364,7 +364,6 @@ async def test_verified_voice_read_models_wait_for_linked_executor_receipt(pg_db
     from dashboard.office_hourly_service import load_report
     from dashboard.office_hourly_view import modal_body
     from dashboard.tasks_service import load_detail, load_tabs
-    from dashboard.tasks_view import task_detail
     from vera_shared.db.engine import get_session
     from vera_shared.db.models_voice import VoiceCommandRow
     from vera_shared.room import questions, task_events, tasks
@@ -411,7 +410,6 @@ async def test_verified_voice_read_models_wait_for_linked_executor_receipt(pg_db
     assert task_id in {item.row.task_id for item in tabs["work"]}
     item, events, detail_questions = await load_detail("main", task_id)
     assert "Отправляем в Telegram" in modal_body(item, events, detail_questions)
-    assert "Исполнитель подготовил результат" in task_detail(item, events, questions=detail_questions)
     assert item.row.status == "done"
 
     async with get_session() as s:

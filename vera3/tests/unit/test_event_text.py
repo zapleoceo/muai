@@ -1,10 +1,8 @@
-"""Разбор `content_text` на заголовок и тело, человеческие поля, строки
-источников под ответом поиска. Примеры синтетические, но повторяют формат
+"""Разбор `content_text` на заголовок и тело, человеческие поля. Примеры синтетические, но повторяют формат
 ингесторов (telegram / gmail / slack / voice / claude / память агента)."""
 from __future__ import annotations
 
-from dashboard.event_text import clean_name, describe, normalize_subject, parse_content
-from dashboard.search_view import SOURCES_SHOWN, sources_html
+from dashboard.event_text import clean_name, describe, parse_content
 
 TELEGRAM = ("Author: Иван Тестов [counterparty]\nFrom: Иван (@ivan_t)\n"
             "Chat: Тестовый чат (group)\nDate: 2026-01-01T10:00:00+00:00\n"
@@ -76,47 +74,3 @@ class TestHelpers:
         assert clean_name("Имя (@nick)") == "Имя"
         assert clean_name("(@nick)") == "@nick"
         assert clean_name("Автор [counterparty]") == "Автор"
-
-    def test_subject_normalisation_drops_reply_prefixes(self):
-        assert normalize_subject("RE: Fwd: Заказ 42") == normalize_subject("заказ 42")
-
-
-def _hit(i, source="gmail", preview=GMAIL, at="2026-01-03T10:00:00"):
-    return {"event_id": i, "source": source, "occurred_at": at, "content_preview": preview}
-
-
-class TestSourcesHtml:
-    def test_gmail_line_is_subject_and_sender(self):
-        html = sources_html([_hit(1)])
-        assert "Re: Заказ 42 · от Shop" in html
-        assert "Author:" not in html and "To:" not in html and "Direction" not in html
-
-    def test_telegram_line_is_author_chat_and_body_snippet(self):
-        html = sources_html([_hit(1, "telegram", TELEGRAM)])
-        assert "Иван · Тестовый чат" in html and "крабы 2кг из кассы" in html
-        assert "From:" not in html
-
-    def test_snippet_is_limited_to_one_line(self):
-        long_body = "слово " * 100
-        html = sources_html([_hit(1, "telegram", f"From: A\n---\n{long_body}")])
-        assert "…" in html and "\n" not in html.split("muted small\">")[-1]
-
-    def test_same_event_twice_is_one_source(self):
-        assert sources_html([_hit(1), _hit(1)]).count("<li>") == 1
-
-    def test_same_thread_in_a_row_is_deduplicated(self):
-        thread = [_hit(1), _hit(2, preview=GMAIL.replace("Re: ", "")), _hit(3)]
-        assert sources_html(thread).count("<li>") == 1
-
-    def test_different_subject_is_kept(self):
-        other = GMAIL.replace("Заказ 42", "Другое")
-        assert sources_html([_hit(1), _hit(2, preview=other)]).count("<li>") == 2
-
-    def test_limit_applies_after_dedup(self):
-        hits = [_hit(i, "telegram", f"From: A\nChat: C{i}\n---\nтекст {i}") for i in range(1, 12)]
-        assert sources_html(hits).count("<li>") == SOURCES_SHOWN
-
-    def test_untrusted_headers_are_escaped(self):
-        evil = "From: <script>alert(1)</script>\nSubject: <img src=x onerror=1>\n---\n<b>тело</b>"
-        html = sources_html([_hit(1, preview=evil)])
-        assert "<script>" not in html and "<img" not in html and "<b>" not in html
