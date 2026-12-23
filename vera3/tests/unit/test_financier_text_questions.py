@@ -163,6 +163,14 @@ async def test_the_answer_of_the_owner_reaches_the_group(queue, clock):  # noqa:
     assert asked["kind"] == "question" and _ids(asked) == [2, 3]
     await _pass()
     assert await _open() == [asked]
+    await _text(queue, 4, "Зразок І.", amount="-4")
+    for _ in range(2):
+        await _pass()
+        left, offer = await _open()  # отказ был о 2 и 3, новой операции ответ предлагается
+        assert left == asked and offer["kind"] == "explanation" and _ids(offer) == [4]
+    assert await suggestions.reject(asked["id"])
+    await _pass()
+    assert await _open() == [offer]  # о 2 и 3 больше не спрашивают
 
 
 @pytest.mark.parametrize("text", [CARD, "Возврат по карте · Bybit", "Перевод", "Переказ на картку", "deposit TRX"])

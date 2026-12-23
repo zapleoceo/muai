@@ -15,10 +15,9 @@ from sqlalchemy import func, or_, select, update
 
 from dashboard.console.financier import backlog_queue, flag, suggestions, text_scan
 from dashboard.console.financier.deps import has_table
-from dashboard.console.financier.journal import REVISION, named_in
+from dashboard.console.financier.journal import REVISION, named_in, naming
 from dashboard.console.financier.tables import suggestions_table
 from dashboard.console.financier.text_groups import (
-    GROUP,
     amount_key,
     grouped,
     mark,
@@ -50,6 +49,11 @@ class Want:
     payload: Row
 
 
+def base_of(row: Row) -> str:
+    """Ключ без номера ревизии: у вопроса это группа, у предложения группа и ответ."""
+    return row["key"].partition("#")[0]
+
+
 async def settles(tx: Row) -> bool:
     """Модель не нужна: магазина нет вовсе или о таком получателе владельца уже спросили."""
     if not flag.backlog_enabled() or not wording(tx) or not await has_table("financier_suggestions"):
@@ -62,19 +66,22 @@ async def settles(tx: Row) -> bool:
 
 
 async def _answers(refs: set[str], groups: Iterable[str]) -> dict[str, tuple[int, str]]:
-    """Последний ответ владельца о получателе, названном в тексте банка, если предлагать его остальным он не отказался."""
+    """Последний ответ владельца о получателе, названном в тексте банка."""
     given = await backlog_queue.unnamed(refs, limit=ANSWERS, answered=True)
     found = {tx["id"]: tx for tx in await backlog_queue.operations(refs, named=False, only=given)}
     last: dict[str, tuple[int, str]] = {}
     for tx in (found[ident] for ident in given if ident in found):
         if names_payee(tx) and tx["explanation"] and (group := payee_key(tx)) in groups:
             last.setdefault(group, (tx["id"], tx["explanation"]))
-    t = suggestions_table.c
-    async with st._use() as s:
-        refused = {key.partition("#")[0] for key in await s.scalars(select(t.key).where(
-            t.kind == "explanation", t.status == "rejected", func.coalesce(t.decided_by, "") != REVISION,
-            func.substr(t.key, 1, GROUP).in_(sorted(last))))}
-    return {group: said for group, said in last.items() if suggestions.answer_key(group, said[1]) not in refused}
+    return last
+
+
+async def _declined(free: list[Row]) -> set[tuple[int, str]]:
+    """Каким операциям владелец отказался дать предложенный ответ. Для новых операций получателя это не правило."""
+    marks = {str(tx["id"]): mark(tx) for tx in free}
+    return {(int(ident), base_of(row)) for row in await naming([tx["id"] for tx in free])
+            if text_scan.mine(row) and (row["kind"], row["status"]) == ("explanation", "rejected")
+            for ident, before in row["payload"]["marks"].items() if marks.get(ident) == before}
 
 
 def _want(group: str, found: list[Row], answer: tuple[int, str] | None, mixed: bool) -> Want:
@@ -90,22 +97,29 @@ def _want(group: str, found: list[Row], answer: tuple[int, str] | None, mixed: b
 
 
 async def _wanted(refs: set[str], view: text_scan.View) -> dict[str, Want]:
-    """Что должно быть открыто по группам этого прохода, по порядку операций."""
+    """Что должно быть открыто по группам этого прохода, по порядку операций. Ключ — `base_of`."""
     free = [view.operations[ident] for ident in sorted(view.free)]
     known = await text_scan.known_groups({amount_key(tx) for tx in free if without_merchant(tx)})
     alike, mixed = grouped(free, known)
     answers = await _answers(refs, alike)
-    shown = {row["key"][:GROUP]: named_in(row) for row in view.opened}
+    declined = await _declined(free) if answers else set()
+    shown = {base_of(row): named_in(row) for row in view.opened}
     wanted = {}
     for group, found in (alike | mixed).items():
-        before = shown.get(group, set())
-        kept = sorted(found, key=lambda tx: (tx["id"] not in before, tx["id"]))[:SIZE]
-        wanted[group] = _want(group, sorted(kept, key=lambda tx: tx["id"]), answers.get(group), group in mixed)
+        answer = answers.get(group)
+        base = suggestions.answer_key(group, answer[1]) if answer else group
+        offered = [tx for tx in found if answer and (tx["id"], base) not in declined]
+        asked = [tx for tx in found if tx not in offered]
+        for key, part, said in ((base, offered, answer), (group, asked, None)):
+            if part:
+                before = shown.get(key, set())
+                ids = {tx["id"] for tx in sorted(part, key=lambda tx: (tx["id"] not in before, tx["id"]))[:SIZE]}
+                wanted[key] = _want(group, [tx for tx in part if tx["id"] in ids], said, group in mixed)
     return dict(sorted(wanted.items(), key=lambda item: min(map(int, item[1].payload["marks"]))))
 
 
 def _same(row: Row, want: Want) -> bool:
-    return (row["kind"], row["key"].partition("#")[0], row["payload"].get("marks")) == (want.kind, want.base, want.payload["marks"])
+    return (row["kind"], base_of(row), row["payload"].get("marks")) == (want.kind, want.base, want.payload["marks"])
 
 
 async def _next_key(s: Any, want: Want) -> str:
@@ -115,10 +129,10 @@ async def _next_key(s: Any, want: Want) -> str:
     return f"{want.base}#{before + 1}" if before else want.base
 
 
-async def _close(s: Any, row: Row, key: str | None, now: datetime) -> bool:
+async def _close(s: Any, row: Row, key: str | None, now: datetime, reason: str = "revision") -> bool:
     """Закрыть прежнюю ревизию. False: владелец успел решить сам, его решение не меняется."""
     t = suggestions_table.c
-    closed = {"at": now.isoformat(), "reason": "revision" if key else "settled", "next": key}
+    closed = {"at": now.isoformat(), "reason": reason, "next": key}
     return bool((await s.execute(update(suggestions_table).where(t.id == row["id"], t.status == "open").values(
         status="rejected", decided_by=REVISION, decided_at=now, payload={**row["payload"], "closed": closed}))).rowcount)
 
@@ -128,11 +142,12 @@ async def _save(wanted: dict[str, Want], opened: list[Row], now: datetime) -> tu
     new, left = 0, set[int]()
     rows: dict[str, list[Row]] = {}
     for row in opened:
-        rows.setdefault(row["key"][:GROUP], []).append(row)
+        rows.setdefault(base_of(row), []).append(row)
+    moved = {int(ident) for want in wanted.values() for ident in want.payload["marks"]}
     async with st._use() as s:
         for group in rows.keys() - wanted.keys():
             for row in rows[group]:
-                await _close(s, row, None, now)
+                await _close(s, row, None, now, "regrouped" if named_in(row) & moved else "settled")
         for group, want in wanted.items():
             before = rows.get(group, [])
             if any(_same(row, want) for row in before):
