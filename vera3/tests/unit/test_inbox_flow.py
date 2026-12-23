@@ -78,12 +78,19 @@ async def test_report_groups_sources_without_content(sqlite_db, monkeypatch):
                          decision_ms=2_000, sla_state="in_time", kv_receipt={"decision": "memory"}),
             InboxItemRow(id=3, source_kind="event", source_ref="3", source="gmail", received_at=now, status="decided",
                          decision_ms=40_000, sla_state="late", kv_receipt={"decision": "memory"}),
-            InboxAttemptRow(item_id=3, n=1, outcome="error"), InboxAttemptRow(item_id=3, n=2, outcome="ok")])
+            InboxAttemptRow(item_id=3, n=1, outcome="error", at=now),
+            InboxAttemptRow(item_id=3, n=2, outcome="ok", at=now + timedelta(minutes=1)),
+            # The first model of the chain ran out of time and the second one answered in the same pass.
+            InboxItemRow(id=5, source_kind="event", source_ref="5", source="slack", received_at=now, status="decided",
+                         decision_ms=80_000, sla_state="late", kv_receipt={"decision": "memory"}, kv_job={"rechecks": 1}),
+            InboxAttemptRow(item_id=5, n=1, outcome="timeout", at=now),
+            InboxAttemptRow(item_id=5, n=2, outcome="ok", at=now)])
     monkeypatch.setattr(stuck, "find_stuck", AsyncMock(return_value=[{"id": 7, "stage": "no_job", "age_s": 90}]))
     report = await flow.flow_report(24)
-    assert (report["total"], report["within"], report["share_pct"]) == (4, 1, 25.0)
+    assert (report["total"], report["within"], report["share_pct"]) == (5, 1, 20.0)
     assert report["sources"]["telegram"]["late"] == {"media": 1, "recheck": 1}
     assert report["sources"]["gmail"]["late"] == {"model_error": 1}
+    assert report["sources"]["slack"]["late"] == {"recheck": 1}
     assert (report["stuck"]["count"], report["stuck"]["stages"]) == (1, {"no_job": 1})
     assert "private" not in str(report)
 
