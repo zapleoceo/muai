@@ -30,7 +30,8 @@ from dashboard.console.studio_team import state as st
 
 NEEDS = ("fin_transactions", "financier_seen", "financier_suggestions")
 NEW_QUESTIONS = 5  # новых вопросов за проход, остальные задаст следующий
-SIZE = 50  # операций в одном вопросе, остальные ждут решения по этим
+SIZE = 20  # операций в одном вопросе: текст называет каждую, остальные ждут решения по этим
+SEEN = ("marks", "question")  # что видел владелец
 Row = dict[str, Any]
 
 
@@ -83,7 +84,8 @@ async def _wanted(view: text_scan.View) -> dict[str, Want]:
 
 
 def _same(row: Row, want: Want) -> bool:
-    return (base_of(row), row["payload"].get("marks")) == (want.base, want.payload["marks"])
+    # Прежний текст мог назвать не все операции, поэтому сравнивается и он
+    return (base_of(row), *map(row["payload"].get, SEEN)) == (want.base, *map(want.payload.get, SEEN))
 
 
 async def _next_key(s: Any, want: Want) -> str:

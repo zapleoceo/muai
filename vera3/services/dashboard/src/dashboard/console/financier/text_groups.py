@@ -90,14 +90,13 @@ def _money(tx: Row) -> str:
 
 
 def question(found: list[Row], *, mixed: bool = False) -> str:
+    """Каждая операция названа датой и суммой: решение владельца не касается того, чего он не видел."""
     said = " ".join((found[0]["description"] or "").split())[:200]
+    listed = "; ".join(f"{tx['day']}: {_money(tx)}" for tx in found)
     if mixed:
-        listed = "; ".join(f"{tx['day']}: {_money(tx)}" for tx in found[:10])
-        rest = f"; и ещё {len(found) - 10}" if len(found) > 10 else ""
-        return f"Банк не назвал магазин: «{said}». Суммы разные: {listed}{rest}. Что это за операции?"
-    days = [str(tx["day"]) for tx in found]
-    when = days[0] if len(found) == 1 else f"с {min(days)} по {max(days)}, операций: {len(found)}"
+        return f"Банк не назвал магазин: «{said}». Суммы разные: {listed}. Что это за операции?"
+    when = listed if len(found) == 1 else f"операций: {len(found)} — {listed}"
     more = " Ответ нужен по каждой." if len(found) > 1 else ""
     if without_merchant(found[0]):
-        return f"Банк не назвал магазин: «{said}», каждый раз {_money(found[0])}, {when}. Что это за покупки? Ответ нужен по каждой."
+        return f"Банк не назвал магазин: «{said}», {when}. Что это за покупки? Ответ нужен по каждой."
     return f"Получатель не указан, в описании банка: «{said}» ({when}). Кто это и за что платёж?{more}"
