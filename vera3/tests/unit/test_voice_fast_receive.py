@@ -42,6 +42,14 @@ def receive(task: str, actor: str = "dot", offer_id: str | None = None):
                                     receive_voice_dispatch=True, offer_id=offer_id)
 
 
+async def offered_voice(suffix: str) -> str:
+    task = await open_voice(suffix)
+    assert await dispatcher.dispatch_one()
+    assert await receive_state(room=ROOM, task_id=task, actor="dot") == "waiting_for_offer"
+    assert await dispatcher.dispatch_one()
+    return task
+
+
 @pytest.mark.parametrize("legacy_client", [False, True])
 async def test_ready_before_dispatch_one_call_gets_real_offer(sqlite_db, legacy_client):
     task = await open_voice("a")
@@ -67,17 +75,13 @@ async def test_ready_before_dispatch_one_call_gets_real_offer(sqlite_db, legacy_
 
 
 async def test_dispatch_number_is_accepted_as_the_live_offer(sqlite_db):
-    task = await open_voice("a")
-    for _ in range(2):
-        assert await dispatcher.dispatch_one()
+    task = await offered_voice("a")
     result = await receive(task, offer_id=f"dispatch-{task}")
     assert result["ok"] and result["task"]["lease_holder"] == "dot"
 
 
 async def test_foreign_offer_number_is_still_refused(sqlite_db):
-    task = await open_voice("a")
-    for _ in range(2):
-        assert await dispatcher.dispatch_one()
+    task = await offered_voice("a")
     with pytest.raises(handoff.HandoffError):
         await receive(task, offer_id="dispatch-help-vc-other")
 
