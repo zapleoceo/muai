@@ -15,7 +15,10 @@ from sqlalchemy import select
 from test_room_inbox_event import ctx
 from vera_mcp import server
 from vera_mcp.office_routes import office_app
-from vera_shared.db.models_room_events import RoomEventOutboxRow, RoomEventSubscriptionRow
+from vera_shared.db.models_room_events import (
+    RoomEventOutboxRow,
+    RoomEventSubscriptionRow,
+)
 from vera_shared.room import event_outbox, privacy
 from vera_shared.timeutil import utc_naive_now
 
