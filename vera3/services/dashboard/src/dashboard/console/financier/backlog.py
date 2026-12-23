@@ -69,7 +69,7 @@ async def _step(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | None, gate: Gate)
 
 
 def _accepted(found: dict[str, suggestions.GroupAnswer]) -> set[str]:
-    return {group for group, answer in found.items() if answer.rejected_at is None}
+    return {group for group, answer in found.items() if answer.spreads}
 
 
 async def _reopened(found: dict[str, suggestions.GroupAnswer]) -> list[str]:
@@ -86,7 +86,9 @@ async def _share_answers(refs: set[str]) -> set[str]:
     """Ответ владельца по одной операции доходит до остальной группы одним предложением. Проводки не меняются."""
     found = await backlog_queue.answers(refs)
     for group, answer in found.items():
-        await suggestions.share_answer(group, answer)
+        withdrawn = await suggestions.share_answer(group, answer)
+        if withdrawn and answer.rest and not answer.shared:  # прежнее предложение снято: о группе нужно спросить
+            await suggestions.forget([group, *(f"tx:{ident}" for ident in answer.rest["tx_ids"])])
     await suggestions.forget(await _reopened(found))
     return _accepted(found)
 

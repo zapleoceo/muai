@@ -32,6 +32,21 @@ def recipient(name: str | None) -> str:
     return " ".join((name or "").split()).casefold()
 
 
+_MASK = "*•●∙#"
+_NUMBER_WORDS = frozenset((
+    "карта карту карты карте картка картку картки card visa mastercard счет счёт счета счёта рахунок рахунку"
+    " account iban перевод переказ transfer from").split())
+
+
+def identifies(name: str | None) -> bool:
+    """Называет ли поле получателя кого-то. Номер карты или счёта, в том числе скрытый звёздочками, — нет."""
+    said = recipient(name)
+    words = re.findall(r"[^\W\d_]+", said)
+    if not any(sign.isdigit() or sign in _MASK for sign in said):
+        return bool(words)
+    return any(len(word) > 2 and word not in _NUMBER_WORDS and set(word) - set("xх") for word in words)
+
+
 @dataclass(frozen=True)
 class OwnerRule:
     """Правило владельца: ответ на разбор «неизвестной» становится правилом для похожих операций."""
@@ -112,8 +127,8 @@ def own_transfer(tx: Tx, others: Iterable[Tx], confirmed: Iterable[frozenset[int
 def _fits(rule: OwnerRule, tx: Tx, text: str, name: str, direction: str) -> bool:
     if not rule.pattern.strip() or rule.direction not in (None, direction) or rule.currency not in (None, tx.currency):
         return False
-    if rule.exact:  # похожий, но другой получатель и чужой счёт не подходят; без счёта правила нет
-        return rule.account_id is not None and rule.account_id == tx.account_id and name == recipient(rule.pattern)
+    if rule.exact:  # похожий, но другой получатель, чужой счёт и номер вместо имени не подходят; без счёта правила нет
+        return identifies(rule.pattern) and rule.account_id is not None and rule.account_id == tx.account_id and name == recipient(rule.pattern)
     return rule.pattern.casefold() in text
 
 

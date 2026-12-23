@@ -132,6 +132,11 @@ class GroupAnswer:
     tx_ids: list[int]  # все операции группы
     rest: dict[str, Any] | None  # сводка ещё не объяснённых
     rejected_at: datetime | None = None  # владелец отказался распространять этот ответ на группу
+    shared: bool = True  # источник назвал получателя; номер карты вместо имени — нет, ответ остаётся своей операции
+
+    @property
+    def spreads(self) -> bool:
+        return self.shared and self.rejected_at is None
 
 
 def answer_key(group: str, explanation: str) -> str:
@@ -156,20 +161,21 @@ async def rejections(keys: list[str]) -> dict[str, datetime]:
             t.kind == "explanation", refused_by_owner(), t.key.in_(keys)))).all())
 
 
-async def share_answer(group: str, answer: GroupAnswer) -> None:
+async def share_answer(group: str, answer: GroupAnswer) -> bool:
     """Одно общее предложение: ответ владельца по одной операции — основание для остальных той же группы.
 
     Открытые вопросы и объяснения, заданные обо всей группе до ответа, и предложения с другим текстом снимаются.
     После отказа владельца предложения нет, а новый вопрос о группе остаётся. Решённые предложения не меняются.
+    True: что-то снято.
     """
     if not await has_table("financier_suggestions"):
-        return
+        return False
     t, key = suggestions_table.c, answer_key(group, answer.explanation)
-    similar = answer.rest if answer.rejected_at is None else None
+    similar = answer.rest if answer.spreads else None
     async with get_session() as s:
         opened = (await s.execute(select(t.id, t.kind, t.key, t.tx_id, t.payload).where(
             t.status == "open", t.kind.in_(("question", "explanation"))))).all()
-        members = set(answer.tx_ids) if answer.rejected_at is None else set()
+        members = set(answer.tx_ids) if answer.spreads else set()
         stale = [r.id for r in opened if ((r.key.startswith(f"{group}:") or r.payload.get("answered_tx_id") in answer.tx_ids)
                                           and (r.key != key or not similar))
                  or (r.tx_id in members and "similar" in r.payload)]
@@ -183,6 +189,7 @@ async def share_answer(group: str, answer: GroupAnswer) -> None:
             await s.execute(stmt.on_conflict_do_update(
                 index_elements=["kind", "key"], set_={"payload": stmt.excluded.payload}, where=t.status == "open"))
         await s.commit()
+    return bool(stale)
 
 
 RULE_PREFIX = "owner_rule:"

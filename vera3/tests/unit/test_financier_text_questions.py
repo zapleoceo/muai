@@ -1,4 +1,4 @@
-"""Операции без контрагента: предложение по тексту банка или один вопрос на группу, без модели. Данные выдуманы."""
+"""Операции без контрагента: предложение по фразе банка или один вопрос на группу, без модели. Данные выдуманы."""
 from dataclasses import replace
 from datetime import timedelta
 
@@ -146,34 +146,9 @@ async def test_a_payee_in_the_text_is_one_question(queue, change, groups):  # no
     assert [_ids(row) for row in found] == groups and "«Зразок І.»" in found[0]["payload"]["question"] and not calls
 
 
-async def test_the_answer_of_the_owner_reaches_the_group(queue, clock):  # noqa: F811
-    for ident in (1, 2, 3):
-        await _text(queue, ident, "Зразок І.", amount=f"-{ident}")  # текст банка называет получателя
-    await _pass()
-    await _answer(queue, 1, "Проезд", NOW + timedelta(hours=1))
-    clock.now = NOW + timedelta(hours=2)
-    await _pass()
-    offer, = await _open()
-    assert (offer["kind"], offer["payload"]["source"], _ids(offer)) == ("explanation", "owner_answer", [2, 3])
-    await _pass()
-    assert await _open() == [offer]
-    assert await suggestions.reject(offer["id"])
-    await _pass()
-    asked, = await _open()
-    assert asked["kind"] == "question" and _ids(asked) == [2, 3]
-    await _pass()
-    assert await _open() == [asked]
-    await _text(queue, 4, "Зразок І.", amount="-4")
-    for _ in range(2):
-        await _pass()
-        left, offer = await _open()  # отказ был о 2 и 3, новой операции ответ предлагается
-        assert left == asked and offer["kind"] == "explanation" and _ids(offer) == [4]
-    assert await suggestions.reject(asked["id"])
-    await _pass()
-    assert await _open() == [offer]  # о 2 и 3 больше не спрашивают
-
-
-@pytest.mark.parametrize("text", [CARD, "Возврат по карте · Bybit", "Перевод", "Переказ на картку", "deposit TRX"])
+@pytest.mark.parametrize("text", [CARD, "Возврат по карте · Bybit", "Перевод", "Переказ на картку", "deposit TRX",
+                                  "Оплата QR", "Перевод через приложение", "Card purchase", "POS payment", "Thanh toán QR",
+                                  "Chuyển khoản ngân hàng", "На карту **** 1234", "Зразок І."])
 async def test_an_answer_about_one_purchase_without_a_merchant_stays_with_it(queue, clock, text):  # noqa: F811
     for ident in (1, 2, 3):
         await _text(queue, ident, text)
@@ -184,7 +159,7 @@ async def test_an_answer_about_one_purchase_without_a_merchant_stays_with_it(que
     clock.now = NOW + timedelta(hours=2)
     for _ in range(2):
         await _pass()
-        asked, = await _open()  # та же сумма могла быть в другом месте: ответ остальным не предлагается
+        asked, = await _open()  # тот же текст бывает у другого продавца: ответ остальным не предлагается
         assert asked["kind"] == "question" and _ids(asked) == [2, 3] and "similar" not in asked["payload"]
     await _text(queue, 4, text)
     await _pass()

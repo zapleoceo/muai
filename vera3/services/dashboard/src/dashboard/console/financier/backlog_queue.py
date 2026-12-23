@@ -17,6 +17,7 @@ from sqlalchemy import BigInteger, DateTime, Numeric, bindparam, text
 from vera_shared.db.engine import get_session
 from vera_shared.events.visibility import not_hidden_sql
 from vera_shared.finance.explain_repo import OWNER_ANSWER
+from vera_shared.finance.explain_rules import identifies
 from vera_shared.inbox.finance_source import POSTINGS
 from vera_shared.projects.source_identity import veranda_mail_pattern
 
@@ -206,12 +207,11 @@ async def unexplained(refs: set[str]) -> set[int]:
         return set((await s.execute(stmt, params)).scalars())
 
 
-async def unnamed(refs: set[str], *, after: int = 0, limit: int, answered: bool = False) -> list[int]:
-    """Номера операций без контрагента после `after` либо последние, на которые ответил владелец."""
+async def unnamed(refs: set[str], *, after: int = 0, limit: int) -> list[int]:
+    """Номера операций без контрагента после `after`."""
     if not refs:
         return []
-    order = f"AND {OWNER_ANSWER} ORDER BY t.explained_at IS NULL, t.explained_at DESC, t.id DESC" if answered else "ORDER BY t.id"
-    stmt, params = _bound(f"SELECT t.id {_FROM} AND coalesce(trim(t.counterparty_raw), '') = '' AND t.id > :after {order} LIMIT :limit",
+    stmt, params = _bound(f"SELECT t.id {_FROM} AND coalesce(trim(t.counterparty_raw), '') = '' AND t.id > :after ORDER BY t.id LIMIT :limit",
                           {"refs": sorted(refs), "kinds": list(POSTINGS), "after": after, "limit": limit})
     async with get_session() as s:
         return list((await s.execute(stmt, params)).scalars())
@@ -252,7 +252,8 @@ async def answers(refs: set[str]) -> dict[str, GroupAnswer]:
         if given:
             last = max(given, key=lambda r: (r["explained_at"] or datetime.min, r["id"]))
             result[group] = GroupAnswer(last["id"], last["explanation"], [r["id"] for r in found],
-                                        summary([r for r in found if not r["known"]]), _revoked_at(last, gone))
+                                        summary([r for r in found if not r["known"]]), _revoked_at(last, gone),
+                                        identifies(last["counterparty_raw"]))
     # Отказы, данные до разделения групп по счетам, записаны с ключом без счёта и остаются в силе.
     keys = {group: [answer_key(g, a.explanation) for g in (group, group.partition("@")[0])] for group, a in result.items()}
     rejected = await rejections([key for pair in keys.values() for key in pair])
@@ -269,13 +270,19 @@ def _revoked_at(answer: dict[str, Any], gone: list[Any]) -> datetime | None:
                 and deps_plan.by_rules(rules_mod, answer, [r])), default=None)
 
 
+def settled_alone(tx: dict[str, Any]) -> bool:
+    """Объяснена сама по себе: получатель не назван или вместо него номер карты, остальных операций группы ответ не касается."""
+    return bool(tx["known"]) and not identifies(tx["counterparty_raw"])
+
+
 async def remainder(refs: set[str], tx: dict[str, Any]) -> tuple[dict[str, Any] | None, bool]:
     """Операции группы, о которых ещё можно спрашивать, и был ли по другим её операциям отказ отвечать."""
     group = account_group(tx)
     found = (await _groups(refs)).get(group, []) if group else []
     ids = [r["id"] for r in found]
-    refused, paired = await refused_in(ids), await in_pairs(ids)
-    return summary([r for r in await bank_rule.askable(found) if r["id"] not in refused | paired]), bool(refused)
+    refused = await refused_in(ids)
+    gone = refused | await in_pairs(ids) | {r["id"] for r in found if settled_alone(r)}
+    return summary([r for r in await bank_rule.askable(found) if r["id"] not in gone]), bool(refused)
 
 
 async def similar(refs: set[str], tx: dict[str, Any], offered: set[int] | None = None) -> dict[str, Any] | None:
@@ -288,7 +295,7 @@ async def similar(refs: set[str], tx: dict[str, Any], offered: set[int] | None =
         return None
     found = (await _groups(refs)).get(group, [])
     ids = [r["id"] for r in found]
-    gone = offered | await refused_in(ids) | await in_pairs(ids)
+    gone = offered | await refused_in(ids) | await in_pairs(ids) | {r["id"] for r in found if settled_alone(r)}
     return summary([r for r in found if r["id"] not in gone])
 
 
