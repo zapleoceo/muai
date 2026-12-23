@@ -79,3 +79,19 @@ async def test_answer_then_resume_requires_rebind(sqlite_db):
     result = await visit(resumed)
     assert result["action"] == "rebind" and result["task_id"] == "reply"
     assert result["task"] is None and "fencing_token" not in result
+
+
+@pytest.mark.parametrize("by,words", [("pm", "ответ PM"), ("owner", "ответ владельца")])
+async def test_the_executor_sees_who_answered(sqlite_db, by, words):
+    from vera_shared.room import questions
+
+    handle = (await register_instance(principal="claude"))["instance"]
+    async with sqlite_db() as db:
+        db.add(RoomTaskRow(room="main", task_id="reply", created_by="dot", auto_pickup=True))
+        await db.commit()
+    token = (await visit(handle))["task"]["fencing_token"]
+    asked = await questions.ask(room="main", task_id="reply", agent="claude", instance=handle,
+                                fencing_token=token, question="continue?")
+    await questions.answer(room="main", task_id="reply", qid=asked["qid"], text="yes", by=by)
+    reason = (await visit(handle))["reason"]
+    assert words in reason and ("не согласие владельца" in reason) == (by == "pm")

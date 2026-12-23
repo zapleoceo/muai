@@ -22,6 +22,7 @@ from dashboard.console import (
     office_pm,
     office_qa_role,
     office_telemetry,
+    pm_server_role,
     prompt_nightly,
 )
 from dashboard.console.department import roles
@@ -104,6 +105,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 roles.register(office_qa_role.ROLE)
 roles.register(financier_role.ROLE)
+roles.register(pm_server_role.ROLE)
 
 app = FastAPI(title="Vera 3.0 Dashboard", lifespan=lifespan)
 if console_only():

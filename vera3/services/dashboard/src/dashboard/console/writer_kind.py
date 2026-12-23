@@ -9,7 +9,7 @@ from vera_shared.room.source_kind import NOT_EXECUTOR_KINDS
 
 KIND_WINDOW = timedelta(days=7)
 # зарезервированные имена самой системы: не исполнители при любом роде
-NOT_EXECUTORS = frozenset({"owner", "office_dashboard", "veranda_bot", "system"})
+NOT_EXECUTORS = frozenset({"owner", "office_dashboard", "veranda_bot", "system", "pm"})
 # ЗАПАСНОЙ ПУТЬ для имён без явного рода (строки до 079): угадывание по имени.
 # Префикс только с дефисом, чтобы «smokey» или «e2eagent» остались исполнителями.
 LEGACY_SERVICE_NAMES = frozenset({"e2e", "smoke", "watchdog"})

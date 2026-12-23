@@ -142,6 +142,6 @@ async def test_pm_respects_hourly_qa_and_reservation(sqlite_db, stage):
     async with get_session() as db:
         event = await record_event(db, room="main", task_id="hourly", kind=stage,
                                    fencing_token=1, agent="dot", data={"manual": stage == "qa_fallback"})
-        due = pm.next_hour(event.at + (pm.RESERVE if stage == "qa_fallback" else 0 * MIN)) + 15 * MIN
+        due = pm.pm_review_wait.next_hour(event.at + (pm.pm_review_wait.RESERVE if stage == "qa_fallback" else 0 * MIN)) + 15 * MIN
     assert not await pm.reconcile_office(due - MIN)
     assert await pm.reconcile_office(due + MIN) == ["hourly"]
