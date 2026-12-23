@@ -46,6 +46,9 @@ FIELDS = {
     "limits": ("7d и week — одно недельное окно week. Окна лимитов, время сброса и замера. "
                "percent_used — 100 минус остаток в процентах."),
     "limits_source": "Если лимиты неизвестны, передайте unknown и null в limits.",
+    "runtime_settings": ("Тип клиента и где меняются его настройки. client: codex-desktop, codex-cli, claude-code, "
+                         "claude-desktop или other. prompt, tools, connectors: local (в самом клиенте), "
+                         "unavailable или unknown. Передавайте в каждом отчёте, без содержимого настроек."),
 }
 
 
