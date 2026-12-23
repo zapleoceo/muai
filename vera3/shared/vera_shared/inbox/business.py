@@ -124,7 +124,7 @@ def _photo(row: Row) -> bool:
         return False
     caption, mark, seen = _text(row).partition(_PHOTO_MARK)
     summary = " ".join(str(s.get("summary") or "") for s in signals)
-    return bool(mark and _SHIFT.search(seen) and not _found(caption, _FILE_TEXT, _TAG, _PAID)
+    return bool(mark and _SHIFT.search(seen) and not _found(caption, _FILE_TEXT, _TAG, _PAID, _PAYING, _OWN_MONEY)
                 and not _found(seen, _FILE_TEXT, _UNCLEAR)
                 and not _found(f"{caption}\n{seen}\n{summary}", _REQUEST, _PROBLEM, _PAYOUT, _TRANSFER, _BANK))
 

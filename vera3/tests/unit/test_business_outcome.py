@@ -228,7 +228,7 @@ async def test_a_sum_nobody_extracted_keeps_the_question(sqlite_db, case):
         "из кассы 20000", "купил продукты 320 тысяч", "я купил за свой счёт", "наличными 50", "расход 50",
         "чек итого 50", "20k наличными", "купили лёд 300 tr", "потратил на продукты двести", "расход пять тысяч",
         "Гостей 10. Долг 500", "bought ice 300", "cash 20k", "mua đá 300", "tiền mặt 50", "chi phí hai trăm")),
-    PLAIN, photo("Receipt, coffee"), photo("Гостевой счёт, стол 5", caption="расход 50"),
+    PLAIN, photo("Receipt, coffee"), photo("Гостевой счёт, стол 5, проверьте заказ", caption="расход 50"),
     ("[document] a.pdf\n--- document ---\nНакладная, лёд", VAGUE, {**SENDER, "media_kind": "document"}),
     photo("Гостевой счёт, стол 5, неразборчиво"), photo("", media_recognition="failed"),
 ])
@@ -250,8 +250,10 @@ async def test_other_numbers_ask_nothing(sqlite_db, case):
     assert (await saved())["decision"] == event_queue.NO_OPERATION
 
 
-async def test_own_money_is_never_an_ordinary_report(sqlite_db):
-    await without_sums(sqlite_db, ("я купил за свой счёт", QUIET, {}))
+@pytest.mark.parametrize("case", [
+    ("я купил за свой счёт", QUIET, {}), photo("Гостевой счёт, стол 5", QUIET, caption="за свой счёт")])
+async def test_own_money_is_never_an_ordinary_report(sqlite_db, case):
+    await without_sums(sqlite_db, case)
     assert await review() == (1, 0) and await asked() == "open"
 
 
