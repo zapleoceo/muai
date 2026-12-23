@@ -1,6 +1,7 @@
 /** Общие кирпичи окон Vera OS (из Vera Studio): значки, кнопки, карточка в окне, формы, запросы. */
 import { h } from "../js/dom.js";
 import { usd } from "../js/format.js";
+import { picture } from "../js/library.js";
 export { h };
 const glyphs = {
   wallet:"M20 8V5H5a2 2 0 0 0 0 4h16v11H5a2 2 0 0 1-2-2V7m18 5h-5a2 2 0 0 0 0 4h5",
@@ -40,11 +41,13 @@ export function svg(tag,attrs,...kids){
   for(const [k,v] of Object.entries(attrs)) el.setAttribute(k,v);
   el.append(...kids);return el;
 }
-export function icon(name,size=18){
+/** art — ключ значка в `library.js`; без него или без файла рисуется name. */
+export function icon(name,size=18,art=""){
+  if(art) return picture(art,size,()=>icon(name,size));
   return svg("svg",{width:size,height:size,viewBox:"0 0 24 24",fill:"none",stroke:"currentColor",
     "stroke-linecap":"round","stroke-linejoin":"round","stroke-width":size<=13?2.5:1.8,"aria-hidden":"true"},svg("path",{d:glyphs[name]||glyphs.vera}));
 }
-export const button=(text,fn,cls="",symbol="")=>h("button",{type:"button",class:cls,onclick:fn},symbol&&icon(symbol),text);
+export const button=(text,fn,cls="",symbol="",art="")=>h("button",{type:"button",class:cls,onclick:fn},symbol&&icon(symbol,art?20:18,art),text);
 export const tool=(label,symbol,fn)=>h("button",{type:"button","aria-label":label,title:label,class:"tool",onclick:fn},icon(symbol,17));
 export const mark=()=>h("img",{src:"static/img/mark.svg",alt:""});
 export const empty=msg=>box("empty",msg);

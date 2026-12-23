@@ -37,7 +37,7 @@
 .vera-net-empty { padding: 36px 18px; text-align: center; color: var(--muted); }
 .vera-net-controls { padding: 6px 8px; border-bottom: 1px solid var(--line); }
 .vera-net-actions { flex-wrap: nowrap; gap: 2px; margin-right: auto; }
-.vera-net-actions output { min-inline-size: 42px; text-align: center; font-size: 12px; font-variant-numeric: tabular-nums; }
+.vera-net-actions output { min-inline-size: 42px; text-align: center; font-size: var(--fs-s); font-variant-numeric: tabular-nums; }
 .vera-net-actions .tool { min-width: 35px; min-height: 34px; }
 .vera-net-mode[aria-pressed="true"], .vera-net-filters button[aria-pressed="true"] { background: var(--tint); color: var(--accent); }
 .vera-net-viewport {
@@ -74,7 +74,7 @@
   transform: translate(-50%, -50%);
   border: 1px solid var(--net-node-color);
   border-radius: 50%;
-  background: color-mix(in srgb, var(--net-node-color) 27%, var(--surface));
+  background: color-mix(in srgb, var(--net-node-color) 27%, var(--elevated));
   color: var(--ink);
   box-shadow: 0 1px 7px #0003;
   pointer-events: auto;
@@ -87,7 +87,7 @@
   outline-offset: 2px;
 }
 .vera-net-node.vera-net-inactive { opacity: .48; }
-.vera-net-mark { box-sizing: border-box; display: grid; place-items: center; font-size: clamp(9px, calc(var(--net-point-size) / 2.9), 14px); font-weight: 650; }
+.vera-net-mark { box-sizing: border-box; display: grid; place-items: center; font-size: clamp(9px, calc(var(--net-point-size) / 2.9), 14px); font-weight: var(--fw-semibold); }
 .vera-net-mark img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: 50%; }
 .vera-net-label {
   position: absolute;
@@ -101,12 +101,12 @@
   pointer-events: none;
   text-overflow: ellipsis;
   white-space: nowrap;
-  background: color-mix(in srgb, var(--pane) 93%, transparent);
+  background: var(--glass-dialog);
   color: var(--ink);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   line-height: 1.25;
 }
-.vera-net-key { padding: 8px 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; gap: 5px 14px; }
+.vera-net-key { padding: 8px 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: var(--fs-s); gap: 5px 14px; }
 .vera-net-key span { display: inline-flex; align-items: center; gap: 6px; }
 .vera-net-key i { display: inline-block; width: 14px; border-top: 2px solid var(--accent); }
 .vera-net-key span + span i { border-top-style: dashed; }
@@ -132,7 +132,7 @@
 .vera-net-page :is(.vera-net-map, .vera-net-panel) {
   background: var(--glass-card, var(--surface)); box-shadow: var(--glass-shine);
 }
-.vera-net-page .vera-net-matches { background: var(--glass, var(--surface)); backdrop-filter: var(--glass-blur); }
+.vera-net-page .vera-net-matches { background: var(--elevated); }
 .vera-net-page .vera-net-title { overflow-wrap: anywhere; }
 .vera-net-page .vera-net-filters > select { min-width: 0; }
 @container (max-width: 560px) {
@@ -140,7 +140,7 @@
     display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;
   }
   .vera-net-filters > :is(.vera-net-search, select:last-of-type, button) { grid-column: 1 / -1; }
-  .vera-net-page .vera-net-filters select { width: 100%; font-size: 14px; padding-inline: 8px 22px; }
+  .vera-net-page .vera-net-filters select { width: 100%; font-size: var(--fs-base); padding-inline: 8px 22px; }
   .vera-net-page .vera-net-actions .tool { min-width: 40px; min-height: 40px; }
   .vera-net-page .vera-net-controls { gap: 4px; }
   .vera-net-page .vera-net-viewport { height: clamp(248px, 42dvh, 375px); }

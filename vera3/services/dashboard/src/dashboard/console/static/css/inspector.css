@@ -1,5 +1,6 @@
 /* Use the application window width, including when resized on a large screen. */
-.frame > .inspector[open] { overflow-wrap:anywhere; }
+.frame > .inspector[open] { overflow-wrap:anywhere; background:transparent; }
+.inspector > header { background:var(--bg); }
 .inspector > header > h2 { min-width:0; }
 .inspector > header > button { flex:none; }
 .inspector > header .expand-detail { display:none; }
@@ -16,7 +17,7 @@
 @container (max-width:540px) {
   .inspector > .body { padding:16px 16px 30px; }
   .inspector > header { gap:8px; padding:10px 14px; }
-  .inspector > header h2 { font-size:16px; }
+  .inspector > header h2 { font-size:var(--fs-l); }
 }
 
 /* The dialog header is sticky. A task title inside it stays in the document flow. */
@@ -27,7 +28,7 @@
 .inspector .task-head > :is(h1,p) { margin:0; }
 .inspector .page:has(> .task-head) > * { min-width:0; max-width:100%; overflow-wrap:anywhere; }
 .inspector .page:has(> .task-head) .ask { margin:0; padding:0 0 0 12px; }
-.inspector .page:has(> .task-head) .question { font-size:16px; }
+.inspector .page:has(> .task-head) .question { font-size:var(--fs-l); }
 .inspector .page:has(> .task-head) :is(input,textarea,select,button) {
   min-width:0; max-width:100%; box-sizing:border-box;
 }
@@ -40,8 +41,8 @@
 .inspector .inbox-message .inbox-text { max-height:none; }
 @container (max-width:500px) {
   .inspector .page:has(> .task-head) { gap:14px; }
-  .inspector .task-head h1 { font-size:19px; }
-  .inspector .task-head .meta { font-size:13px; }
+  .inspector .task-head h1 { font-size:var(--fs-xl); }
+  .inspector .task-head .meta { font-size:var(--fs-m); }
   .inspector .task-head .status { white-space:normal; }
   .inspector .page:has(> .task-head) :is(input,textarea,select) { font-size:16px; }
 }

@@ -1,14 +1,15 @@
 /* Design tokens of the console: only custom properties, both themes. Restyling means changing values here.
    desk.css imports this file, so pages that link desk.css alone still get every token.
-   Text pairs keep a contrast of 4.5:1 and more: docs/console-style-tokens.md has the ratios. */
+   Materials let the wallpaper through and are blurred; tints lie on a material and add no blur of their own.
+   docs/console-style-tokens.md has the measured contrast. */
 
 /* Theme-independent scales. */
 :root {
-  --font: 13px/1.54 -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, Roboto, sans-serif;
+  --font: 14px/1.43 -apple-system, BlinkMacSystemFont, "Inter Variable", system-ui, "Segoe UI", Roboto, sans-serif;
   --fs-xs: 11px;
   --fs-s: 12px;
   --fs-m: 13px;
-  --fs-base: 13px;
+  --fs-base: 14px;
   --fs-l: 15px;
   --fs-xl: 22px;
   --fs-2xl: 24px;
@@ -17,9 +18,9 @@
   --fw-medium: 500;
   --fw-semibold: 600;
   --fw-bold: 700;
-  --lh-tight: 1.23;
-  --lh-base: 1.54;
-  --track-heading: -.02em;
+  --lh-tight: 1.27;
+  --lh-base: 1.43;
+  --track-heading: -.01em;
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
@@ -27,16 +28,21 @@
   --space-5: 24px;
   --space-6: 32px;
   --radius-xs: 6px;
-  --radius-control: 6px;
+  --radius-control: 8px;
   --radius-card: 12px;
-  --radius-window: 16px;
-  --radius-widget: 22px;
+  --radius-window: 14px;
+  --radius-toast: 16px;
+  --radius-widget: 20px;
+  --radius-dock: 22px;
   --radius-pill: 999px;
   --border-w: 1px;
-  --target: 36px;
-  --ease: cubic-bezier(.2,.8,.2,1);
+  --target: 32px;
+  --row: 40px;
+  --ease: cubic-bezier(.2,.8,.3,1);
+  --ease-lift: cubic-bezier(.3,1.15,.5,1);
   --dur-fast: .12s;
-  --dur-base: .2s;
+  --dur-base: .16s;
+  --dur-lift: .2s;
   --signal-min: #febc2e;
   --signal-max: #28c840;
   --signal-close: #ff5f57;
@@ -44,68 +50,71 @@
   --z-popover: 6000;
   --z-toast: 6500;
 }
-@media (pointer: coarse) { :root { --target: 44px; } }
+@media (pointer: coarse) { :root { --target: 44px; --row: 44px; } }
 
 /* Light theme. */
 body {
   --desktop: #001a44;
   --glow: #007dc4;
   --ink: #1d1d1f;
-  --muted: #5c5c61;
-  --text-3: #646469;
-  --bg: #ffffff;
-  --pane: #ecf5fc;
-  --surface: #ffffff;
-  --elevated: #f3f9fd;
-  --shell: #203746b8;
+  --muted: #48484d;
+  --text-3: #4a4a4f;
+  --bg: #f6f6f8;
+  --pane: #00000009;
+  --surface: #ffffffb8;
+  --elevated: #ffffff;
+  --shell: #00000047;
   --shell-ink: #f5f5f7;
-  --shell-hover: #ffffff24;
-  --shell-line: #ffffff24;
-  --line: #e5e5ea;
-  --line-strong: #85858b;
-  --control: #f0f0f2;
-  --control-line: #d1d1d6;
-  --field: #ffffff;
+  --shell-hover: #ffffff38;
+  --shell-line: #ffffff47;
+  --dock: #ffffff29;
+  --line: #00000014;
+  --line-strong: #66666c;
+  --control: #0000000d;
+  --control-line: #0000002e;
+  --field: #ffffffb8;
   --thumb: #ffffff;
-  --hover: #e6e6e9;
-  --press: #dcdce0;
-  --tint: #e6f0fb;
-  --accent: #0062cc;
-  --accent-fill: #0069d9;
+  --hover: #0000000b;
+  --press: #0000001a;
+  --tint: #007dc41a;
+  --accent: #004f82;
+  --accent-fill: #007ac0;
   --on-accent: #ffffff;
-  --focus: #0069d9;
-  --green: #1b7030;
+  --focus: #006aa8;
+  --green: #145525;
   --green-soft: #e3f6e8;
-  --red: #c80014;
+  --red: #a0000f;
   --red-soft: #ffe8e8;
-  --serious: #a34500;
+  --serious: #7d3500;
   --warn-soft: #fff1e3;
-  --signal-off: #d2d2d2;
+  --signal-off: #1d1d1f33;
   --backdrop: #00000033;
-  --shadow: 0 1px 2px #00000014, 0 10px 30px #0000002e;
-  --shadow-front: 0 0 0 .5px #00000040, 0 18px 54px #0000004d;
+  --shadow: 0 12px 32px #0000003d;
+  --shadow-front: 0 0 0 .5px #00000040, 0 30px 80px #00000061;
   --shadow-menu: 0 0 0 .5px #0000001f, 0 11px 34px #0000002e;
   --shadow-dialog: 0 0 0 .5px #0000001f, 0 30px 80px #00000038;
-  --shadow-control: 0 0 0 .5px #0000001f, 0 1px 2px #0000001f;
-  --s1: #0074e0;
-  --s2: #1f8f3f;
-  --s3: #c25e00;
-  --s4: #b526c9;
-  --s5: #e0194a;
-  --s6: #00808c;
-  --s7: #6155f5;
-  --s8: #d92b2f;
-  --glass: var(--surface);
-  --glass-window: var(--bg);
-  --glass-blur: none;
+  --shadow-control: 0 0 0 .5px #0000000f, 0 1px 3px #0000001f;
+  --s1: #0066c2;
+  --s2: #187233;
+  --s3: #a34e00;
+  --s4: #a81fbd;
+  --s5: #cf0f40;
+  --s6: #00717b;
+  --s7: #5548e8;
+  --s8: #c9202a;
+  --glass: #ffffffc7;
+  --glass-window: #f6f6f8cc;
+  --glass-menu: #ffffffd1;
+  --glass-dialog: #fffffff0;
   --glass-edge: var(--line);
   --glass-shine: inset 0 0 transparent;
-  --glass-rail: var(--pane);
-  --glass-card: #f5f5f7;
+  --glass-rail: #00000009;
+  --glass-card: var(--surface);
   --glass-top: transparent;
   --glass-lamp: #004b88;
   --glass-sky: #00adee;
-  --glass-track: #0000000f;
+  --glass-track: #0000000d;
+  --nav-active: #00000017;
 }
 
 /* Dark theme. */
@@ -113,42 +122,43 @@ body.dark {
   --desktop: #001a44;
   --glow: #007dc4;
   --ink: #f5f5f7;
-  --muted: #b0c1d1;
-  --text-3: #a3b5c6;
-  --bg: #1b2d39;
-  --pane: #112431;
-  --surface: #1b2d39;
-  --elevated: #152734;
-  --shell: #203746b8;
+  --muted: #c0c0c6;
+  --text-3: #bcbcc2;
+  --bg: #1e1e22;
+  --pane: #ffffff0a;
+  --surface: #ffffff0f;
+  --elevated: #2c2c2e;
+  --shell: #00000047;
   --shell-ink: #f5f5f7;
-  --shell-hover: #ffffff24;
-  --shell-line: #ffffff24;
-  --line: #34444f;
-  --line-strong: #8294a1;
-  --control: #293a45;
-  --control-line: #4d5b65;
-  --field: #293a45;
-  --thumb: #42525d;
-  --hover: #2f404b;
-  --press: #42525d;
-  --tint: #1f3c57;
-  --accent: #62b0ff;
-  --accent-fill: #006fdf;
+  --shell-hover: #ffffff38;
+  --shell-line: #ffffff47;
+  --dock: #ffffff29;
+  --line: #ffffff1a;
+  --line-strong: #98989f;
+  --control: #ffffff12;
+  --control-line: #ffffff33;
+  --field: #ffffff0f;
+  --thumb: #ffffff24;
+  --hover: #ffffff12;
+  --press: #ffffff24;
+  --tint: #0a8fd82e;
+  --accent: #7accf8;
+  --accent-fill: #007ac0;
   --on-accent: #ffffff;
   --focus: #409cff;
-  --green: #4ad968;
+  --green: #5ee07a;
   --green-soft: #0f2e19;
-  --red: #ff8a8c;
+  --red: #ffa3a5;
   --red-soft: #3d1416;
-  --serious: #ffa056;
+  --serious: #ffb176;
   --warn-soft: #3a2410;
-  --signal-off: #47555f;
+  --signal-off: #f5f5f733;
   --backdrop: #00000073;
-  --shadow: 0 1px 2px #0000004d, 0 10px 30px #00000073;
+  --shadow: 0 12px 32px #0000006b;
   --shadow-front: 0 0 0 .5px #ffffff1f, 0 30px 80px #0000008c;
   --shadow-menu: 0 0 0 .5px #ffffff1f, 0 11px 34px #00000099;
   --shadow-dialog: 0 0 0 .5px #ffffff1f, 0 30px 80px #00000099;
-  --shadow-control: 0 0 0 .5px #ffffff1a, 0 1px 2px #0000001f;
+  --shadow-control: 0 0 0 .5px #ffffff1a, 0 1px 3px #0000004d;
   --s1: #4aa8ff;
   --s2: #30d158;
   --s3: #ff9230;
@@ -157,8 +167,13 @@ body.dark {
   --s6: #00d2e0;
   --s7: #929dff;
   --s8: #ff6165;
-  --glass-card: #243541;
-  --glass-track: #ffffff14;
+  --glass: #1c1c1ec7;
+  --glass-window: #1e1e22cc;
+  --glass-menu: #1c1c1ed1;
+  --glass-dialog: #1c1c1ef0;
+  --glass-rail: #ffffff0a;
+  --glass-track: #ffffff12;
+  --nav-active: #ffffff21;
 }
 
 /* Older names for the same values. They stay on body so they follow whatever the theme resolves to. */
@@ -174,21 +189,23 @@ body {
   --critical: var(--red);
   --radius: var(--radius-card);
   --radius-s: var(--radius-control);
+  --frost: 20px;
+  --glass-blur: blur(var(--frost)) saturate(1.8);
+  --shell-blur: blur(24px);
 }
+@media (max-width:767px) { body { --frost: 10px; } }
 
-/* Accessibility and capability overrides: they must stay after both themes.
-   Windows and cards are opaque, only the top bar and the dock show the desktop through. */
-@supports ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))) {
-  body { --glass-blur: blur(14px) saturate(112%); }
-}
+/* Accessibility overrides: they must stay after both themes. Materials become opaque, tints keep working on them. */
 @media (prefers-reduced-transparency:reduce), (prefers-contrast:more), (forced-colors:active) {
   body,body.dark {
-    --shell: #203746;
-    --glass: var(--surface);
+    --shell: #001a44;
+    --dock: #001a44;
+    --glass: var(--bg);
     --glass-window: var(--bg);
+    --glass-menu: var(--elevated);
+    --glass-dialog: var(--elevated);
     --glass-blur: none;
-    --glass-shine: inset 0 0 transparent;
-    --glass-top: transparent;
+    --shell-blur: none;
   }
 }
 @media (prefers-contrast:more) {

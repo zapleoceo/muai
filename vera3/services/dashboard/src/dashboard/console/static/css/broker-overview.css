@@ -5,12 +5,12 @@
 .bm-name,.bm-stat { gap:4px }
 .bm-track,.bm-card,.bm-legend { gap:8px }
 .bm-group,.bm-model { gap:12px }
-.bm-card strong,.bm-stat strong,.bm-queue strong { font-size:clamp(17px,2.5cqw,25px); font-weight:650; letter-spacing:-.035em }
+.bm-card strong,.bm-stat strong,.bm-queue strong { font-size:clamp(17px,2.5cqw,25px); font-weight:var(--fw-semibold); letter-spacing:-.035em }
 .bm-traffic,.bm-columns,.bm-queue,.bm-attempts { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px }
 .bm-columns { grid-template-columns:repeat(2,minmax(0,1fr)); align-items:start }
 .bm-queue { grid-template-columns:repeat(4,minmax(0,1fr)); gap:5px }
-.bm-queue button { display:grid; gap:5px; padding:8px 3px; text-align:center; background:var(--pane); border-radius:10px }
-.bm-track small { font-size:11px }
+.bm-queue button { display:grid; gap:5px; padding:8px 3px; text-align:center; background:var(--pane); border-radius:var(--radius-control) }
+.bm-track small { font-size:var(--fs-xs) }
 .bm-track small:nth-child(2) { color:var(--ink); text-align:center }
 .bm-plot svg { display:block; width:100%; height:clamp(65px,9cqw,112px); cursor:crosshair }
 
@@ -19,7 +19,7 @@
 .bm-line:hover b,.bm-queue button:hover strong { color:var(--accent) }
 .bm-key { grid-template-columns:10px 1fr; align-items:center; gap:6px }
 .bm-key span { overflow-wrap:anywhere }
-.bm-legend { font-size:13px }
+.bm-legend { font-size:var(--fs-m) }
 @container(min-width:1080px) {
   .bm-attempts { grid-template-columns:repeat(6,minmax(0,1fr)) }
 }
@@ -36,10 +36,10 @@
   .bm-plot svg { height:45px }
   .bm .bm-track { gap:3px }
   .bm .bm-caption button { min-height:30px; padding-block:2px }
-  .bm .bm-card strong { font-size:18px }
+  .bm .bm-card strong { font-size:var(--fs-l) }
   .content .pad.bm { gap:7px }
   .bm-body,.bm-traffic { gap:9px }
-  .bm-queue small { font-size:11px }
+  .bm-queue small { font-size:var(--fs-xs) }
 }
 
 /* Read the three plots as one report, without repeated card frames. */
@@ -68,14 +68,14 @@
 }
 @container (max-width:360px) {
   .bm .bm-queue { grid-template-columns:repeat(2,minmax(0,1fr)) }
-  .bm .bm-caption h2 { font-size:15px }
+  .bm .bm-caption h2 { font-size:var(--fs-l) }
 }
 
 .bm-grid { display:grid; grid-template-columns:auto minmax(0,1fr); gap:3px 7px }
 .bm-y,.bm-x { display:flex; justify-content:space-between; line-height:1 }
 .bm-y { flex-direction:column; text-align:right }
 .bm-x { grid-column:2 }
-.bm-grid small { font-size:10px }
+.bm-grid small { font-size:var(--fs-xs) }
 .bm-grid .bm-plot { touch-action:pan-y; min-width:0 }
 .bm-model .bm-plot svg { height:112px }
 .bm-legend > .row { display:grid; grid-template-columns:minmax(0,1fr) 20% auto; gap:8px }
@@ -86,17 +86,17 @@
 .bm-series { display:grid; gap:7px; min-width:0 }
 .bm-series > .row small { color:var(--muted) }
 .bm-activity-row { display:grid; grid-template-columns:minmax(0,1fr) 39% minmax(72px,auto);
-  gap:9px; align-items:center; padding:4px 0; font-size:13px; line-height:1.2 }
+  gap:9px; align-items:center; padding:4px 0; font-size:var(--fs-m); line-height:1.2 }
 .bm-activity-row > span { overflow-wrap:anywhere }
-.bm-micro { cursor:crosshair; touch-action:pan-y; border-radius:5px }
+.bm-micro { cursor:crosshair; touch-action:pan-y; border-radius:var(--radius-xs) }
 .bm-micro svg { display:block; width:100%; height:38px }
 .bm-readout { text-align:right }
 .bm-readout .row { justify-content:flex-end; gap:9px }
 .bm-readout b:first-child { color:var(--accent) }
 .bm .bm-failed { color:var(--red) }
-.bm-readout small { font-size:10px }
+.bm-readout small { font-size:var(--fs-xs) }
 @container(max-width:400px) {
-  .bm-activity-row { font-size:12px; gap:6px; grid-template-columns:minmax(0,1fr) 34% auto }
+  .bm-activity-row { font-size:var(--fs-s); gap:6px; grid-template-columns:minmax(0,1fr) 34% auto }
 }
 
 .bm-volume { color:var(--accent) }

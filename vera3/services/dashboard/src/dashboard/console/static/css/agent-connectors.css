@@ -1,19 +1,19 @@
 .ag-settings .ag-access {min-width:0; border-bottom:1px solid var(--line); padding-block:3px}
-.ag-access > summary {cursor:pointer; padding:4px 0; font-weight:550; font-size:13px}
+.ag-access > summary {cursor:pointer; padding:4px 0; font-weight:var(--fw-medium); font-size:var(--fs-m)}
 .ag-access > summary::marker {color:var(--muted)}
-.ag-access b {float:right; border-radius:14px; background:var(--hover); padding:2px 9px; font-size:12px}
+.ag-access b {float:right; border-radius:var(--radius-card); background:var(--hover); padding:2px 9px; font-size:var(--fs-s)}
 .ag-access[open] > summary {color:var(--accent)}
-.ag-access small {display:block; color:var(--muted); font-size:12px; font-weight:400; line-height:1.45; overflow-wrap:anywhere}
+.ag-access small {display:block; color:var(--muted); font-size:var(--fs-s); font-weight:var(--fw-regular); line-height:1.45; overflow-wrap:anywhere}
 .ag-access summary small {padding-inline-start:15px}
 .ag-access-body {display:grid; gap:6px; margin-block:6px; grid-template-columns:minmax(0,1fr)}
-.ag-access-body input {width:100%; font-size:13px}
+.ag-access-body input {width:100%; font-size:var(--fs-m)}
 .ag-access-list {max-height:min(38dvh,310px); overflow:auto; scrollbar-width:thin}
 .ag-permission,.ag-access-empty {display:flex; align-items:center; gap:6px; padding:7px 1px; justify-content:space-between}
-.ag-permission strong {font-size:13px; font-weight:550; overflow-wrap:anywhere}
+.ag-permission strong {font-size:var(--fs-m); font-weight:var(--fw-medium); overflow-wrap:anywhere}
 .ag-permission + .ag-permission {border-top:1px solid var(--line)}
-.ag-access button {flex:none; font-size:12px; min-height:32px; padding:4px 9px; border:1px solid var(--line); background:var(--hover); color:var(--accent); border-radius:10px; cursor:pointer}
+.ag-access button {flex:none; font-size:var(--fs-s); min-height:32px; padding:4px 9px; border:1px solid var(--line); background:var(--hover); color:var(--accent); border-radius:var(--radius-control); cursor:pointer}
 .ag-permission[data-allowed=true] button {color:var(--ink); background:transparent}
 .ag-access button:hover {border-color:currentColor}
 .ag-access button:disabled {opacity:.5; cursor:wait}
-.ag-access small[role=alert] {color:var(--ink); padding:6px; background:var(--hover); border-radius:6px}
+.ag-access small[role=alert] {color:var(--ink); padding:6px; background:var(--hover); border-radius:var(--radius-xs)}
 @media (pointer:coarse) { .ag-access button {min-height:42px} }

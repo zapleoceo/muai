@@ -617,12 +617,16 @@ services:
     stop_grace_period: 30s
     volumes:
       - wa_control:/run/wa:ro
+      # Icons and portraits of the console, not in git (docs/console-library.md). Outside vera3/: deploy.sh
+      # runs rsync --delete over that tree.
+      - ${CONSOLE_LIBRARY_HOST_DIR:-/var/www/vera3-library}:/run/library:ro
     depends_on:
       ingestor-whatsapp:
         condition: service_started
       postgres:
         condition: service_healthy
     environment:
+      CONSOLE_LIBRARY_DIR: /run/library
       PULT_MCP_CLIENTS: "${PULT_MCP_CLIENTS:-}"
       PULT_MCP_KEY: "${PULT_MCP_KEY:-}"
       VERANDA_PAYMENT_MAILBOX: "${VERANDA_PAYMENT_MAILBOX:-}"

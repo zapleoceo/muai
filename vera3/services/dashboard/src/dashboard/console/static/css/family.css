@@ -17,8 +17,8 @@
 .ft-results:not([hidden]) {
   position: absolute; inset: calc(100% + 5px) 0 auto; display: grid;
   max-height: min(50vh, 330px); overflow: auto; gap: 2px; padding: 6px;
-  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-card);
-  box-shadow: 0 8px 24px #0003;
+  background: var(--elevated); border: 1px solid var(--line); border-radius: var(--radius-card);
+  box-shadow: var(--shadow-menu);
 }
 .ft-results button { text-align: left; white-space: normal; }
 .ft-split {
@@ -36,16 +36,16 @@
 .ft-identity h2 { flex: 1; min-width: 0; margin: 0; font-size: 1.05rem; }
 .ft-initials {
   border-radius: 50%; background: var(--fern); width: 36px; flex-shrink: 0;
-  line-height: 36px; text-align: center; font-weight: 600; color: var(--leaf);
+  line-height: 36px; text-align: center; font-weight: var(--fw-semibold); color: var(--leaf);
 }
 .ft-edit { justify-self: start; }
 .ft-details {
-  display: grid; gap: 6px; margin: 0; padding: 9px; border-radius: 8px; background: var(--pane);
+  display: grid; gap: 6px; margin: 0; padding: 9px; border-radius: var(--radius-control); background: var(--pane);
 }
 .ft-detail { display: grid; grid-template-columns: minmax(72px, 29%) minmax(0, 1fr); gap: 6px; }
 .ft-detail dt { color: var(--muted); }
 .ft-detail dd { margin: 0; }
-.ft-confidence { justify-self: start; padding: 4px 8px; background: var(--fern); border-radius: 6px; }
+.ft-confidence { justify-self: start; padding: 4px 8px; background: var(--fern); border-radius: var(--radius-xs); }
 .ft-record { border-top: 1px solid var(--line); padding: 8px 0 0; }
 .ft-record .ft-row > :first-child { white-space: normal; flex: 1; text-align: left; }
 .ft-copy { white-space: pre-wrap; line-height: 1.45; }
@@ -63,7 +63,6 @@
 .ft-page :is(.ft-profile, .ft-graph, .ft-empty) {
   background: var(--glass-card, var(--surface)); box-shadow: var(--glass-shine);
 }
-.ft-page .ft-results { background: var(--glass, var(--surface)); backdrop-filter: var(--glass-blur); }
 .ft-page .ft-graph-viewport { background-color: var(--glass-rail, var(--pane)); }
 .ft-page .ft-notice:empty { display: none; }
 @container (max-width: 520px) {

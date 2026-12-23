@@ -2,8 +2,8 @@
 .bq-wrap { display: flex; flex-direction: column; height: 100%; min-width: 0; color: var(--ink); container-type: inline-size; }
 .bq-bar { display: flex; align-items: center; gap: 10px; padding: 9px 15px; border-bottom: 1px solid var(--separator); }
 .bq-bar > svg { flex: none; color: var(--accent); }
-.bq-bar h2 { margin: 0; font-size: 16px; flex: 1; }
-.bq-status { padding: 0 15px; min-height: 1.4em; font-size: 13px; }
+.bq-bar h2 { margin: 0; font-size: var(--fs-l); flex: 1; }
+.bq-status { padding: 0 15px; min-height: 1.4em; font-size: var(--fs-m); }
 .bq-status:empty { display: none; }
 .bq-error { color: var(--red); }
 .bq-body { display: grid; grid-template-columns: minmax(180px, 240px) minmax(0, 1fr); flex: 1; min-height: 0; gap: 12px; padding: 8px 15px 15px; }
@@ -20,7 +20,7 @@
 .bq-stats { display: grid; gap: 2px; margin: 8px 0; }
 .bq-edit { display: grid; gap: 8px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--separator); }
 .bq-edit h4 { margin: 0; }
-.bq-edit label { display: grid; gap: 3px; min-width: 0; font-size: 13px; }
+.bq-edit label { display: grid; gap: 3px; min-width: 0; font-size: var(--fs-m); }
 .bq-edit input:not([type=checkbox]), .bq-edit select { box-sizing: border-box; width: 100%; min-width: 0; }
 .bq-edit-top { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; }
 .bq-edit-steps { display: grid; gap: 7px; }
@@ -34,7 +34,7 @@
 .bq-fields, .bq-timeouts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
   gap: 7px; margin: 6px 0; }
 .bq-timeouts { grid-template-columns: repeat(auto-fit, minmax(min(100%, 6rem), 1fr)); }
-.bq-help { margin: 5px 0; font-size: 13px; }
+.bq-help { margin: 5px 0; font-size: var(--fs-m); }
 .bq-add, .bq-save { justify-self: start; }
 .bq-edit-step > :is(.bq-grip, .bq-del), .bq-bar > .bq-reload { min-width: 40px; min-height: 40px; padding: 0 8px; }
 .bq-edit [hidden] { display: none; }

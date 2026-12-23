@@ -11,20 +11,20 @@
 .feed-row details[open] > summary > svg { transform: rotate(90deg); }
 .feed-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 8px; min-width: 0; }
 .feed-title, .feed-result, .feed-author { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.feed-title { color: var(--ink); font-size: 14px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-.feed-result { color: var(--ink); font-size: 13px; overflow-wrap: anywhere; display: -webkit-box;
+.feed-title { color: var(--ink); font-size: var(--fs-base); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.feed-result { color: var(--ink); font-size: var(--fs-m); overflow-wrap: anywhere; display: -webkit-box;
   -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .feed-author, .feed-time, .feed-reason, .feed-origin { color: var(--muted); }
-.feed-author, .feed-time { font-size: 12px; white-space: nowrap; }
+.feed-author, .feed-time { font-size: var(--fs-s); white-space: nowrap; }
 .feed-time { font-variant-numeric: tabular-nums; }
 .feed-summary > :not(:first-child)::before { content: "·"; display: inline-block; padding-inline-end: 8px; color: var(--muted); }
-.feed-details { display: grid; gap: 8px; padding: 0 10px 10px; font-size: 13px; }
+.feed-details { display: grid; gap: 8px; padding: 0 10px 10px; font-size: var(--fs-m); }
 .feed-origin, .feed-task { display: flex; flex-wrap: wrap; gap: 3px 12px; overflow-wrap: anywhere; }
 .feed-task a { color: var(--accent); }
 .feed-steps { list-style: none; margin: 0; padding: 0; display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 104px), 1fr)); gap: 4px; }
-.feed-step { display: flex; flex-direction: column; min-width: 0; padding: 3px 6px; border-radius: var(--radius-control); border: 1px solid var(--line); font-size: 12px; color: var(--muted); }
-.feed-step b { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.feed-step { display: flex; flex-direction: column; min-width: 0; padding: 3px 6px; border-radius: var(--radius-control); border: 1px solid var(--line); font-size: var(--fs-s); color: var(--muted); }
+.feed-step b { font-weight: var(--fw-semibold); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .feed-step-detail { overflow-wrap: anywhere; }
 .feed-step[data-state=done] { color: var(--green); background: var(--green-soft); }
 .feed-step[data-state=active] { color: var(--accent); border-color: var(--accent); background: var(--tint); }

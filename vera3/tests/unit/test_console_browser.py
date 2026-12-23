@@ -933,9 +933,9 @@ async def test_desktop_window_minimizes_maximizes_moves_and_remembers(served, ch
     restored = (await office.bounding_box())["width"]
     stage = await page.locator("#stage").bounding_box()
     rail = await page.locator("#dock").bounding_box()
-    assert restored < stage["width"] < 1280
-    assert stage["x"] + stage["width"] <= rail["x"]
-    assert rail["height"] > rail["width"]
+    assert restored < stage["width"] <= 1280
+    assert stage["y"] + stage["height"] <= rail["y"]
+    assert rail["width"] > rail["height"]
     await office.get_by_role("button", name="Развернуть").click()
     assert (await office.bounding_box())["width"] == pytest.approx(stage["width"], abs=1)
     await office.locator(".titlebar strong").dblclick()
