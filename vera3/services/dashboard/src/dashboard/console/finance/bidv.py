@@ -1,6 +1,7 @@
 """Письма банка BIDV: что в них подтверждено самим банком. Без модели, записи и догадок о владельце."""
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -23,6 +24,8 @@ WHEN = re.compile(r"\btime\s*:\s*(\d\d/\d\d/\d{4}\s+\d\d:\d\d:\d\d)", re.I)
 CARD_NUMBER = re.compile(r"\bcard\s+number\s*:\s*(\w+)", re.I)
 APPROVAL = re.compile(r"\bapproval\s+code\s*:\s*([a-z0-9]{4,12})\b", re.I)
 BENEFICIARY = re.compile(r"\bbeneficiary\s+name\s*:\s*(.{2,80}?)\s+số\s+tài\s+khoản", re.I | re.S)
+DEBITED = re.compile(r"\bdebit\s+account\s*:\s*(\w+)", re.I)
+CREDITED = re.compile(r"\bbeneficiary\s+account(?:/\s*card\s+number)?\s*:\s*(\S+)", re.I)
 SHOP = re.compile(r"\btại/\s*at\s*:\s*(.{2,80}?)\s+(?:mã|trạng\s+thái)\s+giao\s+dịch", re.I | re.S)
 
 #: Время в письмах вьетнамское. Письма приходят и через неделю, поэтому месяц ищем с запасом.
@@ -41,6 +44,8 @@ class Letter:
     reference: str = ""
     when: datetime | None = None
     party: str = ""
+    account: str = ""
+    target: str = ""
 
 
 def _text(pattern: re.Pattern, body: str) -> str:
@@ -84,9 +89,10 @@ def _transfer(body: str, matches: list[re.Match]) -> Letter | None:
         return None
     first, second, fee = found
     number = REFERENCE.search(body, 0, matches[first].start())
-    # Имена сторон не доказывают, чьи счета: направление и владельца указывает человек.
+    # Имена сторон не доказывают, чьи счета: без подтверждённого номера решает человек.
     return Letter("unknown", first, frozenset(i for i in (second, fee) if i is not None), fee=fee,
                   when=_when(body), party=_text(BENEFICIARY, body),
+                  account=_text(DEBITED, body), target=_text(CREDITED, body),
                   reference=f"bidv:{number[1]}" if number and any(c.isdigit() for c in number[1]) else "")
 
 
@@ -98,7 +104,25 @@ def _card(body: str, title: re.Match, matches: list[re.Match]) -> Letter | None:
     # Короткий код подтверждения повторяется: один он операцию не различает.
     reference = f"bidv-card:{card}:{code}:{when.isoformat()}" if when and card and code else ""
     return Letter("refund" if title["refund"] else "expense", amounts[0], reference=reference,
-                  when=when, party=_text(SHOP, body))
+                  when=when, party=_text(SHOP, body), account=card)
+
+
+def fingerprint(mailbox: str, number: str) -> str:
+    """Банк показывает карту маской, поэтому номер различаем только внутри одного почтового ящика."""
+    number = number.strip().casefold()
+    return hashlib.sha256(f"bidv:{mailbox}:{number}".encode()).hexdigest() if number else ""
+
+
+def owned(book: list[dict]) -> frozenset[str]:
+    """Свои счета видны по журналу: правка, отмена или архив подтверждения действуют сразу, спор снимает доверие."""
+    live = [r for r in book if r.get("account_key") and not r["archived"] and not r.get("reopened")]
+    own = {r["account_key"] for r in live if r.get("account_owner") == r.get("payer") == "self"}
+    return frozenset(own - {r["account_key"] for r in live if r.get("account_owner") == "other"})
+
+
+def between_own(letter: Letter, mailbox: str, own: frozenset[str]) -> bool:
+    """Свой перевод доказывают только оба номера. Незнакомый получатель может оказаться другим своим счётом."""
+    return letter.kind == "unknown" and {fingerprint(mailbox, n) for n in (letter.account, letter.target)} <= own
 
 
 def official(sender: str) -> bool:

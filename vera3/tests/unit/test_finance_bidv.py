@@ -5,7 +5,7 @@ from datetime import datetime
 
 import pytest
 from console_kit import client, console_app
-from dashboard.console.finance import history, sources
+from dashboard.console.finance import bidv, history, sources
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 
@@ -17,6 +17,7 @@ REFUND = "BIDV - THÔNG BÁO HOÀN TRẢ GIAO DỊCH THẺ THÀNH CÔNG"
 WITHIN = "Winthin BIDV transfer receipt"
 BETWEEN = "Interbank transfer receipt"
 NOON = "03/01/2026 10:20:30"
+OWN = frozenset(bidv.fingerprint("fixture", number) for number in ("1111xx2222", "MINE1", "MINE2"))
 
 
 def card(amount="250,000 VND", at=NOON, code="A1B2C3", number="1111xx2222"):
@@ -33,11 +34,11 @@ def refusal(at=NOON):
             "Unsuccess Lý do/ Reason : Not sufficient funds")
 
 
-def transfer(to="TEST RECIPIENT", number="001ab-CD2", note="", fee="Miễn phí", at=NOON):
+def transfer(to="TEST RECIPIENT", number="001ab-CD2", note="", fee="Miễn phí", at=NOON, source="TEST", target="TEST"):
     return (f"Dear Valued Customer: OWNER SAMPLE BIDV xin Transaction time: {at} Số tham chiếu: "
-            f"Reference number: {number} Tài khoản nguồn: Debit account: TEST Số tiền giao dịch: Transaction amount: "
+            f"Reference number: {number} Tài khoản nguồn: Debit account: {source} Số tiền giao dịch: Transaction amount: "
             f"{note} 250,000 VND Phí giao dịch: Transaction fee: {fee} Tên người thụ hưởng: Beneficiary name: {to} "
-            f"Số tài khoản thụ hưởng: Beneficiary account: TEST Số tiền ghi có: Credit amount: {note} 250,000 VND")
+            f"Số tài khoản thụ hưởng: Beneficiary account: {target} Số tiền ghi có: Credit amount: {note} 250,000 VND")
 
 
 @pytest.fixture(autouse=True)
@@ -45,9 +46,9 @@ def _allowed(monkeypatch):
     monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["gmail","fixture"]]')
 
 
-def parse(body, subject, sender=SENDER, at=datetime(2026, 1, 4, 5)):
+def parse(body, subject, sender=SENDER, at=datetime(2026, 1, 4, 5), own=frozenset()):
     found, = sources.extract({"id": 1, "at": at, "account": "fixture", "source": "gmail", "project": "personal",
-                              "triage": {}, "content": body, "meta": {"subject": subject, "from": sender}}, set())
+                              "triage": {}, "content": body, "meta": {"subject": subject, "from": sender}}, set(), own)
     return found
 
 
@@ -143,3 +144,94 @@ async def test_refusal_cannot_be_posted_and_a_retry_is_not_a_repeat(sqlite_db):
                 "rev": 0, "kind": "expense", "amount": amount, "currency": "VND", "day": "2026-01-03",
                 "title": "Проба", "payer": "self", "account_owner": "self"})
             assert answer.status_code == 422, answer.text
+
+
+@pytest.mark.parametrize(("body", "subject", "kind", "party"), [
+    (card(), CARD, "expense", "self"),
+    (card(number="1111xx3333"), CARD, "expense", "unknown"),
+    (transfer(source="MINE1", target="MINE2"), WITHIN, "transfer", "self"),
+    (transfer(source="MINE1", target="OUTSIDE"), BETWEEN, "unknown", "self"),
+    (transfer(source="MINE1", target="OUTSIDE", to="OWNER SAMPLE"), BETWEEN, "unknown", "self"),
+    (transfer(source="MINE1").replace("Beneficiary account", "Recipient"), BETWEEN, "unknown", "self"),
+    (transfer(source="MINE1", target="").replace("Beneficiary account: ", "Beneficiary account:"), BETWEEN, "unknown", "self"),
+    (transfer(source="OUTSIDE", target="MINE1"), BETWEEN, "unknown", "unknown"),
+    (transfer(source="").replace("Debit account: ", "Debit account - "), BETWEEN, "unknown", "unknown"),
+])
+def test_only_confirmed_numbers_prove_ownership(body, subject, kind, party):
+    row = parse(body, subject, own=OWN)
+    assert (row["kind"], row["payer"], row["account_owner"]) == (kind, party, party)
+    assert (row["classification"] == "unverified") == (kind == "unknown")
+
+
+def test_same_mask_in_another_mailbox_is_another_card():
+    assert bidv.fingerprint("fixture", "1111xx2222") != bidv.fingerprint("other", "1111xx2222")
+    assert bidv.fingerprint("fixture", " ") == ""
+
+
+def test_refusal_on_an_own_card_stays_declined():
+    assert parse(refusal(), DECLINED, own=OWN)["classification"] == "declined"
+
+
+@pytest.mark.parametrize("target", ["OUTSIDE", "MINE2"])
+def test_confirming_an_account_keeps_the_key_of_posted_letters(target):
+    body = transfer(source="MINE1", target=target)
+    assert parse(body, BETWEEN)["proof"] == parse(body, BETWEEN, own=OWN)["proof"] != ""
+
+
+async def _post(ident, **fields):
+    async with client(console_app()) as web:
+        path = f"{BASE}/evt-{ident}-0" + ("/undo" if set(fields) == {"rev"} else "")
+        body = fields if path.endswith("undo") else {
+            "rev": 0, "kind": "expense", "currency": "VND", "day": "2026-01-03", "title": "Проба",
+            "payer": "self", "account_owner": "self", **fields}
+        return await web.post(path, json=body)
+
+
+async def _three():
+    return [await _letter(code, card(f"{n}0,000 VND", code=code), CARD, datetime(2026, 1, 3, 5))
+            for n, code in ((1, "AAAA"), (2, "BBBB"), (3, "CCCC"))]
+
+
+async def _owner(ident):
+    return (await sources.proposal(f"evt-{ident}-0"))["account_owner"]
+
+
+@pytest.mark.asyncio
+async def test_confirming_one_operation_makes_the_account_own(sqlite_db):
+    first, _, third = await _three()
+    assert (await _post(first, amount="10000")).status_code == 200
+    assert await _owner(third) == "self"
+    owners = {i["account_owner"] for i in (await history.history_preview("2026-01"))["items"]}
+    assert owners == {"self"}
+    page = await sources.BudgetAgent.review("2026-01")
+    assert "account_key" not in str(page) and "1111xx2222" not in str(page)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [
+    {"account_owner": "other", "payer": "other"}, {"account_owner": "unknown"}, {"archived": True}, None])
+async def test_correcting_the_same_record_takes_the_trust_back(sqlite_db, change):
+    first, _, third = await _three()
+    saved = (await _post(first, amount="10000")).json()
+    stale = await _post(first, amount="10000", rev=saved["rev"] + 5, account_owner="other", payer="other")
+    assert stale.status_code == 409 and await _owner(third) == "self"
+    answer = await _post(first, rev=saved["rev"], **({"amount": "10000", **change} if change else {}))
+    assert answer.status_code == 200, answer.text
+    assert await _owner(third) == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_undo_leaves_an_independent_confirmation(sqlite_db):
+    first, second, third = await _three()
+    saved = (await _post(first, amount="10000")).json()
+    assert (await _post(second, amount="20000")).status_code == 200
+    assert (await _post(first, rev=saved["rev"])).status_code == 200
+    assert await _owner(third) == "self"
+
+
+@pytest.mark.asyncio
+async def test_an_account_named_foreign_once_is_not_trusted(sqlite_db):
+    first, second, third = await _three()
+    await _post(first, amount="10000")
+    assert (await _post(second, amount="20000", account_owner="other", payer="other")).status_code == 200
+    assert await _owner(third) == "unknown"

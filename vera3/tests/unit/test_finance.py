@@ -311,9 +311,9 @@ async def test_source_scope_is_not_a_cartesian_product(sqlite_db, monkeypatch):
     processed = []
     original = sources.extract
 
-    def trace(row, chats):
+    def trace(row, chats, own):
         processed.append((row["source"], row["account"]))
-        return original(row, chats)
+        return original(row, chats, own)
 
     monkeypatch.setattr(sources, "extract", trace)
     async with client(console_app()) as c:
