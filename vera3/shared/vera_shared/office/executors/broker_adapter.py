@@ -52,6 +52,7 @@ from vera_shared.office.executors.broker_repo import (
 )
 from vera_shared.office.executors.broker_run_state import ActiveRun, LeaseHolder
 from vera_shared.office.executors.broker_runs import pump_run, release_run, report
+from vera_shared.office.executors.broker_scale import ScaleBoard
 from vera_shared.office.executors.broker_stop import stop_runs
 from vera_shared.office.executors.broker_submit import submit_run
 from vera_shared.office.ports.executor import DeclineReason, NotAllowed, OfferLost
@@ -77,6 +78,8 @@ LIMITS_SOURCE = "broker_spend"
 #: лимиты неизвестны: причина брокера → limits_source (колонка на 16 знаков)
 UNKNOWN_SOURCES = {"login_unconfirmed": "broker_login", "not_measured": "broker_unread",
                    "provider_no_data": "broker_no_data"}
+#: office_executors.max_parallel: CHECK BETWEEN 1 AND 16
+HELLO_PARALLEL_MAX = 16
 
 AccountKey = tuple[str, str | None, tuple[tuple[str, float, str], ...], str | None]
 
@@ -118,8 +121,12 @@ class BrokerExecutor:
     def __init__(self, worker: BrokerWorker, broker: BrokerJobs, *,
                  access: ProjectAccess | None = None,
                  evidence: WorkspaceEvidenceSink | None = None,
-                 checks: WorkspaceChecks | None = None) -> None:
+                 checks: WorkspaceChecks | None = None,
+                 board: ScaleBoard | None = None) -> None:
         self.worker, self._broker = worker, broker
+        self._board = board
+        self._capacity: BrokerCapacity | None = None
+        self._announced = worker.max_parallel
         self._access = access if access is not None else configured_access()
         self._evidence = evidence or DiscardEvidence()
         self._checks = checks
@@ -139,7 +146,41 @@ class BrokerExecutor:
     def _seen(self, cap: BrokerCapacity) -> BrokerCapacity:
         """Каждый ответ capacity обновляет учётку: брокер без поля даёт None."""
         self._account, self._account_at = cap.account, time.monotonic()
+        self._capacity = cap
         return cap
+
+    # --- что читает расчёт числа прогонов (broker_scale.Scaled) ---
+    @property
+    def principal(self) -> str:
+        return self.worker.principal
+
+    @property
+    def account_id(self) -> str:
+        return self.worker.account_id
+
+    @property
+    def static_parallel(self) -> int:
+        return self.worker.max_parallel
+
+    @property
+    def active(self) -> int:
+        return len(self.runs)
+
+    @property
+    def last_capacity(self) -> BrokerCapacity | None:
+        return self._capacity
+
+    @property
+    def last_account(self) -> BrokerAccount | None:
+        return self._account
+
+    def parallel(self) -> int:
+        """Сколько прогонов может идти сейчас: без расчёта — /n из OFFICE_BROKER_EXECUTORS.
+        Меньше идущих — только «новых не брать»: идущие прогоны не прерываются."""
+        return self.worker.max_parallel if self._board is None else self._board.limit(self)
+
+    def _full(self) -> bool:
+        return len(self.runs) >= self.parallel()
 
     async def register(self) -> dict[str, Any]:
         w = self.worker
@@ -154,9 +195,15 @@ class BrokerExecutor:
         w, h = self.worker, self._held()
         projects = self._claimed = await self._projects() if free is None else free
         self._claim_at = time.monotonic() + CLAIM_EVERY_S
+        self._announced = self._hello_parallel()
         return await enrollment.office_hello(w.principal, h.instance, enrollment.HelloClaim(
-            w.runtime, MACHINE, w.account_id, tuple(sorted(projects)), w.max_parallel,
+            w.runtime, MACHINE, w.account_id, tuple(sorted(projects)), self._announced,
             profile=account_profile(w, self._account)))
+
+    def _hello_parallel(self) -> int:
+        """Диспетчер сверяет живые аренды с этим числом; в базе оно от 1 до 16. Ноль не
+        объявляется: без места заявка и так пустая, оферов нет."""
+        return max(1, min(HELLO_PARALLEL_MAX, self.parallel()))
 
     async def sync_account(self) -> bool:
         """Учётка и окна лимитов брокера → office_report (limits_source=broker_spend).
@@ -200,7 +247,7 @@ class BrokerExecutor:
         повторы карточки. О заявке, долго пустой не из-за своих прогонов и пауз, узнаёт владелец."""
         now = datetime.now(UTC)
         held = self._faults.held(now)
-        if self._paused() or WHOLE in held or len(self.runs) >= self.worker.max_parallel:
+        if self._paused() or WHOLE in held or self._full():
             await self._empty.note(None, now)
             return frozenset()
         try:
@@ -235,7 +282,7 @@ class BrokerExecutor:
             free = await self._free()
         except BrokerRefused:
             return  # прежняя заявка: брокер не ответил, а не занял проекты
-        if free != self._claimed:
+        if free != self._claimed or self._hello_parallel() != self._announced:
             await self._hello(free)
         await self.sync_account()
 
@@ -290,7 +337,7 @@ class BrokerExecutor:
         try:
             cap = self._seen(await self._broker.capacity(w.capability))
             cap = replace(cap, projects=cap.projects - held)
-            reason = capacity_decline(cap, len(self.runs), w.max_parallel, executor_projects())
+            reason = capacity_decline(cap, len(self.runs), self.parallel(), executor_projects())
         except BrokerRefused as exc:
             log.warning("%s: capacity refused (%s), offer %s declined", w.principal,
                         exc.code, offer_id)
@@ -326,7 +373,7 @@ class BrokerExecutor:
         w, h, now = self.worker, self._held(), datetime.now(UTC)
         held = self._faults.held(now)
         if (time.monotonic() < self._pick_at or self._paused() or WHOLE in held
-                or len(self.runs) >= w.max_parallel or not self_pickup_projects()):
+                or self._full() or not self_pickup_projects()):
             return None
         self._pick_at = time.monotonic() + PICK_EVERY_S
         try:
@@ -334,7 +381,7 @@ class BrokerExecutor:
         except BrokerRefused as exc:
             log.warning("%s: capacity refused (%s), no pickup", w.principal, exc.code)
             return None
-        if not cap.enabled or cap.free <= 0:
+        if not cap.enabled or cap.free <= 0 or self._full():  # расчёт по свежей ёмкости
             return None
         picked = await pick_task(h, cap.projects - held, self._access)
         if picked is None:

@@ -16,6 +16,7 @@ from vera_shared.office.executors.broker_adapter import BrokerExecutor
 from vera_shared.office.executors.broker_config import configured_access, configured_workers
 from vera_shared.office.executors.broker_evidence import WorkspaceEvidenceSink
 from vera_shared.office.executors.broker_port import BrokerJobs
+from vera_shared.office.executors.broker_scale import ScaleBoard
 from vera_shared.office.registry.directory import NoVerifiedAccess, ProjectAccess
 
 log = logging.getLogger(__name__)
@@ -26,29 +27,35 @@ TICK_S = 2.0
 class BrokerExecutors:
     def __init__(self, broker_factory: Callable[[], BrokerJobs], *,
                  access: ProjectAccess | None = None,
-                 evidence: WorkspaceEvidenceSink | None = None) -> None:
+                 evidence: WorkspaceEvidenceSink | None = None,
+                 board: ScaleBoard | None = None) -> None:
         self._factory, self._evidence = broker_factory, evidence
         self._access = access if access is not None else configured_access()
         self._prove = access is None and not isinstance(self._access, NoVerifiedAccess)
         self._broker: BrokerJobs | None = None
         self.executors: dict[str, BrokerExecutor] = {}
+        #: OFFICE_BROKER_AUTOSCALE и его настройки читаются здесь: ошибка роняет старт
+        self.board = board if board is not None else ScaleBoard()
 
     async def reconcile(self) -> dict[str, BrokerExecutor]:
         workers = {w.principal: w for w in configured_workers()}
         for principal in [p for p, ex in self.executors.items()
                           if workers.get(p) != ex.worker]:
+            self.board.leave(principal)
             await self.executors.pop(principal).stop()
         if workers and self._broker is None:
             self._broker = self._factory()
         for principal, worker in workers.items():
             if principal not in self.executors and self._broker is not None:
                 checks = WorkspaceChecks(self._broker, self._access) if self._prove else None
-                self.executors[principal] = BrokerExecutor(
+                self.executors[principal] = ex = BrokerExecutor(
                     worker, self._broker, access=self._access, evidence=self._evidence,
-                    checks=checks)
+                    checks=checks, board=self.board)
+                self.board.join(ex)
         return self.executors
 
     async def tick(self) -> None:
+        self.board.sample()
         for principal, ex in list((await self.reconcile()).items()):
             try:
                 await ex.tick()
@@ -59,6 +66,8 @@ class BrokerExecutors:
 
     async def stop(self) -> None:
         executors, self.executors = self.executors, {}
+        for principal in executors:
+            self.board.leave(principal)
         results = await asyncio.gather(*(ex.stop() for ex in executors.values()), return_exceptions=True)
         for principal, result in zip(executors, results, strict=True):
             if isinstance(result, BaseException):

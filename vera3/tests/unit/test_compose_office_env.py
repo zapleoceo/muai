@@ -53,6 +53,16 @@ def test_broker_executor_settings_are_opt_in_and_only_on_bot():
         assert all(name not in (s.get("environment") or {}) for k, s in services.items() if k != "bot-telegram")
 
 
+def test_broker_autoscale_is_off_by_default_and_only_on_bot() -> None:
+    services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
+    defaults = {"AUTOSCALE": "off", "SCALE_MAX": "4", "RUN_QUOTA": "", "RUN_PEAK_MB": "",
+                "HOST_RESERVE_MB": ""}
+    for key, default in defaults.items():
+        name = f"OFFICE_BROKER_{key}"
+        assert services["bot-telegram"]["environment"][name] == "${" + name + ":-" + default + "}"
+        assert all(name not in (s.get("environment") or {}) for k, s in services.items() if k != "bot-telegram")
+
+
 def test_single_file_probe_is_only_exposed_to_dashboard_and_defaults_off() -> None:
     services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
     flag = "OFFICE_DASHBOARD_FIXED_FILE_PROBE"
