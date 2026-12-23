@@ -79,7 +79,7 @@ async def _account(email: str | None) -> GmailAccountRow:
     return rows[0]
 
 
-async def _access(client: httpx.AsyncClient, row: GmailAccountRow) -> dict[str, str]:
+async def _grant(client: httpx.AsyncClient, row: GmailAccountRow) -> dict[str, Any]:
     try:
         response = await client.post(TOKEN_URL, data={
             "grant_type": "refresh_token", "refresh_token": decrypt(row.refresh_token_enc),
@@ -89,10 +89,18 @@ async def _access(client: httpx.AsyncClient, row: GmailAccountRow) -> dict[str, 
         raise HTTPException(502, "google_unavailable") from None
     except (InvalidToken, ValueError):
         raise HTTPException(502, "google_declined") from None
-    access = response.json().get("access_token") if response.status_code == 200 else None
-    if not access:
+    grant = response.json() if response.status_code == 200 else {}
+    if not grant.get("access_token"):
         raise HTTPException(502, "google_declined")
-    return {"Authorization": "Bearer " + access}
+    return grant
+
+
+def _bearer(grant: dict[str, Any]) -> dict[str, str]:
+    return {"Authorization": "Bearer " + grant["access_token"]}
+
+
+async def _access(client: httpx.AsyncClient, row: GmailAccountRow) -> dict[str, str]:
+    return _bearer(await _grant(client, row))
 
 
 def _headers_of(message: dict[str, Any]) -> dict[str, str]:

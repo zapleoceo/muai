@@ -52,7 +52,8 @@ def _important(row: Row) -> bool:
                 or any(s.get("type") in {"task", "anomaly", "question"} for s in signals(row)))
 
 
-def _simple(row: Row) -> bool:
+def is_simple(row: Row) -> bool:
+    """Triaged, unimportant, without a request, a task or a dated fact."""
     triage = row.get("triage") or {}
     meta = row.get("meta") or {}
     return (row.get("status") == "done" and triage.get("needs_action") is False
@@ -80,7 +81,7 @@ def routine(row: Row) -> bool:
     choice = row.get("_project_choice")
     if row.get("owner_answer") or (choice and choice.reason == "project_conflict"):
         return False
-    if choice and choice.reason == "unknown_project" and _simple(row):
+    if choice and choice.reason == "unknown_project" and is_simple(row):
         return True
     meta = row.get("meta") or {}
     triage = row.get("triage") or {}

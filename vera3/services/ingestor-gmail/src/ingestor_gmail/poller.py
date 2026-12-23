@@ -280,9 +280,11 @@ async def start_hub_server():
     from fastapi import FastAPI
 
     from ingestor_gmail.hub_http import router
+    from ingestor_gmail.mark_read import router as mark_read_router
 
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
     app.include_router(router())
+    app.include_router(mark_read_router())
     server = uvicorn.Server(uvicorn.Config(app, host="0.0.0.0", port=8000,
                                            log_level="warning", access_log=False))
     return asyncio.create_task(server.serve())

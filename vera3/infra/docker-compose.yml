@@ -398,6 +398,8 @@ services:
       INTERNAL_SECRET: ${INTERNAL_SECRET:?INTERNAL_SECRET must be set}
       # Текст вложений при приёме: выключен; on — только личные ящики из VERA_FINANCE_SOURCES (event-money.md).
       GMAIL_ATTACHMENT_TEXT: "${GMAIL_ATTACHMENT_TEXT:-off}"
+      # Пометка прочитанным (docs/sources.md): off | dry_run | on. Один ключ на ingestor-gmail, dashboard и dispatcher.
+      GMAIL_MARK_READ: "${GMAIL_MARK_READ:-off}"
       VERA_FINANCE_SOURCES: "${VERA_FINANCE_SOURCES:-}"
     # до MAX_PER_RUN=500 писем в пачке
     mem_limit: 192m
@@ -617,6 +619,7 @@ services:
       # Recompute the derived finance calendar after 02:00 ICT; 0 disables it.
       VERA_FINANCE_CALENDAR_NIGHTLY: "${VERA_FINANCE_CALENDAR_NIGHTLY:-1}"
       FINANCE_FEED: "${FINANCE_FEED:-off}"
+      GMAIL_MARK_READ: "${GMAIL_MARK_READ:-off}"
       # Входящие (docs/server-dispatcher.md): one — один разбор, legacy — откат на прежний пакетный.
       INBOX_TRIAGE: "${INBOX_TRIAGE:-one}"
       OFFICE_ROOM: ${OFFICE_ROOM:-main}
@@ -719,6 +722,7 @@ services:
       OFFICE_AUTO_PICKUP: ${OFFICE_AUTO_PICKUP:-1}
       OFFICE_SELF_PICKUP: ${OFFICE_SELF_PICKUP-muai}
       DISPATCHER_NAME: ${DISPATCHER_NAME:-Acer_Dispatcher}
+      GMAIL_MARK_READ: "${GMAIL_MARK_READ:-off}"
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       BROKER_URL: ${BROKER_URL:-}
       # Ключ проекта Веры, общий лимит Веры (#13630). Тень тратит деньги на модели. Пусто = простой.
