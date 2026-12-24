@@ -26,7 +26,7 @@ from dashboard.console.inbox.mark_read_gate import OPEN, may_mark_read
 from dashboard.console.inbox.policy import Row, visible, work
 from dashboard.console.waits import OWNER_NAMES
 
-# Why a checked run needs nobody: it is green now. Cancelled, startup failure and the rest are not here.
+# Why a checked run needs nobody: it is green now. Cancelled, stale and the rest are not here.
 NOTHING_TO_DO = (SUCCEEDED, SUPERSEDED)
 # "Run failed: workflow - branch (sha)". A title written by a person ends with "(Issue #N)" and the like.
 _RUN_SUBJECT = re.compile(r"\[[^\]]+\] (?:PR )?[Rr]un failed: .+ - .+ \([0-9a-f]{7}\)")

@@ -48,13 +48,22 @@ async def test_letter_is_marked_after_the_check(sqlite_db, monkeypatch, mode, re
 
 
 @pytest.mark.parametrize("run,marked", [
-    ({"conclusion": "success"}, True), ({"conclusion": "startup_failure"}, False),
+    ({"conclusion": "success"}, True),
     ({"conclusion": "cancelled"}, False), ({"status": "in_progress", "conclusion": None}, False)])
 async def test_rerun_state_decides(sqlite_db, monkeypatch, run, marked):
     _, _, calls = await world(monkeypatch, "dry_run", run={**run_body(RUN), **run})
     await arrive()
     await settle()
     assert (await st.find(repo.RECEIPT, "1"))["decision"] == "memory" and bool(calls) is marked
+
+
+async def test_run_that_never_started_is_marked_like_a_failure_once_its_card_is_open(sqlite_db, monkeypatch):
+    _, _, calls = await world(monkeypatch, "dry_run", run=run_body(RUN, conclusion="startup_failure"))
+    await pr_card()
+    await arrive()
+    await settle()
+    receipt = await st.find(repo.RECEIPT, "1")
+    assert (receipt["decision"], receipt["task_ids"]) == ("action", ["active-pr"]) and calls
 
 
 async def test_unavailable_run_stays_unread(sqlite_db, monkeypatch):

@@ -27,13 +27,15 @@ def run_body(run_id: int, conclusion: str = "failure", attempt: int = 1) -> dict
 
 
 class FakeGithub:
-    """runs — тела прогонов; broken — прогоны, отвечающие 404; limited — общий лимит."""
+    """runs — тела прогонов; broken — прогоны, отвечающие 404; limited — общий лимит;
+    no_jobs — у прогонов нет списка заданий."""
 
     def __init__(self) -> None:
         self.runs: dict[int, dict] = {}
         self.broken: set[int] = set()
         self.newest: dict | None = None
         self.limited = False
+        self.no_jobs = False  # прогон не запустился: списка заданий нет
         self.calls = 0
 
     def transport(self) -> httpx.MockTransport:
@@ -46,6 +48,10 @@ class FakeGithub:
             if path.endswith("/runs") and "/workflows/" in path:
                 return httpx.Response(200, json={"workflow_runs": [self.newest] if self.newest
                                                  else []})
+            if path.endswith("/pulls"):
+                return httpx.Response(200, json=[])
+            if path.endswith("/jobs") and self.no_jobs:
+                return httpx.Response(404, json={"message": "Not Found"})
             if path.endswith("/jobs"):
                 return httpx.Response(200, json={"jobs": [
                     {"name": "test", "conclusion": "failure"},
