@@ -19,6 +19,8 @@ from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.inbox.project_rules import inbox_project_key
 from vera_shared.office import common_pool as pool_rules
 from vera_shared.office import fitness, pm_access, pm_models, pm_presence
+from vera_shared.office.absence import presence_of
+from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.pick.rank import limits_exhausted, price_class
 from vera_shared.office.registry import registry_repo
@@ -287,6 +289,12 @@ async def pm_routes(db, now, project, goal, *, private=None, skip_task=None, man
     return {label: route for *_, label, route in sorted(ranked)}
 
 
+async def _manager() -> str:
+    """The coordinator for a card without an executor. Once it is gone, the card goes to the common pool."""
+    async with get_session() as db:
+        return PM if (await presence_of(db, [PM], utc_naive_now())).get(PM, True) else SERVER_DISPATCHER
+
+
 async def select_executor(project: str, role: str, goal: str, hint: str = "acer", *,
                           private: bool | None = None, require_profile=False, exclude=(), skip_task=None,
                           inbox_specialist=False, busy: set[str] | None = None,
@@ -299,7 +307,7 @@ async def select_executor(project: str, role: str, goal: str, hint: str = "acer"
         for name, route in routes.items():
             if name not in exclude:
                 return name, route.principal, "Подходит по профилю и загрузке"
-        return PM, None, pm_models.waiting(True)
+        return await _manager(), None, pm_models.waiting(True)
     active, load = await presence(utc_naive_now(), skip_task=skip_task, avoid=avoid)
     named = project_name(project)
     candidates = [s for s, pattern in SPECIALTIES.get(named, ()) if re.search(pattern, goal, re.I)]
@@ -328,8 +336,8 @@ async def select_executor(project: str, role: str, goal: str, hint: str = "acer"
             return label, active[key], "Подходит по проекту и профилю, на связи, свободен"
         if busy is not None:
             busy.add(label)
-    return PM, None, ("Координатор проверит назначение. Нет свободного специалиста с подтверждённой связью"
-                      + (f". {needs}" if needs else ""))
+    why = "Координатор проверит назначение. Нет свободного специалиста с подтверждённой связью"
+    return await _manager(), None, why + (f". {needs}" if needs else "")
 
 
 async def active_goal(project: str, title: str, goal: str) -> str | None:
