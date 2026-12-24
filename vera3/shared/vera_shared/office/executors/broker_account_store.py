@@ -22,7 +22,12 @@ from vera_shared.office.executors.broker_port import (
     BrokerAccount,
     BrokerQuotaWindow,
 )
-from vera_shared.office.executors.broker_quota import CAPACITY_FRESH, CLOCK_SKEW, Login
+from vera_shared.office.executors.broker_quota import (
+    CAPACITY_FRESH,
+    CLOCK_SKEW,
+    QUOTA_STALE,
+    Login,
+)
 from vera_shared.office.pm_presence import is_archived
 from vera_shared.room.lease_instances import verified_for_update
 
@@ -49,17 +54,28 @@ async def save_broker_account(principal: str, instance: str, login: Login,
     async with get_session() as s:
         row = await verified_for_update(s, principal, instance)
         info, windows = row.client_info or {}, (account.quota_windows or ()) if account is not None else ()
-        before = _received(info.get(ACCOUNT_KEY), row.epoch, login)
+        before = _received(info.get(ACCOUNT_KEY) or await _last_registration(s, row), login)
+        alive = {measured: at for measured, at in before.items() if answered_at - at <= QUOTA_STALE + CLOCK_SKEW}
         row.client_info = {**info, ACCOUNT_KEY: {
             "epoch": row.epoch, "login": list(login), "answered_at": answered_at.isoformat(),
-            "received": {w.measured_at: before.get(w.measured_at, answered_at).isoformat() for w in windows},
+            # ответ без окна о прежнем замере не говорит: пока тот не устарел, его время остаётся
+            "received": {measured: at.isoformat() for measured, at in {
+                **alive, **{w.measured_at: before.get(w.measured_at, answered_at) for w in windows}}.items()},
             "account": asdict(replace(account, plan=None)) if account is not None else None}}
         await s.commit()
 
 
-def _received(raw: Any, epoch: int, login: Login) -> dict[str, datetime]:
-    """Запись прежнего выпуска, другой регистрации или другой учётки о повторе замера не говорит."""
-    if not isinstance(raw, dict) or (raw.get("epoch"), raw.get("login")) != (epoch, list(login)):
+async def _last_registration(s: AsyncSession, row: RoomLeaseInstanceRow) -> Any:
+    """Запуск бота регистрирует исполнителя заново, а Брокер повторяет тот же замер."""
+    one = RoomLeaseInstanceRow
+    info = await s.scalar(select(one.client_info).where(
+        one.principal == row.principal, one.instance_id != row.instance_id).order_by(one.created_at.desc()).limit(1))
+    return (info or {}).get(ACCOUNT_KEY)
+
+
+def _received(raw: Any, login: Login) -> dict[str, datetime]:
+    """Запись прежнего выпуска или другой учётки о повторе замера не говорит."""
+    if not isinstance(raw, dict) or raw.get("login") != list(login):
         return {}
     try:
         return {measured: datetime.fromisoformat(at) for measured, at in raw.get("received", {}).items()}
@@ -100,7 +116,7 @@ def _stored(principal: str, instance_id: str, epoch: int, raw: Any,
         return None
     return StoredAccount(principal, instance_id, (provider, name),
                          _account(raw.get("account")) if fresh else None, at,
-                         _received(raw, epoch, (provider, name)))
+                         _received(raw, (provider, name)))
 
 
 def _account(raw: Any) -> BrokerAccount | None:

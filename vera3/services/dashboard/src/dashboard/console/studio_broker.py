@@ -100,9 +100,11 @@ async def models() -> list[dict[str, Any]]:
         cap = next((c for c in CHAT if isinstance(caps, list) and c in caps), None)
         usable = (m.get("billing_type") == "subscription" and m.get("available") is True
                   and cap is not None and len(m["id"]) <= 64)
+        # `offered: false` (the account does not list the model now) only leaves it out of new choices.
+        # `eligible` ignores it: saved agents keep running.
         price = m.get("price")
         out.append({**fields(m, ("id", "name", "owned_by", "capabilities", "billing_type",
-                                "available", "supports_tools", "modalities", "output_modalities",
+                                "available", "offered", "supports_tools", "modalities", "output_modalities",
                                 "intelligence_index", "also_served_by", "video_queue_eligible", "video_queue_active")),
                     "price": fields(price, ("kind", "input_usd_per_mtok", "output_usd_per_mtok",
                                             "usd_per_minute", "usd_per_kchar")) if isinstance(price, dict) else {},

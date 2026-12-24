@@ -39,7 +39,7 @@ function showModel(ctx,m) {
   const line = (name,value) => box("row between wrap",sub(name),h("b",{},value));
   modal(m.name||m.id, box("stack br",box("tile stack",h("code",{},m.id),button("Копировать ID",copy,"plain","links")),
     line("Провайдер", m.owned_by), line("Стоимость",price(m)),
-    m.available != null && line("Подписка",m.available ? "Доступна" : "Недоступна"),
+    m.available != null && line("Подписка",!m.available ? "Недоступна" : m.offered===false ? "Аккаунт сейчас не предлагает" : "Доступна"),
     m.intelligence_index != null && line("Intelligence Index",number(m.intelligence_index)),
     m.supports_tools != null && line("Инструменты",m.supports_tools ? "Да" : "Нет"),
     m.modalities?.length > 0 && line("Вход",m.modalities.join(", ")),
@@ -50,7 +50,7 @@ function showModel(ctx,m) {
       hide();
       ctx.open("broker", "pool", { key: m.owned_by, provider: m.owned_by, addKey: true });
     }, "plain", "lock"),
-    m.eligible ? button("Создать агента",()=>{hide();ctx.open("team","agents-live");editAgent(ctx,{model:m.id});},"primary","plus") :
+    m.eligible && m.offered!==false ? button("Создать агента",()=>{hide();ctx.open("team","agents-live");editAgent(ctx,{model:m.id});},"primary","plus") :
       sub("Для ручного запуска нужна доступная подписочная модель чата.")));
 }
 
@@ -79,7 +79,7 @@ function modelList(ctx,models) {
     count.textContent = "Модели · "+matches.length+" из "+models.length;
     list.replaceChildren(...matches.map(m=>h("button",{class:"record",onclick:()=>showModel(ctx,m)},
       box("copy",h("b",{},m.name||m.id),sub(m.owned_by+" · "+price(m))),
-      span(m.eligible ? "Для агентов" : m.available===false ? "Недоступна" : billing[m.billing_type]||"—","tag "+(m.eligible?"ok":"")),
+      span(m.eligible ? (m.offered===false ? "Аккаунт не предлагает" : "Для агентов") : m.available===false ? "Недоступна" : billing[m.billing_type]||"—","tag "+(m.eligible&&m.offered!==false?"ok":"")),
       icon("next",14))));
     if (!matches.length) list.append(empty("Нет моделей по этим условиям"));
   }
@@ -160,9 +160,9 @@ export async function brokerView(ctx,current) {
 
 async function assignments(ctx){
   const [data,models]=await Promise.all([ctx.teamData(),ctx.load("studio/models")]);
-  const eligible=models.filter(m=>m.eligible);
+  const eligible=models.filter(m=>m.eligible), offered=eligible.filter(m=>m.offered!==false);
   function assign(a){
-    const model=select([["","Выберите модель"],...eligible.map(m=>[m.id,m.id])],eligible.some(m=>m.id===a.model)?a.model:"");
+    const model=select([["","Выберите модель"],...offered.map(m=>[m.id,m.id])],offered.some(m=>m.id===a.model)?a.model:"");
     model.required=true;
     modal("Назначение модели · "+a.name,form("Сохранить версию",async close=>{
       if(model.value===a.model)throw Error("Выберите другую модель");
@@ -180,7 +180,7 @@ async function assignments(ctx){
           button("Карта связей",()=>ctx.open("team","agents-live"),"plain","team"))));
   }
   return box("pad",h("h1",{},"Модели сотрудников"),
-    sub("Назначения Веры · "+eligible.length+" доступных моделей по подписке"),
+    sub("Назначения Веры · "+offered.length+" доступных моделей по подписке"),
     box("",...agents.map(a=>{
       const ok=eligible.some(m=>m.id===a.model);
       return h("button",{class:"record",onclick:()=>a.zone&&a.persona?assign(a):ctx.openAgent({profile:a.agent_def_id,search:a.name})},
