@@ -69,7 +69,7 @@ def quota_user(row: OfficeExecutorRow, key: tuple[str, str], now: datetime,
 
 
 def first_received(reports: Iterable[tuple[datetime | None, Any]]) -> dict[str, datetime]:
-    """By the time of a measurement, from the reports of one session, the oldest first."""
+    """By the time of a measurement, from the reports of one subscription, the oldest first."""
     first: dict[str, datetime] = {}
     for at, limits in reports:
         for window in limits if at and isinstance(limits, list) else ():
