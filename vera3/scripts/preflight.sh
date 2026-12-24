@@ -53,7 +53,7 @@ cd "$ROOT"
 HERE="vera3/scripts"
 
 echo "== fetch origin/master"
-if ! git fetch -q origin master; then
+if ! timeout 30 git fetch -q origin master; then
   if [ "$PARTIAL" -eq 0 ]; then
     echo "BLOCKER: stale base: fetch failed"
     echo "RESULT: FAIL"
@@ -182,7 +182,7 @@ else
   if [ "$HAVE_DC" -eq 0 ]; then
     echo "diff-cover не установлен: pip install diff-cover==9.2.0"
     absent "diff-cover >=75%" "diff-cover не установлен"
-  elif ! git diff --name-only "$BASE" "$HEAD_SHA" | grep -qE '^vera3/.*\.py$'; then
+  elif ! git diff --name-only "$BASE" "$HEAD_SHA" | grep -E '^vera3/.*\.py$' >/dev/null; then
     echo "No .py changes — skip diff-cover (как в CI)"
     record "diff-cover >=75%" "PASS(нет .py в диффе)"
   elif [ ! -f vera3/coverage.xml ]; then

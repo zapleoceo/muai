@@ -21,6 +21,7 @@ def test_own_tests_go_first_then_the_most_related() -> None:
         f"{UNIT}test_new.py": "",
         f"{UNIT}test_both.py": "from vera_shared.office import (\n    queue,\n    waits,\n)\n",
         f"{UNIT}test_slow.py": "import vera_shared.office.waits\n",
+        f"{UNIT}test_waits.py": "import vera_shared.office.waits\n",
         f"{UNIT}test_fast.py": 'monkeypatch.setattr("vera_shared.office.waits.now", 1)\n',
         f"{UNIT}test_same_word.py": "waits = 1\nfrom gateway import waits\n",
         f"{UNIT}test_script.py": 'SCRIPTS / "train.sh"\n',
@@ -28,7 +29,8 @@ def test_own_tests_go_first_then_the_most_related() -> None:
     changed = [f"{UNIT}test_new.py", "vera3/shared/vera_shared/office/waits.py",
                "vera3/shared/vera_shared/office/queue.py", "vera3/scripts/train.sh", "vera3/docs/office.md"]
     names = [p.removeprefix(UNIT) for p in ranked(changed, tests, {"tests/unit/test_slow.py": 9.0})]
-    assert names == ["test_new.py", "test_both.py", "test_fast.py", "test_script.py", "test_slow.py"]
+    assert names == ["test_new.py", "test_waits.py", "test_both.py", "test_fast.py", "test_script.py",
+                     "test_slow.py"]
 
 
 def test_a_test_helper_leads_to_its_tests() -> None:

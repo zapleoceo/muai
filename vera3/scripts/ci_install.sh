@@ -24,7 +24,7 @@ case "$MODE" in
   tools)
     DIR="${XDG_CACHE_HOME:-$HOME/.cache}/vera-ci/${RUFF/==/-}_${VULTURE/==/-}"
     if [ ! -d "$DIR" ]; then
-      "${PY:-python}" -m pip install -q --disable-pip-version-check --target "$DIR.$$" "$RUFF" "$VULTURE" >&2 \
+      timeout 150 "${PY:-python}" -m pip install -q --disable-pip-version-check --target "$DIR.$$" "$RUFF" "$VULTURE" >&2 \
         || { rm -rf "$DIR.$$"; exit 1; }
       mv -T "$DIR.$$" "$DIR" 2>/dev/null || rm -rf "$DIR.$$"  # другой запуск успел раньше
     fi

@@ -186,3 +186,20 @@ def test_long_import_fails_without_ruff(repo: Path, stub_py: Path, folder: str, 
     r = _run(repo, stub_py, "--quick", STUB_MISSING="ruff")
     assert r.returncode == code, r.stdout + r.stderr
     assert ("module.py:1:" in r.stdout) is bool(code)
+
+
+@pytest.mark.parametrize("tail", [0, 20_000], ids=["one_line", "large_file"])
+def test_a_secret_in_an_added_line_is_found_and_not_printed(repo: Path, tail: int) -> None:
+    token = "ghp" + "_" + "a1B2" * 9
+    (repo / "vera3" / "docs" / "c.md").write_text(f"key = {token}\n" + "строка\n" * tail, encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "leak")
+
+    def scan(base: str, head: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run([str(BASH), "vera3/scripts/ci_gate_secrets.sh", base, head], cwd=repo,
+                              capture_output=True, text=True, encoding="utf-8", timeout=60)
+
+    found = scan("HEAD~1", "HEAD")
+    assert found.returncode == 1, found.stdout
+    assert token not in found.stdout
+    assert scan("HEAD", "HEAD~1").returncode == 0  # строка удалена, а не добавлена
