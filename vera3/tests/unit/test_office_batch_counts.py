@@ -264,6 +264,7 @@ async def test_the_turn_counts_from_the_first_parking_after_the_card_was_given()
     assert turn_began(given, [("waiting", given)]) == turn_began(given, []) == given
     # an old parking must not hide the one that gave the turn
     assert turn_began(given, [("waiting", before), ("waiting", first), ("waiting", last)]) == first
+    assert turn_began(given, [("waiting", given), ("waiting", last)]) == given  # the very moment counts too
     assert turn_began(given, [("waiting", first), ("released", last)]) == last
 
 
