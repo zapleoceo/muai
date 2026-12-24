@@ -142,6 +142,31 @@ async def test_a_card_a_lease_a_handoff_or_an_offer_keeps_a_long_silent_executor
     assert await _decision(sqlite_db, idle) == "archive:expired"
 
 
+async def test_a_free_card_of_the_account_keeps_all_its_sessions(sqlite_db):
+    dev = await _silent(sqlite_db, session="Dev")
+    night = await _silent(sqlite_db, session="Night", hours=40)
+    other = await _silent(sqlite_db, "codex", session="Dev2")
+
+    async def card(**fields):
+        async with sqlite_db() as db:
+            await db.merge(RoomTaskRow(room="main", task_id="work", title="t", created_by="watch",
+                                       updated_at=utc_naive_now(), **fields))
+            await db.commit()
+        got = await _decisions(sqlite_db)
+        return [got[x["instance_id"]] for x in (dev, night, other)]
+
+    kept, gone = "keep:open_card", "archive:expired"
+    assert await card(status="open", responsible="DOT") == [kept, kept, gone]
+    # A live lease names the only session that works on the card.
+    live = {"lease_holder": "dot", "holder_instance": dev["instance_id"], "holder_session": "Dev"}
+    assert await card(status="in_progress", responsible="dot", **live,
+                      lease_until=utc_naive_now() + timedelta(minutes=5)) == ["keep:live_lease", gone, gone]
+    # The lease is over: any session of the account may take the card again.
+    assert await card(status="in_progress", responsible="dot", **live,
+                      lease_until=utc_naive_now() - timedelta(minutes=5)) == [kept, kept, gone]
+    assert await card(status="done", responsible="dot") == [gone, gone, gone]
+
+
 async def test_owner_ban_stays_and_a_freed_name_goes_at_once(sqlite_db):
     banned = await _silent(sqlite_db, session="Off")
     async with sqlite_db() as db:
