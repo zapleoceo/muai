@@ -3,9 +3,9 @@
 import { when } from "./format.js";
 
 const WORDS = {
-  given: { word: "выдана, не начата", tone: "neutral", group: "waiting" },
-  next: { word: "начало не подтверждено", tone: "neutral", group: "waiting" },
-  waiting: { word: "ждёт очереди", tone: "neutral", group: "waiting" },
+  given: { word: "выдана, не начата", tone: "wait", group: "waiting" },
+  next: { word: "начало не подтверждено", tone: "wait", group: "waiting" },
+  waiting: { word: "ждёт очереди", tone: "wait", group: "waiting" },
   returned: { word: "вернули в очередь", tone: "warning", group: "new", since: true },
 };
 const HELD = ["in_progress", "stale_progress"];

@@ -58,10 +58,15 @@ def split_tool_name(name: str) -> tuple[str, str, str] | None:
 
 ALL = "*"
 EXACT_GRANT_UPSTREAMS = frozenset({"sniffer/owner"})
+# Коннекторы, где чтение и запись выдаются отдельно, и их инструменты чтения. Любой другой их
+# инструмент, и будущий тоже, требует записи `проект/апстрим:write` у самого агента.
+WRITE = ":write"
+WRITE_GRANT_UPSTREAMS: dict[str, frozenset[str]] = {"aib/broker": frozenset({"catalog", "read"})}
 
 
 def normalize_allow(entries: Iterable[str]) -> list[str]:
-    """Права агента: `*` (все коннекторы, и будущие тоже), `проект` или `проект/апстрим`."""
+    """Права агента: `*` (все коннекторы, и будущие тоже), `проект`, `проект/апстрим` или
+    `проект/апстрим:write` для коннекторов из `WRITE_GRANT_UPSTREAMS`."""
     out: set[str] = set()
     for raw in entries:
         entry = (raw or "").strip().lower()
@@ -70,12 +75,15 @@ def normalize_allow(entries: Iterable[str]) -> list[str]:
         if entry == ALL:
             out.add(ALL)
             continue
+        if entry.endswith(WRITE) and entry.removesuffix(WRITE) in WRITE_GRANT_UPSTREAMS:
+            out.add(entry)
+            continue
         project, _, upstream = entry.partition("/")
         if project not in PROJECTS or (upstream and not valid_slug(upstream)):
             raise HubNameError(f"invalid grant {entry!r}: use project or project/upstream")
         out.add(entry)
     if ALL in out:
-        return [ALL, *sorted(out & EXACT_GRANT_UPSTREAMS)]
+        return [ALL, *sorted(g for g in out if g in EXACT_GRANT_UPSTREAMS or g.endswith(WRITE))]
     return sorted(out)
 
 
@@ -84,4 +92,18 @@ def allowed(allow: Iterable[str], project: str, upstream: str) -> bool:
     scope = f"{project}/{upstream}"
     if scope in EXACT_GRANT_UPSTREAMS:
         return scope in grants
-    return ALL in grants or project in grants or scope in grants
+    return bool(grants & {ALL, project, scope, scope + WRITE})
+
+
+def needs_write(project: str, upstream: str, tool: str) -> bool:
+    """Инструмент меняет или запускает и требует отдельной записи прав, а не общей."""
+    reading = WRITE_GRANT_UPSTREAMS.get(f"{project}/{upstream}")
+    return reading is not None and tool not in reading
+
+
+def tool_allowed(allow: Iterable[str], project: str, upstream: str, tool: str) -> bool:
+    """Право на инструмент. `*`, `проект` и `проект/апстрим` не дают записи там, где она отдельная."""
+    grants = set(allow)
+    if needs_write(project, upstream, tool):
+        return f"{project}/{upstream}{WRITE}" in grants
+    return allowed(grants, project, upstream)

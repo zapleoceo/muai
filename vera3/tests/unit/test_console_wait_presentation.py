@@ -75,7 +75,11 @@ async def test_wait_status_is_consistent_and_uses_browser_timezone(served, chrom
         for name, label in labels.items():
             await page.goto(f"{served}/console/#task:main:{name}")
             detail = page.locator(f'[data-card="task:main:{name}"]')
-            await expect(detail.locator(".status")).to_have_text(label)
+            word, _, moment = label.partition(" · ")
+            await expect(detail.locator(".status")).to_have_text({"Ждёт до срока": "Ждёт"}.get(word, word))
+            await expect(detail.locator(".task-state .task-text")).to_have_text("Тестовая причина" if moment else "Тестовая ручная пауза")
+            if moment:  # сегодняшний срок показан без даты
+                await expect(detail.locator(".task-side")).to_contain_text(moment.split(", ")[1])
         await page.goto(f"{served}/console/#inbox")
         inbox = browser.view(page, "inbox")
         await expect(inbox.get_by_role("button", name="Ждут решения · 0", exact=True)).to_be_visible()

@@ -115,7 +115,9 @@ async def test_gestures(served, chromium, width):
             assert (await win.bounding_box())==dragged
             await go(p,"office","events")
             # The window shell opens before the guard log and its data load.
-            await win.locator("[data-view=events]").get_by_role("heading", name="История изменений").wait_for()
+            # The journal of a fresh base is short: the open rule settings make it taller than the window.
+            await win.locator("[data-view=events]").get_by_role("button", name="Настроить правила").click()
+            await win.locator("[data-view=events] [data-guard]").first.wait_for()
             content = win.locator(".content")
             assert await content.evaluate("el => el.scrollHeight > el.clientHeight"), "Guard log must scroll"
             await content.hover()
