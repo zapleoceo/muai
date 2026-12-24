@@ -31,7 +31,13 @@ Code layout (one responsibility per file):
    While the **vision** circuit is open (budget cap / no provider), the loop
    claims `voice_only=True` — photos wait for vision to recover, but voice/audio
    keep transcribing through the separate whisper pool (which isn't capped), so
-   a vision cap no longer stalls speech. `_claim_batch`
+   a vision cap no longer stalls speech. An idle lane polls every `MEDIA_POLL_S`
+   during the cooldown too: until 2026-12-24 it slept up to 60 s of it, and a
+   voice message received meanwhile waited. This covers only the wait for a free
+   lane's next poll: two slow rows can still hold both lanes (step 4), and with a
+   `backfill_max_per_hour` cap a spent minute budget holds voice as well. With such
+   a cap every idle poll reserves one unit of the budget shared with triage,
+   in a cooldown as at any other time. `_claim_batch`
    does the claim as ONE atomic `UPDATE ... FOR UPDATE SKIP LOCKED ...
    RETURNING` that stamps a `MEDIA_LEASE_MIN`-minute (default 50)
    `media_next_retry_at` lease on the
