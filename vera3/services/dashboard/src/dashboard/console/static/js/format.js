@@ -3,6 +3,12 @@ export function parseUtc(value) {
   return new Date(/[zZ]|[+-]\d\d:\d\d$/.test(value) ? value : `${value}Z`);
 }
 
+/** Время в мс; пустое или непонятное значение — null. */
+export function utcMs(value) {
+  const ms = value ? parseUtc(value).getTime() : NaN;
+  return Number.isFinite(ms) ? ms : null;
+}
+
 export function when(value) {
   if (!value) return "—";
   return parseUtc(value).toLocaleString("ru-RU", {
@@ -19,6 +25,15 @@ export function duration(seconds) {
   if (seconds < 3600) return `${Math.floor(seconds / 60)}${NBSP}мин`;
   if (seconds < 86400) return `${Math.floor(seconds / 3600)}${NBSP}ч`;
   return `${Math.floor(seconds / 86400)}${NBSP}дн`;
+}
+
+/** «2 ч 10 мин», «1 д 3 ч»: две старшие единицы. */
+export function lasting(ms) {
+  const minutes = Math.max(0, Math.floor(ms / 60000));
+  if (minutes < 1) return "меньше минуты";
+  const parts = [[Math.floor(minutes / 1440), "д"], [Math.floor(minutes / 60) % 24, "ч"], [minutes % 60, "мин"]];
+  const first = parts.findIndex(([n]) => n > 0);
+  return parts.slice(first, first + 2).filter(([n]) => n > 0).map(([n, unit]) => n + NBSP + unit).join(" ");
 }
 
 const cents = new Intl.NumberFormat("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2 });

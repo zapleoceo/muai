@@ -1,4 +1,4 @@
-/** Сайты: посещаемость и Core Web Vitals из Cloudflare Web Analytics. */
+/** Блок «Сайты» в «Коннекторах»: подключение Cloudflare, посещаемость и Core Web Vitals из его Web Analytics. */
 import { api } from "../api.js";
 import { h } from "../dom.js";
 import { when } from "../format.js";
@@ -18,7 +18,7 @@ function figure(value, caption) {
 function top(title, items) {
   const rows = items.map((item) => h("tr", {},
     h("td", {}, item.name), h("td", {}, String(item.views)), h("td", {}, String(item.visits))));
-  return h("section", {}, h("h2", {}, title), rows.length
+  return h("section", {}, h("h3", {}, title), rows.length
     ? h("table", { class: "counts" },
       h("thead", {}, h("tr", {}, h("th", {}, ""), h("th", {}, "просмотры"), h("th", {}, "визиты"))),
       h("tbody", {}, ...rows))
@@ -35,7 +35,7 @@ function vitals(data) {
   }));
 }
 
-export function sitesView(root) {
+export function sitesSection() {
   let host = "zapleo.com";
   let days = 7;
   // Управление подключением доступно независимо от ответа аналитики.
@@ -55,10 +55,13 @@ export function sitesView(root) {
         figure(String(data.visits), "визиты"), figure(String(data.views), "просмотры"))),
       h("div", { class: "site-tables" }, top("Страницы", data.pages),
         top("Источники", data.referrers), top("Страны", data.countries)),
-      h("section", {}, h("h2", {}, "Скорость загрузки"), vitals(data)),
+      h("section", {}, h("h3", {}, "Скорость загрузки"), vitals(data)),
       h("p", { class: "faint" }, `Данные Cloudflare на ${when(data.fetched_at)}.`))];
   });
   const connection = cloudflareSection(() => view.refresh());
-  root.replaceChildren(h("div", { class: "page" }, connection, analytics));
-  return { refresh: options => Promise.all([connection.refresh(options), view.refresh(options)]) };
+  const node = h("section", { class: "connector-page", "data-section": "sites", "aria-label": "Сайты и Cloudflare" },
+    h("h2", { tabIndex: -1 }, "Сайты и Cloudflare"),
+    h("p", { class: "muted" }, "Посещаемость и скорость ваших сайтов. Данные даёт Cloudflare, поэтому он подключается здесь же."),
+    connection, analytics);
+  return { node, refresh: options => Promise.all([connection.refresh(options), view.refresh(options)]) };
 }
