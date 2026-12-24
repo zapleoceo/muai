@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import re
+from uuid import uuid4
 
 from sqlalchemy import text
 from vera_shared.control import is_backfill_paused, reserve_backfill_allowance
@@ -152,7 +153,8 @@ async def _claim_batch(limit: int = BATCH, *, voice_only: bool = False) -> list[
 
 
 async def _release(row: dict) -> None:
-    """Give back a row whose recognition was interrupted. Only the own lease is dropped, no attempt is spent."""
+    """Give back a row whose recognition was interrupted. Only the own lease is dropped, no attempt is spent,
+    and the broker job stays noted: the next worker takes its answer."""
     lease = (row.get("metadata") or {}).get("media_next_retry_at")
     async with get_session() as s:
         await s.execute(text("""
@@ -161,6 +163,35 @@ async def _release(row: dict) -> None:
               AND metadata->>'media_next_retry_at' = :lease
         """), {"id": row["id"], "lease": lease})
     log.info("event %s: interrupted by shutdown → back to the queue", row["id"])
+
+
+async def _note(row: dict, **facts: object) -> None:
+    """Write facts about the broker job to the row, while the lease is still ours."""
+    async with get_session() as s:
+        await s.execute(text("""
+            UPDATE events SET metadata = metadata || CAST(:facts AS jsonb)
+            WHERE id = :id AND source = 'telegram' AND triage_status = 'media_pending'
+              AND metadata->>'media_next_retry_at' = :lease
+        """), {"id": row["id"], "facts": json.dumps(facts),
+               "lease": (row.get("metadata") or {}).get("media_next_retry_at")})
+
+
+async def _submit_key(row: dict) -> str:
+    """The key of the submit, written before it. With the same key the broker returns the same job, so a worker
+    that does not know whether the submit arrived may repeat it. If the write fails, nothing is submitted."""
+    if known := (row.get("metadata") or {}).get("media_submit_key"):
+        return known
+    key = f"media-vision-{row['id']}-{uuid4().hex}"
+    await _note(row, media_submit_key=key)
+    return key
+
+
+async def _keep_job(row: dict, job_id: int | str) -> None:
+    """The id of an accepted job. A lost note is harmless: the key finds the same job."""
+    try:
+        await _note(row, media_job_id=job_id)
+    except Exception as e:
+        log.warning("event %s: broker job not saved: %s", row["id"], type(e).__name__)
 
 
 async def _on_success(event_id: int, append: str, extra_meta: dict | None = None) -> None:
@@ -176,7 +207,7 @@ async def _on_success(event_id: int, append: str, extra_meta: dict | None = None
                 triage_status = 'pending',
                 triage_error = NULL,
                 metadata = (COALESCE(metadata, '{}'::jsonb) || CAST(:extra AS jsonb))
-                           - 'media_job_id'
+                           - 'media_job_id' - 'media_submit_key'
             WHERE id = :id AND source = 'telegram' AND triage_status = 'media_pending'
         """), {"app": append, "extra": json.dumps(extra_meta or {}),
                "id": event_id})
@@ -222,7 +253,7 @@ async def _on_failure(event_id: int, meta: dict, err: str,
     ([photo]/[voice: Ns]) and go to 'pending' so they still enter the brain —
     recognition is best-effort. Returns the action taken for logging.
     `carry_meta` — что попытка хочет передать следующей (media_job_id
-    недосчитанной брокером джобы); пишется только на ветке ретрая."""
+    недосчитанной брокером джобы, media_submit_key неясной отправки); пишется только на ветке ретрая."""
     plan = _plan_failure(meta, err)
 
     if plan["degrade"]:
@@ -241,7 +272,7 @@ async def _on_failure(event_id: int, meta: dict, err: str,
                     triage_error = :err,
                     metadata = jsonb_set(
                       jsonb_set(
-                        COALESCE(metadata, '{}'::jsonb),
+                        COALESCE(metadata, '{}'::jsonb) - 'media_job_id' - 'media_submit_key',
                         '{media_recognition}', '"failed"'
                       ),
                       '{media_permanent}', CAST(:perm AS jsonb)
@@ -261,9 +292,9 @@ async def _on_failure(event_id: int, meta: dict, err: str,
                 metadata = jsonb_set(
                   jsonb_set(
                     -- media_job_id живёт, пока жива джоба брокера: carry
-                    -- приносит его заново только для «still pending», любой
-                    -- другой провал старую ссылку стирает.
-                    (COALESCE(metadata, '{}'::jsonb) - 'media_job_id') || CAST(:carry AS jsonb),
+                    -- приносит его заново для «still pending», а ключ — когда
+                    -- судьба отправки неизвестна; другой провал стирает оба.
+                    (COALESCE(metadata, '{}'::jsonb) - 'media_job_id' - 'media_submit_key') || CAST(:carry AS jsonb),
                     '{media_retry_count}', to_jsonb(CAST(:cnt AS integer))
                   ),
                   '{media_next_retry_at}',

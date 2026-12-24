@@ -136,6 +136,15 @@ at 900 s, retried 2 minutes later with a fresh `POST`, and the broker
 computed each image twice. media-worker stores the id as
 `metadata.media_job_id` on the retry path and forgets it on success.
 
+### A submit whose answer was lost (2026-12-24)
+
+`chat_async(on_submitted=)` is awaited with the job id and the prompt version after the broker accepts the job and
+before the first poll, so a caller can save the id. `chat_async(idempotency_key=)` covers the time before that: it goes
+out as `Idempotency-Key`, with a queue or a capability, and a repeat with the same key and payload returns the same job
+in any state. The caller must save the key before the call. The broker keeps a key as long as its job. Two cases need another key,
+and the client derives it, the same for every repeat: the resumed job failed (`<key>.<job id>`), or the broker answers 409
+because the payload changed (`<key>.changed`). media-worker uses both for photos.
+
 ### A failed POLL is not a failed job (2026-09-13)
 
 `_poll_job` treats network errors and `429/500/502/503/504` on

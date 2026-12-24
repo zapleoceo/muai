@@ -20,6 +20,13 @@ import media_worker.recognize as rec  # noqa: E402
 import media_worker.repository as repo  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def broker_notes(monkeypatch):
+    """The notes about the broker job go to the database, which most tests here do not have."""
+    monkeypatch.setattr(rec, "_submit_key", AsyncMock(return_value="key-1"))
+    monkeypatch.setattr(rec, "_keep_job", AsyncMock())
+
+
 def test_main_module_wires_up():
     # smoke: the glue module imports cleanly and carries the loop config
     assert mw.POLL_S >= 1
@@ -684,7 +691,15 @@ async def test_on_failure_retry_persists_carry_meta():
     assert "CAST(:carry AS jsonb)" in sql
     assert params["carry"] == '{"media_job_id": 5}'
     # старая ссылка стирается до слияния: жива, только если carry принёс её заново
-    assert "- 'media_job_id') || CAST(:carry AS jsonb)" in sql
+    assert "- 'media_job_id' - 'media_submit_key') || CAST(:carry AS jsonb)" in sql
+
+
+@pytest.mark.asyncio
+async def test_giving_up_forgets_the_broker_job():
+    sess = _FakeSession()
+    with patch.object(repo, "get_session", lambda: sess):
+        await repo._on_failure(9, {"media_retry_count": 2}, "vision: x", {"media_submit_key": "key-1"})
+    assert "- 'media_job_id' - 'media_submit_key'," in sess.calls[0][0]
 
 
 @pytest.mark.asyncio
@@ -838,19 +853,21 @@ async def test_voice_arriving_during_vision_cooldown_is_claimed_on_the_next_poll
                 return [{"id": row["id"], "metadata": {}}]
         return []
 
-    async def sleep(seconds):
+    async def pause(waiter, seconds):
         nonlocal clock
+        waiter.close()
         clock += seconds
         if not queue:
             raise asyncio.CancelledError
+        raise TimeoutError
 
     monkeypatch.setattr(mw, "llm_cooldown_remaining_s", cooldown)
     monkeypatch.setattr(mw, "_claim_limit", AsyncMock(return_value=1))
     monkeypatch.setattr(mw, "_claim_batch", claim)
     monkeypatch.setattr(mw, "_handle_row", AsyncMock())
-    monkeypatch.setattr(mw.asyncio, "sleep", sleep)
+    monkeypatch.setattr(mw.asyncio, "wait_for", pause)
     with pytest.raises(asyncio.CancelledError):
-        await mw._lane()
+        await mw._lane(asyncio.Event())
 
     assert claimed[2] == mw.POLL_S, "the voice message waited for the vision cooldown"
     assert cooldown_ends <= claimed[1] < cooldown_ends + mw.POLL_S, "the photo was claimed outside its time"
@@ -947,33 +964,37 @@ async def test_photo_answer_is_taken_as_soon_as_the_broker_has_it(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_sigterm_gives_every_row_back(monkeypatch):
-    """A deploy killed the worker with the lease on, and the photo waited 50 minutes for its end."""
+async def test_sigterm_lets_rows_finish_and_gives_back_the_rest(monkeypatch):
+    """Row 1 is answered within the grace, row 2 is stuck, row 3 waits for the next worker."""
     import asyncio
     import signal
 
-    queue, started, released = [1, 2], [], []
+    queue, started, done, released = [1, 2, 3], [], [], []
+    answer = asyncio.Event()
 
     async def claim(_limit, *, voice_only):
         return [{"id": queue.pop(0), "metadata": {}}] if queue else []
 
     async def process(row):
         started.append(row["id"])
-        await asyncio.Event().wait()
+        await (answer if row["id"] == 1 else asyncio.Event()).wait()
+        return "text", {}, None
+
+    async def success(ident, *_):
+        done.append(ident)
 
     async def release(row):
-        await asyncio.sleep(0.01 * row["id"])   # the rows are not returned at the same moment
-        if row["id"] == 1:
-            released.append(1)
-            raise RuntimeError("db")   # must not cut off the other lane
         released.append(row["id"])
+        raise RuntimeError("db")   # a failed release must not break the stop
 
+    monkeypatch.setattr(mw, "STOP_GRACE_S", 0.3)
     monkeypatch.setattr(mw, "llm_cooldown_remaining_s", AsyncMock(return_value=0))
     monkeypatch.setattr(mw, "_claim_limit", AsyncMock(return_value=1))
     monkeypatch.setattr(mw, "_claim_batch", claim)
     monkeypatch.setattr(mw, "_process_one", process)
+    monkeypatch.setattr(mw, "_on_success", success)
     monkeypatch.setattr(mw, "_release", release)
-    for name in ("init_engine", "warm_entity_cache"):
+    for name in ("init_engine", "warm_entity_cache", "try_wake"):
         monkeypatch.setattr(mw, name, AsyncMock())
     worker = asyncio.create_task(mw.main_loop())
     try:
@@ -981,9 +1002,77 @@ async def test_sigterm_gives_every_row_back(monkeypatch):
             while len(started) < 2:
                 await asyncio.sleep(0)
             signal.raise_signal(signal.SIGTERM)
-            with pytest.raises(asyncio.CancelledError):
-                await worker
+            await asyncio.sleep(0.05)
+            signal.raise_signal(signal.SIGTERM)   # the second one does not shorten the grace
+            await asyncio.sleep(0.05)
+            assert not worker.done() and not released
+            answer.set()
+            await worker
     finally:
         worker.cancel()
         asyncio.get_running_loop().remove_signal_handler(signal.SIGTERM)
-    assert released == [1, 2]
+    assert (done, released, queue) == ([1], [2], [3])
+
+
+@pytest.mark.asyncio
+async def test_submitted_job_is_noted_before_the_first_poll(monkeypatch):
+    from vera_shared.llm import broker_client as bc
+    from vera_shared.llm import client
+
+    order = []
+
+    async def keep(row, job_id):
+        order.append(("kept", row["id"], job_id))
+
+    async def poll(*_a, **_kw):
+        order.append("poll")
+        return "чек", {}
+
+    monkeypatch.setattr(rec, "_download", AsyncMock(return_value=(b"img", "image/jpeg", None)))
+    monkeypatch.setattr(rec, "_keep_job", keep)
+    monkeypatch.setattr(client, "_require_broker", lambda: None)
+    monkeypatch.setattr(client, "_circuit_precheck", AsyncMock())
+    monkeypatch.setattr(client, "_circuit_reset", AsyncMock())
+    monkeypatch.setattr(bc, "prepare_payload", AsyncMock(return_value={"labels": {"prompt_version": "1"}}))
+    submit = AsyncMock(return_value={"job_id": 77})
+    monkeypatch.setattr(bc, "_submit_job", submit)
+    monkeypatch.setattr(bc, "_client", AsyncMock())
+    monkeypatch.setattr(bc, "_poll_job", poll)
+    _, _, err = await rec._process_one(
+        {"id": 5, "metadata": {"chat_id": 1, "msg_id": 2, "media_kind": "photo"}})
+    assert err is None and order == [("kept", 5, 77), "poll"]
+    assert submit.await_args.kwargs == {"idempotency_key": "key-1"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("accepted", [False, True])
+async def test_only_an_unknown_submit_is_repeated_with_the_same_key(monkeypatch, accepted):
+    """An accepted job that failed is a known outcome: the next attempt needs a new job."""
+    async def recognize(*_a, on_submitted, **_kw):
+        if accepted:
+            await on_submitted(77, "1")
+        raise RuntimeError("broker network")
+
+    monkeypatch.setattr(rec, "_download", AsyncMock(return_value=(b"img", "image/jpeg", None)))
+    monkeypatch.setattr(rec, "_recognize_photo", recognize)
+    _, carry, err = await rec._process_one(
+        {"id": 5, "metadata": {"chat_id": 1, "msg_id": 2, "media_kind": "photo", "media_job_id": 7}})
+    assert err and carry == ({} if accepted else {"media_job_id": 7, "media_submit_key": "key-1"})
+
+
+@pytest.mark.asyncio
+async def test_failed_download_keeps_the_broker_job(monkeypatch):
+    notes = {"media_job_id": 7, "media_submit_key": "key-1"}
+    monkeypatch.setattr(rec, "_download", AsyncMock(return_value=(None, None, "timeout")))
+    _, carry, err = await rec._process_one(
+        {"id": 5, "metadata": {"chat_id": 1, "msg_id": 2, "media_kind": "photo", **notes}})
+    assert err and carry == notes
+
+
+@pytest.mark.asyncio
+async def test_unsaved_job_id_does_not_break_the_recognition(monkeypatch):
+    def broken():
+        raise RuntimeError("db")
+
+    monkeypatch.setattr(repo, "get_session", broken)
+    await repo._keep_job({"id": 5, "metadata": {}}, 77)

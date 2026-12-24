@@ -34,26 +34,64 @@ from media_worker.repository import (
 
 log = logging.getLogger("media-worker")
 POLL_S = int(os.environ.get("MEDIA_POLL_S", "3"))
+STOP_GRACE_S = 6.0  # Docker kills 10 s after SIGTERM, the rest is for giving the rows back
 
 
 async def main_loop() -> None:  # pragma: no cover — glue, pieces unit-tested
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    stop = asyncio.Event()
     # As PID 1 the worker ignores SIGTERM by default, and a deploy killed it in the middle of a photo.
     with suppress(NotImplementedError):
-        asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
+        asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
+    work, stopping = asyncio.create_task(_work(stop)), asyncio.create_task(stop.wait())
+    try:
+        await asyncio.wait({work, stopping}, return_when=asyncio.FIRST_COMPLETED)
+        # Most answers come within these seconds. Without them the photo would wait for the next worker.
+        await asyncio.wait({work}, timeout=STOP_GRACE_S)
+    finally:
+        stopping.cancel()
+        work.cancel()   # what is left gives its rows back
+        with suppress(asyncio.CancelledError):
+            await work
+
+
+async def _work(stop: asyncio.Event) -> None:
     await init_engine()
     log.info("media-worker started, poll=%ss lanes=%s", POLL_S, BATCH)
     await warm_entity_cache()
     # Unlike gather(), a stopped group waits for every lane, so each one gives its row back.
     async with asyncio.TaskGroup() as lanes:
         for _ in range(BATCH):
-            lanes.create_task(_lane())
+            lanes.create_task(_lane(stop))
 
 
-async def _lane() -> None:
-    while True:
-        await asyncio.sleep(await _turn())
+async def _lane(stop: asyncio.Event) -> None:
+    """A stopped lane finishes its row and claims no other."""
+    while not stop.is_set():
+        pause = await _turn()
+        with suppress(TimeoutError):
+            await asyncio.wait_for(stop.wait(), pause)
+
+
+async def _claim(*, voice_only: bool) -> list[dict]:
+    """A claim cut off around its commit would keep the lease with nobody at work, so it is always finished."""
+    claim = asyncio.ensure_future(_claim_batch(1, voice_only=voice_only))
+    try:
+        return await asyncio.shield(claim)
+    except asyncio.CancelledError:
+        await asyncio.wait({claim})
+        if not claim.exception():
+            for row in claim.result():
+                await _give_back(row)
+        raise
+
+
+async def _give_back(row: dict) -> None:
+    try:
+        await _release(row)
+    except Exception as e:
+        log.exception("release event %s failed: %s", row["id"], e)
 
 
 async def _turn() -> float:
@@ -66,7 +104,7 @@ async def _turn() -> float:
         vision_cd = await llm_cooldown_remaining_s("vision")
         if await _claim_limit(1) <= 0:
             return POLL_S   # paused or rate budget spent
-        rows = await _claim_batch(1, voice_only=vision_cd > 0)
+        rows = await _claim(voice_only=vision_cd > 0)
     except Exception as e:
         log.exception("claim failed: %s", e)
         return POLL_S
@@ -75,11 +113,7 @@ async def _turn() -> float:
     try:
         await _handle_row(rows[0])
     except asyncio.CancelledError:
-        # The worker is stopping: the next one takes the row at once, not after the lease.
-        try:
-            await _release(rows[0])
-        except Exception as e:
-            log.exception("release event %s failed: %s", rows[0]["id"], e)
+        await _give_back(rows[0])   # the grace is over: the next worker takes the row at once, not after the lease
         raise
     return 0
 
@@ -112,5 +146,4 @@ async def _handle_row(row: dict) -> None:
 
 
 if __name__ == "__main__":
-    with suppress(asyncio.CancelledError):
-        asyncio.run(main_loop())
+    asyncio.run(main_loop())

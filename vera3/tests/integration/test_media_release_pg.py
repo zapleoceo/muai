@@ -63,3 +63,17 @@ async def test_a_finished_or_postponed_row_stays_as_it_is(session):
     await repo._on_failure(row["id"], row["metadata"], "vision: broker 503")
     await repo._release(row)
     assert await repo._claim_batch(1) == [], "the pause before the retry was dropped"
+
+
+async def test_release_keeps_the_broker_job_for_the_next_worker(session):
+    from media_worker import repository as repo
+
+    [row] = await repo._claim_batch(1)
+    await repo._keep_job(row, 77)
+    await repo._release(row)
+    [again] = await repo._claim_batch(1)
+    assert again["metadata"]["media_job_id"] == 77
+    await repo._keep_job(row, 78)   # the first worker lost its lease and must not write
+    await repo._release(again)
+    [last] = await repo._claim_batch(1)
+    assert last["metadata"]["media_job_id"] == 77

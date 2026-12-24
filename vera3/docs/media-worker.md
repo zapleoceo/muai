@@ -64,12 +64,23 @@ Code layout (one responsibility per file):
    `test_batch_fits_the_container_memory_ceiling`); and *pressure* — free cloud
    keys answered 429 even under one-at-a-time submission. The lease does not
    scale with the number of lanes: it has to cover the worst single row.
-   **A stop gives the rows back.** On SIGTERM (every deploy) `main_loop` cancels the
-   lanes and `_release` drops the lease of the rows in work, so the next worker takes
-   them right after its start. No attempt is spent. Until 2026-12-24 the process, being
+   **A stop gives the rows back.** On SIGTERM (every deploy) `main_loop` claims nothing
+   more and waits up to `STOP_GRACE_S` = 6 s for the rows in work: Docker kills after 10 s,
+   the rest is left for the release. Then the lanes are cancelled and `_release` drops the
+   lease, so the next worker takes the rows right after its start. No attempt is spent, a second
+   SIGTERM changes nothing. A claim that is already running is finished first (`_claim`): cancelled
+   during its commit, it kept the lease in 81 of 1000 stops. Until 2026-12-24 the process, being
    PID 1, ignored SIGTERM and was killed with the lease on: on 17–21.12.2026 five photos
-   without a failed attempt were claimed 3001–3011 s after arrival, which is one lease. A kill without
-   SIGTERM (out of memory, power) still waits for the lease; the row is not lost.
+   without a failed attempt were claimed 3001–3011 s after arrival, which is one lease.
+   A kill without SIGTERM (SIGKILL, out of memory, power) still waits for the lease, up to 50 min;
+   the row is not lost.
+   **An interrupted photo is not paid for twice.** `_submit_key` writes `metadata.media_submit_key`
+   before the submit and sends it as the broker's `Idempotency-Key`; `_keep_job` writes
+   `media_job_id` as soon as the job is accepted. The next worker polls the noted job, or, when the
+   answer to the submit was lost, submits with the same key and gets the same job. A new job
+   is made only when the broker no longer has the old one, the old one failed, or the prompt or
+   route changed in between. A failure after the job was accepted drops both notes, so the retry gets a new job.
+   Voice is recognised in one synchronous call without a job: an unfinished one is recognised again.
 5. For each: POST to ingestor-telegram `/media/download` → bytes + mime.
    That endpoint downloads through `ingestor_telegram.media_download.
    download_capped()`, which enforces the 25 MB cap **before** any bytes
@@ -106,7 +117,7 @@ Code layout (one responsibility per file):
    path, and the next attempt calls `_recognize_photo(resume_job_id=…)` —
    which polls the *same* broker job instead of resubmitting the image
    (`chat_async(resume_job_id=)`, see [`llm-broker.md`](llm-broker.md)).
-   `_on_success` strips the key; the requeue's `top_up` drops it too, so a
+   `_on_success` strips both notes; the requeue's `top_up` drops them too, so a
    stale id can never leak into a refilled event. Measured 2026-09-12: three
    jobs waited 1 500 s in the broker's queue, were abandoned at 900 s and
    recomputed from scratch on retry.
