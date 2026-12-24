@@ -54,7 +54,7 @@ async def test_gestures(served, chromium, width):
         assert await p.locator("#bar").evaluate("el => el.scrollWidth <= el.clientWidth")
         await p.screenshot(path=folder/f"{width}-home.png")
         assert await p.locator("#dock").evaluate(
-            "d => getComputedStyle(d).flexDirection") == ("row" if touch else "column")
+            "d => getComputedStyle(d).flexDirection") == "row"
         assert await p.locator("#dock").evaluate("""d => [...d.querySelectorAll('button *:not(svg *)')].every(b =>
           b.getBoundingClientRect().bottom<=d.getBoundingClientRect().bottom+1)""")
         await ans.fill("Мой черновик")

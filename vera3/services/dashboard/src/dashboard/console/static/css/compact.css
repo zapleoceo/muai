@@ -22,7 +22,7 @@
 .site-tables th:first-child, .site-tables td:first-child { width: 47%; }
 .site-tables th, .site-tables td { overflow-wrap: anywhere; }
 .content .figures { gap: 10px 20px; }
-.content .figure b { font-size: 22px; }
+.content .figure b { font-size: var(--fs-xl); }
 .content [data-section=cloudflare] { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
 .content [data-section=cloudflare] h2, .content [data-section=cloudflare] form { margin: 0; }
 .content [data-section=cloudflare] form { flex: 1 1 300px; }
@@ -51,7 +51,7 @@
 .source-row:last-child { border: 0; }
 @container (max-width: 540px) {
   .content .ov, .content .pad { padding: 10px 12px 16px; }
-  .content .pad h1, .content .lead.small h1 { font-size: 19px; }
+  .content .pad h1, .content .lead.small h1 { font-size: var(--fs-xl); }
   .content .page, .content .pad { gap: 11px; }
   .content .tile { padding: 10px; }
   .content .record { gap: 7px; }

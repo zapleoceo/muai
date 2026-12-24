@@ -29,7 +29,7 @@ export function inboxList(inbox) {
   const cards = (inbox?.entries ?? []).map(({id, title, source, at}) => ({room:"inbox", id, title:title || "Входящее №" + id,
     word:[channels[source] ?? source, when(at)].filter(Boolean).join(" · "), stage:"waiting", open:() => eventWindow(id)}));
   return {cards, fact:shortfall(cards.length, inbox?.undecided),
-    empty:!inbox ? "Входящие сейчас недоступны." : inbox.undecided ? "Список сейчас не получен." : "Все входящие разобраны."};
+    empty:!inbox ? "Неизвестно: входящие сейчас недоступны." : inbox.undecided ? "Список сейчас не получен." : "Все входящие разобраны."};
 }
 
 export function closedCards(changed) {

@@ -1,5 +1,5 @@
-/** Стол Vera OS: дашборд и независимые окна с доком справа. На узком экране док находится
- * снизу, окно занимает весь рабочий стол. Положение окон хранится на сервере (`layout.js`).
+/** Стол Vera OS: дашборд, независимые окна и док снизу. На узком экране
+ * окно занимает весь рабочий стол. Положение окон хранится на сервере (`layout.js`).
  * Карточки и формы открываются в рабочей области окна (`dialog.inspector`, см. `modal`). */
 import { box, button, empty, errorPanel, h, hide, icon, span, tool } from "../kit.js";
 import { APPS, MOVED, appOf, menuSections, parentOf, sectionOf } from "../apps.js";
@@ -76,12 +76,15 @@ export function desktop({ render, mount, onChange, layout }) {
         const dx = m.clientX - e.clientX;
         const dy = m.clientY - e.clientY;
         moved ||= dx !== 0 || dy !== 0;
-        if (moved) adjust(w, origin, dx, dy, resize);
+        if (!moved) return;
+        w.el.classList.add("dragging");
+        adjust(w, origin, dx, dy, resize);
       };
       handle.onlostpointercapture = (end) => {
         if (end.pointerId !== e.pointerId) return;
         handle.onpointermove = null;
         w.dragging = false;
+        w.el.classList.remove("dragging");
         if (moved && !compact.matches) rememberBounds(w);
       };
     };
@@ -191,7 +194,7 @@ export function desktop({ render, mount, onChange, layout }) {
     for (const item of w.side.querySelectorAll("[data-section]")) item.remove();
     w.sections.replaceChildren();
     for (const [key, label, sym] of sections) {
-      const item = button(label, () => open(w.id, key), "item", sym);
+      const item = button(label, () => open(w.id, key), "item", sym, key);
       item.dataset.section = key;
       if (parentOf(key) !== key) item.classList.add("nested");
       w.side.append(item);
@@ -238,8 +241,8 @@ export function desktop({ render, mount, onChange, layout }) {
     const control = (label, action, fn) => h("button", { type: "button", title: label, "aria-label": label,
       "data-action": action, onclick: fn }, icon(action, 14));
     w.maximize = control("Развернуть", "max", max);
-    const controls = box("window-controls", control("Свернуть", "min", () => minimize(id)),
-      w.maximize, control("Закрыть", "close", close));
+    const controls = box("window-controls", control("Закрыть", "close", close),
+      control("Свернуть", "min", () => minimize(id)), w.maximize);
     const arrows = "ArrowLeft ArrowRight ArrowUp ArrowDown";
     w.moveHandle = h("strong", { "aria-keyshortcuts": arrows, title: "Перемещение окна клавишами со стрелками" },
       icon(app.symbol, 16), span(app.title));
@@ -250,7 +253,7 @@ export function desktop({ render, mount, onChange, layout }) {
       title: "Изменить размер окна клавишами со стрелками", "aria-keyshortcuts": arrows });
     const sections = box("section-strip", w.side);
     w.el = h("section", { class: "win", "data-win": id, "aria-label": app.title }, title, box("frame", sections, w.body, w.panel), grip);
-    w.side.append(box("app-heading", span(icon(app.symbol, 22), `app-symbol ${id}`), h("h2", {}, app.title)));
+    w.side.append(box("app-heading", span(icon(app.symbol, 34, `app:${id}`), `app-symbol ${id}`), h("h2", {}, app.title)));
     w.sections = h("select", { "aria-label": "Все разделы", onchange: () => open(id, w.sections.value) });
     fillMenu(w);
     if (app.sections.length === 1) sections.hidden = true;
@@ -404,7 +407,7 @@ export function desktop({ render, mount, onChange, layout }) {
   stage.append(launcher);
   for (const [id, app] of Object.entries(APPS)) {
     dock.append(h("button", { type: "button", "data-id": id, "aria-label": app.title, onclick: () => open(id) },
-      span(icon(app.symbol, 23), `app-symbol ${id}`), span(app.title)));
+      span(icon(app.symbol, 50, `app:${id}`), `app-symbol ${id}`), span(app.title)));
   }
   return state;
 }

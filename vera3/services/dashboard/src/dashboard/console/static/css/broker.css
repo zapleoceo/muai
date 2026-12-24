@@ -5,7 +5,7 @@
 .br-stats,.br-tools { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px }
 .br-tools { grid-template-columns:1.35fr repeat(3,minmax(0,1fr)) }
 .br-stats button { display:grid; gap:4px; padding:14px; border:1px solid var(--line); border-radius:var(--radius-card); background:var(--surface) }
-.br-stats strong { font-size:clamp(17px,2.3cqw,25px); letter-spacing:-.03em; font-weight:650 }
+.br-stats strong { font-size:clamp(17px,2.3cqw,25px); letter-spacing:-.03em; font-weight:var(--fw-semibold) }
 .br-stats button:hover { background:var(--hover) }
 .br-stats button[aria-pressed=true] { color:var(--accent); border-color:var(--accent); background:var(--tint) }
 .br-stats button[aria-pressed=true] small { color:inherit }
@@ -13,9 +13,9 @@
 .br-plot { gap:14px }
 .br-plot .chart { height:clamp(86px,14cqw,154px) }
 .br-amount { text-align:right; min-width:25%; max-width:45%; justify-items:end }
-.br progress { display:block; width:100%; height:6px; border:0; border-radius:6px; overflow:hidden; background:var(--pane); accent-color:var(--br-color) }
+.br progress { display:block; width:100%; height:6px; border:0; border-radius:var(--radius-xs); overflow:hidden; background:var(--pane); accent-color:var(--br-color) }
 .br progress::-webkit-progress-bar { background:var(--pane) }
-.br progress::-webkit-progress-value { background:var(--br-color); border-radius:6px }
+.br progress::-webkit-progress-value { background:var(--br-color); border-radius:var(--radius-xs) }
 .br .dead,.br .br-over { --br-color:var(--red) }
 .br .cooldown { --br-color:var(--serious) }
 .br .record .copy>* { white-space:normal }
@@ -27,51 +27,48 @@
 @container(max-width:740px) {
   .br-stats,.br-tools { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px }
   .br-stats button { padding:10px 12px; gap:2px }
-  .br-stats strong { font-size:19px }
+  .br-stats strong { font-size:var(--fs-xl) }
   .br .tabs { width:100% }
   .br .tabs button { min-height:36px }
   .br.pad { gap:14px }
 }
 @container(max-width:370px) {
   .br-tools { grid-template-columns:minmax(0,1fr) }
-  .br .tabs button { padding:4px; font-size:12px }
+  .br .tabs button { padding:4px; font-size:var(--fs-s) }
 }
 
 .bp-pool { min-width:0 }
 .bp-filters { display:grid; grid-template-columns:minmax(0,2fr) minmax(0,1fr) auto; align-items:end; gap:10px }
-.bp-filters>.row { align-self:center; margin-top:15px; font-size:13px }
+.bp-filters>.row { align-self:center; margin-top:15px; font-size:var(--fs-m) }
 .bp-filters :is(input[type=search],select) { width:100%; min-width:0 }
-.bp-scroll { min-width:0; overflow-x:auto; border-block:1px solid var(--line) }
-.bp-table { width:100%; border-collapse:collapse; text-align:left; font-size:13px }
-.bp-table>thead { background:var(--pane); color:var(--muted) }
-.bp-table tr>* { padding:8px 10px; border-bottom:1px solid var(--separator); vertical-align:top }
-.bp-table tr:last-child>* { border-bottom:0 }
-.bp-table>thead th { font-size:12px; font-weight:600 }
+.bp-scroll { min-width:0; overflow-x:auto }
+.bp-table { width:100%; border-collapse:collapse; text-align:left }
+.bp-table tr>* { padding:8px 10px; vertical-align:middle }
 .bp-table>thead th, .bp-first .bp-lines small { overflow-wrap:normal; word-break:normal }
 .bp-first { min-width:7em; text-align:left }
-.bp-table code { font-size:12px; line-break:anywhere }
+.bp-table code { font-size:var(--fs-s); line-break:anywhere }
 .bp-pool .bp-link { display:inline-flex; align-items:center; justify-content:flex-start; gap:4px;
-  min-height:30px; border:0; padding:0; font-weight:650; background:none; color:var(--br-color);
+  min-height:30px; border:0; padding:0; font-weight:var(--fw-semibold); background:none; color:var(--br-color);
   text-align:left; white-space:normal }
 .bp-lines { display:grid; justify-items:start; gap:4px; min-width:0 }
 .bp-lines small { white-space:normal }
 .bp-lines progress { display:block; min-width:65px; max-width:110px }
 .bp-pool .bp-expanded>td { padding:0; background:var(--pane) }
 .bp-detail { padding:10px; max-inline-size:calc(100cqw - 44px); margin-inline:auto }
-.bp-detail .bp-table { min-width:555px; background:var(--bg) }
+.bp-detail .bp-table { min-width:555px }
 .bp-detail .bp-table tbody tr>* { min-width:76px }
 .bp-pool .broker-provider-archive { padding:8px 0 }
 .bp-pool .broker-provider-archive .bp-scroll { margin-top:8px }
 
 #stage :is(.bp-grid .bp-card,.bs-grid .bs-card) {
   display:grid; align-content:start; min-width:0; padding:12px; text-align:start;
-  color:var(--ink); background:var(--glass,var(--surface)); border:1px solid var(--glass-edge,var(--line));
+  color:var(--ink); background:var(--surface); border:1px solid var(--line);
   border-radius:var(--radius-card); cursor:pointer; overflow-wrap:anywhere;
 }
 #stage :is(.bp-grid .bp-card,.bs-grid .bs-card):hover { background:var(--hover); }
 #stage :is(.bp-grid .bp-card,.bs-grid .bs-card)[aria-pressed="true"] { background:var(--tint); border-color:var(--accent); }
 :is(.bp-details,.bs-details):not([hidden]) {
-  display:grid; min-width:0; border:1px solid var(--line); border-radius:var(--radius-card); background:var(--elevated);
+  display:grid; min-width:0; border:1px solid var(--line); border-radius:var(--radius-card); background:var(--surface);
 }
 :is(.bp-details-head,.bs-details-head) { border-bottom:1px solid var(--separator); }
 @container(max-width:590px) {
@@ -91,10 +88,10 @@
   .bp-table > tbody { display:block }
   .bp-table > tbody > tr { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; padding-block:10px }
   .bp-table > tbody > tr:not(:first-child) { border-top:1px solid var(--line) }
-  .bp-table > tbody > tr > :is(th,td) { min-width:0; padding:0; border:0; overflow-wrap:anywhere }
+  .bp-table > tbody > tr > :is(th,td) { min-width:0; height:auto; padding:0; border:0; overflow-wrap:anywhere }
   .bp-table > tbody > tr > :is(th,[colspan],td:nth-child(2):nth-last-child(3)) { grid-column:1/-1 }
   .bp-table > tbody > tr > td[data-label]::before {
-    display:block; content:attr(data-label); color:var(--muted); margin-bottom:4px; font-size:12px;
+    display:block; content:attr(data-label); color:var(--muted); margin-bottom:4px; font-size:var(--fs-s);
   }
   .bp-table .bp-first .bp-link { overflow-wrap:anywhere; min-height:36px; max-width:100% }
   .bp-pool .bp-detail { max-inline-size:none; padding:8px }

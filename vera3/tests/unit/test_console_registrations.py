@@ -81,10 +81,12 @@ async def test_lease_changed_after_read_only_hides_affected_environment(sqlite_d
         assert len(bindings) == 2
         async with client(console_app()) as api:
             snapshot = (await api.get("/console/api/overview")).json()
+            board = (await api.get("/console/api/queue/board")).json()
         refs = {r["raw_label"]: r["reference"] for r in snapshot["registrations"]}
         assert {r["label"] for r in snapshot["registrations"]} == {"device · A", "device · B"}
         assert len(set(refs.values())) == 2
         assert {e["session"]: e["registration_reference"] for e in snapshot["executors"]} == refs
+        assert {t["holder"]["session"]: t["holder"]["reference"] for t in board["items"]} == refs
         await s.execute(update(RoomTaskRow).where(RoomTaskRow.room == "A").values(fencing_token=2)
                         .execution_options(synchronize_session=False))
         assert await environments(s, leases) == {("fixture", "B"): bindings[("fixture", "B")]}

@@ -1,138 +1,179 @@
-/* SinOS desktop: минимальная схема Офиса. Без рамок комнат и декора: агенты, их задачи и передачи. */
+/* Виртуальный офис: отделы по кругу, передачи между ними и список участников. Без рамок комнат и декора. */
 .vo-office {
-  --vo-ink:#eef2f6; --vo-muted:#93a6b6; --vo-line:#2c3f4c; --vo-accent:#5aa9ff;
-  --vo-room:#13222d; --vo-glint:#9ddfff; --vo-work:#5aa9ff; --vo-wait:#c4ccd4; --vo-stuck:#ff9f6b;
-  color:var(--vo-ink); background:#0f1c26; border-radius:12px;
-  padding:12px 14px; margin:0 0 12px; font-size:13px; line-height:1.4; min-width:0;
+  --vo-work:var(--s1); --vo-wait:var(--line-strong); --vo-stuck:var(--serious); --vo-free:var(--green);
+  --vo-plate:linear-gradient(var(--glass) 0 0),var(--desktop);
+  width:min(1170px,100%); margin:0 auto 14px; padding:16px 19px; border:var(--border-w) solid var(--line);
+  color:var(--ink); font-size:var(--fs-m); line-height:1.4; min-width:0;
 }
 .vo-office *, .vo-office *::before, .vo-office *::after { box-sizing:border-box; }
 .vo-office [hidden] { display:none !important; }
 .vo-office h2,.vo-office h3,.vo-office p { margin:0; }
-.vo-office button { color:inherit; font:inherit; cursor:pointer; }
-.vo-office button:focus-visible { outline:2px solid #b6edff; outline-offset:2px; }
+.vo-office :where(button) { color:inherit; font:inherit; cursor:pointer; }
 .vo-office .vo-head { display:flex; justify-content:space-between; align-items:center; gap:10px; }
-.vo-office .vo-head h2 { font-size:16px; font-weight:650; letter-spacing:-.01em; display:inline; margin-right:8px; }
+.vo-office .vo-head h2 { font-size:var(--fs-l); display:inline; margin-right:8px; }
 .vo-office .vo-metrics [data-quiet] { display:none; }
 /* Числа уже видны у точек; для чтения с экрана общий показатель остаётся. */
 .vo-office .vo-label strong {
   position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap;
 }
-.vo-office .vo-times { color:var(--vo-muted); font-size:11px; }
+.vo-office .vo-times { color:var(--muted); font-size:var(--fs-xs); }
 .vo-office .vo-controls { display:flex; gap:4px; flex:none; }
-.vo-office .vo-control {
-  padding:3px 8px; border:0; border-radius:6px; background:#ffffff0d; font-size:11px; min-height:26px;
-}
-.vo-office .vo-control:hover { background:#ffffff1a; }
-.vo-office .vo-control:disabled { cursor:default; color:var(--vo-muted); }
 
 /* Сводка — одна строка текста вместо сетки ячеек. */
-.vo-office .vo-metrics { display:flex; flex-wrap:wrap; gap:2px 14px; margin:8px 0 4px; color:var(--vo-muted); font-size:12px; }
+.vo-office .vo-metrics { display:flex; flex-wrap:wrap; gap:2px 14px; margin:8px 0 4px; color:var(--muted); font-size:var(--fs-s); }
 .vo-office .vo-metrics button { padding:0; border:0; background:none; color:inherit; font:inherit; white-space:nowrap; }
-.vo-office .vo-metrics button:is(:hover,[aria-expanded="true"]) { color:var(--vo-glint); }
-.vo-office .vo-search { width:min(100%,320px); margin:4px 0; padding:5px 9px; border:1px solid var(--vo-line); border-radius:7px; background:transparent; color:var(--vo-ink); font-size:12px; }
+.vo-office .vo-metrics button:is(:hover,[aria-expanded="true"]) { color:var(--accent); }
+.vo-office .vo-search { width:min(100%,320px); margin:4px 0; }
 .vo-office .vo-search[hidden] { display:none; }
-.vo-office .vo-metrics strong { color:var(--vo-ink); font-size:14px; }
-.vo-office [data-state="stale"] > strong { color:#ffcb98; }
-.vo-office [data-state="unknown"] > strong { color:var(--vo-muted); font-weight:400; }
+.vo-office .vo-metrics strong { color:var(--ink); font-size:var(--fs-base); }
+.vo-office [data-state="stale"] > strong { color:var(--serious); }
+.vo-office [data-state="unknown"] > strong { color:var(--muted); font-weight:400; }
 
-.vo-office .vo-body { display:grid; grid-template-columns:minmax(0,1fr) minmax(170px,22%); gap:16px; align-items:start; }
+.vo-office .vo-body { display:grid; grid-template-columns:minmax(0,1fr) minmax(270px,31%); gap:16px; align-items:start; }
 .vo-office .vo-floor { min-width:0; }
-.vo-office .vo-plan { position:relative; height:310px; min-width:0; }
+.vo-office .vo-plan { position:relative; height:500px; min-width:0; }
 .vo-office .vo-route { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
 .vo-office .vo-link,.vo-office .vo-eventline {
   fill:none; vector-effect:non-scaling-stroke; stroke-linecap:round;
 }
-.vo-office .vo-link { stroke:var(--vo-accent); opacity:.55; }
-.vo-office .vo-links[data-state="stale"] .vo-link { stroke:var(--vo-muted); stroke-dasharray:3 4; opacity:.45; }
+.vo-office .vo-link { stroke:var(--accent); opacity:.55; }
 .vo-office .vo-eventline,.vo-office .vo-dot { opacity:0; }
-.vo-office .vo-route[data-active="true"] .vo-eventline { opacity:.95; stroke:#9fefff; stroke-width:2.5px; }
-.vo-office .vo-route[data-active="true"] .vo-dot { opacity:1; fill:#c8f6ff; }
+.vo-office .vo-route[data-active="true"] .vo-eventline { opacity:.95; stroke:var(--accent); stroke-width:2.5px; }
+.vo-office .vo-route[data-active="true"] .vo-dot { opacity:1; fill:var(--accent); }
 
-/* Агент: кружок-иконка (паспорт), имя (отдел или штатное окно), число и точки задач. */
+/* Отдел: портрет, имя, состояние, реплика с главной карточкой и модель. */
 .vo-office .vo-node {
-  position:absolute; left:var(--x); top:var(--y); transform:translate(-50%,-15px);
-  display:grid; justify-items:center; gap:2px; width:max-content; max-width:132px; text-align:center;
+  position:absolute; left:var(--x); top:var(--y); transform:translate(-50%,-24px);
+  display:grid; justify-items:center; gap:2px; width:132px; text-align:center;
 }
 .vo-office .vo-agent {
-  display:grid; place-items:center; width:30px; height:30px; padding:0; border-radius:50%;
-  border:0; background:#1d3140; color:var(--vo-glint);
+  display:grid; place-items:center; width:48px; height:48px; padding:2px; border-radius:50%;
+  border:0; background:var(--control); --portrait:100%;
 }
 /* Кольцо — доли карточек агента: в работе, ждут, проблемы. */
 .vo-office .vo-node[data-loaded] .vo-agent {
-  outline-offset:5px; box-shadow:0 0 0 2px #0f1c26;
-  background:linear-gradient(#1d3140,#1d3140) padding-box,
+  background:linear-gradient(var(--elevated) 0 0) padding-box,
     conic-gradient(var(--vo-work) 0 var(--work),var(--vo-wait) 0 var(--calm),var(--vo-stuck) 0) border-box;
-  border:3px solid transparent; width:36px; height:36px; margin:-3px 0;
+  border:3px solid transparent; padding:1px;
 }
-.vo-office .vo-node[data-talking] .vo-agent { color:#fff; }
+.vo-office .vo-node[data-is="unknown"] .portrait img { opacity:.62; }
 .vo-office .vo-node[data-pulse] .vo-agent { animation:vo-pulse 1s ease-out 2; }
-@keyframes vo-pulse { from { box-shadow:0 0 0 0 #9fefffb0; } to { box-shadow:0 0 0 14px #9fefff00; } }
-.vo-office .vo-agent:hover { color:#fff; }
+@keyframes vo-pulse { from { box-shadow:0 0 0 0 var(--accent); } to { box-shadow:0 0 0 14px transparent; } }
+.vo-office .vo-agent:hover { filter:brightness(1.12); }
+/* Линия передачи проходит под подписью: пока линии есть, её закрывает подложка цвета самого виджета. */
+.vo-office:has(.vo-link) .vo-node > :is(.vo-label,.vo-line,.vo-tool) { background:var(--vo-plate); border-radius:var(--radius-xs); }
 .vo-office .vo-label { display:inline-flex; align-items:baseline; gap:4px; }
 .vo-office .vo-open {
   display:inline-flex; padding:0 2px; border:0; background:transparent; border-radius:4px;
-  color:var(--vo-ink); font-size:11px; font-weight:600; overflow-wrap:anywhere;
+  color:var(--ink); font-size:var(--fs-xs); font-weight:var(--fw-semibold); overflow-wrap:anywhere;
 }
 .vo-office .vo-open:hover { text-decoration:underline; }
-.vo-office .vo-open[aria-expanded="true"] { color:var(--vo-glint); text-decoration:underline; }
-.vo-office :is(.vo-open,.vo-agent):disabled { cursor:default; color:var(--vo-muted); text-decoration:none; }
-.vo-office .vo-tasks { display:flex; gap:7px; align-items:center; font-size:11px; line-height:1.2; }
+.vo-office .vo-open[aria-expanded="true"] { color:var(--accent); text-decoration:underline; }
+.vo-office :is(.vo-open,.vo-agent):disabled { cursor:default; color:var(--muted); opacity:1; text-decoration:none; }
+.vo-office .vo-tasks { display:flex; gap:7px; align-items:center; font-size:var(--fs-xs); line-height:1.2; }
 .vo-office .vo-tasks span { display:inline-flex; gap:3px; align-items:center; }
-.vo-office .vo-tasks b { font-weight:600; }
+.vo-office .vo-tasks b { font-weight:var(--fw-semibold); }
+.vo-office .vo-line { display:flex; flex-wrap:wrap; justify-content:center; gap:0 6px; align-items:center; }
+/* Реплика: что агент делает прямо сейчас. */
 .vo-office .vo-doing {
-  max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--vo-muted); font-size:10px;
+  position:relative; max-width:100%; margin-top:4px; padding:2px 7px; border-radius:8px; background:linear-gradient(var(--tint) 0 0),var(--vo-plate);
+  font-size:var(--fs-xs); line-height:1.25; overflow-wrap:anywhere;
+  display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden;
 }
+.vo-office .vo-tool { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--muted); font-size:var(--fs-xs); }
+.vo-office .vo-tool:empty { display:none; }
+/* Состояние: точка и слово. Подтверждённо свободен, нет данных и устарело выглядят по-разному. */
+.vo-office .vo-state { display:inline-flex; gap:4px; align-items:center; color:var(--muted); font-size:var(--fs-xs); font-style:normal; }
+.vo-office .vo-state::before { content:""; flex:none; width:7px; height:7px; border-radius:50%; border:1.5px solid var(--muted); }
+.vo-office :is([data-is="free"],[data-state="free"]) .vo-state::before { background:var(--vo-free); border-color:var(--vo-free); }
+.vo-office :is([data-is="work"],[data-state="work"]) .vo-state::before { background:var(--vo-work); border-color:var(--vo-work); }
+.vo-office :is([data-is="waiting"],[data-state="waiting"]) .vo-state::before { background:var(--vo-wait); border-color:var(--vo-wait); }
+.vo-office :is([data-is="stuck"],[data-state="stuck"]) .vo-state::before { background:var(--vo-stuck); border-color:var(--vo-stuck); }
+
+/* Метка передачи: стрелка по направлению и счётчик за час. */
+.vo-office .vo-hop {
+  position:absolute; display:inline-flex; gap:3px; align-items:center; padding:1px 7px; border:1px solid var(--accent);
+  border-radius:999px; background:var(--elevated); font-size:var(--fs-xs); line-height:1.4;
+}
+.vo-office .vo-hop i { font-style:normal; color:var(--accent); }
+.vo-office .vo-hop:hover { background:linear-gradient(var(--tint) 0 0),var(--elevated); }
+
+.portrait {
+  display:grid; place-items:center; flex:none; width:var(--portrait,40px); aspect-ratio:1; overflow:hidden; border-radius:50%;
+  background:color-mix(in srgb,var(--portrait-color) 55%,#14202b); color:#fff; font-size:13px; font-weight:650; line-height:1; letter-spacing:.02em;
+}
+.portrait img { width:100%; height:100%; object-fit:cover; }
+
+/* Кто чем занят: каждый участник виден всегда, список не сворачивается. */
+.vo-office .vo-floor h3 { margin-top:14px; font-size:var(--fs-m); }
+.vo-office .vo-people { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,250px),1fr)); gap:6px; margin:6px 0 0; padding:0; list-style:none; }
+.vo-office .vo-dept-body > * { max-width:100%; }
+.vo-office .vo-dept-body .vo-people { width:100%; grid-template-columns:minmax(0,1fr); }
+.vo-office .vo-person {
+  display:grid; grid-template-columns:auto minmax(0,1fr); gap:9px; width:100%; height:100%; align-items:start; padding:8px;
+  border:1px solid var(--line); border-radius:var(--radius-card); background:var(--surface); text-align:left; --portrait:44px;
+}
+.vo-office .vo-people li { min-width:0; }
+.vo-office .vo-person:is(:hover,[aria-expanded="true"]) { border-color:var(--accent); background:var(--tint); }
+.vo-office .vo-person[data-state="unknown"] .portrait img { opacity:.62; }
+.vo-office .vo-person-text { display:grid; gap:1px; min-width:0; }
+.vo-office .vo-person-name { display:flex; flex-wrap:wrap; justify-content:space-between; gap:0 8px; align-items:baseline; }
+.vo-office .vo-person-name b { min-width:0; font-size:var(--fs-s); font-weight:var(--fw-semibold); overflow-wrap:anywhere; }
+.vo-office .vo-person-doing { font-size:var(--fs-s); overflow-wrap:anywhere; }
+.vo-office .vo-person small { color:var(--muted); font-size:var(--fs-xs); overflow-wrap:anywhere; }
+.vo-office .vo-person .vo-warn { color:var(--vo-stuck); }
+.vo-office .vo-tasks:empty { display:none; }
+.vo-office .vo-person-foot { display:flex; flex-wrap:wrap; gap:2px 9px; align-items:center; }
+.vo-office .vo-chart { width:47px; height:12px; fill:var(--accent); }
+.vo-office .vo-chart [data-empty="true"] { fill:var(--control-line); }
+.vo-office .vo-passport-head { display:flex; gap:12px; align-items:center; --portrait:64px; }
+.vo-office .vo-passport-head > div { display:grid; gap:4px; }
+.vo-office .vo-facts { display:grid; grid-template-columns:minmax(84px,auto) minmax(0,1fr); gap:3px 10px; margin:4px 0; font-size:var(--fs-s); }
+.vo-office .vo-facts dt { color:var(--muted); }
+.vo-office .vo-facts dd { margin:0; overflow-wrap:anywhere; }
+.vo-office .vo-facts progress { width:64px; height:6px; accent-color:var(--accent); vertical-align:middle; }
 .vo-office .vo-doing:empty { display:none; }
 .vo-office :is(.vo-tasks,.vo-legend,.vo-card) i {
   display:inline-block; width:6px; height:6px; border-radius:50%; background:var(--vo-wait);
 }
 .vo-office :is(.vo-tasks,.vo-legend,.vo-card) i[data-s="work"] { background:var(--vo-work); }
 .vo-office :is(.vo-tasks,.vo-legend,.vo-card) i[data-s="stuck"] { background:var(--vo-stuck); }
-.vo-office .vo-legend { color:var(--vo-muted); font-size:10px; margin-top:2px; }
+.vo-office .vo-legend { color:var(--muted); font-size:var(--fs-xs); margin-top:2px; }
 .vo-office .vo-legend i { margin:0 3px 0 6px; }
 .vo-office .vo-legend i:first-child { margin-left:0; }
 .vo-office[data-vo-scope="work"] :is([data-vo-room="dot"],[data-vo-room="duet"]) { display:none; }
 
 /* Передачи — простой список без карточек. */
-.vo-office .vo-side { min-width:0; }
-.vo-office .vo-side h3 { font-size:12px; font-weight:600; color:var(--vo-muted); }
+.vo-office .vo-side { min-width:0; position:sticky; top:8px; }
+.vo-office .vo-side h3 { font-size:var(--fs-s); font-weight:var(--fw-semibold); color:var(--muted); }
 .vo-office .vo-feed { padding:0; margin:4px 0; list-style:none; }
 .vo-office .vo-feed button {
   width:100%; text-align:left; padding:3px 0; display:grid; border:0; background:transparent;
-  font-size:11px; overflow-wrap:anywhere;
+  font-size:var(--fs-xs); overflow-wrap:anywhere;
 }
 .vo-office .vo-feed button:hover span { text-decoration:underline; }
-.vo-office .vo-feed time,.vo-office .vo-feed-info,.vo-office .vo-route-info { color:var(--vo-muted); font-size:10px; }
-.vo-office .vo-times { padding-top:8px; overflow-wrap:anywhere; font-size:10px; }
+.vo-office .vo-feed time,.vo-office .vo-feed-info,.vo-office .vo-route-info { color:var(--muted); font-size:var(--fs-xs); }
+.vo-office .vo-times { padding-top:8px; overflow-wrap:anywhere; font-size:var(--fs-xs); }
 
-.vo-office .vo-passport {
-  width:min(460px,calc(100vw - 20px)); max-height:80vh; padding:12px; overflow:auto;
-  background:var(--vo-room); color:var(--vo-ink); border:1px solid var(--vo-line); border-radius:10px;
-}
-.vo-office .vo-passport::backdrop { background:#02060cb0; }
-.vo-office .vo-passport header { display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:6px; }
-.vo-office .vo-passport p { margin:3px 0; overflow-wrap:anywhere; }
-.vo-office .vo-person-passport { padding:6px 0; margin-top:6px; border-top:1px solid var(--vo-line); }
-
-/* Сводка отдела открывается по имени агента и закрывается тут же. */
-.vo-office .vo-dept-detail { margin-top:10px; padding-top:8px; border-top:1px solid var(--vo-line); }
+/* Одна правая панель: подробности отдела, участника или списка за числом сводки. */
+.vo-office .vo-dept-detail { scroll-margin-top:56px; margin-bottom:12px; padding:10px; border:1px solid var(--line); border-radius:var(--radius-card); background:var(--pane); }
 .vo-office .vo-dept-detail header { display:flex; justify-content:space-between; align-items:center; gap:6px; }
-.vo-office .vo-dept-detail h4 { margin:0; font-size:13px; }
+.vo-office .vo-dept-detail h4 { margin:0; font-size:var(--fs-m); }
 .vo-office .vo-dept-body { display:grid; gap:4px; justify-items:start; }
-.vo-office .vo-note { color:var(--vo-muted); font-size:10px; }
+.vo-office .vo-note { color:var(--muted); font-size:var(--fs-xs); }
 .vo-office .vo-dept-leases { width:100%; margin:2px 0; padding:0; list-style:none; }
 .vo-office .vo-card {
-  display:flex; width:100%; gap:7px; align-items:baseline; padding:4px 0; border:0; background:transparent; text-align:left; font-size:12px;
+  display:flex; width:100%; gap:7px; align-items:baseline; padding:4px 0; border:0; background:transparent; text-align:left; font-size:var(--fs-s);
 }
 .vo-office .vo-card i { flex:none; }
 .vo-office .vo-card span { min-width:0; overflow-wrap:anywhere; }
-.vo-office .vo-card small { flex:none; margin-left:auto; color:var(--vo-muted); font-size:10px; }
-.vo-office .vo-card:hover span,.vo-office .vo-card[aria-expanded="true"] span { color:var(--vo-glint); }
+.vo-office .vo-card small { flex:none; margin-left:auto; color:var(--muted); font-size:var(--fs-xs); }
+.vo-office .vo-card:hover span,.vo-office .vo-card[aria-expanded="true"] span { color:var(--accent); }
 .vo-office .vo-card-path { padding:2px 0 8px 13px; }
 /* Путь: этапы по порядку, между ними линия; переносится на узком экране. */
 .vo-office .vo-path ol { display:flex; flex-wrap:wrap; gap:8px 0; margin:0 0 4px; padding:0; list-style:none; }
 .vo-office .vo-path li { position:relative; display:grid; padding:11px 16px 0 0; }
-.vo-office .vo-path li::before { content:""; position:absolute; top:3px; left:0; right:0; height:1px; background:var(--vo-line); }
+.vo-office .vo-path li::before { content:""; position:absolute; top:3px; left:0; right:0; height:1px; background:var(--line); }
 .vo-office .vo-path li:last-child::before { right:auto; width:7px; }
 .vo-office .vo-path li::after {
   content:""; position:absolute; top:0; left:0; width:7px; height:7px; border-radius:50%; background:var(--vo-wait);
@@ -140,28 +181,31 @@
 .vo-office .vo-path li[data-tone="work"]::after { background:var(--vo-work); }
 .vo-office .vo-path li[data-tone="stuck"]::after { background:var(--vo-stuck); }
 .vo-office .vo-card i[data-s="done"],
-.vo-office .vo-path li[data-tone="done"]::after { background:#6fd39a; }
-.vo-office .vo-path b { font-size:11px; font-weight:600; }
-.vo-office .vo-path small { color:var(--vo-muted); font-size:10px; }
+.vo-office .vo-path li[data-tone="done"]::after { background:var(--vo-free); }
+.vo-office .vo-path b { font-size:var(--fs-xs); font-weight:var(--fw-semibold); }
+.vo-office .vo-path small { color:var(--muted); font-size:var(--fs-xs); }
 
 @media (max-width:1080px) {
   .vo-office .vo-body { grid-template-columns:minmax(0,1fr); }
+  .vo-office .vo-side { position:static; }
 }
 /* Узко: круг не помещается — агенты списком в две колонки, линии скрыты, передачи видны в списке. */
+@media (max-width:850px) { .vo-office { margin-bottom:10px; } }
+@media (max-width:650px) { .vo-office { padding:10px 8px; } }
 @media (max-width:620px) {
-  .vo-office { padding:8px; }
   .vo-office .vo-head { flex-wrap:wrap; }
   .vo-office .vo-plan { height:auto; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px 6px; }
-  .vo-office :is(.vo-route,.vo-legend-lines) { display:none; }
+  .vo-office :is(.vo-route,.vo-hops,.vo-legend-lines) { display:none; }
   .vo-office .vo-node {
     position:static; transform:none; max-width:none; width:auto; min-width:0;
     grid-template-columns:auto minmax(0,1fr); justify-items:start; text-align:left; column-gap:6px;
   }
-  .vo-office .vo-agent { grid-row:span 3; width:26px; height:26px; }
-  .vo-office .vo-node[data-loaded] .vo-agent { width:32px; height:32px; }
+  .vo-office .vo-node { align-content:start; }
+  .vo-office .vo-agent { grid-row:span 4; width:36px; height:36px; }
+  .vo-office .vo-line { justify-content:start; overflow-wrap:anywhere; }
   .vo-office .vo-label { flex-wrap:wrap; min-width:0; }
 }
 @media (prefers-reduced-motion: reduce) {
   .vo-office .vo-dot { display:none; }
-  .vo-office .vo-node[data-pulse] .vo-agent { animation:none; box-shadow:0 0 0 3px #9fefff; }
+  .vo-office .vo-node[data-pulse] .vo-agent { animation:none; box-shadow:0 0 0 3px var(--accent); }
 }

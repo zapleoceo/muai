@@ -14,21 +14,11 @@ pytestmark = pytest.mark.asyncio
 
 _PROBE = """() => {
   const body = getComputedStyle(document.body);
-  const value = name => body.getPropertyValue("--"+name).trim();
-  const channel = (hex,i) => parseInt(hex.slice(i,i+2),16)/255;
-  const light = hex => [1,3,5].reduce((s,i,j) => {
-    const n=channel(hex,i);
-    return s+[.2126,.7152,.0722][j]*(n<=.04045?n/12.92:((n+.055)/1.055)**2.4);
-  }, .05);
-  const contrast = (a,b) => Math.max(light(value(a)),light(value(b)))/Math.min(light(value(a)),light(value(b)));
-  const ratios = ["ink","muted","text-3","accent","green","red","serious"].flatMap(
-    text=>["bg","surface","control"].map(bg=>contrast(text,bg)));
-  ratios.push(contrast("accent-fill","on-accent"),contrast("accent","tint"));
   return {
-    scheme:body.colorScheme, min:Math.min(...ratios),
-    focus:contrast("focus","surface"),
+    scheme:body.colorScheme,
     theme:document.querySelector('meta[name="theme-color"]').content,
     dock:getComputedStyle(document.querySelector("#dock")).backdropFilter,
+    window:document.querySelector(".win.front") && getComputedStyle(document.querySelector(".win.front")).backgroundColor,
     motion:getComputedStyle(document.querySelector("#dock button")).transitionDuration,
     overflow:document.documentElement.scrollWidth>innerWidth,
   };
@@ -51,7 +41,6 @@ async def test_glass_window_theme_and_readability(served, chromium, width, sqlit
         assert dark["scheme"] == "dark" and dark["theme"] == "#001a44"
         assert not dark["overflow"] and "blur" in dark["dock"]
         assert dark["motion"] == "0s"
-        assert dark["min"] >= 4.5 and dark["focus"] >= 3, dark
         await check_desktop(page, width)
         await shared.shot(page, f"desktop-{width}")
         await shared.go(page, "office", "tasks")
@@ -64,7 +53,8 @@ async def test_glass_window_theme_and_readability(served, chromium, width, sqlit
         await shared.view(page, "tasks").locator(".kcard").first.wait_for()
         light = await page.evaluate(_PROBE)
         assert light["scheme"] == "light" and light["theme"] == "#001a44"
-        assert light["min"] >= 4.5 and light["focus"] >= 3, light
+        # окно полупрозрачное без отдельной настройки; контраст считает test_console_tokens_browser
+        assert light["window"] == "rgba(246, 246, 248, 0.8)"
         assert await toggle.get_attribute("aria-pressed") == "false"
         await shared.shot(page, f"light-{width}")
         await toggle.click()

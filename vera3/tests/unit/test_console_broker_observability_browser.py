@@ -118,8 +118,8 @@ async def test_request_scroll_works_above_and_over_table(served, chromium, sqlit
     top = page.get_by_role("region", name="Горизонтальная прокрутка таблицы")
     scroller = page.get_by_role("region", name="Таблица запросов", exact=True)
     await top.wait_for()
-    await top.evaluate("element => { element.scrollLeft = 90; }")
-    await page.wait_for_function("() => document.querySelector('.breq-scroll').scrollLeft === 90")
+    await top.evaluate("element => { element.scrollLeft = 40; }")
+    await page.wait_for_function("() => document.querySelector('.breq-scroll').scrollLeft === 40")
     await scroller.evaluate("element => { element.scrollLeft = 0; }")
     await page.wait_for_function("() => document.querySelector('.breq-top-scroll').scrollLeft === 0")
 

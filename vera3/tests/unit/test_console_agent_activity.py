@@ -134,6 +134,46 @@ async def test_agent_activity_bounds_the_window_and_personal_scope(sqlite_db, mo
     assert [r["at"] for r in initial] == sorted((r["at"] for r in initial), reverse=True)
 
 
+async def test_handoffs_of_the_hour_survive_a_busy_journal(sqlite_db):
+    now = datetime.now(UTC).replace(tzinfo=None)
+
+    def event(kind, minutes, data=None, task="A"):
+        return Event(room="main", task_id=task, kind=kind, at=now - timedelta(minutes=minutes), agent="claude", data=data)
+
+    offer = {"action": "offer", "to": "codex", "offer_id": "handoff-a"}
+    async with get_session() as db:
+        db.add_all([
+            Task(room="main", task_id="A", title="Передача", created_by="claude"),
+            Task(room="main", task_id="job", project="IT STEP", created_by="claude"),
+            event("handoff_offer", 50, offer), event("handoff_offer", 70, offer), event("handoff_offer", 50, offer, "job"),
+            *(event("progress", 5) for _ in range(40)),
+        ])
+    async with client(console_app()) as owner:
+        view = (await owner.get(URL)).json()
+    assert [r["kind"] for r in view["items"]] == ["progress"] * 35
+    assert [(r["kind"], r["task_id"], r["offer_id"]) for r in view["handoffs"]] == [("handoff_offer", "A", "handoff-a")]
+
+
+async def test_two_offers_of_one_card_at_the_edge_of_the_hour_keep_their_ids(sqlite_db):
+    now = datetime.now(UTC).replace(tzinfo=None)
+
+    def event(kind, minutes, agent, data):
+        return Event(room="main", task_id="A", kind=kind, at=now - timedelta(minutes=minutes), agent=agent, data=data)
+
+    async with get_session() as db:
+        db.add_all([
+            Task(room="main", task_id="A", title="Передача", created_by="claude"),
+            event("handoff_offer", 61, "claude", {"action": "offer", "to": "codex", "offer_id": "old"}),
+            event("handoff_accept", 59, "codex", {"from": "claude", "offer_id": "old"}),
+            event("handoff_offer", 5, "claude", {"action": "offer", "to": "codex", "offer_id": "new"}),
+            event("handoff_accept", 4, "codex", {"from": "claude"}),
+        ])
+    async with client(console_app()) as owner:
+        view = (await owner.get(URL)).json()
+    assert [(r["kind"], r["offer_id"]) for r in view["handoffs"]] == [
+        ("handoff_accept", None), ("handoff_offer", "new"), ("handoff_accept", "old")]
+
+
 async def test_only_registry_agent_ids_in_broker_activity(sqlite_db):
     from vera_shared.db.models import UsageLogRow
 
