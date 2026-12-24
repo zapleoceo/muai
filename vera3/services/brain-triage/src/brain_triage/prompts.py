@@ -55,10 +55,22 @@ def _instructions(*, batch: bool) -> str:
     )
 
 
-TRIAGE_PROMPT_TEMPLATE = (
-    TEMPLATES["triage"] + _instructions(batch=False)
-    + "Событие (источник={source}, account={account}, occurred_at={occurred_at}):\n---\n{content}\n---\nТолько JSON."
+_SINGLE_INSTRUCTIONS = TEMPLATES["triage"] + _instructions(batch=False)
+_SINGLE_EVENT = (
+    "Событие (источник={source}, account={account}, occurred_at={occurred_at}):\n---\n{content}\n---\nТолько JSON."
 )
+# Без этого модель относила к itstep любой разговор о задачах и PM: про
+# должность Димы в академии промпт говорит, про его личные системы нет.
+_VOICE_NOTE = (
+    "Это запись микрофона. project и topics определяет только содержание разговора. "
+    "Строка «Где:» — открытое на экране окно, лишь подсказка, если она согласуется с разговором. "
+    "Должность Димы и разговор о задачах, команде или PM ещё не означают itstep.\n"
+    "itstep — разговор об академии, с её людьми или о её продуктах (Sintegrum/SintOS), включая их задачи и агентов. "
+    "Личные системы Димы — Вера, её Офис и Пульт (входящие, карточки, PM, D.O.T., ОТК, лимиты моделей), "
+    "Брокер, SIM, Sniffer — other. Если по содержанию проект неясен — other.\n"
+)
+TRIAGE_PROMPT_TEMPLATE = _SINGLE_INSTRUCTIONS + _SINGLE_EVENT
+VOICE_TRIAGE_PROMPT_TEMPLATE = _SINGLE_INSTRUCTIONS + _VOICE_NOTE + _SINGLE_EVENT
 TRIAGE_BATCH_PROMPT_HEADER = (
     TEMPLATES["triage-batch"] + _instructions(batch=True) + "События:\n{events_block}\nТолько JSON."
 )
@@ -75,6 +87,16 @@ def _event_block(row: EventRow) -> str:
         f"[event_id={row.id}] источник={row.source} account={row.account or '—'} "
         f"occurred_at={row.occurred_at.isoformat() if row.occurred_at else '—'}\n"
         f"---\n{content}\n---"
+    )
+
+
+def build_single_prompt(row: EventRow) -> str:
+    template = VOICE_TRIAGE_PROMPT_TEMPLATE if row.source == "voice" else TRIAGE_PROMPT_TEMPLATE
+    return template.format(
+        source=row.source,
+        account=row.account or "—",
+        occurred_at=row.occurred_at.isoformat() if row.occurred_at else "—",
+        content=llm_excerpt(row.content_text or ""),
     )
 
 
