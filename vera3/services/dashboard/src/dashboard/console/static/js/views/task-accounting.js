@@ -46,6 +46,7 @@ function content(data) {
       ["Первая оценка", planText(plan)],
       ["Дана после начала", plan?.late_seconds > 0 && "через " + spell(plan.late_seconds)],
       ["Подтверждённая работа", workText(work)],
+      ["Пауза во время прогона", data.paused_seconds > 0 && `${spell(data.paused_seconds)}, это время входит в работу`],
       ...holdingFacts(data.holding),
       ["Работа против плана", plan && signed(data.deviation_seconds)],
       [data.closed_at ? "Полный срок" : "Срок до сейчас", time(data.term_seconds)],

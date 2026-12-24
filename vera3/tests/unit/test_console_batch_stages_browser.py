@@ -181,7 +181,7 @@ async def test_every_screen_counts_the_same(served, chromium, sqlite_db, on, wid
         gantt = page.get_by_role("region", name="Диаграмма Ганта")
         for key, kinds in (("st-1", (1, 1)), ("st-2", (1, 0)), ("st-3", (1, 0))):
             lane = gantt.locator(".gantt-lane", has_text=TITLES[key])
-            for kind, number in zip(("reserved", "work"), kinds, strict=True):
+            for kind, number in zip(("reserved", "held"), kinds, strict=True):
                 await expect(lane.locator(f".gantt-bar[data-kind={kind}]")).to_have_count(number)
         await expect(gantt.get_by_role("button", name="Выдана, не начата", exact=True)).to_have_count(1)
         found = await page.evaluate("""async () => {

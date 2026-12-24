@@ -1,4 +1,4 @@
-"""Silent recovery for projects whose executors take cards themselves. No messages, no follow-ups."""
+"""Silent recovery: projects whose executors take cards themselves, and in any project a wait whose event came."""
 from __future__ import annotations
 
 import logging
@@ -21,10 +21,12 @@ log = logging.getLogger(__name__)
 async def _free(room: str, key: str, now: datetime) -> bool:
     async with get_session() as db:
         row = await db.get(Task, (room, key), with_for_update={"skip_locked": True})
-        if not row or not is_self_pickup(row.project) or row.status in ("done", "cancelled"):
+        if not row or row.status in ("done", "cancelled"):
             return False
+        if not is_self_pickup(row.project) and not (row.waiting_until and row.waiting_until > now):
+            return False  # the PM leads the other returns there
         label = (await attention_map(db, [row], now))[room, key]
-        if label.state == ANSWERED:
+        if label.state == ANSWERED and is_self_pickup(row.project):
             return await requeue_answered(db, row)
         return bool(await recover(db, row, label, now))
 
@@ -34,10 +36,10 @@ async def free_ready_cards(now: datetime) -> list[str]:
     room = office_room()
     async with get_session() as db:
         keys = list(await db.scalars(select(Task.task_id).where(
-            Task.room == room, in_self_pickup(Task.project),
+            Task.room == room, Task.status.in_(("open", "in_progress", "blocked")),
             or_(Task.lease_until.is_(None), Task.lease_until <= now),
-            or_(Task.status == "blocked",
-                Task.status.in_(("open", "in_progress")) & (Task.waiting_until <= now)),
+            or_(in_self_pickup(Task.project) & or_(Task.status == "blocked", Task.waiting_until <= now),
+                Task.waiting_until > now),
         ).order_by(Task.task_id)))
     freed = []
     for key in keys:

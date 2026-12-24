@@ -44,7 +44,7 @@ ASK = AsyncMock(return_value=('{"decision":"clarify","reason":"Какую сум
 async def ledger(one_triage, monkeypatch):  # noqa: F811
     monkeypatch.setenv("TOKEN_SECRET", "x" * 64)
     monkeypatch.setattr(scope, "confirmed_refs", AsyncMock(return_value=REFS))
-    drop = f"DROP TABLE IF EXISTS {', '.join(TABLES)}"
+    drop = f"DROP TABLE IF EXISTS {', '.join(TABLES)} CASCADE"  # another file may leave the real tables behind
     await one_triage.execute(drop + ";" + LEDGER)
     now = int(utc_naive_now().replace(tzinfo=UTC).timestamp())
     await st.put("finance_mono", "self", {"since": now - 30 * 86400, "accounts": {

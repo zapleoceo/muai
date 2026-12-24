@@ -27,12 +27,22 @@ def _unconfirmed_voice(refs: list[dict[str, Any]] | None) -> bool:
                     for mark in marks))
 
 
-def clear_holder_wait(row: RoomTaskRow) -> None:
-    """Снимает только ожидание держателя; ожидание владельца может снять лишь владелец (S3)."""
+def clear_holder_wait(row: RoomTaskRow) -> datetime | None:
+    """Снимает только ожидание держателя; ожидание владельца может снять лишь владелец (S3).
+    Возвращает снятый срок."""
     if owner_wait(row):
-        return
-    row.waiting_until, row.waiting_reason = None, None
+        return None
+    until, row.waiting_until, row.waiting_reason = row.waiting_until, None, None
     row.waiting_decision_owner = None
+    return until
+
+
+def ended_wait(until: datetime | None, now: datetime) -> dict[str, str]:
+    """Отчёт снял ожидание раньше срока: держатель узнаёт об этом из ответа, а не от сторожа."""
+    if until is None or until <= now:
+        return {}
+    return {"wait_hint": f"Запись сняла ожидание до {until:%Y-%m-%d %H:%M} UTC. "
+                         "Если ждёте дальше, поставьте его снова."}
 
 
 def _instance_of(identity: LeaseIdentity | None) -> str | None:

@@ -32,7 +32,7 @@ async def test_gantt_uses_intervals_and_plan(sqlite_db):
     lane, = view.items
     assert lane.task_id == "personal-task"
     assert [(bar.kind, bar.end - bar.start) for bar in lane.bars] == [
-        ("work", timedelta(minutes=15)), ("review", timedelta(minutes=15)), ("plan", timedelta(hours=1))]
+        ("held", timedelta(minutes=15)), ("review", timedelta(minutes=15)), ("plan", timedelta(hours=1))]
     assert view.end > view.now and "private body" not in view.model_dump_json()
     async with client(console_app()) as api:
         response = await api.get("/console/api/desktop/gantt", params={"period": "week"})
@@ -125,3 +125,31 @@ async def test_gantt_history_windows_and_paging(sqlite_db):
     assert rest.next_offset is None
     async with client(console_app()) as api:
         assert (await api.get("/console/api/desktop/gantt?period=year&offset=-1")).status_code == 422
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_work_and_holding_look_different(served, chromium, width):
+    """Recorded work, a run that goes on, a card in hand and the unknown each have a name and a look."""
+    page, errors = await browser.open_console(chromium, served, width)
+    try:
+        names = {"held": "На руках", "work": "Работа", "unknown": "Нет данных", "running": "Идёт, не завершён"}
+        bars = [{"kind": kind, "label": name, "actor": "Acer", "start": f"2026-12-1{day}T00:00:00Z",
+                 "end": f"2026-12-1{day + 1}T00:00:00Z"} for day, (kind, name) in enumerate(names.items(), 5)]
+        sample = {"start": "2026-12-15T00:00:00Z", "now": "2026-12-19T00:00:00Z", "end": "2026-12-19T00:00:00Z",
+                  "items": [{"room": "main", "task_id": "T-held", "title": "Выкатить пульт", "status": "in_progress", "bars": bars}]}
+        await page.route("**/api/desktop/gantt?period=week", lambda route: route.fulfill(json=sample))
+        panel = page.get_by_role("region", name="Диаграмма Ганта")
+        await panel.get_by_role("button", name="7 дней").click()
+        looks = set()
+        for kind, name in names.items():
+            await expect(panel.get_by_role("group", name="Цвета интервалов").get_by_role("button", name=name, exact=True)).to_be_visible()
+            looks.add(await panel.locator(f".gantt-bar[data-kind={kind}]").evaluate(
+                "el => { const s = getComputedStyle(el); return s.backgroundColor + s.backgroundImage; }"))
+        assert len(looks) == len(names)
+        assert await browser.no_sideways_scroll(page)
+        await panel.scroll_into_view_if_needed()
+        await browser.shot(page, f"gantt-kinds-{width}")
+        assert errors == []
+    finally:
+        await page.context.close()

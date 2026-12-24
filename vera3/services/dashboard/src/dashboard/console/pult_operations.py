@@ -13,7 +13,6 @@ GET department
 GET department/documents
 GET department/documents/{id}/history
 GET department/events/{key}
-GET executors
 GET family
 GET finance
 GET finance/balances

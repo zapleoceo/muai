@@ -44,6 +44,11 @@ def _no_live_lease(now: Any) -> Any:
     return or_(RoomTaskRow.lease_holder.is_(None), RoomTaskRow.lease_until.is_(None),
                RoomTaskRow.lease_until <= now)
 
+
+def _not_waiting(now: Any) -> Any:
+    return or_(RoomTaskRow.waiting_until.is_(None), RoomTaskRow.waiting_until <= now)
+
+
 FINAL_STATUSES = ("done", "cancelled")
 
 
@@ -60,7 +65,7 @@ def _unresolved_question() -> Any:
 
 async def list_tasks(*, room: str, status: str | None, limit: int,
                      queue: Queue | None = None) -> list[dict[str, Any]]:
-    """queue=open — все незавершённые; queue=unclaimed — незавершённые без живой аренды."""
+    """queue=open — все незавершённые; queue=unclaimed — незавершённые без живой аренды и без ожидания."""
     now = utc_naive_now()
     q = select(RoomTaskRow).where(RoomTaskRow.room == room, visible(RoomTaskRow.room, RoomTaskRow.task_id))
     if status is not None:
@@ -68,7 +73,7 @@ async def list_tasks(*, room: str, status: str | None, limit: int,
     if queue is not None:
         q = q.where(RoomTaskRow.status.notin_(FINAL_STATUSES))
     if queue == "unclaimed":
-        q = q.where(_no_live_lease(now))
+        q = q.where(_no_live_lease(now), _not_waiting(now))
     async with get_session() as s:
         rows = (await s.execute(q.order_by(RoomTaskRow.updated_at.desc()).limit(limit))
                 ).scalars().all()
@@ -223,7 +228,7 @@ async def picker(s: AsyncSession, *, room: str, agent: str, first: LeaseIdentity
         _takeable(label), _no_live_lease(utc_naive_now()),
         RoomTaskRow.recovery_hold.is_(False), ~_unresolved_question(), ~review_condition(),
         RoomTaskRow.pending_handoff_to.is_(None),
-        or_(RoomTaskRow.waiting_until.is_(None), RoomTaskRow.waiting_until <= utc_naive_now()))
+        _not_waiting(utc_naive_now()))
     )
     if project is not None:
         q = q.where(RoomTaskRow.project == project)

@@ -1,7 +1,7 @@
 """One rule for every number: a card given in a batch is work only from a confirmed start."""
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 from console_kit import client, console_app
@@ -32,7 +32,15 @@ from test_office_batch_stages import (
 )
 from test_office_self_pickup import _card
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
-from vera_shared.room import owner_actions, task_progress, tasks
+from vera_shared.office.batch_claims import turn_began
+from vera_shared.office.batch_stages import reserved
+from vera_shared.room import (
+    owner_actions,
+    owner_task_actions,
+    recovery,
+    task_progress,
+    tasks,
+)
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.session_runs import report_run
 from vera_shared.room.task_events import record_event
@@ -50,7 +58,7 @@ async def _run(db, key, state="start", **fields):
     async with db() as s:
         await record_event(s, **{"room": "main", "task_id": key, "kind": "metadata_updated", "agent": row.lease_holder,
                                  "session": row.holder_session, "fencing_token": row.fencing_token,
-                                 "data": {"session_run": {"state": state, "stage": "work", "instance": row.holder_instance}},
+                                 "data": {"session_run": {"state": state, "stage": "work", "instance": row.holder_instance or ""}},
                                  **fields})
 
 
@@ -80,7 +88,7 @@ async def _numbers(db) -> dict:
         "header": (sum(len(e["tasks"]) for e in people), sum(len(e.get("reserved", [])) for e in people)),
         "stuck": (groups["fresh"], groups.get("reserved", 0)),
         "telemetry": (states.get("working", 0), states.get("reserved", 0)),
-        "gantt": (last.count("work"), last.count("reserved")),
+        "gantt": (sum(kind in ("work", "held", "running", "unknown") for kind in last), last.count("reserved")),
         "busy": (sum(e["state"] == "busy" for e in people), agents["counters"]["busy"],
                  sum(s["cards_in_work"] for a in agents["accounts"] for s in a["sessions"])),
     }
@@ -159,10 +167,10 @@ async def test_a_pause_does_not_start_a_card(sqlite_db, on) -> None:  # noqa: F8
     assert found["header"] == (0, 4) and found["board"] == found["telemetry"] == (0, 3) and found["gantt"][0] == 0
     async with client(console_app()) as api:
         lanes = (await api.get("/console/api/desktop/gantt")).json()["items"]
-    assert "work" not in {bar["kind"] for lane in lanes for bar in lane["bars"]}
+    assert not {"work", "held", "running"} & {bar["kind"] for lane in lanes for bar in lane["bars"]}
 
 
-async def test_the_bar_of_work_begins_at_the_mark(sqlite_db, on) -> None:  # noqa: F811
+async def test_the_bar_of_work_is_between_the_marks(sqlite_db, on) -> None:  # noqa: F811
     await _taken(sqlite_db, *_family(2))
     await _age(sqlite_db, 3 * HOUR, "claimed")
     await _run(sqlite_db, "a1")
@@ -172,8 +180,100 @@ async def test_the_bar_of_work_begins_at_the_mark(sqlite_db, on) -> None:  # noq
         spent = {key: (await api.get(f"/console/api/tasks/main/{key}")).status_code for key in ("a1", "a2")}
     bars = {lane["task_id"]: [(b["kind"], b["start"], b["end"]) for b in lane["bars"]] for lane in lanes["items"]}
     given, began = claim.at.isoformat(), mark.at.isoformat()
-    assert bars["a1"] == [("reserved", given, began), ("work", began, lanes["now"])]
+    assert bars["a1"] == [("reserved", given, began), ("running", began, lanes["now"])]
     assert [bar[0] for bar in bars["a2"]] == ["reserved"] and set(spent.values()) == {200}
+
+
+async def _seconds(db, key) -> tuple[dict, dict]:
+    """The bars of the Gantt by kind and the numbers of the card."""
+    async with client(console_app()) as api:
+        lanes = (await api.get("/console/api/desktop/gantt")).json()["items"]
+    spent: dict[str, float] = {}
+    for bar in next(lane["bars"] for lane in lanes if lane["task_id"] == key):
+        length = datetime.fromisoformat(bar["end"]) - datetime.fromisoformat(bar["start"])
+        spent[bar["kind"]] = spent.get(bar["kind"], 0) + length.total_seconds()
+    async with db() as s:
+        return spent, await task_effort(s, "main", key, utc_naive_now())
+
+
+async def _moved(db, key, **ago):
+    """Sets the time of the marks of one card, in seconds before now. Runs are named start and stop."""
+    now = utc_naive_now()
+    async with db() as s:
+        for row in await s.scalars(select(RoomTaskEventRow).where(RoomTaskEventRow.task_id == key)):
+            name = ((row.data or {}).get("session_run") or {}).get("state") or row.kind
+            if name in ago:
+                row.at = now - timedelta(seconds=ago[name])
+
+
+@pytest.mark.parametrize("alone", [False, True])
+async def test_ten_seconds_of_a_run_are_ten_seconds_of_work(sqlite_db, on, monkeypatch, alone) -> None:  # noqa: F811
+    """claim 0, start 10, stop 20, release 60: the rule of the review of PR 665, written by the Office itself."""
+    if alone:
+        monkeypatch.delenv("OFFICE_PM_BATCHES")
+        await _add(sqlite_db, *_family(1))
+        one = await _join("One")
+        await tasks.claim(room="main", task_id="a1", agent="dot", instance=one, lease_seconds=900)
+    else:
+        one = await _taken(sqlite_db, *_family(2))
+    for state in ("start", "stop"):
+        await report_run(room="main", task_id="a1", agent="dot", instance=one, state=state,
+                         fencing_token=(await _row(sqlite_db, "a1")).fencing_token)
+    await _give_back(sqlite_db, one, "a1")
+    await _moved(sqlite_db, "a1", claimed=60, start=50, stop=40, released=0)
+    spent, effort = await _seconds(sqlite_db, "a1")
+    assert spent == ({"held": 50, "work": 10} if alone else {"reserved": 10, "work": 10, "held": 40})
+    assert effort["work_seconds"] == 10 and effort["performers"]
+    # the card and its accounting say the same, and the time in hand has a name of its own
+    assert effort["holding"] == {"seconds": 60, "marked": 10, "waited": 0, "unmarked": 50, "at_least": False}
+    (row,) = (r for r in (await agent_usage(2, 0))["rows"] if r["task"] == "a1")
+    assert (row["work_ms"], row["held_ms"], row["unknown_ms"]) == (10_000, 60_000 if alone else 50_000, 0)
+
+
+@pytest.mark.parametrize("action", ["recover", "cancel"])
+@pytest.mark.parametrize("start", [_run, None])
+async def test_the_owner_after_a_silent_end_adds_no_work(sqlite_db, on, action, start) -> None:  # noqa: F811
+    one = await _taken(sqlite_db, *_family(2))
+    await (start(sqlite_db, "a1") if start else _progress(sqlite_db, one, "a1"))
+    await _moved(sqlite_db, "a1", claimed=3600, start=3000, progress=3000)
+    async with sqlite_db() as s:
+        await s.execute(update(RoomTaskRow).where(RoomTaskRow.task_id == "a1").values(
+            lease_until=utc_naive_now() - timedelta(minutes=10)))
+    if action == "recover":
+        await recovery.recover(room="main", task_id="a1", stop_source="other", stop_ref="x", run_ref="r", effects="нет",
+                               residual_risk_ack=True, expected_fencing_token=(await _row(sqlite_db, "a1")).fencing_token)
+    else:
+        await owner_task_actions.cancel_by_owner(room="main", task_id="a1", reason="не нужно")
+    await _run(sqlite_db, "a1", agent="owner", data={"title": "new"})
+    spent, effort = await _seconds(sqlite_db, "a1")
+    assert set(spent) == {"reserved", "unknown"} and spent["unknown"] == pytest.approx(3000, abs=5)
+    assert effort["work_seconds"] is None
+    rows = (await agent_usage(2, 0))["rows"]
+    # the time after the last sign is not lost: it is shown as unknown
+    rows = [row for row in rows if row["task"] == "a1"]
+    assert sum(row["unknown_ms"] for row in rows) == pytest.approx(3000e3, abs=5e3)
+    assert not any(row["work_ms"] or row["held_ms"] for row in rows)
+    assert effort["work_partial"] and effort["holding"]["marked"] is None
+
+
+async def test_a_card_back_in_the_queue_is_not_in_reserve(sqlite_db, on) -> None:  # noqa: F811
+    one = await _taken(sqlite_db, *_family(3))
+    await _give_back(sqlite_db, one, "a1")
+    assert _names(await _board())["a1"] == "returned"
+    async with sqlite_db() as s:
+        held = [(await s.get(RoomTaskRow, ("main", key)), "batch") for key in ("a1", "a2")]
+        assert await reserved(s, held, utc_naive_now()) == {("main", "a2")}
+
+
+async def test_the_turn_counts_from_the_first_parking_after_the_card_was_given() -> None:
+    at = utc_naive_now()
+    given, before, first, last = at, at - HOUR, at + HOUR, at + 2 * HOUR
+    assert turn_began(given, [("waiting", before), ("released", before)]) == given
+    assert turn_began(given, [("waiting", given)]) == turn_began(given, []) == given
+    # an old parking must not hide the one that gave the turn
+    assert turn_began(given, [("waiting", before), ("waiting", first), ("waiting", last)]) == first
+    assert turn_began(given, [("waiting", given), ("waiting", last)]) == given  # the very moment counts too
+    assert turn_began(given, [("waiting", first), ("released", last)]) == last
 
 
 async def test_silence_of_the_first_card_is_a_problem_only_after_its_turn(sqlite_db, on) -> None:  # noqa: F811
@@ -234,9 +334,11 @@ async def test_a_report_of_the_session_and_the_time_of_work_follow_the_same_rule
     async with sqlite_db() as s:
         effort = {key: await task_effort(s, "main", key, now) for key in ("a1", "a2")}
     assert effort["a2"]["work_seconds"] is None and effort["a2"]["performers"] == []
-    assert effort["a1"]["work_seconds"] == pytest.approx(3600, abs=5)
-    rows = [row for row in (await agent_usage(2, 0))["rows"] if row.get("work_ms")]
-    assert {row["task"] for row in rows} == {"a1"} and sum(row["work_ms"] for row in rows) == pytest.approx(3600e3, abs=5e3)
+    # the run goes on: its time is in hand, but it is no recorded work yet
+    assert effort["a1"]["work_seconds"] is None and effort["a1"]["work_partial"] and effort["a1"]["performers"]
+    rows = [row for row in (await agent_usage(2, 0))["rows"] if row["held_ms"]]
+    assert {row["task"] for row in rows} == {"a1"} and sum(row["held_ms"] for row in rows) == pytest.approx(3600e3, abs=5e3)
+    assert not any(row["work_ms"] for row in rows)
 
 
 async def test_a_single_card_and_the_queries_are_as_before(sqlite_db, monkeypatch) -> None:
@@ -256,6 +358,29 @@ async def test_a_single_card_and_the_queries_are_as_before(sqlite_db, monkeypatc
     found = await _numbers(sqlite_db)
     assert found["header"] == found["telemetry"] == found["gantt"] == (1, 0) and found["busy"] == (1, 1, 1)
     assert counted == PLAIN
+
+
+async def test_the_price_of_recorded_work_is_as_before(sqlite_db, monkeypatch) -> None:
+    """Counted on master 5d75d1ce, where the time in hand was called work."""
+    async def count(paths) -> dict:
+        found = {}
+        for path in paths:
+            await _statements(sqlite_db, "/console/api/" + path)
+            found[path] = (await _statements(sqlite_db, "/console/api/" + path))[0]
+        return found
+
+    monkeypatch.delenv("OFFICE_PM_BATCHES", raising=False)
+    before = {"desktop/gantt": 3, "agent-usage": 3, "tasks/main/a1": 17}
+    await _add(sqlite_db, *_family(2))
+    one = await _join("One")
+    await _ask(one)
+    assert await count(before) == before
+    used = [{"model": "m", "input_tokens": 5, "output_tokens": 2, "calls": 1, "source": "x"}]
+    for state in ("start", "stop"):
+        await report_run(room="main", task_id="a1", agent="dot", instance=one, state=state, usage=used,
+                         fencing_token=(await _row(sqlite_db, "a1")).fencing_token)
+    marked = await count(before)
+    assert marked == {**before, "tasks/main/a1": 18}  # 19 on master: the journal was read twice for the tokens
 
 
 async def test_the_price_of_batches_is_constant(sqlite_db, on) -> None:  # noqa: F811
