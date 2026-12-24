@@ -34,7 +34,7 @@ async def executors_view(registry: ExecutorRegistry) -> ExecutorsView:
     now = utc_naive_now()
     async with get_session() as s:
         kinds = await overview_repo.writer_kinds(s, now - KIND_WINDOW)
-        leases = _group([r for r in await repo.live_leases(s, now)
+        leases = _group([r for r, _ in await repo.live_leases(s, now)
                          if is_executor(r.lease_holder, kinds.get(r.lease_holder))])
         instances = [InstanceView(
             instance_id=i.instance_id, principal=i.principal, label=i.label, epoch=i.epoch,

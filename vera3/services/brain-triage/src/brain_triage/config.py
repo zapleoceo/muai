@@ -38,6 +38,12 @@ PAIR_ROLES_INTERVAL_S = float(os.environ.get("TRIAGE_PAIR_ROLES_INTERVAL_S", "18
 PAIR_ROLES_BATCH = int(os.environ.get("TRIAGE_PAIR_ROLES_BATCH", "20"))
 PAIR_ROLES_START_DELAY_S = float(os.environ.get("TRIAGE_PAIR_ROLES_START_DELAY_S", "600"))
 
+# Очередь знаний в тени (knowledge_loop.py, KNOWLEDGE_QUEUE=shadow): до BATCH изменений и до BATCH
+# событий архива за проход, пауза INTERVAL_S общая на все реплики.
+KNOWLEDGE_INTERVAL_S = max(1.0, float(os.environ.get("KNOWLEDGE_QUEUE_INTERVAL_S", "10")))
+KNOWLEDGE_BATCH = min(1000, max(1, int(os.environ.get("KNOWLEDGE_QUEUE_BATCH", "200"))))
+KNOWLEDGE_START_DELAY_S = float(os.environ.get("KNOWLEDGE_QUEUE_START_DELAY_S", "180"))
+
 # ─── Групповой батчинг ───────────────────────────────────────────────────────
 # Rate limiter (backfill_max_per_hour) считает LLM-ВЫЗОВЫ, не события. Группы
 # (супергруппы + легаси Chat) — короткие сообщения (медиана ~260 симв.),

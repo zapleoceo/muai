@@ -14,7 +14,7 @@ const STATES = [["", "Все статусы"], ["busy", "В работе"], ["on
 
 function worker(registration, person) {
   const r = registration, e = person;
-  const tasks = [...(e?.tasks || []), ...(e?.assigned || [])];
+  const tasks = [...(e?.tasks || []), ...(e?.reserved || []), ...(e?.assigned || [])];
   const online = Boolean(r?.alive || e?.online);
   const busy = Boolean(e?.tasks?.length || r?.status === "busy");
   const passive = r && !["ready", "busy"].includes(r.status) && registryStatus[r.status];

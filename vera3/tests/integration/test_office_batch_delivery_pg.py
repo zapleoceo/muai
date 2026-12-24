@@ -11,7 +11,7 @@ import pytest
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parents[1] / "unit")]
 
-from sqlalchemy import event, select, update  # noqa: E402
+from sqlalchemy import event, func, select, update  # noqa: E402
 from test_office_batches_pg import (  # noqa: E402
     LINKS,
     _rule_on,
@@ -222,3 +222,64 @@ async def test_the_cost_on_300_cards(pg_db, monkeypatch):  # noqa: F811
     print(f"ms and queries: {found}")
     assert found["off"][1] == found["off, asked"][1]
     assert found["on"][1] <= found["off"][1] + 8 and found["on, batch"][1] <= found["on"][1] * 5
+
+
+async def test_stages_for_the_board(pg_db, monkeypatch):  # noqa: F811
+    """The same SQL reads JSON and picks the lease of an event on PostgreSQL."""
+    from dashboard.console.live_repo import changed_tasks
+    from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+    from vera_shared.office.batch_stages import batch_stages
+    from vera_shared.room import tasks
+    from vera_shared.timeutil import utc_naive_now
+
+    _rule_on(monkeypatch)
+    (one,) = await _setup(pg_db, _cards("a", 3, paths=["a.py"]), 1)
+    tokens = _tokens(await _ask(one))
+    await tasks.release(room="main", task_id="a0", agent="dot", instance=one, status="open",
+                        fencing_token=tokens["a0"])
+    async with pg_db() as s:
+        await s.execute(update(RoomTaskRow).where(RoomTaskRow.task_id == "a1").values(personal=True))
+        last = await s.scalar(select(func.max(RoomTaskEventRow.id)))
+    keys, now = {("main", key) for key in tokens}, utc_naive_now()
+    async with pg_db() as s:
+        found = {key: (stage.name, stage.after) for (_, key), stage in (await batch_stages(s, keys, now)).items()}
+        assert found == {"a0": ("returned", ()), "a1": ("next", ()), "a2": ("waiting", ("другая карточка",))}
+        # only the release of a0 is new, the other two get new stages from it
+        assert await changed_tasks(s, last - 1, 500, now) == (last, sorted(keys))
+
+
+async def test_the_numbers_of_every_screen(pg_db, monkeypatch):  # noqa: F811
+    """The SQL of the proof of a start and of the batch of a lease, through every reader that uses it."""
+    from dashboard.console import (
+        agent_usage,
+        desktop_gantt,
+        office_telemetry_repo,
+        repo,
+        task_effort,
+    )
+    from vera_shared.db.models_room import RoomTaskRow
+    from vera_shared.office.batch_stages import reserved
+    from vera_shared.room.task_events import record_event
+    from vera_shared.timeutil import utc_naive_now
+
+    _rule_on(monkeypatch)
+    (one,) = await _setup(pg_db, _cards("a", 4), 1)
+    assert len(_tokens(await _ask(one))) == 4
+    async with pg_db() as s:
+        row = await s.get(RoomTaskRow, ("main", "a2"))
+        await record_event(s, room="main", task_id="a2", kind="metadata_updated", agent="dot", session=row.holder_session,
+                           fencing_token=row.fencing_token, data={"session_run": {"state": "start", "stage": "work"}})
+        await record_event(s, room="main", task_id="a1", kind="metadata_updated", agent="dot", session=row.holder_session,
+                           fencing_token=row.fencing_token, data={"title": "new"})
+    now = utc_naive_now()
+    async with pg_db() as s:
+        held = await repo.live_leases(s, now)
+        assert await reserved(s, held, now) == {("main", key) for key in ("a0", "a1", "a3")}
+        tasks = await office_telemetry_repo._tasks(s, "main", None)
+        states = (await office_telemetry_repo._current(s, "main", now, tasks))["tasks"]["states"]
+        assert states == {"working": 1, "reserved": 3}
+        found = [(await task_effort.task_effort(s, "main", key, now))["performers"] for key in ("a1", "a2")]
+        assert found[0] == [] and len(found[1]) == 1
+    lanes = {lane.task_id: [bar.kind for bar in lane.bars] for lane in (await desktop_gantt.desktop_gantt()).items}
+    assert lanes == {"a0": ["reserved"], "a1": ["reserved"], "a2": ["reserved", "work"], "a3": ["reserved"]}
+    assert "a1" not in str(await agent_usage.agent_usage(1, 0))

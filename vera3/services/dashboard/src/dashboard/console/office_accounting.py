@@ -41,7 +41,7 @@ def _project(row: Row) -> str:
 
 def _agents(row: Row) -> set[str]:
     return ({r["agent"] for r in [*row["work"]["rows"], *row["tokens"]["rows"]]}
-            | {m["agent"] for m in row["missing"] if m["kind"] == "session"})
+            | {m["agent"] for m in row["missing"] if "agent" in m})
 
 
 def _stages(row: Row) -> set[str]:

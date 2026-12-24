@@ -27,9 +27,10 @@ export function facts(rows) {
 export function assignments(e) {
   const key = t => JSON.stringify([t.room, t.task_id]);
   const tasks = new Map((e.tasks || []).map(t => [key(t), [t, "В работе"]]));
+  for (const task of e.reserved || []) tasks.set(key(task), [task, "Выдана, не начата"]);
   for (const task of e.assigned || []) {
-    const id = key(task);
-    tasks.set(id, [task, tasks.has(id) ? "В работе · отвечает" : "Отвечает"]);
+    const id = key(task), role = tasks.get(id)?.[1];
+    tasks.set(id, [task, role ? role + " · отвечает" : "Отвечает"]);
   }
   return [...tasks.values()];
 }
@@ -45,7 +46,7 @@ function workList(ctx, e) {
 export function sessionRows(e) {
   return [["Сессия", e.session || "Без имени"], ["Подключение", agentName(e.agent)],
     ["Окружение", e.runtime || "Офис · клиент не указан"], ["Устройство или облако", placement(e)],
-    ["Источник статуса", e.tasks?.length ? "Аренда задачи" : "Активность в Офисе"],
+    ["Источник статуса", e.tasks?.length || e.reserved?.length ? "Аренда задачи" : "Активность в Офисе"],
     ["Активность", e.last_seen_at ? stamp(e.last_seen_at) : "Нет отметки"],
     ["Закрыто за 7 дней", String(e.done_7d ?? 0)]];
 }

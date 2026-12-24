@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import hashlib
+from datetime import datetime
 
 from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,6 +15,7 @@ from vera_shared.db.models_console import ConsolePrefRow
 from vera_shared.db.models_hub import HubCategoryRow, HubUpstreamRow
 from vera_shared.db.models_inbox import InboxAttemptRow, InboxItemRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+from vera_shared.office.batch_stages import batch_at, batch_mates
 
 _VISIBLE = and_(RoomTaskRow.room == RoomTaskEventRow.room,
                 RoomTaskRow.task_id == RoomTaskEventRow.task_id)
@@ -52,19 +54,23 @@ async def prefs_version(s: AsyncSession) -> str:
     return top.isoformat() if top else ""
 
 
-async def changed_tasks(s: AsyncSession, after: int,
-                        limit: int) -> tuple[int, list[tuple[str, str]] | None]:
-    """Курсор и задачи с видимыми событиями после `after`; None — событий больше `limit`."""
+async def changed_tasks(s: AsyncSession, after: int, limit: int,
+                        now: datetime) -> tuple[int, list[tuple[str, str]] | None]:
+    """Курсор и задачи с видимыми событиями после `after`; None — событий больше `limit`.
+
+    Событие карточки, выданной вместе с другими, меняет этап и у остальных: они тоже в списке."""
     q = (select(RoomTaskEventRow.id, RoomTaskEventRow.room, RoomTaskEventRow.task_id,
-                RoomTaskEventRow.kind, RoomTaskEventRow.data)
+                RoomTaskEventRow.kind, RoomTaskEventRow.data, batch_at(RoomTaskEventRow, RoomTaskRow))
          .join(RoomTaskRow, _VISIBLE)
          .where(RoomTaskEventRow.id > after).order_by(RoomTaskEventRow.id).limit(limit + 1))
     rows = (await s.execute(q)).all()
     top = max((int(r[0]) for r in rows), default=after)
     if len(rows) > limit:
         return top, None
-    keys = {(r, t) for _, r, t, k, d in rows
-            if k != "heartbeat" or (d or {}).get("metadata_changed")}
+    seen = [row for row in rows if row[3] != "heartbeat" or (row[4] or {}).get("metadata_changed")]
+    keys = {(row[1], row[2]) for row in seen}
+    if batches := {row[5] for row in seen if row[5]}:
+        keys |= await batch_mates(s, batches, now)
     return top, sorted(keys)
 
 

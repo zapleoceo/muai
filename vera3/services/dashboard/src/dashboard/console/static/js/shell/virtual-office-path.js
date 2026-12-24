@@ -17,7 +17,7 @@ export function cardPath(card, source) {
   const events = card?.events ?? [], kinds = new Set(events.map(e=>e.kind));
   const steps = source ? [{id:"inbox", at:source.at, group:"inbox", word:"Входящее", tone:"", name:source.name}] : [];
   for (const e of events) {
-    const taken = TAKEN.has(e.kind), stage = taken ? ["Взята","work"] : STAGES[e.kind];
+    const taken = TAKEN.has(e.kind), stage = taken ? (e.data?.batch ? ["Выдана"] : ["Взята","work"]) : STAGES[e.kind];
     const last = steps.at(-1);
     if (!stage || utcMs(e.at) === null) continue;
     const group = taken ? "taken:" + e.agent : e.kind;
