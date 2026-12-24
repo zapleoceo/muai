@@ -1,0 +1,64 @@
+"""Чтение для карты людей (`people_map`): имена, рабочие проекты и небольшие общие группы. Только SELECT."""
+from __future__ import annotations
+
+from typing import NamedTuple
+
+from sqlalchemy import bindparam, text
+
+from vera_shared.db.engine import get_session
+
+#: Меньше трёх — не круг, больше шестидесяти — площадка, где люди друг друга не знают.
+GROUP_MIN, GROUP_MAX = 3, 60
+
+
+class MapPerson(NamedTuple):
+    name: str
+    username: str | None
+
+
+async def map_people(ids: list[int]) -> dict[int, MapPerson]:
+    """Имя и ник только у людей: группы, боты и организации на карту не попадают."""
+    if not ids:
+        return {}
+    async with get_session() as s:
+        rows = (await s.execute(
+            text("SELECT id, name, attributes->>'username' FROM entities "
+                 "WHERE type = 'person' AND id IN :ids")
+            .bindparams(bindparam("ids", expanding=True)), {"ids": ids})).all()
+    return {r[0]: MapPerson(r[1], r[2]) for r in rows}
+
+
+async def project_people(ids: list[int]) -> dict[str, set[int]]:
+    """Рабочий проект → люди из `ids`, писавшие в его чатах (`project_membership`)."""
+    if not ids:
+        return {}
+    async with get_session() as s:
+        rows = (await s.execute(
+            text("SELECT pm.project, a.entity_id FROM entity_aliases a "
+                 "JOIN project_membership pm ON pm.kind = 'person' "
+                 "AND a.identifier = 'user:' || pm.key "
+                 "WHERE a.source = 'telegram' AND a.entity_id IN :ids")
+            .bindparams(bindparam("ids", expanding=True)), {"ids": ids})).all()
+    out: dict[str, set[int]] = {}
+    for project, entity_id in rows:
+        out.setdefault(project, set()).add(entity_id)
+    return out
+
+
+async def group_people(ids: list[int]) -> dict[tuple[int, str], set[int]]:
+    """Небольшая группа (номер, название) → её текущие участники из `ids`."""
+    if not ids:
+        return {}
+    async with get_session() as s:
+        rows = (await s.execute(
+            text("SELECT g.id, g.name, m.child_entity_id FROM memberships m "
+                 "JOIN entities g ON g.id = m.parent_entity_id "
+                 "WHERE m.is_current AND m.child_entity_id IN :ids AND m.parent_entity_id IN ("
+                 "  SELECT parent_entity_id FROM memberships WHERE is_current "
+                 "  GROUP BY parent_entity_id HAVING COUNT(*) BETWEEN :low AND :high)")
+            .bindparams(bindparam("ids", expanding=True)),
+            {"ids": ids, "low": GROUP_MIN, "high": GROUP_MAX})).all()
+    out: dict[tuple[int, str], set[int]] = {}
+    for group_id, name, entity_id in rows:
+        out.setdefault((group_id, name), set()).add(entity_id)
+    return out
