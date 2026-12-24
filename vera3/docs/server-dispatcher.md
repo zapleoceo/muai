@@ -173,13 +173,16 @@ SELECT id, body->>'state' FROM console_studio_items WHERE kind='inbox_alarm';
 |---|---|---|
 | сразу | `by_rule` (`rules.py`, `RuleHit`): операция банка → `to_finance`; уже связано с карточкой → `assign`; уведомление → `no_action`; старше 7 дней → `no_action` | — |
 | сразу | правила владельца `load_owner_rules()` → `OwnerRules` | — |
-| до 1,8 с | `ContextClient.event` — `POST /context/event` Веры (V1), дедлайн 1,5 с | работаем без контекста (`ContextResult` с `outcome` timeout/error) |
+| до 1,8 с | `ContextClient.event` — `POST /context/event` Веры (V1), дедлайн 1,5 с | работаем без контекста (`ContextResult` с `outcome` timeout/error); нет и `summary` — повтор разбора |
 | до 57 с (`MODEL_UNTIL_MS = SLA_MS − 3 с`) | `QueueClient.ask` — один вызов `POST /v1/jobs?queue=agent.office`, клиентский дедлайн `min(8,7 с, 57 с − прошло)` | реакция `needs_owner`, `decided_by = rule:model_unavailable` |
 
 Правила без модели смотрят только на поля входящего, без его текста. Если модели нечего
 читать — в переписке из контекста нет текста и у входящего нет `summary` (`has_text`), —
 решение принимает правило `rule:no_text` (`needs_owner`, показать владельцу), очередь не
-вызывается.
+вызывается. Так решается только при полном ответе службы контекста. Если она не ответила или ответила
+частично (`degraded`) и читать нечего, входящее пустым не считается: `decided_by = rule:model_unavailable`,
+шаг `model skip no_context`, и разбор повторяет обычный подъём. До 24.12.2026 сбой контекста давал `rule:no_text`
+на сообщениях с текстом.
 
 Выход модели — строгий JSON T1 §4.3; `parse_verdict` превращает его в `Verdict` или бросает
 `BadVerdict` (реакция вне списка, не JSON). Исполнителя модель не выбирает.
