@@ -13,9 +13,13 @@ function getModels() {
   return catalogue;
 }
 
+const TASK = /^(chat:|vision$|structured$|translate$|prefilter$)/;
+
+/** capability "agent": у новой цепочки агента типа запроса нет, подходит любая модель, которая отвечает текстом. */
 function supportsCapability(model, capability) {
   // Не для нового выбора: аккаунт подписки сейчас не предлагает модель. Сохранённый шаг остаётся.
   if (model.offered === false) return false;
+  if (capability === "agent") return Boolean(model.owned_by && model.capabilities?.some(name => TASK.test(name)));
   if (!model.owned_by || !model.capabilities?.includes(capability)) return false;
   if (capability !== "video") return true;
   if (!model.output_modalities?.includes("video") || !model.id?.startsWith(model.owned_by + "/")) return false;
@@ -72,7 +76,7 @@ export function stepModelSelect(capability, step, index, chosen) {
       }
       control.append(...groups.values());
       loaded = true;
-      prompt.textContent = models.length ? "Выбрать модель" : "Для этого типа запроса моделей нет";
+      prompt.textContent = models.length ? "Выбрать модель" : "Подходящих моделей нет";
       update();
     } catch {
       prompt.textContent = "Каталог недоступен · откройте список снова";

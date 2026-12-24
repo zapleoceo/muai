@@ -138,14 +138,13 @@ async def test_office_queue_saves_and_activates_in_one_request(served, chromium)
     view = page.locator(".bq-wrap").first
     await view.get_by_role("button", name="Новая цепочка").click()
     await view.get_by_label("Имя цепочки").fill(name)
-    await view.get_by_label("Тип запроса").select_option("chat:smart")
+    assert not await view.get_by_label("Тип запроса").is_visible()
     for i, step in enumerate(steps):
         if i:
             await view.get_by_role("button", name="Добавить шаг").click()
         picker = view.get_by_role("combobox", name=f"Модель шага {i + 1}")
         await picker.select_option(model_option(step))
-    await view.get_by_text("Параметры", exact=True).click()
-    await view.get_by_label("Дедлайн, с").fill("55")
+    assert not await view.get_by_label("Дедлайн, с").is_visible()
     for i, step in enumerate(steps, start=1):
         await view.get_by_label(f"Таймаут шага {i}, с").fill(str(step["timeout_ms"] // 1000))
     await view.get_by_role("button", name=SAVE).click()
@@ -153,7 +152,7 @@ async def test_office_queue_saves_and_activates_in_one_request(served, chromium)
     await view.get_by_text("За сутки нет подтверждённых данных о модели ответа.", exact=True).wait_for()
     assert [path for path, _ in changes] == [f"broker/queues/{name}/save"]
     assert_save(changes[0][1], None, **{
-        "capability": "chat:smart", "steps": steps, "deadline_ms": 55000,
+        "steps": steps,
         "json_required": False, "data_policy": "personal_ok", "kind": "agent",
     })
     await view.get_by_role("heading", name="Диспетчер", exact=True).wait_for()
@@ -269,10 +268,9 @@ async def test_reorder_steps_and_keep_settings(served, chromium, touch):
     await view.get_by_text(SAVED, exact=True).wait_for()
     assert len(requests) == 1
     assert_save(requests[0], 2, **{
-        "capability": "chat:fast",
         "steps": [steps[1], {**steps[0], "model": "codex-sub/fixture-terra"},
                   {**steps[2], "model": "gemini/fixture"}, steps[3]],
-        "deadline_ms": 48000, "max_concurrency": 2, "budget_usd_day": 0.25,
+        "max_concurrency": 2, "budget_usd_day": 0.25,
         "data_policy": "no_personal", "json_required": True,
     })
 
@@ -293,7 +291,7 @@ async def test_added_model_raises_a_full_deadline(served, chromium):
     models = [{"id": step["model"], "name": step["model"], "owned_by": step["provider"],
                "capabilities": ["chat:sales"]} for step in [*steps, haiku]]
     config = {"capability": "chat:sales", "json_required": False, "data_policy": "personal_ok"}
-    queue = {"name": "agent.sniffer", "kind": "agent", "active_version": 5, "owner_project_id": None,
+    queue = {"name": "agent.sniffer", "kind": "request_type", "active_version": 5, "owner_project_id": None,
              "versions": [version(5, "active", steps=steps, deadline_ms=120000, **config)]}
     requests = []
 
@@ -332,7 +330,7 @@ async def test_manual_subscription_step_and_raised_deadline_after_a_failed_save(
     models = [{"id": step["model"], "name": step["model"], "owned_by": step["provider"],
                "capabilities": ["chat:sales"]} for step in steps]
     config = {"capability": "chat:sales", "json_required": False, "data_policy": "personal_ok"}
-    queue = {"name": "agent.sniffer", "kind": "agent", "active_version": 5, "owner_project_id": None,
+    queue = {"name": "agent.sniffer", "kind": "request_type", "active_version": 5, "owner_project_id": None,
              "versions": [version(5, "active", steps=steps, deadline_ms=120000, **config)]}
     requests = []
 
@@ -389,7 +387,7 @@ async def _sales_chain(served, chromium, steps, *, refusals=0):
     context = await chromium.new_context(viewport={"width": 1280, "height": 800}, reduced_motion="reduce")
     await context.add_cookies([{"name": session.CONSOLE_COOKIE, "value": console_token(), "url": served}])
     config = {"capability": "chat:sales", "json_required": False, "data_policy": "personal_ok"}
-    queue = {"name": "agent.sniffer", "kind": "agent", "active_version": 5, "owner_project_id": None,
+    queue = {"name": "agent.sniffer", "kind": "request_type", "active_version": 5, "owner_project_id": None,
              "versions": [version(5, "active", steps=steps, deadline_ms=120000, **config)]}
     models = [{"id": step["model"], "name": step["model"], "owned_by": step["provider"],
                "capabilities": ["chat:sales"]} for step in [*steps, HAIKU]]
@@ -522,6 +520,7 @@ async def test_legacy_id_and_structured_defaults(served, chromium):
     view = page.locator(".bq-wrap").first
     await view.get_by_role("button", name="Новая цепочка").click()
     await view.get_by_label("Имя цепочки").fill("agent.structured")
+    await view.get_by_label("Тип", exact=True).select_option("request_type")
     await view.get_by_label("Тип запроса").select_option("structured")
     await view.get_by_role("button", name="Добавить шаг").click()
     await view.get_by_text("Параметры", exact=True).click()
@@ -537,7 +536,7 @@ async def test_legacy_id_and_structured_defaults(served, chromium):
     await view.get_by_text(SAVED, exact=True).wait_for()
     assert len(requests) == 1
     assert_save(requests[0], None, **{
-        "capability": "structured", "kind": "agent", "deadline_ms": 30000,
+        "capability": "structured", "kind": "request_type", "deadline_ms": 30000,
         "json_required": True, "data_policy": "personal_ok",
         "steps": [{"provider": "openrouter", "model": "openrouter/fixture:free", "timeout_ms": 8000, "tier": "free"},
                   {"provider": "local", "model": "local/fixture", "timeout_ms": 8000}],
@@ -603,6 +602,7 @@ async def test_video_queue_filters_catalogue_and_keeps_form_on_save_error(served
     view = page.locator(".bq-wrap").first
     await view.get_by_role("button", name="Новая цепочка").click()
     await view.get_by_label("Имя цепочки").fill(name)
+    await view.get_by_label("Тип", exact=True).select_option("request_type")
     await view.get_by_role("button", name="Добавить шаг").click()
     await view.get_by_text("Параметры", exact=True).click()
     await view.get_by_label("Дедлайн, с").fill("54")
@@ -655,5 +655,70 @@ async def test_video_queue_filters_catalogue_and_keeps_form_on_save_error(served
     for _, body in writes[1:]:
         assert_save(body, 1, capability="video", deadline_ms=385000,
                     steps=[first["steps"][0] | {"timeout_ms": 385000}])
+    assert not errors
+    await context.close()
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_an_agent_chain_is_models_order_and_timeouts(served, chromium, width):
+    """24.12: у агента нет ни типа запроса, ни общего дедлайна, а отказ Брокера не теряет правку."""
+    context = await chromium.new_context(viewport={"width": width, "height": 880}, reduced_motion="reduce")
+    await context.add_cookies([{"name": session.CONSOLE_COOKIE, "value": console_token(), "url": served}])
+    steps = [TERRA, {**HAIKU, "timeout_ms": 60000}, FREE]
+    config = {"capability": "chat:sales", "json_required": False, "data_policy": "personal_ok"}
+    queue = {"name": "agent.sniffer", "kind": "agent", "active_version": 6, "owner_project_id": None,
+             "versions": [version(6, "active", steps=steps, deadline_ms=180000, run_deadline_ms=210000, **config)]}
+    models = [{"id": step["model"], "name": step["model"], "owned_by": step["provider"],
+               "capabilities": ["chat:sales"]} for step in steps]
+    models += [{"id": "gemini/eyes", "name": "Eyes", "owned_by": "gemini", "capabilities": ["vision"]},
+               {"id": "gemini/clips", "name": "Clips", "owned_by": "gemini", "capabilities": ["video"]}]
+    requests, old_broker = [], "Цепочка не сохранена: Брокер ещё не обновлён"
+
+    async def api(route):
+        path = route.request.url.split("/api/studio/", 1)[1].split("?")[0]
+        payload = [queue] if path == "broker/queues" else models if path == "models" else []
+        if path.endswith("/stats"):
+            payload = {"jobs": 0, "spend_usd": 0, "answered": []}
+        elif path.endswith("/save"):
+            requests.append(route.request.post_data_json)
+            if len(requests) == 1:
+                await route.fulfill(status=422, json={"detail": old_broker})
+                return
+            payload = queue
+        await route.fulfill(json=payload)
+
+    await context.route(re.compile(r"/console/api/studio/"), api)
+    page = await context.new_page()
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    await page.goto(f"{served}/console/#queues")
+    view = page.locator(".bq-wrap").first
+    await view.get_by_text("Всего до 210 с", exact=False).wait_for()
+    for hidden in ("Тип запроса", "Дедлайн, с"):
+        assert not await view.get_by_label(hidden).is_visible()
+    last = view.get_by_label("Таймаут шага 3, с")
+    assert await last.is_visible() and await last.input_value() == "30"
+    await last.fill("45")
+    await view.get_by_text("Всего до 225 с", exact=False).wait_for()
+    assert await view.locator(".bq-detail").evaluate("(node) => node.scrollWidth <= node.clientWidth + 1")
+    for i in (1, 2, 3):   # 15 с на всю цепочку: повторы, а с ними и срок больше 60 с, Брокер оставляет
+        await view.get_by_label(f"Таймаут шага {i}, с").fill("5")
+    await view.get_by_text("Всего до 61 с", exact=False).wait_for()
+    for i, seconds in enumerate(("90", "60", "45"), 1):
+        await view.get_by_label(f"Таймаут шага {i}, с").fill(seconds)
+    await browser.shot(page, f"broker-queues-agent-{width}")
+    await view.get_by_role("button", name=SAVE).click()
+    await view.get_by_text(old_broker, exact=True).wait_for()
+    assert await last.input_value() == "45"
+    await view.get_by_role("button", name=SAVE).click()
+    await view.get_by_text(SAVED, exact=True).wait_for()
+    for body in requests:
+        assert_save(body, 6, steps=[*steps[:2], {**FREE, "timeout_ms": 45000}], json_required=False,
+                    data_policy="personal_ok")
+    await view.get_by_role("button", name="Новая цепочка").click()
+    picker = view.get_by_role("combobox", name="Модель шага 1")
+    await picker.locator("option", has_text="Eyes").wait_for(state="attached")
+    assert await picker.locator("option", has_text="Clips").count() == 0
+    await view.get_by_text("Всего до 38 с", exact=False).wait_for()
     assert not errors
     await context.close()
