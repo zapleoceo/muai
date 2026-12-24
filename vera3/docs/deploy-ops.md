@@ -635,15 +635,16 @@ lower key now clears quietly via `recover ... quiet`.
   схемы ротации, удалять вручную; для бэкапов есть per-project дерево.
 Recovery messages on flip back to healthy.
 
-## Runtime settings (`/settings` dashboard page)
+## Runtime settings (Пульт: «Вера» → «Оповещения и очередь»)
 
 Monitor thresholds and the backfill rate limit are editable at runtime
-from `/settings` — no redeploy needed. Registry: `vera_shared.control.SETTINGS`.
+in the Pult, «Вера» → «Оповещения и очередь» (`studio/settings`) — no redeploy needed. Registry: `vera_shared.control.SETTINGS`.
 Values live in `app_control` (same KV table as `backfill_paused`); the
 Bash monitor script reads them directly via `psql` on each tick.
 
 | Setting | Default | What it does |
 |---|---|---|
+| `registration_archive` | 0 | Архив неактивных регистраций Офиса: 0 выключен, 1 одна проверочная пачка, 2 раз в час ([office-lease-identity.md](./office-lease-identity.md)) |
 | `monitor_throttle_min` | 30 min | Repeat-alert cooldown per alert key |
 | `monitor_fail_streak` | 2 проверки | Сколько провалов ПОДРЯД до алерта (монитор раз в 5 мин → авария видна через ~10 мин, моргнувшая проверка молчит) |
 | `monitor_ok_streak` | 3 проверки | Сколько успехов ПОДРЯД до «восстановлено» (симметрично fail_streak; без него мигающая авария давала пару сообщений на каждый скачок) |

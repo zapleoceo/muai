@@ -49,7 +49,9 @@ class AccessToolsDisabled(ToolsDisabled):
 REFUSALS: tuple[tuple[type[Exception], str], ...] = (
     (StaleInstance, "stale_instance: instance handle is stale. Проверь последний сохранённый instance "
                     "этой сессии. Не создавай повторную регистрацию под другим именем. "
-                    "Если рабочего instance нет, попроси владельца освободить имя сессии в Пульте. "
+                    "Если рабочего instance нет, вызови room_executor_register с прежней session "
+                    "и своим ключом recovery без resume. Если ключа нет, "
+                    "попроси владельца освободить имя сессии в Пульте. "
                     "Затем вызови room_executor_register с прежней session без resume."),
     (HelloRequired, "hello_required: call office_hello first"),
     (ToolsDisabled, "tools_disabled: office executor v2 — недоступен режим исполнителя v2. "
@@ -60,7 +62,8 @@ REFUSALS: tuple[tuple[type[Exception], str], ...] = (
     (RegistrationConflict, "registration_conflict: имя или метка сессии уже заняты. Новая запись не создана. "
                            "Продолжай со своим instance. При переподключении вызови room_executor_register "
                            "с прежней session и своим последним instance в resume. "
-                           "Если рабочего instance нет, попроси владельца освободить имя сессии в Пульте. "
+                           "Если рабочего instance нет, передай свой ключ recovery без resume. "
+                           "Если ключа нет или он не подошёл, попроси владельца освободить имя сессии в Пульте. "
                            "Для отдельного исполнителя выбери отдельные имя и метку."),
 )
 ACCESS_DISABLED = (

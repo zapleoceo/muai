@@ -101,3 +101,33 @@ async def test_deploy_params_are_shown_read_only(served, chromium, monkeypatch, 
     await block.locator(".control-row").last.scroll_into_view_if_needed()
     await shot(page, f"params-end-{width}")
     await page.context.close()
+
+
+async def test_registration_archive_is_switched_in_alerts_and_queue(served, chromium, monkeypatch, width):
+    monkeypatch.setitem(browser.WIDTHS, 320, 680)
+    monkeypatch.setattr(deploy_params, "get_settings_values", AsyncMock(return_value={
+        "triage_backlog_warn": "5000", "triage_backlog_huge": "10000", "cluster_label_deadline_s": "240",
+        "cluster_label_retries": "2", "media_min_own_messages": "5"}))
+    monkeypatch.setitem(browser.STUDIO, "settings", [
+        {"key": "registration_archive", "label": "Архив", "value": "0", "unit": "", "kind": "int", "default": "0"}])
+    page, problems = await open_console(chromium, served, width, "#processing")
+    sent = []
+
+    async def save(route):
+        sent.append(route.request.post_data_json)
+        await route.fulfill(json={"ok": True})
+
+    await page.route("**/studio/settings/registration_archive", save)
+    row = window(page, "vera").get_by_role("button", name="Архив неактивных регистраций")
+    await row.get_by_text("Выключен", exact=True).wait_for()
+    await row.click()
+    card = window(page, "vera").locator(".inspector")
+    field = card.locator("select")
+    assert await field.locator("option").all_inner_texts() == ["Выключен", "Одна проверочная пачка", "Раз в час"]
+    await shot(page, f"registration-archive-{width}")
+    await field.select_option("1")
+    await card.get_by_role("button", name="Применить").click()
+    await page.get_by_text("Настройка изменена").wait_for()
+    assert sent == [{"value": 1}]
+    assert await no_sideways_scroll(page) and problems == []
+    await page.context.close()
