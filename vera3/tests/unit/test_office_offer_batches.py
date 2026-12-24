@@ -439,8 +439,6 @@ async def test_the_manifest_belongs_to_the_lease_that_was_accepted(sqlite_db, ca
         await _give_back(sqlite_db, one, key)
     assert _keys((await _ask(two))["batch"]) == ["a1", "a2"]
     assert await accepted_batch(offer.offer_id, got) is None
-    await _set(sqlite_db, "a1", holder_instance=got.instance_id)
-    assert await accepted_batch(offer.offer_id, got) is None
 
 
 @pytest.mark.parametrize("broken", ["capacity", "picker", "_announced"])

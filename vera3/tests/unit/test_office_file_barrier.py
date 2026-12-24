@@ -396,6 +396,17 @@ async def test_a_waiting_card_without_files_lets_the_next_one_go(sqlite_db) -> N
     assert await _claim("blank3", "codex")
 
 
+async def test_a_broker_run_is_work_even_on_a_waiting_card(sqlite_db) -> None:
+    await _add(sqlite_db, _card("blank"), _card("blank2"))
+    await _claim("blank")
+    await _park(sqlite_db, "blank")
+    async with sqlite_db() as s:
+        s.add(RoomTaskEventRow(room="main", task_id="blank", kind="progress", agent="broker-claude",
+                               data={"broker_run": {"state": "started", "run_id": 1, "key": "k"}}))
+    with pytest.raises(TaskBusy, match="не указаны файлы"):
+        await _claim("blank2", "codex")
+
+
 async def test_a_waiting_card_keeps_the_files_it_names(sqlite_db) -> None:
     await _add(sqlite_db, _card("first", **FILES), _card("second", **FILES))
     await _claim("first")

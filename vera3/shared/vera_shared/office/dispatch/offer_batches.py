@@ -210,6 +210,6 @@ async def accepted_batch(offer_id: str, got: Accepted) -> dict[str, Any] | None:
     async with get_session() as s:
         where = await offers_repo.offer_address(s, offer_id)
         row = await s.get(RoomTaskRow, where[:2]) if where else None
-        if row is None or (row.holder_instance, row.fencing_token) != (got.instance_id, got.fencing_token):
+        if row is None or row.fencing_token != got.fencing_token:  # each new holder gets a new number
             return None
         return await held_batch(s, row, utc_naive_now())
