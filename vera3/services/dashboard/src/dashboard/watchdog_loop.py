@@ -13,7 +13,7 @@ from contextlib import suppress
 
 from vera_shared.office.janitor.service import run_once as janitor_once
 from vera_shared.office.mail_intake.ci_service import run_once as mail_intake_once
-from vera_shared.room.registration_cleanup import cleanup_step
+from vera_shared.room.session_forget import forget_silent
 from vera_shared.room.watchdog import run_once
 from vera_shared.voice_clip_retention import purge_expired_clips
 
@@ -55,9 +55,9 @@ async def watchdog_loop(interval_s: float = INTERVAL_S,
         if tick % janitor_every == 0:
             await janitor_pass()
         await mail_intake_pass()
+        await forget_pass()
         if tick % clip_retention_every == 0:
             await clip_retention_pass()
-            await registration_cleanup_pass()
         tick += 1
         await asyncio.sleep(interval_s)
 
@@ -92,15 +92,15 @@ async def clip_retention_pass() -> None:
         log.exception("voice clip retention pass crashed")
 
 
-async def registration_cleanup_pass() -> None:
-    """Архив неактивных регистраций, одна пачка за проход. По умолчанию выключен."""
+async def forget_pass() -> None:
+    """Давно молчащие исполнители удаляются, их карточки возвращаются в очередь."""
     try:
-        if archived := await cleanup_step():
-            log.info("registrations archived: %s", archived)
+        if done := await forget_silent():
+            log.info("silent sessions forgotten: %s", done)
     except asyncio.CancelledError:
         raise
     except Exception:
-        log.exception("registration cleanup pass crashed")
+        log.exception("forgetting silent sessions crashed")
 
 
 def start_watchdog() -> asyncio.Task[None]:

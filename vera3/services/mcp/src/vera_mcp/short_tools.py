@@ -13,7 +13,7 @@ from pydantic import Field
 from vera_shared.office.batch_capacity import invited
 from vera_shared.office.registry.refusals import HelloRequired
 from vera_shared.room import messages, privacy, task_queue
-from vera_shared.room.lease_instances import SEPARATOR, instance_profile
+from vera_shared.room.lease_instances import SEPARATOR, forgotten, instance_profile
 from vera_shared.room.passport_poll import is_executor
 
 from vera_mcp import office_rules
@@ -94,6 +94,8 @@ async def hello(
 ) -> dict[str, Any]:
     """Вход в Офис: выдаёт instance, правила и твои карточки. model это точная модель с версией, label имя от владельца, session постоянная метка, при повторном входе передай resume с последним instance, ключ возврата запрашивай через issue_recovery=true, только если есть закрытое хранилище секретов: если instance потерян, передай recovery=<ключ> и прежнюю session без resume."""
     principal = client_of(ctx)
+    if resume and await forgotten(resume):  # долго молчал, запись удалена: это обычный первый вход
+        resume = None
     known = await _rules_known(principal, resume)
     issued = await room_executor_register(ctx, model=model, label=label, resume=resume, session=session,
                                           recovery_sha256=recovery_sha256, recovery=recovery,

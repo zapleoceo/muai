@@ -297,13 +297,12 @@ async def agents_screen() -> AgentsScreen:
         leases, waiting = await _live_tasks(s, now)
         cards = await _unassigned(s, now)
         dispatcher = await _dispatcher(s, now)
-    current = [r for r in rows if not r.archived]
-    groups = build_groups(current, work, reported, now, leases, settings, waiting)
+    groups = build_groups(rows, work, reported, now, leases, settings, waiting)
     sessions = [x for g in groups for x in g.sessions]
     counters = AgentCounters(
         total=len(sessions), alive=sum(x.alive for x in sessions),
         busy=sum(x.alive and (x.status in BUSY or x.cards_in_work > 0) for x in sessions),
-        unassigned_cards=cards, archived=len(rows) - len(current))
+        unassigned_cards=cards)
     return AgentsScreen(generated_at=now, pulse_ttl_s=PULSE_TTL_S,
                         pulse_interval_s=pm_presence.PULSE_INTERVAL_S, stale_after_s=STALE_AFTER_S,
                         counters=counters, dispatcher=dispatcher, accounts=groups, managed=_managed())

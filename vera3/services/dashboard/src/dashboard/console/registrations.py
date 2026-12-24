@@ -18,7 +18,6 @@ from vera_shared.office.agent_names import agent_name
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 from vera_shared.room.lease_instances import RECOVERY_KEY
-from vera_shared.room.registration_cleanup import held_by, obligations
 
 from dashboard.console.overview_contracts import PassportView, RegisteredExecutor
 from dashboard.console.passport_view import passport_view
@@ -97,7 +96,6 @@ async def registrations(s: AsyncSession, now: datetime) -> list[RegisteredExecut
                  access.principal == Reg.principal, access.machine == Reg.machine))
              .order_by(Instance.label, Instance.instance_id, access.project_key)
              .execution_options(populate_existing=True))
-    held = await obligations(s, now)
     result: dict[str, RegisteredExecutor] = {}
     for ident, label, principal, epoch, seen, info, reg, hello, report, project, principals in await s.execute(query):
         current = reg is not None and reg.epoch == epoch and reg.principal == principal
@@ -118,7 +116,6 @@ async def registrations(s: AsyncSession, now: datetime) -> list[RegisteredExecut
             result[ident] = RegisteredExecutor(
                 reference=registration_reference(ident, epoch),
                 configured_model=display_text((info or {}).get("executor_model")) or passport.declared_model,
-                archived=pm_presence.is_archived(info, pulse) and not held_by(held, ident, info, principal),
                 recovery_bound=bool((info or {}).get(RECOVERY_KEY)),
                 label=visible_name(own, info, reg if current else None, passport), raw_label=own,
                 session_name=display_text((info or {}).get("session")),

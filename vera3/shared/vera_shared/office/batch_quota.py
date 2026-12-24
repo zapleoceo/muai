@@ -33,7 +33,6 @@ from vera_shared.office.executors.broker_quota import (
 )
 from vera_shared.office.executors.broker_reservations import NO_ROOM_LEFT, CardKey, one_at_a_time
 from vera_shared.office.executors.broker_scale import RUN_QUOTA_ENV, parse_run_quota
-from vera_shared.office.pm_presence import is_archived
 from vera_shared.office.quota_spending import STARTS, broker_runs, session_cards
 from vera_shared.office.session_quota import (
     first_received,
@@ -113,10 +112,9 @@ async def nobody_has_room(s: AsyncSession, card: CardKey) -> bool:
     if batch_mode() != "on":
         return False
     row, inst, since = OfficeExecutorRow, RoomLeaseInstanceRow, utc_naive_now() - QUOTA_STALE
-    here = [ident for ident, info, seen in await s.execute(
-        select(inst.instance_id, inst.client_info, inst.last_seen_at).join(row, and_(
-            row.executor_id == inst.instance_id, row.epoch == inst.epoch)).where(
-            inst.last_seen_at >= since).order_by(inst.instance_id)) if not is_archived(info, seen)]
+    here = list(await s.scalars(select(inst.instance_id).join(row, and_(
+        row.executor_id == inst.instance_id, row.epoch == inst.epoch)).where(
+        inst.last_seen_at >= since).order_by(inst.instance_id)))
     for ident in here:
         if (await cards_left(s, ident, card)).cards:
             return False
@@ -244,9 +242,8 @@ async def _with_broker(s: AsyncSession, view: QuotaView, provider: str, accounts
                        now: datetime) -> QuotaView | None:
     """The fullest of the windows here and at the Broker. None: it serves this provider, but its numbers are missing."""
     row, inst = OfficeExecutorRow, RoomLeaseInstanceRow
-    names = {principal for principal, info, seen in await s.execute(
-        select(inst.principal, inst.client_info, inst.last_seen_at).join(row, row.executor_id == inst.instance_id).where(
-            row.runtime == RUNTIME + provider, inst.epoch == row.epoch)) if not is_archived(info, seen)}
+    names = set(await s.scalars(select(inst.principal).join(row, row.executor_id == inst.instance_id).where(
+        row.runtime == RUNTIME + provider, inst.epoch == row.epoch)))
     names |= {principal for principal, one in accounts.items() if one.login[0] == provider}
     if not names <= accounts.keys():
         return None

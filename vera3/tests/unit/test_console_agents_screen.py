@@ -151,7 +151,7 @@ async def test_agents_grouped_by_account_with_model_limits_state(sqlite_db):
     assert (s["model"], s["effort"], s["machine"], s["cards_in_work"], s["subagents"]) == (
         "opus-5.5", "high", "acer", 2, 4)
     assert s["passport_complete"] is True and s["stale"] is False and s["alive"] is True
-    assert body["counters"] == {"total": 3, "alive": 3, "busy": 3, "unassigned_cards": 0, "archived": 0}
+    assert body["counters"] == {"total": 3, "alive": 3, "busy": 3, "unassigned_cards": 0}
 
 
 async def test_reset_mismatch_between_sessions_of_one_account(sqlite_db):

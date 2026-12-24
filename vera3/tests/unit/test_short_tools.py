@@ -13,9 +13,9 @@ from vera_mcp import office_rules, tool_names
 from vera_mcp.room_instructions import ROOM_INSTRUCTIONS
 from vera_mcp.server import build_app
 from vera_shared.db.models_office_registry import OfficeExecutorRow
+from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
-from vera_shared.office.pm_presence import is_archived
-from vera_shared.room import questions, registration_cleanup, task_progress
+from vera_shared.room import questions, session_forget, task_progress
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.passport_poll import touch
 from vera_shared.timeutil import utc_naive_now
@@ -235,10 +235,11 @@ async def test_new_rules_arrive_once_with_the_next_answer(office, monkeypatch):
 @pytest.mark.parametrize(("tool", "arguments"), [
     ("room_task_claim", {"task_id": "short-1", "title": "Card"}), ("room_task_next", {}), ("room_tasks", {}),
     ("room_post", {"body": "Готово", "kind": "status", "to": "all"}), ("task_list", {})])
-async def test_every_room_call_is_contact_and_leaves_the_archive(office, sqlite_db, tool, arguments):
-    async def row():
+async def test_every_room_call_is_contact_and_a_forgotten_session_enters_again(office, sqlite_db, tool, arguments):
+    async def seen():
         async with sqlite_db() as db:
-            return await db.scalar(select(RoomLeaseInstanceRow).where(RoomLeaseInstanceRow.principal == "codex"))
+            return await db.scalar(select(RoomLeaseInstanceRow.last_seen_at).where(
+                RoomLeaseInstanceRow.principal == "codex"))
 
     async def silent(**ago):
         async with sqlite_db() as db:
@@ -250,14 +251,20 @@ async def test_every_room_call_is_contact_and_leaves_the_archive(office, sqlite_
         instance = await o.enter("codex", session="Dev", label="Dev")
         await o.call("claude", "task_open", **{**CARD, "task_id": "fresh"},
                      instance=await o.enter("claude", session="Watch", label="Watch"))
-        await silent(days=2)
-        assert await registration_cleanup.archive_inactive() == {"expired": 1}
-        assert is_archived((await row()).client_info, (await row()).last_seen_at)
+        await silent(days=3)
         await o.rpc("codex", "tools/call", {"name": tool, "arguments": {
             **arguments, "instance": instance.split("~")[0] + "~foreign"}})
-        assert is_archived((await row()).client_info, (await row()).last_seen_at)  # A dead handle is not contact.
+        assert await seen() < utc_naive_now() - timedelta(days=2)  # A dead handle is not contact.
         await o.call("codex", tool, **arguments, instance=instance)
-        assert not is_archived((await row()).client_info, (await row()).last_seen_at)
+        assert await seen() > utc_naive_now() - timedelta(minutes=1)
+        assert await session_forget.forget_silent() == {}
+        async with sqlite_db() as db:
+            await db.execute(update(RoomTaskRow).values(lease_until=None))
+            await db.commit()
+        await silent(days=3)
+        assert (await session_forget.forget_silent())["sessions"] == 1
+        back = await o.call("codex", "hello", model="gpt-5.4", session="Dev", label="Dev", resume=instance)
+        assert back["instance"].split("~")[0] != instance.split("~")[0] and back["rules"] == office_rules.TEXT
 
 
 async def test_contact_is_written_at_most_once_a_minute(sqlite_db):

@@ -99,7 +99,6 @@ class RegisteredExecutor(BaseModel):
     """Один экземпляр, включая неактивные. Не ключ для назначения или доступа."""
     reference: str
     alive: bool = False
-    archived: bool = False
     recovery_bound: bool = False  # есть ключ самовосстановления; сам ключ и его хеш не отдаются
     activity: list[TimelinePoint] = []
     next_sync_at: datetime | None = None

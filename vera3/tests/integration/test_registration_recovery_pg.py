@@ -1,4 +1,4 @@
-"""Races of self-recovery and of the archive on Postgres: row locks decide, SQLite cannot show it."""
+"""Races of self-recovery and of forgetting silent sessions on Postgres: row locks decide, SQLite cannot show it."""
 from __future__ import annotations
 
 import asyncio
@@ -52,26 +52,6 @@ async def _live(pg_db, *issued):
     return found
 
 
-async def _office_at_work(pg_db):
-    """The archive needs a fresh contact and a fresh card, otherwise it does not trust the data."""
-    from vera_shared.db.models_room import RoomTaskRow
-    from vera_shared.room.lease_instances import register_instance
-    from vera_shared.timeutil import utc_naive_now
-    await register_instance(principal="watch", session="Watch")
-    async with pg_db() as db:
-        db.add(RoomTaskRow(room="main", task_id="fresh", title="t", status="done", created_by="watch",
-                           updated_at=utc_naive_now()))
-        await db.commit()
-
-
-async def _silence(pg_db):
-    from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
-    from vera_shared.timeutil import utc_naive_now
-    async with pg_db() as db:
-        await db.execute(update(RoomLeaseInstanceRow).where(RoomLeaseInstanceRow.principal == "dot").values(last_seen_at=utc_naive_now() - timedelta(days=2)))
-        await db.commit()
-
-
 async def _row(pg_db):
     from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
     async with pg_db() as db:
@@ -112,75 +92,172 @@ async def test_owner_release_against_recovery_never_leaves_two_owners(pg_db):
         assert isinstance(back, RegistrationConflict) and SESSION_KEY not in row.client_info
 
 
-async def test_archive_skips_an_instance_that_is_calling_right_now(pg_db):
-    from vera_shared.office.pm_presence import ARCHIVED_KEY
-    from vera_shared.room.lease_instances import verified_for_update
-    from vera_shared.room.registration_cleanup import archive_inactive
-    await _office_at_work(pg_db)
-    first = await _dot()
-    await _silence(pg_db)
-    async with pg_db() as db:  # An unfinished call of this instance holds its row.
-        await verified_for_update(db, "dot", first["instance"])
-        assert await asyncio.wait_for(archive_inactive(), 10) == {}
-    assert ARCHIVED_KEY not in (await _row(pg_db)).client_info
-    assert await archive_inactive() == {"expired": 1}
+async def _dev(principal="codex", session="Dev", **kw):
+    from vera_shared.room.lease_instances import register_instance
+    return await register_instance(principal=principal, session=session, label=session, **kw)
 
 
-async def test_heartbeat_racing_the_archive_always_leaves_the_agent_listed(pg_db):
-    from vera_shared.office.pm_presence import is_archived
-    from vera_shared.room.passport_poll import after_write
-    from vera_shared.room.registration_cleanup import archive_inactive
-    from vera_shared.room.source_kind import AGENT, writing_as
-    await _office_at_work(pg_db)
-    first = await _dot()
-    for _ in range(5):
-        await _silence(pg_db)
-        with writing_as(AGENT):
-            await asyncio.gather(after_write("dot", first["instance"]), archive_inactive(), archive_inactive())
-        row = await _row(pg_db)
-        assert not is_archived(row.client_info, row.last_seen_at)
-    assert await _live(pg_db, first) == [1]
-
-
-@pytest.mark.parametrize("contact", ["touch", "resume"])
-async def test_a_call_that_waited_for_the_archive_is_later_than_its_mark(pg_db, contact):
-    """The call starts before the mark is set and gets the row lock only after the archive commits."""
-    from sqlalchemy import text
+async def _silence(pg_db, days=3):
+    from vera_shared.db.models_office_registry import OfficeExecutorRow
     from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
-    from vera_shared.office.pm_presence import ARCHIVED_KEY, is_archived
-    from vera_shared.room.passport_poll import touch
     from vera_shared.timeutil import utc_naive_now
-    first = await _dot()
+    async with pg_db() as db:
+        for model in (OfficeExecutorRow, RoomLeaseInstanceRow):
+            await db.execute(update(model).values(last_seen_at=utc_naive_now() - timedelta(days=days)))
+        await db.commit()
+
+
+async def _instances(pg_db):
+    from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
+    async with pg_db() as db:
+        return set(await db.scalars(select(RoomLeaseInstanceRow.instance_id)))
+
+
+async def _wait_for_a_lock(pg_db):
+    from sqlalchemy import text
+    async with pg_db() as other:
+        for _ in range(200):
+            if await other.scalar(text("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                                       "AND datname = current_database()")):
+                return
+            await other.rollback()  # The activity view is fixed for a transaction.
+            await asyncio.sleep(0.02)
+    raise AssertionError("the call never waited for the row")
+
+
+async def test_forgetting_removes_every_trace_and_frees_the_card(pg_db):
+    from vera_shared.db.models_office_access import OfficeAccessResultRow
+    from vera_shared.db.models_office_offers import OfficeOfferRow
+    from vera_shared.db.models_office_registry import (
+        OfficeExecutorEventRow,
+        OfficeExecutorReportRow,
+        OfficeExecutorRow,
+        OfficeProbeRow,
+    )
+    from vera_shared.db.models_room import RoomTaskRow
+    from vera_shared.room import tasks
+    from vera_shared.room.session_forget import forget_silent
+    from vera_shared.timeutil import utc_naive_now
+    first, now = await _dev(), utc_naive_now()
+    ident = first["instance_id"]
+    keep = await _dot()
+    await tasks.claim(room="main", task_id="work", agent="codex", title="t", lease_seconds=600, session="Dev",
+                      instance=first["instance"])
+    async with pg_db() as db:
+        (await db.get(RoomTaskRow, ("main", "work"))).lease_until = now - timedelta(days=3)
+        db.add(OfficeExecutorRow(executor_id=ident, principal="codex", epoch=1, runtime="r", machine="m",
+                                 status="offline"))
+        await db.flush()
+        db.add_all([
+            OfficeExecutorEventRow(executor_id=ident, kind="hello"), OfficeExecutorReportRow(executor_id=ident, body={}),
+            OfficeProbeRow(probe_id="p", executor_id=ident, epoch=1, challenge_sha256="0", expires_at=now),
+            OfficeOfferRow(offer_id="o", room="main", task_id="work", executor_id=ident, round=1, offer_epoch=1,
+                           state="expired", expires_at=now)])
+        await db.commit()
+    await _silence(pg_db)
+    assert await forget_silent() == {"sessions": 1, "cards": 1}
+    assert await _instances(pg_db) == {keep["instance_id"]}  # DOT is silent for as long and stays.
+    async with pg_db() as db:
+        card = await db.get(RoomTaskRow, ("main", "work"))
+        assert (card.status, card.auto_pickup, card.holder_instance) == ("open", True, None)
+        for model in (OfficeExecutorRow, OfficeExecutorEventRow, OfficeExecutorReportRow, OfficeProbeRow,
+                      OfficeOfferRow, OfficeAccessResultRow):
+            assert not list(await db.scalars(select(model)))
+
+
+async def test_a_replaced_broker_is_removed_and_the_current_one_stays(pg_db):
+    from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
+    from vera_shared.room.lease_instances import register_instance
+    from vera_shared.room.session_forget import forget_silent
+    from vera_shared.timeutil import utc_naive_now
+    old = await register_instance(principal="broker-codex")
+    new = await register_instance(principal="broker-codex")
+    async with pg_db() as db:
+        await db.execute(update(RoomLeaseInstanceRow).where(
+            RoomLeaseInstanceRow.instance_id == old["instance_id"]).values(
+                last_seen_at=utc_naive_now() - timedelta(minutes=10)))
+        await db.commit()
+    assert await forget_silent() == {"sessions": 1, "cards": 0}
+    assert await _instances(pg_db) == {new["instance_id"]}
+
+
+@pytest.mark.parametrize("busy", ["instance", "card"])
+async def test_a_busy_row_is_skipped_without_waiting(pg_db, busy):
+    from vera_shared.db.models_room import RoomTaskRow
+    from vera_shared.room.lease_instances import verified_for_update
+    from vera_shared.room.session_forget import forget_silent
+    from vera_shared.room.task_store import _locked
+    first = await _dev()
+    async with pg_db() as db:
+        db.add(RoomTaskRow(room="main", task_id="work", title="t", created_by="x", status="in_progress",
+                           lease_holder="codex", holder_instance=first["instance_id"], holder_session="Dev"))
+        await db.commit()
     await _silence(pg_db)
     async with pg_db() as db:
-        row = await db.scalar(select(RoomLeaseInstanceRow).where(
-            RoomLeaseInstanceRow.instance_id == first["instance_id"]).with_for_update())
-        call = asyncio.create_task(touch("dot", first["instance"]) if contact == "touch"
-                                   else _dot(resume=first["instance"]))
-        async with pg_db() as other:
-            for _ in range(200):
-                if await other.scalar(text("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
-                                           "AND datname = current_database()")):
-                    break
-                await other.rollback()  # The activity view is fixed for a transaction.
-                await asyncio.sleep(0.02)
-            else:
-                raise AssertionError("the call never waited for the row")
-        row.client_info = {**row.client_info, ARCHIVED_KEY: {"at": utc_naive_now().isoformat(), "reason": "expired"}}
-        await db.commit()
-    await call
-    row = await _row(pg_db)
-    assert ARCHIVED_KEY in row.client_info and not is_archived(row.client_info, row.last_seen_at)
+        if busy == "instance":
+            await verified_for_update(db, "codex", first["instance"])
+        else:
+            await _locked(db, "main", "work")
+        assert await asyncio.wait_for(forget_silent(), 10) == {}
+    assert await _instances(pg_db) == {first["instance_id"]}
+    assert await forget_silent() == {"sessions": 1, "cards": 1}
 
 
-async def test_touch_racing_the_archive_always_leaves_the_agent_listed(pg_db):
-    from vera_shared.office.pm_presence import is_archived
+async def test_contact_racing_two_passes_either_keeps_the_row_or_finds_it_gone(pg_db):
+    from vera_shared.room.lease_instances import StaleInstance, resolve_instance
     from vera_shared.room.passport_poll import touch
-    from vera_shared.room.registration_cleanup import archive_inactive
-    await _office_at_work(pg_db)
-    first = await _dot()
-    for _ in range(12):
+    from vera_shared.room.session_forget import forget_silent
+    for n in range(12):
+        one = await _dev(session=f"Dev{n}")
         await _silence(pg_db)
-        await asyncio.gather(touch("dot", first["instance"]), archive_inactive())
-        row = await _row(pg_db)
-        assert not is_archived(row.client_info, row.last_seen_at)
+        _, *passes = await asyncio.gather(touch("codex", one["instance"]), forget_silent(), forget_silent())
+        gone = sum(done.get("sessions", 0) for done in passes)
+        assert gone in (0, 1) and (one["instance_id"] in await _instances(pg_db)) == (gone == 0)
+        try:
+            async with pg_db() as db:
+                await resolve_instance(db, "codex", one["instance"])
+            assert gone == 0
+        except StaleInstance:
+            assert gone == 1
+        await _silence(pg_db)
+        await forget_silent()
+
+
+@pytest.mark.parametrize("entry", ["resume", "recovery", "new"])
+async def test_an_entry_that_waited_for_the_removal_gets_a_new_registration(pg_db, monkeypatch, entry):
+    """The removal holds the row and the name. The entry starts meanwhile and must succeed at its first call."""
+    from vera_shared.room import session_forget
+    first = await _dev(issue_recovery=True)
+    await _silence(pg_db)
+    reached, go = asyncio.Event(), asyncio.Event()
+    real = session_forget.return_cards
+
+    async def slow(*args):
+        reached.set()
+        await go.wait()
+        return await real(*args)
+
+    monkeypatch.setattr(session_forget, "return_cards", slow)
+    removal = asyncio.create_task(session_forget.forget_silent())
+    await asyncio.wait_for(reached.wait(), 10)
+    call = asyncio.create_task(_dev(**{"resume": {"resume": first["instance"]}, "new": {},
+                                          "recovery": {"recovery": first["recovery_key"]}}[entry]))
+    try:
+        await _wait_for_a_lock(pg_db)
+    finally:
+        go.set()
+    assert await removal == {"sessions": 1, "cards": 0}
+    back = await call
+    assert back["epoch"] == 1 and await _instances(pg_db) == {back["instance_id"]} != {first["instance_id"]}
+
+
+async def test_parallel_returns_of_a_removed_session_leave_one_owner_of_the_name(pg_db):
+    from vera_shared.room.lease_instances import RegistrationConflict
+    from vera_shared.room.session_forget import forget_silent
+    first = await _dev()
+    await _silence(pg_db)
+    assert await forget_silent() == {"sessions": 1, "cards": 0}
+    results = await asyncio.gather(*(_dev(resume=first["instance"]) for _ in range(4)), return_exceptions=True)
+    assert sum(isinstance(r, dict) for r in results) == 1
+    assert all(isinstance(r, dict | RegistrationConflict) for r in results)
+    assert len(await _instances(pg_db)) == 1
