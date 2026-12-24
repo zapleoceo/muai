@@ -96,18 +96,22 @@ async def save_receipt(
     room: str | None = None,
     item: int | None = None,
     success: bool = True,
+    part: int | None = None,
+    note: dict[str, str | int] | None = None,
 ) -> None:
-    """Independent transaction. Re-reading a result must not charge a second time."""
+    """Independent transaction. Re-reading a result must not charge a second time.
+
+    `part` numbers the models of one session run, `note` holds its counters and enums, never text."""
     if type(ident) is not int or not 0 < ident < 2**63:
         return
-    kind = "run" if operation == "office-run" else "job"
+    kind = {"office-run": "run", "office-session": "session"}.get(operation, "job")
     fields = usage_fields(data)
     account = data.get("key_label")
     try:
         async with asyncio.timeout(2), get_session() as db:
             db.add(
                 UsageLogRow(
-                    receipt_key=f"{kind}:{ident}",
+                    receipt_key=f"{kind}:{ident}" if part is None else f"{kind}:{ident}:{part}",
                     workflow=operation,
                     success=success,
                     provider=_name(data.get("provider"), 50) or "broker",
@@ -117,7 +121,7 @@ async def save_receipt(
                     tokens_out=fields["tokens_out"] or 0,
                     cost_usd=fields["cost_usd"] or 0,
                     latency_ms=fields["latency_ms"],
-                    meter=usage_meter(fields, agent=agent, task_id=task_id, item=item, room=room),
+                    meter={**usage_meter(fields, agent=agent, task_id=task_id, item=item, room=room), **(note or {})},
                     key_label=account if isinstance(account, str) and 0 < len(account) <= 64 else None,
                 )
             )

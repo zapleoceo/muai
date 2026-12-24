@@ -10,6 +10,7 @@ from typing import Any
 
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 from vera_shared.db.models import UsageLogRow as Call
 from vera_shared.db.models_department import DepartmentCallRow as Turn
 from vera_shared.db.models_department import DepartmentRunRow as Run
@@ -19,8 +20,11 @@ from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.intake_common import office_room
 from vera_shared.room.owner_block import SNOOZE_ACTION
+from vera_shared.room.session_runs import FIELD as SESSION_RUN
+from vera_shared.room.session_runs import KIND as RUN_KIND
 
 from dashboard.console.card_clock import FINAL
+from dashboard.console.card_sessions import SpentRun
 from dashboard.console.card_tokens import OPERATIONS, RUN, Receipt
 from dashboard.console.office_telemetry_work_repo import work_spans
 
@@ -48,19 +52,22 @@ async def closed_cards(db: AsyncSession, room: str, start: datetime, now: dateti
 
 
 async def read_marks(db: AsyncSession, room: str, ids: Iterable[str], now: datetime) -> dict[str, list[Any]]:
-    data, run = Event.data, Event.data["broker_run"]
+    data, run, session_run = Event.data, Event.data["broker_run"], Event.data[SESSION_RUN]
     estimate = data["estimate_hours"].as_string()
     rows = await db.execute(
-        select(Event.task_id, Event.at, Event.kind, Event.agent, Event.session, Event.fencing_token.label("fence"),
+        select(Event.id, Event.task_id, Event.at, Event.kind, Event.agent, Event.session, Event.fencing_token.label("fence"),
                data["by"].as_string().label("by"), data["action"].as_string().label("action"),
                data["until"].as_string().label("until"), data["until_seconds"].label("wait_s"),
                data["decision_owner"].as_string().label("decision_owner"), data["qid"].label("qid"),
                data["status"].as_string().label("status"), data["estimate_hours"].label("estimate_hours"),
                data["previous_estimate_hours"].label("previous_hours"), data["ci_span"].label("ci_span"),
                run["state"].as_string().label("run_state"), run["run_id"].as_integer().label("run_id"),
-               run["principal"].as_string().label("principal"), run["work"].label("work"))
+               run["principal"].as_string().label("principal"), run["work"].label("work"),
+               session_run.label("session_run"),
+               func.coalesce(data["to_instance"].as_string(), data["instance_id"].as_string()).label("taker"))
         .where(Event.room == room, Event.task_id.in_(tuple(ids)), Event.at <= now, Event.kind != "heartbeat",
-               or_(Event.kind != "metadata_updated", estimate.is_not(None)),
+               or_(Event.kind != "metadata_updated", estimate.is_not(None),
+                   session_run["state"].as_string().is_not(None)),
                or_(Event.kind != "watchdog_action", data["action"].as_string() == SNOOZE_ACTION))
         .order_by(Event.task_id, Event.at, Event.id))
     marks: dict[str, list[Any]] = defaultdict(list)
@@ -70,6 +77,19 @@ async def read_marks(db: AsyncSession, room: str, ids: Iterable[str], now: datet
         mark.ci = next(iter(work_spans([mark.ci_span] if mark.ci_span else None)), None)
         marks[row.task_id].append(mark)
     return marks
+
+
+async def read_spent_runs(db: AsyncSession, room: str, agents: Iterable[str], since: datetime,
+                          now: datetime) -> list[SpentRun]:
+    """Finished runs with tokens on every card of the room, the personal ones too: a neighbour may be one."""
+    began, mark = aliased(Event), Event.data[SESSION_RUN]
+    rows = await db.execute(
+        select(began.id, Event.task_id, Event.agent, mark["instance"].as_string().label("instance"),
+               began.at.label("start"), Event.at.label("end"), mark["usage"].label("usage"))
+        .join(began, began.id == mark["run_id"].as_integer())
+        .where(Event.room == room, Event.kind == RUN_KIND, Event.agent.in_(tuple(agents)),
+               mark["state"].as_string() == "stop", Event.at.between(since, now)))
+    return [SpentRun(row.id, row.task_id, row.agent, row.instance, row.start, row.end) for row in rows if row.usage]
 
 
 async def read_inputs(db: AsyncSession, room: str, ids: Iterable[str]) -> list[Any]:

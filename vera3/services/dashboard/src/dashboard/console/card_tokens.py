@@ -9,13 +9,14 @@ from typing import Any
 
 from vera_shared.llm.agent_registry import CATALOG
 from vera_shared.llm.usage_receipts import billing_evidence
+from vera_shared.room.session_runs import OPERATION as SESSION
 
 from dashboard.console.office_telemetry_timing import agent_label
 
 INTAKE, PM, WORK, REWORK, QA = STAGES = ("intake", "pm", "work", "rework", "qa")
 RUN = "office-run"
 OPERATIONS = {"server-dispatcher": INTAKE, "media_vision": INTAKE, "rel_verify": INTAKE,
-              "office.pm": PM, "office-qa": QA, RUN: WORK}
+              "office.pm": PM, "office-qa": QA, RUN: WORK, SESSION: WORK}
 Row = dict[str, Any]
 
 
@@ -39,9 +40,9 @@ class Receipt:
         return bool(self.meter.get("counted", bool(self.tokens_in or self.tokens_out)))
 
 
-def stage_of(operation: str, at: datetime, rework_since: datetime | None) -> str:
-    """Work after the first refusal of the reviewer or the first failed run is a repeat."""
-    stage = OPERATIONS[operation]
+def stage_of(operation: str, at: datetime, rework_since: datetime | None, named: str | None = None) -> str:
+    """Work after the first refusal of the reviewer or the first failed run is a repeat. A session names its stage itself."""
+    stage = named or OPERATIONS[operation]
     return REWORK if stage == WORK and rework_since is not None and at > rework_since else stage
 
 
@@ -65,7 +66,7 @@ def token_rows(receipts: Iterable[Receipt], rework_since: datetime | None = None
     for receipt in {r.key: r for r in receipts}.values():
         meta = receipt.meter
         billing, billed = billing_evidence(meta, receipt.provider)
-        ident = {"stage": stage_of(receipt.operation, receipt.at, rework_since),
+        ident = {"stage": stage_of(receipt.operation, receipt.at, rework_since, meta.get("stage")),
                  "agent": tool_name(meta.get("agent"), receipt.operation), "model": meta.get("served"),
                  "account": receipt.account, "billing": billing}
         row = rows.setdefault(tuple(ident.values()), {

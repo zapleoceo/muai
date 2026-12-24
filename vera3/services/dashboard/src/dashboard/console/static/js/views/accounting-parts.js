@@ -19,7 +19,10 @@ export const signed = (seconds) => seconds == null ? "не сравнить"
   : seconds === 0 ? "точно по плану" : (seconds > 0 ? "больше на " : "меньше на ") + spell(Math.abs(seconds));
 /** Неизвестное не равно нулю: прочерк, а у неполной суммы знак «не меньше». */
 export const atLeast = (value, partial) => value == null ? "—" : (partial ? "≥ " : "") + number(value);
-export const total = (tokens) => atLeast(tokens.total, tokens.partial || tokens.counted < tokens.calls);
+/** Сумма, часть которой могла попасть и в соседнюю карточку, — не нижняя граница, а приближение. */
+export const total = (tokens) => tokens.uncertain && tokens.total != null ? "≈ " + number(tokens.total)
+  : atLeast(tokens.total, tokens.partial || tokens.counted < tokens.calls);
+export const REPORTED = "Время сессии в приложении — её собственный отчёт от отмеченного начала до конца, а не точное время вычислений.";
 
 export function tokenCells(row) {
   const partial = row.counted < row.calls;
