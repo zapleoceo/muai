@@ -11,7 +11,10 @@ from test_office_batch_delivery import _ask, _ids
 from test_office_batch_queue import PR, _add, coder  # noqa: F401
 from test_office_self_pickup import _card, _join
 from vera_shared.db import engine as engine_module
-from vera_shared.db.models_office_registry import OfficeExecutorRow
+from vera_shared.db.models_office_registry import (
+    OfficeExecutorReportRow,
+    OfficeExecutorRow,
+)
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 from vera_shared.office import batch_quota
@@ -501,3 +504,53 @@ async def test_the_look_only_reads(sqlite_db) -> None:
     assert set(said) <= {"SELECT", "SAVEPOINT", "RELEASE"} and said.count("SELECT") <= 12
     async with sqlite_db() as s:
         assert (await s.get(RoomTaskRow, ("main", "b1"))).lease_holder == "dot"
+
+
+async def _received_earlier(db, **ago):
+    """The journal of SQLite keeps whole seconds."""
+    async with db() as s:
+        await s.execute(update(OfficeExecutorReportRow).values(at=utc_naive_now() - timedelta(**ago or {"seconds": 2})))
+
+
+@pytest.mark.parametrize("status", [None, "done"])
+@pytest.mark.parametrize("ahead", [1, 4])
+async def test_a_clock_that_is_ahead_does_not_hide_a_card(sqlite_db, ahead, status) -> None:
+    one, two = [await _report(await _join(name), _windows(80, ago=-ahead)) for name in ("One", "Two")]
+    await _received_earlier(sqlite_db)
+    await _add(sqlite_db, _card("a1"), _card("a2"))
+    async with sqlite_db() as s:
+        await s.execute(update(RoomTaskRow).values(paths=[]))
+    assert (await _left(sqlite_db, two)).cards == 1
+    token = (await tasks.claim(room="main", task_id="a1", agent="dot", lease_seconds=30, instance=one))["fencing_token"]
+    if status:
+        await tasks.release(room="main", task_id="a1", agent="dot", fencing_token=token, status=status, instance=one)
+    assert await _left(sqlite_db, two, "a2") == Left(0, "reserve")
+
+
+async def test_a_clock_too_far_ahead_is_not_believed_later_either(sqlite_db) -> None:
+    one = await _report(await _join("One"), _windows(20, ago=-4))
+    await _received_earlier(sqlite_db, minutes=2)  # it was six minutes ahead then
+    assert await _left(sqlite_db, one) == UNKNOWN
+
+
+async def test_a_clock_of_the_broker_that_is_ahead_does_not_hide_a_card(sqlite_db, monkeypatch) -> None:
+    normal = _windows
+    monkeypatch.setitem(globals(), "_windows", lambda *a, **k: normal(*a, **{**k, "ago": -4}))
+    one, two = await _servers(sqlite_db, used=80.0)
+    monkeypatch.setitem(globals(), "_windows", normal)
+    session = await _report(await _join("One"), _windows(0))
+    await _add(sqlite_db, _held("b1", session, lease_until=utc_naive_now() + timedelta(seconds=30)))
+    assert [await _left(sqlite_db, who) for who in (one, two)] == [Left(0, "shared")] * 2
+
+
+async def test_holders_that_accepted_an_offer_are_counted_apart(sqlite_db) -> None:
+    """Without a batch the journal of an accepted offer names the holder as `executor_id`."""
+    from vera_shared.office.quota_spending import session_cards
+
+    who = [(await _join(name)).split("~")[0] for name in ("One", "Two", "Three")]
+    await _add(sqlite_db, _card("b1", fencing_token=4), *(RoomTaskEventRow(
+        room="main", task_id="b1", kind=kind, agent="dot", fencing_token=fence, at=utc_naive_now(),
+        data={"via": "office_accept", "executor_id": ident} if kind == "claimed" else {})
+        for fence, ident in enumerate(who, 1) for kind in ("claimed", "released")))
+    async with sqlite_db() as s:
+        assert len(await session_cards(s, datetime.now(UTC) - timedelta(minutes=1))) == 3

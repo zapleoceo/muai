@@ -76,7 +76,8 @@ async def _worked_on(s: AsyncSession, at: datetime) -> dict[tuple[str, str, str 
             start.kind.in_(STARTS), condition))
         for room, task_id, agent, data, fence, current, instance, epoch in rows:
             data = data or {}
-            named = data.get("instance_id") or data.get("to_instance")
+            # an accepted offer without a batch names its holder only as the executor
+            named = data.get("instance_id") or data.get("to_instance") or data.get("executor_id")
             same = fence == current and instance is not None
             key = (room, task_id, instance if same else named)
             found[key] = agent or "", epoch if same else data.get("epoch") or found.get(key, ("", None))[1]

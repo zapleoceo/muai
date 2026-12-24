@@ -28,14 +28,14 @@ from test_room_pg import pg_db, pytestmark  # noqa: E402, F401
 COUNT = "cards_left"
 
 
-async def _report(principal, handle, used, label="one@example.invalid"):
+async def _report(principal, handle, used, label="one@example.invalid", *, provider="anthropic", ahead=timedelta()):
     from vera_shared.office.registry import passport
 
     now = datetime.now(UTC)
     limits = [{"window": name, "percent_used": used, "resets_at": (now + timedelta(hours=2)).isoformat(),
-               "measured_at": now.isoformat()} for name in ("5h", "week")]
+               "measured_at": (now + ahead).isoformat()} for name in ("5h", "week")]
     await passport.office_report(principal, handle, passport.UsageReport(passport.Profile(
-        account_label=label, account_provider="anthropic"), limits, "get_usage"), room_only=True)
+        account_label=label, account_provider=provider), limits, "get_usage"), room_only=True)
 
 
 async def _ready(db, monkeypatch, cards, sessions, used):
@@ -355,3 +355,38 @@ async def test_a_database_error_in_the_look_leaves_the_card(pg_db, monkeypatch):
     monkeypatch.setattr(batch_quota, "_own_report", _broken)
     result = await _ask(one)
     assert result["task"] is None and result["limited"] == "unknown" and await _given(pg_db) == 0
+
+
+@pytest.mark.parametrize("status", [None, "done"])
+@pytest.mark.parametrize("attempt", range(3))
+async def test_a_clock_that_is_ahead_does_not_give_the_last_place_twice(pg_db, monkeypatch, attempt, status):  # noqa: F811
+    """The measurement names a time four minutes ahead, the lease is over before it."""
+    from vera_shared.room import tasks
+
+    who = await _ready(pg_db, monkeypatch, _cards("a", 2), 2, 80)
+    for handle in who:
+        await _report("dot", handle, 80, ahead=timedelta(minutes=4))
+
+    async def _take(key, handle):
+        card = await tasks.claim(room="main", task_id=key, agent="dot", lease_seconds=60, instance=handle)
+        if status:
+            await tasks.release(room="main", task_id=key, agent="dot", status=status, instance=handle,
+                                fencing_token=card["fencing_token"])
+
+    got = await asyncio.wait_for(asyncio.gather(*(
+        outcome(_take(f"a{n}", handle)) for n, handle in enumerate(who))), 30)
+    refused = [one for one in got if one is not None]
+    assert len(refused) == 1 and isinstance(refused[0], tasks.TaskBusy) and "no_quota: reserve" in str(refused[0])
+
+
+@pytest.mark.parametrize("attempt", range(3))
+async def test_a_takeover_and_the_queue_do_not_take_the_last_place_both(pg_db, monkeypatch, attempt):  # noqa: F811
+    """The card in work belongs to another subscription, whoever takes it over begins to spend its own."""
+    from vera_shared.room import tasks
+
+    one, two, other = await _ready(pg_db, monkeypatch, _cards("a", 3), 3, 80)
+    await _report("dot", other, 0, provider="openai")
+    await tasks.claim(room="main", task_id="a2", agent="dot", lease_seconds=60, instance=other)
+    got = await asyncio.wait_for(asyncio.gather(_ask(one), outcome(tasks.claim(
+        room="main", task_id="a2", agent="dot", lease_seconds=60, instance=two, takeover=True))), 30)
+    assert (got[0]["task"] is None) != isinstance(got[1], tasks.TaskBusy)

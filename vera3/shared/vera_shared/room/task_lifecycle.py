@@ -91,7 +91,9 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
                     reason := await file_barrier.refusal(s, row, taker, via="claim", card=card)):
                 raise TaskBusy(reason)
             quota = quota_order.Verdict()
-            if not own_live and not taker.holds(row):  # a holder that comes back after its term goes on
+            renews = own_live and (not takeover or row.holder_instance == taker.instance_id)
+            # a holder that comes back after its term goes on, a takeover from another instance is a new holder
+            if not renews and not taker.holds(row):
                 quota = await quota_order.named_card(s, row, agent, identity)
             if quota.refusal:
                 raise TaskBusy(quota.refusal)

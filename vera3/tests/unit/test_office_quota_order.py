@@ -137,3 +137,37 @@ async def test_nothing_changes_unless_the_batches_are_on(sqlite_db, monkeypatch,
     await _add(sqlite_db, _card("a1"))
     await _claim(await _low())
     assert "over_quota" not in (await _last(sqlite_db, "claimed")).data
+
+
+async def _claim_anew(handle):
+    return await tasks.claim(room="main", task_id="a1", agent="dot", lease_seconds=60, instance=handle, takeover=True)
+
+
+@pytest.mark.parametrize("why", ["reserve", "unknown"])
+async def test_a_takeover_from_another_session_needs_a_proved_rest(sqlite_db, why) -> None:
+    """The principal is one for all sessions, the subscription is not."""
+    other = await _report(await _join("Other"), _windows(0), provider="openai")
+    one = await (_low() if why == "reserve" else _join("One"))
+    await _add(sqlite_db, _held("a1", other, fencing_token=1))
+    with pytest.raises(tasks.TaskBusy, match=f"no_quota: {why}"):
+        await _claim_anew(one)
+    async with sqlite_db() as s:
+        row = await s.get(RoomTaskRow, ("main", "a1"))
+    assert (row.holder_instance, row.fencing_token) == (other.split("~")[0], 1)
+    await _report(one, _windows(10))
+    assert (await _claim_anew(one))["fencing_token"] == 2
+
+
+async def test_a_takeover_by_order_passes(sqlite_db) -> None:
+    await _add(sqlite_db, _held("a1", await _join("Other"), fencing_token=1, responsible="One"))
+    await _event(sqlite_db, kind="created", source_kind="agent", agent="claude-duet", data={"assigned_to": "One"})
+    await _claim_anew(await _low())
+    assert (await _last(sqlite_db, "rebind")).data["over_quota"] == {"why": "reserve", "by": "Duet"}
+
+
+@pytest.mark.parametrize(("known", "epoch", "fence"), [(True, 1, 1), (True, 0, 2), (False, None, 1)],
+                         ids=["renewal", "rebind", "renewal without an instance"])
+async def test_the_holder_itself_needs_no_proof_with_takeover_either(sqlite_db, known, epoch, fence) -> None:
+    one = await _low() if known else None
+    await _add(sqlite_db, _held("a1", one, fencing_token=1, holder_epoch=epoch))
+    assert (await _claim_anew(one))["fencing_token"] == fence

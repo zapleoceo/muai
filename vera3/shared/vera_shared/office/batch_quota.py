@@ -15,7 +15,8 @@ from typing import Literal
 from sqlalchemy import and_, exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from vera_shared.db.models_office_registry import OfficeExecutorRow
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_office_registry import OfficeExecutorReportRow, OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskEventRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 from vera_shared.office import pm_access
@@ -29,11 +30,11 @@ from vera_shared.office.executors.broker_quota import (
     quota_view,
     shares_quota,
 )
-from vera_shared.office.executors.broker_reservations import NO_ROOM_LEFT, CardKey
+from vera_shared.office.executors.broker_reservations import NO_ROOM_LEFT, CardKey, one_at_a_time
 from vera_shared.office.executors.broker_scale import RUN_QUOTA_ENV, parse_run_quota
 from vera_shared.office.pm_presence import is_archived
 from vera_shared.office.quota_spending import STARTS, broker_runs, session_cards
-from vera_shared.office.session_quota import provider_of, quota_user, subscription_of
+from vera_shared.office.session_quota import not_after, provider_of, quota_user, subscription_of
 from vera_shared.timeutil import utc_naive_now
 
 log = logging.getLogger(__name__)
@@ -115,12 +116,22 @@ async def nobody_has_room(s: AsyncSession, card: CardKey) -> bool:
     return bool(here)
 
 
-async def cards_left(s: AsyncSession, instance_id: str, first: CardKey) -> Left:
-    """first: the card that is asked about. A reservation it already has is not counted against it."""
+async def room_for_new_run(instance_id: str, card: CardKey) -> bool:
+    """The card may have been given only to finish its run (`_finishes_run`). That run is over without a result,
+    so the next one needs the proof of any other card."""
+    if batch_mode() != "on":
+        return True
+    async with one_at_a_time(), get_session() as s:
+        return bool((await cards_left(s, instance_id, card, new_run=True)).cards)
+
+
+async def cards_left(s: AsyncSession, instance_id: str, first: CardKey, *, new_run: bool = False) -> Left:
+    """first: the card that is asked about. A reservation it already has is not counted against it.
+    new_run: a run that the card already has is no reason to give it."""
     try:
         async with s.begin_nested():
             principal = await _principal(s, instance_id)
-            if await _finishes_run(s, principal, first):
+            if not new_run and await _finishes_run(s, principal, first):
                 return Left(1, "reserve")
             known = await (_server if principal and pm_access.is_server(principal) else _own_report)(s, instance_id, first, datetime.now(UTC))
             return _judge(known) if known else UNKNOWN
@@ -163,9 +174,14 @@ def _judge(known: _Known) -> Left:
     return Left(cards, "reserve") if cards else UNKNOWN
 
 
+async def _broker_accounts(s: AsyncSession, now: datetime) -> dict[str, StoredAccount]:
+    return {name: replace(one, last_account=not_after(one.last_account, min(one.capacity_at or now, now)))
+            for name, one in (await read_broker_accounts(s, now)).items()}
+
+
 async def _server(s: AsyncSession, instance_id: str, first: CardKey, now: datetime) -> _Known | None:
     """By the answers of the broker. Several names of one subscription share its windows and its runs."""
-    accounts = await read_broker_accounts(s, now)
+    accounts = await _broker_accounts(s, now)
     me = next((one for one in accounts.values() if one.instance_id == instance_id), None)
     if me is None:
         return None
@@ -180,23 +196,24 @@ async def _server(s: AsyncSession, instance_id: str, first: CardKey, now: dateti
 
 async def _own_report(s: AsyncSession, instance_id: str, first: CardKey, now: datetime) -> _Known | None:
     """By the passports of the sessions themselves, of those that named the same provider and address."""
-    row, inst = OfficeExecutorRow, RoomLeaseInstanceRow
-    current = select(row).join(inst, and_(inst.instance_id == row.executor_id, inst.epoch == row.epoch))
-    mine = await s.scalar(current.where(row.executor_id == instance_id))
+    row, inst, report = OfficeExecutorRow, RoomLeaseInstanceRow, OfficeExecutorReportRow
+    received = select(func.max(report.at)).where(report.executor_id == row.executor_id).scalar_subquery()
+    current = select(row, received).join(inst, and_(inst.instance_id == row.executor_id, inst.epoch == row.epoch))
+    mine, at = (await s.execute(current.where(row.executor_id == instance_id))).one_or_none() or (None, None)
     key = subscription_of(mine.account_provider, mine.account_label) if mine else None
     if mine is None or key is None:
         return None
-    same = [mine, *(one for one in await s.scalars(current.where(
+    same = [(mine, at), *((one, seen) for one, seen in await s.execute(current.where(
         row.executor_id != instance_id, func.lower(func.trim(row.account_label)) == mine.account_label.strip().lower(),
         row.limits_measured_at >= now.replace(tzinfo=None) - QUOTA_STALE))  # an old passport may name an old plan
         if subscription_of(one.account_provider, one.account_label) == key)]
-    if len({one.plan.strip().casefold() for one in same if one.plan}) > 1:
+    if len({one.plan.strip().casefold() for one, _ in same if one.plan}) > 1:
         return None  # one address may have a personal and a team subscription
-    sessions = [quota_user(one, key, now) for one in same]
+    sessions = [quota_user(one, key, now, seen.replace(tzinfo=UTC) if seen else now) for one, seen in same]
     view = quota_view(sessions[0], sessions, now)
     if view.measured_at is None:
         return None
-    accounts = await read_broker_accounts(s, now)
+    accounts = await _broker_accounts(s, now)
     runs, cards = await broker_runs(s, first, view.measured_at), await session_cards(s, view.measured_at)
     whose = [subscription_of(card.provider, card.address) for card in cards]
     # another address of the same provider is no proof either: nobody has checked it

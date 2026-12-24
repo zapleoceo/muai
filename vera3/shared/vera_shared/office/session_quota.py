@@ -3,15 +3,15 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from hashlib import sha256
 from math import isfinite
 from typing import Any, Literal
 
 from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.office.executors.broker_port import BrokerAccount, BrokerQuotaWindow
-from vera_shared.office.executors.broker_quota import Login
+from vera_shared.office.executors.broker_quota import CLOCK_SKEW, Login
 
 _PROVIDERS = {"anthropic": "claude", "claude": "claude", "openai": "codex", "chatgpt": "codex", "codex": "codex"}
 _FIVE_HOURS = re.compile(r"5[\s-]?h(ours?)?( limit)?")
@@ -37,10 +37,31 @@ def subscription_of(provider: str | None, address: str | None) -> tuple[str, str
     return (name, sha256(address.encode()).hexdigest()) if name and address else None
 
 
-def quota_user(row: OfficeExecutorRow, key: tuple[str, str], now: datetime) -> SessionQuota:
+def not_after(account: BrokerAccount | None, received: datetime) -> BrokerAccount | None:
+    """A clock that is ahead would hide the cards given since the measurement: nothing is measured after it is received.
+    A time beyond the allowed skew is no time at all, also after the clock here has caught up with it."""
+    if account is None:
+        return None
+
+    def earlier(raw: str) -> str:
+        try:
+            at = datetime.fromisoformat(raw)
+        except (TypeError, ValueError):
+            return raw  # `quota_view` calls it unknown
+        at = at if at.tzinfo else at.replace(tzinfo=UTC)
+        if at > received + CLOCK_SKEW:
+            return ""
+        return received.isoformat() if at > received else raw
+
+    return replace(account, quota_windows=tuple(
+        replace(window, measured_at=earlier(window.measured_at)) for window in account.quota_windows))
+
+
+def quota_user(row: OfficeExecutorRow, key: tuple[str, str], now: datetime, received: datetime) -> SessionQuota:
+    """received: when the server got the report."""
     windows = _windows(row.limits or ()) if row.limits_source == "get_usage" else None
     account = BrokerAccount(row.executor_id, quota_windows=windows, fingerprint=key[1]) if windows else None
-    return SessionQuota((key[0], row.executor_id), account, now)
+    return SessionQuota((key[0], row.executor_id), not_after(account, received), now)
 
 
 def _windows(limits: Iterable[Any]) -> tuple[BrokerQuotaWindow, ...] | None:
