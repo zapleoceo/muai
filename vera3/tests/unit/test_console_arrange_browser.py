@@ -48,6 +48,17 @@ async def test_dock_icons_are_reordered_and_stay(served, chromium, sqlite_db, wi
     await page.keyboard.press("Escape")
     await page.mouse.up()
     assert await page.evaluate(DOCK) == after
+    # отмена и отпускание над тем же значком — не нажатие: раздел не открывается
+    x, y = await centre(page.locator(f"#dock [data-id='{after[1]}']"))
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x + 12, y, steps=4)
+    await page.locator("#dock .lifted").wait_for()
+    await page.keyboard.press("Escape")
+    await page.wait_for_timeout(100)  # рука отпускает не мгновенно
+    await page.mouse.up()
+    await page.wait_for_timeout(300)
+    assert not await page.locator(".win:visible").count()
     await page.locator("#dock [data-id='finance']").click()
     await page.locator(".win[data-win='finance']").wait_for()
     assert not errors
@@ -56,19 +67,35 @@ async def test_dock_icons_are_reordered_and_stay(served, chromium, sqlite_db, wi
 
 async def test_desktop_blocks_are_reordered_and_stay(served, chromium, sqlite_db):
     page, errors = await open_console(chromium, served, 1280)
-    metrics, kanban = page.locator(".desk-metrics"), page.locator(".desk-kanban")
-    await kanban.wait_for()
-    pair = [".desk-metrics", ".desk-kanban"]
-    assert await page.evaluate(TOP, pair)
-    await kanban.scroll_into_view_if_needed()
-    bar = kanban.locator(".desk-toolbar")
-    await drag(page, bar, metrics, "desk")
+    metrics, inbox, now = page.locator(".desk-metrics"), page.locator(".inbox-feed"), page.locator(".now")
+    await inbox.wait_for()
+    pair = [".inbox-feed", ".desk-metrics"]
+    assert not await page.evaluate(TOP, pair)
+    # за текст блока он не тянется: текст выделяется
+    empty = inbox.locator(".feed-empty")
+    await empty.scroll_into_view_if_needed()
+    box = await empty.bounding_box()
+    await page.mouse.move(box["x"] + 20, box["y"] + box["height"] / 2)
+    await page.mouse.down()
+    await page.mouse.move(box["x"] + 200, box["y"] + box["height"] / 2, steps=6)
+    assert not await page.locator(".lifted").count()
+    await page.mouse.up()
+    assert await page.evaluate("getSelection().toString()")
+    await page.evaluate("getSelection().removeAllRanges()")
+    await inbox.locator("header").scroll_into_view_if_needed()
+    await drag(page, inbox.locator("header h2"), metrics, "desk")
     async with page.expect_response("**/api/prefs/desk"):
         await page.mouse.up()
-    assert not await page.evaluate(TOP, pair)
+    assert await page.evaluate(TOP, pair)
     await page.reload()
-    await page.locator(".desk-grid.arranged .desk-kanban").wait_for()
-    assert not await page.evaluate(TOP, pair)
+    await page.locator(".desk-grid.arranged .inbox-feed.alone").wait_for()
+    await page.locator(".desk-grid.arranged .now.alone").wait_for()
+    assert await page.evaluate(TOP, pair)
+    full = (await metrics.bounding_box())["width"]
+    for block in (inbox, now):  # без пары половинный блок занимает всю ширину
+        assert abs((await block.bounding_box())["width"] - full) < 2
+    await inbox.scroll_into_view_if_needed()
+    await shot(page, "desk-filled")
     assert not errors
     await page.context.close()
 

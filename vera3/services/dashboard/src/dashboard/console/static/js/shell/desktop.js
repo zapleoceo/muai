@@ -125,6 +125,7 @@ export function widgets(ctx, open) {
   const unified=h("div", { id: "vo-unified-dashboard", class: "desk-grid" },
     h("div", { class: "desk-metrics" }, inboxSla.node, devSla.node, cost.node, people.node, health.node, names, connectorDetails), feed, side);
   arrange({ name: "desk", container: unified, key: el => el.classList[0],
+    handle: "header, .desk-toolbar, .lead, summary, .desk-metric", halves: ".now, .inbox-feed",
     items: () => [...unified.querySelectorAll(".desk-metrics, .desk-kanban, .inbox-feed, .desk-actions, .pending-cancel, .now")] });
   root.append(officeMap.root);
   if (loadArea()==="all") root.append(unified);

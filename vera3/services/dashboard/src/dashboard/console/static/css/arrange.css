@@ -1,6 +1,8 @@
 /* Перестановка значков дока и блоков рабочего стола (`js/shell/arrange.js`). */
 .desktop .desk-grid.arranged :is(.desk-metrics, .desk-kanban, .desk-actions, .pending-cancel) { grid-row:auto; grid-column:1/-1; }
 .desktop .desk-grid.arranged :is(.now, .inbox-feed) { grid-row:auto; grid-column:auto; }
+.desktop .desk-grid.arranged .alone { grid-column:1/-1; }
+.desk-grid :is(header, .desk-toolbar, .lead, summary, .desk-metric) { cursor:grab; }
 @media (max-width:850px) {
   .desktop .desk-grid.arranged :is(.now, .inbox-feed) { grid-column:1/-1; }
 }

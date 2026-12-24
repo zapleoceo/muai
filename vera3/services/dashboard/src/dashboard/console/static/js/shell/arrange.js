@@ -21,10 +21,12 @@ export function resetArrangement(fail) {
 }
 
 /**
+ * `handle` — за что можно взяться (иначе за весь элемент), `halves` — блоки в половину ширины.
  * @param {{name: string, container: HTMLElement, items: () => HTMLElement[],
- *          key: (el: HTMLElement) => string, fail?: (text: string) => void}} options
+ *          key: (el: HTMLElement) => string, handle?: string, halves?: string,
+ *          fail?: (text: string) => void}} options
  */
-export function arrange({ name, container, items, key, fail }) {
+export function arrange({ name, container, items, key, handle, halves, fail }) {
   let saved = [];
   let active = null;
 
@@ -39,6 +41,18 @@ export function arrange({ name, container, items, key, fail }) {
   function apply(ids = order()) {
     container.classList.toggle("arranged", saved.length > 0);
     for (const el of items()) el.style.order = saved.length ? String(ids.indexOf(key(el)) + 1) : "";
+    fill();
+  }
+
+  /** Половинный блок без пары в своей строке растягивается, чтобы не оставалось пустоты. */
+  function fill() {
+    if (!halves) return;
+    const half = items().filter(el => el.matches(halves) && el !== active?.el);
+    for (const el of half) el.classList.remove("alone");
+    if (!saved.length) return;
+    const all = items().filter(el => el.matches(halves));
+    const tops = all.map(el => el.offsetTop);
+    for (const el of half) el.classList.toggle("alone", tops.filter(top => top === el.offsetTop).length === 1);
   }
 
   function store(value) {
@@ -89,7 +103,15 @@ export function arrange({ name, container, items, key, fail }) {
     getSelection()?.removeAllRanges();
   }
 
-  function finish(cancelled) {
+  /** Отпускание после перетаскивания — не нажатие. */
+  function swallowClick() {
+    const swallow = event => { event.preventDefault(); event.stopPropagation(); };
+    addEventListener("click", swallow, { capture: true, once: true });
+    setTimeout(() => removeEventListener("click", swallow, { capture: true }), 0);
+  }
+
+  /** `held` — кнопка ещё нажата (отмена по Escape): защита от нажатия ждёт отпускания. */
+  function finish(cancelled, held = false) {
     if (!active) return;
     const { el, lifted, before, stop, timer } = active;
     clearTimeout(timer);
@@ -106,10 +128,9 @@ export function arrange({ name, container, items, key, fail }) {
       el.animate([{ translate: `${from.x - to.x}px ${from.y - to.y}px` }, { translate: "0 0" }],
         { duration: SLIDE_MS, easing: EASE });
     }
-    // Отпускание после перетаскивания — не нажатие.
-    const swallow = event => { event.preventDefault(); event.stopPropagation(); };
-    addEventListener("click", swallow, { capture: true, once: true });
-    setTimeout(() => removeEventListener("click", swallow, { capture: true }), 0);
+    if (held) addEventListener("pointerup", swallowClick, { capture: true, once: true });
+    else swallowClick();
+    apply();
     if (!cancelled && saved.join() !== before.join()) store({ order: saved });
   }
 
@@ -117,6 +138,7 @@ export function arrange({ name, container, items, key, fail }) {
     if (active || event.button !== 0 || !event.isPrimary || event.target.closest(KEEPS_POINTER)) return;
     const el = items().find(item => item.contains(event.target));
     if (!el || items().length < 2) return;
+    if (handle && !el.contains(event.target.closest(handle))) return;
     const stop = new AbortController();
     const touch = event.pointerType === "touch";
     const options = { capture: true, signal: stop.signal };
@@ -142,7 +164,7 @@ export function arrange({ name, container, items, key, fail }) {
       if (pressed.key !== "Escape" || !active.lifted) return;
       pressed.preventDefault();
       pressed.stopPropagation();
-      finish(true);
+      finish(true, true);
     }, options);
     addEventListener("selectstart", selecting => selecting.preventDefault(), options);
     addEventListener("dragstart", dragging => dragging.preventDefault(), options);
@@ -166,6 +188,12 @@ export function arrange({ name, container, items, key, fail }) {
     },
   };
   groups.add(group);
+  let width = 0;
+  new ResizeObserver(([entry]) => {
+    if (entry.contentRect.width === width || active) return;
+    width = entry.contentRect.width;
+    fill();
+  }).observe(container);
   // Блоки появляются после загрузки данных: расставляем и новые.
   new MutationObserver(() => { if (!active) apply(); }).observe(container, { childList: true, subtree: true });
   return group;
