@@ -1,7 +1,7 @@
 /** Общие кирпичи окон Vera OS (из Vera Studio): значки, кнопки, карточка в окне, формы, запросы. */
-import { h } from "../js/dom.js";
+import { fill, h } from "../js/dom.js";
 import { usd } from "../js/format.js";
-export { h };
+export { fill, h };
 const glyphs = {
   wallet:"M20 8V5H5a2 2 0 0 0 0 4h16v11H5a2 2 0 0 1-2-2V7m18 5h-5a2 2 0 0 0 0 4h5",
   team:"M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0M17 4a3.5 3.5 0 0 1 0 7m1 4q4 1 4 5",

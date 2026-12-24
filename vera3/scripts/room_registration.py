@@ -96,27 +96,48 @@ def bound_session(url: str, session: str) -> str:
     return read_private(_journal(url, session)).get("session") or session
 
 
+def recovery_key(url: str, session: str) -> str:
+    """The private self-recovery key of this session. Made and saved before the first call that binds it,
+    so a lost reply does not lose it. Only its sha256 is sent, except in the recovery call itself."""
+    path = session_file(url, session, ".recovery.json")
+    key = read_private(path).get("key")
+    if isinstance(key, str) and len(key) >= 32:
+        return key
+    key = secrets.token_urlsafe(32)
+    write_private(path, {"key": key})
+    return key
+
+
 def _register(call: Call, model: str, requested: str, session: str,
-              resume: str | None) -> dict[str, Any]:
+              resume: str | None, url: str = "") -> dict[str, Any]:
     name = (os.getenv("ROOM_EXECUTOR_LABEL") or session) if session == requested else session
-    args = {"model": model, "label": name, "session": session}
+    key = recovery_key(url, session)
+    args = {"model": model, "label": name, "session": session,
+            "recovery_sha256": hashlib.sha256(key.encode()).hexdigest()}
+    if resume:
+        try:
+            return call("room_executor_register", {**args, "resume": resume})
+        except ToolError as exc:
+            if "stale_instance" not in str(exc):
+                raise
     try:
-        return call("room_executor_register", {**args, "resume": resume})
+        return call("room_executor_register", {**args, "resume": None} if not resume else args)
     except ToolError as exc:
-        if not resume or "stale_instance" not in str(exc):
+        if "registration_conflict" not in str(exc):
             raise
-        return call("room_executor_register", args)
+    # The name is bound. Only our own key brings back our own instance; a foreign session stays refused.
+    return call("room_executor_register", {**args, "recovery": key})
 
 
 def _register_after_loss(call: Call, model: str, requested: str, resume: str | None,
-                         journal: Path) -> dict[str, Any]:
+                         journal: Path, url: str = "") -> dict[str, Any]:
     """The server binds a label to one handle for good. If our own reply was lost, so was the
     handle: continue under a new label. Without a lost reply the label belongs to someone else."""
     past = read_private(journal)
     session = past.get("session") or requested
     write_private(journal, {"session": session, "pending": True})
     try:
-        return _register(call, model, requested, session, resume)
+        return _register(call, model, requested, session, resume, url)
     except ToolError as exc:
         if "registration_conflict" not in str(exc):
             raise
@@ -125,7 +146,7 @@ def _register_after_loss(call: Call, model: str, requested: str, resume: str | N
             raise
     session = f"{requested[:120]}-{secrets.token_hex(3)}"
     write_private(journal, {"session": session, "pending": True})
-    return _register(call, model, requested, session, None)
+    return _register(call, model, requested, session, None, url)
 
 
 def register_listener(url: str, token: str, session: str | None = None, *, recover: bool = False,
@@ -142,11 +163,14 @@ def register_listener(url: str, token: str, session: str | None = None, *, recov
 
     with StateFile(session_file(url, session, ".json")) as state:
         resume = state.load()
-        result = (_register_after_loss(call, model, session, resume, journal) if recover
-                  else _register(call, model, session, session, resume))
+        result = (_register_after_loss(call, model, session, resume, journal, url) if recover
+                  else _register(call, model, session, session, resume, url))
         if result.get("ok") is not True or not result.get("instance"):
             raise RegistrationError("registration failed")
         instance = result["instance"]
+        if key := result.get("recovery_key"):  # Our own key was withdrawn, the server made a new one.
+            label = bound_session(url, session) if recover else session
+            write_private(session_file(url, label, ".recovery.json"), {"key": key})
         state.save(instance)
         if recover:
             write_private(journal, {**read_private(journal), "pending": False})

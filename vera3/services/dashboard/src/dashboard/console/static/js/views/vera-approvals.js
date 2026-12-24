@@ -1,5 +1,5 @@
 /** «Согласования»: разрушительные правки агентов и факты агента поиска ждут решения владельца. */
-import { api, box, button, h, stamp, sub, toast } from "../kit.js";
+import { api, box, button, fill, h, stamp, sub, toast } from "../kit.js";
 
 function previewText(item) {
   const p = item.preview ?? {};
@@ -39,7 +39,7 @@ export function approvalsView(root) {
         list.replaceChildren(box("empty", "Ждущих решения нет"));
         return;
       }
-      list.replaceChildren(
+      fill(list,
         data.proposals.length > 0 && h("section", {}, h("h2", {}, "Правки агентов"), h("ul", { class: "rows" },
           ...data.proposals.map((p) => line("proposal", p.id, p.title, previewText(p), `№${p.id} · предложил ${p.client} · ${stamp(p.created_at)}`)))),
         data.memories.length > 0 && h("section", {}, h("h2", {}, "Факты от агента поиска"), h("ul", { class: "rows" },

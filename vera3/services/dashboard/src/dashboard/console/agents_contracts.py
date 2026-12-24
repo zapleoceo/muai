@@ -102,6 +102,7 @@ class AgentCounters(BaseModel):
     alive: int = 0
     busy: int = 0
     unassigned_cards: int = 0
+    archived: int = 0  # скрытые из списка архивные регистрации; история остаётся
 
 
 class ManagedAgent(BaseModel):

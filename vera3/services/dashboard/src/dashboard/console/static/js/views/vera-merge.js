@@ -1,5 +1,5 @@
 /** «Это тот же человек» и «Связи не про него»: поиск, предпросмотр без записи, подтверждение, откат. */
-import { api, box, button, form, h, hide, input, modal, sub, toast } from "../kit.js";
+import { api, box, button, fill, form, h, hide, input, modal, sub, toast } from "../kit.js";
 
 const COUNT_NAMES = { relationships: "связей", aliases: "идентификаторов", events: "событий", suggestions: "предложений" };
 const OUTCOMES = { retired: "такая уже есть, склеится", revived: "была погашена, вернётся" };
@@ -29,7 +29,7 @@ function mergePreview(current, other, keepId, done) {
   const root = modal("Объединить карточки", h("p", { class: "muted" }, "Считаю, что переедет…"));
   api("vera/people/merge/preview", { a: current.id, b: other.id, keep_id: keepId }).then((plan) => {
     const swap = button("Поменять местами", () => mergePreview(current, other, plan.keep.id === current.id ? other.id : current.id, done), "plain");
-    root.replaceChildren(h("p", {}, `Останется главной: ${personLine(plan.keep)}`), h("p", {}, `Вольётся: ${personLine(plan.drop)}`),
+    fill(root, h("p", {}, `Останется главной: ${personLine(plan.keep)}`), h("p", {}, `Вольётся: ${personLine(plan.drop)}`),
       sub(`Переедет: ${countsText(plan.counts)}`),
       ...plan.blockers.map((b) => h("p", { class: "error" }, String(b))),
       plan.would_be_refused && h("p", { class: "error", role: "alert" }, "Защита не позволит это объединение: в паре владелец или узел личности."),
