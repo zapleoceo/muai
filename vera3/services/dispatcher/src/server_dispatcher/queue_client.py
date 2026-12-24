@@ -30,8 +30,12 @@ from vera_shared.llm.broker_jobs import poll_job
 from vera_shared.llm.queue_route import is_queue_absent
 from vera_shared.llm.usage_receipts import cache_fields, usage_fields
 
+from server_dispatcher.verdict import RESPONSE_FORMAT
+
 DEFAULT_QUEUE = "agent.office"
-MAX_TOKENS = 400
+# A ceiling, not an expectation. A verdict with a ready result of 600 characters does not fit into 400 tokens,
+# and a cut JSON is worthless.
+MAX_TOKENS = 1000
 CANCEL_TIMEOUT_S = 0.75
 OUTCOMES = ("ok", "timeout", "refused_policy", "refused_budget", "queue_absent", "error")
 # Точные коды и тексты Брокера: 429 {"error": "request_cap_exhausted"} и cap_message()
@@ -135,7 +139,7 @@ class QueueClient:
 
         payload = {"messages": messages, "max_tokens": MAX_TOKENS, "temperature": 0,
                    "workflow": "server-dispatcher", "priority": "interactive",
-                   "response_format": {"type": "json_object"}}
+                   "response_format": RESPONSE_FORMAT}
         try:
             payload = await prepare_payload("dispatcher", payload)
             r = await self._http.post(

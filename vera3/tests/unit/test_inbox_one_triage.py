@@ -21,6 +21,7 @@ from dashboard.console.studio_team import state as st
 from server_dispatcher import service
 from server_dispatcher.decide import decide
 from server_dispatcher.queue_client import QueueResult
+from server_dispatcher.verdict import RESPONSE_FORMAT
 from sqlalchemy import select
 from test_inbox_dispatch import add, event
 from test_inbox_recovery import configure, lease
@@ -269,6 +270,7 @@ async def test_free_route_answers_like_a_queue(monkeypatch):
     assert await route.readiness_error() is None
     done = await route.ask([], 60, "k")
     assert done.outcome == "ok" and done.chosen["model"] == "m"
+    assert chat.await_args.kwargs["response_format"] == RESPONSE_FORMAT
     assert chat.await_args.kwargs["free_only"] and chat.await_args.kwargs["poll_deadline_s"] <= 5
     assert (await route.ask([], 60, "k")).outcome == "timeout"
     assert (await route.ask([], 60, "k")).error_kind == "OSError"
