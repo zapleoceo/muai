@@ -2,7 +2,7 @@
 import { api, box, button, form, h, hide, input, label, modal, select, span, sub, toast } from "../kit.js";
 import { invalidate } from "../store.js";
 
-const AUTH = [["none", "без ключа"], ["bearer", "Bearer"], ["header", "свой заголовок"], ["url", "ключ в адресе"], ["env", "переменная окружения"]];
+const AUTH = [["none", "без ключа"], ["bearer", "Bearer"], ["header", "свой заголовок"], ["url", "ключ в адресе"], ["env", "переменная окружения"], ["oauth", "вход через браузер"]];
 const GUIDES = {
   "personal/telegram": "Служебный ключ задаёт оператор хаба. Когда ключ сохранён, включите коннектор. Используется серверная сессия Telegram Веры.",
   "personal/google": "Выберите личный аккаунт Google. Для чтения событий основного календаря нужно отдельное разрешение. Повторно подключать Gmail не нужно.",
@@ -15,13 +15,32 @@ export const hubNeedsSetup = item => item.enabled && ["off", "no_secret"].includ
 export function hubConnectionStatus(item) {
   const labels = {off: "Не настроен", no_secret: "Нужен ключ", pending: "Ещё нет проверки", ok: "Активен", down: "Не активен"};
   const active = item.enabled && item.state === "ok";
-  const label = item.enabled ? (labels[item.state] || "Не активен") : "Не активен";
+  const word = item.login && item.state === "no_secret" ? (/заново/.test(item.error) ? "Нужно войти заново" : "Нужно войти")
+    : labels[item.state];
+  const label = item.enabled ? (word || "Не активен") : "Не активен";
   return box("row wrap", span(item.enabled ? "Включён" : "Выключен", "tag"),
     span(label, "tag" + (active ? " ok" : "")));
 }
 
+/** Вкладку открываем до запроса: после ответа браузер счёл бы её всплывающим окном. */
+function loginButton(item) {
+  const control = button("Войти через браузер", async () => {
+    const tab = window.open("about:blank", "_blank");
+    if (tab) tab.opener = null;
+    control.disabled = true;
+    try {
+      const { url } = await api("vera/hub/oauth/start", {id: item.id});
+      (tab || window).location.assign(url);
+    } catch (error) { tab?.close(); toast(error.message); }
+    finally { control.disabled = false; }
+  }, "primary");
+  return control;
+}
+
 function connectionGuide(item) {
   if (!item) return null;
+  if (item.login) return box("stack",
+    sub("Откроется страница сервиса. Проверьте список прав и подтвердите доступ. Ключ вводить не нужно."), loginButton(item));
   const guide = GUIDES[`${item.project}/${item.slug}`] ||
     (item.auth_kind === "none" ? "Проверьте адрес сервера и включите коннектор."
       : "Возьмите ключ в настройках сервиса или у администратора. Введите его в поле «Секрет».");
@@ -106,8 +125,8 @@ function upstreamForm(item, {projects, categories = []}, done) {
       secret: f.secret.value, clear_secret: f.clear.checked });
     invalidate();
     if (close()) { toast("Сохранено"); done(); }
-  }, connectionGuide(item), !item && advanced, label("Секрет", f.secret),
-  item?.has_secret && label("Стереть сохранённый секрет", f.clear), label("Включён", f.enabled), item && advanced));
+  }, connectionGuide(item), !item && advanced, !item?.login && label("Секрет", f.secret),
+  item?.has_secret && label(item.login ? "Забыть вход" : "Стереть сохранённый секрет", f.clear), label("Включён", f.enabled), item && advanced));
 }
 
 export function agentForm(item, done) {
@@ -144,6 +163,7 @@ export function hubEditView(root) {
         const rows = items.map(u => {
           const info = box("copy", h("b", {}, u.title || u.slug), sub(`${u.project}/${u.slug} · ${u.transport}`));
           const controls = box("toolbar",
+            u.login && loginButton(u),
             button("Подключить", () => upstreamForm(u, data, load), "plain"), hubSwitch(u, load));
           return h("li", {}, box("row between wrap", info, hubConnectionStatus(u), controls));
         });

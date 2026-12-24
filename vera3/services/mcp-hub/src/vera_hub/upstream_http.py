@@ -16,6 +16,7 @@ from typing import Any
 import httpx
 
 from vera_hub.errors import UpstreamError
+from vera_hub.upstream_token import OAuthToken
 
 PROTOCOL_VERSION = "2025-06-18"
 CLIENT_INFO = {"name": "vera-hub", "version": "1.0"}
@@ -43,6 +44,10 @@ def _message_from_sse(text: str, rid: int) -> dict[str, Any] | None:
     return None
 
 
+def _bearer(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
 @dataclass
 class _Reply:
     status: int
@@ -52,8 +57,8 @@ class _Reply:
 
 class HttpUpstream:
     def __init__(self, client: httpx.AsyncClient, url: str, headers: dict[str, str],
-                 internal: bool = False) -> None:
-        self._client, self._url, self._headers = client, url, headers
+                 internal: bool = False, token: OAuthToken | None = None) -> None:
+        self._client, self._url, self._headers, self._token = client, url, headers, token
         # имя агента уходит только внутренним апстримам (vera3-mcp), не чужим сервисам
         self._internal = internal
         self._session: str | None = None
@@ -73,9 +78,19 @@ class HttpUpstream:
 
     async def _post(self, payload: dict[str, Any],
                     extra: dict[str, str] | None = None) -> _Reply:
+        if self._token is None:
+            return await self._send(payload, self._request_headers(extra))
+        token = await self._token.get()
+        reply = await self._send(payload, self._request_headers(extra) | _bearer(token))
+        if reply.status == 401:  # вызов не выполнен, повтор безопасен и для записи
+            token = await self._token.replace(token)
+            reply = await self._send(payload, self._request_headers(extra) | _bearer(token))
+        return reply
+
+    async def _send(self, payload: dict[str, Any], headers: dict[str, str]) -> _Reply:
         try:
             async with self._client.stream("POST", self._url, json=payload,
-                                           headers=self._request_headers(extra)) as resp:
+                                           headers=headers) as resp:
                 body = bytearray()
                 async for chunk in resp.aiter_bytes():
                     body.extend(chunk)
@@ -151,6 +166,8 @@ class HttpUpstream:
 
     async def close(self) -> None:
         self._ready = False
+        if self._token is not None:
+            await self._token.close()
 
 
 class _SessionExpired(Exception):
