@@ -522,9 +522,9 @@ def _money(item: dict) -> tuple[str, Decimal]:
 
 
 def _proven(item: dict, quote: dict) -> bool:
-    """Та же оплата: единственный номер чека или операции и день совпали, другие номера не спорят. Суммы и дня мало."""
+    """Та же оплата: сумма, направление, день и единственный номер чека или операции совпали, другие номера не спорят."""
     pairs = {k: (item["numbers"][k], quote["numbers"][k]) for k in quote["numbers"]}
-    return (bool(quote["named"]) and quote["named"] in (item["day"], item["received_at"][:10])
+    return (_money(item) == _money(quote) and item["kind"] == quote["kind"] != "unknown" and bool(quote["named"]) and quote["named"] in (item["day"], item["received_at"][:10])
             and any(len(a) == 1 and a == b for a, b in (pairs["receipt"], pairs["payment"]))
             and all(a & b for a, b in pairs.values() if a and b))
 
@@ -532,13 +532,14 @@ def _proven(item: dict, quote: dict) -> bool:
 def place_quotes(items: list[dict]) -> list[dict]:
     """Цитата лежит внутри подтверждённой строки той же оплаты (`_proven`) или внутри первой такой же цитаты, иначе она своя строка.
 
-    Решения владельца на место не влияют. Счёт и неподтверждённая сумма цитату не забирают.
+    Подходящая строка должна быть одна: из двух чеков с одним номером выбирать нельзя. Решения владельца на место не влияют. Счёт и неподтверждённая сумма цитату не забирают.
     """
     items = [{**i} for i in items]
-    sure = [i for i in items if not i["cited"] and not i["inner"] and i["classification"] in ("receipt", "refund", "transfer")]
+    direct = [i for i in items if not i["cited"] and not i["inner"]]
     first = {}
     for item in (i for i in items if i["cited"]):
-        home = next((i for i in sure if _money(i) == _money(item) and _proven(i, item)), None)
+        same = [i for i in direct if _proven(i, item)]
+        home = same[0] if len(same) == 1 and same[0]["classification"] in ("receipt", "refund", "transfer") else None
         if not home and item["named"]:  # без даты нельзя сказать, что это та же цитата
             key = (*_money(item), item["named"], *item["quote"], *(tuple(sorted(n)) for n in item["numbers"].values()))
             home = first.setdefault(key, item)
