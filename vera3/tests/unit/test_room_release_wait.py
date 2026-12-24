@@ -11,6 +11,7 @@ from test_office_self_pickup import _card, _join
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.dispatch.offers_repo import can_receive_offer, offer_candidates
 from vera_shared.room import task_wait, tasks
+from vera_shared.room.owner_task_actions import continue_by_owner
 from vera_shared.room.task_queue import next_task
 from vera_shared.timeutil import utc_naive_now
 
@@ -87,3 +88,24 @@ async def test_an_order_to_take_it_by_its_number_works_at_once(sqlite_db) -> Non
 async def test_the_wait_ends_with_the_other_returns(sqlite_db, status, expired) -> None:
     _, card = await _returned(sqlite_db, status, expired=expired)
     assert (card["status"], card["waiting_until"], card["waiting_reason"]) == (status, None, None)
+
+
+async def test_the_owner_continues_it_at_once(sqlite_db) -> None:
+    two, _ = await _returned(sqlite_db)
+    act = {"room": "main", "task_id": "a1", "reason": "take it"}
+    card = await continue_by_owner(**act)
+    assert (card["changed"], card["status"], card["waiting_until"], card["waiting_reason"]) == (True, "open", None, None)
+    assert not (await continue_by_owner(**act))["changed"]
+    assert await _next(two) == "a1"
+
+
+async def test_the_owner_does_not_end_the_wait_of_a_live_lease(sqlite_db) -> None:
+    one = await _join("One")
+    await _add(sqlite_db, _card("a1"))
+    card = await tasks.claim(room="main", task_id="a1", agent="dot", lease_seconds=600, instance=one)
+    await task_wait.wait(room="main", task_id="a1", agent="dot", fencing_token=card["fencing_token"], instance=one,
+                         until_seconds=600, reason="the build runs")
+    with pytest.raises(tasks.TaskBusy):
+        await continue_by_owner(room="main", task_id="a1", reason="take it")
+    async with sqlite_db() as s:
+        assert (await s.get(RoomTaskRow, ("main", "a1"))).waiting_until

@@ -74,7 +74,8 @@ async def cancel_locked_by_owner(s: AsyncSession, row: RoomTaskRow, *, reason: s
 async def continue_by_owner(*, room: str, task_id: str, reason: str,
                             actor: str = OWNER_AGENT, via: str = "dashboard") -> dict[str, Any]:
     """«Продолжить»: задача возвращается в пул (`open`, `auto_pickup`), пауза владельца
-    снимается. Чужую живую аренду не трогает — у задачи уже есть исполнитель."""
+    и непросроченное ожидание, чьё бы оно ни было, снимаются. Чужую живую аренду не трогает —
+    у задачи уже есть исполнитель."""
     reason = _clean_reason(reason)
     now = utc_naive_now()
     async with get_session() as s:
@@ -88,7 +89,7 @@ async def continue_by_owner(*, room: str, task_id: str, reason: str,
         paused = (await pause_state(s, room, task_id))[BY_OWNER]
         pinned = await pm_models.owner_assigned(s, row)
         until = await snooze_until(s, room, task_id)
-        waiting = owner_wait(row)
+        waiting = owner_wait(row) or bool(row.waiting_until and row.waiting_until > now)
         reopen = (row.status != "open" or (not row.auto_pickup and not pinned)
                   or waiting or bool(until and until > now))
         if waiting:

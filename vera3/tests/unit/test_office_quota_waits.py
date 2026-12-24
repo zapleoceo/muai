@@ -4,8 +4,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 import pytest
-from office_e4_synthetic import open_task, router
-from sqlalchemy import select
+from office_e4_synthetic import SyntheticAccess, open_task, router
+from sqlalchemy import select, update
 from test_office_broker_executor import (  # noqa: F401
     FakeBroker,
     _offered,
@@ -15,10 +15,16 @@ from test_office_broker_executor import (  # noqa: F401
 )
 from test_office_broker_retry import KEY, _age, _due, _events, _offers
 from test_office_offer_quota import quota  # noqa: F401
+from vera_shared.db.models_office_routing import OfficeProjectGrantRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+from vera_shared.office import pm_models
 from vera_shared.office.batch_quota import UNKNOWN, Left
 from vera_shared.office.dispatch import live, quota_waits, retry, retry_repo
+from vera_shared.office.dispatch.waits_repo import holder_waits
+from vera_shared.office.executors.broker_adapter import BrokerExecutor
+from vera_shared.office.executors.broker_config import parse_workers
 from vera_shared.office.waiting_cards import NO_SERVER_QUOTA, _reason
+from vera_shared.room import task_wait, tasks
 
 pytestmark = pytest.mark.asyncio
 EMPTY = [Left(0, "reserve"), Left(0, "shared"), UNKNOWN]
@@ -138,3 +144,76 @@ async def test_a_claim_ends_the_time_too(sqlite_db) -> None:
             await s.flush()
         assert await quota_waits.periods(s, "main", "t1") == (
             (start, start + timedelta(hours=2)), (start + timedelta(hours=5), quota_waits.OPEN))
+
+
+async def _busy(ex, broker) -> None:
+    broker.projects, ex._claim_at = frozenset(), 0.0
+    await ex.tick()
+
+
+@pytest.mark.parametrize("mode", ["off", "on"])
+async def test_the_wait_of_a_holder_does_not_use_up_the_day(sqlite_db, env, quota, monkeypatch, mode) -> None:  # noqa: F811
+    """Refused for a time, taken by a session, set to wait for 30 hours and given back: only the rest counts."""
+    monkeypatch.setenv("OFFICE_PM_BATCHES", "off")  # the quota of the session is not the subject here
+    ex = await _refused_once(sqlite_db)
+    card = await tasks.claim(room="main", task_id="t1", agent="dot", lease_seconds=600)
+    held = {"room": "main", "task_id": "t1", "agent": "dot", "fencing_token": card["fencing_token"]}
+    await task_wait.wait(**held, until_seconds=30 * 3600, reason="the limit of the session")
+    await tasks.release(**held, status="open")
+    monkeypatch.setenv("OFFICE_PM_BATCHES", mode)
+    await _busy(ex, ex._broker)
+
+    async def _later(**hours) -> str | None:
+        await _age(sqlite_db, timedelta(**hours))
+        async with sqlite_db() as s:
+            row = await s.get(RoomTaskRow, KEY)
+            if row.waiting_until:
+                row.waiting_until -= timedelta(**hours)
+        assert await retry.retry_pass(router()) == 0
+        return (await _row(sqlite_db, RoomTaskRow, KEY)).note
+
+    assert await _later(hours=30, minutes=1) is None
+    assert await _later(hours=23) is None
+    assert "нет уже 24 ч" in await _later(hours=1)
+
+
+async def test_a_wait_ends_with_what_lifts_it(sqlite_db) -> None:
+    start, hour = datetime(2026, 12, 1), timedelta(hours=1)
+    async with sqlite_db() as s:
+        s.add(RoomTaskRow(room="main", task_id="t1", created_by="dima", status="open", fencing_token=0, paths=[]))
+        for at, kind, data in ((0, "waiting", {"until_seconds": 7200}), (1, "released", {"status": "open"}),
+                               (5, "claimed", None), (6, "waiting", {"until_seconds": 36000}), (8, "progress", None),
+                               (9, "waiting", {"until_seconds": 36000}),
+                               (10, "watchdog_action", {"action": "pm_requeue"})):
+            s.add(RoomTaskEventRow(room="main", task_id="t1", kind=kind, agent="dot", fencing_token=0,
+                                   at=start + at * hour, data=data))
+            await s.flush()
+        assert await holder_waits(s, "main", "t1") == tuple(
+            (start + a * hour, start + b * hour) for a, b in ((0, 2), (6, 8), (9, 10)))
+
+
+async def test_quota_of_an_executor_that_may_not_take_the_card_does_not_count(
+        sqlite_db, env, quota, monkeypatch) -> None:  # noqa: F811
+    """The other one has plenty, but this card is not for it: only the quota holds the card back."""
+    monkeypatch.setenv("OFFICE_EXECUTOR_TIERS", "broker-claude:primary,broker-codex:primary")
+    ex = await _refused_once(sqlite_db)
+    (worker,) = parse_workers("broker-codex=codex:gpt-6.1-sol@acc-1")
+    other = BrokerExecutor(worker, FakeBroker(), access=SyntheticAccess())
+    await other.register()
+    await other.tick()
+    async with sqlite_db() as s:
+        await s.execute(update(OfficeProjectGrantRow).values(principals=["broker-claude", "broker-codex"]))
+    mine = ex.holder.instance_id
+
+    async def _only_mine(_db, _task, _now, ranked):
+        return tuple(ident for ident in ranked if ident == mine)
+
+    monkeypatch.setattr(pm_models, "eligible", _only_mine)
+    quota[mine] = UNKNOWN
+    assert await retry.retry_pass(router()) == 0
+    await _age(sqlite_db, timedelta(hours=25))
+    assert await retry.retry_pass(router()) == 0
+    assert await _waits(sqlite_db) == [True]
+    assert (await _row(sqlite_db, RoomTaskRow, KEY)).note is None
+    quota.clear()
+    assert await retry.retry_pass(router()) == 1

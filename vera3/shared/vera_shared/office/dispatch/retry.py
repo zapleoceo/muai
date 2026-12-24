@@ -6,8 +6,9 @@
 брокера не взял её по временной причине, она предлагается снова новой эпохой: один офер,
 растущая пауза, не больше len(RETRY_DELAYS) попыток. Попытка тратится только на свободного
 исполнителя; пока слот или проект занят, карточка ждёт, но не дольше WAIT_LIMIT, не считая
-пауз до названного сброса лимита и времени без запаса подписки (quota_waits.py). На пределе
-в карточку один раз пишется причина, а владелец узнаёт о ней из сводки за день (give_up_summary.py). Проход ограничен числом карточек
+пауз до названного сброса лимита, времени без запаса подписки (quota_waits.py) и ожиданий,
+которые поставил держатель (waits_repo.holder_waits). На пределе в карточку один раз пишется
+причина, а владелец узнаёт о ней из сводки за день (give_up_summary.py). Проход ограничен числом карточек
 и временем: он идёт в одном цикле с живыми оферами; остальные карточки достаются следующим проходам.
 Аренду, как и раньше, даёт только office_accept, поэтому
 второй прогон из повтора не возникает: карточка с неясной судьбой прогона стоит в blocked."""
@@ -136,7 +137,8 @@ async def _plan(s: AsyncSession, row: RoomTaskRow | None, now: datetime) -> Retr
     pauses: waits_repo.Pauses = ()
     if since and now - since >= WAIT_LIMIT:
         pauses = tuple(sorted((*await waits_repo.quota_pauses(s, since, past.barred),
-                               *await quota_waits.periods(s, row.room, row.task_id))))
+                               *await quota_waits.periods(s, row.room, row.task_id),
+                               *await waits_repo.holder_waits(s, row.room, row.task_id))))
     return RetryPlan(epoch, since, past.attempts, past.tries, past.barred, pauses)
 
 
@@ -190,14 +192,11 @@ async def retry_due(router: Router, room: str, task_id: str) -> int:
 
 async def _free_target(s: AsyncSession, row: RoomTaskRow, ranked: tuple[str, ...],
                        plan: RetryPlan, now: datetime) -> str | None:
-    ranked = await pm_models.eligible(s, row, now, ranked)
     ranked, _ = await retry_repo.split_busy(s, row.project, ranked)
     brokers = await retry_repo.free_projects(s, ranked)
     # открытый офер другой карточки займёт исполнителя: второй сжёг бы повтор на «занят»
     offered = await retry_repo.with_open_offer(s, brokers, now)
-    ranked = await offers_repo.submitter_first(
-        s, row.room, row.task_id,
-        tuple(e for e in ranked if e in brokers and e not in plan.barred))
+    ranked = await offers_repo.offerable(s, row, tuple(e for e in ranked if e in brokers), plan.barred, now)
     return await first_with_quota(s, (row.room, row.task_id), [e for e in ranked if e not in offered])
 
 
@@ -206,7 +205,7 @@ async def _give_up(s: AsyncSession, row: RoomTaskRow, plan: RetryPlan, now: date
     why = (f"повторных предложений: {plan.attempts}, исполнитель брокера каждый раз был "
            "без квоты, выключен или не ответил" if plan.spent
            else f"свободного исполнителя брокера нет уже {waited} ч"
-           f"{', не считая пауз до сброса лимита и времени без запаса подписки' if plan.pauses else ''}")
+           f"{', не считая пауз до сброса лимита, времени без запаса подписки и ожиданий держателя' if plan.pauses else ''}")
     text = f"{retry_repo.GAVE_UP}{why}. Возьмите карточку вручную."
     note = retry_repo.without_give_up(row.note)
     row.note = f"{text}\n{note}" if note else text

@@ -15,6 +15,7 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office import batch_quota
 from vera_shared.office.batches import batch_mode
+from vera_shared.office.dispatch import offers_repo
 from vera_shared.office.dispatch.retry_repo import NO_QUOTA
 from vera_shared.office.dispatch.waits_repo import Pauses
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX
@@ -35,10 +36,10 @@ async def withheld(s: AsyncSession, row: RoomTaskRow, barred: Collection[str], n
     if batch_mode() != "on":
         return False
     ex, grant = OfficeExecutorRow, await policy_repo.current_grant(s, row.room, row.project or "")
-    ready = list(await s.scalars(select(ex.executor_id).where(
+    ready = tuple(await s.scalars(select(ex.executor_id).where(
         ex.principal.startswith(BROKER_PREFIX), ex.principal.in_(policy_repo.principals_of(grant)),
-        ex.executor_id.not_in(list(barred)), ex.status == "ready", ex.ready_until > now,
-        or_(ex.paused_until.is_(None), ex.paused_until <= now))))
+        ex.status == "ready", ex.ready_until > now, or_(ex.paused_until.is_(None), ex.paused_until <= now))))
+    ready = await offers_repo.offerable(s, row, ready, barred, now)
     for ident in ready:
         if (await batch_quota.cards_left(s, ident, (row.room, row.task_id), new_run=True)).cards:
             return False
