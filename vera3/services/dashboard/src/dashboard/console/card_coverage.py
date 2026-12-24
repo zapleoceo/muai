@@ -74,9 +74,10 @@ def holdings(events: Iterable[Any], end: datetime, lease_until: datetime | None)
 def cover(holding: Holding, runs: Iterable[WorkRun], waits: Iterable[Span]) -> Coverage:
     """Only finished runs of the holder itself count, clipped to the holding and without overlaps.
 
-    A run without a session belongs to the one holding in which it was sent: past its end nothing names the worker."""
+    A run belongs to the one holding in which it began, even when the same session takes the card again: no record says
+    that the run went on. A run without a session names no worker, so its holding is all that is known."""
     own = [run for run in runs if run.work and agent_label(run.agent) == holding.agent
-           and (holding.start <= run.start < holding.end if run.session is None else run.session == holding.instance)]
+           and holding.start <= run.start < holding.end and run.session in (None, holding.instance)]
     pieces = clip([span for run in own for span in run.work], holding.start, holding.end)
     # The Broker records when a run was sent and when its result came: the rest of it is a queue.
     queued = [(run.start, run.received) for run in own if run.received]

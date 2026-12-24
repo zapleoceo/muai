@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import pytest
+from dashboard.console.card_coverage import Holding, cover
+from dashboard.console.office_telemetry_work import WorkRun
 from test_card_sessions import claimed, paid, session
 from test_office_accounting import (  # noqa: F401
     ago,
@@ -102,6 +104,32 @@ async def test_one_run_without_a_session_never_completes_two_holdings(released, 
 async def test_each_registration_is_covered_by_the_run_sent_in_its_holding(released):
     data = await report(*second_registration(released), *broker(7, 60, 30.5), *broker(8, 30, 0), event("T", 0, "done"))
     assert data["missing"] == [] and full(data)
+
+
+def taken_again(kind: str) -> list:
+    """The same registration loses the card and claims it again."""
+    return [event("T", 30.5, kind, "dot" if kind == "released" else None), claimed("T", 30)]
+
+
+@pytest.mark.parametrize(("kind", "holding"), [("released", held(3570, 1770, 0, 1800)),
+                                             ("lease_expired", held(1800, None, 0, 1800, at_least=True))])
+async def test_a_run_of_the_same_session_does_not_cover_its_next_holding(kind, holding):
+    data = await report(*taken_again(kind), *session("T", 1, 60, 0), paid("T", 1, 0), event("T", 0, "done"))
+    assert not full(data) and data["missing"] == [SESSION] and data["holding"] == holding
+
+
+@pytest.mark.parametrize("named", ["li-1", None])
+async def test_a_run_covers_only_the_holding_in_which_it_began(named):
+    began, again, end = ago(60), ago(30), ago(0)
+    whole = WorkRun("DOT", "session", began, ((began, end),), session=named)
+    first, second = (cover(Holding("DOT", "li-1", *span), [whole], []) for span in ((began, again), (again, end)))
+    assert first.full and not second.reported and second.unmarked == end - again
+
+
+async def test_a_new_run_covers_the_next_holding_of_the_same_session():
+    data = await report(*taken_again("released"), *session("T", 1, 60, 30.5), paid("T", 1, 30.5),
+                        *session("T", 2, 30, 0), paid("T", 2, 0), event("T", 0, "done"))
+    assert data["missing"] == [] and full(data) and data["holding"] == held(3570, 3570, 0, 0)
 
 
 async def test_an_open_run_is_not_marked_work():
