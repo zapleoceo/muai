@@ -149,6 +149,32 @@ async def test_another_executor_chooses_the_model_again(
     assert (task.lease_holder, other.runs[("main", "t1")].run_id) == (OTHER, 101)
 
 
+async def test_a_card_back_at_the_first_executor_drops_the_model_of_the_second(
+        sqlite_db, env, chosen, monkeypatch):  # noqa: F811
+    """broker-claude, broker-codex, broker-claude: neither of the first two requests has reached the Broker."""
+    from office_e4_synthetic import router
+    from vera_shared.office.dispatch import live
+
+    monkeypatch.setenv("OFFICE_EXECUTOR_TIERS", f"{PRINCIPAL}:primary,{OTHER}:primary")
+    chosen("astra", "opus")
+    broker = FakeBroker()
+    broker.catalog, broker.refuse_submit = CATALOG, "unavailable"
+    ex = await _ready(sqlite_db, broker)
+    await _grant(PRINCIPAL, OTHER)
+    await _offered(sqlite_db, ex)
+    await _crash(sqlite_db)
+    await _reopen(sqlite_db)
+    other = await _other(broker)
+    assert await live.offer_due(router(), "main", "t1") == 1
+    await other.tick()
+    assert (await _task(sqlite_db)).status == "blocked" and not broker.submitted
+    broker.refuse_submit, broker.forbidden_models = None, {"gpt-6.2-astra"}  # not for the Claude profile
+    ex = await _next_executor(sqlite_db, broker)
+    task = await _task(sqlite_db)
+    assert [r.model for r in broker.submitted] == [MODEL], task.note
+    assert (task.lease_holder, ex.runs[("main", "t1")].run_id) == (PRINCIPAL, 101)
+
+
 async def test_only_working_subscription_models_are_read_from_the_catalog():
     rows = [{"id": "codex-sub/gpt-6.2-astra", "billing_type": "subscription", "available": True},
             {"id": "codex-sub/gpt-6-astra", "billing_type": "subscription", "available": False},
