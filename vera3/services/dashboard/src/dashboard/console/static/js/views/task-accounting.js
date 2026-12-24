@@ -4,9 +4,10 @@ import { hoursLabel, spell, when } from "../format.js";
 import { STAGES, TOKEN_HEADS, account, billing, facts, model, partsTable, signed, time, tokenCells, total } from "./accounting-parts.js";
 
 const MISSING = {
-  session: (m) => `${m.agent}: сессия в приложении не передаёт начало и конец работы и токены`,
+  session: (m) => `${m.agent}: сессия в приложении не отметила начало или конец работы, её время и токены неизвестны`,
   bounds: (m) => `Прогонов без записанных границ работы: ${m.count}`,
   receipts: (m) => `Прогонов без квитанции о токенах: ${m.count}`,
+  usage: (m) => `Законченных прогонов сессий без токенов: ${m.count}`,
   counters: (m) => `Запросов без счётчиков токенов: ${m.count}`,
   pm: (m) => `Запросов PM без привязанной квитанции: ${m.count}`,
   review: (m) => `Запросов ОТК без привязанной квитанции: ${m.count}`,

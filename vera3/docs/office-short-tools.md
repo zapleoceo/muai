@@ -14,7 +14,7 @@
 | `task_claim` | Взять названную карточку или продлить свою | `room_task_claim` |
 | `task_get` | Карточка целиком, вопросы и последние записи журнала (`read_card`) | `room_task_history` |
 | `task_list` | Карточки строками `id \| название \| статус \| держатель \| следующий шаг`. `queue`: `open`, `unclaimed`, `mine`, `all` | `room_tasks`, `room_task_inventory` |
-| `task_update` | Ход работы, оценка, продление, ожидание, состояние и поля карточки | `room_task_update`, `room_task_progress`, `room_task_state`, `room_task_wait` |
+| `task_update` | Ход работы, начало и конец работы (`run`), оценка, продление, ожидание, состояние и поля карточки | `room_task_update`, `room_task_progress`, `room_task_state`, `room_task_wait` |
 | `task_finish` | `done`, `open` (вернуть в очередь), `blocked` (нужна помощь), `cancelled` | `room_task_release`, `room_task_cancel` |
 | `ask_owner` | Вопрос владельцу, чтение ответа, `ack_qid`, `withdraw_qid` | `room_task_ask`, `room_task_answer_ack`, `room_task_questions` |
 | `event_get` | Личное входящее, только DOT и Claude Duet | `room_inbox_event` |
@@ -41,8 +41,14 @@
 в `vera_shared/room/estimate.py`, место вызова одно: `_report` в `short_task_update.py`.
 Если остаток вырос без причины, ответ просит её одной строкой.
 
-`task_update` выполняет правку полей, запись о ходе работы, состояние и ожидание по очереди,
+`task_update` выполняет отметку `run`, правку полей, запись о ходе работы, состояние и ожидание по очереди,
 каждое своей транзакцией. При отказе на середине сделанное остаётся, повтори только остаток.
+
+## Начало и конец работы
+
+`run`, `stage` и `usage` описаны в [task-effort.md](./task-effort.md#отчёт-сессии-о-своей-работе). Ответ содержит
+`run`: номер прогона, `started_at`, `stopped_at` и `repeated` у повтора. Форму `usage` проверяет `session_usage.py`,
+лишние поля отклоняются.
 
 ## Прежние имена
 

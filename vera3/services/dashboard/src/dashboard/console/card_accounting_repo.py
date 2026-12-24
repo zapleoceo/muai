@@ -19,6 +19,7 @@ from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.intake_common import office_room
 from vera_shared.room.owner_block import SNOOZE_ACTION
+from vera_shared.room.session_runs import FIELD as SESSION_RUN
 
 from dashboard.console.card_clock import FINAL
 from dashboard.console.card_tokens import OPERATIONS, RUN, Receipt
@@ -48,19 +49,22 @@ async def closed_cards(db: AsyncSession, room: str, start: datetime, now: dateti
 
 
 async def read_marks(db: AsyncSession, room: str, ids: Iterable[str], now: datetime) -> dict[str, list[Any]]:
-    data, run = Event.data, Event.data["broker_run"]
+    data, run, session_run = Event.data, Event.data["broker_run"], Event.data[SESSION_RUN]
     estimate = data["estimate_hours"].as_string()
     rows = await db.execute(
-        select(Event.task_id, Event.at, Event.kind, Event.agent, Event.session, Event.fencing_token.label("fence"),
+        select(Event.id, Event.task_id, Event.at, Event.kind, Event.agent, Event.session, Event.fencing_token.label("fence"),
                data["by"].as_string().label("by"), data["action"].as_string().label("action"),
                data["until"].as_string().label("until"), data["until_seconds"].label("wait_s"),
                data["decision_owner"].as_string().label("decision_owner"), data["qid"].label("qid"),
                data["status"].as_string().label("status"), data["estimate_hours"].label("estimate_hours"),
                data["previous_estimate_hours"].label("previous_hours"), data["ci_span"].label("ci_span"),
                run["state"].as_string().label("run_state"), run["run_id"].as_integer().label("run_id"),
-               run["principal"].as_string().label("principal"), run["work"].label("work"))
+               run["principal"].as_string().label("principal"), run["work"].label("work"),
+               session_run.label("session_run"),
+               func.coalesce(data["to_instance"].as_string(), data["instance_id"].as_string()).label("taker"))
         .where(Event.room == room, Event.task_id.in_(tuple(ids)), Event.at <= now, Event.kind != "heartbeat",
-               or_(Event.kind != "metadata_updated", estimate.is_not(None)),
+               or_(Event.kind != "metadata_updated", estimate.is_not(None),
+                   session_run["state"].as_string().is_not(None)),
                or_(Event.kind != "watchdog_action", data["action"].as_string() == SNOOZE_ACTION))
         .order_by(Event.task_id, Event.at, Event.id))
     marks: dict[str, list[Any]] = defaultdict(list)

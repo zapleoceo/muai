@@ -14,6 +14,7 @@ from vera_shared.room.stall_scope import excluded_projects, off_board
 
 from dashboard.console import card_accounting_repo as repo
 from dashboard.console.card_accounting import measure_cards
+from dashboard.console.card_sessions import agent_time
 from dashboard.console.card_tokens import STAGES, merge_rows, token_total
 
 MAX_CARDS = 500
@@ -63,13 +64,15 @@ def summarize(rows: list[Row], agent: str | None = None, stage: str | None = Non
 
     chosen = [row for row in rows if (project is None or _project(row) == project)
               and (agent is None or agent in _agents(row)) and (stage is None or stage in _stages(row))]
-    work, tokens, spent = [], [], []
+    work, tokens, spent, spans = [], [], [], []
     for row in chosen:
         mine = [r["seconds"] for r in row["work"]["rows"] if fits(r)]
         used = [r for r in row["tokens"]["rows"] if fits(r)]
         work.append(sum(mine) if mine and not row["work"]["partial"] else None)
         tokens.append(None if row["tokens"]["partial"] else token_total(used)["total"])
         spent += used
+        spans += [s for s in row["spans"] if fits({"agent": s.agent, "stage": s.stage})]
+    agents = agent_time(spans)
     timed = [row for row in chosen if row["term_seconds"] is not None]
     parts: Counter[str] = Counter()
     for row in timed:
@@ -87,6 +90,8 @@ def summarize(rows: list[Row], agent: str | None = None, stage: str | None = Non
                     _metric("deviation", [row["deviation_seconds"] for row in chosen]), _metric("tokens", tokens)],
         "parts": [{"id": name, "seconds": value, "share": round(value / term, 4)}
                   for name, value in parts.most_common() if term],
+        "work": {"seconds": sum(row["seconds"] for row in agents) if agents else None, "agents": agents,
+                 "partial_cards": sum(row["work"]["partial"] for row in chosen)},
         "tokens": {**token_total(spent), "partial_cards": sum(row["tokens"]["partial"] for row in chosen),
                    "stages": merge_rows(spent, "stage"), "billing": merge_rows(spent, "billing"),
                    "models": merge_rows(spent, "agent", "model", "account", "billing")},

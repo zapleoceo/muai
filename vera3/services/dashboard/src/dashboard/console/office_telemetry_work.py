@@ -38,6 +38,8 @@ class WorkRun:
     work: tuple[tuple[datetime, datetime], ...] = ()
     received: datetime | None = None
     seen: datetime | None = None
+    stage: str | None = None  # named by the session itself, a Broker run has none
+    session: str | None = None
 
 
 @dataclass(frozen=True)
