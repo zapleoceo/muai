@@ -6,10 +6,12 @@ from hashlib import sha256
 from vera_shared.finance import scope as personal
 
 from dashboard.console.finance import (
+    account_origin,
     balances,
     balances_usd,
     bybit,
     bybit_sync,
+    feed_rows,
     ledger,
     mono_sync,
     own_transfers,
@@ -63,7 +65,8 @@ def matches_statement(row: dict, key: str, account: dict, tx: dict) -> bool:
             and Decimal(row["amount"]) == abs(Decimal(tx["amount"])))
 
 
-async def read(before_day: str = "", before_id: str = "", *, limit: int | None = 500) -> dict:
+async def read(before_day: str = "", before_id: str = "", *, limit: int | None = 500, named: bool = False) -> dict:
+    """`named`: дописать строкам получателя и разбор из ленты операций и добавить операции, которых нет в журнале."""
     rows = [row for row in await fr.rows(ledger.STORE) if row.get("kind")]
     settings = await st.rows(balances.STORE)
     today = ledger.today()
@@ -84,7 +87,7 @@ async def read(before_day: str = "", before_id: str = "", *, limit: int | None =
     coverage = [{"source": "Mono", "status": "Назначение счёта не подтверждено или выписка не загружена."}]
     if owned:
         connections.extend({"account": account["account"], "currency": account["currency"], "connection": "Mono",
-                            "contact": doc.get("last") or doc.get("profile")}
+                            "contact": doc.get("last") or doc.get("profile"), "error": account_origin.mono_error(doc, account)}
                            for doc in mono_docs if personal.is_own(doc)
                            for account in doc.get("accounts", {}).values())
         coverage = [
@@ -111,7 +114,8 @@ async def read(before_day: str = "", before_id: str = "", *, limit: int | None =
             stamp = statement_key(key, native)
             linked = proven.get("mono:v1:" + stamp)
             if linked and not tx.get("hold") and matches_statement(linked, stamp, account, tx):
-                linked.update(statement_verified=True, account_id=account_id("mono", key), account_source="Mono")
+                linked.update(statement_verified=True, account_id=account_id("mono", key), account_source="Mono",
+                              keys=["mono:" + native])
                 continue
             operations.append({
                 "id": "statement:" + stamp, "movement_day": tx["day"], "day": tx["day"],
@@ -120,6 +124,7 @@ async def read(before_day: str = "", before_id: str = "", *, limit: int | None =
                 "amount": tx["amount"].lstrip("-+"), "kind": "expense" if tx["amount"].startswith("-") else "income",
                 "title": "Операция из выписки Mono", "origin": "statement", "outside_owner": not own,
                 "status": "hold" if tx.get("hold") else "transfer_hint" if tx.get("transfer") else "bank",
+                "keys": ["mono:" + native],
             })
             if own and tx.get("at") and not tx.get("hold"):
                 legs.append(own_transfers.Leg(operations[-1], "mono:" + native, tx))
@@ -140,16 +145,19 @@ async def read(before_day: str = "", before_id: str = "", *, limit: int | None =
         status = await bybit_sync.status()
         connections.append({"account": "Bybit", "currency": "USD", "connection": "Bybit",
                             "contact": status.get("last_sync") if status.get("scope") == "all"
-                            and not status.get("errors") else None})
+                            and not status.get("errors") else None, "error": account_origin.bybit_error(status)})
         months = [doc for doc in await st.rows(bybit_sync.STORE) if doc["id"].startswith(scope + "/")]
         answered = await bybit_sync.confirmed(tx for doc in months for tx in doc.get("items", {}).values())
         for doc in months:
             for key, tx in doc.get("items", {}).items():
                 if key in posted_ids or tx["day"] > through:
                     continue
-                operations.append({**{k: tx[k] for k in ("id", "day", "amount", "currency", "kind", "title")},
+                operations.append({**{k: tx[k] for k in ("id", "day", "amount", "currency", "kind", "title", "proof") if k in tx},
                                    "account": "Bybit", "account_id": account_id("bybit", scope), "account_source": "Bybit",
                                    "movement_day": tx["day"], "origin": "candidate", **answered.get(key, {})})
+        for row in operations:
+            if row["id"].startswith("bybit-") and row.get("proof"):
+                row["keys"] = [bybit_sync.HASH + row["proof"]]
 
     if poster.requested():
         charges, connected, reading = await poster_sync.overview(through)
@@ -163,6 +171,10 @@ async def read(before_day: str = "", before_id: str = "", *, limit: int | None =
     dates.extend(date.fromisoformat(point["day"]) for doc in settings for point in doc.get("snapshots", []))
     initial = min([today, *dates])
     chart = balances.timeline(rows, settings, "", bounds=(initial, today + timedelta(days=1)), confirmed=True)
+    if named:
+        await feed_rows.attach(operations, account_id)
+    for row in operations:
+        row.pop("keys", None)
     for group in chart["currencies"].values():
         group["lines"] = balances.lines(group)
     chart["usd"] = await balances_usd.build(chart)
@@ -172,8 +184,8 @@ async def read(before_day: str = "", before_id: str = "", *, limit: int | None =
         for account in group["accounts"]:
             key = (account["account"].casefold(), currency)
             if key not in seen:
-                connections.append({"account": account["account"], "currency": currency,
-                                    "connection": None, "contact": None})
+                connections.append({"account": account["account"], "currency": currency, "connection": None,
+                                    "contact": None, **account_origin.by_hand(account["account"], currency, rows, settings)})
                 seen.add(key)
     names = sorted({r[k] for r in operations for k in ("account", "target") if r.get(k)})
     choices = account_options(operations)

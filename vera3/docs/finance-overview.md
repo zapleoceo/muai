@@ -28,7 +28,7 @@ refused (`own_transfer.refused`, found by `pair_key` and `deps_ledger.ids_by_has
 
 ## Balance lines
 
-The «История» tab opens with every currency on one chart (`finance-totals.js`): percent change from
+The «Баланс» tab opens with every currency on one chart (`finance-totals.js`): percent change from
 the first non-zero balance of the chosen period, with real balances in the legend, tooltip and table.
 Amounts are never added across currencies except the USD total above the chart. `lines` in `balances.py`
 turns the existing daily series of one currency into runs of known values:
@@ -104,6 +104,8 @@ forecast still reads the current ledger even if nightly materialization is disab
 - `get_calendar` serves the authenticated owner calendar and its last successful nightly date.
   `refresh_forecast` reads the current ledger and `build_forecast` derives the requested month
   without modifying source records.
+- The console calendar reads `calendar_month.get_month` instead: see [console-finance.md](console-finance.md#вкладка-календарь).
+  `get_calendar` stays for the nightly snapshot check.
 - `nightly_tick` is called by the dashboard worker independently of Studio schedule activation.
   `nightly_refresh` persists one derived calendar snapshot per ICT day from 02:00 onwards.
   A rollout after 02:00 is eligible on its first healthy worker tick; someone does not have to

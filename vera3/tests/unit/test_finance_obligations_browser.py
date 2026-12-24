@@ -56,8 +56,8 @@ async def test_obligations_screen_shows_feed_and_saves_owner_edit(served, chromi
     await page.context.route(re.compile(r"/api/finance/obligations"), api)
     try:
         view = browser.window(page, "finance").locator(".fin-page")
-        await view.get_by_role("button", name="Ручной журнал и исключения").click()
-        await view.get_by_role("button", name="Обязательства", exact=True).click()
+        await view.get_by_role("button", name="Календарь", exact=True).click()
+        await view.get_by_text("Долги и обязательства", exact=True).click()
         mine = view.get_by_role("region", name="Я должен")
         feed = view.get_by_role("region", name="Лента платежей")
         await mine.get_by_text("Долг Пете", exact=True).wait_for()
@@ -119,8 +119,8 @@ async def test_obligations_screen_adds_new_obligation_with_one_key(served, chrom
     await page.context.route(re.compile(r"/api/finance/obligations"), api)
     try:
         view = browser.window(page, "finance").locator(".fin-page")
-        await view.get_by_role("button", name="Ручной журнал и исключения").click()
-        await view.get_by_role("button", name="Обязательства", exact=True).click()
+        await view.get_by_role("button", name="Календарь", exact=True).click()
+        await view.get_by_text("Долги и обязательства", exact=True).click()
         await view.get_by_role("button", name="Добавить", exact=True).click()
         new = view.get_by_role("region", name="Новое обязательство")
         await new.get_by_label("Название", exact=True).fill("Долг Ивану")

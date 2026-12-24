@@ -73,7 +73,7 @@ async def test_unified_finance_history_keeps_filters(served, chromium, monkeypat
         await history.get_by_text("Нет записей",exact=False).wait_for()
         records = await st.rows(ledger.STORE)
         assert sum(row["title"] == "Исправленная операция" for row in records) == 1
-        await view.get_by_role("button", name="История", exact=True).click()
+        await view.get_by_role("button", name="Баланс", exact=True).click()
         account_filter = view.get_by_label("Счёт", exact=True)
         account_id, = await account_filter.select_option(label="Карта A")
         assert account_id != "Карта A"
@@ -92,12 +92,10 @@ async def test_unified_finance_history_keeps_filters(served, chromium, monkeypat
         await usd.locator(".fin-lines-plot").press("End")
         assert await usd.locator(".fin-lines-total").inner_text()=="89"
         assert await browser.no_sideways_scroll(page)
-        await view.get_by_role("button", name="Источники", exact=True).click()
-        sources = view.get_by_role("region", name="Источники счетов")
-        await sources.get_by_text("Карта A", exact=True).wait_for()
-        assert await sources.get_by_text("По выпискам / Нет подключения", exact=True).count() == 2
-        assert await sources.get_by_text("Дата баланса: "+old.isoformat(), exact=True).count() == 2
-        assert await sources.get_by_text("Получение данных: не подтверждена", exact=True).count() == 2
+        sources = view.get_by_role("region", name="Счета")
+        card = sources.locator(".fin-source-row", has_text="Карта A")
+        assert "89 USD" in await card.inner_text() and "Остаток записан вручную" in await card.inner_text()
+        assert await card.get_by_role("button", name="Указать остаток: Карта A").is_visible()
         assert not await view.evaluate("(root) => [...root.childNodes].some(n=>n.nodeType===3&&/^(false|null|undefined)$/.test(n.textContent.trim()))")
         await browser.shot(page, f"synthetic-finance-sources-{width}")
         assert not errors
@@ -136,33 +134,6 @@ async def test_finance_statement_panel_uses_account_identity_and_stays_read_only
 
 
 @pytest.mark.asyncio
-async def test_finance_calendar_marks_only_same_month_nightly_snapshot(served, chromium):
-    month = ledger.today().isoformat()[:7]
-    await st.put("finance_calendar_snapshot", "latest", {"month": "2000-01", "as_of_day": "2000-01-02"})
-    page, errors = await browser.open_console(chromium, served, 375, "#finance")
-    try:
-        view = browser.window(page, "finance").locator(".fin-page")
-        await view.get_by_role("button", name="Календарь", exact=True).click()
-        await view.get_by_text("Текущий прогноз по журналу", exact=False).wait_for()
-        marker = view.get_by_text("Ночной пересчёт подтверждён", exact=False)
-        assert await marker.count() == 0
-        stamp = month + "-01"
-        await st.put("finance_calendar_snapshot", "latest", {"month": month, "as_of_day": stamp})
-        await view.get_by_role("button", name="Обновить финансы", exact=True).click()
-        await marker.wait_for()
-        assert await marker.inner_text() == "Ночной пересчёт подтверждён · " + ".".join(reversed(stamp.split("-")))
-        await view.get_by_role("group", name="Дни месяца").get_by_role("button", name=".".join(
-            reversed(stamp.split("-"))), exact=False).click()
-        await view.get_by_role("button", name="Весь месяц").wait_for()
-        await view.get_by_role("button", name="Весь месяц").click()
-        await view.get_by_role("button", name="Запланировать").wait_for()
-        await browser.shot(page, "synthetic-finance-full-calendar-375")
-        assert not errors
-    finally:
-        await page.context.close()
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("width", [320, 1280])
 async def test_zero_balances_hide_only_when_confirmed_today(served, chromium, monkeypatch, width):
     monkeypatch.setitem(browser.WIDTHS, 320, 700)
@@ -174,10 +145,9 @@ async def test_zero_balances_hide_only_when_confirmed_today(served, chromium, mo
     page, errors = await browser.open_console(chromium, served, width, "#finance")
     try:
         view = browser.window(page, "finance").locator(".fin-page")
-        sources = view.get_by_role("region", name="Источники счетов")
+        sources = view.get_by_role("region", name="Счета")
         names = sources.locator(".fin-source-account strong")
         toggle = sources.get_by_label("Показывать нулевые балансы", exact=True)
-        await view.get_by_role("button", name="Источники", exact=True).click()
         await sources.wait_for()
         assert await toggle.is_checked() and await names.count() == 3
         assert (await sources.locator(".fin-zero-toggle").bounding_box())["height"] <= 48  # one line of text
@@ -188,7 +158,6 @@ async def test_zero_balances_hide_only_when_confirmed_today(served, chromium, mo
         assert await view.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
         # The choice survives a reload, and the account comes back when asked for.
         await page.reload()
-        await view.get_by_role("button", name="Источники", exact=True).click()
         await sources.wait_for()
         assert not await toggle.is_checked() and await names.count() == 2
         await toggle.click()
@@ -221,13 +190,12 @@ async def test_a_zero_that_lost_its_proof_comes_back(served, chromium):
     await page.route("**/finance/overview*", linked)
     try:
         view = browser.window(page, "finance").locator(".fin-page")
-        names = view.get_by_role("region", name="Источники счетов").locator(".fin-source-account strong")
+        names = view.get_by_role("region", name="Счета").locator(".fin-source-account strong")
         await page.evaluate("localStorage.setItem('vera-os.finance.zeroBalances', 'false')")
 
         async def shown() -> list[str]:
             await page.evaluate("location.hash = '#finance'")
             await page.reload()
-            await view.get_by_role("button", name="Источники", exact=True).click()
             await view.get_by_label("Показывать нулевые балансы").wait_for()
             return sorted(await names.all_inner_texts())
 
@@ -240,8 +208,7 @@ async def test_a_zero_that_lost_its_proof_comes_back(served, chromium):
         contact["at"] = int(time.time()) - 60
         assert await shown() == []
         await page.evaluate("() => {const real=Date.now; Date.now=()=>real()+86400000;}")
-        await view.get_by_role("button", name="История", exact=True).click()
-        await view.get_by_role("button", name="Источники", exact=True).click()
+        await view.get_by_role("button", name="Баланс", exact=True).click()
         await names.get_by_text("Наличные", exact=True).wait_for()
         assert await names.count() == 2
         # A failed background read keeps the old rows on screen, so nothing may be hidden.

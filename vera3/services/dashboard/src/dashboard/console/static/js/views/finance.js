@@ -1,14 +1,13 @@
 /** Книга владельца. Все числа приходят из API. Данные источников остаются предложениями. */
-import { nested, unifiedHistory, unifiedSources } from "./finance-unified.js";
+import { narrowed, nested, unifiedHistory } from "./finance-unified.js";
+import { accountsPanel } from "./finance-accounts.js";
 import { financeCalendar } from "./finance-calendar.js";
 import { obligationsPanel } from "./finance-obligations.js";
 import { balanceChart } from "./finance-balances.js";
 import { balanceLines } from "./finance-lines.js";
-import { feedPanel, feedState, forgetFeed, presets } from "./finance-feed.js";
+import { classify, feedState, presets } from "./finance-feed.js";
 import { questionsPanel } from "./finance-questions.js";
 import { paintCount, watchCounts } from "./finance-menu.js";
-import { monoPanel } from "./finance-mono.js";
-import { bybitPanel } from "./finance-bybit.js";
 import { h } from "../dom.js";
 import { preserve } from "../preserve.js";
 import { historyView, sourceCoverage } from "./finance-history.js";
@@ -244,8 +243,8 @@ function editor(record, draft, data, save, back, undo) {
 export function financeView(root,ctx) {
   let month=now().slice(0,7),code="",tab="home",day="",data,broker,drafts=null,attached={},next=null;
   let generation=0,editing=false,checked=0,sourceError="",busy=false;
-  let report=null,jumpFilter=null,unified=null,forecast=null,staleOverview=false,obligations=null;
-  const filters={account:"",direction:"",visible:50};
+  let report=null,jumpFilter=null,unified=null,staleOverview=false,calendar=null;
+  const filters={account:"",direction:"",status:"",search:"",open:"",failed:false,visible:50}, accountState={balance:""};
   let primary="history",feedOn=null;
   let menu=null,queue=null,queueError="",queueRun=0,queueBusy=false,panel=null,shown=null,followed=null;
   async function history(){
@@ -288,8 +287,11 @@ export function financeView(root,ctx) {
   const seen=new Set(), signatures=new Set();
   const visible=()=>!document.hidden && page.isConnected && !!page.getClientRects().length;
   root.replaceChildren(page);
+  // Прежние вкладки: переходы на них открывают новое место тех же данных.
+  const MOVED={plan:"calendar",obligations:"calendar",calendar:"calendar",sources:"history",feed:"history"};
   const go = name=>{
-    jumpFilter=null;tab=name;day="";editing=false;obligations=null;
+    if(MOVED[name]){primary=MOVED[name];name="home";}
+    jumpFilter=null;tab=name;day="";editing=false;
     if (name==="legacy" && drafts?.length && !Object.keys(data.summaries).length &&
       !Object.keys(data.balances?.currencies||{}).length) code=drafts[0].currency;
     draw();
@@ -304,13 +306,15 @@ export function financeView(root,ctx) {
       if (tab==="history" && saved.archived) tab="review";
       if (tab!=="home" && (!draft || !saved.archived)) {
         code=saved.currency; month=(r.series_start ? r.day : saved.settled||saved.day).slice(0,7);
-        tab=plans.includes(saved.kind) ? "plan" : saved.kind==="budget" ? "budget" : "book";
+        if(plans.includes(saved.kind)) primary="calendar";
+        tab=plans.includes(saved.kind) ? "home" : saved.kind==="budget" ? "budget" : "book";
         day="";
       }
       await refresh();
     },()=>{editing=false;draw();loadSources(generation);},async row=>{
       const result=await finance("/"+encodeURIComponent(row.id)+"/undo",{rev:row.rev});
-      editing=false;tab=result.reopened?"review":"book";
+      editing=false;
+      if(tab!=="home") tab=result.reopened?"review":"book";
       await refresh();
     });
     page.replaceChildren(form);
@@ -351,42 +355,6 @@ export function financeView(root,ctx) {
       next && !sourceError && note("Проверяем более ранние сообщения…"),
       !data.coverage?.length && note("Доступен ручной журнал."),
       service());
-  }
-  function schedule() {
-    const plansForMonth=rows().filter(r=>plans.includes(r.kind)&&r.day.startsWith(month));
-    const [year,m] = month.split("-").map(Number);
-    const first=(new Date(year,m-1,1).getDay()+6)%7;
-    const grid=div("calendar",...["Пн","Вт","Ср","Чт","Пт","Сб","Вс"].map(v=>h("small",{},v)));
-    for(let i=0;i<first;i++) grid.append(h("span"));
-    for(let i=1;i<=new Date(year,m,0).getDate();i++) {
-      const d=month+"-"+String(i).padStart(2,"0");
-      const set=plansForMonth.filter(r=>r.day===d);
-      const waiting=set.filter(r=>!r.settled).length;
-      const tone=waiting ? d<data.today?"late":"future" : set.length?"paid":"";
-      grid.append(btn(String(i),()=>{day=day===d?"":d;draw();},"fin-day "+tone,
-        {"aria-label":date(d)+" · платежей "+set.length, "aria-pressed":String(d===day),
-         "aria-current":d===data.today?"date":null}));
-    }
-    const pending=data.pending.filter(matching);
-    const hints=(data.recurring||[]).flatMap(hint=>{
-      const r=rows().find(item=>item.id===hint.id);
-      if(!r) return [];
-      return [div("block",bold(r.title+" · "+money(r.amount,code)),note("Похожие расходы два месяца подряд. Возможный срок "+date(hint.day)),
-        btn("Создать ежемесячный план",()=>edit({id:crypto.randomUUID(),kind:"bill",repeat:"monthly",
-          day:hint.day,title:r.title,category:r.category,account:r.account,amount:r.amount,currency:r.currency}),"ghost"))];
-    });
-    return div("split",card(pair(title("Сроки платежей"),btn("Запланировать",()=>add("bill"),"ghost")),
-      grid,div("keys","● Просрочено",h("span",{},"● Ожидается"),h("span",{},"● Исполнено")),
-      day && pair(bold(date(day)),btn("Весь месяц",()=>{day="";draw();},"ghost")),
-      list(plansForMonth.filter(r=>!day||r.day===day).sort((a,b)=>a.day.localeCompare(b.day)),
-        "Платежей на эти даты нет.")),
-      card(hints.length>0&&title("Возможные повторы"),...hints,title("Непогашенные долги"),note("Все сроки · "+code),
-        ...["payable","receivable"].map(k=>{
-          const items=pending.filter(r=>r.kind===k);
-          return div("block",pair(bold(kinds[k]),btn("Добавить",()=>add(k),"ghost")),
-            items.length>0&&bold(money(items.reduce((s,x)=>s+Number(x.amount),0),code)),list(items,"Нет открытых долгов."));
-        }),title("Другие месяцы"),list(pending.filter(r=>r.kind==="bill"&&!r.day.startsWith(month)),
-          "Других предстоящих платежей нет.")));
   }
   function budgets() {
     const limits=rows().filter(r=>r.kind==="budget");
@@ -504,7 +472,7 @@ export function financeView(root,ctx) {
       sum("Разница",s.net,"total");
     return layout(div("metrics",sum("Потрачено",s.expense,"minus"),left,sum("Доходы",s.income,"plus")),
       !budget&&pair(note("Общий бюджет на месяц не задан."),btn("Задать лимит",()=>add("budget"),"ghost")),
-      div("split",monthly(s,code,jump),card(pair(title("Ближайшие платежи"),btn("Календарь",()=>go("plan"),"ghost")),
+      div("split",monthly(s,code,jump),card(pair(title("Ближайшие платежи"),btn("Календарь",()=>go("calendar"),"ghost")),
         openCount>0&&div("warning","Просрочено · "+openCount),
         list(due.slice(0,3),"Неисполненных платежей нет."),!proposals&&coverage,notice,!proposals&&firstPass)),
       div("split",card(pair(title("Счета"),btn("Перевод",()=>add("transfer"),"ghost")),
@@ -533,9 +501,8 @@ export function financeView(root,ctx) {
   }
   const ASKED=["questions","proposals"];
   /** Вопросы и предложения есть в меню, пока они есть, неизвестны или открыты. */
-  const sections=()=>[["history","История"],["calendar","Календарь"],["unresolved","На разбор"],
-    ...(feedOn?.enabled?[...[["questions","Вопросы"],["proposals","Предложения"]].filter(([key])=>primary===key||menu?.[key]!==0),
-      ["feed","Транзакции"+(feedOn.review?" · "+feedOn.review:"")]]:[]),["sources","Источники"]];
+  const sections=()=>[["history","Баланс"],["calendar","Календарь"],["unresolved","На разбор"],
+    ...(feedOn?.enabled?[["questions","Вопросы"],["proposals","Предложения"]].filter(([key])=>primary===key||menu?.[key]!==0):[])];
   function menuBar(){
     const nav=sectionTabs(sections(),primary,key=>{primary=key;filters.visible=50;draw();});
     paintMenu(nav);
@@ -591,8 +558,9 @@ export function financeView(root,ctx) {
     panel=questionsPanel({finance,presets,proposals:primary==="proposals",
       onShown:count=>{shown=count;if(menu&&menu[primary]!=null&&menu[primary]!==count) recount(month);},
       onAnswered:()=>{
-        forgetFeed();recount(month);
-        feedState(finance).then(s=>{feedOn=s;const nav=shownMenu();if(nav)nav.replaceWith(menuBar());});
+        recount(month);
+        feedState(finance).then(s=>{feedOn=s;});
+        reload().catch(()=>{staleOverview=true;});
       }});
     return panel;
   }
@@ -603,37 +571,79 @@ export function financeView(root,ctx) {
       return;
     }
     filters.unresolved=primary==="unresolved";
-    const existing=new Set(unified.items.map(item=>item.id));
-    const additions=(drafts||[]).filter(r=>!existing.has(r.id)).map(row=>({...row,origin:"candidate",movement_day:row.day}));
-    const combined={...unified,items:[...unified.items.map(r=>({...r,...attached[r.id]})),...additions].sort((a,b)=>b.movement_day.localeCompare(a.movement_day))};
+    filters.feed=Boolean(feedOn?.enabled);
+    filters.waiting=feedOn?.review||0;
     page.replaceChildren(...[h("header",{class:"fin-head fin-head-unified"},h("h1",{},"Финансы"),
       btn(icon("refresh",16),()=>refresh(),"plain fin-refresh",{"aria-label":"Обновить финансы"})),
       menuBar(),staleOverview?note("Обновление недоступно. Показаны ранее прочитанные данные."):null,
-      primary==="history"?balanceLines(unified,{finance,reload:async()=>{unified=await finance("/overview");preserve(page,draw);}}):null,
-      primary==="calendar"?financeCalendar({data,forecast,edit,add}):ASKED.includes(primary)?questionsView():
-        primary==="feed"&&feedOn?.enabled?feedPanel({finance,onReview:n=>{if(feedOn.review!==n)recount(month);feedOn.review=n;}}):primary==="sources"?unifiedSources(unified,{stale:staleOverview,redraw:()=>preserve(page,draw)}):(primary==="unresolved"?queueView:actions=>unifiedHistory(combined,filters,actions))({
-        edit:row=>edit(row),review:row=>edit({...drafts?.find(item=>item.id===row.id),...row,
-          kind:row.classification==="unverified"?"unknown":row.kind},true),redraw:()=>preserve(page,draw),
-        async decide(row,mine) {
-          const saved=await finance("/poster/review",{id:row.id,seen:row.seen,mine});
-          unified={...unified,items:unified.items.map(r=>r.id===saved.id?{...r,...saved}:r)};
-          if(primary==="unresolved") await loadQueue();else {queue=null;recount(month);preserve(page,draw);}
-        },
-        async loadOlder() {
-          const prev=unified;
-          try {
-            const more=await finance("/overview?"+new URLSearchParams(prev.next));
-            if (unified!==prev) return;
-            const known=new Set(prev.items.map(r=>r.id));
-            unified={...prev,next:more.next,items:[...prev.items,...more.items.filter(r=>!known.has(r.id))]};
-            filters.visible+=50;
-            preserve(page,draw);
-          } catch {
-            if (unified===prev) page.append(note("Более ранние операции не загрузились. Повторите попытку."));
-          }
-        },
-      }),h("footer",{class:"fin-footer"},btn("Ручной журнал и исключения",()=>go("legacy"),"ghost"))].filter(Boolean));
+      ...(primary==="history"?firstPage():primary==="calendar"?calendarPage():[ASKED.includes(primary)?questionsView():queueView(rowActions)]),
+      h("footer",{class:"fin-footer"},btn("Ручной журнал и исключения",()=>go("legacy"),"ghost"))].filter(Boolean));
   }
+  function firstPage(){
+    const existing=new Set(unified.items.map(item=>item.id));
+    const additions=(drafts||[]).filter(r=>!existing.has(r.id)).map(row=>({...row,origin:"candidate",movement_day:row.day}));
+    const combined={...unified,items:[...unified.items.map(r=>({...r,...attached[r.id]})),...additions].sort((a,b)=>b.movement_day.localeCompare(a.movement_day))};
+    if(unified.next&&narrowed(filters)&&!filters.failed) loadRest();
+    return [balanceLines(unified,{finance,reload}),
+      ...accountsPanel(unified,{finance,state:accountState,redraw:()=>preserve(page,draw),reload,refresh,stale:staleOverview,month,today:data.today,
+        bybit:data.bybit,coverage:data.coverage,sourceError,setMonth:value=>{month=value;refresh();}}),
+      unifiedHistory(combined,filters,rowActions)];
+  }
+  function calendarPage(){
+    calendar??={view:financeCalendar({finance,today:data.today,rowActions,edit:row=>edit(row),add,
+      plan:e=>edit({id:crypto.randomUUID(),kind:"bill",repeat:"monthly",day:e.day,title:e.title,account:e.account,
+        amount:e.amount,currency:e.currency})}),debts:debtsPanel()};
+    return [calendar.view,calendar.debts];
+  }
+  /** Долги и обязательства с правкой читаются, когда их открыли. */
+  function debtsPanel(){
+    const body=div("block"), panel=h("details",{class:"fin-card fin-debts"},h("summary",{},h("h2",{},"Долги и обязательства")),body);
+    panel.ontoggle=()=>{if(panel.open&&!body.childElementCount)body.append(obligationsPanel({finance,onSaved:()=>calendar?.view.reload()}));};
+    return panel;
+  }
+  async function reload(){
+    unified=await finance("/overview");
+    filters.failed=false;
+    if(tab==="home"&&!editing) preserve(page,draw);
+  }
+  let restRun=null;
+  /** Отбор и поиск смотрят во все операции: остальные страницы дочитываются сами. */
+  function loadRest(){
+    if(restRun===unified) return;
+    restRun=unified;
+    rowActions.loadOlder();
+  }
+  const rowActions={
+    edit:row=>edit(row),review:row=>edit({...drafts?.find(item=>item.id===row.id),...row,
+      kind:row.classification==="unverified"?"unknown":row.kind},true),redraw:()=>preserve(page,draw),
+    async decide(row,mine) {
+      const saved=await finance("/poster/review",{id:row.id,seen:row.seen,mine});
+      unified={...unified,items:unified.items.map(r=>r.id===saved.id?{...r,...saved}:r)};
+      if(primary==="unresolved") await loadQueue();else {queue=null;recount(month);preserve(page,draw);}
+    },
+    async classify(row,text) {
+      const closed=await classify(finance,row,text);
+      if(feedOn?.enabled) feedOn.review=Math.max(0,feedOn.review-closed);
+      filters.open="";
+      queue=null;recount(month);
+      await reload();
+    },
+    async loadOlder() {
+      const prev=unified, wide=!narrowed(filters);
+      filters.failed=false;
+      try {
+        const more=await finance("/overview?"+new URLSearchParams(prev.next));
+        if (unified!==prev) return;
+        const known=new Set(prev.items.map(r=>r.id));
+        unified={...prev,next:more.next,items:[...prev.items,...more.items.filter(r=>!known.has(r.id))]};
+        if(wide) filters.visible+=50;
+      } catch {
+        if (unified!==prev) return;
+        filters.failed=true;
+      }
+      if(tab==="home"&&primary==="history"&&!editing) preserve(page,draw);
+    },
+  };
   function draw(){
     if (editing || !data) return;
     if (tab==="home") {drawUnified();return;}
@@ -643,7 +653,7 @@ export function financeView(root,ctx) {
       onchange:ev=>{if(ev.target.value){month=ev.target.value;day="";jumpFilter=null;if(tab==="history")tab="home";refresh();}}});
     const currency=choose(Object.fromEntries(available.map(k=>[k,k])),code,{"aria-label":"Валюта",
       onchange:ev=>{code=ev.target.value;jumpFilter=null;draw();}});
-    const tabs={home:"Баланс и история",legacy:"Обзор",book:"Журнал",plan:"Календарь и долги",obligations:"Обязательства",budget:"Бюджет",review:"Источники"};
+    const tabs={home:"Баланс и история",legacy:"Обзор",book:"Журнал",budget:"Бюджет",review:"Проверка"};
     const stamp = new Date(month+"-01T12:00:00Z").toLocaleDateString("ru-RU",
       {month:"long",year:"numeric",timeZone:"UTC"}).replace(/ г\.$/,"");
     const periodPicker = h("label",{class:"fin-month"},h("span",{},stamp),icon("down",14),period);
@@ -654,15 +664,12 @@ export function financeView(root,ctx) {
       tab==="legacy"&&balanceChart({data,code,finance,onChange:(resp,newCode)=>{
         data.balances=resp;code=newCode;draw();
       }}),
-      tab==="review"&&monoPanel({finance,month,today:data.today,refresh}),
-      tab==="review"&&bybitPanel({finance,month,status:data.bybit,refresh}),
       sourceError&&tab!=="review"&&div("warning",sourceError),
-      ({home,legacy:home,book,plan:schedule,budget:budgets,review,history:historyPanel,
-        obligations:()=>(obligations??=obligationsPanel({finance}))})[tab]()
+      ({home,legacy:home,book,budget:budgets,review,history:historyPanel})[tab]()
     ].filter(Boolean));
   }
   function repaint() {
-    if (editing || ["plan","obligations","budget","history"].includes(tab)) return;
+    if (editing || ["budget","history"].includes(tab)) return;
     if (tab==="book") {updateReviewLink();return;}
     if (page.querySelector("details[open],.fin-centres[aria-busy=true],.fin-centres-plot:focus,.fin-lines-plot:focus")) return;
     preserve(page,draw);
@@ -728,15 +735,15 @@ export function financeView(root,ctx) {
     checked=Date.now();
     if(!background){data=null;page.replaceChildren(note("Загружаем финансы…"));}
     try {
-      const [result,balances,bybit,overview,calendar]=await Promise.all([
+      const [result,balances,bybit,overview]=await Promise.all([
         finance("?month="+month),finance("/balances?month="+month).catch(()=>null),
-        finance("/bybit/status").catch(()=>null),finance("/overview").catch(()=>null),
-        finance("/calendar?month="+month).catch(()=>null)
+        finance("/bybit/status").catch(()=>null),finance("/overview").catch(()=>null)
       ]);
       if(seq!==generation)return;
       staleOverview=!overview&&background&&Boolean(unified);
       unified=overview || (background ? unified : null);
-      forecast=calendar || (background ? forecast : null);
+      filters.failed=false;
+      calendar?.view.reload();
       data={...result,balances,bybit};month=result.month;broker=null;sourceError="";drafts=null;attached={};next=null;
       busy=false;seen.clear();signatures.clear();
       if(background&&primary==="unresolved") loadQueue();

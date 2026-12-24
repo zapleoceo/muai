@@ -34,7 +34,7 @@ async def test_finance_review_and_accounting(served, chromium, monkeypatch, widt
         assert "10,5 USD" in await view.locator(".fin-metric").inner_text()
         assert await view.locator("progress").count() == 1
         await browser.shot(page, f"finance-source-{width}")
-        await view.get_by_role("button", name="Источники", exact=True).click()
+        await view.get_by_role("button", name="Проверка", exact=True).click()
         await view.get_by_text("Проверить", exact=True).click()
         await view.get_by_label("Название", exact=True).fill("Кофе <b>без HTML</b>")
         await view.get_by_label("Счёт", exact=True).fill("Карта")
@@ -55,7 +55,8 @@ async def test_finance_review_and_accounting(served, chromium, monkeypatch, widt
         await view.get_by_text("AIbroker · Вера", exact=True).wait_for()
         assert "40 USD" in await view.locator(".fin-metric.total").inner_text()
         await browser.shot(page, f"finance-overview-{width}")
-        await view.get_by_text("Календарь и долги", exact=True).click()
+        await view.get_by_role("button", name="Баланс и история", exact=True).click()
+        await view.get_by_role("button", name="Календарь", exact=True).click()
         await view.get_by_text("Запланировать", exact=True).click()
         await view.get_by_label("Название", exact=True).fill("Вода")
         await view.get_by_label("Сумма", exact=True).fill("15")
@@ -162,11 +163,12 @@ async def test_budget_on_team_and_finance(served, chromium, monkeypatch, width):
         await view.get_by_text("Разовая покупка", exact=True).click()
         await view.get_by_text("Отменить последнее изменение").click()
         await view.get_by_text("Объединено подтверждений · 2").wait_for()
-        await view.get_by_text("Календарь и долги", exact=True).click()
+        await view.get_by_role("button", name="Баланс и история", exact=True).click()
+        await view.get_by_role("button", name="Календарь", exact=True).click()
         await view.get_by_text("Создать ежемесячный план").click()
         assert await view.get_by_label("Повтор", exact=True).input_value() == "monthly"
         await view.get_by_text("Сохранить", exact=True).click()
-        await view.get_by_text("Ежемесячно", exact=False).first.wait_for()
+        await view.get_by_text("повторяется каждый месяц", exact=False).first.wait_for()
         assert await view.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
         assert await browser.no_sideways_scroll(page)
         assert not errors
