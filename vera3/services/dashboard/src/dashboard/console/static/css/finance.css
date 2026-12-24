@@ -368,6 +368,9 @@ body.dark {
 .fin-question-op, .fin-question-op label { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; min-width: 0; }
 .fin-question-op label { flex: 1 1 100%; min-height: var(--target); }
 .fin-question-op span { flex: 1 1 160px; min-width: 0; }
+.fin-page .fin-question-op input { flex: none; width: 17px; }
+.fin-question-op strong { margin-inline-start: auto; }
+.fin-question .fin-feed-free button { flex: none; }
 .fin-question-op small { flex-basis: 100%; color: var(--text-2); }
 .fin-question-op .fin-plus { color: var(--fin-income); }
 .fin-question-op .fin-minus { color: var(--fin-expense); }

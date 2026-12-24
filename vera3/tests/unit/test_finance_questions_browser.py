@@ -67,6 +67,53 @@ async def test_owner_reads_and_answers_only_what_he_picked(served, chromium, sql
         await page.close()
 
 
+LAYOUT = """list => {
+  const box = e => e.getBoundingClientRect(), bad = [], frame = box(list);
+  for (const row of list.querySelectorAll('label')) {
+    const [tick, words] = [box(row.querySelector('input')), box(row.querySelector('span'))];
+    if (tick.right > words.left || tick.top > words.bottom || tick.bottom < words.top || tick.width > 20) bad.push(row.innerText);
+    if (box(row).height < 44) bad.push('low row ' + row.innerText);
+  }
+  for (const b of list.querySelectorAll('.fin-feed-choose button')) {
+    const s = getComputedStyle(b);
+    if (box(b).height < 44 || parseFloat(s.borderTopWidth) < 1 || parseFloat(s.paddingLeft) < 8) bad.push(b.innerText);
+  }
+  for (const e of list.querySelectorAll('*')) if (box(e).right > frame.right + 1) bad.push('wide ' + e.className);
+  return bad;
+}"""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("width", [320, 1280])
+async def test_long_list_keeps_ticks_and_buttons_in_place(served, chromium, sqlite_db, monkeypatch, width):
+    monkeypatch.setenv("FINANCE_FEED", "on")
+    monkeypatch.setattr(scope, "confirmed_refs", refs)
+    names = ["Neko", "ТОВ «Очень длинное название получателя платежа без сокращений»", "PAYMENT" * 9]
+    await seed(sqlite_db, [(n, 1, "statement", n, "-1234567.89" if n % 3 else "-50", names[n % 3], "unknown")
+                           for n in range(1, 85)])
+    await create_tables()
+    groups = [list(range(1, 31))] + [[n, n + 1] for n in range(31, 85, 2)]
+    for n, group in enumerate(groups):
+        await suggestions.suggest("question", f"text:{n}", {"question": "Что это за операции?", "tx_ids": group})
+    page, errors = await browser.open_console(chromium, served, max(width, 375), "#finance")
+    try:
+        await page.set_viewport_size({"width": width, "height": 740})
+        cdp = await page.context.new_cdp_session(page)
+        await cdp.send("Emulation.setTouchEmulationEnabled", {"enabled": True})  # палец: цель 44 px
+        view = browser.window(page, "finance").locator(".fin-page")
+        await view.get_by_role("button", name="Транзакции").click()
+        rows = view.locator(".fin-question-list")
+        await rows.wait_for()
+        assert await rows.locator(".fin-question").count() == len(groups)
+        assert await rows.locator("input[type=checkbox]").count() == 84
+        assert await page.evaluate("matchMedia('(pointer: coarse)').matches")
+        assert await rows.evaluate(LAYOUT) == []
+        assert await browser.no_sideways_scroll(page)
+        assert not errors
+    finally:
+        await page.close()
+
+
 @pytest.mark.asyncio
 async def test_missing_journal_is_not_shown_as_no_questions(served, chromium, sqlite_db, monkeypatch):
     monkeypatch.setenv("FINANCE_FEED", "on")
