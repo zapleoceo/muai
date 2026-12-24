@@ -12,6 +12,7 @@ from sqlalchemy import func, select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.office.full_brief import whole_step
 from vera_shared.redact_view import redact_view
 from vera_shared.room.messages import add_message
 from vera_shared.room.privacy import visible
@@ -322,7 +323,7 @@ async def start(room, task_id, revision, ci, base, tree, *, run=None, session=No
         # The engine may need several turns for a long change, so it holds the lease like the submission did.
         row.lease_until = max(row.lease_until, utc_naive_now() + (RESERVE if run is None else LEASE))
         event = await _write(db, row, "qa_running", data, "Независимый ОТК")
-        return event.id, data, f"{row.title}\n{row.next_action or ''}"
+        return event.id, data, f"{row.title}\n{await whole_step(db, row)}"
 
 
 async def running(room, task_id, run):
@@ -339,7 +340,7 @@ async def running(room, task_id, run):
                 or row.lease_holder != event.data["developer"] or row.project != event.data["project"]):
             return None
         await _guard(db, row)
-        return event.id, dict(event.data), f"{row.title}\n{row.next_action or ''}"
+        return event.id, dict(event.data), f"{row.title}\n{await whole_step(db, row)}"
 
 
 async def prior_verdict(room, task_id, repo, sha, developer):

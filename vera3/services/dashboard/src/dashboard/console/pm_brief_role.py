@@ -5,7 +5,6 @@ import logging
 from typing import Any
 
 from vera_shared.office import common_pool, pm_engine, pm_models
-from vera_shared.office.intake_create import NEXT_ACTION_MAX
 from vera_shared.redact_view import redact_view
 
 from dashboard.console import office_pm, pm_role
@@ -18,6 +17,8 @@ BRIEF = "brief"
 RETRY = 15
 FAILURES = 6  # repeats in a row, about a quarter of an hour with the pauses of the engine
 GONE = "ТЗ уже выдано или передано прежней очереди"
+FAILED = "PM не смог подготовить ТЗ"
+REFUSED = "ТЗ не принято"
 RULES = "Ожидаются правила проекта и PM"
 Row = dict[str, Any]
 log = logging.getLogger(__name__)
@@ -57,6 +58,14 @@ async def _follow(row: Row) -> None:
     """Show on the card what its event waits for. The engine may also end the event without asking the role."""
     event = await store.require(row["engine"])
     if event["state"] in office_pm.ENDED:
+        # The engine itself has given up, for example the Broker keeps failing. A stop by the owner is a decision.
+        if event["state"] == "failed" and (ready := await _unprepared(row, FAILED)):
+            try:
+                async with st._use() as db, db.begin_nested():
+                    await office_pm.issue(db, {**row, **ready}, unprepared=True)
+                return
+            except Exception as exc:  # the message to Duet and DOT is the last resort
+                log.warning("Brief %s was not opened: %s", row["id"], type(exc).__name__)
         await office_pm.give_up(row["id"], event.get("error") or "Обработка остановлена")
         return
     if (office_pm.waits_quota(event) and event["waits"].startswith("Ждёт лимита подписки")
@@ -79,23 +88,9 @@ async def _follow(row: Row) -> None:
 
 async def _quota_to_pool(row: Row, event: Row) -> bool:
     """Trusted work of any project must not be held for one PM account."""
-    if (not row.get("trusted") or not pm_engine.takes_new()
-            or common_pool.device_closed(row["project"], row["title"], row["goal"])):
+    if (not pm_engine.takes_new() or common_pool.device_closed(row["project"], row["title"], row["goal"])
+            or not (ready := await _unprepared(row, "PM недоступен по квоте"))):
         return False
-    policy, basis = await _basis(row["project"])
-    if not policy.allowed:
-        return False
-    # Do not invent implementation details or discard any part of the owner's
-    # goal. Without the PM's assessment, select the conservative tier and QA.
-    text = ("Исходное доверенное поручение; PM недоступен по квоте. "
-            "Уточни контекст, оцени сложность, выполни с обязательным ОТК.\n"
-            + redact_view(row["goal"]))
-    if len(text) > NEXT_ACTION_MAX:
-        return False
-    ready = {**basis, "brief": text, "complexity": "complex",
-             "models": list(pm_models.CLASSES["complex"]), "qa_required": True,
-             "decision_reason": "PM недоступен по квоте; исходная доверенная задача, независимая проверка.",
-             "executor_model": None}
     if not (current := await store.current(event)) or not office_pm.waits_quota(current):
         return False
     if not await _live(current):
@@ -107,16 +102,40 @@ async def _quota_to_pool(row: Row, event: Row) -> bool:
     return True
 
 
+async def _unprepared(row: Row, why: str) -> Row | None:
+    """The card without a brief: the owner's own words. None: the text came from outsiders or PM is barred here.
+
+    Do not invent implementation details or discard any part of the goal. Without the PM's assessment, select
+    the conservative tier and QA."""
+    if not row.get("trusted"):
+        return None
+    policy, basis = await _basis(row["project"])
+    if not policy.allowed:
+        return None
+    return {**basis, "brief": f"Исходное доверенное поручение; {why}. "
+                              "Уточни контекст, оцени сложность, выполни с обязательным ОТК.\n"
+                              + redact_view(row["goal"]),
+            "complexity": "complex", "models": list(pm_models.CLASSES["complex"]), "qa_required": True,
+            "decision_reason": f"{why}; исходная доверенная задача, независимая проверка.", "executor_model": None}
+
+
 async def _give_back(row: Row, reason: str, ready: Row | None = None) -> None:
     """The brief returns to the queue, a new event or the old PM takes it."""
     await st.put(office_pm.KIND, row["id"], {**row, **(ready or {}), "engine": None, "state": "retry",
                                              "reason": reason, "attempts": row["attempts"] + 1})
 
 
-def _stop(event: Row) -> roles.Fail | None:
-    """The same step keeps failing: stop and show the reason instead of repeating it forever."""
+async def _stop(event: Row, row: Row) -> roles.Done | roles.Fail | None:
+    """The same step keeps failing: the assignment becomes a card without a brief. If that fails too, show the reason."""
     if event.get("failures", 0) < FAILURES:
         return None
+    if event["failures"] == FAILURES and (ready := await _unprepared(row, FAILED)):
+        async def to_pool() -> None:
+            if live := await _live(event):
+                async with st._use() as db:
+                    await office_pm.issue(db, {**live, **ready}, unprepared=True)
+
+        return roles.Done(f"{FAILED}: {event['error']}. Исходное поручение, ОТК обязателен.", to_pool)
     reason = f"Не удалось {event['failures']} раз подряд: {event['error']}"
 
     async def effect() -> None:
@@ -169,20 +188,22 @@ async def _issue(event: Row, row: Row, ready: Row) -> roles.Done | roles.Wait:
 async def prepare(event: Row) -> roles.Request | roles.Done | roles.Fail | roles.Wait:
     if not (row := await _live(event)):
         return roles.Done(GONE)
-    if stop := _stop(event):
+    if stop := await _stop(event, row):
         return stop
     policy, basis = await _basis(row["project"])
     if not policy.allowed:
         return _wait(event, RULES, {})
     if row.get("brief") and row.get("models") and all(row.get(k) == v for k, v in basis.items()):
         return await _issue(event, row, {"brief": row["brief"]})  # the old PM wrote it, no model call
-    return pm_role.brief_request(row, policy.prompt, basis, event.get("correction"))
+    correction = event.get("correction")
+    call = await store.last_call(event["id"]) if correction and correction.startswith(REFUSED) else None
+    return pm_role.brief_request(row, policy.prompt, basis, correction, ((call or {}).get("reply") or {}).get("text"))
 
 
 async def apply(event: Row, answer: roles.Answer) -> roles.Done | roles.Fail | roles.Again | roles.Wait:
     if not (row := await _live(event)):
         return roles.Done(GONE)
-    if stop := _stop(event):
+    if stop := await _stop(event, row):
         return stop
     policy, basis = await _basis(row["project"])
     if not policy.allowed:
@@ -192,5 +213,5 @@ async def apply(event: Row, answer: roles.Answer) -> roles.Done | roles.Fail | r
     try:
         ready = brief(row, answer.text)
     except (ValueError, TypeError) as exc:
-        return roles.Again(f"ТЗ не принято: {exc}")
+        return roles.Again(f"{REFUSED}: {exc}")
     return await _issue(event, row, {**basis, **ready})
