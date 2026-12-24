@@ -14,6 +14,7 @@ from server_dispatcher.decide import Ports
 from server_dispatcher.live import decide_row
 from server_dispatcher.owner_rules import load_owner_rules
 from server_dispatcher.queue_client import MAX_TOKENS, QueueResult
+from server_dispatcher.verdict import RESPONSE_FORMAT
 from vera_shared.inbox.project_rules import load_project_rules
 from vera_shared.llm.client import LLMJobPending, chat_async
 
@@ -43,7 +44,7 @@ class FreeRoute:
         try:
             async with asyncio.timeout(left):
                 text, meta = await chat_async(
-                    messages, capability=CAPABILITY, response_format={"type": "json_object"}, max_tokens=MAX_TOKENS,
+                    messages, capability=CAPABILITY, response_format=RESPONSE_FORMAT, max_tokens=MAX_TOKENS,
                     temperature=0, workflow="server-dispatcher", agent="dispatcher", poll_deadline_s=left,
                     free_only=True, interactive=True)
         except (TimeoutError, LLMJobPending):

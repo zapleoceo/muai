@@ -1,6 +1,9 @@
 """D1 Сервер-диспетчер: режим, правила, промпт, разбор ответа, SLA от получения, вызов очереди."""
 import json
 import logging
+import os
+import subprocess
+import sys
 from dataclasses import replace
 from datetime import datetime, timedelta
 
@@ -25,9 +28,14 @@ from server_dispatcher.queue_client import (
 )
 from server_dispatcher.rules import by_rule
 from server_dispatcher.trace import SLA_MS, Trace, sla_state
-from server_dispatcher.verdict import BadVerdict, parse_verdict
+from server_dispatcher.verdict import (
+    RESPONSE_FORMAT,
+    RESULT_CHARS,
+    BadVerdict,
+    parse_verdict,
+)
 from vera_shared.db.models_console import ConsolePrefRow, ConsoleStudioItemRow
-from vera_shared.inbox.contracts import InboxItem
+from vera_shared.inbox.contracts import REACTIONS, InboxItem
 
 T0 = datetime(2026, 12, 19, 10, 0, 0)
 SECRET_TEXT = "пароль hunter2 от банка"
@@ -286,6 +294,29 @@ async def test_bad_model_json_is_breach_model():
     assert d.sla_state == "breach_model" and d.steps[-2]["detail"] == "bad_json:not json"
 
 
+def test_schema_admits_only_known_reactions():
+    """On 24.12.2026 a free model answered "news" and the same input was asked again for an hour."""
+    schema = RESPONSE_FORMAT["json_schema"]["schema"]
+    assert schema["properties"]["reaction"]["enum"] == list(REACTIONS)
+    assert schema["required"] == ["reaction", "confidence"]
+    # Everything that the prompt asks for is declared: a constrained model writes only declared fields.
+    assert set(json.loads(OK_VERDICT)) < set(schema["properties"])
+    assert {"project", "question", "result", "needs_executor"} < set(schema["properties"])
+    with pytest.raises(BadVerdict):
+        parse_verdict(json.dumps({"reaction": "news", "confidence": 1}))
+
+
+def test_pm_queue_loads_without_console_secrets():
+    """The dispatcher hands work to the PM, but its container has no console secrets."""
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("TOKEN_SECRET", "TELEGRAM_BOT_TOKEN", "OWNER_TELEGRAM_ID")}
+    code = ("import sys, server_dispatcher.live; from dashboard.console import office_pm; "
+            "sys.exit('dashboard.auth' in sys.modules)")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60,
+                          env={**env, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)})
+    assert done.returncode == 0, done.stderr[-800:]
+
+
 def test_classify_refusal():
     assert classify_refusal(403, '{"error":"model_not_allowed"}') == ("refused_policy", "policy")
     assert classify_refusal(429, '{"error":"request_cap_exhausted"}') == ("refused_budget", "budget")
@@ -357,6 +388,8 @@ async def test_broker_key_on_submit_and_poll(sqlite_db):
     assert payload["labels"]["employee"] == "secretary"
     assert payload["messages"][0]["content"].endswith("\n\nПроверь источник входящего")
     assert payload["messages"][1]["content"] == "inbox event"
+    assert payload["response_format"] == RESPONSE_FORMAT
+    assert payload["max_tokens"] >= RESULT_CHARS  # a ready result of the full length is never cut
     assert result.outcome == "ok" and result.route["version"] == 1 and result.text == OK_VERDICT
     assert [(r.method, r.headers["X-Project-Key"]) for r in seen] == [
         ("POST", "broker-key"), ("GET", "broker-key")]

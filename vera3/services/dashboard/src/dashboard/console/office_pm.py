@@ -31,7 +31,6 @@ from vera_shared.room.task_events import record_event
 from vera_shared.room.task_open import open_in_session
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.department import roles, store
 from dashboard.console.inbox import delivery, repo, selection
 from dashboard.console.pm_brief import InvalidBrief, brief, messages, old_pm_finishes
 from dashboard.console.studio_team import state as st
@@ -166,11 +165,16 @@ def _after(seconds: int) -> str:
 
 async def _engine_has(row: dict) -> bool:
     """An unfinished event of the engine owns the brief, whatever PM_ENGINE says in this process."""
+    from dashboard.console.department import store
+
     event = await store.find(row["engine"]) if row.get("engine") else None
     return bool(event and event["state"] not in ENDED)
 
 
 async def _claim() -> dict | None:
+    # The engine loads the console session and its secrets. The dispatcher only queues briefs and has neither.
+    from dashboard.console.department import roles
+
     async with st.atomic():
         rows = [r for r in await st.rows(KIND, states=ACTIVE) if not await _engine_has(r)]
         if pm_engine.enabled() and pm_engine.PM in roles.ROLES:
