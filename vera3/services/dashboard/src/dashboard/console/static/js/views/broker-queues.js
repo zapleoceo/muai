@@ -65,6 +65,7 @@ export function brokerQueues(root, ctx) {
     say(label);
     try { await fn(); } catch (err) {
       if (!origin || detail.contains(origin)) say(err.message, true);
+      if (origin && detail.contains(origin)) status.scrollIntoView({ block: "nearest" }); // кнопка ниже сообщения
     } finally { busy = false; }
   }
   function renderList() {

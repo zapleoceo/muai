@@ -364,8 +364,11 @@ async def test_manual_subscription_step_and_raised_deadline_after_a_failed_save(
     await manual.get_by_label("ID модели").fill(haiku["model"])
     assert await timeout.input_value() == "60"
     await view.get_by_role("button", name=SAVE).click()
-    await view.get_by_text("Цепочку уже изменили. Дедлайн увеличен до 180 с по сумме таймаутов, "
-                           "но цепочка не сохранена.", exact=True).wait_for()
+    refused = view.get_by_text("Цепочку уже изменили. Дедлайн увеличен до 180 с по сумме таймаутов, "
+                               "но цепочка не сохранена.", exact=True)
+    await refused.wait_for()
+    seen = "el => { const r = el.getBoundingClientRect(); return el.contains(document.elementFromPoint(r.x + 5, r.y + 5)); }"
+    assert await refused.evaluate(seen)  # кнопка внизу длинной формы, сообщение вверху
     assert await view.get_by_label("Дедлайн, с").input_value() == "180"
     await view.get_by_role("button", name=SAVE).click()
     await view.get_by_text(SAVED, exact=True).wait_for()
