@@ -1,10 +1,13 @@
 """Usage receipts, exact linkage, partial coverage, owner boundary and Office work time."""
 
 from datetime import datetime, timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 from console_kit import client, console_app
 from dashboard.console import agent_usage as accounting
+from dashboard.console import studio_broker
+from dashboard.console.studio_team import scheduler
 from server_dispatcher.queue_client import QueueClient
 from sqlalchemy import insert, select
 from vera_shared.db.models import UsageLogRow
@@ -137,6 +140,18 @@ async def test_a_mixed_job_is_a_lower_bound_and_an_api_job_is_not(sqlite_db):
     rows = {r["operation"]: r for r in (await accounting.agent_usage(1, 0))["rows"]}
     assert (rows["mixed"]["input"], rows["mixed"]["short"]) == (300, 1)
     assert (rows["api"]["input"], rows["api"]["short"]) == (100, 0)
+
+
+async def test_a_studio_step_keeps_the_mark_of_a_moved_job(sqlite_db, monkeypatch):
+    """Codex, then Claude: 100 with 80 inside and 2 with 700 apart. The sum cannot be split any more."""
+    reply = {"job_id": 5, "status": "done", "labels": {"source": studio_broker.SOURCE}, "provider": "claude-sub",
+             "tokens_in": 102, "tokens_out": 1, "cache_read_tokens": 780, "cache_write_tokens": None,
+             "cache_in_input": None}
+    monkeypatch.setattr(studio_broker, "request", AsyncMock(return_value=reply))
+    monkeypatch.setattr(scheduler.engine, "advance", AsyncMock())
+    await scheduler.poll({"jobs": [5]})
+    [row] = (await accounting.agent_usage(1, 0))["rows"]
+    assert (row["operation"], row["input"], row["short"]) == ("vera-studio", 780, 1)
 
 
 async def test_work_spans_local_midnight_and_excludes_waiting(sqlite_db, monkeypatch):

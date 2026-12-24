@@ -58,6 +58,11 @@ def test_a_name_is_kept_only_if_every_event_agrees():
 def test_an_unreported_counter_leaves_a_lower_bound():
     assert total({**NEW, "cache_write_tokens": None})["input_min"] == 1
     assert "tokens_in" not in total({**NEW, "input_tokens": None})
+    # A turn without its input or output next to a full one: the sum is known, but not whole.
+    for lost in ("input_tokens", "output_tokens"):
+        for turns in ((NEW, {**NEW, lost: None}), ({**NEW, lost: None}, NEW)):
+            assert total(*turns)["input_min"] == 1
+    assert "input_min" not in total(NEW, NEW)
 
 
 @pytest.mark.asyncio

@@ -18,7 +18,7 @@ def _name(value: Any) -> str | None:
 
 
 def add_usage(total: dict[str, Any], event: Mapping[str, Any], provider: str | None = None) -> None:
-    """The input of every event is stored with its cache, `input_min` marks a part that was not reported.
+    """The input of every event is stored with its cache, `input_min` marks a sum with a part that was not reported.
 
     A model or an account is kept only if every event names the same one."""
     first = not total
@@ -30,6 +30,8 @@ def add_usage(total: dict[str, Any], event: Mapping[str, Any], provider: str | N
         counts["tokens_in"], short = whole_input(counts["tokens_in"], provider, meter)
         if short:
             total["input_min"] = 1
+    if not {"tokens_in", "tokens_out"} <= counts.keys():
+        total["input_min"] = 1
     for target, value in counts.items():
         total[target] = total.get(target, 0) + value
     for key, target in _NAMES:

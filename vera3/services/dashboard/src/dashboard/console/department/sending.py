@@ -13,7 +13,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 from fastapi import HTTPException
 from vera_shared.llm.subscription_route import UNAVAILABLE
-from vera_shared.llm.usage_receipts import usage_fields
+from vera_shared.llm.usage_receipts import usage_fields, usage_meter, whole_input
 
 from dashboard.console import studio_broker
 from dashboard.console.department import routing, store
@@ -202,11 +202,14 @@ async def close(row: Row, state: str, job: Row, *, reply: Row | None = None) -> 
         call = await store.last_call(row["id"])
         if call["state"] != "accepted":
             return row
-        usage = usage_fields(job)
+        usage, short = usage_fields(job), False
+        if usage["tokens_in"] is not None:
+            usage["tokens_in"], short = whole_input(usage["tokens_in"], job.get("provider"), usage_meter(job))
         await store.save_call({**call, **usage, "state": state, "reply": reply})
         if state == "done" and row.get("broken"):
             row["broken"] = 0
         total = row.get("spend") or {"turns": 0}
         total = {**total, "turns": total["turns"] + 1,
-                 **{k: total.get(k, 0) + usage[k] for k in _SUMS if usage[k] is not None}}
+                 **{k: total.get(k, 0) + usage[k] for k in _SUMS if usage[k] is not None},
+                 **({"input_min": 1} if short else {})}
         return await store.save({**row, "spend": total})
