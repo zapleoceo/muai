@@ -197,16 +197,24 @@ def voice_dispatch_id(task_id: str, *, fallback: bool = False) -> str:
     return f"dispatch-{task_id}{suffix}"
 
 
+# Positive, full-command allowlist. The general external-facts heuristic is intentionally
+# broader and must not authorize rerouting a mixed or personal request.
+_PUBLIC_USD_UAH_RATE = re.compile(
+    r"\s*(?:какой\s+)?(?:(?:сегодня|сейчас|актуальный|текущий|официальный)\s+)*"
+    r"курс\s+(?:гривн(?:ы|и)\s+к\s+доллару|доллара\s+(?:к\s+гривне|в\s+гривнах)|"
+    r"доллара\s+США|usd\s*[/\-]?\s*uah|uah\s*[/\-]?\s*usd)"
+    r"(?:\s+(?:сегодня|сейчас))?\s*[?!.]?\s*",
+    re.IGNORECASE,
+)
+
+
 def can_fallback_public_voice(*, instruction: str | None, confidence: float | None,
                               source: dict[str, Any] | None, refs: list[dict[str, str]] | None,
                               command_id: str) -> bool:
     """Only verified owner requests for public facts with no explicitly chosen result recipient."""
-    from vera_shared.voice_help.fact_route import external_facts
-
     marks = refs or []
     return (source_trusted(confidence, source)
             and [r.get("ref") for r in marks if r.get("kind") == "voice_command"] == [command_id]
             and not any(str(r.get("ref", "")).startswith("result_recipient:") for r in marks)
             and not attest_limited(marks)
-            and bool(instruction and not routes_to_dot(instruction)
-                     and not about_it_step(instruction) and external_facts(instruction)))
+            and bool(instruction and _PUBLIC_USD_UAH_RATE.fullmatch(instruction)))
