@@ -151,7 +151,8 @@ async def test_agents_grouped_by_account_with_model_limits_state(sqlite_db):
     assert (s["model"], s["effort"], s["machine"], s["cards_in_work"], s["subagents"]) == (
         "opus-5.5", "high", "acer", 2, 4)
     assert s["passport_complete"] is True and s["stale"] is False and s["alive"] is True
-    assert body["counters"] == {"total": 3, "alive": 3, "busy": 3, "unassigned_cards": 0, "archived": 0}
+    # Рассказ сессии о своих карточках без аренды и сигнала работой не считается.
+    assert body["counters"] == {"total": 3, "alive": 3, "busy": 0, "unassigned_cards": 0, "archived": 0}
 
 
 async def test_reset_mismatch_between_sessions_of_one_account(sqlite_db):
@@ -324,7 +325,7 @@ async def test_stale_report_does_not_count_cards_in_work(sqlite_db):
     body = (await _get()).json()
     row = body["accounts"][0]["sessions"][0]
     assert row["stale"] is True and row["cards_in_work"] == 0 and row["subagents"] == 0
-    assert row["presence"] == "working" and body["counters"]["busy"] == 1  # старый отчёт на присутствие не влияет
+    assert row["presence"] == "free" and body["counters"]["busy"] == 0
 
 
 async def test_report_of_previous_epoch_is_not_used(sqlite_db):

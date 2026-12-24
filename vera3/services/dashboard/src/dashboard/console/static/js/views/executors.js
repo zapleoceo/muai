@@ -65,7 +65,7 @@ export function passport(ctx, e, registration, pulse) {
 export const registryStatus = {
   instance_only: "Только в комнате", reconnect: "Нужна повторная регистрация",
   enrolling: "Ожидает пробы", ready: "Готов", expired: "Проба устарела", busy: "Занят",
-  sleeping: "Приостановлен", quota: "Пауза по квоте", offline: "Вне сети", disabled: "Отключён",
+  sleeping: "Приостановлен", quota: "Пауза по квоте", offline: PRESENCE.offline, disabled: "Отключён",
 };
 const registrySource = {
   room: "Регистрация в комнате", epoch: "Переподключение", probe: "Проба готовности",

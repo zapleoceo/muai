@@ -54,7 +54,7 @@ async def test_registry_without_activity(served, chromium, monkeypatch, width):
     await rows.filter(has_text="desktop · South").click()
     await expect(panel.get_by_role("heading", name="desktop · South")).to_be_visible()
     copy = await panel.inner_text()
-    for expected in ("Вне сети", "Самоотчёт сессии", "По отчёту на исходе", "Нет данных", "Sample",
+    for expected in ("Не на связи", "Самоотчёт сессии", "По отчёту на исходе", "Нет данных", "Sample",
                      "Нет подтверждения", "меняются в её клиенте"):
         assert expected in copy
     assert issued["instance_id"] not in copy and issued["instance"] not in copy
@@ -132,7 +132,7 @@ async def test_connected_agent_keeps_registration_in_its_panel(served, chromium,
     directory = await open_directory(page, "acer")
     await directory.locator(".ag-found").click()
     await expect(panel.get_by_role("heading", name="Acer_Office")).to_be_visible()
-    await expect(panel.get_by_text("Вне сети").first).to_be_visible()
+    await expect(panel.get_by_text("Не на связи").first).to_be_visible()
     await expect(panel.locator('dt:text-is("Доступ подтверждён") + dd')).to_have_text("muai")
     await panel.get_by_role("button", name="К поиску").click()
     await expect(directory.get_by_role("searchbox")).to_have_value("acer")

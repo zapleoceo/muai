@@ -44,11 +44,13 @@ class Presence(NamedTuple):
 
 
 def presence(info: dict, epoch: int, status: str, seen: datetime, now: datetime, *, room: str,
-             lease_until: datetime | None = None, server: bool = False) -> Presence:
+             lease_until: datetime | None = None, work_until: datetime | None = None,
+             server: bool = False) -> Presence:
     """The one answer to "is it there", for the screens. It gives no readiness, access or work.
 
-    The program's own signal decides. Without it the only evidence is the contact itself: a server
-    executor pulses, a chat client calls the Office or waits for its messages."""
+    The program's own signal decides. Without it the contact shows that the session is there (a server executor
+    pulses, a chat client calls the Office or waits for its messages), and only a started card that it works.
+    `work_until` is the lease of such a card, `lease_until` of any card in hand."""
     if status == "disabled" or detached(info, epoch, seen, now):
         return Presence(OFFLINE)
     signal = signal_of(info)
@@ -56,16 +58,14 @@ def presence(info: dict, epoch: int, status: str, seen: datetime, now: datetime,
         return Presence(signal.state, signal.beat + timedelta(seconds=TTL_S))
     if status in ("offline", "sleeping") or seen > now:
         return Presence(OFFLINE)
-    leased = lease_until is not None and lease_until > now
-    pulse = seen + timedelta(seconds=PULSE_TTL_S)
+    state, until = WORKING if work_until and work_until > now else FREE, seen + timedelta(seconds=PULSE_TTL_S)
     if server:
-        return Presence(WORKING if leased else FREE, pulse) if connected(seen, now) else Presence(OFFLINE)
+        return Presence(state, until) if connected(seen, now) else Presence(OFFLINE)
     if listening := listening_at(info, epoch, room, now):
         until = listening + timedelta(seconds=PULSE_TTL_S + declared_poll(info, epoch, room))
-        return Presence(WORKING if leased else FREE, until)
-    if leased:
-        pulse = max(pulse, min(lease_until, seen + LEASED_SILENCE))
-    return Presence(WORKING, pulse) if now < pulse else Presence(OFFLINE)
+    elif lease_until and lease_until > now:
+        until = max(until, min(lease_until, seen + LEASED_SILENCE))
+    return Presence(state, until) if now < until else Presence(OFFLINE)
 
 
 def _mark(info: dict, epoch: int, room: str) -> dict | None:

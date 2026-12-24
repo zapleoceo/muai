@@ -22,7 +22,7 @@ function worker(registration, person) {
     id: r ? registeredId(r.reference) : identity(e), registration:r, person:e, tasks,
     label: r?.label || e.label, last: [r?.last_seen_at, e?.last_seen_at].filter(Boolean)
       .sort((a, b) => utc(b) - utc(a))[0],
-    stateName: r?.status === "disabled" ? registryStatus.disabled : PRESENCE[presence] || PRESENCE.offline,
+    stateName: r?.status === "disabled" ? registryStatus.disabled : PRESENCE[presence] || "Неизвестно",
     states: new Set([busy && "busy", online && "online", !online && "offline", r?.status]),
     detail: [agentName(r?.principal || e?.agent), r?.runtime || e?.runtime, r?.machine || e?.machine,
       tasks.length && "Задач · " + tasks.length],

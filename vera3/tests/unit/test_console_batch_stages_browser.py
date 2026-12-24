@@ -131,7 +131,7 @@ async def test_words_of_a_stage(served, chromium) -> None:
         assert found["asks"] == "? Нужен ваш ответ" and found["paused"] == "На паузе"
         assert found["silent"] == ["stuck", "waiting", "waiting", "stuck"] and found["late"] == "problems"
         assert found["flow"] == ["wait", "wait", "wait", "work"] and found["view"] == ["waiting", "work"]
-        assert found["person"] == ["Вне сети", "Выдана, не начата"]
+        assert found["person"] == ["Не на связи", "Выдана, не начата"]
         assert found["path"] == ["Взята", "Выдана"]
         assert errors == []
     finally:
