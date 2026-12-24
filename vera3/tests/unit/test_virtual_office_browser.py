@@ -30,11 +30,11 @@ async def _open(chromium, served, width, fixtures):
         fixtures["activity_read"] = True
         prior = {"id": "synthetic-prior", "at": at, "kind": "handoff_accept", "label": "Передача",
                  "room": "main", "task_id": "T-held", "title": "Синтетическая карточка",
-                 "source": {"agent": "dispatcher"}, "target": {"agent": "finance"}}
+                 "offer_id": "offer-1", "source": {"agent": "dispatcher"}, "target": {"agent": "finance"}}
         items = [prior]
         if event := fixtures.get("new_event"):
             items.insert(0, {**prior, **event})
-        await route.fulfill(json={"generated_at": at, "broker": [], "items": items})
+        await route.fulfill(json={"generated_at": at, "broker": [], "items": items, "handoffs": items})
 
     async def inbox(route):
         params = parse_qs(urlsplit(route.request.url).query)
@@ -131,6 +131,8 @@ async def _open(chromium, served, width, fixtures):
     if "agents_started" in fixtures:
         await context.route("**/console/api/agents", agents)
     await context.route(re.compile(r"/console/api/inbox(?:\?|$)"), inbox)
+    for pattern, answer in fixtures.get("routes", {}).items():
+        await context.route(pattern, answer)
     page = await context.new_page()
     errors = []
     if "record_requests" in fixtures:
@@ -157,10 +159,13 @@ async def test_virtual_office_desktop_navigation_and_empty_queue(served, chromiu
 
         dispatcher = office.locator("[data-vo-zone=dispatch]")
         await dispatcher.click()
-        await expect(office.locator(".vo-passport")).to_be_visible()
+        panel = office.locator("#vo-dept-detail")
+        await expect(panel).to_be_visible()
+        await expect(panel.locator(".vo-facts")).not_to_contain_text(re.compile("null|undefined"))
+        await expect(page.locator("dialog[aria-label='Паспорт роли']")).to_have_count(0)
         await page.keyboard.press("Escape")
-        await expect(office.locator(".vo-passport")).not_to_be_visible()
-        await expect(dispatcher).to_be_focused()
+        await expect(panel).not_to_be_visible()
+        await expect(office.locator("[data-vo-dept-open=dispatch]")).to_be_focused()
         collapse = office.locator("[data-vo-control=collapse]")
         await collapse.click()
         await expect(office.locator("#vo-content")).not_to_be_visible()
@@ -176,7 +181,8 @@ async def test_virtual_office_desktop_navigation_and_empty_queue(served, chromiu
         await expect(office).to_be_visible()
         await office.locator("[data-vo-open=tasks]").click()
         await expect(office.locator("[data-vo-department-detail]")).to_be_visible()
-        await expect(office.locator("[data-vo-dept-window=dev]")).to_be_disabled()
+        # Карточку из общей заготовки держит claude: это сессия разработки.
+        await expect(office.locator("[data-vo-dept-window=dev]")).to_be_enabled()
         await _open_owner_tasks(office)
         await page.wait_for_url("**/#tasks")
         await expect(browser.view(page, "tasks")).to_be_visible()
@@ -186,7 +192,7 @@ async def test_virtual_office_desktop_navigation_and_empty_queue(served, chromiu
         await page.context.close()
 
 
-async def test_virtual_office_distinguishes_missing_data_from_stale_zero(served, chromium):
+async def test_virtual_office_shows_zero_only_from_a_fresh_answer(served, chromium):
     fixtures = {"inbox_error": True, "inbox_failed_response": asyncio.Event()}
     page, errors = await _open(chromium, served, 1280, fixtures)
     try:
@@ -205,7 +211,7 @@ async def test_virtual_office_distinguishes_missing_data_from_stale_zero(served,
         fixtures["inbox_error"] = True
         await refresh.click()
         await expect(queue).to_have_attribute("data-state", "stale")
-        await expect(queue.locator("strong")).to_have_text("0")
+        await expect(queue.locator("strong")).to_have_text("неизвестно")
         assert not errors
     finally:
         await page.context.close()
@@ -241,6 +247,13 @@ async def test_virtual_office_only_animates_new_confirmed_scoped_transfer(served
         await refresh.click()
         await expect(routes).to_have_count(1)
         await expect(office.locator(".vo-route-info")).to_contain_text("Диспетчер → Финансист")
+        # Предложение и запись без номера не выдаются за состоявшуюся передачу.
+        for event, words in (({"kind": "offer_sent", "offer_id": "offer-2"}, "Финансист · предложено"),
+                             ({"offer_id": None}, "Финансист · без номера")):
+            fixtures["new_event"] = {"id": "synthetic-" + words, **event}
+            await refresh.click()
+            await expect(office.locator(".vo-route-info")).to_contain_text(words)
+            await expect(routes).to_have_count(0)
         # Этап без передачи подсвечивает агента и не рисует выдуманный маршрут.
         fixtures["new_event"] = {"id": "synthetic-step", "kind": "claimed", "label": "Задача принята",
                                  "source": {"agent": "finance"}, "target": None}
@@ -456,7 +469,6 @@ async def test_virtual_office_inbox_number_opens_the_same_messages(served, chrom
         assert await browser.no_sideways_scroll(page)
         async with page.expect_request(re.compile(r"/console/api/.*905")):
             await panel.locator(".vo-card").first.click()
-        await page.keyboard.press("Escape")
 
         fixtures["undecided"] = 9
         await office.locator("[data-vo-control=refresh]").click()
@@ -537,11 +549,12 @@ async def test_virtual_office_discards_late_personal_response_after_work_switch(
         await expect(office.locator("[data-vo-room=dot]")).not_to_be_visible()
         await expect(office.locator(".vo-feed li")).to_have_count(0)
         await office.locator("[data-vo-zone=dispatch]").click()
-        passport = office.locator(".vo-passport")
+        passport = office.locator("#vo-dept-detail")
         await expect(passport).to_be_visible()
         await expect(passport).to_contain_text("0")
         for marker in ("SYNTHETIC_PRIVATE_HOST", "SYNTHETIC_PRIVATE_MODEL"):
             await expect(office).not_to_contain_text(marker)
+        await expect(passport.locator("[data-vo-control=passport]")).to_have_count(0)
         await page.keyboard.press("Escape")
         await office.locator(".vo-scope").click()
         await expect(office.locator(".vo-scope")).not_to_be_visible()

@@ -1,6 +1,8 @@
 """Test the real Office #office-telemetry entry point at desktop and phone widths."""
 
 # ruff: noqa: F811
+import re
+
 import pytest
 from test_console_browser import chromium, open_console, served, window  # noqa: F401
 from test_console_office_telemetry import seed_telemetry
@@ -18,6 +20,7 @@ async def test_office_telemetry_route(chromium, served, monkeypatch, width):
         await panel.get_by_role("heading", name="Дашборд Офиса").wait_for()
         await panel.get_by_role("heading", name="Гант исполнителей").wait_for()
         assert await panel.locator(".od-volume-svg").count() == 2
+        assert await panel.get_by_text(re.compile("null|false|undefined")).count() == 0
         assert await panel.locator('[data-period-delta="inbox"]').text_content() == "0"
         assert await panel.locator('[data-period-delta="tasks"]').text_content() == "0"
         assert await panel.get_by_text("Неполное покрытие", exact=False).count() == 2

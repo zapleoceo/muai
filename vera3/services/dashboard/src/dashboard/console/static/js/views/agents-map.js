@@ -2,7 +2,8 @@
 import { h } from "../dom.js";
 import { duration, when } from "../format.js";
 import { icon, svg } from "../kit.js";
-import { identity, orderedNodes, participants, registeredId, veraId } from "./agents-participants.js";
+import { avatar } from "../portraits.js";
+import { faceOf, identity, orderedNodes, participants, registeredId, veraId } from "./agents-participants.js";
 import { accountGeometry, accountMap } from "./agent-accounts.js";
 import { presenceClock } from "./agent-presence.js";
 
@@ -159,6 +160,7 @@ function connections(events, nodes, selected, group) {
 function nodeButton(actor, selected, choose, centerId) {
   const center = actor.id === centerId;
   const team = actor.kind === "group" && (actor.label === "ОТК" || actor.label === "Разработка");
+  const face = faceOf(actor);
   const size = team ? actor.children.filter(a => a.person?.alive === true).length : actor.children?.length;
   return h("button", { class:"am-node", type:"button", "data-key":actor.id, "data-node":actor.id,
     "data-live":String(actor.alive), "data-kind":actor.kind, "data-role":actor.role?.id, "data-center":String(center),
@@ -168,7 +170,7 @@ function nodeButton(actor, selected, choose, centerId) {
       actor.alive === true ? "На связи" : actor.alive === false ? "Вне сети" : ""]
       .filter(Boolean).join(" · "),
     onclick:() => choose(actor.id) },
-  h("span", { class:"am-node-icon" }, icon(actor.symbol || "team", center ? 25 : 19),
+  h("span", { class:"am-node-icon" }, face ? avatar(face, actor.label) : icon(actor.symbol || "team", center ? 25 : 19),
     size != null && h("small", { class:"am-size" }, String(size)), presenceClock(actor.person)),
   h("span", { class:"am-node-label" }, actor.label),
   actor.person?.currentTask && h("small", {class:"am-work-brief"}, actor.person.currentTask.label));

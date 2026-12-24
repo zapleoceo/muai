@@ -27,6 +27,21 @@ HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "same-origin",
            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; "
                                       "form-action 'self'; frame-ancestors 'none'"}
 
+# Вид окна входа пульта. Внешних файлов страница не грузит, поэтому стили лежат в ней.
+STYLE = """<meta name='viewport' content='width=device-width,initial-scale=1'><style>
+:root{color-scheme:dark}*{box-sizing:border-box}
+body{height:fit-content;margin:12vh auto 24px;width:min(480px,calc(100% - 24px));padding:24px;border-radius:20px;overflow-wrap:anywhere;
+color:#f5f5f7;background:#1e1e22;font:14px/1.43 -apple-system,BlinkMacSystemFont,system-ui,"Segoe UI",Roboto,sans-serif}
+html{min-height:100%;background:radial-gradient(ellipse 68% 52% at 90% -9%,#004b88,transparent),
+radial-gradient(ellipse 65% 73% at -8% 86%,#007dc4,transparent),#001a44 fixed}
+h1{margin:0 0 12px;font-size:22px;line-height:1.27;font-weight:600}p{margin:0 0 8px;color:#c0c0c6}a{color:#7accf8}
+form{display:grid;gap:12px;margin-top:16px}
+select{display:block;width:100%;min-height:44px;margin-top:4px;padding:0 12px;font:inherit;color:inherit;
+background:#2c2c2e;border:1px solid #ffffff33;border-radius:8px}
+input{accent-color:#409cff}button{min-height:44px;padding:0 16px;font:inherit;font-weight:500;color:#fff;
+background:#007ac0;border:0;border-radius:999px;cursor:pointer}
+:focus-visible{outline:2px solid #409cff;outline-offset:2px}</style>"""
+
 
 _NETLOC = re.compile(r"[A-Za-z0-9.-]+(:[0-9]{1,5})?")
 
@@ -96,7 +111,7 @@ async def room_oauth_consent(request: Request) -> Response:
         if exc.status_code != 401:
             raise
         return HTMLResponse(
-            "<h1>Vera owner sign-in required</h1><p><a href='/login'>Sign in</a> "
+            STYLE + "<h1>Vera owner sign-in required</h1><p><a href='/login'>Sign in</a> "
             "in another tab, then reload this page.</p>", status_code=401,
             headers=HEADERS)
     ticket = request.query_params.get("ticket", "")
@@ -140,7 +155,7 @@ async def room_oauth_consent(request: Request) -> Response:
                          "(they decide what Vera does with them, including sending their text "
                          "to a model when a rule allows it)</label>")
     return HTMLResponse(
-        f"<h1>{title}</h1>"
+        STYLE + f"<h1>{title}</h1>"
         f"<p>Client: {html.escape(data['client_name'] or '(unnamed)')} "
         f"({html.escape(data['client_id'])})</p>"
         f"<p>Redirect: {html.escape(data['redirect_uri'])}</p>"

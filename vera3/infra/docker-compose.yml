@@ -621,12 +621,16 @@ services:
     stop_grace_period: 30s
     volumes:
       - wa_control:/run/wa:ro
+      # Icons and portraits of the console, not in git (docs/console-library.md). Outside vera3/: deploy.sh
+      # runs rsync --delete over that tree.
+      - ${CONSOLE_LIBRARY_HOST_DIR:-/var/www/vera3-library}:/run/library:ro
     depends_on:
       ingestor-whatsapp:
         condition: service_started
       postgres:
         condition: service_healthy
     environment:
+      CONSOLE_LIBRARY_DIR: /run/library
       PULT_MCP_CLIENTS: "${PULT_MCP_CLIENTS:-}"
       PULT_MCP_KEY: "${PULT_MCP_KEY:-}"
       VERANDA_PAYMENT_MAILBOX: "${VERANDA_PAYMENT_MAILBOX:-}"
@@ -659,7 +663,7 @@ services:
       VERA_POSTER_TOPUP_CATEGORIES: "${VERA_POSTER_TOPUP_CATEGORIES:-}"
       VERA_POSTER_DIVIDEND_CATEGORIES: "${VERA_POSTER_DIVIDEND_CATEGORIES:-}"
       VERA_POSTER_PAYEE: "${VERA_POSTER_PAYEE:-}"
-      VERA_POSTER_CONFIRMED: "${VERA_POSTER_CONFIRMED:-}"
+      VERA_POSTER_CANDIDATES: "${VERA_POSTER_CANDIDATES:-}"
       FINANCE_EXPLAIN: "${FINANCE_EXPLAIN:-off}"
       # Чтение ручных записей Финансов (docs/finance-store.md): kv | shadow | pg_fallback.
       FINANCE_READ: "${FINANCE_READ:-kv}"
@@ -800,7 +804,7 @@ services:
       VERA_POSTER_TOPUP_CATEGORIES: "${VERA_POSTER_TOPUP_CATEGORIES:-}"
       VERA_POSTER_DIVIDEND_CATEGORIES: "${VERA_POSTER_DIVIDEND_CATEGORIES:-}"
       VERA_POSTER_PAYEE: "${VERA_POSTER_PAYEE:-}"
-      VERA_POSTER_CONFIRMED: "${VERA_POSTER_CONFIRMED:-}"
+      VERA_POSTER_CANDIDATES: "${VERA_POSTER_CANDIDATES:-}"
       FINANCIER: "${FINANCIER:-off}"
       FINANCIER_BACKLOG: "${FINANCIER_BACKLOG:-off}"
       FINANCIER_ENGINE: "${FINANCIER_ENGINE:-off}"

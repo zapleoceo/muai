@@ -24,7 +24,7 @@ function worker(registration, person) {
       .sort((a, b) => utc(b) - utc(a))[0],
     stateName: busy ? "В работе" : online ? registryStatus[r?.status] || "На связи" : passive || "Вне сети",
     states: new Set([busy && "busy", online && "online", !online && !busy && "offline", r?.status]),
-    detail: [agentName(r?.principal || e.agent), r?.runtime || e?.runtime, r?.machine || e?.machine,
+    detail: [agentName(r?.principal || e?.agent), r?.runtime || e?.runtime, r?.machine || e?.machine,
       tasks.length && "Задач · " + tasks.length],
     words: [r?.label, r?.raw_label, r?.session_name, r?.principal, r?.reference, r?.account, r?.machine, r?.runtime,
       ...(r?.claimed_projects || []), ...(r?.verified_projects || []),

@@ -5,7 +5,7 @@
 .center .station:hover{background:var(--tint);border-color:var(--accent)}
 .center .record>.row{width:100%;min-width:0;text-align:left}
 .center .copy>*{overflow-wrap:anywhere;white-space:normal}
-.center h2{font-size:18px}
+.center h2{font-size:var(--fs-l)}
 .center .dual{align-items:start}
 @container(max-width:800px){
   .center .stations{grid-template-columns:repeat(3,minmax(0,1fr))}

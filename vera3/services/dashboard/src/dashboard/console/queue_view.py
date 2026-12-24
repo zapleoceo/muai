@@ -42,6 +42,7 @@ from dashboard.console.contracts import (
     TaskCard,
 )
 from dashboard.console.project_filter import display_scope
+from dashboard.console.registrations import registration_reference
 from dashboard.console.waits import Waits, asks_owner, board_waits, card_batch
 from dashboard.tasks_questions_view import Questions
 from dashboard.tasks_service import (
@@ -79,7 +80,9 @@ def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None,
     row = item.row
     live = row.lease_holder and row.lease_until is not None and row.lease_until > now
     holder = Holder(agent=row.lease_holder, session=row.holder_session,
-                    account=row.holder_account, lease_until=row.lease_until) if live else None
+                    account=row.holder_account, lease_until=row.lease_until,
+                    reference=registration_reference(row.holder_instance, row.holder_epoch)
+                    if row.holder_instance and row.holder_epoch else None) if live else None
     state, label, since = item.attention.state, item.attention.label_ru, item.attention.since
     asks = asks_owner(item)
     if (state == BLOCKED and not asks and not item.attention.owner_paused
