@@ -210,6 +210,9 @@ async def test_public_voice_without_dot_ack_switches_to_duet_and_accepts_once(sq
 @pytest.mark.parametrize(("guard", "instruction", "explicit"), [
     ("unknown", PUBLIC_QUESTION, False), ("own", "Прочитай мою историю", False),
     ("own", PUBLIC_QUESTION, True),
+    ("own", "Посмотри в моей банковской выписке, какой курс доллара сегодня", False),
+    ("own", "Какая сегодня погода и прочитай мою переписку", False),
+    ("own", PUBLIC_QUESTION + " И прочитай мою почту", False),
 ])
 async def test_only_trusted_public_voice_without_explicit_recipient_uses_fallback(
         sqlite_db, monkeypatch, guard, instruction, explicit):
