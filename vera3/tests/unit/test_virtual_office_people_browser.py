@@ -352,7 +352,8 @@ async def test_unknown_is_never_shown_as_confirmed(served, chromium, fault):
             async def fulfill(json):
                 if source in broken:
                     if fault == "сбой":
-                        return await route.fulfill(status=503, json={"detail": "Синтетический сбой"})
+                        await route.fulfill(status=503, json={"detail": "Синтетический сбой"})
+                        return
                     if fault == "нет данных":
                         json = None
                     elif fault == "устарели" and source == "inbox":
