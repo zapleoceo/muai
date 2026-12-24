@@ -2,18 +2,20 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
-from bot_telegram import dispatcher
+from bot_telegram import dispatcher, help_worker
 from vera_mcp.room_handoff_tools import room_task_handoff_accept
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_voice import VoiceCommandRow
 from vera_shared.room import handoff, tasks
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.fast_receive import receive_state
-from voice_help_kit import ROOM, messages_in
+from vera_shared.voice_help.nbu_rate import KYIV, _parse
+from voice_help_kit import ROOM, Recorder, messages_in, queue_row
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("sqlite_db")]
 
@@ -182,6 +184,7 @@ def _voice_clock(monkeypatch):
 
 async def test_public_voice_without_dot_ack_switches_to_duet_and_accepts_once(sqlite_db, monkeypatch):
     now = _voice_clock(monkeypatch)
+    monkeypatch.setattr(dispatcher, "nbu_public_rate", AsyncMock(return_value=None))
     task = await open_voice("public", instruction=PUBLIC_QUESTION)
     assert await dispatcher.dispatch_one()
     with pytest.raises(handoff.HandoffError):
@@ -236,3 +239,40 @@ async def test_live_dot_handoff_is_not_recalled(sqlite_db, monkeypatch):
     now[0] += timedelta(seconds=31)
     assert not await dispatcher.dispatch_one()
     assert not [m for m in await messages_in(ROOM) if m.to_agent == "claude-duet"]
+
+
+async def test_verified_nbu_rate_is_delivered_by_normal_help_receipt_without_an_agent(sqlite_db, monkeypatch):
+    now = _voice_clock(monkeypatch)
+    monkeypatch.setenv("VOICE_RESULT_DELIVERY_SINCE", "2000-01-01T00:00:00Z")
+    checked = datetime.now(UTC)
+    day = checked.astimezone(KYIV).date()
+    result = _parse([{"cc": "USD", "rate": 45.1234, "exchangedate": day.strftime("%d.%m.%Y")}], checked)
+    assert result is not None
+    official = AsyncMock(return_value=result)
+    monkeypatch.setattr(dispatcher, "nbu_public_rate", official)
+    task = await open_voice("nbu", instruction=PUBLIC_QUESTION)
+    command_id = task.removeprefix("help-")
+    async with get_session() as s:
+        row = await s.get(VoiceCommandRow, command_id)
+        row.status, row.help_state, row.task_opened_at = "opened", "opened", utc_naive_now()
+    assert await dispatcher.dispatch_one()
+    now[0] += timedelta(seconds=31)
+    assert await dispatcher.dispatch_one()
+    official.assert_awaited_once()
+    assert await receive(task) == {"ok": False, "state": "already_completed"}
+    assert not [m for m in await messages_in(ROOM) if m.status == "ack"]
+    sender = Recorder()
+    await help_worker.track_help(sender, utc_naive_now())
+    row = await queue_row(command_id)
+    assert row.help_state == "closed" and row.source["delivery"]["message_id"] == 1
+    assert len(sender.sent) == 1 and "45,1234" in sender.sent[0] and "bank.gov.ua" in sender.sent[0]
+    await help_worker.track_help(sender, utc_naive_now())
+    assert len(sender.sent) == 1
+
+
+def test_nbu_parser_refuses_wrong_currency_date_and_nonfinite_rate():
+    now = datetime(2026, 12, 24, 12, tzinfo=UTC)
+    row = {"cc": "USD", "rate": 45.1234, "exchangedate": "24.12.2026"}
+    assert _parse([row], now) is not None
+    for changed in ({"cc": "EUR"}, {"exchangedate": "23.12.2026"}, {"rate": "NaN"}, {"rate": 0}):
+        assert _parse([{**row, **changed}], now) is None
