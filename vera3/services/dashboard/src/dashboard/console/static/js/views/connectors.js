@@ -10,6 +10,7 @@ import { PERSONAL_ZALO, personalZaloDetails, personalZaloForm } from "./connecto
 import { gmailMailboxes } from "./connectorGmail.js";
 import { telegramAccounts } from "./connectorTelegram.js";
 import { duetWakeSection } from "./duetWake.js";
+import { sitesSection } from "./sites.js";
 import { whatsappAccounts, whatsappForm } from "./connectorWhatsApp.js";
 
 const rowKey = s => s.id ? s.key + "-" + s.id : s.key;
@@ -141,15 +142,17 @@ function entry(s, view) {
 
 export function connectorsView(host, ctx) {
   const root = h("div", {});
-  // Отдельно от списка: его фоновая перерисовка не должна сбивать ввод ключа.
+  // Отдельно от списка: его фоновая перерисовка не должна сбивать ввод ключа и токена.
+  const sites = sitesSection();
   const wake = h("div", {class:"connector-page"}, duetWakeSection());
   host.replaceChildren(root);
   let rows = [], sequence = 0, filter = "all", last = 0, message = "", failure = false;
   function reveal() {
-    const active = [...root.querySelectorAll("article")].find(el => el.dataset.connector === view.key);
+    const own = view.key === "sites";
+    const active = own ? sites.node : [...root.querySelectorAll("article")].find(el => el.dataset.connector === view.key);
     if (!active) return;
-    active.focus({preventScroll:true});
-    active.scrollIntoView({block:"nearest"});
+    (own ? active.querySelector("h2") : active).focus({preventScroll:true});
+    active.scrollIntoView({block:own ? "start" : "nearest"});
   }
   const view = {
     key:ctx.params?.key, pending:null, confirming:null, busy:false, render,
@@ -176,7 +179,7 @@ export function connectorsView(host, ctx) {
       view.busy = false;
       message = text;
       filter = "all";
-      refresh({preserve:true});
+      refresh({keepMessage:true});
     },
     confirm(key) {
       view.confirming = key;
@@ -199,12 +202,13 @@ export function connectorsView(host, ctx) {
       } finally {
         view.busy = false;
         view.confirming = null;
-        await refresh({preserve:true});
+        await refresh({keepMessage:true});
       }
     },
   };
   function render() {
     if (view.editing) {
+      sites.node.remove();
       wake.remove();
       const editor = view.editing.mode === "whatsapp" ? whatsappForm(view) :
         view.editing.mode === PERSONAL_ZALO ? personalZaloForm(view) :
@@ -212,7 +216,7 @@ export function connectorsView(host, ctx) {
       root.replaceChildren(h("div", {class:"connector-page"}, editor));
       return;
     }
-    if (!wake.parentNode) host.append(wake);
+    if (!wake.parentNode) host.append(sites.node, wake);
     const heading = line(h("h1", {}, "Коннекторы"), line(
       btn("Добавить Listener", () => view.edit("approve")), btn("Обновить статус", () => refresh())));
     const visible = rows.filter(s => filter === "all" || (filter === "attention" ? attention(s) : connected(s)));
@@ -229,6 +233,7 @@ export function connectorsView(host, ctx) {
       render();
       reveal();
     }}, h("option", {value:"", disabled:true}, "Выберите сервис"),
+    h("option", {value:"sites"}, "Сайты и Cloudflare"),
     ...rows.map(s => h("option", {value:rowKey(s)}, s.title + " · " + states[s.state])));
     jump.value = view.key || "";
     filters.classList.add("connector-filters");
@@ -243,11 +248,11 @@ export function connectorsView(host, ctx) {
       h("details", {}, h("summary", {}, "Другие источники"),
         note("Записи Веры и агентов поступают автоматически. Для голоса и синхронизации чатов нужен клиент на устройстве. Данные Perplexity загружаются из экспорта. Вход в эти источники здесь не требуется."))));
   }
-  async function refresh({keepInput = false, check, preserve = false} = {}) {
+  async function refresh({keepInput = false, check, keepMessage = false} = {}) {
     if (view.busy || view.editing || (keepInput && (root.querySelector("details[open]") || view.confirming || view.pending || Date.now() - last < 30000))) return;
     const current = ++sequence, lastBefore = last;
     view.confirming = null;
-    if (!preserve) message = "";
+    if (!keepMessage) message = "";
     root.setAttribute("aria-busy", "true");
     try {
       const data = await api.connectors();
@@ -282,7 +287,10 @@ export function connectorsView(host, ctx) {
   }
   root.replaceChildren(note("Проверяем подключения…"));
   refresh();
-  return {refresh, aim(params) {
+  return {refresh(options) {
+    sites.refresh(options);
+    return refresh(options);
+  }, aim(params) {
     view.key = params.key;
     view.pending = null;
     view.confirming = null;

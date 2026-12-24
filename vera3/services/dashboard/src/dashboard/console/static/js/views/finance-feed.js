@@ -1,6 +1,5 @@
 /** Лента транзакций и разбор «неизвестных» (F6). Данные и подписи приходят с сервера; правила не считаются здесь. */
 import { h } from "../dom.js";
-import { questionsPanel } from "./finance-questions.js";
 
 const st = {account:0, sign:"", status:"", items:[], next:null, loaded:false, accounts:[], presets:[], review:0,
   open:null, error:"", busy:false};
@@ -116,9 +115,13 @@ export function feedPanel({finance, onReview = () => {}}) {
 
   render();
   if (!st.loaded) load(true);
-  return h("div", {class:"fin-feed-stack"},
-    questionsPanel({finance, presets:() => st.presets, onAnswered:() => load(true)}), root);
+  return root;
 }
+
+export const presets = () => st.presets;
+
+/** Ответ дан на другом экране: лента перечитается при следующем открытии. */
+export const forgetFeed = () => {st.loaded = false;};
 
 /** Состояние флага и число операций в разборе: вкладка появляется, только если лента включена. */
 export async function feedState(finance) {

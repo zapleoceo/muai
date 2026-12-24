@@ -63,7 +63,7 @@ def matches_statement(row: dict, key: str, account: dict, tx: dict) -> bool:
             and Decimal(row["amount"]) == abs(Decimal(tx["amount"])))
 
 
-async def read(before_day: str = "", before_id: str = "") -> dict:
+async def read(before_day: str = "", before_id: str = "", *, limit: int | None = 500) -> dict:
     rows = [row for row in await fr.rows(ledger.STORE) if row.get("kind")]
     settings = await st.rows(balances.STORE)
     today = ledger.today()
@@ -175,7 +175,6 @@ async def read(before_day: str = "", before_id: str = "") -> dict:
                 connections.append({"account": account["account"], "currency": currency,
                                     "connection": None, "contact": None})
                 seen.add(key)
-    limit = 500
     names = sorted({r[k] for r in operations for k in ("account", "target") if r.get(k)})
     choices = account_options(operations)
     if before_day and before_id:
@@ -184,4 +183,4 @@ async def read(before_day: str = "", before_id: str = "") -> dict:
     return {"balances": chart, "items": page, "coverage": coverage,
             "connections": connections, "accounts": names, "account_options": choices,
             "next": {"before_day": page[-1]["movement_day"], "before_id": page[-1]["id"]}
-            if len(operations) > limit else None}
+            if limit and len(operations) > limit else None}

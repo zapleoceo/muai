@@ -1,12 +1,12 @@
 /** Кто сейчас в Офисе: сессии и карточки в одной строке на участника. Чистые функции, время приходит параметром. */
+import { lasting, utcMs } from "../format.js";
 import { executorName } from "../ui.js";
 import { sessionKey } from "../portraits.js";
 import { accountView } from "../views/agent-accounts.js";
 import { workers } from "../views/agent-directory.js";
-import { cardKey, lasting, utcMs } from "../views/agents-now-model.js";
 import { identity } from "../views/agents-participants.js";
 import { registryStatus } from "../views/executors.js";
-import { cardLoad, cardView, keysOf, leased, openCards, zoneOf } from "./virtual-office-model.js";
+import { cardKey, cardLoad, cardView, keysOf, leased, openCards, zoneOf } from "./virtual-office-model.js";
 
 const HOUR = 3600_000, BINS = 12;
 const LOW_LIMIT = 85;

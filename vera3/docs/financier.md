@@ -649,7 +649,7 @@ WHERE q.kind='inbox_clarification' AND f.body->>'project'='veranda' GROUP BY 1, 
   `NamesHidden`). Больше 200 строк: `has_more=true`.
   `open` у операции значит, что её ещё можно объяснить. Вопрос, где объяснено всё, не показывается: строку закроет
   ближайший проход. Без журнала `available=false`, это не «вопросов нет».
-  Экран: «Финансы» → «Транзакции», `finance-questions.js`. Владелец отмечает операции сам, заранее выбрана только
+  Экран: «Финансы» → «Вопросы» и «Предложения», `finance-questions.js`; числа в меню — [console-finance.md](console-finance.md). Владелец отмечает операции сам, заранее выбрана только
   единственная. Каждая уходит отдельным `POST feed/{tx_id}/classify`, проводки не меняются. Отказ в два нажатия.
 - `POST /console/api/finance/financier/suggestions/{id}/reject` (`api.reject_suggestion`) — отказ владельца.
   Тело `Refusal`: `seen` из ответа со списком (`suggestions.content_mark`: вид, ключ, операция, цель и содержание).
