@@ -84,6 +84,9 @@ async def test_desktop_blocks_are_reordered_and_stay(served, chromium, sqlite_db
     await page.evaluate("getSelection().removeAllRanges()")
     await inbox.locator("header").scroll_into_view_if_needed()
     await drag(page, inbox.locator("header h2"), metrics, "desk")
+    lifted = await page.locator(".desk-grid .lifted").evaluate(
+        "e => [getComputedStyle(e).zIndex, getComputedStyle(e).backdropFilter]")
+    assert lifted[0] == "20" and "blur" in lifted[1]  # поверх соседей и со стеклом
     async with page.expect_response("**/api/prefs/desk"):
         await page.mouse.up()
     assert await page.evaluate(TOP, pair)
