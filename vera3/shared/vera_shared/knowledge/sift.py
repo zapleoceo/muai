@@ -25,9 +25,11 @@ _PROMO = re.compile(r"(unsubscribe|отписаться|от рассылки|п
 _DECISION = re.compile(r"(решил[аи]?|договорил[иа]сь|утвержд|согласован|отказал[иа]?сь|decided|agreed|approved)",
                        re.IGNORECASE)
 _CURRENCY = r"(?:vnd|usd|usdt|eur|uah|rub|idr|thb|đ|₫|\$|€|₴|₽|฿|донг\w*|доллар\w*|евро|грн|руб\w*)"
-# Длина числа и отступ ограничены: на сплошных цифрах или пробелах перебор рос бы как квадрат длины и хуже.
-_MONEY = re.compile(rf"(?:\d[\d\s.,]{{0,24}}(?:k|к|тыс\.?|млн\.?|tr)?\s{{0,3}}{_CURRENCY}(?!\w)|(?<!\w){_CURRENCY}\s*\d)",
-                    re.IGNORECASE)
+# Сначала ищется валюта, она редка, и только перед ней — число: перебор от каждой цифры занимал секунды.
+_CURRENCY_END = re.compile(rf"{_CURRENCY}(?!\w)", re.IGNORECASE)
+_AMOUNT_BEFORE = re.compile(r"\d[\d\s.,]{0,24}(?:k|к|тыс\.?|млн\.?|tr)?\s{0,3}\Z", re.IGNORECASE)
+_AMOUNT_CHARS = 32
+_AMOUNT_AFTER = re.compile(rf"(?<!\w){_CURRENCY}\s*\d", re.IGNORECASE)
 MIN_LETTERS = 12
 COMPLEX_CHARS = 280
 SIGNIFICANT_IMPORTANCE = 3
@@ -85,6 +87,13 @@ class SeenMutations:
         return False
 
 
+def _has_money(text: str) -> bool:
+    if _AMOUNT_AFTER.search(text):
+        return True
+    return any(_AMOUNT_BEFORE.search(text, max(0, found.start() - _AMOUNT_CHARS), found.start())
+               for found in _CURRENCY_END.finditer(text))
+
+
 def _signal(item: SiftInput, text: str) -> str | None:
     if item.signal is not None:
         return item.signal.value
@@ -92,7 +101,7 @@ def _signal(item: SiftInput, text: str) -> str | None:
         return "answer"
     if _DECISION.search(text):
         return "decision"
-    if _MONEY.search(text):
+    if _has_money(text):
         return "money"
     return "important" if (item.importance or 0) >= SIGNIFICANT_IMPORTANCE else None
 
