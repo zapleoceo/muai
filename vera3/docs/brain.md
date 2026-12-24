@@ -151,10 +151,10 @@ never touched by triage, batched or not. Only the *triage call grouping*
 changes — `events.triage_metadata` is still written per-event from the
 batch response, same shape as the single-event path.
 
-**Mailings are batched too (2026-12-24).** Letters with `metadata.bulk` go up to 10 per call, never together with
+**Mailings are batched too (2026-12-24).** Letters with `metadata.bulk` (`claim.is_bulk`) go up to 10 per call, never together with
 live messages or chats. A letter longer than `BATCH_EVENT_CHARS` (4000) goes alone, because a batch would cut it
 shorter than the single call does. A batch takes only what one claim returned, it does not wait for more letters.
-Letters that wait for the same Broker job are batched together again, so the retry finds that job.
+`chunk_bulk_rows()` builds the batches: letters that wait for the same Broker job are batched together again, so the retry finds that job.
 
 **Partial-response handling**: if the LLM returns fewer `results` than
 events sent (truncation, refusal on one item), the missing event_ids get
