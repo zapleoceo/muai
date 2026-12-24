@@ -20,6 +20,7 @@ from test_console_browser import (  # noqa: F401
     no_sideways_scroll,
     open_console,
     served,
+    shot,
     window,
 )
 from vera_shared.graph import repo
@@ -315,3 +316,46 @@ async def test_absent_blocks_leave_no_words_on_the_page(served, chromium):
     await view.get_by_text("Ответа нет").wait_for()
     assert await no_stray_words(page)
     await page.context.close()
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_hub_connector_browser_login(served, chromium, width):
+    page, problems = await open_console(chromium, served, width)
+    base = {"project": "vera", "transport": "http", "enabled": True, "personal_hub": True, "auth_kind": "oauth",
+            "login": True, "timeout_s": 30, "max_concurrency": 4, "url": "https://mcp.example/mcp"}
+    rows = [{**base, "id": 7, "slug": "cloudflare", "title": "Cloudflare", "state": "no_secret",
+             "has_secret": False, "error": "нужно войти заново"},
+            {**base, "id": 8, "slug": "keyed", "title": "С ключом", "state": "ok", "auth_kind": "bearer",
+             "login": False, "has_secret": True, "error": ""}]
+    asked = []
+
+    async def hub_admin(route):
+        await route.fulfill(json={"upstreams": rows, "agents": [], "projects": [{"key": "vera", "title": "Vera"}]})
+
+    async def start(route):
+        asked.append(route.request.post_data_json)
+        await route.fulfill(json={"url": f"{served}/console/static/img/mark.svg?login"})
+
+    try:
+        await page.route("**/api/vera/hub/admin", hub_admin)
+        await page.route("**/api/vera/hub/oauth/start", start)
+        await go(page, "vera", "vera-hub-edit")
+        view = pane(page, "vera-hub-edit")
+        await view.get_by_text("Нужно войти заново", exact=True).wait_for()
+        login = view.get_by_role("button", name="Войти через браузер", exact=True)
+        assert await login.count() == 1  # только у коннектора со входом
+        await shot(page, f"hub-login-{width}")
+        assert await no_sideways_scroll(page) and await no_stray_words(page)
+        async with page.context.expect_page() as opened:
+            await login.click()
+        tab = await opened.value
+        await tab.wait_for_url("**/mark.svg?login")
+        assert asked == [{"id": 7}] and await tab.evaluate("opener === null")
+        await view.locator("li", has_text="Cloudflare").get_by_role("button", name="Подключить", exact=True).click()
+        dialog = window(page, "vera").locator(".inspector")
+        await dialog.get_by_role("button", name="Войти через браузер", exact=True).wait_for()
+        assert await dialog.get_by_label("Секрет", exact=True).count() == 0
+        await shot(page, f"hub-login-card-{width}")
+        assert await no_sideways_scroll(page) and problems == []
+    finally:
+        await page.context.close()

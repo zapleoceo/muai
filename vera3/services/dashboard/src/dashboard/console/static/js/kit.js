@@ -2,6 +2,8 @@
 import { fill, h } from "../js/dom.js";
 import { usd } from "../js/format.js";
 import { picture } from "../js/library.js";
+import { installControls } from "../js/controls/index.js";
+import { sheet } from "../js/controls/sheet.js";
 export { fill, h };
 const glyphs = {
   wallet:"M20 8V5H5a2 2 0 0 0 0 4h16v11H5a2 2 0 0 1-2-2V7m18 5h-5a2 2 0 0 0 0 4h5",
@@ -134,6 +136,9 @@ export function modal(title,...kids){
   prev.focus({preventScroll:true});
   dlg.scrollTop=0;return body;
 }
+/** Форма в отдельном окне поверх Пульта; `modal` остаётся боковой карточкой для просмотра. */
+export const dialogSheet=(title,...kids)=>sheet(title,icon("close",16),...kids);
+installControls();
 export function hide(){
   const d=activePanel();if(!d?.open)return;
   d.close();d.trail=[];d.replaceChildren();
@@ -146,12 +151,17 @@ function closer(el){
   return ({returnToPrevious=false}={})=>{
     const dlg=el.closest("dialog");
     if(!dlg?.open)return false;
+    if(dlg.classList.contains("sheet")){dlg.close();return true;}
     const visible=dlg===activePanel();
     if(visible && returnToPrevious)back();
     else {dlg.close();dlg.trail=[];dlg.replaceChildren();}
     return visible;
   };
 }
+const cancel=event=>{
+  const dialog=event.currentTarget.closest("dialog.sheet");
+  if(dialog)dialog.close();else back();
+};
 export function form(submitText,save,...kids){
   const error=box("error"), send=h("button",{type:"submit",class:"primary"},submitText);
   const el=h("form",{class:"stack",onsubmit:async e=>{
@@ -159,7 +169,7 @@ export function form(submitText,save,...kids){
     error.textContent="";send.disabled=true;send.textContent="Отправка…";
     try{await save(closer(el));}catch(err){error.textContent=err.message;error.scrollIntoView({block:"nearest"});}
     finally{send.disabled=false;send.textContent=submitText;}
-  }},...kids,error,box("row end",button("Отмена",back,"plain"),send));
+  }},...kids,error,box("row end",button("Отмена",cancel,"plain"),send));
   return el;
 }
 export function errorPanel(err,fn){

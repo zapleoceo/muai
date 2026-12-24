@@ -18,7 +18,7 @@ from vera_shared.office.pick.rank import (
     limits_exhausted,
     pick,
 )
-from vera_shared.office.pick.router import PickRouter, pick_executor
+from vera_shared.office.pick.router import PickRouter
 from vera_shared.office.ports.router import RouteContext
 from vera_shared.office.routing.policy import RoutingRule
 
@@ -75,10 +75,9 @@ def test_rank_quality_then_price_then_load():
     assert (picked.reason, picked.rule_version, picked.executor_id) == ("picked", 3, "best")
 
 
-def test_no_rule_keeps_everyone_and_exclude_skips_the_holder():
-    picked = pick("vera", [cand("a", tier="x"), cand("b", tier="y")], None, now=NOW,
-                  exclude=frozenset({"a"}))
-    assert picked.ranked == ("b",) and picked.rule_version is None
+def test_no_rule_keeps_everyone():
+    picked = pick("vera", [cand("a", tier="x"), cand("b", tier="y")], None, now=NOW)
+    assert picked.ranked == ("a", "b") and picked.rule_version is None
 
 
 def test_current_rule_takes_latest_active_version():
@@ -116,12 +115,11 @@ async def test_router_answers_like_the_router_port():
     assert (await router.decide(replace(ctx, project=None), NOW)).reason == "no_project"
     broken = PickRouter(room="main", rules=Rules(fail=True), directory=Directory())
     assert (await broken.decide(ctx, NOW)).reason == "routing_invalid"
-    assert await pick_executor(router, "Vera", NOW, exclude=frozenset({"a"})) == "b"
 
 
 class Access:
-    async def verified(self, executor_id, epoch, now, *, session=None):
-        return frozenset({"Vera"}) if executor_id == "li_ok" else frozenset()
+    async def proven(self, epochs, now):
+        return {"li_ok": frozenset({"Vera"})}
 
 
 @pytest.mark.asyncio
@@ -143,7 +141,7 @@ async def test_directory_reads_registry_with_proven_access_only(sqlite_db, monke
     assert by_id["li_ok"].projects == frozenset({"vera"}) and by_id["li_none"].projects == frozenset()
     assert by_id["li_ok"].tier == "opus" and by_id["li_ok"].limits == ({"percent_used": 10},)
     router = PickRouter(room="main", rules=Rules(), directory=PgPickDirectory("main", Access()))
-    assert await pick_executor(router, "Vera", datetime.now(UTC)) == "li_ok"
+    assert (await router.choose("Vera", datetime.now(UTC))).ranked == ("li_ok",)
 
 
 def test_pick_router_wiring_builds():

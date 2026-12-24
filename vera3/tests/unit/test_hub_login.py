@@ -1,0 +1,116 @@
+"""Кнопка «Войти через браузер»: вход, чужой и повторный state, issuer, отказ, без секретов."""
+from __future__ import annotations
+
+import logging
+
+import httpx
+import pytest
+import pytest_asyncio
+from console_kit import client, console_app
+from dashboard.console import session
+from dashboard.console.vera import hub_login
+from dashboard.console.vera.gate import PREFIX
+from hub_oauth_support import SCOPES, URL, FakeOAuth
+from hub_support import HUB_KEY
+from vera_shared.hub.repo_oauth import open_grant
+from vera_shared.hub.repo_upstreams import list_upstreams, save_upstream
+from vera_shared.hub.spec import UpstreamSpec
+
+pytestmark = pytest.mark.asyncio
+START, BACK = f"{PREFIX}/hub/oauth/start", f"{PREFIX}/hub/oauth/callback"
+SPEC = {"project": "vera", "slug": "cloudflare", "url": URL, "auth_kind": "oauth"}
+
+
+@pytest_asyncio.fixture
+async def fake(monkeypatch, sqlite_db, caplog) -> FakeOAuth:
+    caplog.set_level(logging.INFO)
+    monkeypatch.setenv("HUB_SECRET_KEY", HUB_KEY)
+    monkeypatch.setenv("CONSOLE_BASE_URL", "https://my.example")
+    server = FakeOAuth()
+    monkeypatch.setattr(hub_login, "_client", server.client)
+    await save_upstream(UpstreamSpec(**SPEC))
+    return server
+
+
+async def _begin(owner: httpx.AsyncClient) -> str:
+    reply = await owner.post(START, json={"id": 1})
+    assert reply.status_code == 200, reply.text
+    return reply.json()["url"]
+
+
+async def _secret() -> str | None:
+    return (await list_upstreams())[0].secret_enc
+
+
+async def test_login_stores_a_sealed_grant_and_registers_once(fake, caplog):
+    async with client(console_app()) as owner:
+        url = await _begin(owner)
+        asked = httpx.URL(url).params
+        assert asked["redirect_uri"] == "https://my.example/api/vera/hub/oauth/callback"
+        assert asked["scope"].split() == SCOPES
+        done = await owner.get(BACK, params=fake.approve(url))
+        assert done.status_code == 200 and "Вход выполнен" in done.text and "не все права" not in done.text
+        assert done.headers["cache-control"] == "no-store"
+        sealed = await _secret()
+        grant = open_grant(sealed)
+        assert sealed.startswith("enc1:") and grant["refresh"] == fake.refresh
+        listing = await owner.get(f"{PREFIX}/hub/admin")
+        assert listing.json()["upstreams"][0]["login"] is True
+        # повторный вход: та же регистрация, частичное согласие видно владельцу
+        fake.granted = "offline_access user:read"
+        again = await owner.get(BACK, params=fake.approve(await _begin(owner)))
+        assert f"2 из {len(SCOPES)}" in again.text and len(fake.registered) == 1
+        assert fake.registered[0]["redirect_uris"] == [asked["redirect_uri"]]
+        seen = done.text + again.text + listing.text + caplog.text
+    # код из адреса возврата виден только журналу тестового клиента, токены и ключ клиента нигде
+    assert not any(secret in seen for secret in fake.secrets) and "enc1:" not in seen
+
+
+async def test_state_is_one_time_short_lived_and_bound_to_the_session(fake, monkeypatch):
+    async with client(console_app()) as owner, client(console_app()) as other:
+        back = fake.approve(await _begin(owner))
+        for bad in ({}, {**back, "state": "1." + "x" * 43}, {**back, "state": "2" + back["state"][1:]}):
+            assert (await owner.get(BACK, params=bad)).status_code == 403
+        assert (await other.get(BACK, params=back)).status_code == 403  # другой вход владельца
+        assert fake.token_calls == []
+        assert (await owner.get(BACK, params=back)).status_code == 200
+        kept = await _secret()
+        replay = await owner.get(BACK, params=back)
+        assert replay.status_code == 403 and len(fake.token_calls) == 1 and await _secret() == kept
+
+        first = fake.approve(await _begin(owner))
+        second = fake.approve(await _begin(owner))  # вторая вкладка гасит первую
+        assert (await owner.get(BACK, params=first)).status_code == 403
+        monkeypatch.setattr(hub_login, "LOGIN_TTL_S", -1)
+        assert (await owner.get(BACK, params=second)).status_code == 403
+        owner.cookies.delete(session.CONSOLE_COOKIE)
+        assert (await owner.get(BACK, params=second)).status_code == 401
+
+
+async def test_wrong_issuer_refusal_and_failed_exchange_change_nothing(fake):
+    async with client(console_app()) as owner:
+        for change, status, text in (
+                ({"iss": "https://evil.example"}, 403, "не от того"),
+                ({"iss": None}, 403, "не от того"),
+                ({"code": None, "error": "access_denied"}, 400, "Вы не дали доступ"),
+                ({"code": None, "error": "<b>boom</b>"}, 400, "не дал доступ"),
+                ({"code": "unknown"}, 502, "не подтвердил")):
+            back = {k: v for k, v in (fake.approve(await _begin(owner)) | change).items() if v is not None}
+            reply = await owner.get(BACK, params=back)
+            assert reply.status_code == status and text in reply.text and "boom" not in reply.text
+            assert (await owner.get(BACK, params=back)).status_code == 403
+        assert await _secret() is None and len(fake.registered) == 1
+        fake.token_error = httpx.Response(401, json={"error": "invalid_client"})
+        await owner.get(BACK, params=fake.approve(await _begin(owner)))
+        await _begin(owner)
+        assert len(fake.registered) == 2  # пропавшая регистрация заводится заново
+
+
+async def test_start_errors_are_clear(fake):
+    async with client(console_app()) as owner:
+        assert (await owner.post(START, json={"id": 9})).status_code == 404
+        fake.meta = fake.meta | {"registration_endpoint": None}
+        reply = await owner.post(START, json={"id": 1})
+        assert reply.status_code == 422 and "не поддерживает" in reply.json()["detail"]
+        await save_upstream(UpstreamSpec(**(SPEC | {"auth_kind": "none"})), 1)
+        assert (await owner.post(START, json={"id": 1})).status_code == 404

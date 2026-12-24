@@ -38,6 +38,8 @@ from dashboard.console.studio_team import state as st
 KIND = "office_pm"
 ACTIVE = ("queued", "running", "retry")
 ENDED = ("done", "failed", "cancelled")  # final states of an engine event
+EXISTS = "Карточка уже есть"
+UNPREPARED = "Исходное поручение в общем пуле, контекст уточнит исполнитель"
 FAILED = "failed"  # the role gave up: the reason stays visible until the owner sends the assignment again
 
 
@@ -122,7 +124,7 @@ async def _reserve(row: dict, policy: dict, version: dict) -> dict | None:
     # Snapshot the variable context and key before POST. Never reuse an ID under different rules.
     async with st.atomic(), st._use() as db:
         live = await _held(row)
-        if not live:
+        if not live or await already_issued(db, live):
             return None
         if ((not live.get("brief") or live.get("models")) and live.get("policy") == policy and all(live.get(k) == v for k, v in version.items())
                 and (live.get("brief") or live.get("broker_key"))):
@@ -223,13 +225,30 @@ async def executor(db, live: dict) -> tuple[str, Any, dict | None] | None:
     return (target, routes[target], pool if routes[target].pooled else None) if target else None
 
 
-async def issue(db, live: dict) -> None:
-    """Open the Room card with a ready brief. Joins the caller's `st.atomic()`."""
+async def already_issued(db, live: dict) -> bool:
+    """The card exists, so the assignment is issued. The card itself is not touched."""
+    key = live["id"]
+    if not (card := await db.get(Task, (office_room(), key))):
+        return False
+    for source in live["sources"]:
+        receipt = await st.find(repo.RECEIPT, source)
+        if receipt and receipt.get("task_id") == key:
+            await st.put(repo.RECEIPT, source, dict(receipt, pm_preparing=False, reason=EXISTS))
+    await st.put(KIND, key, dict(live, state="ready", reason=EXISTS, responsible=card.responsible))
+    return True
+
+
+async def issue(db, live: dict, *, unprepared: bool = False) -> None:
+    """Open the Room card with a ready brief. Joins the caller's `st.atomic()`.
+
+    `unprepared`: the PM wrote no brief, so the card goes to the common queue without a route."""
+    if await already_issued(db, live):
+        return
     key, room = live["id"], office_room()
     refs = [{"kind": "source", "ref": "office_pm:" + key}]
     if live["event_id"] is not None:
         refs.append({"kind": "event", "ref": str(live["event_id"])})
-    if not (found := await executor(db, live)):
+    if not (found := (SERVER_DISPATCHER, None, None) if unprepared else await executor(db, live)):
         raise Waiting
     target, route, pool = found
     live = dict(live, executor_model=route.model if route else None,
@@ -256,8 +275,10 @@ async def issue(db, live: dict) -> None:
                 if not await notify(db, task, int(source)):
                     raise ValueError("PM fact does not match the task")
             label = "Прямое поручение" if live["trusted"] else "Внутренняя оценка"
-            await st.put(repo.RECEIPT, source, dict(receipt, pm_preparing=False, reason=f"{label} · ТЗ готово"))
-    await st.put(KIND, key, dict(live, state="ready", reason="ТЗ выдано", responsible=target))
+            await st.put(repo.RECEIPT, source, dict(receipt, pm_preparing=False,
+                                                    reason=UNPREPARED if unprepared else f"{label} · ТЗ готово"))
+    await st.put(KIND, key, dict(live, state="ready", reason=UNPREPARED if unprepared else "ТЗ выдано",
+                                 responsible=target))
 
 
 async def give_up(key: str, reason: str) -> None:

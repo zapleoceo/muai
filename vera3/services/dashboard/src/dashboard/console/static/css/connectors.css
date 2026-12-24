@@ -28,6 +28,10 @@
 .connector-form { max-width:480px; background:var(--surface); padding:var(--space-4) }
 .connector-form label { display:grid; gap:6px; min-width:0 }
 .connector-form .error:empty { display:none }
+.mailboxes { list-style:none; margin:0; padding:0; display:grid }
+.mailboxes li { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px;
+  border-top:1px solid var(--line); padding:10px 0; min-width:0 }
+.mailboxes li > div { display:grid; min-width:0 }
 .wa-account { border-top:1px solid var(--line); padding-top:10px; min-width:0 }
 .wa-account [hidden] { display:none }
 .wa-account summary { color:var(--ink); margin:0 }

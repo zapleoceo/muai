@@ -5,6 +5,7 @@ from sqlalchemy import select
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_hub import HubUpstreamRow
+from vera_shared.hub.names import HubNameError
 from vera_shared.hub.secrets import seal
 from vera_shared.hub.spec import UpstreamSpec
 from vera_shared.timeutil import utc_naive_now
@@ -19,8 +20,12 @@ async def list_upstreams() -> list[HubUpstreamRow]:
 
 async def save_upstream(spec: UpstreamSpec, upstream_id: int | None = None,
                         secret: str | None = None, clear_secret: bool = False) -> int:
-    """Создать или обновить. `secret=None` — оставить прежний; пустая строка — тоже."""
+    """Создать или обновить. `secret=None` — оставить прежний; пустая строка — тоже.
+
+    Вход OAuth выдан одному адресу: смена адреса или вида входа его стирает."""
     spec.validate()
+    if secret and spec.auth_kind == "oauth":
+        raise HubNameError("oauth: the owner signs in from the Pult, there is no key to enter")
     async with get_session() as session:
         row = await session.get(HubUpstreamRow, upstream_id) if upstream_id else None
         if upstream_id and row is None:
@@ -28,11 +33,13 @@ async def save_upstream(spec: UpstreamSpec, upstream_id: int | None = None,
         if row is None:
             row = HubUpstreamRow(project=spec.project, slug=spec.slug)
             session.add(row)
+        before = (row.auth_kind, row.url)
         for key in ("project", "slug", "title", "transport", "url", "command", "auth_kind",
                     "auth_header", "enabled", "hint", "timeout_s", "max_concurrency",
                     "category_id", "summary", "direct_for", "cache_ttl_s"):
             setattr(row, key, getattr(spec, key))
-        if clear_secret or spec.auth_kind == "none":
+        moved = before != (spec.auth_kind, spec.url) and "oauth" in (before[0], spec.auth_kind)
+        if clear_secret or spec.auth_kind == "none" or (moved and not secret):
             row.secret_enc = None
         elif secret:
             row.secret_enc = seal(secret)

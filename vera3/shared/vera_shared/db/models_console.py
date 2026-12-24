@@ -23,6 +23,7 @@ class ConsoleSsoRedemptionRow(Base):
 
 class ConsoleSecretRow(Base):
     """Секрет владельца; value_enc — vera_shared.crypto (TOKEN_SECRET), пустой после отключения.
+    Записи `hub_oauth:<id>` (вход коннектора хаба) зашифрованы ключом хаба HUB_SECRET_KEY.
 
     generation — версия намерения: запись после внешней проверки идёт только при том же поколении.
     """
