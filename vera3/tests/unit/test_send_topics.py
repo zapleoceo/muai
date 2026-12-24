@@ -1,6 +1,7 @@
 """Деньги, реквизиты и доступы решает владелец, обычная переписка проходит после проверки."""
 from __future__ import annotations
 
+import time
 import unicodedata
 
 import pytest
@@ -101,3 +102,10 @@ def test_the_owner_decides(text):
 ])
 def test_a_check_is_enough(text):
     assert not owner_topic(text)
+
+
+@pytest.mark.parametrize("text", ["1." * 10_000, "1" * 20_000, "1.234" * 4_000])
+def test_a_long_number_is_read_quickly(text):
+    started = time.perf_counter()
+    owner_topic(text)
+    assert time.perf_counter() - started < 5
