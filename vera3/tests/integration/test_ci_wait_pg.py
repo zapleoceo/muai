@@ -7,7 +7,7 @@ from datetime import timedelta
 
 import pytest
 import pytest_asyncio
-from ci_wait_kit import CI, NEW, SHA, check_run, fake_github
+from ci_wait_kit import CI, NEW, SHA, ci_run, fake_github
 from dashboard import ci_waits, pm_self_pickup
 from dashboard.pm_self_pickup import free_ready_cards
 from sqlalchemy import select
@@ -39,7 +39,7 @@ async def github(monkeypatch, pg_schema_reset):
     await tasks.open_task(room="main", task_id="card-1", agent="dot", title="card", paths=None, project="muai",
                           auto_pickup=True, next_action="do", responsible="dot")
     await hold(1)
-    fake.runs = [check_run()]
+    fake.runs = [ci_run()]
     yield fake
     await close_engine()
 

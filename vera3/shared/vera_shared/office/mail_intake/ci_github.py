@@ -134,15 +134,3 @@ async def pull_head(http: httpx.AsyncClient, repo: str, number: int) -> str:
     if not SHA.fullmatch(sha):
         raise GithubUnavailable(f"pull {repo}#{number}: unexpected head")
     return sha
-
-
-async def check_conclusion(http: httpx.AsyncClient, repo: str, sha: str, name: str) -> str | None:
-    """Итог последней попытки проверки на этом коммите. None: её ещё нет или она не закончена."""
-    try:
-        body = await _get(http, f"/repos/{repo}/commits/{sha}/check-runs",
-                          {"check_name": name, "filter": "latest", "per_page": 100})
-        last = max((run for run in body["check_runs"] if run["name"] == name),
-                   key=lambda run: int(run["id"]), default=None)
-        return last["conclusion"] if last and last["status"] == "completed" else None
-    except (KeyError, TypeError, ValueError) as e:
-        raise GithubUnavailable(f"checks of {repo}@{sha}: unexpected body") from e

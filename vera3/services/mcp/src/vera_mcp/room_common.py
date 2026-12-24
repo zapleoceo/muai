@@ -32,7 +32,7 @@ DisplayName = Annotated[str | None, Field(max_length=128)]
 
 
 class WaitCi(BaseModel):
-    """Проверка (check run) PR, которую ждёт карточка. SHA сервер берёт из GitHub, head_sha только сверяется."""
+    """Задание основного CI проекта на PR, которое ждёт карточка. SHA сервер берёт из GitHub, head_sha только сверяется."""
     model_config = ConfigDict(extra="forbid")
     repo: Literal["muai", "AIbroker", "sniffer"]
     pr: Annotated[int, Field(ge=1)]

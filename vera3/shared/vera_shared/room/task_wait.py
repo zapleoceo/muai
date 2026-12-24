@@ -32,7 +32,11 @@ async def wait(*, room: str, task_id: str, agent: str, fencing_token: int,
     owner = clean_decision_owner(decision_owner)
     if ci and (owner or has_mark(reason)):
         raise ValueError("a wait ends with one event: ci excludes decision_owner and the marks in reason")
-    check = await pin(**ci) if ci else None  # before the lock: GitHub may take seconds
+    check = None
+    if ci:  # GitHub may take seconds, so it answers outside the lock, and only to the holder
+        async with get_session() as s:
+            await held_row(s, room, task_id, agent, fencing_token, instance)
+        check = await pin(**ci)
     async with get_session() as s:
         row = await held_row(s, room, task_id, agent, fencing_token, instance)
         if await attestation_for(s, room, task_id):
