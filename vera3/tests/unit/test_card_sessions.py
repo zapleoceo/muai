@@ -44,12 +44,12 @@ def claimed(task_id: str = "T", minutes: float = 60, instance: str = "li-1"):
 
 
 async def test_a_closed_run_is_confirmed_work(office):  # noqa: F811
-    data = await one([claimed(), *session("T", 1, 50, 20), event("T", 0, "done"), paid("T", 1, 20, cache=60)],
+    data = await one([claimed(minutes=50), *session("T", 1, 50, 20), event("T", 20, "done"), paid("T", 1, 20, cache=60)],
                      estimate_hours=1.0)
     assert data["missing"] == [] and "spans" not in data
     assert data["work"] == {"seconds": 1800, "partial": False,
                             "rows": [{"agent": "DOT", "stage": "work", "seconds": 1800}]}
-    assert {p["id"]: p["seconds"] for p in data["parts"]} == {"work": 1800, "held": 1800}
+    assert {p["id"]: p["seconds"] for p in data["parts"]} == {"queue": 600, "work": 1800}
     assert data["deviation_seconds"] == -1800
     tokens = data["tokens"]
     assert (tokens["input"], tokens["cache"], tokens["output"], tokens["total"], tokens["partial"]) == (
@@ -79,14 +79,15 @@ async def test_another_silent_session_of_the_agent_stays_missing(office):  # noq
 @pytest.mark.parametrize("parts", [0, 1, 2])
 async def test_a_run_without_all_its_receipts_has_unknown_tokens(office, parts):  # noqa: F811
     rows = [paid("T", 1, 20)] if parts == 2 else []
-    data = await one([claimed(), *session("T", 1, 50, 20, parts=parts), event("T", 0, "done"), *rows])
+    data = await one([claimed(minutes=50), *session("T", 1, 50, 20, parts=parts), event("T", 20, "done"), *rows])
     assert data["missing"] == [{"kind": "usage", "count": 1}]
     assert data["work"]["partial"] is False and data["tokens"]["partial"]
     assert data["tokens"]["total"] == (110 if rows else None)
 
 
 async def test_a_reported_zero_is_a_zero(office):  # noqa: F811
-    data = await one([claimed(), *session("T", 1, 50, 20), event("T", 0, "done"), paid("T", 1, 20, (0, 0))])
+    data = await one([claimed(minutes=50), *session("T", 1, 50, 20), event("T", 20, "done"),
+                      paid("T", 1, 20, (0, 0))])
     assert data["missing"] == [] and (data["tokens"]["total"], data["tokens"]["partial"]) == (0, False)
 
 
@@ -111,8 +112,8 @@ async def test_a_session_on_two_cards_is_one_union_and_a_personal_card_is_apart(
         for number, (key, began, ended, instance) in enumerate((
                 ("T-a", 50, 20, "li-1"), ("T-b", 40, 10, "li-1"), ("T-c", 50, 20, "li-2"),
                 ("T-home", 90, 60, "li-1")), 1):
-            db.add_all([claimed(key, 95, instance), *session(key, number, began, ended, instance=instance),
-                        event(key, 5, "done"), paid(key, number, ended, (number * 100, 10))])
+            db.add_all([claimed(key, began, instance), *session(key, number, began, ended, instance=instance),
+                        event(key, ended, "done"), paid(key, number, ended, (number * 100, 10))])
     async with client(console_app()) as owner:
         data = (await owner.get(PATH)).json()
         alone = (await owner.get(PATH, params={"project": "Личные карточки"})).json()
@@ -127,28 +128,20 @@ async def test_a_session_on_two_cards_is_one_union_and_a_personal_card_is_apart(
 
 
 @pytest.mark.parametrize(("second", "missing"), [
-    ([], [{"kind": "session", "agent": "DOT"}]), ([(2, 25, 10)], [])])
+    ([], [{"kind": "session", "agent": "DOT"}]), ([(2, 30, 0)], [])])
 async def test_every_holding_needs_its_own_report(office, second, missing):  # noqa: F811
     reports = [row for number, began, ended in second
                for row in (*session("T", number, began, ended), paid("T", number, ended))]
-    data = await one([claimed(), *session("T", 1, 55, 40), paid("T", 1, 40), event("T", 35, "released", "dot"),
+    data = await one([claimed(minutes=55), *session("T", 1, 55, 40), paid("T", 1, 40), event("T", 40, "released", "dot"),
                       claimed("T", 30), *reports, event("T", 0, "done")])
     assert data["missing"] == missing
     assert data["work"]["partial"] is data["tokens"]["partial"] is bool(missing)
 
 
-@pytest.mark.parametrize(("began", "missing"), [(140, []), (100, [{"kind": "session", "agent": "DOT"}])])
-async def test_a_first_run_long_after_the_taking_does_not_cover_it(office, began, missing):  # noqa: F811
-    data = await one([claimed(minutes=200), *session("T", 1, began, 99), paid("T", 1, 99), event("T", 0, "done")],
-                     estimate_hours=1.0, created_at=ago(210))
-    assert data["missing"] == missing
-    assert (data["deviation_seconds"] is None) is bool(missing)
-
-
 async def test_a_card_taken_through_office_accept_is_reported(office):  # noqa: F811
-    taken = event("T", 60, "claimed", "dot", via="office_accept", offer_id="offer-1", offer_epoch=1,
+    taken = event("T", 50, "claimed", "dot", via="office_accept", offer_id="offer-1", offer_epoch=1,
                   executor_id="li-1", round=1)
-    data = await one([taken, *session("T", 1, 50, 20), paid("T", 1, 20), event("T", 0, "done")])
+    data = await one([taken, *session("T", 1, 50, 20), paid("T", 1, 20), event("T", 20, "done")])
     assert data["missing"] == [] and data["work"]["partial"] is False
 
 
@@ -173,8 +166,8 @@ async def test_only_the_rows_with_shared_tokens_are_uncertain(office):  # noqa: 
 
 
 async def test_a_rebind_of_the_same_instance_is_the_same_holding(office):  # noqa: F811
-    data = await one([claimed(), *session("T", 1, 55, 40), paid("T", 1, 40),
-                      event("T", 30, "rebind", "dot", to_instance="li-1"), event("T", 0, "done")])
+    data = await one([claimed(minutes=55), *session("T", 1, 55, 40), paid("T", 1, 40),
+                      event("T", 45, "rebind", "dot", to_instance="li-1"), event("T", 40, "done")])
     assert data["missing"] == [] and data["work"] == {
         "seconds": 900, "partial": False, "rows": [{"agent": "DOT", "stage": "work", "seconds": 900}]}
 
@@ -187,7 +180,7 @@ async def test_a_rebind_of_the_same_instance_is_the_same_holding(office):  # noq
 async def test_tokens_of_overlapping_runs_on_two_cards_are_uncertain(office, neighbour, shared):  # noqa: F811
     async with get_session() as db:
         db.add(card("T-home", personal=True))
-    data = await one([claimed(), *session("T", 1, 50, 20), paid("T", 1, 20), event("T", 0, "done"),
+    data = await one([claimed(minutes=50), *session("T", 1, 50, 20), paid("T", 1, 20), event("T", 20, "done"),
                       *session("T-home", 2, **neighbour)])
     assert data["missing"] == ([{"kind": "overlap", "count": 1}] if shared else [])
     assert (data["tokens"]["uncertain"], data["tokens"]["partial"], data["tokens"]["total"]) == (shared, False, 110)

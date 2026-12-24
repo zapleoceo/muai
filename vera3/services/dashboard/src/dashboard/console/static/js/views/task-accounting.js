@@ -5,6 +5,7 @@ import { REPORTED, STAGES, TOKEN_HEADS, account, billing, facts, model, partsTab
 
 const MISSING = {
   session: (m) => `${m.agent}: сессия в приложении не отметила начало или конец работы, её время и токены неизвестны`,
+  unmarked: (m) => `${m.agent}: отмечено не всё время с карточкой. Что было в остальное время, неизвестно`,
   bounds: (m) => `Прогонов без записанных границ работы: ${m.count}`,
   receipts: (m) => `Прогонов без квитанции о токенах: ${m.count}`,
   usage: (m) => `Законченных прогонов сессий без токенов: ${m.count}`,
@@ -26,6 +27,18 @@ function workText(work) {
   return (work.partial ? "не меньше " : "") + spell(work.seconds);
 }
 
+/** Время у исполнителя — не работа: рядом видно, сколько из него отмечено и сколько нет. */
+function holdingFacts(held) {
+  if (!held) return [];
+  const least = (seconds) => seconds == null ? "неизвестно сколько" : (held.at_least ? "не меньше " : "") + spell(seconds);
+  return [
+    ["Была у исполнителя", least(held.seconds)],
+    ["Из них отмечена работа", time(held.marked)],
+    ["Из них ожидание", held.waited > 0 && spell(held.waited)],
+    ["Из них не отмечено", least(held.unmarked)],
+  ];
+}
+
 function content(data) {
   const {plan, work, tokens} = data;
   return [
@@ -33,6 +46,7 @@ function content(data) {
       ["Первая оценка", planText(plan)],
       ["Дана после начала", plan?.late_seconds > 0 && "через " + spell(plan.late_seconds)],
       ["Подтверждённая работа", workText(work)],
+      ...holdingFacts(data.holding),
       ["Работа против плана", plan && signed(data.deviation_seconds)],
       [data.closed_at ? "Полный срок" : "Срок до сейчас", time(data.term_seconds)],
       ["Токены", tokens.total == null ? "нет данных" : total(tokens)],
