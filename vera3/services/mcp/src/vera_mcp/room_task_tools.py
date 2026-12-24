@@ -197,9 +197,11 @@ async def room_task_next(
         result = await visit_work(room=target_room, agent=actor, project=project, lease_seconds=lease_seconds,
                                   session=label, account=account, instance=instance, batch=batch)
     else:
+        held_back: dict[str, str] = {}
         result = {"task": await task_queue.next_task(
             room=target_room, agent=actor, project=project, lease_seconds=lease_seconds,
-            session=label, account=account, instance=instance)}
+            session=label, account=account, instance=instance, held_back=held_back)}
+        result |= held_back
     task = await assignment_view(task_view(result["task"]), actor)
     unestimated = task and task.get("estimate_hours") is None
     hint = estimate.hint_field(estimate.HINT_TAKE if unestimated else None)

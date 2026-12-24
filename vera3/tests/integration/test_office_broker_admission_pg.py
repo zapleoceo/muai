@@ -14,6 +14,7 @@ from test_office_broker_marks_pg import (  # noqa: F401
     pytestmark,
 )
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.office.batch_quota import Left
 from vera_shared.office.executors.broker_port import (
     BrokerAccount,
     BrokerCapacity,
@@ -107,6 +108,11 @@ async def test_accept_inside_the_admission_does_not_wait_for_itself(pg_db, monke
     await _card(pg_db, "t1", ())
     offer = await offered(pg_db, "t1")
     monkeypatch.setenv("OFFICE_PM_BATCHES", "on")
+
+    async def _plenty(*_args):  # сам остаток проверяет test_office_batch_quota_pg.py
+        return Left(9, "reserve")
+
+    monkeypatch.setattr("vera_shared.office.batch_quota.cards_left", _plenty)
     me = _Member()
     async with asyncio.timeout(20), _board(me).admission(me) as room:
         assert room.fresh

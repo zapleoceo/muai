@@ -19,7 +19,7 @@ from sqlalchemy import select, update
 from test_office_broker_executor import _ready, env  # noqa: F401
 from test_office_self_pickup import _card, _join, _next
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
-from vera_shared.office import file_barrier, fitness
+from vera_shared.office import batch_quota, file_barrier, fitness, quota_order
 from vera_shared.office.files_in_work import files_busy
 from vera_shared.office.ports.executor import OfferLost
 from vera_shared.office.waiting_cards import FILES_BUSY, waiting_cards
@@ -38,6 +38,15 @@ def coder(monkeypatch):
     async def _fits(*_args):
         return fitness.Needs()
 
+    async def _opens(gate, *_args):  # the subscription is not the subject here, and some callers have no instance
+        gate.left = batch_quota.Left(9, "reserve")
+        return True
+
+    async def _allowed(*_args, **_fields):
+        return quota_order.Verdict()
+
+    monkeypatch.setattr(batch_quota.Gate, "opens", _opens)
+    monkeypatch.setattr(quota_order, "named_card", _allowed)
     monkeypatch.setattr(fitness, "withheld", _fits)
     monkeypatch.setenv("OFFICE_PM_BATCHES", "on")
 
@@ -212,6 +221,10 @@ async def _offer_case(db, monkeypatch, mode):
 
 
 async def test_an_offer_is_accepted_only_when_the_files_are_free(sqlite_db, monkeypatch) -> None:
+    async def _plenty(*_args):
+        return batch_quota.Left(9, "reserve")
+
+    monkeypatch.setattr(batch_quota, "cards_left", _plenty)
     handle, offer = await _offer_case(sqlite_db, monkeypatch, "on")
     with pytest.raises(OfferLost, match="карточка first"):
         await accept_offer(handle, offer)

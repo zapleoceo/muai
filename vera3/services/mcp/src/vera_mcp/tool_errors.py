@@ -12,7 +12,7 @@ from typing import ParamSpec, TypeVar, get_args
 
 from mcp.server.mcpserver.exceptions import ToolError
 from vera_shared.office.outbound import SendRefused
-from vera_shared.office.ports.executor import NotAllowed, OfferLost
+from vera_shared.office.ports.executor import NoQuota, NotAllowed, OfferLost
 from vera_shared.office.registry.access_contract import (
     AttestationRejected,
     RejectReason,
@@ -97,6 +97,8 @@ _KINDS = (*(kind for kind, _ in REFUSALS), AttestationRejected)
 def refusal_text(exc: Exception) -> str:
     if isinstance(exc, AttestationRejected):
         return ACCESS_REFUSALS.get(str(exc.reason), "access_rejected:unknown")
+    if isinstance(exc, NoQuota):  # one of the fixed texts of batch_quota.REASONS
+        return f"offer_refused: {exc}. The card stays in the queue"
     if isinstance(exc, AccessToolsDisabled):
         return ACCESS_DISABLED
     return next(text for kind, text in REFUSALS if isinstance(exc, kind))

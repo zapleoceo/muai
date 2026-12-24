@@ -5,13 +5,18 @@ from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, exists, func, or_, select, true
+from sqlalchemy import and_, func, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.batches import Card, ahead, batch_mode, collide, waits_for_files
-from vera_shared.office.executors.broker_marks import UNREAD_MAX_S, has_live_mark, mark_state
+from vera_shared.office.executors.broker_marks import (
+    UNREAD_MAX_S,
+    has_live_mark,
+    last_open,
+    mark_state,
+)
 
 Ready = Callable[[AsyncSession, RoomTaskRow], Awaitable[bool]]
 FIELDS = tuple(getattr(RoomTaskRow, name) for name in (
@@ -34,8 +39,11 @@ def _in_project(key: str | None) -> Any:
 async def in_work(s: AsyncSession, room: str, now: datetime, project: str | None = None) -> list[Any]:
     """Leased cards, and cards whose broker run may go on without a lease. project: only of this one."""
     task, event = RoomTaskRow, RoomTaskEventRow
-    running = and_(has_live_mark(), exists().where(
-        event.room == task.room, event.task_id == task.task_id, *_mark(event), event.at > now - RUN_LIMIT))
+    # The last mark of a run is also its latest one, so the time alone narrows the whole journal to a few events.
+    # Apart from the cards: this runs under the common locks, and one query over both reads every mark there is.
+    marked = set(await s.scalars(select(event.task_id).where(
+        event.room == room, event.at > now - RUN_LIMIT, last_open(event))))
+    running = task.task_id.in_(marked)
     return list((await s.execute(select(
         *FIELDS, task.lease_holder, task.holder_instance, task.holder_session, running.label("running"),
     ).where(task.room == room, _in_project(project), task.status.not_in(("done", "cancelled")),

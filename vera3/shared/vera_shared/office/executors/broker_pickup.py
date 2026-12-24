@@ -17,11 +17,12 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office import fitness, pm_models
 from vera_shared.office.batch_queue import BatchQueue
+from vera_shared.office.batch_quota import Gate
 from vera_shared.office.dispatch import offers_repo
 from vera_shared.office.dispatch.accept import ACCEPT_LEASE_S, _check_eligible
 from vera_shared.office.executors.broker_marks import has_live_mark, open_mark
 from vera_shared.office.executors.broker_repo import OfferedTask, Submission, open_submission
-from vera_shared.office.executors.broker_reservations import UNGATED, Admission
+from vera_shared.office.executors.broker_reservations import UNGATED, Admission, take_turn
 from vera_shared.office.executors.broker_returns import pickup_returns
 from vera_shared.office.executors.broker_run_state import LeaseHolder
 from vera_shared.office.ports.executor import NotAllowed
@@ -113,8 +114,9 @@ async def _suits(s: AsyncSession, task: RoomTaskRow, who: LeaseHolder, ident: Le
 
 async def _take(room: str, task_id: str, who: LeaseHolder, free: frozenset[str],
                 access: ProjectAccess, batches: BatchQueue,
-                admission: Admission) -> PickedTask | None:
+                admission: Admission, quota: Gate) -> PickedTask | None:
     async with get_session() as s:
+        await take_turn(s)
         await batches.enter(s)
         ident = await resolve_instance(s, who.principal, who.instance)
         task = await s.scalar(select(RoomTaskRow).where(
@@ -123,7 +125,7 @@ async def _take(room: str, task_id: str, who: LeaseHolder, free: frozenset[str],
         if ident is None or task is None or not await _suits(s, task, who, ident, free, access,
                                                                    admission):
             return None
-        if not await batches.allows(s, task):
+        if not await batches.allows(s, task) or not await quota.opens(s, (room, task_id)):
             return None
         apply_claim(task, agent=who.principal, now=utc_naive_now(), lease_seconds=ACCEPT_LEASE_S,
                     session=None, account=None, identity=ident)
@@ -152,12 +154,13 @@ async def pick_task(who: LeaseHolder, free: frozenset[str], access: ProjectAcces
             yield task_id
 
     batches = BatchQueue(room=room, agent=who.principal, instance_id=who.instance_id)
+    quota = Gate(who.instance_id)
 
     async def ready(s: AsyncSession, task: RoomTaskRow) -> bool:
         return await offers_repo.can_receive_offer(s, task, utc_naive_now(), who.principal)
 
     async for task_id in batches.walk(queue(), ready):
         if (picked := await _take(room, task_id, who, free, access, batches,
-                                  admission)) is not None:
+                                  admission, quota)) is not None:
             return picked
     return None

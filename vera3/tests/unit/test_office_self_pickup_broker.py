@@ -17,8 +17,11 @@ from test_office_broker_executor import (  # noqa: F401
 from vera_shared.db.models_office_offers import OfficeOfferRow
 from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+from vera_shared.office import batch_quota, fitness
 from vera_shared.office.dispatch import live
 from vera_shared.office.executors import broker_adapter
+from vera_shared.office.executors.broker_marks import open_mark
+from vera_shared.office.executors.broker_quota import QuotaView
 from vera_shared.office.executors.broker_returns import pickup_returns
 from vera_shared.office.routing.grants_service import set_project_grants
 from vera_shared.room import task_queue, watchdog
@@ -144,3 +147,39 @@ async def test_temporary_refusal_is_retried_after_a_pause(sqlite_db, pickup) -> 
     await _age(sqlite_db, RoomTaskEventRow, "at", timedelta(minutes=2))
     await ex.tick()
     assert len(broker.submitted) == 1
+
+
+@pytest.mark.parametrize("mode", ["off", "shadow", "on"])
+async def test_a_run_that_ended_in_nothing_gives_no_right_to_another(sqlite_db, pickup, monkeypatch, mode) -> None:
+    """The card was given without room, only to finish its run. A new run costs as much as any other."""
+    async def _fits(*_args):
+        return fitness.Needs()
+
+    _, broker = await _started(sqlite_db)
+    async with sqlite_db() as s:
+        await s.execute(update(OfficeExecutorRow).values(status="offline"))
+    assert await watchdog.check_task("main", "t1", utc_naive_now() + timedelta(hours=6))
+    broker.emit(101, "run.failed", error_class="test_failed")
+    monkeypatch.setattr(fitness, "withheld", _fits)
+    monkeypatch.setenv("OFFICE_PM_BATCHES", mode)
+    ex = _executor(broker)
+    await ex.register()
+    await ex.tick()
+    if mode != "on":
+        assert len(broker.submitted) == 2
+        return
+    task = await _task(sqlite_db)
+    assert (task.status, task.lease_holder, task.fencing_token, len(broker.submitted)) == ("open", None, 2, 1)
+    async with sqlite_db() as s:
+        assert await open_mark(s, "main", "t1") is None
+        assert not (await pickup_returns(s, "main", "t1")).barred
+    await _age(sqlite_db, RoomTaskEventRow, "at", timedelta(minutes=2))
+    await ex.tick()  # as any card of the queue it waits for the proof
+    assert (await _task(sqlite_db)).fencing_token == 2 and len(broker.submitted) == 1
+
+    async def _room(*_args):
+        return batch_quota._Known(view := QuotaView("ok", {"5h": 0.0, "week": 0.0}, ""), view)
+
+    monkeypatch.setattr(batch_quota, "_server", _room)
+    await ex.tick()
+    assert (await _task(sqlite_db)).fencing_token == 3 and len(broker.submitted) == 2

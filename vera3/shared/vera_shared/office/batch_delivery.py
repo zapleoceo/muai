@@ -14,6 +14,7 @@ from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 from vera_shared.office import fitness
 from vera_shared.office.batch_queue import BatchQueue
+from vera_shared.office.batch_quota import Left, Why
 from vera_shared.office.batches import URGENT, Card, related, waits_for_files
 from vera_shared.office.file_barrier import Work
 from vera_shared.office.files_in_work import MAX_LOOKS
@@ -27,9 +28,9 @@ Fits = Callable[[Card], bool]
 Take = Callable[[str, Fits], Awaitable[Any]]
 
 
-def batch_limit(asked: int) -> int:
-    """The only place that limits a batch. The shared quota of an account has to lower the number here."""
-    return max(1, min(asked, MAX_CARDS))
+def batch_limit(asked: int, left: int = MAX_CARDS) -> int:
+    """The only place that limits a batch, its first card included. left: what the subscription still carries."""
+    return max(1, min(asked, MAX_CARDS, left))
 
 
 class BatchDelivery:
@@ -43,16 +44,19 @@ class BatchDelivery:
         self._queue, self._limit = queue, batch_limit(asked)
         self._room, self._me, self._spoken = room, instance_id, frozenset(spoken)
         self._joined = frozenset(joined)
+        self.limited: Why | None = None  # why the last batch is smaller than the session asked for
 
-    async def fill(self, s: AsyncSession, first: str, take: Take) -> list[Card]:
-        """take: the same checks and the same lease as for a single card."""
+    async def fill(self, s: AsyncSession, first: str, take: Take, left: Left) -> list[Card]:
+        """take: the same checks and the same lease as for a single card. left: counted before the first one."""
         batch = [card for card in self._queue.plan if card.task_id == first]
         tried, now = {first}, utc_naive_now()
         if self._limit > 1 and any(self._mates(batch, [], tried)):
+            if (limit := self._allowed(left)) < 2:
+                return batch
             work = await self._queue.work(s, now)  # the lock is ours, so nobody adds to it meanwhile
             others = [card for card in work.others if card.task_id not in self._joined]
             idle = await self._idle(s, first, now)
-            while len(batch) < self._limit and (mate := next(self._mates(batch, others, tried), None)):
+            while len(batch) < limit and (mate := next(self._mates(batch, others, tried), None)):
                 tried.add(mate.task_id)
                 if mate.priority != URGENT and await self._urgent_elsewhere(s, batch, work):
                     break
@@ -67,6 +71,13 @@ class BatchDelivery:
                 if await _try(s, mate.task_id, fits, take):
                     batch.append(fresh[0])
         return batch
+
+    def _allowed(self, left: Left) -> int:
+        limit = batch_limit(self._limit, left.cards)
+        self.limited = left.why if limit < self._limit else None
+        if self.limited:
+            log.info("%s limited to %d: %s", self.id, limit, self.limited)
+        return limit
 
     @staticmethod
     def _belongs(card: Card, batch: list[Card], others: list[Card]) -> bool:

@@ -22,6 +22,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_offers import OfficeOfferRow
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office import pm_models
+from vera_shared.office.batch_quota import first_with_quota
 from vera_shared.office.dispatch import offer_batches, offers_repo, retry_repo
 from vera_shared.office.dispatch.canary import canary_projects, is_canary
 from vera_shared.office.dispatch.issue import (
@@ -155,7 +156,11 @@ async def _send(room: str, task_id: str, epoch: int, round_no: int, start: datet
         if not eligible:
             await s.commit()
             return 0
-        target = next((e for e in eligible if e not in tried), eligible[0])
+        target = await first_with_quota(
+            s, (room, task_id), [e for e in eligible if e not in tried] or eligible[:1])
+        if target is None:  # the card stays in the queue, the next round looks again
+            await s.commit()
+            return 0
         await issue_offer(s, row, target, epoch, round_no, start, now)
         await s.commit()
     return 1
@@ -184,7 +189,7 @@ async def reopen_offer(s: AsyncSession, task: RoomTaskRow, now: datetime, *,
         brokers = await retry_repo.free_projects(s, ranked)
         ranked = await offers_repo.submitter_first(
             s, room, task_id, tuple(e for e in ranked if e in brokers and e not in tried))
-    target = next((executor_id for executor_id in ranked if executor_id not in tried), None)
+    target = await first_with_quota(s, (room, task_id), [one for one in ranked if one not in tried])
     if target is None or not await offers_repo.can_receive_offer(s, task, now, DISPATCHER_AGENT):
         return False
     dispatch = await offers_repo.dispatch_row(s, room, task_id)
