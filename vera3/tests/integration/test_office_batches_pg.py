@@ -68,7 +68,8 @@ def _start_together(monkeypatch, parties):
 async def test_simultaneous_executors_get_different_batches(pg_db, monkeypatch, attempt):  # noqa: F811
     _rule_on(monkeypatch)
     who = await _setup(pg_db, [
-        {"task_id": f"{name}{n}", "priority": 1 if name == "a" else 2, "refs": [{"kind": "url", "ref": url}]}
+        {"task_id": f"{name}{n}", "priority": 1 if name == "a" else 2, "refs": [{"kind": "url", "ref": url}],
+         "paths": [f"{name}{n}.py"]}
         for name, url in LINKS.items() for n in (1, 2)], 2)
     _start_together(monkeypatch, 2)
     got = await asyncio.wait_for(asyncio.gather(*map(_ask, who)), 30)
@@ -83,10 +84,18 @@ async def test_simultaneous_executors_never_share_files(pg_db, monkeypatch):  # 
     assert sum(key is not None for key in got) == 1
 
 
+async def test_simultaneous_executors_take_one_card_without_files(pg_db, monkeypatch):  # noqa: F811
+    _rule_on(monkeypatch)
+    who = await _setup(pg_db, [{"task_id": f"c{n}"} for n in range(4)], 4)
+    _start_together(monkeypatch, 4)
+    got = await asyncio.wait_for(asyncio.gather(*map(_ask, who)), 30)
+    assert sum(key is not None for key in got) == 1
+
+
 async def test_every_card_goes_to_one_executor(pg_db, monkeypatch):  # noqa: F811
     _rule_on(monkeypatch)
-    who = await _setup(pg_db, [{"task_id": f"c{n}", "refs": [{"kind": "url", "ref": LINKS["a"]}]}
-                               for n in range(3)], 5)
+    who = await _setup(pg_db, [{"task_id": f"c{n}", "refs": [{"kind": "url", "ref": LINKS["a"]}],
+                                "paths": [f"c{n}.py"]} for n in range(3)], 5)
     _start_together(monkeypatch, 5)
     got = await asyncio.wait_for(asyncio.gather(*map(_ask, who)), 30)
     assert sorted(filter(None, got)) == ["c0", "c1", "c2"]

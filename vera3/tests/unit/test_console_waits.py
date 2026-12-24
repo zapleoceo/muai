@@ -8,6 +8,7 @@ from console_kit import client, console_app
 from dashboard.console.areas import WORK_PROJECTS_ENV
 from dashboard.console.queue_changes import queue_changes
 from dashboard.console.queue_view import board_view
+from question_kit import for_the_owner
 from sqlalchemy import event
 from vera_shared.db.models_room import (
     RoomMessageRow,
@@ -76,6 +77,7 @@ async def test_owner_question(sqlite_db):
     asked = now - timedelta(minutes=48)
     await _seed(sqlite_db, _card("T", now), RoomTaskQuestionRow(
         room="main", task_id="T", asked_by="claude", question="Какой домен?", asked_at=asked))
+    await for_the_owner()
     item = (await _board(now))["T"]
     assert item.asks_owner and _wait(item) == {"kind": "owner", "since": asked}
 
@@ -166,6 +168,7 @@ async def test_precedence_owner_agent_time_card(sqlite_db):
                 _card("time", now, **{**every, "pending_handoff_to": None}),
                 RoomTaskQuestionRow(room="main", task_id="owner", asked_by="claude", question="Да?",
                                     asked_at=now))
+    await for_the_owner()
     board = await _board(now)
     assert [board[key].waits_for.kind for key in ("owner", "agent", "time")] == ["owner", "agent", "time"]
 

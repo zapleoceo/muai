@@ -5,7 +5,7 @@ Posting takes a per-room transaction lock before INSERT to preserve commit order
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
 
 from sqlalchemy import and_, func, or_, select, text
@@ -96,8 +96,11 @@ async def post_message(*, room: str, message_id: str, from_agent: str, body: str
                        in_reply_to: str | None = None, status: str = "info",
                        from_session: str | None = None, instance: str | None = None,
                        validate_row: Callable[[RoomMessageRow], None] | None = None,
+                       settle: Callable[[AsyncSession], Awaitable[None]] | None = None,
                        ) -> tuple[dict[str, Any], bool]:
-    """(сообщение, deduped). Повтор того же message_id с тем же содержимым — дубль, не ошибка."""
+    """(сообщение, deduped). Повтор того же message_id с тем же содержимым — дубль, не ошибка.
+
+    settle: запись вместе с сообщением, одна транзакция. Её ошибка отменяет и сообщение, повтор её не запускает."""
     if status not in MESSAGE_STATUSES:
         raise ValueError(f"status must be one of {', '.join(MESSAGE_STATUSES)}")
     requires_task = status == "request" or directed_work(body, to_agent)
@@ -117,6 +120,9 @@ async def post_message(*, room: str, message_id: str, from_agent: str, body: str
                     raise RequestTaskRequired
                 if await attestation_for(s, room, task_id):
                     raise MessageConflict("attested task cannot post through generic room_post")
+            if settle is not None and not await s.scalar(select(RoomMessageRow.id).where(
+                    RoomMessageRow.room == room, RoomMessageRow.message_id == message_id)):
+                await settle(s)
             await _lock_room(s, room)
             row = RoomMessageRow(room=room, message_id=message_id,
                                  from_session=from_session, **payload)

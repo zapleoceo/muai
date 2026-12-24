@@ -41,7 +41,12 @@ async def reader(principal: str, instance: str | None) -> bool:
         return True
     if not instance or not private_recipient(principal, "DOT"):
         return False
-    return private_recipient(principal, (await instance_profile(principal, instance)).get("session"))
+    return private_recipient(principal, await verified_session(principal, instance))
+
+
+async def verified_session(principal: str, instance: str | None) -> str | None:
+    """The session name bound to the handle, not the one a caller writes."""
+    return (await instance_profile(principal, instance)).get("session") if instance else None
 
 
 @contextmanager

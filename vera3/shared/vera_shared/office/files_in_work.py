@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
-from vera_shared.office.batches import Card, ahead, batch_mode, share_files, waits_for_files
+from vera_shared.office.batches import Card, ahead, batch_mode, collide, waits_for_files
 from vera_shared.office.executors.broker_marks import UNREAD_MAX_S, has_live_mark, mark_state
 
 Ready = Callable[[AsyncSession, RoomTaskRow], Awaitable[bool]]
@@ -46,7 +46,7 @@ class Waiting:
     """Free cards in the order of the queue. A card that nobody may take now keeps no files."""
 
     def __init__(self, room: str, cards: Iterable[Card], ready: Ready) -> None:
-        self.cards = sorted((card for card in cards if card.names_files),
+        self.cards = sorted((card for card in cards if card.may_wait),
                             key=lambda card: card.queue_key)
         self._room, self._check = room, ready
         self._ready: dict[str, bool] = {}
@@ -70,7 +70,7 @@ class Waiting:
 async def files_wait(s: AsyncSession, row: RoomTaskRow, now: datetime, ready: Ready) -> bool:
     """The rule itself keeps this free card waiting: its files are in work or kept for an earlier card."""
     card = Card.of(row)
-    if batch_mode() != "on" or not card.names_files:
+    if batch_mode() != "on" or not card.may_wait:
         return False
     busy = await _busy(s, row, now)
     return waits_for_files(card, busy) or await Waiting(
@@ -82,7 +82,7 @@ async def files_busy(s: AsyncSession, row: RoomTaskRow, now: datetime) -> bool:
     if batch_mode() != "on":
         return False
     card = Card.of(row)
-    return card.names_files and waits_for_files(card, await _busy(s, row, now))
+    return card.may_wait and waits_for_files(card, await _busy(s, row, now))
 
 
 async def _busy(s: AsyncSession, row: RoomTaskRow, now: datetime) -> list[Card]:
@@ -94,9 +94,9 @@ async def files_free_since(s: AsyncSession, row: RoomTaskRow, after: datetime, n
     """When the last work on the files of this card, or of the cards that waited before it, ended.
     None: it ended before `after`."""
     card, task, event = Card.of(row), RoomTaskRow, aliased(RoomTaskEventRow)
-    if batch_mode() != "on" or not card.names_files:
+    if batch_mode() != "on" or not card.may_wait:
         return None
-    wanted = [card, *(other for other in await _free_before(s, row, now) if share_files(card, other))]
+    wanted = [card, *(other for other in await _free_before(s, row, now) if collide(card, other))]
     ended = await s.execute(select(*FIELDS, event.kind, event.at).join(event, and_(
         event.room == task.room, event.task_id == task.task_id)).where(
             task.room == row.room, task.task_id != row.task_id, _in_project(card.project),
@@ -104,7 +104,7 @@ async def files_free_since(s: AsyncSession, row: RoomTaskRow, after: datetime, n
                 and_(*_mark(event), event.at > after - RUN_LIMIT, has_live_mark()))))
     times = [at for other in ended
              if (at := other.at if other.kind in _ENDS else other.at + RUN_LIMIT) <= now
-             and any(share_files(one, Card.of(other)) for one in wanted)]
+             and any(collide(one, Card.of(other)) for one in wanted)]
     return max(times, default=None)
 
 

@@ -28,6 +28,7 @@ from vera_shared.voice_help.fact_route import fresh_facts_action
 from vera_shared.voice_help.hold import ask_owner_once
 from vera_shared.voice_help.policy import (
     AGENT,
+    DEFAULT_QUESTION,
     DOT_RESULT_NOTE,
     ESCALATE_TO,
     RESPONSIBLE,
@@ -38,11 +39,14 @@ from vera_shared.voice_help.policy import (
     UNCERTAIN_TITLE,
     help_room,
     help_task_id,
+    in_work_window,
     project_for,
     routes_to_dot,
 )
 
 TITLE_CHARS = 80
+#: Вместо слов просьбы, сказанной при окне IT STEP: заголовок и вопрос видны в Telegram.
+NEUTRAL_TITLE = "Голосовая просьба"
 ACTION_CHARS = 1500
 DOUBT_CHARS = 40
 #: Предел next_action в комнате (`task_fields`); режется хвост — «Услышано».
@@ -115,6 +119,9 @@ async def open_help_task(*, command_id: str, event_id: int | None, instruction: 
         refs.insert(0, {"kind": "voice_event", "ref": str(event_id)})
     title, action, body = help_texts(clean, uncertain=uncertain, doubts=doubts,
                                     reference_at=reference_at)
+    if in_work_window(src):
+        title = f"{UNCERTAIN_TITLE} {NEUTRAL_TITLE}" if uncertain else NEUTRAL_TITLE
+        question = question and DEFAULT_QUESTION
     if preliminary and not uncertain:
         note = redact_secrets(preliminary)
         action = f"{action[:max(0, NEXT_ACTION_CHARS - len(note) - 2)]}\n\n{note}"
