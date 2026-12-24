@@ -12,7 +12,12 @@ from sqlalchemy import bindparam, inspect, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
-from vera_shared.finance.explain_repo import OWNER_ANSWER, row_lock
+from vera_shared.finance.explain_repo import (
+    OWNER_ANSWER,
+    explanation_field,
+    explanation_join,
+    row_lock,
+)
 from vera_shared.timeutil import utc_naive_now
 
 
@@ -103,6 +108,23 @@ async def owner_answered(s: AsyncSession, keys: list[Any], by: Literal["external
     await s.execute(text(f"SELECT t.id{these} ORDER BY t.id{row_lock(s)}").bindparams(several), args)
     return set((await s.execute(
         text(f"SELECT t.{by}{these} AND {await _answered(s)}").bindparams(several), args)).scalars())
+
+
+async def owner_explanations(refs: set[str], keys: list[str]) -> dict[str, str]:
+    """Операции этих счетов, которые владелец объяснил сам: `external_hash` -> его слова. Только чтение."""
+    if not refs or not keys:
+        return {}
+    async with get_session() as s:
+        if not await _has(s, "fin_transactions"):
+            return {}
+        edited = await _has(s, "fin_explanations")
+        words = explanation_field("explanation", edited)
+        stmt = text(f"SELECT t.external_hash, {words} AS said FROM fin_transactions t"
+                    f" JOIN fin_accounts a ON a.id = t.account_id{explanation_join(edited)}"
+                    f" WHERE a.provider_ref IN :refs AND t.external_hash IN :keys AND {await _answered(s)}")
+        rows = (await s.execute(stmt.bindparams(bindparam("refs", expanding=True), bindparam("keys", expanding=True)),
+                                {"refs": sorted(refs), "keys": keys})).all()
+    return {row.external_hash: row.said or "" for row in rows}
 
 
 async def fill_counterparty(s: AsyncSession, names: dict[str, str]) -> int:

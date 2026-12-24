@@ -87,7 +87,8 @@ def _classify(entry: dict, candidate: dict, state: dict, duplicate: bool) -> dic
             "payer": role[1], "account_owner": role[2], "reason": reason, "rule": rule, "key": key,
             "confirmation_required": candidate.get("needs_review", True) and not posted or posted and "unknown" in role[1:],
             "group": group if not reason else ident, "alias": bool(key and group != key),
-            "receipt_category": profile["category"], "others": candidate.get("others", []),
+            "receipt_category": profile["category"], "confirmed": posted or bool(candidate.get("confirmed")),
+            "others": candidate.get("others", []),
             "stamp": _stamp(ident, entry["rev"], role, key, profile, candidate["proof"], entry["day"],
                             entry["currency"], entry["amount"], reason)}
 
@@ -110,7 +111,8 @@ async def _card_candidates(month: str, existing: dict) -> dict:
             row = existing.get(key, item)
             if not row.get("archived") and row["day"].startswith(month):
                 items[key] = {**item, "rev": 0}
-    return items
+    answered = await bybit_sync.confirmed(items.values())
+    return {key: {**item, **answered.get(key, {})} for key, item in items.items()}
 
 
 async def _month(month: str, state: dict, rows=st.rows) -> tuple[list[dict], dict]:

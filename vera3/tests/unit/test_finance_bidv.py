@@ -246,3 +246,18 @@ def test_a_reversed_card_payment_is_not_a_second_expense():
     paid = parse(card(), CARD)
     back = parse(card(), CARD.replace("GIAO DỊCH", "HỦY GIAO DỊCH", 1))
     assert (back["kind"], back["classification"]) == ("refund", "refund") and back["proof"] != paid["proof"]
+
+
+@pytest.fixture
+def two_mailboxes(monkeypatch):
+    monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["gmail","fixture"],["gmail","relative"]]')
+
+
+def test_bank_confirmed_recipient_belongs_to_one_mailbox_only(two_mailboxes):
+    """Счёт, который подтвердил банк, свой только у того пользователя, чьё письмо его назвало."""
+    row = {"id": 1, "at": datetime(2026, 1, 4, 5), "source": "gmail", "project": "personal", "triage": {},
+           "content": card(), "meta": {"subject": CARD, "from": SENDER}}
+    mine, = sources.extract({**row, "account": "fixture"}, set(), OWN)
+    other, = sources.extract({**row, "account": "relative"}, set(), OWN)
+    assert (mine["payer"], mine["account_owner"]) == ("self", "self")
+    assert (other["payer"], other["account_owner"]) == ("unknown", "unknown") and mine["account_key"] != other["account_key"]
