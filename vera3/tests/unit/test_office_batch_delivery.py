@@ -508,13 +508,13 @@ async def test_a_request_that_cannot_be_recognised_again_gets_one_card(sqlite_db
 
 async def test_a_card_read_before_its_lock_is_read_again(sqlite_db, on, monkeypatch) -> None:  # noqa: F811
     """The check of fairness has loaded a2 already. Its state under the lock decides, not that copy."""
-    leaves = BatchDelivery._leaves_enough
+    leaves, loaded = BatchDelivery._leaves_enough, []  # a session forgets a row that nobody refers to
 
     async def _changed(self, s, mate, *args):
-        kept = await s.get(RoomTaskRow, ("main", mate.task_id))
+        loaded.append(await s.get(RoomTaskRow, ("main", mate.task_id)))
         await s.execute(update(RoomTaskRow).where(RoomTaskRow.task_id == "a2").values(
             recovery_hold=True).execution_options(synchronize_session=False))
-        return kept is not None and await leaves(self, s, mate, *args)
+        return await leaves(self, s, mate, *args)
 
     monkeypatch.setattr(BatchDelivery, "_leaves_enough", _changed)
     await _add(sqlite_db, *_family())

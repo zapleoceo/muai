@@ -70,7 +70,7 @@ async def task_next(
     lease_seconds: Lease = DEFAULT_LEASE_S, additional: bool = False,
     batch: Batch = None,
 ) -> dict[str, Any]:
-    """Взять следующую карточку из очереди или продолжить свою. additional=true берёт ещё одну для параллельной работы. batch=<сколько карточек> берёт сразу несколько смежных: остальные ждут в batch.waiting, веди их по очереди, ненужную верни через task_finish(status=open)."""
+    """Взять следующую карточку из очереди или продолжить свою. additional=true берёт ещё одну для параллельной работы, batch=<сколько> берёт сразу несколько смежных: порядок и номера захвата в batch.cards, ненужную верни через task_finish со status=open."""
     result = await room_task_next(ctx, project=project, lease_seconds=lease_seconds, instance=instance,
                                   session=await session_of(client_of(ctx), instance), additional=additional,
                                   batch=batch)
