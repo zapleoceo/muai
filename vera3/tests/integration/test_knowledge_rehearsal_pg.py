@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import threading
 import time
 from typing import Any
 
@@ -21,7 +22,7 @@ from knowledge_pg_kit import (
     recover_journal,
     run_sql,
 )
-from vera_shared.knowledge import journal
+from vera_shared.knowledge import intake, journal
 from vera_shared.knowledge.intake import run_pass
 from vera_shared.knowledge.stats import format_stats, read_stats
 
@@ -110,7 +111,8 @@ async def test_a_failure_of_the_journal_and_its_counter_is_seen(db):
     assert [item[:3] for item in await queue_rows(db)] == [("a", 1, "new"), ("a", 2, "retracted")]
 
 
-async def test_lost_deletions_come_back_in_portions(db, monkeypatch):
+@pytest.mark.parametrize(("batch", "portions"), [(10, [2, 2, 1]), (1, [1] * 5)])
+async def test_lost_deletions_come_back_in_portions(db, monkeypatch, batch, portions):
     monkeypatch.setattr(journal, "REQUEUE_ROWS", 2)
     rows = [await add_event(db, f"e{n}") for n in range(5)]
     await run_pass(10)
@@ -120,12 +122,28 @@ async def test_lost_deletions_come_back_in_portions(db, monkeypatch):
     await db.execute("SELECT nextval('knowledge_change_losses')")
     taken: list[int] = []
     for _ in range(100):  # восстановление ждёт и транзакций соседних тестов
-        taken.append((await run_pass(10)).changes)
+        taken.append((await run_pass(batch)).changes)
+        assert await _count(db, "knowledge_changes") <= 1
         if sum(taken) == 5:
             break
         await asyncio.sleep(0.1)
-    assert [n for n in taken if n] == [2, 2, 1]
+    assert [n for n in taken if n] == portions
     assert (await read_stats()).missed == 0
+
+
+async def test_texts_are_parsed_off_the_event_loop(db, monkeypatch):
+    threads: list[int] = []
+    parse = intake.plan_batch
+
+    def spy(*args: Any) -> Any:
+        threads.append(threading.get_ident())
+        return parse(*args)
+
+    monkeypatch.setattr(intake, "plan_batch", spy)
+    await add_event(db, "a")
+    await run_pass(10)
+    assert threads and threading.get_ident() not in threads
+    assert await _count(db, "knowledge_queue") == 1
 
 
 async def test_a_disabled_trigger_is_seen(db):

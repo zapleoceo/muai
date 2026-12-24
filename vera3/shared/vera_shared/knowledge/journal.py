@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.knowledge.intake_repo import ArchiveState
 
 _TRIGGERS = 3
-#: сколько удалённых строк возвращается в журнал за проход: одна вставка не держит приём и не раздувает журнал
+#: до какого размера журнал дополняется удалёнными строками: восстановление не обгоняет разбор
 REQUEUE_ROWS = 1000
 
 
@@ -50,13 +50,19 @@ async def journal_works(s: AsyncSession) -> bool:
 async def _requeue_missing(s: AsyncSession) -> bool:
     """→ все ли удалённые найдены. Перечитывание архива их не заметит: строк в events уже нет.
 
-    Разобранная строка теряет `event_row_id`, поэтому каждый проход берёт следующие."""
+    Разобранная строка теряет `event_row_id`, поэтому каждый проход берёт следующие, но только в свободное
+    место: пока в журнале REQUEUE_ROWS записей, новых не добавляется."""
+    waiting = int(await s.scalar(text(
+        "SELECT count(*) FROM (SELECT 1 FROM knowledge_changes LIMIT :rows) q"), {"rows": REQUEUE_ROWS}) or 0)
+    room = REQUEUE_ROWS - waiting
+    if room <= 0:
+        return False
     added = await s.scalars(text(
         "INSERT INTO knowledge_changes (event_row_id) SELECT k.event_row_id FROM knowledge_events k"
         " WHERE k.event_row_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM events e WHERE e.id = k.event_row_id)"
         " AND NOT EXISTS (SELECT 1 FROM knowledge_changes c WHERE c.event_row_id = k.event_row_id)"
-        " LIMIT :rows RETURNING event_row_id"), {"rows": REQUEUE_ROWS})
-    return len(added.all()) < REQUEUE_ROWS
+        " LIMIT :rows RETURNING event_row_id"), {"rows": room})
+    return len(added.all()) < room
 
 
 async def _current_xid(s: AsyncSession) -> int:
