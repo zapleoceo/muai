@@ -6,7 +6,7 @@ import logging
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from vera_shared.db.engine import get_session
@@ -131,12 +131,13 @@ async def touch(principal: str, instance: str | None) -> None:
     """Any Room call with a live handle is contact. One conditional write per row and minute."""
     if not instance:
         return
-    now = utc_naive_now()
     try:
         async with get_session() as db:
-            await db.execute(update(Client).where(
-                handle_owner(principal, instance), Client.last_seen_at <= now - TOUCH_EVERY)
-                .values(last_seen_at=now).execution_options(synchronize_session=False))
+            row = await db.scalar(select(Client).where(
+                handle_owner(principal, instance), Client.last_seen_at <= utc_naive_now() - TOUCH_EVERY)
+                .with_for_update())
+            if row is not None:
+                row.last_seen_at = utc_naive_now()  # After the lock: later than a mark set while we waited.
     except (SQLAlchemyError, TimeoutError):  # the mark must not fail the call itself
         log.warning("last contact of an instance was not saved")
 
