@@ -267,7 +267,8 @@ async def test_verified_nbu_rate_is_delivered_by_normal_help_receipt_without_an_
     await help_worker.track_help(sender, pass_started)
     row = await queue_row(command_id)
     assert row.help_state == "closed" and row.source["delivery"]["message_id"] == 1
-    assert len(sender.sent) == 1 and "45,1234" in sender.sent[0] and "https://bank.gov.ua/en/markets/exchangerates" in sender.sent[0]
+    assert len(sender.sent) == 1 and "45,1234" in sender.sent[0]
+    assert "https://bank.gov.ua/en/markets/exchangerates" in sender.sent[0]
     await help_worker.track_help(sender, utc_naive_now())
     assert len(sender.sent) == 1
 
