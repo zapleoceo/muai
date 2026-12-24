@@ -71,7 +71,10 @@ async def _rows(pg_db):  # noqa: F811
 
 
 async def _fill(pg_db, issued, task):  # noqa: F811
-    from vera_shared.db.models_office_access import OfficeAccessProbeRow, OfficeAccessResultRow
+    from vera_shared.db.models_office_access import (
+        OfficeAccessProbeRow,
+        OfficeAccessResultRow,
+    )
     from vera_shared.db.models_office_offers import OfficeOfferRow
     from vera_shared.db.models_office_registry import (
         OfficeExecutorEventRow,
@@ -108,7 +111,10 @@ async def _fill(pg_db, issued, task):  # noqa: F811
 
 
 async def test_the_documented_copy_brings_back_what_was_removed(pg_db, tmp_path, monkeypatch):  # noqa: F811
-    from vera_shared.db.models_office_registry import OfficeExecutorEventRow, OfficeExecutorRow
+    from vera_shared.db.models_office_registry import (
+        OfficeExecutorEventRow,
+        OfficeExecutorRow,
+    )
     from vera_shared.room.session_forget import TRACES, count_silent, forget_step
     copy, recovery = _commands()
     dev, back = await _dev(session="Dev"), await _dev(session="Back")
