@@ -5,7 +5,6 @@ import html
 import re
 from dataclasses import dataclass
 from datetime import UTC, timedelta
-from email.utils import parseaddr
 
 from vera_shared.inbox import owner_actions
 from vera_shared.ingest.envelope import message_body
@@ -88,11 +87,6 @@ def notice(row: Row) -> Notice | None:
     if row["source"] != "gmail" or meta.get("direction") != "received":
         return None
     return parse(str(meta.get("sender_verified") or ""), row)
-
-
-def past_notice(row: Row) -> Notice | None:
-    """A letter from before `sender_verified`: the owner vouched for it himself."""
-    return parse(parseaddr(str((row.get("meta") or {}).get("from") or ""))[1].rpartition("@")[2].lower(), row)
 
 
 async def known(row: Row) -> str | None:

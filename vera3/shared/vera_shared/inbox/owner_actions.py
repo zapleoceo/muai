@@ -25,8 +25,11 @@ WINDOW = timedelta(minutes=30)
 RETRO_SOURCE = "owner_retro"
 SOURCES = frozenset({"duet", "dot", "console"})
 # Допустимые значения: системы и действия — закрытые наборы, params — поля фиксированного формата.
-# Services whose letters about a login name the device (dashboard.console.inbox.own_login).
-LOGIN_SYSTEMS = frozenset({"cloudflare", "vercel", "openrouter", "opera", "grok", "instagram", "threads", "link", "openai"})
+# Senders of letters about a login that name the device (dashboard.console.inbox.own_login).
+LOGIN_SENDERS = {"notify.cloudflare.com": "cloudflare", "vercel.com": "vercel", "openrouter.ai": "openrouter",
+                 "auth.opera.com": "opera", "x.ai": "grok", "mail.instagram.com": "instagram",
+                 "mail.threads.net": "threads", "link.com": "link", "tm.openai.com": "openai"}
+LOGIN_SYSTEMS = frozenset(LOGIN_SENDERS.values())
 SYSTEMS = frozenset({"bybit", "binance", "okx"}) | LOGIN_SYSTEMS
 LOGIN = "login_new_device"
 # Only Dmitry himself: the Pult button, a Telegram reply, his words of 25.12.2026 about past letters.
@@ -164,6 +167,10 @@ async def mark_expected(source_ref: str, *, recorded_by: str) -> OwnerAction:
                 and item.owner_action_id:
             done = await s.get(Row, item.owner_action_id)
             if done is not None:
+                if recorded_by in BY_OWNER and done.recorded_by not in BY_OWNER:
+                    # An agent closed it first. The owner's own word is what teaches the device.
+                    done.recorded_by, item.decided_by = recorded_by, f"owner:{recorded_by}"
+                    await s.commit()
                 return _action(done)
         if item.kind != "security" or item.reaction != "security_alert" or not isinstance(found, dict):
             raise NotSecurityAlert("это не уведомление безопасности или оно уже закрыто")

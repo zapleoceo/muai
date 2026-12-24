@@ -1,6 +1,7 @@
 """The owner's own login from his device is not an alarm. Everything uncertain still is. All values are made up."""
 from __future__ import annotations
 
+import os
 import re
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -20,10 +21,15 @@ from test_inbox_dispatch import add, event
 from test_inbox_one_triage import card, one, said  # noqa: F401
 from test_inbox_recovery import configure, lease
 from vera_shared.db.engine import get_session
+from vera_shared.db.models import EventRow
 from vera_shared.db.models_inbox import InboxItemRow, OwnerActionRow
 from vera_shared.inbox import alarm
 from vera_shared.inbox import owner_actions as oa
 from vera_shared.timeutil import utc_naive_now
+
+os.environ.setdefault("GMAIL_CLIENT_ID", "test")
+os.environ.setdefault("GMAIL_CLIENT_SECRET", "test")
+from ingestor_gmail import sender_backfill  # noqa: E402
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("sqlite_db")]
 HOME, OTHER = "203.0.113.7", "198.51.100.9"
@@ -243,17 +249,76 @@ async def test_formats_of_the_services(domain, subject, body, params):
     assert (found.params if found else None) == params
 
 
+async def test_reply_after_an_agent_closed_the_alarm_is_remembered(sqlite_db, one):  # noqa: F811
+    await alarmed(sqlite_db)
+    await oa.mark_expected("1", recorded_by="pult-mcp")
+    assert not await oa.confirmed_login("instagram", MAIL, CITY, utc_naive_now())
+    message = reply("это я")
+    assert await office_alarms.handle_reply(message, 5, 9)
+    assert "Запомнил" in message.reply.await_args.args[0]
+    assert await oa.confirmed_login("instagram", MAIL, CITY, utc_naive_now())
+    await oa.mark_expected("1", recorded_by="pult-mcp")  # a later press by the agent takes nothing back
+    assert await oa.confirmed_login("instagram", MAIL, CITY, utc_naive_now())
+
+
+@pytest.mark.parametrize("change", ["forgotten", "closed"])
+async def test_reply_does_not_claim_what_was_not_remembered(sqlite_db, one, change):  # noqa: F811
+    await alarmed(sqlite_db)
+    async with get_session() as db:
+        if change == "closed":
+            await db.execute(update(InboxItemRow).values(reaction="no_action"))
+    if change == "forgotten":
+        await oa.mark_expected("1", recorded_by="owner")
+        async with get_session() as db:
+            await db.execute(update(OwnerActionRow).values(confirmed=False))
+    message = reply("это я")
+    assert await office_alarms.handle_reply(message, 5, 9)
+    assert "Запомнил" not in message.reply.await_args.args[0]
+    assert not await oa.confirmed_login("instagram", MAIL, CITY, utc_naive_now())
+
+
+async def test_senders_are_the_same_in_both_services():
+    assert {domain: letter.system for domain, letter in own_login.LETTERS.items()} == oa.LOGIN_SENDERS
+
+
+@pytest.mark.parametrize("results,write,stored", [
+    ("mx.google.com; dkim=pass header.i=@mail.instagram.com header.s=s header.b=abc; "
+     "dmarc=pass (p=REJECT) header.from=mail.instagram.com", True, "mail.instagram.com"),
+    ("mx.google.com; dkim=pass header.i=@mail.instagram.com header.s=s header.b=abc; "
+     "dmarc=pass (p=REJECT) header.from=mail.instagram.com", False, None),
+    ("mx.google.com; dkim=pass header.i=@evil.test header.s=s header.b=abc; "
+     "dmarc=fail (p=REJECT) header.from=mail.instagram.com", True, None),
+])
+async def test_past_letter_gets_the_same_sender_check(sqlite_db, monkeypatch, results, write, stored):
+    now, sender = utc_naive_now(), "Instagram <security@mail.instagram.com>"
+    row = event(1, source="gmail", account=MAIL, received_at=now - timedelta(days=9), at=now, meta={
+        "direction": "received", "subject": INSTAGRAM["subject"], "from": sender})
+    row.source_event_id = "m1"
+    row.content_text = city_letter()
+    await add(sqlite_db, row)
+    monkeypatch.setattr(sender_backfill.MessageFetcher, "token", AsyncMock(return_value="t"))
+    monkeypatch.setattr(sender_backfill, "fetch_headers", AsyncMock(return_value={"payload": {"headers": [
+        {"name": "From", "value": sender}, {"name": "Authentication-Results", "value": results}]}}))
+    assert sum((await sender_backfill.verify(now, write=write)).values()) == 1
+    async with get_session() as db:
+        assert (await db.get(EventRow, 1)).metadata_.get("sender_verified") == stored
+    assert bool(await own_login_past.learn(now, write=True)) is bool(stored)
+
+
 async def test_past_letters_are_learned_once_and_only_from_his_devices(sqlite_db):
     now = utc_naive_now()
 
-    def past(n, device, at):
+    def past(n, device, at, sender="mail.instagram.com"):
         row = event(n, source="gmail", account=MAIL, received_at=at, at=at, meta={
-            "direction": "received", "subject": INSTAGRAM["subject"], "from": "Instagram <security@mail.instagram.com>"})
+            "direction": "received", "subject": INSTAGRAM["subject"], "from": "Instagram <security@mail.instagram.com>",
+            **({"sender_verified": sender} if sender else {})})
         row.content_text = city_letter(device=device)
         return row
 
     await add(sqlite_db, past(1, "Windows · Chrome", now - timedelta(days=90)),
-              past(2, "Apple iPhone · Instagram", now - timedelta(days=9)), past(3, "Linux · Opera", now))
+              past(2, "Apple iPhone · Instagram", now - timedelta(days=9)), past(3, "Windows · Opera", now),
+              past(4, "Linux · Chrome", now - timedelta(days=9)),
+              past(5, "Windows · Edge", now - timedelta(days=9), sender=None))
     before = now - timedelta(minutes=1)
     assert await own_login_past.learn(before, write=False) == {"instagram windows-chrome": 1}
     assert not await oa.confirmed_login("instagram", MAIL, CITY, now)

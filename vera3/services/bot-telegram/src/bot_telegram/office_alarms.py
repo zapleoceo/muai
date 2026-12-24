@@ -64,10 +64,11 @@ async def handle_reply(message: Message, owner: int, bot: int) -> bool:
     try:
         made = await owner_actions.mark_expected(str(event), recorded_by="telegram")
     except (LookupError, owner_actions.NotSecurityAlert, ValueError):
-        text = "Запомнить не получилось: в этом сообщении нет данных об устройстве."
+        text = "Запомнить не получилось: тревога уже закрыта или в ней нет данных об устройстве."
     else:
-        text = ("Запомнил. Такой же вход с этого устройства и места больше не вызовет тревогу."
-                if made.system in owner_actions.LOGIN_SYSTEMS
+        known = (made.system in owner_actions.LOGIN_SYSTEMS and made.confirmed
+                 and made.recorded_by in owner_actions.BY_OWNER)
+        text = ("Запомнил. Такой же вход с этого устройства и места больше не вызовет тревогу." if known
                 else "Записал, что это были вы.")
     await message.reply(text, parse_mode=None)
     return True
