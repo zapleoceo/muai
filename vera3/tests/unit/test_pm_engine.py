@@ -10,12 +10,14 @@ from bot_telegram import office_questions as bot
 from dashboard.console import (
     office_pm,
     pm_brief,
+    pm_brief_role,
     pm_questions,
     pm_role,
     pm_server_role,
     studio_broker,
     studio_tasks,
 )
+from dashboard.console.department import api as department_api
 from dashboard.console.department import role_worker, roles, sending, store, worker
 from dashboard.console.inbox import repo
 from dashboard.console.studio_team import state as st
@@ -98,9 +100,9 @@ async def answers():
         return [(a.answered_by, a.text) for a in await db.scalars(select(RoomTaskAnswerRow))]
 
 
-async def order(key="c"):
+async def order(key="c", title="Пульт"):
     async with st.atomic():
-        await office_pm.enqueue(task_id=key, project="muai", title="Пульт", goal="Добавить поле", trusted=True)
+        await office_pm.enqueue(task_id=key, project="muai", title=title, goal=f"Добавить поле в {title}", trusted=True)
         await st.put(repo.RECEIPT, key, {"task_id": key, "pm_preparing": True})
 
 
@@ -193,7 +195,7 @@ async def test_one_of_two_questions_does_not_free_the_card(broker):
 
 @pytest.mark.parametrize("reply,reason", [
     (json.dumps({"kind": "owner", "basis": "выбор цели"}), "выбор цели"), ("не JSON", "не разобран"),
-    ({"status": "error", "error_code": "quota_exhausted"}, "quota_exhausted")])
+    ({"status": "error", "error_code": "cli_error"}, "cli_error")])
 async def test_a_question_pm_cannot_answer_is_passed_on(broker, reply, reason):
     broker.replies = [reply]
     qid = await ask()
@@ -201,6 +203,87 @@ async def test_a_question_pm_cannot_answer_is_passed_on(broker, reply, reason):
     assert event["state"] == "failed" and reason in event["error"] and len(broker.bodies) == 1
     assert not await answers()
     assert await to_owner_when_confirmed(qid)
+
+
+async def test_a_question_does_not_wait_for_the_quota(broker):
+    broker.replies = [{"status": "error", "error_code": "quota_exhausted", "retry_at": None}]
+    qid = await ask()
+    row = await drive()
+    assert row["state"] == "failed" and "quota_exhausted" in row["error"]
+    assert len(broker.bodies) == 1 and not await answers()
+    assert await to_owner_when_confirmed(qid)
+
+
+SPENT = {"status": "error", "error_code": "quota_exhausted", "retry_at": "2099-01-01T00:00:00+00:00"}
+WAITS = "Ждёт лимита подписки до 01.01"
+
+
+async def quota_wait(broker, *later):
+    """The brief `c` waits for the quota, `later` are the next answers of the Broker."""
+    broker.replies = [SPENT, *later]
+    await order()
+    for _ in range(3):
+        await worker.tick(schedule=False)
+    event, = await store.rows()
+    assert event["state"] == "queued" and WAITS in (await brief_doc())["reason"] and WAITS in await receipt_reason()
+    return event
+
+
+async def receipt_reason():
+    return (await st.require(repo.RECEIPT, "c"))["reason"]
+
+
+async def test_a_brief_stopped_during_the_wait_does_not_hold_the_others(broker):
+    event = await quota_wait(broker, BRIEF)
+    await order("d", "Отчёт")
+    await department_api.stop_event(event["id"])
+    for _ in range(6):
+        await worker.tick(schedule=False)
+    first, second = await brief_doc(), await st.require(office_pm.KIND, "d")
+    assert (first["state"], second["state"]) == (office_pm.FAILED, "ready")
+    assert "остановлена" in first["reason"] and "остановлена" in await receipt_reason()
+    assert len(broker.bodies) == 2 and len(await store.rows()) == 2  # one turn each, `c` is not asked again
+
+
+async def test_an_error_of_one_brief_does_not_hold_the_next(broker, monkeypatch):
+    event = await quota_wait(broker)
+    await order("d", "Отчёт")
+    follow = pm_brief_role._follow
+
+    async def broken(row):
+        if row["id"] == "c":
+            raise KeyError("error")
+        await follow(row)
+    monkeypatch.setattr(pm_brief_role, "_follow", broken)
+    await pm_brief_role.intake()
+    assert (await st.require(office_pm.KIND, "d"))["engine"] not in (None, event["id"])
+
+
+async def test_an_ordinary_failure_after_the_wait_replaces_its_reason(broker):
+    event = await quota_wait(broker, {"status": "error", "error_code": "cli_error"})
+    await store.save({**event, "due": None})
+    for _ in range(3):
+        await worker.tick(schedule=False)
+    assert "cli_error" in (await brief_doc())["reason"] and "cli_error" in await receipt_reason()
+
+
+@pytest.mark.parametrize("mode", ["off", "drain"])
+async def test_a_switched_off_engine_does_not_keep_a_waiting_brief(broker, monkeypatch, mode):
+    await quota_wait(broker, BRIEF)
+    monkeypatch.setenv("PM_ENGINE", mode)
+    for _ in range(3):
+        await worker.tick(schedule=False)
+    if mode == "drain":
+        assert (await brief_doc())["engine"] is None and (await store.rows())[0]["state"] == "done"
+        monkeypatch.setenv("PM_ENGINE", "off")
+    old = await office_pm._claim()
+    assert old["id"] == "c" and not old.get("engine") and WAITS not in await receipt_reason()
+    monkeypatch.setenv("PM_ENGINE", "on")
+    for event in await store.rows():
+        await store.save({**event, "due": None})
+    for _ in range(3):
+        await worker.tick(schedule=False)
+    assert len(broker.bodies) == 1 and (await brief_doc())["state"] == "running"  # the late event does nothing
 
 
 async def test_a_hint_that_cannot_be_written_does_not_hide_the_question(broker, monkeypatch):

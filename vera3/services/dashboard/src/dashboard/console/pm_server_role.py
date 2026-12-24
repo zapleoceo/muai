@@ -38,6 +38,10 @@ async def apply(event: dict[str, Any], answer: roles.Answer) -> roles.Done | rol
     return _while_on(await _WORK[event["kind"]].apply(event, answer))
 
 
+async def _on_quota(event: dict[str, Any], message: str) -> roles.Done | roles.Fail | roles.Wait:
+    return _while_on(await _WORK[event["kind"]].on_quota(event, message))
+
+
 async def intake() -> None:
     """Questions first: an executor is blocked until the answer."""
     await pm_questions.intake()
@@ -45,4 +49,5 @@ async def intake() -> None:
 
 
 ROLE = roles.Role(id=pm_engine.PM, title=CATALOG[pm_engine.PM][0], queue=CATALOG[pm_engine.PM][2],
-                  prepare=prepare, apply=apply, enabled=pm_engine.enabled, intake=intake)
+                  prepare=prepare, apply=apply, enabled=pm_engine.enabled, intake=intake,
+                  on_quota=_on_quota)

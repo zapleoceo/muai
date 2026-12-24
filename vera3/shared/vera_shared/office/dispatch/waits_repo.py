@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
-from sqlalchemy import exists, or_, select
+from sqlalchemy import and_, exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -17,6 +17,8 @@ from vera_shared.office.executors.broker_marks import BROKER_PREFIX
 from vera_shared.office.registry.registry_repo import add_event
 
 QUOTA_PAUSE = "quota_pause"
+#: чем кончается ожидание держателя раньше срока; возврат в open его сохраняет
+_WAIT_ENDS = ("waiting", "claimed", "handoff_accept", "progress", "wait_resolved")
 Pauses = tuple[tuple[datetime, datetime], ...]
 
 
@@ -34,6 +36,20 @@ async def quota_pauses(s: AsyncSession, since: datetime, barred: Iterable[str]) 
         ev.kind == QUOTA_PAUSE, ev.at > since - QUOTA_MAX).order_by(ev.at, ev.id))
     pauses = ((at, datetime.fromisoformat(data["until"])) for at, data in rows)
     return tuple((at, until) for at, until in pauses if until > since)
+
+
+async def holder_waits(s: AsyncSession, room: str, task_id: str) -> Pauses:
+    """Ожидания, которые поставил держатель: до срока карточку никому не предлагают, и это не нехватка исполнителя."""
+    ev = RoomTaskEventRow
+    found: list[tuple[datetime, datetime]] = []
+    for at, kind, data in await s.execute(select(ev.at, ev.kind, ev.data).where(
+            ev.room == room, ev.task_id == task_id, or_(ev.kind.in_(_WAIT_ENDS), and_(
+                ev.kind == "watchdog_action", ev.data["action"].as_string() == "pm_requeue"))).order_by(ev.id)):
+        if found and found[-1][1] > at:
+            found[-1] = (found[-1][0], at)
+        if kind == "waiting":
+            found.append((at, at + timedelta(seconds=(data or {}).get("until_seconds") or 0)))
+    return tuple(found)
 
 
 async def given_up(s: AsyncSession, room: str, since: datetime,

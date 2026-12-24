@@ -17,6 +17,7 @@ from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office import file_barrier, pm_models, quota_order
+from vera_shared.office.batches import batch_mode
 from vera_shared.office.executors.broker_reservations import take_turn
 from vera_shared.room import estimate
 from vera_shared.room.claim_gate import broker_run_refusal, check_new_lease
@@ -136,8 +137,8 @@ async def accept(*, room: str, task_id: str, agent: str, session: str | None = N
         taker = file_barrier.Taker(agent, identity.instance_id if identity else None, session)
         if reason := await file_barrier.refusal(s, row, taker, via="handoff"):
             raise HandoffError(reason)
-        quota = await quota_order.named_card(s, row, agent, identity,
-                                             ordered=await quota_order.handed_by(s, row, proposal))
+        ordered = await quota_order.handed_by(s, row, proposal) if batch_mode() == "on" else None
+        quota = await quota_order.named_card(s, row, agent, identity, ordered=ordered)
         if quota.refusal:
             raise HandoffError(quota.refusal)
         row.lease_holder, row.lease_until = agent, now + timedelta(seconds=lease_seconds)

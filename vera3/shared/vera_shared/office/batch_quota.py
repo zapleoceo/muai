@@ -9,8 +9,8 @@ import logging
 import os
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
-from typing import Literal
+from datetime import UTC, datetime, timedelta
+from typing import Any, Literal
 
 from sqlalchemy import and_, exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -34,7 +34,13 @@ from vera_shared.office.executors.broker_reservations import NO_ROOM_LEFT, CardK
 from vera_shared.office.executors.broker_scale import RUN_QUOTA_ENV, parse_run_quota
 from vera_shared.office.pm_presence import is_archived
 from vera_shared.office.quota_spending import STARTS, broker_runs, session_cards
-from vera_shared.office.session_quota import not_after, provider_of, quota_user, subscription_of
+from vera_shared.office.session_quota import (
+    first_received,
+    not_after,
+    provider_of,
+    quota_user,
+    subscription_of,
+)
 from vera_shared.timeutil import utc_naive_now
 
 log = logging.getLogger(__name__)
@@ -175,7 +181,8 @@ def _judge(known: _Known) -> Left:
 
 
 async def _broker_accounts(s: AsyncSession, now: datetime) -> dict[str, StoredAccount]:
-    return {name: replace(one, last_account=not_after(one.last_account, min(one.capacity_at or now, now)))
+    return {name: replace(one, last_account=not_after(
+                one.last_account, min(one.capacity_at or now, now), one.received))
             for name, one in (await read_broker_accounts(s, now)).items()}
 
 
@@ -197,19 +204,26 @@ async def _server(s: AsyncSession, instance_id: str, first: CardKey, now: dateti
 async def _own_report(s: AsyncSession, instance_id: str, first: CardKey, now: datetime) -> _Known | None:
     """By the passports of the sessions themselves, of those that named the same provider and address."""
     row, inst, report = OfficeExecutorRow, RoomLeaseInstanceRow, OfficeExecutorReportRow
-    received = select(func.max(report.at)).where(report.executor_id == row.executor_id).scalar_subquery()
-    current = select(row, received).join(inst, and_(inst.instance_id == row.executor_id, inst.epoch == row.epoch))
-    mine, at = (await s.execute(current.where(row.executor_id == instance_id))).one_or_none() or (None, None)
+    # each passport with its reports: no 5-hour window of a day ago still holds, so older ones are not needed
+    current = select(row, report.at, report.body["limits"]).join(
+        inst, and_(inst.instance_id == row.executor_id, inst.epoch == row.epoch)).outerjoin(
+        report, and_(report.executor_id == row.executor_id,
+                     report.at >= now.replace(tzinfo=None) - timedelta(days=1))).order_by(report.at, report.id)
+    own = (await s.execute(current.where(row.executor_id == instance_id))).all()
+    mine = own[0][0] if own else None
     key = subscription_of(mine.account_provider, mine.account_label) if mine else None
     if mine is None or key is None:
         return None
-    same = [(mine, at), *((one, seen) for one, seen in await s.execute(current.where(
+    rows = [*own, *(await s.execute(current.where(
         row.executor_id != instance_id, func.lower(func.trim(row.account_label)) == mine.account_label.strip().lower(),
-        row.limits_measured_at >= now.replace(tzinfo=None) - QUOTA_STALE))  # an old passport may name an old plan
-        if subscription_of(one.account_provider, one.account_label) == key)]
-    if len({one.plan.strip().casefold() for one, _ in same if one.plan}) > 1:
+        row.limits_measured_at >= now.replace(tzinfo=None) - QUOTA_STALE))).all()]  # an old passport may name an old plan
+    reports: dict[OfficeExecutorRow, list[tuple[datetime | None, Any]]] = {}
+    for one, at, limits in rows:
+        if subscription_of(one.account_provider, one.account_label) == key:
+            reports.setdefault(one, []).append((at, limits))
+    if len({one.plan.strip().casefold() for one in reports if one.plan}) > 1:
         return None  # one address may have a personal and a team subscription
-    sessions = [quota_user(one, key, now, seen.replace(tzinfo=UTC) if seen else now) for one, seen in same]
+    sessions = [quota_user(one, key, now, first_received(seen)) for one, seen in reports.items()]
     view = quota_view(sessions[0], sessions, now)
     if view.measured_at is None:
         return None

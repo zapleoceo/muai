@@ -23,7 +23,8 @@ from vera_shared.db.models_office_offers import OfficeOfferRow
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office import pm_models
 from vera_shared.office.batch_quota import first_with_quota
-from vera_shared.office.dispatch import offer_batches, offers_repo, retry_repo
+from vera_shared.office.batches import batch_mode
+from vera_shared.office.dispatch import offer_batches, offers_repo, quota_waits, retry_repo
 from vera_shared.office.dispatch.canary import canary_projects, is_canary
 from vera_shared.office.dispatch.issue import (
     LAST_OFFER_TTL,
@@ -106,9 +107,28 @@ async def offer_due(router: Router, room: str, task_id: str) -> int:
         await s.commit()  # Router читает своими сессиями: лок строки на время решения не держим
     outcome = await decide_bounded(router, RouteContext(room, task_id, project, DEFAULT_TASK_TYPE,
                                                  epoch), now)
-    if outcome.reason not in ("picked", "ranked") or not outcome.executor_ids:
-        return 0
-    return await _send(room, task_id, epoch, round_no, start, outcome.executor_ids, project)
+    sent = 0
+    if outcome.reason in ("picked", "ranked") and outcome.executor_ids:
+        sent = await _send(room, task_id, epoch, round_no, start, outcome.executor_ids, project)
+    if not sent and batch_mode() == "on":
+        await _note_quota(room, task_id)
+    return sent
+
+
+async def _note_quota(room: str, task_id: str) -> None:
+    """Карточку, которой помешал только запас подписки, после последнего раунда по этой записи найдёт retry."""
+    async with get_session() as s:
+        row, now = await _locked(s, room, task_id), utc_naive_now()
+        if (not awaits_executor(row, now) or not is_canary(row.project)
+                or not await offers_repo.can_receive_offer(s, row, now, DISPATCHER_AGENT)):
+            return
+        offers = await offers_repo.task_offers(s, room, task_id, await offers_repo.dispatch_epoch(
+            s, room, task_id, create=False) or START_EPOCH)
+        if any(o.state == "sent" for o in offers):
+            return
+        barred = (await retry_repo.history(s, room, task_id)).barred
+        await quota_waits.note(s, row, await quota_waits.withheld(s, row, barred, now))
+        await s.commit()
 
 
 async def _send(room: str, task_id: str, epoch: int, round_no: int, start: datetime,

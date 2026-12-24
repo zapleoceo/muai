@@ -291,7 +291,8 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
 
 async def release(*, room: str, task_id: str, agent: str, fencing_token: int,
                   status: str, note: str | None = None, owner_result: str | None = None,
-                  instance: str | None = None) -> dict[str, Any]:
+                  instance: str | None = None, keep_wait: bool = True) -> dict[str, Any]:
+    """keep_wait=False: ожидание было частью работы самого отпускающего и кончилось вместе с ней."""
     delivery: dict[str, Any] = {"status": status}
     if owner_result is not None:
         if status != "done":
@@ -315,7 +316,8 @@ async def release(*, room: str, task_id: str, agent: str, fencing_token: int,
         row.status = status
         row.lease_holder = None
         row.lease_until = None
-        clear_holder_wait(row)
+        if status != "open" or not keep_wait or not row.waiting_until or row.waiting_until <= utc_naive_now():
+            clear_holder_wait(row)  # иначе карточку из очереди взяли бы раньше, чем наступит то, чего ждут
         row.pending_handoff_to = None
         if note is not None:
             row.note = note

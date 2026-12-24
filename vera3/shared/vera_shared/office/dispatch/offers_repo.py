@@ -1,7 +1,7 @@
 """SQL боевых оферов: эпоха задачи, оферы раунда, открытые оферы исполнителя."""
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import datetime, timedelta
 
 from sqlalchemy import and_, exists, or_, select, update
@@ -11,6 +11,7 @@ from vera_shared.db.models_office_dispatch import OfficeTaskDispatchRow
 from vera_shared.db.models_office_offers import OfficeOfferRow
 from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.office import pm_models
 from vera_shared.office.dispatch.canary import canary_projects
 from vera_shared.office.dispatch.shadow_repo import START_EPOCH
 from vera_shared.office.executors.broker_marks import open_mark, submitter_of
@@ -113,6 +114,13 @@ async def submitter_first(s: AsyncSession, room: str, task_id: str,
                    ex.principal == submitter_of(mark)))}
     first = tuple(e for e in ranked if e in own)
     return first or (() if any(own.values()) else ranked)
+
+
+async def offerable(s: AsyncSession, task: RoomTaskRow, ranked: tuple[str, ...], barred: Collection[str],
+                    now: datetime) -> tuple[str, ...]:
+    """Кому из ranked вообще можно предложить карточку повтором; свободен ли он, здесь не спрашивается."""
+    ranked = await pm_models.eligible(s, task, now, ranked)
+    return await submitter_first(s, task.room, task.task_id, tuple(e for e in ranked if e not in barred))
 
 
 async def earlier_acceptors(s: AsyncSession, room: str, task_id: str, epoch: int, *,

@@ -543,6 +543,100 @@ async def test_a_clock_of_the_broker_that_is_ahead_does_not_hide_a_card(sqlite_d
     assert [await _left(sqlite_db, who) for who in (one, two)] == [Left(0, "shared")] * 2
 
 
+async def test_a_repeated_report_of_the_same_measurement_is_no_newer(sqlite_db) -> None:
+    """The second report has the same time of measurement and must not hide the card given between the two."""
+    one, two = await _join("One"), await _join("Two")
+    limits = _windows(80, ago=-4)
+    await _report(two, limits)
+    await _received_earlier(sqlite_db, minutes=2)
+    assert await _left(sqlite_db, two) == UNKNOWN  # six minutes ahead at first, the repeat changes nothing
+    await _report(two, limits)
+    assert await _left(sqlite_db, two) == UNKNOWN
+    limits = _windows(80, ago=-2)
+    await _report(two, limits)
+    await _received_earlier(sqlite_db, minutes=2)
+    await _report(one, _windows(80, ago=3))
+    await _add(sqlite_db, _held("b1", one, lease_until=utc_naive_now() - timedelta(seconds=60)))
+    assert await _left(sqlite_db, two) == Left(0, "reserve")
+    await _report(two, limits)
+    assert await _left(sqlite_db, two) == Left(0, "reserve")
+
+
+async def test_a_repeated_answer_of_the_broker_keeps_the_time_of_the_measurement(sqlite_db) -> None:
+    from vera_shared.office.executors.broker_account_store import (
+        read_broker_accounts,
+        save_broker_account,
+    )
+
+    handle, now = (await register_instance(principal="broker-claude"))["instance"], datetime.now(UTC)
+
+    async def _answer(at, measured, login="owner"):
+        windows = tuple(BrokerQuotaWindow(name, 20.0, _at(days=1), measured) for name in ("5h", "week"))
+        await save_broker_account("broker-claude", handle, ("claude", login),
+                                  BrokerAccount("owner", quota_windows=windows, fingerprint=MARK), at)
+        async with sqlite_db() as s:
+            stored = (await read_broker_accounts(s))["broker-claude"]
+        assert stored.capacity_at == at
+        return stored.received[measured]
+
+    first, same, later = now - timedelta(seconds=40), _at(minutes=2), _at(minutes=3)
+    assert await _answer(first, same) == first
+    assert await _answer(now, same) == first
+    assert await _answer(now, later) == now
+    assert await _answer(now + timedelta(seconds=1), later, "claude-2") == now + timedelta(seconds=1)
+
+
+async def test_the_first_answer_of_the_broker_dates_the_measurement(sqlite_db, monkeypatch) -> None:
+    """A run that began and ended between two answers with one measurement stays counted."""
+    normal = _windows
+    monkeypatch.setitem(globals(), "_windows", lambda *a, **k: normal(*a, **{**k, "ago": -4}))
+    one, two = await _servers(sqlite_db, used=80.0)
+    monkeypatch.setitem(globals(), "_windows", normal)
+    session = await _report(await _join("One"), _windows(0))
+    await _add(sqlite_db, _held("b1", session, lease_until=utc_naive_now() - timedelta(seconds=30)))
+    assert (await _left(sqlite_db, one)).cards == 1  # received a moment ago, after that lease
+    async with sqlite_db() as s:
+        for row in await s.scalars(select(RoomLeaseInstanceRow).where(RoomLeaseInstanceRow.principal.like("broker-%"))):
+            record = row.client_info[ACCOUNT_KEY]
+            measured = record["account"]["quota_windows"][0]["measured_at"]
+            week = record["account"]["quota_windows"][1]["measured_at"]
+            row.client_info = {**row.client_info, ACCOUNT_KEY: {
+                **record, "received": {measured: _at(seconds=-50), week: _at(seconds=-50)}}}
+    assert [await _left(sqlite_db, who) for who in (one, two)] == [Left(0, "shared")] * 2
+
+
+async def _requeue(db, key, action="pm_requeue", **ago):
+    """What `pm_recovery.recover` writes for a time that is over, a lost holder or a finished check."""
+    async with db() as s:
+        row = await s.get(RoomTaskRow, ("main", key))
+        s.add(RoomTaskEventRow(room="main", task_id=key, kind="watchdog_action", agent="watchdog",
+                               fencing_token=row.fencing_token, at=utc_naive_now() - timedelta(**ago),
+                               data={"action": action, "previous_holder": row.lease_holder}))
+        row.status, row.lease_holder, row.lease_until, row.holder_instance = "open", None, None, None
+
+
+@pytest.mark.parametrize(("action", "cards"), [("pm_requeue", 4), ("snooze", 3)])
+async def test_a_return_by_the_watchdog_before_the_measurement_ends_the_work(sqlite_db, action, cards) -> None:
+    one, other = await _report(await _join("One"), _windows(50)), await _report(
+        await _join("Other"), provider="openai")
+    await _add(sqlite_db, _card("w1"))
+    await _work("w1", one, None)
+    await _measured_earlier(sqlite_db)
+    await _requeue(sqlite_db, "w1", action, minutes=3)
+    await _work("w1", other, None)  # after the measurement, which is a minute old
+    assert (await _left(sqlite_db, one, "zz")).cards == cards
+
+
+@pytest.mark.parametrize("held", [True, False])
+async def test_a_return_by_the_watchdog_after_the_measurement_is_counted(sqlite_db, held) -> None:
+    one = await _report(await _join("One"), _windows(50))
+    await _add(sqlite_db, _card("w1"))
+    await _work("w1", one, None if held else "open")
+    await _measured_earlier(sqlite_db)
+    await _requeue(sqlite_db, "w1")
+    assert (await _left(sqlite_db, one, "zz")).cards == (3 if held else 4)
+
+
 async def test_holders_that_accepted_an_offer_are_counted_apart(sqlite_db) -> None:
     """Without a batch the journal of an accepted offer names the holder as `executor_id`."""
     from vera_shared.office.quota_spending import session_cards

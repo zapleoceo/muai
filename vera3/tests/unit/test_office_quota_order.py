@@ -15,7 +15,7 @@ from test_office_batch_quota import (  # noqa: F401
 )
 from test_office_self_pickup import _card, _join
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
-from vera_shared.office import batch_quota
+from vera_shared.office import batch_quota, quota_order
 from vera_shared.room import handoff, tasks
 from vera_shared.timeutil import utc_naive_now
 
@@ -137,6 +137,23 @@ async def test_nothing_changes_unless_the_batches_are_on(sqlite_db, monkeypatch,
     await _add(sqlite_db, _card("a1"))
     await _claim(await _low())
     assert "over_quota" not in (await _last(sqlite_db, "claimed")).data
+
+
+@pytest.mark.parametrize("mode", ["", "shadow", "on"])
+async def test_who_hands_a_card_over_is_asked_only_with_the_batches_on(sqlite_db, monkeypatch, mode) -> None:
+    asked, handed_by = [], quota_order.handed_by
+
+    async def _asked(*args):
+        asked.append(1)
+        return await handed_by(*args)
+
+    monkeypatch.setenv("OFFICE_PM_BATCHES", mode)
+    monkeypatch.setattr(quota_order, "handed_by", _asked)
+    holder, one = await _join("DOT"), await _join("One", "codex")
+    await _add(sqlite_db, _held("a1", holder, fencing_token=1))
+    await handoff.offer(room="main", task_id="a1", agent="dot", fencing_token=1, to_agent="codex", instance=holder)
+    await handoff.accept(room="main", task_id="a1", agent="codex", instance=one)
+    assert len(asked) == (mode == "on")
 
 
 async def _claim_anew(handle):
