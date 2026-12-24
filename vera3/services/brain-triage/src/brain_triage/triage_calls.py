@@ -136,6 +136,8 @@ async def triage_group_batch(rows: list[EventRow]) -> dict[int, dict[str, Any] |
         eid = item.get("event_id")
         if not isinstance(eid, int) or eid not in row_by_id:
             continue  # LLM выдумала event_id — игнорируем, не наше событие
+        if type(item.get("importance")) is not int:
+            continue  # негодная запись: событие разберётся одно, остальные из пачки не страдают
         item.pop("event_id", None)
         item = postprocess_triage(item, row_by_id[eid].source, row_by_id[eid].metadata_)
         item["triaged_by_provider"] = meta.get("provider")

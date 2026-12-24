@@ -61,6 +61,10 @@ TRIAGE_GROUP_BATCH_SIZE = int(os.environ.get("TRIAGE_GROUP_BATCH_SIZE", "10"))
 # TRIAGE_GROUP_BATCH_SIZE, если суммарный текст превысил это число символов.
 TRIAGE_GROUP_BATCH_MAX_CHARS = int(os.environ.get("TRIAGE_GROUP_BATCH_MAX_CHARS", "6000"))
 
+#: Потолок одного сообщения в групповой пачке. Голова и хвост, а не начало:
+#: итог длинного сообщения (сумма, срок, просьба) обычно стоит в конце.
+BATCH_EVENT_CHARS = 4_000
+
 # ─── Порог rel-extract ───────────────────────────────────────────────────────
 # Каждое прошедшее событие = отдельный LLM-вызов capability='structured' плюс
 # до десятка сессий к БД на резолв сущностей — самая дорогая фоновая работа

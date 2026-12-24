@@ -151,6 +151,11 @@ never touched by triage, batched or not. Only the *triage call grouping*
 changes — `events.triage_metadata` is still written per-event from the
 batch response, same shape as the single-event path.
 
+**Mailings are batched too (2026-12-24).** Letters with `metadata.bulk` go up to 10 per call, never together with
+live messages or chats. A letter longer than `BATCH_EVENT_CHARS` (4000) goes alone, because a batch would cut it
+shorter than the single call does. A batch takes only what one claim returned, it does not wait for more letters.
+Letters that wait for the same Broker job are batched together again, so the retry finds that job.
+
 **Partial-response handling**: if the LLM returns fewer `results` than
 events sent (truncation, refusal on one item), the missing event_ids get
 `None` → `triage_group_batch()` returns `{event_id: None}` for them →
@@ -159,6 +164,8 @@ the caller sets those back to `pending` with
 such events are **excluded from group batching** and retried singly —
 otherwise the batch path could omit the same event forever
 (pending → batched → omitted → pending …). Nothing is silently dropped.
+An unusable answer for the whole batch (not JSON, wrong shape, content failure) sends every event of it to a single
+retry the same way. If nobody could answer (pending job, cap, outage, 429), the batch is retried as a batch.
 A hallucinated `event_id` not in the request is ignored rather than
 corrupting an unrelated event.
 
