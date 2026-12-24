@@ -152,7 +152,8 @@ async def history(s: AsyncSession, room: str, task_id: str) -> RetryHistory:
         data = raw or {}
         if kind == "progress" or kind in HUMAN_REOPEN:
             counted, since, ended = set(), at, False
-            quota_cleared_epoch = epoch
+            # A broker run may start and later exhaust quota in this very epoch.
+            # Only a human reopen/check clears its prior offer's refusal.
             if kind in HUMAN_REOPEN or data["broker_run"]["state"] == CHECKED:
                 reopened_epoch = epoch
         elif kind == "claimed":  # работу вёл другой держатель: это время — не ожидание
