@@ -211,7 +211,7 @@ async def test_a_long_month_goes_on_from_the_page_where_it_stopped(api):
     stop[0] = False
     asked.clear()
     second = await bybit.snapshot(10, 20, progress)
-    assert [page for _, page in asked] == [3, 4, 5]
+    assert [page for _, page in asked] == [2, 3, 4, 5]  # the last kept page is checked first
     assert not second["errors"] and len({t["id"] for t in second["transactions"]}) == 47
     assert second["transactions"] == (await bybit.snapshot(10, 20))["transactions"]
 
@@ -231,9 +231,31 @@ async def test_a_changed_list_is_read_from_its_first_page(api):
     api(_pages({"purchases": 12}))
     progress = {}
     await bybit.snapshot(10, 20, progress)
-    progress["purchases"] = {"page": 1, "total": 11, "rows": progress["purchases"]["rows"][:10]}
+    progress["purchases"] = {"page": 1, "size": 10, "total": 11, "rows": progress["purchases"]["rows"][:10]}
     result = await bybit.snapshot(10, 20, progress)
     assert not result["errors"] and len(result["transactions"]) == 12
+
+
+async def test_rows_that_moved_between_two_calls_are_not_lost(api):
+    """One row left the pages already read and one came at the end: the number is the same, `n10` is now on page 1."""
+    names = [f"n{n}" for n in range(25)]
+
+    def respond(request):
+        if request.method == "GET":
+            return {"stat": 0, "total": "1", "list": []}
+        params = json.loads(request.content)
+        rows = [card(name) for name in names] if params["type"] == "SIDE_QUERY_FINANCIAL_ALL" else []
+        first = (params["page"] - 1) * 10
+        return {"totalCount": len(rows), "data": rows[first:first + 10]}
+
+    api(respond)
+    progress = {}
+    await bybit.snapshot(10, 20, progress)
+    progress["purchases"] = {"page": 1, "size": 10, "total": 25, "rows": progress["purchases"]["rows"][:10]}
+    names[:] = names[1:] + ["late"]
+    result = await bybit.snapshot(10, 20, progress)
+    fresh = await bybit.snapshot(10, 20)
+    assert len(result["transactions"]) == 25 and result["transactions"] == fresh["transactions"]
 
 
 @pytest.mark.parametrize("encoded", [True, False])

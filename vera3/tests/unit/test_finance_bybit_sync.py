@@ -235,10 +235,18 @@ async def test_an_unfinished_month_is_shown_as_partial_and_goes_on(sqlite_db, ex
         amount, partial, latest = await month(c)
         assert (amount, partial) == (2, False) and latest
         assert seen == [(seen[0][0], []), (seen[0][0], ["purchases"])]  # the same period, the kept pages
-        # A later unfinished read keeps the time of the last whole one, and a repeat adds nothing.
+        # A later unfinished read keeps the time of the last whole one, and a repeat adds nothing: the data is whole.
         monkeypatch.setattr(bybit, "snapshot", snapshot)
         assert (await c.post(SYNC, json=MONTH)).json()["counts"]["added"] == 0
-        assert await month(c) == (2, True, latest)
+        assert await month(c) == (2, False, latest)
+
+
+async def test_the_screen_and_the_statement_check_agree_on_a_month():
+    end = datetime(2026, 2, 1, tzinfo=st.TZ)
+    whole = {"items": {}, "at": end.isoformat()}
+    assert bybit_sync.covers(whole, end) and bybit_sync.covers({**whole, "progress": {}}, end)
+    assert not bybit_sync.covers({**whole, "at": (end - timedelta(seconds=1)).isoformat()}, end)
+    assert not bybit_sync.covers({**whole, "at": None}, end) and not bybit_sync.covers(None, end)
 
 
 def test_an_old_unfinished_read_starts_again():

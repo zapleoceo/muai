@@ -18,6 +18,7 @@ CHANNEL = balances.BYBIT_CARD_CHANNEL
 HASH = "bybit-card:"  # prefix of fin_transactions.external_hash for card operations
 CARD_WAIT = 20  # seconds; longer than bybit_ledger.REQUEST_BUDGET, so the card gets the key before history goes on
 UNREAD = {"purchases", "refunds", "authorizations", "partial"}  # with any of these errors the month is not read to its end
+READ_LAG = timedelta(days=1)  # operations of the last day may still be on their way
 RESUME = timedelta(hours=1)  # an older unfinished read starts again: statuses could have changed
 CARD_BUDGET = 35  # seconds for the whole read; with the wait it stays under the 60 s limit of the proxy
 
@@ -81,6 +82,11 @@ async def _snapshot(total: str, errors: list) -> bool:
         points.append({"account": "Bybit", "day": day, "balance": total, "provider": "bybit"})
     await st.edit(balances.STORE, "USD", state.get("rev", 0), {**state, "snapshots": points})
     return True
+
+
+def covers(doc: dict | None, through: datetime) -> bool:
+    """Was the month read to its end after `through`? A later refused read does not undo it."""
+    return bool(doc and doc["at"]) and datetime.fromisoformat(doc["at"]) >= through
 
 
 def _progress(cache: dict | None, end: int) -> dict:
@@ -169,10 +175,11 @@ async def append_review(page: dict, month: str) -> dict:
     scope = bybit.account_scope()
     if not scope:
         return page
-    first, _ = ledger.period(month)
+    first, last = ledger.period(month)
     cache = await st.find(STORE, f"{scope}/{first:%Y-%m}")
     if not cache:
         return page
+    through = min(datetime.combine(last, time(), st.TZ), datetime.now(UTC) - READ_LAG)
     rows = await st.rows(ledger.STORE)
     known = sources.known_signatures(rows) | {sources.signature(r) for r in page["items"]}
     existing = {r["id"]: r for r in rows}
@@ -186,6 +193,6 @@ async def append_review(page: dict, month: str) -> dict:
         known.add(signature)
     page["items"].sort(key=lambda item: item["day"], reverse=True)
     page["channels"].append(CHANNEL)
-    page["coverage"].append({"source": CHANNEL, "latest": cache["at"], "partial": "progress" in cache,
+    page["coverage"].append({"source": CHANNEL, "latest": cache["at"], "partial": not covers(cache, through),
                              "gaps": 0, "missing_amount": 0, "unfinished": 0})
     return page

@@ -58,10 +58,20 @@ async def test_connect_wakes_worker_and_replicas_share_deadline(sqlite_db, monke
     assert not await st.rows(ledger.STORE)
 
 
-async def test_an_unfinished_month_is_read_again_soon(sqlite_db, monkeypatch):
+@pytest.mark.parametrize("error", sorted(bybit_sync.UNREAD))
+async def test_an_unfinished_month_is_read_again_soon(sqlite_db, monkeypatch, error):
+    monkeypatch.setattr(ledger, "today", lambda: date(2026, 1, 7))
     monkeypatch.setenv("VERA_BYBIT_API_KEY", "fixture-key")
     monkeypatch.setenv("VERA_BYBIT_API_SECRET", "fixture-secret")
-    monkeypatch.setattr(bybit, "snapshot", AsyncMock(return_value={**response("1"), "errors": ["partial"]}))
+    monkeypatch.setattr(bybit, "snapshot", AsyncMock(return_value={**response("1"), "errors": [error]}))
+    assert await bybit_worker.tick() == bybit_worker.RETRY
+
+
+async def test_an_unfinished_previous_month_is_not_left_for_an_hour(sqlite_db, monkeypatch):
+    monkeypatch.setenv("VERA_BYBIT_API_KEY", "fixture-key")
+    monkeypatch.setenv("VERA_BYBIT_API_SECRET", "fixture-secret")
+    monkeypatch.setattr(bybit, "snapshot", AsyncMock(side_effect=[
+        response("10"), {**response("10"), "errors": ["partial"]}]))
     assert await bybit_worker.tick() == bybit_worker.RETRY
 
 
@@ -94,5 +104,5 @@ async def test_rollover_failure_does_not_remove_current_report(sqlite_db, monkey
     monkeypatch.setenv("VERA_BYBIT_API_KEY", "fixture-key")
     monkeypatch.setenv("VERA_BYBIT_API_SECRET", "fixture-secret")
     monkeypatch.setattr(bybit, "snapshot", AsyncMock(side_effect=[response("10"), ValueError()]))
-    assert await bybit_worker.tick() == bybit_worker.HOUR
+    assert await bybit_worker.tick() == bybit_worker.RETRY
     assert (await bybit_sync.status())["snapshot_saved"]

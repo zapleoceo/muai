@@ -161,19 +161,27 @@ class _Reader:
 
         Bybit can answer with fewer rows than `limit` asks for (about 10, judging by the reads of 24.12.2026),
         so a month can need many requests."""
+        async def read(page: int) -> tuple[list[dict], int]:
+            data = await self.query(_CARD, type=_TYPES[source], page=page, limit=500,
+                                    createBeginTime=start, createEndTime=end - 1)
+            if int(data.get("page", page)) != page:
+                raise ValueError
+            return ([_entry(self.scope, row, source == "authorizations", start, end) for row in _rows(data["data"])],
+                    int(data["totalCount"]))
+
         try:
+            kept = progress.get(source)
+            # Rows can move between two calls while their number stays the same. Then the last kept page is different too.
+            if kept and not _finished(kept) and await read(kept["page"]) != (kept["rows"][-kept["size"]:], kept["total"]):
+                progress.pop(source)
             while not _finished(state := progress.get(source) or {"page": 0, "total": None, "rows": []}):
-                page = state["page"] + 1
-                data = await self.query(_CARD, type=_TYPES[source], page=page, limit=500,
-                                        createBeginTime=start, createEndTime=end - 1)
-                batch, total = _rows(data["data"]), int(data["totalCount"])
+                rows, total = await read(page := state["page"] + 1)
                 if state["total"] not in (None, total):
                     progress.pop(source)  # the list has changed, so the page numbers have moved
                     continue
-                if (not batch and len(state["rows"]) < total) or int(data.get("page", page)) != page:
+                if not rows and len(state["rows"]) < total:
                     raise ValueError
-                rows = [_entry(self.scope, row, source == "authorizations", start, end) for row in batch]
-                progress[source] = {"page": page, "total": total, "rows": state["rows"] + rows}
+                progress[source] = {"page": page, "size": len(rows), "total": total, "rows": state["rows"] + rows}
             return True
         except _FAILURES as exc:
             if not isinstance(exc, (BybitError, httpx.HTTPError)):

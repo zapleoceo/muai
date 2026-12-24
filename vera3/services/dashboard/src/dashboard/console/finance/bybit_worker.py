@@ -41,8 +41,8 @@ async def _run(scope: str, month: str, interval: int) -> int:
         result = await bybit_sync.sync(month, rollover=interval > HOUR)
     if not result["configured"] or result["scope"] is None:
         return RETRY
-    if "partial" in result["errors"]:
-        return RETRY  # a long month goes on from the page where it stopped
+    if bybit_sync.UNREAD.intersection(result["errors"]):
+        return RETRY  # the month goes on from the page where it stopped, while its pages are still good
     async with st.atomic():
         await st.put(STORE, key, {"due": int(time.time()) + interval})
     return interval
@@ -60,9 +60,10 @@ async def tick() -> int:
             # month's report visible even if the rollover request failed.
             previous = today.replace(day=1) - timedelta(days=1)
             try:
-                await _run(scope, previous.strftime("%Y-%m"), 24 * HOUR)
+                delay = min(delay, await _run(scope, previous.strftime("%Y-%m"), 24 * HOUR))
             except Exception as exc:
                 log.warning("Bybit rollover: %s", type(exc).__name__)
+                delay = min(delay, RETRY)
         return delay
 
 
