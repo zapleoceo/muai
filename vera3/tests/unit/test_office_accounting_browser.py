@@ -1,4 +1,4 @@
-"""Plan and fact in the card and on the dashboard: read on demand, no sideways scroll of the page."""
+"""Plan and fact in the card: read on demand, no sideways scroll of the page."""
 
 # ruff: noqa: F811
 import pytest
@@ -9,7 +9,6 @@ from test_console_browser import (  # noqa: F401
     open_console,
     served,
     shot,
-    window,
 )
 from test_office_accounting import event, seed
 from vera_shared.db.engine import get_session
@@ -34,28 +33,6 @@ async def test_plan_and_fact(chromium, served, monkeypatch, width):
             "Из них отмечена работа", "Из них ожидание", "Из них не отмечено"]
         assert len(asked) == 1 and await no_sideways_scroll(page)
         await shot(page, f"accounting-card-{width}")
-        await page.evaluate("location.hash='office-telemetry'")
-        section = window(page, "office").locator(".od-accounting")
-        await section.locator("summary").click()
-        await section.get_by_text("Закрыто карточек: 2", exact=False).wait_for()
-        table = section.get_by_role("table", name="Сводка закрытых карточек")
-        assert await table.locator("tbody tr td:last-child").all_inner_texts() == [
-            "2 из 2 · 100 %", *["1 из 2 · 50 %, неполных 1"] * 3]
-        assert await table.evaluate("el => el.parentElement.scrollWidth <= el.parentElement.clientWidth")
-        await table.scroll_into_view_if_needed()
-        await shot(page, f"accounting-measured-{width}")
-        await section.locator(".field select").first.select_option("DOT")
-        await section.get_by_text("Закрыто карточек: 1", exact=False).wait_for()
-        assert await table.locator("tbody tr td:last-child").all_inner_texts() == [
-            "1 из 1 · 100 %", *["нет данных, 0 из 1"] * 3]
-        await section.locator(".field select").first.select_option("")
-        await section.get_by_text("Закрыто карточек: 2", exact=False).wait_for()
-        await section.locator(".field select").nth(1).select_option("rework")
-        await section.get_by_text("Закрыто карточек: 1", exact=False).wait_for()
-        assert "T-home" not in await section.inner_text()
-        panel = window(page, "office").locator(".od-page")
-        assert await panel.evaluate("el => el.scrollWidth <= el.clientWidth + 1") and await no_sideways_scroll(page)
-        await shot(page, f"accounting-dashboard-{width}")
         assert not problems
     finally:
         await page.context.close()

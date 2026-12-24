@@ -6,9 +6,9 @@ export const ICONS = {
   "app:office": "tasks-dashboard", "app:team": "ai-staff", "app:broker": "acquisition-channels",
   "app:finance": "payroll", "app:vera": "module-ai",
   // Офис
-  inbox: "inbox", tasks: "tasks", "agents-now": "status", projects: "planned-projects",
+  inbox: "inbox", tasks: "tasks", projects: "planned-projects",
   "prompt-proposals": "planned-proposals", connectors: "integrations", sla: "planned-checkup",
-  "office-telemetry": "kpis", "office-journal": "planned-daily-reports", events: "audit", sites: "planned-websites",
+  "office-journal": "planned-daily-reports", events: "audit",
   // Агенты
   "agents-live": "org-chart", "agent-usage": "module-stats", schedule: "calendar", approvals: "approvals",
   access: "access-roles", policy: "scripts", log: "time", department: "meetings", disconnected: "timeoff",
