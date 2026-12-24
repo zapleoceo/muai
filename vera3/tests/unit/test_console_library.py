@@ -86,3 +86,10 @@ def test_manifest_has_no_repeated_icons():
     names = re.findall(r': "([^"]+)"', text[text.index("ICONS"):text.index("const broken")])
     assert names and len(names) == len(set(names))
     assert all(re.fullmatch(r"[a-z0-9-]+", name) for name in names)
+
+
+def test_pages_ask_for_pictures_by_a_relative_address():
+    """На my.zapleo.com пульт открыт в корне сайта: адрес с `/console/` там отвечает 404."""
+    scripts = {path.name: path.read_text(encoding="utf-8") for path in (STATIC_DIR / "js").rglob("*.js")}
+    assert "`library/avatars/${portrait}-128.webp`" in scripts["portraits.js"]
+    assert [name for name, text in scripts.items() if "/console/library" in re.sub(r"/\*.*?\*/", "", text, flags=re.S)] == []
