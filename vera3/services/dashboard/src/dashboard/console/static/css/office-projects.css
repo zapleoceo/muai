@@ -9,7 +9,7 @@
 .pr-list h3 { font-size:var(--fs-s); color:var(--muted); margin:14px 8px 5px; font-weight:var(--fw-semibold); }
 .pr-list button.plain {
   display:flex; width:100%; align-items:center; justify-content:space-between;
-  gap:6px; padding:7px 10px; border:0; text-align:left; min-height:var(--target);
+  gap:6px; padding:1px 10px; border:0; text-align:left; min-height:var(--target);
   overflow-wrap:anywhere; white-space:normal; font-weight:var(--fw-medium);
 }
 .pr-list button.plain { margin-block:2px; background:transparent; box-shadow:none; }
