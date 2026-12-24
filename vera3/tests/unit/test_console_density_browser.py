@@ -3,7 +3,13 @@
 from __future__ import annotations
 
 import pytest
-from test_console_browser import chromium, open_console, pytestmark, served, window  # noqa: F401
+from test_console_browser import (  # noqa: F401
+    chromium,
+    open_console,
+    pytestmark,
+    served,
+    window,
+)
 
 COMMON = ".primary, .plain, select, input:not([type=checkbox],[type=radio],[type=search],[type=hidden])"
 
