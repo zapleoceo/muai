@@ -79,7 +79,7 @@ def test_every_quoted_payment_of_any_thread_stays_reachable(seed):
         for ident in range(1, rnd.randint(2, 5)):
             body, sums = _text(rnd)
             quotes = rnd.choices(["paid 30 USD", "Receipt number 1111-2222; Amount paid $30.00", "Order #7; you paid 60 USD", "price 5 USD"], k=2)
-            head = rnd.choice(["On Tue, Jan 6, 2026 at 10:00 AM Me wrote:", "On Mon, Jan 5, 2026 at 10:00 AM Me wrote:", "Look"])
+            head = rnd.choice(["On Tue, Jan 6, 2026 at 10:00 AM Me <me@home.example> wrote:", "On Mon, Jan 5, 2026 at 10:00 AM Me wrote:", "Look"])
             letter = _row(f"{body};\n{head}\n> " + "\n> ".join(quotes), "Re: lessons")
             letter["id"] = ident
             letter["at"] = datetime(2026, 1, 4 + ident, 5)

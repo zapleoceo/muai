@@ -239,6 +239,8 @@ REPLY = re.compile(
     r"\b\d{4} ?г?\.?,? [^\n]{0,120}?(?:пишет|написал[аи]?):")
 
 
+CLOCK = re.compile(r"\b\d\d?:\d\d\b")
+MAILBOX = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 RELAYED = re.compile(r"\s*(?:fwd?|re|пересл|отв)\s*:", re.I)
 PAYING = re.compile(CONFIRM.pattern + r"|\bоплат|\bзаплат|\bотдал|\bпотрат|\bперев[её]л|\bспис|\bpay(?:ment|ing)?\b", re.I)
 CONDITION = re.compile(r"\b(?:if|when|unless|should|если|когда|в случае)\b", re.I)
@@ -398,7 +400,8 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset()) -> li
                 owner = payer = "self"
             key = f"evt-{row['id']}-{pos}"
             moment, fee, dated = when, None, True
-            named = receipt.quoted_on(body, match.start()) if cited else slip.when if slip and (inner or money == total) else None
+            named, header = (receipt.quoted_on(body, match.start()) if cited else
+                             (slip.when if slip and (inner or money == total) else None, ""))
             if bank:
                 dated = bidv.trusted(bank.when, when)
                 moment = bank.when if dated else when
@@ -437,6 +440,7 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset()) -> li
                 proof = _proof(seller, number, day, letter_text, str(pos))
             quote = receipt.quote(body, match.start()) if cited else ("", 0)
             text = quote[0] if cited else subject + "\n" + (body[:matches[min(quoted)].start()] if quoted else body)
+            paid = receipt.paid_on(text) if cited else named
             numbers = {k: receipt.numbers(k, text) for k in receipt.NUMBERS}
             if ref:
                 numbers["payment"] = {re.sub(r"[^a-z0-9]", "", ref[1].casefold())}
@@ -456,7 +460,9 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset()) -> li
                           "proof": proof, "evidence": [key], "needs_review": status not in SETTLED,
                           "twin": _proof("twin", number, cur, str(amount.normalize())) if number and not inner else "",
                           "group": f"{row['id']}-{group}", "lead": bool(document), "inner": inner, "cited": cited,
-                          "numbers": numbers, "quote": quote, "named": named.date().isoformat() if named else "",
+                          "numbers": numbers, "quote": quote, "header": header if named else "", "letter": letter_text,
+                          "paid_on": paid.date().isoformat() if paid else "",
+                          "issuer": address[0] if len(address := MAILBOX.findall(header)) == 1 else "" if cited else seller,
                           "received_at": when.isoformat(), "fee": str(fee[1]) if fee else "",
                           "account_key": account_key,
                           "excerpt": _shown(nearby)[:180]})
@@ -522,17 +528,19 @@ def _money(item: dict) -> tuple[str, Decimal]:
 
 
 def _proven(item: dict, quote: dict) -> bool:
-    """Та же оплата: сумма, направление, день и единственный номер чека или операции совпали, другие номера не спорят."""
+    """Цитата повторяет именно это письмо. Чего одна из сторон не называет, то не доказано, день доставки письма не считается."""
     pairs = {k: (item["numbers"][k], quote["numbers"][k]) for k in quote["numbers"]}
-    return (_money(item) == _money(quote) and item["kind"] == quote["kind"] != "unknown" and bool(quote["named"]) and quote["named"] in (item["day"], item["received_at"][:10])
+    return (_money(item) == _money(quote) and item["kind"] == quote["kind"] != "unknown"
+            and item["issuer"] == quote["issuer"] != "" and item["paid_on"] == quote["paid_on"] != ""
             and any(len(a) == 1 and a == b for a, b in (pairs["receipt"], pairs["payment"]))
-            and all(a & b for a, b in pairs.values() if a and b))
+            and all(a & b for a, b in pairs.values() if a and b) and quote["quote"][0] in item["letter"])
 
 
 def place_quotes(items: list[dict]) -> list[dict]:
     """Цитата лежит внутри подтверждённой строки той же оплаты (`_proven`) или внутри первой такой же цитаты, иначе она своя строка.
 
-    Подходящая строка должна быть одна: из двух чеков с одним номером выбирать нельзя. Решения владельца на место не влияют. Счёт и неподтверждённая сумма цитату не забирают.
+    Подходящая строка должна быть одна: из двух чеков с одним номером выбирать нельзя.
+    Решения владельца на место не влияют. Счёт и неподтверждённая сумма цитату не забирают.
     """
     items = [{**i} for i in items]
     direct = [i for i in items if not i["cited"] and not i["inner"]]
@@ -540,9 +548,8 @@ def place_quotes(items: list[dict]) -> list[dict]:
     for item in (i for i in items if i["cited"]):
         same = [i for i in direct if _proven(i, item)]
         home = same[0] if len(same) == 1 and same[0]["classification"] in ("receipt", "refund", "transfer") else None
-        if not home and item["named"]:  # без даты нельзя сказать, что это та же цитата
-            key = (*_money(item), item["named"], *item["quote"], *(tuple(sorted(n)) for n in item["numbers"].values()))
-            home = first.setdefault(key, item)
+        if not home and item["issuer"] and CLOCK.search(item["header"]):  # та же цитата — та же шапка с днём, временем и автором, тот же текст и место в нём
+            home = first.setdefault((*_money(item), item["kind"], item["header"], *item["quote"]), item)
         home = home or item
         if not home["lead"]:
             home.update(group=home["id"], lead=True)
@@ -611,7 +618,7 @@ def fold(items: list[dict], decided: Mapping[str, bool]) -> list[dict]:
 
 
 def _public(item: dict) -> dict:
-    return {k: v for k, v in item.items() if k not in ("group", "lead", "inner", "cited", "numbers", "quote", "named", "account_key", "excerpt")}
+    return {k: v for k, v in item.items() if k not in ("group", "lead", "inner", "cited", "numbers", "quote", "header", "letter", "paid_on", "issuer", "account_key", "excerpt")}
 
 
 async def posted_proofs(rows: list[dict]) -> dict[str, str]:

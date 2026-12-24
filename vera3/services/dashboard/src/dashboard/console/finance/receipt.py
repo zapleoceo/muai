@@ -35,7 +35,7 @@ MONTHS = {name: i for i, names in enumerate((
     "oct|okt|окт", "nov|ноя", "dec|des|дек"), 1) for name in names.split("|")}
 WORD = "(" + "|".join(MONTHS) + r")[a-zа-я]*\.?"
 _DATE = (
-    rf"(?:(?P<m1>{WORD})\s+(?P<d1>\d\d?),?\s+(?P<y1>\d{{4}})|(?P<d2>\d\d?)\s+(?P<m2>{WORD})\s+(?P<y2>\d{{4}}|\d\d)(?!\d)"
+    rf"(?:(?P<m1>{WORD})\s+(?P<d1>\d\d?),?\s+(?P<y1>\d{{4}})|(?P<d2>\d\d?)\s+(?P<m2>{WORD})\s+(?P<y2>\d{{4}}|\d\d)(?!\d|[:.]\d)"
     r"|(?P<y3>\d{4})-(?P<m3>\d\d)-(?P<d3>\d\d)|(?P<d4>\d\d)\.(?P<m4>\d\d)\.(?P<y4>\d{4}))")
 PAID_ON = r"date paid|paid on|paid|payment date|дата оплаты|оплачено|tanggal \| waktu"
 STATED = re.compile(rf"(?:{PAID_ON})\s*:?\s*" + _DATE, re.I)
@@ -116,14 +116,21 @@ def quote(body: str, start: int) -> tuple[str, int]:
     return " ".join(text.split()).casefold(), len(re.sub(r"[\s>]", "", before))
 
 
-def quoted_on(body: str, start: int) -> datetime | None:
-    """День из шапки цитаты («On Mon, Dec 1, 2025 … wrote:»): она стоит над цитатой и на один «>» мельче."""
+def quoted_on(body: str, start: int) -> tuple[datetime | None, str]:
+    """День и текст шапки цитаты («On Mon, Dec 1, 2025 … wrote:»): она стоит над цитатой и на один «>» мельче."""
     lines = body[:start].split("\n")
     above = [line.strip(" \t\r>") for line in lines[:-1] if line.strip(" \t\r>") and _depth(line) == _depth(lines[-1]) - 1]
     for i in range(len(above) - 1, -1, -1):
-        if above[i].endswith(":") and (m := DATED.search(" ".join(above[max(0, i-2):i+1]))):
-            return _when(m)
-    return None
+        for k in range(i, max(-1, i - 3), -1) if above[i].endswith(":") else ():
+            if m := DATED.search(header := " ".join(" ".join(above[k:i+1]).split())):
+                return _when(m), header.casefold()
+    return None, ""
+
+
+def paid_on(text: str) -> datetime | None:
+    """День оплаты, который назван рядом со словом об оплате. Несколько разных дней — не знаем."""
+    days = {when for m in STATED.finditer(text) if (when := _when(m))}
+    return days.pop() if len(days) == 1 else None
 
 
 def trusted(when: datetime, received: datetime) -> bool:
@@ -147,9 +154,8 @@ def read(body: str, subject: str, matches: list[re.Match], quoted: set[int]) -> 
             found = _find(TOTAL, body, matches, active)
             if not known and any(len(places) > 1 for places in found.values.values()):
                 return None  # «Билет А, итого 30. Билет Б, итого 30»: без номера это не повтор одного итога
-    days = {when for m in STATED.finditer(text) if (when := _when(m))}
     number = next((min(names[k]) for k in ("receipt", "payment") if len(names[k]) == 1), "")
-    facts = {"number": number, "known": known, "when": min(days) if len(days) == 1 else None}
+    facts = {"number": number, "known": known, "when": paid_on(text)}
     if found.zero and not found.values:
         return Receipt(paid, None, **facts)
     return Receipt(paid, next(iter(found.values.values()))[0], **facts) if len(found.values) == 1 else None
