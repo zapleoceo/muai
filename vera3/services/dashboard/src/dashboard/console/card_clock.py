@@ -14,6 +14,7 @@ from vera_shared.room.owner_block import (
     SNOOZE_ACTION,
     parse_snooze,
 )
+from vera_shared.room.work_law import Span, clip, total, union, without
 
 from dashboard.console.office_telemetry_timing import ENDS, STARTS
 
@@ -23,7 +24,6 @@ LAYERS = ("work", "ci", "closed", "paused", "blocked", "handoff", "waiting", "re
           "held", "queue")
 UNKNOWN = "unknown"
 _REOPENS = (*STARTS, "recovered", "unblocked", "start_approved")
-Span = tuple[datetime, datetime]
 
 
 @dataclass(frozen=True)
@@ -49,24 +49,6 @@ def first_plan(events: Iterable[Any], current: float | None) -> Plan | None:
     taken = next((e.at for e in events if e.kind in STARTS), given.at)
     return Plan(given.estimate_hours, given.at, given.agent, given.session, given.kind,
                 max(given.at - taken, timedelta()))
-
-
-def union(spans: Iterable[Span]) -> list[Span]:
-    merged: list[Span] = []
-    for start, end in sorted(s for s in spans if s[1] > s[0]):
-        if merged and start <= merged[-1][1]:
-            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
-        else:
-            merged.append((start, end))
-    return merged
-
-
-def total(spans: Iterable[Span]) -> timedelta:
-    return sum((end - start for start, end in union(spans)), timedelta())
-
-
-def clip(spans: Iterable[Span], start: datetime, end: datetime) -> list[Span]:
-    return [(max(a, start), min(b, end)) for a, b in spans if a < end and b > start]
 
 
 class _Marks:
@@ -184,21 +166,6 @@ def card_spans(events: Iterable[Any], created: datetime, end: datetime,
     marks.finish("held", min(end, lease_until) if lease_until else seen)
     marks.finish_all(end)
     return marks.spans
-
-
-def without(spans: list[Span], taken: list[Span]) -> list[Span]:
-    """The part of `spans` that `taken` does not cover. Both are merged and sorted."""
-    free = []
-    for start, end in spans:
-        for left, right in taken:
-            if right <= start or left >= end:
-                continue
-            if left > start:
-                free.append((start, left))
-            start = max(start, right)
-        if end > start:
-            free.append((start, end))
-    return free
 
 
 def partition(spans: dict[str, list[Span]], start: datetime, end: datetime) -> dict[str, timedelta]:

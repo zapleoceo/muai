@@ -11,7 +11,7 @@ from test_console_browser import (  # noqa: F401
     shot,
     window,
 )
-from test_office_accounting import seed
+from test_office_accounting import event, seed
 from vera_shared.db.engine import get_session
 
 
@@ -68,6 +68,7 @@ async def test_a_silent_tail_is_shown_next_to_the_holding(chromium, served, monk
     await seed(monkeypatch)
     async with get_session() as db:
         db.add_all(session("T-app", 1, 90, 89.55, instance=""))
+        db.add_all([event("T-app", 89.9, "paused", "dot"), event("T-app", 89.8, "resumed", "dot")])
     page, problems = await open_console(chromium, served, width, "#task:main:T-app")
     try:
         block = page.locator("[data-key='accounting']")
@@ -77,6 +78,7 @@ async def test_a_silent_tail_is_shown_next_to_the_holding(chromium, served, monk
                          strict=True))
         assert {name: text.replace("\u00a0", " ") for name, text in shown.items()}.items() >= {
             "Подтверждённая работа": "не меньше 27 с", "Была у исполнителя": "1 ч", "Из них отмечена работа": "27 с",
+            "Пауза во время прогона": "6 с, это время входит в работу",
             "Из них не отмечено": "59 мин", "Работа против плана": "не сравнить"}.items()
         assert await no_sideways_scroll(page)
         await shot(page, f"accounting-tail-{width}")

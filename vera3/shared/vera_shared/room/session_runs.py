@@ -18,15 +18,16 @@ from vera_shared.room.task_errors import NoOpenRun, TaskBusy
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import held_row
 from vera_shared.room.task_view import task_dict
+from vera_shared.room.work_start import RUN, RUN_NOTE
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
 RunState = Literal["start", "stop"]
 # Этапы учёта карточки (dashboard card_tokens.STAGES). Выпуск там отдельным этапом не считается.
 RunStage = Literal["work", "qa", "intake"]
-FIELD, OPERATION, PROVIDER = "session_run", "office-session", "app-session"
+FIELD, OPERATION, PROVIDER = RUN, "office-session", "app-session"
 # Не progress: пометка не закрывает ожидание и проверку и не выдаёт себя за отчёт о работе.
-KIND = "metadata_updated"
+KIND = RUN_NOTE
 _LEFT = ("claimed", "handoff_accept", "released", "done", "cancelled", "lease_expired", "recovered")
 
 

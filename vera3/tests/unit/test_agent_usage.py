@@ -138,8 +138,9 @@ async def test_work_spans_local_midnight_and_excludes_waiting(sqlite_db, monkeyp
     body = await accounting.agent_usage(2, 420)
     rows = {r["day"]: r for r in body["rows"]}
     assert list(rows) == ["2026-12-20", "2026-12-21"]
-    assert rows["2026-12-20"]["work_ms"] == 30 * 60000
-    assert rows["2026-12-21"]["work_ms"] == 20 * 60000
+    assert rows["2026-12-20"]["held_ms"] == 30 * 60000
+    assert rows["2026-12-21"]["held_ms"] == 20 * 60000
+    assert not any(row["work_ms"] for row in rows.values())  # no run was recorded
     assert "private" not in str(body)
     assert (await accounting.agent_usage(1, 420))["rows"] == [rows["2026-12-21"]]
 
@@ -181,7 +182,7 @@ async def test_batch_boundary_preserves_receipts_and_lease(sqlite_db, monkeypatc
              "capability": "chat", "event_id": i % 2000, "tokens_in": 1} for i in range(2001)
         ])
     rows = {r["operation"]: r for r in (await accounting.agent_usage(1, 0))["rows"]}
-    assert rows["office-work"]["work_ms"] == 2100_000
+    assert rows["office-work"]["held_ms"] == 2100_000
     assert rows["triage"]["calls"] == 2001
     assert rows["triage"]["repeats"] == rows["triage"]["repeat_tokens"] == 1
 

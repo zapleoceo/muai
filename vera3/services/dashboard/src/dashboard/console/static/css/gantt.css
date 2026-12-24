@@ -71,6 +71,10 @@
 }
 .gantt-now { position:absolute; top:0; bottom:0; width:1px; border-left:1px dashed var(--accent); opacity:.8 }
 .desk-gantt [data-kind=work] { --gantt-color:var(--accent) }
+.desk-gantt [data-kind=held] { --gantt-color:color-mix(in srgb, var(--accent) 35%, transparent) }
+.desk-gantt [data-kind=running] {
+  background:repeating-linear-gradient(135deg, var(--accent) 0 3px, transparent 3px 6px); border:1px solid var(--accent);
+}
 .desk-gantt [data-kind=review] { --gantt-color:var(--green) }
 .desk-gantt [data-kind=blocked] { --gantt-color:var(--red) }
 .desk-gantt [data-kind=waiting] { --gantt-color:var(--serious) }
