@@ -93,5 +93,10 @@ class UpstreamSpec:
             raise HubNameError("auth_header: env variable name for the secret (A-Z0-9_)")
 
 
+def takes_key(auth_kind: str) -> bool:
+    """Вводит ли владелец ключ руками: без ключа и при входе через браузер вводить нечего."""
+    return auth_kind not in ("none", "oauth")
+
+
 def needs_secret(auth_kind: str) -> bool:
     return auth_kind != "none"

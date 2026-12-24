@@ -28,6 +28,9 @@ def public_error(health_error: str) -> str:
     text = _KIND_TEXT.get(kind.strip(), "недоступен")
     if "credentials" in detail:
         text = "отказал в доступе: проверьте ключ"
+    if detail.strip().startswith("upstream needs scopes"):
+        scopes = detail.partition(": ")[2]
+        text = "ключ верный, не хватает прав" + (f": {scopes}" if scopes else "")
     code = _HTTP_CODE.search(detail) if kind.strip() == "down" else None
     return f"{text} (HTTP {code.group(1)})" if code else text
 
@@ -48,7 +51,9 @@ def connector_state(row: HubUpstreamRow) -> tuple[str, str]:
     if row.health == "unknown" or row.health_at is None:
         return "down", NOT_CHECKED
     error = public_error(row.health_error or row.health)
-    return "down", error.replace("проверьте ключ", "войдите заново") if row.auth_kind == "oauth" else error
+    if row.auth_kind == "oauth":
+        error = error.replace("проверьте ключ", "войдите заново").replace("ключ верный", "вход выполнен")
+    return "down", error
 
 
 def _iso(value: datetime | None) -> str | None:

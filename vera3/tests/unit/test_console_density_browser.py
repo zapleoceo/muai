@@ -20,7 +20,9 @@ COMMON = ".primary, .plain, select, input:not([type=checkbox],[type=radio],[type
                                             ("vera", "vera-connect"), ("office", "inbox")])
 async def test_controls_share_height_and_radius(served, chromium, app, route):
     page, problems = await open_console(chromium, served, 1280, f"#{route}")
-    controls = window(page, app).locator(f":is({COMMON}):visible")
+    if route == "inbox":  # вкладки — «пилюли», они появляются после загрузки счётчиков
+        await window(page, app).locator(".inbox-modes button").nth(2).wait_for()
+    controls = window(page, app).locator(f":is({COMMON}):not(.inbox-modes *, .tabs *):visible")
     await controls.first.wait_for()
     shapes = await controls.evaluate_all(
         "all => all.map(e => [Math.round(e.getBoundingClientRect().height), getComputedStyle(e).borderTopLeftRadius])")
@@ -38,6 +40,17 @@ async def test_section_titles_and_refresh_look_the_same(served, chromium, app, r
     assert await title.evaluate("e => getComputedStyle(e).fontSize") == "22px"
     words = window(page, app).locator("button:visible", has_text=re.compile("^Обновить$"))
     assert await words.count() == 0  # обновление — значок, подпись остаётся для мыши и диктора
+    await page.context.close()
+
+
+async def test_stacked_sort_buttons_do_not_overlap(served, chromium):
+    page, _ = await open_console(chromium, served, 375, "#broker-requests")
+    buttons = window(page, "broker").locator("thead .breq-sort")
+    await buttons.first.wait_for()
+    boxes = await buttons.evaluate_all(
+        "all => all.map(e => e.getBoundingClientRect()).map(r => [r.left, r.top, r.right, r.bottom])")
+    assert not [(a, b) for i, a in enumerate(boxes) for b in boxes[i + 1:]
+                if a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]], boxes
     await page.context.close()
 
 

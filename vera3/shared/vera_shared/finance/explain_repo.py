@@ -14,7 +14,12 @@ from sqlalchemy import DateTime, bindparam, text
 
 from vera_shared.db.engine import get_session
 from vera_shared.finance.explain_rules import Explained, OwnerRule, Tx, explain, recipient
-from vera_shared.finance.scope import POSTING_KINDS
+from vera_shared.finance.scope import (
+    MONO_STORE,
+    OWNER_DOC,
+    OWNER_FIELD,
+    POSTING_KINDS,
+)
 from vera_shared.timeutil import utc_naive_now
 
 LOOKBACK_LIMIT = 500
@@ -247,14 +252,21 @@ async def visible_explanations(tx_ids: list[int], refs: set[str]) -> dict[int, d
                       "linked_tx_id": r.linked_tx_id if r.linked_tx_id in inside else None} for r in rows}
 
 
+def _own_mono(alias: str, dialect: str) -> str:
+    """`scope.is_own` в SQL."""
+    marked = (f"{alias}.body->>'{OWNER_FIELD}'" if dialect == "postgresql"
+              else f"json_extract({alias}.body, '$.{OWNER_FIELD}')")
+    return f"{alias}.kind = '{MONO_STORE}' AND ({alias}.id = '{OWNER_DOC}' OR {marked} = '{OWNER_DOC}')"
+
+
 def _live(alias: str, dialect: str) -> str:
     """Живой контур прямо в SQL вставки: счёт должен быть в нём именно сейчас, а не в переданном ранее наборе.
 
-    Mono — ключ есть в `accounts` документа finance_mono/self; Bybit — это текущий ключ (`bybit:<область>` самого
+    Mono — ключ есть в `accounts` своего подключения (`scope.is_own`); Bybit — это текущий ключ (`bybit:<область>` самого
     свежего документа finance_bybit, как `fin_bybit_ref`). Те же источники, что у `finance.scope.confirmed_refs`.
     """
     pg = dialect == "postgresql"
-    mono = ("EXISTS (SELECT 1 FROM console_studio_items c WHERE c.kind = 'finance_mono' AND c.id = 'self'"
+    mono = (f"EXISTS (SELECT 1 FROM console_studio_items c WHERE {_own_mono('c', dialect)}"
             + (f" AND jsonb_exists(c.body->'accounts', substr({alias}.provider_ref, 6)))" if pg else
                f" AND json_extract(c.body, '$.accounts.' || substr({alias}.provider_ref, 6)) IS NOT NULL)"))
     last = "c.body->>'last_sync'" if pg else "json_extract(c.body, '$.last_sync')"
@@ -264,8 +276,8 @@ def _live(alias: str, dialect: str) -> str:
 
 
 LOCK_SCOPE = (
-    "SELECT 1 FROM console_studio_items WHERE (kind = 'finance_mono' AND id = 'self')"
-    " OR (kind = 'finance_bybit' AND id NOT LIKE '%/%') ORDER BY kind, id FOR SHARE"
+    "SELECT 1 FROM console_studio_items c WHERE c.kind = 'finance_mono'"
+    " OR (c.kind = 'finance_bybit' AND c.id NOT LIKE '%/%') ORDER BY c.kind, c.id FOR SHARE"
 )
 
 

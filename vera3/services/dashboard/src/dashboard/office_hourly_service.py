@@ -1,7 +1,6 @@
 """Owner dashboard projection of Room cards and timestamped results.
 
-Queries live in `office_hourly_repo`, the dot scope record parser in
-`office_scope_record`; both stay importable from here."""
+Queries live in `office_hourly_repo` and stay importable from here."""
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
@@ -32,11 +31,6 @@ from dashboard.office_scope import (
     mask_hidden_deps,
     scope_runtime,
 )
-from dashboard.office_scope_record import (
-    SCOPE_PREFIX,
-    _latest_scope_record,
-    parse_scope_decisions,
-)
 from dashboard.office_status import (
     CANCELLED,
     DONE,
@@ -48,16 +42,13 @@ from dashboard.office_status import (
 from dashboard.office_voice_delivery import CHECK, DELIVERED, SENDING, VOICE_STATUS_TEXT
 
 __all__ = [
-    "SCOPE_PREFIX",
     "HourlyCard",
     "HourlyReport",
-    "_latest_scope_record",
     "build_report",
     "evidence_of",
     "load_recent_task_events",
     "load_report",
     "next_question_reminder",
-    "parse_scope_decisions",
     "status_info_of",
     "status_of",
 ]
@@ -95,10 +86,6 @@ class HourlyReport:
     hidden_inactive: int = 0
     hidden_runtime: int = 0
     active_only_label: str = ""
-    pending_cancellations: list[tuple[RoomTaskRow, str]] | None = None
-    scope_message_id: str | None = None
-    excluded_by_decision: list[tuple[RoomTaskRow, str, bool]] | None = None
-
 
 
 def build_report(rows: list[RoomTaskRow], attentions: dict[tuple[str, str], Attention],
@@ -108,30 +95,13 @@ def build_report(rows: list[RoomTaskRow], attentions: dict[tuple[str, str], Atte
                  transitions: list[RoomTaskEventRow] | None = None,
                  scope: ScopeConfig | None = None,
                  include_closed: bool = False,
-                 pending_decisions: dict[tuple[str, str], str] | None = None,
-                 scope_message_id: str | None = None,
-                 excluded_backlog: dict[tuple[str, str], str] | None = None,
-                 current_handoffs: dict[tuple[str, str], str] | None = None,
                  voice_delivery: dict[tuple[str, str], str] | None = None) -> HourlyReport:
     scope = scope or env_config()
     control_events = {(e.room, e.task_id): e for e in (controls or [])}
     control_by_task = {k: e.kind for k, e in control_events.items()}
-    pending_decisions = pending_decisions or {}
-    excluded_backlog = excluded_backlog or {}
     voice_delivery = voice_delivery or {}
     open_questions = {(q.room, q.task_id): q for q in questions if q.status == "open"}
-    pending = [(r, pending_decisions[(r.room, r.task_id)]) for r in rows
-               if (r.room, r.task_id) in pending_decisions
-               and r.status not in ("done", "cancelled")]
-    pending_keys = {(r.room, r.task_id) for r, _ in pending}
-    excluded_keys = set(excluded_backlog)
-    excluded_rows = [(r, excluded_backlog[(r.room, r.task_id)],
-                      (r.room, r.task_id) in open_questions) for r in rows
-                     if (r.room, r.task_id) in excluded_keys]
-    split = apply_scope([r for r in rows if (r.room, r.task_id) not in pending_keys
-                         and (r.room, r.task_id) not in excluded_keys],
-                        now, scope, control_by_task,
-                        frozenset(current_handoffs or {}))
+    split = apply_scope(rows, now, scope, control_by_task)
     next_events = {(e.room, e.task_id): e for e in (control_next or [])}
     latest: dict[tuple[str, str], RoomTaskEventRow] = {}
     results: list[RoomTaskEventRow] = []
@@ -187,8 +157,7 @@ def build_report(rows: list[RoomTaskRow], attentions: dict[tuple[str, str], Atte
     results.sort(key=lambda e: (e.at, e.id), reverse=True)
     return HourlyReport(now, start, cards, results, counts, None,
                         split.hidden_excluded, split.hidden_inactive, 0,
-                        "/".join(scope.active_only_names), pending, scope_message_id,
-                        excluded_rows)
+                        "/".join(scope.active_only_names))
 
 
 async def load_report(now: datetime | None = None,
@@ -199,10 +168,6 @@ async def load_report(now: datetime | None = None,
     cards = {(row.room, row.task_id): row for row in rows}
     questions = [q for q in inputs.questions if not (
         (card := cards.get((q.room, q.task_id))) and jira_only(card))]
-    scope_record = _latest_scope_record(inputs.scope_rows)
-    pending_decisions, excluded_backlog, current_handoffs = (
-        scope_record[1] if scope_record else ({}, {}, {}))
-    scope_message_id = scope_record[0].message_id if scope_record else None
     controls_by_task = {(e.room, e.task_id): e.kind for e in controls}
     open_by_task = {(q.room, q.task_id): q for q in questions if q.status == "open"}
     answered = {(q.room, q.task_id) for q in questions if q.status == "answered"}
@@ -216,10 +181,6 @@ async def load_report(now: datetime | None = None,
     report = build_report(rows, attentions, questions, inputs.events, now, controls,
                           inputs.control_next, inputs.transitions,
                           include_closed=include_closed,
-                          pending_decisions=pending_decisions,
-                          scope_message_id=scope_message_id,
-                          excluded_backlog=excluded_backlog,
-                          current_handoffs=current_handoffs,
                           voice_delivery=inputs.voice_delivery)
     runtime, hidden_runtime = scope_runtime(latest_runtime_snapshot(inputs.runtime_rows, now))
     return replace(report, runtime=runtime, hidden_runtime=hidden_runtime)

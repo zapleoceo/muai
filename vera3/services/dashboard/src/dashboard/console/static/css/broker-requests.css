@@ -73,7 +73,7 @@
   .breq-table-area:not(.breq-wide) :is(thead,tbody) { display:block }
   .breq-table-area:not(.breq-wide) thead tr { display:flex; flex-wrap:wrap; gap:2px 12px; padding-block:6px }
   .breq-table-area:not(.breq-wide) .breq-table th {
-    display:flex; align-items:center; width:auto; padding:0; border:0; background:none; color:var(--muted);
+    display:flex; align-items:center; width:auto; height:auto; padding:0; border:0; background:none; color:var(--muted);
   }
   .breq-table-area:not(.breq-wide) th[aria-sort]:not([aria-sort=none]) .breq-sort { color:var(--accent) }
   .breq-table-area:not(.breq-wide) tbody tr:not([hidden]) {

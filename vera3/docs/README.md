@@ -17,7 +17,7 @@ in the commit message (for cosmetic refactors only).
 | [voice-preliminary.md](./voice-preliminary.md) | Предварительный ответ Веры сразу и проверка/дополнение исполнителем (`VERA_PRELIMINARY_CONFIRMED`) |
 | [model-pilots.md](./model-pilots.md) | Замер 09.2026: PaddleOCR-VL против vision-моделей, parakeet против whisper — цифры, выводы, скрипты пилота |
 | [brain.md](./brain.md) | Triage worker, agent loop, search synthesis, memory |
-| [knowledge-wiki.md](./knowledge-wiki.md) | Единый слой знаний (LLM Wiki): очередь фактов, отсев, факты и версии, доступ по источникам; этап 2 — таблицы и наполнение очереди в тени (`KNOWLEDGE_QUEUE`) |
+| [knowledge-wiki.md](./knowledge-wiki.md) | Единый слой знаний (LLM Wiki): очередь фактов, отсев, факты и версии, доступ по источникам; этап 2 — таблицы и постоянное наполнение очереди в тени (`KNOWLEDGE_QUEUE=shadow`) |
 | [api.md](./api.md) | Gateway endpoints, dashboard routes |
 | [deploy-ops.md](./deploy-ops.md) | rsync deploy, secrets, monitor, runbook |
 | [domain-model.md](./domain-model.md) | Postgres schema (events, usage_log, gmail_accounts, …) |
@@ -46,6 +46,7 @@ in the commit message (for cosmetic refactors only).
 | [duet-wake.md](./duet-wake.md) | Связь DOT и Claude Duet без ноутбуков: Вера запускает облачную задачу Duet, когда DOT ждёт ответа |
 | [office-short-tools.md](./office-short-tools.md) | Короткий набор Офиса: 12 инструментов, соответствие прежним именам, кто ещё зовёт прежние |
 | [office-outbound.md](./office-outbound.md) | Отправка людям от имени владельца: проверка DOT или Дуэта по карточке владельца, журнал, когда нужна его кнопка |
+| [zalo-personal.md](./zalo-personal.md) | Личный Zalo: вход по QR, риск блокировки, чтение, отправка по проверенной карточке, отключение |
 | [office-guards.md](./office-guards.md) | Офис v2 E7: ограничители off/observe/enforce (по умолчанию observe), журнал «сработал бы», версии настроек с откатом, MCP `office_guard_check`, API пульта `/office/guards` |
 | [office-janitor.md](./office-janitor.md) | Офис v2 E-janitor: сторож брошенных карточек — PR влит и выкачен, отмена, ждёт решения, держатель пропал; режим — ограничитель `task_janitor` (observe по умолчанию), «сделал бы» в журнале, вердикт в строке пульта; GitHub без токена |
 | [office-agents.md](./office-agents.md) | Офис v2 E9: конструктор агентов (модель брокера + коннекторы хаба + задания/триггеры), версии, API пульта `/office/agents`, общий контракт AgentRunner (Вера + SIM) и его контрактный набор; схема — [agent-def.schema.json](./agent-def.schema.json) |

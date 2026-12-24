@@ -7,8 +7,8 @@ posted to the ledger remain in history, including manually recorded accounts and
 A missing direct feed or unverified period is never treated as having no transactions.
 Mono's archive and Bybit candidates are flagged separately from postings. Mono can
 link to an existing ledger row only on verified provider/account/movement proof plus
-matching transaction facts. Amount alone never links. The other authorized Mono
-profile is shown in history but stays outside the personal chart. Use the older-history
+matching transaction facts. Amount alone never links. An authorized Mono
+connection that is not marked as the owner's money is shown in history but stays outside the personal chart. Use the older-history
 button for subsequent 500-record keyset pages; losing an old page on live refresh
 does not remove data. Partial extracts and exceptions remain in the review UI.
 
@@ -18,27 +18,39 @@ produce a certified total. The date of the balance and the latest successful sou
 contact are separate fields. A balance shown as recorded is not independent evidence
 that all preceding bank movements arrived.
 
+## Transfers between own cards
+
+`own_transfers.fold` turns two statement rows into one `transfer` row (`account` → `target`, status `own_transfer`), so
+the history counts neither an expense nor an income. Each side is a `Leg`. The rule is the one the Financier uses,
+`explain_rules.own_transfer_pairs`: opposite sums in one currency on two own accounts, the only match within two hours, no more
+than five minutes apart, and no other purpose named by the bank. Held operations are not folded. A pair the owner
+refused (`own_transfer.refused`, found by `pair_key` and `deps_ledger.ids_by_hash`) stays two operations. Nothing is written.
+
 ## Balance lines
 
-The «История» tab opens with the balance chart: one chart per currency, switched in place
-(amounts in different currencies are never added; no exchange rates are applied). `lines`
-in `balances.py` turns the existing daily series of one currency into runs of known values:
+The «История» tab opens with every currency on one chart (`finance-totals.js`): percent change from
+the first non-zero balance of the chosen period, with real balances in the legend, tooltip and table.
+Amounts are never added across currencies except the USD total above the chart. `lines` in `balances.py`
+turns the existing daily series of one currency into runs of known values:
 one thin line per own account, plus the personal total as a separate, thicker line.
 Missing days break the line and are never interpolated; an estimated stretch is a separate
 dashed run, and the total has no value where any included account is unknown or estimated.
 An account the owner excluded from the total keeps its (dashed) line but is marked
-`in_total: false`. Accounts of the other Mono profile and ledger rows with another owner
+`in_total: false`. Accounts of a Mono connection that is not the owner's and ledger rows with another owner
 or payer never reach the chart. `overview.read` attaches `lines` to each currency group;
 it reads stored balances only and writes or syncs nothing.
 
-The browser view (`finance-lines.js`) draws SVG lines on a shared date axis with a
-tap/hover crosshair: the tooltip lists the date and every visible line's value. The
-legend doubles as labels (colour + shape per account, current value) and toggles lines;
-the y-scale follows the visible lines.
-A day picked by click, tap, drag or keys is kept per currency (ISO date) across data
-refreshes and history filter redraws; if it leaves the range, the chart falls back to the
-latest day with a value. The total is per currency, not an FX-converted sum of all accounts.
-The categorical palette was checked with the dataviz validator against the console panes in light and dark mode.
+The per-account charts (`finance-lines.js`) open with «По счетам», one currency at a time, and follow
+the same period (`finance-period.js`). The axis covers only days that have balances. Both charts share
+`finance-chart-kit.js`: ticks, marks, clipping of runs and the crosshair values. The tooltip lists the date
+and every visible line's value. Legends toggle lines and the y-scale follows the visible ones.
+A day picked by click, tap, drag or keys is kept as an ISO date across data refreshes and history
+filter redraws; if it leaves the range, the chart falls back to the latest day with a value. Mouse hover
+on the combined chart only previews a day.
+Currency colours are `--s2`, `--s1`, `--s3`, `--s4` in this fixed order: neighbours pass the dataviz
+validator in both themes (CVD ΔE 22.6 light, 26.2 dark). `--s1` and `--s4` are close under deuteranopia,
+so shapes, labels at line ends and the legend carry identity too. The four dark tokens are slightly
+brighter than the validator's lightness band and keep a contrast above 3:1.
 
 ## Conditions before automatic posting
 

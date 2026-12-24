@@ -16,6 +16,7 @@ import pytest
 import pytest_asyncio
 from knowledge_pg_kit import DOWN, DSN, UP, add_mailbox, knowledge_base, run_sql
 from vera_shared.knowledge import journal
+from vera_shared.knowledge.cleanup import drop_expired
 from vera_shared.knowledge.intake import run_pass
 from vera_shared.knowledge.stats import read_stats
 
@@ -156,6 +157,46 @@ async def test_shadow_on_a_base_of_production_size(db):
     assert max(backlog) <= 2000 and max(sizes) <= journal.REQUEUE_ROWS
     assert _edge(lag, .95) < 50 and max(lag) < 1000
     assert grown - memory < 60
+
+
+async def test_cleanup_on_a_queue_of_production_size(db):
+    """Две строки из пяти отсеяны и просрочены разом: хуже, чем бывает, когда срок выходит день за днём."""
+    await db.execute("INSERT INTO knowledge_events (event_key, source, account, event_id, revision, seq)"
+                     " SELECT md5(n::text), 'vera_chat', 'dima', 'seed-' || n, md5(n::text), 1"
+                     " FROM generate_series(1, $1) AS n", ROWS, timeout=600)
+    await db.execute("INSERT INTO knowledge_queue (queue_key, event_key, seq, revision, change, route, reason,"
+                     " priority, status, created_at, updated_at) SELECT md5(n::text) || md5('q' || n), md5(n::text), 1,"
+                     " md5(n::text), 'new', CASE WHEN n % 5 < 2 THEN 'drop' ELSE 'rules' END, 'kept', 100,"
+                     " CASE WHEN n % 5 < 2 THEN 'skipped' ELSE 'pending' END, now()::timestamp, now()::timestamp"
+                     " FROM generate_series(1, $1) AS n", ROWS, timeout=600)
+
+    async def timed() -> tuple[int, float]:
+        at = time.perf_counter()
+        dropped = await drop_expired(200)
+        return dropped, (time.perf_counter() - at) * 1000
+
+    idle = []
+    for _ in range(10):
+        await db.execute("DELETE FROM knowledge_cursors WHERE name = 'cleanup'")
+        dropped, took = await timed()
+        assert dropped == 0
+        idle.append(took)
+    await db.execute("UPDATE knowledge_queue SET updated_at = updated_at - interval '15 days'"
+                     " WHERE status = 'skipped'", timeout=600)
+    await db.execute("DELETE FROM knowledge_cursors WHERE name = 'cleanup'")
+    total, times = 0, []
+    while True:
+        dropped, took = await timed()
+        total += dropped
+        times.append(took)
+        if dropped < 200:
+            break
+    _say("cleanup", rows=ROWS, idle_first=round(idle[0]), idle_max=round(max(idle)), dropped=total,
+         portions=len(times), portion_p50=_edge(times, .5), portion_p95=_edge(times, .95),
+         portion_max=round(max(times)),
+         queue_mb=await db.fetchval("SELECT pg_total_relation_size('knowledge_queue') / 1048576"))
+    assert total == sum(1 for n in range(1, ROWS + 1) if n % 5 < 2)
+    assert max(idle) < 3000 and max(times) < 3000
 
 
 async def db_burst() -> None:
