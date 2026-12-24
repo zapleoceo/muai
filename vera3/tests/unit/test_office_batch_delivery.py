@@ -427,6 +427,19 @@ async def test_work_on_one_card_keeps_the_others(sqlite_db, on) -> None:  # noqa
     assert _ids(await _ask(one)) == ["a2", "a3"]
 
 
+async def test_a_waiting_card_given_back_keeps_the_others(sqlite_db, on) -> None:  # noqa: F811
+    await _add(sqlite_db, *_family(3))
+    one = await _join("One")
+    await _ask(one)
+    await _park(one, "a1", 86400)
+    for key in ("a2", "a3"):
+        await _set(sqlite_db, key, lease_until=utc_naive_now() + timedelta(minutes=5))
+    await _give_back(sqlite_db, one, "a1")
+    assert (await _row(sqlite_db, "a1")).waiting_until
+    for key in ("a2", "a3"):
+        assert (await _row(sqlite_db, key)).lease_until > utc_naive_now() + timedelta(minutes=29)
+
+
 async def test_only_live_cards_of_the_batch_are_prolonged(sqlite_db, on) -> None:  # noqa: F811
     """A longer lease is not cut, a lost card is not revived, a card outside the batch has its own term."""
     await _add(sqlite_db, *_family(3), _card("extra"))

@@ -6,7 +6,8 @@
 отпечаток — короткий HMAC брокера, подписку он не раскрывает."""
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, replace
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -39,16 +40,31 @@ class StoredAccount:
     last_account: BrokerAccount | None
     #: время ответа брокера; времена замеров — в окнах last_account
     capacity_at: datetime | None
+    #: время замера → когда он пришёл впервые: повтор того же замера его не обновляет
+    received: Mapping[str, datetime] = field(default_factory=dict)
 
 
 async def save_broker_account(principal: str, instance: str, login: Login,
                               account: BrokerAccount | None, answered_at: datetime) -> None:
     async with get_session() as s:
         row = await verified_for_update(s, principal, instance)
-        row.client_info = {**(row.client_info or {}), ACCOUNT_KEY: {
+        info, windows = row.client_info or {}, (account.quota_windows or ()) if account is not None else ()
+        before = _received(info.get(ACCOUNT_KEY), row.epoch, login)
+        row.client_info = {**info, ACCOUNT_KEY: {
             "epoch": row.epoch, "login": list(login), "answered_at": answered_at.isoformat(),
+            "received": {w.measured_at: before.get(w.measured_at, answered_at).isoformat() for w in windows},
             "account": asdict(replace(account, plan=None)) if account is not None else None}}
         await s.commit()
+
+
+def _received(raw: Any, epoch: int, login: Login) -> dict[str, datetime]:
+    """Запись прежнего выпуска, другой регистрации или другой учётки о повторе замера не говорит."""
+    if not isinstance(raw, dict) or (raw.get("epoch"), raw.get("login")) != (epoch, list(login)):
+        return {}
+    try:
+        return {measured: datetime.fromisoformat(at) for measured, at in raw.get("received", {}).items()}
+    except (AttributeError, TypeError, ValueError):
+        return {}
 
 
 async def read_broker_accounts(s: AsyncSession,
@@ -83,7 +99,8 @@ def _stored(principal: str, instance_id: str, epoch: int, raw: Any,
     except (KeyError, TypeError, ValueError):
         return None
     return StoredAccount(principal, instance_id, (provider, name),
-                         _account(raw.get("account")) if fresh else None, at)
+                         _account(raw.get("account")) if fresh else None, at,
+                         _received(raw, epoch, (provider, name)))
 
 
 def _account(raw: Any) -> BrokerAccount | None:
