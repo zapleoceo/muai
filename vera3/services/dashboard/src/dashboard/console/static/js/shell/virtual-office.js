@@ -7,6 +7,7 @@ import { patchChildren } from "../patch.js";
 import { avatar, claimPortraits } from "../portraits.js";
 import { hubData, overviewData, store } from "../store.js";
 import { cardKey, utcMs } from "../views/agents-now-model.js";
+import { identity } from "../views/agents-participants.js";
 import { agentCards, cardLoad, dataState, keysOf, mapData, permitsOfficeSource, routeTracker } from "./virtual-office-model.js";
 import { cardsPanel } from "./virtual-office-cards.js";
 import { actorLabel, chart, loadDots, personFacts, personRow, toolOf, ZONE_FACE, zoneFacts, zoneName }
@@ -14,7 +15,8 @@ import { actorLabel, chart, loadDots, personFacts, personRow, toolOf, ZONE_FACE,
 import { ago, brief, handoffs, mainCard, officePeople, pulse as activityOf, roleCalls, stateOf } from "./virtual-office-people.js";
 import { closedCards, FLOW, flowCards, inboxEntries, inboxList } from "./virtual-office-flow.js";
 
-const WAIT = 12_000, INTERVAL = 30_000, BACKOFF = 5_500;
+// Источник старше двух минут считается неизвестным, поэтому перечитывается раньше.
+const WAIT = 12_000, INTERVAL = 30_000, BACKOFF = 5_500, REREAD = 60_000;
 const fmt = new Intl.DateTimeFormat("ru-RU",{dateStyle:"short",timeStyle:"medium"});
 const short = new Intl.DateTimeFormat("ru-RU",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"});
 const when = value => Number.isFinite(value) ? fmt.format(value) : "время неизвестно";
@@ -42,8 +44,10 @@ const PRINCIPAL = {dot:["dot"],duet:["claude-duet","duet"]};
 const PASSPORT = {dispatch:"dispatcher", pm:"pm", dev:"developer", otk:"otk", finance:"finance", vera:"coordinator"};
 const PERSON = "person:";
 const SOURCE = {board:"Задачи", inbox:"Входящие", agents:"Пульс", finance:"Очередь личного финансиста", hub:"Сводка Хаба"};
+const UNKNOWN = "неизвестно";
 const number = n => n == null ? "—" : String(n);
 const segment = (a,b) => `M${ZONES[a].x} ${ZONES[a].y} L${ZONES[b].x} ${ZONES[b].y}`;
+const NO_BOARD = "Неизвестно: доска задач сейчас недоступна.";
 const control = (label,key,fn) => h("button",{type:"button",class:"plain vo-control","data-vo-control":key,onclick:fn},label);
 
 function withDeadline(promise) {
@@ -182,11 +186,12 @@ export function virtualOffice(ctx,visible) {
     routeTimer=setTimeout(clearRoute,2100);
   }
 
-  const safeData=key=>permitsOfficeSource(key,area)?data[key]?.data:undefined;
-  const sourceState=(key,now=Date.now())=>permitsOfficeSource(key,area)?dataState(data[key],now):"unknown";
+  const sourceState=(key,now=Date.now())=>permitsOfficeSource(key,area)?dataState(key,data[key],now):"unknown";
+  /** Устаревший, неполный или сорванный ответ не показывается как действующий. */
+  const safeData=key=>sourceState(key)==="fresh"?data[key].data:undefined;
   const shown=()=>root.isConnected&&!content.hidden&&visible();
 
-  function cardMetric(n,label) { return n == null ? "Нет данных о задачах" : `${label}: ${n}`; }
+  function cardMetric(n,label) { return `${label}: ${n ?? UNKNOWN}`; }
   function note(id) {
     const m=state?.metrics ?? {};
     if (id==="dispatch") {
@@ -205,15 +210,14 @@ export function virtualOffice(ctx,visible) {
       return service?.enabled===false?"Выключено":null;
     }
     const regs=safeData("overview")?.registrations;
-    if (!Array.isArray(regs))return "Реестр недоступен для области";
+    if (!Array.isArray(regs))return area==="work"?"Реестр недоступен для области":"Реестр: "+UNKNOWN;
     const live=members(id).filter(p=>p.alive).length;
     return live?`На связи: ${live}`:regs.some(r=>PRINCIPAL[id].includes(r.principal))?"Нет свежего сигнала":"Нет регистрации";
   }
 
   /** Линии только по журналу: известны оба участника, карточка в текущей области, событие не старше часа. */
-  function drawLinks(stale,now) {
-    const pairs=handoffs(moved,now);
-    route.links.dataset.state=stale?"stale":"fresh";
+  function drawLinks(now) {
+    const pairs=handoffs(moved??[],now);
     route.links.replaceChildren(...pairs.map(({from,to,count:n})=>
       svg("path",{class:"vo-link",d:segment(from,to),"data-from":from,"data-to":to,"stroke-width":String(Math.min(1+n*.5,3))})));
     patchChildren(hops,pairs.map(({from,to,count:n,last})=>{
@@ -261,20 +265,20 @@ export function virtualOffice(ctx,visible) {
     filtered.textContent="Только «"+AREAS.find(([id])=>id===area)[1]+"» · показать всё";
     for (const [id,{el,strong}] of Object.entries(cells)) {
       const from=id==="inbox"?"inbox":"board";
-      el.dataset.state=state.metrics[id]===null?"unknown":sourceState(from,now);
+      const known=state.metrics[id]!==null, source=sourceState(from,now);
+      el.dataset.state=!known&&source==="fresh"?"unknown":source;
       el.toggleAttribute("data-quiet",QUIET_AT_ZERO.has(id)&&el.dataset.state==="fresh"&&state.metrics[id]===0);
-      el.title=STATUS[el.dataset.state]; strong.textContent=number(state.metrics[id]);
+      el.title=STATUS[el.dataset.state]; strong.textContent=known?String(state.metrics[id]):UNKNOWN;
     }
-    const readable=area!=="work" && sourceState("activity",now)!=="unknown" && sourceState("board",now)!=="unknown";
-    const stale=["activity","board"].some(k=>sourceState(k,now)==="stale");
-    const journal=list=>readable?(safeData("activity")?.[list]??[]).filter(e=>e.id && e.at && utcMs(e.at)!==null &&
-      scope.has(cardKey(e.room,e.task_id))):[];
+    const readable=safeData("activity")&&state.scoped;
+    const journal=list=>readable?safeData("activity")[list].filter(e=>e.id && e.at && utcMs(e.at)!==null &&
+      scope.has(cardKey(e.room,e.task_id))):null;
     events=journal("items"); moved=journal("handoffs");
     drawAgents(now);
-    drawLinks(stale,now);
-    const recent=events.slice(0,6);
-    feedInfo.textContent=area==="work"?"Журнал передач относится к личной области.":!readable?"Журнал недоступен для области."
-      : stale?"Последние известные передачи (устарели)." : recent.length?"":"Передач в этой области нет.";
+    drawLinks(now);
+    const recent=(events??[]).slice(0,6);
+    feedInfo.textContent=area==="work"?"Журнал передач относится к личной области.":!readable?"Передачи: "+UNKNOWN+"."
+      : recent.length?"":"Передач в этой области нет.";
     patchChildren(feed,recent.map(e=>{
       return h("li",{"data-key":e.id},h("button",{type:"button",onclick:()=>ctx.task(e.room,e.task_id)},
         h("span",{},e.target?actorLabel(e.source)+" → "+actorLabel(e.target):actorLabel(e.source)+" · "+(e.label||"событие")),
@@ -310,8 +314,13 @@ export function virtualOffice(ctx,visible) {
 
   function drawAgents(now) {
     const sources=peopleSources(now), overview=safeData("overview");
-    people=officePeople({board:state.scoped,agents:safeData("agents"),overview},{now,sources,events});
+    people=officePeople({board:state.scoped,agents:safeData("agents"),overview},{now,sources,events:events??[]});
     claimPortraits(people.map(p=>p.face));
+    // Ответ реестра меняет строку держателя на строку сессии: участник тот же, панель остаётся на нём.
+    if (selected?.startsWith(PERSON) && lastSeen && !people.some(p=>PERSON+p.id===selected)) {
+      const same=people.find(p=>identity(p.actor)===identity(lastSeen.actor));
+      if (same) selected=PERSON+same.id;
+    }
     calls=roleCalls(overview);
     for (const [id,n] of Object.entries(nodes)) {
       const cards=held[id]=PRINCIPAL[id]&&area==="work"?[]:agentCards(state.scoped,id,now);
@@ -329,7 +338,7 @@ export function virtualOffice(ctx,visible) {
     patchChildren(roster,people.map(row),true);
     const missing=area!=="work"&&sources!=="fresh"?"Сессии: "+STATUS[sources]+". ":"";
     rosterInfo.textContent=missing+(area==="work"?"Показаны держатели рабочих карточек. Реестр сессий относится к личной области."
-      :people.length?"":sources==="unknown"?"":"Сейчас никого нет на связи.");
+      :people.length||sources!=="fresh"?"":"Сейчас никого нет на связи.");
     rosterInfo.hidden=!rosterInfo.textContent;
     renderPanel(now);
   }
@@ -352,12 +361,11 @@ export function virtualOffice(ctx,visible) {
     if (lead) return {state:lead.state,word:lead.word,doing:"",tool};
     const d=id==="dispatch"&&area!=="work"&&safeData("agents")?.dispatcher;
     if (d?.available) {
-      const at=sourceState("agents",now);
-      return {...(at==="stale"?stateOf({sources:at}):d.alive===true?{state:"free",word:"на связи"}
+      return {...(d.alive===true?{state:"free",word:"на связи"}
         :d.alive===false?{state:"stuck",word:"нет пульса"}:stateOf({sources:"unknown"})),
       doing:d.queue?"В очереди "+d.queue:"",tool};
     }
-    if (call) return {state:sourceState("overview",now)==="stale"?"stale":call.failed?"stuck":"waiting",word:ago(call.at,now),doing:call.title,tool};
+    if (call) return {state:call.failed?"stuck":"waiting",word:ago(call.at,now),doing:call.title,tool};
     return {...stateOf({sources:"unknown"}),doing:"",tool:""};
   }
 
@@ -382,12 +390,12 @@ export function virtualOffice(ctx,visible) {
     if(!selected)return;
     if(FLOW[selected]){renderFlow(selected,now);return;}
     if(selected.startsWith(PERSON)){renderPerson(now);return;}
-    const id=selected, fact=facts[id], from=fact?.from??"board", record=safeData(from)?data[from]:null;
+    const id=selected, fact=facts[id], from=fact?.from??"board", record=permitsOfficeSource(from,area)?data[from]:null;
     panel.show(id,{
       title:zoneName(id), portrait:avatar(ZONE_FACE[id]), word:nodes[id].state.textContent, chart:chart(activityOf(calls[id]?.points,now)),
       facts:zoneFacts(id,{area,call:calls[id],dispatcher:id==="dispatch"&&safeData("agents")?.dispatcher,people:members(id),note:note(id)}),
       people:members(id).map(row), passport:passportOf(id), fact:fact?.text, cards:held[id]??[],
-      empty:!state?.scoped?"Доска задач сейчас недоступна.":id==="owner"?"Вопросов к владельцу нет.":id==="watch"?"Проблемных карточек нет."
+      empty:!state?.scoped?NO_BOARD:id==="owner"?"Вопросов к владельцу нет.":id==="watch"?"Проблемных карточек нет."
         :"Карточек в работе сейчас нет.",
       source:SOURCE[from]+" · "+(record?when(record.at??record.readAt):"время неизвестно")+" · "+STATUS[sourceState(from,now)],
       window:!!destination(id), jump:()=>jump(id),
@@ -405,11 +413,11 @@ export function virtualOffice(ctx,visible) {
   function renderPerson(now) {
     const person=lastSeen=people.find(p=>PERSON+p.id===selected)??(lastSeen&&{...lastSeen,cards:[],gone:true});
     if(!person){select(null);return;}
-    const sources=peopleSources(now);
+    const sources=peopleSources(now), lost=person.gone&&sources!=="fresh";
     panel.show(selected,{
-      title:person.name, portrait:avatar(person.face,person.name), word:person.gone?"не на связи":person.word, chart:chart(person.activity),
-      facts:person.gone?[]:personFacts(person,{area,now,events:moved,sources}), cards:person.cards,
-      empty:person.gone?"Участник больше не на связи и карточек не держит.":!state?.scoped?"Доска задач сейчас недоступна.":"Карточек в этой области нет.",
+      title:person.name, portrait:avatar(person.face,person.name), word:lost?UNKNOWN:person.gone?"не на связи":person.word, chart:person.gone?null:chart(person.activity),
+      facts:person.gone?[]:personFacts(person,{area,now,events:moved}), cards:person.cards,
+      empty:lost?"Неизвестно: сведения об участнике сейчас недоступны.":person.gone?"Участник больше не на связи и карточек не держит.":!state?.scoped?NO_BOARD:"Карточек в этой области нет.",
       source:"Задачи: "+STATUS[sourceState("board",now)]+(area==="work"?"":" · сессии: "+STATUS[sources]),
       passport:area!=="work"&&person.link?()=>openPassport(person.link):null,
     });
@@ -418,7 +426,7 @@ export function virtualOffice(ctx,visible) {
   function renderFlow(id,now) {
     const {title,group}=FLOW[id], from=id==="inbox"?"inbox":"board", record=data[from];
     const list=id==="closed"?closed.view(area):id==="inbox"?inboxList(safeData("inbox")):{cards:flowCards(state?.scoped,id),
-      empty:state?.scoped?"Таких карточек сейчас нет.":"Доска задач сейчас недоступна."};
+      empty:state?.scoped?"Таких карточек сейчас нет.":NO_BOARD};
     const source=SOURCE[from]+" · "+(record?when(record.at??record.readAt):"время неизвестно")+" · "+STATUS[sourceState(from,now)];
     panel.show(id,{source,...list,title,search:true,...(from==="inbox"
       ?{window:!!destination("dispatch"),jump:()=>jump("dispatch")}
@@ -468,7 +476,7 @@ export function virtualOffice(ctx,visible) {
       ["finance",()=>api.financier(signal).then(r=>({available:r?.available,queue:r?.queue}))],
       ["hub",()=>hubData().then(r=>({connected:r?.connected,ok:r?.ok}))],
     ].filter(([key])=>permitsOfficeSource(key,wanted) &&
-      (!["finance","hub"].includes(key) || force || Date.now()-(data[key]?.readAt??0)>90_000));
+      (!["finance","hub"].includes(key) || force || Date.now()-(data[key]?.readAt??0)>REREAD));
     let journalRead=false;
     const current=()=>id===requestRun && wanted===loadArea();
     // A current zero is not contingent on the other departments answering.
@@ -489,7 +497,7 @@ export function virtualOffice(ctx,visible) {
       const checkedAt=data.board?.at??data.board?.readAt??0;
       // A quiet event stream is not proof that the task board was refreshed. Reuse the store,
       // with a bounded revalidation when idle; an explicit refresh checks the board as well.
-      const verifyBoard=cachedBoard.ready && (force || Date.now()-checkedAt>90_000)
+      const verifyBoard=cachedBoard.ready && (force || data.board?.failed || Date.now()-checkedAt>REREAD)
         ? store.refresh("tasks") : store.current("tasks");
       const boardRead=withDeadline(verifyBoard).catch(()=>{
         if (current() && data.board) data.board.failed=true;

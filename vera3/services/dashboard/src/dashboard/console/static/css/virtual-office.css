@@ -37,7 +37,6 @@
   fill:none; vector-effect:non-scaling-stroke; stroke-linecap:round;
 }
 .vo-office .vo-link { stroke:var(--accent); opacity:.55; }
-.vo-office .vo-links[data-state="stale"] .vo-link { stroke:var(--muted); stroke-dasharray:3 4; opacity:.45; }
 .vo-office .vo-eventline,.vo-office .vo-dot { opacity:0; }
 .vo-office .vo-route[data-active="true"] .vo-eventline { opacity:.95; stroke:var(--accent); stroke-width:2.5px; }
 .vo-office .vo-route[data-active="true"] .vo-dot { opacity:1; fill:var(--accent); }
@@ -57,7 +56,7 @@
     conic-gradient(var(--vo-work) 0 var(--work),var(--vo-wait) 0 var(--calm),var(--vo-stuck) 0) border-box;
   border:3px solid transparent; padding:1px;
 }
-.vo-office .vo-node:is([data-is="unknown"],[data-is="stale"]) .portrait img { opacity:.62; }
+.vo-office .vo-node[data-is="unknown"] .portrait img { opacity:.62; }
 .vo-office .vo-node[data-pulse] .vo-agent { animation:vo-pulse 1s ease-out 2; }
 @keyframes vo-pulse { from { box-shadow:0 0 0 0 var(--accent); } to { box-shadow:0 0 0 14px transparent; } }
 .vo-office .vo-agent:hover { filter:brightness(1.12); }
@@ -90,8 +89,6 @@
 .vo-office :is([data-is="work"],[data-state="work"]) .vo-state::before { background:var(--vo-work); border-color:var(--vo-work); }
 .vo-office :is([data-is="waiting"],[data-state="waiting"]) .vo-state::before { background:var(--vo-wait); border-color:var(--vo-wait); }
 .vo-office :is([data-is="stuck"],[data-state="stuck"]) .vo-state::before { background:var(--vo-stuck); border-color:var(--vo-stuck); }
-.vo-office :is([data-is="stale"],[data-state="stale"]) .vo-state { color:var(--serious); }
-.vo-office :is([data-is="stale"],[data-state="stale"]) .vo-state::before { border-color:var(--serious); border-style:dashed; }
 
 /* Метка передачи: стрелка по направлению и счётчик за час. */
 .vo-office .vo-hop {
@@ -118,7 +115,7 @@
 }
 .vo-office .vo-people li { min-width:0; }
 .vo-office .vo-person:is(:hover,[aria-expanded="true"]) { border-color:var(--accent); background:var(--tint); }
-.vo-office .vo-person:is([data-state="unknown"],[data-state="stale"]) .portrait img { opacity:.62; }
+.vo-office .vo-person[data-state="unknown"] .portrait img { opacity:.62; }
 .vo-office .vo-person-text { display:grid; gap:1px; min-width:0; }
 .vo-office .vo-person-name { display:flex; flex-wrap:wrap; justify-content:space-between; gap:0 8px; align-items:baseline; }
 .vo-office .vo-person-name b { min-width:0; font-size:var(--fs-s); font-weight:var(--fw-semibold); overflow-wrap:anywhere; }

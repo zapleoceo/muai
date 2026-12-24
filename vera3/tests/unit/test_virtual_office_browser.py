@@ -192,7 +192,7 @@ async def test_virtual_office_desktop_navigation_and_empty_queue(served, chromiu
         await page.context.close()
 
 
-async def test_virtual_office_distinguishes_missing_data_from_stale_zero(served, chromium):
+async def test_virtual_office_shows_zero_only_from_a_fresh_answer(served, chromium):
     fixtures = {"inbox_error": True, "inbox_failed_response": asyncio.Event()}
     page, errors = await _open(chromium, served, 1280, fixtures)
     try:
@@ -211,7 +211,7 @@ async def test_virtual_office_distinguishes_missing_data_from_stale_zero(served,
         fixtures["inbox_error"] = True
         await refresh.click()
         await expect(queue).to_have_attribute("data-state", "stale")
-        await expect(queue.locator("strong")).to_have_text("0")
+        await expect(queue.locator("strong")).to_have_text("неизвестно")
         assert not errors
     finally:
         await page.context.close()

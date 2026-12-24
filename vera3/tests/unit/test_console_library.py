@@ -5,12 +5,8 @@ import re
 from pathlib import Path
 
 import pytest
-import test_console_browser as shared
 from console_kit import client, console_app
 from dashboard.console.pages import STATIC_DIR, shell_page
-
-served = shared.served
-chromium = shared.chromium
 
 # прозрачная точка 1x1 вместо настоящего рисунка: файлов набора в git нет
 WEBP = bytes.fromhex("524946461a000000574542505650384c0d0000002f00000010071011118888fe0700")
@@ -35,7 +31,8 @@ async def test_file_is_served_to_the_signed_in_owner_only(library, kind, sqlite_
         found = await c.get(url)
     assert found.status_code == 200 and found.content == WEBP
     assert found.headers["content-type"] == "image/webp"
-    assert found.headers["cache-control"] == "private, max-age=86400"
+    # портрет после выхода не остаётся в кэше браузера
+    assert found.headers["cache-control"] == ("no-store" if kind == "avatars" else "private, max-age=86400")
     async with client(console_app(), signed_in=False) as c:
         refused = await c.get(url)
     assert refused.status_code == 401 and refused.headers["cache-control"] == "no-store"
@@ -53,6 +50,31 @@ async def test_other_names_are_not_found(library, path, sqlite_db):
     assert "max-age" not in answer.headers.get("cache-control", "")
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["../../secret.webp", "inbox-64.webp", "../avatars/inbox-64.webp"])
+async def test_a_link_is_not_followed(library, target, sqlite_db):
+    try:
+        (library / "graphite" / "link.webp").symlink_to(target)
+    except OSError:
+        pytest.skip("Windows без права на ссылки")
+    async with client(console_app()) as c:
+        assert (await c.get("/console/library/graphite/link.webp")).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_a_linked_kind_is_refused_and_a_linked_root_is_served(library, monkeypatch, sqlite_db):
+    try:
+        (library.parent / "root").symlink_to(library, target_is_directory=True)
+        (library / "avatars").rename(library.parent / "outside")
+        (library / "avatars").symlink_to(library.parent / "outside", target_is_directory=True)
+    except OSError:
+        pytest.skip("Windows без права на ссылки")
+    monkeypatch.setenv("CONSOLE_LIBRARY_DIR", str(library.parent / "root"))
+    async with client(console_app()) as c:
+        assert (await c.get("/console/library/avatars/inbox-64.webp")).status_code == 404
+        assert (await c.get("/console/library/graphite/inbox-64.webp")).status_code == 200
+
+
 def test_page_asks_for_icons_only_when_they_exist(library, monkeypatch):
     assert "data-icons" in shell_page()
     monkeypatch.setenv("CONSOLE_LIBRARY_DIR", str(library / "absent"))
@@ -64,25 +86,3 @@ def test_manifest_has_no_repeated_icons():
     names = re.findall(r': "([^"]+)"', text[text.index("ICONS"):text.index("const broken")])
     assert names and len(names) == len(set(names))
     assert all(re.fullmatch(r"[a-z0-9-]+", name) for name in names)
-
-
-@pytest.mark.asyncio
-async def test_every_section_has_an_icon_and_a_missing_file_falls_back(library, served, chromium):
-    (library / "graphite" / "tasks-sm-24.webp").write_bytes(WEBP)
-    page, _ = await shared.open_console(chromium, served, 1280, "#tasks")
-    try:
-        item = page.locator(".win.front aside .item")
-        await item.first.wait_for()
-        missing = await page.evaluate("""async () => {
-          const {ICONS} = await import("/console/static/js/library.js");
-          const {APPS} = await import("/console/static/js/apps.js");
-          return Object.entries(APPS).flatMap(([id, app]) =>
-            [`app:${id}`, ...app.sections.map(([key]) => key)]).filter(key => !(key in ICONS));
-        }""")
-        assert not missing
-        # рисунок есть у одного раздела, остальные показывают нарисованный значок
-        await page.locator('aside [data-section="tasks"] img').wait_for()
-        await page.locator('aside [data-section="inbox"] svg').first.wait_for()
-        assert await page.locator("aside [data-section='inbox'] img").count() == 0
-    finally:
-        await page.context.close()

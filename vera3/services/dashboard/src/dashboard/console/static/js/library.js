@@ -30,10 +30,14 @@ export const ICONS = {
   "do:exit": "offboarding",
 };
 
+// «набор/имя» файлов, которые не загрузились; при смене темы они запрашиваются снова
 const broken = new Set();
+// нарисованные вместо них значки
+const drawings = new WeakMap();
+const themeNow = () => document.body.classList.contains("dark") ? "graphite" : "aluminum";
 
 function aim(img) {
-  const theme = document.body.classList.contains("dark") ? "graphite" : "aluminum";
+  const theme = themeNow();
   // до 32 px берётся упрощённый рисунок набора
   const files = img.width <= 32 ? ["sm-24", "sm-48", "sm-64"] : ["64", "128", "256"];
   const [one, ...more] = files.map(size => `library/${theme}/${img.dataset.icon}-${size}.webp`);
@@ -43,13 +47,19 @@ function aim(img) {
 
 export function picture(id, size, drawn) {
   const name = ICONS[id];
-  if (!name || broken.has(name) || !("icons" in document.body.dataset)) return drawn();
+  if (!name || !("icons" in document.body.dataset)) return drawn();
+  if (broken.has(themeNow() + "/" + name)) {
+    const node = drawn();
+    node.dataset.icon = name;
+    drawings.set(node, [id, size, drawn]);
+    return node;
+  }
   const img = document.createElement("img");
   Object.assign(img, { alt: "", width: size, height: size, decoding: "async", draggable: false });
   img.dataset.icon = name;
   img.onerror = () => {
-    broken.add(name);
-    img.replaceWith(drawn());
+    broken.add(img.src.split("/").at(-2) + "/" + name);
+    img.replaceWith(picture(id, size, drawn));
   };
   aim(img);
   return img;
@@ -57,5 +67,9 @@ export function picture(id, size, drawn) {
 
 /** После смены темы: светлой теме — светлый набор. */
 export function repaintIcons() {
-  document.querySelectorAll("img[data-icon]").forEach(aim);
+  broken.clear();
+  for (const node of document.querySelectorAll("[data-icon]")) {
+    if (drawings.has(node)) node.replaceWith(picture(...drawings.get(node)));
+    else if (node.matches("img")) aim(node);
+  }
 }

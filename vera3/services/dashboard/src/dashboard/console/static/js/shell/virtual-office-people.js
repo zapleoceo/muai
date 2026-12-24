@@ -6,11 +6,11 @@ import { workers } from "../views/agent-directory.js";
 import { cardKey, lasting, utcMs } from "../views/agents-now-model.js";
 import { identity } from "../views/agents-participants.js";
 import { registryStatus } from "../views/executors.js";
-import { cardLoad, cardView, leased, openCards, zoneOf } from "./virtual-office-model.js";
+import { cardLoad, cardView, keysOf, leased, openCards, zoneOf } from "./virtual-office-model.js";
 
 const HOUR = 3600_000, BINS = 12;
 const LOW_LIMIT = 85;
-const ORDER = ["stuck", "work", "waiting", "free", "stale", "unknown"];
+const ORDER = ["stuck", "work", "waiting", "free", "unknown"];
 const ROLE_ZONE = {secretary:"dispatch", pm:"pm", developer:"dev", otk:"otk", finance:"finance",
   transcriber:"vera", investigator:"vera", translator:"vera", analyst:"vera"};
 const SENT = new Set(["handoff_offer", "offer_sent"]), ACCEPTED = new Set(["handoff_accept", "offer_accepted"]);
@@ -18,16 +18,8 @@ const SENT = new Set(["handoff_offer", "offer_sent"]), ACCEPTED = new Set(["hand
 /** Вопрос и запрос — не передача. */
 const transfer = e => SENT.has(e.kind) || ACCEPTED.has(e.kind);
 
-/** Предложение и его принятие в журнале — две записи одной передачи одной карточки. */
-function moves(events) {
-  const cards = new Map();
-  for (const e of events) {
-    const key = cardKey(e.room, e.task_id), card = cards.get(key) ?? {sent:0, accepted:0};
-    card[SENT.has(e.kind) ? "sent" : "accepted"]++;
-    cards.set(key, card);
-  }
-  return [...cards.values()].reduce((sum, {sent, accepted}) => sum + Math.max(sent, accepted), 0);
-}
+/** Предложение и его принятие связывает только номер предложения. Запись без номера считается отдельно. */
+const moves = events => new Set(events.map(e => e.offer_id ? "offer:" + e.offer_id : e.id)).size;
 
 /** Повторный вход без возобновления оставляет две живые регистрации одной сессии: остаётся последняя. */
 function latest(rows) {
@@ -59,18 +51,17 @@ export function pulse(points, now) {
   return bins.some(Boolean) ? bins : null;
 }
 
-/** «Свободен» только при свежих данных и живой связи. Иначе данных нет или они устарели. */
-export function stateOf({cards, alive, busy, status, sources}) {
+/** «Свободен» только при свежих данных, живой связи и паспорте сессии. */
+export function stateOf({cards, alive, reported, busy, status, sources}) {
   if (cards?.length) {
     const main = mainCard(cards);
     return {state:main.stage, word:main.stage === "work" ? "в работе" : main.word.replace(/^[^\p{L}]+/u, "")};
   }
-  if (sources === "unknown") return {state:"unknown", word:"нет данных"};
-  if (sources === "stale") return {state:"stale", word:"данные устарели"};
+  if (sources !== "fresh") return {state:"unknown", word:"неизвестно"};
   if (status === "quota") return {state:"stuck", word:"пауза по квоте"};
   if (busy) return {state:"work", word:"занят"};
   if (["sleeping", "disabled"].includes(status)) return {state:"waiting", word:registryStatus[status].toLowerCase()};
-  return alive ? {state:"free", word:"свободен"} : {state:"unknown", word:"нет данных"};
+  return alive && reported ? {state:"free", word:"свободен"} : {state:"unknown", word:"неизвестно"};
 }
 
 /** Главная карточка: сначала работа, затем проблема, затем ожидание. */
@@ -81,12 +72,13 @@ function sessionsOf(agents) {
     (account.sessions ?? []).map(s => [s.reference, {...s, windows:accountView(account).windows}])));
 }
 
-/** Карточки по держателям: точная ссылка сессии из сводки, иначе точная пара «агент + сессия». */
+/** Держателя называет только доска: его регистрация, иначе точная пара «агент + сессия».
+ * Карточки участников из сводки не учитываются: сводка могла устареть после передачи. */
 function holdings(board, rows, now) {
-  const byTask = new Map(), byName = new Map(), held = new Map(), loose = new Map();
+  const byReference = new Map(), byName = new Map(), held = new Map(), loose = new Map();
   for (const row of rows) {
-    for (const task of row.person?.tasks ?? []) byTask.set(cardKey(task.room, task.task_id), row.id);
     const r = row.registration;
+    if (r) byReference.set(r.reference, row.id);
     const name = identity(r ? {agent:r.principal, session:r.session_name} : row.person);
     // Старые регистрации с тем же именем не спорят с той, что на связи. Две на связи: держатель не доказан.
     const known = byName.get(name), alive = Boolean(r?.alive);
@@ -95,7 +87,9 @@ function holdings(board, rows, now) {
   }
   for (const item of openCards(board)) {
     if (!leased(item, now)) continue;
-    const name = identity(item.holder), id = byTask.get(cardKey(item.room, item.task_id)) ?? byName.get(name)?.id;
+    const {reference, session} = item.holder, name = identity(item.holder);
+    // Без имени сессии чужую регистрацию того же агента от своей не отличить.
+    const id = byReference.get(reference) ?? (reference && !session ? undefined : byName.get(name)?.id);
     if (id === undefined && !loose.has(name)) loose.set(name, {holder:item.holder, cards:[]});
     const cards = id === undefined ? loose.get(name).cards : held.get(id) ?? held.set(id, []).get(id);
     cards.push(cardView(item));
@@ -110,13 +104,13 @@ function lastEvent(events, actor) {
 
 /**
  * Все участники на связи или с действующей арендой. Без сводки сессий остаются держатели карточек с доски.
- * @param {{board?, agents?, overview?}} data уже ограничены текущей областью
+ * @param {{board?, agents?, overview?}} data свежие и полные ответы текущей области; без ответа — undefined
  * @param {{now:number, sources:"fresh"|"stale"|"unknown", events:object[]}} context
  */
 export function officePeople({board, agents, overview}, {now, sources, events}) {
   const sessions = sessionsOf(agents);
   const rows = latest(workers({people:overview?.executors, registrations:overview?.registrations}));
-  const {held, loose} = holdings(board, rows, now);
+  const {held, loose} = holdings(board, rows, now), onBoard = keysOf(board);
   const people = [];
   for (const {id, registration:r, person:e, label} of rows) {
     const cards = held.get(id) ?? [], session = sessions.get(r?.reference);
@@ -124,8 +118,8 @@ export function officePeople({board, agents, overview}, {now, sources, events}) 
     if (!alive && !cards.length) continue;
     const actor = r ? {agent:r.principal, session:r.session_name} : {agent:e.agent, session:e.session};
     people.push(person({
-      id, actor, name:label, face:sessionKey(r ?? e), cards, alive, link:r ? {reference:r.reference} : {actor},
-      busy:session?.status === "busy" || e?.tasks?.length > 0, status:session?.status ?? r?.status,
+      id, actor, name:label, face:sessionKey(r ?? e), cards, alive, reported:Boolean(session), link:r ? {reference:r.reference} : {actor},
+      busy:session?.status === "busy" || e?.tasks?.some(t => !onBoard.has(cardKey(t.room, t.task_id))), status:session?.status ?? r?.status,
       model:session?.model ?? r?.configured_model, effort:session?.effort,
       runtime:r?.runtime ?? e?.runtime, machine:r?.machine ?? e?.machine,
       seenAt:utcMs(r?.last_seen_at ?? e?.last_seen_at), reportedAt:utcMs(session?.reported_at),
@@ -147,7 +141,8 @@ export function officePeople({board, agents, overview}, {now, sources, events}) 
       limit?.percent_used >= LOW_LIMIT && "лимит использован на " + Math.round(limit.percent_used) + "%",
       p.oldReport && "отчёт сессии устарел",
     ].filter(Boolean);
-    return {...p, ...stateOf({...p, sources}), zone:zoneOf(p.actor) ?? "dev", last, problems, limit};
+    const known = {board:Boolean(board), agents:Boolean(agents), overview:Boolean(overview)};
+    return {...p, known, ...stateOf({...p, sources}), zone:zoneOf(p.actor) ?? "dev", last, problems, limit};
   }
   return people.sort((a, b) => ORDER.indexOf(a.state) - ORDER.indexOf(b.state) || a.name.localeCompare(b.name, "ru") || a.id.localeCompare(b.id));
 }
@@ -156,7 +151,7 @@ export function officePeople({board, agents, overview}, {now, sources, events}) 
 export function roleCalls(overview) {
   const calls = {};
   for (const role of overview?.role_activity ?? []) {
-    const zone = ROLE_ZONE[role.role], point = role.activity.at(-1), at = utcMs(point?.at);
+    const zone = ROLE_ZONE[role.role], point = role.activity?.at(-1), at = utcMs(point?.at);
     if (!zone || at === null) continue;
     const points = [...(calls[zone]?.points ?? []), ...role.activity];
     calls[zone] = calls[zone]?.at >= at ? {...calls[zone], points}

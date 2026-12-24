@@ -47,6 +47,8 @@ class AgentActivityItem(BaseModel):
     title: str
     source: AgentActivityActor
     target: AgentActivityActor | None = None
+    #: номер предложения, общий у предложения и его принятия
+    offer_id: str | None = None
 
 
 class BrokerActivity(BaseModel):
@@ -162,6 +164,7 @@ async def agent_activity() -> AgentActivityView:
                 id=f"{data.stream}:{data.id}", at=data.at.replace(tzinfo=UTC), kind=kind,
                 label=DIRECT[kind] if data.stream == "message" else LABELS[kind],
                 room=room, task_id=task.task_id, title=title or task.task_id, source=source, target=target,
+                offer_id=data.offer_id,
             )
             if len(items) < LIMIT:
                 items.append(item)

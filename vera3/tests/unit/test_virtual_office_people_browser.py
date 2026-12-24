@@ -1,8 +1,10 @@
 """Карта Офиса по людям: каждый участник виден, портрет один, неизвестное названо словами."""
 from __future__ import annotations
 
+import asyncio
 import re
 from datetime import UTC, datetime, timedelta
+from json import dumps
 
 import pytest
 import test_console_browser as browser
@@ -81,8 +83,8 @@ def _routes(count=len(NAMES), down=(), moves=None, twin=False):
             move(5, {"agent": "dot", "session": "DOT"}, duet, 11), move(6, lead, {"agent": "otk"}, 12),
             move(7, {"agent": "vera"}, {"agent": "finance"}, 13)] if count else []
         if moves is not None:
-            items = [{**move(n, lead, {"agent": "pm"}, n), "kind": kind, "task_id": card}
-                     for n, (kind, card) in enumerate(moves, 1)]
+            items = [{**move(n, lead, {"agent": "pm"}, n), "kind": kind, "task_id": card, "offer_id": offer}
+                     for n, (kind, card, offer) in enumerate(moves, 1)]
         await route.fulfill(json={"generated_at": _iso(), "broker": [], "items": items, "handoffs": items})
 
     async def board(route):
@@ -136,7 +138,7 @@ async def test_every_active_agent_is_on_the_map_with_its_facts(served, chromium,
         await expect(person("Codex-A")).to_contain_text("модель не сообщена")
         await expect(person("Нет в реестре")).to_contain_text("Работа без регистрации")
         await expect(office.locator("[data-vo-room=otk]")).to_contain_text("sonnet-fixture")
-        await expect(office.locator("[data-vo-room=pm]")).to_contain_text("нет данных")
+        await expect(office.locator("[data-vo-room=pm]")).to_contain_text("неизвестно")
         # У каждой картинки есть файл, у отдела и сессии разные лица, у DOT одно и то же.
         await expect(office.locator(".vo-floor .portrait img").first).to_be_visible()
         dot = await office.locator("[data-vo-room=dot] .portrait").get_attribute("data-portrait")
@@ -235,11 +237,15 @@ async def test_missing_portrait_is_asked_once_and_leaves_initials(served, chromi
 
 
 @pytest.mark.parametrize("moves,line,sent", [
-    ([("question", "T-1"), ("request", "T-2")], None, None),
-    ([("handoff_offer", "T-2"), ("handoff_accept", "T-1")], "→2", "отдал 2"),
-    ([("handoff_accept", "T-1"), ("handoff_offer", "T-1"), ("question", "T-1")], "→1", "отдал 1"),
+    ([("question", "T-1", None), ("request", "T-2", None)], None, None),
+    ([("handoff_offer", "T-2", "a"), ("handoff_accept", "T-1", "b")], "→2", "отдал 2"),
+    ([("handoff_accept", "T-1", "a"), ("handoff_offer", "T-1", "a"), ("question", "T-1", None)], "→1", "отдал 1"),
+    # На границе часа: принятие старого предложения и новое предложение той же карточки — две передачи.
+    ([("offer_sent", "T-1", "new"), ("offer_accepted", "T-1", "old")], "→2", "отдал 2"),
+    # Без номера предложения связь не доказана: записи не склеиваются.
+    ([("handoff_accept", "T-1", None), ("handoff_offer", "T-1", None)], "→2", "отдал 2"),
 ])
-async def test_only_handoffs_are_counted_and_each_card_separately(served, chromium, moves, line, sent):
+async def test_offer_and_its_acceptance_are_one_handoff_only_by_offer_id(served, chromium, moves, line, sent):
     page, errors = await _open(chromium, served, 1280, {"inbox_error": False, "routes": _routes(moves=moves)})
     try:
         office = page.locator("#launcher .vo-office")
@@ -272,4 +278,198 @@ async def test_a_session_that_came_back_without_resume_is_one_row(served, chromi
         await expect(lead).to_contain_text("claude-opus-5-6")
         assert not errors
     finally:
+        await page.context.close()
+
+
+def _held(agent, session, reference=None):
+    card = _card("T-1", "Передаваемая карточка", agent, session)
+    card["holder"]["reference"] = reference
+    return card
+
+
+@pytest.mark.parametrize("before,after,owner", [
+    (("claude", "Claude-A", "ref-4"), ("codex", "Codex-A", "ref-6"), "Codex-A"),
+    (("claude", "Claude-A", None), ("codex", "Codex-A", None), "Codex-A"),
+    # Аренда без имени сессии: участника называет только регистрация.
+    (("claude", None, "ref-4"), ("claude", None, "ref-5"), "Claude-B"),
+    (("claude", "Claude-A", "ref-4"), ("codex", "Новая сессия", "ref-new"), "Новая сессия"),
+    (("claude", None, "ref-4"), ("claude", None, "ref-new"), "Claude"),
+])
+async def test_board_moves_a_card_while_the_overview_is_still_old(served, chromium, before, after, owner):
+    routes, now = _routes(), {"holder": before}
+
+    async def board(route):
+        await route.fulfill(json={"generated_at": _iso(), "items": [_held(*now["holder"])], "cursor": 0,
+                                  "completed_count": 0, "done_day": {"all": 0}, "done_projects": {}})
+
+    async def overview(route):
+        async def answer(json):
+            json["executors"] = [{
+                "agent": before[0], "session": before[1], "online": True, "confirmed": True, "assigned": [], "state": "busy",
+                "last_seen_at": _iso(seconds=9), "done_7d": 0, "registration_reference": "ref-4",
+                "tasks": [{"room": "main", "task_id": "T-1", "title": "Передаваемая карточка"}]}]
+            await route.fulfill(json=json)
+        await base(type("Relay", (), {"fulfill": staticmethod(answer)}))
+
+    base = routes["**/console/api/overview"]
+    routes |= {"**/console/api/queue/board": board, "**/console/api/overview": overview}
+    page, errors = await _open(chromium, served, 1280, {"inbox_error": False, "routes": routes})
+    try:
+        people = page.locator("#launcher .vo-office .vo-floor .vo-person")
+
+        def person(name):
+            return people.filter(has=page.locator("b", has_text=re.compile(f"^{re.escape(name)}$")))
+
+        await expect(person("Claude-A").locator(".vo-person-doing")).to_have_text("Передаваемая карточка")
+        now["holder"] = after
+        await page.locator("#launcher [data-vo-control=refresh]").click()
+        await expect(person(owner).locator(".vo-person-doing")).to_have_text("Передаваемая карточка")
+        await expect(person("Claude-A")).to_have_attribute("data-state", "free")
+        await expect(people.filter(has_text="Передаваемая карточка")).to_have_count(1)
+        assert not errors
+    finally:
+        await page.context.close()
+
+
+# Поля, без которых ответ неполный.
+NEEDED = {"queue/board": ["items"], "overview": ["registrations"], "agents": ["accounts"],
+          "agents/activity": ["handoffs"], "inbox": ["counts"]}
+
+
+@pytest.mark.parametrize("fault", ["нет данных", "устарели", "неполные", "сбой"])
+async def test_unknown_is_never_shown_as_confirmed(served, chromium, fault):
+    """Держатель, передачи, активность и счётчики: после показа живых данных источник портится по очереди."""
+    routes, broken = _routes(), set()
+
+    async def inbox(route):
+        await route.fulfill(json={"etag": "e", "items": [], "next": None, "clarifications": [],
+                                  "counts": {"undecided": 3}, "owners": {}, "sources": [], "projects": [], "sla": {}})
+
+    routes[re.compile(r"/console/api/inbox(?:\?|$)")] = inbox
+
+    def spoiled(source, answer):
+        async def handler(route):
+            async def fulfill(json):
+                if source in broken:
+                    if fault == "сбой":
+                        return await route.fulfill(status=503, json={"detail": "Синтетический сбой"})
+                    if fault == "нет данных":
+                        json = None
+                    elif fault == "устарели" and source == "inbox":
+                        return  # времени в ответе нет: устаревает прочитанное, пока новое не пришло
+                    elif fault == "устарели":
+                        json = {**json, "generated_at": _iso(minutes=10)}
+                    else:
+                        json = {key: value for key, value in json.items() if key not in NEEDED[source]}
+                await route.fulfill(content_type="application/json", body=dumps(json))
+            await answer(type("Relay", (), {"fulfill": staticmethod(fulfill), "request": route.request}))
+        return handler
+
+    routes = {pattern: spoiled("inbox" if answer is inbox else pattern.split("/api/")[1], answer)
+              for pattern, answer in routes.items()}
+
+    async def no_delta(route):
+        await route.fulfill(status=503, json={"detail": "Правки доски в этой проверке не нужны"})
+
+    routes[re.compile(r"/console/api/queue/changes(?:\?|$)")] = no_delta
+    page, errors = await _open(chromium, served, 1280, {"inbox_error": False, "routes": routes})
+    try:
+        office = page.locator("#launcher .vo-office")
+        people = office.locator(".vo-floor .vo-person")
+        lead = people.filter(has=page.locator("b", has_text=re.compile("^Claude-A$")))
+        numbers = {key: office.locator(f"[data-vo-metric={key}] strong") for key in ("inbox", "total", "work", "problems", "closed")}
+        panel = office.locator("#vo-dept-detail")
+
+        async def healthy():
+            await expect(people).to_have_count(11)
+            await expect(lead).to_have_attribute("data-state", "work")
+            await expect(lead.locator(".vo-chart")).to_have_count(1)
+            await expect(office.locator(".vo-hop[data-from=duet][data-to=dev]")).to_have_text("→2")
+            await expect(numbers["inbox"]).to_have_text("3")
+            await expect(numbers["total"]).to_have_text("5")
+            await expect(numbers["closed"]).to_have_text("0")
+            await expect(panel).to_contain_text("отдал 2 · получил 3")
+
+        async def spoil(*sources):
+            broken.clear()
+            broken.update(sources)
+            # сводка общая для экранов и несколько секунд отдаётся без запроса
+            await page.evaluate('import("/console/static/js/store.js").then(m => m.invalidate())')
+            await office.locator("[data-vo-control=refresh]").click()
+
+        await lead.click()
+        await healthy()
+
+        await spoil("queue/board")
+        for key in ("total", "work", "problems", "closed"):
+            await expect(numbers[key]).to_have_text("неизвестно")
+        await expect(people.filter(has_text="Собрать отчёт")).to_have_count(0)
+        await expect(people.filter(has_text="Карточек нет")).to_have_count(0)
+        await expect(office.locator(".vo-floor .vo-person:not([data-state=unknown])")).to_have_count(0)
+        await expect(office.locator("[data-vo-room=dev] .vo-state")).to_have_text("неизвестно")
+        await expect(office.locator("[data-vo-room=owner] .vo-state")).to_have_text("неизвестно")
+        await expect(office.locator(".vo-hop")).to_have_count(0)
+        await expect(panel).to_contain_text("Неизвестно: доска")
+        await spoil()
+        await healthy()
+
+        await spoil("agents/activity")
+        await expect(office.locator(".vo-feed-info")).to_have_text("Передачи: неизвестно.")
+        await expect(office.locator(".vo-hop, .vo-link, .vo-feed li")).to_have_count(0)
+        await expect(panel.locator("dt:text-is('Передачи за час') + dd")).to_have_text("неизвестно")
+        await spoil()
+        await healthy()
+
+        await spoil("overview")
+        # Держателей подтверждает доска, остальные участники и их активность неизвестны.
+        await expect(people).to_have_count(4)
+        await expect(office.locator(".vo-floor .vo-chart")).to_have_count(0)
+        await expect(office.locator(".vo-floor > .vo-note")).to_contain_text("Сессии: ")
+        await expect(office.locator(".vo-floor > .vo-note")).not_to_contain_text("никого нет")
+        await expect(office.locator("[data-vo-room=otk] .vo-state")).to_have_text("неизвестно")
+        await expect(panel).to_contain_text("неизвестно")
+        await expect(panel).not_to_contain_text(re.compile("не на связи|больше не"))
+        await spoil()
+        await healthy()
+
+        await spoil("agents")
+        await expect(people).to_have_count(11)
+        await expect(office.locator(".vo-floor .vo-person[data-state=free]")).to_have_count(0)
+        await expect(office.locator("[data-vo-room=dot] .vo-state")).to_have_text("неизвестно")
+        await spoil()
+        await healthy()
+
+        if fault == "устарели":
+            await page.evaluate("() => { const now = Date.now; Date.now = () => now() + 180_000; }")
+        await spoil("inbox")
+        await expect(numbers["inbox"]).to_have_text("неизвестно")
+        await office.locator("[data-vo-metric=inbox]").click()
+        await expect(panel).to_contain_text("Неизвестно: входящие")
+        assert not errors
+    finally:
+        await page.context.close()
+
+
+async def test_open_panel_follows_the_holder_when_the_registry_answers(served, chromium):
+    routes, answered = _routes(), asyncio.Event()
+    late = routes["**/console/api/overview"]
+
+    async def overview(route):
+        await answered.wait()
+        await late(route)
+
+    routes["**/console/api/overview"] = overview
+    page, errors = await _open(chromium, served, 1280, {"inbox_error": False, "routes": routes})
+    try:
+        office = page.locator("#launcher .vo-office")
+        await office.locator(".vo-floor .vo-person", has_text="Claude-A").click()
+        panel = office.locator("#vo-dept-detail")
+        await expect(panel.locator("dt:text-is('Связь') + dd")).to_have_text("неизвестно")
+        answered.set()
+        await expect(panel.locator("dt:text-is('Связь') + dd")).to_contain_text("на связи")
+        await expect(panel).not_to_contain_text("больше не на связи")
+        await expect(office.locator(".vo-floor .vo-person[aria-expanded=true]")).to_contain_text("Claude-A")
+        assert not errors
+    finally:
+        answered.set()
         await page.context.close()

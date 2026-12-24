@@ -14,8 +14,15 @@ const ACTOR = new Map([
 export const zoneOf = actor => ACTOR.get(actor?.agent);
 export const keysOf = board => new Set((board?.items ?? []).map(i => cardKey(i.room,i.task_id)));
 
-export function dataState(record, now) {
-  if (!record?.data) return "unknown";
+// Без этих полей ответ неполный: пустой список из него означал бы «ничего нет».
+const WHOLE = {
+  board:d => Array.isArray(d.items), inbox:d => Number.isInteger(d.undecided) && d.undecided >= 0,
+  agents:d => Array.isArray(d.accounts), overview:d => Array.isArray(d.registrations) && Array.isArray(d.executors),
+  activity:d => Array.isArray(d.items) && Array.isArray(d.handoffs),
+};
+
+export function dataState(key, record, now) {
+  if (!record?.data || WHOLE[key] && !WHOLE[key](record.data)) return "unknown";
   const at = record.at ?? record.readAt;
   return record.failed || !Number.isFinite(at) || Math.abs(now - at) > 120_000 ? "stale" : "fresh";
 }
