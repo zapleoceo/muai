@@ -79,6 +79,11 @@ async def test_dispatch_step_never_shows_requested_model_as_served(sqlite_db, se
                      kv_receipt=receipt)
     await inbox_attempts.add_attempt(item, queue="agent.office", step=1, provider="gemini",
                                      model="gemini/gemini-2.5-flash", ms=900, outcome="ok")
+    # Fixture setup may take over one second on a busy CI runner. A valid receipt
+    # belongs to this attempt, not to the time before inserting the fixture.
+    async with get_session() as session:
+        row = await session.get(Row, item)
+        row.decided_at = utc_naive_now()
     detail = (await live_feed.feed())["items"][0]["steps"][2]["detail"]
     assert detail.startswith(expected)
 
@@ -89,6 +94,9 @@ async def _step_detail(ref: str, served: str, model: str | None, *, decided_ago:
                      kv_receipt={"dispatcher_model_served": served})
     await inbox_attempts.add_attempt(item, queue="agent.office", step=1, provider="p", model=model,
                                      ms=900, outcome="ok")
+    async with get_session() as session:
+        row = await session.get(Row, item)
+        row.decided_at = utc_naive_now() - timedelta(seconds=decided_ago)
     return (await live_feed.feed())["items"][0]["steps"][2]["detail"]
 
 

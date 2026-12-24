@@ -176,7 +176,7 @@ async def test_ack_and_offer_do_not_equal_accept_at_five_minutes():
 
 
 @pytest.mark.parametrize("valid", [False, True])
-async def test_external_result_requires_fresh_executor_evidence(valid):
+async def test_external_result_requires_fresh_executor_evidence(valid, monkeypatch):
     import json
 
     from vera_shared.voice_help.fact_route import PREFIX
@@ -185,6 +185,7 @@ async def test_external_result_requires_fresh_executor_evidence(valid):
         current = await session.get(VoiceCommandRow, row.command_id)
         current.instruction = "Какой сейчас курс доллара к гривне?"
     now = row.task_opened_at + timedelta(minutes=1)
+    monkeypatch.setattr(help_worker, "utc_naive_now", lambda: now)
     note = "An old personal-memory event, not current data"
     if valid:
         note = PREFIX + json.dumps({"available": True, "answer": "Synthetic test observation",
@@ -198,7 +199,7 @@ async def test_external_result_requires_fresh_executor_evidence(valid):
     assert sender.sent == (["Synthetic test observation\n\nИсточник: https://bank.gov.ua/"] if valid else [])
 
 
-async def test_verified_voice_has_one_clean_final_with_receipt():
+async def test_verified_voice_has_one_clean_final_with_receipt(monkeypatch):
     import json
 
     from vera_shared.voice_help.fact_route import PREFIX
@@ -216,6 +217,7 @@ async def test_verified_voice_has_one_clean_final_with_receipt():
     await voice_worker.process_one(send, OWNER)
     row = await queue_row("vc-help1")
     now = row.task_opened_at + timedelta(seconds=30)
+    monkeypatch.setattr(help_worker, "utc_naive_now", lambda: now)
     await hand_to(ROOM, TASK, "codex")
     await help_worker.track_help(send, now)
     assert sent == []

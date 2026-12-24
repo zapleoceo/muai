@@ -1,4 +1,4 @@
-"""Сразу будит облачную задачу Claude Duet, когда DOT ждёт ответа.
+"""Сразу будит облачную задачу Claude Duet, когда DOT ждёт ответа или Вера передала ей голосовой вопрос.
 
 Наружу уходит только номер сообщения. Пропущенное из-за отказа заберёт ежечасный обход.
 """
@@ -6,15 +6,33 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import timedelta
 from typing import Any
 
 import httpx
+from sqlalchemy import String, cast, exists, select
+from sqlalchemy.exc import IntegrityError
 from vera_shared import duet_wake
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.db.models_room import RoomMessageRow as Msg
+from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.timeutil import utc_naive_now
+from vera_shared.voice_help.policy import (
+    AGENT,
+    VOICE_FALLBACK_TO,
+    help_room,
+    voice_dispatch_id,
+)
 
 log = logging.getLogger(__name__)
 
 SENDER = "dot"
 WAKE_STATUSES = frozenset({"request", "question", "blocked"})
+# The mark in console_studio_items: the one call for this request was made. It is written before the call, so it
+# proves neither that Duet started nor that she got the question. Only her receipt in the room proves that.
+VOICE_WAKE = "voice_wake"
+VOICE_WINDOW = timedelta(hours=1)  # an older request was already seen by the hourly round
 _pending: set[asyncio.Task[None]] = set()
 
 
@@ -22,17 +40,44 @@ def schedule_wake(message: dict[str, Any]) -> None:
     if (message.get("from") != SENDER or message.get("status") not in WAKE_STATUSES
             or not message.get("to")):
         return
-    task = asyncio.get_running_loop().create_task(
-        _wake(message["to"], message["id"]), name="duet-wake")
+    _start(message["to"], message["id"], "DOT ждёт ответа Claude Duet в Офисе Веры.")
+
+
+async def wake_for_voice() -> None:
+    """Voice questions passed to Duet. The dispatcher has no key of the wake-up, so this service looks for them.
+
+    The mark is written before the call: one request calls once, also with several processes or a restart.
+    A paused routine refuses the call, then Duet finds the question on her hourly round."""
+    async with get_session() as s:
+        waiting = list(await s.scalars(select(Msg.id).join(
+            Task, (Task.room == Msg.room) & (Task.task_id == Msg.task_id)).where(
+                Msg.room == help_room(), Msg.created_at > utc_naive_now() - VOICE_WINDOW,
+                Msg.from_agent == AGENT, Msg.to_agent == VOICE_FALLBACK_TO, Msg.status == "request",
+                Msg.message_id == voice_dispatch_id("") + Task.task_id + f"-{VOICE_FALLBACK_TO}",
+                Task.lease_holder == AGENT,
+                ~exists().where(Item.kind == VOICE_WAKE, Item.id == cast(Msg.id, String)))))
+    if not waiting or await duet_wake.current_setting() is None:
+        return
+    for message_id in waiting:
+        try:
+            async with get_session() as s:
+                s.add(Item(kind=VOICE_WAKE, id=str(message_id), body={"at": utc_naive_now().isoformat()}))
+        except IntegrityError:
+            continue
+        _start(VOICE_FALLBACK_TO, message_id, "Вера передала Claude Duet срочный голосовой вопрос владельца.")
+
+
+def _start(agent: str, message_id: int, reason: str) -> None:
+    task = asyncio.get_running_loop().create_task(_wake(agent, message_id, reason), name="duet-wake")
     _pending.add(task)
     task.add_done_callback(_pending.discard)
 
 
-async def _wake(agent: str, message_id: int) -> None:
+async def _wake(agent: str, message_id: int, reason: str) -> None:
     setting = await duet_wake.current_setting()
     if setting is None or setting.target.agent != agent:
         return
-    text = f"DOT ждёт ответа Claude Duet в Офисе Веры. Номер сообщения: {message_id}"
+    text = f"{reason} Номер сообщения: {message_id}"
     try:
         status = await duet_wake.fire(setting.target, text)
     except httpx.HTTPError as exc:
