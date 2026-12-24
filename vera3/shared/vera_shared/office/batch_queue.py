@@ -67,14 +67,9 @@ class BatchQueue:
                 yield task_id
             return
         async with get_session() as s:
-            work, cards = await self._look(s, queue)
-            returned = await self._returned(s)
-        self._waiting = Waiting(self._room, cards, ready)
-        self._known_taken = {card.task_id for card in cards if self._place(card, work) == TAKEN}
+            work = await self.prepare(s, queue, ready)
         for task_id in (key for key in queue if key in work.running):
             yield task_id  # the run is already there, its broker only has to finish it
-        self.plan = [card for card in self._in_order(cards, work)
-                     if card.task_id not in work.running and card.task_id not in returned]
         for card in self.plan:
             async with get_session() as s:
                 free = await self._files_free(s, card, work)
@@ -83,6 +78,16 @@ class BatchQueue:
         self._known_taken |= set(self._last)
         for task_id in self._last:
             yield task_id
+
+    async def prepare(self, s: AsyncSession, queue: list[str], ready: Ready) -> Work:
+        """Fills `plan`. A card with a run that goes on without a lease is not in it."""
+        work, cards = await self._look(s, queue)
+        returned = await self._returned(s)
+        self._waiting = Waiting(self._room, cards, ready)
+        self._known_taken = {card.task_id for card in cards if self._place(card, work) == TAKEN}
+        self.plan = [card for card in self._in_order(cards, work)
+                     if card.task_id not in work.running and card.task_id not in returned]
+        return work
 
     async def enter(self, s: AsyncSession) -> None:
         await file_barrier.enter(s, self.barrier)

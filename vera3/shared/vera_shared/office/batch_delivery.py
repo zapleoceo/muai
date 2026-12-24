@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from datetime import datetime
 from typing import Any
 from uuid import uuid4
@@ -35,19 +35,24 @@ def batch_limit(asked: int) -> int:
 class BatchDelivery:
     """Fills one answer inside the transaction that took the first card, under the same common lock."""
 
-    def __init__(self, queue: BatchQueue, asked: int, *, room: str, instance_id: str) -> None:
+    def __init__(self, queue: BatchQueue, asked: int, *, room: str, instance_id: str,
+                 spoken: Collection[str] = (), joined: Collection[str] = ()) -> None:
+        """Both are for an offer. spoken: cards on offer to other sessions now, they are not for this batch.
+        joined: cards taken since the offer. One that went to another session does not call off the rest."""
         self.id = f"batch-{uuid4().hex[:12]}"
         self._queue, self._limit = queue, batch_limit(asked)
-        self._room, self._me = room, instance_id
+        self._room, self._me, self._spoken = room, instance_id, frozenset(spoken)
+        self._joined = frozenset(joined)
 
-    async def fill(self, s: AsyncSession, first: str, take: Take) -> None:
+    async def fill(self, s: AsyncSession, first: str, take: Take) -> list[Card]:
         """take: the same checks and the same lease as for a single card."""
         batch = [card for card in self._queue.plan if card.task_id == first]
         tried, now = {first}, utc_naive_now()
         if self._limit > 1 and any(self._mates(batch, [], tried)):
             work = await self._queue.work(s, now)  # the lock is ours, so nobody adds to it meanwhile
+            others = [card for card in work.others if card.task_id not in self._joined]
             idle = await self._idle(s, first, now)
-            while len(batch) < self._limit and (mate := next(self._mates(batch, work.others, tried), None)):
+            while len(batch) < self._limit and (mate := next(self._mates(batch, others, tried), None)):
                 tried.add(mate.task_id)
                 if mate.priority != URGENT and await self._urgent_elsewhere(s, batch, work):
                     break
@@ -57,10 +62,11 @@ class BatchDelivery:
 
                 def fits(card: Card, fresh: list[Card] = fresh) -> bool:  # the plan may be older than the card
                     fresh[:] = [card]
-                    return self._belongs(card, batch, work.others)
+                    return self._belongs(card, batch, others)
 
                 if await _try(s, mate.task_id, fits, take):
                     batch.append(fresh[0])
+        return batch
 
     @staticmethod
     def _belongs(card: Card, batch: list[Card], others: list[Card]) -> bool:
@@ -69,14 +75,15 @@ class BatchDelivery:
 
     def _mates(self, batch: list[Card], others: list[Card], tried: set[str]) -> Any:
         return (card for card in self._queue.plan
-                if card.task_id not in tried and self._belongs(card, batch, others))
+                if card.task_id not in tried | self._spoken and self._belongs(card, batch, others))
 
     async def _urgent_elsewhere(self, s: AsyncSession, batch: list[Card], work: Work) -> bool:
         """A free P0 outside the batch is next for this session, so it must not stand behind the batch.
 
         The plan starts with every P0. Those before the first card were refused to this session just now."""
         for card in self._queue.plan[self._queue.plan.index(batch[0]) + 1:]:
-            if (card.priority == URGENT and card.area and not self._belongs(card, batch, [])
+            if (card.priority == URGENT and card.area and card.task_id not in self._spoken
+                    and not self._belongs(card, batch, [])
                     and not waits_for_files(card, work.busy) and await self._queue.is_ready(s, card.task_id)):
                 return True
         return False
