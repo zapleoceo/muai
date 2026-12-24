@@ -51,7 +51,7 @@ async def shop(pg_schema_reset, monkeypatch):
         card = {"id": PROOF, "kind": "expense", "amount": "5", "currency": "USD", "at": at}
         result = {"configured": True, "scope": "all", "transactions": [card], "errors": []}
 
-        async def snapshot(left, right):
+        async def snapshot(*_):
             return result
 
         monkeypatch.delenv("FINANCE_EXPLAIN", raising=False)

@@ -30,7 +30,8 @@ export function sourceCoverage(channels) {
   const total=channels.reduce((n,c)=>n+c.gaps,0);
   return h("details",{},h("summary",{},"Источники · "+channels.length+" · возможных пропусков "+total),
     ...channels.map(c=>box("block",h("strong",{},c.source),
-      note(c.latest ? "Последнее распознанное событие · "+new Date(c.latest).toLocaleString("ru-RU",{timeZone:"Asia/Ho_Chi_Minh"})+" UTC+7" :
+      c.partial && note("Месяц прочитан не полностью, части операций может не быть. Повторите сверку за этот месяц."),
+      (c.latest || !c.partial) && note(c.latest ? "Последнее распознанное событие · "+new Date(c.latest).toLocaleString("ru-RU",{timeZone:"Asia/Ho_Chi_Minh"})+" UTC+7" :
         "За выбранный месяц распознанных операций нет."),
       c.unfinished>0 && note("Обработка не завершена · "+c.unfinished),
       c.missing_amount>0 && note("Сумма не распознана · "+c.missing_amount),
