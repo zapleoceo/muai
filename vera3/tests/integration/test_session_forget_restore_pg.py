@@ -17,21 +17,22 @@ from test_registration_recovery_pg import TEST_DB_URL, _dev, pg_db  # noqa: F401
 pytestmark = [
     pytest.mark.skipif(not os.environ.get("RUN_INTEGRATION_TESTS"),
                        reason="Set RUN_INTEGRATION_TESTS=1 + provide TEST_DATABASE_URL"),
-    pytest.mark.skipif(shutil.which("pg_dump") is None and not os.environ.get("CI"),
-                       reason="needs the Postgres client programs, CI has them"),
+    pytest.mark.skipif(shutil.which("docker") is None and not os.environ.get("CI"),
+                       reason="needs Postgres in a container, CI has it"),
     pytest.mark.asyncio,
 ]
 DOC = Path(__file__).resolve().parents[2] / "docs" / "office-lease-identity.md"
-# `docker exec [-i] vera3-postgres <program> ...` runs the program here, the working base is the one of the test.
+# Same command in the container of the test base: the programs are of the server's version there, as on the server.
 DOCKER = """#!/bin/bash
 [ "$1" = compose ] && exit 0
-shift; [ "$1" = -i ] && shift; shift
-args=(); before=""
+shift; args=(exec); before=""
+[ "$1" = -i ] && { args+=(-i); shift; }
+shift; args+=("$CONTAINER")
 for one in "$@"; do
   if [ "$before" = -d ] && [ "$one" = vera ]; then one="$REAL_DB"; fi
   args+=("$one"); before="$one"
 done
-exec "${args[@]}"
+exec "$REAL_DOCKER" "${args[@]}"
 """
 
 
@@ -44,13 +45,18 @@ def _commands() -> tuple[str, list[str]]:
 
 
 async def _run(tmp_path: Path, *blocks: str) -> None:
-    url = make_url(TEST_DB_URL)
+    url, docker = make_url(TEST_DB_URL), shutil.which("docker")
+    assert docker
+    found = await asyncio.create_subprocess_exec(docker, "ps", "-q", "--filter", f"publish={url.port or 5432}",
+                                                 stdout=asyncio.subprocess.PIPE)
+    container = (await found.communicate())[0].decode().split()
+    assert len(container) == 1, container
     binary = tmp_path / "bin" / "docker"
     binary.parent.mkdir(exist_ok=True)
     binary.write_bytes(DOCKER.encode())
     binary.chmod(0o755)
     env = {**os.environ, "PATH": f"{binary.parent}{os.pathsep}{os.environ['PATH']}", "REAL_DB": url.database or "",
-           "PGHOST": url.host or "", "PGPORT": str(url.port or 5432), "PGPASSWORD": url.password or ""}
+           "REAL_DOCKER": docker, "CONTAINER": container[0]}
     script = "set -eo pipefail\n" + "\n".join(blocks).replace("/var/backups/vera-adhoc", tmp_path.as_posix())
     proc = await asyncio.create_subprocess_exec("bash", "-c", script, env=env, stdout=asyncio.subprocess.PIPE,
                                                 stderr=asyncio.subprocess.STDOUT)
