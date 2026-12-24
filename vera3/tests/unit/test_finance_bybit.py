@@ -1,4 +1,5 @@
 """Synthetic data only. Replace the HTTP transport even in missing-key cases."""
+import asyncio
 import base64
 import hmac
 import json
@@ -17,6 +18,7 @@ def api(monkeypatch):
     for name in ("PRIVATE_KEY_B64", "PRIVATE_KEY_FILE"):
         monkeypatch.delenv("VERA_BYBIT_" + name, raising=False)
     monkeypatch.setenv("VERA_BYBIT_API_KEY", "fixture")
+    monkeypatch.setattr(bybit, "CARD_PAUSE", 0)
     monkeypatch.setenv("VERA_BYBIT_API_SECRET", "fixture-sign")
     client = httpx.AsyncClient
     calls = []
@@ -155,6 +157,105 @@ async def test_card_rate_limit_is_retried_then_reported(api, monkeypatch):
     assert sleeps == [2]
     assert result["errors"] == ["refunds", "authorizations"]
     assert result["refusals"] == {bybit._CARD: 120110001}
+
+
+def _pages(sizes, size=10, refuse=lambda params: False):
+    """The card endpoint: `size` rows a page whatever `limit` asks for."""
+    names = {name: source for source, name in bybit._TYPES.items()}
+
+    def respond(request):
+        if request.method == "GET":
+            return {"stat": 0, "total": "1", "list": []}
+        params = json.loads(request.content)
+        if refuse(params):
+            return httpx.Response(200, json={"retCode": 10006, "retMsg": "busy"})
+        source, first = names[params["type"]], (params["page"] - 1) * size
+        rows = [card(f"{source}{n}", "5" if source == "refunds" else "3") for n in range(sizes.get(source, 0))]
+        return {"totalCount": len(rows), "pageSize": size, "data": rows[first:first + size]}
+    return respond
+
+
+async def test_card_requests_keep_the_pace(api, monkeypatch):
+    """Without the pause every second request was refused with 10006 and cost a retry."""
+    now, sleeps = [100.0], []
+
+    async def sleep(seconds):
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    monkeypatch.setattr(bybit, "CARD_PAUSE", 2)
+    monkeypatch.setattr(bybit.asyncio, "sleep", sleep)
+    monkeypatch.setattr(bybit.time, "monotonic", lambda: now[0])
+    api(_pages({"purchases": 25}))
+    result = await bybit.snapshot(10, 20)
+    assert len(result["transactions"]) == 25 and not result["errors"]
+    assert sleeps == [2] * 4  # five card requests
+
+
+async def test_a_long_month_goes_on_from_the_page_where_it_stopped(api):
+    asked, stop = [], [True]
+
+    def refuse(params):
+        asked.append((params["type"], params["page"]))
+        return stop[0] and params["page"] == 3
+
+    api(_pages({"purchases": 45, "refunds": 2}, refuse=refuse))
+    progress, waits = {}, bybit._RATE_RETRIES
+    bybit._RATE_RETRIES = 1
+    try:
+        first = await bybit.snapshot(10, 20, progress)
+    finally:
+        bybit._RATE_RETRIES = waits
+    assert first["errors"] == ["purchases"] and [t["kind"] for t in first["transactions"]] == ["refund"] * 2
+    progress = json.loads(json.dumps(progress))  # it is kept as JSON between the calls
+    stop[0] = False
+    asked.clear()
+    second = await bybit.snapshot(10, 20, progress)
+    assert [page for _, page in asked] == [2, 3, 4, 5]  # the last kept page is checked first
+    assert not second["errors"] and len({t["id"] for t in second["transactions"]}) == 47
+    assert second["transactions"] == (await bybit.snapshot(10, 20))["transactions"]
+
+
+async def test_the_end_of_the_budget_keeps_the_pages(api, monkeypatch):
+    monkeypatch.setattr(bybit, "CARD_PAUSE", 0.2)
+    api(_pages({"purchases": 45}))
+    progress = {}
+    result = await bybit.snapshot(10, 20, progress, asyncio.get_running_loop().time() + 0.5)
+    assert result["errors"] == ["partial"] and not result["transactions"] and result["total_usd"] == "1"
+    assert 0 < len(progress["purchases"]["rows"]) < 45
+    monkeypatch.setattr(bybit, "CARD_PAUSE", 0)
+    assert len((await bybit.snapshot(10, 20, progress))["transactions"]) == 45
+
+
+async def test_a_changed_list_is_read_from_its_first_page(api):
+    api(_pages({"purchases": 12}))
+    progress = {}
+    await bybit.snapshot(10, 20, progress)
+    progress["purchases"] = {"page": 1, "size": 10, "total": 11, "rows": progress["purchases"]["rows"][:10]}
+    result = await bybit.snapshot(10, 20, progress)
+    assert not result["errors"] and len(result["transactions"]) == 12
+
+
+async def test_rows_that_moved_between_two_calls_are_not_lost(api):
+    """One row left the pages already read and one came at the end: the number is the same, `n10` is now on page 1."""
+    names = [f"n{n}" for n in range(25)]
+
+    def respond(request):
+        if request.method == "GET":
+            return {"stat": 0, "total": "1", "list": []}
+        params = json.loads(request.content)
+        rows = [card(name) for name in names] if params["type"] == "SIDE_QUERY_FINANCIAL_ALL" else []
+        first = (params["page"] - 1) * 10
+        return {"totalCount": len(rows), "data": rows[first:first + 10]}
+
+    api(respond)
+    progress = {}
+    await bybit.snapshot(10, 20, progress)
+    progress["purchases"] = {"page": 1, "size": 10, "total": 25, "rows": progress["purchases"]["rows"][:10]}
+    names[:] = names[1:] + ["late"]
+    result = await bybit.snapshot(10, 20, progress)
+    fresh = await bybit.snapshot(10, 20)
+    assert len(result["transactions"]) == 25 and result["transactions"] == fresh["transactions"]
 
 
 @pytest.mark.parametrize("encoded", [True, False])

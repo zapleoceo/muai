@@ -106,6 +106,10 @@ async def test_broker_scope(sqlite_db, monkeypatch):
         assert (await c.post(PATH, json=active)).status_code == 422
         rows[0] = MODEL
         assert (await c.post(PATH, json=active)).json()["active"]
+        # the account's list lost the model: the saved agent still runs, the choosers see the flag
+        rows[0] = {**MODEL, "offered": False}
+        shown = (await c.get(ROOT + "/models")).json()[0]
+        assert (shown["eligible"], shown["offered"]) == (True, False)
         assert (await c.post(PATH + "/run", json=RUN)).json() == {"job_id": 8}
         assert (await c.post(PATH + "/run", json=RUN)).json() == {"job_id": 8}
         for view in ("models", "usage", "jobs", "jobs/8"):

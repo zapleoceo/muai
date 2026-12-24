@@ -9,10 +9,10 @@ from vera_shared.db.engine import get_session
 from vera_shared.finance.scope import OWNER_DOC, mono_docs
 
 from dashboard.console.finance import bybit_ledger, bybit_sync
-from dashboard.console.financier.deps import has_table, naive
+from dashboard.console.financier.deps import has_table
 from dashboard.console.studio_team import state as st
 
-LAG = timedelta(days=1)  # the banks are read with a delay, a later posting starts a new review by itself
+LAG = bybit_sync.READ_LAG  # the banks are read with a delay, a later posting starts a new review by itself
 _BYBIT = ("deposit", "withdrawal")  # the history endpoints that give postings
 
 
@@ -43,7 +43,7 @@ async def _bybit(scope: str, low: datetime, high: datetime, now: datetime) -> bo
         month = day.replace(tzinfo=UTC).astimezone(st.TZ)
         page = await st.find(bybit_sync.STORE, f"{scope}/{month:%Y-%m}")
         following = (month.replace(day=1, hour=0, minute=0, second=0, microsecond=0) + timedelta(days=32)).replace(day=1)
-        if not page or naive(datetime.fromisoformat(page["at"])) < min(high, naive(following)):
+        if not bybit_sync.covers(page, min(high.replace(tzinfo=UTC), following)):
             return False
         day += timedelta(days=1)
     return True

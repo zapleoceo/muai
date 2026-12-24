@@ -12,6 +12,16 @@ function checkLine(probe = {}) {
     checkText(probe), probe.at && finished(probe.status) ? " · " + stamp(probe.at) : "");
 }
 
+/** `offered`: предлагает ли модель сейчас аккаунт подписки; null или нет поля — неизвестно. */
+function offerNote(model) {
+  if (model.offered === false) {
+    return "Аккаунт сейчас не предлагает эту модель. Для новых назначений недоступна, " +
+      "действующие цепочки не меняются.";
+  }
+  return model.source === "account" &&
+    "Аккаунт предлагает эту модель. Чтобы ей пользоваться, её нужно проверить.";
+}
+
 export function brokerModels(root) {
   let data = null, revision = 0, timer = null, ticks = 0;
   // Cards are rebuilt on every poll: what must survive a rebuild lives here.
@@ -151,6 +161,7 @@ export function brokerModels(root) {
       span(priceText(model.price)),
       box("row wrap", ...abilityList(model.abilities).map(title => span(title, "tag"))),
       checkLine(checking ? { status: "running" } : model.probe),
+      offerNote(model) && sub(offerNote(model)),
       box("row wrap", model.can_probe && check,
         button("Цена и возможности", () => modal("Цена и возможности", editModelForm(model, () => {
           toast("Сохранено", "success");

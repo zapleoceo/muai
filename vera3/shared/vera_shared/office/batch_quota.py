@@ -10,6 +10,7 @@ import os
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from operator import itemgetter
 from typing import Any, Literal
 
 from sqlalchemy import and_, exists, func, select
@@ -223,7 +224,9 @@ async def _own_report(s: AsyncSession, instance_id: str, first: CardKey, now: da
             reports.setdefault(one, []).append((at, limits))
     if len({one.plan.strip().casefold() for one in reports if one.plan}) > 1:
         return None  # one address may have a personal and a team subscription
-    sessions = [quota_user(one, key, now, first_received(seen)) for one, seen in reports.items()]
+    # one subscription: a session that registered again repeats a measurement the server already has
+    first_at = first_received(sorted((pair for seen in reports.values() for pair in seen if pair[0]), key=itemgetter(0)))
+    sessions = [quota_user(one, key, now, first_at) for one in reports]
     view = quota_view(sessions[0], sessions, now)
     if view.measured_at is None:
         return None

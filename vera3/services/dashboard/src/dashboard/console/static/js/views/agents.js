@@ -56,8 +56,10 @@ export function editAgent(ctx,a={}, {stayInList=false}={}){
     label("Модель Брокера",model),free,h("label",{class:"row check"},active,"Активировать агента"),hint,
     editing&&sub("После изменения проверьте и пересохраните процессы этого агента.")));
   function fill(){
-    const options=catalog.filter(m=>m.eligible).map(m=>[m.id,m.id]);
-    if(a.model&&!options.some(([v])=>v===a.model))options.unshift([a.model,a.model+(failed?"":" · черновик")]);
+    const options=catalog.filter(m=>m.eligible&&m.offered!==false).map(m=>[m.id,m.id]);
+    const kept=catalog.some(m=>m.id===a.model&&m.eligible);
+    if(a.model&&!options.some(([v])=>v===a.model))options.unshift([a.model,
+      a.model+(failed?"":kept?" · аккаунт сейчас не предлагает":" · черновик")]);
     options.push(["_","Ввести ID модели для черновика"]);
     const current=model.value||a.model;
     model.replaceChildren(...options.map(([value,t])=>h("option",{value},t)));

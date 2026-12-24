@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 
 from fastapi import HTTPException
@@ -17,6 +17,9 @@ STORE = "finance_bybit"
 CHANNEL = balances.BYBIT_CARD_CHANNEL
 HASH = "bybit-card:"  # prefix of fin_transactions.external_hash for card operations
 CARD_WAIT = 20  # seconds; longer than bybit_ledger.REQUEST_BUDGET, so the card gets the key before history goes on
+UNREAD = {"purchases", "refunds", "authorizations", "partial"}  # with any of these errors the month is not read to its end
+READ_LAG = timedelta(days=1)  # operations of the last day may still be on their way
+RESUME = timedelta(hours=1)  # an older unfinished read starts again: statuses could have changed
 CARD_BUDGET = 35  # seconds for the whole read; with the wait it stays under the 60 s limit of the proxy
 
 
@@ -81,6 +84,19 @@ async def _snapshot(total: str, errors: list) -> bool:
     return True
 
 
+def covers(doc: dict | None, through: datetime) -> bool:
+    """Was the month read to its end after `through`? A later refused read does not undo it."""
+    return bool(doc and doc["at"]) and datetime.fromisoformat(doc["at"]) >= through
+
+
+def _progress(cache: dict | None, end: int) -> dict:
+    """The unfinished read of the month to go on with, or a new one. `end` stays the same for all its pages."""
+    old = (cache or {}).get("progress")
+    if old and datetime.fromisoformat(old["at"]) > datetime.now(UTC) - RESUME:
+        return old
+    return {"at": st.clock(), "end": end, "lists": {}}
+
+
 async def sync(month: str, *, rollover: bool = False) -> dict:
     start, end = ledger.period(month)
     if start > ledger.today():
@@ -90,9 +106,12 @@ async def sync(month: str, *, rollover: bool = False) -> dict:
         return {**await status(), "errors": ["config"]}
     left, right = (int(datetime.combine(d, time(), st.TZ).timestamp()*1000) for d in (start, end))
     right = min(right, int(datetime.now(UTC).timestamp()*1000))
+    month_key = f"{scope}/{start:%Y-%m}"
     try:
-        async with bybit_guard.hold(scope, wait_s=CARD_WAIT), asyncio.timeout(CARD_BUDGET):
-            result = await bybit.snapshot(left, right)
+        async with bybit_guard.hold(scope, wait_s=CARD_WAIT), asyncio.timeout(CARD_BUDGET) as limit:
+            progress = _progress(await st.find(STORE, month_key), right)
+            right = progress["end"]
+            result = await bybit.snapshot(left, right, progress["lists"], limit.when() - 1)
     except bybit_guard.Busy:
         raise HTTPException(409, "Bybit уже читается. Повторите через минуту") from None
     except TimeoutError:
@@ -103,7 +122,6 @@ async def sync(month: str, *, rollover: bool = False) -> dict:
     async with st.atomic():
         if bybit.account_scope() != scope:
             raise HTTPException(409, "Подключение изменилось. Повторите сверку")
-        month_key = f"{scope}/{start:%Y-%m}"
         cache = await st.find(STORE, month_key) or {"items": {}}
         items = cache["items"]
         async with st._use() as s:
@@ -122,8 +140,12 @@ async def sync(month: str, *, rollover: bool = False) -> dict:
                 continue
             items[record["id"]] = record
             counts["added"] += 1
-        if items or not errors:
-            await st.put(STORE, month_key, {"items": items, "at": st.clock()})
+        # `at` is the last time the month was read to its end. An unfinished read keeps the old one and its pages.
+        if result["configured"] and not UNREAD.intersection(errors):
+            await st.put(STORE, month_key, {"items": items, "at": progress["at"]})
+            await _name_rows(items, answered)
+        elif items or progress["lists"]:
+            await st.put(STORE, month_key, {"items": items, "at": cache.get("at"), "progress": progress})
             await _name_rows(items, answered)
         saved = False
         if not rollover and result["scope"] == "all" and result.get("total_usd") is not None:
@@ -153,10 +175,11 @@ async def append_review(page: dict, month: str) -> dict:
     scope = bybit.account_scope()
     if not scope:
         return page
-    first, _ = ledger.period(month)
+    first, last = ledger.period(month)
     cache = await st.find(STORE, f"{scope}/{first:%Y-%m}")
     if not cache:
         return page
+    through = min(datetime.combine(last, time(), st.TZ), datetime.now(UTC) - READ_LAG)
     rows = await st.rows(ledger.STORE)
     known = sources.known_signatures(rows) | {sources.signature(r) for r in page["items"]}
     existing = {r["id"]: r for r in rows}
@@ -170,6 +193,6 @@ async def append_review(page: dict, month: str) -> dict:
         known.add(signature)
     page["items"].sort(key=lambda item: item["day"], reverse=True)
     page["channels"].append(CHANNEL)
-    page["coverage"].append({"source": CHANNEL, "latest": cache["at"],
+    page["coverage"].append({"source": CHANNEL, "latest": cache["at"], "partial": not covers(cache, through),
                              "gaps": 0, "missing_amount": 0, "unfinished": 0})
     return page

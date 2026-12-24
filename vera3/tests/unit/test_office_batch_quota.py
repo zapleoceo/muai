@@ -562,6 +562,18 @@ async def test_a_repeated_report_of_the_same_measurement_is_no_newer(sqlite_db) 
     assert await _left(sqlite_db, two) == Left(0, "reserve")
 
 
+async def test_a_new_registration_with_the_same_measurement_is_no_newer(sqlite_db) -> None:
+    """The session came back under another name: the card given since its measurement stays counted."""
+    one, two = await _join("One"), await _join("Two")
+    limits = _windows(80, ago=-2)
+    await _report(two, limits)
+    await _received_earlier(sqlite_db, minutes=2)
+    await _report(one, _windows(80, ago=3))
+    await _add(sqlite_db, _held("b1", one, lease_until=utc_naive_now() - timedelta(seconds=60)))
+    assert await _left(sqlite_db, two) == Left(0, "reserve")
+    assert await _left(sqlite_db, await _report(await _join("Three"), limits)) == Left(0, "reserve")
+
+
 async def test_a_repeated_answer_of_the_broker_keeps_the_time_of_the_measurement(sqlite_db) -> None:
     from vera_shared.office.executors.broker_account_store import (
         read_broker_accounts,
@@ -571,16 +583,22 @@ async def test_a_repeated_answer_of_the_broker_keeps_the_time_of_the_measurement
     handle, now = (await register_instance(principal="broker-claude"))["instance"], datetime.now(UTC)
 
     async def _answer(at, measured, login="owner"):
-        windows = tuple(BrokerQuotaWindow(name, 20.0, _at(days=1), measured) for name in ("5h", "week"))
+        windows = tuple(BrokerQuotaWindow(name, 20.0, _at(days=1), measured) for name in ("5h", "week") if measured)
         await save_broker_account("broker-claude", handle, ("claude", login),
                                   BrokerAccount("owner", quota_windows=windows, fingerprint=MARK), at)
         async with sqlite_db() as s:
             stored = (await read_broker_accounts(s))["broker-claude"]
         assert stored.capacity_at == at
-        return stored.received[measured]
+        return stored.received.get(measured)
 
     first, same, later = now - timedelta(seconds=40), _at(minutes=2), _at(minutes=3)
     assert await _answer(first, same) == first
+    assert await _answer(now, same) == first
+    await _answer(now, None)  # an answer without windows says nothing about the measurement
+    assert await _answer(now, same) == first
+    handle = (await register_instance(principal="broker-claude", resume=handle))["instance"]
+    assert await _answer(now, same) == first
+    handle = (await register_instance(principal="broker-claude"))["instance"]  # the bot was started again
     assert await _answer(now, same) == first
     assert await _answer(now, later) == now
     assert await _answer(now + timedelta(seconds=1), later, "claude-2") == now + timedelta(seconds=1)

@@ -65,6 +65,7 @@ export function brokerQueues(root, ctx) {
     say(label);
     try { await fn(); } catch (err) {
       if (!origin || detail.contains(origin)) say(err.message, true);
+      if (origin && detail.contains(origin)) status.scrollIntoView({ block: "nearest" }); // кнопка ниже сообщения
     } finally { busy = false; }
   }
   function renderList() {
@@ -175,6 +176,8 @@ export function brokerQueues(root, ctx) {
       kind: "request_type",
     };
     let draft = sourceIsVideo ? videoDraft : otherDraft;
+    // чей таймаут выбран человеком: правленный здесь и сохранённый у подписочного шага
+    const ownTimeout = new WeakSet(initialSteps.filter(s => subscription(s.provider)));
     const nameInput = existing ? null : h("input", { name: "name", placeholder: "agent.triage", "aria-label": "Имя цепочки" });
     const kindSelect = existing ? null : h("select", { "aria-label": "Тип" },
       ...["agent", "request_type"].map(k => h("option", { value: k }, KIND[k])));
@@ -182,7 +185,8 @@ export function brokerQueues(root, ctx) {
     const cap = h("select", { "aria-label": "Тип запроса", disabled: system },
       ...options.map(c => h("option", { value: c }, requestName(c))));
     cap.value = source?.capability || "chat:fast";
-    const deadline = h("input", { type: "number", "aria-label": "Дедлайн, с", value: draft.deadline });
+    const deadline = h("input", { type: "number", "aria-label": "Дедлайн, с", value: draft.deadline,
+      oninput: () => { delete draft.deadlineBefore; } });
     const conc = h("input", { type: "number", min: "1", step: "1", placeholder: "без лимита", "aria-label": "Параллельность", value: source?.max_concurrency ?? "" });
     const budget = h("input", { type: "number", min: "0", step: "any", placeholder: "без лимита",
       "aria-label": "Дневной бюджет, USD", value: source?.budget_usd_day ?? "" });
@@ -227,6 +231,14 @@ export function brokerQueues(root, ctx) {
       rows.children[to].querySelector(".bq-grip")?.focus({ preventScroll: true });
       say(`Шаг перемещён на позицию ${to + 1}`);
     }
+    const neededMs = () => draft.steps.reduce((sum, s) => sum + (s.timeout_ms || STEP_TIMEOUT_MS), 0);
+    // deadlineBefore — дедлайн до подъёма под сумму таймаутов, пока цепочка с ним не сохранена
+    function restoreDeadline() {
+      if (draft.deadlineBefore === undefined || !(neededMs() <= Number(draft.deadlineBefore) * 1000)) return;
+      deadline.value = draft.deadlineBefore;
+      delete draft.deadlineBefore;
+      say(`Дедлайн снова ${deadline.value} с: сумма таймаутов в него укладывается.`);
+    }
     function drawSteps() {
       const { steps } = draft;
       const video = draft === videoDraft;
@@ -234,16 +246,14 @@ export function brokerQueues(root, ctx) {
       const manualRows = [];
       rows.replaceChildren(...steps.map((s, i) => {
         const pick = stepModelSelect(cap.value, s, i, model => {
+          const before = s.provider;
           if (s.provider !== model.owned_by) delete s.follow_latest;
           s.provider = model.owned_by;
           s.model = model.id;
           if (video) s.tier = "paid";
           else {
             setModelTier(s, model);
-            if (subscription(s.provider) && s.timeout_ms === STEP_TIMEOUT_MS) {
-              s.timeout_ms = SUBSCRIPTION_TIMEOUT_MS;
-              drawTimeouts();
-            }
+            subscriptionTimeout(before);
             provider.value = s.provider;
             modelId.value = s.model;
             updateFollow();
@@ -251,7 +261,7 @@ export function brokerQueues(root, ctx) {
         });
         const row = box("bq-edit-step", stepHandle(i, rows, move),
           pick.control, h("button", { type: "button", class: "bq-del", hidden: steps.length < 2, disabled: steps.length < 2,
-            "aria-label": "Удалить шаг " + (i + 1), onclick: () => { steps.splice(i, 1); drawSteps(); } },
+            "aria-label": "Удалить шаг " + (i + 1), onclick: () => { steps.splice(i, 1); drawSteps(); restoreDeadline(); } },
           icon("close", 16)), pick.note);
         if (video) return row;
         const followInput = h("input", { type: "checkbox", checked: !!s.follow_latest,
@@ -261,17 +271,25 @@ export function brokerQueues(root, ctx) {
           } });
         const follow = h("label", { class: "bq-check-label bq-follow", hidden: !subscription(s.provider) },
           followInput, "Автообновление в рамках семейства");
+        function subscriptionTimeout(before) {
+          // подписочному CLI мало таймаута по умолчанию: и из каталога, и при вводе вручную
+          if (subscription(s.provider) && !subscription(before) && !ownTimeout.has(s) && s.timeout_ms === STEP_TIMEOUT_MS) {
+            s.timeout_ms = SUBSCRIPTION_TIMEOUT_MS;
+            drawTimeouts();
+          }
+        }
         function updateFollow() {
           followInput.checked = Boolean(s.follow_latest);
           follow.hidden = !subscription(s.provider);
         }
         function applyManual() {
-          const owner = provider.value.trim();
+          const owner = provider.value.trim(), before = s.provider;
           if (s.provider !== owner) delete s.follow_latest;
           s.provider = owner;
           if (modelId.value.trim()) s.model = modelId.value.trim();
           else delete s.model;
           setModelTier(s, { id: s.model, owned_by: owner });
+          subscriptionTimeout(before);
           updateFollow();
           pick.update();
         }
@@ -292,7 +310,8 @@ export function brokerQueues(root, ctx) {
         h("input", { type: "number", min: "0.2", step: "any", max: video ? "3600" : null,
           required: video, value: s.timeout_ms / 1000,
           "aria-label": "Таймаут шага " + (i + 1) + ", с",
-          oninput: e => { s.timeout_ms = Math.round(e.target.valueAsNumber * 1000); } }))));
+          onchange: restoreDeadline,
+          oninput: e => { ownTimeout.add(s); s.timeout_ms = Math.round(e.target.valueAsNumber * 1000); } }))));
     }
     function drawCapability() {
       const video = draft === videoDraft;
@@ -332,18 +351,20 @@ export function brokerQueues(root, ctx) {
       if (video && steps.some(s=>!s.model)) return say("Выберите видеомодель для каждого шага.", true);
       if (video && new Set(steps.map(s=>s.model)).size !== steps.length)
         return say("Выберите разные видеомодели для каждого шага.", true);
-      let deadlineMs = Math.round(Number(deadline.value) * 1000);
-      const needed = steps.reduce((sum, s) => sum + (s.timeout_ms || STEP_TIMEOUT_MS), 0);
+      let deadlineMs = Math.round(Number(draft.deadlineBefore ?? deadline.value) * 1000);
+      const needed = neededMs();
       if (video && needed > deadlineMs)
         return say("Сумма таймаутов шагов должна укладываться в дедлайн.", true);
       if (steps.some(step => !step.provider)) return say("Выберите модель или укажите поставщика для каждого шага.", true);
-      let savedText = "Цепочка сохранена и включена";
+      let savedText = "Цепочка сохранена и включена", raised = "";
       if (needed > deadlineMs) {
         if (needed > MAX_DEADLINE_MS)
           return say("Уменьшите таймауты в параметрах. Общий предел — 3600 с.", true);
+        draft.deadlineBefore ??= deadline.value;
         deadlineMs = Math.ceil(needed / 1000) * 1000;
         deadline.value = deadlineMs / 1000;
-        savedText += `. Дедлайн увеличен до ${deadline.value} с по сумме таймаутов.`;
+        raised = `Дедлайн увеличен до ${deadline.value} с по сумме таймаутов`;
+        savedText += `. ${raised}.`;
       }
       const body = {
         expected_current: queue?.active_version ?? null,
@@ -362,7 +383,16 @@ export function brokerQueues(root, ctx) {
       saveButton.disabled = true;
       try {
         await run("Проверяем и сохраняем цепочку…", async () => {
-          const saved = await api(`${base}/${enc(target)}/save`, { ...body, op: lastSave.op });
+          let saved;
+          try {
+            saved = await api(`${base}/${enc(target)}/save`, { ...body, op: lastSave.op });
+          } catch (err) {
+            // поле уже поднято: без пояснения новое значение выглядело бы сохранённым
+            if (!raised) throw err;
+            const reason = String(err?.message ?? err).replace(/[.\s]+$/, "");
+            throw Object.assign(new Error(`${reason}. ${raised}, но цепочка не сохранена.`, { cause: err }),
+              { status: err?.status });
+          }
           apply(saved, savedText, saveButton);
           ctx?.onQueueSaved?.(saved);
         }, saveButton);

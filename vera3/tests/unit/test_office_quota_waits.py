@@ -24,7 +24,7 @@ from vera_shared.office.dispatch.waits_repo import holder_waits
 from vera_shared.office.executors.broker_adapter import BrokerExecutor
 from vera_shared.office.executors.broker_config import parse_workers
 from vera_shared.office.waiting_cards import NO_SERVER_QUOTA, _reason
-from vera_shared.room import task_wait, tasks
+from vera_shared.room import task_progress, task_wait, tasks
 
 pytestmark = pytest.mark.asyncio
 EMPTY = [Left(0, "reserve"), Left(0, "shared"), UNKNOWN]
@@ -177,6 +177,40 @@ async def test_the_wait_of_a_holder_does_not_use_up_the_day(sqlite_db, env, quot
     assert "нет уже 24 ч" in await _later(hours=1)
 
 
+async def test_a_wait_given_up_with_a_block_counts_only_its_own_time(sqlite_db, env, monkeypatch) -> None:  # noqa: F811
+    """Set to wait for seven days and given back blocked at once: the card is free again after the answer, the day runs."""
+    monkeypatch.setenv("OFFICE_PM_BATCHES", "off")
+    ex = await _refused_once(sqlite_db)
+    card = await tasks.claim(room="main", task_id="t1", agent="dot", lease_seconds=600)
+    held = {"room": "main", "task_id": "t1", "agent": "dot", "fencing_token": card["fencing_token"]}
+    await task_wait.wait(**held, until_seconds=7 * 86400, reason="the limit of the session")
+    assert (await tasks.release(**held, status="blocked"))["waiting_until"] is None
+    async with sqlite_db() as s:
+        (await s.get(RoomTaskRow, KEY)).status = "open"
+        s.add(RoomTaskEventRow(room="main", task_id="t1", kind="unblocked", agent="office", source_kind="service",
+                               fencing_token=card["fencing_token"], data={"requeue": "answer"}))
+    await _busy(ex, ex._broker)
+    await _age(sqlite_db, timedelta(hours=25))
+    assert await retry.retry_pass(router()) == 0
+    assert "нет уже 25 ч" in (await _row(sqlite_db, RoomTaskRow, KEY)).note
+
+
+async def test_a_lifted_block_alone_does_not_end_the_wait(sqlite_db, env, monkeypatch) -> None:  # noqa: F811
+    """The card keeps its time, nobody gets it before, so the journal must not call the wait over either."""
+    monkeypatch.setenv("OFFICE_PM_BATCHES", "off")
+    await _refused_once(sqlite_db)
+    card = await tasks.claim(room="main", task_id="t1", agent="dot", lease_seconds=600)
+    held = {"room": "main", "task_id": "t1", "agent": "dot", "fencing_token": card["fencing_token"]}
+    await task_wait.wait(**held, until_seconds=30 * 3600, reason="the limit of the session")
+    for state in ("blocked", "unblocked"):
+        await task_progress.set_state(**held, state=state, reason="the build")
+    await tasks.release(**held, status="open")
+    async with sqlite_db() as s:
+        until = (await s.get(RoomTaskRow, KEY)).waiting_until
+        ((_, end),) = await holder_waits(s, "main", "t1")
+    assert until is not None and abs(until - end) < timedelta(seconds=2)
+
+
 async def test_a_wait_ends_with_what_lifts_it(sqlite_db) -> None:
     start, hour = datetime(2026, 12, 1), timedelta(hours=1)
     async with sqlite_db() as s:
@@ -184,12 +218,16 @@ async def test_a_wait_ends_with_what_lifts_it(sqlite_db) -> None:
         for at, kind, data in ((0, "waiting", {"until_seconds": 7200}), (1, "released", {"status": "open"}),
                                (5, "claimed", None), (6, "waiting", {"until_seconds": 36000}), (8, "progress", None),
                                (9, "waiting", {"until_seconds": 36000}),
-                               (10, "watchdog_action", {"action": "pm_requeue"})):
+                               (10, "watchdog_action", {"action": "pm_requeue"}),
+                               (20, "waiting", {"until_seconds": 36000}), (21, "released", {"status": "blocked"}),
+                               (22, "unblocked", None),
+                               (40, "waiting", {"until_seconds": 36000, "decision_owner": "owner"}),
+                               (41, "released", {"status": "blocked"}), (43, "wait_resolved", None)):
             s.add(RoomTaskEventRow(room="main", task_id="t1", kind=kind, agent="dot", fencing_token=0,
                                    at=start + at * hour, data=data))
             await s.flush()
         assert await holder_waits(s, "main", "t1") == tuple(
-            (start + a * hour, start + b * hour) for a, b in ((0, 2), (6, 8), (9, 10)))
+            (start + a * hour, start + b * hour) for a, b in ((0, 2), (6, 8), (9, 10), (20, 21), (40, 43)))
 
 
 async def test_quota_of_an_executor_that_may_not_take_the_card_does_not_count(

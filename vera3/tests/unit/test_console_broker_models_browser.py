@@ -24,9 +24,11 @@ def model(name, **extra):
 async def test_owner_manages_models(served, chromium, sqlite_db, width):
     page, errors = await shared.open_console(chromium, served, width, "#broker-models")
     old = model("gemini/fixture-old")
+    gone = model("codex-sub/fixture-gone", offered=False)
+    fresh = model("codex-sub/fixture-fresh", offered=True, source="account", enabled=False)
     queued = model("codex-sub/fixture-sub", enabled=False,
                    price={"kind": "subscription", "known": True})
-    models = [old, queued]
+    models = [old, queued, gone, fresh]
     providers = [{"name": "gemini", "kind": "builtin", "base_url": None},
                  {"name": "codex-sub", "kind": "subscription", "base_url": None}]
     writes, reads_after_probe = [], []
@@ -70,6 +72,12 @@ async def test_owner_manages_models(served, chromium, sqlite_db, width):
     await switch.click()
     await first.get_by_text("Отказ Брокера").wait_for()
     assert await switch.is_checked()
+
+    await page.get_by_role("article", name="codex-sub/fixture-gone").get_by_text(
+        "Для новых назначений недоступна").wait_for()
+    await page.get_by_role("article", name="codex-sub/fixture-fresh").get_by_text(
+        "её нужно проверить").wait_for()
+    assert await page.get_by_text("Аккаунт сейчас не предлагает").count() == 1
 
     second = page.get_by_role("article", name="codex-sub/fixture-sub")
     await second.get_by_role("button", name="Проверить").click()
