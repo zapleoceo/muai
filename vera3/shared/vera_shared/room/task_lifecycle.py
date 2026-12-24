@@ -10,9 +10,10 @@ from sqlalchemy.exc import IntegrityError
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.office import file_barrier, fitness, pm_models
+from vera_shared.office import file_barrier, fitness, pm_models, quota_order
 from vera_shared.office.batch_claims import BATCH, batch_id, keep_waiting, not_its_turn
 from vera_shared.office.batches import Card, batch_mode, clean_files, new_files
+from vera_shared.office.executors.broker_reservations import take_turn
 from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.room import estimate
 from vera_shared.room.claim_gate import answered_questions, check_new_lease
@@ -51,6 +52,7 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
                 ) -> dict[str, Any]:
     try:
         async with get_session() as s:
+            await take_turn(s)
             await file_barrier.enter(s)
             identity = await resolve_instance(s, agent, instance)
             require_instance_if_canary(agent, identity)
@@ -88,6 +90,11 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
             if batch_mode() != "off" and (card := _new_work(row, paths, own_live=own_live)) and (
                     reason := await file_barrier.refusal(s, row, taker, via="claim", card=card)):
                 raise TaskBusy(reason)
+            quota = quota_order.Verdict()
+            if not own_live and not taker.holds(row):  # a holder that comes back after its term goes on
+                quota = await quota_order.named_card(s, row, agent, identity)
+            if quota.refusal:
+                raise TaskBusy(quota.refusal)
             warning = (await fitness.claim_warning(s, row, identity.instance_id if identity else None)
                        if new_binding else None)
             answered = await answered_questions(s, row)
@@ -115,12 +122,13 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
                         and (batch := await batch_id(s, room, task_id, prev_fence))):
                     data = {**(data or {}), BATCH: batch}  # a reconnect does not break up the batch
                 events = [(claim_event(outcome), {**(data or {}), **estimated,
-                                                  **({"warning": warning} if warning else {})})]
+                                                  **({"warning": warning} if warning else {}),
+                                                  **({quota_order.OVER_QUOTA: quota.note} if quota.note else {})})]
             for kind, data in events:
                 if data or outcome != "heartbeat":
                     await record_event(s, room=room, task_id=task_id, kind=kind, agent=agent,
                                        session=row.holder_session, account=row.holder_account,
-                                       fencing_token=row.fencing_token, data=data or None)
+                                       fencing_token=row.fencing_token, data=data or None, text=quota.text)
             await keep_waiting(s, row, now)
             await s.flush()  # an empty renewal writes no event, so nothing else flushes it
             await s.refresh(row)

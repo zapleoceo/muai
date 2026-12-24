@@ -122,6 +122,11 @@ async def _request(db, monkeypatch, way):
     if way == "next":
         (one,) = await _ready(db, monkeypatch, _cards("a", 1), 1, 50)
         return lambda: _ask(one)
+    if way == "claim":
+        from vera_shared.room import tasks
+
+        (one,) = await _ready(db, monkeypatch, _cards("a", 1), 1, 50)
+        return lambda: tasks.claim(room="main", task_id="a1", agent="dot", lease_seconds=60, instance=one)
     await _ready(db, monkeypatch, [], 0, 50)
     await open_task(db, "t1")
     if way.startswith("server"):
@@ -154,7 +159,7 @@ async def test_the_admission_is_taken_before_the_files(pg_db, monkeypatch, way):
     assert await asyncio.wait_for(waiting, 20)
 
 
-@pytest.mark.parametrize("way", ["next", "offer", "server"])
+@pytest.mark.parametrize("way", ["next", "offer", "server", "claim"])
 async def test_nobody_counts_while_the_admission_is_taken(pg_db, monkeypatch, way):  # noqa: F811
     from vera_shared.office.executors.broker_reservations import one_at_a_time
 
@@ -196,6 +201,28 @@ async def test_without_the_mode_there_is_no_lock_and_no_look(pg_db, monkeypatch,
         event.remove(engine, "before_cursor_execute", _note)
     assert said and not any("7365020403" in one or "pg_advisory_xact_lock(" in one or "account_label" in one and
                             "limits_measured_at >=" in one for one in said)
+
+
+async def test_a_task_that_outlives_the_admission_has_no_part_in_its_lock(pg_db, monkeypatch):  # noqa: F811
+    from vera_shared.office.executors.broker_reservations import one_at_a_time, take_turn
+
+    _rule_on(monkeypatch)
+    leave = asyncio.Event()
+
+    async def _child():
+        await leave.wait()
+        async with pg_db() as s:
+            await take_turn(s)
+            return await _locks(pg_db)
+
+    async with one_at_a_time():
+        child = asyncio.create_task(_child())
+        await asyncio.sleep(0)
+        async with pg_db() as s:
+            await take_turn(s)
+            assert await _locks(pg_db) == [{"admission": True}]  # the one of the admission itself
+    leave.set()
+    assert await asyncio.wait_for(child, 10) == [{"admission": True}]
 
 
 async def _given(db):
@@ -259,7 +286,7 @@ async def test_two_acceptances_of_one_subscription_do_not_take_the_last_place_bo
 
 
 async def test_both_directions_at_once_never_wait_for_each_other(pg_db, monkeypatch):  # noqa: F811
-    """The broker goes admission, files. Claims and renewals by number take only the files. The queue takes both."""
+    """The broker goes admission, files. The queue and the claims by number take both in this order."""
     from vera_shared.db.models_room import RoomTaskRow
     from vera_shared.room import tasks
 
@@ -294,6 +321,17 @@ async def test_both_directions_at_once_never_wait_for_each_other(pg_db, monkeypa
     assert given.count("claimed") == 16 and given.count(True) == 8
 
 
+@pytest.mark.parametrize("attempt", range(3))
+async def test_a_claim_by_number_and_the_queue_do_not_take_the_last_place_both(pg_db, monkeypatch, attempt):  # noqa: F811
+    from vera_shared.room import tasks
+
+    one, two = await _ready(pg_db, monkeypatch, _cards("a", 3), 2, 80)
+    got = await asyncio.wait_for(asyncio.gather(_ask(one), outcome(tasks.claim(
+        room="main", task_id="a3", agent="dot", lease_seconds=60, instance=two))), 30)
+    assert await _given(pg_db) == 1
+    assert (got[0]["task"] is None) != isinstance(got[1], tasks.TaskBusy)
+
+
 @pytest.mark.parametrize("attempt", range(4))
 async def test_two_sessions_at_once_do_not_spend_the_reserve_twice(pg_db, monkeypatch, attempt):  # noqa: F811
     """50% is spent, so four cards are left. The second session sees the leases of the first and gets one card."""
@@ -304,7 +342,7 @@ async def test_two_sessions_at_once_do_not_spend_the_reserve_twice(pg_db, monkey
     assert {result["batch"].get("limited") for result in got} == {None, "reserve"}
 
 
-async def test_a_database_error_in_the_look_leaves_one_card(pg_db, monkeypatch):  # noqa: F811
+async def test_a_database_error_in_the_look_leaves_the_card(pg_db, monkeypatch):  # noqa: F811
     from vera_shared.office import batch_quota
 
     async def _broken(s, *_args):
@@ -313,4 +351,4 @@ async def test_a_database_error_in_the_look_leaves_one_card(pg_db, monkeypatch):
     (one,) = await _ready(pg_db, monkeypatch, _cards("a", 3), 1, 0)
     monkeypatch.setattr(batch_quota, "_own_report", _broken)
     result = await _ask(one)
-    assert len(_tokens(result)) == 1 and result["batch"]["limited"] == "unknown"
+    assert result["task"] is None and result["limited"] == "unknown" and await _given(pg_db) == 0

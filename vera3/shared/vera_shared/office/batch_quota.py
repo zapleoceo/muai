@@ -12,15 +12,16 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Literal
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_office_registry import OfficeExecutorRow
+from vera_shared.db.models_room import RoomTaskEventRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 from vera_shared.office import pm_access
 from vera_shared.office.batches import batch_mode
 from vera_shared.office.executors.broker_account_store import StoredAccount, read_broker_accounts
-from vera_shared.office.executors.broker_marks import open_mark
+from vera_shared.office.executors.broker_marks import open_mark, submitter_of
 from vera_shared.office.executors.broker_quota import (
     QUOTA_STALE,
     QuotaView,
@@ -31,8 +32,9 @@ from vera_shared.office.executors.broker_quota import (
 from vera_shared.office.executors.broker_reservations import NO_ROOM_LEFT, CardKey
 from vera_shared.office.executors.broker_scale import RUN_QUOTA_ENV, parse_run_quota
 from vera_shared.office.pm_presence import is_archived
-from vera_shared.office.quota_spending import broker_runs, session_cards
+from vera_shared.office.quota_spending import STARTS, broker_runs, session_cards
 from vera_shared.office.session_quota import provider_of, quota_user, subscription_of
+from vera_shared.timeutil import utc_naive_now
 
 log = logging.getLogger(__name__)
 #: reserve: less than a tenth would be left. shared: it would be, if this is the subscription of the Broker (or of a
@@ -41,10 +43,8 @@ Why = Literal["reserve", "shared", "unknown"]
 REASONS: dict[Why, str] = {
     "reserve": "reserve: после этой карточки останется меньше 10% лимита подписки",
     "shared": "shared: подписка может быть общей с Брокером, вместе останется меньше 10% лимита",
-    "unknown": "unknown: остаток подписки неизвестен"}
-#: The only place with this choice: cards for a session that asks by itself while its numbers do not allow any.
-#: An offer never gets one
-ON_REQUEST: dict[Why, int] = {"unknown": 1}
+    "unknown": ("unknown: остаток подписки не подтверждён. Передайте паспорт со свежими лимитами из get_usage "
+                "(room_executor_report) и запросите работу снова")}
 RUNTIME = "aibroker-"  # of a server executor, its provider follows
 
 
@@ -70,7 +70,7 @@ class _Known:
 
 
 class Gate:
-    """May the queue give the next card to this instance. An own request, so `ON_REQUEST` applies."""
+    """May the queue give the next card to this instance. Without proof of what is left it gives none."""
 
     def __init__(self, instance_id: str | None) -> None:
         self._me = instance_id
@@ -84,9 +84,8 @@ class Gate:
         if batch_mode() != "on":
             return True
         if self.shut:  # nothing gets better during one request, but a run that already exists is finished
-            return await _finishes_run(s, card)
-        left = await cards_left(s, self._me, card) if self._me else UNKNOWN
-        self.left = replace(left, cards=max(left.cards, ON_REQUEST.get(left.why, 0)))
+            return await _finishes_run(s, await _principal(s, self._me), card)
+        self.left = await cards_left(s, self._me, card) if self._me else UNKNOWN
         if self.shut:
             log.info("no card for %s: %s", self._me, self.shut)
         return not self.shut
@@ -101,25 +100,51 @@ async def first_with_quota(s: AsyncSession, card: CardKey, ranked: Iterable[str]
     return None
 
 
+async def nobody_has_room(s: AsyncSession, card: CardKey) -> bool:
+    """Executors are here, and the subscription of none of them allows a card. For the one who tells the owner."""
+    if batch_mode() != "on":
+        return False
+    row, inst, since = OfficeExecutorRow, RoomLeaseInstanceRow, utc_naive_now() - QUOTA_STALE
+    here = [ident for ident, info, seen in await s.execute(
+        select(inst.instance_id, inst.client_info, inst.last_seen_at).join(row, and_(
+            row.executor_id == inst.instance_id, row.epoch == inst.epoch)).where(
+            inst.last_seen_at >= since).order_by(inst.instance_id)) if not is_archived(info, seen)]
+    for ident in here:
+        if (await cards_left(s, ident, card)).cards:
+            return False
+    return bool(here)
+
+
 async def cards_left(s: AsyncSession, instance_id: str, first: CardKey) -> Left:
     """first: the card that is asked about. A reservation it already has is not counted against it."""
     try:
         async with s.begin_nested():
-            principal = await s.scalar(select(RoomLeaseInstanceRow.principal).where(
-                RoomLeaseInstanceRow.instance_id == instance_id))
-            server = bool(principal and pm_access.is_server(principal))
-            if server and await _finishes_run(s, first):
+            principal = await _principal(s, instance_id)
+            if await _finishes_run(s, principal, first):
                 return Left(1, "reserve")
-            known = await (_server if server else _own_report)(s, instance_id, first, datetime.now(UTC))
+            known = await (_server if principal and pm_access.is_server(principal) else _own_report)(s, instance_id, first, datetime.now(UTC))
             return _judge(known) if known else UNKNOWN
     except Exception as exc:
         log.warning("card without its quota: %s", type(exc).__name__)
         return UNKNOWN
 
 
-async def _finishes_run(s: AsyncSession, card: CardKey) -> bool:
-    """The run of this card is already at the broker and costs nothing new."""
-    return NO_ROOM_LEFT.admits(await open_mark(s, *card))
+async def _principal(s: AsyncSession, instance_id: str | None) -> str | None:
+    return await s.scalar(select(RoomLeaseInstanceRow.principal).where(
+        RoomLeaseInstanceRow.instance_id == instance_id)) if instance_id else None
+
+
+async def _finishes_run(s: AsyncSession, principal: str | None, card: CardKey) -> bool:
+    """The run of this card is already at the broker and costs nothing new. Only for the executor that started it,
+    and only while nobody else has held the card since: then its fence still leads to this run."""
+    if not principal or not pm_access.is_server(principal):
+        return False
+    mark, later = await open_mark(s, *card), RoomTaskEventRow
+    if mark is None or submitter_of(mark) != principal or not NO_ROOM_LEFT.admits(mark):
+        return False
+    return not await s.scalar(select(exists().where(
+        later.room == mark.room, later.task_id == mark.task_id, later.kind.in_(STARTS),
+        later.fencing_token > mark.fencing_token, later.agent != principal)))
 
 
 def _judge(known: _Known) -> Left:

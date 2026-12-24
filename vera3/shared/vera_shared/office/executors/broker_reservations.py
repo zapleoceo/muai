@@ -121,8 +121,14 @@ async def offered_mark(executor_id: str, offer_id: str) -> RoomTaskEventRow | No
         return await open_mark(s, *where) if where is not None else None
 
 
+@dataclass
+class _Turn:
+    """A child task keeps the context of its parent, but not the lock: it is over for both at the same time."""
+    held: bool = True
+
+
 #: this task is inside `one_at_a_time`, whose session keeps the lock
-_admitted: ContextVar[bool] = ContextVar("broker_admitted", default=False)
+_admitted: ContextVar[_Turn | None] = ContextVar("broker_admitted", default=None)
 
 
 async def take_turn(s: AsyncSession) -> None:
@@ -130,7 +136,8 @@ async def take_turn(s: AsyncSession) -> None:
 
     The very first thing in it, before `file_barrier.enter`: the admission waits for the file barrier too, so
     the reverse order would be a deadlock. Inside the admission the lock is already ours in another session."""
-    if batch_mode() == "on" and not _admitted.get():
+    turn = _admitted.get()
+    if batch_mode() == "on" and not (turn and turn.held):
         await _lock(s)
 
 
@@ -144,8 +151,10 @@ async def one_at_a_time() -> AsyncIterator[None]:
     """Очередь допуска между процессами; отпускается вместе с транзакцией."""
     async with get_session() as s:
         await _lock(s)
-        _admitted.set(True)
+        turn = _Turn()
+        _admitted.set(turn)
         try:
             yield
         finally:
-            _admitted.set(False)
+            turn.held = False
+            _admitted.set(None)
