@@ -252,11 +252,11 @@ async def test_a_long_queue_costs_a_fixed_number_of_queries(sqlite_db, monkeypat
         await s.execute(update(RoomTaskRow).where(RoomTaskRow.task_id != "held").values(
             status="open", lease_holder=None, lease_until=None))
     switched = await _statements(monkeypatch, await _join("On"), "on")
-    assert shadow <= off + 5 and switched <= 40 + 10 * MAX_LOOKS * bool(fields)
+    assert shadow <= off + 7 and switched <= 40 + 10 * MAX_LOOKS * bool(fields)
 
 
 async def test_a_relay_is_not_grouped(sqlite_db, on) -> None:
-    await _add(sqlite_db, _card("a1", priority=1, paths=["a.py"]), _card("a2", paths=["a.py"]))
+    await _add(sqlite_db, _card("a1", priority=1, refs=PR), _card("a2", refs=PR), _card("c", priority=3))
     assert await _next(instance=await _join("One")) == "a1"
     got = await task_queue.next_task(room="main", agent="vera", project=None, lease_seconds=60,
                                      session=None, account=None, relay=True)

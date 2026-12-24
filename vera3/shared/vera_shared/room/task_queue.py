@@ -231,10 +231,11 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
         q = q.where(~cast(RoomTaskRow.refs, String).contains(skip_ref_prefix))
     if required_ref:
         q = q.where(cast(RoomTaskRow.refs, String).contains(required_ref))
-    # a relay does not do the work; a probe only asks whether there is any, so shadow has nothing to log
+    # a relay does not do the work, but it becomes the holder; a probe takes nothing, shadow has nothing to log
     mode = batch_mode()
+    quiet = probe_only and mode == "shadow"
     batches = BatchQueue(room=room, agent=agent, instance_id=first.instance_id if first else None,
-                         session=session, mode="off" if relay or probe_only and mode == "shadow" else mode)
+                         session=session, mode="off" if relay or quiet else mode, barrier="off" if quiet else mode)
 
     async def ready(s: AsyncSession, row: RoomTaskRow) -> bool:
         return await _still_eligible(s, row, utc_naive_now(), agent, named=_named_for(row, label))
@@ -306,5 +307,5 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
             await s.refresh(row)
             return {**task_dict(row), **({"answered_questions": answered} if answered else {})}
     if visit and batches.files_busy:
-        visit.reasons.add("файлы карточек, которые сейчас меняет другой исполнитель")
+        visit.reasons.add(batches.files_busy)
     return None

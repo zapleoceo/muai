@@ -16,7 +16,7 @@ from sqlalchemy import select
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
-from vera_shared.office import pm_models
+from vera_shared.office import file_barrier, pm_models
 from vera_shared.room import estimate
 from vera_shared.room.claim_gate import broker_run_refusal, check_new_lease
 from vera_shared.room.lease_instances import resolve_instance
@@ -113,6 +113,7 @@ async def accept(*, room: str, task_id: str, agent: str, session: str | None = N
                  lease_seconds: int = DEFAULT_HANDOFF_LEASE_S, offer_id: str | None = None,
                  instance: str | None = None) -> dict[str, Any]:
     async with get_session() as s:
+        await file_barrier.enter(s)
         identity = await resolve_instance(s, agent, instance)
         row = await _locked(s, room, task_id)
         if await attestation_for(s, room, task_id):
@@ -129,6 +130,9 @@ async def accept(*, room: str, task_id: str, agent: str, session: str | None = N
             raise HandoffError(refusal.message)
         if reason := await pm_models.refusal(s, row, now, agent, session, identity,
                                              chosen=proposal.get("initiated_by") == "owner"):
+            raise HandoffError(reason)
+        taker = file_barrier.Taker(agent, identity.instance_id if identity else None, session)
+        if reason := await file_barrier.refusal(s, row, taker, via="handoff"):
             raise HandoffError(reason)
         row.lease_holder, row.lease_until = agent, now + timedelta(seconds=lease_seconds)
         row.fencing_token = (row.fencing_token or 0) + 1

@@ -40,6 +40,10 @@ def clean_path(path: Any) -> str:
     return "/".join(parts)
 
 
+def clean_files(paths: Iterable[Any] | None) -> frozenset[str]:
+    return frozenset(filter(None, map(clean_path, paths or ())))
+
+
 def _area(row: Any) -> str | None:
     """Cards of one access area may share a batch. None: the card always stays alone."""
     if (not is_self_pickup(row.project) or is_personal(row) or is_jira_only(row.project, row.task_id)
@@ -56,6 +60,7 @@ class Card:
     created_at: datetime
     files: frozenset[str] = frozenset()
     links: frozenset[str] = frozenset()
+    project: str | None = None  # files collide inside one project, whoever may see the card
 
     @classmethod
     def of(cls, row: Any) -> Card:
@@ -64,18 +69,30 @@ class Card:
                 if isinstance(ref, dict) and ref.get("kind") == "url" and ref.get("ref")}
         cards = {f"card:{key}" for key in (row.task_id, *(row.depends_on or ()))}
         return cls(row.task_id, _area(row), row.priority, row.created_at,
-                   frozenset(filter(None, map(clean_path, row.paths or ()))), frozenset(urls | cards))
+                   clean_files(row.paths), frozenset(urls | cards), project_key_or_none(row.project))
 
     @property
     def queue_key(self) -> tuple[int, datetime, str]:
         return self.priority, self.created_at, self.task_id
 
+    @property
+    def names_files(self) -> bool:
+        return bool(self.project and self.files)
+
+
+def _inside(path: str, place: str) -> bool:
+    return path == place or path.startswith(place + "/")
+
 
 def share_files(one: Card, two: Card) -> bool:
-    if one.area is None or one.area != two.area:
+    """Two writers of one file are two writers even if one card is personal or lives in Jira."""
+    if one.project is None or one.project != two.project:
         return False
-    return any(a == b or a.startswith(b + "/") or b.startswith(a + "/")
-               for a in one.files for b in two.files)
+    return any(_inside(a, b) or _inside(b, a) for a in one.files for b in two.files)
+
+
+def new_files(files: Iterable[str], known: Collection[str]) -> frozenset[str]:
+    return frozenset(path for path in files if not any(_inside(path, old) for old in known))
 
 
 def related(one: Card, two: Card) -> bool:
@@ -84,9 +101,8 @@ def related(one: Card, two: Card) -> bool:
 
 
 def waits_for_files(card: Card, busy: Iterable[Card]) -> bool:
-    """An urgent card waits for files only behind another urgent one: grouping never delays a P0."""
-    return any(share_files(card, other) and (card.priority != URGENT or other.priority == URGENT)
-               for other in busy)
+    """Priority gives a place in the queue, never a second writer: a P0 waits like any other card."""
+    return any(share_files(card, other) for other in busy)
 
 
 def ahead(card: Card, queue: Iterable[Card], in_work: Collection[Card]) -> Iterator[Card]:
