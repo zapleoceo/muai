@@ -120,7 +120,7 @@ def _missing(card: Any, events: list[Any], runs: list[WorkRun], sessions: list[S
         "usage": without_tokens(sessions, receipts),
         "overlap": sum(not shared.isdisjoint(run.keys) for run in sessions),
         "counters": sum(not r.counted for r in receipts),
-        "cache_write": sum(r.cache_apart for r in receipts),
+        "cache_write": sum(r.input_min for r in receipts),
         "pm": _unpaid(PM, "pm", briefed, receipts, turns),
         "review": _unpaid(QA, "otk", any(e.kind == "qa_running" for e in events), receipts, turns),
     }

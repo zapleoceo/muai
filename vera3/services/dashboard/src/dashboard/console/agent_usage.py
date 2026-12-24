@@ -16,7 +16,7 @@ from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox.repo import event_task_links
 from vera_shared.llm.employee_roles import ROLES, role_for_tool
-from vera_shared.llm.usage_receipts import billing_evidence, cache_apart, full_input
+from vera_shared.llm.usage_receipts import billing_evidence, whole_input
 from vera_shared.office.intake_common import office_room
 from vera_shared.room.intervals import UNKNOWN, WORK, build_segments
 from vera_shared.room.work_start import start_marks
@@ -65,9 +65,11 @@ def _bucket(key: tuple[str, ...], billing: str = "unknown") -> Row:
         "failed": 0,
         "repeats": 0,
         "repeat_tokens": 0,
+        "repeat_short": 0,
         "repeat_usd": 0.0,
         "repeat_priced": 0,
         "input": 0,
+        "short": 0,  # receipts whose input is only a lower bound
         "output": 0,
         "cache": 0,
         "usd": 0.0,
@@ -98,8 +100,7 @@ class _Report:
         meta = meter or {}
         read = meta.get("cache")
         counted = meta.get("counted", bool(tokens_in or tokens_out))
-        apart = counted and cache_apart(tokens_in, read)
-        tokens_in = full_input(tokens_in, read) if counted else tokens_in
+        tokens_in, short = whole_input(tokens_in, provider, meta) if counted else (tokens_in, False)
         op = self.label(workflow) or "unknown"
         tool = self.label(meta.get("agent"))
         role = role_for_tool(tool)
@@ -117,14 +118,15 @@ class _Report:
             row["timed"] += 1
         row["measured"] += int(counted)
         row["input"] += tokens_in
+        row["short"] += int(short)
         row["output"] += tokens_out
         if type(read) is int and 0 <= read <= tokens_in:
             row["cached"] += 1
             row["cache"] += read
             row["cache_hits"] += int(read > 0)
             # A CLI run can bundle turns where only some report cache usage.
-            # Without the cache writes the whole input is unknown, so is the share.
-            if op != "office-run" and not apart and meta.get("counted") and tokens_in:
+            # The share is of the whole input: a lower bound would make it too big.
+            if op != "office-run" and not short and meta.get("counted") and tokens_in:
                 row["cache_input"] += tokens_in
                 row["cache_matched"] += read
         # Same item and operation, different receipts. A repeated task alone is not proof.
@@ -134,6 +136,7 @@ class _Report:
             if key in self.seen:
                 row["repeats"] += 1
                 row["repeat_tokens"] += tokens_in + tokens_out
+                row["repeat_short"] += int(short)
                 if billed is not None:
                     row["repeat_priced"] += 1
                     row["repeat_usd"] += billed

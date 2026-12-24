@@ -55,7 +55,7 @@ async def test_agent_usage_filters_and_charts(served, chromium, width, height):
     ]:
         rows.append({
             **_bucket((days[-1], agent, "sample-17", op, "Lite")),
-            "calls": 1, "measured": 1, "billing": billing, "input": tokens,
+            "calls": 1, "measured": 1, "billing": billing, "input": tokens, "short": int(billing == "subscription"),
             "priced": 0, "usd": 9876.54, "repeat_usd": 9876.54,
         })
     rows.append({**_bucket((days[-1], "Legacy", "sample-18", "office-run", "")),
@@ -77,7 +77,7 @@ async def test_agent_usage_filters_and_charts(served, chromium, width, height):
         tiles = view.locator(".au-tiles")
         await expect(tiles.locator("button")).to_have_count(6)
         values = [v.replace("\u00a0", "") for v in await tiles.locator("strong").all_text_contents()]
-        assert values == ["6,20 $*", "67027", "216", "380", "92*", "253"]
+        assert values == ["6,20 $*", "67027", "216", "≥ 380", "≥ 92", "253"]
         await expect(view.locator(".au-coverage")).to_contain_text("Платных запросов без суммы · 1")
         await expect(view.locator(".au-coverage")).to_contain_text("Неизвестно, чем были заняты карточки: исполнитель молчал · ")
         assert "876,54" not in await view.inner_text()

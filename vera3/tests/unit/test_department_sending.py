@@ -197,8 +197,23 @@ async def test_spend_is_kept_in_the_event_and_the_turn(broker):
     event = await agent_event()
     await tick(3)
     row, call = await store.require(event["id"]), await store.last_call(event["id"])
-    assert row["spend"] == {"turns": 1, "tokens_in": 100, "tokens_out": 10, "cost_usd": 0.5}
+    # The cache of this Claude answer was not reported, so its input is a lower bound.
+    assert row["spend"] == {"turns": 1, "tokens_in": 100, "tokens_out": 10, "cost_usd": 0.5, "input_min": 1}
     assert (call["state"], call["job_id"], call["tokens_in"], call["model_served"]) == ("done", 1, 100, "sonnet")
+
+
+@pytest.mark.parametrize(("reported", "whole", "short"), [
+    ({"cache_read_tokens": 80}, 180, True),
+    ({"cache_read_tokens": 80, "cache_write_tokens": 5, "cache_in_input": False}, 185, False),
+    ({"cache_read_tokens": 80, "provider": "codex-sub", "cache_in_input": True}, 100, False),
+    ({"cache_read_tokens": 780, "cache_in_input": None, "billing_type": "subscription"}, 780, True),
+])
+async def test_the_spend_counts_the_whole_input(broker, reported, whole, short):
+    broker.status = reported
+    event = await agent_event()
+    await tick(3)
+    row, call = await store.require(event["id"]), await store.last_call(event["id"])
+    assert row["spend"]["tokens_in"] == call["tokens_in"] == whole and ("input_min" in row["spend"]) is short
 
 
 @pytest.mark.parametrize(("body", "job"), [
@@ -322,7 +337,7 @@ async def test_again_with_memo_is_the_next_turn(broker, role):
     assert row["state"] == "done" and row["failures"] == 0 and "error" not in row
     assert [r.get("memo") for r in role.prepared] == [None, {"part": 1}, {"part": 2}]
     assert len({key for key, *_ in broker.posts}) == 3
-    assert row["spend"] == {"turns": 3, "tokens_in": 300, "tokens_out": 30, "cost_usd": 1.5}
+    assert row["spend"] == {"turns": 3, "tokens_in": 300, "tokens_out": 30, "cost_usd": 1.5, "input_min": 1}
 
 
 async def test_again_replaces_the_memo_only_when_it_is_given(broker, role):

@@ -1,5 +1,6 @@
 /** Только агрегаты. Выбор срезов и показателей не вызывает новых запросов. */
 import { api, box, button, h, number } from "../kit.js";
+import { atLeast } from "./accounting-parts.js";
 
 const dimensions = { agent: "Агенты", task: "Карточки", operation: "Операции" };
 const tiles = { usd:"Списано", paid:"Платные токены", free:"Бесплатные токены",
@@ -31,7 +32,7 @@ function duration(ms) {
   return min < 60 ? min + " мин " + Math.floor(ms%60000/1000) + " с" : number(Math.floor(min / 60)) + " ч " + min % 60 + " мин";
 }
 const counters = ["cache_hits","cache_input","cache_matched","calls","measured","timed","priced","cached","repeats","repeat_tokens","repeat_usd",
-  "repeat_priced","input","output","cache","usd","work_ms","held_ms","unknown_ms","latency_ms","failed"];
+  "repeat_priced","repeat_short","short","input","output","cache","usd","work_ms","held_ms","unknown_ms","latency_ms","failed"];
 // Older responses can include estimates. Accept amounts only for confirmed paid calls.
 function receipt(row) {
   const billing = tariffs.includes(row.billing) ? row.billing : "unknown";
@@ -41,12 +42,13 @@ function receipt(row) {
 }
 function sum(rows) {
   const total = Object.fromEntries(counters.map(k => [k,0]));
-  for (const t of tariffs) total[t] = total[t+"Calls"] = total[t+"Measured"] = 0;
+  for (const t of tariffs) total[t] = total[t+"Calls"] = total[t+"Measured"] = total[t+"Short"] = 0;
   for (const row of rows) {
     for (const k of counters) total[k] += row[k] ?? 0;
     total[row.billing] += row.input + row.output;
     total[row.billing+"Calls"] += row.calls;
     total[row.billing+"Measured"] += row.measured;
+    total[row.billing+"Short"] += row.short ?? 0;
   }
   total.tokens = total.input + total.output;
   return total;
@@ -64,14 +66,14 @@ function format(total, metric) {
   if (tariffs.includes(metric)) {
     const calls = total[metric+"Calls"], measured = total[metric+"Measured"];
     if (calls && !measured && !total[metric]) return "—";
-    return number(total[metric]) + (measured < calls ? "*" : "");
+    return atLeast(total[metric], measured < calls || total[metric+"Short"]);
   }
   if (metric === "calls" || metric === "repeats") return number(total[metric]);
-  if (metric === "cache") return total.cached ? number(total.cache) + (total.cached < total.calls ? "*" : "") : "—";
+  if (metric === "cache") return total.cached ? atLeast(total.cache, total.cached < total.calls) : "—";
   const count = total[{tokens:"measured",latency_ms:"timed"}[metric]];
   if (!count && !total[metric]) return "—";
-  const value = metric === "tokens" ? number(total.tokens) : duration(total.latency_ms);
-  return value + (count < total.calls ? "*" : "");
+  if (metric === "tokens") return atLeast(total.tokens, count < total.calls || total.short);
+  return duration(total.latency_ms) + (count < total.calls ? "*" : "");
 }
 function cacheSummary(total) {
   if (!total.cached) return "Нет данных о чтении из кэша";
@@ -129,7 +131,7 @@ function reviews(rows) {
   blocks.push(box("au-review",h("h4",{},"Повторные обращения · "+number(repeat.repeats)),
     h("small",{},"Та же операция для одного события. Возможны штатные повторы."),
     ...groups(repeats,"operation","repeat_tokens").slice(0,5).map(r => box("au-line",label("operation",r.key),
-      h("b",{},number(r.repeats)+" · "+number(r.repeat_tokens)+" ток."))),
+      h("b",{},number(r.repeats)+" · "+atLeast(r.repeat_tokens, r.repeat_short)+" ток."))),
     repeat.repeat_priced > 0 && h("small",{},"Списано по квитанциям "+money(repeat.repeat_usd))));
   const models = groups(rows.filter(r=>r.model && r.priced),"model","usd").filter(r=>r.usd>0).slice(0,5);
   blocks.push(box("au-review",h("h4",{},"Списания по моделям"),
@@ -183,7 +185,8 @@ export function agentUsage(root) {
       !rows.length ? h("p",{},"Нет данных для выбранных условий") : box("au-stack",
         h("small",{class:"au-coverage"},coverage.length ? coverage.join(". ")+". Суммы не оцениваем." :
           "Показаны только подтверждённые списания. Абонентская плата не учитывается."),
-        h("small",{}, "Вход "+number(total.input)+" · выход "+number(total.output)+" · из кэша "+
+        h("small",{}, "Вход "+atLeast(total.input, total.measured < total.calls || total.short)+
+          " · выход "+atLeast(total.output, total.measured < total.calls)+" · из кэша "+
           format(total,"cache")),
         total.calls > 0 && h("small",{},cacheSummary(total)),
         box("au-line", h("h3",{},"Динамика и разбивка"),select("Показатель",Object.entries(measures),

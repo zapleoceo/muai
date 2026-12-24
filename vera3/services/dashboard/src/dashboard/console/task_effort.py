@@ -90,16 +90,18 @@ async def load_events(db: AsyncSession, room: str, task_id: str, now: datetime):
 
 
 async def _tokens(db: AsyncSession, room: str, task_id: str, marks: dict[str, list],
-                  now: datetime) -> tuple[int | None, bool]:
-    """The sum and whether a part of it may be in the tokens of another card too."""
+                  now: datetime) -> dict:
+    """The sum, whether a part of it may be in the tokens of another card too and whether it is a lower bound."""
     inputs = await repo.read_inputs(db, room, [task_id])
     receipts = (await repo.read_receipts(db, room, [task_id], inputs, now)).get(task_id, [])
     if not receipts or not all(r.counted for r in receipts):
-        return None, False
+        return {"tokens": None, "tokens_uncertain": False, "tokens_partial": False}
     shared: set[str] = set()
     if any(r.operation == SESSION for r in receipts):
         shared = await repo.read_shared_receipts(db, room, marks, now)
-    return sum(r.input + r.tokens_out for r in receipts), any(r.key in shared for r in receipts)
+    return {"tokens": sum(r.input + r.tokens_out for r in receipts),
+            "tokens_uncertain": any(r.key in shared for r in receipts),
+            "tokens_partial": any(r.input_min for r in receipts)}
 
 
 async def task_effort(db: AsyncSession, room: str, task_id: str, now: datetime, events: list | None = None) -> dict:
@@ -109,12 +111,12 @@ async def task_effort(db: AsyncSession, room: str, task_id: str, now: datetime, 
     card = await repo.read_card(db, room, task_id)
     if card is None:
         return {"performers": [], "work_seconds": None, "work_partial": False, "work_paused": 0, "holding": None,
-                "tokens": None, "tokens_uncertain": False}
+                "tokens": None, "tokens_uncertain": False, "tokens_partial": False}
     events = list(await load_events(db, room, task_id, now)) if events is None else events
     marks = await repo.read_marks(db, room, [task_id], now)
     measured = measure(card, marks.get(task_id, []), None, [], [], now, set())
-    tokens, uncertain = await _tokens(db, room, task_id, marks, now)
+    tokens = await _tokens(db, room, task_id, marks, now)
     return {"performers": _performers(events, card.lease_until, now), "work_seconds": measured["work"]["seconds"],
             "work_partial": measured["work"]["partial"], "work_paused": measured["paused_seconds"],
             "holding": measured["holding"],
-            "tokens": tokens, "tokens_uncertain": uncertain}
+            **tokens}

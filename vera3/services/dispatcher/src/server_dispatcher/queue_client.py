@@ -28,7 +28,7 @@ from vera_shared.llm.broker_errors import (
 )
 from vera_shared.llm.broker_jobs import poll_job
 from vera_shared.llm.queue_route import is_queue_absent
-from vera_shared.llm.usage_receipts import usage_fields
+from vera_shared.llm.usage_receipts import cache_fields, usage_fields
 
 DEFAULT_QUEUE = "agent.office"
 MAX_TOKENS = 400
@@ -197,7 +197,8 @@ class QueueClient:
         text = data.get("text") or data.get("result_text") or ""
         return QueueResult("ok", ms, text=text if isinstance(text, str) else "",
                            route=route, served_model=_reported_label(data.get("model_served"), 128),
-                           usage={**usage_fields(data), "job_id": data.get("job_id") or job_id})
+                           usage={**usage_fields(data), **cache_fields(data),
+                                  "provider": _reported_label(data.get("provider"), 50), "job_id": data.get("job_id") or job_id})
 
 
 def _reported_label(value: object, limit: int) -> str | None:

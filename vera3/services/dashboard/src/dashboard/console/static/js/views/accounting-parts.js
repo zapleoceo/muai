@@ -20,14 +20,14 @@ export const signed = (seconds) => seconds == null ? "не сравнить"
 /** Неизвестное не равно нулю: прочерк, а у неполной суммы знак «не меньше». */
 export const atLeast = (value, partial) => value == null ? "—" : (partial ? "≥ " : "") + number(value);
 /** Сумма, часть которой могла попасть и в соседнюю карточку, — не нижняя граница, а приближение. */
-const amount = (value, uncertain, partial) => uncertain && value != null ? "≈ " + number(value) : atLeast(value, partial);
-export const total = (tokens) => amount(tokens.total, tokens.uncertain, tokens.partial || tokens.counted < tokens.calls);
+export const amount = (value, uncertain, partial) => uncertain && value != null ? "≈ " + number(value) : atLeast(value, partial);
+export const total = (tokens) => amount(tokens.total, tokens.uncertain, tokens.partial || tokens.input_min || tokens.counted < tokens.calls);
 export const REPORTED = "Время сессии в приложении — её собственный отчёт от отмеченного начала до конца, а не точное время вычислений.";
 
 export function tokenCells(row) {
   const partial = row.counted < row.calls;
   const failed = row.failed ? `, сбоев ${number(row.failed)}` : "";
-  return [number(row.calls) + failed, amount(row.input, row.uncertain, partial),
+  return [number(row.calls) + failed, amount(row.input, row.uncertain, partial || row.input_min),
     amount(row.cache, row.uncertain, false), amount(row.output, row.uncertain, partial), usd(row.usd)];
 }
 

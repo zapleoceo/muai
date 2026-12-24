@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from vera_shared.office.executors.broker_branch import BranchState
+from vera_shared.office.executors.broker_config import PROVIDERS
 from vera_shared.office.executors.broker_port import TERMINAL_EVENTS, BrokerEvent
 from vera_shared.office.executors.broker_pr import PullRequest, github_repos
 from vera_shared.office.executors.broker_progress import (
@@ -16,6 +17,7 @@ from vera_shared.office.executors.broker_progress import (
     checkpoint_note,
     publication_line,
 )
+from vera_shared.office.executors.broker_usage import add_usage
 
 #: completed — не done: ветка и PR ждут проверки получателем запроса на выпуск, слияние — отдельный шаг
 RELEASE_STATUS = {"completed": "blocked", "mismatch": "blocked"}
@@ -49,8 +51,9 @@ class ActiveRun:
     extended_at: float = field(default_factory=time.monotonic)
     read_at: float = field(default_factory=time.monotonic)  # последний ответ брокера о событиях
     started: float = field(default_factory=time.monotonic)
-    usage: dict[str, int] = field(default_factory=dict)
+    usage: dict[str, Any] = field(default_factory=dict)
     usage_seq: int = -1
+    provider: str | None = None  # по типу исполнителя, который начал прогон
     bounds: dict[int, tuple[str, datetime | None]] = field(default_factory=dict)  # seq → граница работы
     base_branch: str = "master"
     publishing: dict | None = None
@@ -128,6 +131,8 @@ class ActiveRun:
             # worker_lost пишет уборщик брокера: это время обнаружения, а не конец работы
             lost = event.payload.get("error_class") == "worker_lost"
             self.bounds[event.seq] = (event.type, None if lost else event.at)
+        if event.type == "run.started":
+            self.provider = PROVIDERS.get(str(event.payload.get("capability")), self.provider)
         if event.type == "usage":
             self.add_usage(event.seq, event.payload)
         elif event.type == "workspace.ready":
@@ -143,11 +148,7 @@ class ActiveRun:
         if seq <= self.usage_seq:
             return
         self.usage_seq = seq
-        for key, target in (("input_tokens", "tokens_in"), ("output_tokens", "tokens_out"),
-                            ("cache_read_tokens", "cache_read_tokens")):
-            value = payload.get(key)
-            if type(value) is int and value >= 0:
-                self.usage[target] = self.usage.get(target, 0) + value
+        add_usage(self.usage, payload, self.provider)
 
 
 def with_publication(run: ActiveRun, kind: str, note: str) -> str:

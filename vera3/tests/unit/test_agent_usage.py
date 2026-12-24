@@ -1,10 +1,13 @@
 """Usage receipts, exact linkage, partial coverage, owner boundary and Office work time."""
 
 from datetime import datetime, timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 from console_kit import client, console_app
 from dashboard.console import agent_usage as accounting
+from dashboard.console import studio_broker
+from dashboard.console.studio_team import scheduler
 from server_dispatcher.queue_client import QueueClient
 from sqlalchemy import insert, select
 from vera_shared.db.models import UsageLogRow
@@ -115,6 +118,40 @@ async def test_cache_coverage_excludes_unknown_and_partial_turns(sqlite_db):
     assert (row["input"], row["cache"]) == (701, 181)
     assert (row["cache_matched"], row["cache_input"]) == (80, 200)
     assert rows["office-run"]["cache"] == 30 and not rows["office-run"]["cache_input"]
+
+
+async def test_claude_jobs_count_the_whole_input(sqlite_db):
+    """The provider and the marks of the Broker pass through D1. The share is of the whole input."""
+    job = {"provider": "claude-sub", "billing_type": "subscription", "tokens_in": 5000, "tokens_out": 10,
+           "cache_read_tokens": 4000}
+    whole = {**job, "cache_write_tokens": 1000, "cache_in_input": False}
+    for number, data in enumerate([job, whole], start=1):
+        await save_receipt("server-dispatcher", number, QueueClient._done(data, 5, number).usage, agent="D1", item=7)
+    [row] = (await accounting.agent_usage(1, 0))["rows"]
+    assert (row["input"], row["cache"], row["short"], row["billing"]) == (19000, 8000, 1, "subscription")
+    assert (row["cache_matched"], row["cache_input"]) == (4000, 10000)
+    assert (row["repeat_tokens"], row["repeat_short"]) == (10010, 0)
+
+
+async def test_a_mixed_job_is_a_lower_bound_and_an_api_job_is_not(sqlite_db):
+    job = {"tokens_in": 100, "tokens_out": 1, "cache_read_tokens": 300, "cache_in_input": None}
+    await save_receipt("mixed", 1, {**job, "provider": "codex-sub"})
+    await save_receipt("api", 2, {**job, "provider": "api", "cache_read_tokens": 30})
+    rows = {r["operation"]: r for r in (await accounting.agent_usage(1, 0))["rows"]}
+    assert (rows["mixed"]["input"], rows["mixed"]["short"]) == (300, 1)
+    assert (rows["api"]["input"], rows["api"]["short"]) == (100, 0)
+
+
+async def test_a_studio_step_keeps_the_mark_of_a_moved_job(sqlite_db, monkeypatch):
+    """Codex, then Claude: 100 with 80 inside and 2 with 700 apart. The sum cannot be split any more."""
+    reply = {"job_id": 5, "status": "done", "labels": {"source": studio_broker.SOURCE}, "provider": "claude-sub",
+             "tokens_in": 102, "tokens_out": 1, "cache_read_tokens": 780, "cache_write_tokens": None,
+             "cache_in_input": None}
+    monkeypatch.setattr(studio_broker, "request", AsyncMock(return_value=reply))
+    monkeypatch.setattr(scheduler.engine, "advance", AsyncMock())
+    await scheduler.poll({"jobs": [5]})
+    [row] = (await accounting.agent_usage(1, 0))["rows"]
+    assert (row["operation"], row["input"], row["short"]) == ("vera-studio", 780, 1)
 
 
 async def test_work_spans_local_midnight_and_excludes_waiting(sqlite_db, monkeypatch):

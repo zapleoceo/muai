@@ -10,8 +10,7 @@ from typing import Any
 from vera_shared.llm.agent_registry import CATALOG
 from vera_shared.llm.usage_receipts import (
     billing_evidence,
-    cache_apart,
-    full_input,
+    whole_input,
 )
 from vera_shared.room.session_runs import OPERATION as SESSION
 
@@ -45,12 +44,12 @@ class Receipt:
 
     @property
     def input(self) -> int:
-        return full_input(self.tokens_in, self.meter.get("cache"))
+        return whole_input(self.tokens_in, self.provider, self.meter)[0]
 
     @property
-    def cache_apart(self) -> bool:
-        """The writes to the cache are missing from the input, so it is a lower bound."""
-        return self.counted and cache_apart(self.tokens_in, self.meter.get("cache"))
+    def input_min(self) -> bool:
+        """A part of the cache is missing from the input, so it is a lower bound."""
+        return self.counted and whole_input(self.tokens_in, self.provider, self.meter)[1]
 
 
 def stage_of(operation: str, at: datetime, rework_since: datetime | None, named: str | None = None) -> str:
@@ -87,9 +86,10 @@ def token_rows(receipts: Iterable[Receipt], rework_since: datetime | None = None
                  "account": receipt.account, "billing": billing}
         row = rows.setdefault(tuple(ident.values()), {
             **ident, "calls": 0, "counted": 0, "failed": 0, "input": None, "cache": None, "output": None,
-            "usd": None, "model_ms": None, "uncertain": False})
+            "usd": None, "model_ms": None, "uncertain": False, "input_min": False})
         row["calls"] += 1
         row["uncertain"] |= receipt.key in shared
+        row["input_min"] |= receipt.input_min
         row["failed"] += int(not receipt.success)
         _add(row, "usd", billed)
         if receipt.operation != RUN and meta.get("timed"):  # a run is timed with its queue
@@ -112,8 +112,9 @@ def merge_rows(rows: Iterable[Row], *keys: str) -> list[Row]:
         target = merged.setdefault(ident, {
             **dict(zip(keys, ident, strict=True)), "calls": 0, "counted": 0, "failed": 0, "input": None,
             "cache": None, "output": None, "usd": None, "model_ms": None,
-            "uncertain": False})
+            "uncertain": False, "input_min": False})
         target["uncertain"] |= row["uncertain"]
+        target["input_min"] |= row["input_min"]
         for field in ("calls", "counted", "failed", "input", "cache", "output", "usd", "model_ms"):
             _add(target, field, row[field])
     for row in merged.values():
@@ -124,4 +125,5 @@ def merge_rows(rows: Iterable[Row], *keys: str) -> list[Row]:
 def token_total(rows: Iterable[Row]) -> Row:
     found = merge_rows(rows)
     return found[0] if found else {"calls": 0, "counted": 0, "failed": 0, "input": None, "cache": None,
-                                   "output": None, "usd": None, "model_ms": None, "uncertain": False, "total": None}
+                                   "output": None, "usd": None, "model_ms": None, "uncertain": False, "input_min": False,
+                                   "total": None}
