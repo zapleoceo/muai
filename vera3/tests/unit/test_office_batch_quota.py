@@ -196,8 +196,14 @@ async def test_a_server_executor_without_a_fresh_answer_gets_one(sqlite_db, monk
     one, two = await _servers(sqlite_db, None if case == "no mark" else MARK, 61 if case == "old" else 0)
     if case in ("off", ""):
         monkeypatch.setenv("OFFICE_BROKER_AUTOSCALE", case)
-        monkeypatch.setattr(batch_quota, "read_broker_accounts", None)  # not even looked at
-    assert await _left(sqlite_db, two) == UNKNOWN
+    looked, read = [], batch_quota.read_broker_accounts
+
+    async def _look(*args):
+        looked.append(args)
+        return await read(*args)
+
+    monkeypatch.setattr(batch_quota, "read_broker_accounts", _look)
+    assert await _left(sqlite_db, two) == UNKNOWN and bool(looked) == (case not in ("off", ""))
 
 
 async def test_the_report_of_a_session_works_without_the_broker(sqlite_db, monkeypatch) -> None:
