@@ -23,9 +23,7 @@ SKIPPED=""
 for item in "$@"; do
   pr="${item%%:*}"; sha="${item#*:}"
   git fetch -q "$REMOTE" "refs/pull/$pr/head"
-  # refs/pull отстаёт от ветки на десятки минут (#581), последнее слово за API.
-  if [ "$(git rev-parse FETCH_HEAD)" != "$sha" ] && ! { [ "$(gh pr view "$pr" --json headRefOid -q .headRefOid 2>/dev/null)" = "$sha" ] \
-      && git fetch -q "$REMOTE" "$sha"; }; then
+  if [ "$(git rev-parse FETCH_HEAD)" != "$sha" ]; then
     SKIPPED="$SKIPPED"$'\n'"- #$pr: ветка сдвинулась, проверенный $sha уже не последний"
   elif git merge -q --no-ff -m "Merge PR #$pr" "$sha" >/dev/null 2>&1; then
     TAKEN="$TAKEN"$'\n'"- #$pr @ $sha"
@@ -64,4 +62,3 @@ git push -q "$REMOTE" "HEAD:refs/heads/$BRANCH"
 gh pr create --base master --head "$BRANCH" --title "release: пакет ${BRANCH#release/}" \
   --body "Общий выпуск проверенных PR. Сливать только merge-коммитом, не squash.$TAKEN"
 echo "После зелёного CI: gh pr merge <номер> --merge --match-head-commit $(git rev-parse HEAD)"
-[ -z "$SKIPPED" ] || echo "ВНИМАНИЕ, не вошли:$SKIPPED"
