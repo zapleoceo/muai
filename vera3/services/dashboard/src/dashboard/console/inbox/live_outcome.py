@@ -26,6 +26,7 @@ RULE_REASONS = {
     "rule:archive": "Сообщение из архива",
     "rule:no_text": "Содержание недоступно",
     "rule:model_unavailable": "Модель не ответила",
+    "rule:context_unavailable": "Не удалось прочитать переписку",
 }
 
 

@@ -159,9 +159,10 @@ async def test_it_step_never_becomes_an_office_card(sqlite_db, one):
 
 
 @pytest.mark.asyncio
-async def test_outage_waits_for_a_recheck_without_a_question(sqlite_db, one):
+@pytest.mark.parametrize("by", ["rule:model_unavailable", "rule:context_unavailable"])
+async def test_outage_waits_for_a_recheck_without_a_question(sqlite_db, one, by):
     await incoming(sqlite_db)
-    receipt = await run(said(by=rapid.MODEL_OUTAGE))
+    receipt = await run(said(by=by))
     job = await st.find(jobs.INPUT, "1")
     assert receipt["decision"] == "pending" and not receipt["dispatcher_reaction"]
     assert job["state"] == "fallback" and job["due"]
