@@ -110,7 +110,8 @@ async def last_seen(s: AsyncSession, since: datetime) -> dict[Actor, datetime]:
 
 async def assigned_tasks(s: AsyncSession) -> list[RoomTaskRow]:
     q = (select(RoomTaskRow)
-         .options(load_only(RoomTaskRow.room, RoomTaskRow.task_id, RoomTaskRow.title, RoomTaskRow.responsible))
+         .options(load_only(RoomTaskRow.room, RoomTaskRow.task_id, RoomTaskRow.title, RoomTaskRow.responsible,
+                            RoomTaskRow.lease_holder, RoomTaskRow.lease_until))
          .where(RoomTaskRow.status.notin_(("done", "cancelled")), RoomTaskRow.responsible.is_not(None))
          .order_by(RoomTaskRow.updated_at.desc()))
     return list((await s.execute(q)).scalars().all())

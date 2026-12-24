@@ -14,6 +14,12 @@ class Availability(BaseModel):
     stage: str | None = None
 
 
+class ExecutorView(BaseModel):
+    """Исполнитель для показа; None означает, что в паспорте этого нет."""
+    name: str | None = None
+    model: str | None = None
+
+
 class Holder(BaseModel):
     agent: str
     session: str | None
@@ -21,6 +27,7 @@ class Holder(BaseModel):
     lease_until: datetime | None
     #: регистрация держателя, та же метка, что в сводке; None — аренда без экземпляра
     reference: str | None = None
+    passport: ExecutorView | None = None
 
 
 class JanitorNote(BaseModel):
@@ -79,6 +86,8 @@ class QueueItem(BaseModel):
     progress_age_s: int | None
     holder: Holder | None
     responsible: str | None = None
+    # паспорт ответственного; пусто, если имя не нашлось или принадлежит разным агентам
+    assignee: ExecutorView | None = None
     next_step: str | None
     # последняя оценка остатка работы агента; у закрытых пусто
     remaining_hours: float | None = None

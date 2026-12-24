@@ -145,7 +145,8 @@ async def overview() -> Overview:
                           responsible=redact_view(r.responsible) if r.responsible else None))
               for r in live]
     assigned = [ActiveTask(room=r.room, task_id=r.task_id, title=redact_view(r.title or r.task_id),
-                           responsible=redact_view(r.responsible))
+                           responsible=redact_view(r.responsible),
+                           held=bool(r.lease_holder and r.lease_until and r.lease_until > now))
                 for r in assigned_rows]
     people = executors(leases, done, seen, now, kinds, assigned, waiting)
     alive = {r.reference: r for r in registered if r.alive}

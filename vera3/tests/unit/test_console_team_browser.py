@@ -111,7 +111,7 @@ async def test_connected_agent_keeps_registration_in_its_panel(served, chromium,
     await directory.locator(".ag-found").click()
     panel = window(page, "team").locator(".am-panel")
     await expect(page.locator('.am-node[aria-pressed="true"]')).to_have_attribute("aria-label", "Acer_Office")
-    for name in ("Проверка отчёта · В работе", "Сверка плана · Отвечает"):
+    for name in ("Проверка отчёта · В работе", "Сверка плана · Назначена"):
         await expect(panel.get_by_role("button", name=name)).to_be_visible()
     await expect(panel.get_by_text("Закрыто за 7 дней · 4")).to_be_visible()
     await expect(panel.get_by_role("button", name="Освободить имя сессии")).to_be_hidden()
@@ -226,7 +226,7 @@ async def test_directory_map_and_passports(served, chromium, monkeypatch, width)
     directory = await open_directory(page, "Проверка результата")
     rows = directory.locator(".ag-found")
     await rows.filter(has_text="Codex, Acer: Офис").click()
-    await expect(panel.get_by_role("button", name="Проверка результата · В работе · отвечает")).to_be_visible()
+    await expect(panel.get_by_role("button", name="Проверка результата · В работе")).to_be_visible()
     assert "Acer · по имени сессии" in await panel.inner_text()
     assert await fits(page)
     await shot(page, f"{width}-agent-passport")

@@ -10,6 +10,7 @@ from vera_shared.timeutil import utc_naive_now
 from dashboard.console import live_repo
 from dashboard.console.areas import load_rules
 from dashboard.console.contracts import QueueChanges
+from dashboard.console.executor_passports import with_passports
 from dashboard.console.live import LOOKBACK
 from dashboard.console.queue_view import DONE_DAY, done_day, done_projects, queue_item
 from dashboard.console.waits import board_waits
@@ -42,8 +43,8 @@ async def queue_changes(since: int, now: datetime | None = None, *, active_only:
     projects = done_projects(recent, now, rules)
     return QueueChanges(
         generated_at=now, cursor=cursor,
-        items=[queue_item(i, now, rules, notes.get((i.row.room, i.row.task_id)), waits)
-               for i in items],
+        items=await with_passports([queue_item(i, now, rules, notes.get((i.row.room, i.row.task_id)), waits)
+                                    for i in items], items),
         removed=[[room, task_id] for room, task_id in keys if (room, task_id) not in found],
         done_day=done_day(projects), done_projects=projects,
         completed_count=await completed_count(recent) if active_only else None)

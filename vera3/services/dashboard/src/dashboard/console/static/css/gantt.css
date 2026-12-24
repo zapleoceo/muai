@@ -59,8 +59,8 @@ button.gantt-label:hover { background:var(--hover) }
 .gantt-facts:empty { display:none }
 .gantt-who { display:flex; align-items:center; gap:6px; min-width:0; --portrait:20px }
 .gantt-who > small { flex:none }
-.gantt-who .task-person { gap:6px }
-.gantt-who .task-person b { font-size:var(--fs-s); font-weight:var(--fw-regular); color:var(--text-2) }
+.gantt-who .executor-pill { padding:1px 8px 1px 3px; gap:5px }
+.gantt-who .executor-pill b { font-weight:var(--fw-regular); color:var(--text-2) }
 .gantt-label small,.gantt-legend,.gantt-note { color:var(--muted); font-size:var(--fs-xs) }
 .gantt-track {
   position:relative; display:block; min-width:0; height:46px; overflow:hidden; touch-action:pan-y;

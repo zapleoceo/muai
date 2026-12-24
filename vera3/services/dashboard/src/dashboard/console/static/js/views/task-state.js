@@ -6,7 +6,7 @@ import { gist, lead } from "./task-words.js";
 
 const FINAL = ["done", "cancelled"];
 const EXPLAINED = ["answered", "handoff_pending", "needs_owner", "recovery_hold"];
-export const DISPATCHER = "Server_Dispatcher";
+const DISPATCHER = "Server_Dispatcher";
 const UNCLEAR = "Причина записана технически, полный текст внутри";
 
 export const finished = (item) => FINAL.includes(item.state);

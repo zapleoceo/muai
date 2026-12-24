@@ -1,5 +1,6 @@
 /** Одна запись входящих. Текст письма, контекст и объяснение открываются по запросу. */
 import { h } from "../dom.js";
+import { executorOf, otherResponsible } from "../executor.js";
 import { bindMessage } from "./inbox-message.js";
 import { when } from "../format.js";
 import { agentName, checkpointText, statusText } from "../ui.js";
@@ -15,6 +16,9 @@ export const reactions = {
 };
 
 const person = id => id && agentName(id);
+/** Во входящих известны только имена: роли те же, что на доске. */
+const known = task => ({...task, holder: task.holder ? {agent:task.holder, session:null} : null});
+const executor = task => executorOf(known(task)) ?? {role:"Исполнитель", name:"Не назначен"};
 const annotation = (label, ...values) => h("div", {class:"inbox-step"}, h("dt", {}, label), h("dd", {}, ...values));
 const note = text => h("div", {class:"inbox-text"}, text);
 
@@ -62,7 +66,7 @@ function taskView(task) {
       ? "Ждём, когда "+assigned+" подтвердит приём" : "Диспетчер подбирает исполнителя", "new");
   if (task.waiting_until) return describe(statusText(task),
     task.wait || task.next || (task.wait_elapsed ? "Нужна сверка" : "Ждём до указанного срока"),
-    task.wait_elapsed ? "stop" : "wait");
+    task.wait_elapsed ? "stop" : "until");
   if (state === "answered" && !held)
     return describe("Ответ получен", task.attention_reason || "Исполнителю нужно принять ответ и продолжить задачу", "new");
   if (["unassigned","open"].includes(state))
@@ -90,9 +94,7 @@ function taskFacts(task) {
       annotation("Когда возникла", view.problem.at ? when(view.problem.at) : "Время неизвестно"),
       ...(task.problem.event_id ? [annotation("Запись истории", "№" + task.problem.event_id)] : []),
     ] : []),
-    annotation(view.problem ? "Сейчас отвечает" : "Ответственный",
-      task.responsible === "Server_Dispatcher" ? "Подбирает диспетчер" : person(task.responsible) || "Не назначен"),
-    ...(view.held && view.held!==person(task.responsible) ? [annotation("Ведёт", view.held)] : []),
+    ...[executor(task), otherResponsible(known(task))].filter(Boolean).map(({role, name}) => annotation(role, name)),
     ...(task.progress ? [annotation("Сделано", note(task.progress))] : []),
     ...(task.progress_at ? [annotation("Обновлено", when(task.progress_at))] : []),
     ...(view.problem ? [annotation("Следующий шаг", note(view.problem.next))] :
@@ -139,7 +141,7 @@ export function inboxItem(row, source, actions) {
       row.review && h("span", {}, "Нужна сверка"),
       row.security && h("span", {class:"inbox-security", "data-expected":String(row.security.expected),
         role:"status"}, row.security.expected ? "Безопасность: подтверждено" : "Безопасность: проверьте"),
-      problem ? h("span", {class:"inbox-problem-owner"}, "Сейчас отвечает · ", person(task.responsible) || "Не назначен")
+      problem ? h("span", {class:"inbox-problem-owner"},  executor(task).role + " · " + executor(task).name)
         : status && h("span", {class:"inbox-person", title:status.owner},
         status.owner || (status.tone==="done" ? "" : "Без исполнителя"))),
     problem ? h("span", {class:"inbox-next-cell inbox-problem"},

@@ -43,7 +43,8 @@ def _card(case: str) -> dict:
             "state_since": _at(minutes=-12), "age_s": 260000, "progress_text": LONG, "progress_age_s": 720,
             "next_step": "Подключить адрес", "asks_owner": False, "owner_signal": None, "attention_reason": None,
             "waiting_until": None, "wait_elapsed": False, "question_with": None, "next_checkpoint_at": None,
-            "holder": {"agent": "claude", "session": "Site_Launch", "account": None, "lease_until": _at(hours=1)}}
+            "holder": {"agent": "claude", "session": "Site_Launch", "account": None, "lease_until": _at(hours=1),
+                       "passport": {"name": "Site Launch", "place": "Acer", "model": "Claude Opus 5.6"}}}
     card = {"task_number": 64677, "performers": [*TEAM, "Site_Launch"], "performed": _worked([*TEAM, "Site_Launch"]), "responsible": "Site_Launch", "questions": [], "actions": ["pause", "cancel"],
             "work_seconds": 7920, "work_partial": True, "work_paused": 0, "tokens": 1250400, "tokens_partial": True,
             "holding": {"seconds": 21600, "marked": 7920, "waited": 9000, "unmarked": 4680, "at_least": True},
@@ -108,7 +109,7 @@ async def _open(chromium, served, width: int, state: dict):
 
 STATES = {
     "owner": ("Ждёт", "ответ Дмитрия: где разместить сайт", "ещё 6 ч", "work", "accent"),
-    "dot": ("Ждёт", "проверка DOT: точная версия и снимки", "ещё 39 мин", "check", "neutral"),
+    "dot": ("Ждёт", "проверка DOT: точная версия и снимки", "ещё 39 мин", "check", "wait"),
     "work": ("В работе", "последний отчёт 12 мин назад", "готовность", "work", "good"),
     "problem": ("Нет движения", "Исполнитель не ответил на два запроса", "уже 3 ч", "work", "serious"),
     "blocked": ("Заблокирована", "Дальше: Дмитрий разрешает Хабу запись в репозитории", "уже 39 мин", "work", "critical"),
@@ -157,7 +158,7 @@ async def test_state_line_and_path(served, chromium, case, width):
         assert await card.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
         assert await browser.no_sideways_scroll(page)
         await browser.shot(page, f"{case}-dark-{width}")
-        if case in ("work", "blocked"):
+        if case in ("work", "blocked", "dot"):
             await page.evaluate("document.body.classList.remove('dark')")
             await browser.shot(page, f"{case}-light-{width}")
             await page.evaluate("document.body.classList.add('dark')")
@@ -175,8 +176,11 @@ async def test_people_time_and_open_blocks_survive_live_update(served, chromium)
     try:
         people = card.locator(".task-people").first
         person = people.locator(":scope > .task-person")
-        await expect(person).to_have_count(4)
-        await expect(person.first).to_contain_text("Ответственный и исполнитель")
+        now = people.locator(".task-now")
+        await expect(person).to_have_count(3)
+        await expect(now).to_have_count(1)
+        await expect(now).to_contain_text("Исполнитель")
+        await expect(now.locator(".executor-pill")).to_contain_text("Site Launch Acer · Claude Opus 5.6")
         await expect(people.locator("[data-key=Duet_Night]")).to_contain_text("–")
         label = (await card.locator(".task-time [role=img]").get_attribute("aria-label")).replace("\xa0", " ")
         assert label == "Время с карточкой: работа 2 ч 12 мин, ожидание 2 ч 30 мин, нет данных от 1 ч 18 мин"
@@ -195,13 +199,14 @@ async def test_people_time_and_open_blocks_survive_live_update(served, chromium)
         inner = card.locator("[data-key=service]")
         await inner.locator("summary", has_text="Служебное").click()
         await expect(inner).to_contain_text("Оценка работы агента")
+        await expect(inner).to_contain_text("Site_Launch")
 
         state["case"] = "dot"
         async with page.expect_response(f"**/api/tasks/{KEY}"):
             await tasks.update(room="main", task_id="T-held", agent="claude", fencing_token=1, next_action="Новый шаг")
         await expect(card.locator(".task-state .status")).to_have_text("Ждёт")
         await expect(card.locator(".task-bar i")).to_have_count(2)
-        await expect(person).to_have_count(5)
+        await expect(inner).to_contain_text("ОтвечаетDOT · модель неизвестна")
         for key in ("step-done", "performers", "service"):
             assert await card.locator(f"[data-key={key}]").evaluate("e => e.open"), key
         assert errors == []
@@ -239,6 +244,52 @@ async def test_words_for_people(served, chromium):
         assert found == {
             "gist": ["Ждём ключ от Дмитрия.", "Ждём выкладки", "Нужен доступ", None, None],
             "lead": ["Ждём ключ от Дмитрия.", "Ждём выкладки", "Нужен доступ", None, "Проверка не прошла."], "none": None}
+        assert errors == []
+    finally:
+        await page.context.close()
+
+
+def _row(ident: str, state: str, label: str, responsible: str | None = None, holder: dict | None = None, **fields) -> dict:
+    return {"room": "main", "task_id": ident, "title": ident, "project": "Vera", "area": "personal", "state": state,
+            "state_label": label, "state_since": _at(minutes=-30), "age_s": 3600, "responsible": responsible, "holder": holder, **fields}
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_board_names_the_executor_once(served, chromium, width):
+    """На доске одна плашка исполнителя, а ожидание срока отличается цветом от других состояний."""
+    me = {"agent": "claude", "session": "Acer_Project_Cleanup", "account": None, "lease_until": _at(hours=1),
+          "passport": {"name": "Project Cleanup", "place": "Acer", "model": "Claude Opus 5.6"}}
+    items = [
+        _row("same", "in_progress", "в работе", "acer_project_cleanup", me),
+        _row("two", "in_progress", "в работе", "DOT", me, assignee={"name": "Dot", "place": "Hetzner", "model": "GPT-6.1 Sol"}),
+        _row("until", "waiting", "ждёт до срока", "Codex_Asus", waiting_until=_at(hours=4)),
+        _row("free", "unassigned", "никто не взял", "Server_Dispatcher"),
+        _row("stop", "blocked", "заблокирована", "owner"),
+    ]
+    page, errors = await browser.open_console(chromium, served, width)
+    try:
+        await page.route("**/api/queue/board", lambda route: route.fulfill(json={"items": items, "done_day": {"all": 0}, "completed_count": 0}))
+        await page.evaluate("location.hash = '#tasks'")
+        await page.reload()
+        board = browser.view(page, "tasks").locator(".board")
+        for ident, lines in {
+            "same": ["Исполнитель Project Cleanup Acer · Claude Opus 5.6"],
+            "two": ["Исполнитель Project Cleanup Acer · Claude Opus 5.6"],
+            "until": ["Назначен Codex Asus модель неизвестна"],
+            "free": ["Исполнителя подбирает Диспетчер"], "stop": ["Назначен Дмитрий"],
+        }.items():
+            await expect(board.locator(f"[data-task={ident}] .executor-line")).to_have_text(lines)
+        await expect(board).not_to_contain_text("Acer_Project_Cleanup")
+        await expect(board).not_to_contain_text("Отвечает")
+        for theme in ("dark", "light"):
+            await page.evaluate("dark => document.body.classList.toggle('dark', dark)", theme == "dark")
+            colours = await board.locator(".status").evaluate_all("nodes => nodes.map(n => [n.closest('[data-task]').dataset.task, getComputedStyle(n).color])")
+            found = {ident: colour for ident, colour in colours if ident != "two"}
+            assert len(found) == len(set(found.values())) == 4, found
+            await browser.shot(page, f"board-{theme}-{width}")
+            await board.locator("[data-task=until]").scroll_into_view_if_needed()
+            await browser.shot(page, f"board-wait-{theme}-{width}")
+        assert await browser.no_sideways_scroll(page)
         assert errors == []
     finally:
         await page.context.close()
