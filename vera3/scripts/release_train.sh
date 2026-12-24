@@ -39,10 +39,24 @@ echo "Вошли:$TAKEN"
 
 # Выкладка миграции не накатывает: код пакета #602 вышел раньше своей миграции 128.
 MIGRATIONS="$(git diff --name-only --diff-filter=A "$BASE" HEAD -- 'vera3/infra/migrations/*.sql' ":(exclude)vera3/infra/migrations/rollback/*")"
-if [ -n "$MIGRATIONS" ]; then
-  TAKEN="$TAKEN"$'\n\n'"Миграции, накатить на сервере ДО слияния (apply_migration.sh):"
-  while IFS= read -r file; do TAKEN="$TAKEN"$'\n'"- $file"; done <<< "$MIGRATIONS"
-  echo "Миграции, накатить ДО слияния:"$'\n'"$MIGRATIONS"
+# Пометка deferred-until (check_migrations.sh): миграцию накатывают после слияния, в своё окно.
+BEFORE=""
+DEFERRED=""
+while IFS= read -r file; do
+  [ -n "$file" ] || continue
+  if grep -qE '^-- deferred-until: [0-9]{4}-[0-9]{2}-[0-9]{2}' "$(git rev-parse --show-toplevel)/$file"; then
+    DEFERRED="$DEFERRED"$'\n'"- $file"
+  else
+    BEFORE="$BEFORE"$'\n'"- $file"
+  fi
+done <<< "$MIGRATIONS"
+if [ -n "$BEFORE" ]; then
+  TAKEN="$TAKEN"$'\n\n'"Миграции, накатить на сервере ДО слияния (apply_migration.sh):$BEFORE"
+  echo "Миграции, накатить ДО слияния:$BEFORE"
+fi
+if [ -n "$DEFERRED" ]; then
+  TAKEN="$TAKEN"$'\n\n'"Отложенные миграции, до слияния НЕ накатывать, срок и порядок в файле:$DEFERRED"
+  echo "Отложенные миграции, до слияния НЕ накатывать:$DEFERRED"
 fi
 [ "${TRAIN_DRY_RUN:-0}" != 1 ] || exit 0
 

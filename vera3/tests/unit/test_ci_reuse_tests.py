@@ -184,3 +184,22 @@ def test_release_train_shows_reviews_and_pushes_nothing_when_a_gate_fails(repo, 
     assert "review BLOCK" in done.stdout and "не отправлена" in done.stdout
     assert (tools / "calls").read_text().splitlines() == ["pr view 1"]
     assert git("--git-dir", str(remote), "branch", "--list") == branches
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash required")
+def test_release_train_keeps_deferred_migrations_for_after_the_merge(repo, tmp_path_factory):
+    git, commit, before, _ = repo
+    git("checkout", "-qb", "migrations", before)
+    (Path.cwd() / "vera3/infra/migrations").mkdir(parents=True)
+    commit("vera3/infra/migrations/200_now.sql", "SELECT 1;\n")
+    topic = commit("vera3/infra/migrations/201_later.sql", "-- deferred-until: 2099-01-01\nSELECT 1;\n")
+    git("checkout", "-q", "master")
+    remote = tmp_path_factory.mktemp("remote") / "origin.git"
+    subprocess.check_call(["git", "clone", "-q", "--bare", ".", str(remote)])
+    git("--git-dir", str(remote), "update-ref", "refs/pull/1/head", topic)
+    out = subprocess.check_output(
+        ["bash", (VERA / "scripts/release_train.sh").as_posix(), f"1:{topic}"], text=True,
+        env=dict(os.environ, TRAIN_REMOTE=str(remote), TRAIN_DRY_RUN="1"))
+    first, later = out.split("Отложенные миграции")
+    assert "200_now.sql" in first and "201_later.sql" not in first
+    assert "201_later.sql" in later and "200_now.sql" not in later
