@@ -4,8 +4,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Mapping
 from datetime import UTC, datetime, time
 from decimal import Decimal
+from types import MappingProxyType
 
 from fastapi import HTTPException
 from sqlalchemy import String, cast, func, or_, select, tuple_
@@ -20,7 +22,7 @@ from vera_shared.projects.source_identity import (
 )
 from vera_shared.redact_view import redact_view
 
-from dashboard.console.finance import bidv
+from dashboard.console.finance import bidv, receipt
 from dashboard.console.finance.ledger import STORE, period
 from dashboard.console.inbox import policy, repo
 from dashboard.console.studio_team import state as st
@@ -55,7 +57,15 @@ OTHER_PAYER = re.compile(r"оплатил[аи]? (?:другой|за меня)|
 REASONS = {"declined": "Операция отклонена", "hold": "Удержание, окончательное списание не подтверждено",
            "refund": "Возврат уменьшает расходы", "bill": "Счёт к оплате, подтверждения оплаты нет",
            "transfer": "Проверьте оба своих счёта", "unverified": "Упоминание суммы без подтверждения операции",
-           "receipt": "Проверьте сумму, дату и участников операции"}
+           "receipt": "Проверьте сумму, дату и участников операции",
+           "offer": "Цена, предложение или условие. Деньги не двигались"}
+#: О них владельцу решать нечего: отказ и предложение деньгами не были. Из истории они не удаляются.
+SETTLED = ("declined", "offer")
+OFFER = re.compile(
+    r"\b(?:will|would|may|can) be (?:charged|debited)|\bif you (?:pay|order|book|switch|upgrade|choose|cancel)\b|"
+    r"\b(?:starting|starts) (?:at|from)\b|\bsave up to\b|\bspecial (?:offer|price)\b|\bcould (?:get|receive|earn)\b|"
+    r"буд[уе]т (?:списан|удержан)|если (?:вы )?(?:оплат|закаж|перейд|отмен)|предлага(?:ем|ю)|стоимость составит|с ценой|với giá", re.I)
+OFFERED = re.compile(r"\s*(?:(?:will|would|may|can) be (?:charged|debited)|буд[уе]т (?:списан|удержан))", re.I)
 CONFIRM = re.compile(r"списан|оплачен|оплатил|покупка|чек|зачисл|поступлен|paid|charged|receipt|payment received|debited|credited|ghi nợ|thanh toán", re.I)
 
 
@@ -105,7 +115,7 @@ def bind_recipient(item: dict, code: str) -> str:
 
 def rule_for(item: dict, record: dict, state: dict) -> dict | None:
     key = group_key(item, record)
-    if not key or item["merchant"]["mixed"] or item["classification"] in ("declined", "hold", "unverified", "bill"):
+    if not key or item["merchant"]["mixed"] or item["classification"] in ("declined", "hold", "unverified", "bill", "offer"):
         return None
     rule = state.get("rules", {}).get(state.get("links", {}).get(key, key))
     category = item["merchant"]["category"]
@@ -118,6 +128,7 @@ def merge_evidence(merged: dict, item: dict) -> None:
         if item[field] != merged[field]:
             merged[field] = "unknown"
             merged["reason"] = "В источниках разные сведения об участниках. Сверьте владельца счёта и плательщика."
+    merged["parts"] = [*merged.get("parts", []), *item.get("parts", [])]
     if merged["merchant"] != item["merchant"]:
         merged["merchant"]["mixed"] = True
 
@@ -226,23 +237,47 @@ PAID_TOTAL = re.compile(r"^\s*(?:amount paid|total paid|total charged|итого
 COMPONENT = re.compile(
     r"^\s*(?:subtotal|sub total|tax(?:es)?|vat|discount|service fee|delivery fee|booking fee|"
     r"подытог|налог|ндс|скидка|сервисный сбор|доставка)\s*[:=]?\s*$", re.I)
-REPLY = re.compile(r"(?im)^(?:On [^\n]{1,500} wrote:|В [^\n]{1,500} написал[аи]?:)\s*$")
+REPLY = re.compile(
+    r"(?im)^(?:On [^\n]{1,500} wrote:|В [^\n]{1,500} написал[аи]?:)\s*$|^-{2,} ?Original Message ?-{2,}|"
+    r"\bOn (?:mon|tue|wed|thu|fri|sat|sun)[a-z]*,? [^\n]{5,200}? wrote:|"  # a flattened HTML letter keeps one line
+    r"\b\d{4} ?г?\.?,? [^\n]{0,120}?(?:пишет|написал[аи]?):")
 
 
-def _receipt_exclusions(body: str, matches: list[re.Match], *, mail: bool) -> set[int]:
+def _quoted(body: str, matches: list[re.Match]) -> set[int]:
+    """Amounts of an earlier letter: it had its own date and its own proposal."""
+    boundary = REPLY.search(body)
+    return {i for i, m in enumerate(matches) if (boundary and m.start() >= boundary.start())
+            or body[body.rfind("\n", 0, m.start())+1:m.start()].lstrip().startswith(">")}
+
+
+def _public_chat(row: dict, meta: dict) -> bool:
+    """Someone else's post in a channel or a public group: an advert, not a payment of the owner."""
+    return row["source"] == "telegram" and meta.get("is_channel") in (True, "true") and meta.get("direction") == "received"
+
+
+def _place(found: receipt.Receipt, base: int, event_id: int, saved: Mapping[str, bool]) -> int | None:
+    """Which copy of the total speaks for the payment: the one already in the ledger, else one nobody has rejected."""
+    if found.index is None:
+        return None
+    order = [found.index, *sorted(found.same - {found.index})]
+    keys = {i: f"evt-{event_id}-{base+i}" for i in order}
+    posted = [i for i in order if saved.get(keys[i])]
+    return next(iter(posted or [i for i in order if keys[i] not in saved]), found.index)
+
+
+def _receipt_exclusions(body: str, matches: list[re.Match], excluded: set[int]) -> set[int]:
     labels = [body[body.rfind("\n", 0, m.start())+1:m.start()] for m in matches]
-    boundary = REPLY.search(body) if mail else None
-    excluded = {i for i, (m, label) in enumerate(zip(matches, labels, strict=True))
-                if mail and (label.lstrip().startswith(">") or (boundary and m.start() >= boundary.start()))}
     active = [i for i in range(len(matches)) if i not in excluded]
     totals = [i for i in active if PAID_TOTAL.fullmatch(labels[i]) and parse_money(matches[i])]
     # Ambiguous or multi-payment documents keep all evidence for manual review.
     if len(totals) == 1 and all(i == totals[0] or COMPONENT.fullmatch(labels[i]) for i in active):
-        excluded.update(i for i in active if i != totals[0])
+        return excluded | {i for i in active if i != totals[0]}
     return excluded
 
 
-def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset(), *, keep_ids: frozenset[str] = frozenset()) -> list[dict]:
+def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset(), *,
+            saved: Mapping[str, bool] = MappingProxyType({})) -> list[dict]:
+    """`saved`: ids that have a decision in the ledger, True for a live posting."""
     if is_veranda_mail(row["source"], row["account"], row.get("meta")):
         return []
     if (row["source"], row["account"]) not in _scope():
@@ -259,19 +294,24 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset(), *, ke
     refused = row["source"] == "gmail" and bidv.refused(row["content"] or "", subject, str(meta.get("from") or ""))
     found = []
     pos = -1
+    public, number = _public_chat(row, meta), ("", None)
     for body, attachment in _parts(row):
         unsafe = SENSITIVE.search(body) or SKIP.search(body) or OUTSIDE.search(body) or policy.STEP.search(body)
         matches = list(MONEY.finditer(body))
         letter = (bidv.read(body, subject, str(meta.get("from") or ""), matches)
                   if row["source"] == "gmail" and not attachment else None)
         pair = letter is None and _transfer_pair(body, subject, matches)
-        excluded = _receipt_exclusions(body, matches, mail=row["source"] == "gmail" and not attachment) if not letter else set()
+        quoted = _quoted(body, matches) if row["source"] == "gmail" and not attachment and not letter else set()
+        slip = None if letter or public else receipt.read(body, subject, matches, quoted)
+        chosen = _place(slip, pos + 1, row["id"], saved) if slip else None
+        excluded = set() if letter else quoted | (slip.parts | slip.same) - {chosen} if slip else _receipt_exclusions(body, matches, quoted)
+        base = pos + 1
         # Preserve original match positions: saved proposals use evt-<event>-<position>.
         for index, match in enumerate(matches):
             pos += 1
             money = parse_money(match)
             if (unsafe or not money or (pair and index) or (letter and index in letter.skip)
-                    or (index in excluded and f"evt-{row['id']}-{pos}" not in keep_ids)):
+                    or (index in excluded and f"evt-{row['id']}-{pos}" not in saved)):
                 continue
             left = matches[index-1].end() if index else 0
             right = matches[index+1].start() if index+1 < len(matches) else len(body)
@@ -292,6 +332,9 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset(), *, ke
                 kind = "transfer" if bidv.between_own(bank, row["account"], own) else bank.kind
             elif pair:
                 kind = "transfer" if any(rx.search(subject) for k, rx in PATTERNS if k == "transfer") else "unknown"
+            document = slip if slip and index == chosen else None
+            if document:
+                kind = "expense" if document.paid else "bill"
             if not kind and index and re.fullmatch(r"\s*(?:и|and|,)\s*", before, re.I):
                 kind = _direction("", body[:matches[0].start()][-95:], subject)
             if not kind:
@@ -304,12 +347,21 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset(), *, ke
             if not ref:
                 ref = REFERENCE.search(before.split("\n")[-1])
             reference = bank.reference if bank else ref[1] if ref else str(meta.get("transaction_id") or "").strip()
+            if document:
+                # A file inside the letter may not repeat the number of the same payment.
+                if document.number:
+                    number = (document.number, money)
+                reference = reference or document.number or (number[0] if number[1] == money else "")
             status = kind if kind in ("bill", "transfer", "refund") else "receipt" if CONFIRM.search(context) else "unverified"
             if kind == "unknown":
                 status = "unverified"
             elif kind in ("income", "expense") and (CREDIT.search(line) or DEBIT.search(line)):
                 status = "receipt"
-            if DECLINE.search(context):
+            if status in ("receipt", "unverified") and (OFFER.search(line) or OFFERED.match(after)) or public and not (ref or CONFIRM.search(local)):
+                status = "offer"
+            if document:
+                status = "receipt" if document.paid else "bill"
+            elif DECLINE.search(context):
                 status = "declined"
             elif HOLD.search(context):
                 status = "hold"
@@ -323,7 +375,15 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset(), *, ke
             if account_key in own:
                 owner = payer = "self"
             key = f"evt-{row['id']}-{pos}"
+            moment, fee, dated = when, None, True
+            if document and document.when:
+                dated = receipt.trusted(document.when, when)
+                moment = document.when if dated else when
+                if not dated and document.paid:
+                    status = "unverified"
             reason = [REASONS[status]]
+            if not dated:
+                reason.append("Письмо говорит о давней оплате " + document.when.strftime("%d.%m.%Y") + ", показана дата письма")
             if (bank or pair) and kind == "unknown" and status == "unverified":
                 reason = ["Деньги ушли с вашего счёта. Укажите, расход это или перевод на другой свой счёт"
                           if account_key in own else
@@ -339,7 +399,6 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset(), *, ke
             bucket = bank.kind if bank else kind
             proof = _proof(reference, status if status in ("declined", "hold") else bucket, cur, amount)
             merchant = _merchant(row)
-            moment, fee = when, None
             if bank:
                 merchant["name"] = merchant["name"] or _shown(bank.party)[:80]
                 dated = bidv.trusted(bank.when, when)
@@ -353,7 +412,10 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset(), *, ke
                           "payer": payer, "account_owner": owner, "classification": status,
                           "monthly_hint": bool(MONTHLY.search(context)), "reason": ". ".join(reason),
                           "preview": ("Вложение" if attachment else "Событие") + " · " + moment.strftime("%d.%m.%Y %H:%M"),
-                          "proof": proof, "evidence": [key],
+                          "proof": proof, "evidence": [key], "needs_review": status not in SETTLED,
+                          "parts": [f"evt-{row['id']}-{base+i}" for i in sorted(slip.parts | slip.same - {chosen})]
+                          if document else [],
+                          "invoice": _proof(document.invoice, "invoice", cur, amount) if document else "",
                           "received_at": when.isoformat(), "fee": str(fee[1]) if fee else "",
                           "account_key": account_key,
                           "excerpt": _shown(nearby)[:180]})
@@ -394,9 +456,11 @@ def query():
 
 
 def received(left: datetime, right: datetime):
-    """Период писем. Письма BIDV берутся с запасом: дату операции называет само письмо."""
+    """Период писем. Письма BIDV и чеки берутся с запасом: дату операции называет само письмо."""
     bank = (E.source == "gmail") & E.metadata_["from"].as_string().regexp_match(bidv.SENDER)
-    return or_((E.occurred_at >= left) & (E.occurred_at < right),
+    slip = (E.source == "gmail") & E.metadata_["subject"].as_string().regexp_match(f"(?i){receipt.SUBJECT}")
+    return or_((E.occurred_at >= left) & (E.occurred_at < right), slip & (E.occurred_at >= left - receipt.EARLY)
+               & (E.occurred_at < right + receipt.LATE),
                bank & (E.occurred_at >= left - bidv.EARLY) & (E.occurred_at < right + bidv.LATE))
 
 
@@ -407,7 +471,9 @@ async def proposal(key: str) -> dict | None:
     async with get_session() as db:
         row = (await db.execute(query().where(E.id == ident))).mappings().first()
     if row:
-        return next((r for r in extract(dict(row), await repo.work_chats(), bidv.owned(await st.rows(STORE))) if r["id"] == key), None)
+        book = await st.rows(STORE)
+        return next((r for r in extract(dict(row), await repo.work_chats(), bidv.owned(book), saved=saved_ids(book))
+                     if r["id"] == key), None)
     return None
 
 
@@ -416,8 +482,25 @@ def signature(item: dict) -> tuple:
 
 
 def moved(item: dict) -> bool:
-    """Отказ денег не двигал: удачная повторная оплата на ту же сумму ему не повтор."""
-    return item["classification"] != "declined"
+    """Отказ и предложение денег не двигали: оплата на ту же сумму им не повтор."""
+    return item["classification"] not in SETTLED
+
+
+def saved_ids(rows: list[dict]) -> dict[str, bool]:
+    return {r["id"]: not r["archived"] for r in rows if not r.get("reopened")}
+
+
+def fold_invoices(items: list[dict]) -> list[dict]:
+    """Счёт, который оплачен чеком с тем же номером и суммой, — подтверждение этой оплаты, а не ещё одна запись."""
+    paid = {i["invoice"]: i for i in items if i.get("invoice") and i["classification"] == "receipt"}
+    kept = []
+    for item in items:
+        payment = paid.get(item.get("invoice"))
+        if payment and item["classification"] == "bill" and not item.get("rev"):
+            merge_evidence(payment, item)
+        else:
+            kept.append(item)
+    return kept
 
 
 def known_signatures(rows: list[dict]) -> set[tuple]:
@@ -472,13 +555,13 @@ class BudgetAgent:
         chats = await repo.work_chats()
         rows = await st.rows(STORE)
         own = bidv.owned(rows)
-        seen = {r["id"]: r for r in rows}
+        seen, saved = {r["id"]: r for r in rows}, saved_ids(rows)
         posted = {r["proof"] for r in rows if r.get("proof") and not r.get("reopened")}
         known = known_signatures(rows)
         state = await st.find("finance_review", "groups") or {}
         groups = {}
         for row in batch[:200]:
-            records = [r for r in extract(dict(row), chats, own) if start.isoformat() <= r["day"] < end.isoformat()]
+            records = [r for r in extract(dict(row), chats, own, saved=saved) if start.isoformat() <= r["day"] < end.isoformat()]
             if not records:
                 continue
             channel = coverage[_name(row["source"])]
@@ -499,12 +582,13 @@ class BudgetAgent:
                 if moved(item):
                     known.add(signature(item))
                 groups[ident] = item
-        for item in groups.values():
+        items = fold_invoices(list(groups.values()))
+        for item in items:
             rule = rule_for(item, item, state)
             if rule and not item["possible_duplicate"]:
                 item["rule"] = rule
                 item["category"] = rule["category"]
             elif item["merchant"]["category"]:
                 item["category"] = item["merchant"]["category"]
-        return {"items": list(groups.values()), "next": str(batch[199]["id"]) if len(batch) > 200 else None,
+        return {"items": items, "next": str(batch[199]["id"]) if len(batch) > 200 else None,
                 "channels": channels, "coverage": list(coverage.values())}

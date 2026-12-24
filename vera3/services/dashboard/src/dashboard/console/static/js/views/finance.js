@@ -21,7 +21,7 @@ const date = value => value.split("-").reverse().join(".");
 const now = () => new Date(Date.now() + 7*3600000).toISOString().slice(0,10);
 const parties = {unknown:"Неизвестно",self:"Я",other:"Другой"};
 const personal = r => (!r.payer || r.payer==="self") && (!r.account_owner || r.account_owner==="self");
-const stopped = r => ["declined","hold"].includes(r.classification);
+const stopped = r => ["declined","hold","offer"].includes(r.classification);
 const div = (cls, ...children) => h("div", {class:"fin-" + cls}, ...children);
 const title = text => h("h2", {}, text);
 const note = text => h("p", {class:"fin-note"}, text);
@@ -331,14 +331,16 @@ export function financeView(root,ctx) {
   const list = (items,empty) => items.length ? div("entries",...items.map(r=>line(r))) : note(empty);
   function review() {
     if (!drafts) return note(sourceError || "Ищем операции в личных источниках…");
-    const repeats=drafts.filter(r=>r.possible_duplicate).length;
-    return card(pair(title("На проверку"),bold(String(drafts.length)+(next?" +":""))),
+    const open=drafts.filter(r=>r.needs_review!==false), quiet=drafts.length-open.length;
+    const repeats=open.filter(r=>r.possible_duplicate).length;
+    return card(pair(title("На проверку"),bold(String(open.length)+(next?" +":""))),
       !data.coverage?.length && note("Бюджет ждёт списка разрешённых личных источников."),
       note("Предложения во всех валютах. В журнал они попадут только после подтверждения. До этого суммы не влияют на остатки."),
       repeats>0 && note("Из них возможных повторов · "+repeats+". Сверьте совпадения перед подтверждением."),
       sourceCoverage(data.coverage),
       !drafts.length && data.coverage?.length>0 && note(next?"Обработана часть месяца.":"Новых предложений за месяц нет."),
-      ...drafts.map(r=>div("draft",line(r,true),note(r.preview),r.reason&&note(r.reason),
+      quiet>0 && note("Отказы и предложения решения не требуют · "+quiet+". Они видны в «Истории»."),
+      ...open.map(r=>div("draft",line(r,true),note(r.preview),r.reason&&note(r.reason),
         r.evidence?.length>1&&bold("Объединено подтверждений · "+r.evidence.length),
         r.monthly_hint&&note("Возможный ежемесячный платёж"),r.possible_duplicate&&div("warning","Возможный повтор"),
         btn("Проверить",()=>edit(r,true),"ghost"))),
@@ -439,7 +441,7 @@ export function financeView(root,ctx) {
   function proposalRow(item) {
     const status=item.classification;
     const kind=stopped(item)?status:item.kind;
-    const label={hold:"Удержание",declined:"Отказ",bill:"К оплате",transfer:"Перевод",
+    const label={hold:"Удержание",declined:"Отказ",offer:"Предложение",bill:"К оплате",transfer:"Перевод",
       refund:"Возврат",income:"Доход",expense:"Расход",unknown:"Уточнить направление"}[kind]||kinds[kind]||"Сверить";
     const outside=item.payer==="other"||item.account_owner==="other";
     const direction=outside||status==="unverified"?"neutral":kind;
@@ -456,7 +458,7 @@ export function financeView(root,ctx) {
     // All currencies remain visible even if the ledger has no entries in the selected currency.
     return div("card fin-proposals",pair(title("Предложения за месяц"),coverage),
       note("До подтверждения не входят в баланс. Выберите операцию для сверки."),
-      div("recent",...drafts.slice(0,4).map(proposalRow)),
+      div("recent",...drafts.filter(r=>r.classification!=="offer").slice(0,4).map(proposalRow)),
       pair(note("Последние операции · все валюты"),firstPass));
   }
   function preview() {
@@ -614,6 +616,7 @@ export function financeView(root,ctx) {
           const merged=item.proof&&drafts.find(d=>d.proof===item.proof);
           if(merged){
             merged.evidence.push(...item.evidence);
+            merged.parts=[...merged.parts||[],...item.parts||[]];
             for(const field of ["payer","account_owner"]) {
               if(merged[field]!==item[field]){
                 merged[field]="unknown";

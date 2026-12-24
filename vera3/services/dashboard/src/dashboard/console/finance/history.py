@@ -67,7 +67,7 @@ def _classify(entry: dict, candidate: dict, state: dict, duplicate: bool) -> dic
     rule = state["rules"].get(group)
     posted = bool(entry.get("rev")) and not entry.get("reopened")
     reason = ""
-    if kind not in TYPES or candidate["classification"] in ("bill", "hold", "declined", "unverified"):
+    if kind not in TYPES or candidate["classification"] in ("bill", "hold", "declined", "unverified", "offer"):
         reason = candidate["reason"]
     elif role[1:] != ("self", "self"):
         reason = "Требуется сверка плательщика и владельца счёта"
@@ -87,7 +87,7 @@ def _classify(entry: dict, candidate: dict, state: dict, duplicate: bool) -> dic
     return {"id": ident, "kind": kind, "posted": posted, "day": entry["day"], "currency": entry["currency"],
             "amount": format(Decimal(entry["amount"]), "f"), "name": name, "category": category, "source": entry["source"],
             "payer": role[1], "account_owner": role[2], "reason": reason, "rule": rule, "key": key,
-            "confirmation_required": not posted or "unknown" in role[1:],
+            "confirmation_required": candidate.get("needs_review", True) and not posted or posted and "unknown" in role[1:],
             "group": group if not reason else ident, "alias": bool(key and group != key),
             "receipt_category": profile["category"],
             "stamp": _stamp(ident, entry["rev"], role, key, profile, candidate["proof"], entry["day"],
@@ -130,11 +130,11 @@ async def _month(month: str, state: dict, rows=st.rows) -> tuple[list[dict], dic
     stmt = sources.query().where(or_(sources.received(left, right), E.id.in_(ids)))
     chats, own = await repo.work_chats(), bidv.owned(book)
     candidates = {}
-    keep_ids = frozenset(existing)
+    saved = sources.saved_ids(list(existing.values()))
     async with get_session() as db:
         result = await db.stream(stmt.order_by(E.occurred_at.desc(), E.id.desc()).execution_options(yield_per=200))
         async for row in result.mappings():
-            for item in sources.extract(dict(row), chats, own, keep_ids=keep_ids):
+            for item in sources.extract(dict(row), chats, own, saved=saved):
                 item.pop("excerpt")
                 stored = existing.get(item["id"])
                 if stored:
@@ -147,6 +147,8 @@ async def _month(month: str, state: dict, rows=st.rows) -> tuple[list[dict], dic
                     sources.merge_evidence(candidates[identity], item)
                 else:
                     candidates[identity] = item
+    fresh = sources.fold_invoices([item for item in candidates.values() if item["id"] not in existing])
+    candidates = {item["id"]: item for item in (*fresh, *(i for i in candidates.values() if i["id"] in existing))}
     candidates.update(await _card_candidates(month, existing))
     counts = defaultdict(int)
     for item in candidates.values():
