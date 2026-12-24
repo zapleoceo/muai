@@ -294,7 +294,7 @@ async def test_slack_token_and_disconnect(dashboard, chromium, monkeypatch, widt
 async def test_google_consent_answers(dashboard, chromium, width):
     tab = await visit(chromium, dashboard, width)
     for name, path, status in (
-            ("gmail-denied", "/api/gmail/oauth/callback?error=access_denied", 400),
+            ("gmail-denied-without-state", "/api/gmail/oauth/callback?error=access_denied", 403),
             ("gmail-stale", "/api/gmail/oauth/callback?code=x&state=bad", 403),
             ("calendar-stale", "/api/gmail/oauth/callback?code=x&state=calendaroauth:bad", 403)):
         response = await tab.page.goto(dashboard + path)

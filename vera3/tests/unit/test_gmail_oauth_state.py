@@ -36,14 +36,15 @@ def test_state_carries_generation_and_mailbox():
     assert VERIFIER not in repr(consent.Consent(3, 12, VERIFIER))
 
 
-@pytest.mark.parametrize("request_", [
-    _request(None), _request("nodot"), _request(_state() + "0"), _request(_state(age=700)),
-    _request(_state(age=-60)), _request(_state(kind=consent.CALENDAR)),
-    _request(_state(), verifier=""), _request(_state(), verifier="other"),
-    _request(auth.sign(f"session:{int(time.time())}")),
+@pytest.mark.parametrize(("state", "verifier"), [
+    (lambda: None, VERIFIER), (lambda: "nodot", VERIFIER), (lambda: _state() + "0", VERIFIER),
+    (lambda: _state(age=700), VERIFIER), (lambda: _state(age=-60), VERIFIER),
+    (lambda: _state(kind=consent.CALENDAR), VERIFIER), (_state, ""), (_state, "other"),
+    (lambda: auth.sign(f"session:{int(time.time())}"), VERIFIER),
 ])
-def test_bad_state_is_refused(request_):
-    assert consent.read_consent(request_, consent.GMAIL) is None
+def test_bad_state_is_refused(state, verifier):
+    """The state is signed inside the test: its age must not depend on the length of the run."""
+    assert consent.read_consent(_request(state(), verifier=verifier), consent.GMAIL) is None
 
 
 def test_no_owner_session_is_401():
