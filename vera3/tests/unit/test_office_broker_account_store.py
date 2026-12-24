@@ -26,6 +26,7 @@ from vera_shared.office.executors.broker_quota import (
     quota_key,
 )
 from vera_shared.office.executors.broker_scale import ScaleBoard, ScaleSettings
+from vera_shared.office.pm_presence import ARCHIVED_KEY
 from vera_shared.room.lease_instances import register_instance
 
 pytestmark = pytest.mark.asyncio
@@ -126,4 +127,39 @@ async def test_a_client_cannot_write_it_and_a_new_registration_starts_without(
     ex = await _started(broker, "on")
     record = (await _info(sqlite_db, ex))[ACCOUNT_KEY]
     await register_instance(principal=PRINCIPAL, client_info={ACCOUNT_KEY: record})
+    assert await _read(sqlite_db) == {}
+
+
+async def _change(db, ex: BrokerExecutor, **values) -> None:
+    async with db() as s:
+        row = await s.get(RoomLeaseInstanceRow, ex.holder.instance_id)
+        for name, value in values.items():
+            setattr(row, name, value)
+        await s.commit()
+
+
+async def test_a_new_epoch_or_an_archive_mark_makes_the_answer_unknown(sqlite_db, env) -> None:  # noqa: F811
+    broker = FakeBroker()
+    broker.account = _account()
+    ex = await _started(broker, "on")
+    row = await _row(sqlite_db, RoomLeaseInstanceRow, ex.holder.instance_id)
+    await _change(sqlite_db, ex, epoch=row.epoch + 1)
+    assert await _read(sqlite_db) == {}
+    await _change(sqlite_db, ex, epoch=row.epoch)
+    assert PRINCIPAL in await _read(sqlite_db)
+    await _change(sqlite_db, ex, client_info={
+        **row.client_info, ARCHIVED_KEY: {"at": row.last_seen_at.isoformat(), "reason": "test"}})
+    assert await _read(sqlite_db) == {}
+
+
+async def test_two_registrations_of_one_moment_are_unknown(sqlite_db, env) -> None:  # noqa: F811
+    broker = FakeBroker()
+    broker.account = _account()
+    ex = await _started(broker, "on")
+    row = await _row(sqlite_db, RoomLeaseInstanceRow, ex.holder.instance_id)
+    async with sqlite_db() as s:
+        s.add(RoomLeaseInstanceRow(
+            instance_id="li_twin", principal=PRINCIPAL, epoch=row.epoch, secret_sha256="0" * 64,
+            client_info=row.client_info, created_at=row.created_at, last_seen_at=row.last_seen_at))
+        await s.commit()
     assert await _read(sqlite_db) == {}
