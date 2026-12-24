@@ -1,7 +1,7 @@
 /** Рабочий стол: кто чем занят в Офисе — отделы, участники и подтверждённые передачи. Только чтение. */
 import { api } from "../api.js";
 import { AREAS, loadArea, saveArea } from "../area.js";
-import { h } from "../dom.js";
+import { fill, h } from "../dom.js";
 import { svg } from "../kit.js";
 import { patchChildren } from "../patch.js";
 import { avatar, claimPortraits } from "../portraits.js";
@@ -12,7 +12,7 @@ import { agentCards, cardLoad, dataState, keysOf, mapData, permitsOfficeSource, 
 import { cardsPanel } from "./virtual-office-cards.js";
 import { actorLabel, chart, loadDots, personFacts, personRow, toolOf, ZONE_FACE, zoneFacts, zoneName }
   from "./virtual-office-details.js";
-import { ago, brief, handoffs, mainCard, officePeople, pulse as activityOf, roleCalls, stateOf } from "./virtual-office-people.js";
+import { ago, brief, doubtOf, handoffs, mainCard, officePeople, pulse as activityOf, roleCalls, stateOf } from "./virtual-office-people.js";
 import { closedCards, FLOW, flowCards, inboxEntries, inboxList } from "./virtual-office-flow.js";
 
 // Источник старше двух минут считается неизвестным, поэтому перечитывается раньше.
@@ -73,7 +73,7 @@ function drawLoad({node,tasks},cards) {
   node.toggleAttribute("data-loaded",cards.length>0);
   node.style.setProperty("--work",share(load.work));
   node.style.setProperty("--calm",share(load.work+load.waiting));
-  tasks.replaceChildren(...loadDots(cards));
+  fill(tasks,...loadDots(cards));
 }
 
 export function virtualOffice(ctx,visible) {
@@ -86,7 +86,7 @@ export function virtualOffice(ctx,visible) {
   const feedInfo=h("p",{class:"vo-feed-info"});
   const routeInfo=h("p",{class:"vo-route-info","aria-live":"polite"});
   const legend=h("p",{class:"vo-legend"},h("i",{"data-s":"work"}),"в работе ",h("i",{"data-s":"waiting"}),"ждёт ",
-    h("i",{"data-s":"stuck"}),"проблема",h("span",{class:"vo-legend-lines"}," · линии: передачи за час по карточкам доски"));
+    h("i",{"data-s":"stuck"}),"проблема",h("span",{class:"vo-legend-lines"}," · линии: передачи за час по карточкам доски, пунктир — приёма с номером нет"));
   const panel=cardsPanel({area:()=>area,close:()=>select(null),openTask:(room,id)=>ctx.task(room,id),changed:()=>renderPanel(Date.now())});
   const hops=h("div",{class:"vo-hops"});
   const roster=h("ul",{class:"vo-people","aria-label":"Кто чем занят"}), rosterInfo=h("p",{class:"vo-note"});
@@ -218,12 +218,14 @@ export function virtualOffice(ctx,visible) {
   /** Линии только по журналу: известны оба участника, карточка в текущей области, событие не старше часа. */
   function drawLinks(now) {
     const pairs=handoffs(moved??[],now);
-    route.links.replaceChildren(...pairs.map(({from,to,count:n})=>
-      svg("path",{class:"vo-link",d:segment(from,to),"data-from":from,"data-to":to,"stroke-width":String(Math.min(1+n*.5,3))})));
-    patchChildren(hops,pairs.map(({from,to,count:n,last})=>{
-      const text=`${zoneName(from)} → ${zoneName(to)}: передач за час по карточкам доски ${n}. Последняя: ${last.title}`;
+    fill(route.links,...pairs.map(({from,to,done})=>
+      svg("path",{class:"vo-link",d:segment(from,to),"data-from":from,"data-to":to,"data-done":String(done>0),"stroke-width":String(Math.min(1+done*.5,3))})));
+    patchChildren(hops,pairs.map(({from,to,done,offered,loose,last})=>{
+      const rest=[offered&&"предложено "+offered,loose&&"без номера "+loose].filter(Boolean);
+      const text=`${zoneName(from)} → ${zoneName(to)}: за час по карточкам доски ${["передано "+done,...rest].join(", ")}. Последняя запись: ${last.title}`;
       return h("button",{type:"button",class:"vo-hop","data-key":from+">"+to,"data-from":from,"data-to":to,title:text,"aria-label":text,
-        onclick:()=>ctx.task(last.room,last.task_id)},h("i",{},"→"),h("b",{},n));
+        onclick:()=>ctx.task(last.room,last.task_id)},h("i",{},"→"),done?h("b",{},done):null,
+        rest.length?h("small",{},rest.join(" · ")):null);
     }),true);
     placeHops();
     const talking=new Set(pairs.flatMap(({from,to})=>[from,to]));
@@ -240,7 +242,7 @@ export function virtualOffice(ctx,visible) {
       hop.firstChild.style.rotate=Math.atan2((b.y-a.y)*box.height,(b.x-a.x)*box.width)+"rad";
       const {width:w,height:tall}=hop.getBoundingClientRect();
       const at=[.4,.32,.48,.26,.56,.64,.7].map(t=>{
-        const x=box.left+box.width*(a.x+(b.x-a.x)*t)/100-w/2, y=box.top+box.height*(a.y+(b.y-a.y)*t)/100-tall/2;
+        const x=Math.min(box.left+box.width*(a.x+(b.x-a.x)*t)/100-w/2,box.right-w), y=box.top+box.height*(a.y+(b.y-a.y)*t)/100-tall/2;
         return {left:x,top:y,right:x+w,bottom:y+tall};
       }).find(r=>busy.every(o=>r.right<=o.left||o.right<=r.left||r.bottom<=o.top||o.bottom<=r.top));
       // Свободного места нет: передача остаётся линией и строкой списка.
@@ -282,7 +284,7 @@ export function virtualOffice(ctx,visible) {
     patchChildren(feed,recent.map(e=>{
       return h("li",{"data-key":e.id},h("button",{type:"button",onclick:()=>ctx.task(e.room,e.task_id)},
         h("span",{},e.target?actorLabel(e.source)+" → "+actorLabel(e.target):actorLabel(e.source)+" · "+(e.label||"событие")),
-        h("small",{},brief(e.title,8)),
+        h("small",{},[brief(e.title,8),doubtOf(e)].filter(Boolean).join(" · ")),
         h("time",{dateTime:new Date(utcMs(e.at)).toISOString()},short.format(utcMs(e.at)))));
     }));
     const doubtful=["board","inbox","agents"].filter(k=>permitsOfficeSource(k,area) && sourceState(k,now)!=="fresh")
@@ -488,8 +490,10 @@ export function virtualOffice(ctx,visible) {
       journalRead=false;
       const recent=tracker.next(safeData("activity")?.items,scope,now);
       if(!recent)return;
-      routeInfo.textContent=`${when(recent.ms)} · ${zoneName(recent.from)} `+(recent.to?`→ ${zoneName(recent.to)}`:`· ${recent.label}`);
-      if(recent.to)animate(segment(recent.from,recent.to),"confirmed");
+      const doubt=doubtOf(recent);
+      routeInfo.textContent=`${when(recent.ms)} · ${zoneName(recent.from)} `+(recent.to?`→ ${zoneName(recent.to)}`:`· ${recent.label}`)
+        +(doubt&&" · "+doubt);
+      if(recent.to)animate(segment(recent.from,recent.to),doubt?"unconfirmed":"confirmed");
       else pulse(recent.from);
     }
     try {
