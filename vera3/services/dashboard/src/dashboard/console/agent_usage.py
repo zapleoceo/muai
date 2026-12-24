@@ -154,6 +154,8 @@ class _Report:
 
 async def _work(db: AsyncSession, report: _Report, start: datetime, now: datetime) -> None:
     # Include earlier events on touched tasks so a pause before midnight stays a pause.
+    columns = start_marks(Event)
+    names = [column.key for column in columns]
     stmt = (
         select(
             Event.task_id,
@@ -163,7 +165,7 @@ async def _work(db: AsyncSession, report: _Report, start: datetime, now: datetim
             Event.at,
             Event.data["until_seconds"].label("wait_s"),
             Task.lease_until,
-            *start_marks(Event),
+            *columns,
         )
         .join(Task, and_(Task.task_id == Event.task_id, Task.room == Event.room))
         .where(Event.room == office_room(), Task.updated_at >= start, Event.at <= now)
@@ -175,14 +177,14 @@ async def _work(db: AsyncSession, report: _Report, start: datetime, now: datetim
     current = None
     lease = None
     async for batch in stream.partitions(2000):
-        for task_id, agent, session, kind, at, wait_s, until, fence, given, confirmed, run, work in batch:
+        for task_id, agent, session, kind, at, wait_s, until, *marks in batch:
             if group and task_id != current:
                 report.work(current, group, start, now, lease)
                 group = []
             current, lease = task_id, until
             data = {"until_seconds": wait_s} if wait_s is not None else None
             group.append(SimpleNamespace(agent=agent, session=session, kind=kind, at=at, data=data,
-                                         fencing_token=fence, batch=given, confirmed=confirmed, run=run, work=work))
+                                         **dict(zip(names, marks, strict=True))))
     if group:
         report.work(current, group, start, now, lease)
 

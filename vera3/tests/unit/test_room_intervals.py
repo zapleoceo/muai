@@ -261,18 +261,73 @@ def test_the_pause_of_the_owner_does_not_become_work():
     assert [spans([s])[0] for s in segs if s.agent == "owner"] == [("paused", 5, 60)]
 
 
-def broker(minutes, *work, fence=1):
-    """The result of a Broker run brings the boundaries of its work by the clock of the Broker."""
+def sent(event, state, by=None, number=7, work=()):
+    """A line of the journal about a Broker run. The result brings the boundaries by the clock of the Broker."""
     raw = [[f"{(T0 + timedelta(minutes=at)).isoformat()}+00:00" for at in span] for span in work]
-    return SimpleNamespace(**vars(mark(minutes, fence=fence)), work=raw or None)
+    return SimpleNamespace(**{**vars(event), "sent_state": state, "sent_id": number, "sent_by": by, "work": raw or None})
+
+
+def broker(minutes, *work, fence=1):
+    return sent(mark(minutes, fence=fence), "settled", "claude", work=work)
 
 
 def test_a_broker_run_is_work_between_its_boundaries():
     alone = given(0, batch=None)
-    assert spans(build_segments([alone, broker(2), broker(60, (10, 20), (40, 50)), ev(70, "done")], now=NOW)) == [
-        ("held", 0, 10), ("work", 10, 20), ("held", 20, 40), ("work", 40, 50), ("held", 50, 70)]
-    for bad in (broker(60, (20, 10)), broker(60, (10, 20), fence=7), broker(60)):
+    result = broker(60, (10, 20), (40, 50))
+    expected = [("held", 0, 10), ("work", 10, 20), ("held", 20, 40), ("work", 40, 50), ("held", 50, 70)]
+    # a result told twice is one run, and an old record without the submitter belongs to the one who sent it
+    old = [sent(mark(2), "started"), sent(mark(60), "settled", work=[(10, 20), (40, 50)])]
+    for told in ([mark(2), result], [result, broker(61, (10, 30))], old):
+        assert spans(build_segments([alone, *told, ev(70, "done")], now=NOW)) == expected
+    nobody = sent(mark(60), "settled", work=[(10, 20)])
+    for bad in (broker(60, (20, 10)), broker(60, (10, 20), fence=7), broker(60), nobody):
         assert spans(build_segments([alone, bad, ev(70, "done")], now=NOW)) == [("held", 0, 70)]
+
+
+def work_of(segs, kind="work"):
+    return [(s.agent, *spans([s])[0][1:]) for s in segs if s.kind == kind]
+
+
+def via(event, taker):
+    return SimpleNamespace(**{**vars(event), "taker": taker})
+
+
+@pytest.mark.parametrize("left", [[], [ev(40, "released")], [ev(40, "lease_expired", agent=None)]])
+@pytest.mark.parametrize("told", [True, False])
+def test_a_run_settled_by_a_later_holder_is_the_work_of_its_submitter(left, told):
+    """alpha sends the run, beta takes the card at 40 and writes down the result: beta did nothing."""
+    first = [given(0, batch=None), *([sent(mark(1), "started", "claude")] if told else [])]
+    taken = [*left, other(given(40, fence=2, batch=None, session="s2"))]
+    late = other(sent(mark(60, fence=2, session="s2"), "settled", "claude", work=[(2, 60)]))
+    segs = build_segments([*first, *taken, late, other(ev(60, "released", session="s2"))], now=NOW)
+    assert work_of(segs) == [("claude", 2, 40)] and work_of(segs, "held")[-1] == ("codex", 40, 60)
+
+
+def test_a_run_counts_only_for_the_holding_in_which_it_began():
+    first = [via(given(0, batch=None), "li-1"), sent(mark(1), "started", "claude")]
+    late = sent(mark(60, fence=2), "settled", "claude", work=[(2, 60)])
+    end = ev(60, "released")
+    again = [ev(30, "released"), via(given(50, fence=2, batch=None), "li-1")]
+    segs = build_segments([*first, *again, late, end], now=NOW)
+    assert spans(segs) == [("held", 0, 2), ("work", 2, 30), ("held", 50, 60)]
+    # sent in the first holding, begun by the clock of the Broker in the second: the first is over, so nothing is painted
+    queued = sent(mark(60, fence=2), "settled", "claude", work=[(52, 60)])
+    assert work_of(build_segments([*first, *again, queued, end], now=NOW)) == []
+    # another registration of the same agent is another holding, a reconnect of the same one is not
+    for taker, until in (("li-2", 30), ("li-1", 60)):
+        moved = via(given(30, "rebind", 2, None), taker)
+        found = work_of(build_segments([*first, moved, late, end], now=NOW))
+        assert (found[0][1], found[-1][2]) == (2, until), taker
+
+
+def test_a_run_left_by_another_registration_does_not_go_on():
+    """Only the registration that began a run may stop it."""
+    first = [via(given(0, batch=None), "li-1"), run(10, "start")]
+    moved = via(given(30, "rebind", 2, None, "s2"), "li-2")
+    segs = build_segments([*first, moved], **LIVE)
+    assert spans(segs) == [("held", 0, 10), ("unknown", 10, 30), ("held", 30, 240)] and segs[1].unfinished
+    same = via(given(30, "rebind", 2, None, "s2"), "li-1")
+    assert spans(build_segments([*first, same], **LIVE))[1:] == [("running", 10, 30), ("running", 30, 240)]
 
 
 def test_kinds_are_known():

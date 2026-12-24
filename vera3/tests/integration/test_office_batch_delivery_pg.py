@@ -287,7 +287,7 @@ async def test_the_numbers_of_every_screen(pg_db, monkeypatch):  # noqa: F811
         await s.execute(update(RoomTaskEventRow).where(RoomTaskEventRow.task_id == "a3").values(at=now - timedelta(minutes=1)))
         await record_event(s, room="main", task_id="a3", kind="progress", agent="dot", session=row.holder_session,
                            fencing_token=row.fencing_token, at=now - timedelta(seconds=40),
-                           data={"broker_run": {"state": "started", "run_id": 7}})
+                           data={"broker_run": {"state": "started", "run_id": 7, "principal": "dot"}})
         await record_event(s, room="main", task_id="a3", kind="progress", agent="dot", session=row.holder_session,
                            fencing_token=row.fencing_token, at=now, data={"broker_run": {"state": "settled", "run_id": 7, "work": [[began, end]]}})
     lanes = {lane.task_id: [bar.kind for bar in lane.bars] for lane in (await desktop_gantt.desktop_gantt()).items}

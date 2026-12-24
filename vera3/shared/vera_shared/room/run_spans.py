@@ -9,7 +9,7 @@ from typing import Any
 from vera_shared.room.work_start import CLAIMS
 from vera_shared.timeutil import parse_iso_naive
 
-#: a card changes hands here, a run never goes on across it. A `rebind` continues the holding
+#: a card changes hands here, a run never goes on across it. A `rebind` of the same instance continues the holding
 TAKEN = {"claimed", "handoff_accept"}
 LEFT = {"released", "done", "lease_expired"}
 #: the lease is taken away without a word of the holder
@@ -40,11 +40,47 @@ def work_spans(raw: Any) -> tuple[tuple[datetime, datetime], ...]:
         return ()
 
 
+@dataclass
+class _Holding:
+    agent: str
+    instance: str
+    start: datetime
+    end: datetime | None = None
+
+
+@dataclass
+class _Sent:
+    """A Broker run. The line of its result may be written by a later holder, so only the submitter owns the work."""
+
+    owner: str | None = None
+    began: datetime | None = None
+    work: tuple[tuple[datetime, datetime], ...] = ()
+
+    def note(self, e: Any) -> None:
+        started = e.sent_state == "started"
+        self.owner = self.owner or e.sent_by or (e.agent if started else None)
+        self.began = self.began or (e.at if started else None)
+        self.work = self.work or work_spans(e.work)
+
+    def spans(self, holdings: Iterable[_Holding]) -> Iterable[RunSpan]:
+        """Work belongs to the one holding in which the run began, as in `card_coverage.cover`."""
+        began = self.began or (self.work[0][0] if self.work else None)
+        for held in holdings:
+            if began and held.agent == self.owner and held.start <= began and (held.end is None or began < held.end):
+                for start, end in self.work:
+                    start, end = max(start, held.start), min(end, held.end or end)
+                    if start < end:
+                        yield RunSpan(held.agent, start, end, True)
+
+
 def read_runs(events: Iterable[Any]) -> list[RunSpan]:
-    """Marks of a session and work boundaries a Broker run brought with its result. Both count only from the holder
-    and under the lease in force."""
+    """Marks of a session and work boundaries a Broker run brought with its result. Both count only if the holder
+    wrote them under the lease in force."""
     runs: list[RunSpan] = []
-    fence = holder = None
+    holdings: list[_Holding] = []
+    sent: dict[int, _Sent] = {}
+    fence: int | None = None
+    held: _Holding | None = None
     began: tuple[str, datetime] | None = None
 
     def finish(at: datetime | None, stopped: bool) -> None:
@@ -54,12 +90,19 @@ def read_runs(events: Iterable[Any]) -> list[RunSpan]:
         began = None
 
     for e in events:
-        if e.kind in TAKEN | LEFT | TAKEN_AWAY:
+        taker = (e.agent, getattr(e, "taker", None) or "")
+        moved = e.kind == "rebind" and held and taker != (held.agent, held.instance)
+        if moved or e.kind in TAKEN | LEFT | TAKEN_AWAY:
             finish(e.at, False)
-            fence = None
+            if held:
+                held.end = e.at
+            fence = held = None
         if e.kind in LEASES:
-            fence, holder = getattr(e, "fencing_token", None), e.agent
-        if fence is None or getattr(e, "fencing_token", None) != fence or e.agent != holder:
+            fence = getattr(e, "fencing_token", None)
+            if held is None:
+                held = _Holding(*taker, e.at)
+                holdings.append(held)
+        if fence is None or held is None or getattr(e, "fencing_token", None) != fence or e.agent != held.agent:
             continue
         state = getattr(e, "run", None)
         if state == "start":
@@ -67,6 +110,7 @@ def read_runs(events: Iterable[Any]) -> list[RunSpan]:
             began = e.agent, e.at
         elif state == "stop":
             finish(e.at, True)
-        runs += [RunSpan(e.agent, *span, True) for span in work_spans(getattr(e, "work", None))]
+        if getattr(e, "sent_id", None) is not None and e.sent_state in ("started", "settled"):
+            sent.setdefault(e.sent_id, _Sent()).note(e)
     finish(None, False)
-    return runs
+    return [*runs, *(span for run in sent.values() for span in run.spans(holdings))]

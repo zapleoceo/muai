@@ -175,7 +175,7 @@ export function agentUsage(root) {
           format(r,"usd"),number(r.calls)+" выз."].join(" · ")));
     }));
     const coverage = [];
-    if (total.unknown_ms) coverage.push("Неизвестно, чем заняты карточки после молча кончившейся аренды · "+duration(total.unknown_ms));
+    if (total.unknown_ms) coverage.push("Неизвестно, чем были заняты карточки: исполнитель молчал · "+duration(total.unknown_ms));
     if (total.paidCalls > total.priced) coverage.push("Платных запросов без суммы · "+number(total.paidCalls-total.priced));
     if (total.unknownCalls) coverage.push("Без подтверждения тарифа · "+number(total.unknownCalls));
     if (total.measured < total.calls) coverage.push("Без полного счёта токенов · "+number(total.calls-total.measured));
