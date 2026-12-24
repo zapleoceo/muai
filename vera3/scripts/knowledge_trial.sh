@@ -66,6 +66,9 @@ pass_age(){ sql "select coalesce(round(max(extract(epoch from clock_timestamp()-
 # Строк с ошибками в журнале контейнера; журнал не прочитан = ошибка.
 log_errors(){ local text; text=$(timeout 30 docker logs --since "$2" "$1" 2>&1) || return 1; grep -cE "$3" <<< "$text" || true; }
 
+# Строки очереди в журнале содержат только тип ошибки и счётчики.
+queue_errors(){ timeout 30 docker logs --since "$SINCE" "$1" 2>&1 | grep "knowledge-queue: " | grep -E "$QUEUE_ERRORS" | tail -3 | cut -c1-200; }
+
 alarm(){ say "ТРЕВОГА: $1"
   [ -e "$STATE/alarmed" ] && return; touch "$STATE/alarmed"
   local token owner
@@ -107,7 +110,7 @@ check_minute(){ local names name n bad pg
   MEMORY=""
   for name in $(replicas); do
     n=$(memory "$name"); need "память $name" "$n"; MEMORY+="$name=$n "; over "$n" 200 && stop "память $name $n МБ"
-    bad=$(log_errors "$name" "$SINCE" "$QUEUE_ERRORS"); need "журнал $name" "$bad"; [ "$bad" = 0 ] || stop "ошибки очереди: $bad"
+    bad=$(log_errors "$name" "$SINCE" "$QUEUE_ERRORS"); need "журнал $name" "$bad"; [ "$bad" = 0 ] || { queue_errors "$name"; stop "ошибки очереди: $bad"; }
   done
   pg=$(memory vera3-postgres); need "память Postgres" "$pg"; MEMORY+="postgres=$pg"
   over "$pg" 1100 && RAM=$((RAM+1)) || RAM=0; [ $RAM -lt 2 ] || stop "память Postgres $pg МБ"

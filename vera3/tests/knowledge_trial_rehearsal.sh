@@ -18,11 +18,16 @@ shadow='[ "$(modes)" = "2 KNOWLEDGE_QUEUE=shadow" ]'
 ENV_SUM=$(env_sum)
 (n=0; while sleep 1; do n=$((n+1)); db "insert into events (source, source_event_id, account, category, content_text, entity_hints, metadata, occurred_at, triage_status, importance)
   values ('vera_chat','live-$n','dima','generic','synthetic $n','[]','{}',now(),'done',40)" >/dev/null 2>&1; done) & WRITER=$!
-trap 'kill $WRITER' EXIT
+trace(){ docker exec vera3-brain-triage-1 python -c "import asyncio; from vera_shared.db.engine import init_engine; from vera_shared.knowledge.intake import run_pass
+async def main():
+    await init_engine(); print(await run_pass(200))
+asyncio.run(main())" 2>&1 | tail -25; }
+trap "kill $WRITER" EXIT
 
+# Первый проход идёт через 3 минуты после запуска копии (KNOWLEDGE_START_DELAY_S).
 echo "== спокойная проба, выкладка в это время не проходит"
-TRIAL_S=200 bash "$S" start & P=$!
-until_true 150 "$shadow"; flock -n /var/lock/vera3-deploy.lock true && { echo "ПЛОХО: замок выкладки свободен"; exit 1; }
+TRIAL_S=420 bash "$S" start & P=$!
+until_true 150 "$shadow"; trace; flock -n /var/lock/vera3-deploy.lock true && { echo "ПЛОХО: замок выкладки свободен"; exit 1; }
 wait $P; expect $? 0 "спокойная проба"
 
 echo "== одна копия остановилась"
