@@ -739,7 +739,7 @@ async def test_studio_apps_render_their_sections(served, chromium, width):
     # задача уходит в очередь и открывается наша карточка
     await go(page, "office", "tasks")
     await view(page, "tasks").locator("[data-new-task]").click()
-    form = page.locator(".win[data-win='office'] .inspector")
+    form = page.locator("dialog.sheet")
     await form.get_by_placeholder("Что нужно сделать?").fill("Офис")
     await form.locator("textarea").fill("Тестовый результат")
     await form.locator("button[type='submit']").click()
@@ -1167,7 +1167,7 @@ async def test_late_agent_save_does_not_close_the_new_task_draft(served, chromiu
     # пока сохранение агента в пути — в Офисе начат черновик новой задачи
     await go(page, "office", "tasks")
     await view(page, "tasks").locator("[data-new-task]").click()
-    draft = window(page, "office").locator(".inspector")
+    draft = page.locator("dialog.sheet")
     await draft.get_by_placeholder("Что нужно сделать?").fill("Черновик")
     await page.wait_for_function("() => !document.querySelector('.win[data-win=team] .inspector[open]')", timeout=5000)
     assert await draft.get_by_placeholder("Что нужно сделать?").input_value() == "Черновик"

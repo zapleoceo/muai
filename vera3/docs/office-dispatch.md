@@ -7,7 +7,7 @@
 Server_Dispatcher, он возвращает свою аренду без создания новой карточки.
 Подтверждённая передача продолжается в исходном маршруте.
 
-Статус: тень; боевые оферы (E4) — только для проектов `OFFICE_DISPATCH_CANARY`, флаг в проде пуст. Контракт — [office-ports.md](./office-ports.md),
+Статус: боевые оферы (E4) для проектов `OFFICE_DISPATCH_CANARY` (в проде 25.12.2026 `aibroker,muai`, `muai` исключён самоподбором), для остальных тень. Контракт — [office-ports.md](./office-ports.md),
 аренда экземпляров — [office-lease-identity.md](./office-lease-identity.md),
 маршрутизация — поток SOL A (`office/routing`, PR #134); с O1 тень и оферы идут на
 `agents.pick` v2 (`pick_router()`) — [office-pick-discipline.md](./office-pick-discipline.md).
@@ -418,3 +418,8 @@ docker exec vera3-bot-telegram python -c "import asyncio,json;from datetime impo
 `ranked`, `grants_cli`. `tests/integration/test_office_routing_policy_pg.py` — 074
 идемпотентна и совместима с контрактом, гонка записей допуска, тень с `GrantPolicy`
 без эпох и аренд.
+
+Квотный отказ (`quota`, `returned_quota`) не расходует попытку автоподбора
+и сам по себе не блокирует карточку даже после повторных исчерпаний:
+управление паузой остаётся на исполнителе. Последний квотный отказ не задаёт общей отсрочки карточке и не отключает автоподбор по истечении срока. Истинные сбои и неопределённая
+судьба предыдущего запуска сохраняют существующие ограничения.

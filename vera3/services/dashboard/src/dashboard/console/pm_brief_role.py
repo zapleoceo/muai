@@ -4,10 +4,12 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from vera_shared.office import pm_engine
+from vera_shared.office import common_pool, pm_engine, pm_models
+from vera_shared.office.intake_create import NEXT_ACTION_MAX
+from vera_shared.redact_view import redact_view
 
 from dashboard.console import office_pm, pm_role
-from dashboard.console.department import roles, store
+from dashboard.console.department import roles, routing, store
 from dashboard.console.pm_brief import brief, old_pm_finishes
 from dashboard.console.studio_team import state as st
 
@@ -33,7 +35,12 @@ async def intake() -> None:
 async def _take(key: str) -> None:
     async with st.atomic():
         row = await st.require(office_pm.KIND, key)
-        if row["state"] not in office_pm.ACTIVE or old_pm_finishes(row) or row.get("until", "") > st.clock():
+        if row["state"] not in office_pm.ACTIVE:
+            return
+        async with st._use() as db:
+            if await office_pm.already_issued(db, row):
+                return
+        if old_pm_finishes(row) or row.get("until", "") > st.clock():
             return
         if row.get("engine"):
             await _follow(row)
@@ -52,6 +59,9 @@ async def _follow(row: Row) -> None:
     if event["state"] in office_pm.ENDED:
         await office_pm.give_up(row["id"], event.get("error") or "Обработка остановлена")
         return
+    if (office_pm.waits_quota(event) and event["waits"].startswith("Ждёт лимита подписки")
+            and await _quota_to_pool(row, event)):
+        return
     if office_pm.waits_quota(event) and not pm_engine.takes_new():
         await _give_back(row, event["waits"])
         await store.save({**event, "due": None})  # its next step sees that the brief is gone and ends it
@@ -65,6 +75,36 @@ async def _follow(row: Row) -> None:
             await office_pm.show_reason(row)
         if reason == waits and not row.get("quota_told"):
             await office_pm.tell_quota(row)
+
+
+async def _quota_to_pool(row: Row, event: Row) -> bool:
+    """Trusted work of any project must not be held for one PM account."""
+    if (not row.get("trusted") or not pm_engine.takes_new()
+            or common_pool.device_closed(row["project"], row["title"], row["goal"])):
+        return False
+    policy, basis = await _basis(row["project"])
+    if not policy.allowed:
+        return False
+    # Do not invent implementation details or discard any part of the owner's
+    # goal. Without the PM's assessment, select the conservative tier and QA.
+    text = ("Исходное доверенное поручение; PM недоступен по квоте. "
+            "Уточни контекст, оцени сложность, выполни с обязательным ОТК.\n"
+            + redact_view(row["goal"]))
+    if len(text) > NEXT_ACTION_MAX:
+        return False
+    ready = {**basis, "brief": text, "complexity": "complex",
+             "models": list(pm_models.CLASSES["complex"]), "qa_required": True,
+             "decision_reason": "PM недоступен по квоте; исходная доверенная задача, независимая проверка.",
+             "executor_model": None}
+    if not (current := await store.current(event)) or not office_pm.waits_quota(current):
+        return False
+    if not await _live(current):
+        return False
+    async with st._use() as db:
+        await office_pm.issue(db, {**row, **ready}, unprepared=True)
+    await routing.record(current, "done", "result", "Поручение передано в общий пул без ожидания квоты PM",
+                         due=None, error=None, waits=None, answer="Исходное поручение, ОТК обязателен.")
+    return True
 
 
 async def _give_back(row: Row, reason: str, ready: Row | None = None) -> None:

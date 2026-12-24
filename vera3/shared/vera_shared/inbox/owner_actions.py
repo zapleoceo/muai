@@ -25,7 +25,17 @@ WINDOW = timedelta(minutes=30)
 RETRO_SOURCE = "owner_retro"
 SOURCES = frozenset({"duet", "dot", "console"})
 # Допустимые значения: системы и действия — закрытые наборы, params — поля фиксированного формата.
-SYSTEMS = frozenset({"bybit", "binance", "okx"})
+# Senders of letters about a login that name the device (dashboard.console.inbox.own_login).
+LOGIN_SENDERS = {"notify.cloudflare.com": "cloudflare", "vercel.com": "vercel", "openrouter.ai": "openrouter",
+                 "auth.opera.com": "opera", "x.ai": "grok", "mail.instagram.com": "instagram",
+                 "mail.threads.net": "threads", "link.com": "link", "tm.openai.com": "openai"}
+LOGIN_SYSTEMS = frozenset(LOGIN_SENDERS.values())
+SYSTEMS = frozenset({"bybit", "binance", "okx"}) | LOGIN_SYSTEMS
+LOGIN = "login_new_device"
+# Only Dmitry himself: the Pult button, a Telegram reply, his words of 25.12.2026 about past letters.
+# An agent may press the button over MCP ("pult-mcp"), but that teaches nothing.
+BY_OWNER = frozenset({"owner", "telegram", "past_letters"})
+ADDRESS_KEEP = timedelta(days=30)
 ACTIONS = frozenset({"api_settings_changed", "api_key_created", "login_new_device",
                      "password_changed", "two_factor_changed", "withdrawal_whitelist_changed"})
 _ACCOUNT = re.compile(r"[\w.@+-]{1,255}")
@@ -33,7 +43,7 @@ _ACCOUNT = re.compile(r"[\w.@+-]{1,255}")
 _TOKEN = re.compile(r"(?![\w.-]*[A-Za-z0-9]{12})[A-Za-z0-9_.-]{1,16}")
 _SUFFIX = re.compile(r"[A-Za-z0-9]{4,8}")
 _FORMATS = {"key_suffix": _SUFFIX, "key_label": _TOKEN, "device": _TOKEN, "scope": _TOKEN,
-            "setting": _TOKEN, "permissions": _TOKEN}
+            "setting": _TOKEN, "permissions": _TOKEN, "place": re.compile(r"(?:[^\W\d_]|[ .,'’-]){2,45}")}
 MAX_PARAMS = 8
 BAD_PARAMS = "params: поле или значение не подходит"
 
@@ -157,6 +167,10 @@ async def mark_expected(source_ref: str, *, recorded_by: str) -> OwnerAction:
                 and item.owner_action_id:
             done = await s.get(Row, item.owner_action_id)
             if done is not None:
+                if recorded_by in BY_OWNER and done.recorded_by not in BY_OWNER:
+                    # An agent closed it first. The owner's own word is what teaches the device.
+                    done.recorded_by, item.decided_by = recorded_by, f"owner:{recorded_by}"
+                    await s.commit()
                 return _action(done)
         if item.kind != "security" or item.reaction != "security_alert" or not isinstance(found, dict):
             raise NotSecurityAlert("это не уведомление безопасности или оно уже закрыто")
@@ -176,6 +190,29 @@ async def mark_expected(source_ref: str, *, recorded_by: str) -> OwnerAction:
         await s.commit()
         await s.refresh(made)
         return _action(made)
+
+
+async def confirmed_login(system: str, account: str, params: dict[str, Any], at: datetime) -> bool:
+    """Has the owner confirmed this very device and place before. An address is reassigned, so it expires."""
+    stmt = select(Row.params).where(Row.system == system, Row.account == _norm(account), Row.action == LOGIN,
+                                    Row.source == RETRO_SOURCE, Row.recorded_by.in_(BY_OWNER),
+                                    Row.confirmed.is_(True), Row.at <= at)
+    if "ip" in params:
+        stmt = stmt.where(Row.at >= at - ADDRESS_KEEP)
+    async with get_session() as s:
+        return any(dict(known or {}) == params for known in await s.scalars(stmt))
+
+
+async def learn_login(event_id: int, *, system: str, account: str, params: dict[str, Any], at: datetime) -> bool:
+    """A past letter the owner named his own. False: it is already in the journal."""
+    system, account, action = clean_identity(system, account, LOGIN)
+    async with get_session() as s:
+        if await s.scalar(select(Row.id).where(Row.source == RETRO_SOURCE, Row.used_event_id == event_id).limit(1)):
+            return False
+        s.add(Row(at=at, system=system, account=account, action=action, params=clean_params(params),
+                  source=RETRO_SOURCE, recorded_by="past_letters", confirmed=True, used_event_id=event_id))
+        await s.commit()
+        return True
 
 
 async def expected_events(event_ids: list[int]) -> set[int]:

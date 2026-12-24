@@ -58,7 +58,7 @@ async def profiles(db, now: datetime) -> dict[str, tuple[str, str, str]]:
             continue
         if current:
             if (reg.status in {"disabled", "offline", "sleeping", "quota"}
-                    or reg.quota_state == "exhausted"):
+                    or reg.quota_state == "exhausted" or (reg.paused_until and reg.paused_until > now)):
                 continue
             if at and now - timedelta(minutes=30) <= at <= now and isinstance(reg.model, dict):
                 declared = reg.model.get("declared")
@@ -166,6 +166,11 @@ async def refusal(db, task, now, agent, session, identity, *, chosen: bool = Fal
 
     # chosen: the owner handed the card over, which is an assignment. explicit: a claim by task_id.
     ident = identity.instance_id if identity else None
+    if ident:
+        reg = await db.get(Reg, ident, populate_existing=True)
+        if (reg and reg.epoch == identity.epoch and reg.principal == agent
+                and reg.paused_until and reg.paused_until > now):
+            return "Этот экземпляр исполнителя на паузе; карточка доступна другим."
     if not chosen and await common_pool.device_refuses(db, task, agent, session, ident, now, explicit=explicit):
         return "common_pool_closed: " + common_pool.DEVICE
     if task.room == office_room() and await pm_access.server_barred(db, task.project, agent, ident, now):

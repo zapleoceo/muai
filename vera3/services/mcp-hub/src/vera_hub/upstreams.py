@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 import httpx
 from cryptography.fernet import InvalidToken
 from vera_shared.db.models_hub import HubUpstreamRow
+from vera_shared.hub.repo_oauth import open_grant
 from vera_shared.hub.repo_upstreams import list_upstreams
 from vera_shared.hub.secrets import HubKeyMissing, unseal
 from vera_shared.hub.spec import needs_secret
@@ -26,6 +27,7 @@ from vera_shared.hub.spec import needs_secret
 from vera_hub.errors import UpstreamError
 from vera_hub.upstream_http import HttpUpstream
 from vera_hub.upstream_stdio import StdioUpstream
+from vera_hub.upstream_token import OAuthToken
 
 CONFIG_TTL_S = 15.0
 BUSY_WAIT_S = 2.0
@@ -56,18 +58,24 @@ class Upstream:
     updated_at: datetime | None
     # Срок кеша ответов — не часть клиента: его правка не пересобирает соединение.
     cache_ttl_s: int = field(default=0, compare=False)
+    # Грант OAuth меняется при каждом обновлении токена; это тот же коннектор, а не новая настройка.
+    grant_enc: str | None = field(default=None, repr=False, compare=False)
 
     @classmethod
     def of(cls, row: HubUpstreamRow) -> Upstream:
+        oauth = row.auth_kind == "oauth"
         return cls(row.id, row.project, row.slug, row.transport, row.url,
-                   tuple(row.command or ()), row.auth_kind, row.auth_header, row.secret_enc,
+                   tuple(row.command or ()), row.auth_kind, row.auth_header,
+                   None if oauth else row.secret_enc,
                    row.enabled, row.timeout_s, row.max_concurrency, row.updated_at,
-                   int(getattr(row, "cache_ttl_s", None) or 0))
+                   int(getattr(row, "cache_ttl_s", None) or 0), row.secret_enc if oauth else None)
 
     def blocker(self) -> str | None:
-        """Почему апстрим сейчас не вызывается: disabled | needs_secret | needs_config."""
+        """Почему апстрим не вызывается: disabled | needs_login | needs_secret | needs_config."""
         if not self.enabled:
             return "disabled"
+        if self.auth_kind == "oauth":
+            return None if self.grant_enc else "needs_login"
         if needs_secret(self.auth_kind) and not self.secret_enc:
             return "needs_secret"
         if self.transport == "stdio" and not self.command:
@@ -76,6 +84,12 @@ class Upstream:
             return "needs_config"
         return None
 
+    def secret(self) -> str:
+        """Открытый секрет, который уходит апстриму: ключ или текущий токен доступа."""
+        if self.grant_enc:
+            return open_grant(self.grant_enc)["access"]
+        return unseal(self.secret_enc) if self.secret_enc else ""
+
 
 def internal_hosts() -> frozenset[str]:
     raw = os.environ.get("HUB_INTERNAL_HOSTS", "mcp")
@@ -83,7 +97,9 @@ def internal_hosts() -> frozenset[str]:
 
 
 def _build(up: Upstream, http: httpx.AsyncClient) -> Client:
-    secret = unseal(up.secret_enc) if up.secret_enc else ""
+    if up.grant_enc:
+        return HttpUpstream(http, up.url, {}, token=OAuthToken(up.id, open_grant(up.grant_enc), http))
+    secret = up.secret()
     if up.transport == "stdio":
         env = {up.auth_header: secret} if up.auth_kind == "env" else {}
         return StdioUpstream(list(up.command), env)

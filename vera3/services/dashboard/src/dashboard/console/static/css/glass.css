@@ -35,8 +35,6 @@ body>dialog { box-shadow:var(--shadow-dialog); }
 @media (max-width:850px) { #dock { background:#00000094; } }
 .win { background:var(--glass-window); }
 .win.front { box-shadow:var(--shadow-front); }
-/* A moving window is redrawn every frame: the blur waits until it stops. */
-.win.dragging { -webkit-backdrop-filter:none; backdrop-filter:none; }
 .section-strip>aside { background:var(--glass-rail); }
 @container app-window (max-width:740px) {
   .frame .section-strip { background:var(--glass-rail); }

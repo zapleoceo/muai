@@ -1,56 +1,69 @@
-"""Тесты подписи OAuth-state (anti-CSRF для Gmail re-auth)."""
+"""Signed state and PKCE cookie shared by the Gmail and Calendar consents, and the request log."""
 from __future__ import annotations
 
-import importlib
-import os
-import sys
+import logging
 import time
 
 import pytest
+from dashboard import app as dashboard_app
+from dashboard import auth
+from dashboard import google_consent as consent
+from fastapi import HTTPException
+from starlette.requests import Request
+
+VERIFIER = "verifier"
 
 
-@pytest.fixture
-def auth(monkeypatch):
-    monkeypatch.setenv("TOKEN_SECRET", "oauth-state-test-secret")
-    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "1:tok")
-    monkeypatch.setenv("OWNER_TELEGRAM_ID", "169510539")
-    sys.path.insert(0, os.path.join(
-        os.path.dirname(__file__), "..", "..",
-        "services", "dashboard", "src"))
-    if "dashboard.auth" in sys.modules:
-        return importlib.reload(sys.modules["dashboard.auth"])
-    return importlib.import_module("dashboard.auth")
+def _request(state: str | None, *, verifier: str = VERIFIER, session: bool = True) -> Request:
+    cookies = [f"{consent._cookie(consent.GMAIL)}={verifier}"] if verifier else []
+    if session:
+        cookies.append(f"{auth.COOKIE_NAME}={auth.issue_session()[0]}")
+    query = _query(state)
+    return Request({"type": "http", "method": "GET", "path": "/", "query_string": query,
+                    "headers": [(b"cookie", "; ".join(cookies).encode())]})
 
 
-def test_state_round_trip(auth):
-    assert auth.verify_oauth_state(auth.issue_oauth_state()) is True
+def _query(state: str | None) -> bytes:
+    return b"" if state is None else b"state=" + state.encode()
 
 
-def test_state_tampered_rejected(auth):
-    st = auth.issue_oauth_state()
-    payload, _ = st.rsplit(".", 1)
-    assert auth.verify_oauth_state(f"{payload}.{'0'*64}") is False
+def _state(kind: str = consent.GMAIL, age: int = 0, proof: str | None = None) -> str:
+    return auth.sign(f"{kind}:{int(time.time()) - age}:3:12:{proof or consent.challenge(VERIFIER)}")
 
 
-def test_state_wrong_prefix_rejected(auth):
-    import hashlib
-    import hmac
-    bad = "session:" + str(int(time.time()))
-    sig = hmac.new(b"oauth-state-test-secret", bad.encode(), hashlib.sha256).hexdigest()
-    # подпись валидна, но префикс не gmailoauth → отказ (нельзя переиспользовать
-    # session-куку как oauth-state)
-    assert auth.verify_oauth_state(f"{bad}.{sig}") is False
+def test_state_carries_generation_and_mailbox():
+    assert consent.read_consent(_request(_state()), consent.GMAIL) == consent.Consent(3, 12, VERIFIER)
+    assert VERIFIER not in repr(consent.Consent(3, 12, VERIFIER))
 
 
-def test_state_expired_rejected(auth):
-    import hashlib
-    import hmac
-    old = f"gmailoauth:{int(time.time()) - 700}"  # > 600s TTL
-    sig = hmac.new(b"oauth-state-test-secret", old.encode(), hashlib.sha256).hexdigest()
-    assert auth.verify_oauth_state(f"{old}.{sig}") is False
+@pytest.mark.parametrize(("state", "verifier"), [
+    (lambda: None, VERIFIER), (lambda: "nodot", VERIFIER), (lambda: _state() + "0", VERIFIER),
+    (lambda: _state(age=700), VERIFIER), (lambda: _state(age=-60), VERIFIER),
+    (lambda: _state(kind=consent.CALENDAR), VERIFIER), (_state, ""), (_state, "other"),
+    (lambda: auth.sign(f"session:{int(time.time())}"), VERIFIER),
+])
+def test_bad_state_is_refused(state, verifier):
+    """The state is signed inside the test: its age must not depend on the length of the run."""
+    assert consent.read_consent(_request(state(), verifier=verifier), consent.GMAIL) is None
 
 
-def test_state_none_and_garbage(auth):
-    assert auth.verify_oauth_state(None) is False
-    assert auth.verify_oauth_state("nodot") is False
-    assert auth.verify_oauth_state("") is False
+def test_no_owner_session_is_401():
+    with pytest.raises(HTTPException) as refused:
+        consent.read_consent(_request(_state(), session=False), consent.GMAIL)
+    assert refused.value.status_code == 401
+
+
+def test_request_log_has_no_login_codes(caplog):
+    assert dashboard_app.app
+    log = logging.getLogger("uvicorn.access")
+    line = '%s - "%s %s HTTP/%s" %d'
+    with caplog.at_level(logging.INFO, logger=log.name):
+        log.addHandler(caplog.handler)
+        try:
+            for path in ("/api/gmail/oauth/callback?state=st-secret&code=co-secret&scope=x",
+                         "/dashboard-sso?code=co-secret&next=/", "/console/api/activity?period=day"):
+                log.info(line, "127.0.0.1:1", "GET", path, "1.1", 200)
+        finally:
+            log.removeHandler(caplog.handler)
+    assert "secret" not in caplog.text
+    assert "GET /api/gmail/oauth/callback HTTP/1.1" in caplog.text and "activity?period=day" in caplog.text

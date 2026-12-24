@@ -1,4 +1,5 @@
-"""Дисциплина O1 (миграция 099): журнал шагов «30 минут» и «ленивый агент» по карточкам."""
+"""Журнал теневой дисциплины O1 (миграция 099). Код снят 25.12.2026, новых строк нет:
+таблица и модель остаются, потому что данные не удаляем."""
 from __future__ import annotations
 
 from datetime import datetime
@@ -12,8 +13,7 @@ from vera_shared.db.models import BigIntPk, JsonType
 
 
 class OfficeDisciplineLogRow(Base):
-    """Шаг лестницы для якоря карточки; в тени только запись, в боевом режиме ещё и действие.
-    Режим входит в ключ: теневой шаг никогда не подавляет боевой на том же якоре."""
+    """Шаг, который дисциплина сделала бы с карточкой, один на якорь."""
     __tablename__ = "office_discipline_log"
     __table_args__ = (
         UniqueConstraint("room", "task_id", "rule", "step", "anchor", "mode",
