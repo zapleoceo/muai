@@ -23,7 +23,6 @@ from vera_shared.office.executors.broker_claim import NO_ROOM, NO_ROOM_AFTER, Em
 from vera_shared.office.executors.broker_faults import (
     FAULT_LIMIT,
     PAUSE_MAX,
-    QUOTA_LIMIT,
     WHOLE,
     FaultPauses,
     card_faults,
@@ -181,12 +180,12 @@ async def test_exhausted_subscription_pauses_until_the_named_reset(
     assert "лимит подписки исчерпан" in alert.body and "weekly limit" not in alert.body
 
 
-async def test_card_returned_by_the_quota_again_and_again_waits_for_a_person(
+async def test_card_returned_by_the_quota_again_and_again_remains_in_pool(
         sqlite_db, env) -> None:  # noqa: F811
     broker = FakeBroker()
     ex = await _ready(sqlite_db, broker)
     await _offered(sqlite_db, ex)
-    for number in range(1, QUOTA_LIMIT + 1):
+    for number in range(1, 5 + 1):
         broker.emit(100 + number, "run.failed", error_class="quota_exhausted", message="m",
                     reset_at="2026-01-01T00:00:00Z")
         await ex.tick()
@@ -195,16 +194,16 @@ async def test_card_returned_by_the_quota_again_and_again_waits_for_a_person(
         await _due(sqlite_db)
         ex._quota_until = None
         await _after_the_pause(ex)
-        assert await retry.retry_pass(router()) == int(number < QUOTA_LIMIT)
-        await ex.tick()
-    assert len(broker.submitted) == QUOTA_LIMIT
+        assert await retry.retry_pass(router()) == 1
+        if number < 5:
+            await ex.tick()
+    assert len(broker.submitted) == 5
     task = await _row(sqlite_db, RoomTaskRow, KEY)
-    assert task.status == "blocked" and f"returned this card {QUOTA_LIMIT} times" in task.note
-    assert {o.reason for o in await _offers(sqlite_db)} == {"returned_quota"}
+    assert task.status == "open" and "it will be offered again" in task.note
+    assert {o.reason for o in await _offers(sqlite_db) if o.state == "accepted"} == {"returned_quota"}
     async with sqlite_db() as s:
-        (stopped,) = await s.scalars(select(RoomMessageRow).where(
-            RoomMessageRow.message_id.startswith("broker-stop:")))
-    assert "лимит подписки исчерпан" in stopped.body
+        assert not list(await s.scalars(select(RoomMessageRow).where(
+            RoomMessageRow.message_id.startswith("broker-stop:"))))
 
 
 async def test_broker_outage_does_not_cost_a_live_run_its_lease(

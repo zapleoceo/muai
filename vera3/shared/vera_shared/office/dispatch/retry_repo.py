@@ -41,8 +41,9 @@ PROJECT_BUSY = "project_busy"
 EXHAUSTED = "offers_exhausted"
 #: карточка ждёт только запаса подписки (quota_waits.py)
 NO_QUOTA = "no_quota"
-#: слот был занят: такой повтор растит паузу, но не тратит попытку
-SLOT_BUSY = ("busy", "returned_busy")
+#: слот занят или квота исчерпана: такая попытка относится к исполнителю
+QUOTA_RETURNS = ("quota", "returned_quota")
+SLOT_BUSY = ("busy", "returned_busy", *QUOTA_RETURNS)
 #: события, которыми человек возвращает карточку в работу
 HUMAN_REOPEN = ("unblocked", "start_approved")
 GAVE_UP = "Автоподбор исполнителя брокера остановлен: "
@@ -61,6 +62,7 @@ class RetryHistory:
     reopened_epoch: int  # последняя эпоха оферов до возврата человеком
     offered: bool  # исполнителю брокера карточку хоть раз предлагали
     no_quota: bool = False  # предложению хоть раз помешал только запас подписки
+    last_quota: bool = False  # последний раунд остановился именно из-за квоты
 
 
 def without_give_up(note: str | None) -> str:
@@ -173,9 +175,11 @@ async def history(s: AsyncSession, room: str, task_id: str) -> RetryHistory:
                    or (state == "accepted" and reason not in RETURNED))}
     if barred and await unresolved(s, room, task_id):
         barred = set()  # прежний прогон разберёт только исполнитель брокера, хоть тот же самый
+    latest = [reason for _, at_epoch, _, reason in offers if at_epoch == epoch and at_epoch > reopened_epoch]
+    last_quota = bool(latest) and all(reason in QUOTA_RETURNS for reason in latest)
     return RetryHistory(len(counted - busy), len(counted), since, frozenset(retries),
                         frozenset(skipped), frozenset(barred), ended, reopened_epoch,
-                        bool(offers), no_quota)
+                        bool(offers), no_quota, last_quota)
 
 
 async def returned_times(s: AsyncSession, room: str, task_id: str, codes: Iterable[str], *,

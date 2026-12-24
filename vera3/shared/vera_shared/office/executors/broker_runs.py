@@ -20,7 +20,7 @@ from vera_shared.office.dispatch import retry_repo
 from vera_shared.office.executors.broker_alerts import alert_stopped
 from vera_shared.office.executors.broker_branch import look_up_branch
 from vera_shared.office.executors.broker_evidence import WorkspaceEvidenceSink, evidence_from
-from vera_shared.office.executors.broker_faults import card_faults, card_limit, temporary_return
+from vera_shared.office.executors.broker_faults import FAULT_LIMIT, card_faults, temporary_return
 from vera_shared.office.executors.broker_guard import handover_problem
 from vera_shared.office.executors.broker_instructions import UNCHECKED
 from vera_shared.office.executors.broker_journal import journal
@@ -148,7 +148,7 @@ async def release_settled(who: LeaseHolder, run: ActiveRun, outcome: RunOutcome)
     if status == "open":
         faults = await card_faults(run, outcome)
         temporary, why = temporary_return(run, outcome, faults)
-        stopped = faults >= card_limit(outcome)
+        stopped = not outcome.out_of_quota and faults >= FAULT_LIMIT
     await journal(who, run, "settled")
     await release_run(who, run, "blocked" if stopped else status, note[:4000 - len(why)] + why,
                       temporary)

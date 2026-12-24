@@ -58,6 +58,7 @@ class RetryPlan:
     tries: int
     barred: frozenset[str]
     pauses: waits_repo.Pauses = ()
+    last_quota: bool = False
 
     @property
     def spent(self) -> bool:
@@ -122,7 +123,7 @@ async def _plan(s: AsyncSession, row: RoomTaskRow | None, now: datetime) -> Retr
     missed = not past.offered and (offers_missed() or past.no_quota)
     if not (past.offered or past.since or missed):
         return None  # ни разу не предлагали, а их раздача выключена
-    pause = (timedelta(0) if missed or past.attempts >= len(RETRY_DELAYS)
+    pause = (timedelta(0) if missed or past.last_quota or past.attempts >= len(RETRY_DELAYS)
              else RETRY_DELAYS[min(past.tries, len(RETRY_DELAYS) - 1)])
     if past.ended or now < offer_deadline(start, LAST_ROUND) + pause:
         return None
@@ -139,7 +140,7 @@ async def _plan(s: AsyncSession, row: RoomTaskRow | None, now: datetime) -> Retr
         pauses = tuple(sorted((*await waits_repo.quota_pauses(s, since, past.barred),
                                *await quota_waits.periods(s, row.room, row.task_id),
                                *await waits_repo.holder_waits(s, row.room, row.task_id))))
-    return RetryPlan(epoch, since, past.attempts, past.tries, past.barred, pauses)
+    return RetryPlan(epoch, since, past.attempts, past.tries, past.barred, pauses, past.last_quota)
 
 
 async def _waits_for_quota(s: AsyncSession, row: RoomTaskRow, plan: RetryPlan, now: datetime) -> bool:
@@ -157,7 +158,7 @@ async def retry_due(router: Router, room: str, task_id: str) -> int:
         plan = await _plan(s, row, now)
         if row is None or plan is None:
             return 0
-        if (not plan.spent and not plan.overdue(now)
+        if (not plan.spent and (plan.last_quota or not plan.overdue(now))
                 and not await retry_repo.has_free_broker(s, row.project, now)):
             await _waits_for_quota(s, row, plan, now)
             await s.commit()
@@ -175,7 +176,7 @@ async def retry_due(router: Router, room: str, task_id: str) -> int:
             return 0  # пока решали, карточку взяли, предложили или изменили
         target = await _free_target(s, row, ranked, plan, now)
         no_quota = target is None and not plan.spent and await _waits_for_quota(s, row, plan, now)
-        if plan.spent or (plan.overdue(now) and not no_quota
+        if plan.spent or (plan.overdue(now) and not no_quota and not plan.last_quota
                           and (target is None or plan.tries >= len(RETRY_DELAYS))):
             await _give_up(s, row, plan, now)
             await s.commit()

@@ -158,7 +158,7 @@ async def test_the_wait_of_a_holder_does_not_use_up_the_day(sqlite_db, env, quot
     ex = await _refused_once(sqlite_db)
     card = await tasks.claim(room="main", task_id="t1", agent="dot", lease_seconds=600)
     held = {"room": "main", "task_id": "t1", "agent": "dot", "fencing_token": card["fencing_token"]}
-    await task_wait.wait(**held, until_seconds=30 * 3600, reason="the limit of the session")
+    await task_wait.wait(**held, until_seconds=30 * 3600, reason="external dependency")
     await tasks.release(**held, status="open")
     monkeypatch.setenv("OFFICE_PM_BATCHES", mode)
     await _busy(ex, ex._broker)
@@ -183,7 +183,7 @@ async def test_a_wait_given_up_with_a_block_counts_only_its_own_time(sqlite_db, 
     ex = await _refused_once(sqlite_db)
     card = await tasks.claim(room="main", task_id="t1", agent="dot", lease_seconds=600)
     held = {"room": "main", "task_id": "t1", "agent": "dot", "fencing_token": card["fencing_token"]}
-    await task_wait.wait(**held, until_seconds=7 * 86400, reason="the limit of the session")
+    await task_wait.wait(**held, until_seconds=7 * 86400, reason="external dependency")
     assert (await tasks.release(**held, status="blocked"))["waiting_until"] is None
     async with sqlite_db() as s:
         (await s.get(RoomTaskRow, KEY)).status = "open"
@@ -201,7 +201,7 @@ async def test_a_lifted_block_alone_does_not_end_the_wait(sqlite_db, env, monkey
     await _refused_once(sqlite_db)
     card = await tasks.claim(room="main", task_id="t1", agent="dot", lease_seconds=600)
     held = {"room": "main", "task_id": "t1", "agent": "dot", "fencing_token": card["fencing_token"]}
-    await task_wait.wait(**held, until_seconds=30 * 3600, reason="the limit of the session")
+    await task_wait.wait(**held, until_seconds=30 * 3600, reason="external dependency")
     for state in ("blocked", "unblocked"):
         await task_progress.set_state(**held, state=state, reason="the build")
     await tasks.release(**held, status="open")

@@ -100,9 +100,9 @@ async def answers():
         return [(a.answered_by, a.text) for a in await db.scalars(select(RoomTaskAnswerRow))]
 
 
-async def order(key="c", title="Пульт"):
+async def order(key="c", title="Пульт", trusted=True):
     async with st.atomic():
-        await office_pm.enqueue(task_id=key, project="muai", title=title, goal=f"Добавить поле в {title}", trusted=True)
+        await office_pm.enqueue(task_id=key, project="muai", title=title, goal=f"Добавить поле в {title}", trusted=trusted)
         await st.put(repo.RECEIPT, key, {"task_id": key, "pm_preparing": True})
 
 
@@ -221,7 +221,7 @@ WAITS = "Ждёт лимита подписки до 01.01"
 async def quota_wait(broker, *later):
     """The brief `c` waits for the quota, `later` are the next answers of the Broker."""
     broker.replies = [SPENT, *later]
-    await order()
+    await order(trusted=False)
     for _ in range(3):
         await worker.tick(schedule=False)
     event, = await store.rows()
@@ -517,3 +517,19 @@ async def test_with_off_the_registered_role_takes_nothing(broker, monkeypatch):
     assert (await office_pm._claim())["id"] == "c"
     assert not await bot.send_next(AsyncMock(return_value=5), 7, 8)  # the bot gives the question to Duet and DOT
     assert await to_owner_when_confirmed(qid)
+
+
+async def test_trusted_brief_is_issued_to_pool_when_pm_quota_exhausted(broker):
+    broker.replies = [SPENT]
+    await order()
+    for _ in range(6):
+        await worker.tick(schedule=False)
+    doc = await brief_doc()
+    assert doc["state"] == "ready" and doc["qa_required"] and doc["complexity"] == "complex"
+    assert "Добавить поле в Пульт" in doc["brief"]
+    assert len(broker.bodies) == 1
+    assert (await store.rows())[0]["state"] == "done"
+    async with get_session() as db:
+        task = await db.get(RoomTaskRow, ("main", "c"))
+        assert task.status == "open" and task.auto_pickup and task.lease_holder is None
+        assert task.waiting_until is None
