@@ -52,8 +52,8 @@ log = logging.getLogger(__name__)
 #: прогон кончился ничем: можно ставить новый, если он не оставил ветку
 DEAD = frozenset({"failed", "cancelled", "timed_out"})
 Result = tuple[str, ActiveRun | None]
-#: комната, проект, это повтор прежней постановки → причина не ставить
-Recheck = Callable[[str, str, bool], Awaitable[DeclineReason | None]]
+#: карточка, проект, это повтор прежней постановки → причина не ставить
+Recheck = Callable[[OfferedTask, str, bool], Awaitable[DeclineReason | None]]
 
 
 def _of_another(who: LeaseHolder, submitter: str | None) -> str:
@@ -188,7 +188,7 @@ async def submit_run(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, task
             return "policy_unavailable", None
         run.repo = await registered_repo(who, project)
         if recheck is not None and (
-                why := await recheck(task.room, project, prior is not None)) is not None:
+                why := await recheck(task, project, prior is not None)) is not None:
             return await _no_room(who, run, prior, why)
         await journal(who, run, "submitting")
         placed = True

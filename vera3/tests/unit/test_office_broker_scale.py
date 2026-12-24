@@ -104,9 +104,9 @@ def _calm(**kw) -> sc.HostView:
 BIG = {"avail": 60000, "cpus": 32}
 
 
-def _plan(me, everyone=(), host=None, settings=ON, load=EMPTY):
+def _plan(me, everyone=(), host=None, settings=ON, load=EMPTY, own=None):
     return sc.plan_for(me, list(everyone) or [me], host if host is not None else _calm(), load,
-                       settings, NOW)
+                       settings, NOW, own=own)
 
 
 # --- настройки ------------------------------------------------------------------------------
@@ -473,11 +473,11 @@ async def test_on_decides_by_the_plan_and_fails_closed() -> None:
     for _ in range(3):
         on.sample(force=True)
     async with on.admission(m) as room:
-        assert room == Admission(fresh=True, again=True)
+        assert room == Admission(fresh=True, again=frozenset())
     assert on.limit(m) == 7
     m.last_account = None
     async with on.admission(m) as room:
-        assert room == Admission(fresh=False, again=False)
+        assert room == Admission(fresh=False, again=frozenset())
     unread = _board("on", _three(), load=None)
     for _ in range(3):
         unread.sample(force=True)

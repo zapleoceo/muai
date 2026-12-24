@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import or_, select, text
@@ -33,10 +33,14 @@ from vera_shared.office.executors.broker_marks import (
 )
 from vera_shared.timeutil import utc_naive_now
 
-#: постоянный ключ advisory-блокировки допуска прогонов (произвольный, уникальный в БД)
-ADMISSION_LOCK_KEY = 7_365_020_402
+#: постоянный ключ advisory-блокировки допуска прогонов, уникальный в БД. Внутри допуска accept в
+#: другой сессии ждёт file_barrier.LOCK_KEY: с одним ключом на двоих он ждал бы сам себя
+ADMISSION_LOCK_KEY = 7_365_020_403
 #: закрытую карточку помним столько: её прогон у брокера не длиннее часа
 CLOSED_CARD = timedelta(days=1)
+
+#: комната и номер карточки
+CardKey = tuple[str, str]
 
 
 @dataclass(frozen=True)
@@ -48,25 +52,31 @@ class Load:
     finished: tuple[tuple[str, datetime], ...] = ()
     #: у кого есть свободная карточка с незакрытым прогоном: его надо довести
     resumable: frozenset[str] = frozenset()
+    #: карточка → принципал её резерва
+    cards: dict[CardKey, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
 class Admission:
-    """fresh — есть место новому прогону. again — есть место поставить заново прогон карточки,
-    которая свой резерв уже держит."""
+    """fresh — есть место новому прогону. again — карточки, которые свой резерв уже держат и чей
+    прогон есть место поставить заново; None — любые."""
     fresh: bool
-    again: bool
+    again: frozenset[CardKey] | None
+
+    def resubmits(self, room: str, task_id: str) -> bool:
+        return self.again is None or (room, task_id) in self.again
 
     def admits(self, mark: RoomTaskEventRow | None) -> bool:
         """Прогон с известным номером доводится всегда: он уже есть и места не прибавит."""
         if mark is None:
             return self.fresh
-        return self.again or bool((mark.data or {})["broker_run"].get("run_id"))
+        return self.resubmits(mark.room, mark.task_id) or bool(
+            (mark.data or {})["broker_run"].get("run_id"))
 
 
 #: расчёт выключен: решают только `/n` и ёмкость брокера, как раньше
-UNGATED = Admission(True, True)
-NO_ROOM_LEFT = Admission(False, False)
+UNGATED = Admission(True, None)
+NO_ROOM_LEFT = Admission(False, frozenset())
 
 
 async def read_load(finished_since: datetime) -> Load:
@@ -82,7 +92,7 @@ async def read_load(finished_since: datetime) -> Load:
             last_open(ev)))).all()
         ended = list(await s.scalars(select(ev).where(
             ev.kind == "progress", ev.at > since, mark_state(ev).in_(("settled", CHECKED)))))
-        held = {(room, task_id): holder for room, task_id, holder in leases}
+        held: dict[CardKey, str] = {(room, task_id): holder for room, task_id, holder in leases}
         resumable = set()
         for mark, status, lease_until in marks:
             owner = submitter_of(mark) or ""
@@ -91,7 +101,7 @@ async def read_load(finished_since: datetime) -> Load:
                 resumable.add(owner)
         return Load(tuple(held.values()),
                     tuple((submitter_of(mark) or "", mark.at.replace(tzinfo=UTC)) for mark in ended),
-                    frozenset(resumable))
+                    frozenset(resumable), held)
 
 
 async def offered_mark(executor_id: str, offer_id: str) -> RoomTaskEventRow | None:

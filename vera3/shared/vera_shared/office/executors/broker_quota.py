@@ -2,8 +2,8 @@
 
 Имя учётки подписку не определяет: `owner` и `claude-2` бывают одной и той же. Подписка — это
 провайдер и отпечаток из ответа брокера. Имена с одним отпечатком делят окна и резервы. Без
-отпечатка подписка не опознана: своих новых прогонов нет, а занятое таким исполнителем держит
-место у всех имён этого провайдера."""
+отпечатка или свежего ответа подписка не опознана: своих новых прогонов нет, а занятое таким
+исполнителем держит место у всех имён этого провайдера."""
 from __future__ import annotations
 
 import math
@@ -22,6 +22,8 @@ QUOTA_FLOOR = 10.0
 QUOTA_STALE = timedelta(minutes=30)
 #: замер «из будущего» дальше этого — часы расходятся, сведения противоречивы
 CLOCK_SKEW = timedelta(minutes=5)
+#: ответ capacity старше этого — неизвестны и ёмкость брокера, и чья это сейчас подписка
+CAPACITY_FRESH = timedelta(minutes=1)
 
 #: провайдер и имя учётки из OFFICE_BROKER_EXECUTORS
 Login = tuple[str, str]
@@ -37,20 +39,30 @@ class QuotaUser(Protocol):
     @property
     def last_account(self) -> BrokerAccount | None: ...
 
+    @property
+    def capacity_at(self) -> datetime | None: ...
 
-def quota_key(who: QuotaUser) -> QuotaKey | None:
-    """None — подписка не опознана: отпечатка нет, или брокер ответил за другую учётку."""
+
+def _answered_key(who: QuotaUser) -> QuotaKey | None:
+    """Подписка из последнего ответа брокера, сколько бы ему ни было."""
     (provider, name), account = who.login, who.last_account
     if account is None or account.account_id != name or account.fingerprint is None:
         return None
     return provider, account.fingerprint
 
 
-def shares_quota(one: QuotaUser, other: QuotaUser) -> bool:
+def quota_key(who: QuotaUser, now: datetime) -> QuotaKey | None:
+    """None — подписка не опознана: отпечатка нет, брокер ответил за другую учётку или ответ
+    устарел, и вход с тех пор могли сменить."""
+    at = who.capacity_at
+    return None if at is None or now - at > CAPACITY_FRESH else _answered_key(who)
+
+
+def shares_quota(one: QuotaUser, other: QuotaUser, now: datetime) -> bool:
     """Держит ли прогон одного долю другого. Неизвестность у одного провайдера считается общей."""
     if one.login[0] != other.login[0]:
         return False
-    a, b = quota_key(one), quota_key(other)
+    a, b = quota_key(one, now), quota_key(other, now)
     return a is None or b is None or a == b or one.login == other.login
 
 
@@ -106,17 +118,20 @@ def _contradict(a: _Reading, b: _Reading) -> bool:
 def quota_view(me: QuotaUser, everyone: Iterable[QuotaUser], now: datetime) -> QuotaView:
     """Окна подписки по ответам capacity всех её имён: в каждом окне берётся самый строгий из
     действующих замеров. Окно, которого по ответу провайдера у подписки нет, не ограничивает."""
-    who, mine, key = f"учётка {'/'.join(me.login)}", me.last_account, quota_key(me)
+    who, mine, key = f"учётка {'/'.join(me.login)}", me.last_account, quota_key(me, now)
     if mine is None:
         return QuotaView("unknown", {}, f"{who}: брокер не сообщил лимиты")
     if mine.account_id != me.login[1]:
         return QuotaView("conflict", {}, f"{who}: брокер ответил за {mine.account_id}")
+    if key is None and _answered_key(me) is not None:
+        return QuotaView("stale", {}, f"{who}: ответ брокера устарел")
     if key is None:
         why = mine.quota_unknown or "брокер не дал отпечаток"
         return QuotaView("unknown", {}, f"{who}: подписка не опознана ({why})")
     accounts = {mine.account_id: [mine]}
     for other in everyone:
-        if other is not me and quota_key(other) == key and other.last_account is not None:
+        # замер и отпечаток — из одного ответа, поэтому давний замер остаётся замером этой подписки
+        if other is not me and _answered_key(other) == key and other.last_account is not None:
             accounts.setdefault(other.login[1], []).append(other.last_account)
     if len(accounts) > 1:
         who += f" (одна подписка: {', '.join(sorted(accounts))})"

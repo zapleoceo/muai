@@ -5,6 +5,7 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from office_e4_synthetic import accept_offer, offered, ready_executor, set_policy
 from test_office_broker_marks_pg import (  # noqa: F401
     BROKER,
     CASES,
@@ -44,16 +45,20 @@ class _Member:
                                             frozenset({"office"}), self.last_account)
 
 
-async def _process(db, task_id: str, me: _Member, *others: _Member) -> bool:
+def _board(*members: _Member) -> ScaleBoard:
     """Отдельная доска — как отдельный процесс: общая у них только база."""
     now = datetime.now(UTC)
     board = ScaleBoard(ScaleSettings(mode="on", run_quota={"5h": 10.0, "week": 10.0}),
                        sampler=lambda: None)
     for minutes in (6, 3, 0):
         board.history.add(HostSample(now - timedelta(minutes=minutes), 16, 64000, 60000, 0, 0, 0.5))
-    for member in (me, *others):
+    for member in members:
         board.join(member)
-    async with board.admission(me) as room:
+    return board
+
+
+async def _process(db, task_id: str, me: _Member, *others: _Member) -> bool:
+    async with _board(me, *others).admission(me) as room:
         await asyncio.sleep(0.05)
         if not room.fresh:
             return False
@@ -91,3 +96,20 @@ async def test_open_marks_hold_places_and_ended_runs_are_listed(pg_db):  # noqa:
     assert load.resumable == {BROKER}
     ended = sum(state in ("settled", "checked") for steps, _ in CASES.values() for state, _ in steps)
     assert [who for who, _ in load.finished] == [BROKER] * ended
+
+
+@pytest.mark.asyncio
+async def test_accept_inside_the_admission_does_not_wait_for_itself(pg_db, monkeypatch):  # noqa: F811
+    """accept берёт блокировку файлов (OFFICE_PM_BATCHES) в своей сессии, пока допуск держит свою."""
+    monkeypatch.setattr("vera_shared.office.dispatch.shadow.ROUTER_TIMEOUT_S", 10.0)
+    handle = await ready_executor(BROKER)
+    await set_policy(pg_db, [BROKER])
+    await _card(pg_db, "t1", ())
+    offer = await offered(pg_db, "t1")
+    monkeypatch.setenv("OFFICE_PM_BATCHES", "on")
+    me = _Member()
+    async with asyncio.timeout(20), _board(me).admission(me) as room:
+        assert room.fresh
+        accepted = await accept_offer(handle, offer, BROKER)
+    assert accepted.task_id == "t1"
+    assert (await read_load(datetime.now(UTC))).cards == {("main", "t1"): BROKER}

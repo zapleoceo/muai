@@ -45,6 +45,7 @@ from typing import Literal, Protocol
 
 from vera_shared.office.executors.broker_port import BrokerCapacity
 from vera_shared.office.executors.broker_quota import (
+    CAPACITY_FRESH,
     QUOTA_REQUIRED,
     QUOTA_STALE,
     QuotaUser,
@@ -99,8 +100,6 @@ MIN_SPAN = timedelta(minutes=2)
 HOST_FRESH = timedelta(minutes=2)
 #: как часто занятые места перечитываются вне допуска (заявка исполнителя и журнал)
 LOAD_EVERY_S = 10.0
-#: ответ capacity старше этого — ёмкость брокера неизвестна
-CAPACITY_FRESH = timedelta(minutes=1)
 
 
 def parse_mode(raw: str | None) -> Mode:
@@ -346,29 +345,30 @@ class Scaled(QuotaUser, Protocol):
     @property
     def last_capacity(self) -> BrokerCapacity | None: ...
 
-    @property
-    def capacity_at(self) -> datetime | None: ...
-
 
 def plan_for(me: Scaled, everyone: Iterable[Scaled], host: HostView | None, load: Load | None,
-             settings: ScaleSettings, now: datetime, *, own: int = 0) -> ScalePlan:
-    """load None — занятые места не прочитаны. own=1 — прогон ставится взамен своего же резерва."""
+             settings: ScaleSettings, now: datetime, *, own: str | None = None) -> ScalePlan:
+    """load None — занятые места не прочитаны. own — прогон ставится взамен резерва своей же
+    карточки, записанного на этого принципала: место на сервере он вернёт всегда, долю подписки —
+    только если это та же подписка."""
     peers = list(everyone)
     if me not in peers:
         peers.append(me)
     by_name = {p.principal: p for p in peers}
-    same = [p for p in peers if shares_quota(me, p)]
+    same = [p for p in peers if shares_quota(me, p, now)]
 
     def mine(principal: str) -> bool:
         # исполнителя убрали из настройки: чья это подписка, неизвестно, и резерв держат все
-        return shares_quota(me, by_name.get(principal, me))
+        return shares_quota(me, by_name.get(principal, me), now)
 
-    held = load.held if load is not None else ()
+    held = list(load.held) if load is not None else []
+    if own in held:
+        held.remove(own)
     view = quota_view(me, peers, now)
     unseen = [p for p, at in (load.finished if load is not None else ())
               if view.measured_at is not None and at > view.measured_at and mine(p)]
-    on_host = max(0, max(len(held), sum(p.active for p in peers)) - own)
-    on_account = max(0, max(sum(map(mine, held)), sum(p.active for p in same)) - own) + len(unseen)
+    on_host = max(len(held), sum(p.active for p in peers))
+    on_account = max(sum(map(mine, held)), sum(p.active for p in same)) + len(unseen)
 
     cap, cap_at = me.last_capacity, me.capacity_at
     if cap_at is None or now - cap_at > CAPACITY_FRESH:
@@ -454,10 +454,10 @@ class ScaleBoard:
             log.warning("broker scale: reservations not read (%s)", type(exc).__name__)
             return None
 
-    def plan(self, member: Scaled, *, own: int = 0) -> ScalePlan:
+    def plan(self, member: Scaled, *, own: str | None = None) -> ScalePlan:
         return self._plan(member, self.load, own)
 
-    def _plan(self, member: Scaled, load: Load | None, own: int) -> ScalePlan:
+    def _plan(self, member: Scaled, load: Load | None, own: str | None) -> ScalePlan:
         now = self._clock()
         return plan_for(member, self._members.values(), self.history.view(now), load,
                         self.settings, now, own=own)
@@ -489,10 +489,15 @@ class ScaleBoard:
             if self.load is None:
                 yield NO_ROOM_LEFT
                 return
-            yield Admission(self.plan(member).new > 0, self.plan(member, own=1).new > 0)
+            cards = self.load.cards
+            again = {who for who in set(cards.values()) if self.plan(member, own=who).new > 0}
+            yield Admission(self.plan(member).new > 0,
+                            frozenset(card for card, who in cards.items() if who in again))
 
-    async def confirm(self, member: Scaled) -> bool:
+    async def confirm(self, member: Scaled, room: str, task_id: str) -> bool:
         """Перед самой постановкой: под уже взятую аренду место всё ещё есть. Между допуском и
         постановкой могли измениться лимиты, ёмкость брокера и память сервера. Общие занятые места
         не меняются: в них осталась бы аренда, которую отказ брокера сейчас же освободит."""
-        return self._plan(member, await self._read_load(), 1).new > 0
+        load = await self._read_load()
+        own = load.cards.get((room, task_id)) if load is not None else None
+        return self._plan(member, load, own).new > 0

@@ -14,18 +14,23 @@ from test_office_broker_scale import (
     OTHER,
     Member,
     _account,
+    _board,
     _calm,
     _iso,
     _member,
     _plan,
+    _three,
 )
+from vera_shared.office import file_barrier
 from vera_shared.office.executors.broker_port import BrokerAccount, BrokerQuotaWindow
 from vera_shared.office.executors.broker_quota import (
+    CAPACITY_FRESH,
     quota_key,
     quota_view,
     shares_quota,
 )
-from vera_shared.office.executors.broker_reservations import Load
+from vera_shared.office.executors.broker_reservations import ADMISSION_LOCK_KEY, Load
+from vera_shared.office.routing.policy_lock import POLICY_LOCK_KEY
 
 HOST = _calm(**BIG)
 
@@ -39,7 +44,7 @@ def _pair(used: float = 60, second: float = 60, *, mark: str | None = MARK,
 
 def test_two_names_of_one_subscription_share_reservations() -> None:
     pair = first, second = _pair()
-    assert quota_key(first) == quota_key(second) == ("claude", MARK)
+    assert quota_key(first, NOW) == quota_key(second, NOW) == ("claude", MARK)
     held = Load(held=("broker-claude", "broker-claude2"))  # записаны только на исполнителей
     for me in pair:
         assert _plan(me, pair, host=HOST).new == 3
@@ -99,7 +104,8 @@ def test_a_name_without_a_fingerprint_starts_nothing_and_holds_places_of_its_pro
 def test_the_same_name_at_two_providers_is_two_subscriptions() -> None:
     claude = _member(account=_account(60))
     codex = _member(principal="broker-codex", login=CODEX, account=_account(60))  # тот же отпечаток
-    assert not shares_quota(claude, codex) and quota_key(claude) != quota_key(codex)
+    assert not shares_quota(claude, codex, NOW)
+    assert quota_key(claude, NOW) != quota_key(codex, NOW)
     held = Load(held=("broker-claude",) * 2)
     assert _plan(claude, [claude, codex], host=HOST, load=held).new == 1
     assert _plan(codex, [claude, codex], host=HOST, load=held).new == 3
@@ -108,5 +114,58 @@ def test_the_same_name_at_two_providers_is_two_subscriptions() -> None:
 def test_one_name_with_two_fingerprints_shares_until_both_answers_are_new() -> None:
     old, new = _member(principal="broker-a"), _member(principal="broker-b",
                                                       account=_account(60, mark=OTHER))
-    assert shares_quota(old, new)
+    assert shares_quota(old, new, NOW)
     assert _plan(new, [old, new], host=HOST, load=Load(held=("broker-a",))).new == 2
+
+
+def test_a_neighbour_answer_that_grew_old_no_longer_proves_another_subscription() -> None:
+    pair = first, second = _pair(60, 20, mark=OTHER)
+    held = Load(held=("broker-claude",) * 2)
+    first.capacity_at = NOW - CAPACITY_FRESH
+    assert _plan(second, pair, host=HOST, load=held).new == 7
+    first.capacity_at -= timedelta(seconds=1)  # вход могли сменить: резервы соседа общие
+    assert quota_key(first, NOW) is None and shares_quota(first, second, NOW)
+    assert _plan(second, pair, host=HOST, load=held).new == 5
+    assert quota_view(first, pair, NOW).state == "stale"
+    assert _plan(first, pair, host=HOST).new == 0
+
+
+def test_an_old_answer_of_the_same_subscription_still_counts_as_its_measurement() -> None:
+    pair = first, second = _pair(80, 30, ago=-timedelta(minutes=1))
+    first.capacity_at = NOW - timedelta(minutes=5)
+    assert quota_view(second, pair, NOW).used["5h"] == 80
+
+
+def test_a_resubmitted_card_gives_back_only_its_own_place_of_this_subscription() -> None:
+    pair = _, second = _pair(20, 80, mark=OTHER)  # у второй подписки место для одного прогона
+    held = Load(held=("broker-claude", "broker-claude2"))
+    assert _plan(second, pair, host=HOST, load=held).new == 0
+    assert _plan(second, pair, host=HOST, load=held, own="broker-claude").new == 0
+    assert _plan(second, pair, host=HOST, load=held, own="broker-claude2").new == 1
+    same = _, alias = _pair(70, 70)
+    assert _plan(alias, same, host=HOST, load=held).new == 0
+    assert _plan(alias, same, host=HOST, load=held, own="broker-claude").new == 1
+
+
+@pytest.mark.asyncio
+async def test_admission_and_confirmation_look_at_the_card_itself() -> None:
+    first, second = _pair(20, 80, mark=OTHER)
+    theirs, ours = ("main", "t1"), ("main", "t2")
+    board = _board("on", _three(), Load(
+        held=("broker-claude", "broker-claude2"),
+        cards={theirs: "broker-claude", ours: "broker-claude2"}))
+    for _ in range(3):
+        board.sample(force=True)
+    for member in (first, second):
+        board.join(member)
+    async with board.admission(second) as room:
+        assert not room.fresh and room.again == {ours}
+        assert room.resubmits(*ours) and not room.resubmits(*theirs)
+    assert await board.confirm(second, *ours)
+    assert not await board.confirm(second, *theirs)
+    assert not await board.confirm(second, "main", "t3")  # своего резерва у карточки нет
+
+
+def test_the_office_locks_have_different_keys() -> None:
+    """accept внутри допуска берёт блокировки файлов и политики в другой сессии БД."""
+    assert len({ADMISSION_LOCK_KEY, file_barrier.LOCK_KEY, POLICY_LOCK_KEY}) == 3
