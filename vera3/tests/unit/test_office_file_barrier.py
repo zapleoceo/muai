@@ -38,6 +38,11 @@ def coder(monkeypatch):
     async def _fits(*_args):
         return fitness.Needs()
 
+    async def _opens(gate, *_args):  # the subscription is not the subject here, and some callers have no instance
+        gate.left = batch_quota.Left(9, "reserve")
+        return True
+
+    monkeypatch.setattr(batch_quota.Gate, "opens", _opens)
     monkeypatch.setattr(fitness, "withheld", _fits)
     monkeypatch.setenv("OFFICE_PM_BATCHES", "on")
 

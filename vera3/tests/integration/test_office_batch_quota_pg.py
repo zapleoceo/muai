@@ -204,7 +204,10 @@ async def test_without_the_mode_there_is_no_lock_and_no_look(pg_db, monkeypatch,
 
 
 async def test_a_task_that_outlives_the_admission_has_no_part_in_its_lock(pg_db, monkeypatch):  # noqa: F811
-    from vera_shared.office.executors.broker_reservations import one_at_a_time, take_turn
+    from vera_shared.office.executors.broker_reservations import (
+        one_at_a_time,
+        take_turn,
+    )
 
     _rule_on(monkeypatch)
     leave = asyncio.Event()
