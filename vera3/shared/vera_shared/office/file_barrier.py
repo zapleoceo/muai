@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.batches import BatchMode, Card, batch_mode, collide
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX
-from vera_shared.office.files_in_work import held_card, in_work
+from vera_shared.office.files_in_work import in_work
 from vera_shared.room.personal import is_personal
 from vera_shared.room.privacy import may_name
 from vera_shared.timeutil import utc_naive_now
@@ -66,7 +66,7 @@ class Work:
         held, others, busy = [], [], []
         rows = list(rows)
         for row in rows:
-            card = held_card(row)
+            card = Card.of(row)
             (held if taker.holds(row) else others).append(card)
             if not taker.shares_with(row):
                 busy.append(card)

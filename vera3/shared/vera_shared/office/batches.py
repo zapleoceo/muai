@@ -65,7 +65,6 @@ class Card:
     files: frozenset[str] = frozenset()
     links: frozenset[str] = frozenset()
     project: str | None = None  # files collide inside one project, whoever may see the card
-    parked: bool = False  # held, but the holder only waits for something: known of cards in work alone
 
     @classmethod
     def of(cls, row: Any) -> Card:
@@ -87,9 +86,8 @@ class Card:
 
     @property
     def in_unknown_group(self) -> bool:
-        """Nobody said what the card changes. Only where cards are taken by themselves, so not personal or Jira ones.
-        A card whose holder waits stops nobody: a guess about its files is no reason to stand still for days."""
-        return self.area is not None and not self.files and not self.parked
+        """Nobody said what the card changes. Only where cards are taken by themselves, so not personal or Jira ones."""
+        return self.area is not None and not self.files
 
     @property
     def may_wait(self) -> bool:
