@@ -13,7 +13,7 @@
 .jr-table :is(th,.jr-row > td) { padding:0 var(--space-2); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
   border-bottom:var(--border-w) solid var(--line); }
 .jr-table th:nth-child(1) { width:100px; }
-.jr-table th:nth-child(3) { width:25%; }
+.jr-table th:nth-child(3) { width:32%; }
 .jr-table th:nth-child(4) { width:132px; }
 .jr-table th:nth-child(5) { width:146px; }
 .jr-row { height:var(--target); cursor:pointer; }

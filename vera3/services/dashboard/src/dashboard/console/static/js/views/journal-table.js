@@ -2,29 +2,21 @@
  * Строка — это время, фраза, карточка, кто и итог. Служебное показывается по нажатию на строку. */
 import { fill, h } from "../dom.js";
 import { parseUtc, when } from "../format.js";
-import { agentName } from "../ui.js";
 
 const HEADS = ["Время", "Что произошло", "Карточка", "Кто", "Итог"];
 const EXACT = new Intl.DateTimeFormat("ru-RU", { dateStyle: "short", timeStyle: "medium" });
-// Служебные участники. Поиск по этим именам знает и сервер: `_NAMES` в office_journal.py.
-const SERVICES = {
-  watchdog: "Диспетчер", janitor: "Сторож карточек", system: "Система", office_dashboard: "Пульт",
-  "office-qa": "ОТК", "broker-claude": "Claude (брокер)", "broker-codex": "Codex (брокер)",
-};
 const OPAQUE = /[0-9a-f]{16}|[0-9a-f]{8}-[0-9a-f]{4}-/i;
 
-export const actor = (name) => (name ? SERVICES[name] ?? agentName(name) : "—");
 export const exactTime = (value) => EXACT.format(parseUtc(value));
 
-/** Короткое имя карточки из её номера: без даты в конце; случайный номер не показываем. */
+/** Имя карточки без названия берётся из номера: без даты в конце; случайный номер не показываем. */
 function cardName(id) {
-  const inbox = /^vera-inbox-(\d+)$/.exec(id);
-  if (inbox) return `Входящее ${inbox[1]}`;
   return OPAQUE.test(id) ? "Открыть карточку" : id.replace(/-20\d{6}$/, "");
 }
 
-export const cardLink = (room, id) =>
-  h("a", { href: `#task:${encodeURIComponent(room)}:${encodeURIComponent(id)}`, title: id }, cardName(id));
+export const cardLink = (room, id, title) =>
+  h("a", { href: `#task:${encodeURIComponent(room)}:${encodeURIComponent(id)}`, title: title ? `${title}\n${id}` : id },
+    title || cardName(id));
 
 /** Пары «название — значение» для раскрытой строки; пустые значения пропускаются. */
 export function facts(...pairs) {
@@ -37,7 +29,7 @@ export const journalHead = (title, ...rest) =>
 
 /**
  * @typedef {{key: string, at: string, what: string, count?: number, card?: Node|string|null,
- *   who: string, result?: string|null, tone?: string, details: () => Node[]}} JournalRow
+ *   who?: string|null, result?: string|null, tone?: string, details: () => Node[]}} JournalRow
  * @param {{label: string, more?: () => void, opened?: Set<string>}} options more — дочитать следующую
  *   страницу; opened — раскрытые строки, если таблицу пересоздают вместе с экраном
  */
@@ -55,7 +47,7 @@ export function journalTable({ label, more, opened = new Set() }) {
       h("td", { class: "jr-what" }, h("div", {}, button,
         row.count > 1 ? h("span", { class: "jr-count", title: `Подряд: ${row.count}` }, `×${row.count}`) : null)),
       h("td", { class: "jr-card" }, row.card ?? "—"),
-      h("td", { class: "jr-who", title: row.who }, row.who),
+      h("td", { class: "jr-who", title: row.who }, row.who ?? "—"),
       h("td", { class: `jr-result tone-${row.tone ?? "neutral"}` }, row.result ?? "—"));
     let extra = null;
     function show(open) {

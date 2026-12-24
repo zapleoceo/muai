@@ -25,6 +25,12 @@ from vera_shared.timeutil import utc_naive_now
 from dashboard.console import session
 from dashboard.console.activity import LABELS
 from dashboard.console.areas import PERSONAL, area_of, load_rules
+from dashboard.console.journal_names import (
+    agent_name,
+    agents_named,
+    card_matches,
+    card_title,
+)
 from dashboard.console.journal_page import JournalKey, older_than, read_cursor
 
 router = APIRouter(prefix="/console/api/office", dependencies=[Depends(session.require_console)])
@@ -59,8 +65,6 @@ _FINAL = {"done", "cancelled", "qa_passed", "qa_deployed"}
 _LIMIT = 120
 _METER_LIMIT = 10_000
 _TOKEN = re.compile(r"[\w./:+-]{1,96}")
-# Имена, под которыми экран показывает агентов: искать должно то, что видно.
-_NAMES = {"owner": "дима", "vera": "вера"}
 
 
 def _found(text: str, words: str) -> bool:
@@ -70,8 +74,7 @@ def _found(text: str, words: str) -> bool:
 def _by_action_or_agent(q: str):
     kinds = [kind for kind, label in ACTIONS.items() if _found(q, label)]
     steps = [step for step, label in SENDS.items() if _found(q, label)]
-    names = [agent for agent, name in _NAMES.items() if _found(q, name)]
-    return or_(Event.kind.in_(kinds), _SEND_STEP.in_(steps), Event.agent.in_(names),
+    return or_(Event.kind.in_(kinds), _SEND_STEP.in_(steps), Event.agent.in_(agents_named(q)),
                Event.agent.icontains(q, autoescape=True))
 
 
@@ -100,9 +103,10 @@ def _task_row(event, task, rules) -> dict:
     failed = event.kind in _FAILED or event.send in ("failed", "unknown")
     return {
         "type": "task", "at": _at(event.at), "agent": _label(event.agent) or _UNKNOWN,
+        "who": agent_name(_label(event.agent)),
         "model": _label(event.served), "role": "ОТК" if event.kind.startswith("qa_") else None,
         "action": action,
-        "subject": "Личная задача" if personal else "Рабочая задача",
+        "subject": "Личная задача" if personal else "Рабочая задача", "title": card_title(task, rules),
         "reference": ref,
         "result": ("Проблема" if failed else
                    "Подтверждено" if event.kind in _FINAL or event.send == "sent" else None),
@@ -121,7 +125,7 @@ async def _task_events(db, room, start, now, agent, task, *, text="", before=Non
                case((_SEND_STEP.is_not(None), Event.text)).label("send_text"),
                by_text.label("by_text"), Task)
         .join(Task, and_(Task.room == Event.room, Task.task_id == Event.task_id))
-        .options(load_only(Task.project, Task.refs, Task.paths))
+        .options(load_only(Task.title, Task.project, Task.refs, Task.paths))
         .where(Event.room == room, Event.at.between(start, now),
                or_(Event.kind.in_(ACTIONS), _SEND_STEP.is_not(None)),
                older_than(before, Event.at, "task", (Event.id,)))
@@ -132,13 +136,13 @@ async def _task_events(db, room, start, now, agent, task, *, text="", before=Non
     if task:
         q = q.where(Event.task_id == task)
     if text:
-        q = q.where(or_(by_text, Event.task_id.icontains(text, autoescape=True)))
+        q = q.where(or_(by_text, card_matches(text)))
     rules = load_rules()
     rows = []
     raw = (await db.execute(q)).all()
     for x in raw:
         row = _task_row(x, x[-1], rules)
-        # Номер рабочей карточки скрыт, поэтому совпадение только по нему не показываем.
+        # Номер и название рабочей карточки скрыты: совпадение только по ним не показываем.
         if x.by_text or row["reference"]:
             rows.append((JournalKey(x.at, "task", x.id), row))
     return rows, JournalKey(raw[-1].at, "task", raw[-1].id) if len(raw) > _LIMIT else None
@@ -160,7 +164,7 @@ async def _inbox_attempts(db, room, start, now, agent, task, *, text="", before=
                Attempt.error_kind, Inbox.source_ref, Task)
         .join(Inbox, Inbox.id == Attempt.item_id)
         .join(Task, and_(Task.room == room, Task.task_id == Inbox.task_id))
-        .options(load_only(Task.project, Task.refs, Task.paths))
+        .options(load_only(Task.title, Task.project, Task.refs, Task.paths))
         .where(Attempt.at.between(start, now), Inbox.source_kind == "event",
                older_than(before, Attempt.at, "inbox", (Attempt.item_id, Attempt.n)))
         .order_by(Attempt.at.desc(), Attempt.item_id.desc(), Attempt.n.desc()).limit(_LIMIT + 1)
@@ -168,7 +172,7 @@ async def _inbox_attempts(db, room, start, now, agent, task, *, text="", before=
     if task:
         q = q.where(Inbox.task_id == task)
     if text and not _found(text, "Попытка разбора") and not _found(text, "Входящее"):
-        q = q.where(Inbox.task_id.icontains(text, autoescape=True))
+        q = q.where(card_matches(text))
     results, rules = [], load_rules()
     raw = (await db.execute(q)).all()
     for x in raw:
@@ -178,9 +182,9 @@ async def _inbox_attempts(db, room, start, now, agent, task, *, text="", before=
                 or not _ref(card, area_of(card, rules) == PERSONAL) or not _source_allowed(card, ref)):
             continue
         results.append((JournalKey(x.at, "inbox", x.item_id, x.n), {
-            "type": "inbox", "at": _at(x.at), "agent": _UNKNOWN,
+            "type": "inbox", "at": _at(x.at), "agent": _UNKNOWN, "who": None,
             "model": _label(x.model), "role": "Разбор входящего",
-            "action": "Попытка разбора", "subject": "Входящее",
+            "action": "Попытка разбора", "subject": "Входящее", "title": card_title(card, rules),
             "reference": {"inbox": ref}, "result": _label(x.outcome),
             "reason": "Записана попытка обработки. Это не подтверждает закрытие входящего.",
             "answer": None, "error": _label(x.error_kind),

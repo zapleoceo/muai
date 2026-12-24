@@ -1,9 +1,9 @@
 /** Журнал правил: что заметили правила Офиса, чем это кончилось и кто менял сами правила. */
 import { api } from "../api.js";
 import { h } from "../dom.js";
-import { plural } from "../ui.js";
+import { agentName, plural } from "../ui.js";
 import { liveView } from "../view.js";
-import { actor, cardLink, exactTime, facts, journalHead, journalTable } from "./journal-table.js";
+import { cardLink, exactTime, facts, journalHead, journalTable } from "./journal-table.js";
 import { guardSettings, rollback, word } from "./settings.js";
 
 // Подсказки сторожа карточек (vera_shared.office.janitor.rules)
@@ -48,11 +48,11 @@ function hitEntry(hit, { items, history, cards }) {
     : mode === "enforce" ? { result: "Остановлено", tone: "critical" }
       : { result: mode ? "Только записано" : null };
   return {
-    at: hit.at, who: actor(hit.actor), ...outcome,
+    at: hit.at, who: hit.who, ...outcome,
     what: HINTS[hit.action] ?? `Правило «${title}» против: ${ACTIONS[hit.action] ?? "действие агента"}`,
-    card: hit.room && hit.task_id ? () => cardLink(hit.room, hit.task_id) : null, cardId: hit.task_id,
+    card: hit.room && hit.task_id ? () => cardLink(hit.room, hit.task_id, hit.title) : null, cardId: hit.task_id,
     details: () => [facts(["Точное время", exactTime(hit.at)], ["Причина", hit.reason], ["Правило", title],
-      ["Режим правила", mode && word(mode)], ["Номер карточки", hit.task_id],
+      ["Режим правила", mode && word(mode)], ["Карточка", hit.title], ["Номер карточки", hit.task_id],
       ["Коды", [hit.guard_key, hit.action, hit.actor].join(" · ")])],
   };
 }
@@ -61,7 +61,7 @@ function changeEntry(change, { items }, reload) {
   const current = items.find((g) => g.guard_key === change.guard_key);
   const title = current?.title ?? change.guard_key;
   return {
-    at: change.at, who: actor(change.changed_by), result: word(change.mode),
+    at: change.at, who: agentName(change.changed_by), result: word(change.mode),
     what: `${change.rollback_of ? "Возвращён прежний режим правила" : "Изменён режим правила"} «${title}»`,
     details: () => [facts(["Точное время", exactTime(change.at)], ["Причина", change.reason],
       ["Было", change.prev_mode && word(change.prev_mode)], ["Стало", word(change.mode)],
@@ -120,25 +120,54 @@ export function guardLogView(root) {
         h("p", { class: "muted" }, `Правила появятся с этапом ${data.stage}.`))];
     }
     // первые версии правил создаёт сама система: владельцу они ничего не говорят
-    const changes = data.history.filter((change) => change.changed_by !== "system");
-    const entries = [...data.hits.map((hit) => hitEntry(hit, data)),
-      ...changes.map((change) => changeEntry(change, data, reload))].sort((a, b) => (a.at < b.at ? 1 : -1));
-    const waiting = entries.filter((entry) => entry.attention);
-    const table = journalTable({ label: "Журнал правил", opened });
+    const changes = data.history.filter((change) => change.changed_by !== "system")
+      .map((change) => changeEntry(change, data, reload));
+    let hits = data.hits.map((hit) => hitEntry(hit, data));
+    let boardFailed = !data.cards;
+    let next = data.hits_next;
+    let loading = false;
+    let failure = null;
+    const table = journalTable({ label: "Журнал правил", opened, more: () => void older() });
     const settings = guardSettings(data.items, reload);
-
-    const filter = h("button", { type: "button", class: "plain", onclick: () => { onlyOpen = !onlyOpen; paint(); } },
-      `Требуют внимания: ${waiting.length}`);
+    const filter = h("button", { type: "button", class: "plain", onclick: () => { onlyOpen = !onlyOpen; paint(); } });
     const tune = h("button", { type: "button", class: "text", onclick: () => { setup = !setup; paint(); } },
       "Настроить правила");
+
+    async function older() {
+      if (loading || !next) return;
+      loading = true;
+      failure = null;
+      try {
+        const page = await api.guards(next);
+        const cards = await openCards(page.hits);
+        boardFailed ||= !cards;
+        hits = [...hits, ...page.hits.map((hit) => hitEntry(hit, { ...data, cards }))];
+        next = page.hits_next;
+      } catch (error) {
+        failure = error;
+      }
+      loading = false;
+      paint();
+    }
+
     function paint() {
+      const entries = [...hits, ...changes].sort((a, b) => (a.at < b.at ? 1 : -1));
+      const waiting = entries.filter((entry) => entry.attention);
       const shown = onlyOpen ? waiting : entries;
+      // пока прочитаны не все записи, число неполное
+      filter.textContent = `Требуют внимания: ${waiting.length}${next ? "+" : ""}`;
       filter.setAttribute("aria-pressed", String(onlyOpen));
       tune.setAttribute("aria-expanded", String(setup));
       settings.hidden = !setup;
       table.set(fold(shown).map(row));
-      table.note(!shown.length && (onlyOpen ? "Сейчас ничего не требует внимания." : "Правила пока ничего не заметили."),
-        !data.cards && "Не удалось узнать, закрыты ли карточки. Обновите страницу.");
+      if (failure) {
+        table.note(failure.message, " ", h("button", { type: "button", class: "text", onclick: () => void older() }, "Повторить"));
+        return;
+      }
+      table.note(next ? "Загружаю ещё… "
+        : !shown.length && (onlyOpen ? "Сейчас ничего не требует внимания. " : "Правила пока ничего не заметили. "),
+      boardFailed && "Не удалось узнать, закрыты ли карточки. Обновите страницу.");
+      if (next) table.watch();
     }
     paint();
     return [h("div", { class: "page jr-page" },

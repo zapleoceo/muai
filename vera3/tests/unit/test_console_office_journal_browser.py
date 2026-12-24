@@ -132,7 +132,7 @@ async def seed_hints():
         # версия правил создана до записей: режим на момент записи берётся из истории
         await db.execute(update(Change).values(at=now - timedelta(days=9)))
         db.add_all([Task(room="main", task_id="closed-card", created_by="dot", status="done"),
-                    Task(room="main", task_id=LONG, created_by="dot", title="секретный заголовок"),
+                    Task(room="main", task_id=LONG, created_by="dot", title="очень длинное название карточки " * 6),
                     Task(room="main", task_id="taken-card", created_by="dot", status="in_progress",
                          lease_holder="claude", lease_until=now + timedelta(hours=1), last_progress_at=now)])
         rows = [("closed-card", "janitor_propose_close", "muai#7 влит и выкачен")] * 3
@@ -161,8 +161,9 @@ async def test_rules_journal_says_what_happened(chromium, served, monkeypatch, w
     assert "Исполнитель пропал" in text[1] and "Исполнитель есть" in text[1]
     assert "карточку можно закрыть" in text[2] and "Ещё открыта" in text[2]
     assert "×3" in text[3] and "Карточка закрыта" in text[3]
+    assert "очень длинное название" in text[2]
     shown = await screen.inner_text()
-    for code in ("janitor", "money_and_secrets", "payment", "muai#", "секретный заголовок"):
+    for code in ("janitor", "money_and_secrets", "payment", "muai#"):
         assert code not in shown
     assert await fits(page, screen)
 
@@ -190,4 +191,24 @@ async def test_rules_journal_empty_and_without_the_board(chromium, served, monke
     assert await screen.locator(".jr-row").count() == 4 - 1  # без итога две подсказки «закрыть» стоят рядом
     assert not await screen.get_by_text("Карточка закрыта").count()
     assert [p for p in problems if "503" not in p] == []
+    await page.context.close()
+
+
+@pytest.mark.parametrize("served", ["unseeded"], indirect=True)
+async def test_rules_journal_loads_older_hits(chromium, served, monkeypatch):
+    await seed_hints()
+    async with get_session() as db:
+        db.add_all([Hit(guard_key="money_and_secrets", mode="observe", room="main", task_id=f"old-{n}", actor=f"bot-{n}",
+                        action="payment", would_block=True, data={"reason": "x"}, at=utc_naive_now()) for n in range(120)])
+    page, screen, problems = await open_section(chromium, served, monkeypatch, "events", 1280)
+    content = window(page, "office").locator(".content")
+    rows = screen.locator(".jr-row")
+    for _ in range(40):
+        if await rows.count() == 124:
+            break
+        await content.evaluate("el => { el.scrollTop = el.scrollHeight; }")
+        await page.wait_for_timeout(150)
+    assert await rows.count() == 124
+    await screen.get_by_role("button", name="Требуют внимания: 1", exact=True).wait_for()
+    assert problems == []
     await page.context.close()

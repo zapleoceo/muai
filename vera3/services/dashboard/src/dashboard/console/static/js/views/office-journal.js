@@ -1,6 +1,6 @@
 /** Журнал работы: все действия с карточками Офиса, новые сверху, старые подгружаются при прокрутке. */
 import { api, button, h } from "../kit.js";
-import { actor, cardLink, exactTime, facts, journalHead, journalTable } from "./journal-table.js";
+import { cardLink, exactTime, facts, journalHead, journalTable } from "./journal-table.js";
 
 const UNKNOWN = "Не зафиксировано";
 const SEND = /^(?:prepared|checked|refused|started|sent|failed|unknown): /;
@@ -14,16 +14,16 @@ const known = (value) => (value && value !== UNKNOWN ? value : null);
 
 function row(item) {
   const ref = item.reference;
-  const card = ref?.inbox ? h("a", { href: "#event:" + ref.inbox }, "Входящее")
-    : ref?.task ? cardLink(ref.room, ref.task) : item.subject;
+  const card = ref?.inbox ? h("a", { href: "#event:" + ref.inbox, title: item.title }, item.title || "Входящее")
+    : ref?.task ? cardLink(ref.room, ref.task, item.title) : item.subject;
   const [result, tone] = RESULTS[item.result] ?? [null, "neutral"];
   const sent = SEND.test(item.reason ?? "");
   const following = item.following ?? [];
   return {
     key: [item.at, item.type, item.action, item.agent, ref?.task ?? ref?.inbox ?? ""].join("|"),
-    at: item.at, what: item.action, card, who: actor(known(item.agent)), result, tone,
+    at: item.at, what: item.action, card, who: item.who, result, tone,
     details: () => [
-      facts(["Точное время", exactTime(item.at)], ["Номер карточки", ref?.task],
+      facts(["Точное время", exactTime(item.at)], ["Карточка", item.title], ["Номер карточки", ref?.task],
         [sent ? "Кому" : "Пояснение", item.reason?.replace(SEND, "")], ["Ответ", item.answer], ["Роль", item.role],
         ["Модель", item.model], ["Агент", known(item.agent)],
         ["Код итога", item.type === "inbox" && item.result], ["Ошибка", item.error],
