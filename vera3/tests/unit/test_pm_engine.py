@@ -335,7 +335,7 @@ async def test_a_constant_failure_stops_and_shows_the_reason(broker, monkeypatch
                        "refusal": studio_broker.BrokerError(422, "Плохой запрос", status=422)}[fault]]
     if fault == "effect":
         monkeypatch.setattr(office_pm, "issue", AsyncMock(side_effect=RuntimeError))
-    await order()
+    await order(trusted=False)  # a trusted assignment goes to the pool instead, see below
     event = await drive()
     assert event["state"] == "failed" and len(broker.bodies) == turns
     (key, status, why), = await shown()
@@ -352,6 +352,36 @@ async def test_a_constant_failure_stops_and_shows_the_reason(broker, monkeypatch
     assert not any("Пульт" in m.body or "Добавить поле" in m.body for m in sent)  # no text of the assignment
     await order("again")  # the owner repeats the assignment
     assert [(k, s) for k, s, _ in await shown()] == [("again", "queued")]
+
+
+@pytest.mark.parametrize("fault,turns", [("answer", 6), ("broker", 3), ("refusal", 1)])
+async def test_a_trusted_brief_the_pm_cannot_write_goes_to_the_pool(broker, fault, turns):
+    broker.replies = [{"answer": "{}", "broker": {"status": "error", "error_code": "host_fault"},
+                       "refusal": studio_broker.BrokerError(422, "Плохой запрос", status=422)}[fault]]
+    await order()
+    assert (await drive())["state"] == "failed" and len(broker.bodies) == turns
+    doc = await brief_doc()
+    assert (doc["state"], doc["reason"], doc["responsible"]) == ("ready", office_pm.UNPREPARED, SERVER_DISPATCHER)
+    assert doc["qa_required"] and doc["complexity"] == "complex"
+    assert "PM не смог подготовить ТЗ" in doc["brief"] and "Добавить поле в Пульт" in doc["brief"]
+    assert await receipt_reason() == office_pm.UNPREPARED and await shown() == []
+    async with get_session() as db:
+        card = await db.get(RoomTaskRow, ("main", "c"))
+        assert (card.responsible, card.auto_pickup, card.status, card.lease_holder) == (
+            SERVER_DISPATCHER, True, "open", None)
+        assert not [m for m in await db.scalars(select(RoomMessageRow)) if m.message_id.startswith("pm-brief-failed")]
+    assert await _next(await _worker("Free")) == "c"
+
+
+async def test_a_trusted_brief_that_cannot_be_issued_still_stops(broker, monkeypatch):
+    broker.replies = [BRIEF]
+    monkeypatch.setattr(office_pm, "issue", AsyncMock(side_effect=RuntimeError))
+    await order()
+    assert (await drive())["state"] == "failed"
+    (key, status, why), = await shown()
+    assert (key, status) == ("c", "failed") and "Ошибка шага" in why
+    async with get_session() as db:
+        assert await db.get(RoomTaskRow, ("main", "c")) is None
 
 
 async def test_the_stop_and_its_messages_are_one_transaction(broker, monkeypatch):

@@ -57,7 +57,9 @@ async def _follow(row: Row) -> None:
     """Show on the card what its event waits for. The engine may also end the event without asking the role."""
     event = await store.require(row["engine"])
     if event["state"] in office_pm.ENDED:
-        await office_pm.give_up(row["id"], event.get("error") or "Обработка остановлена")
+        reason = event.get("error") or "Обработка остановлена"
+        if event["state"] != "failed" or not await _failure_to_pool(row, reason):
+            await office_pm.give_up(row["id"], reason)
         return
     if (office_pm.waits_quota(event) and event["waits"].startswith("Ждёт лимита подписки")
             and await _quota_to_pool(row, event)):
@@ -77,25 +79,48 @@ async def _follow(row: Row) -> None:
             await office_pm.tell_quota(row)
 
 
-async def _quota_to_pool(row: Row, event: Row) -> bool:
-    """Trusted work of any project must not be held for one PM account."""
+async def _unprepared(row: Row, why: str) -> Row | None:
+    """The owner's goal as it is, for the common pool. None: this brief must wait for the PM."""
     if (not row.get("trusted") or not pm_engine.takes_new()
             or common_pool.device_closed(row["project"], row["title"], row["goal"])):
-        return False
+        return None
     policy, basis = await _basis(row["project"])
     if not policy.allowed:
-        return False
+        return None
     # Do not invent implementation details or discard any part of the owner's
     # goal. Without the PM's assessment, select the conservative tier and QA.
-    text = ("Исходное доверенное поручение; PM недоступен по квоте. "
+    text = (f"Исходное доверенное поручение; {why}. "
             "Уточни контекст, оцени сложность, выполни с обязательным ОТК.\n"
             + redact_view(row["goal"]))
     if len(text) > NEXT_ACTION_MAX:
+        return None
+    return {**basis, "brief": text, "complexity": "complex",
+            "models": list(pm_models.CLASSES["complex"]), "qa_required": True,
+            "decision_reason": f"{why}; исходная доверенная задача, независимая проверка.",
+            "executor_model": None}
+
+
+async def _failure_to_pool(row: Row, reason: str) -> bool:
+    """PM could not write the brief: trusted work goes to the pool as with the quota.
+
+    A savepoint keeps a failing issue from taking the stop of the brief with it."""
+    if not (ready := await _unprepared(row, "PM не смог подготовить ТЗ")):
         return False
-    ready = {**basis, "brief": text, "complexity": "complex",
-             "models": list(pm_models.CLASSES["complex"]), "qa_required": True,
-             "decision_reason": "PM недоступен по квоте; исходная доверенная задача, независимая проверка.",
-             "executor_model": None}
+    async with st._use() as db:
+        try:
+            async with db.begin_nested():
+                await office_pm.issue(db, {**row, **ready}, unprepared=True)
+        except Exception as exc:  # noqa: BLE001 - the brief then stops with its reason, as before
+            log.warning("Brief %s did not reach the pool: %s", row["id"], type(exc).__name__)
+            return False
+    log.info("Brief %s went to the pool without PM: %s", row["id"], reason)
+    return True
+
+
+async def _quota_to_pool(row: Row, event: Row) -> bool:
+    """Trusted work of any project must not be held for one PM account."""
+    if not (ready := await _unprepared(row, "PM недоступен по квоте")):
+        return False
     if not (current := await store.current(event)) or not office_pm.waits_quota(current):
         return False
     if not await _live(current):
@@ -120,7 +145,7 @@ def _stop(event: Row) -> roles.Fail | None:
     reason = f"Не удалось {event['failures']} раз подряд: {event['error']}"
 
     async def effect() -> None:
-        if row := await _live(event):
+        if (row := await _live(event)) and not await _failure_to_pool(row, reason):
             await office_pm.give_up(row["id"], reason)
 
     return roles.Fail(reason, effect)
