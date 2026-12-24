@@ -40,6 +40,14 @@ class BrokerJobErrored(BrokerCallFailed):
         self.job_id = job_id
 
 
+class BrokerJobCancelled(BrokerCallFailed):
+    """The job was cancelled at the broker. Not a BrokerJobErrored: callers treat the two differently."""
+
+    def __init__(self, job_id: int | str) -> None:
+        super().__init__(f"job {job_id} unexpected status: 'cancelled'")
+        self.job_id = job_id
+
+
 def _short(body: str, limit: int = 200) -> str:
     """Тело ошибки для сообщения: одна строка. HTML-страница Cloudflare
     иначе растекалась многострочником по логам и triage_error."""

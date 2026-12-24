@@ -26,6 +26,7 @@ from vera_shared.db.models import UsageLogRow
 from vera_shared.llm.agent_registry import get_agent, prepare_payload
 from vera_shared.llm.broker_errors import (
     BrokerCallFailed,
+    BrokerJobCancelled,
     BrokerJobErrored,
     BrokerJobGone,
     BrokerJobPending,
@@ -37,6 +38,7 @@ from vera_shared.llm.usage_receipts import usage_fields, usage_meter
 
 __all__ = [
     "BrokerCallFailed",
+    "BrokerJobCancelled",
     "BrokerJobErrored",
     "BrokerJobGone",
     "BrokerJobPending",
@@ -282,12 +284,13 @@ async def chat_async_via_broker(
             return await _poll_job(c, resume_job_id, ceiling=ceiling, poll_after_s=2.0,
                                    workflow=workflow, event_id=event_id,
                                    capability=capability, agent=agent, long_poll=long_poll)
-        except (BrokerJobGone, BrokerJobErrored) as e:
-            if resume_only:
+        except (BrokerJobGone, BrokerJobErrored, BrokerJobCancelled) as e:
+            # Without a key the caller never asked for a replacement of a job somebody cancelled.
+            if resume_only or (isinstance(e, BrokerJobCancelled) and not idempotency_key):
                 raise
             log.info("job %s not resumable (%s) — resubmitting", resume_job_id, type(e).__name__)
-            if idempotency_key and isinstance(e, BrokerJobErrored):
-                # The old key would return the failed job. This one is the same for every worker that repeats the step.
+            if idempotency_key and not isinstance(e, BrokerJobGone):
+                # The old key would return the dead job. This one is the same for every worker that repeats the step.
                 idempotency_key = f"{idempotency_key}.{resume_job_id}"
 
     if not agent:

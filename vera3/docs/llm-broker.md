@@ -142,8 +142,10 @@ computed each image twice. media-worker stores the id as
 before the first poll, so a caller can save the id. `chat_async(idempotency_key=)` covers the time before that: it goes
 out as `Idempotency-Key`, with a queue or a capability, and a repeat with the same key and payload returns the same job
 in any state. The caller must save the key before the call. The broker keeps a key as long as its job. Two cases need another key,
-and the client derives it, the same for every repeat: the resumed job failed (`<key>.<job id>`), or the broker answers 409
+and the client derives it, the same for every repeat: the resumed job failed or was cancelled (`<key>.<job id>`), or the broker answers 409
 because the payload changed (`<key>.changed`). media-worker uses both for photos.
+A cancelled job raises `BrokerJobCancelled`. It is replaced only for a caller that passes a key and not `resume_only`;
+for the others it stays a plain failure, as before.
 
 ### A failed POLL is not a failed job (2026-09-13)
 

@@ -16,7 +16,8 @@ import asyncio
 import logging
 import os
 import signal
-from contextlib import suppress
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, suppress
 
 from vera_shared.db.engine import init_engine
 from vera_shared.inbox.wake import MEDIA, try_wake
@@ -25,6 +26,7 @@ from vera_shared.llm.circuit import llm_cooldown_remaining_s
 from media_worker.recognize import _process_one, warm_entity_cache
 from media_worker.repository import (
     BATCH,
+    LeaseLost,
     _claim_batch,
     _claim_limit,
     _on_failure,
@@ -35,6 +37,7 @@ from media_worker.repository import (
 log = logging.getLogger("media-worker")
 POLL_S = int(os.environ.get("MEDIA_POLL_S", "3"))
 STOP_GRACE_S = 6.0  # Docker kills 10 s after SIGTERM, the rest is for giving the rows back
+STOP_RELEASE_S = 2.0
 
 
 async def main_loop() -> None:  # pragma: no cover — glue, pieces unit-tested
@@ -80,11 +83,22 @@ async def _claim(*, voice_only: bool) -> list[dict]:
     try:
         return await asyncio.shield(claim)
     except asyncio.CancelledError:
-        await asyncio.wait({claim})
-        if not claim.exception():
-            for row in claim.result():
-                await _give_back(row)
+        async with _release_limit():
+            await asyncio.wait({claim})
+            if not claim.exception():
+                for row in claim.result():
+                    await _give_back(row)
         raise
+
+
+@asynccontextmanager
+async def _release_limit() -> AsyncIterator[None]:
+    """A locked row or a silent database must not hold the stop until Docker kills the worker."""
+    try:
+        async with asyncio.timeout(STOP_RELEASE_S):
+            yield
+    except TimeoutError:
+        log.warning("stop: a row was not given back in %s s, its lease has to run out", STOP_RELEASE_S)
 
 
 async def _give_back(row: dict) -> None:
@@ -113,7 +127,8 @@ async def _turn() -> float:
     try:
         await _handle_row(rows[0])
     except asyncio.CancelledError:
-        await _give_back(rows[0])   # the grace is over: the next worker takes the row at once, not after the lease
+        async with _release_limit():
+            await _give_back(rows[0])   # the grace is over: the next worker takes the row at once, not after the lease
         raise
     return 0
 
@@ -123,6 +138,9 @@ async def _handle_row(row: dict) -> None:
     соседние полосы не должны страдать друг за друга."""
     try:
         append, extra_meta, err = await _process_one(row)
+    except LeaseLost as e:
+        log.warning("%s", e)   # the row and its result belong to the other worker
+        return
     except Exception as e:
         append, extra_meta, err = "", {}, f"unexpected: {type(e).__name__}: {e}"
 

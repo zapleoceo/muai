@@ -539,9 +539,10 @@ async def _keyed(monkeypatch, post, *, resume=None, poll=None, queue=None):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("outcome,key", [("gone", "k"), ("errored", "k.7")])
+@pytest.mark.parametrize("outcome,key", [("gone", "k"), ("errored", "k.7"), ("cancelled", "k.7")])
 async def test_resubmit_uses_a_key_that_cannot_return_the_failed_job(monkeypatch, outcome, key):
-    error = bc.BrokerJobGone(7) if outcome == "gone" else bc.BrokerJobErrored(7, "no provider")
+    error = {"gone": bc.BrokerJobGone(7), "errored": bc.BrokerJobErrored(7, "no provider"),
+             "cancelled": bc.BrokerJobCancelled(7)}[outcome]
     post = AsyncMock(return_value={"job_id": 8})
     await _keyed(monkeypatch, post, resume=7, poll=AsyncMock(side_effect=[error, ("ok", {})]))
     assert [call.kwargs["idempotency_key"] for call in post.await_args_list] == [key]
@@ -571,3 +572,18 @@ async def test_lost_answer_of_a_submit_is_not_repeated_here(monkeypatch):
     with pytest.raises(bc.BrokerCallFailed):
         await _keyed(monkeypatch, post)
     assert post.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("options", [{}, {"resume_only": True, "idempotency_key": "k", "require_queue": True, "queue": "q"}])
+async def test_cancelled_job_is_not_replaced_for_other_callers(monkeypatch, options):
+    """The dispatcher, finance and the PM get the same failure as before, not a new job."""
+    monkeypatch.setattr(bc, "_client", AsyncMock(return_value=AsyncMock(
+        get=AsyncMock(return_value=_fake_poll("cancelled")))))
+    monkeypatch.setattr(bc, "_post", post := AsyncMock())
+    monkeypatch.setattr("vera_shared.llm.broker_jobs.asyncio.sleep", AsyncMock())
+    with pytest.raises(bc.BrokerCallFailed, match="job 7 unexpected status: 'cancelled'") as exc:
+        await bc.chat_async_via_broker(agent="office", messages=[{"role": "user", "content": "x"}],
+                                       capability="chat:fast", resume_job_id=7, **options)
+    assert not isinstance(exc.value, bc.BrokerJobErrored)
+    post.assert_not_awaited()

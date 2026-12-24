@@ -73,7 +73,44 @@ async def test_release_keeps_the_broker_job_for_the_next_worker(session):
     await repo._release(row)
     [again] = await repo._claim_batch(1)
     assert again["metadata"]["media_job_id"] == 77
-    await repo._keep_job(row, 78)   # the first worker lost its lease and must not write
+    with pytest.raises(repo.LeaseLost):
+        await repo._keep_job(row, 78)
     await repo._release(again)
     [last] = await repo._claim_batch(1)
     assert last["metadata"]["media_job_id"] == 77
+
+
+@pytest.mark.parametrize("known", [None, "key-1"])
+async def test_a_worker_that_lost_the_lease_submits_nothing(session, monkeypatch, known):
+    """The old claim comes back after the lease ran out and another worker took the row."""
+    from unittest.mock import AsyncMock
+
+    from media_worker import __main__ as mw
+    from media_worker import recognize as rec
+    from media_worker import repository as repo
+    from sqlalchemy import text
+
+    async def change(sql):
+        async with session.begin() as s:
+            await s.execute(text(sql))
+
+    async def row_now():
+        async with session() as s:
+            return tuple((await s.execute(text("SELECT content_text, triage_status, metadata FROM events"))).one())
+
+    await change("""UPDATE events SET metadata = metadata || '{"chat_id": 1, "msg_id": 2}'""")
+    if known:
+        await change("""UPDATE events SET metadata = metadata || '{"media_submit_key": "key-1"}'""")
+    monkeypatch.setattr(rec, "_download", AsyncMock(return_value=(b"img", "image/jpeg", None)))
+    monkeypatch.setattr(rec, "chat_async", submit := AsyncMock(return_value=("TOTAL", {})))
+    monkeypatch.setattr(mw, "try_wake", AsyncMock())
+    [old] = await repo._claim_batch(1)
+    await change("UPDATE events SET metadata = metadata - 'media_next_retry_at'")
+    [new] = await repo._claim_batch(1)
+    before = await row_now()
+    await mw._handle_row(old)
+    submit.assert_not_awaited()
+    assert await row_now() == before
+    await mw._handle_row(new)
+    assert submit.await_count == 1
+    assert (await row_now())[:2] == ("[photo]\n--- recognized photo ---\nTOTAL", "pending")

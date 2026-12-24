@@ -647,7 +647,7 @@ async def test_process_one_carries_job_id_when_broker_is_still_working():
                       AsyncMock(side_effect=LLMJobPending(482778, "job 482778 still pending"))):
         seg, extra, err = await rec._process_one(row)
     assert seg == ""
-    assert extra == {"media_job_id": 482778}
+    assert extra == {"media_job_id": 482778, "media_submit_key": "key-1"}
     assert "still pending" in err
     assert not repo._is_permanent(err)
 
@@ -1045,19 +1045,28 @@ async def test_submitted_job_is_noted_before_the_first_poll(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("accepted", [False, True])
-async def test_only_an_unknown_submit_is_repeated_with_the_same_key(monkeypatch, accepted):
-    """An accepted job that failed is a known outcome: the next attempt needs a new job."""
-    async def recognize(*_a, on_submitted, **_kw):
+@pytest.mark.parametrize("accepted,cause,carry", [
+    (False, None, {"media_job_id": 7, "media_submit_key": "key-1"}),
+    (True, None, {"media_job_id": 77, "media_submit_key": "key-1"}),
+    (True, "errored", {}), (True, "cancelled", {}), (True, "empty", {})])
+async def test_only_a_job_known_to_be_over_gets_a_new_key(monkeypatch, accepted, cause, carry):
+    from vera_shared.llm import broker_errors as be
+    from vera_shared.llm.client import LLMCallFailed
+
+    async def chat(*_a, on_submitted, **_kw):
         if accepted:
             await on_submitted(77, "1")
-        raise RuntimeError("broker network")
+        if cause == "empty":
+            return " ", {}
+        reason = {None: be.BrokerCallFailed("broker poll 403"), "errored": be.BrokerJobErrored(77, "x"),
+                  "cancelled": be.BrokerJobCancelled(77)}[cause]
+        raise LLMCallFailed("broker") from reason
 
     monkeypatch.setattr(rec, "_download", AsyncMock(return_value=(b"img", "image/jpeg", None)))
-    monkeypatch.setattr(rec, "_recognize_photo", recognize)
-    _, carry, err = await rec._process_one(
+    monkeypatch.setattr(rec, "chat_async", chat)
+    _, got, err = await rec._process_one(
         {"id": 5, "metadata": {"chat_id": 1, "msg_id": 2, "media_kind": "photo", "media_job_id": 7}})
-    assert err and carry == ({} if accepted else {"media_job_id": 7, "media_submit_key": "key-1"})
+    assert err and got == carry
 
 
 @pytest.mark.asyncio

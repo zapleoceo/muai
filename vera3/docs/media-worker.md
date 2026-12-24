@@ -67,7 +67,8 @@ Code layout (one responsibility per file):
    **A stop gives the rows back.** On SIGTERM (every deploy) `main_loop` claims nothing
    more and waits up to `STOP_GRACE_S` = 6 s for the rows in work: Docker kills after 10 s,
    the rest is left for the release. Then the lanes are cancelled and `_release` drops the
-   lease, so the next worker takes the rows right after its start. No attempt is spent, a second
+   lease, so the next worker takes the rows right after its start. The release has `STOP_RELEASE_S` = 2 s:
+   a row locked by somebody else, or a silent database, keeps its lease instead of holding the stop past 10 s. No attempt is spent, a second
    SIGTERM changes nothing. A claim that is already running is finished first (`_claim`): cancelled
    during its commit, it kept the lease in 81 of 1000 stops. Until 2026-12-24 the process, being
    PID 1, ignored SIGTERM and was killed with the lease on: on 17–21.12.2026 five photos
@@ -78,8 +79,10 @@ Code layout (one responsibility per file):
    before the submit and sends it as the broker's `Idempotency-Key`; `_keep_job` writes
    `media_job_id` as soon as the job is accepted. The next worker polls the noted job, or, when the
    answer to the submit was lost, submits with the same key and gets the same job. A new job
-   is made only when the broker no longer has the old one, the old one failed, or the prompt or
-   route changed in between. A failure after the job was accepted drops both notes, so the retry gets a new job.
+   is made only when the broker no longer has the old one, the old one failed or was cancelled, or the prompt or
+   route changed in between. While the outcome is unknown (a lost answer, a failed poll), both notes go to the
+   next attempt; only a job that is over without a text (`PhotoJobEnded`) drops them, so the retry gets a new one.
+   Both notes need the own lease: a worker that lost it (`LeaseLost`) submits nothing and writes no result.
    Voice is recognised in one synchronous call without a job: an unfinished one is recognised again.
 5. For each: POST to ingestor-telegram `/media/download` → bytes + mime.
    That endpoint downloads through `ingestor_telegram.media_download.

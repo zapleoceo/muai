@@ -14,11 +14,12 @@ from collections.abc import Awaitable, Callable
 
 import httpx
 from vera_shared.llm.agent_registry import get_agent
+from vera_shared.llm.broker_errors import BrokerJobCancelled, BrokerJobErrored
 from vera_shared.llm.client import LLMCallFailed, LLMJobPending, chat_async
 from vera_shared.llm.queue_route import MEDIA_VISION_QUEUE
 from vera_shared.llm.templates_core import TEMPLATES
 
-from media_worker.repository import _keep_job, _submit_key
+from media_worker.repository import LeaseLost, _keep_job, _submit_key
 
 log = logging.getLogger("media-worker")
 
@@ -92,6 +93,10 @@ def _broker_headers() -> dict[str, str]:
     return {"X-Project-Key": BROKER_PROJECT_KEY}
 
 
+class PhotoJobEnded(RuntimeError):
+    """The broker job is over without a text: only a new job can help."""
+
+
 async def _recognize_photo(image_b64: str, mime: str, event_id: int | None = None,
                            resume_job_id: int | str | None = None,
                            on_submitted: Callable[[int | str, str], Awaitable[None]] | None = None,
@@ -121,10 +126,11 @@ async def _recognize_photo(image_b64: str, mime: str, event_id: int | None = Non
     except LLMJobPending:
         raise
     except LLMCallFailed as e:
-        raise RuntimeError(f"broker vision: {e}") from e
+        ended = isinstance(e.__cause__, (BrokerJobErrored, BrokerJobCancelled))
+        raise (PhotoJobEnded if ended else RuntimeError)(f"broker vision: {e}") from e
     txt = txt.strip()
     if not txt:
-        raise RuntimeError("broker vision returned empty text")
+        raise PhotoJobEnded("broker vision returned empty text")
     return txt
 
 
@@ -157,7 +163,7 @@ async def _process_one(row: dict) -> tuple[str, dict, str | None]:
     if not chat_id or not msg_id or not kind:
         return "", {}, "missing chat_id/msg_id/media_kind in metadata"
 
-    # A failure before a job was accepted leaves its fate unknown: the next attempt repeats the same submit.
+    # Until the job is known to be over, the next attempt needs its id and key, or it would pay for a second one.
     unsettled = {k: meta[k] for k in ("media_job_id", "media_submit_key") if k in meta}
     slot = meta.get("telegram_slot", "primary")
     raw, mime, err = (await _download(chat_id, msg_id) if slot == "primary"
@@ -167,7 +173,7 @@ async def _process_one(row: dict) -> tuple[str, dict, str | None]:
 
     if kind in {"photo", "sticker"}:
         async def keep(job_id: int | str, _version: str) -> None:
-            unsettled.clear()
+            unsettled["media_job_id"] = job_id
             await _keep_job(row, job_id)
 
         try:
@@ -179,7 +185,11 @@ async def _process_one(row: dict) -> tuple[str, dict, str | None]:
         except LLMJobPending as e:
             # Брокер ещё считает — запоминаем джобу, следующая попытка
             # вернётся за результатом, а не отправит фото заново.
-            return "", {"media_job_id": e.job_id}, f"vision: {e}"
+            return "", {**unsettled, "media_job_id": e.job_id}, f"vision: {e}"
+        except LeaseLost:
+            raise
+        except PhotoJobEnded as e:
+            return "", {}, f"vision: {e}"
         except Exception as e:
             return "", unsettled, f"vision: {e}"
         label = "recognized photo" if kind == "photo" else "recognized sticker"

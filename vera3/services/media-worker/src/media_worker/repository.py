@@ -165,23 +165,28 @@ async def _release(row: dict) -> None:
     log.info("event %s: interrupted by shutdown → back to the queue", row["id"])
 
 
+class LeaseLost(Exception):
+    """Another worker has the row now: neither a submit nor a result may come from this one."""
+
+
 async def _note(row: dict, **facts: object) -> None:
     """Write facts about the broker job to the row, while the lease is still ours."""
     async with get_session() as s:
-        await s.execute(text("""
+        res = await s.execute(text("""
             UPDATE events SET metadata = metadata || CAST(:facts AS jsonb)
             WHERE id = :id AND source = 'telegram' AND triage_status = 'media_pending'
               AND metadata->>'media_next_retry_at' = :lease
         """), {"id": row["id"], "facts": json.dumps(facts),
                "lease": (row.get("metadata") or {}).get("media_next_retry_at")})
+    if res.rowcount != 1:
+        raise LeaseLost(f"event {row['id']}: the lease has passed to another worker")
 
 
 async def _submit_key(row: dict) -> str:
     """The key of the submit, written before it. With the same key the broker returns the same job, so a worker
-    that does not know whether the submit arrived may repeat it. If the write fails, nothing is submitted."""
-    if known := (row.get("metadata") or {}).get("media_submit_key"):
-        return known
-    key = f"media-vision-{row['id']}-{uuid4().hex}"
+    that does not know whether the submit arrived may repeat it. If the write fails or the lease is lost,
+    nothing is submitted. A known key is written again: that checks the lease."""
+    key = (row.get("metadata") or {}).get("media_submit_key") or f"media-vision-{row['id']}-{uuid4().hex}"
     await _note(row, media_submit_key=key)
     return key
 
@@ -190,6 +195,8 @@ async def _keep_job(row: dict, job_id: int | str) -> None:
     """The id of an accepted job. A lost note is harmless: the key finds the same job."""
     try:
         await _note(row, media_job_id=job_id)
+    except LeaseLost:
+        raise
     except Exception as e:
         log.warning("event %s: broker job not saved: %s", row["id"], type(e).__name__)
 

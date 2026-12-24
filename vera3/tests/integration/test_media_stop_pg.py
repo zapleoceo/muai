@@ -37,6 +37,8 @@ class Outside:
     def __init__(self) -> None:
         self.jobs: dict[int, float] = {}
         self.keys: dict[str, int] = {}
+        self.cancelled: set[int] = set()
+        self.bad_poll = False   # a proxy page instead of the job
         self.submits, self.posts, self.answer_s = 0, 0, 1.0
         self.accept_answer = ""   # "slow" or "lost": the job is created, but the worker does not learn it
         outside = self
@@ -71,7 +73,12 @@ class Outside:
 
             def do_GET(self) -> None:
                 url = urlsplit(self.path)
-                ready = outside.jobs.get(int(url.path.rsplit("/", 1)[1]))
+                ident = int(url.path.rsplit("/", 1)[1])
+                if outside.bad_poll:
+                    return self._reply([])
+                if ident in outside.cancelled:
+                    return self._reply({"status": "cancelled"})
+                ready = outside.jobs.get(ident)
                 if ready is None:
                     return self._reply({"detail": "not found"}, 404)
                 left = ready - time.monotonic()
@@ -176,8 +183,8 @@ async def test_photos_in_work_are_finished_before_the_stop(db, outside):
                                 ("media_pending", False, None, 0)]
 
 
-@pytest.mark.parametrize("known,submits", [(True, 2), (False, 4)])
-async def test_the_next_worker_takes_the_answer_of_the_same_jobs(db, outside, known, submits):
+@pytest.mark.parametrize("fate,submits", [("known", 2), ("forgotten", 4), ("cancelled", 4)])
+async def test_the_next_worker_takes_the_answer_of_the_same_jobs(db, outside, fate, submits):
     outside.answer_s = 12.0
     await photos(db, 2)
     first = await start(outside)
@@ -191,9 +198,12 @@ async def test_the_next_worker_takes_the_answer_of_the_same_jobs(db, outside, kn
         assert await asyncio.wait_for(first.wait(), 9) == 0
         assert 5 < time.monotonic() - stopped < 9, "Docker kills after 10 s"
         assert sorted(await states(db)) == [("media_pending", False, 1, 0), ("media_pending", False, 2, 0)]
-        if not known:
-            outside.jobs.clear()
+        if fate != "known":
             outside.answer_s = 0.5
+        if fate == "forgotten":
+            outside.jobs.clear()
+        if fate == "cancelled":
+            outside.cancelled = {1, 2}
         second = await start(outside)
 
         async def finished():
@@ -204,6 +214,8 @@ async def test_the_next_worker_takes_the_answer_of_the_same_jobs(db, outside, kn
             if worker.returncode is None:
                 worker.kill()
     assert outside.submits == submits
+    async with db() as s:
+        assert not await s.scalar(text("SELECT count(*) FROM events WHERE metadata ? 'media_retry_count'"))
     assert [(job, texts) for _, _, job, texts in await states(db)] == [(None, 1), (None, 1)]
 
 
@@ -244,6 +256,65 @@ async def test_accepted_job_whose_answer_was_lost_is_submitted_once(db, outside,
         spent, key = (await s.execute(text(
             "SELECT metadata->>'media_retry_count', metadata->>'media_submit_key' FROM events"))).one()
     assert (spent, key) == ("1" if how == "lost answer" else None, None)
+
+
+@pytest.mark.parametrize("noted", [True, False])
+async def test_unsaved_job_and_failed_poll_still_mean_one_job(db, outside, noted):
+    """The database refuses the note about the job, then the poll fails. The retry has its id, or only its key."""
+    outside.bad_poll = True
+    await photos(db, 1)
+    async with db.begin() as s:
+        await s.execute(text("""
+            CREATE OR REPLACE FUNCTION refuse_note() RETURNS trigger LANGUAGE plpgsql AS
+            $$ BEGIN RAISE EXCEPTION 'no note'; END $$"""))
+        await s.execute(text("""
+            CREATE TRIGGER refuse_note BEFORE UPDATE ON events FOR EACH ROW
+            WHEN (NEW.metadata ? 'media_job_id' AND NOT NEW.metadata ? 'media_retry_count')
+            EXECUTE FUNCTION refuse_note()"""))
+    worker = await start(outside)
+    try:
+        async def failed():
+            async with db() as s:
+                return await s.scalar(text("SELECT metadata ? 'media_retry_count' FROM events"))
+        await until(failed)
+        async with db.begin() as s:
+            kept = (await s.execute(text("SELECT metadata->>'media_job_id', metadata ? 'media_submit_key' FROM events"))).one()
+            assert tuple(kept) == ("1", True)
+            outside.bad_poll = False
+            gone = "" if noted else " - 'media_job_id'"
+            await s.execute(text(f"UPDATE events SET metadata = metadata - 'media_next_retry_at'{gone}"))
+
+        async def finished():
+            return [row[0] for row in await states(db)] == ["pending"]
+        await until(finished)
+    finally:
+        worker.kill()
+        await worker.wait()
+        async with db.begin() as s:
+            await s.execute(text("DROP FUNCTION refuse_note() CASCADE"))
+    assert outside.submits == 1
+    assert [(job, texts) for _, _, job, texts in await states(db)] == [(None, 1)]
+
+
+async def test_a_locked_row_does_not_hold_the_stop(db, outside):
+    outside.answer_s = 30.0
+    await photos(db, 2)
+    worker = await start(outside)
+    try:
+        async def both_noted():
+            return sum(job is not None for _, _, job, _ in await states(db)) == 2
+        await until(both_noted)
+        async with db.begin() as s:
+            await s.execute(text("SELECT id FROM events WHERE metadata->>'media_job_id' = '1' FOR UPDATE"))
+            stopped = time.monotonic()
+            await terminate(worker)
+            assert await asyncio.wait_for(worker.wait(), 15) == 0
+            assert time.monotonic() - stopped < 9.5, "Docker kills after 10 s"
+    finally:
+        if worker.returncode is None:
+            worker.kill()
+    # Only the locked row waits for its lease, the other one is free at once.
+    assert sorted(await states(db)) == [("media_pending", False, 2, 0), ("media_pending", True, 1, 0)]
 
 
 async def test_a_stop_during_the_claim_never_keeps_the_lease(db, monkeypatch):
