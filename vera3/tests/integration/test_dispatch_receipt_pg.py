@@ -192,3 +192,65 @@ async def test_dashboard_delivery_keeps_its_recipient_without_starving_voice():
     assert await _dispatch_ids() == ["dispatch-voice-after-inbox"]
     assert not await dispatch_one()
     assert (await _row("vera-inbox-0"))["lease_holder"] is None
+
+
+@pytest.mark.usefixtures("pg_db")
+async def test_two_dispatchers_ask_duet_once_and_make_one_offer(monkeypatch):
+    from datetime import timedelta
+    from unittest.mock import AsyncMock
+
+    from bot_telegram import dispatcher
+    from sqlalchemy import select
+    from vera_mcp import duet_wake
+    from vera_shared import duet_wake as target
+    from vera_shared.db.engine import get_session
+    from vera_shared.db.models_console import ConsoleStudioItemRow
+    from vera_shared.db.models_room import RoomTaskEventRow
+    from vera_shared.db.models_voice import VoiceCommandRow
+    from vera_shared.room import handoff, tasks
+    from vera_shared.timeutil import utc_naive_now
+    from vera_shared.voice_help.fast_receive import receive_state
+
+    now = [utc_naive_now()]
+    monkeypatch.setattr(dispatcher, "utc_naive_now", lambda: now[0])
+    monkeypatch.setattr(dispatcher.random, "uniform", lambda a, b: 1.0)
+    task = "help-vc-race"
+    await tasks.open_task(room=ROOM, task_id=task, agent="vera", title="synthetic", project="Vera", priority=0,
+                          paths=None, auto_pickup=True, refs=[{"kind": "voice_command", "ref": "vc-race"}])
+    async with get_session() as s:
+        s.add(VoiceCommandRow(command_id="vc-race", task_id=task, spoken_at=utc_naive_now(), kind="command",
+                              source={"guard": "own", "guard_version": 2}, confidence=0.99,
+                              instruction="Какой сегодня актуальный курс гривны к доллару?"))
+
+    async def both():
+        results = await asyncio.gather(*(dispatcher.dispatch_one() for _ in range(2)), return_exceptions=True)
+        assert not [r for r in results if isinstance(r, Exception)], results
+
+    await both()
+    now[0] += timedelta(seconds=31)
+    await both()
+    assert sorted(await _dispatch_ids()) == [f"dispatch-{task}", f"dispatch-{task}-claude-duet"]
+
+    setting = target.WakeSetting(target.WakeTarget("claude-duet", "trig_01ABC", "synthetic"), "server")
+    fire = AsyncMock(return_value=200)
+    monkeypatch.setattr(target, "fire", fire)
+    monkeypatch.setattr(target, "current_setting", AsyncMock(return_value=setting))
+    await asyncio.gather(duet_wake.wake_for_voice(), duet_wake.wake_for_voice())
+    await asyncio.gather(*duet_wake._pending)
+    assert fire.await_count == 1
+    async with get_session() as s:
+        assert len(list(await s.scalars(select(ConsoleStudioItemRow).where(
+            ConsoleStudioItemRow.kind == duet_wake.VOICE_WAKE)))) == 1
+
+    await asyncio.gather(*(receive_state(room=ROOM, task_id=task, actor=a) for a in ("dot", "claude-duet")))
+    await both()
+    await both()
+    async with get_session() as s:
+        offers = [e.data for e in await s.scalars(select(RoomTaskEventRow).where(
+            RoomTaskEventRow.task_id == task, RoomTaskEventRow.kind == "handoff_offer"))]
+    assert len(offers) == 1 and offers[0]["action"] == "offer"
+    row = await _row(task)
+    assert row["lease_holder"] == "vera" and row["pending_handoff_to"] == offers[0]["to"]
+    results = await asyncio.gather(*(handoff.accept(room=ROOM, task_id=task, agent=a)
+                                     for a in ("dot", "claude-duet")), return_exceptions=True)
+    assert len([r for r in results if isinstance(r, dict)]) == 1

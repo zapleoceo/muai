@@ -197,10 +197,17 @@ def voice_dispatch_id(task_id: str, *, fallback: bool = False) -> str:
     return f"dispatch-{task_id}{suffix}"
 
 
+def voice_dispatches(task_id: str, recipient: str) -> dict[str, str]:
+    """Both request ids and the agent asked by each. The second one exists only after the switch to the fallback."""
+    return {voice_dispatch_id(task_id): recipient, voice_dispatch_id(task_id, fallback=True): VOICE_FALLBACK_TO}
+
+
 def can_fallback_public_voice(*, instruction: str | None, confidence: float | None,
                               source: dict[str, Any] | None, refs: list[dict[str, str]] | None,
                               command_id: str) -> bool:
-    """Only verified owner requests for public facts with no explicitly chosen result recipient."""
+    """Verified owner requests about news, weather or rates with no chosen result recipient.
+
+    The words are those of `external_facts`, so a personal question may match too. Duet may read those."""
     from vera_shared.voice_help.fact_route import external_facts
 
     marks = refs or []

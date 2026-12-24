@@ -1,6 +1,7 @@
 """Authenticated recipient acknowledgment, never an auto-ACK from the sender."""
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Literal
 
 from sqlalchemy import select
@@ -28,6 +29,8 @@ from vera_shared.voice_help.policy import (
 State = Literal["waiting_for_dispatch", "waiting_for_offer", "offered", "already_taken",
                 "already_completed", "not_runnable"]
 
+RETURNED_AFTER = timedelta(seconds=30)
+
 
 async def receive_state(*, room: str, task_id: str, actor: str) -> State:
     if room != help_room() or actor not in {ESCALATE_TO, VOICE_FALLBACK_TO} or not task_id.startswith("help-vc-"):
@@ -51,8 +54,6 @@ async def receive_state(*, room: str, task_id: str, actor: str) -> State:
                 instruction=cmd.instruction, confidence=cmd.confidence, source=cmd.source,
                 refs=task.refs, command_id=command_id)):
             raise HandoffError("not an eligible addressed voice fallback")
-        if actor == ESCALATE_TO and fallback:
-            return "not_runnable"  # the old primary callback may arrive after routing switched
         if task.status == "done":
             return "already_completed"  # work ended; not evidence of owner delivery
         if task.status not in {"open", "in_progress"} or task.recovery_hold:
@@ -61,19 +62,26 @@ async def receive_state(*, room: str, task_id: str, actor: str) -> State:
             if not task.lease_until or task.lease_until <= utc_naive_now():
                 return "not_runnable"
             return "already_taken"  # never hand a duplicate wake the original run's fence
-        if task.lease_holder not in (None, AGENT) or task.pending_handoff_to not in (None, actor):
+        offered = task.pending_handoff_to
+        if task.lease_holder not in (None, AGENT) or not fallback and offered not in (None, actor):
             raise HandoffError("task is routed elsewhere")
         if task.lease_holder != AGENT or not task.lease_until or task.lease_until <= utc_naive_now():
             return "waiting_for_dispatch"
-        dispatch = voice_dispatch_id(task_id, fallback=fallback)
+        dispatch = voice_dispatch_id(task_id, fallback=actor == VOICE_FALLBACK_TO)
         if not await s.scalar(select(Msg.id).where(
                 Msg.room == room, Msg.task_id == task_id, Msg.status == "request",
                 Msg.message_id == dispatch, Msg.from_agent == AGENT, Msg.to_agent == actor)):
             return "waiting_for_dispatch"
-        if not await s.scalar(select(Msg.id).where(
-                Msg.room == room, Msg.task_id == task_id, Msg.status == "ack",
-                Msg.in_reply_to == dispatch, Msg.from_agent == actor).limit(1)):
-            await add_message(s, room=room, message_id=f"received-{dispatch}", from_agent=actor,
+        if offered == actor:
+            return "offered"
+        receipts = list(await s.scalars(select(Msg.created_at).where(
+            Msg.room == room, Msg.task_id == task_id, Msg.status == "ack",
+            Msg.in_reply_to == dispatch, Msg.from_agent == actor).order_by(Msg.id)))
+        # Both are asked after the switch. Whoever comes back later says so again: a used receipt gives no offer.
+        returned = fallback and receipts and receipts[-1] <= utc_naive_now() - RETURNED_AFTER
+        if not receipts or returned:
+            number = f"-{len(receipts) + 1}" if receipts else ""
+            await add_message(s, room=room, message_id=f"received-{dispatch}{number}", from_agent=actor,
                               to_agent=AGENT, task_id=task_id, status="ack", in_reply_to=dispatch,
                               body="Получил поручение.")
-        return "offered" if task.pending_handoff_to == actor else "waiting_for_offer"
+        return "waiting_for_offer"

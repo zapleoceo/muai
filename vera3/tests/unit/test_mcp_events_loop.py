@@ -82,3 +82,17 @@ async def test_empty_outbox_makes_no_http(monkeypatch):
 
     monkeypatch.setattr(events_net.net, "transport", httpx.MockTransport(boom))
     assert await events_loop.deliver_due() == 0
+
+
+async def test_broken_voice_wake_does_not_stop_the_loop(monkeypatch):
+    deliver, wake = AsyncMock(return_value=0), AsyncMock(side_effect=OSError("db"))
+    monkeypatch.setattr(events_loop, "deliver_due", deliver)
+    monkeypatch.setattr(events_loop, "_prune", AsyncMock())
+    monkeypatch.setattr(events_loop.duet_wake, "wake_for_voice", wake)
+    task = asyncio.create_task(events_loop.run_delivery_loop(poll_s=0.01))
+    for _ in range(100):
+        if wake.await_count > 1 and deliver.await_count > 1:
+            break
+        await asyncio.sleep(0.01)
+    await _stop(task)
+    assert wake.await_count > 1 and deliver.await_count > 1
