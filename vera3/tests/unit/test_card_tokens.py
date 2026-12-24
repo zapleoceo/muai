@@ -20,8 +20,15 @@ def test_cache_is_a_part_of_the_input_and_a_repeat_adds_nothing():
     [row] = token_rows([first, first])
     assert (row["calls"], row["input"], row["cache"], row["output"]) == (1, 100, 40, 10)
     assert token_total([row])["total"] == 110
-    [broken] = token_rows([receipt("run:2", 10, 1, cache=11)])
-    assert broken["cache"] is None and broken["input"] == 10
+
+
+def test_cache_reported_apart_from_the_input_is_added_to_it_once():
+    """A Claude run of the Broker: 32 fresh tokens and 732501 read from the cache."""
+    [row] = token_rows([receipt("run:1", 32, 10588, cache=732501)])
+    assert (row["input"], row["cache"], row["output"]) == (732533, 732501, 10588)
+    assert token_total([row])["total"] == 743121
+    [equal] = token_rows([receipt("run:2", 10, 1, cache=10)])
+    assert (equal["input"], equal["cache"]) == (10, 10)
 
 
 def test_unknown_counters_are_not_zero():

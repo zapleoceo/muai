@@ -83,7 +83,7 @@ async def test_tokens_match_exact_task_and_proven_single_event_workflows(sqlite_
         ])
         await db.flush()
         assert await task_effort(db, "main", "T", NOW) == {
-            **NOTHING, "tokens": 24,
+            **NOTHING, "tokens": 224,  # the cache of the first receipt was counted apart from its input
         }
         assert (await task_effort(db, "other", "T", NOW))["tokens"] == 300
         db.add(usage(2, task="T", counted=False))

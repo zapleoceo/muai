@@ -110,7 +110,9 @@ async def test_cache_coverage_excludes_unknown_and_partial_turns(sqlite_db):
     await save_receipt("office-run", 1, {"tokens_in": 100, "tokens_out": 8, "cache_read_tokens": 30})
     rows = {r["operation"]: r for r in (await accounting.agent_usage(7, 0))["rows"]}
     row = rows["sample"]
-    assert (row["calls"], row["cached"], row["cache_hits"]) == (6, 2, 1)
+    # 101 of 100 was counted apart from the input: it joins the sums, but the share stays unknown for it.
+    assert (row["calls"], row["cached"], row["cache_hits"]) == (6, 3, 2)
+    assert (row["input"], row["cache"]) == (701, 181)
     assert (row["cache_matched"], row["cache_input"]) == (80, 200)
     assert rows["office-run"]["cache"] == 30 and not rows["office-run"]["cache_input"]
 

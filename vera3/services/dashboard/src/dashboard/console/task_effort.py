@@ -99,7 +99,7 @@ async def _tokens(db: AsyncSession, room: str, task_id: str, marks: dict[str, li
     shared: set[str] = set()
     if any(r.operation == SESSION for r in receipts):
         shared = await repo.read_shared_receipts(db, room, marks, now)
-    return sum(r.tokens_in + r.tokens_out for r in receipts), any(r.key in shared for r in receipts)
+    return sum(r.input + r.tokens_out for r in receipts), any(r.key in shared for r in receipts)
 
 
 async def task_effort(db: AsyncSession, room: str, task_id: str, now: datetime, events: list | None = None) -> dict:

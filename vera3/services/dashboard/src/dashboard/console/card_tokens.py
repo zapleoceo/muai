@@ -8,7 +8,11 @@ from datetime import datetime
 from typing import Any
 
 from vera_shared.llm.agent_registry import CATALOG
-from vera_shared.llm.usage_receipts import billing_evidence
+from vera_shared.llm.usage_receipts import (
+    billing_evidence,
+    cache_apart,
+    full_input,
+)
 from vera_shared.room.session_runs import OPERATION as SESSION
 
 from dashboard.console.office_telemetry_timing import agent_label
@@ -38,6 +42,15 @@ class Receipt:
     @property
     def counted(self) -> bool:
         return bool(self.meter.get("counted", bool(self.tokens_in or self.tokens_out)))
+
+    @property
+    def input(self) -> int:
+        return full_input(self.tokens_in, self.meter.get("cache"))
+
+    @property
+    def cache_apart(self) -> bool:
+        """The writes to the cache are missing from the input, so it is a lower bound."""
+        return self.counted and cache_apart(self.tokens_in, self.meter.get("cache"))
 
 
 def stage_of(operation: str, at: datetime, rework_since: datetime | None, named: str | None = None) -> str:
@@ -83,10 +96,10 @@ def token_rows(receipts: Iterable[Receipt], rework_since: datetime | None = None
             _add(row, "model_ms", receipt.latency_ms)
         if receipt.counted:
             row["counted"] += 1
-            _add(row, "input", receipt.tokens_in)
+            _add(row, "input", receipt.input)
             _add(row, "output", receipt.tokens_out)
             cache = meta.get("cache")
-            if type(cache) is int and 0 <= cache <= receipt.tokens_in:
+            if type(cache) is int and cache >= 0:
                 _add(row, "cache", cache)
     return list(rows.values())
 
