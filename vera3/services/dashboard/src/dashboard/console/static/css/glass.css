@@ -12,13 +12,13 @@ body {
   backdrop-filter:var(--glass-blur);
 }
 .win, #popover, #toast, .signin main, body>dialog,
-.desktop :is(.vo-office,.desk-metrics,.now,.desk-timeline-panel,.desk-gantt,.desk-kanban,.desk-actions,.inbox-feed,.pending-cancel) {
+.desktop :is(.vo-office,.desk-metrics,.now,.desk-timeline-panel,.desk-gantt,.desk-actions,.inbox-feed,.pending-cancel) {
   background:var(--glass);
   border-color:var(--line);
   box-shadow:var(--glass-shine),var(--shadow);
 }
 /* Widgets have only the smooth wallpaper behind them: a blur would not show, but it halves the frame rate of the scroll. */
-.desktop :is(.vo-office,.desk-metrics,.now,.desk-timeline-panel,.desk-gantt,.desk-kanban,.desk-actions,.inbox-feed,.pending-cancel) {
+.desktop :is(.vo-office,.desk-metrics,.now,.desk-timeline-panel,.desk-gantt,.desk-actions,.inbox-feed,.pending-cancel) {
   border-radius:var(--radius-widget);
 }
 /* The bar and the dock keep one look in both themes: they lie on the wallpaper. */
