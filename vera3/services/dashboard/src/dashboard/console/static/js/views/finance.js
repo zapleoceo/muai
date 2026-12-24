@@ -244,7 +244,9 @@ export function financeView(root,ctx) {
   let month=now().slice(0,7),code="",tab="home",day="",data,broker,drafts=null,attached={},next=null;
   let generation=0,editing=false,checked=0,sourceError="",busy=false;
   let report=null,jumpFilter=null,unified=null,staleOverview=false,calendar=null;
-  const filters={account:"",direction:"",status:"",search:"",open:"",failed:false,visible:50}, accountState={balance:""};
+  const noFilters=()=>({account:"",direction:"",status:"",search:"",open:"",failed:false,visible:50});
+  // У очереди «На разбор» свои отборы: выбранное в истории не должно прятать ждущие решения операции.
+  const filters=noFilters(), queueFilters={...noFilters(),unresolved:true}, accountState={balance:""};
   let primary="history",feedOn=null;
   let menu=null,queue=null,queueError="",queueRun=0,queueBusy=false,panel=null,shown=null,followed=null;
   async function history(){
@@ -504,7 +506,7 @@ export function financeView(root,ctx) {
   const sections=()=>[["history","Баланс"],["calendar","Календарь"],["unresolved","На разбор"],
     ...(feedOn?.enabled?[["questions","Вопросы"],["proposals","Предложения"]].filter(([key])=>primary===key||menu?.[key]!==0):[])];
   function menuBar(){
-    const nav=sectionTabs(sections(),primary,key=>{primary=key;filters.visible=50;draw();});
+    const nav=sectionTabs(sections(),primary,key=>{primary=key;filters.visible=queueFilters.visible=50;draw();});
     paintMenu(nav);
     return nav;
   }
@@ -550,7 +552,7 @@ export function financeView(root,ctx) {
   function queueView(actions){
     if(!queue&&!queueBusy&&!queueError) loadQueue();
     const problem=queueError&&div("warning",queueError,btn("Повторить",()=>{loadQueue();draw();},"ghost"));
-    if(queue) return div("block",problem,unifiedHistory({...unified,items:queue.items,next:null},filters,actions));
+    if(queue) return div("block",problem,unifiedHistory({...unified,items:queue.items,next:null},queueFilters,actions));
     return h("section",{class:"fin-card fin-ledger","aria-label":"История транзакций"},title("Неразобранные"),problem||note("Собираем очередь…"));
   }
   function questionsView(){
@@ -571,7 +573,6 @@ export function financeView(root,ctx) {
         btn("Повторить",()=>refresh(),"ghost"),btn("Ручной журнал и исключения",()=>go("legacy"),"ghost"));
       return;
     }
-    filters.unresolved=primary==="unresolved";
     filters.feed=Boolean(feedOn?.enabled);
     filters.waiting=feedOn?.review||0;
     page.replaceChildren(...[h("header",{class:"fin-head fin-head-unified"},h("h1",{},"Финансы"),
@@ -625,7 +626,7 @@ export function financeView(root,ctx) {
     async classify(row,text) {
       const closed=await classify(finance,row,text);
       if(feedOn?.enabled) feedOn.review=Math.max(0,feedOn.review-closed);
-      filters.open="";
+      filters.open=queueFilters.open="";
       queue=null;recount(month);
       await reload();
     },

@@ -123,6 +123,23 @@ async def test_feed_names_the_statement_row_and_adds_the_missing_one(sqlite_db, 
     assert day["fact"]["out"]["by"] == {"UAH": "25"}  # строка только из ленты в суммы не входит
 
 
+@pytest.mark.parametrize("value", ["2026-12", "2026-09"])
+async def test_day_sums_match_the_listed_rows_beyond_one_history_page(sqlite_db, value):
+    async with st.atomic():
+        for n in range(620):
+            await journal(f"n{n}", kind="expense", title=f"Покупка {n}", amount="1", day=f"2026-12-{n % 20 + 1:02}")
+        for n in range(3):
+            await journal(f"old{n}", kind="income", title=f"Давняя {n}", amount="5", day="2026-09-07")
+    data = await month(value)
+    assert len(data["rows"]) == (620 if value == "2026-12" else 3)
+    for day in data["days"]:
+        listed = [r for r in data["rows"] if r["movement_day"] == day["day"]]
+        assert day["count"] == len(listed)
+        for side, kind in (("out", "expense"), ("in", "income")):
+            total = sum(Decimal(r["amount"]) for r in listed if r["state"] == "fact" and r["kind"] == kind)
+            assert Decimal(day["fact"][side]["by"].get("USD", "0")) == total
+
+
 async def test_only_confirmed_personal_movements_are_counted():
     def op(kind, amount, origin="ledger", **kw):
         return {"id": f"{origin}-{kind}-{amount}", "movement_day": "2026-12-10", "kind": kind, "amount": amount,

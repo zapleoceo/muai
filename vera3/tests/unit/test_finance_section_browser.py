@@ -135,6 +135,33 @@ async def test_balance_accounts_and_calendar(served, chromium, monkeypatch, hous
         await page.context.close()
 
 
+async def test_history_filters_never_hide_what_waits_for_review(served, chromium, household):
+    await journal("unclear", kind="expense", title="Ручная без плательщика", amount="6", day=household, payer="unknown")
+    page, errors = await browser.open_console(chromium, served, 1280, "#finance")
+    try:
+        view = browser.window(page, "finance").locator(".fin-page")
+        history = view.get_by_role("region", name="История транзакций")
+        await history.get_by_label("Счёт", exact=True).select_option(label="Карта Альфа · UAH · Mono")
+        await history.get_by_label("Направление", exact=True).select_option("income")
+        await history.get_by_label("Поиск по операциям", exact=True).press_sequentially("нет такой")
+        await history.get_by_text("Нет записей по этому отбору", exact=False).wait_for()
+        await view.get_by_role("button", name="На разбор", exact=True).click()
+        await history.get_by_text("Ручная без плательщика", exact=True).wait_for()
+        assert await history.locator(".fin-entry").count() == 2  # ручная запись и письмо
+        for label in ("Счёт", "Направление", "Поиск по операциям"):
+            assert await history.get_by_label(label, exact=True).input_value() == ""
+        await view.get_by_role("button", name="Баланс", exact=True).click()
+        assert await history.get_by_label("Направление", exact=True).input_value() == "income"
+        asked: list[str] = []
+        page.on("request", lambda r: asked.append(r.url) if "/api/finance" in r.url else None)
+        await view.get_by_role("button", name="Календарь", exact=True).click()
+        await view.get_by_role("region", name="Впереди").wait_for()
+        assert [u.split("/api/finance")[1].split("?")[0] for u in asked] == ["/calendar/month"]
+        assert not errors
+    finally:
+        await page.context.close()
+
+
 async def test_forecast_becomes_a_plan_only_after_saving(served, chromium, household):
     page, errors = await browser.open_console(chromium, served, 1280, "#finance")
     try:
