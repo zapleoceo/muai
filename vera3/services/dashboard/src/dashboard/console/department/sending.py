@@ -204,8 +204,8 @@ async def close(row: Row, state: str, job: Row, *, reply: Row | None = None) -> 
             return row
         usage = usage_fields(job)
         await store.save_call({**call, **usage, "state": state, "reply": reply})
-        if state == "done" and row.get("broken"):
-            row["broken"] = 0
+        if state == "done":
+            row |= {key: empty for key, empty in (("broken", 0), ("waits", None)) if row.get(key)}
         total = row.get("spend") or {"turns": 0}
         total = {**total, "turns": total["turns"] + 1,
                  **{k: total.get(k, 0) + usage[k] for k in _SUMS if usage[k] is not None}}

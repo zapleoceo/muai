@@ -266,6 +266,24 @@ async def give_up(key: str, reason: str) -> None:
                       f"Причина: {reason}. Поручение нужно повторить."))
 
 
+async def tell_quota(live: dict, reason: str) -> None:
+    """The brief waits for the subscription quota: its receipts show it, Duet and DOT hear it once per assignment."""
+    for source in live["sources"]:
+        receipt = await st.find(repo.RECEIPT, source)
+        if receipt and receipt.get("task_id") == live["id"]:
+            await st.put(repo.RECEIPT, source, dict(receipt, reason=reason))
+    if live.get("quota_told"):
+        return
+    await st.put(KIND, live["id"], dict(live, quota_told=True))
+    async with st._use() as db:
+        for principal, name in pm_engine.PRIVATE_RECIPIENTS.items():
+            await add_message(
+                db, room=office_room(), from_agent=pm_engine.PM, to_agent=principal, status="info",
+                message_id=f"pm-brief-quota-{live['id']}-{principal}",
+                body=(f"{name}, подготовка ТЗ {live['id']}. {reason}. Проект: {live['project']}. "
+                      "Продолжится сама, повторять поручение не нужно."))
+
+
 async def _publish(row: dict) -> None:
     async with st.atomic(), st._use() as db:
         if live := await _held(row):

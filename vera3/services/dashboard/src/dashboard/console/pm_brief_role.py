@@ -43,10 +43,13 @@ async def _follow(row: Row) -> None:
     if event["state"] in office_pm.ENDED:
         await office_pm.give_up(row["id"], event["error"] or "Обработка остановлена")
         return
-    error = event.get("error")
-    reason = error or (event["trace"][-1]["message"] if event.get("due") else "Готовится ТЗ PM")
+    error, waits = event.get("error"), event.get("waits")  # the next request for the quota shows the same wait
+    reason = error or (event["trace"][-1]["message"] if event.get("due") else waits or "Готовится ТЗ PM")
     state = "retry" if error else "queued"
     if (row["state"], row["reason"]) != (state, reason):
+        if reason == waits:
+            await office_pm.tell_quota(row, reason)
+            row = await st.require(office_pm.KIND, row["id"])
         await st.put(office_pm.KIND, row["id"], dict(row, state=state, reason=reason))
 
 

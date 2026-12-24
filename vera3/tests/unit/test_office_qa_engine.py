@@ -541,3 +541,24 @@ async def test_role_is_registered_and_off_by_default(monkeypatch):
     monkeypatch.delenv("OFFICE_QA_ENGINE", raising=False)
     assert app and roles.ROLES["otk"] is office_qa_role.ROLE and not office_qa_role.ROLE.enabled()
     assert office_qa.PART == 60_000
+
+
+async def test_a_spent_quota_keeps_the_card_with_its_developer(engine, github):
+    await card(engine)
+    await submit()
+    await poll()
+    reset = datetime.now(UTC) + timedelta(hours=11)
+    quota = SimpleNamespace(text=None, job={"status": "error", "error_code": "quota_exhausted",
+                                            "retry_at": reset.isoformat()})
+    model = studio_broker.request.__self__
+    model.replies = [quota]
+    for _ in range(3):
+        await worker.tick(schedule=False)
+    row = await last_event()
+    assert row["state"] == "queued" and "лимита подписки" in row["trace"][-1]["message"]
+    async with engine() as s:
+        lease = (await s.get(RoomTaskRow, ("main", "code"))).lease_until
+    assert lease > reset.replace(tzinfo=None) and await state() == "qa_running"
+    await store.save({**row, "due": None})
+    await drive([answer()])
+    assert await state() == "qa_passed" and len(model.asked) == 2

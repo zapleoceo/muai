@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timedelta
 from typing import Any
 
 from fastapi import HTTPException
 from vera_shared.llm.agent_registry import CATALOG, TEMPLATES, prepare_payload
 from vera_shared.llm.subscription_route import UNAVAILABLE, only_these, served_in
 from vera_shared.llm.usage_receipts import save_receipt
+from vera_shared.timeutil import owner_local, parse_iso_naive, utc_naive_now
 
 from dashboard.console import studio_broker
 from dashboard.console.department import roles, routing, sending, store
@@ -25,6 +27,8 @@ KNOWN_CODES = (
     "adapter_error", "adapter_unavailable", "attachment_invalid", "auth_failed", "budget_exhausted", "model_mismatch",
     "model_rerouted", "no_terminal_event", "resume_unsupported", "sandbox_unavailable", "service_unavailable",
     "settings_refused", "tool_invalid", UNAVAILABLE)
+QUOTA_EXHAUSTED = "quota_exhausted"
+QUOTA_PAUSE = 1800  # the Broker does not know the reset
 
 
 def active(row: Row) -> roles.Role | None:
@@ -161,12 +165,38 @@ def _code(row: Row, job: Row) -> str:
     return f" ({code})" if code else ""
 
 
-async def _broken(row: Row, job: Row) -> None:
+def _quota_reset(job: Row) -> datetime | None:
+    try:
+        return parse_iso_naive(job["retry_at"])
+    except (KeyError, AttributeError, TypeError, ValueError):
+        return None
+
+
+async def _out_of_quota(role: roles.Role, row: Row, job: Row) -> None:
+    """Nothing has failed: the event stays in work without spending an attempt and asks again after the reset."""
+    now, reset = utc_naive_now(), _quota_reset(job)
+    if reset:
+        message = f"Ждёт лимита подписки до {owner_local(reset):%d.%m %H:%M}"
+        seconds = max(sending.PAUSE, int((reset - now) / timedelta(seconds=1)) + 1)
+    else:
+        message, seconds = "Ждёт лимита подписки, время сброса неизвестно", QUOTA_PAUSE
+    async with st.atomic():
+        if current := await store.current(row):
+            await routing.record(current, "queued", "agent", message, due=sending.after(seconds), error=None,
+                                 failures=0, waits=message)
+            if role.on_quota:
+                await role.on_quota(row, now + timedelta(seconds=seconds))
+
+
+async def _broken(role: roles.Role, row: Row, job: Row) -> None:
     """The Broker itself says the turn has failed. It is repeated a few times, a cancelled one never."""
+    if job["status"] != "cancelled" and job.get("error_code") == QUOTA_EXHAUSTED:
+        await _out_of_quota(role, row, job)
+        return
     code = _code(row, job)
     broken = row.get("broken", 0) + 1
     if job["status"] != "cancelled" and broken <= sending.REPAIRS:
-        await _again(row, f"Брокер не завершил запрос{code}", broken=broken)
+        await _again(row, f"Брокер не завершил запрос{code}", broken=broken, waits=None)
         return
     state, message = (("cancelled", "Запуск отменён у Брокера") if job["status"] == "cancelled" else
                       ("failed", f"Брокер не завершил запрос {broken} раза подряд{code}"))
@@ -194,7 +224,7 @@ async def _answer(role: roles.Role, row: Row) -> tuple[Row, Row] | None:
     known = await studio_broker.registered(job) if row.get("private") else job
     if job["status"] != "done":
         if closed := await sending.close(row, "error", known):
-            await _broken(closed, job)
+            await _broken(role, closed, job)
         return None
     if not (closed := await sending.close(row, "done", known, reply=job)):
         return None

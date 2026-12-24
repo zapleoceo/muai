@@ -319,19 +319,34 @@ async def start(room, task_id, revision, ci, base, tree, *, run=None, session=No
         return event.id, data, f"{row.title}\n{row.next_action or ''}"
 
 
+async def _review(db, room, task_id, run):
+    """The locked card and the review this engine event performs, None once the submission moved on."""
+    row = await _locked(db, room, task_id)
+    event = await latest(db, row) if row else None
+    if (not event or event.kind != "qa_running" or event.data.get("run") != run
+            or event.fencing_token != row.fencing_token or row.status not in ("in_progress", "blocked")
+            or not row.lease_until or row.lease_until <= utc_naive_now()
+            or row.lease_holder != event.data["developer"] or row.project != event.data["project"]):
+        return None
+    return row, event
+
+
+async def hold(room, task_id, run, until, *, session=None):
+    """The review waits until this time for the subscription quota: the card stays with its developer."""
+    async with _session(session) as db:
+        if found := await _review(db, room, task_id, run):
+            found[0].lease_until = max(found[0].lease_until, until + LEASE)
+
+
 async def running(room, task_id, run):
     """(revision, data, goal) of the review this engine event performs; None once the submission moved on.
 
     TaskBusy: the card is paused or waits for the owner, the review may go on later.
     """
     async with get_session() as db:
-        row = await _locked(db, room, task_id)
-        event = await latest(db, row) if row else None
-        if (not event or event.kind != "qa_running" or event.data.get("run") != run
-                or event.fencing_token != row.fencing_token or row.status not in ("in_progress", "blocked")
-                or not row.lease_until or row.lease_until <= utc_naive_now()
-                or row.lease_holder != event.data["developer"] or row.project != event.data["project"]):
+        if not (found := await _review(db, room, task_id, run)):
             return None
+        row, event = found
         await _guard(db, row)
         return event.id, dict(event.data), f"{row.title}\n{row.next_action or ''}"
 
