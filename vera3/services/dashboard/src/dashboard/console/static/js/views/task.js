@@ -89,7 +89,7 @@ function facts(card) {
     ["Выполняли", card.performers?.length > 1 && card.performers.join(", ")],
     ["Исполнитель", card.performers?.length === 1 && card.performers[0]],
     ["Владение без пауз", card.work_seconds != null && workDuration(card.work_seconds)],
-    ["Токены по квитанциям", card.tokens != null && card.tokens.toLocaleString("ru-RU")],
+    ["Токены по квитанциям", card.tokens != null && (card.tokens_uncertain ? "≈ " : "") + card.tokens.toLocaleString("ru-RU")],
     ["Отвечает", card.responsible === "Server_Dispatcher" && !item.holder
       ? (item.waiting_until && !item.wait_elapsed ? "Диспетчер" : "Диспетчер подбирает исполнителя")
       : !card.performers?.includes(card.responsible) && (card.responsible || (checkpointText(item) && (item.holder ? actorName(item.holder) : "Не назначен")))],

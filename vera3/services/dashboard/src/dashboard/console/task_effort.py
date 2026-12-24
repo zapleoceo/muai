@@ -18,6 +18,7 @@ from vera_shared.room.owner_block import (
 )
 
 from dashboard.console import card_accounting_repo as repo
+from dashboard.console.card_tokens import SESSION
 
 
 def timeline(events, lease_until: datetime | None, now: datetime) -> tuple[list, list]:
@@ -93,12 +94,16 @@ async def load_events(db: AsyncSession, room: str, task_id: str, now: datetime):
     )
 
 
-async def _tokens(db: AsyncSession, room: str, task_id: str, now: datetime) -> int | None:
+async def _tokens(db: AsyncSession, room: str, task_id: str, now: datetime) -> tuple[int | None, bool]:
+    """The sum and whether a part of it may be in the tokens of another card too."""
     inputs = await repo.read_inputs(db, room, [task_id])
     receipts = (await repo.read_receipts(db, room, [task_id], inputs, now)).get(task_id, [])
     if not receipts or not all(r.counted for r in receipts):
-        return None
-    return sum(r.tokens_in + r.tokens_out for r in receipts)
+        return None, False
+    shared: set[str] = set()
+    if any(r.operation == SESSION for r in receipts):
+        shared = await repo.read_shared_receipts(db, room, await repo.read_marks(db, room, [task_id], now), now)
+    return sum(r.tokens_in + r.tokens_out for r in receipts), any(r.key in shared for r in receipts)
 
 
 async def task_effort(db: AsyncSession, room: str, task_id: str, now: datetime) -> dict:
@@ -107,7 +112,8 @@ async def task_effort(db: AsyncSession, room: str, task_id: str, now: datetime) 
         select(Task.lease_until).where(Task.room == room, Task.task_id == task_id)
     )).one_or_none()
     if task is None:
-        return {"performers": [], "work_seconds": None, "tokens": None}
+        return {"performers": [], "work_seconds": None, "tokens": None, "tokens_uncertain": False}
     events = await load_events(db, room, task_id, now)
     performers, seconds = _work(events, task.lease_until, now)
-    return {"performers": performers, "work_seconds": seconds, "tokens": await _tokens(db, room, task_id, now)}
+    tokens, uncertain = await _tokens(db, room, task_id, now)
+    return {"performers": performers, "work_seconds": seconds, "tokens": tokens, "tokens_uncertain": uncertain}

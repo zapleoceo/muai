@@ -20,14 +20,15 @@ export const signed = (seconds) => seconds == null ? "не сравнить"
 /** Неизвестное не равно нулю: прочерк, а у неполной суммы знак «не меньше». */
 export const atLeast = (value, partial) => value == null ? "—" : (partial ? "≥ " : "") + number(value);
 /** Сумма, часть которой могла попасть и в соседнюю карточку, — не нижняя граница, а приближение. */
-export const total = (tokens) => tokens.uncertain && tokens.total != null ? "≈ " + number(tokens.total)
-  : atLeast(tokens.total, tokens.partial || tokens.counted < tokens.calls);
+const amount = (value, uncertain, partial) => uncertain && value != null ? "≈ " + number(value) : atLeast(value, partial);
+export const total = (tokens) => amount(tokens.total, tokens.uncertain, tokens.partial || tokens.counted < tokens.calls);
 export const REPORTED = "Время сессии в приложении — её собственный отчёт от отмеченного начала до конца, а не точное время вычислений.";
 
 export function tokenCells(row) {
   const partial = row.counted < row.calls;
   const failed = row.failed ? `, сбоев ${number(row.failed)}` : "";
-  return [number(row.calls) + failed, atLeast(row.input, partial), number(row.cache), atLeast(row.output, partial), usd(row.usd)];
+  return [number(row.calls) + failed, amount(row.input, row.uncertain, partial),
+    amount(row.cache, row.uncertain, false), amount(row.output, row.uncertain, partial), usd(row.usd)];
 }
 
 export const billing = (row) => BILLING[row.billing] ?? row.billing;

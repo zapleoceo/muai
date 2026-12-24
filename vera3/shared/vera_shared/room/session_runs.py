@@ -4,6 +4,7 @@
 пока карточка непрерывно у этого экземпляра. Начало без конца работой не считается."""
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Literal
 
 from sqlalchemy import and_, func, or_, select
@@ -47,11 +48,20 @@ async def _left_since(s: AsyncSession, row: RoomTaskRow, mark: Event) -> bool:
     ).limit(1)) is not None
 
 
+async def _moment(s: AsyncSession, row: RoomTaskRow) -> datetime:
+    """Часы под блокировкой строки и не раньше последнего события карточки.
+
+    Начало транзакции не годится: конец, отправленный до ответа на начало, ждёт блокировку и получил бы время раньше него."""
+    latest = await s.scalar(select(func.max(Event.at)).where(Event.room == row.room, Event.task_id == row.task_id))
+    now = utc_naive_now()
+    return max(now, latest) if latest else now
+
+
 async def _write(s: AsyncSession, row: RoomTaskRow, agent: str, mark: dict[str, Any]) -> Event:
-    row.updated_at = utc_naive_now()
+    row.updated_at = at = await _moment(s, row)
     written = await record_event(
         s, room=row.room, task_id=row.task_id, kind=KIND, agent=agent, session=row.holder_session,
-        account=row.holder_account, fencing_token=row.fencing_token,
+        account=row.holder_account, fencing_token=row.fencing_token, at=at,
         data={FIELD: {**mark, "instance": row.holder_instance or ""}})
     await s.refresh(written)
     return written

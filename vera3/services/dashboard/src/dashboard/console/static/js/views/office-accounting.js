@@ -37,7 +37,7 @@ function content(data) {
     partsTable("Доли срока закрытых карточек", data.parts, (part) => part.share),
     work.agents.length ? table("Подтверждённая работа по исполнителям", ["Исполнитель", "Работа"],
       work.agents.map((row) => [row.agent, (work.partial_cards ? "не меньше " : "") + spell(row.seconds)])) : null,
-    h("h3", {}, "Токены: " + (tokens.total == null ? "нет данных" : total({...tokens, partial: tokens.partial_cards, uncertain: tokens.uncertain_cards}))),
+    h("h3", {}, "Токены: " + (tokens.total == null ? "нет данных" : total({...tokens, partial: tokens.partial_cards}))),
     tokens.uncertain_cards ? h("p", {class: "od-meta"}, `Карточек, где токены могли частично попасть и в соседнюю: ${number(tokens.uncertain_cards)}.`) : null,
     spent(tokens.stages, ["Токены по этапам", "Этап", (row) => STAGES[row.stage]]),
     spent(tokens.billing, ["Токены по тарифам", "Тариф", billing]),

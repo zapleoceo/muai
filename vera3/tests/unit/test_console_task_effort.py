@@ -43,7 +43,7 @@ async def test_work_intervals_without_pauses_or_waits(sqlite_db):
         ])
         await db.flush()
         assert await task_effort(db, "main", "T", NOW) == {
-            "performers": ["runner", "helper"], "work_seconds": 30, "tokens": None,
+            "performers": ["runner", "helper"], "work_seconds": 30, "tokens": None, "tokens_uncertain": False,
         }
         assert (await task_effort(db, "other", "T", NOW))["work_seconds"] == 3
 
@@ -79,7 +79,7 @@ async def test_tokens_match_exact_task_and_proven_single_event_workflows(sqlite_
         ])
         await db.flush()
         assert await task_effort(db, "main", "T", NOW) == {
-            "performers": [], "work_seconds": None, "tokens": 24,
+            "performers": [], "work_seconds": None, "tokens": 24, "tokens_uncertain": False,
         }
         assert (await task_effort(db, "other", "T", NOW))["tokens"] == 300
         db.add(usage(2, task="T", counted=False))
@@ -92,8 +92,8 @@ async def test_known_zero_and_active_lease(sqlite_db):
         db.add_all([card(lease_until=ago(-10)), event(10, "claimed"), usage(0, task="T", counted=True)])
         await db.flush()
         assert await task_effort(db, "main", "T", NOW) == {
-            "performers": ["runner"], "work_seconds": 10, "tokens": 0,
+            "performers": ["runner"], "work_seconds": 10, "tokens": 0, "tokens_uncertain": False,
         }
         assert await task_effort(db, "other", "T", NOW) == {
-            "performers": [], "work_seconds": None, "tokens": None,
+            "performers": [], "work_seconds": None, "tokens": None, "tokens_uncertain": False,
         }
