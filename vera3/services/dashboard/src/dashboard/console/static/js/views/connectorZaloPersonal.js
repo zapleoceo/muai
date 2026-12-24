@@ -135,7 +135,7 @@ export function personalZaloForm(view) {
         drawn = data.image;
       }
       if (data.state === "scanned") holder.replaceChildren();
-      status.textContent = data.state === "scanned" ? "Код отсканирован. Подтвердите вход на телефоне." :
+      status.textContent = data.state === "scanned" ? "Код отсканирован. Подтвердите вход на телефоне. Осталось " + data.remaining + " с." :
         data.image ? "Отсканируйте код в Zalo. Осталось " + data.remaining + " с." : "Ожидаем код от Zalo…";
       timer = setTimeout(() => request("poll"), 2000);
     } catch {

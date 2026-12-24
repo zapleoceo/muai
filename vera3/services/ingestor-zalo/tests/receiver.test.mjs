@@ -92,7 +92,7 @@ test('code, scan and confirmation; another console session waits',async t=>{
   assert.equal(receiver.pairing('start',{session:owner}).state,'connecting')
   codes[0].show()
   const shown=receiver.pairing('poll',{session:owner})
-  assert.deepEqual([shown.state,shown.image,shown.remaining],['pairing','cG5n',120])
+  assert.deepEqual([shown.state,shown.image,shown.remaining],['pairing','cG5n',100])
   assert.deepEqual(receiver.pairing('poll',{session:'b'.repeat(64)}),{state:'busy'})
   assert.equal('image' in receiver.status(),false)
   codes[0].scan()
@@ -108,7 +108,7 @@ test('code, scan and confirmation; another console session waits',async t=>{
 
 for (const [name,act,state] of [['cancelled',a=>a.receiver.pairing('cancel',{session:owner}),'new'],
   ['expired',a=>a.codes[0].expire(),'new'],['declined',a=>a.codes[0].decline(),'declined'],
-  ['timed out',(a,t)=>t.mock.timers.tick(120000),'new']]) {
+  ['timed out',(a,t)=>t.mock.timers.tick(100000),'new']]) {
   test('a code '+name+' leaves no login behind',async t=>{
     const all=setup(t)
     all.receiver.pairing('start',{session:owner})
@@ -172,6 +172,47 @@ test('history pages back until Zalo repeats itself',async t=>{
   const sent=await events(db)
   assert.deepEqual(sent.map(e=>e.metadata.history),[true,true,true])
   assert.deepEqual([sent[1].metadata.author_role,sent[1].metadata.chat_id],['self',PEER])
+})
+
+test('messages missed while offline are new, not history; the link date survives',async t=>{
+  const errors=[], refused=Object.assign(Error('no'),{name:'ZcaApiError'})
+  const {db,apis,codes,receiver}=await link(t,fake({refuse:()=>errors.shift()}))
+  const linked=db.session().linkedAt, at=minutes=>({ts:String(NOW+minutes*60000)})
+  t.mock.timers.tick(3600000)
+  apis[0].listener.emit('closed',1006,'')
+  t.mock.timers.tick(5000)
+  await settle()
+  assert.equal(db.session().linkedAt,linked)
+  apis[1].listener.emit('connected')
+  apis[1].listener.emit('old_messages',[direct(20,at(30)),direct(10,at(-30))],0)
+  apis[1].listener.emit('old_messages',[group(30,at(31))],1)
+  await settle()
+  // The session dies, the owner scans a new code: what came in between is not history either.
+  errors.push(...Array(4).fill(refused))
+  apis[1].listener.emit('closed',1006,'')
+  for (const wait of [10000,60000,120000,180000]) {
+    t.mock.timers.tick(wait)
+    await settle()
+  }
+  assert.equal(receiver.status().state,'expired')
+  receiver.pairing('start',{session:owner})
+  codes[1].confirm()
+  await settle()
+  assert.equal(db.session().linkedAt,linked)
+  apis[2].listener.emit('old_messages',[direct(40,at(65))],0)
+  await settle()
+  assert.deepEqual((await events(db)).map(e=>[e.metadata.message_id,e.metadata.history]),
+    [['20',false],['10',true],['30',false],['40',false]])
+})
+
+test('a login confirmed after cancelling is signed out at Zalo',async t=>{
+  const {receiver,codes,log,db}=setup(t)
+  receiver.pairing('start',{session:owner})
+  receiver.pairing('cancel',{session:owner}) // before Zalo has given a code: nothing to abort yet
+  codes[0].confirm()
+  await settle()
+  assert.deepEqual(log,['qr','logout'])
+  assert.deepEqual([receiver.status().state,receiver.status().linked,db.session()],['new',false,undefined])
 })
 
 test('a failed name lookup does not lose the message',async t=>{

@@ -188,6 +188,23 @@ async def test_unknown_outcome_blocks_a_repeat_until_settled():
     assert await outbound.prepare(ROOM, task_id, MESSAGE, AUTHOR)
 
 
+async def test_an_unknown_outcome_settled_by_the_author_stays_visible():
+    task_id, other = await card(), await card("c2")
+    digest = outbound.message_digest("zalo", "user:202", TEXT)
+    message = Message(digest, digest, "zalo", "Лан")
+    await attempt(task_id, message)
+    await outbound.finish(ROOM, task_id, digest, AUTHOR, "failed")
+    assert "до этого исход был неизвестен" in (await journal(task_id))[-1].text
+    assert await outbound.prepare(ROOM, task_id, message, AUTHOR), "a retry is still allowed"
+    for where in (task_id, other):
+        seen = await outbound.earlier_uncertain(ROOM, where, digest, digest)
+        assert [(s["task_id"], s["step"], s["settled"]) for s in seen] == [(task_id, "unknown", "failed")]
+    await outbound.check(ROOM, task_id, digest, digest, DUET_ACTOR, ok=True)
+    await outbound.start(ROOM, task_id, digest, AUTHOR)
+    await outbound.finish(ROOM, task_id, digest, AUTHOR, "failed")
+    assert len(await outbound.earlier_uncertain(ROOM, task_id, digest, digest)) == 1, "an ordinary failure adds nothing"
+
+
 async def attempt(task_id, message, *, ok=True):
     await outbound.prepare(ROOM, task_id, message, AUTHOR)
     if ok:

@@ -1,7 +1,7 @@
 import {CloseReason,LoginQRCallbackEventType as QR,ThreadType,Zalo} from 'zca-js'
 import {inbox} from './inbox.mjs'
 
-const MINUTE=60000, PAIRING=2*MINUTE, STABLE=30000, LOGOUT=10000, HOUR=60*MINUTE, REFUSALS=4
+const MINUTE=60000, PAIRING=2*MINUTE, CODE=100000, STABLE=30000, LOGOUT=10000, HOUR=60*MINUTE, REFUSALS=4
 const language='vi'
 // The library is pinned, so its version check at npm is off.
 const library=()=>new Zalo({selfListen:true,checkUpdate:false,logging:false})
@@ -49,6 +49,7 @@ export function client(db, make=library, clock=Date.now) {
   function attach(live) {
     api=live
     const self=String(live.getOwnId())
+    // A new code after a lost session is the same link: messages missed in between are still new.
     if (session?.self!==self) session={...session,self,linkedAt:clock()}
     remember(live)
     const box=inbox(db,live,{self,linkedAt:session.linkedAt,clock})
@@ -93,14 +94,21 @@ export function client(db, make=library, clock=Date.now) {
       reconnect()
     }
   }
+  // Zalo keeps a code for 100 seconds from its birth, confirmation on the phone included.
+  function expire(mine, delay) {
+    clearTimeout(mine.timer)
+    mine.until=clock()+delay
+    mine.timer=setTimeout(()=>rest('new'),delay)
+  }
   function pair(owner) {
-    const mine=attempt={session:owner,until:clock()+PAIRING,timer:setTimeout(()=>rest('new'),PAIRING)}
+    const mine=attempt={session:owner}
+    expire(mine,PAIRING)
     state='connecting'
     const current=()=>attempt===mine && !closed
     make().loginQR({language},({type,data,actions})=>{
       if (actions?.abort) mine.abort=actions.abort
       if (!current()) return mine.abort?.()
-      if (type===QR.QRCodeGenerated) {mine.image=data.image; state='pairing'}
+      if (type===QR.QRCodeGenerated) {mine.image=data.image; state='pairing'; expire(mine,CODE)}
       if (type===QR.QRCodeScanned) {mine.image=null; state='scanned'}
       if (type===QR.QRCodeExpired) rest('new')
       if (type===QR.QRCodeDeclined) rest('declined')
@@ -109,7 +117,6 @@ export function client(db, make=library, clock=Date.now) {
       if (!current()) return live.logout().catch(()=>{})
       mine.abort=null
       finish()
-      session=null
       failures=refusals=replaced=0
       attach(live)
     }).catch(()=>{if (current()) rest('error')})

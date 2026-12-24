@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 
 _MONEY = (
     r"\b(?:оплат|плат[её]ж|плач[уе]|заплат|доплат|предоплат|выплат|аванс|реквизит|инвойс|возврат\w* (?:денег|средств))",
@@ -29,9 +30,27 @@ _PRIVATE = (
     r"\b(?:диагноз|медкарт|истори\w* болезни|результат\w* анализ|паспорт\w*|снилс|инн\b|свидетельств\w* о рождении)",
     r"\b(?:diagnosis|medical record|passport)\b",
 )
-_OWNER_TOPIC = re.compile("|".join(_MONEY + _ACCESS + _PRIVATE), re.IGNORECASE)
+# Вьетнамский сверяется без диакритики: так пишут и люди, и телефоны.
+_VIETNAMESE = (
+    r"\b(?:chuyen (?:khoan|tien)|ck|thanh toan|(?:tra|gui|nop|hoan|nhan|rut|vay|muon|no|ung|tam ung) tien|tien (?:coc|mat|luong|cong|thue|phong|nha)|dat coc|hoa don|ngan hang|(?:so )?tai khoan|stk|so the|the tin dung)\b",
+    r"\d\s?(?:trieu|tr|nghin|ngan|ty|dong)\b|\d{1,3}(?:[.,]\d{3})+\s?d\b|\d{4,}\s?d\b",
+    r"\b(?:chuyen|gui|tra|dua)\b.{0,30}\d\s?k\b",
+    r"\b(?:mat khau|(?:ma|so) (?:xac nhan|xac thuc|xac minh|bao mat|bi mat|truy cap|kich hoat|pin|otp)|khoa (?:api|bi mat)|cum tu khoi phuc|dang nhap|truy cap|quan tri vien|cap quyen|quyen (?:admin|quan tri|chinh sua))\b",
+    r"\b(?:ho chieu|can cuoc|cccd|cmnd|chung minh (?:nhan dan|thu)|giay khai sinh|benh an|chan doan|ket qua xet nghiem|ma so thue)\b",
+)
+# Без диакритики эти слова совпали бы с обычными: tiền и tiện, mua и mưa.
+_VIETNAMESE_EXACT = (r"\btiền\b", r"\bmua\b", r"\d\s?đ\b")
+_OWNER_TOPIC = re.compile("|".join(_MONEY + _ACCESS + _PRIVATE + _VIETNAMESE_EXACT), re.IGNORECASE)
+_OWNER_TOPIC_PLAIN = re.compile("|".join(_VIETNAMESE), re.IGNORECASE)
+
+
+def _plain(text: str) -> str:
+    """Текст без диакритики: «Chuyển khoản» → «chuyen khoan»."""
+    letters = unicodedata.normalize("NFD", text.casefold().replace("đ", "d"))
+    return "".join(c for c in letters if not unicodedata.combining(c))
 
 
 def owner_topic(text: str) -> bool:
     """Проверки DOT или Дуэта мало: в тексте деньги, реквизиты, доступ, секрет или личные данные."""
-    return _OWNER_TOPIC.search(text) is not None
+    text = unicodedata.normalize("NFC", text)
+    return bool(_OWNER_TOPIC.search(text) or _OWNER_TOPIC_PLAIN.search(_plain(text)))

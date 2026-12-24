@@ -30,7 +30,7 @@ function body(type, content) {
   return [...new Set(parts.filter(Boolean))].join('\n')
 }
 
-export function event(message, {self,history=false,linkedAt=0,name=()=>undefined,now=Date.now()}) {
+export function event(message, {self,linkedAt=0,name=()=>undefined,now=Date.now()}) {
   const data=message?.data
   if (!data?.msgId || !data.uidFrom || service.has(data.msgType) || data.content?.deleteMsg) return
   const at=Number(data.ts)
@@ -46,7 +46,7 @@ export function event(message, {self,history=false,linkedAt=0,name=()=>undefined
   const kind=media[data.msgType]?.[0] || null
   const meta={author_role:role,author_label:sender,direction,from_me:mine,sender_id:author,sender_name:sender,
     chat_id:chat,chat_title:title,chat_type:category,chat_kind:category,is_group:group,
-    message_id:String(data.msgId),history:history || at<linkedAt-1000,media_kind:kind}
+    message_id:String(data.msgId),history:at<linkedAt,media_kind:kind}
   if (kind) meta.media_meta={name:data.msgType==='share.file' ? label(data.content?.title) : ''}
   return {source:'zalo',source_event_id:'zalo:'+hash(JSON.stringify([account,category,chat,String(data.msgId)])),
     account,category,occurred_at:new Date(at).toISOString(),metadata:meta,

@@ -34,14 +34,15 @@ export function inbox(db, api, {self,linkedAt,clock=Date.now}) {
       }
     }
   }
-  async function take(messages, history) {
+  // Only what is older than the link is history: a message missed while offline is still a new one.
+  async function take(messages) {
     await learn(messages)
-    const events=messages.map(m=>event(m,{self,history,linkedAt,name:id=>db.name(id),now:clock()})).filter(Boolean)
+    const events=messages.map(m=>event(m,{self,linkedAt,name:id=>db.name(id),now:clock()})).filter(Boolean)
     return {found:events.length,added:db.ingest(events)}
   }
   // Pages go back until Zalo has nothing older or the page is already known.
   async function page(messages, type) {
-    const {found,added}=await take(messages,true)
+    const {found,added}=await take(messages)
     const previous=oldest.get(type) ?? null
     let first=previous
     for (const {data} of messages) if (/^\d+$/.test(data?.msgId) && older(data.msgId,first)) first=data.msgId
@@ -51,7 +52,7 @@ export function inbox(db, api, {self,linkedAt,clock=Date.now}) {
   }
   const queued=job=>(line=line.then(job))
   return {
-    live:message=>queued(()=>take([message],false)),
+    live:message=>queued(()=>take([message])),
     page:(messages,type)=>queued(()=>page(messages,type)),
     history(){for (const type of [0,1]) api.listener.requestOldMessages(type,null)},
   }
