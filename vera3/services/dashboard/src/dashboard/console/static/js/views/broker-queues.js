@@ -9,6 +9,9 @@ const enc = encodeURIComponent;
 const CAPABILITIES = ["chat:fast", "chat:smart", "chat:sales", "chat:code", "chat:edit", "chat:batch",
   "structured", "prefilter", "translate", "vision", "video"];
 const VIDEO_TIMEOUT_MS = 420_000;
+const STEP_TIMEOUT_MS = 8000;
+const SUBSCRIPTION_TIMEOUT_MS = 60_000; // подписочный CLI только запускается несколько секунд
+const MAX_DEADLINE_MS = 3_600_000;
 const KIND = { system: "Системная", agent: "Для агента", request_type: "Для типа запроса" };
 const REQUEST_NAMES = { "chat:fast": "Быстрый ответ", "chat:smart": "Сложный запрос", "chat:sales": "Продажи",
   "chat:code": "Код", "chat:edit": "Редактирование", "chat:batch": "Пакетный запрос",
@@ -161,7 +164,7 @@ export function brokerQueues(root, ctx) {
     const sourceIsVideo = source?.capability === "video";
     const initialSteps = source?.steps?.map(step => ({ ...step })) || [];
     const otherDraft = {
-      steps: !sourceIsVideo && initialSteps.length ? initialSteps : [{ provider: "", timeout_ms: 8000 }],
+      steps: !sourceIsVideo && initialSteps.length ? initialSteps : [{ provider: "", timeout_ms: STEP_TIMEOUT_MS }],
       deadline: (sourceIsVideo ? 30000 : source?.deadline_ms ?? 30000) / 1000,
       kind: "agent",
     };
@@ -205,7 +208,7 @@ export function brokerQueues(root, ctx) {
           deadline.value = (used + timeout) / 1000;
           say("Дедлайн увеличен до " + deadline.value + " с по сумме таймаутов.");
         }
-      } else draft.steps.push({ provider: "", timeout_ms: 8000 });
+      } else draft.steps.push({ provider: "", timeout_ms: STEP_TIMEOUT_MS });
       drawSteps();
     }, "plain bq-add", "plus");
     const concurrencyField = h("label", {}, "Параллельность", conc, h("small", {}, "Сколько запросов выполняются одновременно."));
@@ -237,6 +240,10 @@ export function brokerQueues(root, ctx) {
           if (video) s.tier = "paid";
           else {
             setModelTier(s, model);
+            if (subscription(s.provider) && s.timeout_ms === STEP_TIMEOUT_MS) {
+              s.timeout_ms = SUBSCRIPTION_TIMEOUT_MS;
+              drawTimeouts();
+            }
             provider.value = s.provider;
             modelId.value = s.model;
             updateFollow();
@@ -277,7 +284,11 @@ export function brokerQueues(root, ctx) {
         return row;
       }));
       manualSteps.replaceChildren(...manualRows);
-      timeouts.replaceChildren(...steps.map((s, i) => h("label", {}, "Шаг " + (i + 1),
+      drawTimeouts();
+    }
+    function drawTimeouts() {
+      const video = draft === videoDraft;
+      timeouts.replaceChildren(...draft.steps.map((s, i) => h("label", {}, "Шаг " + (i + 1),
         h("input", { type: "number", min: "0.2", step: "any", max: video ? "3600" : null,
           required: video, value: s.timeout_ms / 1000,
           "aria-label": "Таймаут шага " + (i + 1) + ", с",
@@ -321,13 +332,22 @@ export function brokerQueues(root, ctx) {
       if (video && steps.some(s=>!s.model)) return say("Выберите видеомодель для каждого шага.", true);
       if (video && new Set(steps.map(s=>s.model)).size !== steps.length)
         return say("Выберите разные видеомодели для каждого шага.", true);
-      const deadlineMs = Math.round(Number(deadline.value) * 1000);
-      if (video && steps.reduce((sum,s)=>sum+s.timeout_ms,0) > deadlineMs)
+      let deadlineMs = Math.round(Number(deadline.value) * 1000);
+      const needed = steps.reduce((sum, s) => sum + (s.timeout_ms || STEP_TIMEOUT_MS), 0);
+      if (video && needed > deadlineMs)
         return say("Сумма таймаутов шагов должна укладываться в дедлайн.", true);
       if (steps.some(step => !step.provider)) return say("Выберите модель или укажите поставщика для каждого шага.", true);
+      let savedText = "Цепочка сохранена и включена";
+      if (needed > deadlineMs) {
+        if (needed > MAX_DEADLINE_MS)
+          return say("Уменьшите таймауты в параметрах. Общий предел — 3600 с.", true);
+        deadlineMs = Math.ceil(needed / 1000) * 1000;
+        deadline.value = deadlineMs / 1000;
+        savedText += `. Дедлайн увеличен до ${deadline.value} с по сумме таймаутов.`;
+      }
       const body = {
         expected_current: queue?.active_version ?? null,
-        capability: cap.value, steps: steps.map(s => ({ ...s, timeout_ms: s.timeout_ms || 8000 })),
+        capability: cap.value, steps: steps.map(s => ({ ...s, timeout_ms: s.timeout_ms || STEP_TIMEOUT_MS })),
         deadline_ms: deadlineMs,
         ...(!video ? {
           json_required: output.value === "json" || (output.value === "auto" && cap.value === "structured"),
@@ -343,7 +363,7 @@ export function brokerQueues(root, ctx) {
       try {
         await run("Проверяем и сохраняем цепочку…", async () => {
           const saved = await api(`${base}/${enc(target)}/save`, { ...body, op: lastSave.op });
-          apply(saved, "Цепочка сохранена и включена", saveButton);
+          apply(saved, savedText, saveButton);
           ctx?.onQueueSaved?.(saved);
         }, saveButton);
       } finally {
