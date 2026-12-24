@@ -134,7 +134,7 @@ async def widen_group(similar: dict[str, Any], kinds: tuple[str, ...] = ("questi
     t, ids = suggestions_table.c, set(similar["tx_ids"])
     async with get_session() as s:
         open_rows = (await s.execute(select(t.id, t.tx_id, t.payload).where(
-            t.status == "open", t.kind.in_(kinds), t.tx_id.is_not(None)))).all()
+            t.status == "open", t.kind.in_(kinds), t.tx_id.is_not(None)).order_by(t.id))).all()  # порядок блокировки строк
         for ident, tx_id, payload in open_rows:
             if "similar" in payload and ids.intersection([tx_id, *payload["similar"].get("tx_ids", ())]):
                 widened = True
@@ -204,6 +204,7 @@ async def share_answer(group: str, answer: GroupAnswer) -> bool:
         known = set() if answer.shared else set(answer.tx_ids).difference((answer.rest or {}).get("tx_ids", ()))
         own = [r.id for r in opened if r.kind == "explanation" and r.tx_id in known and r.key == str(r.tx_id)]
         if stale or own:
+            await s.execute(select(t.id).where(t.id.in_([*stale, *own])).order_by(t.id).with_for_update())
             await s.execute(delete(suggestions_table).where(t.id.in_([*stale, *own]), t.status == "open"))
         if similar:
             payload = json.loads(json.dumps({"explanation": answer.explanation, "source": "owner_answer",

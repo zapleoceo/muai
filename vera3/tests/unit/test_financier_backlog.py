@@ -37,7 +37,8 @@ COLUMNS = ("ALTER TABLE fin_transactions ADD COLUMN updated_at TIMESTAMP",
 F5 = ("CREATE TABLE fin_explain_rules (id INTEGER PRIMARY KEY, pattern TEXT, explanation TEXT DEFAULT 'Подписка',"
       " direction TEXT, currency TEXT, archived BOOLEAN DEFAULT 0, created_at TIMESTAMP)",
       "CREATE TABLE fin_explanations (tx_id INTEGER PRIMARY KEY, status TEXT DEFAULT 'explained', explanation TEXT,"
-      " explained_by TEXT, rule TEXT, confidence REAL, linked_tx_id INTEGER, explained_at TIMESTAMP)")
+      " explained_by TEXT, rule TEXT, confidence REAL, linked_tx_id INTEGER, explained_at TIMESTAMP,"
+      " edited_by_owner BOOLEAN NOT NULL DEFAULT 0)")
 
 
 class Clock:

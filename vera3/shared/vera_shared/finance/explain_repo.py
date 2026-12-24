@@ -22,6 +22,14 @@ RefsProvider = Callable[[], Awaitable[set[str]]]
 OWNER_ANSWER = "t.status = 'explained' AND t.explained_by = 'owner'"
 
 
+def row_lock(s) -> str:
+    """Блокировка строки `fin_transactions`, общая для ответа владельца и чтения источника. В SQLite её нет.
+
+    NO KEY: вставка объяснения по внешнему ключу (`_insert`, документ контура уже занят ею) не ждёт и не даёт взаимной
+    блокировки с `bybit_sync`, который пишет тот же документ позже строк."""
+    return " FOR NO KEY UPDATE" if s.bind.dialect.name == "postgresql" else ""
+
+
 def enabled() -> bool:
     value = os.getenv("FINANCE_EXPLAIN", "off").strip().lower() or "off"
     if value not in ("off", "on"):
@@ -344,6 +352,8 @@ async def run_rules(refs: RefsProvider, limit: int = 100, confirmed: frozenset[f
 async def owner_edit(tx_id: int, explanation: str) -> None:
     """Ручное объяснение владельца: заменяет автоматическое и больше не откатывается откатом прохода."""
     async with get_session() as s:
+        if lock := row_lock(s):  # правка готовой строки объяснения сама операцию не блокирует
+            await s.execute(text(f"SELECT id FROM fin_transactions WHERE id = :t{lock}"), {"t": tx_id})
         await s.execute(text(
             "INSERT INTO fin_explanations (tx_id, status, explanation, explained_by, confidence, edited_by_owner)"
             " VALUES (:t, 'explained', :e, 'owner', 1, true)"

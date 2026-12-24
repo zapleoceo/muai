@@ -15,6 +15,7 @@ from dashboard.console.finance import (
 )
 from dashboard.console.studio_team import state as st
 from financier_support import ddl, sql
+from vera_shared.finance import repo
 
 BASE = "/console/api/finance"
 SYNC = BASE + "/bybit/sync"
@@ -139,6 +140,17 @@ async def test_reread_adds_the_shop_to_the_same_operation(sqlite_db, exchange):
         result["transactions"] = [{**tx, "merchant": name} for tx in result["transactions"]]
         await bybit_sync.sync("2026-01")
         assert await _items() == after and await sql(sqlite_db, ledger_rows) == kept
+
+
+@pytest.mark.parametrize("answer", ["UPDATE fin_transactions SET status='explained', explained_by='owner' WHERE id=1",
+                                    "INSERT INTO fin_explanations VALUES (1, 1)"])
+async def test_the_update_itself_refuses_an_answered_operation(sqlite_db, answer):
+    await _ledger(sqlite_db)
+    await sql(sqlite_db, answer)
+    async with st.atomic(), st._use() as s:
+        names = {bybit_sync.HASH + letter*64: "Shop One" for letter in "cd"}
+        assert await repo.fill_counterparty(s, names) == 1
+    assert await sql(sqlite_db, "SELECT id FROM fin_transactions WHERE counterparty_raw IS NOT NULL") == [(2,)]
 
 
 async def test_a_number_instead_of_a_shop_is_shown_but_is_no_recipient(sqlite_db, exchange):

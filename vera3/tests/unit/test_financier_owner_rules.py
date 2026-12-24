@@ -7,7 +7,13 @@ from decimal import Decimal
 
 import pytest
 import pytest_asyncio
-from dashboard.console.financier import backlog, backlog_queue, owner_rules, suggestions
+from dashboard.console.financier import (
+    backlog,
+    backlog_queue,
+    owner_rules,
+    pair_questions,
+    suggestions,
+)
 from financier_support import NOW, ddl, install, sql
 from test_financier_backlog import (  # noqa: F401 — фикстура clock
     COLUMNS,
@@ -124,6 +130,18 @@ async def test_shop_named_later_replaces_the_questions_and_an_answer_becomes_a_r
     (rule, pattern, words, *_), = await _rules(rules_db)
     assert (pattern, words) == ("shop one", "Продукты")
     assert sorted(await _offers()) == [(f"owner_rule:{rule}:{i}", i, "Продукты", 1) for i in (2, 3)]
+
+
+@pytest.mark.parametrize("group, answered, closed", [([1, 2], False, True), ([1, 2], True, False), ([1], False, False)])
+async def test_single_question_closes_only_while_the_group_covers_it(rules_db, group, answered, closed):
+    for ident in (1, 2):
+        await _add(rules_db, ident, name="Shop One")
+    await suggestions.ask_owner(1, {"question": "?", "similar": {"tx_ids": group}})
+    await suggestions.ask_owner(2, {"question": "?"})
+    if answered:
+        await _answer(rules_db, 2, "Продукты", NOW)
+    await pair_questions.close_covered(2, NOW)
+    assert [row["tx_id"] for row in await suggestions.open_list()].count(2) == (0 if closed else 1)
 
 
 async def test_revoked_rule_returns_its_operations_once_and_explains_nothing_new(rules_db, clock):  # noqa: F811
