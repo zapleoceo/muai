@@ -192,6 +192,7 @@ def test_release_train_keeps_deferred_migrations_for_after_the_merge(repo, tmp_p
     git("checkout", "-qb", "migrations", before)
     (Path.cwd() / "vera3/infra/migrations").mkdir(parents=True)
     commit("vera3/infra/migrations/200_now.sql", "SELECT 1;\n")
+    commit("vera3/infra/migrations/199_expired.sql", "-- deferred-until: 2020-01-01\nSELECT 1;\n")
     topic = commit("vera3/infra/migrations/201_later.sql", "-- deferred-until: 2099-01-01\nSELECT 1;\n")
     git("checkout", "-q", "master")
     remote = tmp_path_factory.mktemp("remote") / "origin.git"
@@ -201,5 +202,5 @@ def test_release_train_keeps_deferred_migrations_for_after_the_merge(repo, tmp_p
         ["bash", (VERA / "scripts/release_train.sh").as_posix(), f"1:{topic}"], text=True,
         env=dict(os.environ, TRAIN_REMOTE=str(remote), TRAIN_DRY_RUN="1"))
     first, later = out.split("Отложенные миграции")
-    assert "200_now.sql" in first and "201_later.sql" not in first
+    assert "200_now.sql" in first and "199_expired.sql" in first and "201_later.sql" not in first
     assert "201_later.sql" in later and "200_now.sql" not in later

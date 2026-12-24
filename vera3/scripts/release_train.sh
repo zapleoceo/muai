@@ -39,12 +39,13 @@ echo "Вошли:$TAKEN"
 
 # Выкладка миграции не накатывает: код пакета #602 вышел раньше своей миграции 128.
 MIGRATIONS="$(git diff --name-only --diff-filter=A "$BASE" HEAD -- 'vera3/infra/migrations/*.sql' ":(exclude)vera3/infra/migrations/rollback/*")"
-# Пометка deferred-until (check_migrations.sh): миграцию накатывают после слияния, в своё окно.
+# Пометка deferred-until (check_migrations.sh): миграцию накатывают после слияния, в своё окно. Срок прошёл — уже не отложена.
 BEFORE=""
 DEFERRED=""
 while IFS= read -r file; do
   [ -n "$file" ] || continue
-  if grep -qE '^-- deferred-until: [0-9]{4}-[0-9]{2}-[0-9]{2}' "$(git rev-parse --show-toplevel)/$file"; then
+  until="$(sed -nE 's/^-- deferred-until: ([0-9]{4}-[0-9]{2}-[0-9]{2}).*/\1/p' "$(git rev-parse --show-toplevel)/$file" | head -n 1)"
+  if [ -n "$until" ] && [[ ! "$(date -u +%F)" > "$until" ]]; then
     DEFERRED="$DEFERRED"$'\n'"- $file"
   else
     BEFORE="$BEFORE"$'\n'"- $file"

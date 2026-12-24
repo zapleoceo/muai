@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -38,7 +39,9 @@ async def _take(s: AsyncSession, row_ids: list[int], accounts: SourceAccounts, n
     if not row_ids:
         return Plan()
     views = await repo.load_views(s, row_ids, accounts.is_open)
-    plan = plan_batch(row_ids, views, await repo.load_tracked(s, row_ids, views), accounts.is_open, now)
+    known = await repo.load_tracked(s, row_ids, views)
+    # Длинные тексты разбираются секунды: в потоке цикл событий свободен для разбора входящих.
+    plan = await asyncio.to_thread(plan_batch, row_ids, views, known, accounts.is_open, now)
     await repo.write_plan(s, plan, now)
     return plan
 
