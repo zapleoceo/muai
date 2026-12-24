@@ -79,6 +79,19 @@ async def test_same_quotes_are_one_row_and_different_ones_are_not(sqlite_db):
         assert await _reach(c) == {f"evt-{n}-0" for n in range(1, 8)}
 
 
+SHOP = {"from": "Shop <pay@shop.example>", "subject": "Your receipt"}
+PAID = "Receipt number AAAA-1111\nPaid January 1, 2026\nAmount paid $30.00"
+
+
+def _cited(text, header="On Fri, Jan 2, 2026 at 10:00 AM Shop <pay@shop.example> wrote:"):
+    return f"Thanks\n{header}\n> " + text.replace("\n", "\n> ")
+
+
+def _shop(text, day=2, **meta):
+    return _mail(text, day, meta={**SHOP, **meta})
+
+
+SAME = _cited(PAID)
 A = f"Thanks\n{HEADER.replace('Jan 5', 'Jan 2')}\n> Receipt number AAAA-1111\n> Amount paid $30.00"
 B = "Receipt number BBBB-2222\nAmount paid $30.00"
 
@@ -87,7 +100,18 @@ B = "Receipt number BBBB-2222\nAmount paid $30.00"
     (_mail(B, 5), A, False),
     (_mail(B, 2), A, False),
     (_mail(B.replace("BBBB-2222", "AAAA-1111"), 5), A, False),
-    (_mail(B.replace("BBBB-2222", "AAAA-1111"), 2), A, True),
+    (_shop(PAID), SAME, True),
+    (_shop(PAID), SAME.replace("Paid January 1, 2026", "Paid January 2, 2026"), False),
+    (_shop(PAID), SAME.replace("> Paid January 1, 2026\n", ""), False),
+    (_shop(PAID.replace("Paid January 1, 2026\n", "")), SAME.replace("> Paid January 1, 2026\n", ""), False),
+    (_shop(PAID.replace("January 1, 2026", "1 Jan 10:15")), SAME.replace("January 1, 2026", "1 Jan 10:15"), False),
+    (_shop(PAID, subject="Fwd: lessons"), SAME, False),
+    (_shop(PAID, **{"from": "Other <pay@other.example>"}), SAME, False),
+    (_shop(PAID, **{"from": ""}), SAME, False),
+    (_shop(PAID), SAME.replace(" <pay@shop.example>", ""), False),
+    (_shop(PAID), SAME.replace("Amount paid", "Visa. Amount paid"), False),
+    (_shop(PAID.replace("Receipt number", "Order number")), SAME.replace("Receipt number", "Order number"), False),
+    (_mail(B.replace("BBBB-2222", "AAAA-1111"), 2), A, False),
     (_mail("Charged 30 USD", 2), A, False),
     (_mail(B, 5), "Ok\n> paid 30 USD", False),
     (_mail(B, 5), QUOTE, False),
@@ -95,11 +119,12 @@ B = "Receipt number BBBB-2222\nAmount paid $30.00"
     (_mail("Invoice number IN-1\nAmount due $30.00", 2, meta={"subject": "Invoice"}), A, False),
     (_mail("Payment 30 USD", 2), A, False),
     (_mail("Payment declined 30 USD", 2), A, False),
-    (_mail("Receipt number AAAA-1111\nRefunded $30.00", 2, meta={"subject": "Refund"}), A, False),
-    (_mail(B.replace("BBBB-2222", "AAAA-1111"), 2), A.replace("Amount paid $30.00", "Refunded $30.00"), False),
+    (_shop(PAID.replace("Amount paid", "Refunded")), SAME, False),
+    (_shop(PAID), SAME.replace("Amount paid", "Refunded"), False),
     (_mail(A.replace("AAAA", "CCCC"), 7), A, False),
     (_mail(A.replace("Jan 2", "Jan 3"), 7), A, False),
-], ids=["other day and number", "other number", "other day", "same payment", "same day, one number", "no day and number", "same day, no number", "same number, no day", "bill",
+], ids=["other day and number", "other number", "other day", "same payment", "delivered on the quoted day", "quote without a day", "no day at all",
+        "day without a year", "forwarded letter", "other sender", "no sender", "quote without a sender", "other text", "order number", "no day, other sender", "same day, one number", "no day and number", "same day, no number", "same number, no day", "bill",
         "unverified", "declined", "refund, quoted payment", "payment, quoted refund", "second quote, number", "second quote, day"])
 @pytest.mark.parametrize("target", [0, 1], ids=["original", "quote"])
 @pytest.mark.parametrize("archived", [False, True], ids=["posted", "rejected"])
@@ -126,9 +151,8 @@ async def test_quote_is_never_dropped(sqlite_db, other, quote, inside, target, a
 @pytest.mark.parametrize("target", [1, 2, 3])
 @pytest.mark.parametrize("archived", [False, True], ids=["posted", "rejected"])
 async def test_quote_does_not_choose_between_two_receipts(sqlite_db, target, archived):
-    """Номер, день и сумма одни, отправители разные: какой из чеков в цитате, сказать нельзя."""
-    letter = B.replace("BBBB-2222", "AAAA-1111")
-    await seed_receipts([_mail(letter, 2), _mail(letter, 2, meta={"from": "Other <pay@other.example>"}), _mail(A, 8)])
+    """Одно и то же стоит в двух письмах одного отправителя: какое из них в цитате, сказать нельзя."""
+    await seed_receipts([_shop(PAID), _shop("Copy\n" + PAID), _mail(SAME, 8)])
     async with client(console_app()) as c:
         items = await _items(c)
         assert _tree(items) == {"evt-1-0": [], "evt-2-0": [], "evt-3-0": []}
@@ -136,6 +160,16 @@ async def test_quote_does_not_choose_between_two_receipts(sqlite_db, target, arc
         gone = f"evt-{target}-0"
         await write(c, entry(amount="30", day="2026-01-02", account="Карта", separate=True, archived=archived), gone)
         assert set(_tree(await _items(c))) == {"evt-1-0", "evt-2-0", "evt-3-0"} - {gone}
+
+
+@pytest.mark.parametrize(("change", "both", "rows"), [
+    (("", ""), True, 1), (("10:00", "11:00"), False, 2), (("Shop <pay@shop.example>", "Ann <ann@home.example>"), False, 2),
+    ((", 2026", ""), True, 2), ((" <pay@shop.example>", ""), True, 2), ((" at 10:00 AM", ""), True, 2), (("Jan 2", "Feb 31"), True, 2),
+], ids=["same", "other time", "other author", "no year", "no address", "no time", "no such day"])
+async def test_same_quotes_need_the_same_header(sqlite_db, change, both, rows):
+    await seed_receipts([_mail(SAME.replace(*change, 1), 8) if both else _mail(SAME, 8), _mail(SAME.replace(*change, 1), 9)])
+    async with client(console_app()) as c:
+        assert len(_tree(await _items(c))) == rows and len(await _reach(c)) == 2
 
 
 async def test_another_sum_in_the_quote_is_another_payment(sqlite_db):
@@ -190,9 +224,10 @@ async def test_codes_and_foreign_projects_stay_hidden(sqlite_db, letter):
 
 async def test_header_is_looked_for_one_level_above():
     body = f"{HEADER}\n> a\n>> b"
-    assert f"{receipt.quoted_on(body, body.index(chr(10) + '> ') + 3):%Y-%m-%d}" == "2026-01-05"
-    assert receipt.quoted_on(body, len(body) - 1) is None  # у цитаты в цитате своя шапка, здесь её нет
-    assert receipt.quoted_on("no quote at all", 5) is None
+    when, header = receipt.quoted_on("Fine, see Jan 9, 2026\n" + body, body.index(chr(10) + '> ') + 25)
+    assert f"{when:%Y-%m-%d}" == "2026-01-05" and header == HEADER.casefold()
+    assert receipt.quoted_on(body, len(body) - 1) == (None, "")  # у цитаты в цитате своя шапка, здесь её нет
+    assert receipt.quoted_on("no quote at all", 5) == (None, "")
 
 
 @pytest.mark.parametrize("width", [375, 1280])
