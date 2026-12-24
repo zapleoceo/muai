@@ -2,7 +2,7 @@
 import { h } from "../dom.js";
 import { button, sub } from "../kit.js";
 import { avatar, sessionKey } from "../portraits.js";
-import { accessRows, assignments, freeSession, projectRows, registrationRows, sessionRows } from "./executors.js";
+import { accessRows, assignments, freeSession, projectRows, registrationRows, revokeKey, sessionRows } from "./executors.js";
 
 export const facts = rows => h("dl", {class:"ag-facts"},
   ...rows.flatMap(([caption, value]) => [h("dt", {}, caption), h("dd", {}, value || "Не указано")]));
@@ -10,6 +10,8 @@ export const facts = rows => h("dl", {class:"ag-facts"},
 function access(r, changed) {
   return [facts(accessRows(r)), h("h3", {}, "Проекты"), facts(projectRows(r)),
     sub("Готовность и доступ проверяются отдельно."),
+    r.recovery_bound && h("button", {type:"button", class:"plain", "data-key":"revoke:" + r.reference,
+      onclick:() => revokeKey(r, changed)}, "Отозвать ключ возврата"),
     r.session_name && h("button", {type:"button", class:"plain", "data-key":"free:" + r.reference,
       onclick:() => freeSession(r, changed)}, "Освободить имя сессии")];
 }

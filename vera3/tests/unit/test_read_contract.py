@@ -44,6 +44,8 @@ LISTS = {
 NEXT = ("task_next", "room_task_next")
 BY_MESSAGE = {"inbox": "message_id", "room_message_get": "id"}
 BY_EVENT = ("event_get", "room_inbox_event")
+# Office offers and their acceptance, checked in test_read_contract_offers.py.
+OFFERS = ("office_wait", "office_accept")
 ROOM_EXEMPT = {
     "room_ack": "moves the caller's own cursor",
     "room_task_intake": "answers about the card this caller itself submitted",
@@ -54,24 +56,10 @@ ROOM_EXEMPT = {
     "office_guard_check": "verdict of pure rules over the caller's facts, reads no card",
     "room_family_add": "write only, answers with id and rev",
     "office_hello": "enrolment and rules", "office_report": "receipt of the caller's own passport",
-    "office_wait": "offers carry only id, epoch and expiry", "office_probe_result": "probe verdict",
-    "office_state": "the caller's own status", "office_accept": "task id and fencing token, no card text",
+    "office_probe_result": "probe verdict",
+    "office_state": "the caller's own status",
     "office_decline": "offer state", "office_access_probe": "nonce and path of a probe",
     "office_access_result": "project and expiry of the caller's attestation",
-}
-# The owner's memory has no «личное» filter: the whole realm is closed to Room tokens and grants
-# (test_mcp_room_auth.py, test_claude_ai_connector.py). Whoever holds a memory token reads all of it.
-MEMORY = """search find recent_events get_event list_sources entity_find entity_context graph_neighbours
-timeline sql_query audit_log event_participants co_occurrence remember update_event hide_event unhide_event
-entity_rename entity_add_alias relationship_set relationship_retire entity_merge entity_unmerge undo
-voice_speaker_set entity_add_nickname family_tree family_save pult_catalog pult_call"""
-OTHER_REALMS = {
-    "owner's memory, memory realm only": MEMORY,
-    "trusted review worker: ids, PR and SHA, no card text": "qa_pending qa_check qa_delivery",
-    "owner's Telegram, no cards; own realm": """telegram_chats telegram_history telegram_search
-        telegram_send_status telegram_send_prepare telegram_send telegram_send_check telegram_rules_list
-        telegram_rule_set telegram_rule_delete""",
-    "owner's Gmail and calendar, no cards; own realm": "gmail_accounts gmail_search gmail_read calendar_events",
 }
 # MCP methods beside the tools. Subscriptions lead to the outbox, checked below.
 METHODS = {"events/subscribe", "events/unsubscribe", "events/list"}
@@ -79,8 +67,7 @@ OFFICE_ROUTES = {  # service principals of the intake: only the cards each of th
     "/tasks", "/tasks/{task_id}/answers", "/tasks/{task_id}/delivered", "/tasks/{task_id}/images/{index}"}
 
 
-@pytest.fixture(autouse=True)
-def _surface(monkeypatch):
+def surface_on(monkeypatch):
     """Everything optional is switched on, so no tool hides behind a flag."""
     monkeypatch.setenv("ROOM_NAMES", "main")
     monkeypatch.setenv("ROOM_METADATA_ENABLED", "1")
@@ -88,28 +75,25 @@ def _surface(monkeypatch):
     monkeypatch.setattr(server, "access_tools_enabled", lambda: True)
 
 
+@pytest.fixture(autouse=True)
+def _surface(monkeypatch):
+    surface_on(monkeypatch)
+
+
 def _tools(mcp) -> dict:
     return mcp._tool_manager._tools
 
 
-def _realm(*registrations):
-    mcp = server._server("contract", "contract")
-    for register in registrations:
-        register(mcp)
-    return mcp
+# The room server's tools, every one in exactly one group. The other servers: test_read_contract_realms.py.
+ROOM_TOOL_NAMES = {*NAMED, *LISTS, *BY_MESSAGE, *BY_EVENT, *OFFERS, *ROOM_EXEMPT}
 
 
 def test_every_registered_tool_is_in_the_table():
     room = _tools(server.build_room_mcp())
-    assert set(room) == {*NAMED, *LISTS, *BY_MESSAGE, *BY_EVENT, *ROOM_EXEMPT}
+    assert set(room) == ROOM_TOOL_NAMES
     # A tool that takes a card id is checked as such, being a list as well is not enough.
     named = {name for name, tool in room.items() if "task_id" in tool.parameters["properties"]}
     assert named - set(ROOM_EXEMPT) - set(BY_MESSAGE) - {"room_task_next"} <= set(NAMED)
-    others = [server.build_mcp(), _realm(server.register_telegram_tools, server.register_rules_tools),
-              _realm(server.register_telegram_hub_tools), _realm(server.register_google_hub_tools),
-              _realm(lambda qa: [qa.tool()(tool) for tool in server.QA_WORKER_TOOLS])]
-    listed = {name for names in OTHER_REALMS.values() for name in names.split()}
-    assert {name for mcp in others for name in _tools(mcp)} == listed
 
 
 def test_every_route_and_method_beside_the_tools_is_known():
@@ -155,6 +139,7 @@ async def test_a_named_personal_card_is_refused(sqlite_db, actor, session):
         for key in world.HIDDEN:
             ok, text = await _answer(tools[name], joined, actor, task_id=key, **extra)
             assert not ok and ("личн" in text.lower() or "not_allowed" in text), (name, key, text)
+            assert world.SECRET not in text, (name, key, text)
 
 
 @pytest.mark.asyncio
@@ -189,7 +174,7 @@ async def test_a_message_or_item_by_number_is_refused(sqlite_db, actor, session)
     for name in BY_EVENT:
         for ident in world.CLOSED_EVENTS:
             ok, text = await _answer(tools[name], joined, actor, event_id=ident)
-            assert not ok and "not_allowed" in text, (name, ident, text)
+            assert not ok and "not_allowed" in text and world.SECRET not in text, (name, ident, text)
         ok, text = await _answer(tools[name], joined, actor, event_id=world.OPEN_EVENT)
         assert ok and "cleared" in text and world.SECRET not in text, (name, text)
 

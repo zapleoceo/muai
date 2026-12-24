@@ -115,3 +115,14 @@ def test_media_info_is_private_and_never_downloads():
         result = _client(tg).post("/media/info", json=data, headers=SECRET)
         assert result.json() == {"name": "Plan.pdf", "size": 42, "mime": "application/pdf"}
         download.assert_not_awaited()
+
+
+def test_roster_status_is_private_and_starts_nothing(monkeypatch):
+    from ingestor_telegram import roster_sync
+    run, last = AsyncMock(), {"chats": 2, "people": 9, "errors": 0, "skipped": []}
+    monkeypatch.setattr(roster_sync, "run_roster_sync", run)
+    monkeypatch.setattr(roster_sync, "state", {"running": True, "last": last})
+    app = _client(MagicMock())
+    assert app.get("/tools/sync_project_rosters").status_code == 401
+    assert app.get("/tools/sync_project_rosters", headers=SECRET).json() == {"running": True, "last": last}
+    run.assert_not_called()

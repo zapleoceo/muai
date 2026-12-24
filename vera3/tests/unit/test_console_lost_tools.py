@@ -1,6 +1,7 @@
 """Опрос участников групп и параметры развёртывания в пульте (раньше — `/entities/duplicates`, `/settings`)."""
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -15,6 +16,9 @@ from dashboard.console.vera.gate import PREFIX
 
 ROSTER, PARAMS = f"{PREFIX}/duplicates/roster-sync", f"{PREFIX}/deploy-params"
 COMPOSE = Path(__file__).resolve().parents[2] / "infra" / "docker-compose.yml"
+
+
+GOOD = {"chats": 3, "people": 40, "errors": 1, "skipped": [], "finished_at": datetime.now(UTC).isoformat()}
 
 
 def _userbot(monkeypatch, answer) -> list[httpx.Request]:
@@ -37,25 +41,62 @@ async def test_roster_sync_starts_once_and_hides_group_names(sqlite_db, monkeypa
     app = console_app()
     async with client(app) as owner, client(app, signed_in=False) as stranger:
         seen = _userbot(monkeypatch, httpx.Response(200, json={"started": True, "last": {
-            "chats": 3, "people": 40, "errors": 1, "skipped": ["Закрытая группа"]}}))
+            **GOOD, "skipped": ["Закрытая группа"]}}))
         assert (await stranger.post(ROSTER, json={})).status_code == 401
         assert (await owner.post(ROSTER, json={}, headers={"origin": "https://other.invalid"})).status_code == 403
         assert seen == []
         reply = await owner.post(ROSTER, json={})
-        assert reply.json() == {"started": True, "last": {"chats": 3, "people": 40, "errors": 1, "skipped": 1}}
-        assert [r.url.path for r in seen] == ["/tools/sync_project_rosters"]
+        assert reply.json() == {"started": True, "last": {**GOOD, "skipped": 1}}
+        assert [(r.method, r.url.path) for r in seen] == [("POST", "/tools/sync_project_rosters")]
         _userbot(monkeypatch, httpx.Response(200, json={"started": False, "last": None}))
         assert (await owner.post(ROSTER, json={})).json() == {"started": False, "last": None}
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("answer", [httpx.ConnectError("host-1.internal"), httpx.Response(401, json={}),
-                                    httpx.Response(200, text="oops")])
-async def test_roster_sync_failure_is_named_without_details(sqlite_db, monkeypatch, answer):
+@pytest.mark.parametrize("answer", [
+    httpx.ConnectError("host-1.internal"), httpx.Response(401, json={}), httpx.Response(200, text="oops"),
+    *(httpx.Response(200, json=body) for body in (
+        [], {}, {"started": True, "running": True}, {"started": "false", "running": "false", "last": None},
+        {"started": 1, "running": 0, "last": None}, {"started": None, "running": None, "last": None},
+        *({"started": True, "running": True, "last": last} for last in (
+            {}, "x", {**GOOD, "finished_at": None}, {**GOOD, "finished_at": "2026-12-24T01:00:00"}, {**GOOD, "people": "40"}, {**GOOD, "errors": True}, {**GOOD, "chats": -1},
+            {**GOOD, "skipped": "abc"}, {**GOOD, "skipped": 2})))),
+])
+async def test_broken_userbot_reply_is_never_a_success(sqlite_db, monkeypatch, answer):
     _userbot(monkeypatch, answer)
     async with client(console_app()) as owner:
-        reply = await owner.post(ROSTER, json={})
-    assert reply.status_code == 502 and "Опрос не запущен" in reply.text and "internal" not in reply.text
+        start, status = await owner.post(ROSTER, json={}), await owner.get(ROSTER)
+    assert (start.status_code, status.status_code) == (502, 502)
+    assert "Запуск опроса не подтверждён" in start.text and "Состояние опроса неизвестно" in status.text
+    assert "internal" not in start.text + status.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("running", [True, False])
+async def test_reading_the_status_never_starts_a_sync(sqlite_db, monkeypatch, running):
+    seen = _userbot(monkeypatch, httpx.Response(200, json={"running": running, "last": GOOD}))
+    async with client(console_app()) as owner, client(console_app(), signed_in=False) as stranger:
+        assert (await stranger.get(ROSTER)).status_code == 401
+        assert (await owner.get(ROSTER)).json() == {"running": running, "last": {**GOOD, "skipped": 0}}
+    assert [(r.method, r.url.path) for r in seen] == [("GET", "/tools/sync_project_rosters")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("reply", "code"), [
+    ({"running": False, "last": None}, 200),
+    ({"running": False, "last": {**GOOD, "finished_at": (datetime.now(UTC) - timedelta(hours=25)).isoformat()}}, 200),
+    ({"running": False, "last": {"chats": 0, "people": 0}}, 502),
+    (httpx.ConnectError("down"), 502),
+], ids=["no-data", "stale", "partial", "source-error"])
+async def test_status_without_facts_gives_no_numbers(sqlite_db, monkeypatch, reply, code):
+    _userbot(monkeypatch, reply if isinstance(reply, Exception) else httpx.Response(200, json=reply))
+    async with client(console_app()) as owner:
+        got = await owner.get(ROSTER)
+    assert got.status_code == code
+    if code == 200:
+        assert got.json() == {"running": False, "last": None}
+    else:
+        assert "неизвестно" in got.text
 
 
 @pytest.mark.asyncio

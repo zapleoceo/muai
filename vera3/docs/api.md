@@ -268,6 +268,8 @@ X-Internal-Secret required on all `/tools/*`.
 | `/tools/get_participants` | POST | `{chat_query, limit?}` |
 | `/tools/get_dialog_history` | POST | `{chat_query, limit?}` |
 | `/tools/find_user` | POST | `{q}` |
+| `/tools/sync_project_rosters` | POST | start the roster sync: `{started, last}` |
+| `/tools/sync_project_rosters` | GET | read only: `{running, last}`; `last` has `finished_at`, null if no run finished |
 
 ### `/actions/send_message` — отправка ОТ ИМЕНИ ДИМЫ (не tool)
 

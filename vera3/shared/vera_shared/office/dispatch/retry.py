@@ -28,6 +28,7 @@ from vera_shared.office.dispatch.give_up_summary import summarise_give_ups
 from vera_shared.office.dispatch.issue import awaits_executor, issue_offer, offer_deadline
 from vera_shared.office.dispatch.schedule import LAST_ROUND
 from vera_shared.office.dispatch.shadow import DISPATCHER_AGENT, ROOM, decide_bounded
+from vera_shared.office.files_in_work import files_busy
 from vera_shared.office.ports.router import DEFAULT_TASK_TYPE, RouteContext, Router
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
@@ -124,8 +125,9 @@ async def _plan(s: AsyncSession, row: RoomTaskRow | None, now: datetime) -> Retr
         return None
     if (not await offers_repo.can_receive_offer(s, row, now, DISPATCHER_AGENT)
             or await pm_models.owner_assigned(s, row)
-            or await _delivery_reserved(s, row, now, None)):
-        return None  # пауза, зависимость или адресное назначение повтор не тратят
+            or await _delivery_reserved(s, row, now, None)
+            or await files_busy(s, row, now)):
+        return None  # пауза, зависимость, занятые файлы или адресное назначение повтор не тратят
     # ожидание считается от первого предложения: старую карточку без него предел не закрывает
     since = past.since or (None if missed else start)
     # до предела паузы ничего не решают, и журнал исполнителей не читается

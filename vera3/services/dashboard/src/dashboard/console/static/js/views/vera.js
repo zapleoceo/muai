@@ -24,6 +24,7 @@ function connectedProjects(endpoints){
 const hourlyLimit=n=>n==null?"Лимит неизвестен":Number(n)===0?"Без лимита":"До "+n+" в час";
 const controls = {
   office_waiting_signal: ["Задачи без исполнителя", "Писать в Telegram, когда задачи Офиса долго никто не берёт."],
+  registration_archive: ["Архив неактивных регистраций", "Сначала одна проверочная пачка до 50 записей, после сверки по пачке в час. Без проверочной пачки архив раз в час не начнётся. Ничего не удаляется."],
   monitor_throttle_min: ["Напомнить о сбое", "Как часто повторять предупреждение, пока проблема остаётся."],
   monitor_fail_streak: ["Сообщить о сбое", "После скольких неудачных проверок отправить предупреждение."],
   monitor_ok_streak: ["Сообщить о восстановлении", "Сколько успешных проверок нужно для отбоя тревоги."],
@@ -33,10 +34,12 @@ const controls = {
   no_provider_cooldown_min: ["Нет доступной модели", "Через сколько повторить запрос, если все провайдеры недоступны."],
   budget_cap_cooldown_min: ["Достигнут лимит расходов", "Через сколько снова проверить доступность операции у Брокера."],
 };
+const choices = { registration_archive: [["0", "Выключен"], ["1", "Одна проверочная пачка"], ["2", "Раз в час"]] };
 const titleOf = s => controls[s.key]?.[0] || s.label;
 const explain = s => controls[s.key]?.[1] || s.description || "";
 function settingValue(s) {
   if (s.key === "backfill_max_per_hour") return hourlyLimit(s.value);
+  if (choices[s.key]) return choices[s.key].find(([value]) => value === String(s.value))?.[1] || "Неизвестно";
   if (s.kind === "bool") return Number(s.value) ? "Вкл" : "Выкл";
   if (s.key.endsWith("_streak")) return s.value + " подряд";
   const n = Number(s.value);
@@ -44,10 +47,11 @@ function settingValue(s) {
 }
 function change(ctx,s){
   const bool=s.kind==="bool";
-  const field=bool?select([["0","Выключены"],["1","Включены"]],s.value):input("",{type:"number",min:0,max:1000000,step:1,value:s.value,required:true});
+  const options=choices[s.key]||(bool&&[["0","Выключены"],["1","Включены"]]);
+  const field=options?select(options,s.value):input("",{type:"number",min:0,max:1000000,step:1,value:s.value,required:true});
   modal(titleOf(s),form("Применить",async close=>{
     await api("studio/settings/"+s.key,{value:Number(field.value)});if(!close())return;ctx.reload();toast("Настройка изменена");
-  },label(bool?"Уведомления":"Значение · "+s.unit,field,bool?null:"По умолчанию "+s.default),
+  },label(bool?"Уведомления":options?"Режим":"Значение · "+s.unit,field,options?null:"По умолчанию "+s.default),
     box("note",explain(s))));
 }
 async function processing(ctx){

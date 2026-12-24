@@ -15,6 +15,7 @@ from vera_shared.office.batches import (
     ahead,
     batch_mode,
     clean_path,
+    new_files,
     place,
     related,
     waits_for_files,
@@ -61,7 +62,9 @@ def test_other_access_areas_stay_apart(monkeypatch, other) -> None:
     monkeypatch.setenv("OFFICE_SELF_PICKUP", "muai,vera,sintos")
     same = {"paths": ["a.py"], "refs": [PR]}
     one, two = card("a", **same), card("b", **(same | other))
-    assert not related(one, two) and not waits_for_files(two, [one])
+    assert not related(one, two)
+    # never one batch, but inside one project two writers of a file are two writers
+    assert waits_for_files(two, [one]) == ("project" not in other)
 
 
 def test_two_private_cards_are_never_joined() -> None:
@@ -75,11 +78,15 @@ def test_place_of_a_card() -> None:
     assert place(mate, others=near, finished=near) == TAKEN
 
 
-def test_an_urgent_card_waits_for_files_only_behind_an_urgent_one() -> None:
-    urgent, small = card("p0", 0, paths=["a.py"]), card("p3", 3, paths=["a.py"])
-    assert not waits_for_files(urgent, [card("held", 1, paths=["a.py"])])
-    assert waits_for_files(urgent, [card("held", 0, paths=["a.py"])])
-    assert waits_for_files(small, [card("held", 3, paths=["a.py"])])
+@pytest.mark.parametrize("mine", range(4))
+@pytest.mark.parametrize("theirs", range(4))
+def test_no_priority_permits_a_second_writer(mine, theirs) -> None:
+    assert waits_for_files(card("free", mine, paths=["a.py"]), [card("held", theirs, paths=["a.py"])])
+
+
+def test_only_places_that_were_not_named_before_are_new() -> None:
+    assert new_files({"src/a.py", "docs", "srcs"}, {"src"}) == {"docs", "srcs"}
+    assert new_files({"src"}, {"src/a.py"}) == {"src"}
 
 
 def test_a_waiting_card_keeps_its_files_from_later_ones() -> None:
