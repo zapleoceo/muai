@@ -24,6 +24,7 @@ def start_marks(event: Any) -> tuple[Any, ...]:
     return (event.fencing_token, case((event.kind.in_(CLAIMS), event.data[BATCH].as_string())).label("batch"),
             confirms_start(event).label("confirmed"),
             case((event.kind == RUN_NOTE, event.data[RUN]["state"].as_string())).label("run"),
+            event.id.label("mark_id"), case((event.kind == RUN_NOTE, data[RUN]["run_id"].as_string())).label("stops"),
             case((event.kind == REPORT, sent["work"])).label("work"),
             case((event.kind == REPORT, sent["state"].as_string())).label("sent_state"),
             case((event.kind == REPORT, sent["run_id"].as_string())).label("sent_id"),

@@ -13,7 +13,7 @@ from vera_shared.db.models_department import DepartmentCallRow as Call
 from vera_shared.db.models_department import DepartmentRunRow as Run
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.llm.agent_registry import CATALOG
-from vera_shared.room.run_spans import work_spans
+from vera_shared.room.run_spans import run_number, work_spans
 
 from dashboard.console.financier.tables import runs_table
 from dashboard.console.office_telemetry_timing import agent_label
@@ -35,7 +35,7 @@ async def _broker(
     db: AsyncSession, room: str, start: datetime, now: datetime, tasks: dict[str, Any]
 ) -> tuple[list[WorkRun], int, bool]:
     mark = Event.data["broker_run"]
-    state, run_id = mark["state"].as_string(), mark["run_id"].as_integer()
+    state, run_id = mark["state"].as_string(), mark["run_id"].as_string()
     rows = (
         await db.execute(
             select(Event.task_id, Event.at, Event.agent, Event.fencing_token.label("fence"),
@@ -57,9 +57,9 @@ async def _broker(
             .group_by(Event.task_id, Event.fencing_token, Event.agent))
     }
     visible = [
-        BrokerMark(r.task_id, r.at, r.agent, r.fence, r.state, r.run_id,
+        BrokerMark(r.task_id, r.at, r.agent, r.fence, r.state, number,
                    work_spans(r.work), r.principal)
-        for r in reversed(rows[:MAX_RUNS]) if r.task_id in tasks
+        for r in reversed(rows[:MAX_RUNS]) if r.task_id in tasks and (number := run_number(r.run_id))
     ]
     runs, headless = broker_runs(visible, signs)
     return ([replace(r, agent=agent_label(r.agent)) for r in runs], headless,

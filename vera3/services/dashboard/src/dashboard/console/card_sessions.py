@@ -8,7 +8,9 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
-from dashboard.console.card_clock import Span, total, union, without
+from vera_shared.room.run_spans import run_number
+from vera_shared.room.work_law import Span, total, union, without
+
 from dashboard.console.card_tokens import Receipt
 from dashboard.console.office_telemetry_work import WorkRun
 
@@ -69,7 +71,7 @@ def session_runs(events: Iterable[Any]) -> list[SessionRun]:
             continue
         if mark["state"] == "start":
             runs[event.id] = SessionRun(event.id, event.agent, mark["instance"], mark["stage"], event.at)
-        elif (run := runs.get(mark["run_id"])) and run.end is None:
+        elif (run := runs.get(run_number(mark.get("run_id")))) and run.end is None:
             runs[run.number] = replace(run, end=event.at, parts=len(mark["usage"]))
     return list(runs.values())
 

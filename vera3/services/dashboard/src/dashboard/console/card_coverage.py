@@ -7,7 +7,8 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
-from dashboard.console.card_clock import Span, clip, total, union, without
+from vera_shared.room.work_law import Span, clip, split, total
+
 from dashboard.console.office_telemetry_timing import ENDS, STARTS, agent_label
 from dashboard.console.office_telemetry_work import WorkRun
 
@@ -95,11 +96,11 @@ def within(run: WorkRun, held: Iterable[Holding]) -> WorkRun:
 def cover(holding: Holding, runs: Iterable[WorkRun], waits: Iterable[Span]) -> Coverage:
     """Only finished runs the holding `owns` count, clipped to it and without overlaps."""
     own = [run for run in runs if run.work and holding.owns(run)]
-    pieces = clip([span for run in own for span in run.work], holding.start, holding.end)
     # The Broker records when a run was sent and when its result came: the rest of it is a queue.
     queued = [(run.start, run.received) for run in own if run.received]
-    waited = without(union(clip([*waits, *queued], holding.start, holding.end)), union(pieces))
-    return Coverage(holding, total(pieces), total(waited), bool(pieces))
+    parts = split(clip([span for run in own for span in run.work], holding.start, holding.end),
+                  clip([*waits, *queued], holding.start, holding.end))
+    return Coverage(holding, total(parts.work), total(parts.stopped), bool(parts.work))
 
 
 def holding_row(covers: list[Coverage]) -> dict[str, Any] | None:

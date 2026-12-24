@@ -39,6 +39,7 @@ KIND_LABELS = {WORK: "работа", PAUSED: "пауза", REVIEW: "провер
                WAITING: "ожидание", UNKNOWN: "неизвестно", RESERVED: "выдана, не начата", HELD: "на руках, работа не отмечена",
                RUNNING: "прогон идёт, не завершён"}
 UNFINISHED = "прогон начат, конец не записан"
+CONFLICT = "работа, во время прогона отмечена пауза"
 
 
 class Bar(BaseModel):
@@ -66,7 +67,8 @@ class DesktopGantt(BaseModel):
 
 
 def _lane(row: RoomTaskRow, events: list, start: datetime, end: datetime, now: datetime) -> TaskLane | None:
-    bars = [Bar(start=s.start, end=s.end, kind=s.kind, label=UNFINISHED if s.unfinished and s.kind == UNKNOWN else KIND_LABELS[s.kind],
+    bars = [Bar(start=s.start, end=s.end, kind=s.kind,
+                label=CONFLICT if s.conflict else UNFINISHED if s.unfinished and s.kind == UNKNOWN else KIND_LABELS[s.kind],
                 actor=redact_view(s.session or s.agent))
             for s in segments_of(row, events, now)
             if s.end > start and s.start < end]

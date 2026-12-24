@@ -26,15 +26,20 @@ async def _screens(db, *marks) -> tuple[dict, dict, dict]:
         if work := (data or {}).get("broker_run", {}).get("work"):
             spans = [[f"{at(m).isoformat()}+00:00" for m in span] for span in work]
             data = {"broker_run": {**data["broker_run"], "work": spans}}
+        if (mark := (data or {}).get("session_run")) and mark["state"] == "stop" and "run_id" not in mark:
+            data = {"session_run": {**mark, "run_id": started[-1] if started else 0}}
         return RoomTaskEventRow(room="main", task_id="T", kind=kind, agent=agent, fencing_token=fence, at=at(minute), data=data)
 
     async with db() as s:
         await s.execute(delete(RoomTaskEventRow))
         await s.merge(RoomTaskRow(room="main", task_id="T", title="T", created_by="owner", status="open", project="muai", created_at=at(0),
                                   updated_at=at(60)))
+        started: list[int] = []
         for mark in marks:  # one by one: the journal is read in the order of its numbers
-            s.add(row(*mark))
+            s.add(written := row(*mark))
             await s.flush()
+            if (written.data or {}).get("session_run", {}).get("state") == "start":
+                started.append(written.id)
     gantt: dict[str, int] = {}
     for lane in (await desktop_gantt()).items:
         for bar in lane.bars:

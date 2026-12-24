@@ -23,6 +23,7 @@ export function workFacts(card) {
   const least = (seconds) => seconds == null ? "неизвестно сколько" : (held.at_least ? "не меньше " : "") + spell(seconds);
   return [
     ["Подтверждённая работа", (held || card.work_seconds != null) && work(card)],
+    ["Пауза во время прогона", card.work_paused > 0 && `${spell(card.work_paused)}, это время входит в работу`],
     ["Была у исполнителя", held && least(held.seconds)],
     ["Из них ожидание", held?.waited > 0 && spell(held.waited)],
     ["Из них не отмечено", held && held.unmarked !== 0 && least(held.unmarked)],

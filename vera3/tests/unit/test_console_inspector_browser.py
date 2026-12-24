@@ -21,7 +21,7 @@ async def test_task_and_event_in_one_window(served, chromium, width):
             response = await route.fetch()
             data = await response.json()
             await route.fulfill(json={**data, "task_number": 64677, "performers": ["Acer Demo"],
-                                      "work_seconds": 3720, "work_partial": False,
+                                      "work_seconds": 3720, "work_partial": False, "work_paused": 600,
                                       "holding": {"seconds": 7320, "marked": 3720, "waited": 0, "unmarked": 3600, "at_least": True},
                                       "tokens": 0, "tokens_uncertain": True})
 
@@ -31,7 +31,7 @@ async def test_task_and_event_in_one_window(served, chromium, width):
         dialog = app.get_by_role("dialog", name="Задача №64677")
         await dialog.get_by_text("Acer Demo", exact=True).wait_for()
         await dialog.get_by_text("1 ч 2 мин", exact=True).wait_for()
-        for name, value in (("Подтверждённая работа", "1 ч 2 мин"), ("Была у исполнителя", "не меньше 2 ч 2 мин"),
+        for name, value in (("Подтверждённая работа", "1 ч 2 мин"), ("Пауза во время прогона", "10 мин, это время входит в работу"), ("Была у исполнителя", "не меньше 2 ч 2 мин"),
                             ("Из них не отмечено", "не меньше 1 ч")):
             shown = await dialog.locator(f"dt:text-is('{name}') + dd").first.inner_text()
             assert shown.replace("\xa0", " ") == value, name

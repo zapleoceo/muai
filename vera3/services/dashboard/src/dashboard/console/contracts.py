@@ -197,6 +197,7 @@ class TaskCard(BaseModel):
     performers: list[str] = []
     work_seconds: int | None = None  # only recorded runs, None without one
     work_partial: bool = False
+    work_paused: int = 0  # a pause was recorded during a confirmed run: inside `work_seconds`, a conflict
     holding: HoldingView | None = None
     tokens: int | None = None
     tokens_uncertain: bool = False

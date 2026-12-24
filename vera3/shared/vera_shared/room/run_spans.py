@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from vera_shared.room.owner_block import BY_OWNER
+from vera_shared.room.work_law import Span
 from vera_shared.room.work_start import CLAIMS
 from vera_shared.timeutil import parse_iso_naive
 
@@ -28,6 +30,25 @@ class RunSpan:
 
     def covers(self, at: datetime) -> bool:
         return self.start <= at and (self.end is None or at < self.end)
+
+
+def run_number(raw: Any) -> int | None:
+    """The number of a run as text or as a number. Anything else in an old record names no run."""
+    text = str(raw)
+    return int(text) if text.isascii() and text.isdigit() and len(text) <= 18 else None
+
+
+def pause_spans(events: Iterable[Any], now: datetime) -> list[Span]:
+    """Explicit pauses, from `paused` to `resumed` of the same person. The holder's one also ends with his holding."""
+    found: list[Span] = []
+    paused: dict[str, datetime] = {}
+    for e in events:
+        who = e.agent or ""
+        if e.kind == "paused":
+            paused.setdefault(who, e.at)
+        ended = {who} if e.kind == "resumed" else set(paused) - {BY_OWNER} if e.kind in TAKEN | LEFT | TAKEN_AWAY else ()
+        found += [(paused.pop(name), e.at) for name in ended if name in paused]
+    return found + [(start, now) for start in paused.values()]
 
 
 def work_spans(raw: Any) -> tuple[tuple[datetime, datetime], ...]:
@@ -78,10 +99,11 @@ def read_runs(events: Iterable[Any]) -> list[RunSpan]:
     wrote them under the lease in force."""
     runs: list[RunSpan] = []
     holdings: list[_Holding] = []
-    sent: dict[str, _Sent] = {}
+    sent: dict[int, _Sent] = {}
     fence: int | None = None
     held: _Holding | None = None
     began: tuple[str, datetime] | None = None
+    number: Any = None
 
     def finish(at: datetime | None, stopped: bool) -> None:
         nonlocal began
@@ -107,10 +129,11 @@ def read_runs(events: Iterable[Any]) -> list[RunSpan]:
         state = getattr(e, "run", None)
         if state == "start":
             finish(e.at, False)
-            began = e.agent, e.at
-        elif state == "stop":
+            began, number = (e.agent, e.at), getattr(e, "mark_id", None)
+        elif state == "stop" and (number is None or run_number(e.stops) == number):
             finish(e.at, True)
-        if getattr(e, "sent_id", None) is not None and e.sent_state in ("started", "settled"):
-            sent.setdefault(e.sent_id, _Sent()).note(e)
+        run = run_number(getattr(e, "sent_id", None))
+        if run is not None and e.sent_state in ("started", "settled"):
+            sent.setdefault(run, _Sent()).note(e)
     finish(None, False)
     return [*runs, *(span for run in sent.values() for span in run.spans(holdings))]

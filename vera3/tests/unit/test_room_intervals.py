@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 from vera_shared.room.intervals import SEGMENT_KINDS, build_segments
+from vera_shared.room.run_spans import pause_spans
 
 T0 = datetime(2026, 10, 9, 8, 0)
 NOW = datetime(2026, 10, 9, 12, 0)
@@ -201,10 +202,13 @@ def test_a_run_goes_on_through_a_reconnect(batch):
     assert spans(build_segments(events, **LIVE))[1:] == [("work", 10, 20), ("work", 20, 30), ("held", 30, 240)]
 
 
-def test_the_later_fact_wins_between_a_run_and_a_pause():
+def test_a_confirmed_run_is_work_through_a_pause():
     inside = [given(0), run(10, "start"), ev(20, "paused"), ev(30, "resumed"), run(40, "stop")]
     assert spans(build_segments(inside, **LIVE)) == [
-        ("reserved", 0, 10), ("work", 10, 20), ("paused", 20, 30), ("work", 30, 40), ("held", 40, 240)]
+        ("reserved", 0, 10), ("work", 10, 20), ("work", 20, 30), ("work", 30, 40), ("held", 40, 240)]
+    assert [s.conflict for s in build_segments(inside, **LIVE)] == [False, False, True, False, False]
+    # an open run proves nothing, so the pause stays a pause
+    assert spans(build_segments(inside[:-1], **LIVE))[1:] == [("running", 10, 20), ("paused", 20, 30), ("running", 30, 240)]
     after = [given(0), mark(5), ev(10, "review"), run(20, "start"), run(30, "stop")]
     assert spans(build_segments(after, **LIVE))[2:] == [("review", 10, 20), ("work", 20, 30), ("review", 30, 240)]
     # a run opens the lane again after a wait that is over
@@ -258,7 +262,7 @@ def test_the_pause_of_the_owner_does_not_become_work():
     held = [given(0, batch=None), ev(5, "paused", agent="owner", session=""), run(10, "start"), run(20, "stop"), ev(60, "released")]
     segs = build_segments(held, now=NOW)
     assert [(s.agent, *spans([s])[0]) for s in segs if s.kind == "work"] == [("claude", "work", 10, 20)]
-    assert [spans([s])[0] for s in segs if s.agent == "owner"] == [("paused", 5, 60)]
+    assert [spans([s])[0] for s in segs if s.agent == "owner"] == [("paused", 5, 10), ("paused", 20, 60)]
 
 
 def sent(event, state, by=None, number=7, work=()):
@@ -338,6 +342,15 @@ def test_a_run_left_by_another_registration_does_not_go_on():
     assert spans(segs) == [("held", 0, 10), ("unknown", 10, 30), ("held", 30, 240)] and segs[1].unfinished
     same = via(given(30, "rebind", 2, None, "s2"), "li-1")
     assert spans(build_segments([*first, same], **LIVE))[1:] == [("running", 10, 30), ("running", 30, 240)]
+
+
+def test_a_pause_ends_with_its_author():
+    """The return of the card ends the pause of the holder, only the owner ends his own."""
+    owner = {"agent": "owner", "session": ""}
+    events = [ev(5, "paused"), ev(10, "paused", **owner), ev(20, "released"), ev(30, "resumed"), ev(40, "resumed", **owner)]
+    found = [(int((a - T0).seconds / 60), int((b - T0).seconds / 60)) for a, b in pause_spans(events, NOW)]
+    assert found == [(5, 20), (10, 40)]
+    assert pause_spans(events[1:3], NOW) == [(T0 + timedelta(minutes=10), NOW)]
 
 
 def test_kinds_are_known():

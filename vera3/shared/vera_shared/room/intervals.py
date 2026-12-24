@@ -10,7 +10,8 @@ paused, review, blocked/question, waiting; progress/heartbeat/rebind лишь о
 если он позже начала, иначе последнее событие (нулевой отрезок отбрасывается). `waiting`
 режется по `until_seconds` из `data`; провал между этим сроком и следующим событием той же
 дорожки — `unknown`.
-Аренда не доказывает работу. `work` это только записанные прогоны (`run_spans`): от начала до конца. Прогон без конца
+Аренда не доказывает работу. `work` это только записанные прогоны (`run_spans`): от начала до конца, целиком и поверх
+пауз и ожиданий (`work_law`). Прогон без конца
 `running`, пока аренда жива, потом `unknown`. Без отметок о прогоне работы 0, это верно для любой карточки и старых записей.
 Карточка, выданная вместе с другими (`batch` у взятия), до первой отметки (`work_start`) `reserved`.
 Если аренда кончилась молча или её снял владелец, после последнего события исполнителя `unknown`.
@@ -23,6 +24,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from itertools import pairwise
 from typing import Any
 
 from vera_shared.room.run_spans import (
@@ -31,8 +33,10 @@ from vera_shared.room.run_spans import (
     TAKEN,
     TAKEN_AWAY,
     RunSpan,
+    pause_spans,
     read_runs,
 )
+from vera_shared.room.work_law import Span, split, union, without
 
 WORK, PAUSED, REVIEW, BLOCKED, WAITING, UNKNOWN, RESERVED, HELD, RUNNING = (
     "work", "paused", "review", "blocked", "waiting", "unknown", "reserved", "held", "running")
@@ -54,6 +58,7 @@ class Segment:
     start: datetime
     end: datetime
     unfinished: bool = False  # inside a run whose end is not recorded
+    conflict: bool = False  # a pause was recorded during this confirmed work
 
     @property
     def holding(self) -> bool:
@@ -168,18 +173,42 @@ def _apply(b: _Builder, e: Any) -> None:
     b.start(lane, target, e)
 
 
-def _with_runs(seg: Segment, runs: list[RunSpan], live: bool) -> Iterable[Segment]:
-    """Runs over the holding. The later fact wins: a run lifts an earlier pause, a pause noted during it stays."""
-    mine = [r for r in runs if r.agent == seg.agent and (seg.kind == HELD or seg.start < r.start
-                                                      or (r.stopped and seg.kind == UNKNOWN))]
-    mine.sort(key=lambda r: not r.stopped)  # an open run does not hide a finished one
+def _with_open(seg: Segment, runs: list[RunSpan], live: bool) -> Iterable[Segment]:
+    """Runs without an end over the holding. They prove no work: a pause noted during such a run stays a pause."""
+    mine = [r for r in runs if not r.stopped and r.agent == seg.agent and (seg.kind == HELD or seg.start < r.start)]
     edges = {at for r in mine for at in (r.start, r.end) if at and seg.start < at < seg.end}
     at = seg.start
     for end in sorted({*edges, seg.end}):
         run = next((r for r in mine if r.covers(at)), None)
-        kind = seg.kind if run is None else WORK if run.stopped else RUNNING if live and run.end is None else UNKNOWN
-        yield replace(seg, kind=kind, start=at, end=end, unfinished=run is not None and not run.stopped)
+        kind = seg.kind if run is None else RUNNING if live and run.end is None else UNKNOWN
+        yield replace(seg, kind=kind, start=at, end=end, unfinished=run is not None)
         at = end
+
+
+def _confirmed(agent: str, runs: list[RunSpan], lanes: list[Segment], pauses: list[Span]) -> Iterable[Segment]:
+    """Finished runs of one agent, each moment once, by the session that had the card. A pause inside is a conflict."""
+    lanes = [s for s in lanes if s.agent == agent]
+    parts = split(((r.start, r.end) for r in runs if r.stopped and r.end and r.agent == agent), pauses)
+    edges = sorted({at for s in lanes for at in (s.start, s.end)} | {at for span in parts.conflict for at in span})
+    for start, end in parts.work:
+        cells: list[Segment] = []
+        for left, right in pairwise([start, *(at for at in edges if start < at < end), end]):
+            known = [s for s in lanes if s.start <= left]
+            lane = max(known, key=lambda s: (s.end > left, bool(s.session), s.start), default=None)
+            cell = Segment(agent, lane.session if lane else "", WORK, left, right,
+                           conflict=any(a <= left < b for a, b in parts.conflict))
+            if cells and cells[-1] == replace(cell, start=cells[-1].start, end=left):
+                cell = replace(cell, start=cells.pop().start)
+            cells.append(cell)
+        yield from cells
+
+
+def _with_runs(segs: list[Segment], runs: list[RunSpan], pauses: list[Span], live: bool) -> list[Segment]:
+    """The law of `work_law`: confirmed work first, everything else is what remains outside of it."""
+    done = [s for agent in dict.fromkeys(r.agent for r in runs) for s in _confirmed(agent, runs, segs, pauses)]
+    work = union((s.start, s.end) for s in done)
+    rest = [part for seg in segs for part in _with_open(seg, runs, live)]
+    return done + [replace(s, start=a, end=b) for s in rest for a, b in without([(s.start, s.end)], work)]
 
 
 def build_segments(events: Iterable[Any], *, now: datetime,
@@ -200,5 +229,5 @@ def build_segments(events: Iterable[Any], *, now: datetime,
             b.lost(lane, lease_until)
         else:
             b.lost(lane, last or cur.start)
-    out = [part for seg in b.out for part in _with_runs(seg, runs, live)] if runs else b.out
+    out = _with_runs(b.out, runs, pause_spans(events, now), live) if runs else b.out
     return sorted(out, key=lambda s: (s.start, s.agent, s.session))

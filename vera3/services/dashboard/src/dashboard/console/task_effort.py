@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_room import RoomTaskEventRow as Event
-from vera_shared.room.intervals import build_segments
+from vera_shared.room.intervals import WORK, build_segments
 from vera_shared.room.owner_block import (
     BY_OWNER,
     PAUSE_KINDS,
@@ -54,6 +54,8 @@ def timeline(events, lease_until: datetime | None, now: datetime) -> tuple[list,
 
 
 def active_time(span, holds, since: datetime | None = None) -> timedelta:
+    """Time without the pauses of the owner. Confirmed work stays whole (`work_law`)."""
+    holds = () if span.kind == WORK else holds
     cursor = max(span.start, since) if since else span.start
     active = max(span.end - cursor, timedelta())
     for start, end in holds:
@@ -106,12 +108,13 @@ async def task_effort(db: AsyncSession, room: str, task_id: str, now: datetime, 
     Work and its coverage come from the accounting of the card (`measure`), so both places say the same."""
     card = await repo.read_card(db, room, task_id)
     if card is None:
-        return {"performers": [], "work_seconds": None, "work_partial": False, "holding": None,
+        return {"performers": [], "work_seconds": None, "work_partial": False, "work_paused": 0, "holding": None,
                 "tokens": None, "tokens_uncertain": False}
     events = list(await load_events(db, room, task_id, now)) if events is None else events
     marks = await repo.read_marks(db, room, [task_id], now)
     measured = measure(card, marks.get(task_id, []), None, [], [], now, set())
     tokens, uncertain = await _tokens(db, room, task_id, marks, now)
     return {"performers": _performers(events, card.lease_until, now), "work_seconds": measured["work"]["seconds"],
-            "work_partial": measured["work"]["partial"], "holding": measured["holding"],
+            "work_partial": measured["work"]["partial"], "work_paused": measured["paused_seconds"],
+            "holding": measured["holding"],
             "tokens": tokens, "tokens_uncertain": uncertain}
