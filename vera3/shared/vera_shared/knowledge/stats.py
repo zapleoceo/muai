@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import text
 
 from vera_shared.db.engine import get_session
-from vera_shared.knowledge.journal import count_losses
+from vera_shared.knowledge.journal import count_losses, triggers_on
 from vera_shared.timeutil import utc_naive_now
 
 _GROUPS = ("SELECT e.source, q.status, q.route, q.reason, count(*) FROM knowledge_queue q"
@@ -21,6 +21,11 @@ SELECT (SELECT count(*) FROM knowledge_events),
        (SELECT count(*) FROM knowledge_changes),
        (SELECT min(created_at) FROM knowledge_changes),
        (SELECT min(created_at) FROM knowledge_queue WHERE status = 'pending')"""
+# Отозвано в events, а очередь об этом не знает: так видна потеря, которую не посчитал и счётчик.
+_MISSED = """
+SELECT count(*) FROM knowledge_events k LEFT JOIN events e ON e.id = k.event_row_id
+WHERE NOT k.retracted AND k.event_row_id IS NOT NULL AND (e.id IS NULL OR e.triage_status IN ('hidden', 'superseded'))
+  AND NOT EXISTS (SELECT 1 FROM knowledge_changes c WHERE c.event_row_id = k.event_row_id)"""
 _SIZE = ("SELECT sum(pg_total_relation_size(CAST(name AS regclass))) FROM unnest(ARRAY['knowledge_events',"
          " 'knowledge_queue', 'knowledge_cursors', 'knowledge_changes', 'knowledge_facts']) AS name")
 _REMAINING = ("SELECT count(*) FROM events WHERE (received_at, id) >"
@@ -37,6 +42,8 @@ class QueueStats:
     changes: int
     losses: int
     recovering: bool
+    missed: int
+    triggers: bool
     size_mb: int
     archive_left: int
     archive_at: datetime | None
@@ -55,6 +62,7 @@ async def read_stats() -> QueueStats:
             "SELECT received_at, event_id, CAST(closed AS text), updated_at, loss_xid, losses"
             " FROM knowledge_cursors"))).first()
         losses, size = await count_losses(s), await s.scalar(text(_SIZE))
+        missed, triggers = await s.scalar(text(_MISSED)), await triggers_on(s)
         left = await s.scalar(text(_REMAINING), {
             "at": cursor[0] if cursor and cursor[0] else datetime(1970, 1, 1), "id": cursor[1] if cursor else 0})
     closed: Counter[str] = Counter()
@@ -62,6 +70,7 @@ async def read_stats() -> QueueStats:
         closed[source] += count
     return QueueStats(groups, dict(closed), events, retracted, facts, changes, losses,
                       losses != (cursor[5] if cursor else 0) or bool(cursor and cursor[4]),
+                      missed or 0, triggers,
                       int(size or 0) // 2**20, left or 0, cursor[3] if cursor else None,
                       now - changed_at if changed_at else None,
                       now - queued_at if queued_at else None)
@@ -82,6 +91,7 @@ def format_stats(stats: QueueStats) -> str:
         + (f"{stats.archive_at:%Y-%m-%d %H:%M} UTC" if stats.archive_at else "не было"),
         f"журнал изменений: ждёт {stats.changes}, самой старой записи {_lag(stats.change_lag)}",
         f"потеряно записей журнала: {stats.losses}" + (", архив ещё не перечитан" if stats.recovering else ""),
+        f"отозвано, но не замечено: {stats.missed}, триггеры: " + ("включены" if stats.triggers else "НЕ РАБОТАЮТ"),
         f"таблицы на диске: {stats.size_mb} МБ",
         f"самая старая строка очереди ждёт: {_lag(stats.queue_lag)}",
         "источник / статус / путь / причина / строк:",

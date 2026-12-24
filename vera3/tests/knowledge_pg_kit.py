@@ -1,6 +1,7 @@
 """База с миграцией 129 и синтетические события для тестов очереди знаний на Postgres."""
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from collections.abc import AsyncIterator
@@ -11,6 +12,8 @@ from typing import Any
 
 # Регистрирует модели до create_all.
 from vera_shared.knowledge import processing  # noqa: F401
+from vera_shared.knowledge.intake import run_pass
+from vera_shared.knowledge.stats import read_stats
 
 TEST_DB_URL = os.environ.get(
     "TEST_DATABASE_URL", "postgresql+asyncpg://vera:test@localhost:5433/vera_test")
@@ -79,3 +82,27 @@ async def queue_rows(db: Any) -> list[tuple[str, int, str, str]]:
 
 async def add_board(db: Any, board: str, *, active: bool = True) -> None:
     await db.execute("INSERT INTO trello_boards (board_id, name, is_active) VALUES ($1, '', $2)", board, active)
+
+
+async def break_journal(db: Any) -> None:
+    await db.execute("ALTER TABLE knowledge_changes ADD CONSTRAINT broken CHECK (false) NOT VALID")
+
+
+async def mend_journal(db: Any) -> None:
+    await db.execute("ALTER TABLE knowledge_changes DROP CONSTRAINT broken")
+
+
+async def drain() -> None:
+    while (report := await run_pass(100)) and report.busy:
+        pass
+
+
+async def recover_journal() -> None:
+    """Перечитывание ждёт конца всех транзакций сервера, в том числе соседних тестов."""
+    for _ in range(100):
+        await run_pass(100)
+        if not (await read_stats()).recovering:
+            break
+        await asyncio.sleep(0.1)
+    await drain()
+    assert not (await read_stats()).recovering

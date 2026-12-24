@@ -11,7 +11,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from sqlalchemy import select, text
+from sqlalchemy import and_, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models import EventRow
@@ -32,6 +32,8 @@ class ArchiveState:
     #: Сколько потерь журнала уже замечено и номер транзакции, после которой их можно перечитать.
     losses: int = 0
     loss_xid: int | None = None
+    #: До какого номера журнал разобран: от него триггер отсчитывает предел.
+    floor: int = 0
 
     def restart(self) -> None:
         """Архив сначала: повторы ничего не пишут."""
@@ -47,24 +49,25 @@ async def try_lock(s: AsyncSession) -> bool:
 
 async def load_archive(s: AsyncSession) -> ArchiveState:
     row = (await s.execute(text(
-        "SELECT received_at, event_id, CAST(closed AS text), updated_at, losses, loss_xid"
+        "SELECT received_at, event_id, CAST(closed AS text), updated_at, losses, loss_xid, journal_floor"
         " FROM knowledge_cursors WHERE name = :name"), {"name": ARCHIVE})).first()
     if row is None:
         return ArchiveState()
     closed = Counter({(source, account): count for source, account, count in json.loads(row[2])})
-    return ArchiveState(Cursor(row[0], row[1]), closed, row[3], row[4], row[5])
+    return ArchiveState(Cursor(row[0], row[1]), closed, row[3], row[4], row[5], row[6])
 
 
 async def save_archive(s: AsyncSession, state: ArchiveState, now: datetime) -> None:
     closed = [[source, account, count] for (source, account), count in sorted(state.closed.items())]
     await s.execute(text(
-        "INSERT INTO knowledge_cursors (name, received_at, event_id, closed, updated_at, losses, loss_xid)"
-        " VALUES (:name, :at, :event, CAST(:closed AS jsonb), :now, :losses, :xid)"
+        "INSERT INTO knowledge_cursors (name, received_at, event_id, closed, updated_at, losses, loss_xid,"
+        " journal_floor)"
+        " VALUES (:name, :at, :event, CAST(:closed AS jsonb), :now, :losses, :xid, :floor)"
         " ON CONFLICT (name) DO UPDATE SET received_at = EXCLUDED.received_at, event_id = EXCLUDED.event_id,"
         " closed = EXCLUDED.closed, updated_at = EXCLUDED.updated_at, losses = EXCLUDED.losses,"
-        " loss_xid = EXCLUDED.loss_xid"),
+        " loss_xid = EXCLUDED.loss_xid, journal_floor = EXCLUDED.journal_floor"),
         {"name": ARCHIVE, "at": state.cursor.received_at, "event": state.cursor.event_id,
-         "closed": json.dumps(closed), "now": now, "losses": state.losses, "xid": state.loss_xid})
+         "closed": json.dumps(closed), "now": now, "losses": state.losses, "xid": state.loss_xid, "floor": state.floor})
 
 
 async def next_changes(s: AsyncSession, limit: int) -> list[tuple[int, int]]:
@@ -91,16 +94,23 @@ async def next_archive(s: AsyncSession, cursor: Cursor, limit: int) -> list[tupl
 
 async def load_views(s: AsyncSession, row_ids: Iterable[int],
                      is_open: Callable[[str, str], bool]) -> list[EventHead]:
-    """Сначала источник и статус. Текст, метаданные и разбор — вторым запросом и только у открытых и готовых."""
-    e = EventRow
-    head = (e.id, e.source, e.account, e.source_event_id, e.triage_status, e.metadata_["board_id"].as_string())
+    """Сначала источник и статус. Текст, метаданные и разбор — вторым запросом и только у открытых и готовых.
+
+    Между запросами событие могли перенести в закрытый источник, поэтому второй сверяет источник, аккаунт и доску."""
+    e, board = EventRow, EventRow.metadata_["board_id"].as_string()
+    head = (e.id, e.source, e.account, e.source_event_id, e.triage_status, board)
     heads = [EventHead(*row) for row in await s.execute(select(*head).where(e.id.in_(list(row_ids))))]
-    ready = [h.row_id for h in heads if h.status in READY_STATUSES and is_open(h.source, h.scope)]
+    ready: dict[tuple[str, str | None, str | None], list[int]] = {}
+    for h in heads:
+        if h.status in READY_STATUSES and is_open(h.source, h.scope):
+            ready.setdefault((h.source, h.account, h.board), []).append(h.row_id)
     if not ready:
         return list(heads)
     rows = await s.execute(select(
         *head, e.occurred_at, e.content_text, e.transcript_text, e.importance, e.metadata_, e.triage_metadata
-    ).where(e.id.in_(ready), e.triage_status.in_(sorted(READY_STATUSES))))
+    ).where(e.triage_status.in_(sorted(READY_STATUSES)), or_(*(
+        and_(e.id.in_(ids), e.source == source, e.account.is_not_distinct_from(account),
+             board.is_not_distinct_from(on_board)) for (source, account, on_board), ids in ready.items()))))
     full = {r[0]: EventView(
         *r[:6], occurred_at=r[6], text=r[7] or "", transcript=r[8], importance=r[9],
         metadata=r[10] if isinstance(r[10], dict) else {}, triage=r[11] if isinstance(r[11], dict) else {})

@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.knowledge import intake_repo as repo
 from vera_shared.knowledge.accounts import SourceAccounts, load_accounts
-from vera_shared.knowledge.journal import recover_losses
+from vera_shared.knowledge.journal import last_change, recover_losses
 from vera_shared.knowledge.planner import Plan, plan_batch
 from vera_shared.knowledge.queue import advance
 from vera_shared.timeutil import utc_naive_now
@@ -26,6 +26,7 @@ class PassReport:
     changes: int = 0
     archive: int = 0
     lost: int = 0
+    journal_ok: bool = True
     counts: Counter[str] = field(default_factory=Counter)
 
     @property
@@ -62,18 +63,19 @@ async def run_pass(batch: int, pause_s: float = 0) -> PassReport | None:
         if state.updated_at and (now - state.updated_at).total_seconds() < pause_s:
             return None
         waiting = state.loss_xid
-        lost = await recover_losses(s, state)
+        (lost, journal_ok), top = await recover_losses(s, state), await last_change(s)
         reopened = _reopen(state, accounts)
         changes = await repo.next_changes(s, batch)
         changed = await _take(s, list(dict.fromkeys(row for _, row in changes)), accounts, now)
         await repo.drop_changes(s, [number for number, _ in changes])
+        state.floor = changes[-1][0] if len(changes) == batch else max(top, state.floor)
         for pair in changed.closed:
             state.closed.setdefault(pair, 0)
         rows = await repo.next_archive(s, state.cursor, batch) if len(changes) < batch else []
         old = await _take(s, [row_id for _, row_id in rows], accounts, now)
         state.closed.update(old.closed)
         state.cursor = advance(state.cursor, rows)
-        report = PassReport(len(changes), len(rows), lost, changed.counts + old.counts)
+        report = PassReport(len(changes), len(rows), lost, journal_ok, changed.counts + old.counts)
         if report.busy or reopened or state.loss_xid != waiting:
             await repo.save_archive(s, state, now)
     return report

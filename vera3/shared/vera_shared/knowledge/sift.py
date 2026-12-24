@@ -25,7 +25,8 @@ _PROMO = re.compile(r"(unsubscribe|отписаться|от рассылки|п
 _DECISION = re.compile(r"(решил[аи]?|договорил[иа]сь|утвержд|согласован|отказал[иа]?сь|decided|agreed|approved)",
                        re.IGNORECASE)
 _CURRENCY = r"(?:vnd|usd|usdt|eur|uah|rub|idr|thb|đ|₫|\$|€|₴|₽|฿|донг\w*|доллар\w*|евро|грн|руб\w*)"
-_MONEY = re.compile(rf"(?:\d[\d\s.,]*(?:k|к|тыс\.?|млн\.?|tr)?\s*{_CURRENCY}(?!\w)|(?<!\w){_CURRENCY}\s*\d)",
+# Длина числа и отступ ограничены: на сплошных цифрах или пробелах перебор рос бы как квадрат длины и хуже.
+_MONEY = re.compile(rf"(?:\d[\d\s.,]{{0,24}}(?:k|к|тыс\.?|млн\.?|tr)?\s{{0,3}}{_CURRENCY}(?!\w)|(?<!\w){_CURRENCY}\s*\d)",
                     re.IGNORECASE)
 MIN_LETTERS = 12
 COMPLEX_CHARS = 280

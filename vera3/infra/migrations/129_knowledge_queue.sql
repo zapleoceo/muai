@@ -8,11 +8,13 @@
 --
 -- Триггеры на events пишут в knowledge_changes один номер строки и только по событиям, разбор которых закончен.
 -- Они работают с момента наката, поэтому накатывать перед включением KNOWLEDGE_QUEUE=shadow, а не заранее:
--- при off журнал никто не разбирает. Накат — только вместе с коротким пробным shadow, порядок и пороги в документе.
+-- при off журнал никто не разбирает. Накат — только вместе с коротким пробным shadow, порядок и пределы — docs/knowledge-wiki.md.
 --
 -- Накат: scripts/apply_migration.sh infra/migrations/129_knowledge_queue.sql (после 120: проход идёт по её индексу).
 -- Откат: KNOWLEDGE_QUEUE=off, пересоздать brain-triage, затем
 -- infra/migrations/rollback/129_knowledge_queue.down.sql. Данные событий не затрагиваются.
+-- Накат ПОСЛЕ слияния и выкладки, в согласованном окне пробного shadow; до этого монитор о ней молчит.
+-- deferred-until: 2027-01-31
 
 \set ON_ERROR_STOP on
 BEGIN;
@@ -63,6 +65,7 @@ CREATE TABLE IF NOT EXISTS knowledge_cursors (
     closed      JSONB       NOT NULL DEFAULT '[]',    -- пропущенное: [источник, аккаунт, число событий]
     losses      BIGINT      NOT NULL DEFAULT 0,       -- сколько потерь журнала уже замечено
     loss_xid    BIGINT,                               -- перечитать архив, когда закончатся транзакции до этой
+    journal_floor BIGINT    NOT NULL DEFAULT 0,       -- до какого номера журнал разобран
     updated_at  TIMESTAMP   NOT NULL
 );
 
@@ -101,38 +104,73 @@ CREATE INDEX IF NOT EXISTS ix_knowledge_facts_basis ON knowledge_facts USING gin
 CREATE SEQUENCE IF NOT EXISTS knowledge_change_losses;
 
 -- Сбой журнала не срывает запись события: событие важнее, а потерю видно по счётчику, и проход её восстановит.
--- SECURITY DEFINER: пишущей в events роли не нужны права на журнал. lock_timeout: чужой замок не держит приём.
-CREATE OR REPLACE FUNCTION knowledge_change_enqueue() RETURNS trigger LANGUAGE plpgsql
-SECURITY DEFINER SET search_path = public, pg_temp SET lock_timeout = '1s' AS $$
+-- Предел: когда неразобранных номеров 100 000 (около 10 МБ), журнал не растёт, событие только считается потерей.
+-- Так он ограничен, даже если тень выключили, а откат забыли.
+-- SECURITY DEFINER: пишущей в events роли не нужны права на журнал. Поэтому имена полные, в search_path нет public,
+-- а право вызова у PUBLIC отозвано. lock_timeout: чужой замок не держит приём.
+CREATE OR REPLACE FUNCTION public.knowledge_change_enqueue() RETURNS trigger LANGUAGE plpgsql
+SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock_timeout = '1s' AS $$
+DECLARE
+    waiting BIGINT;
 BEGIN
-    INSERT INTO knowledge_changes (event_row_id)
+    SELECT q.last_value - COALESCE(
+        (SELECT c.journal_floor FROM public.knowledge_cursors c WHERE c.name = 'archive'), 0)
+    INTO waiting FROM public.knowledge_changes_id_seq q;
+    IF waiting >= 100000 THEN
+        PERFORM pg_catalog.nextval('public.knowledge_change_losses');
+        RETURN NULL;
+    END IF;
+    INSERT INTO public.knowledge_changes (event_row_id)
     VALUES (CASE WHEN TG_OP = 'DELETE' THEN OLD.id ELSE NEW.id END);
     RETURN NULL;
 EXCEPTION WHEN OTHERS THEN
     RAISE WARNING 'knowledge_changes: запись журнала потеряна, SQLSTATE %', SQLSTATE;
     BEGIN
-        PERFORM nextval('knowledge_change_losses');
+        PERFORM pg_catalog.nextval('public.knowledge_change_losses');
     EXCEPTION WHEN OTHERS THEN
         RAISE WARNING 'knowledge_change_losses: потеря не посчитана, SQLSTATE %', SQLSTATE;
     END;
     RETURN NULL;
 END $$;
+REVOKE ALL ON FUNCTION public.knowledge_change_enqueue() FROM PUBLIC;
 
 -- Пока разбор события не закончен, важность и проект неизвестны: запись придёт со сменой статуса.
-CREATE OR REPLACE TRIGGER knowledge_event_added AFTER INSERT ON events
+CREATE OR REPLACE TRIGGER knowledge_event_added AFTER INSERT ON public.events
 FOR EACH ROW WHEN (NEW.triage_status NOT IN ('pending', 'processing', 'media_pending', 'error'))
-EXECUTE FUNCTION knowledge_change_enqueue();
+EXECUTE FUNCTION public.knowledge_change_enqueue();
 
 CREATE OR REPLACE TRIGGER knowledge_event_changed
-AFTER UPDATE OF triage_status, content_text, transcript_text, source, account, source_event_id ON events
+AFTER UPDATE OF triage_status, content_text, transcript_text, source, account, source_event_id, metadata
+ON public.events
 FOR EACH ROW WHEN (
     NEW.triage_status NOT IN ('pending', 'processing', 'media_pending', 'error')
-    AND (OLD.triage_status, OLD.source, OLD.account, OLD.source_event_id, OLD.content_text, OLD.transcript_text)
+    AND (OLD.triage_status, OLD.source, OLD.account, OLD.source_event_id, OLD.content_text, OLD.transcript_text,
+         OLD.metadata->>'board_id')
         IS DISTINCT FROM
-        (NEW.triage_status, NEW.source, NEW.account, NEW.source_event_id, NEW.content_text, NEW.transcript_text))
-EXECUTE FUNCTION knowledge_change_enqueue();
+        (NEW.triage_status, NEW.source, NEW.account, NEW.source_event_id, NEW.content_text, NEW.transcript_text,
+         NEW.metadata->>'board_id'))
+EXECUTE FUNCTION public.knowledge_change_enqueue();
 
-CREATE OR REPLACE TRIGGER knowledge_event_removed AFTER DELETE ON events
-FOR EACH ROW EXECUTE FUNCTION knowledge_change_enqueue();
+CREATE OR REPLACE TRIGGER knowledge_event_removed AFTER DELETE ON public.events
+FOR EACH ROW EXECUTE FUNCTION public.knowledge_change_enqueue();
+
+-- Функция работает с правами владельца, поэтому подложить ей таблицу заранее не должен иметь возможности никто.
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_namespace n JOIN pg_roles r ON r.oid = n.nspowner WHERE n.nspname = 'public'
+               AND NOT (r.rolsuper OR r.rolname IN (current_user, 'pg_database_owner'))) THEN
+        RAISE EXCEPTION '129: схемой public владеет посторонняя роль';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_namespace n, aclexplode(COALESCE(n.nspacl, acldefault('n', n.nspowner))) a
+               WHERE n.nspname = 'public' AND a.grantee = 0 AND a.privilege_type = 'CREATE') THEN
+        RAISE EXCEPTION '129: PUBLIC может создавать объекты в схеме public'
+            USING HINT = 'REVOKE CREATE ON SCHEMA public FROM PUBLIC';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_class c JOIN pg_roles r ON r.oid = c.relowner
+               WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'S')
+               AND c.relname LIKE 'knowledge\_%' AND r.rolname <> current_user) THEN
+        RAISE EXCEPTION '129: таблицей knowledge_* владеет другая роль';
+    END IF;
+END $$;
 
 COMMIT;

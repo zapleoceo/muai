@@ -12,8 +12,11 @@ from knowledge_pg_kit import (
     DSN,
     UP,
     add_event,
+    break_journal,
     knowledge_base,
+    mend_journal,
     queue_rows,
+    recover_journal,
     run_sql,
 )
 from vera_shared.knowledge.intake import run_pass
@@ -51,26 +54,6 @@ async def _losses(db: Any) -> int:
     return (await read_stats()).losses
 
 
-async def _break(db: Any) -> None:
-    await db.execute("ALTER TABLE knowledge_changes ADD CONSTRAINT broken CHECK (false) NOT VALID")
-
-
-async def _mend(db: Any) -> None:
-    await db.execute("ALTER TABLE knowledge_changes DROP CONSTRAINT broken")
-
-
-async def _recover() -> None:
-    """Перечитывание ждёт конца всех транзакций сервера, в том числе соседних тестов."""
-    for _ in range(100):
-        await run_pass(10)
-        if not (await read_stats()).recovering:
-            break
-        await asyncio.sleep(0.1)
-    while (report := await run_pass(10)) and report.busy:
-        pass
-    assert not (await read_stats()).recovering
-
-
 async def test_events_are_written_with_the_triggers_on(db):
     await _write_everything(db)
     assert (await _changes(db), await _losses(db)) == (4, 0)
@@ -94,7 +77,7 @@ async def test_a_role_without_rights_to_the_journal_still_writes(db):
 async def test_a_broken_journal_loses_no_event_and_is_noticed(db):
     ids = {key: await add_event(db, key) for key in "abc"}
     await run_pass(10)
-    await _break(db)
+    await break_journal(db)
     await db.execute("UPDATE events SET content_text = 'Решили иначе' WHERE id = $1", ids["a"])
     await db.execute("UPDATE events SET triage_status = 'hidden' WHERE id = $1", ids["b"])
     await db.execute("DELETE FROM events WHERE id = $1", ids["c"])
@@ -103,10 +86,10 @@ async def test_a_broken_journal_loses_no_event_and_is_noticed(db):
     stats = await read_stats()
     assert (stats.losses, stats.recovering, stats.changes) == (4, True, 0)
     assert "потеряно записей журнала: 4" in format_stats(stats)
-    await _mend(db)
+    await mend_journal(db)
     report = await run_pass(10)
     assert report.lost == 4
-    await _recover()
+    await recover_journal()
     assert [row[:3] for row in await queue_rows(db)] == [
         ("a", 1, "new"), ("a", 2, "changed"), ("b", 1, "new"), ("b", 2, "retracted"),
         ("c", 1, "new"), ("c", 2, "retracted"), ("d", 1, "new")]
@@ -118,7 +101,7 @@ async def test_a_loss_is_repaired_only_after_its_transaction(db):
 
     row = await add_event(db, "a")
     await run_pass(10)
-    await _break(db)
+    await break_journal(db)
     slow = await asyncpg.connect(DSN)
     try:
         tr = slow.transaction()
@@ -130,8 +113,8 @@ async def test_a_loss_is_repaired_only_after_its_transaction(db):
         await tr.commit()
     finally:
         await slow.close()
-    await _mend(db)
-    await _recover()
+    await mend_journal(db)
+    await recover_journal()
     assert [row[:3] for row in await queue_rows(db)] == [("a", 1, "new"), ("a", 2, "changed")]
 
 

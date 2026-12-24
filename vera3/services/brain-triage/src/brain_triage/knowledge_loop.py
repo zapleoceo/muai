@@ -26,6 +26,8 @@ async def run_knowledge_cycle() -> None:
         return
     if report.lost:
         log.warning("knowledge-queue: потеряно записей журнала %d, архив будет перечитан", report.lost)
+    if not report.journal_ok:
+        log.error("knowledge-queue: журнал изменений неисправен, правки и отзывы теряются: чинить или откатить 129")
     if report.busy:
         log.info("knowledge-queue: изменений %d, архив %d, %s", report.changes, report.archive,
                  dict(report.counts))

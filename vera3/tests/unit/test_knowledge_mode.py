@@ -45,7 +45,7 @@ async def test_a_failed_pass_is_logged_without_its_text(monkeypatch, caplog):
     async def run_pass(batch: int, pause: float) -> PassReport:
         if len(pauses) == 1:
             raise ValueError("somebody@example.org")
-        return PassReport(changes=1, lost=2)
+        return PassReport(changes=1, lost=2, journal_ok=False)
 
     monkeypatch.setenv("KNOWLEDGE_QUEUE", "shadow")
     monkeypatch.setattr(loop, "run_pass", run_pass)
@@ -53,4 +53,5 @@ async def test_a_failed_pass_is_logged_without_its_text(monkeypatch, caplog):
     with caplog.at_level(logging.INFO), pytest.raises(_Stop):
         await loop.knowledge_loop()
     assert "ValueError" in caplog.text and "изменений 1" in caplog.text and "журнала 2" in caplog.text
+    assert "журнал изменений неисправен" in caplog.text
     assert "somebody" not in caplog.text

@@ -91,7 +91,8 @@ Production releases run one at a time, so ready pull requests ship together.
    left out and named. The script never writes to `master`. `TRAIN_DRY_RUN=1`
    only shows the result. Before pushing it runs `preflight.sh --quick` on the whole batch and
    stops on a failure: the docs name check compares the whole batch, so a pull request that
-   passed alone can fail in it. It also prints every GitHub review of each reviewed SHA:
+   passed alone can fail in it. New migrations are listed in two groups: to apply before the merge, and those marked
+   `-- deferred-until:`, which must wait until after it. It also prints every GitHub review of each reviewed SHA:
    read them before the merge, and once more on the batch itself, because a review can say BLOCK
    without any status check.
 2. The batch passes the full CI once, with every affected image.
