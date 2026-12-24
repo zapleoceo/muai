@@ -19,7 +19,9 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
+from vera_shared.db.models_room import RoomTaskAnswerRow as Answer
 from vera_shared.db.models_room import RoomTaskEventRow as Event
+from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.intake_common import CLOSED
 from vera_shared.office.owner_task import OWNER, owner_words
@@ -155,22 +157,29 @@ async def _agent_may(db: AsyncSession, row: RoomTaskRow, send: dict[str, Any]) -
 
 
 async def _owner_said_yes(db: AsyncSession, row: RoomTaskRow, send: dict[str, Any]) -> bool:
-    """Владелец сам ответил «да» на вопрос с кодом этой подготовки и ни с каким другим."""
+    """Владелец сам ответил «да» на вопрос с кодом этой подготовки и ни с каким другим.
+
+    В журнале рабочей карточки текста нет, поэтому слова берём из самих записей вопроса и ответа."""
     events = (await db.scalars(select(Event).where(
         Event.room == row.room, Event.task_id == row.task_id,
         Event.kind.in_(("question", "answered", KIND))).order_by(Event.id))).all()
     others = {s.get("code") for e in events if (s := (e.data or {}).get("send"))
               and s["key"] != send["key"]} - {None}
+    here = (Question.room == row.room, Question.task_id == row.task_id)
+    asks = {r.qid: r.question for r in await db.execute(select(Question.qid, Question.question).where(*here))}
+    replies = {r.id: r.text for r in await db.execute(
+        select(Answer.id, Answer.text).join(Question, Question.qid == Answer.qid).where(*here))}
     asked: set[int] = set()
     said = False
     for event in events:
         data = event.data or {}
-        question = event.text or ""
         if event.kind == "question":
+            question = asks.get(data["qid"], event.text or "")
             if send["code"] in question and not any(code in question for code in others):
                 asked.add(data["qid"])
         elif event.kind == "answered" and data.get("qid") in asked:
-            words = set(re.findall(r"\w+", (event.text or "").casefold()))
+            answer = replies.get(data.get("answer_id"), event.text or "")
+            words = set(re.findall(r"\w+", answer.casefold()))
             said = (event.agent == OWNER and not data.get("via_mcp") and bool(words) and words <= _YES)
     return said
 

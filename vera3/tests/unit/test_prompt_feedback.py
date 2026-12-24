@@ -14,6 +14,7 @@ from vera_shared.db.models_inbox import InboxItemRow, OwnerActionRow
 from vera_shared.db.models_room import RoomTaskAnswerRow as Answer
 from vera_shared.db.models_room import RoomTaskEventRow as Change
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
+from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.llm import agent_registry
 from vera_shared.pult_bridge import VIA_MCP
 from vera_shared.room import questions
@@ -73,6 +74,10 @@ async def test_card_answers_and_human_decisions_only(sqlite_db):
         VIA_MCP.reset(marker)
     now = utc_naive_now()
     recent = await feedback.collect_feedback(now - timedelta(minutes=2), now + timedelta(minutes=2))
+    async with sqlite_db() as db:  # the answers of a work card are not given to the analyst
+        (await db.get(RoomTaskRow, ("main", tid))).refs = [{"kind": "jira", "ref": "X-1"}]
+        await db.commit()
+    assert "answer" not in {item["kind"] for item in await feedback.collect_feedback(START, END)}
     assert "automatic" not in json.dumps(recent)
 
 

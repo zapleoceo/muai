@@ -17,6 +17,7 @@ from html import escape
 
 from vera_shared.db.models_voice import VoiceCommandRow
 from vera_shared.redact import redact_secrets
+from vera_shared.room.jira_only import JIRA_NOTICE, JiraOnly
 from vera_shared.room.office_report import task_link
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_commands import (
@@ -37,7 +38,13 @@ from vera_shared.voice_help.completeness import (
     undecided,
     waited,
 )
-from vera_shared.voice_help.policy import about_it_step, help_room, source_trusted
+from vera_shared.voice_help.hold import became_work
+from vera_shared.voice_help.policy import (
+    about_it_step,
+    help_room,
+    in_work_window,
+    source_trusted,
+)
 from vera_shared.voice_help.preliminary import (
     HANDOFF,
     PRELIMINARY_KEY,
@@ -65,6 +72,7 @@ from bot_telegram.help_worker import (
 from bot_telegram.preliminary import (
     drop_preliminary,
     reserve_preliminary,
+    send_jira_notice,
     send_preliminary,
 )
 
@@ -88,13 +96,12 @@ MAX_AGE = timedelta(minutes=30)
 
 def stale_text(instruction: str, age: timedelta) -> str:
     minutes = int(age.total_seconds() // 60)
-    return (f"Поручение дошло с опозданием ({minutes} мин), не выполняю: "
-            f"„{instruction}“. Скажи ещё раз, если ещё нужно.")
+    quote = f": „{instruction}“" if instruction else ""
+    return f"Поручение дошло с опозданием ({minutes} мин), не выполняю{quote}. Скажи ещё раз, если ещё нужно."
 
 
-#: Рабочая тема владельца: в общей комнате её текста быть не должно.
-IT_STEP_TEXT = ("Это про IT STEP, такие задачи ведём только в Jira. "
-                "В Офис не записала и никому не передала.")
+#: Команда без карточки при окне IT STEP: тема неизвестна, а в ответе мозга мог бы оказаться рабочий текст.
+NOT_DONE_TEXT = "Голосовую просьбу не выполнила: открыто рабочее окно. Повтори позже или вне этого окна."
 
 
 def ack_text(instruction: str) -> str:
@@ -131,7 +138,7 @@ async def open_and_notify(send: Send, row: VoiceCommandRow, now: datetime,
     question = verdict.question if verdict.kind == CLARIFY and not uncertain else ""
     prelim, notice = source.get(PRELIMINARY_KEY), False
     if not uncertain and not question and not row.task_id and (prelim is None or prelim.get("state") == "error"):
-        prelim, mine = await reserve_preliminary(row.command_id, owner_id, instruction, now)
+        prelim, mine = await reserve_preliminary(row.command_id, owner_id, instruction, now, source)
         notice = mine and prelim["kind"] == HANDOFF
         if mine and not notice:
             prelim = await send_preliminary(send, row.command_id, prelim)
@@ -193,8 +200,15 @@ async def process_one(send: Send, owner_id: int,
         if row.help_state and row.answered_at is not None:
             await hold_command(row.command_id, now)
             return True
+        if row.answered_at is None and row.task_id is None and about_it_step(row.instruction):
+            # Тема рабочая ещё до ответа: ни цитаты, ни мозга, ни карточки в общей комнате.
+            if not await send_jira_notice(send, row.command_id, now):
+                raise RuntimeError("Jira notice rejected")
+            await mark_answered(row.command_id)
+            await finish_command(row.command_id)
+            return True
         if not row.help_state and row.answered_at is None and row.acked_at is None and age > MAX_AGE:
-            text = stale_text(row.instruction, age)
+            text = stale_text("" if in_work_window(row.source) else row.instruction, age)
             await send(escape(text, quote=False), text)
             await mark_answered(row.command_id)
         elif row.kind == "reprompt":
@@ -203,11 +217,6 @@ async def process_one(send: Send, owner_id: int,
                 await mark_answered(row.command_id)
         elif row.answered_at is None:
             if row.help_state in HELP_TO_OPEN:
-                if row.task_id is None and about_it_step(row.instruction):
-                    await say(send, IT_STEP_TEXT)
-                    await mark_answered(row.command_id)
-                    await finish_command(row.command_id)
-                    return True
                 held = True
                 await open_and_notify(send, row, now, owner_id)
                 await hold_command(row.command_id, now)
@@ -215,6 +224,11 @@ async def process_one(send: Send, owner_id: int,
             if row.help_state:
                 # Help has one final owner, including after restart/legacy intake.
                 await hold_command(row.command_id, now)
+                return True
+            if in_work_window(row.source):
+                await say(send, NOT_DONE_TEXT)
+                await mark_answered(row.command_id)
+                await finish_command(row.command_id)
                 return True
             if row.acked_at is None:
                 await say(send, ack_text(row.instruction))
@@ -256,6 +270,9 @@ async def notify_failed(send: Send) -> int:
             await mark_notified(command_id)
             continue
         row = await get_command(command_id)
+        if row and row.task_id and await became_work(help_room(), row.task_id):
+            await mark_notified(command_id)  # `track_help` скажет одну нейтральную строку
+            continue
         if row and row.help_state is not None:
             route, _ = await failure_route(row)
             if route != FAILED:
@@ -265,8 +282,11 @@ async def notify_failed(send: Send) -> int:
                     await mark_escalated(command_id, utc_naive_now())
                 await mark_notified(command_id)
                 continue
-        text = failed_text(instruction)
-        if row and row.task_id:
+        # Цитата и ссылка на карточку только там, где ничто не говорит о работе. Нет строки — тема неизвестна.
+        work = about_it_step(instruction) or row is not None and row.error == JiraOnly.__name__  # см. `_reason`
+        quoted = not work and row is not None and not in_work_window(row.source)
+        text = JIRA_NOTICE if work else failed_text(instruction if quoted else "")
+        if quoted and row.task_id:
             text += "\n" + task_link(row.task_id, help_room())
         try:
             await send(escape(text, quote=False), text)

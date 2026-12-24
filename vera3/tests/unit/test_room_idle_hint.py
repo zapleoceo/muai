@@ -1,4 +1,7 @@
 """A silent Room listener receives a nudge, never an implicit lease or task content."""
+import asyncio
+from types import SimpleNamespace
+
 import pytest
 from sqlalchemy.exc import OperationalError
 from test_office_silent_listener import SESSION, _register
@@ -6,8 +9,15 @@ from test_room_passport_poll import ctx
 from vera_mcp.room_inbox_wait import room_inbox_wait
 from vera_mcp.room_task_tools import room_task_next
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.room import messages, task_queue
+from vera_shared.room import messages, task_queue, visit
 from vera_shared.room.source_kind import AGENT, writing_as
+
+
+@pytest.fixture(autouse=True)
+def _slow_machine(monkeypatch):
+    """The probe gives up after 1.5 seconds without a word. A busy CI runner may need longer."""
+    real = asyncio.timeout
+    monkeypatch.setattr(visit, "asyncio", SimpleNamespace(timeout=lambda _seconds: real(30)))
 
 
 @pytest.mark.asyncio

@@ -17,17 +17,21 @@ from mcp.types import (
     TextContent,
 )
 from pydantic import Field
+from sqlalchemy.ext.asyncio import AsyncSession
+from vera_shared.office import agent_answer, pm_engine
 from vera_shared.office.images import read_image
 from vera_shared.office.intake_input import IMAGE_MIMES
 from vera_shared.office.message_files import message_files
 from vera_shared.office.runtime_snapshot import PREFIX, validate_runtime_publication
-from vera_shared.room import messages, privacy, task_queue
+from vera_shared.room import messages, privacy, questions, task_queue
+from vera_shared.room.lease_instances import SEPARATOR
 from vera_shared.room.office_room_attestation import (
     DESTINATION as CLOSURE_DESTINATION,
 )
 from vera_shared.room.office_room_attestation import reserved_room_permit
 from vera_shared.room.office_room_permit import stage_room_permit
 from vera_shared.room.passport_poll import request_due
+from vera_shared.room.personal import private_recipient
 
 from vera_mcp import duet_wake, office_rules, room_push, room_wake
 from vera_mcp.auth import client_of
@@ -109,15 +113,34 @@ async def room_post(
         if prior is None:
             raise ValueError(f"in_reply_to message {in_reply_to} not found in room {room}")
         reply_id = prior["message_id"]
+    sender = check_session(me, session)
+    if pm_engine.asks_curator(reply_id):
+        sender = await privacy.verified_session(me, instance)
+    settle, qid = None, pm_engine.question_of(reply_id)
+    card = await agent_answer.card_of(_room(room), qid) if qid else None
+    curator = private_recipient(me, sender)
+    if qid and status in (pm_engine.CONFIRMS, pm_engine.CLOSES) and (curator or me in pm_engine.PRIVATE_RECIPIENTS):
+        if not curator:
+            raise ToolError(agent_answer.UNVERIFIED)
+        own = {pm_engine.request_id(qid, me), pm_engine.request_id(qid, me, repeat=True)}
+        if card is None or task_id not in (None, card) or reply_id not in own or me not in pm_engine.PRIVATE_RECIPIENTS:
+            raise ToolError(agent_answer.ANOTHER)
+        if status == pm_engine.CLOSES:
+            seat = {"session": sender or "", "instance": (instance or "").partition(SEPARATOR)[0]}
+
+            async def settle(db: AsyncSession) -> None:
+                await agent_answer.submit_in(db, _room(room), card, qid, body, me, seat)
+    task_id = card or task_id  # any reply to a request: the mark of the card hides the text of a personal one
     try:
         msg, deduped = await messages.post_message(
             room=_room(room), message_id=message_id or f"{me}-{uuid.uuid4().hex[:12]}",
             from_agent=me, body=body, to_agent=to, task_id=task_id,
             in_reply_to=reply_id,
-            status=status, from_session=check_session(me, session), instance=instance,
+            status=status, from_session=sender, instance=instance,
             validate_row=(lambda row: validate_runtime_publication(
-                row.body, datetime.now(UTC), created_at=row.created_at)) if runtime_snapshot else None)
-    except messages.RequestTaskRequired as exc:
+                row.body, datetime.now(UTC), created_at=row.created_at)) if runtime_snapshot else None,
+            settle=settle)
+    except (messages.RequestTaskRequired, questions.QuestionState, questions.QuestionNotFound) as exc:
         raise ToolError(str(exc)) from exc
     view = message_view(msg)
     if not deduped:
