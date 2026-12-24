@@ -137,6 +137,14 @@ async def test_every_holding_needs_its_own_report(office, second, missing):  # n
     assert data["work"]["partial"] is data["tokens"]["partial"] is bool(missing)
 
 
+@pytest.mark.parametrize(("began", "missing"), [(140, []), (100, [{"kind": "session", "agent": "DOT"}])])
+async def test_a_first_run_long_after_the_taking_does_not_cover_it(office, began, missing):  # noqa: F811
+    data = await one([claimed(minutes=200), *session("T", 1, began, 99), paid("T", 1, 99), event("T", 0, "done")],
+                     estimate_hours=1.0, created_at=ago(210))
+    assert data["missing"] == missing
+    assert (data["deviation_seconds"] is None) is bool(missing)
+
+
 async def test_a_card_taken_through_office_accept_is_reported(office):  # noqa: F811
     taken = event("T", 60, "claimed", "dot", via="office_accept", offer_id="offer-1", offer_epoch=1,
                   executor_id="li-1", round=1)
