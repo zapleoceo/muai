@@ -220,7 +220,29 @@ def _bank_notes(bank: bidv.Letter, dated: bool, currency: str, fee: tuple[str, D
     return notes
 
 
-def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset()) -> list[dict]:
+# Only explicit, line-local receipt labels are treated as components. A
+# second real payment (even for the same amount) is not a receipt component.
+PAID_TOTAL = re.compile(r"^\s*(?:amount paid|total paid|total charged|итого оплачено|всего оплачено)\s*[:=]?\s*$", re.I)
+COMPONENT = re.compile(
+    r"^\s*(?:subtotal|sub total|tax(?:es)?|vat|discount|service fee|delivery fee|booking fee|"
+    r"подытог|налог|ндс|скидка|сервисный сбор|доставка)\s*[:=]?\s*$", re.I)
+REPLY = re.compile(r"(?im)^(?:On [^\n]{1,500} wrote:|В [^\n]{1,500} написал[аи]?:)\s*$")
+
+
+def _receipt_exclusions(body: str, matches: list[re.Match], *, mail: bool) -> set[int]:
+    labels = [body[body.rfind("\n", 0, m.start())+1:m.start()] for m in matches]
+    boundary = REPLY.search(body) if mail else None
+    excluded = {i for i, (m, label) in enumerate(zip(matches, labels, strict=True))
+                if mail and (label.lstrip().startswith(">") or (boundary and m.start() >= boundary.start()))}
+    active = [i for i in range(len(matches)) if i not in excluded]
+    totals = [i for i in active if PAID_TOTAL.fullmatch(labels[i]) and parse_money(matches[i])]
+    # Ambiguous or multi-payment documents keep all evidence for manual review.
+    if len(totals) == 1 and all(i == totals[0] or COMPONENT.fullmatch(labels[i]) for i in active):
+        excluded.update(i for i in active if i != totals[0])
+    return excluded
+
+
+def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset(), *, keep_ids: frozenset[str] = frozenset()) -> list[dict]:
     if is_veranda_mail(row["source"], row["account"], row.get("meta")):
         return []
     if (row["source"], row["account"]) not in _scope():
@@ -243,11 +265,13 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset()) -> li
         letter = (bidv.read(body, subject, str(meta.get("from") or ""), matches)
                   if row["source"] == "gmail" and not attachment else None)
         pair = letter is None and _transfer_pair(body, subject, matches)
+        excluded = _receipt_exclusions(body, matches, mail=row["source"] == "gmail" and not attachment) if not letter else set()
         # Preserve original match positions: saved proposals use evt-<event>-<position>.
         for index, match in enumerate(matches):
             pos += 1
             money = parse_money(match)
-            if unsafe or not money or (pair and index) or (letter and index in letter.skip):
+            if (unsafe or not money or (pair and index) or (letter and index in letter.skip)
+                    or (index in excluded and f"evt-{row['id']}-{pos}" not in keep_ids)):
                 continue
             left = matches[index-1].end() if index else 0
             right = matches[index+1].start() if index+1 < len(matches) else len(body)

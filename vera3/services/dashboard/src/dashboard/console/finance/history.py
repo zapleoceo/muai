@@ -87,6 +87,7 @@ def _classify(entry: dict, candidate: dict, state: dict, duplicate: bool) -> dic
     return {"id": ident, "kind": kind, "posted": posted, "day": entry["day"], "currency": entry["currency"],
             "amount": format(Decimal(entry["amount"]), "f"), "name": name, "category": category, "source": entry["source"],
             "payer": role[1], "account_owner": role[2], "reason": reason, "rule": rule, "key": key,
+            "confirmation_required": not posted or "unknown" in role[1:],
             "group": group if not reason else ident, "alias": bool(key and group != key),
             "receipt_category": profile["category"],
             "stamp": _stamp(ident, entry["rev"], role, key, profile, candidate["proof"], entry["day"],
@@ -129,10 +130,11 @@ async def _month(month: str, state: dict, rows=st.rows) -> tuple[list[dict], dic
     stmt = sources.query().where(or_(sources.received(left, right), E.id.in_(ids)))
     chats, own = await repo.work_chats(), bidv.owned(book)
     candidates = {}
+    keep_ids = frozenset(existing)
     async with get_session() as db:
         result = await db.stream(stmt.order_by(E.occurred_at.desc(), E.id.desc()).execution_options(yield_per=200))
         async for row in result.mappings():
-            for item in sources.extract(dict(row), chats, own):
+            for item in sources.extract(dict(row), chats, own, keep_ids=keep_ids):
                 item.pop("excerpt")
                 stored = existing.get(item["id"])
                 if stored:

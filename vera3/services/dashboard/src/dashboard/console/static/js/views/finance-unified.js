@@ -5,7 +5,8 @@ const money = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:8});
 const dateHeading = new Intl.DateTimeFormat("ru-RU", {day:"numeric", month:"long", year:"numeric", timeZone:"UTC"});
 const note = text => h("p", {class:"fin-note"}, text);
 const POSTER = {deposit_charge:"deposit", deposit_topup:"deposit", cafe_order:"expense", dividend:"income"};
-const direction = row => row.review==="pending" || row.origin==="deposit" && row.status==="unknown" ? "unknown" : POSTER[row.kind] ? POSTER[row.kind] : row.origin!=="ledger" && row.classification==="unverified" ? "unknown" :
+const nonMovement = row => row.origin==="candidate" && ["declined","hold","bill"].includes(row.classification);
+const direction = row => nonMovement(row) ? "unknown" : row.review==="pending" || row.origin==="deposit" && row.status==="unknown" ? "unknown" : POSTER[row.kind] ? POSTER[row.kind] : row.origin!=="ledger" && row.classification==="unverified" ? "unknown" :
   ["income","refund","receivable"].includes(row.kind) ? "income" :
   ["expense","bill","payable"].includes(row.kind) ? "expense" : row.kind==="transfer" ? "transfer" : "unknown";
 const accountOf = (row, id) => !id || row.account_id === id || row.target_id === id;
@@ -16,14 +17,14 @@ function select(label, choices, value, onChange) {
 }
 
 function missingFields(row) {
-  if (["statement","deposit"].includes(row.origin)) return [];
+  if (["statement","deposit"].includes(row.origin) || nonMovement(row)) return [];
   const missing=[];
   if (direction(row)==="unknown") missing.push("направление");
   if (!row.amount) missing.push("сумма");
   if (!row.currency) missing.push("валюта");
   if (!row.account) missing.push("счёт");
-  if (row.origin==="candidate" && unknown(row.payer)) missing.push("плательщик");
-  if (row.origin==="candidate" && unknown(row.account_owner)) missing.push("владелец счёта");
+  if ((row.origin==="candidate" && unknown(row.payer)) || row.origin==="ledger" && row.payer==="unknown") missing.push("плательщик");
+  if ((row.origin==="candidate" && unknown(row.account_owner)) || row.origin==="ledger" && row.account_owner==="unknown") missing.push("владелец счёта");
   return missing;
 }
 
@@ -47,6 +48,7 @@ function evidenceLabel(row) {
     if(row.status==="transfer_hint") return "Выписка · возможный перевод";
     return "Только выписка";
   }
+  if(nonMovement(row)) return {declined:"Отклонено · деньги не списаны",hold:"Удержание · списание не подтверждено",bill:"Счёт к оплате · не расход"}[row.classification];
   if(row.possible_duplicate) return "Возможный повтор";
   if(direction(row)==="unknown") return "Направление не подтверждено";
   if(row.origin==="candidate") return "Требует подтверждения";

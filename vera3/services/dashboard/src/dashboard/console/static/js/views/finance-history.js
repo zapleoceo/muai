@@ -73,7 +73,8 @@ export function historyView(data, actions) {
   const groups=new Map();
   const selected=new Set();
   const controls=[];
-  const queue=items.filter(r=>r.reason||!r.posted);
+  const needsConfirmation=r=>r.confirmation_required??(!r.posted||r.payer==="unknown"||r.account_owner==="unknown");
+  const queue=items.filter(needsConfirmation);
   const labelName=field("Получатель или источник дохода");
   const category=field("Основная категория");
   const remember=check(), confirmed=check();
@@ -163,7 +164,7 @@ export function historyView(data, actions) {
           try { await actions.forget(r.id,month,data.rev); }catch(err){error.textContent=err.message;}
         }),
         r.alias&&note("Псевдоним объединён"),
-        r.reason&&box("warning",r.reason),
+        r.reason&&(needsConfirmation(r)?box("warning",r.reason):note("В журнале · для правила: "+r.reason)),
         !r.reason&&selector(rows,"Выбрать группу "+(index+1)),
         ...rows.map(item=>box("pair",(!item.reason||item.posted)&&selector([item],"Выбрать "+item.day+" · "+item.source),
           note(item.name+" · "+item.day+" · "+totals([item])+" · "+(item.posted?"В журнале":"На проверку")),
