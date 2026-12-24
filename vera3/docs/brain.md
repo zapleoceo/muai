@@ -60,6 +60,16 @@ The "intelligence layer" — three sub-services that turn events into useful ans
 > ~0.05ms, 1 buffer touch. Applied `CONCURRENTLY` directly on production
 > (see migration file for why); load average dropped to <1 within a minute.
 
+### Claim order: live messages first, mailings after (2026-12-24)
+
+`_claim_batch()` fills a batch in two steps: first fresh live messages (up to a day old, no `metadata.bulk`), then
+everything else, newest first. This is order only: every event is still triaged, and free places in a batch go to
+mailings. The same condition (`claim.is_live`) sends the Broker job as `interactive`. Both steps use
+`ix_events_pending_claim`.
+
+The order does not bring back free-model quota that a mailing has already spent: on 2026-12-24, 374 Jira letters took
+one `chat:fast` call each within 20 minutes, and live messages that arrived afterwards waited for the keys to recover.
+
 ## Structured output: json_schema, not json_object
 
 2026-07-02: both `worker.py::triage_one` (workflow=`triage`) and

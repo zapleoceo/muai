@@ -138,6 +138,27 @@ async def test_claim_takes_newest_first(pg_db):
 
 
 @pytest.mark.asyncio
+async def test_live_messages_are_claimed_before_a_newer_mailing(pg_db):
+    """Рассылка новее живых сообщений и длиннее пачки, но ждёт их. Без разбора не остаётся ничего."""
+    from brain_triage.claim import _claim_batch, is_live
+
+    now = utc_naive_now()
+    await _seed(5, source="gmail", metadata_={"bulk": ["precedence"]})
+    await _seed(2, source="telegram", occurred_at=now - timedelta(hours=1), metadata_={"chat_kind": "private"})
+    await _seed(1, source="slack", occurred_at=now - timedelta(hours=2))          # без metadata
+    await _seed(1, source="archive", occurred_at=now - timedelta(days=3), metadata_={"chat_kind": "private"})
+
+    rows = await _claim_batch(4)
+    assert sorted(r.source for r in rows[:3]) == ["slack", "telegram", "telegram"]
+    assert (rows[3].source, rows[3].source_event_id) == ("gmail", "e0")
+    assert [is_live(r) for r in rows] == [True, True, True, False]
+
+    rest = await _claim_batch(50)
+    assert sorted(r.source for r in rest) == ["archive"] + ["gmail"] * 4
+    assert await _claim_batch(50) == []
+
+
+@pytest.mark.asyncio
 async def test_claim_returns_fields_the_worker_needs(pg_db):
     """RETURNING отдаёт все одиннадцать колонок и маппится в EventRow. Копия
     возвращала только id, поэтому маппинг не проверялся вовсе — а именно на

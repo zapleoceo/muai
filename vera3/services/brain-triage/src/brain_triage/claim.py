@@ -1,35 +1,41 @@
 """Claim-batch DB query + group-chat classification/chunking for batching."""
 from __future__ import annotations
 
+from datetime import timedelta
+
 from sqlalchemy import text
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
+from vera_shared.timeutil import utc_naive_now
 
 from brain_triage.config import (
     BATCH_SIZE,
+    LIVE_WINDOW_S,
     TRIAGE_GROUP_BATCH_MAX_CHARS,
     TRIAGE_GROUP_BATCH_SIZE,
 )
 
 
-async def _claim_batch(limit: int = BATCH_SIZE) -> list[EventRow]:
-    """Захватить batch событий ОДНИМ запросом через UPDATE ... RETURNING *.
+# Только порядок: первый проход берёт живые сообщения, второй добирает пачку остальными.
+# Два простых запроса, а не сортировка по признаку: каждый идёт по ix_events_pending_claim,
+# иначе при большом архиве в очереди каждый claim сортировал бы её целиком.
+_LIVE_SQL = "AND occurred_at > :live_since AND NOT COALESCE(metadata ? 'bulk', FALSE)"
 
-    Старый код делал UPDATE + второй SELECT — между ними окно для гонки/потери
-    видимости. Теперь всё в одной сессии, и `triage_started_at = NOW()` ставится
-    атомарно вместе с claim'ом. `limit` урезается rate-лимитером бэкфилла.
-    """
-    if limit <= 0:
-        return []
-    async with get_session() as s:
-        rs = await s.execute(text(
-            """
+
+def is_live(row: EventRow) -> bool:
+    """Свежее и не рассылка. То же условие, что _LIVE_SQL."""
+    return (row.occurred_at is not None and "bulk" not in (row.metadata_ or {})
+            and row.occurred_at > utc_naive_now() - timedelta(seconds=LIVE_WINDOW_S))
+
+
+def _claim_sql(only: str = "") -> str:
+    return f"""
             UPDATE events
             SET triage_status = 'processing',
                 triage_started_at = NOW()
             WHERE id IN (
               SELECT id FROM events
-              WHERE triage_status = 'pending' AND content_text != ''
+              WHERE triage_status = 'pending' AND content_text != '' {only}
               ORDER BY occurred_at DESC
               LIMIT :batch
               FOR UPDATE SKIP LOCKED
@@ -38,8 +44,24 @@ async def _claim_batch(limit: int = BATCH_SIZE) -> list[EventRow]:
                       content_text, occurred_at, importance, metadata,
                       triage_started_at, triage_error
             """
-        ), {"batch": limit})
+
+
+async def _claim_batch(limit: int = BATCH_SIZE) -> list[EventRow]:
+    """Захватить batch событий через UPDATE ... RETURNING *: живые сообщения, затем остальные.
+
+    Старый код делал UPDATE + второй SELECT — между ними окно для гонки/потери
+    видимости. Теперь всё в одной сессии, и `triage_started_at = NOW()` ставится
+    атомарно вместе с claim'ом. `limit` урезается rate-лимитером бэкфилла.
+    """
+    if limit <= 0:
+        return []
+    async with get_session() as s:
+        since = utc_naive_now() - timedelta(seconds=LIVE_WINDOW_S)
+        rs = await s.execute(text(_claim_sql(_LIVE_SQL)), {"batch": limit, "live_since": since})
         mappings = list(rs.mappings().all())
+        if len(mappings) < limit:
+            rs = await s.execute(text(_claim_sql()), {"batch": limit - len(mappings)})
+            mappings += rs.mappings().all()
 
     if not mappings:
         return []
