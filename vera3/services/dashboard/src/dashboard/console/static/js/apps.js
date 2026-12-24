@@ -51,7 +51,7 @@ function lazy(load, key, css) {
 const connectorsView = lazy(() => import("./views/connectors.js"), "connectorsView", "connectors");
 const inboxView = lazy(() => import("./views/inbox.js"), "inboxView", "inbox");
 const proposalsView = lazy(() => import("./views/prompt-proposals.js"), "proposalsView", "prompt-proposals");
-const guardLogView = lazy(() => import("./views/settings.js"), "guardLogView");
+const guardLogView = lazy(() => import("./views/rules-journal.js"), "guardLogView", "journal");
 const agentUsageView = lazy(() => import("./views/agent-usage.js"), "agentUsage", "agent-usage");
 const agentsScreenView = lazy(() => import("./views/agents-screen.js"), "agentsView", ["agents-screen", "agents-orbit", "agents-settings"]);
 const agentsNowView = lazy(() => import("./views/agents-now.js"), "agentsNowView", "agents-now");
@@ -60,7 +60,7 @@ const slaView = lazy(() => import("./views/sla.js"), "slaView");
 const projectsView = lazy(() => import("./views/office-projects.js"), "projectsView", "office-projects");
 const tasksView = lazy(() => import("./views/tasks.js"), "tasksView", "kanban");
 const telemetryView = lazy(() => import("./views/office-telemetry.js"), "telemetryView", "office-telemetry");
-const officeJournalView = lazy(() => import("./views/office-journal.js"), "officeJournalView", "office-journal");
+const officeJournalView = lazy(() => import("./views/office-journal.js"), "officeJournalView", "journal");
 const financeView = lazy(() => import("./views/finance.js"), "financeView", "finance");
 const teamView = async (...args) => {
   const [mod] = await Promise.all([import("./views/staff.js"), style("agents")]);

@@ -695,6 +695,7 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
 
     await go(page, "office", "events")
     rules = view(page, "events")
+    await rules.get_by_role("button", name="Настроить правила").click()
     guard = rules.locator("[data-guard='protected_branch']")
     choice = guard.get_by_label("Режим protected_branch")
     assert await choice.locator("option[value='enforce']").is_disabled()
@@ -703,12 +704,14 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
     await guard.get_by_role("button", name="Применить").click()
     await guard.locator("p.faint", has_text="пора").wait_for()
     assert await choice.input_value() == "off"
+    changed = rules.get_by_role("button", name="Изменён режим правила «Защита ветки»")
+    await changed.click()
     await rules.locator("[data-rollback='protected_branch:1']").click()
     await rules.get_by_label("Почему откатываем").fill("рано")
     await rules.get_by_role("button", name="Откатить").click()
     await guard.locator("p.faint", has_text="рано").wait_for()
     assert await choice.input_value() == "observe"
-    await rules.locator("[data-hit='money_and_secrets']").wait_for()
+    await rules.get_by_role("button", name="Правило «Деньги и секреты» против: платёж").wait_for()
     await shot(page, f"{width}-guard-log")
 
     for section in OFFICE_SECTIONS:
@@ -1003,8 +1006,7 @@ async def test_hash_opens_the_matching_app_section_or_task(served, chromium):
     phone, phone_problems = await open_console(chromium, served, 375, "#settings")
     await phone.wait_for_url("**/#events")
     rules = view(phone, "events")
-    await rules.locator("[data-guard='protected_branch']").wait_for()
-    await rules.locator("[data-hit='money_and_secrets']").wait_for()
+    await rules.get_by_role("button", name="Правило «Деньги и секреты» против: платёж").wait_for()
     assert not await view(phone, "settings").count()
     await phone.evaluate("location.hash = 'tasks'")
     await view(phone, "tasks").locator(".board").wait_for()

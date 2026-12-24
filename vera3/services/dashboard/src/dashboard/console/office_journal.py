@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import String, and_, case, cast, or_, select
+from sqlalchemy import String, and_, case, cast, or_, select, true
 from sqlalchemy.orm import load_only
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import UsageLogRow as Call
@@ -25,6 +25,7 @@ from vera_shared.timeutil import utc_naive_now
 from dashboard.console import session
 from dashboard.console.activity import LABELS
 from dashboard.console.areas import PERSONAL, area_of, load_rules
+from dashboard.console.journal_page import JournalKey, older_than, read_cursor
 
 router = APIRouter(prefix="/console/api/office", dependencies=[Depends(session.require_console)])
 WINDOWS = {"24h": 1, "7d": 7, "30d": 30, "60d": 60}
@@ -58,6 +59,20 @@ _FINAL = {"done", "cancelled", "qa_passed", "qa_deployed"}
 _LIMIT = 120
 _METER_LIMIT = 10_000
 _TOKEN = re.compile(r"[\w./:+-]{1,96}")
+# Имена, под которыми экран показывает агентов: искать должно то, что видно.
+_NAMES = {"owner": "дима", "vera": "вера"}
+
+
+def _found(text: str, words: str) -> bool:
+    return text.casefold() in words.casefold()
+
+
+def _by_action_or_agent(q: str):
+    kinds = [kind for kind, label in ACTIONS.items() if _found(q, label)]
+    steps = [step for step, label in SENDS.items() if _found(q, label)]
+    names = [agent for agent, name in _NAMES.items() if _found(q, name)]
+    return or_(Event.kind.in_(kinds), _SEND_STEP.in_(steps), Event.agent.in_(names),
+               Event.agent.icontains(q, autoescape=True))
 
 
 def _label(value: object) -> str | None:
@@ -98,28 +113,35 @@ def _task_row(event, task, rules) -> dict:
     }
 
 
-async def _task_events(db, room, start, now, agent, task):
+async def _task_events(db, room, start, now, agent, task, *, text="", before=None):
+    by_text = _by_action_or_agent(text) if text else true()
     q = (
         select(Event.id, Event.at, Event.kind, Event.agent,
                Event.data["model_served"].as_string().label("served"), _SEND_STEP.label("send"),
-               case((_SEND_STEP.is_not(None), Event.text)).label("send_text"), Task)
+               case((_SEND_STEP.is_not(None), Event.text)).label("send_text"),
+               by_text.label("by_text"), Task)
         .join(Task, and_(Task.room == Event.room, Task.task_id == Event.task_id))
         .options(load_only(Task.project, Task.refs, Task.paths))
         .where(Event.room == room, Event.at.between(start, now),
-               or_(Event.kind.in_(ACTIONS), _SEND_STEP.is_not(None)))
+               or_(Event.kind.in_(ACTIONS), _SEND_STEP.is_not(None)),
+               older_than(before, Event.at, "task", (Event.id,)))
         .order_by(Event.at.desc(), Event.id.desc()).limit(_LIMIT + 1)
     )
     if agent:
         q = q.where(Event.agent.is_(None) if agent == "_" else Event.agent == agent)
     if task:
         q = q.where(Event.task_id == task)
+    if text:
+        q = q.where(or_(by_text, Event.task_id.icontains(text, autoescape=True)))
     rules = load_rules()
     rows = []
-    for x in await db.execute(q):
-        card = x[-1]
-        row = _task_row(x, card, rules)
-        rows.append((x.id, row))
-    return rows
+    raw = (await db.execute(q)).all()
+    for x in raw:
+        row = _task_row(x, x[-1], rules)
+        # Номер рабочей карточки скрыт, поэтому совпадение только по нему не показываем.
+        if x.by_text or row["reference"]:
+            rows.append((JournalKey(x.at, "task", x.id), row))
+    return rows, JournalKey(raw[-1].at, "task", raw[-1].id) if len(raw) > _LIMIT else None
 
 
 def _source_allowed(card, ref):
@@ -130,20 +152,23 @@ def _source_allowed(card, ref):
     )
 
 
-async def _inbox_attempts(db, room, start, now, agent, task):
+async def _inbox_attempts(db, room, start, now, agent, task, *, text="", before=None):
     if agent and agent != "_":
-        return [], False  # model and broker are not the executor's identity
+        return [], None  # model and broker are not the executor's identity
     q = (
         select(Attempt.item_id, Attempt.n, Attempt.at, Attempt.model, Attempt.outcome,
                Attempt.error_kind, Inbox.source_ref, Task)
         .join(Inbox, Inbox.id == Attempt.item_id)
         .join(Task, and_(Task.room == room, Task.task_id == Inbox.task_id))
         .options(load_only(Task.project, Task.refs, Task.paths))
-        .where(Attempt.at.between(start, now), Inbox.source_kind == "event")
+        .where(Attempt.at.between(start, now), Inbox.source_kind == "event",
+               older_than(before, Attempt.at, "inbox", (Attempt.item_id, Attempt.n)))
         .order_by(Attempt.at.desc(), Attempt.item_id.desc(), Attempt.n.desc()).limit(_LIMIT + 1)
     )
     if task:
         q = q.where(Inbox.task_id == task)
+    if text and not _found(text, "Попытка разбора") and not _found(text, "Входящее"):
+        q = q.where(Inbox.task_id.icontains(text, autoescape=True))
     results, rules = [], load_rules()
     raw = (await db.execute(q)).all()
     for x in raw:
@@ -152,7 +177,7 @@ async def _inbox_attempts(db, room, start, now, agent, task):
         if (not re.fullmatch(r"[1-9]\d{0,18}", ref) or int(ref) >= 2**63
                 or not _ref(card, area_of(card, rules) == PERSONAL) or not _source_allowed(card, ref)):
             continue
-        results.append((x.item_id, {
+        results.append((JournalKey(x.at, "inbox", x.item_id, x.n), {
             "type": "inbox", "at": _at(x.at), "agent": _UNKNOWN,
             "model": _label(x.model), "role": "Разбор входящего",
             "action": "Попытка разбора", "subject": "Входящее",
@@ -160,12 +185,13 @@ async def _inbox_attempts(db, room, start, now, agent, task):
             "reason": "Записана попытка обработки. Это не подтверждает закрытие входящего.",
             "answer": None, "error": _label(x.error_kind),
         }))
-    return results, len(raw) > _LIMIT
+    last = raw[-1] if len(raw) > _LIMIT else None
+    return results, JournalKey(last.at, "inbox", last.item_id, last.n) if last else None
 
 
 async def _next_events(db, room, rows, now):
     # Nearest next recorded task actions; not guesses based on its current status.
-    chosen = [(event_id, row) for event_id, row in rows if row["type"] == "task" and row["reference"]]
+    chosen = [(key.id, row) for key, row in rows if row["type"] == "task" and row["reference"]]
     if not chosen:
         return
     keys = {r["reference"]["task"] for _, r in chosen}
@@ -246,21 +272,35 @@ async def office_journal(
     period: Literal["24h", "7d", "30d", "60d"] = "7d",
     agent: Annotated[str, Query(max_length=96)] = "",
     task: Annotated[str, Query(max_length=96)] = "",
+    q: Annotated[str, Query(max_length=96)] = "",
+    before: Annotated[str, Query(max_length=96)] = "",
+    summary: bool = True,
 ) -> dict:
-    """Join bounded recorded actions under the owner's existing console session."""
+    """Join bounded recorded actions under the owner's existing console session.
+
+    `next` is the cursor of the following page: pass it back as `before`.
+    """
+    position, text = read_cursor(before), q.strip()
     now = utc_naive_now()
     start = now - timedelta(days=WINDOWS[period])
     if (agent and not _label(agent)) or (task and not _label(task)):
-        return {"items": [], "limited": False, "unmatched": None, "costs": [], "costs_limited": False}
+        return {"items": [], "limited": False, "unmatched": None, "costs": [], "costs_limited": False,
+                "next": None}
     room = office_room()
     async with get_session() as db:
-        tasks = await _task_events(db, room, start, now, agent, task)
-        attempts, attempts_limited = await _inbox_attempts(db, room, start, now, agent, task)
-        combined = sorted(tasks + attempts, key=lambda e: (e[1]["at"], e[0]), reverse=True)
-        await _next_events(db, room, combined[:_LIMIT], now)
-        costs, costs_limited = await _costs(db, room, start, now, agent, task)
-        unmatched = None if agent or task else await _unmatched(db, room, start, now)
+        tasks, tasks_end = await _task_events(db, room, start, now, agent, task, text=text, before=position)
+        attempts, attempts_end = await _inbox_attempts(db, room, start, now, agent, task, text=text, before=position)
+        # Ниже последней прочитанной строки обрезанной выборки порядок неизвестен: это следующая страница.
+        end = max((key for key in (tasks_end, attempts_end) if key), default=None)
+        combined = sorted((row for row in tasks + attempts if end is None or row[0] >= end),
+                          key=lambda row: row[0], reverse=True)
+        page = combined[:_LIMIT]
+        following = page[-1][0] if len(combined) > _LIMIT else end
+        await _next_events(db, room, page, now)
+        costs, costs_limited = await _costs(db, room, start, now, agent, task) if summary else ([], False)
+        unmatched = await _unmatched(db, room, start, now) if summary and not (agent or task) else None
     return {
-        "items": [row for _, row in combined[:_LIMIT]], "limited": attempts_limited or len(combined) > _LIMIT,
+        "items": [row for _, row in page], "limited": following is not None,
         "unmatched": unmatched, "costs": costs, "costs_limited": costs_limited,
+        "next": following.token() if following else None,
     }
