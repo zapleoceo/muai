@@ -157,11 +157,14 @@ def _parts(row: dict):
                 yield text, True
 
 
+ISSUED = "issuer:v1:"  # the key names who numbered the payment; older ledger rows have a key without it
+
+
 def _proof(reference: str, kind: str, currency: str, amount: Decimal) -> str:
     if len(reference.strip()) < 4:
         return ""
     fields = [reference.strip(), kind, currency, str(amount.normalize())]
-    return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+    return ISSUED + hashlib.sha256(json.dumps(fields).encode()).hexdigest()
 
 
 BALANCE = re.compile(
@@ -301,7 +304,8 @@ def _place(found: receipt.Receipt, base: int, event_id: int, saved: Mapping[str,
         return None
     order = [found.index, *sorted(found.same - {found.index})]
     keys = {i: f"evt-{event_id}-{base+i}" for i in order}
-    posted = [i for i in order if saved.get(keys[i])]
+    # A rejected copy may leave a real payment waiting. A bill moved no money: one decision on its amount is enough.
+    posted = [i for i in order if saved.get(keys[i])] or [i for i in order if not found.paid and keys[i] in saved]
     return next(iter(posted or [i for i in order if keys[i] not in saved]), found.index)
 
 
@@ -399,7 +403,7 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset(), *,
                 ref = REFERENCE.search(before.split("\n")[-1])
                 if ref and (money, match.start() - len(before.split("\n")[-1]) + ref.end()) in proven:
                     ref = None  # the number belongs to the equal amount before it
-            reference = bank.reference if bank else ref[1] if ref else str(meta.get("transaction_id") or "").strip()
+            reference = f"bank:bidv:{bank.reference}" if bank and bank.reference else "" if bank else ref[1] if ref else str(meta.get("transaction_id") or "").strip()
             twin = ""
             if document:
                 # A file inside the letter may repeat the number of the payment without its date.
@@ -548,6 +552,19 @@ async def proposal(key: str) -> dict | None:
     return None
 
 
+async def posted_proofs(rows: list[dict]) -> set[str]:
+    """Ключи решённых операций. Старый ключ не знал отправителя: он читается заново из письма самой проводки, журнал не меняется."""
+    live = [r for r in rows if r.get("proof") and not r.get("reopened")]
+    old = {r["id"] for r in live if r["id"].startswith("evt-") and not r["proof"].startswith(ISSUED)}
+    proofs = {r["proof"] for r in live if r["id"] not in old}
+    if old and _scope():
+        async with get_session() as db:
+            events = (await db.execute(query().where(E.id.in_({int(i.split("-")[1]) for i in old})))).mappings().all()
+        chats, own, saved = await repo.work_chats(), bidv.owned(rows), saved_ids(rows)
+        proofs |= {i["proof"] for e in events for i in extract(dict(e), chats, own, saved=saved) if i["id"] in old and i["proof"]}
+    return proofs
+
+
 def signature(item: dict) -> tuple:
     return item.get("settled") or item["day"], item["currency"], Decimal(item["amount"])
 
@@ -614,7 +631,7 @@ class BudgetAgent:
         rows = await st.rows(STORE)
         own = bidv.owned(rows)
         seen, saved = {r["id"]: r for r in rows}, saved_ids(rows)
-        posted = {r["proof"] for r in rows if r.get("proof") and not r.get("reopened")}
+        posted = await posted_proofs(rows)
         known = known_signatures(rows)
         state = await st.find("finance_review", "groups") or {}
         groups, twins = {}, set()

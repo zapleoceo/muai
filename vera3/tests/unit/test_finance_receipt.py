@@ -1,9 +1,10 @@
 """Один платёж — одна строка на разборе. Все письма, номера и суммы выдуманы."""
 from __future__ import annotations
 
+import hashlib
+import json
 from collections import defaultdict
 from datetime import datetime
-from decimal import Decimal
 
 import pytest
 import test_console_browser as browser
@@ -147,7 +148,7 @@ def _letter(text, day=3, subject="Payment confirmation", shop=SHOP, **meta):
             "occurred_at": datetime(2026, 1, day, 5)}
 
 
-NOTE = {"subject": "Notice"}
+NOTE, NUMBER = {"subject": "Notice"}, "PAY12345678"
 INVOICE = "Invoice number IN-300 Paid January 3, 2026 Amount paid $30.00 "
 REAL = {
     "two instalments of one invoice in one day": (2, [_letter(INVOICE + "installment 1 of 2"), _letter(INVOICE + "2 of 2")]),
@@ -177,26 +178,42 @@ REAL = {
         {"text": "Receipt. Amount paid $30.00"}, {"text": "Receipt. Amount paid $30.00"}]}}]),
     "repeated receipt letter": (1, [_paid("Receipt number 1111-2222", 30, 3), _paid("Receipt number 1111-2222", 30, 3)]),
     "repeated short receipt of one day": (1, [_paid("Receipt number 0001", 30, 3), _paid("Receipt number 0001", 30, 3)]),
-    "long payment number of two shops": (2, [_letter("Charged 30 USD transaction ID PAY12345678", **NOTE),
-                                             _letter("Charged 30 USD transaction ID PAY12345678", **NOTE, shop="Other <pay@other.example>")]),
-    "long number in receipts of two shops": (2, [_letter("Receipt. Transaction ID PAY12345678 Amount paid $30.00"),
-                                                 _letter("Receipt. Transaction ID PAY12345678 Amount paid $30.00",
+    "long payment number of two shops": (2, [_letter(f"Charged 30 USD transaction ID {NUMBER}", **NOTE),
+                                             _letter(f"Charged 30 USD transaction ID {NUMBER}", **NOTE, shop="Other <pay@other.example>")]),
+    "long number in receipts of two shops": (2, [_letter(f"Receipt. Transaction ID {NUMBER} Amount paid $30.00"),
+                                                 _letter(f"Receipt. Transaction ID {NUMBER} Amount paid $30.00",
                                                          shop="Other <pay@other.example>")]),
-    "two shops of one payment service": (2, [_letter("Charged 30 USD transaction ID PAY12345678", **NOTE, shop="A <r@pay.example>"),
-                                             _letter("Charged 30 USD transaction ID PAY12345678", **NOTE, shop="B <r@pay.example>")]),
+    "two shops of one payment service": (2, [_letter(f"Charged 30 USD transaction ID {NUMBER}", **NOTE, shop="A <r@pay.example>"),
+                                             _letter(f"Charged 30 USD transaction ID {NUMBER}", **NOTE, shop="B <r@pay.example>")]),
     "one person forwards two shops": (2, [
-        _letter(f"From: {shop}\nCharged 30 USD transaction ID PAY12345678", subject="Fwd: Notice", shop="Me <me@home.example>")
+        _letter(f"From: {shop}\nCharged 30 USD transaction ID {NUMBER}", subject="Fwd: Notice", shop="Me <me@home.example>")
         for shop in (SHOP, "Other <pay@other.example>")]),
-    "same letter of one shop": (1, [_letter("Charged 30 USD transaction ID PAY12345678", **NOTE)] * 2),
+    "same letter of one shop": (1, [_letter(f"Charged 30 USD transaction ID {NUMBER}", **NOTE)] * 2),
+    "a copy of one shop and another shop": (2, [
+        _letter(f"Charged 30 USD transaction ID {NUMBER}", **NOTE, shop=shop)
+        for shop in (SHOP, "Other <pay@other.example>", SHOP, "Other <pay@other.example>")]),
+    "forwarded without the first sender": (2, [
+        _letter(f"Charged 30 USD transaction ID {NUMBER}", **NOTE),
+        _letter(f"Charged 30 USD transaction ID {NUMBER}", subject="Fwd: Notice", shop="Me <me@home.example>")]),
     "letter and its forwarded copy": (1, [
-        _letter("Charged 30 USD transaction ID PAY12345678", **NOTE),
-        _letter(f"From: {SHOP}\nCharged 30 USD transaction ID PAY12345678", subject="Fwd: Notice", shop="Me <me@home.example>")]),
+        _letter(f"Charged 30 USD transaction ID {NUMBER}", **NOTE),
+        _letter(f"From: {SHOP}\nCharged 30 USD transaction ID {NUMBER}", subject="Fwd: Notice", shop="Me <me@home.example>")]),
 }
 
 
+async def _forget_issuer(ident):
+    """Проводка, записанная до того, как ключ узнал отправителя: sha256 от голого номера."""
+    row = await st.find(ledger.STORE, ident)
+    if row["proof"]:
+        fields = [NUMBER, row["kind"], row["currency"], "30"]
+        row["proof"] = hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+        await st.edit(ledger.STORE, ident, row["rev"], {k: v for k, v in row.items() if k not in ("id", "rev")})
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["new key", "old key"])
 @pytest.mark.parametrize(("payments", "letters"), REAL.values(), ids=REAL)
-async def test_every_payment_is_either_waiting_or_posted(sqlite_db, payments, letters):
-    """Проведение или отклонение одной строки не убирает другую ни из разбора, ни из истории."""
+async def test_every_payment_is_either_waiting_or_posted(sqlite_db, payments, letters, legacy):
+    """Проведение или отклонение одной строки не убирает другую ни из разбора, ни из истории и не возвращает её копию."""
     await seed_receipts(letters)
     async with client(console_app()) as c:
         for done in range(payments + 1):
@@ -206,6 +223,8 @@ async def test_every_payment_is_either_waiting_or_posted(sqlite_db, payments, le
             assert (len([r for r in history if not r["posted"]]), len([r for r in history if r["posted"]])) == (payments-done, done)
             if waiting:
                 await write(c, entry(amount="30", day=waiting[0]["day"], account="Карта", separate=True), waiting[0]["id"])
+                if legacy:
+                    await _forget_issuer(waiting[0]["id"])
         assert (await c.get(URL + MONTH)).json()["summaries"]["USD"]["expense"] == str(30 * payments)
 
 
@@ -255,22 +274,6 @@ async def test_offer_beside_a_payment_is_a_receipt_and_a_promise_is_not(monkeypa
 async def test_other_payment_inside_a_receipt_is_not_its_part(monkeypatch):
     rows = _rows(monkeypatch, "Receipt number 1111-2222 Amount paid $12.00\nYesterday you paid $5.00")
     assert [i["amount"] for i in rows if i["needs_review"]] == ["12.00", "5.00"]
-
-
-@pytest.mark.parametrize("legacy", ["PAY12345678"])
-async def test_posted_proof_without_a_sender_does_not_hide_another_shop(sqlite_db, legacy):
-    await seed_receipts([_letter(f"Charged 30 USD transaction ID {legacy}", **NOTE, shop=shop)
-                         for shop in (SHOP, "Other <pay@other.example>")])
-    async with client(console_app()) as c:
-        first, second = await _items(c)
-        assert second["possible_duplicate"]
-        await write(c, entry(amount="30", day=first["day"], account="Карта"), first["id"])
-        row = await st.find(ledger.STORE, first["id"])
-        old = {**row, "proof": sources._proof(legacy, "expense", "USD", Decimal("30"))}
-        await st.edit(ledger.STORE, first["id"], row["rev"], {k: v for k, v in old.items() if k not in ("id", "rev")})
-        left, = await _items(c)
-        assert left["id"] == second["id"] and left["possible_duplicate"]
-        assert len((await c.get(URL + "/history" + MONTH)).json()["items"]) == 2
 
 
 async def test_family_group_is_not_a_channel(sqlite_db):
@@ -370,3 +373,26 @@ async def test_review_shows_one_payment_and_keeps_refusals_aside(served, chromiu
         assert not errors
     finally:
         await page.context.close()
+
+
+async def test_copy_of_an_old_posting_cannot_be_posted_again(sqlite_db):
+    text = f"Charged 30 USD transaction ID {NUMBER}"
+    await seed_receipts([_letter(text, **NOTE), _letter(text, **NOTE), _letter(text, **NOTE, shop="Other <pay@other.example>")])
+    async with client(console_app()) as c:
+        record = entry(amount="30", day="2026-01-03", account="Карта", separate=True)
+        await write(c, record, "evt-1-0")
+        await _forget_issuer("evt-1-0")
+        assert [i["id"] for i in await _items(c)] == ["evt-3-0"]
+        assert (await c.post(URL + "/evt-2-0", json=record)).status_code == 409
+        await write(c, record, "evt-3-0")
+        assert not await _items(c)
+
+
+async def test_rejected_bill_does_not_come_back_from_its_other_copy(sqlite_db):
+    await seed_receipts([_letter("Invoice number IN-300\nPlan $30.00\nAmount due $30.00", subject="Invoice")])
+    async with client(console_app()) as c:
+        item, = await _items(c)
+        assert (item["id"], item["classification"]) == ("evt-1-1", "bill")
+        body = ledger.Record(**{**entry(amount="30"), "archived": True}).clean()
+        await st.edit(ledger.STORE, "evt-1-0", 0, {**body, "proof": ""})
+        assert not await _items(c)
