@@ -1,5 +1,6 @@
 /** Паспорта сессий и регистраций Офиса. Метка подключения не определяет руководителя. */
 import { details } from "./agent-data.js";
+import { PRESENCE } from "./agent-presence.js";
 import { bars } from "../charts.js";
 import { agentColor, agentName } from "../ui.js";
 import { passportFacts } from "../shell/accounts.js";
@@ -15,7 +16,7 @@ export function placement(session) {
 }
 
 function status(e) {
-  return e.tasks.length ? "В работе" : e.online ? "На связи" : "Вне сети";
+  return PRESENCE[e.tasks.length ? "working" : e.online ? "free" : "offline"];
 }
 
 export function facts(rows) {
@@ -54,7 +55,7 @@ export function sessionRows(e) {
 export function passport(ctx, e, registration, pulse) {
   const { model, served } = details(registration || e);
   modal(e.label || e.session || agentName(e.agent), box("stack ag-passport",
-    box("row between wrap", h("h3", {}, "Паспорт сессии"), span(pulse || status(e), "tag " + ((pulse ? pulse === "На связи" : e.online) ? "ok" : ""))),
+    box("row between wrap", h("h3", {}, "Паспорт сессии"), span(pulse || status(e), "tag " + ((pulse ? pulse !== PRESENCE.offline : e.online) ? "ok" : ""))),
     facts([...sessionRows(e), ["Модель", model || "Модель не сообщена"],
       ["Ответила фактически", served || "Нет данных"], ["Остаток квоты провайдера", "Нет данных"]]),
     registration && registrationNode(registration),

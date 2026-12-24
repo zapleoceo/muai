@@ -91,6 +91,8 @@ data: {"topic":"inbox","cursor":"90212"}
   (`console_studio_items`); `prefs` — `console_prefs`; `hub` — состояние коннекторов MCP-хаба
   (`hub_upstreams`, `hub_categories`, миграция 102). Курсор `hub` — отпечаток видимого
   состояния (`live_repo.hub_version`): ежеминутная проверка здоровья без перемен поток не будит.
+  `presence` — кто работает, свободен или пропал: отпечаток состояний (`presence_version`), повтор
+  сигнала его не двигает, см. [live-presence.md](live-presence.md).
 - Будит поток `LISTEN console_live` (`live_hub.py`, отдельное соединение asyncpg на процесс);
   без Postgres или при обрыве — проба раз в 2 с, как раньше. Между пробами не меньше 0,2 с.
 - **Один опрос базы на процесс** (`live_ticker.py`). Журнал, хвост и все пробы читает общий тикер

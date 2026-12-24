@@ -30,6 +30,7 @@ from vera_shared.db.models_office_offers import OfficeOfferRow as Offer
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
+from vera_shared.office.live_signal import last_heard
 from vera_shared.office.pm_presence import ARCHIVED_KEY, is_archived
 from vera_shared.room.lease_instances import NAME_FREED, SESSION_KEY
 from vera_shared.timeutil import utc_naive_now
@@ -109,7 +110,8 @@ def held_by(held: dict[tuple[str, ...], str], instance_id: str, info: dict[str, 
 async def build_plan(s: AsyncSession, now: datetime | None = None) -> list[Decision]:
     """Только чтение: решение по каждому экземпляру."""
     now = now or utc_naive_now()
-    rows = [(row, reg, max(row.last_seen_at, reg.last_seen_at) if reg and reg.epoch == row.epoch else row.last_seen_at)
+    rows = [(row, reg, last_heard(row.client_info, max(row.last_seen_at, reg.last_seen_at)
+                                  if reg and reg.epoch == row.epoch else row.last_seen_at))
             for row, reg in await s.execute(
                 select(Instance, Reg).outerjoin(Reg, Reg.executor_id == Instance.instance_id)
                 .order_by(Instance.last_seen_at, Instance.instance_id).execution_options(populate_existing=True))]

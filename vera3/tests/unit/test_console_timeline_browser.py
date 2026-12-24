@@ -20,7 +20,7 @@ async def test_live_agent_timeline(served, chromium):
             const view = timeline({openExecutor:r=>log.push(r.reference),task:(room,id)=>log.push([room,id]),
                 open:(app,section,params)=>log.push([app,section,params.agent])});
             document.querySelector('.desk-timeline-panel').replaceWith(view);
-            const live = {alive:true,status:'ready',reference:'a',label:'Вера · Разработка',
+            const live = {alive:true,presence:'working',status:'ready',reference:'a',label:'Вера · Разработка',
                 last_seen_at:'2026-12-20T17:59:56',activity:[
                     {at:'2026-12-20T16:59:59Z',kind:'claimed',label:'Слишком рано'},
                     {at:'2026-12-20T17:00:00Z',kind:'claimed',label:'Задача принята'},
@@ -34,8 +34,8 @@ async def test_live_agent_timeline(served, chromium):
             window.timelineData = {generated_at:'2026-12-20T18:00:00Z',registrations:[
                 live,{...live,reference:'b',label:'Аналитик Студии',activity:[]},
                 {...live,reference:'c',label:'Инженер ОТК',activity:live.activity.slice(1,3)},
-                {...live,alive:false,reference:'old',label:'Архив'},
-                {...live,status:'disabled',reference:'off',label:'Отключён'}],
+                {...live,alive:false,presence:'offline',reference:'old',label:'Архив'},
+                {...live,alive:false,presence:'offline',status:'disabled',reference:'off',label:'Отключён'}],
                 executors:[person,{...person,registration_reference:'b',confirmed:false},
                     {...person,registration_reference:'c'},{...person,registration_reference:'c'}]};
             view.update(window.timelineData);

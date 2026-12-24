@@ -14,6 +14,7 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import pm_models
 from vera_shared.office.intake_common import office_room
+from vera_shared.office.live_signal import WORKING, signal_of
 from vera_shared.office.pm_presence import (
     KEY,
     REPORT_INTERVAL,
@@ -74,7 +75,10 @@ async def _pulse(db, client):
     reg = await db.get(Reg, client.instance_id, with_for_update={"read": True})
     if reg and (reg.epoch, reg.principal) != (client.epoch, client.principal):
         reg = None
-    return reg, max(reg.last_seen_at, client.last_seen_at) if reg else client.last_seen_at
+    seen = max(reg.last_seen_at, client.last_seen_at) if reg else client.last_seen_at
+    signal = signal_of(client.client_info)
+    # A working program is not silent. An idle one that holds a card is, as before.
+    return reg, max(seen, signal.beat) if signal and signal.state == WORKING else seen
 
 
 async def _answer(db, client, now):

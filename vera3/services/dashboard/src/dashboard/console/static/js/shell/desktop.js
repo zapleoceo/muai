@@ -6,7 +6,8 @@ import { openSpending } from "../views/broker-usage.js";
 import { patchChildren } from "../patch.js";
 import { daySla, hubData, overviewData } from "../store.js";
 import { agentName } from "../ui.js";
-import { duration, when } from "../format.js";
+import { duration } from "../format.js";
+import { presenceWord } from "../views/agent-presence.js";
 import { virtualOffice } from "./virtual-office.js";
 import { timeline } from "./timeline.js";
 import { gantt } from "./gantt.js";
@@ -51,11 +52,6 @@ function entry(event, ctx) {
       icon("next", 15)));
 }
 
-const STATE = {
-  ready:"На связи", busy:"В работе", offline:"Не в сети", instance_only:"Паспорт не завершён",
-  enrolling:"Проверяется", reconnect:"Нужна регистрация", expired:"Давно не было сигнала",
-  sleeping:"На паузе", quota:"Пауза по квоте", disabled:"Отключён",
-};
 const STATE_WORD = { down: "не отвечает", off: "выключен", no_secret: "нет ключа", pending: "ещё не проверен" };
 const QUOTA = { exhausted:"Исчерпана (самоотчёт)", low:"На исходе (самоотчёт)" };
 function executorGroups(entries, generatedAt, openExecutor, people) {
@@ -75,12 +71,11 @@ function executorGroups(entries, generatedAt, openExecutor, people) {
     ...members.sort((a,b) => a.label.localeCompare(b.label, "ru") || a.reference.localeCompare(b.reference))
       .map(r => {
         const tasks = linked.get(r.reference)?.tasks || [];
-        const state = STATE[r.status] || "Нет статуса";
         return h("button", {type:"button", "data-key":r.reference, "data-state":"online",
           class:"desk-executor", onclick:() => openExecutor(r)},
         h("strong", {}, r.label),
         h("small", {}, [r.machine, r.runtime, r.configured_model].filter(Boolean).join(" · ") || "Паспорт неполный"),
-        h("small", {}, state, r.last_seen_at ? " · " + when(r.last_seen_at) : ""),
+        h("small", {}, presenceWord(r)),
         ...tasks.map(t => h("small", { class:"desk-work", "data-key":JSON.stringify([t.room, t.task_id]) },
           t.title || t.task_id, t.last_progress_at
             ? " · отметка " + duration(Math.max(0, now - stamp(t.last_progress_at)) / 1000) + " назад"
@@ -271,5 +266,14 @@ export function widgets(ctx, open) {
     officeMap.areaChanged();
     if(visible())show();
   }
-  return {show,changed,refreshHub,inboxChanged:()=>officeMap.refresh(),areaChanged};
+  /** Сменилось присутствие: перечитать только исполнителей, без паузы между обновлениями сводки. */
+  function presenceChanged() {
+    if (!visible()) return;
+    const map = officeMap.presenceChanged();
+    if (loadArea()!=="all") return map;
+    lastStats = Date.now();
+    const id = lastStats;
+    return Promise.all([map, overviewData().then(data => { if (lastStats === id) roster(data); }).catch(() => {})]);
+  }
+  return {show,changed,presenceChanged,refreshHub,inboxChanged:()=>officeMap.refresh(),areaChanged};
 }

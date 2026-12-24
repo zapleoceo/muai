@@ -159,10 +159,9 @@ async def overview() -> Overview:
         if ref and ref in alive and (not env or env[2] == ref):
             person.registration_reference = ref
             person.confirmed = True
-            if alive[ref].next_sync_at:
-                person.online = True
-                if person.state == "offline":
-                    person.state = "online"
+            person.online = True
+            if person.state == "offline":
+                person.state = "online"
     await populate_timeline(registered, sessions, now)
     return Overview(
         generated_at=now, flow=flow(created, [at for _, at in done if at >= day], now),

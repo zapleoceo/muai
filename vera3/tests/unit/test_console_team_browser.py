@@ -86,13 +86,13 @@ async def test_connected_agent_keeps_registration_in_its_panel(served, chromium,
     task = {"room": "main", "task_id": "T1", "title": "Проверка отчёта"}
     registration = {
         "reference": "acer", "label": "Acer_Office", "session_name": "Acer_Office", "principal": "claude",
-        "account": "claude", "runtime": "Windows", "machine": "Acer", "alive": True, "status": "ready",
+        "account": "claude", "runtime": "Windows", "machine": "Acer", "alive": True, "presence": "working", "status": "ready",
         "status_source": "probe", "last_seen_at": at, "ready_until": at, "configured_model": "claude-opus-5-6",
         "claimed_projects": ["muai", "sim"], "verified_projects": ["muai"], "quota_report": "ok",
         "passport": {"account_label": "team@example.test", "account_provider": "anthropic", "plan": "Max",
                      "hardware": {"name": "Acer", "ram_gb": "32"}, "limits_measured_at": at,
                      "limits": [{"window": "5h", "percent_used": 27}]}}
-    member = {"reference": "acer", "label": "Acer_Office", "session_name": "Acer_Office", "alive": True,
+    member = {"reference": "acer", "label": "Acer_Office", "session_name": "Acer_Office", "alive": True, "presence": "working",
               "status": "ready", "stale": False, "reported_at": at, "machine": "Acer", "runtime": "Windows",
               "model": "claude-opus-5-6", "cards_in_work": 1, "passport_missing": []}
     agents = {"generated_at": at, "dispatcher": BASE, "counters": {"unassigned_cards": 0}, "accounts": [
@@ -127,7 +127,7 @@ async def test_connected_agent_keeps_registration_in_its_panel(served, chromium,
 
     agents["accounts"] = []
     overview["executors"] = []
-    registration.update(alive=False, status="offline", status_source="report")
+    registration.update(alive=False, presence="offline", status="offline", status_source="report")
     await page.reload()
     directory = await open_directory(page, "acer")
     await directory.locator(".ag-found").click()
@@ -274,12 +274,13 @@ async def test_desktop_groups_registry_and_opens_passport(served, chromium):
         {"room": "main", "task_id": "T1", "title": "Проверка отчёта",
          "last_progress_at": (now - timedelta(minutes=7)).isoformat()},
     ]}]
-    common = {"principal": "claude", "alive": True, "status": "ready", "status_source": "probe", "last_seen_at": at,
+    common = {"principal": "claude", "alive": True, "presence": "free",
+              "status": "ready", "status_source": "probe", "last_seen_at": at,
               "claimed_projects": [], "verified_projects": [], "configured_model": "claude-sub/test"}
     records = [
         {**common, "label": "Acer_Office", "account": "claude", "reference": "acer", "machine": "Acer"},
         {**common, "label": "PM_Astra_Cloud", "account": "claude", "reference": "cloud", "machine": "Облако",
-         "status": "offline"},
+         "status": "offline", "alive": False, "presence": "offline"},
         {**common, "label": "Без паспорта", "account": None, "reference": "legacy", "status": "instance_only",
          "quota_report": "low"},
     ]

@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 
 from dashboard.console import live_repo
+from dashboard.console.presence import presence_version
 
 
 async def _inbox(s: AsyncSession) -> str:
@@ -26,6 +27,7 @@ PROBES: dict[str, Callable[[AsyncSession], Awaitable[str]]] = {
     "inbox_feed": _inbox_feed,
     "prefs": live_repo.prefs_version,
     "hub": live_repo.hub_version,
+    "presence": presence_version,
 }
 
 

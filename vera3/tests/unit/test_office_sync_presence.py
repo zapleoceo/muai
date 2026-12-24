@@ -1,4 +1,4 @@
-"""Visibility follows reports. Eligibility remains tied to live receipts."""
+"""A scheduled report delays the questions to the manager. It does not keep a silent session on the screen."""
 from datetime import timedelta
 
 import pytest
@@ -34,10 +34,9 @@ async def test_no_early_pm_warning_or_duplicate(sqlite_db, busy):
                    status="busy" if busy else "enrolling", runtime="Room MCP", machine="test",
                    last_seen_at=row.last_seen_at, model={"declared": TERRA}))
     reg, = (await overview.overview()).registrations
-    assert reg.alive and reg.next_sync_at == now + 10 * MIN
-    screen = await agents_screen()
-    session, = (s for group in screen.accounts for s in group.sessions)
-    assert session.alive and session.active_until == reg.presence_until == now + 12 * MIN
+    assert not reg.alive and reg.presence == "offline" and reg.presence_until is None
+    session, = (s for group in (await agents_screen()).accounts for s in group.sessions)
+    assert not session.alive and session.presence == "offline"
     with pytest.raises(RegistrationConflict):
         await register_instance(principal="codex", label=SESSION, session="duplicate")
     assert await watchdog.check_presence(now + 11 * MIN) == 0
@@ -54,10 +53,6 @@ async def test_schedule_is_epoch_bound_and_does_not_refresh_listener():
     due = pulse.sync_due(row.client_info, 1, seen)
     assert due == seen + 30 * MIN
     assert pulse.sync_due(row.client_info, 2, seen) is None
-    assert pulse.active_until("busy", seen, due, next_sync=due) == due + 2 * MIN
-    assert pulse.active_until("busy", seen, due + 2 * MIN, next_sync=due) is None
-    for status in ("disabled", "sleeping", "offline", "reconnect", "archived"):
-        assert pulse.active_until(status, seen, seen, next_sync=due) is None
     info = {**row.client_info, pulse.LISTENER: {"session": SESSION, "epoch": 1,
                                                "room": "main", "at": seen.isoformat()}}
     assert pulse.listening_at(info, 1, "main", seen + 4 * MIN) is None
