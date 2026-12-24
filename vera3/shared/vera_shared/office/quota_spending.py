@@ -66,7 +66,9 @@ async def _worked_on(s: AsyncSession, at: datetime) -> dict[tuple[str, str, str 
         work.at > at, work.room == start.room, work.task_id == start.task_id,
         work.fencing_token == start.fencing_token, or_(work.kind.in_(WORK), and_(
             # somebody else may cancel a card that has long been back in the queue
-            work.kind == "cancelled", work.data["prior_status"].as_string() != "open")))
+            work.kind == "cancelled", work.data["prior_status"].as_string() != "open"),
+            # a card without a holder, for one a parked one, had nobody at work
+            and_(_requeued(work), work.data["previous_holder"].as_string().is_not(None))))
     found: dict[tuple[str, str, str | None], tuple[str, int | None]] = {}
     for condition in (worked, _taken_over(start, at)):  # apart, each one finds its own index
         rows = await s.execute(select(
@@ -84,6 +86,11 @@ async def _worked_on(s: AsyncSession, at: datetime) -> dict[tuple[str, str, str 
     return found
 
 
+def _requeued(event: Any) -> Any:
+    """The watchdog has put the card back: its wait, its lease or its event is over. The fence stays that of the holder."""
+    return and_(event.kind == "watchdog_action", event.data["action"].as_string() == "pm_requeue")
+
+
 def _taken_over(start: Any, at: datetime) -> Any:
     """The next holder came after the measurement, and nothing says that this one had stopped before it.
     A reconnect of the same session is not another holder."""
@@ -95,5 +102,5 @@ def _taken_over(start: Any, at: datetime) -> Any:
             between.room == start.room, between.task_id == start.task_id, between.kind.in_(STARTS),
             between.fencing_token > start.fencing_token, between.fencing_token < after.fencing_token),
         ~exists().where(
-            end.room == start.room, end.task_id == start.task_id, end.kind.in_(_ENDS),
+            end.room == start.room, end.task_id == start.task_id, or_(end.kind.in_(_ENDS), _requeued(end)),
             end.fencing_token == start.fencing_token, end.at <= at))

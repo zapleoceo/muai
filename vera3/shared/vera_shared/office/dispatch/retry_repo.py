@@ -39,6 +39,8 @@ TEMPORARY = ("busy", "quota", "disabled", "host_fault", "run_lost")
 RETURNED = tuple(f"returned_{code}" for code in TEMPORARY)
 PROJECT_BUSY = "project_busy"
 EXHAUSTED = "offers_exhausted"
+#: карточка ждёт только запаса подписки (quota_waits.py)
+NO_QUOTA = "no_quota"
 #: слот был занят: такой повтор растит паузу, но не тратит попытку
 SLOT_BUSY = ("busy", "returned_busy")
 #: события, которыми человек возвращает карточку в работу
@@ -58,6 +60,7 @@ class RetryHistory:
     ended: bool
     reopened_epoch: int  # последняя эпоха оферов до возврата человеком
     offered: bool  # исполнителю брокера карточку хоть раз предлагали
+    no_quota: bool = False  # предложению хоть раз помешал только запас подписки
 
 
 def without_give_up(note: str | None) -> str:
@@ -140,7 +143,7 @@ async def history(s: AsyncSession, room: str, task_id: str) -> RetryHistory:
     counted: set[int] = set()
     since: datetime | None = None
     epoch = reopened_epoch = 0
-    ended = False
+    ended = no_quota = False
     for at, kind, raw in events:
         data = raw or {}
         if kind == "progress" or kind in HUMAN_REOPEN:
@@ -151,6 +154,7 @@ async def history(s: AsyncSession, room: str, task_id: str) -> RetryHistory:
             since = None
         elif kind == "watchdog_action":
             ended = ended or data.get("action") == EXHAUSTED
+            no_quota = no_quota or data.get("action") == NO_QUOTA
         else:
             epoch, since = max(epoch, int(data["offer_epoch"])), since or at
             if kind == "offer_sent" and data.get("retry") is not None:
@@ -171,7 +175,7 @@ async def history(s: AsyncSession, room: str, task_id: str) -> RetryHistory:
         barred = set()  # прежний прогон разберёт только исполнитель брокера, хоть тот же самый
     return RetryHistory(len(counted - busy), len(counted), since, frozenset(retries),
                         frozenset(skipped), frozenset(barred), ended, reopened_epoch,
-                        bool(offers))
+                        bool(offers), no_quota)
 
 
 async def returned_times(s: AsyncSession, room: str, task_id: str, codes: Iterable[str], *,
@@ -219,13 +223,15 @@ async def candidates(s: AsyncSession, room: str, *, now: datetime,
     own = and_(ev.room == task.room, ev.task_id == task.task_id)
     skipped = exists().where(own, ev.kind == "offer_declined",
                              ev.data["reason"].as_string() == PROJECT_BUSY)
+    # без квоты офера могло не быть ни одного: карточку вернёт в выборку этот след
+    no_quota = exists().where(own, ev.kind == "watchdog_action", ev.data["action"].as_string() == NO_QUOTA)
     ended = exists().where(own, ev.kind == "watchdog_action",
                            ev.data["action"].as_string() == EXHAUSTED,
                            ~exists().where(later.room == ev.room, later.task_id == ev.task_id,
                                            later.id > ev.id, _resets(later)).correlate(ev))
     offered = exists().where(to_broker)
     # след ищется только у карточек, которые исполнителю брокера хоть раз предлагали
-    traces = [refused, skipped, and_(offered, has_live_mark()), *([~offered] if missed else [])]
+    traces = [refused, skipped, no_quota, and_(offered, has_live_mark()), *([~offered] if missed else [])]
     rows = await s.execute(select(task.task_id, task.project).where(
         task.room == room, task.status == "open", task.auto_pickup.is_(True), ~review_condition(),
         task.recovery_hold.is_(False), task.pending_handoff_to.is_(None),

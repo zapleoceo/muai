@@ -390,3 +390,68 @@ async def test_a_takeover_and_the_queue_do_not_take_the_last_place_both(pg_db, m
     got = await asyncio.wait_for(asyncio.gather(_ask(one), outcome(tasks.claim(
         room="main", task_id="a2", agent="dot", lease_seconds=60, instance=two, takeover=True))), 30)
     assert (got[0]["task"] is None) != isinstance(got[1], tasks.TaskBusy)
+
+
+async def test_a_day_without_quota_does_not_end_the_offers(pg_db, monkeypatch):  # noqa: F811
+    """Two passes at once write one entry, and once the quota is back they send one offer."""
+    from office_e4_synthetic import router
+    from sqlalchemy.orm.attributes import flag_modified
+    from vera_shared.db.models_office_offers import OfficeOfferRow
+    from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+    from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
+    from vera_shared.office.dispatch import live, retry, retry_repo, shadow
+    from vera_shared.office.dispatch.canary import canary_projects
+    from vera_shared.office.executors.broker_account_store import ACCOUNT_KEY
+
+    monkeypatch.setattr(shadow, "ROUTER_TIMEOUT_S", 5.0)
+    _projects(monkeypatch, pickup=False)
+    await _ready(pg_db, monkeypatch, [], 0, 0)
+    who, entry, offer = await _broker(pg_db, 85.0), RoomTaskEventRow, OfficeOfferRow
+    await open_task(pg_db, "t1")
+
+    async def _passes():
+        return await asyncio.wait_for(asyncio.gather(*(retry.retry_due(router(), "main", "t1") for _ in range(2))), 30)
+
+    async def _entries():
+        async with pg_db() as s:
+            return list(await s.scalars(select(entry.data["waits"].as_boolean()).where(
+                entry.task_id == "t1", entry.data["action"].as_string() == retry_repo.NO_QUOTA).order_by(entry.id)))
+
+    assert await live.offer_due(router(), "main", "t1") == 0
+    assert await _entries() == [True]
+    async with pg_db() as s:
+        await s.execute(update(RoomTaskRow).values(created_at=RoomTaskRow.created_at - timedelta(hours=30)))
+        await s.execute(update(entry).values(at=entry.at - timedelta(hours=30)))
+        assert await retry_repo.candidates(s, "main", now=datetime.now(UTC).replace(tzinfo=None),
+                                           projects=canary_projects(), missed=False) == ["t1"]
+    assert await _passes() == [0, 0] and await _entries() == [True]
+    async with pg_db() as s:
+        row = await s.get(RoomLeaseInstanceRow, who.instance_id)
+        for window in row.client_info[ACCOUNT_KEY]["account"]["quota_windows"]:
+            window["percent_used"] = 0.0
+        flag_modified(row, "client_info")
+    assert sorted(await _passes()) == [0, 1]
+    async with pg_db() as s:
+        assert await s.scalar(select(func.count()).select_from(offer).where(offer.task_id == "t1")) == 1
+
+
+@pytest.mark.parametrize(("minutes", "refused"), [(0, True), (-10, False)])
+async def test_a_return_by_the_watchdog_is_the_end_of_the_work(pg_db, monkeypatch, minutes, refused):  # noqa: F811
+    """Before the measurement the card costs nothing any more, after it the card is still not in the numbers."""
+    from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+    from vera_shared.room import tasks
+
+    one, other = await _ready(pg_db, monkeypatch, _cards("a", 2), 2, 80)
+    await _report("dot", other, 0, provider="openai")
+    await tasks.claim(room="main", task_id="a0", agent="dot", lease_seconds=60, instance=one)
+    async with pg_db() as s:
+        row = await s.get(RoomTaskRow, ("main", "a0"))
+        s.add(RoomTaskEventRow(room="main", task_id="a0", kind="watchdog_action", agent="watchdog",
+                               fencing_token=row.fencing_token, at=func.now(),
+                               data={"action": "pm_requeue", "previous_holder": row.lease_holder}))
+        row.status, row.lease_holder, row.lease_until, row.holder_instance = "open", None, None, None
+        await s.flush()
+        await s.execute(update(RoomTaskEventRow).values(at=RoomTaskEventRow.at + timedelta(minutes=minutes)))
+    await tasks.claim(room="main", task_id="a0", agent="dot", lease_seconds=60, instance=other)
+    got = await outcome(tasks.claim(room="main", task_id="a1", agent="dot", lease_seconds=60, instance=one))
+    assert isinstance(got, tasks.TaskBusy) if refused else got["lease_holder"] == "dot"

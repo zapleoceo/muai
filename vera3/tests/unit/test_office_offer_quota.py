@@ -30,7 +30,7 @@ def quota(monkeypatch):
     """Instance -> what its subscription carries. Whoever is not named here has plenty."""
     known = {}
 
-    async def _look(_s, instance_id, _card):
+    async def _look(_s, instance_id, _card, **_kw):
         return known.get(instance_id, Left(9, "reserve"))
 
     monkeypatch.setenv("OFFICE_PM_BATCHES", "on")

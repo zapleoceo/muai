@@ -6,8 +6,8 @@
 брокера не взял её по временной причине, она предлагается снова новой эпохой: один офер,
 растущая пауза, не больше len(RETRY_DELAYS) попыток. Попытка тратится только на свободного
 исполнителя; пока слот или проект занят, карточка ждёт, но не дольше WAIT_LIMIT, не считая
-пауз до названного сброса лимита подписки. На пределе в карточку один раз пишется причина, а
-владелец узнаёт о ней из сводки за день (give_up_summary.py). Проход ограничен числом карточек
+пауз до названного сброса лимита и времени без запаса подписки (quota_waits.py). На пределе
+в карточку один раз пишется причина, а владелец узнаёт о ней из сводки за день (give_up_summary.py). Проход ограничен числом карточек
 и временем: он идёт в одном цикле с живыми оферами; остальные карточки достаются следующим проходам.
 Аренду, как и раньше, даёт только office_accept, поэтому
 второй прогон из повтора не возникает: карточка с неясной судьбой прогона стоит в blocked."""
@@ -23,7 +23,8 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office import pm_models
 from vera_shared.office.batch_quota import first_with_quota
-from vera_shared.office.dispatch import offers_repo, retry_repo, waits_repo
+from vera_shared.office.batches import batch_mode
+from vera_shared.office.dispatch import offers_repo, quota_waits, retry_repo, waits_repo
 from vera_shared.office.dispatch.canary import canary_projects, is_canary, offers_missed
 from vera_shared.office.dispatch.give_up_summary import summarise_give_ups
 from vera_shared.office.dispatch.issue import awaits_executor, issue_offer, offer_deadline
@@ -117,7 +118,7 @@ async def _plan(s: AsyncSession, row: RoomTaskRow | None, now: datetime) -> Retr
            for o in await offers_repo.task_offers(s, row.room, row.task_id, epoch)):
         return None
     past = await retry_repo.history(s, row.room, row.task_id)
-    missed = not past.offered and offers_missed()
+    missed = not past.offered and (offers_missed() or past.no_quota)
     if not (past.offered or past.since or missed):
         return None  # ни разу не предлагали, а их раздача выключена
     pause = (timedelta(0) if missed or past.attempts >= len(RETRY_DELAYS)
@@ -132,9 +133,20 @@ async def _plan(s: AsyncSession, row: RoomTaskRow | None, now: datetime) -> Retr
     # ожидание считается от первого предложения: старую карточку без него предел не закрывает
     since = past.since or (None if missed else start)
     # до предела паузы ничего не решают, и журнал исполнителей не читается
-    pauses = (await waits_repo.quota_pauses(s, since, past.barred)
-              if since and now - since >= WAIT_LIMIT else ())
+    pauses: waits_repo.Pauses = ()
+    if since and now - since >= WAIT_LIMIT:
+        pauses = tuple(sorted((*await waits_repo.quota_pauses(s, since, past.barred),
+                               *await quota_waits.periods(s, row.room, row.task_id))))
     return RetryPlan(epoch, since, past.attempts, past.tries, past.barred, pauses)
+
+
+async def _waits_for_quota(s: AsyncSession, row: RoomTaskRow, plan: RetryPlan, now: datetime) -> bool:
+    """Предложить некому только из-за запаса подписки; начало и конец такого времени — в журнал."""
+    if batch_mode() != "on" and all(end != quota_waits.OPEN for _, end in plan.pauses):
+        return False  # правило выключено, и незакрытого ожидания от него не осталось
+    waits = await quota_waits.withheld(s, row, plan.barred, now)
+    await quota_waits.note(s, row, waits)
+    return waits
 
 
 async def retry_due(router: Router, room: str, task_id: str) -> int:
@@ -145,6 +157,8 @@ async def retry_due(router: Router, room: str, task_id: str) -> int:
             return 0
         if (not plan.spent and not plan.overdue(now)
                 and not await retry_repo.has_free_broker(s, row.project, now)):
+            await _waits_for_quota(s, row, plan, now)
+            await s.commit()
             return 0  # ждём без Router: таких карточек много, а проход общий с живыми оферами
         project = row.project
     outcome = await decide_bounded(
@@ -158,12 +172,14 @@ async def retry_due(router: Router, room: str, task_id: str) -> int:
         if row is None or row.project != project or await _plan(s, row, now) != plan:
             return 0  # пока решали, карточку взяли, предложили или изменили
         target = await _free_target(s, row, ranked, plan, now)
-        if plan.spent or (plan.overdue(now)
+        no_quota = target is None and not plan.spent and await _waits_for_quota(s, row, plan, now)
+        if plan.spent or (plan.overdue(now) and not no_quota
                           and (target is None or plan.tries >= len(RETRY_DELAYS))):
             await _give_up(s, row, plan, now)
             await s.commit()
             return 0
         if target is None:
+            await s.commit()
             return 0
         epoch = offers_repo.advance_epoch(
             await offers_repo.dispatch_row(s, room, task_id), now)
@@ -190,7 +206,7 @@ async def _give_up(s: AsyncSession, row: RoomTaskRow, plan: RetryPlan, now: date
     why = (f"повторных предложений: {plan.attempts}, исполнитель брокера каждый раз был "
            "без квоты, выключен или не ответил" if plan.spent
            else f"свободного исполнителя брокера нет уже {waited} ч"
-           f"{', не считая пауз до сброса лимита' if plan.pauses else ''}")
+           f"{', не считая пауз до сброса лимита и времени без запаса подписки' if plan.pauses else ''}")
     text = f"{retry_repo.GAVE_UP}{why}. Возьмите карточку вручную."
     note = retry_repo.without_give_up(row.note)
     row.note = f"{text}\n{note}" if note else text
