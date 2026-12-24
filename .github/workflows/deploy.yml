@@ -359,7 +359,7 @@ jobs:
         run: |
           timeout -k 10 240 bash vera3/scripts/ci_install.sh e2e && exit 0
           sudo pkill -9 -x 'apt-get|apt|dpkg' || true
-          sudo dpkg --configure -a
+          sudo timeout -k 10 60 dpkg --configure -a || true
           timeout -k 10 480 bash vera3/scripts/ci_install.sh e2e
       - name: Console in Chromium (375/768/1280)
         working-directory: vera3
