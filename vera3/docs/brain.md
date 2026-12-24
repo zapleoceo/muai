@@ -153,7 +153,8 @@ batch response, same shape as the single-event path.
 
 **Mailings are batched too (2026-12-24).** Letters with `metadata.bulk` (`claim.is_bulk`) go up to 10 per call, never together with
 live messages or chats. A letter longer than `BATCH_EVENT_CHARS` (4000) goes alone, because a batch would cut it
-shorter than the single call does. A batch takes only what one claim returned, it does not wait for more letters.
+shorter than the single call does. A batch also fits into one Groq minute (8000 tokens with the answer, `BULK_BATCH_CHARS`):
+usually 3-4 Jira letters or up to 10 short ones, the rest go in the next batch. It takes only what one claim returned, it does not wait for more letters.
 `chunk_bulk_rows()` builds the batches: letters that wait for the same Broker job are batched together again, so the retry finds that job.
 
 **Partial-response handling**: if the LLM returns fewer `results` than
@@ -166,6 +167,7 @@ otherwise the batch path could omit the same event forever
 (pending → batched → omitted → pending …). Nothing is silently dropped.
 An unusable answer for the whole batch (not JSON, wrong shape, content failure) sends every event of it to a single
 retry the same way. If nobody could answer (pending job, cap, outage, 429), the batch is retried as a batch.
+An `event_id` that came back twice is retried singly too: the records cannot be told apart.
 A hallucinated `event_id` not in the request is ignored rather than
 corrupting an unrelated event.
 

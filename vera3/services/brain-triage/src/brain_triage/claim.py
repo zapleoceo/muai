@@ -10,8 +10,9 @@ from vera_shared.db.models import EventRow
 from vera_shared.timeutil import utc_naive_now
 
 from brain_triage.config import (
-    BATCH_EVENT_CHARS,
     BATCH_SIZE,
+    BULK_BATCH_CHARS,
+    BULK_EVENT_OVERHEAD_CHARS,
     LIVE_WINDOW_S,
     TRIAGE_GROUP_BATCH_MAX_CHARS,
     TRIAGE_GROUP_BATCH_SIZE,
@@ -113,6 +114,7 @@ def _chunk_group_rows(
     rows: list[EventRow],
     max_batch: int = TRIAGE_GROUP_BATCH_SIZE,
     max_chars: int = TRIAGE_GROUP_BATCH_MAX_CHARS,
+    overhead: int = 0,
 ) -> list[list[EventRow]]:
     """Пачки для группового батчинга: до max_batch событий, но не больше
     max_chars суммарного текста — один аномально длинный текст не должен
@@ -121,7 +123,7 @@ def _chunk_group_rows(
     current: list[EventRow] = []
     current_chars = 0
     for row in rows:
-        length = len(row.content_text or "")
+        length = len(row.content_text or "") + overhead
         if current and (len(current) >= max_batch or current_chars + length > max_chars):
             chunks.append(current)
             current, current_chars = [], 0
@@ -134,7 +136,9 @@ def _chunk_group_rows(
 
 def chunk_bulk_rows(rows: list[EventRow]) -> list[list[EventRow]]:
     """Пачки писем рассылки. Письма с одной прошлой ошибкой идут вместе и по порядку id: в ошибке
-    стоит номер ждущей джобы, и тот же состав вернёт её ответ вместо нового вызова."""
+    стоит номер ждущей джобы, и тот же состав вернёт её ответ вместо нового вызова. Что не вошло
+    в размер (BULK_BATCH_CHARS), идёт следующей пачкой."""
     ordered = sorted(rows, key=lambda r: (r.triage_error or "", r.id))
     return [chunk for _, same in groupby(ordered, key=lambda r: r.triage_error or "")
-            for chunk in _chunk_group_rows(list(same), max_chars=TRIAGE_GROUP_BATCH_SIZE * BATCH_EVENT_CHARS)]
+            for chunk in _chunk_group_rows(
+                list(same), max_chars=BULK_BATCH_CHARS, overhead=BULK_EVENT_OVERHEAD_CHARS)]

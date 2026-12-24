@@ -10,6 +10,7 @@ import pytest
 from brain_triage import triage_calls, worker
 from brain_triage.claim import chunk_bulk_rows
 from brain_triage.concurrency import BATCH_MISS_ERROR
+from brain_triage.prompts import build_batch_prompt
 from sqlalchemy import select
 from vera_shared.db.models import EventRow
 from vera_shared.llm.client import LLMCallFailed, LLMJobPending
@@ -94,6 +95,7 @@ async def test_letters_share_a_call_and_live_messages_do_not_join_them(triage):
 
 
 @pytest.mark.parametrize("broken", [
+    lambda ids: _answer([*ids[:-1], 9, 9]),                              # пропущено, номер выдуман
     lambda ids: _answer(ids[:-1]),                                       # письмо пропущено
     lambda ids: _answer(ids).replace('"importance": 3', '"importance": "?"'),   # негодная запись
 ])
@@ -109,6 +111,21 @@ async def test_a_letter_the_model_missed_is_triaged_alone(triage, broken):
     model, rows = await run(_answer)
     assert (model.groups, model.singles) == ([], [3])
     assert rows[3][0] == "done"
+
+
+@pytest.mark.asyncio
+async def test_a_repeated_letter_number_is_not_trusted(triage):
+    """Модель подписала ответ на письмо 3 номером 2: чужой результат не записывается никому."""
+    seed, run = triage
+    await seed(*[("gmail", BULK, "письмо")] * 3)
+
+    _, rows = await run(lambda _: _answer([1, 2, 2]))
+    assert rows[1][0] == "done"
+    assert rows[2] == rows[3] == ("pending", None, BATCH_MISS_ERROR)
+
+    model, rows = await run(_answer)
+    assert sorted(model.singles) == [2, 3]
+    assert {status for status, *_ in rows.values()} == {"done"}
 
 
 def _content_failure(_ids):
@@ -145,6 +162,18 @@ async def test_without_capacity_the_group_stays_a_group(triage, error):
     model, rows = await run(_answer)
     assert (model.groups, model.singles) == ([[1, 2, 3]], [])
     assert {status for status, *_ in rows.values()} == {"done"}
+
+
+@pytest.mark.parametrize("size", [100, 500, 1400, 2900, 4000])
+def test_a_batch_fits_into_one_groq_minute(size):
+    """Запрос вместе с запасом на ответ не больше 8000 токенов, и ни одно письмо не пропущено."""
+    rows = [EventRow(id=n, source="gmail", account="a", content_text="ж" * size, metadata_=BULK,
+                     occurred_at=utc_naive_now()) for n in range(700_000, 700_016)]
+    chunks = chunk_bulk_rows(rows)
+    assert [r.id for chunk in chunks for r in chunk] == [r.id for r in rows]
+    assert len(chunks[0]) > 1
+    for chunk in chunks:
+        assert len(build_batch_prompt(chunk)) / 2 + 350 * len(chunk) + 500 <= 8000
 
 
 def test_letters_of_a_waiting_job_keep_their_group():
