@@ -1656,11 +1656,8 @@ ssh hetzner-root "docker exec vera3-postgres pg_dump -U vera vera | gzip > /tmp/
 
 Most common incident. See `security.md` for full re-auth runbook.
 
-Short version:
-1. Run `scripts/gmail_oauth_helper.py` (Docker exec)
-2. Open `https://dima.veranda.my/start` in Chrome
-3. Click through TG-widget-style OAuth flow
-4. Helper writes new refresh tokens, ingestor picks them up next poll
+Short version: the owner opens the pult, Office → Connectors → Gmail, and presses
+«Переподключить» next to the mailbox. The ingestor uses the new token on its next poll.
 
 ## Живой остаток распознавания: накат 034
 

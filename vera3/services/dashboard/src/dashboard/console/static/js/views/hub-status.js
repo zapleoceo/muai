@@ -4,7 +4,7 @@ import {span} from "../kit.js";
 
 const SERVER = {
   ok: ["Доступен", "ok"], healthy: ["Доступен", "ok"], down: ["Не отвечает", "warn"],
-  needs_secret: ["Нужен ключ", "warn"], needs_config: ["Не настроен", "warn"],
+  needs_secret: ["Нужен ключ", "warn"], needs_login: ["Нужно войти", "warn"], needs_config: ["Не настроен", "warn"],
   disabled: ["Отключён", ""], unknown: ["Нет проверки", ""],
 };
 const CALL = {

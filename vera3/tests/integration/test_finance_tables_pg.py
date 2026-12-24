@@ -520,7 +520,8 @@ async def test_deposit_checks_keep_the_row_its_explanation_and_the_transition(pg
         assert (row["amount"], row["explanation"], len(json.loads(row["raw"])["changes"])) == (Decimal(-150), "Обед", 2)
 
         assert await conn.fetchval("SELECT count(*) FROM fin_postings WHERE op_type='deposit_charge'") == 0
-        assert [(r["amount"], r["state"]) for r in await deposit_repo.entries("poster:other")] == [(Decimal(-300), "charged")]
+        assert [(r["amount"], r["state"], r["check_sum"]) for r in await deposit_repo.entries("poster:other")] == [
+            (Decimal(-300), "charged", "300")]
         assert len(await deposit_repo.entries("poster:mine")) == 2
 
         cafe = await deposit_repo.account("poster:mine:cafe", "Veranda", "VND", "cafe")

@@ -44,12 +44,12 @@ def alert_id(code: str, sender: str, now: datetime, about: str = "") -> str:
 
 
 async def post_alert(message_id: str, sender: str, body: str, *, room: str = ACCESS_ROOM,
-                     task_id: str | None = None) -> bool:
+                     task_id: str | None = None, recipient: str = ALERT_TO) -> bool:
     """False — сообщения нет. Из-за него такт прогонов не останавливается."""
     try:
         if not await already_posted(room, message_id):
             await post_message(room=room, message_id=message_id, from_agent=sender,
-                               to_agent=ALERT_TO, task_id=task_id,
+                               to_agent=recipient, task_id=task_id,
                                status="request" if task_id else "info", body=body)
     except Exception as exc:
         log.warning("alert %s not posted: %s", message_id, type(exc).__name__)
@@ -64,16 +64,31 @@ async def alert_pause(who: LeaseHolder, run: ActiveRun, code: str, until: dateti
               else f"исполнитель {who.principal}")
     log.warning("%s: paused until %s after run %s: %s %s", who.principal, f"{until:%d.%m %H:%M}Z",
                 run.run_id, code, project)
+    fate = ("Свободную карточку может взять другой допущенный исполнитель."
+            if code == QUOTA_EXHAUSTED else
+            "Карточка и другие ждут, их не нужно перевыдавать.")
     await post_alert(
         alert_id(code, who.principal, now, project), who.principal,
         f"Исполнитель брокера остановился: {_WHY.get(code, 'ошибка на стороне брокера')} "
-        f"(код {code}). На паузе {paused}, до {until:%d.%m %H:%M} UTC. Карточка {run.task_id} и "
-        "другие ждут, их не нужно перевыдавать. Об этой причине сегодня больше не напишу.",
+        f"(код {code}). На паузе {paused}, до {until:%d.%m %H:%M} UTC. Карточка {run.task_id}. "
+        f"{fate} Об этой причине сегодня больше не напишу.",
         room=run.room, task_id=run.task_id)
 
 
+async def alert_quota_cycle(who: LeaseHolder, run: ActiveRun, returns: int) -> None:
+    """Один запрос каждому куратору на карточку, даже если сброс снова неверный."""
+    card = sha256(f"{run.room}/{run.task_id}".encode()).hexdigest()[:32]
+    for recipient in (ALERT_TO, "claude-duet"):
+        await post_alert(
+            f"broker-quota-cycle:{card}:{recipient}", who.principal,
+            f"Карточка {run.task_id}: уже {returns} начатых прогонов вернулись из-за лимита "
+            "подписки. Проверьте сброс и пригодный аккаунт; карточка остаётся в обычном "
+            "подборе без блокировки, пауза относится к исполнителю.",
+            room=run.room, task_id=run.task_id, recipient=recipient)
+
+
 async def alert_stopped(who: LeaseHolder, run: ActiveRun, code: str, faults: int) -> None:
-    """Предел сбоев или возвратов по квоте: дальше карточку вернёт только человек."""
+    """Предел сбоев сервера: дальше карточку вернёт только человек."""
     # у отказа в постановке номера прогона нет, а ключ у каждой попытки свой
     which = run.run_id or sha256(run.key.encode()).hexdigest()[:32]
     await post_alert(

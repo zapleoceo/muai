@@ -52,12 +52,15 @@ def voice_links_for(view: EventView, owner: int | None, res: Resources,
         found = res.names.resolve(name, res.owner_circle)
         if found:
             return found[0]
-        nick = res.matcher.find(name, EventFacts().ctx, owner, scopes=frozenset({GLOBAL}))
+        found_in = res.matcher.find(name, EventFacts().ctx, owner, scopes=frozenset({GLOBAL}))
+        nick = [m for m in found_in if m.scope_ok]
         return nick[0].entity_id if len(nick) == 1 else None
 
-    exact = res.matcher.find(voice_body(view), EventFacts().ctx, owner, scopes=frozenset({GLOBAL}))
-    known = {m.entity_id for m in exact}
+    exact = res.matcher.find(voice_body(view), EventFacts().ctx, owner, scopes=frozenset({GLOBAL}),
+                             known=res.owner_circle)
+    known = {m.entity_id for m in exact if m.scope_ok}
     links = voice_links(view, owner, speaker, counterpart,
                         [m for m in guessed if m.entity_id not in known])
-    return links + [Link(view.id, m.entity_id, MENTIONED, NAME_MATCH, m.confidence, m.token[:120])
+    return links + [Link(view.id, m.entity_id, MENTIONED, NAME_MATCH, m.confidence, m.token[:120],
+                        scope_ok=m.scope_ok)
                     for m in exact]

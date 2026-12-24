@@ -23,6 +23,7 @@ from vera_shared.telegram_accounts import SLOT, revoke_telegram_slot, telegram_s
 from dashboard.console import direct_login, listener_devices, session, whatsapp, zalo
 from dashboard.console.cf_routes import require_console_origin
 from dashboard.console.inbox.sources import whatsapp_signal
+from dashboard.gmail_oauth_repo import list_gmail_mailboxes
 from dashboard.gmail_oauth_service import gmail_oauth_configured
 from dashboard.source_registry import BY_KEY, CATALOG
 from dashboard.source_state import can_disconnect, disconnect
@@ -84,6 +85,8 @@ async def _catalog_row(source) -> dict:
     key = source.key
     try:
         state = await _summary(key)
+        if key == "gmail":
+            state["mailboxes"] = await list_gmail_mailboxes()
         if key == "telegram":
             accounts = [slot.public() for slot in await telegram_slots()]
             state["accounts"] = accounts

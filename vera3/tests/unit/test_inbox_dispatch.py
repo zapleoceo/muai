@@ -10,6 +10,7 @@ from sqlalchemy import select
 from vera_shared.db.models import EventRow, ProjectMembershipRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
 from vera_shared.inbox.project_rules import PROJECT_RULES_KIND
+from vera_shared.llm import agent_registry as registry
 from vera_shared.llm.client import LLMJobPending
 from vera_shared.room.task_open import open_task
 from vera_shared.timeutil import utc_naive_now
@@ -355,3 +356,31 @@ async def test_policy_precedes_clock_and_data(monkeypatch):
     first, second, third = (call.kwargs["messages"][0]["content"] for call in broker.await_args_list)
     assert first.rsplit("\n", 1)[0] == second.rsplit("\n", 1)[0]
     assert "policy-A" not in third
+
+
+@pytest.mark.parametrize("stored", [False, True])
+async def test_fallback_dispatcher_separates_the_two_academies(sqlite_db, monkeypatch, stored):
+    """Придуманные тексты. Уточнение доходит до модели и при сохранённой в базе инструкции."""
+    if stored:
+        await registry.save_prompt("legacy-dispatcher", dispatch.PROMPT + "\n Правило владельца.", 0)
+    finance, itstep = event(1), event(2)
+    finance.content_text = "Поправить урок Академии финансовой грамотности для учеников."
+    itstep.content_text = "Академия в Джакарте: сверить группы и должников."
+    await add(sqlite_db, finance, itstep)
+    prompts = []
+
+    async def ask(**kw):
+        sent = await registry.prepare_payload(kw["agent"], {"messages": kw["messages"]})
+        prompts.append(sent["messages"][0]["content"])
+        asked = json.loads(kw["messages"][1]["content"])["inputs"]
+        return json.dumps({"items": [{"confidence": 0.97, "id": r["id"], "route": "tech",
+                                      "action": {1: "new_task", 2: "work"}[r["id"]]} for r in asked]}), {}
+
+    monkeypatch.setattr(dispatch, "chat_async", ask)
+    result = await dispatch.decide(await repo.events(ids=[1, 2]))
+    assert (result[1]["route"], result[2]["route"]) == ("tech", "work")
+    assert len(prompts) == 1 and ("Правило владельца." in prompts[0]) is stored
+    meaning = prompts[0][prompts[0].index("школа, академия"):]
+    work, personal = meaning.split("«Академия финансовой грамотности»")
+    assert "только академию IT STEP" in work and "не прозвучало" in work
+    assert "личный проект Дмитрия" in personal and "не work" in personal
