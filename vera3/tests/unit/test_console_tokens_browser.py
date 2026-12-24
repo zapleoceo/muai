@@ -23,12 +23,12 @@ SCALES = {
     "fw-semibold": "600", "fw-bold": "700", "lh-tight": "1.27", "lh-base": "1.43",
     "track-heading": "-.01em", "space-1": "4px", "space-2": "8px", "space-3": "12px",
     "space-4": "16px", "space-5": "24px", "space-6": "32px", "radius-xs": "6px",
-    "radius-control": "8px", "radius-card": "12px", "radius-window": "14px",
+    "radius-control": "6px", "radius-card": "12px", "radius-window": "16px",
     "radius-toast": "16px", "radius-widget": "20px", "radius-dock": "22px", "radius-pill": "999px",
-    "border-w": "1px", "target": "32px", "row": "40px", "ease": "cubic-bezier(.2,.8,.3,1)",
+    "border-w": "1px", "target": "24px", "row": "32px", "ease": "cubic-bezier(.2,.8,.3,1)",
     "ease-lift": "cubic-bezier(.3,1.15,.5,1)", "dur-fast": ".12s", "dur-base": ".16s",
     "dur-lift": ".2s", "signal-min": "#febc2e", "signal-max": "#28c840", "signal-close": "#ff5f57",
-    "z-dock": "5000", "z-popover": "6000", "z-toast": "6500", "radius": "12px", "radius-s": "8px",
+    "z-dock": "5000", "z-popover": "6000", "z-toast": "6500", "radius": "12px", "radius-s": "6px",
     "shell-blur": "blur(24px)",
 }
 LIGHT = {

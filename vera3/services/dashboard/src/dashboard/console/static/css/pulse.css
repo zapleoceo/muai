@@ -78,7 +78,7 @@
 .desktop .desk-toolbar { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:5px; margin-bottom:10px; }
 .desktop .desk-toolbar .all-tasks { font-size:var(--fs-l); font-weight:var(--fw-semibold); color:var(--ink); padding:1px 5px; }
 .desktop .desk-toolbar .all-tasks:hover { color:var(--accent); }
-.desktop .ov .desk-toolbar button { min-height:31px; padding-block:3px; }
+.desktop .ov .desk-toolbar button { padding-block:1px; }
 .lane-grid { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:9px; }
 .lane { --lane:var(--s1); padding:5px 6px; min-width:0; }
 .lane+.lane { border-inline-start:1px solid var(--line); }

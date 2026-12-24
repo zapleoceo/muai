@@ -54,7 +54,7 @@
 }
 @container(max-width:400px) {
   .breq-range { grid-template-columns:minmax(0,1fr) }
-  .breq-form :is(input,select), .breq-actions button { min-height:40px; max-width:100% }
+  .breq-form :is(input,select), .breq-actions button { max-width:100% }
   .breq-actions { flex-wrap:wrap }
 }
 
