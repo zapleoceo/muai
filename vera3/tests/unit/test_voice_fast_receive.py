@@ -262,7 +262,9 @@ async def test_verified_nbu_rate_is_delivered_by_normal_help_receipt_without_an_
     assert await receive(task) == {"ok": False, "state": "already_completed"}
     assert not [m for m in await messages_in(ROOM) if m.status == "ack"]
     sender = Recorder()
-    await help_worker.track_help(sender, utc_naive_now())
+    # The polling pass started just before the verified result was produced.
+    pass_started = checked.replace(tzinfo=None) - timedelta(milliseconds=1)
+    await help_worker.track_help(sender, pass_started)
     row = await queue_row(command_id)
     assert row.help_state == "closed" and row.source["delivery"]["message_id"] == 1
     assert len(sender.sent) == 1 and "45,1234" in sender.sent[0] and "bank.gov.ua" in sender.sent[0]
