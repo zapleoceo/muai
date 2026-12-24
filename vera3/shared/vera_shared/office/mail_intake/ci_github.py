@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -20,6 +21,7 @@ TIMEOUT_S = 10.0
 STARTUP_FAILURE = "startup_failure"
 FAILED = ("failure", "timed_out", STARTUP_FAILURE)
 MAX_JOBS = 5
+SHA = re.compile("[0-9a-f]{40}")
 
 
 class GithubUnavailable(Exception):
@@ -134,3 +136,14 @@ async def failed_jobs(http: httpx.AsyncClient, run: RunFacts) -> tuple[str, ...]
     jobs = body.get("jobs") if isinstance(body, dict) else None
     return tuple(str(j.get("name"))[:120] for j in jobs or ()
                  if isinstance(j, dict) and j.get("conclusion") in FAILED)[:MAX_JOBS]
+
+
+async def pull_head(http: httpx.AsyncClient, repo: str, number: int) -> str:
+    """Полный SHA последнего коммита PR."""
+    try:
+        sha = str((await _get(http, f"/repos/{repo}/pulls/{number}"))["head"]["sha"]).lower()
+    except (KeyError, TypeError, ValueError) as e:
+        raise GithubUnavailable(f"pull {repo}#{number}: unexpected body") from e
+    if not SHA.fullmatch(sha):
+        raise GithubUnavailable(f"pull {repo}#{number}: unexpected head")
+    return sha

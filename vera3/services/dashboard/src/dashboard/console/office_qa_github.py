@@ -68,6 +68,15 @@ async def runs_of(repo: str, sha: str) -> list[Row]:
     return list(body["workflow_runs"])
 
 
+async def jobs_of(repo: str, run: Row) -> list[Row]:
+    """All jobs of exactly this attempt of the run."""
+    body = (await _get(f"/repos/zapleoceo/{repo}/actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs",
+                       {"per_page": 100})).json()
+    if body["total_count"] > len(body["jobs"]):
+        raise Later("GitHub отдал не все задания прогона")
+    return list(body["jobs"])
+
+
 async def pull(repo: str, number: int) -> Row:
     async def read(path: str, params: Row) -> Any:
         return (await _get(path, params)).json()

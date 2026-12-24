@@ -11,14 +11,16 @@ from vera_shared.office.intake_common import office_room
 from vera_shared.office.self_pickup import in_self_pickup, is_self_pickup
 from vera_shared.room.answer_requeue import requeue_answered
 from vera_shared.room.attention import ANSWERED
+from vera_shared.room.ci_wait import CiVerdict
 from vera_shared.room.task_attention import attention_map
 
+from dashboard.ci_waits import next_verdict
 from dashboard.pm_recovery import recover
 
 log = logging.getLogger(__name__)
 
 
-async def _free(room: str, key: str, now: datetime) -> bool:
+async def _free(room: str, key: str, now: datetime, ci: CiVerdict | None = None) -> bool:
     async with get_session() as db:
         row = await db.get(Task, (room, key), with_for_update={"skip_locked": True})
         if not row or row.status in ("done", "cancelled"):
@@ -28,11 +30,11 @@ async def _free(room: str, key: str, now: datetime) -> bool:
         label = (await attention_map(db, [row], now))[room, key]
         if label.state == ANSWERED and is_self_pickup(row.project):
             return await requeue_answered(db, row)
-        return bool(await recover(db, row, label, now))
+        return bool(await recover(db, row, label, now, ci=ci))
 
 
 async def free_ready_cards(now: datetime) -> list[str]:
-    """A finished dependency or an expired wait returns the card to the queue."""
+    """A finished dependency, a finished CI check or an expired wait returns the card to the queue."""
     room = office_room()
     async with get_session() as db:
         keys = list(await db.scalars(select(Task.task_id).where(
@@ -48,4 +50,11 @@ async def free_ready_cards(now: datetime) -> list[str]:
                 freed.append(key)
         except Exception as exc:
             log.warning("Self-pickup recovery deferred: %s", type(exc).__name__)
+    try:
+        verdict, waiting = await next_verdict(room, now)
+        for key in waiting if verdict else ():
+            if await _free(room, key, now, verdict):
+                freed.append(key)
+    except Exception as exc:
+        log.warning("CI wait deferred: %s", type(exc).__name__)
     return freed
