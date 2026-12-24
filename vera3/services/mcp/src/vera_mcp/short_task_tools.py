@@ -33,7 +33,13 @@ from vera_mcp.room_task_tools import (
 )
 from vera_mcp.short_access import short_tool
 from vera_mcp.short_tools import session_of
-from vera_mcp.short_views import card_line, filled, short_question, taken_batch, taken_card
+from vera_mcp.short_views import (
+    card_line,
+    filled,
+    short_question,
+    taken_batch,
+    taken_card,
+)
 from vera_mcp.tool_names import new_names
 
 Lease = Annotated[int, Field(ge=60, le=MAX_LEASE_S)]

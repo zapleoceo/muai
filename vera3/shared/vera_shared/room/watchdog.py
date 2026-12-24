@@ -129,9 +129,9 @@ async def check_task(room: str, task_id: str, now: datetime) -> list[Action]:
         if own and att.state not in (IN_PROGRESS, STALE_PROGRESS):
             return await _free_expired(s, row, att, now)
         claimed, batch, expired, notices = await _context(s, row)
-        if batch and att.state in (IN_PROGRESS, STALE_PROGRESS):
-            if (claimed := await batch_claims.turn(s, row, batch, now)) is None:
-                return []
+        if (batch and att.state in (IN_PROGRESS, STALE_PROGRESS)
+                and (claimed := await batch_claims.turn(s, row, batch, now)) is None):
+            return []
         actions = decide(row, att, now=now, claimed_at=claimed, expired_seen=expired,
                          notices=notices, mode=single_executor_mode(),
                          # дисциплина O1 самоподбор не ведёт, поэтому точки остаются сторожу

@@ -494,3 +494,28 @@ async def test_the_worst_queue_costs_a_limited_number_of_queries(sqlite_db, on) 
     finally:
         event.remove(engine, "before_cursor_execute", _count)
     assert len(seen) < 150, len(seen)
+
+
+async def test_a_request_that_cannot_be_recognised_again_gets_one_card(sqlite_db, on) -> None:  # noqa: F811
+    """Without the visit a repeated request takes new work, so it must not take whole batches."""
+    from vera_shared.room.task_queue import next_task
+
+    await _add(sqlite_db, *_family())
+    task = await next_task(room="main", agent="dot", project=None, session=None, account=None, lease_seconds=900,
+                           instance=await _join("One"), batch=4)
+    assert task["task_id"] == "a1" and "batch" not in task and (await _row(sqlite_db, "a2")).status == "open"
+
+
+async def test_a_card_read_before_its_lock_is_read_again(sqlite_db, on, monkeypatch) -> None:  # noqa: F811
+    """The check of fairness has loaded a2 already. Its state under the lock decides, not that copy."""
+    leaves = BatchDelivery._leaves_enough
+
+    async def _changed(self, s, mate, *args):
+        kept = await s.get(RoomTaskRow, ("main", mate.task_id))
+        await s.execute(update(RoomTaskRow).where(RoomTaskRow.task_id == "a2").values(
+            recovery_hold=True).execution_options(synchronize_session=False))
+        return kept is not None and await leaves(self, s, mate, *args)
+
+    monkeypatch.setattr(BatchDelivery, "_leaves_enough", _changed)
+    await _add(sqlite_db, *_family())
+    assert _ids(await _ask(await _join("One"))) == ["a1", "a3"]

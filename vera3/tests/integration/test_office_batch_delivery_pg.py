@@ -12,7 +12,12 @@ import pytest
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parents[1] / "unit")]
 
 from sqlalchemy import event, select, update  # noqa: E402
-from test_office_batches_pg import LINKS, _rule_on, _setup, _start_together  # noqa: E402
+from test_office_batches_pg import (  # noqa: E402
+    LINKS,
+    _rule_on,
+    _setup,
+    _start_together,
+)
 from test_room_pg import pg_db, pytestmark  # noqa: E402, F401
 
 
