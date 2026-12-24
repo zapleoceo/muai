@@ -1,15 +1,17 @@
 """Owner bearer to signed transport to ordinary console APIs, using SQLite and ASGI."""
 import json
 import secrets
+from datetime import timedelta
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from dashboard.console import agent_answer, agent_prompts, pult_bridge, session, studio
+from dashboard.console import agent_prompts, pult_bridge, session, studio
 from dashboard.console.mount import mount_console
 from dashboard.console.pult_dispatch import PAGE, console_api
 from dashboard.console.pult_operations import OPERATIONS
 from fastapi import FastAPI
+from mcp.server.mcpserver.exceptions import ToolError
 from sqlalchemy import select
 from test_mcp_auth import CODEX_TOKEN
 from test_mcp_room_auth import (
@@ -20,6 +22,7 @@ from test_mcp_room_auth import (
     _rpc,
     _tool_names,
 )
+from vera_mcp import room_tools
 from vera_shared import pult_bridge as wire
 from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.db.models_room import (
@@ -27,13 +30,16 @@ from vera_shared.db.models_room import (
     RoomTaskQuestionRow,
     RoomTaskRow,
 )
-from vera_shared.office import pm_engine
-from vera_shared.room import questions, tasks
+from vera_shared.office import agent_answer, pm_engine
+from vera_shared.room import messages, privacy, questions, tasks
+from vera_shared.room.lease_instances import register_instance
+from vera_shared.room.task_errors import TaskNotFound
+from vera_shared.timeutil import utc_naive_now
 
 
 @pytest.fixture
 def signed(monkeypatch):
-    monkeypatch.setenv("PULT_MCP_CLIENTS", "claude,claude-duet,hub/claude-duet")
+    monkeypatch.setenv("PULT_MCP_CLIENTS", "claude,claude-duet,hub/claude-duet,hub/dot")
     monkeypatch.setenv("PULT_MCP_KEY", secrets.token_hex(32))
 
 
@@ -189,11 +195,11 @@ async def _answers(sqlite_db):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("engine,by", [("on", "claude"), ("off", "owner")])
-async def test_an_agent_answers_under_its_own_name(dashboard, sqlite_db, asked, monkeypatch, engine, by):
+@pytest.mark.parametrize("engine", ["on", "drain", "off"])
+async def test_an_agent_answers_under_its_own_name(dashboard, sqlite_db, asked, monkeypatch, engine):
     monkeypatch.setenv("PM_ENGINE", engine)
     assert (await _answer(await asked()))["ok"]
-    assert await _answers(sqlite_db) == [by]
+    assert await _answers(sqlite_db) == ["claude"]
 
 
 @pytest.mark.asyncio
@@ -219,11 +225,12 @@ async def test_agent_then_owner_on_one_question(dashboard, sqlite_db, asked, mon
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("engine", ["on", "off"])
 @pytest.mark.parametrize("fields", [
     {"text": "Удалить старую базу?"}, {"text": "Оплатить хостинг?"}, {"text": "Дать доступ коллеге?"},
     {"text": "Отправить письмо клиенту?"}, {"asked_by": "vera"}, {"waiting_decision_owner": "owner"}])
-async def test_an_agent_cannot_close_a_matter_of_the_owner(dashboard, sqlite_db, asked, monkeypatch, fields):
-    monkeypatch.setenv("PM_ENGINE", "on")
+async def test_an_agent_cannot_close_a_matter_of_the_owner(dashboard, sqlite_db, asked, monkeypatch, fields, engine):
+    monkeypatch.setenv("PM_ENGINE", engine)
     qid = await asked(**fields)
     result = await _answer(qid, "Да")
     assert result["status"] == 409 and "решает только Дима" in json.dumps(result, ensure_ascii=False)
@@ -243,7 +250,213 @@ async def test_a_question_the_model_left_to_the_owner(dashboard, sqlite_db, aske
 
 
 @pytest.mark.asyncio
+async def test_an_agent_cannot_answer_what_a_curator_left_to_the_owner(dashboard, sqlite_db, asked, monkeypatch):
+    monkeypatch.setenv("PM_ENGINE", "on")
+    qid = await asked()
+    await messages.post_message(room="main", message_id="c", from_agent="dot", task_id="t", status="blocked",
+                                from_session="DOT", in_reply_to=pm_engine.request_id(qid, "dot"), body="Выбрать может только он")
+    assert (await _answer(qid))["status"] == 409 and await _answers(sqlite_db) == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("name", ["pm", "owner", "dot-attested", "svc-shop"])
 async def test_a_client_cannot_be_named_like_somebody_else(sqlite_db, asked, name):
     with pytest.raises(questions.QuestionState):
         await agent_answer.submit("main", "t", await asked(), "Да", name)
+
+
+async def _seat(principal, session):
+    return (await register_instance(principal=principal, session=session))["instance"]
+
+
+async def _as(agent, qid, text="Да", instance=None):
+    """Through the hub, which names the agent, or with the shared token of `claude`."""
+    token, hub = (OWNER_TOKEN, "") if agent == "claude" else (CODEX_TOKEN + "h", agent)
+    async with _open_client() as c:
+        return (await _tool(c, "POST tasks/{room}/{task_id}/answer", token=token, hub=hub,
+                            path={"room": "main", "task_id": "t"}, body={"qid": qid, "text": text},
+                            **({"instance": instance} if instance else {})))["structuredContent"]
+
+
+#: The answers that a curator could give before, because only some forms of the verb were known.
+OWNERS = ["Платим подрядчику 500 долларов?", "Согласовать бюджет 2000 долларов на рекламу?",
+          "Можно ли списать 300 евро с карты?", "Продлеваем подписку на Figma за 45$?",
+          "Даём подрядчику права администратора?", "Сбросить пароль Ивану?", "Пишем клиенту, что задержимся?",
+          "Берём платный план?", "Пополнить баланс?", "Should I grant access to Ivan?", "Можно ли дать Ивану админку?",
+          "Можно ли удалить пользователя из прода?", "Перевести Ивану 50?", "Перевести аванс?", "Перевод Ивану сделать?",
+          "Берём сервер за 20 баксов в месяц?", "Заказать домен на год?", "Какой вариант: А. выдать Ивану права, Б. нет?",
+          "Дай Ивану права администратора?", "May I add Ivan as admin?", "Can I reply to the client?"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", [*OWNERS, "Оформить возврат?", "Снять средства?", "Нужен перевод строк интерфейса?"])
+async def test_an_ordinary_agent_does_not_answer_for_the_owner(dashboard, sqlite_db, asked, text):
+    result = await _as("claude", await asked(text, asked_by="codex"))
+    assert result["status"] == 409 and await _answers(sqlite_db) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text,by_owner", [
+    ("Закрываем карточку или доделываем?", False), ("Удалить лишний импорт?", False),
+    *((text, True) for text in OWNERS),
+    ("Какой ключ в конфиге переименовать?", False), ("Удалить старую базу?", True), ("Оплатить хостинг?", True),
+    ("Дать доступ коллеге?", True), ("Отправить письмо клиенту?", True)])
+@pytest.mark.parametrize("agent", ["dot", "claude-duet"])
+async def test_a_curator_closes_what_only_sounds_like_the_owners(dashboard, sqlite_db, asked, agent, text, by_owner):
+    qid = await asked(text)
+    instance = await _seat("dot", "DOT") if agent == "dot" else None
+    if agent == "dot":  # a developer on the same account keeps the wide list of words
+        assert (await _as("dot", qid, instance=await _seat("dot", "SintOS")))["status"] == 409
+        assert (await _as("dot", qid))["status"] == 409
+    result = await _as(agent, qid, instance=instance)
+    assert result["ok"] is not by_owner and await _answers(sqlite_db) == ([] if by_owner else [agent])
+    async with sqlite_db() as db:
+        assert (await db.get(RoomTaskQuestionRow, qid)).status == ("open" if by_owner else "answered")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fields", [{"asked_by": "vera"}, {"waiting_decision_owner": "owner"}])
+async def test_a_curator_does_not_answer_for_the_owner(dashboard, sqlite_db, asked, fields):
+    assert (await _as("claude-duet", await asked(**fields)))["status"] == 409
+
+
+@pytest.mark.asyncio
+async def test_a_personal_card_is_answered_by_duet_and_dot(dashboard, sqlite_db, asked):
+    qid = await asked(personal=True)
+    assert (await _answer(qid))["status"] == 409
+    assert (await _as("dot", qid, instance=await _seat("dot", "SintOS")))["status"] == 409
+    assert (await _as("dot", qid, instance=await _seat("dot", "DOT")))["ok"]
+
+
+@pytest.mark.asyncio
+async def test_the_author_does_not_answer_himself(dashboard, sqlite_db):
+    mine, other = await _seat("claude", "Worker"), await _seat("claude", "Curator")
+    lease = await tasks.claim(room="main", task_id="t", agent="claude", title="Отчёт", lease_seconds=600, instance=mine)
+    qid = (await questions.ask(room="main", task_id="t", agent="claude", fencing_token=lease["fencing_token"],
+                               question="Какой формат даты?", instance=mine))["qid"]
+    for instance in (mine, None):
+        result = await _as("claude", qid, instance=instance)
+        assert result["status"] == 409 and "Автор не отвечает" in json.dumps(result, ensure_ascii=False)
+    async with _open_client() as c:
+        assert (await _tool(c, "GET agents", instance="made-up~handle"))["isError"]
+    assert (await _as("claude", qid, instance=other))["ok"] and await _answers(sqlite_db) == ["claude"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seat,counts", [("DOT", True), ("SintOS", False), (None, False)])
+async def test_only_the_verified_dot_confirms_the_need_for_the_owner(sqlite_db, asked, monkeypatch, seat, counts):
+    """`session` in the call is only a label, everybody on the account of DOT may write it."""
+    monkeypatch.setattr(room_tools, "client_of", lambda ctx: "dot")
+    monkeypatch.setattr(room_tools, "onboarding", AsyncMock(return_value={}))
+    qid = await asked()
+    post = room_tools.room_post("Выбрать может только он", None, status="blocked", session="DOT",
+                                in_reply_to=pm_engine.request_id(qid, "dot"),
+                                instance=await _seat("dot", seat) if seat else None)
+    if counts:
+        assert (await post)["ok"]
+    else:
+        with pytest.raises(ToolError, match="instance"):
+            await post
+    async with sqlite_db() as db:
+        found = await db.scalar(select(pm_engine.confirmation()).where(RoomTaskQuestionRow.qid == qid))
+    assert (found is not None) is counts
+
+
+@pytest.fixture
+def curator(monkeypatch):
+    """A reply in Room, as the named account. DOT has no access to the console."""
+    seats = {}
+
+    async def post(qid, body="Доделываем", *, me="dot", seat="DOT", status="done", to=None, **more):
+        monkeypatch.setattr(room_tools, "client_of", lambda ctx: me)
+        monkeypatch.setattr(room_tools, "onboarding", AsyncMock(return_value={}))
+        if seat and (me, seat) not in seats:
+            seats[me, seat] = await _seat(me, seat)
+        return await room_tools.room_post(body, None, status=status, in_reply_to=to or pm_engine.request_id(qid, me),
+                                          instance=seats.get((me, seat)), **more)
+    return post
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("me,seat", [("dot", "DOT"), ("claude-duet", None)])
+async def test_a_curator_closes_a_question_in_room_and_the_card_can_be_taken(sqlite_db, asked, curator, me, seat):
+    qid = await asked("Закрываем карточку или доделываем?")
+    async with sqlite_db() as db:
+        (await db.get(RoomTaskRow, ("main", "t"))).lease_until = utc_naive_now() - timedelta(minutes=1)
+    assert not (await curator(qid, me=me, seat=seat, message_id="mine"))["deduped"]
+    assert await _answers(sqlite_db) == [me]
+    lease = await tasks.claim(room="main", task_id="t", agent="codex", lease_seconds=600)
+    await questions.ack(room="main", task_id="t", qid=qid, agent="codex", fencing_token=lease["fencing_token"])
+    assert (await curator(qid, me=me, seat=seat, message_id="mine"))["deduped"]  # a retry changes nothing
+    assert await _answers(sqlite_db) == [me]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fields,how,why", [
+    *(({"text": text}, {}, "status=blocked") for text in OWNERS),
+    ({"waiting_decision_owner": "owner"}, {}, "решает только Дима"), ({"asked_by": "vera"}, {}, "решает только Дима"),
+    ({"asked_by": "dot"}, {}, "Автор не отвечает"),
+    ({"text": "Какой вариант взять, А или Б?", "title": "Оплата хостинга"}, {}, "status=blocked"),
+    ({"text": "Какой вариант взять, А или Б?", "next_action": "Выдать доступ подрядчику"}, {}, "status=blocked"),
+    ({}, {"me": "codex"}, "твоей учётной записи"), ({}, {"me": "codex", "to": "pm-question-1-dot"}, "твоей учётной записи"),
+    ({}, {"seat": "SintOS"}, "instance"), ({}, {"seat": None}, "instance"), ({}, {"task_id": "other"}, "просьбу о нём"),
+    ({}, {"task_id": "other", "status": "blocked"}, "просьбу о нём"),
+    ({}, {"to": "pm-question-1-claude-duet"}, "адресованную твоей"), ({}, {"to": "pm-question-99-dot"}, "просьбу о нём")])
+async def test_a_refused_reply_leaves_no_answer_and_no_message(sqlite_db, asked, curator, fields, how, why):
+    qid = await asked(**fields)
+    with pytest.raises((ToolError, TaskNotFound), match=why):
+        await curator(qid, message_id="mine", **how)
+    assert await _answers(sqlite_db) == [] and not await messages.already_posted("main", "mine")
+    async with sqlite_db() as db:
+        assert (await db.get(RoomTaskQuestionRow, qid)).status == "open"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", [
+    {"to": "some-message"}, {"to": "some-message", "seat": None}, {"status": "info"}, {"status": "info", "seat": None},
+    {"me": "codex", "seat": None}, {"to": "task-q-1", "task_id": "t"},
+    {"me": "claude-duet", "seat": None, "to": "some-message", "task_id": "t"}])
+async def test_every_other_post_is_only_a_message(sqlite_db, asked, curator, how):
+    qid = await asked()
+    assert (await curator(qid, **how))["ok"] and await _answers(sqlite_db) == []
+
+
+@pytest.mark.asyncio
+async def test_only_the_question_of_the_request_is_closed(sqlite_db, asked, curator):
+    first = await asked("Закрываем карточку или доделываем?")
+    async with sqlite_db() as db:
+        db.add(RoomTaskQuestionRow(room="main", task_id="t", asked_by="codex", question="Какой формат?", status="open",
+                                   asked_at=utc_naive_now()))
+    await curator(first)
+    async with sqlite_db() as db:
+        found = await db.execute(select(RoomTaskQuestionRow.qid, RoomTaskQuestionRow.status))
+        assert {qid == first: status for qid, status in found} == {True: "answered", False: "open"}
+
+
+@pytest.mark.asyncio
+async def test_a_closed_question_keeps_its_answer(sqlite_db, asked, curator):
+    qid = await asked()
+    await curator(qid, "ДД.ММ")
+    with pytest.raises(ToolError, match="already answered"):
+        await curator(qid, "ММ.ДД", message_id="second")
+    with pytest.raises(ToolError, match="already answered"):
+        await curator(qid, "ММ.ДД", me="claude-duet", seat=None)
+    async with sqlite_db() as db:
+        assert list(await db.scalars(select(RoomTaskAnswerRow.text))) == ["ДД.ММ"]
+    assert not await messages.already_posted("main", "second")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["done", "blocked", "info"])
+async def test_the_answer_of_a_personal_card_is_not_shown_in_the_common_room(sqlite_db, asked, curator, status):
+    """The card is found by the question, not by the call, so its mark still hides the text."""
+    qid = await asked(personal=True)
+    other = {"task_id": "public"} if status == "info" else {}
+    view = (await curator(qid, "Тайный ответ", status=status, **other))["message"]
+    assert view["task_id"] == "t"
+    assert (await privacy.push_view({**view, "to": None}))["body"] == ""
+    assert "Тайный ответ" in str(await messages.history(room="main", limit=50))  # Duet and DOT
+    with privacy.reading_as(False):
+        assert "Тайный ответ" not in str(await messages.history(room="main", limit=50))
+        found, _ = await messages.inbox(agent="codex", room="main", consumer="x", limit=50)
+        assert "Тайный ответ" not in str(found)

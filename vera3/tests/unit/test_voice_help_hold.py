@@ -13,11 +13,13 @@ from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from bot_telegram import help_worker, voice_worker
+from bot_telegram import help_worker, office_questions, voice_worker
 from gateway.voice_command import accept_voice_command
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.db.models_voice import VoiceCommandRow
 from vera_shared.room import questions, tasks
+from vera_shared.room.jira_only import JIRA_NOTICE
 from vera_shared.room.task_queue import next_task
 from vera_shared.room.tasks import TaskBusy
 from vera_shared.timeutil import utc_naive_now
@@ -257,3 +259,169 @@ async def test_already_confirmed_task_gets_its_bot_question_acked_idempotently()
     assert (q["status"], q["ack_by"]) == ("acked", "vera")
     assert await lift_hold(ROOM, "help-vc-h", "act") is False  # повтор безвреден
     assert (await _pick())["task_id"] == "help-vc-h"
+
+
+@uses_db
+@pytest.mark.parametrize("asked_before", [False, True])
+async def test_a_request_that_became_work_ends_with_one_neutral_notice(monkeypatch, asked_before):
+    monkeypatch.setenv("OFFICE_ROOM", ROOM)
+    rec = await _open(doubts=["blind"])
+    assert not asked_before or await office_questions.send_next(rec, OWNER, 1)
+    before = len(rec.sent)
+    async with get_session() as s:
+        (await s.get(RoomTaskRow, (ROOM, "help-vc-h"))).refs = [
+            {"kind": "source", "ref": "source_uncertain: blind"}, {"kind": "jira", "ref": "X-1"}]
+    assert not await office_questions.send_next(rec, OWNER, 1)
+    now = (await queue_row("vc-h")).task_opened_at
+    assert await help_worker.track_help(rec, now + timedelta(seconds=30)) == 1
+    row = await queue_row("vc-h")
+    assert (row.status, row.help_state, row.instruction) == ("done", "closed", "")
+    [q] = await questions.questions_of(ROOM, "help-vc-h")
+    assert q["status"] == "open"  # the Pult keeps the blocker
+    await questions.answer(room=ROOM, task_id="help-vc-h", qid=q["qid"], text="да, я")
+    assert await help_worker.track_help(rec, now + timedelta(minutes=9)) == 0
+    assert not await voice_worker.process_one(rec, OWNER) and not await voice_worker.notify_failed(rec)
+    assert rec.sent[before:] == [JIRA_NOTICE]
+    [task] = await tasks_in(ROOM)
+    assert SOURCE_CONFIRMED not in str(task.refs) and not task.auto_pickup and await _pick() is None
+
+
+@uses_db
+async def test_a_failed_notice_is_not_repeated():
+    await _open(doubts=["blind"])
+    async with get_session() as s:
+        (await s.get(RoomTaskRow, (ROOM, "help-vc-h"))).refs = [{"kind": "jira", "ref": "X-1"}]
+    send = AsyncMock(side_effect=RuntimeError)
+    now = (await queue_row("vc-h")).task_opened_at
+    await help_worker.track_help(send, now)
+    await help_worker.track_help(send, now + timedelta(minutes=9))
+    assert send.await_count == 1 and (await queue_row("vc-h")).help_state == "result_unknown"
+
+
+@uses_db
+async def test_a_personal_voice_question_is_delivered_answered_and_executed(monkeypatch):
+    monkeypatch.setenv("OFFICE_ROOM", ROOM)
+    rec = await _open(doubts=["blind"])
+    assert await office_questions.send_next(rec, OWNER, 1) and "Это ты сказал?" in rec.sent[-1]
+    [q] = await questions.questions_of(ROOM, "help-vc-h")
+    await questions.answer(room=ROOM, task_id="help-vc-h", qid=q["qid"], text="да, я")
+    await help_worker.track_help(rec, (await queue_row("vc-h")).task_opened_at)
+    assert JIRA_NOTICE not in rec.sent and (await _pick())["task_id"] == "help-vc-h"
+
+
+WINDOWS = pytest.mark.parametrize("window,quoted", [
+    *((name, False) for name in (
+        "SIN-1 — Jira", "IT STEP — Google Docs", "SinHRM — Google Chrome", "SINOS-12 — board", "SintOS — VS Code",
+        "Stepan2 — VS Code", "Merge requests · GitLab", "mail.itstep.org — Edge")),
+    *((name, True) for name in ("myAI — vera3", "Step 2 of 3 — Setup", "Sin City — YouTube"))])
+
+
+@uses_db
+@WINDOWS
+async def test_a_failed_request_is_quoted_only_outside_a_work_window(window, quoted):
+    await accept_voice_command(help_cmd("vc-j", window_title=window), x_internal_secret=SECRET)
+    async with get_session() as s:
+        failed = await s.get(type(await queue_row("vc-j")), "vc-j")
+        failed.status, failed.error = "error", "RuntimeError"
+    rec = Recorder()
+    assert await voice_worker.notify_failed(rec) == 1 and not await voice_worker.notify_failed(rec)
+    assert len(rec.sent) == 1 and rec.sent[0].startswith("Не смогла") and ("упал деплой" in rec.sent[0]) is quoted
+
+
+@uses_db
+@WINDOWS
+async def test_a_late_request_is_quoted_only_outside_a_work_window(window, quoted):
+    late = help_cmd("vc-late", window_title=window, confidence=None)
+    late.spoken_at -= timedelta(hours=2)
+    await accept_voice_command(late, x_internal_secret=SECRET)
+    rec = Recorder()
+    assert await voice_worker.process_one(rec, OWNER)
+    [text] = rec.sent
+    assert text.startswith("Поручение дошло с опозданием (120 мин), не выполняю") and text.endswith("если ещё нужно.")
+    assert ("упал деплой" in text) is quoted
+
+
+@uses_db
+@WINDOWS
+@pytest.mark.parametrize("acked", [False, True])  # True: a retry of a command acknowledged before
+async def test_a_command_of_an_old_listener_is_not_answered_in_a_work_window(window, quoted, acked):
+    await accept_voice_command(help_cmd("vc-old", window_title=window, confidence=None), x_internal_secret=SECRET)
+    if acked:
+        async with get_session() as s:
+            (await s.get(VoiceCommandRow, "vc-old")).acked_at = utc_naive_now()
+    rec, ask = Recorder(), AsyncMock(return_value=answer())
+    with patch.object(voice_worker, "ask_brain", ask), patch.object(voice_worker, "save_event", AsyncMock()):
+        assert await voice_worker.process_one(rec, OWNER)
+        assert not await voice_worker.process_one(rec, OWNER)
+    row = await queue_row("vc-old")
+    assert (row.status, row.instruction) == ("done", "") and not await voice_worker.notify_failed(rec)
+    assert ask.await_count == quoted
+    if quoted:
+        assert len(rec.sent) == 2 - acked and "Смотрю логи." in rec.sent[-1]
+        assert acked or "упал деплой" in rec.sent[0]
+    else:
+        assert rec.sent == [voice_worker.NOT_DONE_TEXT]
+
+
+@uses_db
+async def test_a_proven_personal_command_is_answered_by_vera():
+    await accept_voice_command(help_cmd("vc-own", instruction="сколько будет дважды два?"), x_internal_secret=SECRET)
+    rec, ask = Recorder(), AsyncMock(return_value=answer())
+    with patch("bot_telegram.preliminary.ask_brain", ask):
+        assert await voice_worker.process_one(rec, OWNER)
+    ask.assert_awaited_once()
+    assert rec.sent == ["Смотрю логи."]
+
+
+async def _fail(command_id, error="RuntimeError", **fields):
+    async with get_session() as s:
+        row = await s.get(VoiceCommandRow, command_id)
+        row.status, row.error = "error", error
+        for key, value in fields.items():
+            setattr(row, key, value)
+
+
+@uses_db
+async def test_a_failure_without_its_queue_row_is_not_quoted():
+    await accept_voice_command(help_cmd("vc-gone"), x_internal_secret=SECRET)
+    await _fail("vc-gone")
+    rec = Recorder()
+    with patch.object(voice_worker, "get_command", AsyncMock(return_value=None)):
+        assert await voice_worker.notify_failed(rec) == 1
+    assert rec.sent == ["Не смогла выполнить голосовое поручение."]
+
+
+@uses_db
+async def test_a_request_that_office_refused_as_work_gets_the_neutral_line():
+    """Neither the words nor the window say that it is work, there is no card."""
+    await accept_voice_command(help_cmd("vc-refused"), x_internal_secret=SECRET)
+    await _fail("vc-refused", "JiraOnly")
+    rec = Recorder()
+    assert await voice_worker.notify_failed(rec) == 1 and rec.sent == [JIRA_NOTICE]
+
+
+@uses_db
+@WINDOWS
+async def test_a_failure_links_only_a_personal_card(window, quoted):
+    await accept_voice_command(help_cmd("vc-card", window_title=window), x_internal_secret=SECRET)
+    await _fail("vc-card", task_id="help-missing")  # the card is closed or gone, so the failure is reported
+    rec = Recorder()
+    assert await voice_worker.notify_failed(rec) == 1
+    assert ("упал деплой" in rec.sent[0]) is quoted and ("help-missing" in rec.sent[0]) is quoted
+
+
+@uses_db
+@pytest.mark.parametrize("doubts", [[], ["blind"]])
+async def test_a_question_about_a_request_in_a_work_window_does_not_quote_it(monkeypatch, doubts):
+    from vera_shared.voice_help import room_intake
+
+    monkeypatch.setenv("OFFICE_ROOM", ROOM)
+    await room_intake.open_help_task(
+        command_id="vc-w", event_id=None, instruction="упал деплой бота",
+        source={"window_title": "SIN-1 — Jira", "doubts": doubts}, uncertain=bool(doubts),
+        question="" if doubts else "Какой деплой упал?")
+    rec = Recorder()
+    assert await office_questions.send_next(rec, OWNER, 1)
+    assert "Голосовая просьба" in rec.sent[0] and "деплой" not in rec.sent[0].casefold()
+    [task] = await tasks_in(ROOM)
+    assert "упал деплой бота" in task.next_action  # the executor still sees the request

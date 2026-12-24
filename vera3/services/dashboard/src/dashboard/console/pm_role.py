@@ -1,4 +1,4 @@
-"""Pure decisions of the PM role: who answers an executor's question and what the model is asked.
+"""Pure decisions of the PM role: what the model is asked and how its reply is read.
 
 Nothing here reads the database or calls a model. The engine contract is in `department.roles`.
 """
@@ -10,17 +10,13 @@ import re
 from typing import Any, NamedTuple
 
 from vera_shared.llm.prompt_json import prompt_json
-from vera_shared.office import pm_engine
+from vera_shared.office.pm_consent import needs_owner
 from vera_shared.redact_view import redact_view
 from vera_shared.room.questions import MAX_ANSWER_CHARS
-from vera_shared.voice_help.policy import AGENT as VOICE
 
 from dashboard.console import pm_brief
 from dashboard.console.department.roles import Request
-from dashboard.console.pm_consent import needs_owner, question_needs_owner
 
-# Who has the question. PRIVATE is Duet or DOT, see room.personal.
-PM, PRIVATE, OWNER = pm_engine.WITH_PM, pm_engine.WITH_PRIVATE, pm_engine.WITH_OWNER
 TEMPERATURE = 0.1
 
 _QUESTION = (
@@ -34,27 +30,13 @@ _QUESTION = (
 _FACT = re.compile(r"[ \t]*(?:[-*•][ \t]*)?справка pm:[ \t]*(\S.*)", re.I)
 _REFS = ("url", "event", "chunk", "source")
 _PR = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/(\d{1,9})(?:[/?#].*)?")
-_NEXT = {"dispute": PRIVATE, "personal": PRIVATE, "owner": OWNER}
 
 
 class Verdict(NamedTuple):
-    to: str  # PRIVATE or OWNER
+    """The question goes to Duet and DOT in any case."""
+    owner_only: bool  # the model names the owner: a reason for them to check, not a proof
     text: str  # a hint for the executor, the question stays open
     basis: str
-
-
-def first_responder(card: dict, question: str, asked_by: str, *, work: bool, private: bool,
-                    owner_wait: bool) -> str:
-    """Known without a model. Only a plain project question reaches the PM model.
-
-    work: the card belongs to the work contour, whose data stays out of Office.
-    private: the card has the «личное» mark.
-    owner_wait: the executor has already named the owner as the one who decides.
-    """
-    if (asked_by == VOICE or work or owner_wait
-            or question_needs_owner(question, card.get("title"), card.get("next_action"))):
-        return OWNER
-    return PRIVATE if private else PM
 
 
 def brief_request(row: dict, prompt: str, basis: dict, correction: str | None = None) -> Request:
@@ -80,9 +62,9 @@ def facts_of(rules: str) -> dict[str, str]:
 
 
 def question_request(card: dict, question: str, prompt: str, facts: dict[str, str], basis: dict) -> Request:
-    """Only the question that passed `first_responder`. Earlier ones and their answers may be private.
+    """Only the question that passed `question_route.first_responder`. Earlier ones and their answers may be private.
 
-    `basis` holds the versions of the rules. A changed rule sends the question to the owner."""
+    `basis` holds the versions of the rules. A changed rule sends the question on without a hint."""
     data: dict[str, Any] = {k: card.get(k) for k in ("project", "task_id", "title")}
     data["refs"] = [_pointer(ref) for ref in card.get("refs") or ()]
     data["question"] = question
@@ -101,11 +83,11 @@ def question_verdict(answer: str, facts: dict[str, str]) -> Verdict:
     except ValueError:
         data = None
     if not isinstance(data, dict):
-        return Verdict(OWNER, "", "Ответ PM не разобран")
+        return Verdict(False, "", "Ответ PM не разобран")
     kind, fact, basis = (value.strip() if isinstance(value := data.get(key), str) else ""
                          for key in ("kind", "fact", "basis"))
     basis = redact_view(basis)
     if kind == "fact":
-        return Verdict(OWNER, facts.get(fact, ""), "справка из правил проекта" if fact in facts else
+        return Verdict(False, facts.get(fact, ""), "справка из правил проекта" if fact in facts else
                        "Такой справки в правилах проекта нет")
-    return Verdict(_NEXT.get(kind, OWNER), "", basis or "PM не дал ответа")
+    return Verdict(kind == "owner", "", basis or "PM не дал ответа")

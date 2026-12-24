@@ -88,6 +88,8 @@ def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None,
     if (state == BLOCKED and not asks and not item.attention.owner_paused
             and row.waiting_decision_owner is None and row.waiting_until and row.waiting_until > now):
         state, label, since = WAITING, "ждёт до срока", row.waiting_until
+    if item.attention.question_blocked and not item.attention.owner_paused:
+        state = BLOCKED
     until = row.waiting_until if state in (UNASSIGNED, WAITING, STALE_PROGRESS, LEASE_EXPIRED) else None
     if item.attention.question_with:
         until = None  # the open question matters more than an older deadline

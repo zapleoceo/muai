@@ -18,14 +18,17 @@ from bot_telegram.brain import BrainAnswer, BrainError
 from dashboard.office_voice_delivery import DELIVERED, voice_delivery_phase
 from gateway.voice_command import accept_voice_command
 from vera_shared.db.engine import get_session
+from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.db.models_voice import VoiceCommandRow
 from vera_shared.room import tasks
+from vera_shared.room.jira_only import JIRA_NOTICE
 from vera_shared.voice_help import result_state
 from vera_shared.voice_help.preliminary import (
     ANSWER,
     CONFIRM_MARK,
     CONFIRMED_OUTCOME,
     HANDOFF,
+    NEUTRAL_ACK,
     confirmable,
     confirms_preliminary,
     handoff_text,
@@ -50,6 +53,7 @@ from voice_help_kit import (
 
 QUESTION = "17 в квадрате сколько"
 TASK = "help-vc-q1"
+NOW = datetime.now(UTC).replace(tzinfo=None)
 
 
 def uses_db(test):
@@ -243,7 +247,93 @@ async def test_open_jira_window_does_not_lose_the_command():
                             window_title="[SINOS-1] Задача - ITStep - Google Chrome")
     [task] = await tasks_in(ROOM)
     assert (task.task_id, task.project) == (TASK, "Vera")
-    assert rec.sent == [handoff_text(ACTION)]
+    assert rec.sent == [NEUTRAL_ACK] and "лог" not in task.title
+
+
+JIRA_WINDOW = {"app": "chrome.exe", "window_title": "[SINOS-1] Задача - ITStep - Google Chrome"}
+
+
+async def _make_work() -> None:
+    async with get_session() as s:
+        row = await s.get(RoomTaskRow, (ROOM, TASK))
+        row.refs = [*row.refs, {"kind": "jira", "ref": "X-1"}]
+
+
+@uses_db
+async def test_personal_request_in_a_jira_window_is_answered_to_the_end():
+    rec, quick, _ = await _open(**JIRA_WINDOW)  # a plain question, Vera's brain still stays silent
+    quick.assert_not_awaited()
+    [task] = await tasks_in(ROOM)
+    assert rec.sent == [NEUTRAL_ACK] and "не годится" in task.next_action
+    assert QUESTION in task.next_action and "289" not in task.next_action and task.auto_pickup
+    await _done("посчитал", owner_result="17 в квадрате это 289.")
+    for minute in (0, 1):
+        await help_worker.track_help(rec, NOW + timedelta(minutes=minute))
+    assert len(rec.sent) == 2 and rec.sent[1].startswith("✅ 17 в квадрате это 289.")
+    assert (await queue_row("vc-q1")).help_state == "closed"
+
+
+@pytest.mark.parametrize("done", [False, True])
+@pytest.mark.parametrize("window", [{}, JIRA_WINDOW])
+@uses_db
+async def test_a_card_that_became_work_sends_one_neutral_notice(window, done):
+    rec, _, _ = await _open(ACTION, **window)
+    before, posted = list(rec.sent), len(await messages_in(ROOM))
+    if done:
+        await _done("поправил деплой", owner_result="Деплой бота поправлен.")
+    await _make_work()
+    for minute in (0, 1, 9):
+        await help_worker.track_help(rec, NOW + timedelta(minutes=minute))
+        await voice_worker.notify_failed(rec)
+    assert not await voice_worker.process_one(rec, OWNER)
+    assert rec.sent == [*before, JIRA_NOTICE]
+    assert "Деплой бота поправлен" not in str([m.body for m in (await messages_in(ROOM))[posted:]])
+    row = await queue_row("vc-q1")
+    assert (row.help_state, row.status, row.instruction) == ("closed", "done", "")
+
+
+@uses_db
+async def test_the_card_is_read_again_right_before_sending():
+    """The card becomes work after the result text is ready and the send is already reserved."""
+    await _open(ACTION)
+    await _done("поправил", owner_result="Деплой бота поправлен.")
+    reserve = help_worker.reserve_result
+
+    async def late(command_id, now):
+        held = await reserve(command_id, now)
+        await _make_work()
+        return held
+
+    out = Recorder()
+    with patch.object(help_worker, "reserve_result", late):
+        await help_worker.track_help(out, NOW)
+    await help_worker.track_help(out, NOW + timedelta(minutes=1))
+    assert out.sent == [JIRA_NOTICE]
+
+
+@uses_db
+async def test_a_rejected_notice_is_retried_and_stays_neutral():
+    await _open(ACTION)
+    await _make_work()
+    await help_worker.track_help(Broken(TelegramBadRequest("bad")), NOW)
+    assert (await queue_row("vc-q1")).help_state == "result_error"
+    out = Recorder()
+    for minute in (1, 2):
+        await help_worker.track_help(out, NOW + timedelta(minutes=minute))
+    assert out.sent == [JIRA_NOTICE]
+
+
+@pytest.mark.parametrize(("exc", "again"), [
+    (TelegramBadRequest("bad"), True), (httpx.ReadTimeout("lost"), False)])
+@uses_db
+async def test_it_step_notice_is_repeated_only_after_a_definite_refusal(exc, again):
+    await _open("заведи в джире задачу", send=Broken(exc))
+    async with get_session() as s:
+        (await s.get(VoiceCommandRow, "vc-q1")).next_attempt_at = None
+    out = Recorder()
+    assert await voice_worker.process_one(out, OWNER) is again
+    assert out.sent == ([JIRA_NOTICE] if again else [])
+    assert (await queue_row("vc-q1")).status == "done" and await tasks_in(ROOM) == []
 
 
 @pytest.mark.parametrize("text", [
@@ -253,7 +343,7 @@ async def test_open_jira_window_does_not_lose_the_command():
 async def test_it_step_command_stays_out_of_the_room(text):
     rec, quick, _ = await _open(text, app="Code.exe", window_title="myAI")
     quick.assert_not_awaited()
-    assert rec.sent == [voice_worker.IT_STEP_TEXT]
+    assert rec.sent == [JIRA_NOTICE]
     assert await tasks_in(ROOM) == [] and await messages_in(ROOM) == []
     row = await queue_row("vc-q1")
     assert (row.status, row.task_id) == ("done", None) and row.answered_at is not None
@@ -287,7 +377,6 @@ async def test_no_handoff_notice_when_the_task_was_not_created():
 
 
 VERANDA = "Что сегодня на веранде? Какие события"
-NOW = datetime.now(UTC).replace(tzinfo=None)
 
 
 def _fresh(at: datetime, **over) -> str:

@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
+from question_kit import for_the_owner
 from room_kit import ROUTING
 from vera_mcp import room_tools as r
 from vera_shared.db.engine import get_session
@@ -89,6 +90,7 @@ async def test_mcp_indefinite_owner_pause_preserves_open_question(sqlite_db):
     assert paused["owner_paused"] and paused["snoozed_until"] is None
     async with get_session() as db:
         db.add(RoomTaskQuestionRow(room="main", task_id="T", asked_by="claude", question="?"))
+    await for_the_owner()
     asked = (await by_id())["T"]["attention"]
     assert asked["owner_paused"] and asked["owner_signal"] == "question"
     assert asked["state"] == "needs_owner" and asked["since"]
@@ -98,6 +100,7 @@ async def test_open_question_marks_needs_owner_and_pause_comes_from_events(sqlit
     await r.room_task_claim("T", CLAUDE)
     async with get_session() as s:
         s.add(RoomTaskQuestionRow(room="main", task_id="T", asked_by="claude", question="?"))
+    await for_the_owner()
     assert (await by_id())["T"]["attention"]["state"] == "needs_owner"
     async with get_session() as s:
         (await s.get(RoomTaskQuestionRow, 1)).status = "answered"
