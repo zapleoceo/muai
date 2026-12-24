@@ -14,6 +14,8 @@ from dashboard.console.office_telemetry_timing import STARTS, agent_label
 from dashboard.console.office_telemetry_work import WorkRun
 
 SOURCE = "office_session"
+#: a run that began later than this after the taking says nothing about the work before it
+LATE_REPORT = timedelta(hours=1)
 
 
 @dataclass(frozen=True)
@@ -76,13 +78,15 @@ def session_runs(events: Iterable[Any]) -> list[SessionRun]:
 
 
 def silent_agents(events: Iterable[Any], runs: Iterable[SessionRun], brokers: set[str]) -> list[str]:
-    """Agents with an unfinished run or with a holding of the card in which no finished run began.
+    """Agents with an unfinished run or with a holding of the card in which no finished run began in time.
 
     A session may take the card again after a return, so one report never covers its other holdings.
+    A first run later than `LATE_REPORT` leaves the time before it unknown: seconds would stand for hours.
     `events` are in the order of time. A rebind of the same instance goes on with its holding."""
     by_number = {run.number: run for run in runs}
     silent = {agent_label(run.agent) for run in by_number.values() if run.end is None}
     held: tuple[str, str] | None = None
+    since: datetime | None = None
     reported = True
     for event in events:
         if event.kind in STARTS and event.agent:
@@ -91,9 +95,10 @@ def silent_agents(events: Iterable[Any], runs: Iterable[SessionRun], brokers: se
                 continue
             if held and not reported:
                 silent.add(held[0])
-            held, reported = taker, agent_label(event.agent) in brokers
+            held, since, reported = taker, event.at, agent_label(event.agent) in brokers
         elif (run := by_number.get(event.id)) and (agent_label(run.agent), run.instance) == held:
-            reported = reported or run.end is not None
+            in_time = since is not None and event.at - since <= LATE_REPORT
+            reported = reported or (run.end is not None and in_time)
     if held and not reported:
         silent.add(held[0])
     return sorted(silent)
