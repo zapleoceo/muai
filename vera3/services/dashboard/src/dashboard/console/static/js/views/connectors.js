@@ -171,7 +171,7 @@ export function connectorsView(host, ctx) {
       view.busy = false;
       message = text;
       filter = "all";
-      refresh({preserve:true});
+      refresh({keepMessage:true});
     },
     confirm(key) {
       view.confirming = key;
@@ -194,7 +194,7 @@ export function connectorsView(host, ctx) {
       } finally {
         view.busy = false;
         view.confirming = null;
-        await refresh({preserve:true});
+        await refresh({keepMessage:true});
       }
     },
   };
@@ -239,11 +239,11 @@ export function connectorsView(host, ctx) {
       h("details", {}, h("summary", {}, "Другие источники"),
         note("Записи Веры и агентов поступают автоматически. Для голоса и синхронизации чатов нужен клиент на устройстве. Данные Perplexity загружаются из экспорта. Вход в эти источники здесь не требуется."))));
   }
-  async function refresh({keepInput = false, check, preserve = false} = {}) {
+  async function refresh({keepInput = false, check, keepMessage = false} = {}) {
     if (view.busy || view.editing || (keepInput && (root.querySelector("details[open]") || view.confirming || view.pending || Date.now() - last < 30000))) return;
     const current = ++sequence, lastBefore = last;
     view.confirming = null;
-    if (!preserve) message = "";
+    if (!keepMessage) message = "";
     root.setAttribute("aria-busy", "true");
     try {
       const data = await api.connectors();
