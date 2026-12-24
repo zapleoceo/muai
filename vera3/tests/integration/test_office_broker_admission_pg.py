@@ -38,7 +38,7 @@ class _Member:
         now = self.capacity_at = datetime.now(UTC)
         at, reset = now.isoformat(), (now + timedelta(hours=2)).isoformat()
         self.last_account = BrokerAccount(name, "Max", tuple(
-            BrokerQuotaWindow(window, 90.0, reset, at) for window in ("5h", "week")),
+            BrokerQuotaWindow(window, 80.0, reset, at) for window in ("5h", "week")),
             fingerprint=mark)
         self.last_capacity = BrokerCapacity("agent:claude", True, 4, 0, 0, 4,
                                             frozenset({"office"}), self.last_account)

@@ -248,7 +248,7 @@ def test_an_unread_host_forgets_the_earlier_samples(unread) -> None:
     board.load = EMPTY
     for _ in range(3):
         board.sample(force=True)
-    assert board.limit(_member()) == 8
+    assert board.limit(_member()) == 7
     board.sample(force=True)
     assert board.history.view(NOW) is None and board.limit(_member()) == 0
 
@@ -262,32 +262,32 @@ def test_growing_swap_stops_new_runs() -> None:
 # --- лимиты подписки ----------------------------------------------------------------------
 
 @pytest.mark.parametrize(("used5", "usedw", "new"), [
-    (90, 10, 1),      # ровно 10 %: оценка 10 % помещается
-    (90.1, 10, 0),    # чуть меньше
-    (55, 10, 4),      # 45 → 35 → 25 → 15, перед пятым остаётся 5
-    (10, 90, 1),      # недельное окно: 10 %, после одного прогона 8 %
-    (10, 90.1, 0), (100, 10, 0), (120, 10, 0),
+    (80, 10, 1),      # после прогона остаётся ровно 10 %
+    (80.1, 10, 0),    # осталось бы 9,9 %
+    (55, 10, 3),      # 45 → 35 → 25 → 15, четвёртый оставил бы 5
+    (10, 88, 1),      # недельное окно: 12 % минус оценка 2 %
+    (10, 88.1, 0), (100, 10, 0), (120, 10, 0),
 ])
-def test_ten_percent_stays_before_every_new_run(used5, usedw, new) -> None:
+def test_ten_percent_stays_after_every_new_run(used5, usedw, new) -> None:
     plan = _plan(_member(account=_account(used5, usedw)), host=_calm(**BIG))
     assert (plan.new, plan.known) == (new, True)
 
 
 def test_ten_percent_counts_after_existing_reservations() -> None:
-    assert _plan(_member(active=1, account=_account(80)), host=_calm(**BIG)).new == 1
-    assert _plan(_member(active=1, account=_account(80.1)), host=_calm(**BIG)).new == 0
+    assert _plan(_member(active=1, account=_account(70)), host=_calm(**BIG)).new == 1
+    assert _plan(_member(active=1, account=_account(70.1)), host=_calm(**BIG)).new == 0
     held = Load(held=("broker-claude",))  # в памяти прогона нет: процесс перезапущен
-    assert _plan(_member(account=_account(80.1)), host=_calm(**BIG), load=held).new == 0
+    assert _plan(_member(account=_account(70.1)), host=_calm(**BIG), load=held).new == 0
 
 
 def test_the_estimate_must_fit_as_well() -> None:
     dear = replace(ON, run_quota={"5h": 20.0, "week": 2.0})
-    assert _plan(_member(account=_account(80)), host=_calm(**BIG), settings=dear).new == 1
-    assert _plan(_member(account=_account(81)), host=_calm(**BIG), settings=dear).new == 0
+    assert _plan(_member(account=_account(70)), host=_calm(**BIG), settings=dear).new == 1
+    assert _plan(_member(account=_account(70.1)), host=_calm(**BIG), settings=dear).new == 0
 
 
 def test_a_run_ended_after_the_measurement_still_holds_its_share() -> None:
-    m = _member(account=_account(80.1))  # замер был 5 минут назад
+    m = _member(account=_account(70.1))  # замер был 5 минут назад
     after = Load(finished=(("broker-claude", NOW - timedelta(minutes=1)),))
     before = Load(finished=(("broker-claude", NOW - timedelta(minutes=9)),))
     assert _plan(m, host=_calm(**BIG), load=after).new == 0
@@ -299,12 +299,12 @@ def test_one_account_is_shared_and_the_same_name_elsewhere_is_not() -> None:
     b = _member(principal="broker-claude2", account=_account(used5=60))
     other = _member(principal="broker-codex", login=CODEX, account=_account(used5=60))
     everyone = [a, b, other]
-    assert _plan(b, everyone, host=_calm(**BIG)).new == 3
-    assert _plan(other, everyone, host=_calm(**BIG)).new == 4  # тоже owner, но у Codex
+    assert _plan(b, everyone, host=_calm(**BIG)).new == 2
+    assert _plan(other, everyone, host=_calm(**BIG)).new == 3  # тоже owner, но у Codex
     # чья подписка у снятого исполнителя, неизвестно: его прогон держит место у всех
     gone = Load(held=("broker-claude", "broker-gone"))
-    assert _plan(b, everyone, host=_calm(**BIG), load=gone).new == 2
-    assert _plan(other, everyone, host=_calm(**BIG), load=gone).new == 3
+    assert _plan(b, everyone, host=_calm(**BIG), load=gone).new == 1
+    assert _plan(other, everyone, host=_calm(**BIG), load=gone).new == 2
 
 
 @pytest.mark.parametrize(("account", "state"), [
@@ -334,8 +334,8 @@ def _without_5h(at: timedelta = -timedelta(minutes=5), usedw: float = 10) -> Bro
 def test_a_window_the_provider_says_does_not_exist_is_not_a_limit() -> None:
     view = _view(_without_5h())
     assert (view.state, view.used) == ("ok", {"week": 10.0}) and "5h у подписки нет" in view.reason
-    assert _plan(_member(account=_without_5h(usedw=90)), host=_calm(**BIG)).new == 1
-    assert _plan(_member(account=_without_5h(usedw=90.1)), host=_calm(**BIG)).new == 0
+    assert _plan(_member(account=_without_5h(usedw=88)), host=_calm(**BIG)).new == 1
+    assert _plan(_member(account=_without_5h(usedw=88.1)), host=_calm(**BIG)).new == 0
 
 
 @pytest.mark.parametrize(("account", "state"), [
@@ -457,7 +457,7 @@ async def test_off_and_shadow_keep_the_static_number(caplog) -> None:
         m.last_account = None
         assert shadow.limit(m) == 1  # лимиты неизвестны: shadow это только пишет
     lines = [r.message for r in caplog.records if "broker scale shadow" in r.message]
-    assert len(lines) == 2 and "N=8" in lines[0] and "N=0" in lines[1]  # пишет только смену
+    assert len(lines) == 2 and "N=7" in lines[0] and "N=0" in lines[1]  # пишет только смену
     for board in (off, shadow):
         async with board.admission(m) as room:
             assert room == UNGATED
@@ -474,7 +474,7 @@ async def test_on_decides_by_the_plan_and_fails_closed() -> None:
         on.sample(force=True)
     async with on.admission(m) as room:
         assert room == Admission(fresh=True, again=True)
-    assert on.limit(m) == 8
+    assert on.limit(m) == 7
     m.last_account = None
     async with on.admission(m) as room:
         assert room == Admission(fresh=False, again=False)

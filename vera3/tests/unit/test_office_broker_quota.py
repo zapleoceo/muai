@@ -38,16 +38,16 @@ def test_two_names_of_one_subscription_share_reservations() -> None:
     assert quota_key(first) == quota_key(second) == ("claude", MARK)
     held = Load(held=("broker-claude", "broker-claude2"))  # записаны только на исполнителей
     for me in pair:
-        assert _plan(me, pair, host=HOST).new == 4
-        assert _plan(me, pair, host=HOST, load=held).new == 2
+        assert _plan(me, pair, host=HOST).new == 3
+        assert _plan(me, pair, host=HOST, load=held).new == 1
     ended = Load(finished=(("broker-claude", NOW - timedelta(minutes=1)),))
-    assert _plan(second, pair, host=HOST, load=ended).new == 3
-    first.active = 3
+    assert _plan(second, pair, host=HOST, load=ended).new == 2
+    first.active = 2
     assert _plan(second, pair, host=HOST).new == 1
 
 
-@pytest.mark.parametrize(("used", "new"), [(70, 1), (70.1, 0)])
-def test_ten_percent_stays_after_the_reservations_of_all_names(used, new) -> None:
+@pytest.mark.parametrize(("used", "new"), [(60, 1), (60.1, 0)])
+def test_ten_percent_stays_after_the_reservations_of_all_names_and_the_run(used, new) -> None:
     pair = _pair(used, used)
     held = Load(held=("broker-claude", "broker-claude2"))
     assert [_plan(me, pair, host=HOST, load=held).new for me in pair] == [new, new]
@@ -74,9 +74,9 @@ def test_a_window_reset_since_is_taken_from_the_other_name() -> None:
 
 def test_independent_subscriptions_do_not_share() -> None:
     pair = first, second = _pair(60, 20, mark=OTHER)
-    held = Load(held=("broker-claude",) * 3)
+    held = Load(held=("broker-claude",) * 2)
     assert _plan(first, pair, host=HOST, load=held).new == 1
-    assert _plan(second, pair, host=HOST, load=held).new == 7  # потолок 10, занято 3
+    assert _plan(second, pair, host=HOST, load=held).new == 7
     assert quota_view(second, pair, NOW).used["5h"] == 20
 
 
@@ -88,8 +88,8 @@ def test_a_name_without_a_fingerprint_starts_nothing_and_holds_places_of_its_pro
     assert (plan.new, plan.known) == (0, False)
     assert any("не опознана" in reason for reason in plan.reasons)
     held = Load(held=("broker-claude2",))
-    assert _plan(first, everyone, host=HOST, load=held).new == 3
-    assert _plan(codex, everyone, host=HOST, load=held).new == 4
+    assert _plan(first, everyone, host=HOST, load=held).new == 2
+    assert _plan(codex, everyone, host=HOST, load=held).new == 3
 
 
 def test_the_same_name_at_two_providers_is_two_subscriptions() -> None:
@@ -97,12 +97,12 @@ def test_the_same_name_at_two_providers_is_two_subscriptions() -> None:
     codex = _member(principal="broker-codex", login=CODEX, account=_account(60))  # тот же отпечаток
     assert not shares_quota(claude, codex) and quota_key(claude) != quota_key(codex)
     held = Load(held=("broker-claude",) * 2)
-    assert _plan(claude, [claude, codex], host=HOST, load=held).new == 2
-    assert _plan(codex, [claude, codex], host=HOST, load=held).new == 4
+    assert _plan(claude, [claude, codex], host=HOST, load=held).new == 1
+    assert _plan(codex, [claude, codex], host=HOST, load=held).new == 3
 
 
 def test_one_name_with_two_fingerprints_shares_until_both_answers_are_new() -> None:
     old, new = _member(principal="broker-a"), _member(principal="broker-b",
                                                       account=_account(60, mark=OTHER))
     assert shares_quota(old, new)
-    assert _plan(new, [old, new], host=HOST, load=Load(held=("broker-a",))).new == 3
+    assert _plan(new, [old, new], host=HOST, load=Load(held=("broker-a",))).new == 2
