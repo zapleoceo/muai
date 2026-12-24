@@ -64,8 +64,8 @@ async def seed(monkeypatch) -> None:
         db.add(item)
         await db.flush()
         db.add_all([
-            event("T-full", 90, "claimed", estimate_hours=1.0), *run("T-full", 7, 80, 50, (75, 55)),
-            event("T-full", 45, "qa_rejected"), *run("T-full", 8, 40, 20, (38, 22)), event("T-full", 10, "done"),
+            event("T-full", 90, "claimed", estimate_hours=1.0), *run("T-full", 7, 90, 45, (75, 55)),
+            event("T-full", 45, "qa_rejected"), *run("T-full", 8, 44.5, 10, (38, 22)), event("T-full", 10, "done"),
             event("T-app", 90, "claimed", "dot"), event("T-app", 30, "done", "dot"),
             event("T-old", 9 * DAY, "claimed"), event("T-old", 8 * DAY, "done"),
             event("T-home", 60, "claimed", "broker-home", estimate_hours=0.5),
@@ -96,6 +96,7 @@ async def test_a_card_from_the_first_message_to_the_closing(sqlite_db, monkeypat
     assert {p["id"]: p["seconds"] for p in data["parts"]} == {"work": 2160, "held": 2640, "queue": 600, "intake": 600}
     assert [(r["stage"], r["seconds"]) for r in data["work"]["rows"]] == [("rework", 960), ("work", 1200)]
     assert data["deviation_seconds"] == 2160 - 3600 and data["missing"] == []
+    assert data["holding"] == {"seconds": 4800, "marked": 2160, "waited": 2610, "unmarked": 30, "at_least": False}
     tokens = data["tokens"]
     assert (tokens["calls"], tokens["input"], tokens["cache"], tokens["output"]) == (5, 377, 60, 18)
     assert (tokens["total"], tokens["partial"]) == (395, False)
@@ -251,14 +252,14 @@ async def test_parallel_runs_around_a_refusal_are_counted_once(office):
 @pytest.mark.asyncio
 async def test_a_receipt_of_another_run_does_not_cover_a_lost_one(office):
     own = {"agent": "broker-claude", "task": "T", "counted": True}
-    data = await one([event("T", 60, "claimed"), *run("T", 1, 50, 40, (49, 41)), *run("T", 2, 30, 20, (29, 21)),
+    data = await one([event("T", 50, "claimed"), *run("T", 1, 50, 30, (49, 41)), *run("T", 2, 30, 0, (29, 21)),
                       event("T", 0, "done"), usage("run:1", 40, **own), usage("run:99", 20, **own)])
     assert data["missing"] == [{"kind": "receipts", "count": 1}] and data["tokens"]["partial"]
 
 
 @pytest.mark.asyncio
 async def test_a_brief_without_its_receipt_makes_the_tokens_partial(office):
-    data = await one([event("T", 60, "claimed"), *run("T", 1, 50, 40, (49, 41)), event("T", 0, "done"),
+    data = await one([event("T", 50, "claimed"), *run("T", 1, 50, 40, (49, 41)), event("T", 40, "done"),
                       usage("run:1", 40, agent="broker-claude", task="T", counted=True)],
                      refs=[{"kind": "source", "ref": "office_pm:T"}])
     assert data["missing"] == [{"kind": "pm", "count": 1}] and data["tokens"]["partial"]
@@ -281,7 +282,7 @@ async def test_every_request_of_pm_and_qa_owes_a_receipt(office):
         await db.flush()
         db.add_all([DepartmentCallRow(run_id=key, n=0, ticket=key, state=state, job_id=70 + n, created_at=ago(50))
                     for n, (key, _, _, state) in enumerate(turns)])
-    data = await one([event("T", 60, "claimed"), *run("T", 1, 50, 40, (49, 41)), event("T", 0, "done"),
+    data = await one([event("T", 50, "claimed"), *run("T", 1, 50, 40, (49, 41)), event("T", 40, "done"),
                       usage("run:1", 40, agent="broker-claude", task="T", counted=True),
                       usage("job:70", 45, "office.pm", agent="pm", room="main", task="T", counted=True)])
     assert data["missing"] == [{"kind": "pm", "count": 1}, {"kind": "review", "count": 1}]
