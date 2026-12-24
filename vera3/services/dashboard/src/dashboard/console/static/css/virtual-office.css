@@ -37,6 +37,7 @@
   fill:none; vector-effect:non-scaling-stroke; stroke-linecap:round;
 }
 .vo-office .vo-link { stroke:var(--accent); opacity:.55; }
+.vo-office :is(.vo-link[data-done="false"],.vo-route[data-mode="unconfirmed"] .vo-eventline) { stroke-dasharray:3 5; }
 .vo-office .vo-eventline,.vo-office .vo-dot { opacity:0; }
 .vo-office .vo-route[data-active="true"] .vo-eventline { opacity:.95; stroke:var(--accent); stroke-width:2.5px; }
 .vo-office .vo-route[data-active="true"] .vo-dot { opacity:1; fill:var(--accent); }
@@ -96,6 +97,7 @@
   border-radius:999px; background:var(--elevated); font-size:var(--fs-xs); line-height:1.4;
 }
 .vo-office .vo-hop i { font-style:normal; color:var(--accent); }
+.vo-office .vo-hop small { white-space:nowrap; }
 .vo-office .vo-hop:hover { background:linear-gradient(var(--tint) 0 0),var(--elevated); }
 
 .portrait {
