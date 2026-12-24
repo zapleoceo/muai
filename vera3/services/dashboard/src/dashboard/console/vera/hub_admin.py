@@ -115,6 +115,11 @@ def _keep_stored(spec: Any, stored: Any) -> None:
         spec.url = stored.url
 
 
+def _state(row: Any) -> dict[str, Any]:
+    view = connector_view(row)
+    return {key: view[key] for key in ("state", "login", "error")}
+
+
 @router.get("/hub/admin")
 async def vera_hub_admin() -> dict[str, Any]:
     """Только то, что нужно экрану. Команда, заголовок, подсказка и заметки остаются на сервере:
@@ -128,7 +133,7 @@ async def vera_hub_admin() -> dict[str, Any]:
                            "transport": u.transport, "url": _public_url(u.url), "auth_kind": u.auth_kind,
                            "has_secret": bool(u.secret_enc), "has_command": bool(u.command),
                            "has_auth_header": bool(u.auth_header), "has_hint": bool(u.hint),
-                           "enabled": u.enabled, "state": connector_view(u)["state"],
+                           "enabled": u.enabled, **_state(u),
                            "personal_hub": visible_in_personal_hub(u.project, u.slug),
                            "setup_url": gmail_setup if (u.project, u.slug) == ("personal", "google") else None,
                            "calendar_setup_url": (calendar_setup if (u.project, u.slug) == ("personal", "google")
