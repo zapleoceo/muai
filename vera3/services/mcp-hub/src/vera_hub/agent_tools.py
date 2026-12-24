@@ -23,7 +23,7 @@ from vera_shared.hub.agent_tools import (
     SIGNATURE,
     sign_agent_request,
 )
-from vera_shared.hub.names import split_tool_name
+from vera_shared.hub.names import needs_write, split_tool_name
 from vera_shared.hub.secrets import hub_key
 from vera_shared.redact_view import redact_tree, redact_view
 
@@ -96,6 +96,8 @@ def _spec(up: Upstream, tool: dict, secret: str) -> dict | None:
     name = tool["name"]
     hint = tool.get("annotations") or {}
     connector = _connector(up)
+    if needs_write(up.project, up.slug, name):
+        return None  # запись выдаётся только агентам хаба, поимённо
     if hint.get("destructiveHint") is True or hint.get("readOnlyHint") is False:
         return None
     if connector in _LOCAL and up.transport == "http" and up.auth_kind == "bearer" and up.url.rstrip("/") == "http://mcp:8000/mcp":
