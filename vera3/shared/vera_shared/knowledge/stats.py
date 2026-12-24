@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import text
 
 from vera_shared.db.engine import get_session
+from vera_shared.knowledge.intake_repo import ARCHIVE
 from vera_shared.knowledge.journal import count_losses, triggers_on
 from vera_shared.timeutil import utc_naive_now
 
@@ -60,7 +61,7 @@ async def read_stats() -> QueueStats:
         events, retracted, facts, changes, changed_at, queued_at = (await s.execute(text(_TOTALS))).one()
         cursor = (await s.execute(text(
             "SELECT received_at, event_id, CAST(closed AS text), updated_at, loss_xid, losses"
-            " FROM knowledge_cursors"))).first()
+            " FROM knowledge_cursors WHERE name = :name"), {"name": ARCHIVE})).first()
         losses, size = await count_losses(s), await s.scalar(text(_SIZE))
         missed, triggers = await s.scalar(text(_MISSED)), await triggers_on(s)
         left = await s.scalar(text(_REMAINING), {
