@@ -43,7 +43,7 @@ async def _successor(db: AsyncSession, row: Task, now: datetime) -> str:
 async def _replace(room: str, key: str, now: datetime) -> bool:
     async with get_session() as db:
         row = await db.get(Task, (room, key), with_for_update={"skip_locked": True})
-        if (not row or row.status in _FINAL or not row.responsible or is_personal(row) or is_external(row)
+        if (not row or row.status in _FINAL or not row.responsible or row.pending_handoff_to or is_personal(row) or is_external(row)
                 or _own_timer(row) or (await presence_of(db, [row.responsible], now)).get(row.responsible, True)
                 or await pm_models.owner_assigned(db, row)):
             return False

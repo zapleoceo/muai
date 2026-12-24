@@ -14,7 +14,7 @@ import logging
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, delete, exists, func, or_, select
+from sqlalchemy import and_, delete, exists, func, or_, select, union
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -27,9 +27,9 @@ from vera_shared.db.models_office_registry import (
     OfficeProbeRow,
 )
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
-from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
+from vera_shared.office.absence import not_writing_since
 from vera_shared.office.executors.broker_account_store import ACCOUNT_KEY
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX
 from vera_shared.office.pm_presence import PULSE_TTL_S
@@ -46,15 +46,17 @@ BATCH = 20
 CHILDREN = (OfficeExecutorEventRow, OfficeExecutorReportRow, OfficeProbeRow, Offer)
 
 
+def _held() -> Any:
+    return held_by(Instance.instance_id, Instance.principal,
+                   func.lower(Instance.client_info[SESSION_KEY].as_string()))
+
+
 def _quiet_since(cut: datetime) -> Any:
-    name = func.lower(Instance.client_info[SESSION_KEY].as_string())
     return and_(
         Instance.last_seen_at < cut,
         ~exists().where(Reg.executor_id == Instance.instance_id, Reg.last_seen_at >= cut),
-        ~exists().where(held_by(Instance.instance_id, Instance.principal, name), Task.lease_until >= cut),
-        # старый клиент пишет в Room без instance, и время его записи не двигается
-        ~exists().where(Message.created_at >= cut, Message.from_agent == Instance.principal,
-                        func.lower(Message.from_session) == name))
+        ~exists().where(_held(), Task.lease_until >= cut),
+        not_writing_since(cut))  # старый клиент пишет в Room без instance, и время его записи не двигается
 
 
 def _replaced(now: datetime) -> Any:
@@ -71,14 +73,27 @@ def _replaced(now: datetime) -> Any:
                 ~select(Task.task_id).where(card).correlate(Instance).exists())
 
 
-def forgettable(now: datetime) -> Any:
-    """Условие для запроса: живые, постоянные и отключённые не читаются вовсе."""
+def _allowed(now: datetime) -> Any:
+    """Живой офер и предложенная другому карточка держат запись, пока на них не ответят."""
     name = func.lower(func.coalesce(Instance.client_info[SESSION_KEY].as_string(), ""))
     return and_(
         name.not_in(sorted(PERMANENT_NAMES)),
         ~exists().where(Reg.executor_id == Instance.instance_id, Reg.status == "disabled"),
         ~exists().where(Offer.executor_id == Instance.instance_id, Offer.state == "sent", Offer.expires_at > now),
-        or_(_quiet_since(now - SILENT_AFTER), _replaced(now)))
+        ~exists().where(Task.pending_handoff_to.is_not(None), Task.status.not_in(FINAL), _held()))
+
+
+def forgettable(now: datetime) -> Any:
+    """Условие для одной записи: живые, постоянные и отключённые под него не подходят."""
+    return and_(_allowed(now), or_(_quiet_since(now - SILENT_AFTER), _replaced(now)))
+
+
+def candidates(now: datetime, limit: int) -> Any:
+    """Отбор по всей таблице. Два условия идут отдельными запросами: их «или» Postgres считает в разы дольше."""
+    row = select(Instance.instance_id, Instance.last_seen_at)
+    found = union(row.where(_allowed(now), _quiet_since(now - SILENT_AFTER)),
+                  row.where(_allowed(now), _replaced(now))).subquery()
+    return select(found.c.instance_id).order_by(found.c.last_seen_at, found.c.instance_id).limit(limit)
 
 
 async def _forget(s: AsyncSession, ident: str) -> int | None:
@@ -110,8 +125,7 @@ async def _forget(s: AsyncSession, ident: str) -> int | None:
 async def forget_silent(limit: int = BATCH) -> dict[str, int]:
     """Один проход: не больше limit записей, каждая в своей короткой транзакции."""
     async with get_session() as s:
-        found = list(await s.scalars(select(Instance.instance_id).where(forgettable(utc_naive_now()))
-                                     .order_by(Instance.last_seen_at, Instance.instance_id).limit(limit)))
+        found = list(await s.scalars(candidates(utc_naive_now(), limit)))
     done = {"sessions": 0, "cards": 0}
     for ident in found:
         try:

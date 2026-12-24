@@ -142,8 +142,13 @@ ChatGPT по документации OpenAI передаёт с вызовом 
 ручного шага и архива нет.
 
 **Срок.** Считается от последнего обращения экземпляра, последнего отчёта исполнителя, последнего сообщения
-его сессии в Room (старый клиент пишет без instance) или конца его последней аренды, что позже. Живая аренда и неотвеченный офер держат запись. 48 часов взяты из журнала 24.12.2026: ежедневные
-сессии молчат чуть больше суток, а дольше двух суток молчал и вернулся один экземпляр из 303.
+в Room или конца его последней аренды, что позже. Живая аренда, неотвеченный офер и карточка, предложенная другому
+(`pending_handoff_to`), держат запись. 48 часов взяты из журнала 24.12.2026: ежедневные сессии молчат чуть больше
+суток, а дольше двух суток молчал и вернулся один экземпляр из 303.
+
+**Старый клиент** пишет в Room без instance. Его сообщение узнаёт `not_writing_since` (`office/absence.py`), одно правило
+для удаления и для `presence_of`: та же учётка и подпись, равная session, а без session метке. Сообщение без подписи
+относится к последней регистрации учётки без session.
 
 **Что удаляется.** Одной короткой транзакцией: `room_lease_instances`, `office_executors`, его события, отчёты,
 пробы, оферы и результаты проверок доступа (`office_access_probes`, `office_access_results`). История карточек
@@ -157,7 +162,8 @@ ChatGPT по документации OpenAI передаёт с вызовом 
 
 **Открытая карточка не держит запись.** `return_cards` (`room/forgotten_cards.py`) снимает её с ушедшего (`held_by`) и
 возвращает в общую очередь с автоподбором. Назначение на имя (`responsible`) снимается, если этого имени больше ни у
-кого нет. Личные карточки (`is_personal`) и живую аренду возврат не трогает.
+кого нет. Личные карточки (`is_personal`), живую аренду и карточку, предложенную другому,
+возврат не трогает.
 Вопрос, ожидание, пауза владельца, блокировка, проверка результата и `recovery_hold` остаются. Автоподбор не
 включается, если его выключил человек или карточка живёт в Jira. Что уже сделано (`done_so_far`: PR, ветка,
 последний прогресс), записывается в `last_progress_text` и в событие `watchdog_action` с `action=executor_forgotten`.
@@ -166,7 +172,7 @@ ChatGPT по документации OpenAI передаёт с вызовом 
 три минуты тишины, если у неё нет живой аренды, незакрытой карточки и оферов по такой карточке: по оферам считаются
 повторы. Время замеров учётки сначала должна перенять новая запись. Остальные случаи ждут общего срока.
 
-**Блокировки.** За проход не больше `BATCH` (20) записей, самые давние первыми. Замки те же и в том же порядке, что
+**Блокировки.** За проход не больше `BATCH` (20) записей, самые давние первыми (`candidates`). Замки те же и в том же порядке, что
 при входе: строка экземпляра, потом имя. Занятая строка или карточка не ждётся, её возьмёт следующий проход; условие
 проверяется второй раз под замком, поэтому обращение, успевшее раньше, сохраняет запись. Инструменты комнаты за
 `require_executor` отмечают обращение с живым handle в `last_seen_at` (`passport_poll.touch`, не чаще раза в минуту).
@@ -175,6 +181,50 @@ ChatGPT по документации OpenAI передаёт с вызовом 
 `instance_id` (`forgotten` проверяет, что записи нет). Так же действует `recovery` прежней session: ответ содержит новый
 `recovery_key`. Старые handle, ключ и fencing не открывают ничего. Если запись есть, а секрет не тот, отказ прежний;
 отозванный ключ и ключ к свободному имени с правами тоже не принимаются.
+
+**Копия перед выпуском и восстановление.** Удаление начинается само с первым проходом, копию снимают до выкладки:
+
+```bash
+D=/var/backups/vera-adhoc/office-sessions-pre761-$(date +%F).dump
+(umask 077; docker exec vera3-postgres pg_dump -U vera -d vera -Fc -t room_lease_instances -t office_executors \
+  -t office_executor_events -t office_executor_reports -t office_probes -t office_offers -t office_access_probes \
+  -t office_access_results -t room_tasks > "$D")
+docker exec -i vera3-postgres pg_restore --list < "$D" | grep -c 'TABLE DATA'   # 9
+```
+
+Обычно восстанавливать нечего: вернувшийся получает регистрацию одним `hello`. Если строки всё же нужны:
+
+1. Выложить версию без `forget_pass` или остановить сторожа: `docker stop vera3-dashboard`. Иначе он удалит
+   восстановленное с первым проходом.
+2. Загрузить копию в отдельную базу. Рабочие таблицы эта команда не меняет:
+
+   ```bash
+   docker exec vera3-postgres createdb -U vera -T template0 vera_restore
+   docker exec -i vera3-postgres pg_restore -U vera -d vera_restore --section=pre-data --section=data --no-owner < "$D"
+   ```
+
+3. Дописать недостающие строки в порядке внешних ключей: `room_lease_instances`, `office_executors`, затем
+   `office_executor_events`, `office_executor_reports`, `office_probes`, `office_offers`, `office_access_probes`,
+   `office_access_results`. Строки, которые есть сейчас, не меняются. Всё идёт одной транзакцией.
+   `setval` убирается нарочно: он откатил бы счётчики событий и отчётов назад:
+
+   ```bash
+   (echo 'BEGIN;'; for T in room_lease_instances office_executors office_executor_events office_executor_reports \
+      office_probes office_offers office_access_probes office_access_results; do
+     docker exec vera3-postgres pg_dump -U vera -d vera_restore -a -t $T --column-inserts --on-conflict-do-nothing
+   done; echo 'COMMIT;') | grep -v '^SELECT pg_catalog.setval(' | docker exec -i vera3-postgres psql -U vera -d vera -v ON_ERROR_STOP=1 -q
+   ```
+
+4. Найти сессии, которые успели вернуться под тем же именем, и удалить у них восстановленную старую строку:
+
+   ```sql
+   SELECT principal, lower(client_info->>'session'), array_agg(instance_id ORDER BY created_at)
+   FROM room_lease_instances WHERE client_info->>'session' IS NOT NULL GROUP BY 1, 2 HAVING count(*) > 1;
+   ```
+
+5. `room_tasks` целиком не возвращать: карточки за это время изменились. Прежнего держателя показывает событие
+   `executor_forgotten`, остальные поля смотреть в `vera_restore.room_tasks` и править по одной карточке.
+6. `docker start vera3-dashboard`, затем `docker exec vera3-postgres dropdb -U vera vera_restore`.
 
 - **principal** — имя токена (как раньше, `client_of(ctx)`).
 - **instance** — экземпляр клиента. Выдаёт сервер (`register_instance` в

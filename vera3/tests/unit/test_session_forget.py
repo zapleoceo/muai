@@ -5,6 +5,7 @@ from datetime import timedelta
 
 import pytest
 from dashboard import watchdog_loop
+from dashboard.absent_responsible import replace_absent
 from sqlalchemy import func, select, update
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_office_access import (
@@ -18,11 +19,19 @@ from vera_shared.db.models_office_registry import (
     OfficeProbeRow,
 )
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
+from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
+from vera_shared.office.absence import presence_of
 from vera_shared.office.executors.broker_account_store import ACCOUNT_KEY
-from vera_shared.room import questions, session_forget, task_progress, tasks
+from vera_shared.room import (
+    handoff,
+    questions,
+    session_forget,
+    task_progress,
+    tasks,
+)
 from vera_shared.room.lease_instances import (
     REVOKED_KEY,
     RegistrationConflict,
@@ -207,6 +216,66 @@ async def test_a_personal_card_is_not_touched(sqlite_db, mark):
     before = await state()
     assert await forget_silent() == {"sessions": 1, "cards": 0}
     assert await state() == before and before["holder_instance"] == gone["instance_id"]
+
+
+@pytest.mark.parametrize("wait", [
+    {"status": "blocked"},
+    {"waiting_until": utc_naive_now() + timedelta(days=2), "waiting_reason": "Замер"},
+])
+async def test_an_offered_card_keeps_its_sender_until_the_answer(sqlite_db, wait):
+    gone = await _enter(sqlite_db, session="Dev")
+    held = await _claim(sqlite_db, gone, lease_ago=-1, responsible="Dev")
+    offered = await handoff.offer(room="main", task_id="work", agent="codex", fencing_token=held["fencing_token"],
+                                  to_agent="claude", instance=gone["instance"])
+    async with sqlite_db() as db:
+        await db.execute(update(Task).values(lease_until=utc_naive_now() - timedelta(hours=LONG), **wait))
+        await db.commit()
+    await _quiet(sqlite_db, gone)
+
+    async def state():
+        row = await _task(sqlite_db)
+        return {column.name: getattr(row, column.name) for column in Task.__table__.columns}
+
+    before = await state()
+    assert await forget_silent() == {} and await replace_absent() == []
+    assert await state() == before and before["pending_handoff_to"] == "claude"
+    live = await register_instance(principal="claude", session="Next", label="Next")
+    taken = await handoff.accept(room="main", task_id="work", agent="claude", session="Next",
+                                 offer_id=offered["offer_id"], instance=live["instance"])
+    assert taken["lease_holder"] == "claude"
+    assert await forget_silent() == {"sessions": 1, "cards": 0}
+    assert (await _task(sqlite_db)).holder_instance == live["instance_id"]
+
+
+async def _wrote(sqlite_db, session, agent="codex"):
+    async with sqlite_db() as db:
+        db.add(Message(room="main", message_id=f"{agent}-{session}", from_agent=agent, from_session=session, body="b",
+                       status="info", created_at=utc_naive_now() - timedelta(hours=1)))
+        await db.commit()
+
+
+@pytest.mark.parametrize(("label", "signature", "name"), [("Old box", "old box", "Old box"), (None, None, "codex"),
+                                                          ("Old box", None, "codex")])
+async def test_an_old_client_without_a_session_lives_by_its_label_or_account(sqlite_db, label, signature, name):
+    await _enter(sqlite_db, label=label)
+    await _wrote(sqlite_db, signature)
+    assert await forget_silent() == {}
+    async with sqlite_db() as db:
+        assert await presence_of(db, [name], utc_naive_now()) == {name: True}
+
+
+async def test_messages_of_others_do_not_keep_a_sessionless_registration(sqlite_db):
+    """An unsigned message belongs to the latest sessionless registration only: the earlier ones do not pile up."""
+    await _enter(sqlite_db, label="Older", hours=LONG + 5)
+    latest = await _enter(sqlite_db, label="Latest")
+    await _wrote(sqlite_db, None)
+    await _wrote(sqlite_db, "Dev")
+    await _wrote(sqlite_db, "Older", agent="claude")
+    async with sqlite_db() as db:
+        assert await presence_of(db, ["Older", "Latest"], utc_naive_now()) == {"Older": False, "Latest": True}
+    assert await forget_silent() == {"sessions": 1, "cards": 0}
+    async with sqlite_db() as db:
+        assert list(await db.scalars(select(Instance.instance_id))) == [latest["instance_id"]]
 
 
 async def test_a_nameless_silent_instance_never_takes_a_lease_of_its_account(sqlite_db):

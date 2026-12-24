@@ -165,6 +165,61 @@ async def test_forgetting_removes_every_trace_and_frees_the_card(pg_db):
             assert not list(await db.scalars(select(model)))
 
 
+async def test_forgetting_keeps_the_effort_the_waits_the_personal_card_and_the_handoff(pg_db):
+    from dashboard.console.task_effort import task_effort
+    from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+    from vera_shared.room import handoff, session_runs, tasks
+    from vera_shared.room.session_forget import forget_silent
+    from vera_shared.timeutil import utc_naive_now
+    now, past = utc_naive_now(), utc_naive_now() - timedelta(days=3)
+    dev, sender = await _dev(), await _dev(session="Sender")
+    cards = {"work": {}, "paused": {"waiting_decision_owner": "owner", "waiting_reason": "Пауза"},
+             "timer": {"waiting_until": now + timedelta(days=2), "waiting_reason": "Замер"},
+             "private": {"personal": True}, "offered": {"status": "blocked"}}
+    for key, fields in cards.items():
+        who, name = (sender, "Sender") if key == "offered" else (dev, "Dev")
+        held = await tasks.claim(room="main", task_id=key, agent="codex", title=key, lease_seconds=600, session=name,
+                                 instance=who["instance"])
+        if key == "work":
+            for state in ("start", "stop"):
+                await session_runs.report_run(room="main", task_id=key, agent="codex",
+                                          fencing_token=held["fencing_token"], state=state, instance=who["instance"])
+        if key == "offered":
+            await handoff.offer(room="main", task_id=key, agent="codex", fencing_token=held["fencing_token"],
+                                to_agent="claude", instance=who["instance"])
+        async with pg_db() as db:
+            await db.execute(update(RoomTaskRow).where(RoomTaskRow.task_id == key).values(lease_until=past, **fields))
+            await db.commit()
+    async with pg_db() as db:
+        for minute, row in enumerate(await db.scalars(select(RoomTaskEventRow).order_by(RoomTaskEventRow.id))):
+            row.at = past - timedelta(minutes=60 - minute)
+        await db.execute(update(RoomTaskRow).values(created_at=past - timedelta(hours=2)))
+        await db.commit()
+    await _silence(pg_db)
+    moment = utc_naive_now()
+
+    async def state():
+        async with pg_db() as db:
+            rows = {row.task_id: {column.name: getattr(row, column.name) for column in RoomTaskRow.__table__.columns}
+                    for row in await db.scalars(select(RoomTaskRow))}
+            events = {row.id: (row.kind, row.agent, row.session, row.data, row.at)
+                      for row in await db.scalars(select(RoomTaskEventRow))}
+            return rows, events, await task_effort(db, "main", "work", moment)
+
+    rows, events, effort = await state()
+    assert effort["performers"] == ["Dev"] and effort["work_seconds"] == 60
+    assert await forget_silent() == {"sessions": 1, "cards": 3}
+    after, journal, still = await state()
+    assert {ident: journal[ident] for ident in events} == events
+    assert (still["performers"], still["work_seconds"], still["tokens"]) == (
+        effort["performers"], effort["work_seconds"], effort["tokens"])
+    assert after["private"] == rows["private"] and after["offered"] == rows["offered"]
+    for key in ("paused", "timer"):
+        for name in ("waiting_until", "waiting_reason", "waiting_decision_owner"):
+            assert after[key][name] == rows[key][name]
+    assert await _instances(pg_db) == {sender["instance_id"]}
+
+
 async def test_a_replaced_broker_is_removed_and_the_current_one_stays(pg_db):
     from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
     from vera_shared.room.lease_instances import register_instance

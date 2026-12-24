@@ -1,8 +1,8 @@
 """Карточки исполнителя, которого система забывает: снять с него и вернуть в общую очередь.
 
 Вопрос, ожидание, пауза владельца, проверка результата и блокировка остаются как были: карточка только
-перестаёт числиться за ушедшим. Личные карточки и живую аренду возврат не трогает. Что он успел, следующий видит
-в карточке и в её журнале."""
+перестаёт числиться за ушедшим. Личные карточки, живую аренду и карточку, предложенную другому, возврат
+не трогает. Что он успел, следующий видит в карточке и в её журнале."""
 from __future__ import annotations
 
 import re
@@ -79,7 +79,7 @@ async def _kept_off_pool(s: AsyncSession, row: Task) -> bool:
 async def _return(s: AsyncSession, row: Task, gone: Instance, session: str | None, now: datetime) -> None:
     was, holder = row.status, row.lease_holder
     if row.holder_instance == gone.instance_id or not row.holder_instance and holder:
-        row.lease_holder = row.lease_until = row.pending_handoff_to = row.next_checkpoint_at = None
+        row.lease_holder = row.lease_until = row.next_checkpoint_at = None
         row.holder_session = row.holder_account = row.holder_instance = row.holder_epoch = None
     if session and (row.responsible or "").casefold() == session.casefold():
         row.responsible = None
@@ -115,7 +115,7 @@ async def return_cards(s: AsyncSession, gone: Instance, now: datetime) -> int | 
             func.lower(Instance.client_info[SESSION_KEY].as_string()) == name))):
         mine = or_(mine, func.lower(Task.responsible) == name)
     query = select(Task).where(
-        Task.status.not_in(FINAL), Task.personal.is_not(True), mine,
+        Task.status.not_in(FINAL), Task.personal.is_not(True), Task.pending_handoff_to.is_(None), mine,
         or_(Task.lease_until.is_(None), Task.lease_until <= now)).order_by(Task.room, Task.task_id)
     expected = await s.scalar(select(func.count()).select_from(query.order_by(None).subquery()))
     rows = list(await s.scalars(query.with_for_update(skip_locked=True).execution_options(populate_existing=True)))
