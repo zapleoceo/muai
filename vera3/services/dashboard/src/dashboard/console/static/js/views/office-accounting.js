@@ -1,7 +1,7 @@
 /** Закрытые карточки на дашборде: план против работы, доли срока и токены. Читается по раскрытию. */
 import { api, box, button, h, label, number, select, sub, table } from "../kit.js";
 import { hoursLabel, spell } from "../format.js";
-import { STAGES, TOKEN_HEADS, account, atLeast, billing, model, partsTable, signed, time, tokenCells } from "./accounting-parts.js";
+import { REPORTED, STAGES, TOKEN_HEADS, account, billing, model, partsTable, signed, time, tokenCells, total } from "./accounting-parts.js";
 
 const METRICS = {
   term: ["Полный срок", time], work: ["Подтверждённая работа", time],
@@ -37,7 +37,8 @@ function content(data) {
     partsTable("Доли срока закрытых карточек", data.parts, (part) => part.share),
     work.agents.length ? table("Подтверждённая работа по исполнителям", ["Исполнитель", "Работа"],
       work.agents.map((row) => [row.agent, (work.partial_cards ? "не меньше " : "") + spell(row.seconds)])) : null,
-    h("h3", {}, "Токены: " + (tokens.total == null ? "нет данных" : atLeast(tokens.total, tokens.partial_cards || tokens.counted < tokens.calls))),
+    h("h3", {}, "Токены: " + (tokens.total == null ? "нет данных" : total({...tokens, partial: tokens.partial_cards, uncertain: tokens.uncertain_cards}))),
+    tokens.uncertain_cards ? h("p", {class: "od-meta"}, `Карточек, где токены могли частично попасть и в соседнюю: ${number(tokens.uncertain_cards)}.`) : null,
     spent(tokens.stages, ["Токены по этапам", "Этап", (row) => STAGES[row.stage]]),
     spent(tokens.billing, ["Токены по тарифам", "Тариф", billing]),
     table("Токены по агентам", ["Агент", "Модель", "Аккаунт", "Тариф", ...TOKEN_HEADS],
@@ -45,7 +46,7 @@ function content(data) {
     h("h3", {}, "Самые большие отклонения от плана"),
     table("Отклонения от плана", ["Карточка", "Проект", "План", "Работа", "Разница"],
       data.deviations.map((row) => deviation({...row, room: data.room})), "Нет карточек, где известны и план, и вся работа"),
-    h("p", {class: "od-footnote"}, "Работа считается только по записанным началу и концу запуска. Карточка, где сессия в приложении (DOT, Codex, Claude) "
+    h("p", {class: "od-footnote"}, "Работа считается только по записанным началу и концу запуска. " + REPORTED + " Карточка, где сессия в приложении (DOT, Codex, Claude) "
       + "их не отметила, в сравнение не входит. Время сессии сразу по нескольким карточкам в итоге исполнителя считается один раз. Фильтр по агенту и этапу "
       + "сужает работу и токены, срок и план остаются у карточки целиком."),
   ];

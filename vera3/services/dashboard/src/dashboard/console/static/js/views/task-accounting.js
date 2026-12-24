@@ -1,13 +1,14 @@
 /** План и факт карточки. Читается по раскрытию, на живых обновлениях база не опрашивается. */
 import { api, h, table } from "../kit.js";
 import { hoursLabel, spell, when } from "../format.js";
-import { STAGES, TOKEN_HEADS, account, billing, facts, model, partsTable, signed, time, tokenCells, total } from "./accounting-parts.js";
+import { REPORTED, STAGES, TOKEN_HEADS, account, billing, facts, model, partsTable, signed, time, tokenCells, total } from "./accounting-parts.js";
 
 const MISSING = {
   session: (m) => `${m.agent}: сессия в приложении не отметила начало или конец работы, её время и токены неизвестны`,
   bounds: (m) => `Прогонов без записанных границ работы: ${m.count}`,
   receipts: (m) => `Прогонов без квитанции о токенах: ${m.count}`,
   usage: (m) => `Законченных прогонов сессий без токенов: ${m.count}`,
+  overlap: (m) => `Прогонов сессий, которые пересеклись с прогоном на другой карточке: ${m.count}. Токены могли частично попасть и в соседнюю карточку`,
   counters: (m) => `Запросов без счётчиков токенов: ${m.count}`,
   pm: (m) => `Запросов PM без привязанной квитанции: ${m.count}`,
   review: (m) => `Запросов ОТК без привязанной квитанции: ${m.count}`,
@@ -45,7 +46,7 @@ function content(data) {
     table("Токены по этапам", ["Этап", "Агент", "Модель", "Аккаунт", "Тариф", ...TOKEN_HEADS, "Ответ модели"],
       tokens.rows.map((row) => [STAGES[row.stage], row.agent, model(row), account(row), billing(row), ...tokenCells(row),
         row.model_ms == null ? "—" : spell(row.model_ms / 1000)]), "Нет квитанций, привязанных к карточке"),
-    h("p", {class: "muted"}, "Владение карточкой и паузы между ходами работой не считаются. Кэш уже входит во вход. "
+    h("p", {class: "muted"}, "Владение карточкой и паузы между ходами работой не считаются. " + REPORTED + " Кэш уже входит во вход. "
       + "Показаны только запросы с записанной связью с карточкой."),
   ];
 }

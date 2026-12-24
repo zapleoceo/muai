@@ -69,7 +69,7 @@ def summarize(rows: list[Row], agent: str | None = None, stage: str | None = Non
         mine = [r["seconds"] for r in row["work"]["rows"] if fits(r)]
         used = [r for r in row["tokens"]["rows"] if fits(r)]
         work.append(sum(mine) if mine and not row["work"]["partial"] else None)
-        tokens.append(None if row["tokens"]["partial"] else token_total(used)["total"])
+        tokens.append(None if row["tokens"]["partial"] or row["tokens"]["uncertain"] else token_total(used)["total"])
         spent += used
         spans += [s for s in row["spans"] if fits({"agent": s.agent, "stage": s.stage})]
     agents = agent_time(spans)
@@ -93,6 +93,7 @@ def summarize(rows: list[Row], agent: str | None = None, stage: str | None = Non
         "work": {"seconds": sum(row["seconds"] for row in agents) if agents else None, "agents": agents,
                  "partial_cards": sum(row["work"]["partial"] for row in chosen)},
         "tokens": {**token_total(spent), "partial_cards": sum(row["tokens"]["partial"] for row in chosen),
+                   "uncertain_cards": sum(row["tokens"]["uncertain"] for row in chosen),
                    "stages": merge_rows(spent, "stage"), "billing": merge_rows(spent, "billing"),
                    "models": merge_rows(spent, "agent", "model", "account", "billing")},
         "deviations": [{"task_id": row["task_id"], "project": _project(row),

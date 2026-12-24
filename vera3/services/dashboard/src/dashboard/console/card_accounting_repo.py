@@ -10,6 +10,7 @@ from typing import Any
 
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 from vera_shared.db.models import UsageLogRow as Call
 from vera_shared.db.models_department import DepartmentCallRow as Turn
 from vera_shared.db.models_department import DepartmentRunRow as Run
@@ -20,8 +21,10 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.intake_common import office_room
 from vera_shared.room.owner_block import SNOOZE_ACTION
 from vera_shared.room.session_runs import FIELD as SESSION_RUN
+from vera_shared.room.session_runs import KIND as RUN_KIND
 
 from dashboard.console.card_clock import FINAL
+from dashboard.console.card_sessions import SpentRun
 from dashboard.console.card_tokens import OPERATIONS, RUN, Receipt
 from dashboard.console.office_telemetry_work_repo import work_spans
 
@@ -74,6 +77,19 @@ async def read_marks(db: AsyncSession, room: str, ids: Iterable[str], now: datet
         mark.ci = next(iter(work_spans([mark.ci_span] if mark.ci_span else None)), None)
         marks[row.task_id].append(mark)
     return marks
+
+
+async def read_spent_runs(db: AsyncSession, room: str, agents: Iterable[str], since: datetime,
+                          now: datetime) -> list[SpentRun]:
+    """Finished runs with tokens on every card of the room, the personal ones too: a neighbour may be one."""
+    began, mark = aliased(Event), Event.data[SESSION_RUN]
+    rows = await db.execute(
+        select(began.id, Event.task_id, Event.agent, mark["instance"].as_string().label("instance"),
+               began.at.label("start"), Event.at.label("end"), mark["usage"].label("usage"))
+        .join(began, began.id == mark["run_id"].as_integer())
+        .where(Event.room == room, Event.kind == RUN_KIND, Event.agent.in_(tuple(agents)),
+               mark["state"].as_string() == "stop", Event.at.between(since, now)))
+    return [SpentRun(row.id, row.task_id, row.agent, row.instance, row.start, row.end) for row in rows if row.usage]
 
 
 async def read_inputs(db: AsyncSession, room: str, ids: Iterable[str]) -> list[Any]:

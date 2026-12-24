@@ -40,6 +40,18 @@ class SessionRun:
 
 
 @dataclass(frozen=True)
+class SpentRun:
+    """A finished run with reported tokens on any card. The card is only compared, never shown."""
+
+    number: int
+    task_id: str
+    agent: str
+    instance: str
+    start: datetime
+    end: datetime
+
+
+@dataclass(frozen=True)
 class WorkSpan:
     """Confirmed time of one card, already without overlaps of the same agent. `session` is None for the Broker."""
 
@@ -64,14 +76,27 @@ def session_runs(events: Iterable[Any]) -> list[SessionRun]:
 
 
 def silent_agents(events: Iterable[Any], runs: Iterable[SessionRun], brokers: set[str]) -> list[str]:
-    """Agents with a session that took the card and did not report every run of its own to the end."""
-    ended: dict[tuple[str, str], bool] = {}
-    for run in runs:
-        key = agent_label(run.agent), run.instance
-        ended[key] = ended.get(key, True) and run.end is not None
-    took = {(agent_label(e.agent), e.taker or "") for e in events if e.kind in STARTS and e.agent}
-    unreported = {agent for agent, instance in took if agent not in brokers and (agent, instance) not in ended}
-    return sorted(unreported | {agent for (agent, _), closed in ended.items() if not closed})
+    """Agents with an unfinished run or with a holding of the card in which no finished run began.
+
+    A session may take the card again after a return, so one report never covers its other holdings.
+    `events` are in the order of time. A rebind of the same instance goes on with its holding."""
+    by_number = {run.number: run for run in runs}
+    silent = {agent_label(run.agent) for run in by_number.values() if run.end is None}
+    held: tuple[str, str] | None = None
+    reported = True
+    for event in events:
+        if event.kind in STARTS and event.agent:
+            taker = agent_label(event.agent), event.taker or ""
+            if event.kind == "rebind" and taker == held:
+                continue
+            if held and not reported:
+                silent.add(held[0])
+            held, reported = taker, agent_label(event.agent) in brokers
+        elif (run := by_number.get(event.id)) and (agent_label(run.agent), run.instance) == held:
+            reported = reported or run.end is not None
+    if held and not reported:
+        silent.add(held[0])
+    return sorted(silent)
 
 
 def dated(receipts: Iterable[Receipt], runs: Iterable[SessionRun]) -> list[Receipt]:
@@ -83,6 +108,23 @@ def dated(receipts: Iterable[Receipt], runs: Iterable[SessionRun]) -> list[Recei
 def without_tokens(runs: Iterable[SessionRun], receipts: Iterable[Receipt]) -> int:
     kept = {receipt.key for receipt in receipts}
     return sum(run.end is not None and not (run.parts and kept.issuperset(run.keys)) for run in runs)
+
+
+def shared_runs(spent: Iterable[SpentRun]) -> set[int]:
+    """Runs of one session on different cards that overlap: the same answers may be in the tokens of both."""
+    sessions: dict[tuple[str, str], list[SpentRun]] = defaultdict(list)
+    for run in spent:
+        sessions[run.agent, run.instance].append(run)
+    found: set[int] = set()
+    for runs in sessions.values():
+        runs.sort(key=lambda run: run.start)
+        for place, first in enumerate(runs):
+            for second in runs[place + 1:]:
+                if second.start >= first.end:
+                    break
+                if second.task_id != first.task_id:
+                    found |= {first.number, second.number}
+    return found
 
 
 def agent_time(spans: Iterable[WorkSpan]) -> list[dict[str, Any]]:

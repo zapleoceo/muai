@@ -26,6 +26,7 @@ from dashboard.console.card_sessions import (
     WorkSpan,
     dated,
     session_runs,
+    shared_runs,
     silent_agents,
     without_tokens,
 )
@@ -93,8 +94,9 @@ def _unpaid(stage: str, role: str, worked: bool, receipts: list[Receipt], turns:
 
 
 def _missing(card: Any, events: list[Any], runs: list[WorkRun], sessions: list[SessionRun],
-             receipts: list[Receipt], turns: list[Any]) -> list[Row]:
-    """What the records cannot tell. Each line makes the sums a lower bound, never a zero."""
+             receipts: list[Receipt], turns: list[Any], shared: set[int]) -> list[Row]:
+    """What the records cannot tell. Each line makes the sums a lower bound, never a zero. `overlap` alone may
+    make the tokens too big: a part of them may be in the tokens of another card too."""
     silent = silent_agents(events, sessions, {agent_label(run.agent) for run in runs})
     found: list[Row] = [{"kind": "session", "agent": agent} for agent in silent]
     numbers = {e.run_id for e in events if e.run_state in ("started", "settled") and e.run_id is not None}
@@ -103,6 +105,7 @@ def _missing(card: Any, events: list[Any], runs: list[WorkRun], sessions: list[S
         "bounds": len(numbers) - sum(bool(run.work) for run in runs),
         "receipts": len({f"run:{number}" for number in numbers} - {r.key for r in receipts}),
         "usage": without_tokens(sessions, receipts),
+        "overlap": sum(run.number in shared for run in sessions),
         "counters": sum(not r.counted for r in receipts),
         "pm": _unpaid(PM, "pm", briefed, receipts, turns),
         "review": _unpaid(QA, "otk", any(e.kind == "qa_running" for e in events), receipts, turns),
@@ -111,7 +114,7 @@ def _missing(card: Any, events: list[Any], runs: list[WorkRun], sessions: list[S
 
 
 def measure(card: Any, events: list[Any], received: datetime | None, receipts: list[Receipt],
-            turns: list[Any], now: datetime) -> Row:
+            turns: list[Any], now: datetime, shared: set[int]) -> Row:
     """`closed_at` is the last recorded closing. A card closed without a mark has an unknown term. `spans` stay inside the server."""
     ended = next((e.at for e in reversed(events) if e.kind in FINAL), None) if card.status in FINAL else None
     end = ended if card.status in FINAL else now
@@ -131,7 +134,7 @@ def measure(card: Any, events: list[Any], received: datetime | None, receipts: l
             parts["intake"] = intake
     done = _work(runs, since, start, known_end or now)
     work = _work_rows(done)
-    missing = _missing(card, events, broker, sessions, receipts, turns)
+    missing = _missing(card, events, broker, sessions, receipts, turns, shared)
     kinds = {m["kind"] for m in missing}
     seconds = sum(row["seconds"] for row in work) if work else None
     partial = bool(kinds & {"session", "bounds"})
@@ -148,11 +151,19 @@ def measure(card: Any, events: list[Any], received: datetime | None, receipts: l
         "work": {"seconds": seconds, "partial": partial, "rows": work},
         "deviation_seconds": (seconds - round(plan.hours * 3600)
                               if plan and seconds is not None and not partial and card.status == "done" else None),
-        "tokens": {**token_total(tokens), "partial": bool(kinds - {"bounds"}),
+        "tokens": {**token_total(tokens), "partial": bool(kinds - {"bounds", "overlap"}), "uncertain": "overlap" in kinds,
                    "rows": sorted(tokens, key=lambda r: STAGES.index(r["stage"]))},
         "missing": missing,
         "spans": done,
     }
+
+
+async def _shared(db: AsyncSession, room: str, marks: dict[str, list[Any]], now: datetime) -> set[int]:
+    spent = [run for events in marks.values() for run in session_runs(events) if run.end and run.parts]
+    if not spent:
+        return set()
+    return shared_runs(await repo.read_spent_runs(
+        db, room, {run.agent for run in spent}, min(run.start for run in spent), now))
 
 
 async def measure_cards(db: AsyncSession, room: str, cards: list[Any], now: datetime) -> list[Row]:
@@ -168,8 +179,9 @@ async def measure_cards(db: AsyncSession, room: str, cards: list[Any], now: date
     since = min([*(card.created_at for card in cards), *received.values()]) - EARLY
     receipts = await repo.read_receipts(db, room, ids, inputs, now, since)
     turns = await repo.read_turns(db, room, ids, now, since)
+    shared = await _shared(db, room, marks, now)
     return [measure(card, marks.get(card.task_id, []), received.get(card.task_id),
-                    receipts.get(card.task_id, []), turns.get(card.task_id, []), now) for card in cards]
+                    receipts.get(card.task_id, []), turns.get(card.task_id, []), now, shared) for card in cards]
 
 
 async def card_accounting(db: AsyncSession, room: str, task_id: str, now: datetime) -> Row | None:
