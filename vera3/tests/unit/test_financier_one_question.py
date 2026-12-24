@@ -160,7 +160,7 @@ async def _explain(ident, *more):
 
 async def _refuse(ident, *more):
     await suggestions.ask_owner(ident, {"question": "?", "similar": {"tx_ids": [ident, *more]}})
-    asked, = [row for row in await suggestions.open_list() if (row["kind"], row["tx_id"]) == ("question", ident)]
+    asked, = (row for row in await suggestions.open_list() if (row["kind"], row["tx_id"]) == ("question", ident))
     assert await suggestions.reject(asked["id"])
 
 
