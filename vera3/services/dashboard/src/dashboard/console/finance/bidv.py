@@ -11,7 +11,7 @@ from typing import Literal
 from vera_shared.money.amounts import parse_money
 
 TRANSFER = re.compile(r"(?:interbank|win?thin bidv) transfer receipt", re.I)
-CARD = re.compile(r"BIDV - THÔNG BÁO (?P<refund>HOÀN TRẢ )?GIAO DỊCH THẺ (?:KHÔNG )?THÀNH CÔNG", re.I)
+CARD = re.compile(r"BIDV - THÔNG BÁO (?P<refund>HOÀN TRẢ |HỦY )?GIAO DỊCH THẺ (?:KHÔNG )?THÀNH CÔNG", re.I)
 REFUSED = re.compile(r"không\s+thành\s+công|\bunsuccess|\bnot\s+successful", re.I)
 REFERENCE = re.compile(r"\breference\s+number\s*:?\s*([a-z0-9_-]{5,64})\b", re.I)
 ACCOUNT = re.compile(r"\bdebit\s+account\b|\btài\s+khoản\s+ghi\s+nợ\b", re.I)

@@ -160,9 +160,8 @@ async def broker(month: Month = "") -> dict:
             "start": start, "through": end - timedelta(days=1)}
 
 
-def _validate_candidate(record: ledger.Record, candidate: dict, rows: list[dict]) -> None:
-    if candidate["proof"] and any(row.get("proof") == candidate["proof"] and not row.get("reopened")
-                                  for row in rows):
+def _validate_candidate(record: ledger.Record, candidate: dict, rows: list[dict], posted: set[str]) -> None:
+    if candidate["proof"] and candidate["proof"] in posted:
         raise HTTPException(409, "Эта операция уже обработана. Обновите очередь")
     if record.archived:
         return
@@ -186,7 +185,8 @@ async def save(key: Key, record: ledger.Record) -> dict:
             candidate = await bybit_sync.proposal(key)
             if not candidate:
                 raise HTTPException(404, "Предложение недоступно. Обновите список")
-            _validate_candidate(record, candidate, await st.rows(ledger.STORE))
+            rows = await st.rows(ledger.STORE)
+            _validate_candidate(record, candidate, rows, await sources.posted_proofs(rows))
             original = candidate
         if record.kind in ("opening", "budget"):
             ledger.validate_unique(record, key, await st.rows(ledger.STORE))
