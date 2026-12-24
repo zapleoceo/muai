@@ -80,11 +80,13 @@ async def changes(s: AsyncSession, key: str, limit: int) -> list[OfficeGuardChan
 
 
 async def hits(s: AsyncSession, key: str | None, since: datetime | None,
-               limit: int) -> list[OfficeGuardHitRow]:
+               limit: int, before_id: int | None = None) -> list[OfficeGuardHitRow]:
     query = select(OfficeGuardHitRow)
     if key is not None:
         query = query.where(OfficeGuardHitRow.guard_key == key)
     if since is not None:
         query = query.where(OfficeGuardHitRow.at >= since)
+    if before_id is not None:
+        query = query.where(OfficeGuardHitRow.id < before_id)
     return list((await s.execute(query.order_by(OfficeGuardHitRow.id.desc()).limit(limit)))
                 .scalars())
