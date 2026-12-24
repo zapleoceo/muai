@@ -77,11 +77,23 @@ async def apply(write: dict[str, Any]) -> None:
         await suggest(**write)
 
 
-async def reject(suggestion_id: int, by: str = "owner") -> bool | Unavailable:
-    """Решение владельца «нет»: строка остаётся с `rejected`, поэтому её не предложат снова."""
+class Changed(LookupError):
+    """Строка изменилась после чтения: решение относилось бы не к тому, что прочитано."""
+
+
+async def reject(suggestion_id: int, by: str = "owner", *, seen: dict[str, Any] | None = None) -> bool | Unavailable:
+    """Решение владельца «нет»: строка остаётся с `rejected`, поэтому её не предложат снова.
+
+    `seen` — прочитанное содержание. Другое содержание под блокировкой строки — Changed, строка остаётся открытой."""
     if not await has_table("financier_suggestions"):
         return NO_JOURNAL
+    t = suggestions_table.c
     async with get_session() as s:
+        if seen is not None:
+            now = (await s.execute(select(t.payload).where(
+                t.id == suggestion_id, t.status == "open").with_for_update())).scalar_one_or_none()
+            if now is not None and now != seen:
+                raise Changed(suggestion_id)
         result = await s.execute(update(suggestions_table).where(
             suggestions_table.c.id == suggestion_id, suggestions_table.c.status == "open").values(
             status="rejected", decided_at=utc_naive_now(), decided_by=by[:64]))
