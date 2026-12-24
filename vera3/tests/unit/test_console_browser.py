@@ -695,6 +695,7 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
 
     await go(page, "office", "events")
     rules = view(page, "events")
+    await rules.get_by_role("button", name="Настроить правила").click()
     guard = rules.locator("[data-guard='protected_branch']")
     choice = guard.get_by_label("Режим protected_branch")
     assert await choice.locator("option[value='enforce']").is_disabled()
@@ -703,12 +704,14 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
     await guard.get_by_role("button", name="Применить").click()
     await guard.locator("p.faint", has_text="пора").wait_for()
     assert await choice.input_value() == "off"
+    changed = rules.get_by_role("button", name="Изменён режим правила «Защита ветки»")
+    await changed.click()
     await rules.locator("[data-rollback='protected_branch:1']").click()
     await rules.get_by_label("Почему откатываем").fill("рано")
     await rules.get_by_role("button", name="Откатить").click()
     await guard.locator("p.faint", has_text="рано").wait_for()
     assert await choice.input_value() == "observe"
-    await rules.locator("[data-hit='money_and_secrets']").wait_for()
+    await rules.get_by_role("button", name="Правило «Деньги и секреты» против: платёж").wait_for()
     await shot(page, f"{width}-guard-log")
 
     for section in OFFICE_SECTIONS:
@@ -1003,8 +1006,7 @@ async def test_hash_opens_the_matching_app_section_or_task(served, chromium):
     phone, phone_problems = await open_console(chromium, served, 375, "#settings")
     await phone.wait_for_url("**/#events")
     rules = view(phone, "events")
-    await rules.locator("[data-guard='protected_branch']").wait_for()
-    await rules.locator("[data-hit='money_and_secrets']").wait_for()
+    await rules.get_by_role("button", name="Правило «Деньги и секреты» против: платёж").wait_for()
     assert not await view(phone, "settings").count()
     await phone.evaluate("location.hash = 'tasks'")
     await view(phone, "tasks").locator(".board").wait_for()
@@ -1310,8 +1312,8 @@ async def test_phone_lands_on_real_cards_and_labels_blockers(served, chromium):
     assert await board.locator("[data-task='T-0']").evaluate("e=>e.getBoundingClientRect().width > 300")
     await shot(page, "390-queue")
     work = board.locator("[data-column='work']")
-    assert "Держит Acer (Dot)" in await work.inner_text()
-    assert "Отвечает Cloud" in await work.inner_text()
+    await playwright.expect(work.locator(".executor-line")).to_have_text(
+        ["Исполнитель Acer Dot · модель неизвестна"])
     blocked = board.locator("[data-column='stuck']")
     assert await blocked.get_by_text("заблокирована", exact=True).count() == 9
     assert await no_sideways_scroll(page)
@@ -1352,7 +1354,7 @@ async def test_executors_distinguish_two_sessions_and_responsibility(served, chr
     assert "Устройство или облако" in await panel.inner_text()
     await panel.get_by_role("button", name="К поиску").click()
     await rows.filter(has=page.get_by_text("Dot", exact=True)).click()
-    assert "Задача Dot · Отвечает" in await panel.inner_text()
+    assert "Задача Dot · Назначена" in await panel.inner_text()
     assert "без сессии" not in await panel.inner_text()
     await shot(page, "375-explicit-dot")
     await panel.get_by_role("button", name="К поиску").click()
@@ -1366,8 +1368,10 @@ async def test_executors_distinguish_two_sessions_and_responsibility(served, chr
     await shot(page, "375-sessions")
     await work.click()
     detail = page.locator("[data-card='task:main:session-live']")
-    assert "Держит Fixture_Local (Dot)" in await detail.locator(".meta").inner_text()
-    assert "Fixture_Remote" in await detail.locator(".facts").first.inner_text()
+    people = detail.locator(".task-now")
+    await playwright.expect(people).to_have_count(1)
+    await playwright.expect(people).to_contain_text("ИсполнительFixture Local")
+    await playwright.expect(detail.locator("[data-key=service]")).to_contain_text("ОтвечаетFixture Remote")
     assert problems == []
 
 
@@ -1415,8 +1419,8 @@ async def test_office_people_structure_and_studio_templates(served, chromium, wi
     await open_legacy_team(page, "org")
     await content.get_by_role("heading", name="Структура по проектам").wait_for(timeout=5000)
     row = content.get_by_role("button").filter(has_text="Проверить отчёт")
-    assert "Ответственный · Remote" in await row.inner_text(timeout=4000)
-    assert "Исполнитель · Local" in await row.inner_text()
+    assert "Исполнитель Local" in " ".join((await row.inner_text(timeout=4000)).split())
+    assert "Remote" not in " ".join((await row.inner_text()).split())
     assert "Атлас" not in await content.inner_text()
     assert await content.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
     await shot(page, f"{width}-office-projects")

@@ -88,11 +88,11 @@ async def guard_history(key: str, limit: int = 50) -> list[dict[str, Any]]:
 
 
 async def list_guard_hits(key: str | None = None, since: datetime | None = None,
-                          limit: int = 50) -> list[dict[str, Any]]:
+                          limit: int = 50, before_id: int | None = None) -> list[dict[str, Any]]:
     if key is not None:
         guard_spec(key)
     async with get_session() as s:
-        rows = await repo.hits(s, key, since, min(max(limit, 1), MAX_LIST))
+        rows = await repo.hits(s, key, since, min(max(limit, 1), MAX_LIST), before_id)
     return [{"id": r.id, "guard_key": r.guard_key, "mode": r.mode, "room": r.room,
              "task_id": r.task_id, "actor": r.actor, "action": r.action,
              "would_block": r.would_block, "data": r.data, "at": r.at.isoformat()}

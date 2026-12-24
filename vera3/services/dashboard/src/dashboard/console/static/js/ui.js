@@ -15,7 +15,7 @@ export const STATUS = {
   in_progress: { word: "в работе", tone: "good", group: "work" },
   answered: { word: "ответ получен", tone: "neutral", group: "work" },
   handoff_pending: { word: "передаётся", tone: "neutral", group: "work" },
-  waiting: { word: "ждёт", tone: "neutral", group: "work" },
+  waiting: { word: "ждёт", tone: "wait", group: "work" },
   paused: { word: "На паузе", tone: "neutral", group: "work" },
   blocked: { word: "заблокирована", tone: "critical", group: "stuck" },
   done: { word: "готово", tone: "good", group: "done" },

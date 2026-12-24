@@ -68,10 +68,16 @@ def active_time(span, holds, since: datetime | None = None) -> timedelta:
     return active
 
 
-def _performers(events, lease_until: datetime | None, now: datetime) -> list[str]:
-    """Who had the started card in hand, in the order of time. Not a proof of work."""
+def _performers(events, lease_until: datetime | None, now: datetime) -> list[dict]:
+    """Who had the started card in hand, from when and until when, in the order of time. Not a proof of work."""
     segments, holds = timeline(events, lease_until, now)
-    return list(dict.fromkeys(s.session or s.agent for s in segments if s.holding and active_time(s, holds)))
+    found: dict[str, dict] = {}
+    for s in segments:
+        if s.holding and active_time(s, holds):
+            name = s.session or s.agent
+            known = found.setdefault(name, {"name": name, "agent": s.agent, "since": s.start, "until": s.end})
+            known["since"], known["until"] = min(known["since"], s.start), max(known["until"], s.end)
+    return list(found.values())
 
 
 async def load_events(db: AsyncSession, room: str, task_id: str, now: datetime):
@@ -110,13 +116,14 @@ async def task_effort(db: AsyncSession, room: str, task_id: str, now: datetime, 
     Work and its coverage come from the accounting of the card (`measure`), so both places say the same."""
     card = await repo.read_card(db, room, task_id)
     if card is None:
-        return {"performers": [], "work_seconds": None, "work_partial": False, "work_paused": 0, "holding": None,
+        return {"performers": [], "performed": [], "work_seconds": None, "work_partial": False, "work_paused": 0, "holding": None,
                 "tokens": None, "tokens_uncertain": False, "tokens_partial": False}
     events = list(await load_events(db, room, task_id, now)) if events is None else events
     marks = await repo.read_marks(db, room, [task_id], now)
     measured = measure(card, marks.get(task_id, []), None, [], [], now, set())
     tokens = await _tokens(db, room, task_id, marks, now)
-    return {"performers": _performers(events, card.lease_until, now), "work_seconds": measured["work"]["seconds"],
+    performed = _performers(events, card.lease_until, now)
+    return {"performers": [p["name"] for p in performed], "performed": performed, "work_seconds": measured["work"]["seconds"],
             "work_partial": measured["work"]["partial"], "work_paused": measured["paused_seconds"],
             "holding": measured["holding"],
             **tokens}

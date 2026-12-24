@@ -1,110 +1,158 @@
-"""Инструменты коннектора `aib/broker`: схемы, проверка аргументов, путь в `/management/*`."""
+"""Инструменты коннектора `aib/broker`: каталог, чтение, запись, запуск — и сборка запроса.
+
+Операций около пятидесяти, поэтому инструментов четыре, а не пятьдесят: `catalog` описывает
+операции из `broker_ops.OPS`, остальные три выполняют их по имени. Чтение, запись и платный
+запуск — разные инструменты, чтобы у каждого были свои честные пометки.
+"""
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import date
 from typing import Any
 
-_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+from vera_hub.broker_ops import OPS, Kind, Op
+
+CATALOG = "catalog"
+_SEGMENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+_RUN_KEY = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 
 
 class ToolInputError(ValueError):
     """Аргументы инструмента не прошли проверку: до Брокера запрос не идёт."""
 
 
-def _queue_name(args: dict[str, Any]) -> str:
-    name = args.get("name")
-    if not isinstance(name, str) or not _NAME.fullmatch(name):
-        raise ToolInputError("name: queue name, lowercase a-z 0-9 . _ - (up to 64)")
-    return name
+@dataclass(frozen=True)
+class Request:
+    method: str
+    path: str
+    query: dict[str, Any] | None
+    body: Any
+    headers: dict[str, str]
 
 
-def _int(args: dict[str, Any], key: str, lo: int, hi: int, default: int | None = None) -> int:
-    value = args.get(key, default)
-    if not isinstance(value, int) or isinstance(value, bool) or not lo <= value <= hi:
-        raise ToolInputError(f"{key}: integer {lo}..{hi}")
-    return value
+def _scalar(name: str, value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (str, int, float)):
+        return str(value)
+    raise ToolInputError(f"params.{name}: text, number or true/false")
 
 
-def _day(args: dict[str, Any], key: str) -> str | None:
-    value = args.get(key)
-    if value is None:
-        return None
-    try:
-        if isinstance(value, str):
-            return date.fromisoformat(value).isoformat()
-    except ValueError:
-        pass
-    raise ToolInputError(f"{key}: date YYYY-MM-DD")
+def find_op(kind: Kind, args: dict[str, Any]) -> Op:
+    name = args.get("operation")
+    op = OPS.get(name) if isinstance(name, str) else None
+    if op is None:
+        raise ToolInputError("operation: unknown, see catalog")
+    if op.kind != kind:
+        raise ToolInputError(f"operation {op.name}: use the tool {op.kind}")
+    return op
+
+
+def build(op: Op, args: dict[str, Any]) -> Request:
+    allowed = {"operation", "params"} | ({"offset"} if op.kind == "read" else {"body"})
+    if op.kind == "run":
+        allowed.add("idempotency_key")
+    if extra := set(args) - allowed:
+        raise ToolInputError(f"unknown arguments: {', '.join(sorted(extra))}")
+    params = args.get("params") or {}
+    if not isinstance(params, dict):
+        raise ToolInputError("params: an object")
+    in_path = op.path_params()
+    if extra := set(params) - set(in_path) - set(op.query):
+        raise ToolInputError(f"unknown params: {', '.join(sorted(map(str, extra)))}")
+    path = op.path
+    for name in in_path:
+        if name not in params:
+            raise ToolInputError(f"params.{name} is required")
+        value = _scalar(name, params[name])
+        if not _SEGMENT.fullmatch(value):
+            raise ToolInputError(f"params.{name}: letters, digits, . _ - (up to 128)")
+        path = path.replace("{" + name + "}", value)
+    query = {k: _scalar(k, v) for k, v in params.items() if k in op.query and v is not None}
+    body = args.get("body")
+    if body is not None and not isinstance(body, dict):
+        raise ToolInputError("body: an object")
+    if body is not None and not op.body:
+        raise ToolInputError(f"operation {op.name} takes no body")
+    if body is None and op.body and not op.body.endswith("optional"):
+        raise ToolInputError(f"body is required: {op.body}")
+    headers = {}
+    if op.kind == "run":
+        key = args.get("idempotency_key")
+        if not isinstance(key, str) or not _RUN_KEY.fullmatch(key):
+            raise ToolInputError("idempotency_key is required: a new one for each new run, "
+                                 "1..128 of A-Z a-z 0-9 . _ : -")
+        headers["Idempotency-Key"] = key
+    return Request(op.method, "/management" + path, query or None, body, headers)
+
+
+def catalog(args: dict[str, Any], kinds: frozenset[str]) -> dict[str, Any]:
+    """Без фильтра — имена и назначение; с `search` — и параметры с телом."""
+    search = args.get("search", "")
+    if set(args) - {"search"} or not isinstance(search, str):
+        raise ToolInputError("catalog takes only search: text")
+    ops = [op for op in OPS.values() if op.kind in kinds]
+    if not (needle := search.strip().lower()):
+        return {"operations": [{"operation": o.name, "tool": o.kind, "about": o.about}
+                               for o in ops], "next": "catalog with search shows params and body"}
+    found = ([o for o in ops if o.name == needle]  # точное имя — ровно одна операция
+             or [o for o in ops if needle in o.name or needle in o.about.lower()])
+    return {"operations": [o.view() for o in found]}
 
 
 @dataclass(frozen=True)
 class Tool:
     name: str
+    title: str
     description: str
-    schema: dict[str, Any]
-    method: str
-    scope: str
-    write: bool = False
-
-    def request(self, args: dict[str, Any]) -> tuple[str, dict[str, Any] | None, Any]:
-        """(путь, query, тело) для Брокера. Лишние аргументы — ошибка, не тихий пропуск."""
-        extra = set(args) - set(self.schema.get("properties", {}))
-        if extra:
-            raise ToolInputError(f"unknown arguments: {', '.join(sorted(extra))}")
-        base = "/management"
-        if self.name == "health":
-            return f"{base}/health", None, None
-        if self.name == "queues":
-            return f"{base}/queues", None, None
-        if self.name == "queue":
-            return f"{base}/queues/{_queue_name(args)}", None, None
-        if self.name == "queue_stats":
-            hours = _int(args, "hours", 1, 168, 24)
-            return f"{base}/queues/{_queue_name(args)}/stats", {"hours": hours}, None
-        if self.name == "usage":
-            query = {k: v for k in ("from", "to") if (v := _day(args, k))}
-            return f"{base}/usage", query or None, None
-        if self.name == "queue_activate":
-            version = _int(args, "version", 1, 2**31 - 1)
-            return f"{base}/queues/{_queue_name(args)}/versions/{version}/activate", None, None
-        if self.name == "queue_rollback":
-            # `to` обязателен: повтор того же вызова не откатывает дальше, чем просили
-            return f"{base}/queues/{_queue_name(args)}/rollback", None, {
-                "to": _int(args, "to", 1, 2**31 - 1)}
-        raise ToolInputError("unknown tool")
+    properties: dict[str, Any]
+    required: tuple[str, ...]
+    hints: dict[str, bool]
 
     def view(self) -> dict[str, Any]:
-        return {"name": self.name, "description": self.description, "inputSchema": self.schema}
+        """Описание инструмента для `tools/list`."""
+        return {"name": self.name, "description": self.description,
+                "inputSchema": {"type": "object", "properties": self.properties,
+                                "required": list(self.required), "additionalProperties": False},
+                "annotations": {"title": self.title, **self.hints}}
 
 
-def _obj(props: dict[str, Any] | None = None, required: tuple[str, ...] = ()) -> dict[str, Any]:
-    return {"type": "object", "properties": props or {}, "required": list(required),
-            "additionalProperties": False}
+def _operation(kind: Kind) -> dict[str, Any]:
+    return {"type": "string", "enum": [op.name for op in OPS.values() if op.kind == kind]}
 
 
-_NAME_PROP = {"type": "string", "pattern": _NAME.pattern, "description": "queue name"}
+_PARAMS = {"type": "object", "description": "path and query parameters by name, see catalog"}
+_BODY = {"type": "object", "description": "fields from catalog"}
 READ_TOOLS = (
-    Tool("health", "Broker providers now: keys usable/cooldown/dead, spend today, calls and "
-         "errors in the last hour.", _obj(), "GET", "queues:read"),
-    Tool("queues", "All route queues with their versions and steps (active version marked).",
-         _obj(), "GET", "queues:read"),
-    Tool("queue", "One route queue: versions, steps, rule problems.",
-         _obj({"name": _NAME_PROP}, ("name",)), "GET", "queues:read"),
-    Tool("queue_stats", "Jobs, per-step share and spend of a queue over the last N hours.",
-         _obj({"name": _NAME_PROP, "hours": {"type": "integer", "minimum": 1, "maximum": 168}},
-              ("name",)), "GET", "queues:read"),
-    Tool("usage", "Broker spend and request counts per project, capability and day for a "
-         "period (default: current month). Spend, not remaining balance.",
-         _obj({"from": {"type": "string", "format": "date"},
-               "to": {"type": "string", "format": "date"}}), "GET", "usage:read"),
+    Tool(CATALOG, "Broker: operations",
+         "AI Broker of the owner: list of operations. Pass search (part of a name, e.g. queues, "
+         "projects.limits) to see parameters and body before a call. Operations of write and run "
+         "need a separate right of the agent: without it these tools are not listed.",
+         {"search": {"type": "string"}}, (), {"readOnlyHint": True, "openWorldHint": False}),
+    Tool("read", "Broker: read",
+         "Read the Broker: spend, calls, health, projects, model chains, models, providers, "
+         "subscriptions, results of runs, for all projects. Changes nothing. A long answer comes "
+         "as json_part: pass next_offset as offset to get the rest.",
+         {"operation": _operation("read"), "params": _PARAMS,
+          "offset": {"type": "integer", "minimum": 0}}, ("operation",),
+         {"readOnlyHint": True, "openWorldHint": False}),
 )
 WRITE_TOOLS = (
-    Tool("queue_activate", "Switch a queue to an already saved version (repeat is a no-op).",
-         _obj({"name": _NAME_PROP, "version": {"type": "integer", "minimum": 1}},
-              ("name", "version")), "POST", "queues:write", write=True),
-    Tool("queue_rollback", "Return a queue to an explicit earlier version.",
-         _obj({"name": _NAME_PROP, "to": {"type": "integer", "minimum": 1}},
-              ("name", "to")), "POST", "queues:write", write=True),
+    Tool("write", "Broker: change",
+         "Change the live Broker: projects, limits, model chains, models, provider keys, "
+         "sign-ins. Takes effect at once and is journaled under your name. Read the current "
+         "state first. If the outcome is unknown, read the state before any repeat.",
+         {"operation": _operation("write"), "params": _PARAMS, "body": _BODY}, ("operation",),
+         {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False,
+         "openWorldHint": True}),
+    Tool("run", "Broker: paid run",
+         "Run a model or generate a video or an image at the expense of a project, within its "
+         "limits. Returns job_id; read the result with jobs.get. After an unknown outcome do not "
+         "start a new run: the same idempotency_key returns the first job. A finished job is kept "
+         "for 7 days; later the same key answers 409 and starts nothing.",
+         {"operation": _operation("run"), "params": _PARAMS, "body": _BODY,
+          "idempotency_key": {"type": "string", "pattern": "^" + _RUN_KEY.pattern + "$"}},
+         ("operation", "params", "body", "idempotency_key"),
+         {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True,
+         "openWorldHint": True}),
 )

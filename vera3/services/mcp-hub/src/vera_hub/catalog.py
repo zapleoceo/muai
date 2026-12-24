@@ -12,7 +12,13 @@ import time
 from collections.abc import Iterable
 from typing import Any
 
-from vera_shared.hub.names import MAX_TOOL_NAME, PROJECTS, allowed, tool_name
+from vera_shared.hub.names import (
+    MAX_TOOL_NAME,
+    PROJECTS,
+    allowed,
+    tool_allowed,
+    tool_name,
+)
 
 from vera_hub.errors import UpstreamError
 from vera_hub.upstreams import Registry, Upstream
@@ -22,6 +28,13 @@ log = logging.getLogger(__name__)
 TOOLS_TTL_S = 300.0
 LIST_TIMEOUT_S = 10.0
 MAX_PAGES = 10
+
+
+def visible(up: Upstream, tools: list[dict[str, Any]], allow: Iterable[str]) -> list[dict[str, Any]]:
+    """Инструменты апстрима под именами хаба: только те, что агент вправе вызвать."""
+    grants = list(allow)
+    return [p for t in tools if tool_allowed(grants, up.project, up.slug, str(t.get("name")))
+            and (p := prefixed(up, t)) is not None]
 
 
 def prefixed(up: Upstream, tool: dict[str, Any]) -> dict[str, Any] | None:
@@ -91,5 +104,5 @@ class Catalog:
         lists = await asyncio.gather(*(self.ensure(u) for u in ups))
         out: list[dict[str, Any]] = []
         for up, tools in zip(ups, lists, strict=True):
-            out.extend(p for t in tools if (p := prefixed(up, t)) is not None)
+            out.extend(visible(up, tools, grants))
         return out
