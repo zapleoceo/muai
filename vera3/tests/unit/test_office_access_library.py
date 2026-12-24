@@ -10,7 +10,11 @@ from sqlalchemy.exc import SQLAlchemyError
 from vera_mcp import room_handoff_tools as handoff
 from vera_mcp import room_tools as room
 from vera_shared.office.access_library import access_guide, assignment_view
-from vera_shared.office.executors.broker_prompt import WORKSPACE_RULES, task_prompt
+from vera_shared.office.executors.broker_prompt import (
+    CI_RULES,
+    WORKSPACE_RULES,
+    task_prompt,
+)
 from vera_shared.office.executors.broker_repo import OfferedTask
 from vera_shared.office.routing import policy_repo
 from vera_shared.office.routing.grants_service import set_project_grants
@@ -44,6 +48,7 @@ def test_broker_keeps_link_before_long_note_and_excludes_private_contacts():
     prompt = task_prompt(task)
     assert len(prompt) == 20_000 and URL + "#sim" in prompt and "title" in prompt
     assert WORKSPACE_RULES in prompt and "Не используй git" in WORKSPACE_RULES
+    assert CI_RULES in prompt and prompt.index(CI_RULES) < prompt.index("title")
     assert "office_routing_contacts" not in prompt
 
 
