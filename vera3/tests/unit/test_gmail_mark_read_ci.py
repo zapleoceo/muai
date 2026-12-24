@@ -10,7 +10,6 @@ from dashboard.console.inbox.mark_read_gate import may_mark_read
 from gmail_letter import letter
 from office_mail_fake import REPO
 from vera_shared.db.engine import get_session
-from vera_shared.db.models_office_mail import OfficeMailItemRow
 from vera_shared.db.models_room import RoomTaskQuestionRow
 from vera_shared.timeutil import utc_naive_now
 
@@ -141,16 +140,4 @@ async def test_general_rule_still_refuses_a_ci_text():
 async def test_unfinished_card_needs_somebody(sqlite_db, status, held, expected):
     await card(**{"status": status, "lease_holder": None, **held})
     await journal()
-    assert await admitted(*ci_letter()) is expected
-
-
-@pytest.mark.parametrize("later,changes,expected", [
-    ("succeeded", {}, True), ("superseded_by_green", {}, True), ("not_failure", {}, False),
-    ("pending", {}, False), (None, {}, False), ("succeeded", {"recovery_hold": True}, False),
-    ("succeeded", {"waiting_decision_owner": "owner"}, False)])
-async def test_green_run_needs_no_holder(sqlite_db, later, changes, expected):
-    await card(lease_holder=None, **changes)
-    await journal()
-    async with get_session() as db:
-        (await db.get(OfficeMailItemRow, KEY)).data = {"later": later}
     assert await admitted(*ci_letter()) is expected

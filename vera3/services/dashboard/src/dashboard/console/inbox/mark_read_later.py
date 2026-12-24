@@ -1,9 +1,8 @@
-"""Ask again about checked CI letters: a card may be taken or done, the run may turn green."""
+"""Ask again about checked CI letters: their cards may be taken or done by now."""
 from __future__ import annotations
 
 from collections import Counter
 
-import httpx
 from sqlalchemy import String, cast, or_, select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow as E
@@ -12,8 +11,6 @@ from vera_shared.db.models_mcp import McpAuditRow as Audit
 from vera_shared.db.models_office_mail import OfficeMailItemRow as Signal
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.ingest import gmail_mark_read
-from vera_shared.office.mail_intake import ci_service
-from vera_shared.office.mail_intake.ci_green import is_green, look_again
 from vera_shared.office.mail_intake.repository import ROOM
 from vera_shared.timeutil import utc_naive_now
 
@@ -52,10 +49,10 @@ async def _ready(letters: dict[int, Signal]) -> list[int]:
     async with get_session() as s:
         cards = await s.scalars(select(Task).where(Task.room == ROOM, Task.task_id.in_(keys)))
         held = {card.task_id for card in cards if taken(card)}
-    return [ident for ident, item in letters.items() if is_green(item) or held.issuperset(item.task_ids)]
+    return [ident for ident, item in letters.items() if held.issuperset(item.task_ids)]
 
 
-async def ask_later(transport: httpx.AsyncBaseTransport | None = None) -> None:
+async def ask_later() -> None:
     """One bounded look per watchdog pass. A letter older than WINDOW stays unread."""
     if not enabled():
         return
@@ -64,5 +61,3 @@ async def ask_later(transport: httpx.AsyncBaseTransport | None = None) -> None:
         return
     ready = await _ready(letters)
     ask_again([ident for ident in ready if ident not in busy][:ASKED])
-    if ci_service.mode() == "on":  # what is green now is asked about in the next pass
-        await look_again([item for ident, item in letters.items() if ident not in ready], transport)

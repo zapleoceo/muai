@@ -5,7 +5,6 @@ import httpx
 from ci_mail_kit import HELD, PAYLOAD, RUN
 from dashboard import watchdog_loop
 from dashboard.console.inbox import mark_read as caller
-from dashboard.console.inbox.mark_read_later import ask_later
 from gmail_mark_read_kit import Gmail, wire
 from office_mail_fake import MAILBOX, PR_URL, FakeGithub, run_body
 from test_inbox_recovery import configure
@@ -35,11 +34,7 @@ async def world(monkeypatch, mode, *, google=None, run=None):
     async def intake(**kwargs):
         return await ci_service.run_once(github.transport(), **kwargs)
 
-    async def later():
-        await ask_later(github.transport())
-
     monkeypatch.setattr(watchdog_loop, "mail_intake_once", intake)
-    monkeypatch.setattr(watchdog_loop, "ask_later", later)
     await configure()
     await watchdog_loop.mail_intake_pass()  # the first pass only puts the cursor
     return google, github, calls

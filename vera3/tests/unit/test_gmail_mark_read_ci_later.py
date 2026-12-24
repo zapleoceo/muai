@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 from datetime import timedelta
 
-import httpx
 import pytest
 from ci_mail_kit import HELD, KEY, RUN, arrive, ci_env
 from ci_path_kit import change, pr_card, settle, world
@@ -15,13 +14,12 @@ from dashboard.pm_supervision import reconcile_office
 from fastapi import HTTPException
 from gmail_mark_read_kit import audit
 from ingestor_gmail import hub_http
-from office_mail_fake import run_body
+from office_mail_fake import mail_meta, run_body
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
-from vera_shared.db.models_office_mail import OfficeMailCursorRow, OfficeMailItemRow
+from vera_shared.db.models_office_mail import OfficeMailItemRow
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.office.mail_intake import ci_green
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -69,77 +67,40 @@ async def test_name_written_by_the_supervision_is_not_a_holder(sqlite_db, monkey
     assert not calls
 
 
-async def aged(key=KEY, minutes=11):
-    """The last look at this run and the last look at any run were long enough ago."""
-    await change(OfficeMailItemRow, key, created_at=utc_naive_now() - timedelta(minutes=minutes), data=None)
-    async with get_session() as db:
-        if last := await db.get(OfficeMailCursorRow, ci_green.CONSUMER):
-            last.last_event_id -= 660
-
-
-async def test_green_run_is_noticed(sqlite_db, monkeypatch):
+async def test_green_rerun_does_not_replace_a_taken_card(sqlite_db, monkeypatch):
     _, github, calls = await unheld(monkeypatch)
     seen = github.calls
-    await settle()
-    assert github.calls == seen  # the failure has just been checked
-    await aged()
-    await settle()
-    assert github.calls == seen + 2
     github.runs[RUN] = run_body(RUN, "success", attempt=2)
-    await aged()
-    monkeypatch.setenv("OFFICE_MAIL_INTAKE", "dry")
     await settle()
-    assert github.calls == seen + 2  # GitHub is asked only while the intake is on
-    monkeypatch.setenv("OFFICE_MAIL_INTAKE", "on")
+    assert not calls and github.calls == seen
+
+
+@pytest.mark.parametrize("superseded,run,attempt", [
+    (False, RUN, 2),  # the green run itself is started again
+    (True, RUN + 1, 2),  # the green run that replaced it is started again
+    (True, RUN + 2, 1)])  # the next run of the branch
+async def test_settled_letter_does_not_hide_a_later_failure(sqlite_db, monkeypatch, superseded, run, attempt):
+    """The answer belongs to one attempt: the next failure has its own letter, key and card."""
+    first = run_body(RUN, "failure" if superseded else "success")
+    _, github, calls = await world(monkeypatch, "dry_run", run=first)
+    if superseded:
+        github.newest = run_body(RUN + 1, "success")
+    await arrive()
     await settle()
-    assert github.calls == seen + 3 and not calls
+    old = await st.find(repo.RECEIPT, "1")
+    assert (old["decision"], old["ci_key"]) == ("memory", KEY) and await results() == ["would_mark"]
+
+    github.runs[run] = github.newest = run_body(run, attempt=attempt)
+    await arrive(2, "def456")
+    await change(EventRow, 2, content_text=mail_meta(run)[1])
     await settle()
-    assert await results() == ["would_mark"]
-
-
-async def test_github_budget_holds_when_letters_leave_the_list(sqlite_db, monkeypatch):
-    """Eight runs are green: each answered letter must not free the next look."""
-    _, github, _ = await unheld(monkeypatch)
-    keys = []
-    async with get_session() as db:
-        for n in range(20, 28):
-            keys.append(f"ci:zapleoceo/muai:{n}:1")
-            github.runs[n] = run_body(n, "success")
-            db.add(OfficeMailItemRow(key=keys[-1], kind="ci", decision="notified", task_ids=["active-pr"],
-                                     created_at=utc_naive_now() - timedelta(minutes=n)))
-
-    async def red():
-        async with get_session() as db:
-            found = [await db.get(OfficeMailItemRow, key) for key in keys]
-        return [item for item in found if not ci_green.is_green(item)]
-
-    seen = github.calls
-    for _ in range(8):
-        await ci_green.look_again(await red(), github.transport())
-    assert github.calls == seen + 1
-    assert keys[-1] not in {item.key for item in await red()}  # the longest waiting one went first
-
-
-@pytest.mark.parametrize("trouble", ["limited", "broken", "not json"])
-async def test_silent_github_changes_nothing(sqlite_db, monkeypatch, trouble):
-    _, github, calls = await unheld(monkeypatch)
-    await aged()
-    if trouble == "not json":
-        def handle(request):
-            github.calls += 1
-            return httpx.Response(200, text="<html>")
-        monkeypatch.setattr(github, "transport", lambda: httpx.MockTransport(handle))
-    else:
-        setattr(github, trouble, True if trouble == "limited" else {RUN})
-    seen = github.calls
-    for _ in range(3):
-        await settle()
-    assert github.calls == seen + 1 and not calls
-    async with get_session() as db:
-        assert (await db.get(OfficeMailItemRow, KEY)).data["later_at"]  # the next run gets its turn
-    await change_card(**HELD)
+    new = await st.find(repo.RECEIPT, "2")
+    assert (new["decision"], new["ci_key"]) == ("action", f"ci:zapleoceo/muai:{run}:{attempt}")
+    task_id, = new["task_ids"]
+    assert len(calls) == 1  # its card is nobody's yet
+    await change(RoomTaskRow, ("main", task_id), **HELD)
     await settle()
-    assert await results() == ["would_mark"]
+    assert len(calls) == 2 and {row.target_id for row in await audit()} == {1, 2}
 
 
 @pytest.mark.parametrize("field", ["occurred_at", "received_at"])

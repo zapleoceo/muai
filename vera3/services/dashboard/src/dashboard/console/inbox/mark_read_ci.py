@@ -8,7 +8,6 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_mail import OfficeMailItemRow as Signal
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.mail_intake import trust
-from vera_shared.office.mail_intake.ci_green import is_green
 from vera_shared.office.mail_intake.ci_mail import failure_repo, run_links
 from vera_shared.office.mail_intake.ci_rules import (
     LIVE_STATUSES,
@@ -26,7 +25,7 @@ from dashboard.console.inbox.mark_read_gate import OPEN, may_mark_read
 from dashboard.console.inbox.policy import Row, visible, work
 from dashboard.console.waits import OWNER_NAMES
 
-# Why a checked run needs nobody: it is green now. Cancelled, stale and the rest are not here.
+# Why a checked run needs nobody: it was green at the check. Cancelled, stale and the rest are not here.
 NOTHING_TO_DO = (SUCCEEDED, SUPERSEDED)
 # "Run failed: workflow - branch (sha)". A title written by a person ends with "(Issue #N)" and the like.
 _RUN_SUBJECT = re.compile(r"\[[^\]]+\] (?:PR )?[Rr]un failed: .+ - .+ \([0-9a-f]{7}\)")
@@ -68,15 +67,15 @@ def taken(card: Task) -> bool:
             or live_holder(card.lease_holder, card.lease_until, utc_naive_now()) is not None)
 
 
-async def _with_developer(keys: list[str], green: bool) -> bool:
-    """Every linked card is somebody's (or the run is green now) and does not wait for the owner."""
+async def _with_developer(keys: list[str]) -> bool:
+    """Every linked card is done or taken and does not wait for the owner."""
     async with get_session() as s:
         cards = list(await s.scalars(select(Task).where(Task.room == ROOM, Task.task_id.in_(keys))))
         if len(cards) != len(set(keys)):
             return False
         for card in cards:
             if (card.status not in (*LIVE_STATUSES, "done") or card.recovery_hold
-                    or not (green or taken(card)) or _owners(card) or (await owner_block(s, card)).active):
+                    or not taken(card) or _owners(card) or (await owner_block(s, card)).active):
                 return False
     return True
 
@@ -95,7 +94,7 @@ async def _settled(row: Row, receipt: Row) -> bool:
                 and not tasks and not receipt.get("task_id"))
     return (item.decision in LINKED and decision == "action" and bool(tasks)
             and tasks == item.task_ids and receipt.get("task_id") == tasks[0]
-            and await _with_developer(tasks, is_green(item)))
+            and await _with_developer(tasks))
 
 
 async def admitted(row: Row, receipt: Row | None) -> bool:
