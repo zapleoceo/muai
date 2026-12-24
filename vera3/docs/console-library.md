@@ -14,11 +14,56 @@
 | Контейнер `dashboard` | `/run/library`, только чтение, переменная `CONSOLE_LIBRARY_DIR`, читает `library_dir` |
 
 - `graphite/` и `aluminum/` — значки тёмной и светлой темы: `{значок}-{sm-24,sm-48,sm-64,64,128,256}.webp`. Файлы `sm-*` — упрощённый рисунок для мелких мест.
-- `avatars/` — портреты агентов: `{portrait}-{64,128,256}.webp`, где `portrait` — имя портрета из `static/js/portraits.js`. Пульт запрашивает размер 128. Адрес в коде страниц относительный (`library/…`): на `my.zapleo.com` Пульт открыт в корне сайта, и путь с `/console/` там отвечает 404.
+- `avatars/` — портреты агентов: `{portrait}-{64,128,256}.webp`, где `portrait` — `stik` (DOT), `mentor` (Duet) или `face-{семейство}` по таблице `FAMILIES` из `static/js/faces.js`. Пульт запрашивает размер 128. Адрес в коде страниц относительный (`library/…`): на `my.zapleo.com` Пульт открыт в корне сайта, и путь с `/console/` там отвечает 404.
 
 Права: каталоги 0755, файлы 0644. Процесс в контейнере работает не от root и только читает.
 
 Функция `has_icons` проверяет папки `graphite` и `aluminum` при каждой выдаче страницы и ставит на `<body>` атрибут `data-icons`. Без него браузер за значками не ходит. Новые файлы видны после обновления страницы, перезапуск не нужен.
+
+## Лица моделей
+
+Портреты нарисованы нейросетью для ИИ-агентов SinOS, это не фото людей и не логотипы. Исходники лежат в закрытом репозитории SinOS `web`, коммит `b71c72616`, папка `public/assets/ai-avatars`:
+
+| Файл в библиотеке | Исходник |
+|---|---|
+| `face-opus` | `marketer.webp` |
+| `face-sonnet` | `call_reviewer.webp` |
+| `face-haiku` | `crm_importer.webp` |
+| `face-fable` | `seller.webp` |
+| `face-sol` | `automation.webp` |
+| `face-astra` | `manager_assistant.webp` |
+| `face-gpt` | `proofreader.webp` |
+| `face-gemini` | `translator.webp` |
+
+Подготовить размеры (нужен Pillow), `SINOS_WEB` — локальная копия репозитория, `OUT` — пустая папка вне git:
+
+```bash
+while read -r face source; do
+  git -C "$SINOS_WEB" show "b71c72616:public/assets/ai-avatars/$source.webp" > "$OUT/$face.src"
+  python -c "import sys; from PIL import Image; p = sys.argv[1]; im = Image.open(p + '.src').convert('RGB')
+for s in (64, 128, 256): im.resize((s, s), Image.LANCZOS).save(f'{p}-{s}.webp', quality=88)" "$OUT/$face" && rm "$OUT/$face.src"
+done <<'LIST'
+face-opus marketer
+face-sonnet call_reviewer
+face-haiku crm_importer
+face-fable seller
+face-sol automation
+face-astra manager_assistant
+face-gpt proofreader
+face-gemini translator
+LIST
+```
+
+Перенести и проверить права:
+
+```bash
+scp "$OUT"/face-*.webp SERVER:/var/www/vera3-library/avatars/
+ssh SERVER 'chmod 0644 /var/www/vera3-library/avatars/face-*.webp && ls /var/www/vera3-library/avatars/face-*-128.webp | wc -l'
+```
+
+Должно быть 8. Перезапуск не нужен, лица появятся после обновления страницы. Порядок с выкладкой любой: без файлов стоят буквы семейства.
+
+Остальные портреты папки, кроме `stik` и `mentor`, Пульт больше не запрашивает.
 
 ## Какой значок где
 

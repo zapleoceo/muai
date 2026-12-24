@@ -3,7 +3,6 @@ import { studioContext } from "./views/context.js";
 import { newTask } from "./views/office.js";
 import { back, modal, toast } from "./kit.js";
 import { APPS, appOf, parseRoute } from "./apps.js";
-import { AREA_EVENT } from "./area.js";
 import { startLive } from "./live.js";
 import { topBar } from "./shell/bar.js";
 import { widgets } from "./shell/desktop.js";
@@ -127,7 +126,6 @@ if (!route(location.hash || loginDestination)) desk.reveal();
 addEventListener("hashchange", () => { if (!location.hash || !route(location.hash)) desk.reveal(); });
 store.subscribe("tasks", badge);
 watchSignOut();
-addEventListener(AREA_EVENT, () => board.areaChanged());
 /** Тема `tasks` (или все темы) — ещё и экраны вне хранилища: сводка, SLA, открытая карточка. */
 startLive((topics) => {
   const jobs = topics === null ? [store.topic("*")] : [...topics].map(([topic, cursor]) => store.topic(topic, cursor));

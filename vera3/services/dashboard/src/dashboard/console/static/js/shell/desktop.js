@@ -252,5 +252,5 @@ export function widgets(ctx) {
   }
   document.addEventListener("visibilitychange", show);
   setInterval(show, 60000);
-  return {show,changed,refreshHub,inboxChanged:()=>officeMap.refresh(),areaChanged:officeMap.areaChanged};
+  return {show,changed,refreshHub,inboxChanged:()=>officeMap.refresh()};
 }

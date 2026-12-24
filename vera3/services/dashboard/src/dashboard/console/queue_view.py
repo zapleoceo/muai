@@ -114,7 +114,8 @@ def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None,
         if janitor else None,
         waits_for=waits.waits_for.get((row.room, row.task_id)) if waits else None,
         held_since=waits.held_since.get((row.room, row.task_id)) if waits else None,
-        batch=waits.batch.get((row.room, row.task_id)) if waits else None)
+        batch=waits.batch.get((row.room, row.task_id)) if waits else None,
+        review=waits.review.get((row.room, row.task_id)) if waits else None)
 
 
 async def queue_view(tab: str, now: datetime | None = None,

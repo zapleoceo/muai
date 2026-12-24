@@ -4,7 +4,7 @@ import { h } from "../dom.js";
 import { duration, parseUtc, when } from "../format.js";
 import { icon } from "../kit.js";
 import { patchChildren } from "../patch.js";
-import { avatar, claimPortraits, sessionKey } from "../portraits.js";
+import { avatar, ownFace } from "../portraits.js";
 import { confirmedExecutors, connectedSession, linkedExecutors } from "../shell/accounts.js";
 import { invalidate, overviewData } from "../store.js";
 import { actorName } from "../ui.js";
@@ -214,7 +214,7 @@ function sessionCard(s, now, open) {
   const g = s.account;
   const environment = [s.runtime, s.machine].filter(Boolean).join(" · ");
   return h("details", { class: "ag-node ag-session", "data-key": s.reference, "data-alive": String(s.alive) },
-    h("summary", { class: "ag-node-head" }, avatar(sessionKey(s), s.label),
+    h("summary", { class: "ag-node-head" }, avatar(ownFace(s.actor?.agent), s.model),
       h("span", { class: "ag-node-copy" }, h("strong", {}, s.label),
         s.currentTask && h("small", {}, s.currentTask.label),
         h("small", {}, environment || "Окружение не указано"),
@@ -371,7 +371,7 @@ function selectedPassport(actor, data, open, choose, actors, items, search) {
         ...(service.id === "sniffer" && data.sniffer.last_served_model ? [["Модель ответа", data.sniffer.last_served_model]] : [])]));
   }
   if (!person && !dispatcher) return h("small", { class: "muted" }, "Паспорт не подтверждён");
-  if (person) return h("div",{class:"am-person am-worker"},avatar(sessionKey(person), person.label),
+  if (person) return h("div",{class:"am-person am-worker"},avatar(ownFace(person.actor?.agent), person.model),
     h("div",{},h("h2",{},actor.label),
       h("small",{},[STATUS[person.status] || "На связи",person.model || "Модель не сообщена",person.effort]
         .filter(Boolean).join(" · ")),
@@ -458,6 +458,7 @@ export function agentsView(root, ctx) {
     const room = await overview;
     await positions;
     return {...data, pulseReceivedAt, financier:await financier, profiles:(await team)?.agents ?? null, local:(await team)?.local_agents ?? [], hubs:(await hubData)?.agents ?? null, activity: await activity ?? null, people: room?.executors || [], registrations: room?.registrations || [], officeAt: room?.generated_at, roomAvailable: room !== null,
+      roleModels:Object.fromEntries((room?.role_activity ?? []).map(({role, model}) => [role, model])),
       dispatcherChain:cached && cached.name === name ? cached.chain : null, sniffer: await sniffer.data};
   }, draw);
   function draw(data, reload) {
@@ -466,7 +467,6 @@ export function agentsView(root, ctx) {
     if (pending) queueMicrotask(() => go(pending));
     const now = parseUtc(data.generated_at);
     const people = roster(data);
-    claimPortraits(people.map(sessionKey));
     const deadline = Math.min(...people.map(person =>
       Math.min(person.pulseDeadline ?? Infinity, person.currentTask?.deadline ?? Infinity)));
     clearTimeout(expiryTimer);

@@ -19,7 +19,7 @@ const responsibilities = {
 export function staffHeading(actor, group) {
   return h("div", {class:"am-staff"},
     h("div", {class:"am-person"},
-      avatar(actor.role.id, actor.label),
+      avatar(actor.role.id, actor.model),
       h("div", {}, h("h2", {}, actor.label), h("small", {}, responsibilities[actor.role.id] || actor.detail))),
     group);
 }

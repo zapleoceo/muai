@@ -106,16 +106,9 @@ def _routes(count=len(NAMES), down=(), moves=None, twin=False):
 
 
 OVERLAPS = """office => {
-  const shown = el => { const s = getComputedStyle(el), r = el.getBoundingClientRect();
-    return s.visibility !== 'hidden' && s.display !== 'none' && r.width > 0; };
-  const nodes = [...office.querySelectorAll('.vo-node')].filter(shown);
-  const parts = nodes.map(node => [...node.children].filter(shown).map(el => el.getBoundingClientRect()));
-  const hops = [...office.querySelectorAll('.vo-hop')].filter(shown).map(el => [el.getBoundingClientRect()]);
+  const boxes = [...office.querySelectorAll('.vo-station, .vo-person')].map(el => el.getBoundingClientRect());
   const cross = (a, b) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1;
-  const all = [...parts, ...hops], bad = [];
-  all.forEach((a, i) => all.slice(i + 1).forEach((b, j) => {
-    if (a.some(x => b.some(y => cross(x, y)))) bad.push([i, i + 1 + j]); }));
-  return bad;
+  return boxes.flatMap((a, i) => boxes.slice(i + 1).flatMap((b, j) => cross(a, b) ? [[i, i + 1 + j]] : []));
 }"""
 
 
@@ -124,7 +117,7 @@ async def test_every_active_agent_is_on_the_map_with_its_facts(served, chromium,
     page, errors = await _open(chromium, served, width, {"inbox_error": False, "routes": _routes()})
     try:
         office = page.locator("#launcher .vo-office")
-        people = office.locator(".vo-floor .vo-person")
+        people = office.locator(".vo-hall .vo-person")
         # Десять регистраций и держатель карточки, которого в реестре нет.
         await expect(people).to_have_count(11)
 
@@ -142,31 +135,34 @@ async def test_every_active_agent_is_on_the_map_with_its_facts(served, chromium,
         dot_box, face_box = [await lead.locator(css).bounding_box() for css in (".vo-under", ".portrait")]
         assert dot_box["y"] >= face_box["y"] + face_box["height"]
         await expect(lead.locator(".vo-tasks b")).to_have_text("2")
+        # Все четыре вида счётчиков с двузначными числами остаются внутри карточки участника.
+        assert await lead.evaluate("""el => {
+          const row = el.querySelector('.vo-tasks'), kept = row.innerHTML, box = el.getBoundingClientRect();
+          row.replaceChildren(...Array.from({length:4}, () => row.querySelector('span').cloneNode(true)));
+          for (const n of row.querySelectorAll('b')) n.textContent = '28';
+          const fits = [...row.children].every(s => { const r = s.getBoundingClientRect(); return r.left >= box.left && r.right <= box.right; });
+          row.innerHTML = kept;
+          return fits;
+        }""")
         await expect(person("Claude-B")).to_contain_text("пауза по квоте")
         await expect(person("Duet-1")).to_have_attribute("data-state", "stuck")
         await expect(person("Duet-2")).to_contain_text("свободен")
         await expect(person("Нет в реестре")).to_contain_text("Работа без регистрации")
-        # Дмитрий не агент: фигуры нет, вопрос к нему виден у того, кто ждёт ответа.
-        await expect(office.locator("[data-vo-room=owner]")).to_have_count(0)
+        # Владелец не агент: фигуры нет, вопрос к нему виден у того, кто ждёт ответа.
+        await expect(office.locator("[data-vo-station=owner]")).to_have_count(0)
         await expect(person("Server-A").locator(".vo-tasks i[data-s=asks]")).to_have_text("?")
-        await expect(office.locator("[data-vo-room=otk]")).to_contain_text("sonnet-fixture")
-        await expect(office.locator("[data-vo-room=pm]")).to_contain_text("неизвестно")
-        # У каждой картинки есть файл, у отдела и сессии разные лица, у DOT одно и то же.
-        await expect(office.locator(".vo-floor .portrait img").first).to_be_visible()
-        dot = await office.locator("[data-vo-room=dot] .portrait").get_attribute("data-portrait")
-        assert dot == await person("DOT").locator(".portrait").get_attribute("data-portrait")
+        # Лицо даёт модель: две сессии Opus одинаковы, DOT и Duet со своими лицами, без модели — силуэт, программы — боты.
+        face = {name: await person(name).locator(".portrait").get_attribute("data-portrait")
+                for name in ("Claude-A", "Claude-B", "DOT", "Duet-1", "Codex-A")}
+        assert face == {"Claude-A": "face-opus", "Claude-B": "face-opus", "DOT": "stik", "Duet-1": "mentor", "Codex-A": None}
+        await expect(person("Claude-A").locator(".vo-plate")).to_have_text("Opus 5.6")
+        await expect(person("Codex-A").locator(".vo-plate")).to_have_text("модель не сообщена")
+        for name, bot in (("dispatch", "dispatcher"), ("watch", "watch"), ("vera", "vera")):
+            await expect(office.locator(f"[data-vo-station={name}] [data-bot={bot}]")).to_have_count(1)
+        await expect(office.locator("[data-vo-station=check] .portrait")).to_have_attribute("data-portrait", "face-sonnet")
+        await expect(office.locator("[data-vo-station=pm] .portrait")).to_have_attribute("data-maker", "none")
+        await expect(person("Claude-A").locator(".portrait img")).to_be_visible()
 
-        faces = await people.locator(".portrait").evaluate_all("all => all.map(el => el.dataset.portrait)")
-        assert len(faces) == len(set(faces))
-
-        await office.locator("[data-vo-dept-open=duet]").click()
-        await expect(office.locator("#vo-dept-detail")).to_contain_text("На связи: 3")
-        await office.locator("#vo-dept-detail").press("Escape")
-
-        if width == 1280:
-            hop = office.locator(".vo-hop[data-from=duet][data-to=dev]")
-            await expect(hop).to_have_text("→2")
-            await expect(hop).to_be_visible()
         assert await office.evaluate(OVERLAPS) == []
         assert await browser.no_sideways_scroll(page)
         await browser.shot(page, f"virtual-office-people-{width}")
@@ -176,10 +172,10 @@ async def test_every_active_agent_is_on_the_map_with_its_facts(served, chromium,
             await person(name).click()
             await expect(panel.locator("h4")).to_have_text(name)
             await expect(panel).not_to_contain_text(EMPTY)
-        for zone in await office.locator("[data-vo-dept-open]").all():
+        for zone in await office.locator("[data-vo-station]").all():
             await zone.focus()
             await page.keyboard.press("Enter")
-            await expect(panel.locator("h4")).to_have_text(await zone.inner_text())
+            await expect(panel.locator("h4")).to_have_text(await zone.locator(".vo-plaque b").inner_text())
             await expect(panel).not_to_contain_text(EMPTY)
         await expect(office).not_to_contain_text(EMPTY)
         assert await browser.no_sideways_scroll(page)
@@ -212,7 +208,7 @@ async def test_free_needs_fresh_sessions_and_an_empty_office_says_so(served, chr
     page, errors = await _open(chromium, served, 1280, {"inbox_error": False, "routes": _routes(0)})
     try:
         office = page.locator("#launcher .vo-office")
-        await expect(office.locator(".vo-floor > .vo-note")).to_have_text("Сейчас никого нет на связи.")
+        await expect(office.locator(".vo-hall > .vo-note")).to_have_text("Сейчас никого нет на связи.")
         await expect(office.locator(".vo-person")).to_have_count(0)
         assert not errors
     finally:
@@ -223,14 +219,14 @@ async def test_free_needs_fresh_sessions_and_an_empty_office_says_so(served, chr
     try:
         office = page.locator("#launcher .vo-office")
         await expect(office.locator(".vo-person")).to_have_count(11)
-        await expect(office.locator(".vo-floor > .vo-note")).to_have_text("Сессии: нет данных. ")
+        await expect(office.locator(".vo-hall > .vo-note")).to_have_text("Сессии: нет данных.")
         await expect(office.locator(".vo-person[data-state=free]")).to_have_count(0)
         assert not errors
     finally:
         await page.context.close()
 
 
-async def test_missing_portrait_is_asked_once_and_leaves_initials(served, chromium):
+async def test_missing_portrait_is_asked_once_and_leaves_a_fallback(served, chromium):
     asked = []
 
     async def absent(route):
@@ -242,10 +238,10 @@ async def test_missing_portrait_is_asked_once_and_leaves_initials(served, chromi
     try:
         office = page.locator("#launcher .vo-office")
         await expect(office.locator(".vo-person")).to_have_count(11)
-        await expect(office.locator("[data-vo-room=otk] .portrait")).to_have_text("ОТ")
+        await expect(office.locator(".vo-person", has_text="Claude-A").locator(".portrait")).to_have_text("Op")
+        await expect(office.locator(".vo-person", has_text="Codex-A").locator(".portrait svg")).to_have_count(1)
         await office.locator("[data-vo-control=refresh]").click()
         await expect(office.locator("[data-vo-control=refresh]")).to_be_enabled()
-        await office.locator("[data-vo-dept-open=dev]").click()
         await expect(office.locator(".portrait img")).to_have_count(0)
         assert asked and len(asked) == len(set(asked))
         assert not errors
@@ -253,34 +249,43 @@ async def test_missing_portrait_is_asked_once_and_leaves_initials(served, chromi
         await page.context.close()
 
 
-@pytest.mark.parametrize("moves,line,sent", [
-    ([("question", "T-1", None), ("request", "T-2", None)], None, None),
-    ([("handoff_accept", "T-2", "a"), ("handoff_accept", "T-1", "b")], "→2", "отдал 2 · получил 0 · по"),
-    ([("handoff_accept", "T-1", "a"), ("handoff_offer", "T-1", "a"), ("question", "T-1", None)], "→1", "отдал 1 · получил 0 · по"),
+async def test_one_table_gives_the_face_of_every_model(served, chromium):
+    page, errors = await _open(chromium, served, 1280, {"inbox_error": False, "routes": _routes(0)})
+    try:
+        found = await page.evaluate("""async () => {
+          const {familyOf, modelTitle} = await import("/console/static/js/faces.js");
+          return ["claude-opus-5-5", "claude-opus-5-6", "claude-haiku-5-20260101", "gpt-6.1-sol", "gpt-6.1-astra", "gpt-5-codex",
+            "gemini-3.5-flash-lite", "vendor/other-model", null].map(m => [familyOf(m)?.id ?? null, familyOf(m)?.maker ?? null, modelTitle(m)]);
+        }""")
+        assert found == [["opus", "claude", "Opus 5.5"], ["opus", "claude", "Opus 5.6"], ["haiku", "claude", "Haiku 5"],
+                         ["sol", "gpt", "Sol 6.1"], ["astra", "gpt", "Astra 6.1"], ["gpt", "gpt", "GPT 5"],
+                         ["gemini", "gemini", "Gemini 3.5"], [None, None, "other-model"], [None, None, None]]
+        assert not errors
+    finally:
+        await page.context.close()
+
+
+@pytest.mark.parametrize("moves,sent", [
+    ([("question", "T-1", None), ("request", "T-2", None)], None),
+    ([("handoff_accept", "T-2", "a"), ("handoff_accept", "T-1", "b")], "отдал 2 · получил 0 · по"),
+    ([("handoff_accept", "T-1", "a"), ("handoff_offer", "T-1", "a"), ("question", "T-1", None)], "отдал 1 · получил 0 · по"),
     # Предложение без принятия — не передача.
-    ([("handoff_offer", "T-1", "a")], "→предложено 1", "отдал 0 · получил 0 · предложил 1"),
+    ([("handoff_offer", "T-1", "a")], "отдал 0 · получил 0 · предложил 1"),
     # На границе часа: принятие старого предложения и новое предложение той же карточки.
-    ([("offer_sent", "T-1", "new"), ("offer_accepted", "T-1", "old")], "→1предложено 1", "отдал 1 · получил 0 · предложил 1"),
+    ([("offer_sent", "T-1", "new"), ("offer_accepted", "T-1", "old")], "отдал 1 · получил 0 · предложил 1"),
     # Без номера предложения связь не доказана: ни приём, ни предложение передачей не считаются.
-    ([("handoff_accept", "T-1", None), ("handoff_offer", "T-1", None)], "→без номера 2", "отдал 0 · получил 0 · без номера 2"),
+    ([("handoff_accept", "T-1", None), ("handoff_offer", "T-1", None)], "отдал 0 · получил 0 · без номера 2"),
 ])
-async def test_only_an_acceptance_with_the_same_offer_id_is_a_handoff(served, chromium, moves, line, sent):
+async def test_only_an_acceptance_with_the_same_offer_id_is_a_handoff(served, chromium, moves, sent):
     page, errors = await _open(chromium, served, 1280, {"inbox_error": False, "routes": _routes(moves=moves)})
     try:
         office = page.locator("#launcher .vo-office")
-        # Журнал уже на экране: отсутствие линии ниже — это ответ, а не ожидание.
+        # Журнал уже на экране: отсутствие передач ниже — это ответ, а не ожидание.
         await expect(office.get_by_text("Claude-A → Координация")).to_have_count(len(moves))
-        hop = office.locator(".vo-hop[data-from=dev][data-to=pm]")
-        await expect(hop).to_have_count(1 if line else 0)
-        await expect(office.locator(".vo-link")).to_have_count(1 if line else 0)
-        await expect(office.locator(".vo-link[data-done=true]")).to_have_count(1 if re.match(r"→\d", line or "") else 0)
         await office.locator(".vo-person", has_text="Claude-A").click()
         panel = office.locator("#vo-dept-detail")
         await expect(panel.locator("h4")).to_have_text("Claude-A")
-        if line:
-            await expect(hop).to_have_text(line)
-            await expect(hop).to_be_visible()
-            assert await hop.evaluate("e => e.getBoundingClientRect().right <= e.closest('.vo-plan').getBoundingClientRect().right + 1")
+        if sent:
             await expect(panel).to_contain_text(sent)
         else:
             await expect(panel).not_to_contain_text("Передачи за час")
@@ -292,12 +297,12 @@ async def test_only_an_acceptance_with_the_same_offer_id_is_a_handoff(served, ch
 async def test_a_session_that_came_back_without_resume_is_one_row(served, chromium):
     page, errors = await _open(chromium, served, 1280, {"inbox_error": False, "routes": _routes(twin=True)})
     try:
-        people = page.locator("#launcher .vo-office .vo-floor .vo-person")
+        people = page.locator("#launcher .vo-office .vo-hall .vo-person")
         await expect(people).to_have_count(11)
         lead = people.filter(has_text="Claude-A")
         await expect(lead).to_have_count(1)
         await expect(lead).to_have_attribute("data-state", "work")
-        await expect(lead).to_contain_text("claude-opus-5-6")
+        await expect(lead).to_have_attribute("data-vo-person", re.compile("ref-4"))
         assert not errors
     finally:
         await page.context.close()
@@ -337,7 +342,7 @@ async def test_board_moves_a_card_while_the_overview_is_still_old(served, chromi
     routes |= {"**/console/api/queue/board": board, "**/console/api/overview": overview}
     page, errors = await _open(chromium, served, 1280, {"inbox_error": False, "routes": routes})
     try:
-        people = page.locator("#launcher .vo-office .vo-floor .vo-person")
+        people = page.locator("#launcher .vo-office .vo-hall .vo-person")
 
         def person(name):
             return people.filter(has=page.locator("b", has_text=re.compile(f"^{re.escape(name)}$")))
@@ -348,6 +353,7 @@ async def test_board_moves_a_card_while_the_overview_is_still_old(served, chromi
         await expect(person(owner).locator(".vo-person-doing")).to_have_text("Передаваемая карточка")
         await expect(person("Claude-A")).to_have_attribute("data-state", "free")
         await expect(people.filter(has_text="Передаваемая карточка")).to_have_count(1)
+        await expect(page.locator("#launcher .vo-news")).to_contain_text("«Передаваемая карточка»: ")
         assert not errors
     finally:
         await page.context.close()
@@ -399,19 +405,18 @@ async def test_unknown_is_never_shown_as_confirmed(served, chromium, fault):
     page, errors = await _open(chromium, served, 1280, {"inbox_error": False, "routes": routes})
     try:
         office = page.locator("#launcher .vo-office")
-        people = office.locator(".vo-floor .vo-person")
+        people = office.locator(".vo-hall .vo-person")
         lead = people.filter(has=page.locator("b", has_text=re.compile("^Claude-A$")))
-        numbers = {key: office.locator(f"[data-vo-metric={key}] strong") for key in ("inbox", "total", "work", "problems", "closed")}
+        numbers = {key: office.locator(f"[data-vo-metric={key}] strong") for key in ("total", "problems")}
+        entry, release = (office.locator(f"[data-vo-station={key}]") for key in ("in", "release"))
         panel = office.locator("#vo-dept-detail")
 
         async def healthy():
             await expect(people).to_have_count(11)
             await expect(lead).to_have_attribute("data-state", "work")
-            await expect(lead.locator(".vo-chart")).to_have_count(1)
-            await expect(office.locator(".vo-hop[data-from=dev][data-to=pm]")).to_have_text("→1предложено 1 · без номера 1")
-            await expect(numbers["inbox"]).to_have_text("3")
+            await expect(entry.locator("strong")).to_have_text("3")
             await expect(numbers["total"]).to_have_text("5")
-            await expect(numbers["closed"]).to_have_text("0")
+            await expect(release).to_contain_text("за сутки закрыто 0")
             await expect(panel).to_contain_text("отдал 1 · получил 0 · предложил 1 · без номера 1")
 
         async def spoil(*sources):
@@ -425,20 +430,20 @@ async def test_unknown_is_never_shown_as_confirmed(served, chromium, fault):
         await healthy()
 
         await spoil("queue/board")
-        for key in ("total", "work", "problems", "closed"):
-            await expect(numbers[key]).to_have_text("неизвестно")
+        for number in numbers.values():
+            await expect(number).to_have_text("неизвестно")
+        await expect(release).not_to_contain_text("закрыто")
         await expect(people.filter(has_text="Собрать отчёт")).to_have_count(0)
         await expect(people.filter(has_text="Карточек нет")).to_have_count(0)
-        await expect(office.locator(".vo-floor .vo-person:not([data-state=unknown])")).to_have_count(0)
-        await expect(office.locator("[data-vo-room=dev] .vo-state")).to_have_text("неизвестно")
-        await expect(office.locator(".vo-hop")).to_have_count(0)
+        await expect(office.locator(".vo-hall .vo-person:not([data-state=unknown])")).to_have_count(0)
+        await expect(office.locator("[data-vo-station=queue] strong")).to_have_text("—")
         await expect(panel).to_contain_text("Неизвестно: доска")
         await spoil()
         await healthy()
 
         await spoil("agents/activity")
         await expect(office.locator(".vo-feed-info")).to_have_text("Передачи: неизвестно.")
-        await expect(office.locator(".vo-hop, .vo-link, .vo-feed li")).to_have_count(0)
+        await expect(office.locator(".vo-feed li")).to_have_count(0)
         await expect(panel.locator("dt:text-is('Передачи за час') + dd")).to_have_text("неизвестно")
         await expect(office.get_by_text(re.compile("предлож|без номера|null|false|undefined"))).to_have_count(0)
         await spoil()
@@ -447,10 +452,8 @@ async def test_unknown_is_never_shown_as_confirmed(served, chromium, fault):
         await spoil("overview")
         # Держателей подтверждает доска, остальные участники и их активность неизвестны.
         await expect(people).to_have_count(4)
-        await expect(office.locator(".vo-floor .vo-chart")).to_have_count(0)
-        await expect(office.locator(".vo-floor > .vo-note")).to_contain_text("Сессии: ")
-        await expect(office.locator(".vo-floor > .vo-note")).not_to_contain_text("никого нет")
-        await expect(office.locator("[data-vo-room=otk] .vo-state")).to_have_text("неизвестно")
+        await expect(office.locator(".vo-hall > .vo-note")).to_contain_text("Сессии: ")
+        await expect(office.locator(".vo-hall > .vo-note")).not_to_contain_text("никого нет")
         await expect(panel).to_contain_text("неизвестно")
         await expect(panel).not_to_contain_text(re.compile("не на связи|больше не"))
         await spoil()
@@ -458,16 +461,16 @@ async def test_unknown_is_never_shown_as_confirmed(served, chromium, fault):
 
         await spoil("agents")
         await expect(people).to_have_count(11)
-        await expect(office.locator(".vo-floor .vo-person[data-state=free]")).to_have_count(0)
-        await expect(office.locator("[data-vo-room=dot] .vo-state")).to_have_text("неизвестно")
+        await expect(office.locator(".vo-hall .vo-person[data-state=free]")).to_have_count(0)
+        await expect(office.locator("[data-vo-station=dispatch]")).to_contain_text("неизвестно")
         await spoil()
         await healthy()
 
         if fault == "устарели":
             await page.evaluate("() => { const now = Date.now; Date.now = () => now() + 180_000; }")
         await spoil("inbox")
-        await expect(numbers["inbox"]).to_have_text("неизвестно")
-        await office.locator("[data-vo-metric=inbox]").click()
+        await expect(entry.locator("strong")).to_have_text("—")
+        await entry.click()
         await expect(panel).to_contain_text("Неизвестно: входящие")
         assert not errors
     finally:
@@ -486,13 +489,13 @@ async def test_open_panel_follows_the_holder_when_the_registry_answers(served, c
     page, errors = await _open(chromium, served, 1280, {"inbox_error": False, "routes": routes})
     try:
         office = page.locator("#launcher .vo-office")
-        await office.locator(".vo-floor .vo-person", has_text="Claude-A").click()
+        await office.locator(".vo-hall .vo-person", has_text="Claude-A").click()
         panel = office.locator("#vo-dept-detail")
         await expect(panel.locator("dt:text-is('Связь') + dd")).to_have_text("неизвестно")
         answered.set()
         await expect(panel.locator("dt:text-is('Связь') + dd")).to_contain_text("на связи")
         await expect(panel).not_to_contain_text("больше не на связи")
-        await expect(office.locator(".vo-floor .vo-person[aria-expanded=true]")).to_contain_text("Claude-A")
+        await expect(office.locator(".vo-hall .vo-person[aria-expanded=true]")).to_contain_text("Claude-A")
         assert not errors
     finally:
         answered.set()

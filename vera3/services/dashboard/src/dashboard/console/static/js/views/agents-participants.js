@@ -1,4 +1,4 @@
-import { AGENTS, sessionKey } from "../portraits.js";
+import { AGENTS, ownFace } from "../portraits.js";
 import { actorName } from "../ui.js";
 
 export const identity = ({ agent, session }) => JSON.stringify([agent, session ?? null]);
@@ -75,7 +75,7 @@ export function participants(data, people) {
     const group = role.id === "developer" ? "Разработка" : role.id === "otk" ? "ОТК" : null;
     const id = group ? groupId(group) : JSON.stringify(["role",role.id]);
     const actor = add({id,kind:"role",label:role.name});
-    Object.assign(actor,{role,symbol:symbols[role.id],pinned:true,
+    Object.assign(actor,{role,model:data.roleModels?.[role.id],symbol:symbols[role.id],pinned:true,
       detail:role.id === "secretary" ? "Диспетчер и разбор входящих" : "Должность"});
     staff.set(role.id,id);
     for (const tool of role.tools) tools.set(tool.id, {id,tool});
@@ -150,16 +150,14 @@ export function participants(data, people) {
 }
 
 const GROUP_FACE = {"Разработка":"developer", "ОТК":"otk"};
-/** Id портрета участника карты. У служб, подключений и сборных групп лица нет. */
+const FACE_OF_KIND = {coordinator:"vera", dispatcher:"dispatcher", financier:"finance"};
+/** Чей портрет у участника карты: роль и модель. У служб, подключений и сборных групп лица нет. */
 export function faceOf(actor) {
-  if (actor.person) return sessionKey(actor.person);
-  if (actor.profile) return actor.profile.agent_def_id;
-  if (actor.role) return actor.role.id;
-  if (actor.kind === "coordinator") return "vera";
-  if (actor.kind === "dispatcher") return "dispatcher";
-  if (actor.kind === "financier") return "finance";
-  if (actor.kind === "group") return GROUP_FACE[actor.label] ?? null;
-  return Object.hasOwn(AGENTS, actor.service?.id ?? "") ? actor.service.id : null;
+  const {person, role} = actor;
+  if (person) return {id:ownFace(person.actor?.agent), model:person.model};
+  if (actor.profile) return {id:actor.profile.agent_def_id};
+  const id = role ? role.id : FACE_OF_KIND[actor.kind] ?? (actor.kind === "group" ? GROUP_FACE[actor.label] : actor.service?.id);
+  return Object.hasOwn(AGENTS, id ?? "") ? {id, model:actor.model} : null;
 }
 
 export function orderedNodes(actors) {
