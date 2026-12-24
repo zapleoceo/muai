@@ -1,0 +1,121 @@
+-- 129: очередь фактов слоя знаний (docs/knowledge-wiki.md, этап 2). Только добавляет таблицы и триггеры.
+--   knowledge_events  — последняя учтённая мутация каждого события и обработанный seq (остаётся и после отзыва).
+--   knowledge_queue   — одна строка на мутацию: вид, приоритет, отсев, статус, попытки.
+--   knowledge_cursors — где идёт проход архива и какие закрытые источники он пропустил.
+--   knowledge_changes — номера событий, которые появились, изменились или исчезли; очередь их забирает и удаляет.
+--   knowledge_facts   — версии фактов. На этапе 2 в работе не пишутся.
+-- Текста сообщений в таблицах нет, только ссылки и хэши. Роли vera_ro таблицы не выданы: её список явный (037).
+--
+-- Триггеры на events пишут в knowledge_changes один номер строки и только по событиям, разбор которых закончен.
+-- Они работают с момента наката, поэтому накатывать перед включением KNOWLEDGE_QUEUE=shadow, а не заранее:
+-- при off журнал никто не разбирает.
+--
+-- Накат: scripts/apply_migration.sh infra/migrations/129_knowledge_queue.sql (после 120: проход идёт по её индексу).
+-- Откат: KNOWLEDGE_QUEUE=off, пересоздать brain-triage, затем
+-- infra/migrations/rollback/129_knowledge_queue.down.sql. Данные событий не затрагиваются.
+
+\set ON_ERROR_STOP on
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+
+CREATE TABLE IF NOT EXISTS knowledge_events (
+    event_key     VARCHAR(32)  PRIMARY KEY,           -- хэш (source, account, event_id)
+    source        VARCHAR(50)  NOT NULL,
+    account       VARCHAR(255),
+    event_id      VARCHAR(255) NOT NULL,              -- events.source_event_id
+    event_row_id  BIGINT,                             -- events.id; NULL — строки больше нет или у неё другой ключ
+    revision      VARCHAR(64)  NOT NULL,
+    seq           INTEGER      NOT NULL CHECK (seq > 0),
+    retracted     BOOLEAN      NOT NULL DEFAULT false,
+    processed_seq INTEGER      NOT NULL DEFAULT 0,
+    updated_at    TIMESTAMP    NOT NULL DEFAULT (now() AT TIME ZONE 'UTC')
+);
+CREATE INDEX IF NOT EXISTS ix_knowledge_events_row ON knowledge_events (event_row_id);
+
+CREATE TABLE IF NOT EXISTS knowledge_queue (
+    queue_key  VARCHAR(64) PRIMARY KEY,
+    event_key  VARCHAR(32) NOT NULL REFERENCES knowledge_events (event_key),
+    seq        INTEGER     NOT NULL,
+    revision   VARCHAR(64) NOT NULL,
+    change     VARCHAR(12) NOT NULL CHECK (change IN ('new', 'changed', 'retracted')),
+    route      VARCHAR(12) NOT NULL CHECK (route IN ('drop', 'rules', 'model', 'review')),
+    reason     VARCHAR(40) NOT NULL,                  -- причина отсева
+    priority   SMALLINT    NOT NULL,                  -- меньше — раньше
+    status     VARCHAR(12) NOT NULL CHECK (status IN ('pending', 'processing', 'done', 'skipped', 'failed')),
+    outcome    VARCHAR(40),                           -- чем кончилась обработка
+    attempts   SMALLINT    NOT NULL DEFAULT 0,
+    retry_at   TIMESTAMP,
+    started_at TIMESTAMP,
+    created_at TIMESTAMP   NOT NULL,
+    updated_at TIMESTAMP   NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_knowledge_queue_event_seq ON knowledge_queue (event_key, seq);
+CREATE INDEX IF NOT EXISTS ix_knowledge_queue_pending ON knowledge_queue (priority, created_at)
+    WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS ix_knowledge_queue_processing ON knowledge_queue (started_at)
+    WHERE status = 'processing';
+
+CREATE TABLE IF NOT EXISTS knowledge_cursors (
+    name        VARCHAR(20) PRIMARY KEY,
+    received_at TIMESTAMP,
+    event_id    BIGINT      NOT NULL DEFAULT 0,       -- events.id
+    closed      JSONB       NOT NULL DEFAULT '[]',    -- пропущенное: [источник, аккаунт, число событий]
+    updated_at  TIMESTAMP   NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS knowledge_changes (
+    id           BIGSERIAL PRIMARY KEY,
+    event_row_id BIGINT    NOT NULL,
+    created_at   TIMESTAMP NOT NULL DEFAULT (now() AT TIME ZONE 'UTC')
+);
+
+CREATE TABLE IF NOT EXISTS knowledge_facts (
+    fact_id      VARCHAR(20)  NOT NULL,
+    version      INTEGER      NOT NULL CHECK (version > 0),
+    current      BOOLEAN      NOT NULL,               -- последняя версия факта
+    event_key    VARCHAR(32)  NOT NULL REFERENCES knowledge_events (event_key),
+    revision     VARCHAR(64)  NOT NULL,
+    seq          INTEGER      NOT NULL,
+    entity_id    VARCHAR(64)  NOT NULL,
+    attribute    VARCHAR(120) NOT NULL,
+    value        TEXT         NOT NULL,
+    unit         VARCHAR(40),
+    author       VARCHAR(255) NOT NULL,
+    valid_from   TIMESTAMP,
+    valid_to     TIMESTAMP,
+    status       VARCHAR(12)  NOT NULL
+                 CHECK (status IN ('proposed', 'confirmed', 'disputed', 'superseded', 'retracted')),
+    derived_from JSONB        NOT NULL DEFAULT '[]',
+    created_at   TIMESTAMP    NOT NULL DEFAULT (now() AT TIME ZONE 'UTC'),
+    PRIMARY KEY (fact_id, version)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_knowledge_facts_current ON knowledge_facts (fact_id) WHERE current;
+CREATE INDEX IF NOT EXISTS ix_knowledge_facts_event ON knowledge_facts (event_key) WHERE current;
+CREATE INDEX IF NOT EXISTS ix_knowledge_facts_basis ON knowledge_facts USING gin (derived_from jsonb_path_ops)
+    WHERE current;
+
+CREATE OR REPLACE FUNCTION knowledge_change_enqueue() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO knowledge_changes (event_row_id)
+    VALUES (CASE WHEN TG_OP = 'DELETE' THEN OLD.id ELSE NEW.id END);
+    RETURN NULL;
+END $$;
+
+-- Пока разбор события не закончен, важность и проект неизвестны: запись придёт со сменой статуса.
+CREATE OR REPLACE TRIGGER knowledge_event_added AFTER INSERT ON events
+FOR EACH ROW WHEN (NEW.triage_status NOT IN ('pending', 'processing', 'media_pending', 'error'))
+EXECUTE FUNCTION knowledge_change_enqueue();
+
+CREATE OR REPLACE TRIGGER knowledge_event_changed
+AFTER UPDATE OF triage_status, content_text, transcript_text, source, account, source_event_id ON events
+FOR EACH ROW WHEN (
+    NEW.triage_status NOT IN ('pending', 'processing', 'media_pending', 'error')
+    AND (OLD.triage_status, OLD.source, OLD.account, OLD.source_event_id, OLD.content_text, OLD.transcript_text)
+        IS DISTINCT FROM
+        (NEW.triage_status, NEW.source, NEW.account, NEW.source_event_id, NEW.content_text, NEW.transcript_text))
+EXECUTE FUNCTION knowledge_change_enqueue();
+
+CREATE OR REPLACE TRIGGER knowledge_event_removed AFTER DELETE ON events
+FOR EACH ROW EXECUTE FUNCTION knowledge_change_enqueue();
+
+COMMIT;

@@ -17,7 +17,7 @@ in the commit message (for cosmetic refactors only).
 | [voice-preliminary.md](./voice-preliminary.md) | Предварительный ответ Веры сразу и проверка/дополнение исполнителем (`VERA_PRELIMINARY_CONFIRMED`) |
 | [model-pilots.md](./model-pilots.md) | Замер 09.2026: PaddleOCR-VL против vision-моделей, parakeet против whisper — цифры, выводы, скрипты пилота |
 | [brain.md](./brain.md) | Triage worker, agent loop, search synthesis, memory |
-| [knowledge-wiki.md](./knowledge-wiki.md) | Единый слой знаний (LLM Wiki): очередь фактов, отсев, факты и версии, доступ по источникам — этап 1 (чистое ядро) |
+| [knowledge-wiki.md](./knowledge-wiki.md) | Единый слой знаний (LLM Wiki): очередь фактов, отсев, факты и версии, доступ по источникам; этап 2 — таблицы и наполнение очереди в тени (`KNOWLEDGE_QUEUE`) |
 | [api.md](./api.md) | Gateway endpoints, dashboard routes |
 | [deploy-ops.md](./deploy-ops.md) | rsync deploy, secrets, monitor, runbook |
 | [domain-model.md](./domain-model.md) | Postgres schema (events, usage_log, gmail_accounts, …) |

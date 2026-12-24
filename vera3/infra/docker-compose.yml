@@ -276,6 +276,12 @@ services:
       # pair_stats: личка считается относительно владельца
       OWNER_TELEGRAM_ID: ${OWNER_TELEGRAM_ID}
       TRIAGE_PAIR_STATS_INTERVAL_S: ${TRIAGE_PAIR_STATS_INTERVAL_S:-21600}
+      # очередь знаний (docs/knowledge-wiki.md): off | shadow, сначала миграция 129
+      KNOWLEDGE_QUEUE: ${KNOWLEDGE_QUEUE:-off}
+      KNOWLEDGE_QUEUE_INTERVAL_S: ${KNOWLEDGE_QUEUE_INTERVAL_S:-10}
+      KNOWLEDGE_QUEUE_BATCH: ${KNOWLEDGE_QUEUE_BATCH:-200}
+      # по номеру узнаётся основной аккаунт телеграма: без него источник для очереди закрыт
+      TELEGRAM_PHONE: ${TELEGRAM_PHONE:-}
       VERA_DAILY_GLOBAL_CAP_USD: ${VERA_DAILY_GLOBAL_CAP_USD:-2.0}
       BROKER_URL: ${BROKER_URL:-}
       BROKER_PROJECT_KEY: ${BROKER_PROJECT_KEY:-}

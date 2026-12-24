@@ -1,0 +1,150 @@
+"""Что записать в очередь по пачке событий: новые состояния и строки. Чистая логика, пишет `intake_repo`."""
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field, replace
+from datetime import datetime
+
+from vera_shared.knowledge.events_view import (
+    READY_STATUSES,
+    WITHDRAWN_STATUSES,
+    EventView,
+    event_key,
+    sift_input,
+)
+from vera_shared.knowledge.queue import (
+    Change,
+    EventState,
+    Mutation,
+    QueueStatus,
+    SourceRef,
+    next_mutation,
+    priority,
+    state_after,
+)
+from vera_shared.knowledge.sift import Route, SeenMutations, sift
+
+Pair = tuple[str, str]
+
+
+@dataclass(frozen=True)
+class Tracked:
+    """Событие, которое очередь уже знает. `row_id` пуст, когда строки events под этим ключом больше нет."""
+    source: str
+    account: str | None
+    event_id: str
+    row_id: int | None
+    state: EventState
+
+    @property
+    def key(self) -> str:
+        return event_key(self.source, self.account, self.event_id)
+
+
+@dataclass(frozen=True)
+class QueueItem:
+    event_key: str
+    mutation: Mutation
+    route: str
+    reason: str
+    priority: int
+    status: QueueStatus
+
+
+@dataclass
+class Plan:
+    tracked: dict[str, Tracked] = field(default_factory=dict)
+    items: list[QueueItem] = field(default_factory=list)
+    closed: Counter[Pair] = field(default_factory=Counter)
+    counts: Counter[str] = field(default_factory=Counter)
+
+
+class _Planner:
+    def __init__(self, known: Iterable[Tracked], is_open: Callable[[str, str | None], bool],
+                 now: datetime) -> None:
+        self.known = {t.key: t for t in known}
+        self.by_row = {t.row_id: t.key for t in self.known.values() if t.row_id is not None}
+        self.is_open, self.now, self.plan = is_open, now, Plan()
+
+    def _save(self, tracked: Tracked) -> None:
+        old = self.known.get(tracked.key)
+        if old is not None and self.by_row.get(old.row_id) == tracked.key:
+            del self.by_row[old.row_id]
+        self.known[tracked.key] = self.plan.tracked[tracked.key] = tracked
+        if tracked.row_id is not None:
+            self.by_row[tracked.row_id] = tracked.key
+
+    def _retract(self, tracked: Tracked, row_id: int | None) -> None:
+        """Отзыв ставится по известной ревизии: текста скрытого или удалённого события здесь уже может не быть."""
+        ref = SourceRef(tracked.source, tracked.account, tracked.event_id, tracked.state.revision)
+        mutation = next_mutation(tracked.state, ref, retracted=True)
+        if mutation is None:
+            if tracked.row_id != row_id:
+                self._save(replace(tracked, row_id=row_id))
+            return
+        self._save(replace(tracked, row_id=row_id, state=state_after(mutation)))
+        score = priority(Change.RETRACTED, importance=None, decision=False, occurred_at=self.now, now=self.now)
+        self.plan.items.append(QueueItem(tracked.key, mutation, Route.RULES, "retracted", score,
+                                         QueueStatus.PENDING))
+        self.plan.counts["retracted"] += 1
+
+    def gone(self, row_id: int) -> None:
+        if key := self.by_row.get(row_id):
+            self._retract(self.known[key], None)
+
+    def event(self, view: EventView) -> None:
+        withdrawn = view.status in WITHDRAWN_STATUSES
+        if not withdrawn and view.status not in READY_STATUSES:
+            self.plan.counts["deferred"] += 1
+            return
+        try:
+            ref = view.ref
+        except ValueError:
+            self.plan.counts["invalid"] += 1
+            return
+        key = event_key(*ref.event)
+        if self.by_row.get(view.row_id, key) != key:
+            self.gone(view.row_id)
+        tracked = self.known.get(key)
+        if withdrawn:
+            if tracked is not None:
+                self._retract(tracked, view.row_id)
+        elif not self.is_open(ref.source, ref.account):
+            self.plan.closed[(ref.source, ref.account or "")] += 1
+            self.plan.counts["closed"] += 1
+        else:
+            self._queue(view, ref, tracked)
+
+    def _queue(self, view: EventView, ref: SourceRef, tracked: Tracked | None) -> None:
+        mutation = next_mutation(tracked.state if tracked else None, ref, retracted=False)
+        if mutation is None:
+            if tracked is not None and tracked.row_id != view.row_id:
+                self._save(replace(tracked, row_id=view.row_id))
+            self.plan.counts["unchanged"] += 1
+            return
+        verdict = sift(sift_input(view, mutation), SeenMutations())
+        score = priority(mutation.change, importance=view.core_importance, decision=verdict.decision,
+                         occurred_at=view.occurred_at, now=self.now)
+        fresh = Tracked(ref.source, ref.account, ref.event_id, view.row_id, state_after(mutation))
+        self._save(fresh)
+        self.plan.items.append(QueueItem(
+            fresh.key, mutation, verdict.route, verdict.reason, score,
+            QueueStatus.PENDING if verdict.keep else QueueStatus.SKIPPED))
+        self.plan.counts["queued" if verdict.keep else "sifted"] += 1
+
+
+def plan_batch(row_ids: Iterable[int], views: Iterable[EventView], known: Iterable[Tracked],
+               is_open: Callable[[str, str | None], bool], now: datetime) -> Plan:
+    """`row_ids` — о каких строках речь; для которых нет `views`, событие удалено.
+
+    Закрытый источник ничего не ставит, но отзыв проходит всегда: он только снимает."""
+    planner = _Planner(known, is_open, now)
+    found = {view.row_id: view for view in views}
+    for row_id in dict.fromkeys(row_ids):
+        view = found.get(row_id)
+        if view is None:
+            planner.gone(row_id)
+        else:
+            planner.event(view)
+    return planner.plan
