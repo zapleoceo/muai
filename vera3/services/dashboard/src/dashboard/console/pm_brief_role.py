@@ -1,6 +1,7 @@
 """The PM role prepares the brief of a card. The document `office_pm` stays the source for the other readers."""
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from vera_shared.office import pm_engine
@@ -17,37 +18,59 @@ FAILURES = 6  # repeats in a row, about a quarter of an hour with the pauses of 
 GONE = "ТЗ уже выдано или передано прежней очереди"
 RULES = "Ожидаются правила проекта и PM"
 Row = dict[str, Any]
+log = logging.getLogger(__name__)
 
 
 async def intake() -> None:
     """Queued cards become events of the engine. A turn that the old PM has started stays with it."""
     for found in await st.rows(office_pm.KIND, states=office_pm.ACTIVE):
-        async with st.atomic():
-            row = await st.require(office_pm.KIND, found["id"])
-            if row["state"] not in office_pm.ACTIVE or old_pm_finishes(row) or row.get("until", "") > st.clock():
-                continue
-            if row.get("engine"):
-                await _follow(row)
-                continue
-            if not pm_engine.takes_new():
-                continue
-            # `attempts` grows with every claim of the old PM, so a brief that comes back gets a new event.
-            event = await roles.enqueue(pm_engine.PM, SOURCE, BRIEF, f"{row['id']}:{row['attempts']}",
-                                        {"task_id": row["id"]}, rank=row["priority"])
-            await st.put(office_pm.KIND, row["id"], dict(row, state="queued", engine=event["id"]))
+        try:
+            await _take(found["id"])
+        except Exception as exc:  # one brief must not hold the others
+            log.warning("Brief %s was not taken: %s", found["id"], type(exc).__name__)
+
+
+async def _take(key: str) -> None:
+    async with st.atomic():
+        row = await st.require(office_pm.KIND, key)
+        if row["state"] not in office_pm.ACTIVE or old_pm_finishes(row) or row.get("until", "") > st.clock():
+            return
+        if row.get("engine"):
+            await _follow(row)
+            return
+        if not pm_engine.takes_new():
+            return
+        # `attempts` grows with every claim of the old PM, so a brief that comes back gets a new event.
+        event = await roles.enqueue(pm_engine.PM, SOURCE, BRIEF, f"{row['id']}:{row['attempts']}",
+                                    {"task_id": row["id"]}, rank=row["priority"])
+        await st.put(office_pm.KIND, row["id"], dict(row, state="queued", engine=event["id"]))
 
 
 async def _follow(row: Row) -> None:
     """Show on the card what its event waits for. The engine may also end the event without asking the role."""
     event = await store.require(row["engine"])
     if event["state"] in office_pm.ENDED:
-        await office_pm.give_up(row["id"], event["error"] or "Обработка остановлена")
+        await office_pm.give_up(row["id"], event.get("error") or "Обработка остановлена")
         return
-    error = event.get("error")
-    reason = error or (event["trace"][-1]["message"] if event.get("due") else "Готовится ТЗ PM")
+    if office_pm.waits_quota(event) and not pm_engine.takes_new():
+        await _give_back(row, event["waits"])
+        await store.save({**event, "due": None})  # its next step sees that the brief is gone and ends it
+        return
+    error, waits = event.get("error"), event.get("waits")  # the next request for the quota shows the same wait
+    reason = error or (event["trace"][-1]["message"] if event.get("due") else waits or "Готовится ТЗ PM")
     state = "retry" if error else "queued"
     if (row["state"], row["reason"]) != (state, reason):
-        await st.put(office_pm.KIND, row["id"], dict(row, state=state, reason=reason))
+        row = await st.put(office_pm.KIND, row["id"], dict(row, state=state, reason=reason))
+        if reason == waits or row.get("quota_told"):
+            await office_pm.show_reason(row)
+        if reason == waits and not row.get("quota_told"):
+            await office_pm.tell_quota(row)
+
+
+async def _give_back(row: Row, reason: str, ready: Row | None = None) -> None:
+    """The brief returns to the queue, a new event or the old PM takes it."""
+    await st.put(office_pm.KIND, row["id"], {**row, **(ready or {}), "engine": None, "state": "retry",
+                                             "reason": reason, "attempts": row["attempts"] + 1})
 
 
 def _stop(event: Row) -> roles.Fail | None:
@@ -76,10 +99,13 @@ def _wait(event: Row, reason: str, ready: Row, seconds: int = 60) -> roles.Done 
 
     async def effect() -> None:
         if row := await _live(event):
-            await st.put(office_pm.KIND, row["id"], {**row, **ready, "engine": None, "state": "retry",
-                                                     "reason": reason, "attempts": row["attempts"] + 1})
+            await _give_back(row, reason, ready)
 
     return roles.Done(reason, effect)
+
+
+async def on_quota(event: Row, message: str) -> roles.Done | roles.Wait:
+    return _wait(event, message, {})
 
 
 async def _basis(project: str) -> tuple[Any, Row]:

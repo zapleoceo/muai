@@ -249,4 +249,11 @@ async def apply(row: Row, answer: roles.Answer) -> Any:
     return await _with_card(row, _decide(answer))
 
 
-ROLE = roles.Role(ID, "ОТК", qa_broker.QUEUE, prepare, apply, qa.engine_works, _named, intake)
+async def _on_quota(row: Row, _message: str) -> Any:
+    """The card does not stand until the reset: Duet or DOT reviews it now."""
+    async def step(_row: Row, item: Row, revision: int, _data: Row, _goal: str) -> roles.Fail:
+        return _manual(item, revision, "Лимит подписки исчерпан")
+    return await _with_card(row, step)
+
+
+ROLE = roles.Role(ID, "ОТК", qa_broker.QUEUE, prepare, apply, qa.engine_works, _named, intake, on_quota=_on_quota)
