@@ -166,7 +166,7 @@ async def room_task_wait(
     decision_owner: Annotated[str | None, Field(max_length=64)] = None,
     instance: Instance = None, ci: WaitCi | None = None,
 ) -> dict[str, Any]:
-    """Законно ждать внешнее событие до срока (until_seconds от сейчас): до срока задача — waiting, после — stale_progress. Любой room_task_progress ожидание снимает. Раньше срока ожидание кончит только метка в начале reason, если больше ничего не ждёте: depends_on=<id> (id есть и в depends_on карточки) или question=<qid>, либо ci: проверка PR закончилась на SHA, который записал сервер (repo, pr, check — точное имя задания основного CI проекта). Wait for an external event with a deadline."""
+    """Законно ждать внешнее событие до срока (until_seconds от сейчас): до срока задача — waiting, после — stale_progress. Любой room_task_progress ожидание снимает. Раньше срока ожидание кончит только метка в начале reason, если больше ничего не ждёте: depends_on=<id> (id есть и в depends_on карточки) или question=<qid>, либо ci: проверка PR закончилась на SHA, который записал сервер (repo, pr, check — точное имя задания основного CI проекта). Лимит своей подписки — не ожидание задачи: верните её в open (или reason=executor_quota), квота остаётся на исполнителе. Wait for an external event with a deadline."""
     if (decision_owner or "").strip().casefold() == "owner":
         raise ToolError("Для решения владельца задайте конкретный вопрос через room_task_ask. "
                         "Обычное ожидание остаётся на контроле исполнителя.")

@@ -13,10 +13,12 @@ from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office import file_barrier, fitness, pm_models, quota_order
 from vera_shared.office.batch_claims import BATCH, batch_id, keep_waiting, not_its_turn
 from vera_shared.office.batches import Card, batch_mode, clean_files, new_files
+from vera_shared.office.executors.broker_marks import unresolved
 from vera_shared.office.executors.broker_reservations import take_turn
 from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.room import estimate
 from vera_shared.room.claim_gate import answered_questions, check_new_lease
+from vera_shared.room.executor_capacity import quota_only
 from vera_shared.room.jira_only import JiraOnly, is_jira_only, require_not_jira_only
 from vera_shared.room.lease_instances import resolve_instance
 from vera_shared.room.office_report import owner_result_text
@@ -41,6 +43,7 @@ from vera_shared.room.task_lease import (
 from vera_shared.room.task_refs import validate_refs
 from vera_shared.room.task_store import _locked
 from vera_shared.room.task_view import task_dict
+from vera_shared.room.wait_link import awaited_ci
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
@@ -291,9 +294,14 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
 
 async def release(*, room: str, task_id: str, agent: str, fencing_token: int,
                   status: str, note: str | None = None, owner_result: str | None = None,
-                  instance: str | None = None, keep_wait: bool = True) -> dict[str, Any]:
+                  instance: str | None = None, keep_wait: bool = True,
+                  executor_quota_seconds: int | None = None, pause_self: bool = False) -> dict[str, Any]:
     """keep_wait=False: ожидание было частью работы самого отпускающего и кончилось вместе с ней."""
     delivery: dict[str, Any] = {"status": status}
+    if executor_quota_seconds is not None:
+        if status != "open" or not 60 <= executor_quota_seconds <= 7 * 86400:
+            raise ValueError("executor quota return requires open and a bounded reset")
+        delivery["executor_quota"] = True
     if owner_result is not None:
         if status != "done":
             raise ValueError("owner_result requires done")
@@ -302,7 +310,7 @@ async def release(*, room: str, task_id: str, agent: str, fencing_token: int,
         raise ValueError(f"release status must be one of {', '.join(RELEASE_STATUSES)}")
     async with get_session() as s:
         row = await held_row(s, room, task_id, agent, fencing_token, instance)
-        if await attestation_for(s, room, task_id) and status != "open":
+        if await attestation_for(s, room, task_id) and (status != "open" or executor_quota_seconds is not None):
             raise TaskBusy("attested task needs receipt completion or open release")
         state = await owner_block(s, row)
         if state.active and status != "blocked":
@@ -313,15 +321,41 @@ async def release(*, room: str, task_id: str, agent: str, fencing_token: int,
             await require_review(s, row)
             if reason := await not_its_turn(s, row, utc_naive_now()):
                 raise TaskBusy(reason)
+        now = utc_naive_now()
+        capacity_wait = (row.auto_pickup and quota_only(row.waiting_reason) and not row.waiting_decision_owner
+                         and not await awaited_ci(s, row) and not await unresolved(s, room, task_id))
+        if executor_quota_seconds is not None:
+            if not row.auto_pickup:
+                raise TaskBusy("manual-pickup card retains its holder wait")
+            if row.pending_handoff_to or await unresolved(s, room, task_id):
+                raise TaskBusy("confirm the previous run or handoff before returning the card for quota")
+            from vera_shared.office.dispatch.waits_repo import record_quota_pause
+            from vera_shared.office.registry.registry_repo import executor_for_update
+
+            # A caller may pause only its own witnessed instance and epoch.
+            if pause_self and row.holder_instance:
+                registered = await executor_for_update(s, row.holder_instance)
+                if (registered and registered.principal == agent
+                        and registered.epoch == row.holder_epoch):
+                    until = now + timedelta(seconds=executor_quota_seconds)
+                    registered.paused_until = max(registered.paused_until or now, until)
+                    record_quota_pause(s, registered.executor_id, now, until)
+            # A pre-existing genuine dependency is independent of this return.
+            row.next_checkpoint_at = None
         row.status = status
         row.lease_holder = None
         row.lease_until = None
-        if status != "open" or not keep_wait or not row.waiting_until or row.waiting_until <= utc_naive_now():
-            clear_holder_wait(row)  # иначе карточку из очереди взяли бы раньше, чем наступит то, чего ждут
+        if (status != "open" or not keep_wait or not row.waiting_until or row.waiting_until <= now
+                or capacity_wait):
+            clear_holder_wait(row)
+            if capacity_wait:
+                await record_event(s, room=room, task_id=task_id, kind="wait_resolved", agent=agent,
+                                   session=row.holder_session, account=row.holder_account,
+                                   fencing_token=fencing_token, data={"executor_quota": True})
         row.pending_handoff_to = None
         if note is not None:
             row.note = note
-        row.updated_at = utc_naive_now()
+        row.updated_at = now
         await record_event(
             s, room=room, task_id=task_id, kind="done" if status == "done" else "released",
             agent=agent, session=row.holder_session, account=row.holder_account,
