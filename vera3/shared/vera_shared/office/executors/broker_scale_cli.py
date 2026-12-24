@@ -26,9 +26,9 @@ from vera_shared.office.executors.broker_port import (
     BrokerCapacity,
     BrokerRefused,
 )
+from vera_shared.office.executors.broker_quota import Login
 from vera_shared.office.executors.broker_scale import (
     MIN_SAMPLES,
-    QuotaKey,
     ScaleBoard,
     configured_settings,
     read_host,
@@ -42,7 +42,7 @@ ROOM = "main"
 @dataclass
 class _Member:
     principal: str
-    quota_key: QuotaKey
+    login: Login
     static_parallel: int
     active: int
     last_capacity: BrokerCapacity | None
@@ -96,7 +96,7 @@ async def report(samples: int, every_s: float) -> list[str]:
         board.join(m)
     for m in members:
         plan = board.plan(m)
-        lines.append(f"{m.principal} (учётка {'/'.join(m.quota_key)}, /n={m.static_parallel}, "
+        lines.append(f"{m.principal} (учётка {'/'.join(m.login)}, /n={m.static_parallel}, "
                      f"занято {m.active}): {plan.text()}")
     lines.append(f"посчитано {datetime.now(UTC):%Y-%m-%d %H:%M} UTC, ничего не изменено")
     return lines

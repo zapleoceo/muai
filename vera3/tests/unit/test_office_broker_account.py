@@ -132,6 +132,14 @@ async def test_only_an_explicit_answer_marks_a_window_as_absent() -> None:
         assert parse_account({"account_id": "owner", "quota_windows": [raw]}).absent_windows == ()
 
 
+@pytest.mark.parametrize(("raw", "kept"), [
+    ("0123456789abcdef", "0123456789abcdef"), (None, None), ("", None), (7, None),
+    ("0123456789ABCDEF", None), ("abc", None), ("owner@example.com", None), ("a" * 65, None)])
+async def test_only_a_short_hex_fingerprint_is_kept(raw, kept) -> None:
+    assert parse_account({"account_id": "owner", "account_fingerprint": raw}).fingerprint == kept
+    assert parse_account({"account_id": "owner"}).fingerprint is None
+
+
 async def test_reason_of_unknown_limits_is_kept_only_without_windows() -> None:
     raw = {"account_id": "owner", "quota_windows": [],
            "quota_unknown": "not_measured"}

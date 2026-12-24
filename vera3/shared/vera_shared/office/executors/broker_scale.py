@@ -13,11 +13,11 @@
 
 Расчёт строгий: чего не знаем, то запрещает. Новый прогон — только если выполнены все условия:
 
-1. Лимиты подписки (`quota_view`, `quota_room`). Окна `5h` и `week` учётки известны, свежие и
-   непротиворечивы. После вычета резервов в каждом остаётся не меньше `QUOTA_FLOOR` (10 %), и
-   оценка нового прогона помещается в остаток. Оценка (`OFFICE_BROKER_RUN_QUOTA`) одна на все
-   карточки. Резерв держит каждый идущий прогон и каждый, что закончился после замера: замер
-   его расхода ещё не видел. Учётка — это провайдер и имя: `owner` у Claude и у Codex разные.
+1. Лимиты подписки (broker_quota.py). Подписка опознана по отпечатку брокера, её окна `5h` и
+   `week` известны, свежие и непротиворечивы. После вычета резервов в каждом остаётся не
+   меньше `QUOTA_FLOOR` (10 %), и оценка нового прогона помещается в остаток. Оценка
+   (`OFFICE_BROKER_RUN_QUOTA`) одна на все карточки. Резерв держит каждый идущий прогон и
+   каждый, что закончился после замера: замер его расхода ещё не видел. Имена одной подписки делят окна и резервы.
 2. Ресурсы сервера (`HostHistory`, `host_room`). Нужны свежие замеры: не меньше `MIN_SAMPLES` за
    `MIN_SPAN`, берётся худшее за `HOST_WINDOW`. Память резервируется под полный пик каждого
    занятого места и нового прогона сверх запаса `reserve_mb`; первый прогон не исключение.
@@ -36,13 +36,21 @@ import math
 import os
 import time
 from collections import deque
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Literal, Protocol
 
-from vera_shared.office.executors.broker_port import BrokerAccount, BrokerCapacity
+from vera_shared.office.executors.broker_port import BrokerCapacity
+from vera_shared.office.executors.broker_quota import (
+    QUOTA_REQUIRED,
+    QUOTA_STALE,
+    QuotaUser,
+    quota_room,
+    quota_view,
+    shares_quota,
+)
 from vera_shared.office.executors.broker_reservations import (
     NO_ROOM_LEFT,
     UNGATED,
@@ -66,14 +74,6 @@ DEFAULT_MAX = 4
 #: выше не поднимается даже флагом; office_executors.max_parallel допускает до 16
 HARD_MAX = 10
 
-#: окна лимита подписки, без любого из них лимит считается неизвестным
-QUOTA_REQUIRED = ("5h", "week")
-#: меньше этого остатка окна новые прогоны не ставятся (процентов)
-QUOTA_FLOOR = 10.0
-#: брокер мерит окна раз в 10 минут; старше этого замер устарел
-QUOTA_STALE = timedelta(minutes=30)
-#: замер «из будущего» дальше этого — часы расходятся, сведения противоречивы
-CLOCK_SKEW = timedelta(minutes=5)
 #: оценка расхода одного прогона, процентов окна (резерв, пока пилот не измерил своё)
 DEFAULT_RUN_QUOTA = {"5h": 10.0, "week": 2.0}
 
@@ -315,101 +315,6 @@ def host_room(view: HostView | None, held: int,
         f"{settings.reserve_mb:.0f} МБ → прогонов на сервере до {total}, занято {held}")
 
 
-# --- лимиты подписки ---------------------------------------------------------------------
-
-#: провайдер и имя учётки: одно имя у разных провайдеров — разные подписки
-QuotaKey = tuple[str, str]
-QuotaState = Literal["ok", "unknown", "stale", "conflict"]
-
-
-@dataclass(frozen=True)
-class QuotaView:
-    state: QuotaState
-    #: окно → использовано, процентов
-    used: dict[str, float]
-    reason: str
-    #: самый старый из учтённых замеров: прогоны, законченные позже, в нём не видны
-    measured_at: datetime | None = None
-
-
-def _time(raw: str) -> datetime | None:
-    try:
-        at = datetime.fromisoformat(raw)
-    except (TypeError, ValueError):
-        return None
-    return at if at.tzinfo else at.replace(tzinfo=UTC)
-
-
-def quota_view(key: QuotaKey, seen: Sequence[BrokerAccount | None],
-               now: datetime) -> QuotaView:
-    """Окна учётки по ответам capacity всех её исполнителей: по каждому окну берётся последний
-    замер. Пусто, нет окна, старый или противоречивый замер — не ok, и новых прогонов нет.
-    Окно, которого по ответу провайдера у подписки нет, не ограничивает; хоть одно окно нужно."""
-    who = f"учётка {'/'.join(key)}"
-    if not seen or any(a is None for a in seen):
-        return QuotaView("unknown", {}, f"{who}: брокер не сообщил лимиты")
-    # окно → замер, сброс, процент; процента нет — такого окна у подписки нет
-    last: dict[str, tuple[datetime, datetime | None, float | None]] = {}
-    for account in seen:
-        assert account is not None
-        if account.account_id != key[1]:
-            return QuotaView("conflict", {}, f"{who}: брокер ответил за {account.account_id}")
-        windows = {w.window: w for w in account.quota_windows}
-        absent = {a.window: a.measured_at for a in account.absent_windows}
-        if both := windows.keys() & absent.keys():
-            return QuotaView("conflict", {}, f"{who}: окно {', '.join(sorted(both))} и есть, и нет")
-        missing = [w for w in QUOTA_REQUIRED if w not in windows and w not in absent]
-        if account.quota_unknown or missing:
-            why = account.quota_unknown or "нет окна " + ", ".join(missing)
-            return QuotaView("unknown", {}, f"{who}: лимиты неизвестны ({why})")
-        for name in QUOTA_REQUIRED:
-            w = windows.get(name)
-            at = _time(w.measured_at if w is not None else absent[name])
-            reset = _time(w.resets_at) if w is not None else None
-            percent = w.percent_used if w is not None else None
-            if at is None or (w is not None and reset is None):
-                return QuotaView("unknown", {}, f"{who}: окно {name} без времени")
-            if at > now + CLOCK_SKEW:
-                return QuotaView("conflict", {}, f"{who}: замер {name} из будущего")
-            old = last.get(name)
-            if old is not None and old[0] == at and (
-                    (old[2] is None) != (percent is None)
-                    or abs((old[2] or 0.0) - (percent or 0.0)) > 1.0):
-                return QuotaView("conflict", {}, f"{who}: два разных замера {name} на "
-                                                 f"{at:%H:%M} UTC")
-            if old is None or (at, percent or 0.0) > (old[0], old[2] or 0.0):
-                last[name] = (at, reset, percent)
-    for name, (at, reset, _) in last.items():
-        if now - at > QUOTA_STALE or (reset is not None and reset <= now):
-            return QuotaView("stale", {}, f"{who}: замер {name} устарел ({at:%H:%M} UTC)")
-    used = {name: percent for name, (_, _, percent) in last.items() if percent is not None}
-    if not used:
-        return QuotaView("unknown", {}, f"{who}: ни одного действующего окна, остаток неизвестен")
-    text = ", ".join(f"{n} осталось {max(0.0, 100 - used[n]):.0f}%" if n in used
-                     else f"{n} у подписки нет" for n in QUOTA_REQUIRED)
-    return QuotaView("ok", used, f"{who}: {text}", min(last[n][0] for n in used))
-
-
-def quota_room(view: QuotaView, held: int, run_quota: dict[str, float]) -> tuple[int | None, str]:
-    """Сколько новых прогонов учётки можно поставить при held резервах. None — лимиты неизвестны.
-
-    Перед каждым новым прогоном в окне остаётся не меньше QUOTA_FLOOR за вычетом резервов, и его
-    оценка помещается в этот остаток."""
-    if view.state != "ok":
-        return None, f"{view.reason} — новых прогонов нет"
-    rooms: list[int] = []
-    for name in view.used:
-        cost = run_quota[name]
-        left = 100.0 - view.used[name] - held * cost
-        need = max(QUOTA_FLOOR, cost)
-        if left < need:
-            return 0, (f"{view.reason}; резервов {held} по {cost:g}% → {name} свободно "
-                       f"{max(0.0, left):.0f}%, нужно {need:g}%, новых прогонов нет")
-        rooms.append(math.floor((left - need) / cost + 1e-9) + 1)
-    each = ", ".join(f"{n} {run_quota[n]:g}%" for n in view.used)
-    return min(rooms), f"{view.reason}; резервов {held}, оценка прогона {each} → новых до {min(rooms)}"
-
-
 # --- решение ------------------------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -426,13 +331,10 @@ class ScalePlan:
         return f"N={self.limit}, новых {self.new}{how}: " + "; ".join(self.reasons)
 
 
-class Scaled(Protocol):
+class Scaled(QuotaUser, Protocol):
     """Что расчёт читает у исполнителя (BrokerExecutor)."""
     @property
     def principal(self) -> str: ...
-
-    @property
-    def quota_key(self) -> QuotaKey: ...
 
     @property
     def static_parallel(self) -> int: ...
@@ -446,9 +348,6 @@ class Scaled(Protocol):
     @property
     def capacity_at(self) -> datetime | None: ...
 
-    @property
-    def last_account(self) -> BrokerAccount | None: ...
-
 
 def plan_for(me: Scaled, everyone: Iterable[Scaled], host: HostView | None, load: Load | None,
              settings: ScaleSettings, now: datetime, *, own: int = 0) -> ScalePlan:
@@ -456,15 +355,15 @@ def plan_for(me: Scaled, everyone: Iterable[Scaled], host: HostView | None, load
     peers = list(everyone)
     if me not in peers:
         peers.append(me)
-    keys = {p.principal: p.quota_key for p in peers}
-    same = [p for p in peers if p.quota_key == me.quota_key]
+    by_name = {p.principal: p for p in peers}
+    same = [p for p in peers if shares_quota(me, p)]
 
     def mine(principal: str) -> bool:
-        # исполнителя убрали из настройки: чья это учётка, неизвестно, и резерв держат все
-        return keys.get(principal, me.quota_key) == me.quota_key
+        # исполнителя убрали из настройки: чья это подписка, неизвестно, и резерв держат все
+        return shares_quota(me, by_name.get(principal, me))
 
     held = load.held if load is not None else ()
-    view = quota_view(me.quota_key, [p.last_account for p in same], now)
+    view = quota_view(me, peers, now)
     unseen = [p for p, at in (load.finished if load is not None else ())
               if view.measured_at is not None and at > view.measured_at and mine(p)]
     on_host = max(0, max(len(held), sum(p.active for p in peers)) - own)

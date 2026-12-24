@@ -26,33 +26,40 @@ from vera_shared.office.executors.broker_scale import (
 )
 from vera_shared.timeutil import utc_naive_now
 
+SECOND = "broker-claude2"
+MARK, OTHER = "a1" * 8, "b2" * 8
+
 
 class _Member:
-    principal, quota_key, static_parallel, active = BROKER, ("claude", "owner"), 1, 0
+    static_parallel, active = 1, 0
 
-    def __init__(self) -> None:
+    def __init__(self, principal: str = BROKER, name: str = "owner", mark: str = MARK) -> None:
+        self.principal, self.login = principal, ("claude", name)
         now = self.capacity_at = datetime.now(UTC)
         at, reset = now.isoformat(), (now + timedelta(hours=2)).isoformat()
-        self.last_account = BrokerAccount("owner", "Max", tuple(
-            BrokerQuotaWindow(name, 90.0, reset, at) for name in ("5h", "week")))
+        self.last_account = BrokerAccount(name, "Max", tuple(
+            BrokerQuotaWindow(window, 90.0, reset, at) for window in ("5h", "week")),
+            fingerprint=mark)
         self.last_capacity = BrokerCapacity("agent:claude", True, 4, 0, 0, 4,
                                             frozenset({"office"}), self.last_account)
 
 
-async def _process(db, task_id: str) -> bool:
+async def _process(db, task_id: str, me: _Member, *others: _Member) -> bool:
     """Отдельная доска — как отдельный процесс: общая у них только база."""
     now = datetime.now(UTC)
     board = ScaleBoard(ScaleSettings(mode="on", run_quota={"5h": 10.0, "week": 10.0}),
                        sampler=lambda: None)
     for minutes in (6, 3, 0):
         board.history.add(HostSample(now - timedelta(minutes=minutes), 16, 64000, 60000, 0, 0, 0.5))
-    async with board.admission(_Member()) as room:
+    for member in (me, *others):
+        board.join(member)
+    async with board.admission(me) as room:
         await asyncio.sleep(0.05)
         if not room.fresh:
             return False
         async with db() as s:
             task = await s.get(RoomTaskRow, ("main", task_id))
-            task.lease_holder = BROKER
+            task.lease_holder = me.principal
             task.lease_until = utc_naive_now() + timedelta(minutes=15)
     return True
 
@@ -61,8 +68,18 @@ async def _process(db, task_id: str) -> bool:
 async def test_two_processes_share_one_last_place(pg_db):  # noqa: F811
     for task_id in ("t1", "t2"):
         await _card(pg_db, task_id, ())
-    assert sorted(await asyncio.gather(_process(pg_db, "t1"), _process(pg_db, "t2"))) == [
-        False, True]
+    assert sorted(await asyncio.gather(
+        _process(pg_db, "t1", _Member()), _process(pg_db, "t2", _Member()))) == [False, True]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("mark", "taken"), [(MARK, [False, True]), (OTHER, [True, True])])
+async def test_two_names_share_a_place_only_within_one_subscription(pg_db, mark, taken):  # noqa: F811
+    for task_id in ("t1", "t2"):
+        await _card(pg_db, task_id, ())
+    first, second = _Member(), _Member(SECOND, "claude-2", mark)
+    assert sorted(await asyncio.gather(
+        _process(pg_db, "t1", first, second), _process(pg_db, "t2", second, first))) == taken
 
 
 @pytest.mark.asyncio

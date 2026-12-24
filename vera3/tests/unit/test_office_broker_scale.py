@@ -19,6 +19,11 @@ from vera_shared.office.executors.broker_port import (  # noqa: E402
     BrokerCapacity,
     BrokerQuotaWindow,
 )
+from vera_shared.office.executors.broker_quota import (  # noqa: E402
+    QUOTA_STALE,
+    QuotaView,
+    quota_view,
+)
 from vera_shared.office.executors.broker_reservations import (  # noqa: E402
     NO_ROOM_LEFT,
     UNGATED,
@@ -28,6 +33,9 @@ from vera_shared.office.executors.broker_reservations import (  # noqa: E402
 
 NOW = datetime(2026, 12, 23, 13, 0, tzinfo=UTC)
 CLAUDE, CODEX = ("claude", "owner"), ("codex", "owner")
+ALIAS = ("claude", "claude-2")
+#: отпечатки двух подписок
+MARK, OTHER = "a1" * 8, "b2" * 8
 EMPTY = Load()
 ON = sc.ScaleSettings(mode="on", max_total=10)
 
@@ -38,10 +46,12 @@ def _iso(delta: timedelta) -> str:
 
 def _account(used5: float = 20, usedw: float = 10, *, account_id: str = "owner",
              measured: timedelta = -timedelta(minutes=5),
-             resets: timedelta = timedelta(hours=2)) -> BrokerAccount:
+             resets: timedelta = timedelta(hours=2),
+             mark: str | None = MARK) -> BrokerAccount:
     return BrokerAccount(account_id, "Max", (
         BrokerQuotaWindow("5h", float(used5), _iso(resets), _iso(measured)),
-        BrokerQuotaWindow("week", float(usedw), _iso(timedelta(days=3)), _iso(measured))))
+        BrokerQuotaWindow("week", float(usedw), _iso(timedelta(days=3)), _iso(measured))),
+        fingerprint=mark)
 
 
 def _cap(free: int = 8, slots: int = 8, enabled: bool = True,
@@ -53,7 +63,7 @@ def _cap(free: int = 8, slots: int = 8, enabled: bool = True,
 @dataclass(eq=False)
 class Member:
     principal: str = "broker-claude"
-    quota_key: sc.QuotaKey = CLAUDE
+    login: tuple[str, str] = CLAUDE
     static_parallel: int = 1
     active: int = 0
     last_capacity: BrokerCapacity | None = None
@@ -68,6 +78,11 @@ def _member(**kw) -> Member:
     if m.last_capacity is None:
         m.last_capacity = _cap(account=account)
     return m
+
+
+def _view(*accounts: BrokerAccount | None) -> QuotaView:
+    me, *others = [_member(principal=f"broker-{n}", account=a) for n, a in enumerate(accounts)]
+    return quota_view(me, others, NOW)
 
 
 def _sample(at: timedelta, *, avail: float = 6000, swap: float = 500, psi: float | None = 0.5,
@@ -282,11 +297,11 @@ def test_a_run_ended_after_the_measurement_still_holds_its_share() -> None:
 def test_one_account_is_shared_and_the_same_name_elsewhere_is_not() -> None:
     a = _member(principal="broker-claude", active=1, account=_account(used5=60))
     b = _member(principal="broker-claude2", account=_account(used5=60))
-    other = _member(principal="broker-codex", quota_key=CODEX, account=_account(used5=60))
+    other = _member(principal="broker-codex", login=CODEX, account=_account(used5=60))
     everyone = [a, b, other]
     assert _plan(b, everyone, host=_calm(**BIG)).new == 3
     assert _plan(other, everyone, host=_calm(**BIG)).new == 4  # тоже owner, но у Codex
-    # чья учётка у снятого исполнителя, неизвестно: его прогон держит место у всех
+    # чья подписка у снятого исполнителя, неизвестно: его прогон держит место у всех
     gone = Load(held=("broker-claude", "broker-gone"))
     assert _plan(b, everyone, host=_calm(**BIG), load=gone).new == 2
     assert _plan(other, everyone, host=_calm(**BIG), load=gone).new == 3
@@ -294,8 +309,8 @@ def test_one_account_is_shared_and_the_same_name_elsewhere_is_not() -> None:
 
 @pytest.mark.parametrize(("account", "state"), [
     (None, "unknown"),
-    (BrokerAccount("owner", "Max", (), "not_measured"), "unknown"),
-    (BrokerAccount("owner", "Max", (_account().quota_windows[0],)), "unknown"),  # нет недельного
+    (BrokerAccount("owner", "Max", (), "not_measured", fingerprint=MARK), "unknown"),
+    (replace(_account(), quota_windows=_account().quota_windows[:1]), "unknown"),  # нет недельного
     (_account(measured=-timedelta(hours=1)), "stale"),        # брокер давно не мерил
     (_account(resets=-timedelta(minutes=1)), "stale"),        # окно сброшено, процент прежний
     (_account(account_id="claude-2"), "conflict"),            # ответ за другую учётку
@@ -304,7 +319,7 @@ def test_one_account_is_shared_and_the_same_name_elsewhere_is_not() -> None:
 def test_unknown_stale_or_conflicting_quota_means_no_new_run(account, state) -> None:
     idle, busy = _member(static_parallel=2), _member(static_parallel=2, active=1)
     idle.last_account = busy.last_account = account
-    assert sc.quota_view(CLAUDE, [account], NOW).state == state
+    assert _view(account).state == state
     for m, limit in ((idle, 0), (busy, 1)):  # идущий прогон доводится
         plan = _plan(m, host=_calm(**BIG))
         assert (plan.known, plan.new, plan.limit) == (False, 0, limit)
@@ -312,11 +327,12 @@ def test_unknown_stale_or_conflicting_quota_means_no_new_run(account, state) -> 
 
 def _without_5h(at: timedelta = -timedelta(minutes=5), usedw: float = 10) -> BrokerAccount:
     return BrokerAccount("owner", "Max", (_account(usedw=usedw).quota_windows[1],),
-                         absent_windows=(BrokerAbsentWindow("5h", _iso(at)),))
+                         absent_windows=(BrokerAbsentWindow("5h", _iso(at)),),
+                         fingerprint=MARK)
 
 
 def test_a_window_the_provider_says_does_not_exist_is_not_a_limit() -> None:
-    view = sc.quota_view(CLAUDE, [_without_5h()], NOW)
+    view = _view(_without_5h())
     assert (view.state, view.used) == ("ok", {"week": 10.0}) and "5h у подписки нет" in view.reason
     assert _plan(_member(account=_without_5h(usedw=90)), host=_calm(**BIG)).new == 1
     assert _plan(_member(account=_without_5h(usedw=90.1)), host=_calm(**BIG)).new == 0
@@ -327,21 +343,23 @@ def test_a_window_the_provider_says_does_not_exist_is_not_a_limit() -> None:
     (_without_5h(timedelta(hours=1)), "conflict"),
     (replace(_account(), absent_windows=_without_5h().absent_windows), "conflict"),  # и есть, и нет
     (BrokerAccount("owner", "Max", absent_windows=tuple(
-        BrokerAbsentWindow(name, _iso(timedelta(0))) for name in ("5h", "week"))), "unknown"),
-    (BrokerAccount("owner", "Max", absent_windows=_without_5h().absent_windows), "unknown"),
+        BrokerAbsentWindow(name, _iso(timedelta(0))) for name in ("5h", "week")),
+        fingerprint=MARK), "unknown"),
+    (BrokerAccount("owner", "Max", absent_windows=_without_5h().absent_windows,
+                   fingerprint=MARK), "unknown"),
 ])
 def test_an_absent_window_never_hides_an_unknown_limit(account, state) -> None:
-    assert sc.quota_view(CLAUDE, [account], NOW).state == state
+    assert _view(account).state == state
     assert _plan(_member(account=account), host=_calm(**BIG)).new == 0
 
 
-def test_the_latest_answer_decides_whether_the_window_exists() -> None:
+def test_a_measured_window_outweighs_an_answer_that_it_does_not_exist() -> None:
     measured = _account(used5=95)  # тот же момент, что у _without_5h()
-    assert sc.quota_view(CLAUDE, [_without_5h(), measured], NOW).state == "conflict"
+    assert _view(_without_5h(), measured).state == "conflict"
     later = _account(used5=95, measured=-timedelta(minutes=1))
-    assert sc.quota_view(CLAUDE, [_without_5h(), later], NOW).used["5h"] == 95
+    assert _view(_without_5h(), later).used["5h"] == 95
     gone = _without_5h(-timedelta(minutes=1))
-    assert "5h" not in sc.quota_view(CLAUDE, [measured, gone], NOW).used
+    assert _view(measured, gone).used["5h"] == 95  # строже — измеренное окно
 
 
 def test_an_old_capacity_answer_is_unknown() -> None:
@@ -353,12 +371,12 @@ def test_an_old_capacity_answer_is_unknown() -> None:
 def test_two_readings_of_one_moment_must_agree() -> None:
     a = _member(principal="broker-claude", account=_account(used5=20))
     b = _member(principal="broker-claude2", account=_account(used5=60))
-    assert sc.quota_view(CLAUDE, [a.last_account, b.last_account], NOW).state == "conflict"
+    assert _view(a.last_account, b.last_account).state == "conflict"
     assert _plan(a, [a, b], host=_calm(**BIG)).new == 0
-    view = sc.quota_view(CLAUDE, [a.last_account, a.last_account], NOW)
+    view = _view(a.last_account, a.last_account)
     assert (view.state, view.used["5h"]) == ("ok", 20.0)
-    b.last_account = _account(used5=60, measured=-timedelta(minutes=1))  # новее, он и верен
-    view = sc.quota_view(CLAUDE, [b.last_account, a.last_account], NOW)
+    b.last_account = _account(used5=60, measured=-timedelta(minutes=1))  # больше израсходовано
+    view = _view(b.last_account, a.last_account)
     assert (view.state, view.used["5h"], view.measured_at) == (
         "ok", 60.0, NOW - timedelta(minutes=1))
 
@@ -389,7 +407,7 @@ def test_broker_refusal_or_no_free_slot_stops_new_runs() -> None:
 
 def test_total_ceiling_covers_all_executors_of_the_server() -> None:
     a = _member(principal="broker-claude", active=2)
-    b = _member(principal="broker-codex", quota_key=CODEX, active=1)
+    b = _member(principal="broker-codex", login=CODEX, active=1)
     assert _plan(b, [a, b], host=_calm(**BIG), settings=replace(ON, max_total=3)).new == 0
     assert _plan(b, [a, b], host=_calm(**BIG), settings=replace(ON, max_total=5)).new == 2
 
@@ -408,7 +426,7 @@ def _board(mode: str, samples=(), load: Load | None = EMPTY) -> sc.ScaleBoard:
     source = iter(samples)
 
     async def reader(since: datetime) -> Load:
-        assert since == NOW - sc.QUOTA_STALE
+        assert since == NOW - QUOTA_STALE
         if load is None:
             raise OSError("no database")
         return load

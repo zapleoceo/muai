@@ -52,6 +52,8 @@ class BrokerAccount:
     quota_unknown: str | None = None
     #: окна, которых у подписки нет по прямому ответу провайдера
     absent_windows: tuple[BrokerAbsentWindow, ...] = ()
+    #: одинаков у всех имён одной подписки, не раскрывает её; None — брокер её не опознал
+    fingerprint: str | None = None
 
 
 @dataclass(frozen=True)

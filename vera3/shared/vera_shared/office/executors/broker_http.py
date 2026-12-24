@@ -53,6 +53,8 @@ def refusal_for(status: int, codes: Mapping[int, RefusalCode] = _REFUSALS) -> Re
 
 #: как account в OFFICE_BROKER_EXECUTORS: короткое имя, не email и не ключ
 _ACCOUNT_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}")
+#: account_fingerprint брокера: HMAC, короткий hex
+_FINGERPRINT_RE = re.compile(r"[0-9a-f]{16,64}")
 _PLAN_MAX = 64
 QUOTA_WINDOWS = ("5h", "week")
 QUOTA_UNKNOWN = ("login_unconfirmed", "not_measured", "provider_no_data")
@@ -127,11 +129,14 @@ def parse_account(raw: Any) -> BrokerAccount | None:
         if seen is None or (datetime.fromisoformat(a.measured_at)
                             > datetime.fromisoformat(seen.measured_at)):
             absent[a.window] = a
-    reason = raw.get("quota_unknown")
+    reason, mark = raw.get("quota_unknown"), raw.get("account_fingerprint")
+    if not isinstance(mark, str) or not _FINGERPRINT_RE.fullmatch(mark):
+        mark = None
     return BrokerAccount(account_id, plan.strip() if plan else None,
                          tuple(latest[k] for k in QUOTA_WINDOWS if k in latest),
                          reason if not latest and reason in QUOTA_UNKNOWN else None,
-                         tuple(absent[k] for k in QUOTA_WINDOWS if k in absent))
+                         tuple(absent[k] for k in QUOTA_WINDOWS if k in absent),
+                         mark)
 
 
 def _retry_after(r: httpx.Response) -> int | None:

@@ -34,6 +34,7 @@ from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
 FIRST, SECOND = "broker-claude", "broker-claude2"
+MARK, OTHER = "a1" * 8, "b2" * 8
 
 
 @pytest.fixture
@@ -44,12 +45,14 @@ def pickup(env, monkeypatch):  # noqa: F811
     monkeypatch.setattr(broker_adapter, "PICK_EVERY_S", 0.0)
 
 
-def _measured(used5: float, ago: timedelta = timedelta(0)) -> BrokerAccount:
+def _measured(used5: float, ago: timedelta = timedelta(0), *, name: str = "owner",
+              mark: str | None = MARK) -> BrokerAccount:
     now = datetime.now(UTC)
     at = (now - ago).isoformat()
-    return BrokerAccount("owner", "Max", (
+    return BrokerAccount(name, "Max", (
         BrokerQuotaWindow("5h", used5, (now + timedelta(hours=2)).isoformat(), at),
-        BrokerQuotaWindow("week", 10.0, (now + timedelta(days=3)).isoformat(), at)))
+        BrokerQuotaWindow("week", 10.0, (now + timedelta(days=3)).isoformat(), at)),
+        fingerprint=mark)
 
 
 def _samples(avail: float, psi: float = 0.5) -> list[HostSample]:
@@ -65,8 +68,9 @@ def _board(*, avail: float = 60000, psi: float = 0.5) -> ScaleBoard:
     return board
 
 
-async def _join(board: ScaleBoard, broker: FakeBroker, principal: str = FIRST) -> BrokerExecutor:
-    (worker,) = parse_workers(f"{principal}=claude:{MODEL}@owner")
+async def _join(board: ScaleBoard, broker: FakeBroker, principal: str = FIRST,
+                name: str = "owner") -> BrokerExecutor:
+    (worker,) = parse_workers(f"{principal}=claude:{MODEL}@{name}")
     ex = BrokerExecutor(worker, broker, access=SyntheticAccess(), board=board)
     board.join(ex)
     await board.refresh(force=True)
@@ -97,6 +101,35 @@ async def test_two_executors_of_one_account_take_one_last_place(sqlite_db, picku
     taken = await asyncio.gather(*(ex._pick() for ex in pair))
     assert sorted(taken, key=str) == [None, "accepted"]
     assert len(broker.submitted) == 1 and sum((await _claims(sqlite_db)).values()) == 1
+
+
+async def _aliases(db, *marks: str | None) -> tuple[list[FakeBroker], list[BrokerExecutor]]:
+    """Два имени учётки, у каждого свой ответ брокера; в окне ровно 10 %."""
+    board, brokers, pair = _board(), [], []
+    for principal, name, mark in zip((FIRST, SECOND), ("owner", "claude-2"), marks, strict=True):
+        broker = FakeBroker()
+        broker.account = _measured(90.0, name=name, mark=mark)
+        brokers.append(broker)
+        pair.append(await _join(board, broker, principal, name))
+    await set_policy(db, [FIRST, SECOND])
+    for card in ("t1", "t2"):
+        await open_task(db, card)
+    return brokers, pair
+
+
+async def test_two_names_of_one_subscription_take_one_last_place(sqlite_db, pickup) -> None:
+    brokers, pair = await _aliases(sqlite_db, MARK, MARK)
+    taken = await asyncio.gather(*(ex._pick() for ex in pair))
+    assert sorted(taken, key=str) == [None, "accepted"]
+    assert sum(len(broker.submitted) for broker in brokers) == 1
+
+
+@pytest.mark.parametrize(("second", "taken"), [(OTHER, "accepted"), (None, None)])
+async def test_another_subscription_has_its_own_place_and_an_unknown_one_none(
+        sqlite_db, pickup, second, taken) -> None:
+    _, (first, other) = await _aliases(sqlite_db, MARK, second)
+    assert await first._pick() == "accepted"
+    assert await other._pick() == taken
 
 
 async def test_one_card_is_leased_once_when_both_have_room(sqlite_db, pickup) -> None:
@@ -142,8 +175,9 @@ async def _revoke() -> None:
 
 
 @pytest.mark.parametrize("change", [
-    {"account": _measured(95.0)}, {"account": None}, {"enabled": False}, {"free": 0},
-    {"projects": frozenset()}, {"capacity_refusal": "not_allowed"}, {"down": True}, None])
+    {"account": _measured(95.0)}, {"account": None}, {"account": _measured(20.0, mark=None)},
+    {"enabled": False}, {"free": 0}, {"projects": frozenset()},
+    {"capacity_refusal": "not_allowed"}, {"down": True}, None])
 async def test_a_change_between_capacity_and_submit_stops_the_run(
         sqlite_db, pickup, monkeypatch, change) -> None:
     """change None — у исполнителя сняли допуск к проекту."""

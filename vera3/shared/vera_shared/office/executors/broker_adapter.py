@@ -45,6 +45,7 @@ from vera_shared.office.executors.broker_port import (
     BrokerJobs,
     BrokerRefused,
 )
+from vera_shared.office.executors.broker_quota import Login
 from vera_shared.office.executors.broker_repo import (
     OfferedTask,
     Submission,
@@ -54,7 +55,7 @@ from vera_shared.office.executors.broker_repo import (
 from vera_shared.office.executors.broker_reservations import UNGATED, Admission, offered_mark
 from vera_shared.office.executors.broker_run_state import ActiveRun, LeaseHolder
 from vera_shared.office.executors.broker_runs import pump_run, release_run, report
-from vera_shared.office.executors.broker_scale import QuotaKey, ScaleBoard
+from vera_shared.office.executors.broker_scale import ScaleBoard
 from vera_shared.office.executors.broker_stop import stop_runs
 from vera_shared.office.executors.broker_submit import submit_run
 from vera_shared.office.ports.executor import DeclineReason, NotAllowed, OfferLost
@@ -158,7 +159,7 @@ class BrokerExecutor:
         return self.worker.principal
 
     @property
-    def quota_key(self) -> QuotaKey:
+    def login(self) -> Login:
         return self.worker.capability.removeprefix("agent:"), self.worker.account_id
 
     @property
