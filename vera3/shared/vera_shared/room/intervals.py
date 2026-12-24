@@ -172,6 +172,7 @@ def _with_runs(seg: Segment, runs: list[RunSpan], live: bool) -> Iterable[Segmen
     """Runs over the holding. The later fact wins: a run lifts an earlier pause, a pause noted during it stays."""
     mine = [r for r in runs if r.agent == seg.agent and (seg.kind == HELD or seg.start < r.start
                                                       or (r.stopped and seg.kind == UNKNOWN))]
+    mine.sort(key=lambda r: not r.stopped)  # an open run does not hide a finished one
     edges = {at for r in mine for at in (r.start, r.end) if at and seg.start < at < seg.end}
     at = seg.start
     for end in sorted({*edges, seg.end}):

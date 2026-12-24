@@ -26,7 +26,7 @@ def start_marks(event: Any) -> tuple[Any, ...]:
             case((event.kind == RUN_NOTE, event.data[RUN]["state"].as_string())).label("run"),
             case((event.kind == REPORT, sent["work"])).label("work"),
             case((event.kind == REPORT, sent["state"].as_string())).label("sent_state"),
-            case((event.kind == REPORT, sent["run_id"].as_integer())).label("sent_id"),
+            case((event.kind == REPORT, sent["run_id"].as_string())).label("sent_id"),
             case((event.kind == REPORT, sent["principal"].as_string())).label("sent_by"),
             case((event.kind.in_((*CLAIMS, "handoff_accept")), func.coalesce(
                 data["to_instance"].as_string(), data["instance_id"].as_string(),

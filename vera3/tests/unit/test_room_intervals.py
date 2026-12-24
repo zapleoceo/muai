@@ -323,6 +323,13 @@ def test_a_run_counts_only_for_the_holding_in_which_it_began():
         assert (found[0][1], found[-1][2]) == (2, until), taker
 
 
+@pytest.mark.parametrize(("lease", "around"), [(NOW + timedelta(hours=1), "running"), (T0 + timedelta(minutes=90), "unknown")])
+def test_an_open_run_does_not_hide_a_finished_one(lease, around):
+    events = [given(0, batch=None), run(10, "start"), broker(60, (20, 50))]
+    assert spans(build_segments(events, now=NOW, lease_until=lease))[1:4] == [
+        (around, 10, 20), ("work", 20, 50), (around, 50, 60 if around == "unknown" else 240)]
+
+
 def test_a_run_left_by_another_registration_does_not_go_on():
     """Only the registration that began a run may stop it."""
     first = [via(given(0, batch=None), "li-1"), run(10, "start")]

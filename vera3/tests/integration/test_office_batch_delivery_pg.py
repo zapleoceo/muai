@@ -290,6 +290,9 @@ async def test_the_numbers_of_every_screen(pg_db, monkeypatch):  # noqa: F811
                            data={"broker_run": {"state": "started", "run_id": 7, "principal": "dot"}})
         await record_event(s, room="main", task_id="a3", kind="progress", agent="dot", session=row.holder_session,
                            fencing_token=row.fencing_token, at=now, data={"broker_run": {"state": "settled", "run_id": 7, "work": [[began, end]]}})
+        for spoiled in ("abc", 7.5, True, 2**40, {"a": 1}, None):  # one bad record must not break every lane
+            await record_event(s, room="main", task_id="a3", kind="progress", agent="dot", session=row.holder_session,
+                               fencing_token=row.fencing_token, at=now, data={"broker_run": {"state": "settled", "run_id": spoiled}})
     lanes = {lane.task_id: [bar.kind for bar in lane.bars] for lane in (await desktop_gantt.desktop_gantt()).items}
     assert lanes == {"a0": ["reserved"], "a1": ["reserved"], "a2": ["reserved", "running"], "a3": ["reserved", "held", "work", "held"]}
     assert "a1" not in str(await agent_usage.agent_usage(1, 0))

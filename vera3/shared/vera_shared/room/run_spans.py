@@ -78,7 +78,7 @@ def read_runs(events: Iterable[Any]) -> list[RunSpan]:
     wrote them under the lease in force."""
     runs: list[RunSpan] = []
     holdings: list[_Holding] = []
-    sent: dict[int, _Sent] = {}
+    sent: dict[str, _Sent] = {}
     fence: int | None = None
     held: _Holding | None = None
     began: tuple[str, datetime] | None = None

@@ -20,13 +20,25 @@ WAITS = ("paused", "blocked", "handoff", "waiting", "check", "review")
 
 @dataclass(frozen=True)
 class Holding:
-    """One continuous holding. `lost`: its end was not recorded, `end` is the last mark that proves it."""
+    """One continuous holding. `lost`: its end was not recorded, `end` is the last mark that proves it, `over` is when
+    the next record showed that it had ended."""
 
     agent: str
     instance: str
     start: datetime
     end: datetime
     lost: bool = False
+    over: datetime | None = None
+
+    @property
+    def limit(self) -> datetime:
+        return self.over or self.end
+
+    def owns(self, run: WorkRun) -> bool:
+        """A run belongs to the one holding in which it began, even when the same session takes the card again: no
+        record says that the run went on. A run without a session names no worker, so its holding is all that is known."""
+        return (agent_label(run.agent) == self.agent and self.start <= run.start < self.limit
+                and run.session in (None, self.instance))
 
 
 @dataclass(frozen=True)
@@ -62,7 +74,7 @@ def holdings(events: Iterable[Any], end: datetime, lease_until: datetime | None)
             if held:
                 # A lease that ran out is noticed later, by the watchdog or by the next claim.
                 lost = event.kind in ("lease_expired", "claimed")
-                found.append(replace(held, end=seen if lost else event.at, lost=lost))
+                found.append(replace(held, end=seen if lost else event.at, lost=lost, over=event.at))
             held = Holding(*taker, event.at, event.at) if taker else None
         seen = event.at
     if held:
@@ -71,13 +83,18 @@ def holdings(events: Iterable[Any], end: datetime, lease_until: datetime | None)
     return found
 
 
-def cover(holding: Holding, runs: Iterable[WorkRun], waits: Iterable[Span]) -> Coverage:
-    """Only finished runs of the holder itself count, clipped to the holding and without overlaps.
+def within(run: WorkRun, held: Iterable[Holding]) -> WorkRun:
+    """The run without the work after its holding. Recorded work that fits no known holding stays as it is."""
+    holding = next((h for h in held if h.owns(run)), None)
+    if holding is None or not run.work:
+        return run
+    pieces = clip(run.work, holding.start, holding.limit)
+    return replace(run, work=tuple(pieces) or ((run.start, run.start),))  # a known zero is not an unknown
 
-    A run belongs to the one holding in which it began, even when the same session takes the card again: no record says
-    that the run went on. A run without a session names no worker, so its holding is all that is known."""
-    own = [run for run in runs if run.work and agent_label(run.agent) == holding.agent
-           and holding.start <= run.start < holding.end and run.session in (None, holding.instance)]
+
+def cover(holding: Holding, runs: Iterable[WorkRun], waits: Iterable[Span]) -> Coverage:
+    """Only finished runs the holding `owns` count, clipped to it and without overlaps."""
+    own = [run for run in runs if run.work and holding.owns(run)]
     pieces = clip([span for run in own for span in run.work], holding.start, holding.end)
     # The Broker records when a run was sent and when its result came: the rest of it is a queue.
     queued = [(run.start, run.received) for run in own if run.received]

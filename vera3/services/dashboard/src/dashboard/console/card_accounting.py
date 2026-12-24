@@ -27,6 +27,7 @@ from dashboard.console.card_coverage import (
     cover,
     holding_row,
     holdings,
+    within,
 )
 from dashboard.console.card_sessions import (
     SessionRun,
@@ -133,9 +134,10 @@ def measure(card: Any, events: list[Any], received: datetime | None, receipts: l
     end = ended if card.status in FINAL else now
     start = min(received or card.created_at, card.created_at)
     broker, sessions, since = _runs(events), session_runs(events), _rework_since(events, receipts)
-    runs = [*broker, *(session.work for session in sessions)]
     receipts = dated(receipts, sessions)
     known_end = end if end is not None and end >= start else None
+    held = holdings(events, known_end or now, card.lease_until if known_end else None)
+    runs = [within(run, held) for run in [*broker, *(session.work for session in sessions)]]
     parts: Row = {}
     waits: list[Span] = []
     if known_end is not None:
@@ -149,7 +151,6 @@ def measure(card: Any, events: list[Any], received: datetime | None, receipts: l
             parts["intake"] = intake
     done = _work(runs, since, start, known_end or now)
     work = _work_rows(done)
-    held = holdings(events, known_end or now, card.lease_until if known_end else None)
     covers = [cover(holding, runs, waits) for holding in held]
     missing = _missing(card, events, broker, sessions, receipts, turns, shared, covers)
     kinds = {m["kind"] for m in missing}
