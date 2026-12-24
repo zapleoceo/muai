@@ -8,6 +8,7 @@ import httpx
 import pytest
 from dashboard import auth, calendar_oauth
 from dashboard import gmail_oauth_service as gmail
+from dashboard import google_consent as consent
 from dashboard.app import app
 from dashboard.console import secrets_repo
 from dashboard.console.vera.hub_admin import vera_hub_admin
@@ -29,10 +30,15 @@ EMAIL = "example@example.test"
 @pytest.fixture
 def configured(monkeypatch):
     monkeypatch.setenv("DASHBOARD_BASE_URL", BASE)
-    monkeypatch.setattr(gmail, "CLIENT_ID", "synthetic")
-    monkeypatch.setattr(gmail, "CLIENT_SECRET", "test")
-    monkeypatch.setattr(gmail, "REDIRECT_URI", BASE + CALLBACK)
+    monkeypatch.setattr(consent, "CLIENT_ID", "synthetic")
+    monkeypatch.setattr(consent, "CLIENT_SECRET", "test")
+    monkeypatch.setattr(consent, "REDIRECT_URI", BASE + CALLBACK)
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=BASE)
+
+
+def state_of(url, kind):
+    """The same fields signed for another flow."""
+    return auth.sign(kind + ":" + auth.read_signed(url.params["state"]).split(":", 1)[1])
 
 
 async def _start(browser):
@@ -49,7 +55,7 @@ async def _start(browser):
     assert params["include_granted_scopes"] == "false" and params["access_type"] == "offline"
     assert params["code_challenge_method"] == "S256"
     assert set(params["scope"].split()) == {cal.CALENDAR_SCOPE, cal.EMAIL_SCOPE, "openid"}
-    assert not auth.verify_oauth_state(params["state"])
+    assert params["state"].startswith("calendaroauth:")
     return params
 
 
@@ -60,16 +66,19 @@ async def test_owner_link_and_calendar_state_are_isolated(configured, monkeypatc
         params = await _start(browser)
         gmail_start = httpx.URL((await browser.get("/api/gmail/start")).headers["location"])
         assert "gmail.modify" in gmail_start.params["scope"] and "calendar" not in gmail_start.params["scope"]
-        assert auth.verify_oauth_state(gmail_start.params["state"])
+        assert gmail_start.params["state"].startswith("gmailoauth:")
+        # The Gmail state never opens the Calendar branch, and the cookies are separate.
+        assert (await browser.get(CALLBACK, params={"state": state_of(gmail_start, "calendaroauth"),
+                                                    "code": "x"})).status_code == 403
         state = params["state"]
         assert (await browser.get(CALLBACK, params={"state": state, "error": "denied"})).status_code == 400
-        for bad in (state + "x", auth.sign("calendaroauth:0:0:" + params["code_challenge"])):
+        for bad in (state + "x", auth.sign("calendaroauth:0:0:0:" + params["code_challenge"])):
             assert (await browser.get(CALLBACK, params={"state": bad, "code": "x"})).status_code == 403
         await _start(browser)  # another tab's verifier
         assert (await browser.get(CALLBACK, params={"state": state, "code": "x"})).status_code == 403
         browser.cookies.clear()
         assert (await browser.get(CALLBACK, params={"state": state, "code": "x"})).status_code == 401
-        monkeypatch.setattr(gmail, "CLIENT_ID", "")
+        monkeypatch.setattr(consent, "CLIENT_ID", "")
         browser.cookies.set(auth.COOKIE_NAME, auth.issue_session()[0])
         assert (await browser.get(START)).status_code == 503
         assert await secrets_repo.read(cal.SECRET_NAME) is None
@@ -90,7 +99,7 @@ async def test_calendar_never_changes_gmail_or_installs_unverified_grants(config
             assert str(request.url) == cal.TOKEN_URL
             form = parse_qs(request.content.decode())
             assert form["redirect_uri"] == [BASE + CALLBACK]
-            assert calendar_oauth._challenge(form["code_verifier"][0]) == params["code_challenge"]
+            assert consent.challenge(form["code_verifier"][0]) == params["code_challenge"]
             if token_status != 200:
                 return httpx.Response(token_status, json={
                     "error": "invalid_client", "error_description": "secret-provider-detail",

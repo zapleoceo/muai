@@ -70,15 +70,12 @@ Stable refresh tokens need the OAuth app published in Google Cloud
 Console (mode = Production). In "Testing" mode, Google invalidates
 refresh tokens after 7 days of idle.
 
-If revoked:
-Normal path: the pult, Office → Connectors → Gmail → «Переподключить» next to the mailbox.
+If revoked, the only way back is the pult, Office → Connectors → Gmail → «Переподключить» next to the mailbox.
 It asks for `gmail.modify` (reading included, used only to remove `UNREAD`) and for
-`gmail.readonly` on the IT STEP work mailbox; sending is never requested. If the pult is down:
-1. `scripts/gmail_oauth_helper.py` running in a container exposing
-   `dima.veranda.my/start` route.
-2. Owner opens that URL in their Chrome (already logged into all three Gmail).
-3. Three clicks, three accounts, done.
-4. Ingestor picks up the new refresh tokens next poll cycle (~5 min).
+`gmail.readonly` on the IT STEP work mailbox; sending is never requested. The Google callback needs the owner's dashboard session, the PKCE
+cookie of the same browser and a one-time state (`google_consent`, `sources.md`). `HideLoginCodes`
+(`access_log.py`, installed by `hide_login_codes`) drops the query of any request carrying `code` or
+`state` from the uvicorn access log. The host nginx log is configured outside the repository.
 
 ## Telegram userbot session
 

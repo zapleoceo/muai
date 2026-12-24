@@ -5,10 +5,12 @@ import hashlib
 
 from sqlalchemy import func, select
 from vera_shared.db.engine import get_session
+from vera_shared.db.models_console import ConsoleSecretRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_sources import GmailAccountRow
 from vera_shared.hub.google_calendar import personal_calendar_account
 
+CONSENT = "gmail_consent"  # console_secrets: только счётчик начатых входов, значения там нет
 _KIND = "gmail_grant"  # id — строка gmail_accounts, body.token — отпечаток токена с правом modify
 
 
@@ -27,9 +29,14 @@ async def load_gmail_mailbox(mailbox: int) -> GmailAccountRow | None:
         return await s.get(GmailAccountRow, mailbox)
 
 
-async def save_gmail_refresh_token(email: str, refresh_enc: str, *, can_mark: bool) -> int:
-    """Токен и его право меняются вместе. Ящик снова активен, ошибка снята; новый — заводится."""
+async def save_gmail_refresh_token(email: str, refresh_enc: str, *, can_mark: bool,
+                                   generation: int) -> int | None:
+    """Токен и его право меняются вместе, ящик снова активен. None — принят более поздний вход."""
     async with get_session() as s:
+        current = await s.scalar(select(ConsoleSecretRow.generation).where(
+            ConsoleSecretRow.name == CONSENT).with_for_update())
+        if (current or 0) != generation:
+            return None
         row = await s.scalar(select(GmailAccountRow).where(
             func.lower(GmailAccountRow.email) == email.lower()).with_for_update())
         if row is None:

@@ -17,9 +17,9 @@ async def test_access_and_reconnect_per_mailbox(served, chromium, sqlite_db, mon
 
     monkeypatch.setattr(connectors, "gmail_oauth_configured", lambda: True)
     monkeypatch.setenv("DASHBOARD_BASE_URL", "https://dashboard.invalid")
-    reader = await save_gmail_refresh_token("a.very.long.synthetic.name@example.test", "one", can_mark=False)
-    marker = await save_gmail_refresh_token("second@example.test", "two", can_mark=True)
-    work = await save_gmail_refresh_token("me@itstep.org", "three", can_mark=False)
+    reader = await save_gmail_refresh_token("a.very.long.synthetic.name@example.test", "one", can_mark=False, generation=0)
+    marker = await save_gmail_refresh_token("second@example.test", "two", can_mark=True, generation=0)
+    work = await save_gmail_refresh_token("me@itstep.org", "three", can_mark=False, generation=0)
     page, errors = await open_console(chromium, served, width, "#connectors")
     page.set_default_timeout(10000)
     section = view(page, "connectors")
