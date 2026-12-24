@@ -98,3 +98,18 @@ def test_unknown_can_be_dismissed_but_not_posted():
     assert ledger.Record(**data, archived=True).archived
     with pytest.raises(ValueError, match="Выберите тип"):
         ledger.Record(**data)
+
+
+def test_paid_receipt_components_not_independent_movements(parse):
+    rows = parse("Subtotal: 10 USD\nTax: 2 USD\nAmount paid: 12 USD", "Payment receipt")
+    assert [(r["id"], r["amount"], r["kind"]) for r in rows] == [("evt-1-2", "12", "expense")]
+    # An incomplete or multi-payment document cannot be collapsed by amount.
+    rows = parse("Amount paid: 12 USD\nAmount paid: 12 USD", "Payment receipt")
+    assert [r["id"] for r in rows] == ["evt-1-0", "evt-1-1"]
+
+
+def test_reply_does_not_recreate_quoted_payment(parse):
+    rows = parse("Charged 13 USD\nOn Mon, Example wrote:\n> Charged 12 USD", "Payment receipt")
+    assert [(r["id"], r["amount"]) for r in rows] == [("evt-1-0", "13")]
+    rows = parse("> Charged 12 USD\nCharged 15 USD", "Payment receipt")
+    assert [(r["id"], r["amount"]) for r in rows] == [("evt-1-1", "15")]

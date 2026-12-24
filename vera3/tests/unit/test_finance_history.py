@@ -269,3 +269,21 @@ async def test_reimport_after_owner_code_preserves_one_operation_and_isolates_ru
         assert keyed["27"]["key"] == keyed["28"]["key"] != keyed["29"]["key"]
         assert not any(r["rule"] for r in updated["items"])
         assert keyed["30"]["reason"] and not keyed["30"]["key"]
+
+
+async def test_posted_payment_does_not_require_confirmation_without_recipient_key(sqlite_db):
+    await _receipt("op-901", None, "27")
+    async with client(console_app()) as c:
+        before = (await c.get(VIEW)).json()
+        row, = before["items"]
+        assert row["confirmation_required"] and row["reason"]
+        entry = {k: row[k] for k in ("payer", "account_owner", "kind", "amount", "day", "currency")}
+        entry.update(rev=0, title="Тетради", category="Чтение", account="Test")
+        assert (await c.post(BASE + "/" + row["id"], json=entry)).status_code == 200
+        after = (await c.get(VIEW)).json()
+        posted, = after["items"]
+        assert posted["posted"] and not posted["confirmation_required"]
+        # Rule eligibility is unchanged, even though payment was confirmed.
+        assert posted["reason"] and not posted["key"]
+        assert (await c.post(APPLY, json=_choice(after, [posted], remember=True))).status_code == 422
+        assert not (await c.get(BASE + "/suggestions?month=" + MONTH)).json()["items"]
