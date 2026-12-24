@@ -8,7 +8,16 @@ from pydantic import Field, StringConstraints
 
 from dashboard.console import session, studio_broker
 from dashboard.console.actions import require_same_origin
-from dashboard.console.department import documents, factories, listener, routing
+from dashboard.console.department import (
+    decision,
+    documents,
+    economy,
+    factories,
+    listener,
+    routing,
+    store,
+    worker,
+)
 from dashboard.console.studio_team import api as studio
 from dashboard.console.studio_team import plans, scheduler
 from dashboard.console.studio_team import state as st
@@ -28,6 +37,7 @@ class Duty(plans.Form):
     source: str
     kind: Kind
     enabled: bool
+    audience: Literal["shared", "dot", "claude-duet"] | None = None
     match: st.Row = Field(default_factory=dict)
     priority: int = Field(ge=0, le=1000)
     prompt: Prompt
@@ -38,6 +48,8 @@ class Grants(plans.Form):
     rev: int = Field(ge=0)
     tools: list[str]
     documents: list[str]
+    # Economy mode of scheduled runs. None keeps the saved list, [] switches the mode off.
+    prefetch: list[decision.Action] | None = Field(default=None, max_length=economy.LIMIT)
 
 
 class Incoming(plans.Form):
@@ -61,7 +73,7 @@ def _factory(source: str) -> None:
 
 
 def _summary(row: st.Row) -> st.Row:
-    result = {k: v for k, v in row.items() if k not in {"data", "prompt", "digest", "actions", "pending"}}
+    result = {k: v for k, v in row.items() if k not in {"data", "prompt", "digest", "actions", "pending", "memo"}}
     result["actions"] = [{"tool": a["tool"], "status": a["status"]} for a in row["actions"]]
     return result
 
@@ -73,8 +85,8 @@ async def department() -> st.Row:
     members = [{**{k: a[k] for k in ("agent_def_id", "name", "version", "active")}, "role": a["policy"]["role"]}
                for a in team["agents"] if a["agent_def_id"] not in hidden]
     docs = [{k: d[k] for k in ("id", "title", "rev")} for d in await st.rows("document")]
-    latest = await st.rows(routing.EVENT, 80)
-    active = await st.rows(routing.EVENT, states=("unmatched", "queued", "running", "sending", "executing"))
+    latest = await store.rows(80)
+    active = await store.rows(states=("unmatched", *worker.ACTIVE))
     rows = {e["id"]: e for e in [*latest, *active]}
     return {"factories": factories.catalog(), "subscriptions": listener.events(), "agents": members,
             "duties": team["duties"], "grants": team["grants"],
@@ -90,12 +102,17 @@ async def save_duty(key: Key, body: Duty) -> st.Row:
             raise HTTPException(422, "Фильтр данных применим только к входящим событиям")
         if body.kind != "daily" or not body.time:
             raise HTTPException(422, "Укажите время ежедневного запуска")
-        data["next"] = plans.next_time({**data, "trigger": "daily"})
     else:
         _factory(body.source)
         data.update(time=None, next=None)
     async with st.atomic():
         await plans.current(body.agent)
+        previous = await st.find(routing.DUTY, key)
+        if body.audience is None:
+            data["audience"] = previous.get("audience", "shared") if previous else "shared"
+        if body.source == "schedule":
+            same_schedule = previous and all(previous.get(k) == data[k] for k in ("source", "time", "enabled"))
+            data["next"] = previous.get("next") if same_schedule else plans.next_time({**data, "trigger": "daily"})
         if body.enabled and body.kind in listener.events().get(body.source, []) and not any(
             d["enabled"] and (d["source"], d["kind"]) == (body.source, body.kind)
             for d in await st.rows(routing.DUTY)
@@ -109,11 +126,19 @@ async def save_grants(agent_id: plans.Key, body: Grants) -> st.Row:
     known = {t["id"] for f in factories.catalog() for t in f["tools"]}
     if not set(body.tools) <= known:
         raise HTTPException(422, "Неизвестный инструмент")
+    tools, docs = list(dict.fromkeys(body.tools)), list(dict.fromkeys(body.documents))
     async with st.atomic():
         await plans.current(agent_id)
         await documents.context(body.documents)
-        return await st.edit(routing.GRANT, agent_id, body.rev, {
-            "tools": list(dict.fromkeys(body.tools)), "documents": list(dict.fromkeys(body.documents))})
+        if body.prefetch is None:
+            # A form without the list keeps it; removing a tool also removes its prefetch.
+            kept = (await routing.grant(agent_id)).get("prefetch") or []
+            prefetch = [item for item in kept if item["tool"] in tools]
+        else:
+            prefetch = economy.reads([item.model_dump() for item in body.prefetch],
+                                     {"tools": tools, "documents": docs})
+        data = {"tools": tools, "documents": docs, **({"prefetch": prefetch} if prefetch else {})}
+        return await st.edit(routing.GRANT, agent_id, body.rev, data)
 
 
 @router.post("/events", dependencies=WRITE)
@@ -134,7 +159,7 @@ async def manual(body: Manual) -> st.Row:
 
 @router.get("/events/{key}")
 async def event_detail(key: Key) -> st.Row:
-    row = await st.require(routing.EVENT, key)
+    row = await store.require(key)
     return {k: v for k, v in row.items() if k not in {"digest", "pending"}}
 
 
@@ -146,8 +171,8 @@ async def route_again(key: Key) -> st.Row:
 @router.post("/events/{key}/stop", dependencies=WRITE)
 async def stop_event(key: Key) -> st.Row:
     async with st.atomic():
-        row = await st.require(routing.EVENT, key)
-        if row["state"] not in ("queued", "running"):
+        row = await store.require(key)
+        if row["state"] not in routing.STOPPABLE:
             raise HTTPException(409, "Этап изменился, обновите журнал")
         saved = await routing.record(row, "cancelled", "control", "Владелец остановил обработку")
     if row["state"] == "running":

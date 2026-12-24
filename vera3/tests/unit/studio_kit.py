@@ -46,7 +46,10 @@ class FakeBroker:
         return {"id": model_id, "chat": "chat:fast", "owned_by": "codex-sub"}
 
     async def submit(self, agent: dict[str, Any], model: dict[str, Any], prompt: str,
-                     priority: str, request_id: str) -> dict[str, Any]:
+                     priority: str, request_id: str,
+                     before_post: studio_broker.Hold | None = None) -> dict[str, Any]:
+        if before_post:
+            await before_post({"messages": [{"role": "user", "content": prompt}]}, {"capability": model["chat"]})
         self.calls.append((agent, prompt))
         return {"job_id": len(self.calls)}
 

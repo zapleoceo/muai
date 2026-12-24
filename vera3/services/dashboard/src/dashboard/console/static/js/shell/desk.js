@@ -1,29 +1,31 @@
-/** Стол Vera OS (по Vera Studio): док приложений внизу и одно видимое окно со «светофором»
- * (закрыть, свернуть, развернуть) и боковой панелью разделов. От 851 px окно двигается за
- * заголовок и тянется за угол, место помнит браузер; уже — окно во весь стол, разделы строкой.
+/** Стол Vera OS: дашборд, независимые окна и док снизу. На узком экране
+ * окно занимает весь рабочий стол. Положение окон хранится на сервере (`layout.js`).
  * Карточки и формы открываются в рабочей области окна (`dialog.inspector`, см. `modal`). */
-import { box, button, empty, errorPanel, getStored, h, hide, icon, remember, span, tool } from "../../studio/ui.js";
-import { APPS, appOf, menuSections, parentOf, sectionOf } from "../apps.js";
+import { box, button, empty, errorPanel, h, hide, icon, span, tool } from "../kit.js";
+import { APPS, MOVED, appOf, menuSections, parentOf, sectionOf } from "../apps.js";
 import { patchChildren } from "../patch.js";
+import { preserve } from "../preserve.js";
 
-const NARROW = 851;
-const primaryTab = { sources: "Состояние", hub: "Серверы", tasks: "Доска", settings: "Режимы",
-  tools: "Каталог", flows: "Сценарии", models: "Каталог" };
+const COMPACT_NAV = 740;
+const primaryTab = { sources: "Состояние", hub: "Серверы", settings: "Режимы",
+  tools: "Каталог", flows: "Сценарии" };
 const clamp = (v, a, b) => Math.max(a, Math.min(v, b));
 
 /**
  * @param {{render: (id: string, section: string) => Promise<Node>,
  *          mount: (section: string, view: Function, root: HTMLElement, params?: object) => {refresh: Function, aim?: Function},
- *          onChange: () => void}} hooks render — разделы Vera Studio, mount — наши экраны Офиса
+ *          onChange: () => void, layout: ReturnType<typeof import("./layout.js").createLayout>}} hooks render — разделы Vera Studio, mount — наши экраны Офиса
  */
-export function desktop({ render, mount, onChange }) {
+export function desktop({ render, mount, onChange, layout }) {
   const wins = new Map();
   const counters = new Map();
   const dock = document.getElementById("dock");
   const stage = document.getElementById("stage");
+  const compact = matchMedia("(max-width: 850px)");
   let active = null;
+  const order = [];
   const state = {
-    windows: wins, open, refresh, reset, reveal, badge, views, refreshVisible, studioMenu,
+    windows: wins, open, refresh, reset, reveal, badge, views, refreshVisible, studioMenu, applyLayout,
     focus: () => active, section: () => wins.get(active)?.section,
   };
 
@@ -35,51 +37,134 @@ export function desktop({ render, mount, onChange }) {
     const [x, y, a, b] = w.rect || [(W - width) / 2, (H - height) / 2, width, height];
     const ww = clamp(a, Math.min(615, W), W);
     const hh = clamp(b, Math.min(H, 340), H);
-    const rect = innerWidth < NARROW || w.max ? [0, 0, W, H] : [clamp(x, 0, W - ww), clamp(y, 0, H - hh), ww, hh];
+    const rect = compact.matches || w.max ? [0, 0, W, H] : [clamp(x, 0, W - ww), clamp(y, 0, H - hh), ww, hh];
     ["left", "top", "width", "height"].forEach((p, i) => { w.el.style[p] = `${Math.round(rect[i])}px`; });
     w.el.classList.toggle("max", Boolean(w.max));
+    w.moveHandle.tabIndex = compact.matches || w.max ? -1 : 0;
+    w.maximize.title = w.max ? "Восстановить размер" : "Развернуть";
+    w.maximize.setAttribute("aria-label", w.maximize.title);
+    const compactNav = Math.round(rect[2]) <= COMPACT_NAV;
+    if (w.compactNav !== compactNav) {
+      w.compactNav = compactNav;
+      highlight(w);
+    }
+  }
+
+  /** Положение окна, каким его видно (после зажима в пределы стола), — его и храним. */
+  const shown = (w) => [w.el.offsetLeft, w.el.offsetTop, w.el.offsetWidth, w.el.offsetHeight];
+
+  function adjust(w, [x, y, width, height], dx, dy, resize) {
+    w.rect = resize ? [x, y, Math.min(stage.clientWidth - x, width + dx),
+      Math.min(stage.clientHeight - y, height + dy)] : [x + dx, y + dy, width, height];
+    bounds(w);
+  }
+
+  function rememberBounds(w) {
+    w.rect = shown(w);
+    layout.set(w.id, { rect: w.rect, max: false });
   }
 
   function drag(w, handle, resize) {
     handle.onpointerdown = (e) => {
-      if (e.target.closest("button") || w.max || e.button || innerWidth < NARROW) return;
-      const { offsetLeft: x, offsetTop: y, offsetWidth: a, offsetHeight: b } = w.el;
+      if ((!resize && e.target.closest("button")) || w.max || e.button || compact.matches || w.dragging) return;
+      const origin = shown(w);
+      let moved = false;
       handle.setPointerCapture(e.pointerId);
+      w.dragging = true;
       handle.onpointermove = (m) => {
+        if (m.pointerId !== e.pointerId || compact.matches) return;
         const dx = m.clientX - e.clientX;
         const dy = m.clientY - e.clientY;
-        w.rect = resize
-          ? [x, y, Math.min(stage.clientWidth - x, a + dx), Math.min(stage.clientHeight - y, b + dy)]
-          : [x + dx, y + dy, a, b];
-        bounds(w);
+        moved ||= dx !== 0 || dy !== 0;
+        if (!moved) return;
+        w.el.classList.add("dragging");
+        adjust(w, origin, dx, dy, resize);
       };
-      handle.onlostpointercapture = () => { handle.onpointermove = null; remember(`rect3.${w.id}`, w.rect); };
+      handle.onlostpointercapture = (end) => {
+        if (end.pointerId !== e.pointerId) return;
+        handle.onpointermove = null;
+        w.dragging = false;
+        w.el.classList.remove("dragging");
+        if (moved && !compact.matches) rememberBounds(w);
+      };
     };
   }
 
+  function keyboardBounds(w, handle, resize) {
+    const directions = new Map([["ArrowLeft", [-1, 0]], ["ArrowRight", [1, 0]],
+      ["ArrowUp", [0, -1]], ["ArrowDown", [0, 1]]]);
+    handle.addEventListener("keydown", (event) => {
+      const direction = directions.get(event.key);
+      if (!direction || compact.matches || w.max || event.ctrlKey || event.metaKey || event.altKey) return;
+      event.preventDefault();
+      const step = event.shiftKey ? 4 : 20;
+      adjust(w, shown(w), direction[0] * step, direction[1] * step, resize);
+      rememberBounds(w);
+    });
+  }
+
+  /** Окна поверх дашборда: порядок наложения — порядок в `order`, дашборд всегда внизу. */
   function sync() {
-    for (const w of wins.values()) w.el.hidden = w.id !== active;
+    order.forEach((id, i) => {
+      const w = wins.get(id);
+      w.el.hidden = Boolean(w.min);
+      w.el.style.zIndex = String(i + 1);
+      w.el.classList.toggle("front", id === active);
+    });
     dock.querySelectorAll("button").forEach((el) => {
       el.classList.toggle("open", wins.has(el.dataset.id));
       el.setAttribute("aria-pressed", String(el.dataset.id === active));
     });
-    launcher.hidden = Boolean(active);
     if (!active) state.onReveal?.();
   }
 
+  const topVisible = () => [...order].reverse().find((id) => !wins.get(id).min) ?? null;
+
+  function raise(id) {
+    const w = wins.get(id);
+    w.min = false;
+    active = id;
+    order.splice(0, order.length, ...order.filter((x) => x !== id), id);
+    sync();
+  }
+
+  /** «Показать стол»: все окна свёрнуты, дашборд виден целиком. */
   function reveal() {
+    for (const w of wins.values()) w.min = true;
     active = null;
     sync();
     onChange();
   }
 
+  function minimize(id) {
+    const w = wins.get(id);
+    const focused = w.el.contains(document.activeElement);
+    w.min = true;
+    active = topVisible();
+    sync();
+    if (focused) dock.querySelector(`[data-id="${id}"]`)?.focus();
+    onChange();
+  }
+
+  /** Положение и размер из настройки сервера; окно в движении не трогаем. */
+  function applyLayout() {
+    for (const w of wins.values()) {
+      if (w.dragging) continue;
+      const saved = layout.get(w.id);
+      w.rect = saved?.rect ?? null;
+      w.max = saved?.max ?? false;
+      bounds(w);
+    }
+  }
+
+  /** «Сбросить размеры»: положение по умолчанию и удаление настройки на сервере. */
   function reset() {
     for (const w of wins.values()) {
       w.rect = null;
       w.max = false;
-      remember(`rect3.${w.id}`, null);
       bounds(w);
     }
+    layout.reset();
     if (!active) open("office");
   }
 
@@ -109,7 +194,7 @@ export function desktop({ render, mount, onChange }) {
     for (const item of w.side.querySelectorAll("[data-section]")) item.remove();
     w.sections.replaceChildren();
     for (const [key, label, sym] of sections) {
-      const item = button(label, () => open(w.id, key), "item", sym);
+      const item = button(label, () => open(w.id, key), "item", sym, key);
       item.dataset.section = key;
       if (parentOf(key) !== key) item.classList.add("nested");
       w.side.append(item);
@@ -128,34 +213,63 @@ export function desktop({ render, mount, onChange }) {
 
   function create(id) {
     const app = APPS[id];
+    const saved = layout.get(id);
     const w = {
-      id, section: app.sections[0][0], rect: getStored(`rect3.${id}`, null), version: 0, updated: 0,
+      id, section: app.sections[0][0], rect: saved?.rect ?? null, max: saved?.max ?? false, version: 0, updated: 0,
       body: box("content"), rendered: box("rendered"), mounted: new Map(),
       side: h("aside", { "aria-label": "Разделы" }), panel: h("dialog", { class: "inspector" }),
     };
     w.tabs = h("nav", { class: "subsections", "aria-label": "Вкладки", hidden: true });
     w.body.append(w.tabs, w.rendered);
-    const close = () => { wins.delete(id); w.el.remove(); reveal(); };
-    const max = () => { w.max = !w.max; bounds(w); };
-    const lights = box("lights", ...[["Закрыть", "close", close], ["Свернуть", "min", reveal], ["Развернуть", "max", max]]
-      .map(([title, sym, fn]) => h("button", { type: "button", title, "aria-label": title, onclick: fn }, icon(sym, 10))));
-    const title = box("titlebar", lights, h("strong", {}, icon(app.symbol, 17), app.title),
+    const close = () => {
+      const focused = w.el.contains(document.activeElement);
+      wins.delete(id);
+      order.splice(order.indexOf(id), 1);
+      w.el.remove();
+      active = topVisible();
+      sync();
+      if (focused) dock.querySelector(`[data-id="${id}"]`)?.focus();
+      onChange();
+    };
+    const max = () => {
+      if (compact.matches) return;
+      w.rect ||= shown(w);
+      w.max = !w.max;
+      bounds(w);
+      layout.set(id, { rect: w.rect, max: w.max });
+    };
+    const control = (label, action, fn) => h("button", { type: "button", title: label, "aria-label": label,
+      "data-action": action, onclick: fn }, icon(action, 14));
+    w.maximize = control("Развернуть", "max", max);
+    const controls = box("window-controls", control("Закрыть", "close", close),
+      control("Свернуть", "min", () => minimize(id)), w.maximize);
+    const arrows = "ArrowLeft ArrowRight ArrowUp ArrowDown";
+    w.moveHandle = h("strong", { "aria-keyshortcuts": arrows, title: "Перемещение окна клавишами со стрелками" },
+      icon(app.symbol, 16), span(app.title));
+    const title = box("titlebar", controls, w.moveHandle,
       box("row", tool("Обновить раздел", "refresh", () => state.reload())));
     title.ondblclick = (e) => { if (!e.target.closest("button")) max(); };
-    const grip = box("grip");
+    const grip = h("button", { type: "button", class: "grip", "aria-label": "Изменить размер окна клавишами со стрелками",
+      title: "Изменить размер окна клавишами со стрелками", "aria-keyshortcuts": arrows });
     const sections = box("section-strip", w.side);
     w.el = h("section", { class: "win", "data-win": id, "aria-label": app.title }, title, box("frame", sections, w.body, w.panel), grip);
-    w.side.append(box("app-heading", span(icon(app.symbol, 22), `app-symbol ${id}`), h("h2", {}, app.title)));
+    w.side.append(box("app-heading", span(icon(app.symbol, 34, `app:${id}`), `app-symbol ${id}`), h("h2", {}, app.title)));
     w.sections = h("select", { "aria-label": "Все разделы", onchange: () => open(id, w.sections.value) });
     fillMenu(w);
     if (app.sections.length === 1) sections.hidden = true;
     sections.append(h("label", { class: "sections-menu", title: "Все разделы" }, icon("down", 17), w.sections));
     // Событие close отложено до следующего кадра. Адрес должен измениться вместе с карточкой.
     new MutationObserver(onChange).observe(w.panel, { attributeFilter: ["open"], childList: true });
+    const bringForward = () => { if (active !== id) { raise(id); onChange(); } };
+    w.el.addEventListener("pointerdown", bringForward, true);
+    w.el.addEventListener("focusin", bringForward);
     stage.append(w.el);
     wins.set(id, w);
+    order.push(id);
     drag(w, title, false);
     drag(w, grip, true);
+    keyboardBounds(w, w.moveHandle, false);
+    keyboardBounds(w, grip, true);
     bounds(w);
     paintBadges();
     return w;
@@ -163,9 +277,8 @@ export function desktop({ render, mount, onChange }) {
 
   /** `open("office", "tasks")`, `open("tasks")` — то же по ключу раздела; params уходят экрану Офиса. */
   function open(id, section, params) {
-    if (id === "executors" || section === "executors") return open("team", "people");
-    if (id === "cloudflare") id = "sites";
-    if (section === "cloudflare") section = "sites";
+    id = MOVED.get(id) ?? id;
+    section = MOVED.get(section) ?? section;
     if (!APPS[id]) {
       section = id;
       id = appOf(section);
@@ -173,12 +286,13 @@ export function desktop({ render, mount, onChange }) {
     if (!id) return;
     const isNew = !wins.has(id);
     const w = wins.get(id) || create(id);
-    active = id;
-    sync();
+    raise(id);
     const chosen = typeof section === "string" && sectionOf(id, section);
     if (chosen) {
+      if (section === "sniffer" && !params) params = { routeKey: "sniffer", page: "overview" };
       hide();
       w.section = section;
+      w.routeKey = params?.routeKey ?? null;
     }
     if (isNew || chosen || w.mounted.has(w.section)) refresh(id, !chosen && !isNew, params);
     else if (!w.panel.open && Date.now() - w.updated > 30000) refresh(id, true);
@@ -191,7 +305,7 @@ export function desktop({ render, mount, onChange }) {
     for (const [key, slot] of w.mounted) slot.node.hidden = key !== w.section;
     const slot = w.mounted.get(w.section);
     if (slot) {
-      if ((params?.group || params?.search !== undefined || params?.key) && slot.view.aim) slot.view.aim(params);
+      if ((params?.group || params?.area || params?.search !== undefined || params?.key || params?.routeKey || params?.name) && slot.view.aim) slot.view.aim(params);
       else slot.view.refresh({ keepInput: !force });
     } else {
       const node = h("div", { class: "ov", "data-view": w.section });
@@ -211,17 +325,16 @@ export function desktop({ render, mount, onChange }) {
       // В Studio фильтры и их списки связаны замыканиями. Сохраняем виджет,
       // если он не изменился или содержит локальные значения.
       if (current.isEqualNode(next)) return;
-      const controls = [...next.querySelectorAll(fields)];
-      if ([...current.querySelectorAll(fields)].some((f, i) =>
-        f.value !== controls[i]?.value || f.checked !== controls[i]?.checked)) return;
-      current.replaceChildren(...next.childNodes);
+      // Значения полей и прокрутка возвращаются в новое дерево; фильтры пересчитываются через oninput.
+      preserve(current, () => current.replaceChildren(...next.childNodes), { fire: true });
     } else {
-      patchChildren(w.rendered, [next], true);
+      preserve(current, () => patchChildren(w.rendered, [next], true));
     }
   }
 
   function highlight(w) {
-    const key = innerWidth < NARROW ? w.section : parentOf(w.section);
+    const key = w.compactNav ? w.section : parentOf(w.section);
+    if (w.id === "team") w.side.parentElement.hidden = w.section === "agents-live" && w.sections.options.length === 1;
     for (const btn of w.side.querySelectorAll("button[data-section]")) {
       btn.classList.toggle("selected", btn.dataset.section === key);
     }
@@ -236,7 +349,7 @@ export function desktop({ render, mount, onChange }) {
     const parent = parentOf(section);
     highlight(w);
     if (w.tabs.dataset.parent !== parent) {
-      const group = APPS[id].sections.filter(([key]) => parentOf(key) === parent);
+      const group = menuSections(id, studioEnabled).filter(([key]) => parentOf(key) === parent);
       w.tabs.dataset.parent = parent;
       w.tabs.hidden = group.length < 2;
       w.tabs.replaceChildren(...group.map(([key, label]) => {
@@ -278,20 +391,23 @@ export function desktop({ render, mount, onChange }) {
     return [...(wins.get(id)?.mounted.values() ?? [])].map((slot) => slot.view);
   }
 
-  /** Живое событие очереди: видимый экран Офиса, без потери набранного. */
+  /** Живое событие очереди: экраны Офиса во всех видимых окнах, без потери набранного. */
   function refreshVisible() {
-    const w = wins.get(active);
-    if (!w || !["inbox", "tasks", "sla", "finance"].includes(w.section)) return;
-    return w.mounted.get(w.section)?.view.refresh({ keepInput: true });
+    const jobs = [...wins.values()].filter((w) => !w.min && ["inbox", "tasks", "sla", "finance"].includes(w.section))
+      .map((w) => w.mounted.get(w.section)?.view.refresh({ keepInput: true }));
+    return Promise.all(jobs).then((results) => !results.includes(false));
   }
 
-  addEventListener("resize", () => { for (const w of wins.values()) { bounds(w); highlight(w); } });
+  const resizeWindows = () => { for (const w of wins.values()) bounds(w); };
+  new ResizeObserver(resizeWindows).observe(stage);
+  compact.addEventListener("change", resizeWindows);
   const launcher = box("desktop");
   launcher.id = "launcher";
+  launcher.style.zIndex = "0";
   stage.append(launcher);
   for (const [id, app] of Object.entries(APPS)) {
     dock.append(h("button", { type: "button", "data-id": id, "aria-label": app.title, onclick: () => open(id) },
-      span(icon(app.symbol, 23), `app-symbol ${id}`), span(app.title)));
+      span(icon(app.symbol, 50, `app:${id}`), `app-symbol ${id}`), span(app.title)));
   }
   return state;
 }

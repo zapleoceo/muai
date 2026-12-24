@@ -3,18 +3,20 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from functools import partial
 
 from sqlalchemy import text
 from vera_shared.db.engine import get_session
 from vera_shared.events.visibility import NOT_HIDDEN_SQL
+from vera_shared.hub.connector_reads import Observation, read_context
 from vera_shared.llm.client import LLMCallFailed, chat_async
+from vera_shared.llm.templates_search import TEMPLATES
+from vera_shared.memory.model import memory_chat
 from vera_shared.redact_view import redact_fields, redact_tree, redact_view
 
 from brain_search.agent import run_agent
-from brain_search.authorship import AUTHORSHIP_RULES, author_tag
+from brain_search.authorship import author_tag
 from brain_search.evidence import (
-    EVIDENCE_RULES,
-    POLARITY_RULES,
     PRIMARY_CHARS,
     SECONDARY_CHARS,
     evidence_excerpt,
@@ -27,7 +29,6 @@ from brain_search.identifiers import (
     identifier_note,
 )
 from brain_search.models import AnswerResponse, HistoryItem, SearchQuery, SearchResult
-from brain_search.query_parse import SOURCE_PROMPT_NOTE
 from brain_search.recency import recency_weight
 from brain_search.rows import Candidate
 from brain_search.scoring import score_rows
@@ -85,16 +86,7 @@ def build_prompt(*, question: str, self_ctx: str, context: str,
                  history_block: str, notes: str) -> str:
     """Стабильные инструкции спереди (prompt cache), данные запроса и notes — в хвосте."""
     return (
-        "Ты — Вера, личная память Димы.\n\n"
-        "ВАЖНО:\n"
-        "1) Учитывай предыдущий разговор для уточняющих вопросов.\n"
-        "2) Если вопрос про ТЕБЯ саму — отвечай по «Твоя конфигурация».\n"
-        "3) Если вопрос про факты/события — отвечай по найденным событиям. "
-        "Если данных нет — честно скажи.\n"
-        "4) Каждое существенное утверждение о событии сопровождай [event:ID] "
-        "из найденных событий. Если у события есть ссылка на оригинал, "
-        "приведи её рядом; если ссылки нет, не выдумывай её.\n"
-        f"{AUTHORSHIP_RULES}{EVIDENCE_RULES}{POLARITY_RULES}{SOURCE_PROMPT_NOTE}\n"
+        f"{TEMPLATES['search']}\n"
         f"### Твоя конфигурация (твоя реальная, не из писем!)\n{self_ctx}\n\n"
         f"{history_block}"
         f"### Текущий вопрос Димы:\n{question}\n\n"
@@ -128,10 +120,12 @@ def _redacted(r: SearchResult) -> SearchResult:
 
 
 def ranked_results(rows, q_vec, acc_words: list[str] | None, limit: int,
-                   *, recency: float = 0.0) -> list[SearchResult]:
+                   *, recency: float = 0.0,
+                   focus: frozenset[int] = frozenset()) -> list[SearchResult]:
     """Скоринг и первые `limit`, превью без секретов: общее у синтеза и `retrieve_only`."""
     return [_redacted(SearchResult(score=score, **info))
-            for score, info in score_rows(rows, q_vec, acc_words or [], recency=recency)[:limit]]
+            for score, info in score_rows(rows, q_vec, acc_words or [], recency=recency,
+                                         focus=focus)[:limit]]
 
 
 async def answer(
@@ -140,10 +134,11 @@ async def answer(
     summary: bool = False,
     eff_limit: int | None = None,
     project: str | None = None,
+    focus: frozenset[int] = frozenset(),
 ) -> AnswerResponse:
     """Скоринг → промпт → ответ. Общий хвост всех retrieval-веток."""
     results = ranked_results(rows, q_vec, acc_words, eff_limit or query.limit,
-                             recency=recency_weight(query.q))
+                             recency=recency_weight(query.q), focus=focus)
     full_text_by_id = {c.id: c.content_text for c in (Candidate.of(row) for row in rows)}
 
     self_ctx = await self_context()
@@ -170,13 +165,19 @@ async def answer(
     # project/summary: события уже отобраны точно (account+chats / окно).
     # Агенту нечего доискивать — он только зациклится, прямой синтез надёжнее.
     if query.use_agent and not project and not summary:
-        trace = await run_agent(
-            user_query=query.q,
-            initial_context=context,
-            self_context=self_ctx,
-            history_block=history_block + notes,
-            max_steps=query.max_steps,
-        )
+        try:
+            trace = await run_agent(
+                user_query=query.q,
+                initial_context=context,
+                self_context=self_ctx,
+                history_block=history_block + notes,
+                max_steps=query.max_steps,
+                allow_connectors=not (query.filters or query.memory_only),
+                memory_only=query.memory_only,
+            )
+        except (TimeoutError, LLMCallFailed) as e:  # only with memory_only
+            log.warning("Memory queue gave no answer: %s", type(e).__name__)
+            return AnswerResponse(answer="", results=results, provider=None, cost_usd=0.0)
         return AnswerResponse(
             answer=redact_view(trace.answer or "(пусто)"),
             results=results,
@@ -187,22 +188,24 @@ async def answer(
             agent_trace=redact_tree(trace.steps),
         )
 
+    scoped = project or summary or query.filters or query.memory_only
+    ask = memory_chat if query.memory_only else partial(chat_async, capability="chat:smart")
+    evidence = Observation() if scoped else await read_context("tool:vera:search", query.q)
     prompt = build_prompt(question=query.q, self_ctx=self_ctx, context=context,
-                          history_block=history_block, notes=notes)
+                          history_block=history_block, notes=notes) + evidence.context()
     try:
         answer_text, meta = await asyncio.wait_for(
-            chat_async(messages=[{"role": "user", "content": prompt}],
-                       capability="chat:smart", max_tokens=900,
-                       temperature=0.5, workflow="search"),
+            ask(messages=[{"role": "user", "content": prompt}], max_tokens=900,
+                temperature=0.5, workflow="search", agent="search", no_shell=bool(evidence.text)),
             timeout=90,
         )
         provider, cost = meta.get("provider"), meta.get("cost_usd") or 0.0
     except (TimeoutError, LLMCallFailed) as e:
         log.warning("Synth failed: %s", e)
-        answer_text = ("Не могу обратиться к LLM (провайдеры заняты или "
-                       f"таймаут). Нашёл {len(results)} событий.")
+        answer_text = "" if query.memory_only else (
+            f"Не могу обратиться к LLM (провайдеры заняты или таймаут). Нашёл {len(results)} событий.")
         provider, cost = None, 0.0
 
     return AnswerResponse(answer=redact_view(answer_text), results=results,
-                          provider=provider, cost_usd=cost,
+                          provider=provider, cost_usd=cost + evidence.cost,
                           history_used=len(history))

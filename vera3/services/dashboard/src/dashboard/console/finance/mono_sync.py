@@ -101,7 +101,11 @@ async def _archive(a: dict, items: dict) -> None:
         key = a["key"] + ":" + month
         old = await st.find(CACHE, key) or {}
         rows = old.get("items", {})
-        rows.update({k: r for k, r in items.items() if r["day"].startswith(month)})
+        for k, r in items.items():
+            if r["day"].startswith(month):
+                # A later read without a text must not erase the one already stored.
+                known = {name: rows[k][name] for name in mono.TEXTS if name in rows.get(k, {})}
+                rows[k] = {**known, **r}
         await st.put(CACHE, key, {"items": rows})
         closing = {}
         grouped = {}

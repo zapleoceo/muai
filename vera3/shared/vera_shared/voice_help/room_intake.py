@@ -5,7 +5,7 @@
 id с тем же телом — дубль. Повтор слушателя, ретрай бота, перезапуск —
 одна задача и один пост. Поэтому тело поста детерминировано: без времени.
 
-Неподтверждённый источник (`policy.source_uncertain`) — та же задача, но с
+Неподтверждённый источник (не `policy.source_trusted`) — та же задача, но с
 пометкой в заголовке, первой строкой-предупреждением и ref `source_uncertain`:
 это непроверенное входящее, а не поручение владельца. Плюс вопрос владельцу
 «Это ты сказал?» (`voice_help.hold`): пока он открыт, `room_task_next` задачу
@@ -28,6 +28,7 @@ from vera_shared.voice_help.fact_route import fresh_facts_action
 from vera_shared.voice_help.hold import ask_owner_once
 from vera_shared.voice_help.policy import (
     AGENT,
+    DEFAULT_QUESTION,
     DOT_RESULT_NOTE,
     ESCALATE_TO,
     RESPONSIBLE,
@@ -38,11 +39,14 @@ from vera_shared.voice_help.policy import (
     UNCERTAIN_TITLE,
     help_room,
     help_task_id,
+    in_work_window,
     project_for,
     routes_to_dot,
 )
 
 TITLE_CHARS = 80
+#: Вместо слов просьбы, сказанной при окне IT STEP: заголовок и вопрос видны в Telegram.
+NEUTRAL_TITLE = "Голосовая просьба"
 ACTION_CHARS = 1500
 DOUBT_CHARS = 40
 #: Предел next_action в комнате (`task_fields`); режется хвост — «Услышано».
@@ -93,12 +97,14 @@ def help_texts(clean: str, *, uncertain: bool, doubts: str,
 async def open_help_task(*, command_id: str, event_id: int | None, instruction: str,
                          source: dict[str, Any] | None, uncertain: bool = False,
                          reference_at: datetime | None = None,
-                         preliminary: str = "",
+                         preliminary: str = "", question: str = "",
                          ) -> str:
     """→ task_id. Повторный вызов ничего не создаёт и не публикует второй раз.
 
     `preliminary` — `preliminary.preliminary_note`: что владелец уже получил от Веры
-    и как исполнителю подтвердить или дополнить (только подтверждённый источник)."""
+    и как исполнителю подтвердить или дополнить (только подтверждённый источник).
+    `question` — чего не хватает в поручении: задача ждёт ответа владельца
+    (`hold.take_details`). Неподтверждённому источнику вопрос только один — об авторстве."""
     room, task_id = help_room(), help_task_id(command_id)
     clean = redact_secrets(instruction)
     src = source or {}
@@ -113,6 +119,9 @@ async def open_help_task(*, command_id: str, event_id: int | None, instruction: 
         refs.insert(0, {"kind": "voice_event", "ref": str(event_id)})
     title, action, body = help_texts(clean, uncertain=uncertain, doubts=doubts,
                                     reference_at=reference_at)
+    if in_work_window(src):
+        title = f"{UNCERTAIN_TITLE} {NEUTRAL_TITLE}" if uncertain else NEUTRAL_TITLE
+        question = question and DEFAULT_QUESTION
     if preliminary and not uncertain:
         note = redact_secrets(preliminary)
         action = f"{action[:max(0, NEXT_ACTION_CHARS - len(note) - 2)]}\n\n{note}"
@@ -127,12 +136,14 @@ async def open_help_task(*, command_id: str, event_id: int | None, instruction: 
     await open_task(
         room=room, task_id=task_id, agent=AGENT, title=title, paths=None,
         project=project_for(src.get("app"), src.get("window_title")),
-        priority=0, auto_pickup=not uncertain, responsible=RESPONSIBLE,
+        priority=0, auto_pickup=not uncertain and not question, responsible=RESPONSIBLE,
         next_action=action, refs=refs)
     await post_message(room=room, message_id=task_id, from_agent=AGENT,
                        task_id=task_id, status="request", body=body)
     if uncertain:
         await ask_owner_once(room, task_id)
+    elif question:
+        await ask_owner_once(room, task_id, redact_secrets(question))
     return task_id
 
 

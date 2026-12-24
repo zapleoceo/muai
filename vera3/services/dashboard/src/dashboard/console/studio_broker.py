@@ -2,15 +2,19 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Awaitable, Callable
 from datetime import date
 from typing import Annotated, Any, Literal
 
 import httpx
 from fastapi import HTTPException, Query
+from vera_shared.llm.agent_registry import prepare_payload
+from vera_shared.llm.subscription_route import TIER, only_these
 from vera_shared.office.ports.model_gateway import ModelInfo
 from vera_shared.redact_view import redact_view
 
 SOURCE = "vera-studio"
+Hold = Callable[[dict[str, Any], dict[str, str]], Awaitable[None]]
 CHAT = ("chat:fast", "chat:smart", "chat:code", "chat:deep", "chat:edit")
 JOB_FIELDS = ("job_id", "status", "requested_model", "model_served", "created_at",
               "completed_at", "cancel_requested", "priority", "state")
@@ -23,12 +27,39 @@ ERRORS = {
 }
 
 
+class BrokerError(HTTPException):
+    """`status` is the Broker's own code, None without an answer. `existing_job_id` owns the repeated key."""
+
+    def __init__(self, code: int, detail: str, *, status: int | None = None,
+                 existing_job_id: int | None = None, kind: str | None = None) -> None:
+        super().__init__(code, detail)
+        self.status, self.existing_job_id, self.kind = status, existing_job_id, kind
+
+
+def _existing_job(response: httpx.Response) -> int | None:
+    try:
+        ident = response.json()["detail"]["existing_job_id"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    return ident if type(ident) is int else None
+
+
+def _kind(response: httpx.Response) -> str | None:
+    """`error.type` of a refusal, at the top or inside `detail`."""
+    try:
+        body = response.json()
+        kind = (body.get("error") or body["detail"]["error"])["type"]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return kind if isinstance(kind, str) else None
+
+
 def fields(data: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
     return {k: data[k] for k in keys if k in data}
 
 
 async def request(path: str, *, post: dict[str, Any] | None = None,
-                  key: str | None = None, **params: str) -> dict[str, Any]:
+                  key: str | None = None, **params: str | list[str]) -> dict[str, Any]:
     base = os.getenv("BROKER_URL", "").rstrip("/")
     token = os.getenv("BROKER_PROJECT_KEY", "")
     if not base or not token:
@@ -49,10 +80,12 @@ async def request(path: str, *, post: dict[str, Any] | None = None,
             return data
     except httpx.HTTPStatusError as exc:
         code = exc.response.status_code
-        raise HTTPException(code if code in (404, 409, 429) else 502,
-                            ERRORS.get(code, f"Брокер отклонил запрос ({code})")) from exc
+        raise BrokerError(code if code in (404, 409, 429) else 502,
+                          ERRORS.get(code, f"Брокер отклонил запрос ({code})"), status=code,
+                          existing_job_id=_existing_job(exc.response) if code == 409 else None,
+                          kind=_kind(exc.response)) from exc
     except (httpx.HTTPError, ValueError) as exc:
-        raise HTTPException(502, "Брокер не ответил или вернул неверные данные") from exc
+        raise BrokerError(502, "Брокер не ответил или вернул неверные данные") from exc
 
 
 async def models() -> list[dict[str, Any]]:
@@ -70,9 +103,9 @@ async def models() -> list[dict[str, Any]]:
         price = m.get("price")
         out.append({**fields(m, ("id", "name", "owned_by", "capabilities", "billing_type",
                                 "available", "supports_tools", "modalities", "output_modalities",
-                                "intelligence_index", "also_served_by")),
+                                "intelligence_index", "also_served_by", "video_queue_eligible", "video_queue_active")),
                     "price": fields(price, ("kind", "input_usd_per_mtok", "output_usd_per_mtok",
-                                            "usd_per_minute")) if isinstance(price, dict) else {},
+                                            "usd_per_minute", "usd_per_kchar")) if isinstance(price, dict) else {},
                     "eligible": usable, "chat": cap})
     return out
 
@@ -134,6 +167,32 @@ async def console_usage(start: date | None = None, end: date | None = None) -> d
     return await usage(start=start, end=end, workflows=True)
 
 
+async def queue_ready(queue: str, *, subscription: bool = True, models: tuple[str, ...] = ()) -> bool:
+    """The queue is configured, by default with a subscription step and the ban on paid keys.
+
+    With `models` one of these subscription models has to be in the queue.
+    A Broker that does not know the condition ignores the parameter and does not confirm it: the queue is not ready.
+    It says nothing about who will answer."""
+    if models:
+        reply = await request(f"queues/{queue}/readiness", **only_these(models))
+        return reply.get("ready") is True and reply.get("key_tier") == TIER
+    if not subscription:
+        return (await request(f"queues/{queue}/readiness")).get("ready") is True
+    reply = await request(f"queues/{queue}/readiness", require_subscription="true", no_paid="true")
+    return reply.get("ready") is True and reply.get("no_paid") is True
+
+
+async def registered(job: dict[str, Any]) -> dict[str, Any]:
+    """The reply with the model and the provider only as the Broker catalogue names them."""
+    served, provider = job.get("model_served"), job.get("provider")
+    try:
+        rows = await models()
+    except HTTPException:
+        rows = []
+    return {**job, "model_served": served if any(m["id"] == served for m in rows) else None,
+            "provider": provider if any(m.get("owned_by") == provider for m in rows) else None}
+
+
 async def resolve_model(model_id: str) -> dict[str, Any]:
     """Catalog lookup happens before the final checks: no network between them and the POST."""
     model = next((m for m in await models() if m["id"] == model_id and m["eligible"]), None)
@@ -143,7 +202,8 @@ async def resolve_model(model_id: str) -> dict[str, Any]:
 
 
 async def submit(agent: dict[str, Any], model: dict[str, Any], prompt: str, priority: str,
-                 request_id: str) -> dict[str, Any]:
+                 request_id: str, before_post: Hold | None = None) -> dict[str, Any]:
+    """`before_post` receives the exact body and query right before the POST."""
     messages = []
     if agent["persona"]:
         messages.append({"role": "system", "content": agent["persona"]})
@@ -151,10 +211,19 @@ async def submit(agent: dict[str, Any], model: dict[str, Any], prompt: str, prio
     payload = {"model": model["id"], "messages": messages, "priority": priority,
                "workflow": SOURCE, "labels": {"source": SOURCE, "agent": agent["agent_def_id"],
                                               "version": str(agent["version"])}}
-    if model.get("owned_by") == "codex-sub":
+    if model.get("owned_by") == "codex-sub" or agent.get("connector_read"):
         payload["no_shell"] = True
-    job = await request("jobs", post=payload, key=f"{SOURCE}:{request_id}",
-                        capability=model["chat"])
+    payload = await prepare_payload("studio", payload)
+    target = {"capability": model["chat"]}
+    if before_post:
+        payload["trace_id"] = request_id
+        await before_post(payload, target)
+    return await post_job(payload, request_id, target)
+
+
+async def post_job(payload: dict[str, Any], ticket: str, target: dict[str, str]) -> dict[str, Any]:
+    """The same ticket with the same payload returns the same job."""
+    job = await request("jobs", post=payload, key=f"{SOURCE}:{ticket}", **target)
     if not isinstance(job.get("job_id"), int):
         raise HTTPException(502, "Брокер не вернул номер запуска. Проверьте список")
     return fields(job, JOB_FIELDS)
@@ -183,13 +252,19 @@ async def jobs(status: Literal["pending", "running", "done", "error", "cancelled
     return {"jobs": rows, "more": bool(data.get("next_cursor")), "next_cursor": data.get("next_cursor")}
 
 
-async def job_detail(job_id: int, *, cancel: bool = False) -> dict[str, Any]:
+async def job(job_id: int) -> dict[str, Any]:
+    """The whole Broker reply about a job of the dashboard."""
     row = await request(f"jobs/{job_id}")
     if (row.get("labels") or {}).get("source") != SOURCE or row.get("job_id") != job_id:
-        raise HTTPException(404, "Запуск студии не найден")
+        raise BrokerError(404, "Запуск студии не найден", status=404)
+    return row
+
+
+async def job_detail(job_id: int, *, cancel: bool = False) -> dict[str, Any]:
+    row = await job(job_id)
     if cancel:
         return fields(await request(f"jobs/{job_id}/cancel", post={}), JOB_FIELDS)
-    return {**brief(row), **fields(row, ("provider", "model", "tokens_in", "tokens_out", "latency_ms",
+    return {**brief(row), **fields(row, ("provider", "model", "model_served", "tokens_in", "tokens_out", "latency_ms", "run_ms",
                                         "cache_read_tokens", "cache_write_tokens", "reasoning_tokens",
-                                        "billing_type", "cost_usd")),
+                                        "billing_type", "key_tier", "billed_usd", "cost_usd", "error_code")),
             "text": redact_view(row["text"]) if row.get("text") else None}

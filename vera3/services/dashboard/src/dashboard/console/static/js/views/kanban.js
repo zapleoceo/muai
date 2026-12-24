@@ -1,41 +1,37 @@
-/** Канбан задач: пять колонок по стадии, область «работа / личное» и проект; выбор помнит браузер. */
-import { AREAS, areaSwitch, inArea, loadArea, saveArea } from "../area.js";
+/** Доска без переключателей и без перерисовки: старая задача сверху, новая — внизу колонки.
+ * Данные — ресурс `tasks` хранилища; сигнал меняет только карточки с другой подписью
+ * (docs/console-live-store.md). */
 import { h } from "../dom.js";
-import { patchChildren } from "../patch.js";
-import { duration } from "../format.js";
-import { connectorAlerts } from "./connectors.js";
-import { actorName, firstSentence, GROUPS as COLUMNS, statusOf, statusPill, statusText } from "../ui.js";
+import { duration, hoursLabel, parseUtc, when } from "../format.js";
+import { reconcile } from "../keyed.js";
+import { taskKey } from "../store.js";
+import { actorName, checkpointText, firstSentence, GROUPS, statusPill, statusText, statusTitle } from "../ui.js";
 
-const ALL_PROJECTS = "";
-const NO_PROJECT = "__none__";
-const STORE = "console.kanban";
-
-function loadProject() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(STORE)) ?? {};
-    return typeof saved.project === "string" ? saved.project : ALL_PROJECTS;
-  } catch {
-    return ALL_PROJECTS;
-  }
+const TITLES = { me:"Ждут ответа", new:"Новые", work:"В работе", waiting:"Ждут срока", stuck:"Проблемы", done:"Готово" };
+const COLUMNS = GROUPS.map(([id]) => [id, TITLES[id]]);
+const created = item => item.created_at ? parseUtc(item.created_at).getTime() : NaN;
+function oldestFirst(a, b) {
+  const x = created(a), y = created(b);
+  // Старый ответ API содержит возраст, но не точную отметку создания.
+  if (Number.isFinite(x) && Number.isFinite(y) && x !== y) return x - y;
+  return (b.age_s ?? -1) - (a.age_s ?? -1)
+    || (a.room + ":" + a.task_id).localeCompare(b.room + ":" + b.task_id);
 }
 
-// У «без проекта» собственный ключ даже при существующем проекте "__none__".
-const projectKey = (name) => !name ? NO_PROJECT : name.startsWith("__") ? `__p:${name}` : name;
-const projectOf = (item) => projectKey(item.project);
-function projectName(key) {
-  if (key === ALL_PROJECTS) return null;
-  if (key === NO_PROJECT) return "";
-  return key.startsWith("__p:") ? key.slice(4) : key;
-}
-export const selectedProject = () => projectName(loadProject());
-
-/** Вердикт сторожа карточек: «сделал бы» в observe, «сделал» в enforce. */
+/** Пробные решения остаются в журнале. На доске важнее текущая причина ожидания. */
 function janitorLine(item) {
   const j = item.janitor;
-  if (!j) return null;
-  const word = j.applied ? "Сторож сделал" : "Сторож сделал бы";
-  return h("p", { class: "kmeta janitor" }, `${word}: ${j.verdict_label} — ${firstSentence(j.reason, 120)}`);
+  if (!j?.applied || item.waiting_until || item.owner_signal || item.attention_reason) return null;
+  return h("p", { class: "kmeta janitor" }, `${when(j.at)} · Сторож выполнил действие «${j.verdict_label}»`);
 }
+
+// Возраст в подписи — уже округлённым текстом: секунды не должны трогать карточку.
+const cardSig = item => JSON.stringify([item.title, statusText(item), item.state_label, item.project, item.area,
+  item.holder, item.responsible, item.attention_reason, checkpointText(item), item.age_s == null ? null : duration(item.age_s), item.janitor,
+  item.remaining_hours]);
+
+const remainingText = item => item.remaining_hours != null ? `Осталось ≈ ${hoursLabel(item.remaining_hours)}`
+  : item.holder ? "без оценки" : null;
 
 function card(item, open) {
   const go = () => open("task", { room: item.room, taskId: item.task_id });
@@ -43,205 +39,116 @@ function card(item, open) {
     h("span", { class: "badge" }, item.project || "без проекта"),
     statusPill(item),
     item.holder ? h("span", {}, `Держит ${actorName(item.holder)}`) : null,
-    item.responsible ? h("span", {}, `Отвечает ${item.responsible}`) : null,
-    item.age_s !== null ? h("span", { class: "age" }, duration(item.age_s)) : null,
+    item.responsible === "Server_Dispatcher" && !item.holder
+      ? h("span", {}, item.waiting_until && !item.wait_elapsed ? "Отвечает диспетчер" : "Подбирает диспетчер")
+      : item.responsible ? h("span", {}, `Отвечает ${item.responsible}`) : null,
+    checkpointText(item) && !item.holder && !item.responsible ? h("span", {}, "Ответственный не назначен") : null,
+    checkpointText(item) ? h("span", {}, checkpointText(item)) : null,
+    remainingText(item) && h("span", {}, remainingText(item)),
+    item.age_s != null ? h("span", { class: "age" }, duration(item.age_s)) : null,
   ];
-  return h("li", { "data-key": JSON.stringify([item.room, item.task_id]) }, h("div", {
-    class: "kcard", role: "button", tabIndex: 0, title: item.state_label,
+  return h("li", {}, h("div", {
+    class: "kcard", role: "button", tabIndex: 0, title: statusTitle(item),
     "data-task": item.task_id, "data-area": item.area, onclick: go,
     onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } },
-  }, h("p", { class: "title" }, item.title), h("p", { class: "kmeta" }, ...facts), janitorLine(item)));
+  }, h("p", { class: "title" }, item.title), h("p", { class: "kmeta" }, ...facts),
+    item.attention_reason ? h("p", { class: "kmeta", title: item.attention_reason },
+      firstSentence(item.attention_reason, 160)) : null, janitorLine(item)));
 }
 
-/** total — полный счёт сервера, если список колонки обрезан (готово: DONE_LIMIT). */
-function column([id, title], items, open, total = items.length) {
-  const cut = total > items.length
-    ? h("p", { class: "kmeta", "data-shown": "" }, `показано ${items.length} из ${total}`) : null;
+function column([id, title]) {
   return h("section", { class: "kcol", "data-column": id, "aria-label": title },
-    h("h2", { class: "kcol-head" }, title, h("span", { class: "count" }, String(total))),
-    cut,
-    items.length
-      ? h("ul", { class: "kcards" }, ...items.map((item) => card(item, open)))
-      : h("p", { class: "kempty", "aria-label": "пусто" }, "—"));
+    h("h2", { class: "kcol-head" }, title, h("span", { class: "count" }, "0")),
+    h("ul", { class: "kcards" }));
 }
 
-// Не строим сотни копий карточек при смене только заголовков и времени.
-// Смена порядка, исполнителя или любых других данных идёт через обычную сверку.
-function refreshText(col, items) {
-  const set = (node, value) => {
-    if (node.firstChild?.data !== value) {
-      if (node.firstChild) node.firstChild.data = value;
-      else node.textContent = value;
-    }
-  };
-  const cards = col.querySelectorAll(".kcard");
-  items.forEach((item, i) => {
-    set(cards[i].querySelector(".title"), item.title);
-    set(cards[i].querySelector(".status"), statusText(item));
-    if (item.age_s !== null) set(cards[i].querySelector(".age"), duration(item.age_s));
-  });
+function slaChip(sla, open) {
+  const value = sla?.share_pct;
+  const tooltip = value == null ? "Нет измерения SLA разработки за последние сутки"
+    : `${value}% задач приняты разработчиком за ${sla.target_s} с от готовности или быстрее. Цель — ${sla.target_pct}%.`;
+  return h("button", {type:"button", class:"plain ksla", title:tooltip, "aria-label":`SLA. ${tooltip}`,
+    "data-tone":value == null ? "neutral" : value >= sla.target_pct ? "good" : "warning",
+    onclick:() => open("sla")},
+    h("span", {}, "SLA"), h("strong", {}, value == null ? "—" : `${value}%`));
 }
 
-function projectFilter(items, prefs, change, projects) {
-  const keys = [...items.map(projectOf), ...Object.keys(projects).map(projectKey)];
-  const names = [...new Set(keys)].sort((a, b) => a.localeCompare(b, "ru"));
-  if (prefs.project !== ALL_PROJECTS && !names.includes(prefs.project)) names.push(prefs.project);
-  const select = h("select", { "aria-label": "Проект", "data-value": prefs.project,
-    onchange: () => change({ project: select.value }) },
-    h("option", { value: ALL_PROJECTS }, "Все проекты"),
-    ...names.map((name) => h("option", { value: name }, projectName(name) || "без проекта")));
-  select.value = prefs.project;
-  return select;
-}
+const setText = (node, value) => { if (node.textContent !== value) node.textContent = value; };
 
-function filterHint(prefs, every, shown, reset) {
-  const filtered = prefs.area !== "all" || prefs.project !== ALL_PROJECTS;
-  const active = (item) => statusOf(item).group !== "done";
-  if (shown.some(active)) return null;
-  const total = every.filter(active).length;
-  if (!filtered && shown.length) return null;
-  const labels = [];
-  if (prefs.area !== "all") labels.push(AREAS.find(([id]) => id === prefs.area)[1]);
-  if (prefs.project) labels.push(projectName(prefs.project) || "Без проекта");
-  return h("div", { class: "kfilter-hint", role: "status" },
-    h("div", {}, h("strong", {}, total ? "Фильтры скрыли все открытые задачи" :
-      filtered && !shown.length ? "По этим фильтрам задач нет" : "Открытых задач нет"),
-      filtered && h("div", {}, labels.join(" · "), total ? " · Всего открыто " + total : "")),
-    filtered && h("button", { type: "button", class: "primary", onclick: reset }, "Сбросить фильтры"));
-}
+/** Доска: каркас строится один раз, `update` правит только изменившиеся карточки. */
+export function kanbanBoard({ firstColumn = null, open, loadCompleted }) {
+  const columns = COLUMNS.map(column);
+  const board = h("div", { class: "board" }, ...columns);
+  const load = h("button", { type: "button", class: "ghost", onclick: loadCompleted }, "Загрузить");
+  const archiveError = h("p", { class: "error", role: "alert", hidden: true });
+  const archive = h("div", { class: "karchive", hidden: true }, load, archiveError);
+  if (loadCompleted) board.querySelector("[data-column='done']").append(archive);
+  const sla = h("span", { class: "ksla-slot" });
+  const root = h("div", { class: "kanban" },
+    h("div", { class: "toolbar kbar" }, sla,
+      h("button", { type: "button", class: "primary", "data-new-task": "", onclick: () => open("new-task") }, "Новая задача")),
+    board);
 
-function columnOffset(board, index) {
-  return index * (board.scrollWidth - board.clientWidth) / (board.children.length - 1);
-}
-
-/** Свайп и кнопки листают одни и те же колонки, статус карточек не меняется. */
-function navigation(board) {
-  const cols = [...board.children];
-  const jump = (index) => {
-    if (cols[index]) board.scrollLeft = columnOffset(board, index);
-    sync();
-  };
-  const select = h("select", { "aria-label": "Колонка доски", onchange: () => jump(select.selectedIndex) },
-    ...COLUMNS.map(([id, name], i) => h("option", { value: id },
-      name + " · " + cols[i].querySelector(".count").textContent)));
-  const prev = h("button", { type: "button", "aria-label": "Предыдущая колонка",
-    onclick: () => jump(select.selectedIndex - 1) }, "‹");
-  const next = h("button", { type: "button", "aria-label": "Следующая колонка",
-    onclick: () => jump(select.selectedIndex + 1) }, "›");
-  const nav = h("div", { class: "kjump" }, prev, select, next);
-  function sync() {
-    // При открытой карточке контейнер доски скрыт. Нулевая ширина не означает
-    // переход к первой колонке или исчезновение панели навигации.
-    if (!board.clientWidth) return;
-    const range = board.scrollWidth - board.clientWidth;
-    nav.hidden = range < 2;
-    const index = nav.hidden ? 0 : Math.round((cols.length - 1) * board.scrollLeft / range);
-    select.selectedIndex = index;
-    cols.forEach((col, i) => col.classList.toggle("current", !nav.hidden && i === index));
-    prev.disabled = index === 0;
-    next.disabled = index === cols.length - 1;
-  }
-  board.addEventListener("scroll", sync, { passive: true });
-  const observer = new ResizeObserver(() => {
-    if (!board.isConnected) observer.disconnect();
-    else sync();
-  });
-  queueMicrotask(() => { if (board.isConnected) observer.observe(board); });
-  return nav;
-}
-
-/** Состояние доски живёт между перерисовками liveView: выбор, прокрутка колонок. */
-export function kanbanBoard({ firstColumn = null } = {}) {
-  let prefs = { area: loadArea(), project: loadProject() };
-  let scrollLeft = 0;
-  let scrolled = false;
-  const signatures = new WeakMap();
-
-  function change(next, reload) {
-    scrolled = false;
+  function reveal() {
+    if (!firstColumn || !COLUMNS.some(([id]) => id === firstColumn)) return;
+    const target = board.querySelector(`[data-column="${firstColumn}"]`);
     firstColumn = null;
-    if (next.area) {
-      saveArea(next.area);
+    if (target) queueMicrotask(() => target.scrollIntoView({ block: "nearest", inline: "nearest" }));
+  }
+
+  function counts(completed) {
+    for (const col of columns) {
+      const shown = col.querySelector(".kcards").children.length;
+      const history = col.dataset.column === "done" ? completed : null;
+      const total = history?.count ?? shown;
+      setText(col.querySelector(".count"), String(total));
+      const empty = col.querySelector(".kempty");
+      if (!history && !total && !empty) col.append(h("p", { class: "kempty", "aria-label": "пусто" }, "—"));
+      if ((history || total) && empty) empty.remove();
+    }
+  }
+
+  function archiveControls(completed) {
+    if (!completed) return;
+    const hidden = !(completed.canLoad || completed.loading || completed.error);
+    if (archive.hidden !== hidden) archive.hidden = hidden;
+    if (load.disabled !== completed.loading) load.disabled = completed.loading;
+    const label = completed.loading ? "Загрузка…" : completed.error ? "Повторить" :
+      completed.loaded ? "Загрузить ещё" : "Загрузить";
+    setText(load, label);
+    const errorHidden = !completed.error;
+    if (archiveError.hidden !== errorHidden) archiveError.hidden = errorHidden;
+    setText(archiveError, completed.error ?? "");
+  }
+
+  /** @returns {boolean} held — часть правки ждёт, пока пользователь закончит с карточкой. */
+  function update(groups, completed = null) {
+    let held = false;
+    COLUMNS.forEach(([id], i) => {
+      const items = [...(groups[id] || [])].sort(oldestFirst);
+      const stats = reconcile(columns[i].querySelector(".kcards"), items,
+        { key: taskKey, sig: cardSig, create: (item) => card(item, open) });
+      held ||= stats.held;
+    });
+    counts(completed);
+    archiveControls(completed);
+    reveal();
+    return held;
+  }
+
+  function clearScopeRows() {
+    for (const col of columns) col.querySelector(".kcards").replaceChildren();
+    counts(null);
+  }
+
+  function setSla(data, shown = true) {
+    if (!shown) {
+      sla.replaceChildren();
       return;
     }
-    prefs = { ...prefs, ...next };
-    localStorage.setItem(STORE, JSON.stringify(prefs));
-    reload();
+    const next = slaChip(data, open);
+    const current = sla.firstElementChild;
+    if (!current || !current.isEqualNode(next)) sla.replaceChildren(next);
   }
 
-  function draw(groups, open, reload, doneCount, projects = {}, mounted = null) {
-    // область общая со сводкой: перечитывается на каждой перерисовке
-    prefs = { area: loadArea(), project: loadProject() };
-    const every = Object.values(groups).flat();
-    const inChosen = every.filter((item) => inArea(item, prefs.area));
-    const shown = inChosen.filter((item) => prefs.project === ALL_PROJECTS || projectOf(item) === prefs.project);
-    const set = (next) => change(next, reload);
-    const hint = filterHint(prefs, every, shown, () => set({ area: "all" }));
-    const prior = mounted?.querySelector(".board");
-    const columns = COLUMNS.map((col, i) => {
-      const items = shown.filter((item) => statusOf(item).group === col[0]);
-      const total = col[0] === "done" ? Math.max(doneCount ?? 0, items.length) : items.length;
-      const signature = JSON.stringify([total, items.map(({ title, age_s, ...rest }) => [age_s !== null, rest])]);
-      const existing = prior?.children[i];
-      if (existing && signatures.get(existing) === signature) {
-        refreshText(existing, items);
-        return null;
-      }
-      const next = column(col, items, open, total);
-      signatures.set(next, signature);
-      return next;
-    });
-    if (mounted) {
-      // Обновляем только данные очереди. Соседние виджеты со своими запросами
-      // и наблюдатель прокрутки доски остаются на месте.
-      const toolbar = mounted.querySelector(".kbar");
-      const previousHint = mounted.querySelector(".kfilter-hint");
-      if (!hint) previousHint?.remove();
-      else if (!previousHint) toolbar.after(hint);
-      else if (hint.textContent !== previousHint.textContent) previousHint.replaceWith(hint);
-      patchChildren(toolbar, [areaSwitch(prefs.area, (area) => set({ area })),
-        projectFilter(inChosen, prefs, set, projects), toolbar.querySelector("[data-new-task]")]);
-      const board = mounted.querySelector(".board");
-      const options = mounted.querySelector(".kjump select").options;
-      columns.forEach((col, i) => {
-        if (!col) return;
-        const label = COLUMNS[i][1] + " · " + col.querySelector(".count").textContent;
-        if (options[i].textContent !== label) options[i].textContent = label;
-        patchChildren(board.children[i], [...col.childNodes]);
-        signatures.set(board.children[i], signatures.get(col));
-      });
-      return [mounted.firstElementChild];
-    }
-    const board = h("div", { class: "board", onscroll: () => { if (board.clientWidth) scrollLeft = board.scrollLeft; } },
-      ...columns);
-    queueMicrotask(() => {
-      if (!board.isConnected) return;
-      if (!scrolled && firstColumn) {
-        board.querySelector(`[data-column="${firstColumn}"]`)?.scrollIntoView({ block: "nearest", inline: "start" });
-      } else if (!scrolled && getComputedStyle(board).scrollSnapType !== "none") {
-        // При прямом открытии на телефоне первая колонка часто пуста.
-        const first = [...board.children].findIndex((col) => col.querySelector(".kcard"));
-        board.scrollLeft = columnOffset(board, Math.max(first, 0));
-      } else {
-        board.scrollLeft = scrollLeft;
-      }
-      scrolled = true;
-      scrollLeft = board.scrollLeft;
-    });
-    return [h("div", { class: "kanban" },
-      h("div", { class: "toolbar kbar" }, areaSwitch(prefs.area, (area) => set({ area })), projectFilter(inChosen, prefs, set, projects),
-        // своя кнопка у доски: «Создать» в верхней панели на телефоне и планшете скрыт
-        h("button", { type: "button", class: "primary", "data-new-task": "", onclick: () => open("new-task") }, "Новая задача")),
-      hint,
-      prefs.area !== "work" && [ALL_PROJECTS, "Vera"].includes(prefs.project) && connectorAlerts(open),
-      navigation(board), board)];
-  }
-
-  /** Открыть доску на колонке (ссылка «и ещё N» со сводки): прокрутка — при следующей перерисовке. */
-  function aim(column) {
-    firstColumn = column;
-    scrolled = false;
-  }
-
-  return { draw, aim };
+  return { root, update, clearScopeRows, setSla, aim: (col) => { firstColumn = col; reveal(); } };
 }

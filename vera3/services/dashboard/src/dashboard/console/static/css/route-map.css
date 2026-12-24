@@ -1,0 +1,67 @@
+.route-map {
+  container: routes / inline-size;
+  --rail: color-mix(in srgb,var(--accent) 60%,var(--bg));
+  color: var(--ink);
+  line-height: 1.42;
+}
+.route-map h3 { font-size: var(--fs-xl); margin: 0; letter-spacing: -.02em; }
+.rm-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.rm-head select { max-width: 100%; min-width: 0; color: var(--accent); font-weight: var(--fw-semibold); }
+.route-map p { font-size: var(--fs-base); margin: 6px 0 12px; }
+.route-map > p { color: var(--muted); }
+.route-map h4 { font-size: var(--fs-m); color: var(--accent); margin: 12px 0 4px; }
+.rm-track { position: relative; padding-left: 24px; }
+.rm-track::before {
+  content: ""; position: absolute; inset: 24px auto 0 5px;
+  border-left: 2px solid var(--rail);
+}
+.route-map details { position: relative; min-width: 0; padding: 0; border-bottom: 1px solid var(--line); }
+.route-map summary, .desk-guide summary {
+  list-style: none; cursor: pointer; padding: 9px 4px; min-height: 44px;
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+}
+.route-map summary::-webkit-details-marker, .desk-guide summary::-webkit-details-marker { display: none; }
+.route-map summary::before {
+  content: ""; position: absolute; top: 19px; left: -24px; width: 12px; height: 12px;
+  box-sizing: border-box; border-radius: 50%; background: var(--bg); border: 3px solid var(--accent);
+}
+.rm-track > details:last-child::before {
+  content: ""; position: absolute; left: -19px; top: 25px; bottom: -2px; width: 2px; background: var(--bg);
+}
+.rm-track > details:last-child summary::before { background: var(--accent); }
+.route-map summary strong { font-size: var(--fs-base); font-weight: var(--fw-semibold); color: var(--ink); }
+.route-map summary span { display: block; font-size: var(--fs-s); color: var(--muted); }
+.route-map summary svg { flex: none; color: var(--muted); }
+.route-map [open] > summary svg { transform: rotate(180deg); }
+.route-map summary:hover, .route-map [open] > summary { background: var(--tint); border-radius: var(--radius-control); }
+.route-map summary:focus-visible, .desk-guide summary:focus-visible { outline: 2px solid var(--accent); }
+.rm-forks { position: relative; margin-left: 12px; padding-left: 18px; }
+.rm-forks::before {
+  content: ""; position: absolute; left: -30px; top: 8px;
+  width: 28px; border-top: 1px solid var(--rail);
+}
+.rm-forks h4 { margin-left: -16px; }
+.rm-forks details::before {
+  content: ""; position: absolute; left: -12px; top: -1px; bottom: 0; width: 10px;
+  border-left: 1px solid var(--rail); pointer-events: none;
+}
+.rm-forks details:last-child::before { bottom: auto; height: 25px; }
+.rm-forks summary::before {
+  left: -12px; top: 24px; height: 1px; width: 11px; border: 0; background: var(--rail);
+}
+.rm-links { display: flex; flex-wrap: wrap; gap: 6px; margin: 18px 0; }
+.desk-guide summary { color: var(--accent); font-weight: var(--fw-semibold); }
+.desk-guide summary::after { content: "+"; }
+.desk-guide[open] summary::after { content: "−"; }
+@container routes (min-width: 630px) {
+  .rm-track { display: grid; grid-template-columns: 1fr 1fr; column-gap: 34px; grid-template-rows: repeat(6,auto) 1fr; }
+  .rm-track > :not(.rm-forks) { grid-column: 1; }
+  .rm-forks { grid-column: 2; grid-row: 1 / 8; margin: 0; }
+  .rm-forks h4 { margin: 0 0 4px -16px; }
+  .rm-forks::before { display: none; }
+  .rm-track > details:has(+ .rm-forks)::after {
+    content: ""; position: absolute; top: 24px; right: -40px; width: 38px;
+    border-bottom: 1px solid var(--rail);
+  }
+  .route-map summary { padding-block: 5px; }
+}

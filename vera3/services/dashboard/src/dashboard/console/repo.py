@@ -3,9 +3,12 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
+from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+from vera_shared.office.sla_repo import CAPTURE_KINDS
+from vera_shared.office.sla_service import DISPATCHER_AGENT
 
 SANDBOX_PROJECT = "sandbox"
 
@@ -18,6 +21,21 @@ async def live_leases(s: AsyncSession, now: datetime) -> list[RoomTaskRow]:
     return list((await s.execute(q)).scalars().all())
 
 
+def _capture():
+    return (RoomTaskEventRow.kind.in_(CAPTURE_KINDS)
+            & (RoomTaskEventRow.agent != DISPATCHER_AGENT))
+
+
+async def prior_claims(keys: list[tuple[str, str]]) -> set[tuple[str, str]]:
+    """Only an executor claim is proof that this is a return, not first delivery."""
+    if not keys:
+        return set()
+    async with get_session() as db:
+        rows = await db.execute(select(RoomTaskEventRow.room, RoomTaskEventRow.task_id).where(
+            _capture(), tuple_(RoomTaskEventRow.room, RoomTaskEventRow.task_id).in_(keys)).distinct())
+        return set(rows.tuples())
+
+
 async def created_and_first_claim(
         s: AsyncSession, since: datetime) -> list[tuple[datetime, datetime | None]]:
     """Боевые задачи окна: без отменённых (дубли) и проекта Sandbox."""
@@ -25,7 +43,7 @@ async def created_and_first_claim(
                      func.min(RoomTaskEventRow.at).label("at"))
               # Задачи окна созданы не раньше since, значит и приняты не раньше: без этой
               # границы подзапрос сводил все захваты за всю историю журнала.
-              .where(RoomTaskEventRow.kind == "claimed", RoomTaskEventRow.at >= since)
+              .where(_capture(), RoomTaskEventRow.at >= since)
               .group_by(RoomTaskEventRow.room, RoomTaskEventRow.task_id).subquery())
     q = (select(RoomTaskRow.created_at, claims.c.at)
          .outerjoin(claims, (claims.c.room == RoomTaskRow.room)

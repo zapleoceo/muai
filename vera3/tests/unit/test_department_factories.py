@@ -9,11 +9,13 @@ from unittest.mock import AsyncMock
 import pytest
 from console_kit import client, console_app, seed_tasks
 from dashboard.console import studio_broker
-from dashboard.console.department import adapters, documents, factories
+from dashboard.console.department import adapters, documents, economy, factories
 from dashboard.console.studio_team import state as st
 from fastapi import HTTPException
+from sqlalchemy import select, update
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_hub import HubUpstreamRow
+from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 
 pytestmark = pytest.mark.asyncio
 URL = "/console/api/department/documents"
@@ -89,10 +91,63 @@ async def test_office_execution(sqlite_db):
     assert conflict.value.status_code == 409
     data = await factories.execute("office.queue", {"project": "Office"}, "queue")
     assert [t["task_id"] for t in data["items"]] == [task["task_id"]]
+    for project in ("office", "oFfIcE"):
+        matching = await factories.execute("office.queue", {"project": project}, "queue")
+        assert matching["items"] == data["items"] and matching["counts"] == data["counts"]
     card = await factories.execute("office.task", {"task_id": "T-held"}, "card")
     assert "abcdef123456" not in json.dumps(card) and "session" not in card["item"]["holder"]
     assert "data" not in card["events"][0] and card["questions"]
     assert (await factories.execute("office.sla", {"days": 1}, "sla"))["window_days"] == 1
+
+
+async def test_office_queue_previews_a_long_step_and_the_card_keeps_all_of_it(sqlite_db):
+    await seed_tasks()
+    long = "ш" * adapters.STEP_PREVIEW + "хвост"
+    async with get_session() as session:
+        for task_id, step in (("T-held", long), ("T-free", "ш" * adapters.STEP_PREVIEW)):
+            await session.execute(update(RoomTaskRow).where(RoomTaskRow.task_id == task_id)
+                                  .values(next_action=step))
+    items = {t["task_id"]: t for t in (await factories.execute("office.queue", {}, "queue"))["items"]}
+    assert items["T-held"]["next_step"] == "ш" * adapters.STEP_PREVIEW + "…"
+    assert items["T-held"]["next_step_chars"] == len(long)
+    assert items["T-free"]["next_step"] == "ш" * adapters.STEP_PREVIEW and "next_step_chars" not in items["T-free"]
+    card = await factories.execute("office.task", {"task_id": "T-held"}, "card")
+    assert card["item"]["next_step"] == long
+
+
+async def test_an_edit_of_the_hidden_part_makes_the_queue_new(sqlite_db):
+    await seed_tasks()
+
+    async def seen(tail: str) -> tuple[dict, str]:
+        async with get_session() as session:
+            await session.execute(update(RoomTaskRow).where(RoomTaskRow.task_id == "T-held")
+                                  .values(next_action="ш" * adapters.STEP_PREVIEW + tail))
+        result = await factories.execute("office.queue", {}, "queue")
+        row = {"agent": "a", "version": 1, "policy_rev": 0, "grant_rev": 1, "prompt": "p", "actions": [
+            {"tool": "office.queue", "args": {}, "status": "done", "result": result, "prefetch": True}]}
+        return next(t for t in result["items"] if t["task_id"] == "T-held"), economy.fingerprint(row, [])
+
+    before, same, after = await seen("слить"), await seen("слить"), await seen("ждать")
+    assert before[1] == same[1] != after[1]
+    # Only the digest tells them apart: the visible start and the length are equal.
+    assert {k for k in before[0] if before[0][k] != after[0][k]} == {"next_step_digest"}
+
+
+async def test_office_queue_uses_canonical_project_key(sqlite_db):
+    await seed_tasks()
+    async with get_session() as session:
+        for task_id, project in (("T-held", "muai"), ("T-free", "Vera")):
+            await session.execute(update(RoomTaskRow).where(RoomTaskRow.task_id == task_id)
+                                  .values(project=project))
+    for project in ("vera", "Vera", "VERA", " vera ", "muai", "MUAI", "Вера"):
+        data = await factories.execute("office.queue", {"project": project}, "queue")
+        assert sorted(t["task_id"] for t in data["items"]) == ["T-free", "T-held"], project
+    other = await factories.execute("office.queue", {"project": "office"}, "queue")
+    assert other["items"] == []
+    for bad in ("", "  ", "проект", "bad name!", "x" * 65):
+        with pytest.raises(HTTPException) as refused:
+            await factories.execute("office.queue", {"project": bad}, "queue")
+        assert refused.value.status_code == 422 and "project" in refused.value.detail
 
 
 async def test_factories_validation_and_inputs():
@@ -139,3 +194,28 @@ async def test_vera_reads_local_hub_without_credentials(sqlite_db):
     assert data["items"][0]["tool_count"] == 7
     assert "private" not in json.dumps(data)
     assert "secret_enc" not in data["items"][0]
+
+
+async def test_office_task_pages_the_whole_journal(sqlite_db):
+    await seed_tasks()
+    long = adapters.EVENTS_LIMIT + 15
+    async with get_session() as session:
+        session.add_all([RoomTaskEventRow(room="main", task_id="T-free", agent="codex", text=f"запись {n}",
+                                          kind="heartbeat" if n % 50 == 0 else "progress", at=datetime(2026, 12, 23))
+                         for n in range(long)])
+    async with get_session() as session:
+        story = list((await session.scalars(select(RoomTaskEventRow.id).where(
+            RoomTaskEventRow.room == "main", RoomTaskEventRow.task_id == "T-free",
+            RoomTaskEventRow.kind != "heartbeat").order_by(RoomTaskEventRow.id))).all())
+    assert len(story) > adapters.EVENTS_LIMIT
+    card = await factories.execute("office.task", {"task_id": "T-free"}, "card")
+    assert [e["id"] for e in card["events"]] == story[-adapters.EVENTS:] and "data" not in card["events"][0]
+    pages, before = [], None
+    while page := (await factories.execute(
+            "office.task", {"task_id": "T-free", "events": 90, "before_id": before}, "card")):
+        assert page["events_total"] == card["events_total"] == len(story)
+        if not page["events"]:
+            break
+        pages = [e["id"] for e in page["events"]] + pages
+        before = page["events"][0]["id"]
+    assert pages == story

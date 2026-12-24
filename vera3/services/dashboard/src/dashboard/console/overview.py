@@ -23,6 +23,7 @@ from dashboard.console.overview_contracts import (
 from dashboard.console.overview_repo import Actor, actor
 from dashboard.console.registrations import registrations
 from dashboard.console.sla import TARGET_S
+from dashboard.console.timeline import populate_timeline, role_activity
 from dashboard.console.writer_kind import KIND_WINDOW, is_executor
 
 WINDOW = timedelta(hours=24)
@@ -47,7 +48,7 @@ def flow(created: list[datetime], done: list[datetime], now: datetime) -> list[H
 def sla_days(pairs: list[tuple[datetime, datetime | None]], now: datetime) -> list[SlaDay]:
     first = (now - timedelta(days=SLA_DAYS - 1)).replace(hour=0, minute=0, second=0,
                                                          microsecond=0)
-    days = {first + timedelta(days=i): [0, 0] for i in range(SLA_DAYS)}
+    days = {first + timedelta(days=i): [0, 0, 0] for i in range(SLA_DAYS)}
     for created, claimed in pairs:
         if claimed is None and (now - created).total_seconds() <= TARGET_S:
             continue
@@ -55,9 +56,10 @@ def sla_days(pairs: list[tuple[datetime, datetime | None]], now: datetime) -> li
         if bucket is None:
             continue
         bucket[0] += 1
+        bucket[2] += int(claimed is not None)
         if claimed is not None and (claimed - created).total_seconds() <= TARGET_S:
             bucket[1] += 1
-    return [SlaDay(day=d, total=t, within=w) for d, (t, w) in days.items()]
+    return [SlaDay(day=d, total=t, within=w, claimed=a) for d, (t, w, a) in days.items()]
 
 
 def _names(key: Actor) -> tuple[str, str | None]:
@@ -122,25 +124,41 @@ async def overview() -> Overview:
     day, week = now - WINDOW, now - timedelta(days=7)
     # Чтения не зависят друг от друга: на своих соединениях они идут одновременно,
     # и ответ ждёт самое долгое из них, а не сумму.
-    created, done, seen, kinds, registered, pairs, (live, environments, assigned_rows) = await asyncio.gather(
+    (created, done, seen, kinds, registered, pairs, names, sessions, receipts,
+     (live, environments, assigned_rows)) = await asyncio.gather(
         _read(overview_repo.created_since, day), _read(overview_repo.done_since, week),
         _read(overview_repo.last_seen, week), _read(overview_repo.writer_kinds, now - KIND_WINDOW),
         _read(registrations, now), _read(repo.created_and_first_claim, now - timedelta(days=SLA_DAYS)),
-        _tasks(now))
+        _read(overview_repo.display_names, week), _read(overview_repo.current_sessions),
+        _read(role_activity, now), _tasks(now))
     leases = [(actor(r.lease_holder, r.holder_session),
                ActiveTask(room=r.room, task_id=r.task_id, title=redact_view(r.title or r.task_id),
+                          brief=overview_repo.task_brief(r),
+                          last_progress_at=r.last_progress_at,
                           responsible=redact_view(r.responsible) if r.responsible else None))
               for r in live]
     assigned = [ActiveTask(room=r.room, task_id=r.task_id, title=redact_view(r.title or r.task_id),
                            responsible=redact_view(r.responsible))
                 for r in assigned_rows]
     people = executors(leases, done, seen, now, kinds, assigned)
+    alive = {r.reference: r for r in registered if r.alive}
     for person in people:
+        person.name = names.get(overview_repo.name_key(person.agent, person.session))
         env = environments.get(actor(person.agent, person.session))
         if env:
             person.runtime, person.machine = redact_view(env[0]), redact_view(env[1])
             person.registration_reference = env[2]
+        ref, _ = sessions.get(actor(person.agent, person.session), (None, None))
+        ref = ref or (env[2] if env else None)
+        if ref and ref in alive and (not env or env[2] == ref):
+            person.registration_reference = ref
+            person.confirmed = True
+            if alive[ref].next_sync_at:
+                person.online = True
+                if person.state == "offline":
+                    person.state = "online"
+    await populate_timeline(registered, sessions, now)
     return Overview(
         generated_at=now, flow=flow(created, [at for _, at in done if at >= day], now),
-        executors=people, registrations=registered,
+        executors=people, registrations=registered, role_activity=receipts,
         sla_days=sla_days(pairs, now))

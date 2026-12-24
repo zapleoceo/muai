@@ -19,7 +19,7 @@ Append-only signal log. Every observation enters here.
 | `content_text` | Plain text body. Media → placeholder strings. |
 | `occurred_at` | When the event happened (sender clock) |
 | `received_at` | When Vera saw it |
-| `triage_status` | `pending` / `processing` / `done` / `error` / `dead` (retries exhausted) / `superseded` (semantic dedup, see `gateway/claude.py`) / `media_pending` (photo/voice waiting on broker vision/transcription) |
+| `triage_status` | `pending` / `processing` / `done` / `error` / `dead` (retries exhausted) / `superseded` (legacy semantic dedup; since plan 6.3 a similar fact updates the existing row, `superseded` only when that row is busy — see `memory-entry.md`) / `media_pending` (photo/voice waiting on broker vision/transcription) |
 | `triage_metadata` | JSONB: importance, topics, people, signals, needs_action |
 | `importance` | 0-100 (denormalized from triage_metadata for fast filters) |
 | `metadata` | JSONB, source-specific (chat_id, sender_username, direction, …) |
@@ -145,6 +145,18 @@ is `itstep`. The LLM guess failed systematically on short replies — «)))» an
 2026-08-27. Short messages carry no signal, so this is not a prompt problem;
 it needs a deterministic rule.
 
+**GitHub notification mail** is corrected right after the model answer, in
+`brain_triage/postprocess.py`. `is_github_notification` accepts a `gmail` event
+whose whole `From` header is `notifications@github.com`; `github_subject_repo`
+reads the repository from the `[owner/repo]` subject prefix, never from the body;
+`github_mail_project` picks the project.
+`vera_shared.projects.rules.GITHUB_REPO_TO_PROJECT` maps repositories to the
+existing vocabulary (software repositories are `other`: a new project key would
+ripple through the schema, prompts and screens). For an unmapped or unreadable
+repository only a `veranda` guess becomes `other`. The `account` rule above and
+the Veranda recipient-address rule are owner rules and still apply afterwards.
+Events triaged earlier are not rewritten.
+
 **Jira is not ingested at all.** There is no Jira connector — only its email
 notifications reach the brain (`jira@itstep.atlassian.net`, already classified
 `itstep` because the sender domain is a strong signal). Issues, comments and
@@ -196,18 +208,17 @@ ORM-модели графа: `db/models_graph.py` — фасад, реэкспо
   (`EntityAvatarRow`: `entity_id` PK, `image` BYTEA, `mime`, `missing`,
   `fetched_at`). Kept out of the hot `entities` table. Written lazily+throttled
   by the ingestor-telegram avatar backfill; read by the dashboard
-  `/entities/{id}/avatar` route (`entity_avatar`), which falls back to an
+  console `vera_avatar` route, which falls back to an
   `initials_avatar_svg` when no photo is stored. Read/write primitives live in
   `vera_shared/graph/avatars.py` (`get_avatar`, `upsert_avatar`,
   `list_entities_needing_avatar`).
 
-**Dedup review** (`/entities/duplicates`): `find_duplicates_by_name` groups
+**Dedup review** («Вера» → «Дубли»): `find_duplicates_by_name` groups
 same-normalized-name entities (mostly *different* people sharing a first name —
 low precision), while `find_alias_collisions` groups entities sharing one
 lowercased `@username` — the high-precision "real duplicate" signal (a channel
 posting under its own handle spawns both a `channel` and a `person` entity for
-one handle). Each candidate is shown with its avatar, a `tg_link` back to
-Telegram, and a `get_entity_dossiers` context block (dominant project, top
+one handle). Each candidate is shown with its avatar and a `get_entity_dossiers` context block (dominant project, top
 chats, recent message snippets) so the owner can tell WHO an entity is before
 merging. It matches a person's messages by the numeric tg_id in
 `events.metadata->>'sender_id'` — indexed by migration 015

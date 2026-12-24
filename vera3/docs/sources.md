@@ -80,6 +80,15 @@ telegram/slack/trello свои `[:8000]` сохранили: у них до по
 ## gmail
 
 - Container: `vera3-ingestor-gmail`
+- Пометка прочитанным (2026-12-23), выключена по умолчанию. Подробности ниже, раздел
+  «gmail: пометка прочитанным».
+- Thread keys (2026-12-18): `metadata.thread_id` (Gmail `threadId`),
+  `metadata.message_id` (`Message-ID`) and `metadata.in_reply_to`
+  (`In-Reply-To`), parsed by `vera_shared.ingest.gmail_thread.thread_fields`.
+  `/context/event` and search neighbours rebuild a mail thread from
+  `thread_id` (index `ix_events_gmail_thread_time`, migration 097). Older
+  messages are backfilled by `scripts/gmail_thread_backfill.py`
+  (`deploy-ops.md`).
 - The poller checks each active mailbox every 10 seconds by default
   (`GMAIL_POLL_S`, minimum 5). A slow mailbox skips its own overlapping ticks.
   OAuth access is cached in memory until one minute before expiry, discarded
@@ -139,7 +148,7 @@ FROM sample
 ```
 - Identity graph: собеседник каждого нового письма становится person-сущностью
   с alias `(gmail, email)` — см. `docs/identity.md`. Кросс-канальное слияние
-  с telegram-сущностями — через LLM-предложения Веры на `/entities/duplicates`.
+  с telegram-сущностями — через LLM-предложения Веры в «Вера» → «Дубли».
 - Accounts: 3 (`demoniwwwe@gmail.com`, `zaporozec_d@itstep.org`, `zapleosoft@gmail.com`).
 - Code layout (2026-11-12): `poller.py` — курсор (`build_query`), дедуп по БД
   (`filter_new_ids`), прогон `poll_account` и `main_loop`; HTTP к Google —
@@ -174,6 +183,59 @@ FROM sample
   re-marked only by a Gmail re-fetch: `scripts/reingest_jira_diff.py`
   (dry-run by default, backup + rollback, see `deploy-ops.md`).
 
+## gmail: пометка прочитанным
+
+Единственная запись в Gmail: снять `UNREAD` у одного письма. Архивации, удаления, отправки и
+других меток нет, инструмента в MCP-хабе нет.
+
+- Режим `GMAIL_MARK_READ` (`vera_shared.ingest.gmail_mark_read.mode`), один на `ingestor-gmail`,
+  `dashboard` и `dispatcher`: `off` (по умолчанию и при неизвестном значении) | `dry_run` | `on`.
+- Действие: `POST /internal/mark_read` в `ingestor-gmail` (`ingestor_gmail.mark_read`:
+  `router`, функция `mark_read`), заголовок `X-Internal-Secret`. Тело — модель `MarkRead`
+  (`vera_shared.ingest.gmail_mark_read`): `event_id`, `message_id`, `account`, `decision`
+  (отметка сохранённого решения). Ящик выбирается как в хабе, рабочие ящики IT STEP отклоняются.
+  `off` отвечает 409 `mark_read_off`; `dry_run` проверяет всё и отвечает `would_mark`; `on`
+  вызывает только `messages/{id}/modify` с `removeLabelIds=["UNREAD"]`. `marked` — только если
+  в ответе есть список `labelIds` без `UNREAD`, иначе `not_confirmed`. Уже прочитанное письмо
+  даёт `already_read` без записи.
+- Разрешение перед обращением к Gmail, и в `dry_run`, а в `on` ещё раз прямо перед записью: `ingestor-gmail` (`permit_client`) спрашивает
+  `POST /internal/mark_read/permit` у `dashboard` (`dashboard.console.inbox.mark_read_permit`:
+  `permit`, `refusal`). Там из базы заново читаются событие и решение. Коды отказа:
+  `mark_read_off`, `legacy_triage`, `event_not_found`, `event_mismatch` (источник, ящик или
+  письмо не от этого события), `event_not_fresh` (`fresh`: письмо и приём не старше часа плюс
+  ожидание триажа), `decision_missing`, `decision_changed` (`stamp` всей квитанции другой или в
+  `inbox_items` есть реакция, действие владельца или платёж), `not_admitted`. Нет ответа —
+  502 `permit_unavailable`. Почта не трогается. Правило допуска лежит только в `dashboard`:
+  перенос в `vera_shared` потянул бы видимость, рабочий контекст, гейт и пометки разбора, а
+  `ingestor-gmail` не импортирует `dashboard`. Адрес проверки виден там же, где пульт, и закрыт
+  только `INTERNAL_SECRET`; он лишь читает.
+- По самому письму `ingestor-gmail` отказывает: `labels_unknown` (нет `labelIds`, в нём не строки или `id` другого письма),
+  `kept_for_owner` (`STARRED` или `IMPORTANT`), `has_attachments` (часть с именем файла или
+  `Content-Disposition: attachment`, и встроенные картинки тоже), `attachments_unknown`.
+- `on` требует scope `gmail.modify` у токена, иначе 403 `no_modify_scope`. Сейчас
+  `gmail_oauth_service.SCOPES` запрашивает только `gmail.readonly`; расширять доступ и заново
+  подключать ящики решает владелец.
+- Журнал `mcp_audit` (`target_kind=gmail_mark_read`): `message_id`, номер ящика в
+  `gmail_accounts`, `event_id`, результат, был ли `UNREAD` до и после (`null` — неизвестно).
+  Без текста, темы и адресов.
+- Допуск письма: чистая функция `may_mark_read` (`dashboard.console.inbox.mark_read_gate`).
+  Нужны входящее Gmail, `metadata.bulk` — непустой список известных причин (`BULK_REASONS`;
+  приём пишет именно список, не `true`), окончательное решение `memory` или `noise` без
+  карточки, вопроса, ошибки и пометки безопасности, готовый триаж с `needs_action=false`,
+  важность — целое от 0 до 49, `routing_gate.is_simple` (ссылки из текста вычеркнуты). Сигналы
+  только `news`: `offer`, `event` и `decision` могут быть полезны владельцу. Нет
+  `attachment_names`. Отклоняются темы и слова про деньги, безопасность, вакансии, документы и
+  сроки. Нет поля — нет допуска.
+- Вызов: `after_decision` (`dashboard.console.inbox.mark_read`) после сохранения решения в
+  `rapid.process_event`, фоном. Только письма моложе часа; хвост истории, ручной повтор и ответы
+  владельца не помечаются. Ошибка вызова пишется в лог и решение не меняет.
+- Решение обычно сохраняется раньше конца триажа, поэтому вызов ждёт его в памяти процесса
+  (`TRIAGE_WAITS`, до 15 минут) и затем заново читает письмо и решение. Не дождался или процесс
+  перезапущен — письмо остаётся непрочитанным.
+- Живой диспетчер (`services/dispatcher`) идёт через тот же `rapid.process_event`. Прежний
+  пакетный разбор (`INBOX_TRIAGE=legacy`) вызова не делает, и быстрые задания в этом режиме
+  тоже: `after_decision` и проверка разрешения отказывают.
+
 ## instagram
 
 - Container: `vera3-ingestor-instagram`
@@ -183,10 +245,19 @@ FROM sample
   `instagram_start`, `instagram_verify`). Username/password login with
   inline 2FA/challenge-code handling (same flow shape as Stepan2's
   `ig_client.py`, no proxy — this is a personal account, not multi-tenant).
+  Use the username shown in the Instagram profile. The form explains
+  international phone format, and shows the verification code field when
+  Instagram requests a second step. The dashboard stores a session only
+  after Instagram returns an account ID. Login errors use short messages
+  without displaying or logging the provider's response.
   On success the session (`cl.get_settings()`) is encrypted and upserted
   into `instagram_sessions`, `is_active=True`. The password is held only
   in an in-memory flow dict for the duration of the 2FA round-trip (TTL
   600s) — never logged, never persisted in plaintext.
+- Instagram compares sender and account IDs as strings. A missing name
+  never defaults to the account holder for incoming messages. Unknown
+  senders retain their original ID when available. The graph receives a
+  peer name only after successful gateway delivery and a member ID match.
 - If there's no active session, `load_client()` raises `RuntimeError`;
   `main()` catches it and waits (re-checks every 10 min) instead of
   crashing — `restart:unless-stopped` previously crash-looped the
@@ -238,7 +309,7 @@ FROM sample
 - Авторство: `idMemberCreator == members/me.id` → `author_role=self`, иначе
   `counterparty` с `author_label` = полное имя участника.
 - Identity: участник Trello → person-сущность с alias `(trello, username)`.
-  Слияние с telegram/gmail-двойниками — существующим `/entities/duplicates`,
+  Слияние с telegram/gmail-двойниками — существующим разделом «Вера» → «Дубли»,
   своего дедупа у источника нет.
 - Суточный дайджест: раз в сутки одно событие `digest:<дата>` — открытые
   карточки со сроками, ближайшие первыми, просроченные помечены. Снапшот
@@ -437,7 +508,8 @@ FROM sample
   не двоит событие.
 - `nature` для источника задан детерминированно — `conversation_with_me`
   (`brain_triage/postprocess.py`): разговор у ноутбука ничем другим быть
-  не может, гадать модели не о чем.
+  не может, гадать модели не о чем. Поиск при этом voice не отбрасывает
+  (созвоны ищутся, `kind=call`) — см. `brain.md` → «API контекста».
 
 ## claude_chat (транскрипты Claude Code)
 
@@ -491,12 +563,24 @@ FROM sample
 
 ## vera_memory
 
-- Not an external source. The agent loop's `memory.remember(fact)` tool writes here when it derives a non-obvious truth.
+- Not an external source. The agent loop's `memory.remember(fact)` tool writes here when it derives a non-obvious truth, through `remember_fact(trusted=False)` (hidden until the owner confirms; see `memory-entry.md`).
+- `POST /event/vera_memory` and `POST /event/claude` are refused (400): memory facts are written only via `/v1/memory/remember`.
 
 ## perplexity (one-shot)
 
 - `scripts/import_perplexity.py` — imports Perplexity MD exports as events.
 - Source name = `perplexity`. Run once when there's a new bundle.
+
+## Квитанции SePay для Veranda
+
+`is_sepay_sender` узнаёт по числовому ID и имени бота `@autopay_telebot`
+во входящих из Telegram. Триаж сохраняет принадлежность этих событий к Veranda
+вне известных чат-папок. Для подтверждённого рабочего чата или аккаунта IT STEP
+сохраняется рабочий проект. `is_veranda_sepay` дополнительно проверяет формат
+квитанции. Обычная квитанция содержит поля операции и
+отдельную ссылку на транзакцию на `my.sepay.vn`. Для такого сообщения используется
+проект Veranda и сохранение в памяти без поручения или ответа. Сообщения об ошибках
+и безопасности идут на обычный разбор.
 
 ## Ingest denylist (в мозг не пишем)
 
@@ -542,7 +626,12 @@ FROM sample
 
 ## Authorship contract (telegram / gmail / instagram / trello / slack / voice)
 
-Every event from a conversational source MUST encode author unambiguously:
+Instagram uses `author_role=unknown`, `direction=unknown` and the label
+`Неизвестный автор` if a missing ID prevents attribution. A known incoming
+ID without a matching username keeps `counterparty` and the same neutral
+label. In both cases `sender_username` is null.
+
+For identified authors, conversational events use these fields.
 
 - `content_text` first line: `Author: <label> [<self|counterparty>]`
 - `metadata.author_role` = `self` | `counterparty`
@@ -622,19 +711,22 @@ Migration that backfills both fields + the content_text prefix:
 
 ### Дашборд: источник появляется сам
 
-Страница `/sources` больше не набирается вручную (до 2026-08-26 она держала
-блок HTML на источник, и Trello своего блока так и не получил). Чтобы новый
-источник появился в интерфейсе, хватит одной записи в
+Чтобы новый источник появился в «Коннекторах» пульта, хватит одной записи в
 `dashboard/source_registry.py` — `CATALOG`: ключ, название, как получаем
 данные, порог свежести, ссылка на подключение.
 
-- Разбивки по источнику — необязательная функция в `dashboard/source_detail.py`
-  плюс её имя в поле `detail`. Провайдер возвращает **блоки данных**
-  (`rows_block` / `table_block`), а не разметку.
-- **Экранирование — по умолчанию.** Страница экранирует каждую ячейку; готовая
-  разметка помечается типом `Html` (`state_pill`, `dt`). Обратное правило
-  («провайдер сам не забудет») дало бы XSS на первом же чате с названием
-  `<script>…</script>` — названия чатов приходят из БД как есть.
 - Источник, которого нет в каталоге, но события от него в базе есть, всё равно
   показывается строкой: скрыть его — значит соврать про содержимое мозга. Такая
   строка и есть сигнал «пора добавить запись».
+
+### Veranda payment mailbox
+
+Configure the exact payment alias in `VERANDA_PAYMENT_MAILBOX` on the host and for
+manual finance or Gmail backfills. Keep the plus tag. Matching uses the connector
+account and address headers, never the subject or body. The mailbox receiving
+forwarded mail keeps its other messages. Project mail stays in Veranda and is
+excluded from personal financial analysis.
+
+The inbox predicate `veranda_mail` uses `is_veranda_mail`. Finance and project
+classification share `veranda_mail_pattern`. For PostgreSQL, `veranda_mail_sql`
+binds this pattern as a query parameter. An empty setting disables alias matching.

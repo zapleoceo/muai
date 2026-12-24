@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
 # Печатает базу диффа для гейтов CI. Вход — переменные окружения воркфлоу:
-# CI_EVENT, CI_BEFORE, CI_PR_BASE, CI_HEAD.
-# На pull_request `before` пуст, а CI_HEAD — merge-коммит PR: фолбэк HEAD~1
-# взял бы верхушку базовой ветки и вывернул бы дифф (правки прочлись бы как
-# удаления), поэтому база PR — pull_request.base.sha.
+# The PR payload can lag behind the actual target of the synthetic merge.
+# Verify the PR head before using the merge commit's first parent.
 set -euo pipefail
 
 HEAD="${CI_HEAD:?CI_HEAD is required}"
 if [ "${CI_EVENT:-}" = "pull_request" ]; then
   BASE="${CI_PR_BASE:-}"
+  if [[ -n "${CI_PR_HEAD:-}" && "${GITHUB_REF:-}" =~ ^refs/pull/[0-9]+/merge$ ]]; then
+    read -r first second extra <<< "$(git show -s --format=%P "$HEAD")"
+    if [[ -n "$first" && "$second" == "$CI_PR_HEAD" && -z "$extra" ]]; then
+      BASE="$first"
+    fi
+  fi
 else
   BASE="${CI_BEFORE:-}"
 fi

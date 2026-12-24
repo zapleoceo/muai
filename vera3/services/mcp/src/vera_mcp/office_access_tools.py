@@ -20,6 +20,7 @@ from vera_shared.office.registry.access_contract import (
 )
 from vera_shared.office.registry.access_probes import PgAccessProbes, ProbeAnswer
 
+from vera_mcp import office_probe_binding
 from vera_mcp.auth import client_of
 from vera_mcp.room_common import Project
 from vera_mcp.tool_errors import AccessToolsDisabled, contract_refusals
@@ -42,11 +43,10 @@ def enabled() -> bool:
     return bool(allowed_principals())
 
 
-def _principal(ctx: Context) -> str:
-    principal = client_of(ctx)
-    if principal not in allowed_principals():
-        raise AccessToolsDisabled("office access tools are not enabled for this token")
-    return principal
+async def _scope(principal: str, instance: str) -> office_probe_binding.ProbeBinding | None:
+    if principal in allowed_principals():
+        return None
+    return await office_probe_binding.checked(principal, instance)
 
 
 def _room(room: str) -> str:
@@ -66,8 +66,11 @@ def binding_from_wire(raw: dict[str, Any]) -> AccessBinding:
 
 async def office_access_probe(ctx: Context, instance: Handle, workspace_id: Short,
                               project: Project, room: Short = "main") -> dict[str, Any]:
-    """Проба доступа к проекту для этого экземпляра (handle из room_instance_hello): одноразовый nonce на 60 с, привязка и путь workspace от сервера. Проверь workspace своими учётными данными и ответь office_access_result. Request an access probe."""
-    principal = _principal(ctx)
+    """Только проверка доступа к папке проекта после регистрации. Для входа в Офис используй room_executor_register. Условия пробы — одноразовый nonce на 60 с, привязка и путь workspace от сервера. Проверь workspace своими учётными данными и ответь office_access_result. Request an access probe."""
+    principal = client_of(ctx)
+    scope = await _scope(principal, instance)
+    if scope and (room, project, workspace_id) != (scope.room, scope.project, scope.workspace_id):
+        raise AccessToolsDisabled
     issued = await PgAccessProbes(_room(room)).issue(principal, instance, workspace_id,
                                                      project, datetime.now(UTC))
     c = issued.challenge
@@ -81,9 +84,15 @@ async def office_access_result(
     ttl_s: Annotated[int, Field(ge=0, le=86_400)] = 2700,
     head: Sha | None = None, remote_head: Sha | None = None,
 ) -> dict[str, Any]:
-    """Ответ на office_access_probe этим же экземпляром после локальных проверок: привязка как выдана, срок результата ttl_s (не больше 3600). Проба одноразовая, даже после отказа. Answer an access probe."""
-    principal = _principal(ctx)
+    """Только результат проверки папки, для входа используй room_executor_register. Ответ на office_access_probe этим же экземпляром после локальных проверок: привязка как выдана, срок результата ttl_s (не больше 3600). Проба одноразовая, даже после отказа. Answer an access probe."""
+    principal = client_of(ctx)
+    scope = await _scope(principal, instance)
     bound = binding_from_wire(binding)
+    if scope and (not head or not remote_head or
+                  (bound.principal, bound.instance_id, bound.epoch, bound.room, bound.project_key,
+                   bound.workspace_id, bound.repo) != (principal, scope.instance_id, scope.epoch,
+                   scope.room, scope.project, scope.workspace_id, scope.repo)):
+        raise AccessToolsDisabled
     att = await PgAccessProbes(bound.room).answer(
         principal, instance,
         ProbeAnswer(nonce, bound, timedelta(seconds=ttl_s), head, remote_head),

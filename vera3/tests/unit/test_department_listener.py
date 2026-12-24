@@ -6,9 +6,8 @@ import asyncio
 from datetime import datetime, timedelta
 
 import pytest
-from dashboard.console.department import listener, routing
+from dashboard.console.department import listener, routing, store
 from dashboard.console.department.adapters import TASK_PREFIX
-from dashboard.console.studio_team import state as st
 from vera_shared.db.models import EventRow, UsageLogRow
 from vera_shared.db.models_room import RoomTaskEventRow
 
@@ -97,7 +96,7 @@ async def test_concurrent_poll_only_one_delivery_and_failed_receipt_rolls_back(s
 
     with pytest.raises(RuntimeError, match="interrupted"):
         await listener.poll({VERA}, fail)
-    assert not await st.rows(routing.EVENT)
+    assert not await store.rows()
     seen = []
 
     async def slow(*args):
@@ -106,7 +105,7 @@ async def test_concurrent_poll_only_one_delivery_and_failed_receipt_rolls_back(s
         await routing.accept(*args)
 
     await asyncio.gather(listener.poll({VERA}, slow), listener.poll({VERA}, slow))
-    assert len(seen) == len(await st.rows(routing.EVENT)) == 1
+    assert len(seen) == len(await store.rows()) == 1
 
 
 async def test_paging_same_time_backdated_and_later_id(sqlite_db, monkeypatch):
@@ -140,15 +139,15 @@ async def test_writer_delay_no_overtake_and_restart_skips_disabled_interval(sqli
 
     monkeypatch.setattr(listener.repo, "writers", writers)
     await listener.poll({BROKER}, routing.accept)
-    assert not await st.rows(routing.EVENT)
+    assert not await store.rows()
     current = {"tx2"}
     await listener.poll({BROKER}, routing.accept)
-    assert len(await st.rows(routing.EVENT)) == 1
+    assert len(await store.rows()) == 1
     async with sqlite_db() as db:
         db.add(usage(3))
     await listener.prepare(*BROKER)
     await listener.poll({BROKER}, routing.accept)
-    assert len(await st.rows(routing.EVENT)) == 1
+    assert len(await store.rows()) == 1
 
 
 async def test_idle_cursor_does_not_reload_history_or_probe_locks(sqlite_db, monkeypatch):
@@ -178,6 +177,6 @@ async def test_cursor_never_stores_content_and_subscriptions_are_independent(sql
     async with sqlite_db() as db:
         db.add(task(3, kind="created", text="after"))
     await listener.poll({created, OFFICE}, routing.accept)
-    payloads = [r["data"]["payload"] for r in await st.rows(routing.EVENT)]
+    payloads = [r["data"]["payload"] for r in await store.rows()]
     assert {p["text"] for p in payloads} == {"after", "example"}
-    assert all(set(r) == {"id", "last"} for r in await st.rows(listener.CURSOR))
+    assert all(set(c) == {"last"} for c in (await store.cursors()).values())

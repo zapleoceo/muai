@@ -18,6 +18,8 @@ class Holder(BaseModel):
     session: str | None
     account: str | None
     lease_until: datetime | None
+    #: регистрация держателя, та же метка, что в сводке; None — аренда без экземпляра
+    reference: str | None = None
 
 
 class JanitorNote(BaseModel):
@@ -29,6 +31,16 @@ class JanitorNote(BaseModel):
     at: datetime
 
 
+class WaitsFor(BaseModel):
+    """Кого или чего ждёт карточка (docs/agents-now.md). Пустые поля: сервер этого не знает
+    или не вправе назвать, например карточку другой области."""
+    kind: Literal["owner", "agent", "task", "time"]
+    agent: str | None = None
+    session: str | None = None
+    task_id: str | None = None
+    since: datetime | None = None
+
+
 class QueueItem(BaseModel):
     room: str
     task_id: str
@@ -38,18 +50,32 @@ class QueueItem(BaseModel):
     priority: int
     state: str
     state_label: str
+    attention_reason: str | None = None
     state_since: datetime | None
+    waiting_until: datetime | None = None
+    wait_elapsed: bool = False
     # закрыта за последние 24 ч по часам сервера — одно правило для сводки и доски
     closed_24h: bool = False
+    created_at: datetime | None = None
     # ждёт ответа на вопрос, а не, например, проверки доставки голосового результата
     asks_owner: bool
+    question_with: str | None = None  # кто отвечает вместо владельца: PM либо Duet и Dot
+    owner_signal: Literal["question", "deferred"] | None = None
+    snoozed_until: datetime | None = None
+    next_checkpoint_at: datetime | None = None
     age_s: int | None
     progress_text: str | None
     progress_age_s: int | None
     holder: Holder | None
     responsible: str | None = None
     next_step: str | None
+    # последняя оценка остатка работы агента; у закрытых пусто
+    remaining_hours: float | None = None
     janitor: JanitorNote | None = None
+    # Оба поля заполняют только доска и её дельта; в остальных ответах они пустые.
+    waits_for: WaitsFor | None = None
+    # когда карточку взял нынешний держатель
+    held_since: datetime | None = None
 
 
 class QueueView(BaseModel):
@@ -61,6 +87,27 @@ class QueueView(BaseModel):
     # Область → проект → закрыто за сутки. Пустая строка обозначает задачи без проекта.
     done_projects: dict[str, dict[str, int]] = {}
     items: list[QueueItem]
+    completed_count: int | None = None
+    # курсор журнала до чтения: дельта `queue/changes?since=` начинается с него
+    cursor: int | None = None
+
+
+class QueueChanges(BaseModel):
+    """Дельта очереди (docs/console-live-store.md). full — перечитать `queue` целиком."""
+    generated_at: datetime
+    cursor: int
+    full: bool = False
+    items: list[QueueItem] = []
+    removed: list[list[str]] = []
+    done_day: dict[str, int] = {}
+    done_projects: dict[str, dict[str, int]] = {}
+    completed_count: int | None = None
+
+
+class CompletedQueue(BaseModel):
+    items: list[QueueItem]
+    total: int | None = None
+    next: str | None = None
 
 
 class EventView(BaseModel):
@@ -87,7 +134,43 @@ class QuestionView(BaseModel):
     answers: list[AnswerView]
 
 
+class HandoffOptions(BaseModel):
+    version: int
+    recipients: list[str]
+
+
+class EstimatePoint(BaseModel):
+    at: datetime
+    agent: str | None
+    hours: float
+    previous: float | None = None
+    reason: str | None = None
+
+
+class WaitTime(BaseModel):
+    kind: str
+    seconds: int
+
+
+class EstimateView(BaseModel):
+    """Оценка собственной работы агента (docs/agent-room.md). Ожидание — отдельно."""
+    closed: bool = False
+    first_hours: float | None = None
+    remaining_seconds: int | None = None
+    ready_at: datetime | None = None
+    waits: list[WaitTime] = []
+    history: list[EstimatePoint] = []
+
+
 class TaskCard(BaseModel):
+    task_number: int | None = None
+    performers: list[str] = []
+    work_seconds: int | None = None
+    tokens: int | None = None
+    tokens_uncertain: bool = False
+    estimate_hours: float | None = None
+    estimate: EstimateView = EstimateView()
+    handoff: HandoffOptions | None = None
     question_close_version: int | None = None
     item: QueueItem
     note: str | None
@@ -97,12 +180,24 @@ class TaskCard(BaseModel):
     created_at: datetime | None
     waiting_until: datetime | None
     waiting_reason: str | None
+    personal: bool = False
     actions: list[str]
     events: list[EventView]
     questions: list[QuestionView]
 
 
+class StageSla(BaseModel):
+    target_s: int
+    total: int
+    within: int
+    pending_late: int
+    closed_unconfirmed: int = 0
+    share_pct: float | None
+
+
 class SlaView(BaseModel):
+    inbox: StageSla | None = None
+    development: StageSla | None = None
     window_days: int
     target_s: int
     target_pct: int

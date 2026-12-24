@@ -12,6 +12,7 @@ from mcp.server.auth.settings import (
 )
 from pydantic import AnyHttpUrl
 from vera_shared import telegram_duet as duet
+from vera_shared.hub.oauth import HUB_SCOPES, hub_actors
 
 from vera_mcp.auth import load_room_tokens, load_tokens
 
@@ -63,7 +64,8 @@ def validate_config() -> None:
     memory = frozenset(filter(None, (x.strip() for x in
                        os.environ.get("MEMORY_OAUTH_ACTORS", "").split(","))))
     for variable, actors in (("ROOM_OAUTH_ACTORS", allowed_actors()),
-                             ("MEMORY_OAUTH_ACTORS", memory)):
+                             ("MEMORY_OAUTH_ACTORS", memory),
+                             ("HUB_OAUTH_ACTORS", hub_actors())):
         if clash := sorted(actors & static):
             raise ValueError(f"{variable} {', '.join(clash)} already used by a static token")
 
@@ -71,7 +73,7 @@ def validate_config() -> None:
 def settings() -> AuthSettings:
     # Registration advertises supported scopes; only a separately pinned client
     # and an owner's approval can obtain an actual Telegram grant.
-    scopes = SCOPES + MEMORY_SCOPE_NAMES + duet.SCOPES
+    scopes = SCOPES + MEMORY_SCOPE_NAMES + duet.SCOPES + HUB_SCOPES
     return AuthSettings(
         issuer_url=AnyHttpUrl(PUBLIC_ORIGIN),
         resource_server_url=AnyHttpUrl(RESOURCE),

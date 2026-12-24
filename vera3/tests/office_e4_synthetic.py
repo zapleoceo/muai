@@ -28,11 +28,13 @@ def router():
                      rules=PgRulesSource(), directory=PgExecutorDirectory(SyntheticAccess()))
 
 
-async def ready_executor(principal: str = "claude", max_parallel: int = 1) -> str:
+async def ready_executor(principal: str = "claude", max_parallel: int = 1,
+                         **registration) -> str:
+    """registration: what room_executor_register would store (session, client_info)."""
     from vera_shared.office.registry import enrollment, probing
     from vera_shared.room.lease_instances import register_instance
 
-    handle = (await register_instance(principal=principal))["instance"]
+    handle = (await register_instance(principal=principal, **registration))["instance"]
     await enrollment.office_hello(principal, handle, enrollment.HelloClaim(
         "claude-code", "acer", None, ("Office",), max_parallel))
     probe = (await probing.office_wait(principal, handle))["probes"][0]
@@ -58,7 +60,7 @@ async def open_task(db, task_id: str) -> None:
 
     async with db() as s:
         s.add(RoomTaskRow(room="main", task_id=task_id, created_by="dima", status="open",
-                          fencing_token=0, paths=[], project="Office",
+                          fencing_token=0, paths=[], project="Office", auto_pickup=True,
                           created_at=utc_naive_now() - timedelta(seconds=1)))
         await s.commit()
 

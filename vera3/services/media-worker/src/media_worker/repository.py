@@ -12,22 +12,16 @@ from vera_shared.db.engine import get_session
 
 log = logging.getLogger("media-worker")
 
-# Батч — он же ПРЕДЕЛ ПАРАЛЛЕЛИЗМА: с 12.09.2026 строки обрабатываются
-# одновременно, поэтому один и тот же размер задаёт и сколько клеймим, и
-# сколько фото держим в памяти и в полёте у брокера. Два, а не три: у vision
-# в брокере ОДИН локальный слот, и двух потоков хватает, чтобы он не простаивал
-# (третий всё равно ждал бы очереди); при этом пик памяти остаётся 2×124 МБ и
-# укладывается в mem_limit, а всплеск запросов к облачным ключам — вдвое, а не
-# втрое (openrouter отбивал 429 даже при подаче по одному).
+# ПРЕДЕЛ ПАРАЛЛЕЛИЗМА: число полос, каждая берёт по одной строке и не ждёт
+# соседнюю (__main__._lane). Столько фото держим в памяти и в полёте у брокера.
+# Два, а не три: пик памяти 2×124 МБ укладывается в mem_limit, а всплеск
+# запросов к облачным ключам — вдвое, а не втрое (openrouter отбивал 429 даже
+# при подаче по одному).
 BATCH = int(os.environ.get("MEDIA_BATCH", "2"))
-# Лиз на захват должен покрывать ХУДШИЙ случай всего батча. С 12.09.2026 батч
-# обрабатывается ПАРАЛЛЕЛЬНО, поэтому его длительность — не сумма, а максимум
-# по строкам: одно фото на локальном vision ждёт до MEDIA_VISION_DEADLINE_S
-# (900с) плюс скачивание (до 55с). Лиз изначально стоял на 10 минутах, и при
-# последовательной обработке третье фото начиналось уже с протухшим лизом —
-# его подхватывала соседняя реплика. Двойного текста не будет (finalize
-# сверяет triage_status), но работа сгорала бы дважды. Запас держим прежний:
-# он покрывает и возврат к последовательной обработке, и рост дедлайна.
+# Лиз на захват должен покрывать ХУДШУЮ строку: фото ждёт брокера до
+# MEDIA_VISION_DEADLINE_S (900с) плюс скачивание (до 55с). Иначе строку
+# подхватит соседняя реплика: двойного текста не будет (finalize сверяет
+# triage_status), но работа сгорит дважды. Запас держим на рост дедлайна.
 LEASE_MIN = int(os.environ.get("MEDIA_LEASE_MIN", "50"))
 MAX_MEDIA_RETRIES = 3
 BACKOFF_MIN = [2, 15, 60]   # minutes for retry 1, 2, 3
@@ -108,7 +102,7 @@ _VOICE_KINDS = ("voice", "audio")
 
 
 async def _claim_batch(limit: int = BATCH, *, voice_only: bool = False) -> list[dict]:
-    """Claim media_pending whose retry window is due.
+    """Claim Telegram media_pending whose retry window is due.
 
     media_next_retry_at lives in metadata (jsonb) — NULL means never tried.
     Filtering by it means a failed event with a future retry time is SKIPPED,
@@ -137,7 +131,7 @@ async def _claim_batch(limit: int = BATCH, *, voice_only: bool = False) -> list[
             )
             WHERE id IN (
                 SELECT id FROM events
-                WHERE triage_status = 'media_pending'
+                WHERE source = 'telegram' AND triage_status = 'media_pending'
                   AND (
                     metadata->>'media_next_retry_at' IS NULL
                     OR (metadata->>'media_next_retry_at')::timestamp < NOW()
@@ -171,7 +165,7 @@ async def _on_success(event_id: int, append: str, extra_meta: dict | None = None
                 triage_error = NULL,
                 metadata = (COALESCE(metadata, '{}'::jsonb) || CAST(:extra AS jsonb))
                            - 'media_job_id'
-            WHERE id = :id AND triage_status = 'media_pending'
+            WHERE id = :id AND source = 'telegram' AND triage_status = 'media_pending'
         """), {"app": append, "extra": json.dumps(extra_meta or {}),
                "id": event_id})
     if (res.rowcount or 0) == 0:
@@ -240,7 +234,7 @@ async def _on_failure(event_id: int, meta: dict, err: str,
                       ),
                       '{media_permanent}', CAST(:perm AS jsonb)
                     )
-                WHERE id = :id AND triage_status = 'media_pending'
+                WHERE id = :id AND source = 'telegram' AND triage_status = 'media_pending'
             """), {"err": err[:300], "id": event_id,
                    "perm": "true" if _is_permanent(err) else "false"})
         return plan["action"]
@@ -265,19 +259,19 @@ async def _on_failure(event_id: int, meta: dict, err: str,
                     (NOW() + make_interval(mins => CAST(:backoff AS integer)))::text
                   )
                 )
-            WHERE id = :id AND triage_status = 'media_pending'
+            WHERE id = :id AND source = 'telegram' AND triage_status = 'media_pending'
         """), {"err": err[:300], "cnt": plan["retry_count"],
                "backoff": plan["backoff_min"], "id": event_id,
                "carry": json.dumps(carry_meta or {})})
     return plan["action"]
 
 
-async def _claim_limit() -> int:
+async def _claim_limit(want: int = BATCH) -> int:
     """How many media events this cycle may claim. 0 = skip (paused or rate
-    budget spent); else the batch size capped by the even-tempo allowance."""
+    budget spent); else `want` capped by the even-tempo allowance."""
     if await is_backfill_paused():
         return 0
-    granted = await reserve_backfill_allowance(BATCH)
+    granted = await reserve_backfill_allowance(want)
     if granted is None:
-        return BATCH
+        return want
     return granted

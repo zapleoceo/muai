@@ -25,6 +25,7 @@ from vera_shared.room.task_view import task_dict
 from vera_shared.room.tasks import apply_claim
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help import attest as svc
+from vera_shared.voice_help.attest_state import is_attested
 from vera_shared.voice_help.hold import lift_hold
 from vera_shared.voice_help.policy import (
     ATTEST_SCOPE_REF,
@@ -410,3 +411,16 @@ async def test_office_result_withheld_for_foreign_recipient():
                                  result_recipient={"channel": channel})
         item = await _item(origin, task)
         assert item["result_withheld"] is withheld
+
+
+@pytest.mark.parametrize("by", ["pm", "claude-duet"])
+async def test_an_answer_instead_of_the_owner_is_not_an_attestation(by):
+    qid = await _open()
+    await questions.answer(room=ROOM, task_id=TID, qid=qid, text="да", by=by)
+    assert not await lift_hold(ROOM, TID, "Сделать") and not await is_attested(ROOM, TID)
+    async with get_session() as s:
+        task = await s.get(RoomTaskRow, (ROOM, TID))
+        refs = [r["ref"] for r in task.refs]
+        assert SOURCE_CONFIRMED not in refs and SOURCE_ATTESTED not in refs
+        assert not [e for e in await s.scalars(select(RoomTaskEventRow)) if e.kind == "delegated_attestation"]
+    assert await next_task(room=ROOM, agent="codex", project=None, lease_seconds=60, session=None, account=None) is None

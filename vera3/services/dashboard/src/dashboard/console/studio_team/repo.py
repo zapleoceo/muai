@@ -8,6 +8,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.db.models_department import DepartmentRunRow as Run
 from vera_shared.db.models_hub import HubAgentRow, HubCallRow, HubUpstreamRow
 
 # BEGIN IMMEDIATE of the old SQLite file serialised every Studio transaction; one advisory key
@@ -52,6 +53,15 @@ async def list_bodies(s: AsyncSession, kind: str, limit: int | None = None,
     if limit is not None:
         query = query.limit(limit)
     return list((await s.execute(query)).scalars())
+
+
+async def department_runs(s: AsyncSession, duties: list[str]) -> list[Any]:
+    if not duties:
+        return []
+    ranked = select(Run.duty, Run.id, Run.state, Run.started_at, func.row_number().over(
+        partition_by=Run.duty, order_by=(Run.created_at.desc(), Run.id.desc())).label("rank"),
+    ).where(Run.source == "schedule", Run.started_at.is_not(None), Run.duty.in_(duties)).subquery()
+    return list((await s.execute(select(ranked).where(ranked.c.rank == 1))).all())
 
 
 async def studio_usage(s: AsyncSession) -> tuple[set[str], set[str]]:

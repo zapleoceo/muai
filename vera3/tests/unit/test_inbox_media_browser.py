@@ -68,6 +68,7 @@ async def test_private_inbox_files(served, chromium, sqlite_db, monkeypatch, wid
     page, _ = await browser.open_console(chromium, served, width, "#inbox")
     image = await sample(page)
     view = browser.view(page, "inbox")
+    await view.get_by_role("button", name="Лента", exact=True).click()
     card = view.locator('.inbox-item[data-id="2"]')
     await card.wait_for()
     assert not calls and not await view.get_by_text("Открыть в Вере").count()
@@ -127,6 +128,7 @@ async def test_open_archived_message_by_id(served, chromium, sqlite_db, width):
         await card.get_by_text(old.content_text, exact=True).wait_for()
         await page.keyboard.press("Escape")
         await page.wait_for_function("location.hash === '#inbox'")
+        await browser.view(page, "inbox").get_by_role("button", name="Лента", exact=True).click()
         row = page.locator(".inbox-item[data-id='5']")
         await row.locator("summary").click()
         await row.get_by_text("Открыть сообщение", exact=True).click()
@@ -138,7 +140,8 @@ async def test_open_archived_message_by_id(served, chromium, sqlite_db, width):
 
 @pytest.mark.parametrize(("fragment", "expected"), [
     ("#broker-admin", "#broker-admin"), ("#pool", "#pool"),
-    ("#usage", "#usage"), ("#models", "#models"), ("#jobs", "#jobs"),
+    ("#usage", "#usage"), ("#models", "#models"),
+    ("#queues", "#queues"), ("#broker-requests", "#broker-requests"), ("#broker-subscriptions", "#broker-subscriptions"),
     ("#broker-admin?next=https://invalid.example", ""),
     ("#broker-admin:other", ""),
 ])
@@ -160,11 +163,11 @@ async def test_broker_link_survives_login(served, chromium, fragment, expected):
         code = session.issue_code(session.state_of("test-link"))
         await page.goto(f"{served}/console/auth/callback#code={code}")
         app = browser.window(page, "broker")
-        titles = {"#usage": "Расходы API", "#models": "Каталог моделей", "#jobs": "Запуски агентов"}
+        titles = {"#usage": "Расходы API", "#models": "Каталог моделей",
+                  "#pool": "Провайдеры", "#queues": "Цепочки", "#broker-requests": "Запросы",
+                  "#broker-subscriptions": "Подписки"}
         if expected in titles:
             await app.get_by_role("heading", name=titles[expected], exact=True).wait_for()
-        elif expected == "#pool":
-            await app.get_by_role("button", name="Управление в пульте").wait_for()
         else:
             await app.get_by_role("heading", name="Проекты и лимиты").wait_for()
         assert page.url.endswith("/console/" + expected)

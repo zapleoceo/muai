@@ -1,66 +1,23 @@
-/* Экраны Офиса (views/*) в светлых окнах Vera OS: наши переменные — через переменные Studio
-   (desk.css), поэтому тёмная тема (body.dark) переключает и их. Объявлены на body, а не на :root:
-   иначе var(--ink) вычислился бы до того, как body.dark его переопределит. */
-body {
-  --surface: var(--bg); --raised: var(--pane); --hover: var(--tint);
-  --line-strong: #c9cedd; --text: var(--ink); --text-2: var(--muted); --text-3: #7d8498;
-  --accent-ink: #fff; --accent-wash: var(--tint);
-  --good: #16865a; --warning: #a86a00; --serious: #c2531c; --critical: var(--red);
-  --s1: #2f7fd8; --s2: #d65a17; --s3: #00977a; --s4: #b07600;
-  --s5: #d23f7d; --s6: #0f8f24; --s7: #7c68e0; --s8: #d84f50;
-  --radius: 14px; --radius-s: 10px;
-  --font: 14px/1.5 "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
-  --ease: cubic-bezier(.2, .7, .2, 1);
-}
-body.dark {
-  --line-strong: #4a4c66; --text-3: #8d92ab; --accent-ink: #1e2030;
-  --good: #3cc463; --warning: #fbb315; --serious: #f18a59; --critical: #f06465;
-  --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05;
-  --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef; --s8: #eb6263;
-}
-
-.ov { padding: 25px 27px 36px; }
-.inspector .body.ov { padding: 26px 30px 44px; }
-.ov h1 { font-size: 24px; }
-.ov h2 { font-size: 17px; font-weight: 620; }
+.ov { padding: 16px 20px 24px; }
+.inspector .body.ov { padding: 18px 20px 24px; }
+.ov h1 { font-size: var(--fs-2xl); }
+.ov h2 { font-size: var(--fs-l); font-weight: var(--fw-semibold); }
 .ov p { margin: 0; }
 .ov .muted { color: var(--text-2); }
-.ov .faint { color: var(--text-3); font-size: 13px; }
+.ov .faint { color: var(--text-3); font-size: var(--fs-m); }
 .ov a { color: var(--accent); }
 
-/* Studio сбрасывает кнопки до текста: у наших экранов кнопки — «plain» из Studio */
-.ov button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; padding: 9px 14px;
-  border-radius: 10px; background: var(--pane); border: 1px solid var(--line); font-size: 13px; font-weight: 600;
-  line-height: 1.3; transition: background .15s var(--ease), border-color .15s var(--ease); }
-.ov button:hover { background: var(--tint); }
-.ov button.primary { color: #fff; border-color: transparent; background: linear-gradient(160deg, #8066f8, #6045df);
-  box-shadow: 0 2px 4px #4b39b123, inset 0 1px #fff3; }
-.ov button.primary:hover { filter: brightness(1.08); background: linear-gradient(160deg, #8066f8, #6045df); }
-.ov button.danger { color: var(--red); }
-.ov button.ghost { background: none; border-color: transparent; padding-inline: 4px; color: var(--accent); }
-.ov button[aria-pressed="true"] { border-color: var(--accent); background: var(--tint); color: var(--accent); }
+.ov button.ghost { background: transparent; border-color: transparent; padding-inline: 4px; color: var(--accent); }
 .ov .row-link, .ov .bigfig { border-radius: 0; font-weight: inherit; justify-content: space-between; font-size: inherit; }
 .ov .row-link { background: none; border: 0; border-bottom: 1px solid var(--line); }
 .ov .bigfig { justify-content: flex-start; background: none; border: 0; }
-.ov .segmented button { border-radius: 0; border: 0; background: none; font-weight: 550; }
-.ov .segmented button[aria-pressed="true"] { background: var(--tint); color: var(--accent); }
-.ov .segmented button + button { border-left: 1px solid var(--line); }
 .ov select { width: auto; }
-.ov .form input { background: var(--bg); }
 .ov .error { color: var(--red); }
 .ov details > summary { color: var(--text-2); }
 
-/* карточки канбана — плитки Studio */
-.ov .kcard { background: var(--bg); border-radius: 12px; box-shadow: 0 2px 5px #14103608; }
-.ov .kcard:hover { background: var(--pane); border-color: #8474ed63; }
-.ov .timeline li::before { background: var(--bg); }
-.ov .ask { border-left-color: var(--accent); }
-
 @container (max-width: 620px) {
-  .ov { padding: 16px 15px 28px; }
-  .ov .segmented { display: flex; }
-  .ov .segmented button { flex: 1; }
+  .ov, .inspector .body.ov { padding: 12px 14px 18px; }
 }
 @media (max-width: 485px) {
-  .ov input, .ov select, .ov textarea { font-size: 16px; }
+  .ov input, .ov select, .ov textarea { font-size: var(--fs-l); }
 }

@@ -11,10 +11,12 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from vera_shared.redact_view import redact_view
 
-from dashboard.console.finance import ledger
+from dashboard.console.finance import balances_carry, ledger
+from dashboard.console.studio_team import finance_read as fr
 from dashboard.console.studio_team import state as st
 
 STORE = "finance_balances"
+BYBIT_CARD_CHANNEL = "Bybit Card"
 Account = Annotated[str, Field(min_length=1, max_length=100)]
 
 
@@ -27,6 +29,18 @@ class Change(BaseModel):
 
 class Selection(Change):
     excluded: list[Account]
+
+
+class Color(Change):
+    """Цвет счёта на графике; хранится на сервере, поэтому одинаков в любом браузере. null — вернуть цвет по умолчанию."""
+    account: Account
+    color: str | None = Field(pattern=r"^#[0-9a-fA-F]{6}$")
+
+
+class Shown(Change):
+    """Показан ли счёт на графике (отдельно от `excluded`: скрытый счёт остаётся в итоге)."""
+    account: Account
+    shown: bool
 
 
 class Snapshot(Change):
@@ -44,13 +58,16 @@ class AccountDays:
     closing: dict[date, Decimal | None] = field(default_factory=dict)
     movements: dict[date, Decimal] = field(default_factory=lambda: defaultdict(Decimal))
 
-    def series(self, days: list[date], excluded: bool) -> dict:
+    def series(self, days: list[date], excluded: bool, confirmed: bool = False) -> dict:
         anchors = self.opening.keys() | self.closing.keys()
         current = None
         values = []
         estimated = []
         uncertain = False
-        for day in sorted(set(days) | anchors | self.movements.keys()):
+        requested = set(days)
+        points_only = confirmed and self.name.strip().casefold() == "bidv"
+        through = max(anchors | self.movements.keys())
+        for day in sorted(requested | anchors | self.movements.keys()):
             if day in self.opening:
                 current = self.opening[day]
                 uncertain = False
@@ -59,9 +76,13 @@ class AccountDays:
             if day in self.closing:
                 current = self.closing[day]
                 uncertain = day in self.approximate
-            if day in days:
+            if day in requested:
                 estimated.append(uncertain)
-                values.append(None if current is None else format(current, "f"))
+                if points_only:
+                    value = self.closing.get(day) if day not in self.approximate else None
+                else:
+                    value = None if confirmed and day > through else current
+                values.append(format(value, "f") if value is not None else None)
         return {"account": self.name, "excluded": excluded, "values": values,
                 "estimated": estimated, "observed_at": self.times, "anchors": [d.isoformat() for d in sorted(anchors)]}
 
@@ -75,8 +96,33 @@ def _total(accounts: list[dict], index: int) -> str | None:
     return format(sum(Decimal(v) for v in items), "f")
 
 
-def timeline(rows: list[dict], settings: list[dict], month: str) -> dict:
-    start, end = ledger.period(month)
+def _runs(values: list[str | None], estimated: list[bool]) -> list[dict]:
+    """Contiguous known values. A missing day always breaks the line; nothing is interpolated."""
+    runs: list[dict] = []
+    for i, value in enumerate(values):
+        flag = bool(estimated[i])
+        if value is None:
+            continue
+        last = runs[-1] if runs else None
+        if last and last["start"] + len(last["values"]) == i and last["estimated"] == flag:
+            last["values"].append(value)
+        else:
+            runs.append({"start": i, "values": [value], "estimated": flag})
+    return runs
+
+
+def lines(group: dict) -> dict:
+    """Line series of one currency: one per account plus the personal total of included accounts."""
+    accounts = [{"account": a["account"], "in_total": not a["excluded"], "color": a.get("color"),
+                 "hidden": a.get("hidden", False), "runs": _runs(a["values"], a["estimated"])}
+                for a in group["accounts"]]
+    totals = group["totals"]
+    return {"accounts": accounts, "total": _runs(totals, group.get("carried") or [False] * len(totals))}
+
+
+def timeline(rows: list[dict], settings: list[dict], month: str, *,
+             bounds: tuple[date, date] | None = None, confirmed: bool = False) -> dict:
+    start, end = bounds or ledger.period(month)
     today = ledger.today()
     end = min(end, today + timedelta(days=1))
     days = [start + timedelta(days=n) for n in range((end-start).days)]
@@ -96,7 +142,14 @@ def timeline(rows: list[dict], settings: list[dict], month: str) -> dict:
             actual = entry.get("settled") if kind in ledger.PLANS else entry["day"]
             if not actual or (day := date.fromisoformat(actual)) >= end:
                 continue
-            source = account(entry["currency"], entry["account"])
+            name = entry["account"]
+            if (name.casefold() == BYBIT_CARD_CHANNEL.casefold()
+                    and entry.get("source") == BYBIT_CARD_CHANNEL
+                    and entry.get("id", "").startswith("bybit-")
+                    and entry["currency"] == "USD"
+                    and kind in ("expense", "refund")):
+                name = "Bybit"
+            source = account(entry["currency"], name)
             amount = Decimal(entry["amount"])
             if kind == "opening":
                 source.opening[day] = amount
@@ -122,24 +175,45 @@ def timeline(rows: list[dict], settings: list[dict], month: str) -> dict:
     for cur in sorted(docs.keys() | groups.keys()):
         config = docs.get(cur, {})
         excluded = set(config.get("excluded", []))
-        accounts = [a.series(days, key in excluded) for key, a in sorted(groups[cur].items())]
+        colors = config.get("colors", {})
+        accounts = []
+        for key, a in sorted(groups[cur].items()):
+            item = a.series(days, key in excluded, confirmed)
+            item["color"] = colors.get(key)
+            item["hidden"] = key in set(config.get("hidden", []))
+            accounts.append(item)
+        summed = [balances_carry.forward(a) for a in accounts] if confirmed else accounts
         currencies[cur] = {"accounts": accounts, "rev": config.get("rev", 0),
-                           "totals": [_total(accounts, i) for i in range(len(days))]}
+                           "totals": [_total(summed, i) for i in range(len(days))],
+                           "carried": balances_carry.flags(summed, len(days)) if confirmed else []}
     return {"month": start.isoformat()[:7], "today": today.isoformat(),
             "days": [d.isoformat() for d in days], "currencies": currencies}
 
 
-async def read(month: str) -> dict:
-    return timeline(await st.rows(ledger.STORE), await st.rows(STORE), month)
+async def read(month: str, rows=fr.rows) -> dict:
+    return timeline(await rows(ledger.STORE), await st.rows(STORE), month)
 
 
-async def save(change: Selection | Snapshot) -> dict:
+async def save(change: Selection | Snapshot | Color | Shown) -> dict:
     async with st.atomic():
         state = await st.find(STORE, change.currency) or {}
-        if state.get("rev", 0) != change.rev:
+        style = isinstance(change, Color | Shown)  # оформление графика не конфликтует с остатками: версия не нужна
+        if not style and state.get("rev", 0) != change.rev:
             raise HTTPException(409, "Остатки изменились. Обновите страницу")
         start, end = ledger.period(change.month)
-        if isinstance(change, Snapshot):
+        if isinstance(change, Color | Shown):
+            # Оформление графика: имя счёта не обязано быть в выбранном месяце (график охватывает всю историю).
+            key = change.account.casefold()
+            if isinstance(change, Color):
+                colors = dict(state.get("colors", {}))
+                if change.color:
+                    colors[key] = change.color.lower()
+                else:
+                    colors.pop(key, None)
+                state["colors"] = colors
+            else:
+                state["hidden"] = sorted(set(state.get("hidden", [])) - {key} | (set() if change.shown else {key}))
+        elif isinstance(change, Snapshot):
             if not start <= change.day < end or change.day > ledger.today():
                 raise HTTPException(422, "Укажите прошедший или текущий день выбранного месяца")
             name = redact_view(change.account)
@@ -151,11 +225,11 @@ async def save(change: Selection | Snapshot) -> dict:
             points.append({"account": name, "day": day, "balance": format(change.balance, "f")})
             state["snapshots"] = points
         else:
-            group = (await read(change.month))["currencies"].get(change.currency, {})
+            group = (await read(change.month, st.rows))["currencies"].get(change.currency, {})
             visible = {a["account"].casefold() for a in group.get("accounts", [])}
             selected = {name.casefold() for name in change.excluded}
             if not selected <= visible:
                 raise HTTPException(409, "Список счетов изменился. Обновите страницу")
             state["excluded"] = sorted((set(state.get("excluded", [])) - visible) | selected)
-        await st.edit(STORE, change.currency, change.rev, state)
-        return await read(change.month)
+        await st.edit(STORE, change.currency, state.get("rev", 0) if style else change.rev, state)
+        return await read(change.month, st.rows)

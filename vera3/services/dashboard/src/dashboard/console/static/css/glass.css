@@ -1,0 +1,91 @@
+/* Materials of the shell: wallpaper, menu bar, dock, windows, widgets and floating panels. */
+body {
+  font-optical-sizing:auto;
+  background:
+    radial-gradient(ellipse 68% 52% at 90% -9%,var(--glass-lamp),transparent),
+    radial-gradient(ellipse 65% 73% at -8% 86%,var(--glow),transparent),
+    radial-gradient(ellipse 41% 64% at 94% 109%,var(--glass-sky),transparent),
+    var(--desktop);
+}
+.win, #popover, #toast, .signin main, body>dialog {
+  -webkit-backdrop-filter:var(--glass-blur);
+  backdrop-filter:var(--glass-blur);
+}
+.win, #popover, #toast, .signin main, body>dialog,
+.desktop :is(.vo-office,.desk-metrics,.now,.desk-timeline-panel,.desk-gantt,.desk-kanban,.desk-actions,.inbox-feed,.pending-cancel) {
+  background:var(--glass);
+  border-color:var(--line);
+  box-shadow:var(--glass-shine),var(--shadow);
+}
+/* Widgets have only the smooth wallpaper behind them: a blur would not show, but it halves the frame rate of the scroll. */
+.desktop :is(.vo-office,.desk-metrics,.now,.desk-timeline-panel,.desk-gantt,.desk-kanban,.desk-actions,.inbox-feed,.pending-cancel) {
+  border-radius:var(--radius-widget);
+}
+/* The bar and the dock keep one look in both themes: they lie on the wallpaper. */
+#bar { -webkit-backdrop-filter:var(--shell-blur); backdrop-filter:var(--shell-blur); background:var(--shell); }
+#dock { -webkit-backdrop-filter:var(--glass-blur); backdrop-filter:var(--glass-blur); background:var(--dock);
+  box-shadow:inset 0 0 0 .5px var(--shell-line),0 10px 30px #00000040; }
+#bar [data-live-status] { background:var(--signal-min); }
+#bar [data-live-status][data-state="online"] { background:var(--signal-max); }
+#popover { background:var(--glass-menu); box-shadow:var(--shadow-menu); }
+#toast, body>dialog { background:var(--glass-dialog); }
+#toast { box-shadow:var(--shadow-menu); }
+body>dialog { box-shadow:var(--shadow-dialog); }
+/* Captions under the tiles must stay readable over a light widget. */
+@media (max-width:850px) { #dock { background:#00000094; } }
+.win { background:var(--glass-window); }
+.win.front { box-shadow:var(--shadow-front); }
+/* A moving window is redrawn every frame: the blur waits until it stops. */
+.win.dragging { -webkit-backdrop-filter:none; backdrop-filter:none; }
+.section-strip>aside { background:var(--glass-rail); }
+@container app-window (max-width:740px) {
+  .frame .section-strip { background:var(--glass-rail); }
+  .frame .section-strip>aside { background:transparent; }
+  .frame .sections-menu { border-color:transparent; background:var(--glass-track); }
+}
+/* Hierarchy without a second frame around every row or nested group. */
+h1,h2,h3 { text-wrap:pretty; }
+.record b { font-size:var(--fs-m); }
+.content .tile { border-radius:var(--radius-card); }
+:where(.content,.body) .tile .tile:where(div,section,article) {
+  background:transparent;
+  box-shadow:none;
+  border:0;
+  padding:0;
+  border-radius:0;
+}
+:where(.content,.body) .tile:where(div,section):has(>.record):not(:has(> :is(h2,h3))) {
+  box-shadow:none;
+  background:transparent;
+  padding-inline:0;
+  border:0;
+}
+.desk-side .tile:where(div,section) { background:transparent; border:0; box-shadow:none; }
+@media (hover:hover) and (prefers-reduced-motion:no-preference) {
+  :is(.item,.plain,.primary,.tool,.tabs button,#bar button,.kit-table tr,input,select,textarea) {
+    transition:background-color var(--dur-fast) ease,color var(--dur-fast) ease,box-shadow var(--dur-fast) ease,border-color var(--dur-fast) ease;
+  }
+}
+@media (prefers-reduced-motion:no-preference) {
+  .win { animation:win-in var(--dur-base) var(--ease); }
+  #popover:not([hidden]),#toast:not([hidden]),.inspector[open] { animation:fade-in var(--dur-fast) ease; }
+  @keyframes win-in { from { opacity:0; transform:scale(.985); } }
+  @keyframes fade-in { from { opacity:0; } }
+}
+@media (prefers-reduced-motion:reduce) {
+  *, *::before, *::after { scroll-behavior:auto!important; animation:none!important; transition:none!important; }
+}
+@media (prefers-reduced-transparency:reduce), (prefers-contrast:more), (forced-colors:active) {
+  body,body.dark { background:var(--desktop); }
+}
+@media (prefers-contrast:more) {
+  .content .tile, .plain, .tabs, .tabs button[aria-pressed=true] { border:1px solid var(--line); }
+  .section-strip>aside .item.selected { box-shadow:inset 0 0 0 2px var(--ink); }
+}
+@media (forced-colors:active) {
+  .win,.win.front,.tabs button[aria-pressed=true],.primary,.plain,.frame .sections-menu {
+    outline:1px solid CanvasText; outline-offset:-1px;
+  }
+  .section-strip>aside .item.selected,.tabs button[aria-pressed=true],#dock button[aria-pressed=true] { border:2px solid Highlight; }
+  :is(button,a,input,select,textarea,[tabindex]):focus-visible { outline:2px solid Highlight!important; }
+}

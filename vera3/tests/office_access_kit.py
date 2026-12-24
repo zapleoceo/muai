@@ -93,3 +93,30 @@ def ls_remote_via(origin: Path) -> Callable[..., Any]:
             argv = [argv[0], "-c", f"url.{origin.as_uri()}.insteadOf={GITHUB_URL}", *argv[1:]]
         return subprocess.run(argv, **kwargs)
     return run
+
+
+async def prove_access(db) -> None:
+    """Live executors get the proof their registered workspace needs. SyntheticAccess writes none."""
+    from sqlalchemy import select
+    from vera_shared.db.models_office_access import (
+        OfficeAccessResultRow,
+        OfficeAccessWorkspaceRow,
+    )
+    from vera_shared.db.models_office_registry import OfficeExecutorRow
+    from vera_shared.office.routing.policy_repo import current_grant
+    from vera_shared.timeutil import utc_naive_now
+
+    now = utc_naive_now()
+    async with db() as s:
+        for ws in (await s.scalars(select(OfficeAccessWorkspaceRow))).all():
+            grant_row = await current_grant(s, ws.room, ws.project_key)
+            for executor in (await s.scalars(select(OfficeExecutorRow).where(
+                    OfficeExecutorRow.principal == ws.principal,
+                    OfficeExecutorRow.machine == ws.machine))).all():
+                await s.merge(OfficeAccessResultRow(
+                    room=ws.room, project_key=ws.project_key, repo=ws.repo, principal=ws.principal,
+                    workspace_id=ws.workspace_id, instance_id=executor.executor_id,
+                    epoch=executor.epoch, grant_version=grant_row.version, nonce_sha256="0" * 64,
+                    verified_at=now - timedelta(minutes=1), expires_at=now + timedelta(days=1),
+                    evidence={}, accepted_at=now))
+        await s.commit()

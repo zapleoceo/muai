@@ -7,7 +7,14 @@ from uuid import NAMESPACE_URL, uuid5
 from fastapi import HTTPException
 from pydantic import Field, ValidationError
 
-from dashboard.console.department import documents, factories, routing
+from dashboard.console.department import (
+    documents,
+    economy,
+    factories,
+    routing,
+    sending,
+    store,
+)
 from dashboard.console.studio_team import engine, plans
 from dashboard.console.studio_team import state as st
 
@@ -16,6 +23,7 @@ _PROTOCOL = """
 Выбирай действия только из переданного каталога tools, соблюдая schema. Ответь одним JSON-объектом.
 Для запроса операции верни {"actions":[{"tool":"имя из tools","args":{}}]}.
 После выполнения придут результаты. Учитывай их и не повторяй выполненную операцию.
+Поле next_step_chars в очереди значит, что next_step сокращён. Нужен весь текст, прочитай карточку через office.task.
 Если дополнительных операций не нужно, верни {"answer":"итог или причина бездействия"}.
 """
 
@@ -53,6 +61,10 @@ async def permissions(row: st.Row) -> st.Row:
         duty = await st.require(routing.DUTY, row["duty"])
         if not duty["enabled"] or duty["rev"] != row["duty_rev"]:
             raise HTTPException(409, "Обязанность изменена или отключена")
+    if row.get("plan"):
+        plan = await st.require("plan", row["plan"]["id"])
+        if plan["rev"] != row["plan"]["rev"] or plan.get("archived"):
+            raise HTTPException(409, "Процесс изменён или остановлен")
     created = [a["args"]["id"] for a in row["actions"] if a["tool"] == "knowledge.save"
                and a["args"]["rev"] == 0 and a["status"] == "done"]
     return {**grants, "documents": [*grants["documents"], *created]}
@@ -69,30 +81,36 @@ def memory_key(row: st.Row) -> str | None:
     return None
 
 
-async def submit(row: st.Row) -> int:
+async def submit(row: st.Row, call: st.Row) -> st.Row:
     grants = await permissions(row)
     tools = [t for f in factories.catalog() for t in f["tools"] if t["id"] in grants["tools"]]
     agent = await plans.current(row["agent"])
-    context = {"event": row["data"], "documents": await documents.context(grants["documents"]),
-               "tools": tools, "history": row["actions"]}
+    extra: st.Row = {"tools": tools}
+    if row.get("economy"):
+        spent = row.get("rounds", 0) >= economy.ROUNDS
+        extra = {"tools": [] if spent else tools, "economy": economy.note(spent)}
+    # Stable parts go first: the next turn of the run repeats them and the provider reads them from its cache.
+    context = {"event": row["data"], "documents": await documents.context(grants["documents"])}
     if thread := memory_key(row):
-        context["conversation"] = (await st.find("dep_memory", thread) or {}).get("answer")
+        context["conversation"] = await store.memory(thread)
+        if row.get("plan") and context["conversation"]:
+            context["conversation_note"] = economy.PREVIOUS
+    context |= {"history": row["actions"], **extra}
+    if problem := row.get("correction"):
+        context["correction"] = f"Прошлый ответ не принят: {problem}. Действия из него не выполнялись, ответь заново."
     agent = {**agent, "persona": (agent["persona"] or "") + "\n" + _PROTOCOL}
     prompt = row["prompt"] + "\n" + json.dumps(context, ensure_ascii=False, default=str)
-    ticket = str(uuid5(NAMESPACE_URL, f"department:{row['id']}:{len(row['jobs'])}"))
-    job = await engine.send(agent, prompt, row["priority"], ticket, revision=row["policy_rev"],
-                            before_submit=lambda: permissions(row))
-    return job["job_id"]
+    return await engine.send(agent, prompt, row["priority"], call["ticket"], revision=row["policy_rev"],
+                             before_submit=lambda: permissions(row), before_post=sending.hold(call))
 
 
 def validate_actions(reply: Decision, grants: st.Row, row: st.Row) -> list[st.Row]:
     actions = []
-    writes = {t["id"] for f in factories.catalog() for t in f["tools"] if t["write"]}
     for action in reply.actions:
         if action.tool not in grants["tools"]:
             raise HTTPException(403, "Инструмент не назначен этому агенту")
         args = factories.validate(action.tool, action.args, document_ids=grants["documents"])
-        if action.tool in writes and any(a["tool"] == action.tool and a["args"] == args
+        if factories.is_write(action.tool) and any(a["tool"] == action.tool and a["args"] == args
                                         for a in [*row["actions"], *actions]):
             raise HTTPException(409, "Агент повторил ту же операцию. Повтор не отправлен")
         actions.append({"tool": action.tool, "args": args})

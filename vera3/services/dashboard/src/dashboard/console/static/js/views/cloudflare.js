@@ -1,6 +1,7 @@
 /** Подключение Cloudflare: токен уходит только на сервер, обратно приходит лишь статус. */
 import { api } from "../api.js";
 import { h } from "../dom.js";
+import { preserve } from "../preserve.js";
 import { when } from "../format.js";
 
 const NEED = "Нужен токен с правом Account Analytics: Read. Пульт проверит его у Cloudflare и сохранит "
@@ -72,7 +73,7 @@ export function cloudflareSection(onChange) {
     if (busy()) return;
     try {
       const state = await api.cloudflare();
-      if (version === current && !busy()) render(state);
+      if (version === current && !busy()) (keepInput ? preserve(section, () => render(state)) : render(state));
     } catch (failure) {
       if (version !== current) return;
       section.querySelector(":scope > .error")?.remove();

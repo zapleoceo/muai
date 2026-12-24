@@ -26,8 +26,6 @@ from vera_shared.db.models_sources import (
     TelegramSessionRow,
 )
 
-from dashboard.source_registry import CATALOG, Source
-
 log = logging.getLogger(__name__)
 
 
@@ -143,16 +141,6 @@ async def state_of(key: str) -> State:
         return State(False, _why(e), broken=True)
 
 
-def is_off(src: Source, state: State) -> bool:
-    """Необязательный источник, который владелец не включал (не сбой чтения)."""
-    return src.optional and state.connected is False and not state.broken
-
-
-async def disabled_optional() -> frozenset[str]:
-    """Ключи необязательных источников, которые сейчас выключены."""
-    return frozenset([s.key for s in CATALOG if s.optional and is_off(s, await state_of(s.key))])
-
-
 def _why(error: Exception) -> str:
     """Причина коротко и по делу, а не «внутренняя ошибка»."""
     text = str(error)
@@ -184,6 +172,13 @@ async def disconnect(key: str, *, expected: int | None = None) -> int:
         return 0
     model, active_col = entry
     async with get_session() as s:
+        if key == "telegram":
+            # A generic legacy confirmation must never shut down multiple sessions.
+            ids = list(await s.scalars(select(model.id).with_for_update()))
+            if len(ids) != 1:
+                return 0
+            result = await s.execute(update(model).where(model.id == ids[0], active_col.is_(True)).values(is_active=False))
+            return result.rowcount or 0
         result = await s.execute(
             update(model).where(active_col.is_(True)).values(is_active=False)
         )

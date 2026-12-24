@@ -8,13 +8,15 @@ from uuid import NAMESPACE_URL, uuid5
 
 from fastapi import HTTPException
 
-from dashboard.console.department import factories
+from dashboard.console.department import factories, store
 from dashboard.console.studio_team import plans
 from dashboard.console.studio_team import state as st
 
-EVENT = "dep_event"
 DUTY = "dep_duty"
 GRANT = "dep_grant"
+FINAL = ("done", "failed", "cancelled")
+STOPPABLE = ("queued", "sending", "running")  # a tool call in progress is not interrupted
+_TEXTS = ("memo", "correction")
 
 
 def _stable(values: object) -> str:
@@ -28,8 +30,12 @@ async def grant(key: str) -> st.Row:
 async def record(row: st.Row, state: str, stage: str, message: str, **updates: object) -> st.Row:
     at = st.clock()
     entry = {"at": at, "stage": stage, "message": message}
-    return await st.put(EVENT, row["id"], {**row, **updates, "state": state, "at": at,
-                                           "trace": [*row["trace"], entry]})
+    row = {**row, **updates, "state": state, "at": at, "trace": [*row["trace"], entry]}
+    if not row.get("private") or state not in FINAL:
+        return await store.save(row)
+    async with st.atomic():
+        await store.erase_texts(row["id"])
+        return await store.save({k: v for k, v in row.items() if k not in _TEXTS})
 
 
 def _matches(expected: st.Row, data: st.Row) -> bool:
@@ -55,36 +61,46 @@ async def _route(row: st.Row, fixed: st.Row | None = None) -> st.Row:
         agent = roster.get(key)
         if not agent or not agent["active"]:
             continue
+        access = await grant(key)
+        # Economy mode only for scheduled runs of an agent with a prefetch list.
+        extra = {"economy": True} if duty.get("source") == "schedule" and access.get("prefetch") else {}
+        if duty.get("plan"):
+            extra["plan"] = duty["plan"]
         return await record(row, "queued", "route", f"{duty['title']} → {agent['name']}",
                             duty=duty["id"], duty_rev=duty["rev"], agent=key,
                             version=agent["version"], policy_rev=(await st.policy(key))["rev"],
-                            grant_rev=(await grant(key))["rev"], prompt=duty["prompt"])
+                            grant_rev=access["rev"], prompt=duty["prompt"], **extra)
     return await record(row, "unmatched", "route", "Нет подходящей обязанности с включённым агентом")
+
+
+async def receive(source: str, kind: str, external_id: str, data: st.Row, priority: str) -> tuple[st.Row, bool]:
+    """The stored receipt, or a fresh row that is not saved yet. Call inside `st.atomic()`."""
+    key = str(uuid5(NAMESPACE_URL, _stable(["department", source, kind, external_id])))
+    digest = hashlib.sha256(_stable([data, priority]).encode()).hexdigest()
+    if prior := await store.find(key):
+        if prior["digest"] != digest:
+            raise HTTPException(409, "Этот идентификатор события уже использован с другими данными")
+        return prior, False
+    now = datetime.now(UTC).isoformat()
+    return {"id": key, "source": source, "kind": kind, "external_id": external_id,
+            "created": now, "data": data, "priority": priority, "rank": store.RANK, "digest": digest,
+            "agent": None, "duty": None, "actions": [], "jobs": [], "trace": [
+                {"at": now, "stage": "event", "message": f"{source} · {kind}"},
+                {"at": now, "stage": "factory", "message": "Данные подготовлены"}]}, True
 
 
 async def accept(source: str, kind: str, external_id: str, payload: st.Row, *,
                  fixed: st.Row | None = None, priority: str = "batch") -> st.Row:
     """Duplicates return the original receipt, including unmatched and terminal events."""
     data = factories.normalize(source, kind, payload)
-    key = str(uuid5(NAMESPACE_URL, _stable(["department", source, kind, external_id])))
-    digest = hashlib.sha256(_stable([data, priority]).encode()).hexdigest()
     async with st.atomic():
-        if prior := await st.find(EVENT, key):
-            if prior["digest"] != digest:
-                raise HTTPException(409, "Этот идентификатор события уже использован с другими данными")
-            return prior
-        now = datetime.now(UTC).isoformat()
-        row = {"id": key, "source": source, "kind": kind, "external_id": external_id,
-               "created": now, "data": data, "priority": priority, "digest": digest,
-               "actions": [], "jobs": [], "trace": [
-                   {"at": now, "stage": "event", "message": f"{source} · {kind}"},
-                   {"at": now, "stage": "factory", "message": "Данные подготовлены"}]}
-        return await _route(row, fixed)
+        row, fresh = await receive(source, kind, external_id, data, priority)
+        return await _route(row, fixed) if fresh else row
 
 
 async def retry(key: str) -> st.Row:
     async with st.atomic():
-        row = await st.require(EVENT, key)
+        row = await store.require(key)
         if row["state"] != "unmatched" or row["source"] in ("schedule", "owner"):
             raise HTTPException(409, "Повторный поиск применим к неназначенному входящему событию")
         return await _route(row)

@@ -7,7 +7,7 @@
 # сюда не попадает). Добавлено --continue-on-collection-errors, чтобы одна
 # ненайденная зависимость не прятала остальные падения; код возврата тот же.
 #
-#   bash vera3/scripts/preflight.sh [--partial] [--fast] [--base REF]
+#   bash vera3/scripts/preflight.sh [--partial] [--fast] [--quick] [--base REF]
 #
 # Режимы:
 #   по умолчанию — ГЕЙТ. RESULT: PASS только если выполнен весь обязательный
@@ -19,6 +19,9 @@
 #   --partial — диагностика, НЕ гейт: PASS не печатается никогда, итог
 #     RESULT: PARTIAL, код 0 только если выполненное зелёное.
 #   --fast — pytest только по затронутым тестам; подразумевает --partial.
+#   --quick — только быстрые гейты без pytest: документация, секреты, имена, а ruff и
+#     vulture, если установлены. Без ruff проверяется только длина импортов
+#     (ci_gate_imports.sh). Python не нужен. RESULT: QUICK или FAIL, секунды.
 #   --base REF — база диффа вместо `git merge-base origin/master HEAD`.
 # Env: PREFLIGHT_PY (python, по умолчанию python),
 #      PREFLIGHT_PG_URL (postgresql+asyncpg://… → включает tests/pg и
@@ -29,13 +32,15 @@ PY="${PREFLIGHT_PY:-python}"
 export PYTHONIOENCODING=utf-8  # check_coverage.py печатает кириллицу; cp1252 на Windows падает
 FAST=0
 PARTIAL=0
+QUICK=0
 BASE_OVERRIDE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --fast) FAST=1; PARTIAL=1 ;;
     --partial) PARTIAL=1 ;;
+    --quick) QUICK=1; PARTIAL=1 ;;
     --base) BASE_OVERRIDE="${2:?--base REF}"; shift ;;
-    *) echo "usage: preflight.sh [--partial] [--fast] [--base REF]" >&2; exit 2 ;;
+    *) echo "usage: preflight.sh [--partial] [--fast] [--quick] [--base REF]" >&2; exit 2 ;;
   esac
   shift
 done
@@ -89,11 +94,22 @@ run_gate "docs gate"       bash "$HERE/ci_gate_docs.sh" "$BASE" "$HEAD_SHA"
 run_gate "secret scan"     bash "$HERE/ci_gate_secrets.sh" "$BASE" "$HEAD_SHA"
 if [ "$HAVE_RUFF" -eq 1 ]; then
   run_gate "ruff (strict)" bash "$HERE/ci_gate_ruff.sh" "$BASE" "$HEAD_SHA"
-else absent "ruff (strict)" "ruff не установлен"; fi
+else
+  absent "ruff (strict)" "ruff не установлен"
+  run_gate "long imports" bash "$HERE/ci_gate_imports.sh" "$BASE" "$HEAD_SHA"
+fi
 if [ "$HAVE_VUL" -eq 1 ]; then
   run_gate "vulture"       bash "$HERE/ci_gate_vulture.sh" "$BASE" "$HEAD_SHA"
 else absent "vulture" "vulture не установлен"; fi
 run_gate "docs name-sync"  bash "$HERE/ci_gate_docs_namesync.sh" "$BASE" "$HEAD_SHA"
+
+if [ "$QUICK" -eq 1 ]; then
+  echo
+  for i in "${!NAMES[@]}"; do printf '%-20s %s\n' "${NAMES[$i]}" "${RESULTS[$i]}"; done
+  [ "$FAILED" -ne 0 ] && { echo "RESULT: FAIL"; exit 1; }
+  echo "RESULT: QUICK (без pytest, итог даёт CI)"
+  exit 0
+fi
 
 # ── pytest ──────────────────────────────────────────────────────────────────
 export TELEGRAM_API_ID=1 TELEGRAM_API_HASH=test TELEGRAM_PHONE=+10000000000

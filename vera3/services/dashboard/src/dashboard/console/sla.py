@@ -6,14 +6,15 @@ from datetime import datetime, timedelta
 from vera_shared.db.engine import get_session
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console import repo
+from dashboard.console import development_sla, repo
 from dashboard.console.contracts import SlaView
+from dashboard.console.inbox.marks import DECISION_SLA_MS, decision_samples
 
 TARGET_S = 15
 TARGET_PCT = 90
 
 
-def _percentile(ordered: list[float], pct: int) -> float | None:
+def percentile(ordered: list[float], pct: int) -> float | None:
     """Nearest-rank: без интерполяции, значение всегда из выборки."""
     if not ordered:
         return None
@@ -31,11 +32,19 @@ def summarize(pairs: list[tuple[datetime, datetime | None]], now: datetime,
         window_days=window_days, target_s=TARGET_S, target_pct=TARGET_PCT,
         measured="first_claim", total=len(due), claimed=len(waits), within=within,
         share_pct=round(100 * within / len(due), 1) if due else None,
-        median_s=_percentile(waits, 50), p95_s=_percentile(waits, 95))
+        median_s=percentile(waits, 50), p95_s=percentile(waits, 95))
 
 
 async def sla_view(window_days: int) -> SlaView:
     now = utc_naive_now()
     async with get_session() as s:
         pairs = await repo.created_and_first_claim(s, now - timedelta(days=window_days))
-    return summarize(pairs, now, window_days)
+        result = summarize(pairs, now, window_days)
+        if window_days == 1:
+            since = now - timedelta(days=1)
+            samples = await decision_samples(s, since, now)
+            result.inbox = development_sla.stage(DECISION_SLA_MS // 1000, len(samples),
+                                                 sum(ok for _, _, ok in samples),
+                                                 sum(ms is None for _, ms, _ in samples))
+            result.development = await development_sla.report(s, since, now)
+        return result

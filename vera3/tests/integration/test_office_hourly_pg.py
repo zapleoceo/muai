@@ -9,6 +9,7 @@ import os
 
 import pytest
 import pytest_asyncio
+from legacy_cards import legacy_jira_cards
 
 TEST_DB_URL = os.environ.get(
     "TEST_DATABASE_URL", "postgresql+asyncpg://vera:test@localhost:5433/vera_test")
@@ -274,8 +275,9 @@ async def test_scope_filter_hides_and_counts_without_touching_data_pg(pg_db):
 
     for task_id, project in (("SIN-77", None), ("S1", "Sintegrum"), ("O1", "Orchestra"),
                              ("O2", "Orchestra"), ("V1", "Vera")):
-        await tasks.open_task(room="main", task_id=task_id, agent="claude", title="t",
-                              paths=None, project=project)
+        with legacy_jira_cards():
+            await tasks.open_task(room="main", task_id=task_id, agent="claude", title="t",
+                                  paths=None, project=project)
     await tasks.claim(room="main", task_id="O2", agent="claude", lease_seconds=600)
     report = await load_report()
     assert set(cards_by_id(report)) == {"O2", "V1"}
@@ -362,14 +364,16 @@ async def test_verified_voice_read_models_wait_for_linked_executor_receipt(pg_db
     from dashboard.office_hourly_service import load_report
     from dashboard.office_hourly_view import modal_body
     from dashboard.tasks_service import load_detail, load_tabs
-    from dashboard.tasks_view import task_detail
     from vera_shared.db.engine import get_session
     from vera_shared.db.models_voice import VoiceCommandRow
     from vera_shared.room import questions, task_events, tasks
     from vera_shared.timeutil import utc_naive_now
-    from vera_shared.voice_commands import GUARD_VERSION
     from vera_shared.voice_help.hold import ask_owner_once, lift_hold
-    from vera_shared.voice_help.policy import SOURCE_ATTESTED, SOURCE_CONFIRMED
+    from vera_shared.voice_help.policy import (
+        GUARD_VERSION,
+        SOURCE_ATTESTED,
+        SOURCE_CONFIRMED,
+    )
     from vera_shared.voice_help.result_delivery import store_result_receipt
 
     monkeypatch.setenv("VOICE_HELP_ROOM", "main")
@@ -406,7 +410,6 @@ async def test_verified_voice_read_models_wait_for_linked_executor_receipt(pg_db
     assert task_id in {item.row.task_id for item in tabs["work"]}
     item, events, detail_questions = await load_detail("main", task_id)
     assert "Отправляем в Telegram" in modal_body(item, events, detail_questions)
-    assert "Исполнитель подготовил результат" in task_detail(item, events, questions=detail_questions)
     assert item.row.status == "done"
 
     async with get_session() as s:
@@ -462,3 +465,17 @@ async def test_verified_voice_read_models_wait_for_linked_executor_receipt(pg_db
     assert cards_by_id(report)[attested_id].status == "Готово"
     assert cards_by_id(report)[attested_id].voice_delivery is None
     assert cards_by_id(report)[forged_id].status == "Ревью"
+
+
+async def test_the_text_of_a_work_question_is_not_in_the_report(pg_db):
+    from dashboard.office_hourly_service import load_report
+    from vera_shared.db.engine import get_session
+    from vera_shared.db.models_room import RoomTaskRow
+    from vera_shared.room import questions
+
+    for task_id in ("Q1", "Q2"):
+        await questions.ask(room="main", task_id=task_id, agent="claude", fencing_token=await held(task_id), question="?")
+    async with get_session() as db:
+        (await db.get(RoomTaskRow, ("main", "Q2"))).paths = ["https://gitlab.itstep.org/a/b"]
+    cards = cards_by_id(await load_report())
+    assert cards["Q1"].question and not cards["Q2"].question

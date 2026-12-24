@@ -12,7 +12,8 @@ _TASK_TEXT = ("title", "note", "next_action", "last_progress_text", "waiting_rea
 _EVENT_TEXT = ("text",)
 _QUESTION_TEXT = ("question",)
 # Свободный текст внутри event.data: до/после правки метаданных, заметка, причина, передача.
-_DATA_TEXT = ("next_action", "title", "note", "reason", "result", "question", "text")
+_DATA_TEXT = ("next_action", "title", "note", "reason", "result", "question", "text",
+              "estimate_reason")
 
 
 def _refs(refs: Any) -> Any:
@@ -56,6 +57,9 @@ def _data(data: Any) -> Any:
     for side in ("before", "after"):
         if isinstance(data.get(side), dict):
             out[side] = redact_fields(data[side], _DATA_TEXT)
+    run = data.get("broker_run")  # след прогона брокера: внутри — текст карточки
+    if isinstance(run, dict) and isinstance(run.get("card"), dict):
+        out["broker_run"] = {**run, "card": redact_fields(run["card"], _DATA_TEXT)}
     if "refs" in data:
         out["refs"] = _refs(data["refs"])
     return out

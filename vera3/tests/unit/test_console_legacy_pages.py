@@ -1,27 +1,36 @@
-"""Переезжают отдельные страницы. Протоколы, отчёты и доступ сохраняются."""
+"""Удалённые страницы Веры и старого Офиса: закладка уходит в пульт, служебное остаётся."""
 from __future__ import annotations
+
+import re
+from pathlib import Path
 
 import httpx
 import pytest
 from dashboard.app import app
-from dashboard.console.legacy_pages import RetiredPages, console_only
+from dashboard.console.legacy_pages import SECTIONS, RetiredPages
 from dashboard.ui.shell import nav
 
-pytestmark = pytest.mark.asyncio
+DASHBOARD = Path(__file__).resolve().parents[2] / "services" / "dashboard" / "src" / "dashboard"
+STATIC = DASHBOARD / "console" / "static"
 
-
-@pytest.mark.parametrize(("path", "target"), [
-    ("/", "summary"), ("/tasks", "tasks"), ("/events", "inbox"), ("/sources", "connectors"),
-    ("/hub", "hub"), ("/approvals", "approvals"), ("/settings", "processing"),
-    ("/journal", "summary"), ("/graph", "summary"), ("/entities/duplicates", "summary"),
-    ("/events/123", "event:123"), ("/events/9223372036854775808", "inbox"),
+REDIRECTS = [
+    ("/", "summary"), ("/tasks", "tasks"), ("/events", "vera-events"), ("/sources", "connectors"),
+    ("/hub", "hub"), ("/approvals", "vera-approvals"), ("/settings", "processing"),
+    ("/graph", "vera-people"), ("/people", "agents-live"), ("/entities/duplicates", "vera-dupes"),
+    ("/search-ui", "vera-search"), ("/_progress", "vera-progress"),
+    ("/events/123", "event:123"), ("/events/9223372036854775808", "vera-events"),
     ("/sources/gmail", "connectors"), ("/sources/gmail/panel", "connectors"),
     ("/tasks/main/DEMO-1", "task:main:DEMO-1"), ("/tasks/main/a%23b", "task:main:a%23b"),
     ("/tasks/bad%20room/demo", "tasks"),
-])
-async def test_bookmarks(monkeypatch, path, target):
+    ("/office/hourly/mobile", "summary"), ("/office/hourly/mobile/main/DEMO-1", "task:main:DEMO-1"),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("path", "target"), REDIRECTS)
+async def test_removed_page_redirects_to_its_console_section(monkeypatch, path, target):
     monkeypatch.setenv("CONSOLE_BASE_URL", "https://console.example/")
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=RetiredPages(app)),
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                  base_url="https://testserver") as client:
         response = await client.get(path + "?next=https://invalid.example&code=private")
         assert response.status_code == 303
@@ -31,9 +40,79 @@ async def test_bookmarks(monkeypatch, path, target):
         assert not response.content and "set-cookie" not in response.headers
 
 
-async def test_preserve_clients():
+def _console_sections() -> set[str]:
+    apps = (STATIC / "js" / "apps.js").read_text(encoding="utf-8")
+    keys = set(re.findall(r'\["([a-z-]+)",\s*"', apps)) | set(re.findall(r'^\s{2}([a-z]+): \{', apps, re.M))
+    return keys | {"summary", "home"}
+
+
+def test_every_sections_value_is_a_real_console_section():
+    """Каждое значение `SECTIONS` (включая разделы «Вера» из R2) есть в `apps.js`."""
+    keys = _console_sections()
+    assert all(target in keys for target in SECTIONS.values()), {
+        path: target for path, target in SECTIONS.items() if target not in keys}
+    assert {"vera-events", "vera-people", "vera-dupes", "vera-approvals", "vera-search",
+            "vera-progress"} <= set(SECTIONS.values())
+
+
+def test_every_redirect_in_the_table_targets_an_existing_section():
+    keys = _console_sections()
+    for path, target in REDIRECTS:
+        if not target.startswith(("event:", "task:")):
+            assert target in keys, f"{path} -> {target}: такого раздела нет в apps.js"
+
+
+REMOVED_GET = [path for path, _ in REDIRECTS] + [
+    "/api/graph", "/api/graph/entity/1", "/api/graph/entity/1/events", "/api/graph/people/search",
+    "/journal", "/entities/1/avatar"]
+REMOVED_POST = [
+    "/search-ui", "/control/settings", "/control/backfill", "/hub/upstream", "/hub/agent",
+    "/hub/agent/rotate", "/api/approvals/decide", "/api/graph/merge/preview", "/api/graph/merge/apply",
+    "/api/graph/move/apply", "/api/graph/connection/set", "/api/graph/connection/break",
+    "/api/graph/connection/reject", "/api/graph/undo", "/api/graph/recluster", "/api/journal/undo",
+    "/entities/merge", "/entities/merge-email-dupes", "/entities/merge-collisions",
+    "/entities/queue/merge", "/entities/queue/reject", "/entities/analyze",
+    "/tasks/main/1/answer", "/tasks/main/1/wait/resolve", "/tasks/main/1/questions/7/close",
+    "/office/hourly/mobile/main/1/cancel"]
+
+
+@pytest.mark.asyncio
+async def test_removed_pages_and_handlers_answer_404_or_405():
+    """Без слоя закладок (`app.router`) на старых адресах ничего не осталось."""
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app.router),
+                                 base_url="https://testserver") as client:
+        for method, paths in (("GET", REMOVED_GET), ("POST", REMOVED_POST)):
+            for path in paths:
+                assert (await client.request(method, path)).status_code in (404, 405), (method, path)
+
+
+def _paths() -> set[str]:
+    found: set[str] = set()
+    for route in app.routes:
+        inner = route.original_router.routes if hasattr(route, "original_router") else [route]
+        found |= {getattr(r, "path", "") for r in inner}
+    return found
+
+
+def test_preserved_routes_still_exist():
+    paths = _paths()
+    for path in ("/login", "/healthz", "/api/tg_login", "/api/logout", "/console-sso",
+                 "/api/telegram/start", "/api/telegram/verify", "/api/instagram/start",
+                 "/api/instagram/verify", "/api/gmail/oauth/callback", "/sources/{key}/connect",
+                 "/api/sources/{key}/disconnect", "/voice/commands/{command_id}",
+                 "/room/oauth/consent", "/office/agents", "/office/guards", "/office/files",
+                 "/office/hourly", "/office/hourly/detail/{room}/{task_id}",
+                 "/office/hourly/apply-cancellations", "/entities/roster-sync",
+                 "/tasks/{room}/{task_id}/pause", "/tasks/{room}/{task_id}/resume",
+                 "/tasks/{room}/{task_id}/move/{action}", "/tasks/{room}/{task_id}/broker-run/close",
+                 "/tasks/{room}/{task_id}/recover", "/tasks/{room}/{task_id}/start",
+                 "/ui/vera.css", "/ui/vera.js"):
+        assert path in paths, path
+
+
+@pytest.mark.asyncio
+async def test_preserve_clients_pass_through_the_redirect_layer():
     async def original(scope, receive, send):
-        assert scope["method"] == "POST" or not scope["path"].endswith("/tasks")
         await send({"type": "http.response.start", "status": 204, "headers": []})
         await send({"type": "http.response.body", "body": b""})
 
@@ -41,34 +120,26 @@ async def test_preserve_clients():
                                  base_url="https://testserver") as client:
         for path in ("/login", "/console-sso", "/console/", "/console/auth/callback", "/api/tg_login",
                      "/mcp", "/hub/mcp", "/.well-known/oauth-authorization-server", "/room/oauth/consent",
-                     "/api/gmail/oauth/callback", "/sources/gmail/connect", "/entities/7/avatar",
-                     "/office/agents", "/office/guards", "/office/files", "/office/hourly",
-                     "/office/hourly/mobile", "/office/hourly/detail/main/1", "/voice/commands/7",
-                     "/voice/commands/7/audio.wav", "/api/graph", "/healthz"):
-            assert (await client.get(path)).status_code == 204
+                     "/api/gmail/oauth/callback", "/sources/gmail/connect", "/api/telegram/start",
+                     "/api/instagram/start", "/office/agents", "/office/guards", "/office/files",
+                     "/office/hourly", "/office/hourly/detail/main/1", "/voice/commands/7", "/voice/commands/7/audio.wav", "/healthz"):
+            assert (await client.get(path)).status_code == 204, path
         for path in ("/tasks", "/hub", "/api/logout", "/tasks/main/1/answer", "/office/files"):
-            assert (await client.post(path)).status_code == 204
+            assert (await client.post(path)).status_code == 204, path
 
 
-async def test_real_session_gates_and_rollback(monkeypatch):
-    monkeypatch.setenv("CONSOLE_ONLY_HTML", "1")
+@pytest.mark.asyncio
+async def test_service_pages_gates_and_menu(monkeypatch):
     monkeypatch.setenv("CONSOLE_BASE_URL", "https://console.example")
-    assert console_only()
     menu = nav("office")
-    assert menu.count('href=') == 1 and "https://console.example/#summary" in menu
+    assert menu.count("href=") == 1 and "https://console.example/#summary" in menu
     assert 'action="/api/logout"' in menu
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=RetiredPages(app)),
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                  base_url="https://testserver") as client:
         assert (await client.get("/healthz")).status_code == 200
         assert (await client.get("/console-sso?state=bad")).status_code == 400
         assert (await client.get("/console-sso?state=" + "a" * 64)).headers["location"] == "/login"
         assert (await client.get("/office/hourly")).headers["location"] == "/login"
-        assert (await client.get("/office/hourly/mobile")).status_code == 401
         assert (await client.get("/office/agents")).status_code == 401
         assert (await client.get("/sources/gmail/connect")).status_code == 200
         assert (await client.get("/console/")).status_code == 200
-    monkeypatch.setenv("CONSOLE_ONLY_HTML", "0")
-    assert not console_only() and 'href="/tasks"' in nav("office")
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                 base_url="https://testserver") as client:
-        assert (await client.get("/")).headers["location"] == "/login"

@@ -56,7 +56,7 @@ service principal to upload them. Neither credential is sent to a Room agent.
    pickup when the image upload has failed.
 3. Veranda sends raw bytes to `PUT /office/v1/tasks/{task_id}/images/{index}`
    using its Office bearer credential. Office validates the declared size and
-   hash, decodes the image, permits JPEG, PNG and WebP, limits each file to
+   hash, decodes the image, accepts JPEG, PNG and WebP, limits each file to
    4 MiB and 16 million pixels, and checks the creator name and project.
    A task can hold at most four images and 8 MiB of image bytes in total.
    Concurrent uploads of one task serialize on its origin row. A replay with

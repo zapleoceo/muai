@@ -90,6 +90,15 @@ async def recent_runs() -> list[Row]:
     return sorted(merged.values(), key=lambda r: (r.get("at") or "", r["id"]), reverse=True)
 
 
+async def scheduled_duty_runs(duties: list[str]) -> dict[str, Row]:
+    """The latest run of each duty that reached the Broker."""
+    async with _use() as s:
+        found = await repo.department_runs(s, duties)
+    return {row.duty: {"id": row.id, "state": row.state,
+                       "started_at": row.started_at and row.started_at.replace(tzinfo=UTC).isoformat()}
+            for row in found}
+
+
 async def put(kind: str, key: str, body: Row) -> Row:
     data = {**body, "id": key}
     async with _use() as s:

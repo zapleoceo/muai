@@ -21,6 +21,7 @@ from vera_shared.office.dispatch.delivery import deliverable_offers
 from vera_shared.office.ports.executor import ExecutorStatus, ProbeVerdict
 from vera_shared.office.registry import registry_repo as repo
 from vera_shared.office.registry.enrollment import READY_TTL_S
+from vera_shared.office.registry.passport import passport_missing
 from vera_shared.office.registry.readiness import (
     answer_probe,
     expire_readiness,
@@ -48,7 +49,7 @@ async def _locked(s: Any, principal: str, instance: str) -> tuple[LeaseIdentity,
     if ident is None:
         raise ValueError("pass the instance handle from room_instance_hello")
     row = await repo.executor_for_update(s, ident.instance_id)
-    if row is None:
+    if row is None or await repo.report_only(s, row):
         raise HelloRequired
     return ident, row
 
@@ -90,14 +91,18 @@ async def office_wait(principal: str, instance: str) -> dict[str, Any]:
         store_readiness(row, current)
         if before == "ready" and current.status != "ready":
             repo.add_event(s, row.executor_id, "ready_expired", naive_at(now))
-        probe = await _next_probe(s, row, ident.epoch, now) if row.status in _PROBED_STATES else None
+        probe = (await _next_probe(s, row, ident.epoch, now)
+                 if row.status in _PROBED_STATES else None)
         row.last_seen_at = naive_at(now)
         await s.flush()
         offers = (await deliverable_offers(s, row.executor_id, naive_at(now))
                   if row.status == "ready" else [])
         out = {"offers": offers, "probes": [probe] if probe else [], "cursor": str(ident.epoch),
                "status": row.status,
-               "ready_until": current.ready_until.isoformat() if current.ready_until else None}
+               "ready_until": current.ready_until.isoformat()
+               if current.ready_until else None}
+        if await passport_missing(s, row):  # напоминание, работу не останавливает
+            out["passport_incomplete"] = True
         await s.commit()
     return out
 

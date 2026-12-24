@@ -1,12 +1,9 @@
-"""Общая шлифовка: подвал с часовым поясом один и мелкий, таблицы скроллятся
-внутри контейнера, нет разовых цветовых литералов в разметке страниц,
-подтверждение отключения — в теме и с экранированием."""
+"""Общая шлифовка: подвал с часовым поясом один и мелкий, подтверждение отключения — в теме и с экранированием."""
 from __future__ import annotations
 
 import base64
 import os
 import re
-from datetime import datetime
 from unittest.mock import AsyncMock, patch
 
 os.environ.setdefault("TOKEN_SECRET", base64.urlsafe_b64encode(b"0" * 32).decode())
@@ -16,14 +13,12 @@ os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
 
 from dashboard.app import app  # noqa: E402
 from dashboard.auth import COOKIE_NAME  # noqa: E402
-from dashboard.render import data_table  # noqa: E402
 from dashboard.source_state import State  # noqa: E402
 from dashboard.ui.shell import nav, page  # noqa: E402
 from dashboard.ui.theme import VERA_CSS  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 client = TestClient(app)
-STATS = {"total": 10, "ingest_24h": 1, "pending": 0, "error": 0, "dead": 0, "triage_1h": 1}
 
 
 def _cookie() -> dict[str, str]:
@@ -32,11 +27,6 @@ def _cookie() -> dict[str, str]:
     resp = Response()
     _set_session_cookie(resp)
     return {COOKIE_NAME: resp.headers["set-cookie"].split(";")[0].split("=", 1)[1]}
-
-
-def _body_without_style_and_script(html: str) -> str:
-    html = re.sub(r"<style>.*?</style>", "", html, flags=re.S)
-    return re.sub(r"<script.*?</script>", "", html, flags=re.S)
 
 
 class TestShell:
@@ -53,30 +43,17 @@ class TestShell:
         html = page("home", "")
         assert 'name="viewport" content="width=device-width' in html
         assert "nav.top{" in VERA_CSS and "flex-wrap:wrap" in VERA_CSS
-        assert nav("home").count("<li>") >= 5
-
-    def test_tables_scroll_inside_their_container(self):
-        assert data_table(["a"], "<tr><td>1</td></tr>").startswith('<div class="overflow-auto">')
+        assert "В пульт" in nav("home")
 
 
-class TestPagesCarryNoColourLiterals:
-    def test_events_and_sources_markup(self):
-        with patch("dashboard.events_service.fetch_event_page", AsyncMock(return_value=[{
-                "id": 1, "triage_status": "done", "importance": None, "source": "telegram",
-                "account": "u", "occurred_at": datetime(2026, 1, 1, 10), "content_text": "x",
-                "metadata": {}, "nature": None, "has_emb": False, "request_id": None,
-                "model": None, "tokens_in": None, "tokens_out": None, "cost_usd": None}])), \
-             patch("dashboard.events_routes.get_stats",
-                   AsyncMock(return_value={**STATS, "sources_all": []})):
-            events = client.get("/events", cookies=_cookie()).text
-        with patch("dashboard.sources_routes.get_sources_overview", AsyncMock(return_value={})), \
-             patch("dashboard.sources_routes.state_of",
-                   AsyncMock(return_value=State(connected=True, label="ok"))):
-            sources = client.get("/sources", cookies=_cookie()).text
-        for html in (events, sources):
-            markup = _body_without_style_and_script(html)
-            assert not re.search(r"#[0-9a-fA-F]{3,6}\b", markup)
-            assert 'style="' not in markup
+class TestAssets:
+    def test_styles_and_script_are_served_with_a_forever_cache(self):
+        from dashboard.ui.theme import CSS_URL, JS_URL
+        css, js = client.get(CSS_URL), client.get(JS_URL)
+        assert css.status_code == js.status_code == 200
+        assert "immutable" in css.headers["cache-control"]
+        assert "prefers-reduced-motion" in css.text and "dialog.dlg" in css.text
+        assert "confirmDialog" in js.text
 
 
 class TestDisconnectConfirmation:

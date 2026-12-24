@@ -7,9 +7,11 @@ from typing import Any
 from mcp import types
 from mcp.server.context import ServerRequestContext
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+from vera_shared.room.event_outbox import MESSAGE_EVENT
 
 EVENTS_PROTOCOL = "2026-07-28"
 TASK_KINDS = ("ready", "result", "blocker")
+EVENT_NAMES = (*TASK_KINDS, MESSAGE_EVENT)
 
 _INPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -17,7 +19,7 @@ _INPUT_SCHEMA: dict[str, Any] = {
         "room": {"type": "string", "description": "Комната; только доступные токену"},
         "task_id": {"type": "string", "description": "Ограничить одной задачей"},
         "kind": {"type": "array", "items": {"type": "string"},
-                 "description": "Типы событий задачи в комнате (kind из истории задачи)"},
+                 "description": "Типы событий задачи (kind из истории задачи); для message — статусы сообщения"},
     },
     "required": ["room"],
     "additionalProperties": False,
@@ -29,7 +31,7 @@ _PAYLOAD_SCHEMA: dict[str, Any] = {
         "task_id": {"type": "string"},
         "room": {"type": "string"},
         "revision": {"type": "integer", "description": "Версия задачи; событие с revision "
-                     "меньше текущей приёмник игнорирует"},
+                     "меньше текущей приёмник игнорирует. Для message — номер сообщения"},
         "kind": {"type": "string"},
         "correlation_id": {"type": "string"},
         "causation_id": {"type": ["string", "null"]},
@@ -42,7 +44,9 @@ _PAYLOAD_SCHEMA: dict[str, Any] = {
 _DESCRIPTIONS = {
     "ready": "Задача открыта или снова свободна: её можно брать в работу.",
     "result": "По задаче есть результат.",
-    "blocker": "Задача заблокирована или ждёт ответа владельца.",
+    "blocker": "Задача заблокирована или ждёт ответа владельца. С kind=message — тебе написали в комнате: "
+               "номер сообщения в revision.",
+    MESSAGE_EVENT: "Тебе написали в комнате. Текст прочитай по номеру из revision.",
 }
 
 
@@ -54,7 +58,7 @@ def is_stale_event(event_revision: int, current_revision: int) -> bool:
 def event_definitions() -> list[dict[str, Any]]:
     return [{"name": name, "description": _DESCRIPTIONS[name], "delivery": ["webhook"],
              "inputSchema": _INPUT_SCHEMA, "payloadSchema": _PAYLOAD_SCHEMA}
-            for name in TASK_KINDS]
+            for name in EVENT_NAMES]
 
 
 async def list_events(_ctx: ServerRequestContext, _params: types.PaginatedRequestParams) -> dict[str, Any]:

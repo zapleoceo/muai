@@ -11,8 +11,11 @@ import logging
 import re
 from datetime import datetime
 
+from vera_shared.llm.broker_client import last_embed_model
 from vera_shared.llm.client import LLMCallFailed, embed
 
+from brain_search.context.cache import VECTOR_TTL_S, TtlCache, context_cache_on
+from brain_search.frequent_terms import drop_frequent_terms
 from brain_search.fts import build_ts_query
 from brain_search.identifier_rows import has_exact_rows
 from brain_search.identifiers import exact_identifiers, is_identifier_only
@@ -27,6 +30,7 @@ from brain_search.scoring import score_candidates
 log = logging.getLogger(__name__)
 
 EMBED_TIMEOUT_S = 15
+_vectors: TtlCache[list[float]] = TtlCache(VECTOR_TTL_S, 1024)
 _EVENT_IDS = re.compile(
     r"\b(?:event|событи[а-я]*)\s*"
     r"(?:(?:id\s*[:#№]?\s*|[:#№]\s*)[0-9]{4,10}|[0-9]{5,10})(?![\w-])"
@@ -62,13 +66,19 @@ def query_terms(question: str,
 
 
 async def embed_query(question: str) -> list[float] | None:
-    """Вектор запроса. Отказ брокера не фатален — остаётся FTS."""
+    """Вектор запроса. Отказ брокера не фатален — остаётся FTS. С CONTEXT_CACHE — кеш на сутки."""
+    focus, _scope = split_quoted_query(question)
+    cached = context_cache_on()
+    # ключ — модель и текст: смена модели у Брокера не отдаёт вектор чужого пространства
+    if cached and (vec := _vectors.get((last_embed_model(), focus))) is not None:
+        return vec
     try:
-        focus, _scope = split_quoted_query(question)
         vecs = await asyncio.wait_for(embed([focus]), timeout=EMBED_TIMEOUT_S)
-    except (LLMCallFailed, asyncio.TimeoutError) as e:
+    except (TimeoutError, LLMCallFailed) as e:
         log.warning("Embed failed: %s — fallback only FTS", e)
         return None
+    if cached and vecs:
+        _vectors.put((last_embed_model(), focus), vecs[0])
     return vecs[0] if vecs else None
 
 
@@ -85,6 +95,8 @@ async def search_ranked(
     phrase = focus if focus != question else None
     q_vec = await embed_query(question) if question.strip() and not (exact_ids or phrase) else None
     ts, acc_words = query_terms(question, project)
+    if not (exact_ids or phrase):
+        ts = await drop_frequent_terms(ts)
     found = await fetch_candidates(
         ts_query=ts, acc_words=acc_words,
         time_range=None if exact_ids else time_range,

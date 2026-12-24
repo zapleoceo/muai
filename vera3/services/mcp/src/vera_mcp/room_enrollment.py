@@ -8,16 +8,23 @@ from typing import Annotated, Any
 from mcp.server.mcpserver import Context
 from pydantic import Field
 from vera_shared.room.lease_instances import instance_profile, register_instance
+from vera_shared.room.passport_poll import FIELDS, INTERVAL, KEY, QUESTION, after_write
 
 from vera_mcp import office_rules
 from vera_mcp.auth import client_of
-from vera_mcp.room_common import Instance
+from vera_mcp.room_common import DisplayName, Ident, Instance, check_session
 
 Model = Annotated[
     str,
     Field(min_length=2, max_length=100, pattern=r"^[A-Za-z0-9][A-Za-z0-9 ./_:+-]*$"),
 ]
 Handle = Annotated[str, Field(min_length=1, max_length=200)]
+RecoveryDigest = Annotated[str | None, Field(pattern=r"^[0-9a-f]{64}$")]
+RecoveryKey = Annotated[str | None, Field(min_length=32, max_length=200)]
+RULES_HINT = (
+    "Прочти памятку через room_inbox(include_rules=true) и подтверди room_rules_ack. "
+    "Работу это не останавливает."
+)
 
 
 def _strict(actor: str) -> bool:
@@ -27,28 +34,75 @@ def _strict(actor: str) -> bool:
     return actor == "claude-cloud" or actor in names or "*" in names
 
 
+def reported(info: dict[str, Any]) -> bool:
+    poll = info.get(KEY)
+    return bool(isinstance(poll, dict) and poll.get("epoch") == info["epoch"] and poll.get("reported") is True)
+
+
+def passport_request() -> dict[str, Any]:
+    return {"tool": "room_executor_report", "interval_s": int(INTERVAL.total_seconds()),
+            "text": QUESTION, "fields": FIELDS}
+
+
+def briefing(info: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "next_step": "room_task_next",
+        "pm_briefing": {
+            "session": info.get("session"),
+            "model": info.get("executor_model"),
+            "epoch": info["epoch"],
+            "instruction": (
+                "Паспорт принят. Для работы вызови room_task_next с этим instance и своей session. "
+                "Сначала продолжи свою задачу. Если её нет, проверь предложение или получи новую. "
+                "Сверь историю, подтверди прочитанные ответы и запиши следующий шаг в карточке. "
+                "При wait вызови room_inbox_wait со своим instance и session. "
+                "Если готова брать задачи общего подбора, передай в нём pool=true. "
+                "Проверяющие и субагенты его не передают. "
+                "По подсказке next_step=room_task_next повтори подбор. "
+                "При повторном отчёте не прерывай текущую работу."
+            ),
+        },
+    }
+
+
 async def room_executor_register(
     ctx: Context,
     model: Model,
-    label: Annotated[str | None, Field(max_length=128)] = None,
+    label: DisplayName = None,
     resume: Instance = None,
+    session: Ident | None = None,
+    recovery_sha256: RecoveryDigest = None,
+    recovery: RecoveryKey = None,
+    issue_recovery: bool = False,
 ) -> dict[str, Any]:
-    """Укажи точную версию модели своего клиента. Сохрани instance, прочти rules и вызови room_rules_ack."""
+    """Первый вход в Офис Веры. Сохрани выданный instance и используй его во всех вызовах Room. При переподключении укажи resume со своим последним instance и прежнюю session. Проверка папки для регистрации не нужна. Параметры: label — имя от владельца, session — метка из room_post, model — точная версия модели. Фоновая служба передаёт своё имя, метку процесса и, если модели нет, версию клиента. Сверь label с названием чата или именем из инструкции владельца. Сохрани instance, прочти rules и вызови room_rules_ack. При входе и каждые 30 минут сообщай известный email подписки приватно через room_executor_report в provider_account.label. Не угадывай и не передавай секреты. issue_recovery=true передавай, только если у тебя есть закрытое хранилище секретов: ответ один раз содержит recovery_key. Не пиши его в чат, инструкции проекта, Git и журналы; без такого хранилища ключ не запрашивай. Если instance потерян, вызови регистрацию с прежней session и recovery=<recovery_key> без resume, вернётся твоя же запись. Клиент с файловым хранилищем может создать ключ сам и передать только recovery_sha256 (hex)."""
     model = model.strip()
     if not any(c.isalpha() for c in model) or not any(c.isdigit() for c in model):
-        raise ValueError("Provide the actual model ID with its version")
+        raise ValueError("Provide the actual model or background client ID with its version")
+    principal = client_of(ctx)
     issued = await register_instance(
-        principal=client_of(ctx),
+        principal=principal,
         label=label,
         resume=resume,
         client_info={"executor_model": model},
+        session=check_session(principal, session),
+        recovery=None if resume else recovery,
+        recovery_sha256=recovery_sha256,
+        # A client that sends a digest keeps keys itself: it gets a new one after its own was withdrawn.
+        issue_recovery=issue_recovery or recovery_sha256 is not None,
     )
     return {
         "ok": True,
         **issued,
+        **await after_write(principal, issued["instance"]),
         "model": model,
         "rules": office_rules.snapshot(),
         "rules_outdated": True,
+        "next_step": "room_rules_ack",
+        "introduction": {
+            "name": issued["label"] or session or principal,
+            "message": "Добро пожаловать в Офис. Подтверди правила, затем обнови свою карточку через room_executor_report.",
+        },
     }
 
 
@@ -57,30 +111,49 @@ async def room_rules_ack(
 ) -> dict[str, Any]:
     """Подтверди прочтение актуальных правил только для своего instance. Не меняет курсор сообщений."""
     if version != office_rules.VERSION or sha256 != office_rules.DIGEST:
-        return {"ok": False, "rules_outdated": True, "rules": office_rules.snapshot()}
-    await instance_profile(client_of(ctx), instance, acknowledgement=(version, sha256))
-    return {"ok": True, "rules_outdated": False, "version": version}
+        return {"ok": False, "rules_outdated": True, "rules": office_rules.snapshot(), "next_step": "room_rules_ack"}
+    principal = client_of(ctx)
+    info = await instance_profile(principal, instance, acknowledgement=(version, sha256))
+    result: dict[str, Any] = {"ok": True, "rules_outdated": False, "version": version}
+    if reported(info):
+        return {**result, **briefing(info)}
+    return {**result, "next_step": "room_executor_report", "passport_request": passport_request()}
 
 
-async def onboarding(actor: str, instance: str | None) -> dict[str, Any]:
-    """Return an actionable refusal for a missing registration or outdated acknowledgement."""
+async def _registered(actor: str, instance: str | None) -> tuple[bool, dict[str, Any]]:
     info = await instance_profile(actor, instance) if instance else {}
-    registered = bool(info.get("executor_model"))
-    if not registered and not _strict(actor):
-        return {}
-    if (
-        registered
-        and info.get("rules_version") == office_rules.VERSION
-        and info.get("rules_digest") == office_rules.DIGEST
-        and info.get("rules_epoch") == info["epoch"]
-    ):
+    return bool(info.get("executor_model")), info
+
+
+async def registration_gate(actor: str, instance: str | None) -> dict[str, Any]:
+    """Additional guard for direct clients. Public MCP tools also check the rules receipt."""
+    registered, _ = await _registered(actor, instance)
+    if registered or not _strict(actor):
         return {}
     return {
         "ok": False,
         "rules_outdated": True,
         "rules": office_rules.snapshot(),
-        "required": "room_rules_ack" if registered else "room_executor_register",
+        "required": "room_executor_register",
     }
+
+
+async def onboarding(actor: str, instance: str | None) -> dict[str, Any]:
+    """Refusal for a session without registration, a plain hint for an outdated rules ack."""
+    registered, info = await _registered(actor, instance)
+    if not registered:
+        return {
+            "rules_outdated": True,
+            "rules": office_rules.snapshot(),
+            "required": "room_executor_register",
+        }
+    if (
+        info.get("rules_version") == office_rules.VERSION
+        and info.get("rules_digest") == office_rules.DIGEST
+        and info.get("rules_epoch") == info["epoch"]
+    ):
+        return {}
+    return {"rules_outdated": True, "rules_version": office_rules.VERSION, "rules_hint": RULES_HINT}
 
 
 def rules_reminder() -> dict[str, Any]:

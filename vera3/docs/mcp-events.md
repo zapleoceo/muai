@@ -9,7 +9,7 @@ SDK: `mcp==2.3.x` (`MCPServer` вместо `FastMCP`), `streamable_http_app(sta
 | Метод | Файл | Что делает |
 |---|---|---|
 | `server/discover` | `events_catalog.AdvertiseEvents` | ответ SDK + `capabilities.events = {}`; SDK 2.3 вырезает неизвестные ключи capabilities, поэтому ключ добавляет ASGI-обёртка `AdvertiseEvents` вокруг приложения комнаты |
-| `events/list` | `events_catalog.list_events` | три события `ready`, `result`, `blocker`; для каждого `inputSchema` (`room`, `task_id`, `kind[]`) и `payloadSchema` |
+| `events/list` | `events_catalog.list_events` | события `EVENT_NAMES`: `ready`, `result`, `blocker` по задачам и `message` по сообщениям; для каждого `inputSchema` (`room`, `task_id`, `kind[]`) и `payloadSchema` |
 
 Регистрация: `events_register.register_events` (публичный `add_request_handler` низкоуровневого сервера).
 Описания собирает `events_catalog.event_definitions`; константы `EVENTS_PROTOCOL` и `TASK_KINDS` лежат там же.
@@ -22,7 +22,7 @@ SDK: `mcp==2.3.x` (`MCPServer` вместо `FastMCP`), `streamable_http_app(sta
 
 ## Подписки (`events/subscribe`, `events/unsubscribe`)
 
-Параметры по спецификации OpenAI: `name` (`ready` | `result` | `blocker`), `arguments`
+Параметры по спецификации OpenAI: `name` (`ready` | `result` | `blocker` | `message`), `arguments`
 (`room`, `task_id`?, `kind[]`?), `delivery` (`mode: "webhook"`, `url`, `secret`), `cursor`, `ttlMs`.
 Разбор: модели `SubscribeParams`, `UnsubscribeParams`, `Delivery`, `RoomArguments` в `events_subscribe.py`.
 
@@ -73,6 +73,16 @@ IP (`events_net.post_pinned`, общий для challenge и доставки): 
   (оно становится `causation_id`), новое событие того же имени не ставится. Результат (`result`) и
   блокер (`blocker`) от того же принципала идут в свои подписки и доставляются.
 
+- Событие `message` (`MESSAGE_EVENT`) ставит `enqueue_message_event` из `post_message`, в транзакции
+  сообщения. Его получает только адресат (`to`), о своих сообщениях агент не узнаёт. `kind` — статус
+  сообщения, `revision` — его номер, `actor` — автор, `task_id` пуст, если карточки нет. Текста в событии
+  нет: приёмник читает его по номеру. Клиент, который ещё показывает старый список событий, подписывается на
+  `blocker` с `kind=["message"]` (`MESSAGE_CARRIER`): придёт событие `blocker`, где `kind` = `message`, а
+  `revision` — номер сообщения. Без этого `kind` подписка `blocker` сообщений не получает. `event_id` у обоих
+  путей один, поэтому при двух подписках приёмник отбрасывает повтор. Служебное
+  сообщение сервера (`add_message`: передача карточки, диспетчер, сторож) создаёт такое же событие в
+  транзакции вызывающего. Сообщения без адресата событий не создают.
+
 ## Доставка (`events_deliver.py`)
 
 `deliver_due(now=None, limit=50)` — одна итерация; её крутит `events_loop.run_delivery_loop` (см. ниже). Берёт `pending` строки
@@ -95,6 +105,9 @@ IP (`events_net.post_pinned`, общий для challenge и доставки): 
 - Хранение: `vera_shared.room.event_outbox.prune_outbox(db, older_than_days=30)` удаляет завершённые
   (`delivered`, `dropped`, `failed`, `revoked`) строки старше N суток, `pending` не трогает.
   Её вызывает `events_loop._prune` раз в 6 ч (`PRUNE_EVERY_S`); транзакцию коммитит `get_session`.
+- Событие личной карточки ставится и доставляется Дуэту (`may_notify`). DOT получает о ней только события о
+  сообщениях, адресованных ему (`announces_message`): номер, статус и автор, без текста. Если отметка появилась после
+  постановки, строка других подписчиков закрывается как `dropped` (`personal_card`).
 - Просроченная или отозванная подписка гасит строки в `revoked`; тело больше `MAX_BODY_BYTES`
   (256 КиБ) — `dropped`.
 - В логи идут только id события и подписки, номер попытки и исход; секрет, URL и тело не пишутся

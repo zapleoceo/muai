@@ -196,3 +196,17 @@ async def test_unpaired_presence_does_not_refresh_offline_peer(sqlite_db, monkey
         monkeypatch.setattr(devices.st, "rows", unavailable)
         unknown = (await owner.get(LIST)).json()[0]
         assert unknown == {"key":"listener","title":"Listener","state":"unknown"}
+
+
+async def test_reapproved_device_keeps_the_ban_on_unsigned_commands(sqlite_db, monkeypatch):
+    from vera_shared.listener_device import SIGNS
+    monkeypatch.setenv("CONSOLE_BASE_URL", BASE)
+    key = Ed25519PrivateKey.generate()
+    async with client(console_app()) as owner:
+        uid = (await owner.post(PATH + "/approve", json=approval(key))).json()["id"]
+        row = await devices.st.require(devices.KIND, uid)
+        await devices.st.put(devices.KIND, uid, {**row, SIGNS: "2026-12-22T00:00:00+00:00"})
+        assert (await owner.post(f"{PATH}/{uid}/disable", json={"confirmed": True})).status_code == 200
+        assert (await owner.post(PATH + "/approve", json=approval(key))).status_code == 200
+        assert (await devices.st.require(devices.KIND, uid))[SIGNS]
+        assert SIGNS not in (await owner.get(LIST)).text

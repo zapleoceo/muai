@@ -9,9 +9,10 @@ from dashboard.console.finance import ledger, sources
 def parse(monkeypatch):
     monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["gmail","fixture"]]')
 
-    def proposals(body, subject=""):
+    def proposals(body, subject="", sender=""):
         return sources.extract({"id": 1, "at": datetime(2026, 1, 1), "account": "fixture", "source": "gmail",
-                                "project": "personal", "triage": {}, "content": body, "meta": {"subject": subject}}, set())
+                                "project": "personal", "triage": {}, "content": body,
+                                "meta": {"subject": subject, "from": sender}}, set())
     return proposals
 
 
@@ -44,6 +45,48 @@ def test_direction_near_each_amount(parse, body, subject, kinds):
     assert [p["kind"] for p in proposals] == kinds
     assert all(p["classification"] == "unverified" for p in proposals if p["kind"] == "unknown")
 
+
+BIDV_SUBJECT = "Interbank transfer receipt"
+BIDV_SENDER = "SmartBanking <test@bidv.com.vn>"
+BIDV_BODY = (
+    "Tài khoản trích nợ / Debit account TEST-DEBIT "
+    "Số tiền giao dịch / Transaction amount: 250,000 VND "
+    "Phí giao dịch / Transaction fee: 3,000 VND "
+    "Số tiền ghi có / Credit amount: 250,000 VND"
+)
+
+
+@pytest.mark.parametrize("body", [
+    BIDV_BODY,
+    BIDV_BODY.replace("3,000 VND", "Người chuyển trả phí"),
+    BIDV_BODY.replace(" / ", "\n").replace("Số tiền", "\nSố tiền"),
+])
+def test_bilingual_bidv_receipt_has_one_review_candidate_even_with_fee(parse, body):
+    rows = parse(body, BIDV_SUBJECT, BIDV_SENDER)
+    assert [(r["id"], r["kind"], r["currency"], r["amount"]) for r in rows] == [
+        ("evt-1-0", "unknown", "VND", "250000"),
+    ]
+    assert rows[0]["classification"] == "unverified"
+
+
+@pytest.mark.parametrize(("body", "subject", "sender"), [
+    (BIDV_BODY, BIDV_SUBJECT, "SmartBanking <test@notbidv.com.vn>"),
+    (BIDV_BODY, "Monthly statement", BIDV_SENDER),
+    (BIDV_BODY.replace("Credit amount: 250,000", "Credit amount: 150,000"), BIDV_SUBJECT, BIDV_SENDER),
+    (BIDV_BODY.replace("Debit account", "Other account"), BIDV_SUBJECT, BIDV_SENDER),
+    (BIDV_BODY + " Unrelated line: 700 VND", BIDV_SUBJECT, BIDV_SENDER),
+])
+def test_bidv_receipt_rule_does_not_suppress_uncertain_matches(parse, body, subject, sender):
+    assert "income" in {row["kind"] for row in parse(body, subject, sender)}
+
+
+def test_bidv_reference_not_amount_identifies_repeat(parse):
+    first, = parse("Reference number: TEST-001 " + BIDV_BODY, BIDV_SUBJECT, BIDV_SENDER)
+    copy, = parse("Reference number: TEST-001 " + BIDV_BODY, BIDV_SUBJECT, BIDV_SENDER)
+    other, = parse("Reference number: TEST-002 " + BIDV_BODY, BIDV_SUBJECT, BIDV_SENDER)
+    blank, = parse("Reference number: " + BIDV_BODY, BIDV_SUBJECT, BIDV_SENDER)
+    assert first["proof"] and first["proof"] == copy["proof"] != other["proof"]
+    assert not blank["proof"]
 
 def test_false_currency_does_not_renumber_saved_records(parse):
     rows = parse("Transaction 2026 đến 2027. Списано 30 USD")

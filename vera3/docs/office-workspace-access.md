@@ -1,9 +1,9 @@
 # Офис v2 — проверка доступа к проекту самим исполнителем (миграция 077, черновик)
 
-Реальная реализация порта `ProjectAccess` поверх контракта #154
-(`office/registry/access_contract.py`). **В прод не подключена**: `PgExecutorDirectory` и
-`office_accept` по умолчанию берут `NoVerifiedAccess`, инструменты выключены пустым
-`OFFICE_ACCESS_TOOLS`. Включение — отдельное решение владельца (см. «Выкатка»).
+Реализация порта `ProjectAccess` поверх контракта #154
+(`office/registry/access_contract.py`). Канареечный `office_accept` читает подтверждение
+из комнаты задачи. Восстановление непринятой доставки использует ту же проверку
+в `PgExecutorDirectory`. Доступ к инструментам пробы задаёт `OFFICE_ACCESS_TOOLS`.
 
 ## Кто доказывает доступ
 
@@ -61,7 +61,8 @@ Dot (room #8826, #8939): проверка под учётными данными
 (`answer_access_probe`): шаги 1–3 одной функцией, наружу только код исхода (`ok`,
 код проверки вроде `wrong_remote`, `server_binding_mismatch`, `access_rejected:<причина>`,
 `stale_instance`, `hello_required`, `tools_disabled`, `tool_refused`). Встраивание в
-`office_session_wait.py` (#163) и в прогон брокера — следующими PR.
+`office_session_wait.py` (#163) — следующими PR. Исполнители брокера отвечают на пробу через
+`workspace-check` брокера: [office-broker-executors.md](./office-broker-executors.md).
 
 ## Снимок и отзыв
 
@@ -122,19 +123,18 @@ docker exec vera3-bot-telegram python -m vera_shared.office.registry.access_work
 (`OfficeAccessProbeRow`), `office_access_results` (`OfficeAccessResultRow`). SQL —
 `access_repo.py`: `workspace`, `workspace_for_update`, `all_workspaces`,
 `current_executor`, `grant_version`, `probe_for_update`, `sweep_probes`, `upsert_result`,
-`results_of`, `forget_workspace_results`. Вспомогательное: `binding_of`, `IssuedProbe`,
+`results_of`, `forget_workspace_results`, `live_workspace_id`, `forget_project_result`. Вспомогательное: `binding_of`, `IssuedProbe`,
 `ProbeAnswer`. Время в БД naive UTC.
 
 ## Выкатка
 
-Только решением владельца, по шагам: бэкап → `apply_migration.sh
-077_office_workspace_access.sql` (после 076) → мёрж → деплой с пустым
-`OFFICE_ACCESS_TOOLS` (инструментов нет, `PgProjectAccess` не подключён) → регистрация
-workspace через CLI → встраивание `answer_access_probe` в исполнителя (#163) → флаг для
-одного токена → подключение `PgProjectAccess("main")` в `office_accept`/тень отдельным PR.
-Переменная `OFFICE_ACCESS_TOOLS` в `infra/docker-compose.yml` ещё не прокинута — это
-изменение инфраструктуры, отдельным шагом. Откат — redeploy прежнего кода; таблицы
-остаются.
+Миграция 077 идёт после 076. Для согласованного рабочего каталога регистрируется
+workspace через CLI. `OFFICE_ACCESS_TOOLS` включает пробы для выбранного принципала,
+который прошёл регистрацию и проверку живости. Исполнитель запускает
+`answer_access_probe` из своей сессии и получает срок действующего подтверждения.
+Дальше проект канарейки выбирается через `OFFICE_DISPATCH_CANARY`. Итоговая проверка
+пилота фиксирует офер, аренду после `office_accept` и квитанцию доставки той же
+карточки. Права на рабочую папку задаёт существующая запись владельца и допуск проекта.
 
 ## Остаточный риск и открытые вопросы
 
@@ -182,29 +182,46 @@ Compose передаёт `OFFICE_ACCESS_TOOLS` только сервису `mcp`
 Включение одного списка не добавляет запись в другой. Доступ к репозиторию, права
 памяти, маршрутизация и рассылка предложений остаются в прежнем состоянии.
 
-При согласованной настройке с владельцем ресурса для существующего подключения `dot`
+Для одной сессии с общим principal не добавляйте его в общие списки. Узкий режим
+OFFICE_PROBE_BINDING разрешает только office_hello и office_access_probe / office_access_result.
+Штатная проверка привязывается к одной уже зарегистрированной эпохе. Подменить её меткой нельзя.
+Пример конфигурации ниже использует вымышленный идентификатор и сам по себе не активирует проверку.
 
-1. Сохраните остальных участников списка `OFFICE_EXECUTOR_TOOLS` и добавьте `dot`.
-   Это включает hello, wait, probe_result, state, accept и decline для своих экземпляров.
-   В `OFFICE_ACCESS_TOOLS` разрешите `dot` вызывать только две дополнительные операции
-   для проверки зарегистрированных рабочих мест. Убедитесь, что у этого имени нет других
-   действующих workspace, если проверять следует только Vera. При общем имени подключения
-   метка сессии не изолирует полномочия.
-2. Проверьте действующие допуск и tier без изменений. Привяжите через
-   `access_workspaces_cli register` ровно один согласованный корень Git с параметрами
-   `--room main --project vera --repo zapleoceo/muai --principal dot`, отдельным
-   workspace_id, фактическим именем машины и абсолютным путём. Исполнитель проверяет
-   корень, origin и доступность Git через ls-remote своими учётными данными.
-3. В той же сессии подтвердите `room_inbox.agent`, вызовите `room_executor_register`
-   с версией модели, прочтите правила, подтвердите `room_rules_ack`. Передайте тот же
-   instance в `office_hello` с registration_version=2, account=dot, machine, runtime,
-   projects_available=["vera"]. Через `office_wait` получите challenge и ответьте
-   `office_probe_result`. Проверьте текущий ready_until.
-4. Выполните `answer_access_probe` из рабочего места. В пределах одной эпохи проверьте
-   результат `PgExecutorDirectory(access=PgProjectAccess("main"))` в отдельном теневом
-   вызове `shadow_router` с действующим правилом и свободным лимитом. Проверьте также
-   отсутствие кандидата для другого проекта без рабочего места. Не переключайте боевую
-   маршрутизацию. После переподключения нужна новая проверка.
-5. Для отката отзовите именно эту запись workspace и восстановите прежние списки.
-   Запуск теста `test_office_scoped_probe.py` использует временные Git и SQLite,
-   не меняет прод и не отправляет предложения.
+1. В доверенной сессии вызовите room_executor_register с фактической версией модели и
+   session=Acer_Vera. Если она уже зарегистрирована, используйте текущую регистрацию без resume.
+   Сверьте публичные instance_id и epoch с локальным клиентом и сервером по доверенному каналу.
+   Не выбирайте экземпляр по метке или названию машины. Handle остаётся у клиента, не помещайте
+   его в конфигурацию, журналы, сообщения или аргументы командной строки.
+2. Проверьте действующий допуск main/vera и запись владельца через access_workspaces_cli.
+   Регистрация рабочего места выполняется отдельно владельцем ресурса. Проверка не выдаёт допуск.
+   Сравнение пути с серверной записью посимвольное, включая разделители. В переменную только
+   сервиса mcp передаётся один JSON-объект ProbeBinding. По умолчанию значение пустое.
+
+```json
+{"principal":"dot","instance_id":"li_0000000000000000","epoch":1,"session":"Acer_Vera","room":"main","project":"vera","machine":"ACERDZ","repo":"zapleoceo/muai","path":"D:/Projects/Vera-office","workspace_id":"ws-acer-vera"}
+```
+
+3. Строгий разбор configured отвергает неполный объект. Не совмещайте principal с общими
+   OFFICE_EXECUTOR_TOOLS и OFFICE_ACCESS_TOOLS. При таком конфликте MCP отказывает в запуске.
+   Перед каждым вызовом checked проверяет аутентификацию, действующий секрет handle, серверную
+   эпоху и привязанную сессию, профиль модели, workspace и текущий допуск проекта.
+4. В процессе исполнителя из корня Git вызовите функцию из scripts/office_access_probe.py
+   с текущим MCP-транспортом и уже сохранённым в этой сессии handle.
+
+```python
+outcome = probe_registered_workspace(call, instance, "ws-acer-vera", "vera",
+                                     principal="dot", session="Acer_Vera", runtime="codex")
+```
+
+   Используйте реальный runtime. Клиент проверяет корень Git, origin и удалённый HEAD.
+   Сервер требует оба SHA и штатный одноразовый challenge. Это подтверждение аутентифицированного
+   процесса, аппаратная аттестация машины не выполняется. Доступ к handle должен оставаться
+   изолированным. При отсутствии доверенной привязки оставьте настройку пустой.
+
+5. Проверьте наличие результата только под указанной привязкой и отсутствие статуса ready.
+   Обычные команды once и run для этого режима не подходят. office_wait, office_probe_result,
+   office_accept и office_decline не включаются. Канарейка и маршрутизация не меняются.
+   После resume старая эпоха утрачивает доступ, для новой нужна повторная сверка.
+   Для отключения уберите привязку из конфигурации mcp. Отзыв рабочего места владельцем
+   сразу удаляет его пробы и результаты. Проверки в test_office_probe_binding.py используют
+   локальную БД и синтетические подключения.

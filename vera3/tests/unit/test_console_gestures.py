@@ -53,6 +53,8 @@ async def test_gestures(served, chromium, width):
         await ans.wait_for()
         assert await p.locator("#bar").evaluate("el => el.scrollWidth <= el.clientWidth")
         await p.screenshot(path=folder/f"{width}-home.png")
+        assert await p.locator("#dock").evaluate(
+            "d => getComputedStyle(d).flexDirection") == "row"
         assert await p.locator("#dock").evaluate("""d => [...d.querySelectorAll('button *:not(svg *)')].every(b =>
           b.getBoundingClientRect().bottom<=d.getBoundingClientRect().bottom+1)""")
         await ans.fill("Мой черновик")
@@ -64,7 +66,14 @@ async def test_gestures(served, chromium, width):
         assert await p.evaluate("document.activeElement.tagName")=="BUTTON"
         await p.keyboard.press("Shift+Tab")
         assert await ans.evaluate("e=>e===document.activeElement")
-        await go(p,"team","people")
+        await p.locator("#dock [data-id='team']").click()
+        directory = p.locator(".ag-directory > summary")
+        if touch:
+            await directory.tap()
+        else:
+            await directory.click()
+        await p.locator(".ag-directory .ag-found").first.wait_for()
+        await p.wait_for_url("**/#agents-live")
         await go(p,"office","summary")
         await ans.wait_for()
         await go(p,"office","inbox")
@@ -100,14 +109,19 @@ async def test_gestures(served, chromium, width):
             dragged=await win.bounding_box()
             assert dragged["x"] == pytest.approx(small["x"]+76,abs=1)
             await title.dblclick()
-            assert (await win.bounding_box())["width"]==1280
+            stage = await p.locator("#stage").bounding_box()
+            assert (await win.bounding_box())["width"] == pytest.approx(stage["width"], abs=1)
             await title.dblclick()
             assert (await win.bounding_box())==dragged
-            await go(p,"office","settings")
-            await win.locator(".content").hover()
+            await go(p,"office","events")
+            # The window shell opens before the guard log and its data load.
+            await win.locator("[data-view=events]").get_by_role("heading", name="История изменений").wait_for()
+            content = win.locator(".content")
+            assert await content.evaluate("el => el.scrollHeight > el.clientHeight"), "Guard log must scroll"
+            await content.hover()
             await p.mouse.wheel(0,570)
             for _ in range(40):
-                if await win.locator(".content").evaluate("el => el.scrollTop>0"):
+                if await content.evaluate("el => el.scrollTop>0"):
                     break
                 await asyncio.sleep(.05)
             else:
@@ -116,20 +130,8 @@ async def test_gestures(served, chromium, width):
         board=win.locator(".board")
         await board.wait_for()
         await p.screenshot(path=folder/f"{width}-tasks.png")
-        j=win.locator(".kjump select")
-        await j.wait_for()
-        if touch:
-            await swipe(ctx,p,board)
-            assert await board.evaluate("e=>e.scrollLeft>0")
-        await j.select_option("done")
-        await p.wait_for_timeout(150)
-        assert await board.evaluate("e=>Math.abs(e.scrollWidth-e.scrollLeft-e.clientWidth)<3")
-        await win.locator(".kjump button").first.click()
-        await p.wait_for_timeout(200)
-        assert await j.input_value()!="done"
-        await j.select_option("me")
-        await p.wait_for_timeout(160)
-        assert await board.evaluate("e=>e.scrollLeft<3")
+        assert not await win.locator(".kjump").count()
+        assert await board.evaluate("e=>e.scrollWidth<=e.clientWidth")
         card=board.locator("[data-column=me] .kcard").first
         await card.press("Space")
         await win.locator("dialog[open]").wait_for()
@@ -140,8 +142,12 @@ async def test_gestures(served, chromium, width):
         await search.fill("Рабочий стол")
         await search.press("Enter")
         await p.locator("#launcher").wait_for()
-        await p.get_by_role("button",name="Сменить тему").click()
-        assert await p.locator("body.dark").count()==1
+        theme = p.get_by_role("button", name="Тёмная тема")
+        assert await theme.get_attribute("aria-pressed") == "true"
+        await theme.click()
+        assert await p.locator("body.dark").count() == 0
+        await theme.click()
+        assert await p.locator("body.dark").count() == 1
         await p.screenshot(path=folder/f"{width}-dark.png")
         assert await ans.input_value()=="Мой черновик"
         assert not errors

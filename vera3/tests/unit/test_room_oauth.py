@@ -17,6 +17,7 @@ from mcp.server.auth.provider import (
     RegistrationError,
 )
 from pydantic import AnyUrl
+from room_rpc_kit import enrolled_instance
 from vera_mcp.oauth_models import RoomOAuthGrant
 from vera_mcp.room_oauth import PUBLIC_ORIGIN, RESOURCE, SCOPES, RoomOAuthProvider
 from vera_mcp.room_oauth_grant import grant_hash
@@ -96,6 +97,7 @@ async def test_room_oauth_discovery_consent_exchange_and_revoke(monkeypatch, sql
         posted = await c.post("/mcp", json={
             "jsonrpc": "2.0", "id": 2, "method": "tools/call",
             "params": {"name": "room_post", "arguments": {
+                "instance": await enrolled_instance(c, tokens.access_token),
                 "message_id": "oauth-provenance-test", "body": "test-only",
                 "to": "claude", "status": "info"}}},
             headers={"Authorization": f"Bearer {tokens.access_token}",

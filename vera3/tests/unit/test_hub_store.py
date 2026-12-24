@@ -16,6 +16,7 @@ from vera_shared.hub.names import (
 )
 from vera_shared.hub.repo_agents import (
     agent_by_token,
+    agent_rights,
     create_agent,
     insert_call,
     list_agents,
@@ -45,7 +46,9 @@ def test_tool_names_round_trip_and_reject_foreign():
 
 def test_grants_are_explicit():
     assert normalize_allow([" Sniffer ", "vera/room", "", "vera/room"]) == ["sniffer", "vera/room"]
-    for bad in ("*", "unknown", "vera/Room!", "vera/a"):
+    assert normalize_allow(["sniffer", "*"]) == ["*"]
+    assert allowed(["*"], "personal", "telegram")
+    for bad in ("unknown", "vera/Room!", "vera/a", "**"):
         with pytest.raises(HubNameError):
             normalize_allow([bad])
     assert allowed(["sniffer"], "sniffer", "personal")
@@ -133,6 +136,18 @@ async def test_agent_token_shown_once_and_stored_hashed(sqlite_db):
     for missing in (update_agent(999, [], True, ""), rotate_agent(999)):
         with pytest.raises(LookupError):
             await missing
+
+
+@pytest.mark.asyncio
+async def test_agent_rights_reads_current_grants_of_enabled_agent(sqlite_db):
+    await create_agent("finance", ["vera"], "H2")
+    agent = (await list_agents())[0]
+    assert (await agent_rights(agent.id)).allow == ["vera"]
+    await update_agent(agent.id, ["sniffer"], True, "")
+    assert (await agent_rights(agent.id)).allow == ["sniffer"]
+    await update_agent(agent.id, ["sniffer"], False, "")
+    assert await agent_rights(agent.id) is None
+    assert await agent_rights(999) is None
 
 
 @pytest.mark.asyncio

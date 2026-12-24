@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass
 from datetime import timedelta
 
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared import telegram_duet as duet
-from vera_shared.db.duet_grants import DuetGrant, current_grant
+from vera_shared.db.duet_grants import DuetGrant, current_grant, hub_grant
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_mcp import McpAuditRow
 from vera_shared.db.models_room_oauth import RoomOAuthClient
@@ -33,9 +34,21 @@ class Denied(Exception):
         self.reason = reason
 
 
-async def check_scope(token: str, operation: str) -> DuetGrant:
+@dataclass(frozen=True)
+class HubCaller:
+    """A hub agent (Duet or DOT) vouched for by the internal hub path instead of an OAuth bearer."""
+    agent: str
+
+
+async def _grant(db: AsyncSession, who: str | HubCaller) -> DuetGrant | None:
+    if isinstance(who, HubCaller):
+        return await hub_grant(db, who.agent)
+    return await current_grant(db, who)
+
+
+async def check_scope(token: str | HubCaller, operation: str) -> DuetGrant:
     async with get_session() as db:
-        grant = await current_grant(db, token)
+        grant = await _grant(db, token)
         if grant is None:
             raise Denied(401, "invalid_grant")
         if duet.OPERATIONS[operation] not in grant.scopes:
@@ -43,14 +56,14 @@ async def check_scope(token: str, operation: str) -> DuetGrant:
         return grant
 
 
-async def reserve(token: str, operation: str, chat_id: int | None) -> int:
+async def reserve(token: str | HubCaller, operation: str, chat_id: int | None) -> int:
     async with get_session() as db:
         # A write lock on the single registered client serializes quota and request
         # IDs across workers, refreshes and restarts, including in SQLite tests.
         client = RoomOAuthClient.client_id
         await db.execute(update(RoomOAuthClient).where(client == duet.pinned_client())
                          .values(client_id=client))
-        grant = await current_grant(db, token)
+        grant = await _grant(db, token)
         if grant is None:
             raise Denied(401, "invalid_grant")
         if duet.OPERATIONS[operation] not in grant.scopes:
@@ -62,7 +75,9 @@ async def reserve(token: str, operation: str, chat_id: int | None) -> int:
             await _within_minute_quota(db, operation)
 
         row = McpAuditRow(client=duet.ACTOR, tool=operation, target_kind=KIND,
-                          target_id=chat_id, args={}, status="started")
+                          target_id=chat_id,
+                          args={"hub": token.agent} if isinstance(token, HubCaller) else {},
+                          status="started")
         db.add(row)
         await db.flush()
         return row.id

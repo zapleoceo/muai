@@ -4,18 +4,24 @@
 он спрашивает публичный GitHub, а у того без токена 60 запросов в час.
 Приём входящих (`office.mail_intake`, за `OFFICE_MAIL_INTAKE=on`) — каждый проход: писем мало.
 Срок хранения клипов голосовых просьб — тут же, раз в CLIP_RETENTION_EVERY
-(час): дашборд и так держит этот цикл на проде, а клипы — его же страница."""
+(час): дашборд и так держит этот цикл на проде, а клипы — его же страница.
+Дисциплина O1 (`office.pick.discipline`, OFFICE_DISCIPLINE) — каждый проход, после сторожа."""
 from __future__ import annotations
 
 import asyncio
 import logging
 from contextlib import suppress
 
+from vera_shared.office.dispatch.wiring import pick_router
 from vera_shared.office.janitor.service import run_once as janitor_once
 from vera_shared.office.mail_intake.ci_service import run_once as mail_intake_once
+from vera_shared.office.pick.discipline import discipline_pass
+from vera_shared.room.registration_cleanup import cleanup_step
 from vera_shared.room.watchdog import run_once
 from vera_shared.voice_clip_retention import purge_expired_clips
 
+from dashboard.pm_presence import check_presence
+from dashboard.pm_supervision import reconcile_office
 from dashboard.watchdog_blocked import dispatch_blocked
 
 log = logging.getLogger(__name__)
@@ -30,20 +36,30 @@ async def watchdog_loop(interval_s: float = INTERVAL_S,
     tick = 0
     while True:
         try:
+            await check_presence()
+        except Exception:
+            log.exception("PM presence check failed")
+        try:
             await run_once()
         except asyncio.CancelledError:
             raise
         except Exception:
             log.exception("watchdog pass crashed")
+        await discipline_step()
         try:
             await dispatch_blocked()
         except Exception:
             log.exception("blocked task dispatch failed")
+        try:
+            await reconcile_office()
+        except Exception:
+            log.exception("Office PM reconciliation failed")
         if tick % janitor_every == 0:
             await janitor_pass()
         await mail_intake_pass()
         if tick % clip_retention_every == 0:
             await clip_retention_pass()
+            await registration_cleanup_pass()
         tick += 1
         await asyncio.sleep(interval_s)
 
@@ -56,6 +72,16 @@ async def janitor_pass() -> None:
         raise
     except Exception:
         log.exception("janitor pass crashed")
+
+
+async def discipline_step() -> None:
+    """Сбой дисциплины не останавливает сторожа: шаги допишет следующий проход."""
+    try:
+        await discipline_pass(pick_router())
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        log.exception("office discipline pass crashed")
 
 
 async def mail_intake_pass() -> None:
@@ -75,6 +101,17 @@ async def clip_retention_pass() -> None:
         raise
     except Exception:
         log.exception("voice clip retention pass crashed")
+
+
+async def registration_cleanup_pass() -> None:
+    """Архив неактивных регистраций, одна пачка за проход. По умолчанию выключен."""
+    try:
+        if archived := await cleanup_step():
+            log.info("registrations archived: %s", archived)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        log.exception("registration cleanup pass crashed")
 
 
 def start_watchdog() -> asyncio.Task[None]:

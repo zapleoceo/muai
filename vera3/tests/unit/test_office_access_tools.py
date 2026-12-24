@@ -6,7 +6,12 @@ from typing import get_args
 
 import pytest
 from vera_mcp import office_access_tools as tools
-from vera_mcp.tool_errors import ACCESS_REFUSALS, AccessToolsDisabled, refusal_text
+from vera_mcp.tool_errors import (
+    ACCESS_REFUSALS,
+    AccessToolsDisabled,
+    ToolsDisabled,
+    refusal_text,
+)
 from vera_shared.office.registry.access_contract import (
     AttestationRejected,
     RejectReason,
@@ -31,6 +36,17 @@ def test_every_reject_reason_has_a_fixed_code_and_nothing_else_leaks() -> None:
     odd.reason = "secret detail"  # type: ignore[assignment]
     assert refusal_text(odd) == "access_rejected:unknown"
     assert refusal_text(AccessToolsDisabled("x")).startswith("tools_disabled: office access")
+
+
+@pytest.mark.parametrize(("kind", "scope"), [
+    (AccessToolsDisabled, "рабочей папки"), (ToolsDisabled, "исполнителя v2"),
+])
+def test_refusal_explains_which_operation_failed(kind, scope):
+    message = refusal_text(kind("secret detail"))
+    assert message.startswith("tools_disabled:") and scope in message
+    assert "secret detail" not in message
+    assert "room_executor_register" in message and "room_rules_ack" in message
+    assert "room_executor_report" in message and "instance" in message
 
 
 @pytest.mark.parametrize("raw", [

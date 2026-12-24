@@ -29,6 +29,7 @@ from vera_shared.control import is_backfill_paused, reserve_backfill_allowance
 from vera_shared.db.engine import get_session, init_engine
 from vera_shared.db.models import EventRow
 from vera_shared.graph.rel_policy import rel_extract_skip_reason
+from vera_shared.inbox.wake import TRIAGE, try_wake
 from vera_shared.text_chunks import llm_excerpt
 from vera_shared.text_quality import is_contentless
 
@@ -123,6 +124,8 @@ async def process_pending() -> int:
     started_by_id = {r.id: r.triage_started_at for r in rows}
     processed = 0
     llm_exhausted = 0
+    accepted_ids: list[int] = []
+    done_ids: list[int] = []
     fenced_out = 0
     emb_writes: list[tuple[int, list[float]]] = []  # → event_embeddings upsert
     rel_candidates: list[tuple[int, str]] = []       # → rel-extract после коммита триажа
@@ -131,9 +134,6 @@ async def process_pending() -> int:
         for event_id, status, metadata, error in results:
             fence = (EventRow.id == event_id,
                      EventRow.triage_started_at == started_by_id[event_id])
-            embedding = embeddings_by_id.get(event_id)
-            if embedding is not None and status in ("done", "error"):
-                emb_writes.append((event_id, embedding))
             if status == "pending":
                 # LLM пул занят / batch-miss — вернём в pending; ошибку пишем,
                 # чтобы batch-miss ретраился одиночно (см. group_ids выше)
@@ -144,7 +144,6 @@ async def process_pending() -> int:
                         triage_error=error,
                     )
                 )
-                llm_exhausted += 1
             elif status == "done":
                 res = await s.execute(
                     update(EventRow).where(*fence).values(
@@ -157,7 +156,6 @@ async def process_pending() -> int:
                         triage_error=None,
                     )
                 )
-                processed += 1
                 # Собираем кандидатов на rel-extract — запускаем ПОСЛЕ коммита
                 # триажа (иначе фоновая задача читает событие до записи nature/
                 # project). Только для high-signal событий (шкала 0-100, порог
@@ -186,6 +184,17 @@ async def process_pending() -> int:
                 )
             if (res.rowcount or 0) == 0:
                 fenced_out += 1
+                continue
+            # Только победитель UPDATE может менять производные данные и счётчики.
+            accepted_ids.append(event_id)
+            if status == "pending":
+                llm_exhausted += 1
+            elif status == "done":
+                processed += 1
+                done_ids.append(event_id)
+            embedding = embeddings_by_id.get(event_id)
+            if embedding is not None and status in ("done", "error"):
+                emb_writes.append((event_id, embedding))
     if fenced_out:
         log.warning("[%s] %d stale results fenced out (watchdog re-pended mid-run)",
                     WORKER_ID, fenced_out)
@@ -209,10 +218,14 @@ async def process_pending() -> int:
 
     # Детерминированный оверрайд project по папкам/аккаунтам — своя
     # транзакция, см. project_override.py.
-    await apply_project_override([r.id for r in rows])
+    if accepted_ids:
+        await apply_project_override(accepted_ids)
+    # После оверрайда: диспетчер должен увидеть уже окончательный проект.
+    for eid in done_ids:
+        await try_wake(eid, TRIAGE)
 
     log.info("[%s] processed: %d done, %d exhausted, %d errors",
-             WORKER_ID, processed, llm_exhausted, len(rows) - processed - llm_exhausted)
+             WORKER_ID, processed, llm_exhausted, len(accepted_ids) - processed - llm_exhausted)
 
     if PACE_BETWEEN_S > 0:
         await asyncio.sleep(PACE_BETWEEN_S)

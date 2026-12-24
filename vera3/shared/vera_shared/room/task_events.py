@@ -1,12 +1,14 @@
 """Журнал событий задач комнаты: только дописывается, правки и удаления нет."""
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_room import EVENT_KINDS, RoomTaskEventRow
+from vera_shared.pult_bridge import VIA_MCP
 from vera_shared.room.event_outbox import enqueue_task_event
 from vera_shared.room.source_kind import check_source_kind, current_source_kind
 
@@ -16,15 +18,22 @@ async def record_event(
     session: str | None = None, account: str | None = None,
     fencing_token: int | None = None, text: str | None = None,
     data: dict[str, Any] | None = None, source_kind: str | None = None,
+    at: datetime | None = None,
 ) -> RoomTaskEventRow:
-    """Пишет в транзакции вызывающего: событие фиксируется вместе с правкой задачи."""
+    """Пишет в транзакции вызывающего: событие фиксируется вместе с правкой задачи.
+
+    Без `at` время ставит база: в Postgres это начало транзакции, а не момент записи."""
     if kind not in EVENT_KINDS:
         raise ValueError(f"unknown task event kind {kind!r}")
     written_by = source_kind or current_source_kind()
+    if VIA_MCP.get() and agent == "owner":
+        data = {**(data or {}), "via_mcp": True}
     row = RoomTaskEventRow(room=room, task_id=task_id, kind=kind, agent=agent,
                            session=session, account=account,
                            fencing_token=fencing_token, text=text, data=data,
                            source_kind=written_by and check_source_kind(written_by))
+    if at is not None:
+        row.at = at
     db.add(row)
     await db.flush()
     await enqueue_task_event(db, row)

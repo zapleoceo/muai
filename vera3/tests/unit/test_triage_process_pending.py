@@ -50,6 +50,7 @@ def _wire(monkeypatch, row: EventRow, *, result, vectors=None):
     monkeypatch.setattr(worker, "_embed_batch",
                         AsyncMock(return_value=vectors if vectors is not None else [[0.1, 0.2]]))
     monkeypatch.setattr(worker, "apply_project_override", AsyncMock())
+    monkeypatch.setattr(worker, "try_wake", AsyncMock())
     monkeypatch.setattr(worker, "_process_one_with_sem",
                         AsyncMock(return_value=[result]))
     monkeypatch.setattr(worker, "PACE_BETWEEN_S", 0)
@@ -189,8 +190,9 @@ async def test_error_result_gets_nature_from_source(sqlite_db, monkeypatch, sour
     assert got.triage_started_at is None
 
 
+@pytest.mark.parametrize("status", ["done", "pending", "error"])
 @pytest.mark.asyncio
-async def test_stale_result_is_fenced_out(sqlite_db, monkeypatch):
+async def test_stale_result_is_fenced_out(sqlite_db, monkeypatch, status):
     """Watchdog вернул событие в pending, пока мы его считали. Наш результат
     не должен затирать новый claim: фенс матчит triage_started_at из RETURNING."""
     row = await _seed(sqlite_db)
@@ -199,10 +201,15 @@ async def test_stale_result_is_fenced_out(sqlite_db, monkeypatch):
         fresh.triage_started_at = datetime(2026, 9, 1, 11, 0, 0)   # чужой claim
         fresh.triage_status = "processing"
 
-    _wire(monkeypatch, row, result=(row.id, "done", {"importance": 80}, None))
-    monkeypatch.setattr(worker, "_safe_rel_extract", AsyncMock())
+    _wire(monkeypatch, row, result=(row.id, status, {"importance": 80}, None))
+    for name in ("_safe_rel_extract", "write_embeddings", "embed_event_chunks"):
+        monkeypatch.setattr(worker, name, AsyncMock())
 
-    await worker.process_pending()
+    assert await worker.process_pending() == 0
+    worker.write_embeddings.assert_not_awaited()
+    worker.embed_event_chunks.assert_not_awaited()
+    worker.apply_project_override.assert_not_awaited()
+    worker._safe_rel_extract.assert_not_called()
 
     async with sqlite_db() as s:
         got = (await s.execute(select(EventRow).where(EventRow.id == row.id))).scalar_one()
@@ -218,3 +225,37 @@ async def test_paused_backfill_claims_nothing(sqlite_db, monkeypatch):
 
     assert await worker.process_pending() == 0
     claim.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_mixed_batch_only_publishes_owned_vectors(sqlite_db, monkeypatch):
+    stale = await _seed(sqlite_db)
+    current = await _seed(sqlite_db, source_event_id="tg:2")
+    stale.triage_started_at = datetime(2026, 9, 1, 9, 0, 0)
+    _wire(monkeypatch, stale, result=None, vectors=[[0.1], [0.2]])
+    worker._claim_batch.return_value = [stale, current]
+    worker._process_one_with_sem.side_effect = [
+        [(stale.id, "done", {"importance": 1}, None)],
+        [(current.id, "done", {"importance": 1}, None)],
+    ]
+    monkeypatch.setattr(worker, "write_embeddings", AsyncMock())
+    monkeypatch.setattr(worker, "embed_event_chunks", AsyncMock())
+
+    assert await worker.process_pending() == 1
+    worker.write_embeddings.assert_awaited_once_with([(current.id, [0.2])])
+    worker.embed_event_chunks.assert_awaited_once_with([(current.id, current.content_text)])
+    worker.apply_project_override.assert_awaited_once_with([current.id])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,woken", [("done", 1), ("pending", 0), ("error", 0)])
+async def test_only_a_finished_triage_wakes_the_dispatcher(sqlite_db, monkeypatch, status, woken):
+    row = await _seed(sqlite_db)
+    _wire(monkeypatch, row, result=(row.id, status, {"importance": 10}, None))
+    order = []
+    worker.apply_project_override.side_effect = lambda ids: order.append("project")
+    worker.try_wake.side_effect = lambda *args: order.append(args)
+
+    await worker.process_pending()
+
+    assert order == ["project"] + [(row.id, worker.TRIAGE)] * woken

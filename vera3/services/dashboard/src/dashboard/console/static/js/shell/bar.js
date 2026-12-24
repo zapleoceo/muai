@@ -1,29 +1,55 @@
 /** Верхняя панель Vera OS: меню «Vera OS» (приложения и выход), окна, «Создать», точка живых
  * обновлений `[data-live-status]`, поиск (Ctrl/⌘ + K), тема, справка и часы. */
-import { editAgent } from "../../studio/agents.js";
-import { newTask } from "../../studio/office.js";
-import { back, box, button, empty, getStored, h, hide, input, mark, modal, remember, span, sub, tool } from "../../studio/ui.js";
+import { editAgent } from "../views/agents.js";
+import { newTask } from "../views/office.js";
+import { back, box, button, empty, getStored, h, input, mark, modal, remember, span, sub, tool } from "../kit.js";
 import { APPS, menuSections } from "../apps.js";
 import { paintStatus } from "../live.js";
 import { executorLabels } from "../ui.js";
 import { signOut } from "../signout.js";
+import { repaintIcons } from "../library.js";
+import { routeMap } from "./route-map.js";
 
 const CLOCK_MS = 15000;
 
 export function topBar(ctx) {
   const bar = document.getElementById("bar");
   const pop = document.getElementById("popover");
+  let popupAnchor;
 
-  function popup(e, items) {
-    const rect = e.currentTarget.getBoundingClientRect();
-    pop.hidden = false;
-    pop.replaceChildren(...items.map(([title, key, fn]) => button(title, () => { pop.hidden = true; fn(); }, "item", key)));
-    pop.style.left = `${Math.max(6, Math.min(rect.left, innerWidth - pop.offsetWidth - 6))}px`;
-    pop.style.top = "41px";
+  function dismissPopup(restoreFocus = false) {
+    pop.hidden = true;
+    popupAnchor?.setAttribute("aria-expanded", "false");
+    if (restoreFocus) popupAnchor?.focus();
+    popupAnchor = null;
   }
 
-  const appItems = () => Object.entries(APPS).map(([id, app]) => [app.title, app.symbol, () => ctx.open(id)]);
-  const apps = (e) => popup(e, [...appItems(), ["Выйти", "exit", signOut]]);
+  function popup(e, items) {
+    const anchor = e.currentTarget;
+    if (popupAnchor === anchor) return dismissPopup(true);
+    dismissPopup();
+    const rect = anchor.getBoundingClientRect();
+    popupAnchor = anchor;
+    anchor.setAttribute("aria-expanded", "true");
+    pop.hidden = false;
+    pop.replaceChildren(...items.map(([title, key, fn, art]) => button(title, () => { dismissPopup(true); fn(); }, "item", key, art)));
+    pop.style.left = `${Math.max(6, Math.min(rect.left, innerWidth - pop.offsetWidth - 6))}px`;
+    pop.style.top = `${bar.getBoundingClientRect().bottom + 5}px`;
+    if (e.detail === 0) pop.querySelector("button")?.focus();
+  }
+
+  pop.addEventListener("keydown", (e) => {
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+    const items = [...pop.querySelectorAll("button")];
+    const index = items.indexOf(document.activeElement);
+    const next = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1
+      : (index + items.length + (e.key === "ArrowDown" ? 1 : -1)) % items.length;
+    e.preventDefault();
+    items[next]?.focus();
+  });
+
+  const appItems = () => Object.entries(APPS).map(([id, app]) => [app.title, app.symbol, () => ctx.open(id), `app:${id}`]);
+  const apps = (e) => popup(e, [...appItems(), ["Выйти", "exit", signOut, "do:exit"]]);
 
   function search() {
     if (!ctx.focus()) ctx.open("office");
@@ -36,15 +62,13 @@ export function topBar(ctx) {
     function filter() {
       const term = q.value.toLowerCase().trim();
       const sections = Object.entries(APPS).flatMap(([id, app]) =>
-        menuSections(id, ctx.agents.some(a => a.active)).map(([key, name, sym]) => [`${app.title} · ${name}`, sym, () => ctx.open(id, key)]));
-      const matches = [["Рабочий стол", "overview", ctx.reveal], ...appItems(), ...sections,
-        ...sessions.map(({ label }) => [label, "exec", () => {
-          ctx.openExecutor(label);
-        }]),
-        ...agents.map((a) => [`${a.name} · ${a.zone || a.model}`, "team", () => { ctx.open("team", "people"); ctx.profile(a); }]),
+        menuSections(id, ctx.agents.some(a => a.active)).map(([key, name, sym]) => [`${app.title} · ${name}`, sym, () => ctx.open(id, key), key]));
+      const matches = [["Рабочий стол", "overview", ctx.reveal, "do:desktop"], ...appItems(), ...sections,
+        ...sessions.map((e) => [e.label, "exec", () => ctx.openExecutor(e)]),
+        ...agents.map((a) => [`${a.name} · ${a.zone || a.model}`, "team", () => ctx.openAgent({ profile: a.agent_def_id, search: a.name })]),
         ...tasks.map((t) => [t.title || t.task_id, "tasks", () => ctx.task(t.room, t.task_id)])]
         .filter(([title]) => title.toLowerCase().includes(term));
-      results.replaceChildren(...matches.slice(0, 30).map(([title, key, fn]) => button(title, () => { hide(); fn(); }, "item", key)));
+      results.replaceChildren(...matches.slice(0, 30).map(([title, key, fn, art]) => button(title, () => { back(); fn(); }, "item", key, art)));
       if (!matches.length) results.append(empty("Совпадений нет"));
     }
     q.oninput = filter;
@@ -58,22 +82,32 @@ export function topBar(ctx) {
     });
   }
 
+  function paintTheme(dark) {
+    document.body.classList.toggle("dark", dark);
+    theme.setAttribute("aria-pressed", String(dark));
+    window.paintThemeColor?.();
+    repaintIcons();
+  }
+
   function toggleTheme() {
-    document.body.classList.toggle("dark");
-    remember("dark", document.body.classList.contains("dark"));
+    const dark = !document.body.classList.contains("dark");
+    paintTheme(dark);
+    remember("dark", dark);
   }
 
   function windows(e) {
-    popup(e, [["Сбросить размеры", "windows", ctx.reset], ["Свернуть окно", "min", ctx.reveal],
-      ...Array.from(ctx.windows, ([id]) => [APPS[id].title, APPS[id].symbol, () => ctx.open(id)])]);
+    popup(e, [["Сбросить размеры", "windows", ctx.reset, "do:reset"], ["Показать рабочий стол", "min", ctx.reveal, "do:desktop"],
+      ...Array.from(ctx.windows, ([id]) => [APPS[id].title, APPS[id].symbol, () => ctx.open(id), `app:${id}`])]);
   }
 
   function help() {
     if (!ctx.focus()) ctx.open("office");
-    modal("Vera OS", box("stack",
-      h("p", {}, "Приложения — в доке внизу, разделы — слева в окне (на телефоне — строкой сверху). Окно перемещается за заголовок и растягивается за правый нижний угол; двойной щелчок по заголовку разворачивает его."),
+    modal("Справка", routeMap(ctx), h("details", { class: "desk-guide" },
+      h("summary", {}, "Окна и клавиши Vera OS"), box("stack",
+      h("p", {}, "Док находится снизу. Разделы приложения слева, в узком окне — над содержимым."),
+      h("p", {}, "На компьютере перетаскивайте окно за заголовок и меняйте размер за правый нижний угол. На этих элементах работают и клавиши со стрелками. Двойной щелчок по заголовку разворачивает окно."),
       h("p", {}, "Ctrl + K или ⌘ + K открывает поиск. Esc возвращает на шаг назад. Адрес раздела или задачи — в строке браузера, им можно поделиться."),
-      sub("Точка рядом с часами — живые обновления: зелёная — на связи.")));
+      sub("Зелёная точка рядом с часами означает, что Пульт получает обновления."))));
   }
 
   const clock = h("time", { id: "clock" });
@@ -85,20 +119,29 @@ export function topBar(ctx) {
   const logo = button("Vera OS", apps, "brand");
   logo.prepend(mark());
   const create = (e) => popup(e, [
-    ["Новая задача", "tasks", () => { ctx.open("office", "tasks"); newTask(ctx); }],
-    ["Новый агент", "plus", () => { ctx.open("team", "people"); editAgent(ctx); }]]);
-  bar.append(logo, tool("Рабочий стол", "overview", ctx.reveal), button("Окна", windows), button("Создать", create, "wide"),
+    ["Новая задача", "tasks", () => { if (!ctx.focus()) ctx.open("office", "tasks"); newTask(ctx); }, "do:new-task"],
+    ["Новый агент", "plus", () => { ctx.open("team", "agents-live"); editAgent(ctx); }, "do:new-agent"]]);
+  const theme = tool("Тёмная тема", "moon", toggleTheme);
+  const windowMenu = button("Окна", windows);
+  const createMenu = button("Создать", create, "wide");
+  for (const trigger of [logo, windowMenu, createMenu]) {
+    trigger.setAttribute("aria-controls", pop.id);
+    trigger.setAttribute("aria-expanded", "false");
+  }
+  bar.append(logo, tool("Рабочий стол", "overview", ctx.reveal), windowMenu, createMenu,
     span("", "space"), h("span", { "data-live-status": "" }),
-    tool("Поиск · Ctrl + K", "search", search), tool("Сменить тему", "moon", toggleTheme), tool("Справка", "help", help), clock);
+    tool("Поиск · Ctrl + K", "search", search), theme, tool("Справка", "help", help), clock);
   paintStatus(bar);
   tick();
   setInterval(tick, CLOCK_MS);
-  document.body.classList.toggle("dark", getStored("dark", false));
-  document.addEventListener("pointerdown", (e) => { if (!pop.contains(e.target)) pop.hidden = true; });
+  paintTheme(getStored("dark", true) !== false);
+  document.addEventListener("pointerdown", (e) => {
+    if (!pop.contains(e.target) && !popupAnchor?.contains(e.target)) dismissPopup();
+  });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       if (pop.hidden) back();
-      else pop.hidden = true;
+      else dismissPopup(true);
     }
     if ((e.ctrlKey || e.metaKey) && e.code === "KeyK") {
       e.preventDefault();

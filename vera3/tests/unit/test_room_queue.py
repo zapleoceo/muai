@@ -1,10 +1,11 @@
 """Трекер задач, шаг 2b: attention в списках, очередь, ожидание, room_task_next."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
+from question_kit import for_the_owner
 from room_kit import ROUTING
 from vera_mcp import room_tools as r
 from vera_shared.db.engine import get_session
@@ -51,10 +52,55 @@ async def test_room_tasks_carries_attention_and_queue_filters(sqlite_db):
     assert set(await by_id(queue="unclaimed")) == {"free", "gone"}
 
 
+async def test_mcp_snooze_masks_expiry_only_in_presentation(sqlite_db):
+    from vera_shared.room.owner_task_actions import snooze_by_owner
+    from vera_shared.room.task_attention import attention_map
+    from vera_shared.room.task_events import record_event
+    from vera_shared.timeutil import utc_naive_now
+
+    await r.room_task_claim("T", CLAUDE)
+    await set_row("T", lease_until=LONG_AGO)
+    result = await snooze_by_owner(room="main", task_id="T", reason="позже", span=timedelta(hours=1))
+    until = datetime.fromisoformat(result["snoozed_until"])
+    async with get_session() as db:
+        await record_event(db, room="main", task_id="T", kind="watchdog_action", data={"action": "notice"})
+    async with get_session() as db:
+        task = await db.get(RoomTaskRow, ("main", "T"))
+        raw = (await attention_map(db, [task], utc_naive_now()))["main", "T"]
+        assert raw.state == "lease_expired" and raw.since == LONG_AGO
+    view = (await by_id(status="in_progress"))["T"]["attention"]
+    assert view["state"] == "paused" and view["owner_signal"] == "deferred"
+    assert view["label"] == f"◷ Отложено владельцем до {until:%d.%m.%Y %H:%M} UTC"
+    assert view["owner_paused"] and view["snoozed_until"] == result["snoozed_until"]
+    assert view["since"] is None
+    assert (await r.room_inbox(CLAUDE))["my_tasks"][0]["attention"] == view
+    await snooze_by_owner(room="main", task_id="T", reason="срок вышел", span=timedelta(seconds=-1))
+    expired = (await by_id())["T"]["attention"]
+    assert expired["state"] == "lease_expired" and expired["owner_signal"] is None
+    assert not expired["owner_paused"] and expired["snoozed_until"] is None
+
+
+async def test_mcp_indefinite_owner_pause_preserves_open_question(sqlite_db):
+    from vera_shared.room.owner_actions import pause_by_owner
+
+    await r.room_task_claim("T", CLAUDE)
+    await pause_by_owner(room="main", task_id="T", reason="позже")
+    paused = (await by_id())["T"]["attention"]
+    assert paused["label"] == "◷ Отложено владельцем"
+    assert paused["owner_paused"] and paused["snoozed_until"] is None
+    async with get_session() as db:
+        db.add(RoomTaskQuestionRow(room="main", task_id="T", asked_by="claude", question="?"))
+    await for_the_owner()
+    asked = (await by_id())["T"]["attention"]
+    assert asked["owner_paused"] and asked["owner_signal"] == "question"
+    assert asked["state"] == "needs_owner" and asked["since"]
+
+
 async def test_open_question_marks_needs_owner_and_pause_comes_from_events(sqlite_db):
     await r.room_task_claim("T", CLAUDE)
     async with get_session() as s:
         s.add(RoomTaskQuestionRow(room="main", task_id="T", asked_by="claude", question="?"))
+    await for_the_owner()
     assert (await by_id())["T"]["attention"]["state"] == "needs_owner"
     async with get_session() as s:
         (await s.get(RoomTaskQuestionRow, 1)).status = "answered"
@@ -68,6 +114,9 @@ async def test_open_question_marks_needs_owner_and_pause_comes_from_events(sqlit
 
 async def test_wait_sets_deadline_event_and_progress_clears_it(sqlite_db):
     await r.room_task_claim("T", CLAUDE)
+    from mcp.server.mcpserver.exceptions import ToolError
+    with pytest.raises(ToolError, match="room_task_ask"):
+        await r.room_task_wait("T", 1, CLAUDE, 3600, "CI is running", decision_owner="owner")
     task_ = (await r.room_task_wait("T", 1, CLAUDE, 3600, "CI is running"))["task"]
     assert task_["waiting_reason"] == "CI is running" and task_["waiting_until"]
     assert (await by_id())["T"]["attention"]["state"] == "waiting"

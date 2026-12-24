@@ -9,8 +9,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.room.jira_only import require_not_jira_only
+from vera_shared.room.privacy import initial_mark
 from vera_shared.room.task_events import record_event
-from vera_shared.room.task_fields import validate_open_fields
+from vera_shared.room.task_fields import ASSIGNED, validate_open_fields
 from vera_shared.room.task_store import _locked
 from vera_shared.room.task_view import task_dict
 
@@ -46,17 +48,19 @@ async def open_in_session(
     row = await _locked(db, room, task_id)
     if row is not None:
         return task_dict(row), False
+    require_not_jira_only(project, task_id)  # только новая карточка: старые читаются как раньше
     extra = validate_open_fields(
         task_id, project=project, priority=priority, auto_pickup=auto_pickup,
         depends_on=depends_on, next_action=next_action, refs=refs,
         responsible=responsible, waiting_reason=waiting_reason,
         require_assignment=require_assignment)
+    personal = await initial_mark(db, extra.get("project"), task_id, extra.get("refs"))
     # A concurrent opener may win after the empty SELECT. A unique conflict
     # must not invalidate the caller's transaction or emit a second event.
     insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
     row = (await db.execute(
         insert(RoomTaskRow).values(room=room, task_id=task_id, title=title, created_by=agent,
-                                   status="open", fencing_token=0, paths=paths or [], **extra)
+                                   status="open", fencing_token=0, paths=paths or [], personal=personal, **extra)
         .on_conflict_do_nothing(index_elements=["room", "task_id"])
         .returning(RoomTaskRow)
     )).scalar_one_or_none()
@@ -65,5 +69,9 @@ async def open_in_session(
         if winner is None:
             raise RuntimeError("concurrent task disappeared, retry the transaction")
         return task_dict(winner), False
-    await record_event(db, room=room, task_id=task_id, kind="created", agent=agent, text=title)
+    explicit = {"assigned_to": row.responsible} if row.waiting_reason == ASSIGNED else None
+    if auto_pickup is False:
+        explicit = {**(explicit or {}), "auto_pickup": False}
+    await record_event(db, room=room, task_id=task_id, kind="created", agent=agent, text=title,
+                       data=explicit)
     return task_dict(row), True

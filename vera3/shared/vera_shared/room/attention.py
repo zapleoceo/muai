@@ -8,7 +8,7 @@ waiting_until и status (плюс явные входы: вопрос владе
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -21,6 +21,8 @@ WAITING, NEEDS_OWNER, BLOCKED, PAUSED, DONE, CANCELLED = (
 RECOVERY_HOLD = "recovery_hold"  # после recover: владелец должен решить о старте
 HANDOFF_PENDING = "handoff_pending"  # передача предложена, получатель ещё не принял
 ANSWERED = "answered"  # владелец ответил, исполнитель ещё не подтвердил
+JIRA = "Jira"  # `question_with` рабочего вопроса: в Офисе его никто не получает
+JIRA_QUESTION = "рабочий вопрос, решается в Jira"
 NEEDS_ATTENTION = (UNASSIGNED, STALE_PROGRESS, LEASE_EXPIRED, NEEDS_OWNER, RECOVERY_HOLD)
 
 
@@ -31,6 +33,10 @@ class Attention:
     since: datetime | None
     last_result_at: datetime | None
     last_result_text: str | None
+    owner_paused: bool = False
+    snoozed_until: datetime | None = None
+    question_with: str | None = None  # кто отвечает вместо владельца: PM либо Duet и Dot
+    question_blocked: bool = False  # Duet и Dot не ответили и на повтор либо вопрос решается в Jira: в Пульте это блокер
 
 
 def humanize(delta: timedelta) -> str:
@@ -56,20 +62,35 @@ def _stale_deadline(task: Any, claimed_at: datetime | None) -> datetime | None:
 
 def attention(task: Any, now: datetime, *, open_question_at: datetime | None = None,
               paused: bool = False, claimed_at: datetime | None = None,
-              answered_at: datetime | None = None, owner_paused: bool = False) -> Attention:
+              answered_at: datetime | None = None, owner_paused: bool = False,
+              snoozed_until: datetime | None = None, question_with: str | None = None,
+              question_silent_since: datetime | None = None) -> Attention:
     """task — строка RoomTaskRow или любой объект с теми же атрибутами."""
     def make(state: str, label: str, since: datetime | None) -> Attention:
         return Attention(state, label, since, task.last_progress_at,
-                         task.last_progress_text)
+                         task.last_progress_text,
+                         (owner_paused or snoozed_until is not None) and state not in (DONE, CANCELLED),
+                         snoozed_until if state not in (DONE, CANCELLED) else None)
 
+    if snoozed_until is not None and snoozed_until <= now:
+        snoozed_until = None
     if task.status in (DONE, CANCELLED):
         label = "готово" if task.status == DONE else "отменена"
         return make(task.status, label, task.updated_at)
+    if open_question_at is not None and question_with == JIRA:
+        return replace(make(WAITING, JIRA_QUESTION, open_question_at), question_with=JIRA, question_blocked=True)
+    if open_question_at is not None and question_with and question_silent_since:
+        # Only the views show a blocker. For the watchdogs it stays a wait: they must not wake or recover the card.
+        return replace(make(WAITING, f"ждёт {question_with}, вопрос открыт {humanize(now - question_silent_since)}",
+                            question_silent_since), question_with=question_with, question_blocked=True)
+    if open_question_at is not None and question_with:
+        return replace(make(WAITING, f"вопрос у {question_with} {humanize(now - open_question_at)}",
+                            open_question_at), question_with=question_with)
     if open_question_at is not None:
         return make(NEEDS_OWNER, f"ждёт ответа владельца {humanize(now - open_question_at)}",
                     open_question_at)
     if getattr(task, "recovery_hold", False):
-        return make(RECOVERY_HOLD, "после recover: ждёт решения владельца о старте",
+        return make(RECOVERY_HOLD, "после recover требуется проверка запуска",
                     task.updated_at)
     if answered_at is not None:
         return make(ANSWERED,
@@ -108,6 +129,21 @@ def attention(task: Any, now: datetime, *, open_question_at: datetime | None = N
 
 
 def attention_dict(a: Attention) -> dict[str, Any]:
-    return {"state": a.state, "label": a.label_ru,
-            "since": a.since.isoformat() if a.since else None,
+    """Operator-facing view only. Supervision and metrics use the raw Attention."""
+    state, label, since = a.state, a.label_ru, a.since
+    signal = None
+    if a.question_blocked:
+        state = BLOCKED
+    if state == NEEDS_OWNER:
+        signal = "question"
+    elif a.owner_paused:
+        signal = "deferred"
+        # The raw timestamp can describe lease expiry, not the start of a pause.
+        state, label, since = PAUSED, "◷ Отложено владельцем", None
+        if a.snoozed_until is not None:
+            label += f" до {a.snoozed_until:%d.%m.%Y %H:%M} UTC"
+    return {"state": state, "label": label, "owner_signal": signal,
+            "owner_paused": a.owner_paused,
+            "snoozed_until": a.snoozed_until.isoformat() if a.snoozed_until else None,
+            "since": since.isoformat() if since else None,
             "last_result_at": a.last_result_at.isoformat() if a.last_result_at else None}

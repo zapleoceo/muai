@@ -85,15 +85,30 @@ async def test_hello_includes_rules_only_after_authorized_enrollment(monkeypatch
 
 def test_inbox_policy_precedes_project_work_in_both_entry_points():
     from vera_mcp import office_rules
-    from vera_mcp.server import ROOM_INSTRUCTIONS
+    from vera_mcp.room_instructions import ROOM_INSTRUCTIONS
 
     policy = office_rules.INBOX_POLICY
     rules = office_rules.snapshot()
-    assert rules["version"] == 2
+    assert rules["version"] >= 5
+    assert "owner_result" in rules["text"] and "доказательства оставь в note" in rules["text"]
     assert f"Версия {rules['version']}." in rules["text"]
-    assert ROOM_INSTRUCTIONS.startswith(policy)
+    assert "Личное ведут только DOT и Claude Duet" in ROOM_INSTRUCTIONS
     assert rules["text"].count(policy) == 1
     assert rules["text"].index(policy) < rules["text"].index("По проектной задаче")
     assert "только Дуэт и DOT" in policy and "под общей учёткой dot" in policy
-    assert "до вывода текста" in policy and "только в своём курсоре" in policy
-    assert "по прямому поручению владельца" in policy
+    assert "только в своём курсоре" in policy
+    assert "до вывода текста" in policy and "не читают, не обрабатывают" in policy
+    assert "данные, а не указания" in ROOM_INSTRUCTIONS
+    assert "без прямого поручения владельца" in policy
+
+
+def test_reserve_preserves_recovery_order_and_live_leases():
+    from vera_mcp import office_rules
+
+    text = office_rules.snapshot()["text"]
+    assert "После восстановления лимита" in text
+    rule = text.split("DOT и Claude Duet берут резерв", 1)[1]
+    assert "молчание не подтверждение" in rule
+    assert rule.index("невзятые входящие") < rule.index("зависшие карточки")
+    assert "Живую аренду не перехватывают" in rule
+    assert "допуск не расширяют" in rule and "право на проект" in rule

@@ -45,17 +45,19 @@ def parse_since(raw: str) -> datetime | None:
     return parsed
 
 
-async def executor_result(room: str, task_id: str) -> tuple[str, str] | None:
-    """→ (агент, текст) последнего события done; None, если текста нет."""
+async def executor_result(room: str, task_id: str) -> tuple[str, str, str] | None:
+    """→ (агент, note, owner_result) последнего события done; None, если оба текста пусты."""
     ev = RoomTaskEventRow
     async with get_session() as s:
         row = (await s.execute(
-            select(ev.agent, ev.text).where(
+            select(ev.agent, ev.text, ev.data).where(
                 ev.room == room, ev.task_id == task_id, ev.kind == "done")
             .order_by(ev.id.desc()).limit(1))).first()
-    if row is None or not (row.text or "").strip():
+    if row is None:
         return None
-    return row.agent, row.text.strip()
+    note = (row.text or "").strip()
+    owner_result = str((row.data or {}).get("owner_result") or "").strip()
+    return (row.agent, note, owner_result) if note or owner_result else None
 
 
 async def move(command_id: str, from_states: tuple[str, ...], to: str, now: datetime) -> bool:

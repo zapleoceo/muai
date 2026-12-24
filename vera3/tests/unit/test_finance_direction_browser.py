@@ -22,6 +22,7 @@ async def test_direction_must_be_chosen(served, chromium, monkeypatch, width):
     page.set_default_timeout(10000)
     try:
         view = browser.window(page, "finance").locator(".fin-page")
+        await view.get_by_role("button", name="Ручной журнал и исключения").click()
         await view.get_by_text("На проверку · 1", exact=True).click()
         await view.get_by_text("Проверить", exact=True).click()
         kind = view.get_by_label("Тип", exact=True)

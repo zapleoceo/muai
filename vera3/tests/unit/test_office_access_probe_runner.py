@@ -135,3 +135,25 @@ async def test_a_binding_for_something_else_is_not_answered(tmp_path) -> None:
         "access_rejected:stale_binding"
     assert oap.error_code(oap.ToolError("Error executing tool x")) == "tool_refused"
     assert oap.error_code(TimeoutError("secret detail")) == "transport_error"
+
+
+async def test_probe_only_mode_never_resumes_or_waits_for_offers(monkeypatch):
+    monkeypatch.setattr(oap.platform, "node", lambda: "machine")
+    calls = []
+
+    def call(name, args):
+        calls.append(name)
+        assert args["instance"] == "fixture"
+        assert args["session"] == "approved" and args["machine"] == "machine"
+        assert args["projects_available"] == ["vera"]
+        return {"account_checked": True, "status": "enrolling"}
+
+    def access(transport, instance, workspace_id, project, **kwargs):
+        assert transport is call and (instance, workspace_id, project) == ("fixture", "ws", "vera")
+        calls.append("access")
+        return "ok"
+
+    monkeypatch.setattr(oap, "answer_access_probe", access)
+    result = oap.probe_registered_workspace(call, "fixture", "ws", "vera", principal="dot",
+                                            session="approved", runtime="codex")
+    assert result == "ok" and calls == ["office_hello", "access"]

@@ -28,7 +28,7 @@ class AgentForm(Form):
     expected_version: int = Field(ge=0)
     name: str = Field(min_length=1, max_length=128)
     model: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,63}$")
-    zone: str = Field(min_length=1, max_length=100, pattern=r"^[^\r\n]+$")
+    zone: str | None = Field(default=None, min_length=1, max_length=100, pattern=r"^[^\r\n]+$")
     persona: str = Field(min_length=1, max_length=20_000)
     active: bool = False
 
@@ -69,11 +69,14 @@ async def studio_save(agent_id: AgentId, body: AgentForm) -> dict[str, Any]:
     connectors = []
     if body.expected_version:
         connectors = (await _current(agent_id, body.expected_version))["connectors"]
-    if not body.zone.strip() or not body.persona.strip() or not body.name.strip():
-        raise HTTPException(422, "Заполните имя, зону и инструкцию")
-    persona = f"Зона ответственности: {body.zone.strip()}\n{body.persona.strip()}"
+    if (body.zone is not None and not body.zone.strip()) or not body.persona.strip() or not body.name.strip():
+        raise HTTPException(422, "Проверьте имя и промпт агента")
+    # Older clients submit the first line separately. New clients edit the stored text as-is.
+    persona = body.persona.strip()
+    if body.zone:
+        persona = f"Зона ответственности: {body.zone.strip()}\n{persona}"
     if len(persona) > 20_000:
-        raise HTTPException(422, "Сократите инструкцию и зону до 20 000 символов")
+        raise HTTPException(422, "Сократите промпт до 20 000 символов")
     try:
         draft = agent_draft_from(agent_id, {"app": "vera", "model": body.model,
                                             "name": body.name.strip(), "persona": persona,
@@ -119,7 +122,8 @@ api.add_api_route("/pool", studio_broker.pool, methods=["GET"])
 EDITABLE = {control.MONITOR_THROTTLE_MIN, control.MONITOR_FAIL_STREAK,
             control.MONITOR_OK_STREAK, control.MONITOR_TG_SILENCE_H,
             control.MONITOR_BACKLOG_ENABLED, control.BACKFILL_MAX_PER_HOUR,
-            control.NO_PROVIDER_COOLDOWN_MIN, control.BUDGET_CAP_COOLDOWN_MIN}
+            control.NO_PROVIDER_COOLDOWN_MIN, control.BUDGET_CAP_COOLDOWN_MIN,
+            control.OFFICE_WAITING_SIGNAL, control.REGISTRATION_ARCHIVE}
 OPTIONS = {s.key: s for s in control.SETTINGS if s.key in EDITABLE}
 
 
@@ -137,7 +141,8 @@ async def studio_settings() -> list[dict[str, str]]:
 @api.post("/settings/{key}", dependencies=WRITE)
 async def studio_setting(key: str, body: SettingForm) -> dict[str, bool]:
     option = OPTIONS.get(key)
-    if not option or (option.kind == "bool" and body.value not in (0, 1)):
+    if not option or (option.kind == "bool" and body.value not in (0, 1)) or (
+            key == control.REGISTRATION_ARCHIVE and body.value > 2):
         raise HTTPException(422, "Недопустимая настройка или значение")
     await control.set_control(key, str(body.value))
     return {"ok": True}

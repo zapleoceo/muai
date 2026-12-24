@@ -2,6 +2,7 @@
 import { api } from "../api.js";
 import { h } from "../dom.js";
 import { when } from "../format.js";
+import { personalMark } from "./personal-mark.js";
 
 function size(bytes) {
   if (!(bytes > 0)) return "";
@@ -11,7 +12,7 @@ function size(bytes) {
     (mb ? " МБ" : " КБ");
 }
 
-function fileView(id, file, index) {
+export function fileView(id, file, index) {
   // Only local paths built from the event ID and position, never a source URL.
   const href = "api/inbox/" + encodeURIComponent(id) + "/files/" + index;
   const status = h("span", {class:"inbox-file-status", role:"status"}, file.problem);
@@ -85,8 +86,16 @@ export function bindMessage(card, row, container, heading = null) {
         container.append(h("ul", {class:"inbox-files", "aria-label":"Вложения"},
           ...result.attachments.map((file, i) => fileView(row.id, file, i))));
       }
+      if (!result.problem && heading && !container.childNodes.length) {
+        container.append("У сообщения нет текста или вложений.");
+      }
+      if (typeof result.personal === "boolean") {
+        container.append(personalMark(result.personal, async (personal) => {
+          await api.personalEvent(row.id, personal);
+          await load();
+        }));
+      }
       if (!result.problem) {
-        if (heading && !container.childNodes.length) container.append("У сообщения нет текста или вложений.");
         return;
       }
       status.textContent = "Не удалось получить вложения.";

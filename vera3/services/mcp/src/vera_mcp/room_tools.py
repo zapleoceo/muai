@@ -17,18 +17,23 @@ from mcp.types import (
     TextContent,
 )
 from pydantic import Field
+from sqlalchemy.ext.asyncio import AsyncSession
+from vera_shared.office import agent_answer, pm_engine
 from vera_shared.office.images import read_image
 from vera_shared.office.intake_input import IMAGE_MIMES
 from vera_shared.office.message_files import message_files
 from vera_shared.office.runtime_snapshot import PREFIX, validate_runtime_publication
-from vera_shared.room import messages, task_queue
+from vera_shared.room import messages, privacy, questions, task_queue
+from vera_shared.room.lease_instances import SEPARATOR
 from vera_shared.room.office_room_attestation import (
     DESTINATION as CLOSURE_DESTINATION,
 )
 from vera_shared.room.office_room_attestation import reserved_room_permit
 from vera_shared.room.office_room_permit import stage_room_permit
+from vera_shared.room.passport_poll import request_due
+from vera_shared.room.personal import private_recipient
 
-from vera_mcp import office_rules, room_push, room_wake
+from vera_mcp import duet_wake, office_rules, room_push, room_wake
 from vera_mcp.auth import client_of
 from vera_mcp.room_common import (  # noqa: F401
     DEFAULT_LEASE_S,
@@ -44,7 +49,7 @@ from vera_mcp.room_common import (  # noqa: F401
     _room,
     check_session,
 )
-from vera_mcp.room_enrollment import onboarding
+from vera_mcp.room_enrollment import onboarding, registration_gate
 from vera_mcp.room_oauth import configured_agents
 from vera_mcp.room_redact import message_view, messages_view, tasks_view
 from vera_mcp.room_task_tools import (  # noqa: F401
@@ -83,10 +88,10 @@ async def room_post(
     This records a private permit and returns only its state, not a Room post
     or a Telegram receipt. See office-closure-notices.md for the schema.
     """
-    required = await onboarding(client_of(ctx), instance)
-    if status == "request" and required:
-        return required
     me = client_of(ctx)
+    if status == "request" and (refused := await registration_gate(me, instance)):
+        return refused
+    hint = await onboarding(me, instance)
     if not body.strip():
         raise ToolError("body must not be blank")
     if reserved_room_permit(body, to, message_id):
@@ -108,21 +113,41 @@ async def room_post(
         if prior is None:
             raise ValueError(f"in_reply_to message {in_reply_to} not found in room {room}")
         reply_id = prior["message_id"]
+    sender = check_session(me, session)
+    if pm_engine.asks_curator(reply_id):
+        sender = await privacy.verified_session(me, instance)
+    settle, qid = None, pm_engine.question_of(reply_id)
+    card = await agent_answer.card_of(_room(room), qid) if qid else None
+    curator = private_recipient(me, sender)
+    if qid and status in (pm_engine.CONFIRMS, pm_engine.CLOSES) and (curator or me in pm_engine.PRIVATE_RECIPIENTS):
+        if not curator:
+            raise ToolError(agent_answer.UNVERIFIED)
+        own = {pm_engine.request_id(qid, me), pm_engine.request_id(qid, me, repeat=True)}
+        if card is None or task_id not in (None, card) or reply_id not in own or me not in pm_engine.PRIVATE_RECIPIENTS:
+            raise ToolError(agent_answer.ANOTHER)
+        if status == pm_engine.CLOSES:
+            seat = {"session": sender or "", "instance": (instance or "").partition(SEPARATOR)[0]}
+
+            async def settle(db: AsyncSession) -> None:
+                await agent_answer.submit_in(db, _room(room), card, qid, body, me, seat)
+    task_id = card or task_id  # any reply to a request: the mark of the card hides the text of a personal one
     try:
         msg, deduped = await messages.post_message(
             room=_room(room), message_id=message_id or f"{me}-{uuid.uuid4().hex[:12]}",
             from_agent=me, body=body, to_agent=to, task_id=task_id,
             in_reply_to=reply_id,
-            status=status, from_session=check_session(me, session),
+            status=status, from_session=sender, instance=instance,
             validate_row=(lambda row: validate_runtime_publication(
-                row.body, datetime.now(UTC), created_at=row.created_at)) if runtime_snapshot else None)
-    except messages.RequestTaskRequired as exc:
+                row.body, datetime.now(UTC), created_at=row.created_at)) if runtime_snapshot else None,
+            settle=settle)
+    except (messages.RequestTaskRequired, questions.QuestionState, questions.QuestionNotFound) as exc:
         raise ToolError(str(exc)) from exc
     view = message_view(msg)
     if not deduped:
-        room_push.schedule_push(view)
+        room_push.schedule_push(await privacy.push_view(view))
+        duet_wake.schedule_wake(view)
         await room_wake.bump()
-    return {**required, "ok": True, "deduped": deduped, "message": view}
+    return {**hint, "ok": True, "deduped": deduped, "message": view}
 
 
 async def room_inbox(
@@ -146,15 +171,26 @@ async def room_inbox(
                                          task_id=task_id, session=session,
                                          reserved=configured_agents())
     mine = await task_queue.held_by(room=_room(room), agent=me)
+    from vera_shared.room.qa import instructions
+    qa = await instructions(room, mine)
     viewed = messages_view(items, max_body_chars)
     safe_cursor = (since_id is None and after_id is None and to is None and
                    kind is None and task_id is None and not exclude_system and
                    not any(item["truncated"] for item in viewed))
     policy = await onboarding(me, instance)
-    policy.pop("ok", None)
-    if include_rules or (not instance and not cursor and since_id is None and after_id is None):
+    policy.update(await request_due(me, instance))
+    first_read = not instance and not cursor and since_id is None and after_id is None
+    if include_rules or first_read or policy.get("rules_outdated"):
         policy["rules"] = office_rules.snapshot()
     return {"agent": me, "consumer": consumer, "room": room, **policy,
+            **({"development_qa": qa, "qa_instruction": (
+                "Для разработки сдайте точный PR и SHA через room_task_qa_submit. "
+                "После qa_rejected исправьте замечания в той же задаче и сдайте новый SHA. "
+                "ОТК проверяет логику изменений и возвращает заключение для текущего SHA. "
+                "После qa_passed выпускайте и закрывайте задачу по обычным правилам проекта. "
+                "Если работа выполнена без изменения кода, попросите DOT или Duet подтвердить это "
+                "через room_task_qa_no_code (no_code=true — это не проверка кода)."
+            )} if qa else {}),
             "messages": viewed,
             "cursor": cursor,
             "next_cursor": (items[-1]["id"] if items else cursor) if safe_cursor else None,

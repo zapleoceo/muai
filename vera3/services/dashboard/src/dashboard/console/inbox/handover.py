@@ -1,0 +1,107 @@
+"""Inputs that no department takes go to DOT and Claude Duet as a private card, not to the owner as a question."""
+from __future__ import annotations
+
+from datetime import timedelta
+
+from sqlalchemy.ext.asyncio import AsyncSession
+from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.inbox.alarm import raise_alarm
+from vera_shared.inbox.answer_intent import is_no_task_answer
+from vera_shared.inbox.clarification import KIND as QUESTION
+from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
+from vera_shared.office.intake_common import office_room
+from vera_shared.room import task_open
+from vera_shared.room.task_events import record_event
+from vera_shared.timeutil import utc_naive_now
+
+from dashboard.console.inbox import context
+from dashboard.console.inbox.policy import NAMES, Row, channel
+
+OWNER, ALARM, NO_DEPARTMENT = "owner", "alarm", "no_department"
+NOTE = "отдел не нашёлся"
+JIRA_ONLY = frozenset({"itstep", "sinos"})
+# Only DOT and Duet may take a card of this project (room.personal.private_recipient).
+PRIVATE = "personal"
+ALARM_WINDOW = timedelta(days=1)
+_TITLES = {OWNER: "Нужно решение", ALARM: "Тревога", NO_DEPARTMENT: "Отдел не нашёлся"}
+_STEPS = {
+    OWNER: "Решить, что делать. Если без владельца нельзя, задать ему один вопрос в этой карточке.",
+    ALARM: "Проверить тревогу. Владелец уже получил сообщение в Telegram. Записать, что это было.",
+    NO_DEPARTMENT: "Определить отдел. Рабочее передать отдельной карточкой с проектом, остальное решить самим. "
+                   "Если проект чата знает только владелец, спросить его здесь один раз. Его ответ "
+                   "«Всегда проект: название» закрепит чат, и новые сообщения оттуда придут уже с проектом.",
+}
+_NO_PROJECT = "rule:unknown_project"
+
+
+def is_alarm(result: Row) -> bool:
+    """A threat named by the dispatcher, or an exchange notice that no recorded owner action explains."""
+    if (result.get("_dispatcher") or {}).get("reaction") == "security_alert":
+        return True
+    mark = result.get("security")
+    return bool(mark) and not mark.get("hint")
+
+
+async def outcome(db: AsyncSession, ticket: Row, row: Row, result: Row, route: str) -> str | None:
+    """Why DOT and Duet get this input, or None when the ordinary route stays."""
+    if (result.get("project") in JIRA_ONLY or route == "work" or ticket.get("revisit")
+            or is_no_task_answer(row.get("owner_answer"))):
+        return None
+    if is_alarm(result) and route != "linked":
+        return ALARM
+    # An open question still waits for the owner. After an answer nobody asks the owner again.
+    if route != "ask" or not row.get("owner_answer") and await db.get(Item, (QUESTION, str(row["id"]))):
+        return None
+    choice = row.get("_project_choice")
+    unknown = (row.get("_unplaced") or (result.get("_dispatcher") or {}).get("by") == _NO_PROJECT
+               or bool(choice) and choice.reason == "unknown_project")
+    return NO_DEPARTMENT if unknown else OWNER
+
+
+async def open_card(db: AsyncSession, row: Row, result: Row, kind: str) -> str:
+    """The card, its reason in the event data and the caller's receipt commit together."""
+    ident, room = row["id"], office_room()
+    key = f"vera-inbox-{ident}"
+    project = result.get("project")
+    brief = context.brief(result.get("question") or "") or context.brief(result.get("brief") or "")
+    step = f"{_STEPS[kind]} Источник: https://my.zapleo.com/#event:{ident}."
+    if project and project != PRIVATE:
+        step += f" Проект: {project}."
+    if row.get("owner_answer"):
+        step += " Владелец уже ответил, ответ записан во входящем."
+    if brief and kind != ALARM:
+        step += f" Суть: {brief}"
+    card, created = await task_open.open_in_session(
+        db, room=room, task_id=key, agent="office_dashboard",
+        title=f"{_TITLES[kind]} · {NAMES[channel(row['source'])]} · №{ident}", project=PRIVATE,
+        priority=1 if kind == ALARM or result["importance"] >= 70 else 2, auto_pickup=True,
+        responsible=SERVER_DISPATCHER, next_action=step, refs=[{"kind": "event", "ref": str(ident)}])
+    if created:
+        await record_event(db, room=room, task_id=key, kind="metadata_updated", agent="office_dashboard",
+                           source_kind="service", text=_TITLES[kind], data=facts(kind))
+    elif not any(ref.get("kind") == "event" and ref.get("ref") == str(ident) for ref in card.get("refs") or []):
+        raise ValueError("inbox task id conflict")
+    return key
+
+
+def facts(kind: str) -> Row:
+    """Countable marks: the same ones go to the receipt and to the card event."""
+    return {"handover": kind, **({"department": NOTE} if kind == NO_DEPARTMENT else {})}
+
+
+def marks(kind: str) -> Row:
+    """Nothing waits for the owner any more. An alarm stays an alarm in the feed."""
+    return facts(kind) if kind == ALARM else {**facts(kind), "dispatcher_reaction": "assign"}
+
+
+def reason(kind: str) -> str:
+    return f"{_TITLES[kind]} · передано DOT и Claude Duet"
+
+
+async def announce(db: AsyncSession, row: Row, result: Row, task: str | None) -> bool:
+    """Queue the one Telegram notice. Old or repeated inputs never raise it again."""
+    if not is_alarm(result) or row["received_at"] < utc_naive_now() - ALARM_WINDOW:
+        return False
+    mark = result.get("security") or {}
+    return await raise_alarm(db, row["id"], channel=NAMES[channel(row["source"])], system=mark.get("system"),
+                             action=mark.get("action"), task_id=task)

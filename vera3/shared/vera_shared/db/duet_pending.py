@@ -19,6 +19,7 @@ from datetime import datetime, timedelta
 
 from cryptography.fernet import InvalidToken
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared import crypto
@@ -28,6 +29,14 @@ from vera_shared.db.models_duet_pending import DuetPendingSend
 from vera_shared.timeutil import utc_naive_now
 
 TTL = timedelta(minutes=10)
+# A coordinator checks on his next round, not on a phone: the wait is longer than the owner's.
+CHECK_TTL = timedelta(hours=24)
+CHECKING = "checking"
+# Messages to the owner himself, see duet_own.
+OWN_QUEUED, OWN_SENDING = "own_queued", "own_sending"
+# Hub and button sends, then the statuses of direct sends (duet_direct).
+UNCERTAIN = ("sending", "unknown", "direct_claimed", "direct_unknown")
+SENT = ("sent", "direct_notice", "direct_showing", "direct_shown", "direct_nt_unk")
 FINAL = ("sent", "cancelled", "expired", "unknown", "rejected", "failed", "revoked")
 
 
@@ -84,18 +93,50 @@ def intact(item: Pending) -> bool:
         item.payload_hash, payload_hash(item.chat_id, item.reply_to, item.text))
 
 
+class RequestIdReused(RuntimeError):
+    """The same request_id came back with a different recipient or text."""
+
+
+def prepare_key(grant_family: str, request_id: str) -> str:
+    return hashlib.sha256(f"prepare\x00{grant_family}\x00{request_id}".encode()).hexdigest()[:32]
+
+
 async def create(client_id: str, grant_family: str, chat_id: int, chat_title: str,
-                 reply_to: int | None, text: str) -> Pending:
+                 reply_to: int | None, text: str, request_id: str | None = None, *,
+                 status: str = "pending") -> Pending:
+    """New row for the owner's button, for another coordinator (CHECKING) or for the bot (OWN_QUEUED).
+
+    With a request_id a retry finds the first row instead of adding one.
+    """
     now = utc_naive_now()
-    row = DuetPendingSend(id=secrets.token_hex(16), client_id=client_id, grant_family=grant_family,
+    key = prepare_key(grant_family, request_id) if request_id else secrets.token_hex(16)
+    if request_id and (seen := await get(key)) is not None:
+        return same_request(seen, chat_id, reply_to, text)
+    row = DuetPendingSend(id=key, client_id=client_id, grant_family=grant_family,
                           chat_id=chat_id, chat_title=chat_title[:256], reply_to=reply_to,
                           text=crypto.encrypt(text, secret=_key()),
-                          payload_hash=payload_hash(chat_id, reply_to, text), status="pending",
-                          created_at=now, expires_at=now + TTL)
-    async with get_session() as db:
-        db.add(row)
-        await db.flush()
-        return _snapshot(row)
+                          payload_hash=payload_hash(chat_id, reply_to, text),
+                          status=status, created_at=now,
+                          expires_at=now + (TTL if status == "pending" else CHECK_TTL))
+    try:
+        async with get_session() as db:
+            db.add(row)
+            await db.flush()
+            return _snapshot(row)
+    except IntegrityError:
+        if not request_id or (seen := await get(key)) is None:
+            raise
+        return same_request(seen, chat_id, reply_to, text)
+
+
+def same_request(seen: Pending, chat_id: int, reply_to: int | None, text: str) -> Pending:
+    if seen.chat_id != chat_id or seen.reply_to != reply_to or not _same_text(seen, text):
+        raise RequestIdReused("request_id was used for another message")
+    return seen
+
+
+def _same_text(seen: Pending, text: str) -> bool:
+    return hmac.compare_digest(seen.payload_hash, payload_hash(seen.chat_id, seen.reply_to, text))
 
 
 async def get(pending_id: str) -> Pending | None:
@@ -112,11 +153,12 @@ async def expire_overdue() -> list[Pending]:
     now = utc_naive_now()
     async with get_session() as db:
         rows = (await db.scalars(select(DuetPendingSend).where(
-            DuetPendingSend.status.in_(("pending", "approved", "sending")),
+            DuetPendingSend.status.in_((CHECKING, "pending", "approved", "sending",
+                                        OWN_QUEUED, OWN_SENDING)),
             DuetPendingSend.expires_at <= now))).all()
         expired = []
         for row in rows:
-            final = "unknown" if row.status == "sending" else "expired"
+            final = "unknown" if row.status in ("sending", OWN_SENDING) else "expired"
             if await _move(db, row, row.status, final, decided_at=row.decided_at or now):
                 expired.append(_snapshot(row))
         return expired
@@ -158,6 +200,39 @@ async def decide(pending_id: str, notice_message_id: int, approve: bool) -> str:
         outcome = "approved" if approve else "cancelled"
         moved = await _move(db, row, "pending", outcome, decided_at=utc_naive_now())
         return outcome if moved else "stale"
+
+
+async def uncertain(pending_id: str, chat_id: int, text: str) -> bool:
+    """The same text to the same chat already went out another time and its outcome is unknown."""
+    return await _same_message(pending_id, chat_id, text, UNCERTAIN)
+
+
+async def already_sent(pending_id: str, chat_id: int, text: str) -> bool:
+    """The same text already reached the same chat another time."""
+    return await _same_message(pending_id, chat_id, text, SENT)
+
+
+async def _same_message(pending_id: str, chat_id: int, text: str, statuses: tuple[str, ...]) -> bool:
+    async with get_session() as db:
+        rows = await db.execute(select(
+            DuetPendingSend.id, DuetPendingSend.reply_to, DuetPendingSend.payload_hash).where(
+            DuetPendingSend.chat_id == chat_id, DuetPendingSend.id != pending_id,
+            DuetPendingSend.status.in_(statuses)))
+        return any(hmac.compare_digest(r.payload_hash, payload_hash(chat_id, r.reply_to, text))
+                   for r in rows)
+
+
+async def approve_checked(pending_id: str) -> bool:
+    """checking → approved, once, after another coordinator's recorded check."""
+    now = utc_naive_now()
+    async with get_session() as db:
+        row = await db.get(DuetPendingSend, pending_id)
+        if row is None or row.status != CHECKING or row.expires_at <= now:
+            return False
+        if not await family_may_send(db, row.grant_family):
+            await _move(db, row, CHECKING, "revoked")
+            return False
+        return await _move(db, row, CHECKING, "approved", decided_at=now, expires_at=now + TTL)
 
 
 async def take_approved(pending_id: str) -> Pending | None:

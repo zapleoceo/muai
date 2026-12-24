@@ -21,13 +21,13 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from office_e4_synthetic import (  # noqa: E402
+from office_e4_synthetic import (
     SyntheticAccess,
     offered,
     open_task,
     set_policy,
 )
-from vera_shared.db import (  # noqa: F401, E402 — таблицы для sqlite_db
+from vera_shared.db import (  # noqa: F401 — таблицы для sqlite_db
     models_office_dispatch,
     models_office_offers,
     models_office_registry,
@@ -47,10 +47,18 @@ pytestmark = pytest.mark.asyncio
 @pytest.fixture
 def server(monkeypatch):
     from mcp.server.mcpserver import MCPServer
-    from vera_mcp import office_executor_tools, room_instance_tools, room_task_tools
+    from vera_mcp import (
+        office_executor_tools,
+        room_admission,
+        room_enrollment,
+        room_instance_tools,
+        room_passport,
+        room_task_tools,
+    )
     from vera_shared.office.dispatch import accept
 
-    for module in (office_executor_tools, room_instance_tools, room_task_tools):
+    for module in (office_executor_tools, room_admission, room_enrollment, room_instance_tools,
+                   room_passport, room_task_tools):
         monkeypatch.setattr(module, "client_of", lambda ctx: "claude")
     monkeypatch.setattr(accept, "office_accept",
                         functools.partial(accept.office_accept, access=SyntheticAccess()))
@@ -61,13 +69,17 @@ def server(monkeypatch):
     for tool in (*room_instance_tools.INSTANCE_TOOLS, *office_executor_tools.EXECUTOR_TOOLS,
                  room_task_tools.room_task_claim, room_task_tools.room_task_history,
                  room_task_tools.room_task_release):
-        built.tool()(tool)
+        protected = tool.__name__.startswith("room_task") or tool.__name__ == "office_accept"
+        built.tool()(room_admission.require_executor(tool) if protected else tool)
     return built
 
 
 def _wire(server: Any, loop: asyncio.AbstractEventLoop):
     def call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        future = asyncio.run_coroutine_threadsafe(server.call_tool(name, arguments), loop)
+        from vera_shared.room.source_kind import AGENT, writing_as
+
+        with writing_as(AGENT):
+            future = asyncio.run_coroutine_threadsafe(server.call_tool(name, arguments), loop)
         try:
             result = future.result(timeout=30)
         except Exception as exc:  # noqa: BLE001 — так SDK превращает отказ в текст
@@ -82,7 +94,7 @@ async def _scenario(sqlite_db, server, tmp_path: Path, *, session_picks_up: bool
     call = _wire(server, asyncio.get_running_loop())
     root = tmp_path / "sessions"
     work = tmp_path / "work"
-    subprocess.run(["git", "init", "-q", str(work)], check=True)
+    await asyncio.to_thread(subprocess.run, ["git", "init", "-q", str(work)], check=True)
     taken: dict[str, Any] = {}
 
     def session_side(_seconds: float) -> None:
@@ -93,11 +105,20 @@ async def _scenario(sqlite_db, server, tmp_path: Path, *, session_picks_up: bool
         task = sessions.take_task("s1", root)
         if task is None:
             return
-        own = call("room_instance_hello", {"label": "session-s1"})["instance"]
+        own = taken["registered"]
         call("room_task_claim", {"task_id": task["task_id"], "instance": own,
                                  "takeover": True})
         taken.update(handle=own, task=task)
 
+    issued = await asyncio.to_thread(call, "room_executor_register",
+                                     {"model": "session-model-1", "label": "session-s1", "session": "s1"})
+    taken["registered"] = issued["instance"]
+    rules = issued["rules"]
+    ack = await asyncio.to_thread(call, "room_rules_ack", {
+        "instance": issued["instance"], "version": rules["version"], "sha256": rules["sha256"]})
+    assert ack["ok"]
+    report = await asyncio.to_thread(call, "room_executor_report", {"instance": issued["instance"], "work": []})
+    assert report["passport_receipt"]["recorded"]
     session_side(0)
     clock = iter(range(0, 10_000, 5))
     handler = OfferHandler(call, root=root, clock=lambda: float(next(clock)),
@@ -105,11 +126,16 @@ async def _scenario(sqlite_db, server, tmp_path: Path, *, session_picks_up: bool
     state = StateFile(tmp_path / "office_executor.json").__enter__()
     try:
         client = oec.Client(call, projects=["Office"], machine="acer", max_parallel=1,
-                            state=state, offers=handler)
+                            state=state, offers=handler, account="claude",
+                            passport={"model": {"declared": "agent-1"}})
         await asyncio.to_thread(client.beat)  # регистрация и проба → ready
         await set_policy(sqlite_db, ["claude"])
         await open_task(sqlite_db, "t1")
-        await offered(sqlite_db, "t1")
+        # Allow the same setup budget as test_office_accept on busy CI runners.
+        # Restore the production deadline before the real client handles the offer.
+        with pytest.MonkeyPatch.context() as setup:
+            setup.setattr("vera_shared.office.dispatch.shadow.ROUTER_TIMEOUT_S", 10.0)
+            await offered(sqlite_db, "t1")
         session_side(0)
         waited = await asyncio.to_thread(client.beat)
     finally:

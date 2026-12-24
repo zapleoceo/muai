@@ -1,4 +1,4 @@
-"""Реестр исполнителей Офиса v2 (миграция 075): блоки контракта e0-1 + epoch (e0-3)."""
+"""Реестр исполнителей Офиса v2 (миграция 075) и паспорт v3 с самоотчётами (093)."""
 from __future__ import annotations
 
 from datetime import datetime
@@ -55,6 +55,30 @@ class OfficeExecutorRow(Base):
         DateTime, nullable=False, server_default=func.now())
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now())
+    # паспорт v3 (093): последний самоотчёт сессии; модель только заявленная
+    plan: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    account_label: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    account_provider: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # 121: имя учётки AIbroker у серверного исполнителя (owner, claude-2); email сюда не пишется
+    broker_account: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    model: Mapped[dict[str, Any] | None] = mapped_column(JsonType, nullable=True)
+    hardware: Mapped[dict[str, Any] | None] = mapped_column(JsonType, nullable=True)
+    limits: Mapped[list[Any] | None] = mapped_column(JsonType, nullable=True)
+    limits_source: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    limits_measured_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    work: Mapped[list[Any] | None] = mapped_column(JsonType, nullable=True)
+
+
+class OfficeExecutorReportRow(Base):
+    """Самоотчёт office_report целиком; хранится 14 дней."""
+    __tablename__ = "office_executor_reports"
+    __table_args__ = (Index("ix_office_executor_reports_exec", "executor_id", "at"),)
+
+    id: Mapped[int] = mapped_column(BigIntPk, primary_key=True, autoincrement=True)
+    executor_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("office_executors.executor_id"), nullable=False)
+    at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+    body: Mapped[dict[str, Any]] = mapped_column(JsonType, nullable=False, default=dict)
 
 
 class OfficeExecutorEventRow(Base):

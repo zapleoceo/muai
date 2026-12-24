@@ -19,11 +19,20 @@ from vera_shared.db.models_voice import VoiceCommandRow as Voice
 from vera_shared.events.visibility import HIDDEN_STATUS
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
+from vera_shared.telegram_accounts import telegram_account
 from vera_shared.telegram_peer import marked_chat_id, stored_chat_ids
 
 from dashboard.console.areas import area_of, load_rules
 from dashboard.console.inbox.policy import CHANNELS, Row
 from dashboard.console.inbox.selection import presence
+from dashboard.console.inbox.store import (
+    JOB,
+    direct_receipts,
+    job_delegated_event,
+    job_holds_event,
+    receipt_join,
+)
+from dashboard.console.project_filter import DisplayScope
 
 RECEIPT = "inbox_receipt"
 
@@ -43,52 +52,94 @@ async def work_chats() -> set[str]:
 
 
 async def events(*, since: datetime | None = None, before: tuple[datetime, int] | None = None,
+                 missing_job_since: datetime | None = None,
                  sources: tuple[str, ...] = CHANNELS, term: str = "", limit: int | None = None,
                  ident: int | None = None, pending_only: bool = False, dispatch: bool = False,
-                 unified_since: datetime | None = None, detail: bool = False) -> list[Row]:
+                 unified_since: datetime | None = None, detail: bool = False, wa: str | None = None,
+                 oldest: bool = False, project: str = "", ids: list[int] | None = None,
+                 specialists_only: bool = False, tg: str | None = None, scope: DisplayScope | None = None) -> list[Row]:
+    receipt = receipt_join()
     cols = [E.id, E.received_at, E.source, E.account, E.project, E.occurred_at.label("at"), E.nature,
             E.importance, E.metadata_.label("meta"), E.triage_status.label("status"),
-            E.triage_metadata.label("triage"), Item.body.label("receipt")]
+            E.triage_metadata.label("triage"), receipt.body.label("receipt")]
     if detail and ident is not None:
         cols.extend([E.content_text.label("content"), E.transcript_text, E.source_event_id,
                      E.content_extra.label("extra")])
     else:
         cols.append(func.substr(E.content_text, 1, 4000).label("content"))
-    stmt = select(*cols).select_from(E).outerjoin(
-        Item, and_(Item.kind == RECEIPT, Item.id == cast(E.id, String))
-    ).where(E.triage_status != HIDDEN_STATUS, E.source.in_(sources))
+    stmt = select(*cols).select_from(E).outerjoin(receipt.target, receipt.on).where(E.triage_status != HIDDEN_STATUS, E.source.in_(sources))
+    if missing_job_since is not None:
+        # The writer still owns KV even when the dashboard reads the mirror.
+        recorded = select(Item.id).where(
+            Item.kind.in_((JOB, RECEIPT)), Item.id == cast(E.id, String)
+        ).exists()
+        stmt = stmt.where(E.received_at >= missing_job_since, receipt.body.is_(None), ~recorded)
+    if tg:
+        stmt = stmt.where(E.source == "telegram", func.coalesce(E.account, "userbot") == telegram_account(tg))
+    if wa:
+        # Pre-multi-account history belongs to the original slot.
+        slot = func.coalesce(E.metadata_["whatsapp_slot"].as_string(), "primary")
+        stmt = stmt.where(E.source == "whatsapp", slot == wa)
     if since:
         stmt = stmt.where(E.occurred_at >= since)
     if before:
         at, key = before
-        stmt = stmt.where(or_(E.occurred_at < at, and_(E.occurred_at == at, E.id < key)))
+        comparison = (E.occurred_at > at, E.id > key) if oldest else (E.occurred_at < at, E.id < key)
+        stmt = stmt.where(or_(comparison[0], and_(E.occurred_at == at, comparison[1])))
     if term:
         stmt = stmt.where(E.content_text.icontains(term, autoescape=True))
     if ident is not None:
         stmt = stmt.where(E.id == ident)
+    if ids is not None:
+        stmt = stmt.where(E.id.in_(ids))
+    if project:
+        stmt = stmt.where(E.project.is_(None) if project == "-" else E.project == project)
+    if scope and (scope.area or scope.project):
+        from vera_shared.projects.source_identity import (
+            VERANDA_MAIL_FIELDS,
+            veranda_mail_pattern,
+        )
+
+        # Keep possible mail overrides and work events until classify() can check the actual row.
+        conditions = [scope.predicate(E.project, include_unknown=True)]
+        pattern = veranda_mail_pattern()
+        if scope.matches("veranda") and pattern != "a^":
+            fields = (E.account, *(E.metadata_[key].as_string() for key in VERANDA_MAIL_FIELDS))
+            conditions.append(and_(E.source == "gmail", or_(*(
+                func.lower(func.coalesce(field, "")).regexp_match(pattern) for field in fields
+            ))))
+        stmt = stmt.where(or_(*conditions))
     if pending_only:
         stmt = stmt.where(or_(E.triage_status.in_(("pending", "processing", "error", "media_pending")),
-                              Item.body["decision"].as_string() == "pending"))
+                              receipt.body["decision"].as_string() == "pending"))
     if dispatch:
         # Linked-device history is for context, even when triage detects a request.
         stmt = stmt.where(or_(E.source != "whatsapp", E.metadata_["history"].as_boolean().is_not(True)))
         # Расширяем охват только для новых сообщений. Ранее выбранные задания не теряются.
         # A fast job owns the event until it delegates to a specialist or finishes.
-        job = aliased(Item)
         cfg = aliased(Item)
         active = select(cfg.id).where(cfg.kind == "inbox", cfg.id == "config",
                                       cfg.body["fast_dispatch"].as_boolean().is_(True)).exists()
-        stmt = stmt.where(~active | ~select(job.id).where(
-            job.kind == "inbox_job", job.id == cast(E.id, String),
-            job.body["state"].as_string().notin_(("specialist", "fallback"))).exists())
+        stmt = stmt.where(job_delegated_event() if specialists_only else ~active | ~job_holds_event())
         candidate = E.triage_metadata["needs_action"].as_boolean().is_(True)
         if unified_since:
             candidate = or_(candidate, E.occurred_at >= unified_since)
-        stmt = stmt.where(or_(Item.id.is_(None), Item.body["decision"].as_string() == "pending"),
+        stmt = stmt.where(or_(receipt.body.is_(None), receipt.body["decision"].as_string() == "pending"),
                           E.triage_status == "done", candidate)
     async with get_session() as s:
-        result = await s.execute(stmt.order_by(E.occurred_at.desc(), E.id.desc()).limit(limit))
+        ordering = (E.occurred_at.asc(), E.id.asc()) if oldest else (E.occurred_at.desc(), E.id.desc())
+        result = await s.execute(stmt.order_by(*ordering).limit(limit))
         return [dict(r) for r in result.mappings()]
+
+
+async def first_origin(ids: list[int]) -> tuple[str, datetime] | None:
+    """Канал и время самого раннего видимого события, без содержимого."""
+    if not ids:
+        return None
+    async with get_session() as s:
+        row = (await s.execute(select(E.source, E.occurred_at).where(
+            E.id.in_(ids), E.triage_status != HIDDEN_STATUS).order_by(E.occurred_at, E.id).limit(1))).first()
+    return (row.source, row.occurred_at) if row else None
 
 
 async def details(ids: list[int], keys: list[str]) -> tuple[set[int], dict, dict]:
@@ -114,8 +165,7 @@ async def details(ids: list[int], keys: list[str]) -> tuple[set[int], dict, dict
 
 async def direct_decisions() -> dict[str, str]:
     async with get_session() as s:
-        rows = await s.execute(select(Item.id, Item.body).where(
-            Item.kind == RECEIPT, Item.id.startswith("studio-")))
+        rows = await s.execute(direct_receipts())
         decisions = {key: body["reason"] for key, body in rows}
         updates = await s.scalars(select(Item.body).where(
             Item.kind == "office_tg_update", Item.body["room"].as_string() == office_room()
@@ -137,6 +187,25 @@ async def existing(ids: list[int]) -> dict[int, str]:
                 linked[key] = tasks[0]
     refs = await obligation_refs(ids)
     return {**{n: next(iter(items)) for n, items in refs.items() if len(items) == 1}, **linked}
+
+
+async def finished(ids: list[int]) -> set[int]:
+    """События, по которым карточка уже закрыта или отменена: владельцу по ним решать нечего."""
+    linked = await existing(ids)
+    keys = {ident: linked.get(ident, f"vera-inbox-{ident}") for ident in ids}
+    if not keys:
+        return set()
+    async with get_session() as s:
+        over = set(await s.scalars(select(Task.task_id).where(
+            Task.room == office_room(), Task.task_id.in_(keys.values()), Task.status.in_(("done", "cancelled")))))
+    return {ident for ident, key in keys.items() if key in over}
+
+
+async def voice_owned(ident: int) -> bool:
+    """Поручение ведёт голосовая очередь: она сама открывает карточку и спрашивает владельца."""
+    async with get_session() as s:
+        return await s.scalar(select(Voice.command_id).where(
+            Voice.event_id == ident, Voice.help_state.is_not(None)).limit(1)) is not None
 
 
 async def available(now: datetime) -> dict[str, str]:
@@ -166,10 +235,11 @@ async def neighbours(rows: list[Row], days: int = 7) -> list[Row]:
     if not terms:
         return []
     start = min(r["at"] for r in rows) - timedelta(days=days)
+    receipt = receipt_join()
     stmt = (select(E.id, E.source, E.account, E.occurred_at.label("at"), E.project, E.metadata_.label("meta"),
                    E.triage_metadata.label("triage"), func.substr(E.content_text, 1, 600).label("content"),
-                   Item.body.label("receipt"))
-            .select_from(E).outerjoin(Item, and_(Item.kind == RECEIPT, Item.id == cast(E.id, String)))
+                   receipt.body.label("receipt"))
+            .select_from(E).outerjoin(receipt.target, receipt.on)
             .where(E.triage_status != HIDDEN_STATUS, E.occurred_at >= start,
                    E.id.not_in([r["id"] for r in rows]), or_(*terms))
             .order_by(E.occurred_at.desc()).limit(1000))
@@ -204,6 +274,19 @@ async def outstanding(keys: set[str] | None = None) -> dict[str, str]:
         rules = load_rules()
         return {r.task_id: redact_view(r.title or "")[:115] for r in items
                 if area_of(r, rules) == "personal"}
+
+
+async def card_facts(keys: set[str]) -> dict[str, Row]:
+    """Открытые личные карточки: заголовок и последний записанный факт."""
+    if not keys:
+        return {}
+    async with get_session() as s:
+        items = await s.scalars(select(Task).where(
+            Task.room == office_room(), Task.status.in_(("open", "in_progress", "blocked")), Task.task_id.in_(keys)))
+        rules = load_rules()
+        return {r.task_id: {"title": redact_view(r.title or "")[:115],
+                            "last": redact_view(r.last_progress_text or "")[:150]}
+                for r in items if area_of(r, rules) == "personal"}
 
 
 async def earlier(when: datetime) -> bool:

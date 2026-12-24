@@ -47,7 +47,7 @@ export function sitesView(root) {
         h("option", { value: name, selected: name === host }, name)));
     const periods = h("div", { class: "toolbar", role: "group", "aria-label": "Период" }, select,
       ...PERIODS.map((n) => h("button", {
-        type: "button", "aria-pressed": n === days,
+        type: "button", class: "plain", "aria-pressed": n === days,
         onclick: () => { days = n; view.refresh(); },
       }, `${n} дн`)));
     return [h("div", { class: "page" },

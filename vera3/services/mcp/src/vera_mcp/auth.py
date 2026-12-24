@@ -22,6 +22,7 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 from starlette.websockets import WebSocketClose
 from vera_shared import telegram_duet as duet
+from vera_shared.hub import google as google_hub
 from vera_shared.office.acl import (
     OfficePrincipal,
     check_disjoint,
@@ -36,7 +37,7 @@ from vera_shared.token_lists import (
     split_token_entries,
 )
 
-from vera_mcp.hub_delegate import delegated_client
+from vera_mcp.hub_delegate import delegated_client, hub_clients
 from vera_mcp.room_source_kind import static_source_kind
 
 log = logging.getLogger(__name__)
@@ -206,6 +207,7 @@ class BearerAuthMiddleware:
                 "/.well-known/oauth-protected-resource/mcp",
                 "/.well-known/oauth-protected-resource/mcp/memory",
                 "/.well-known/oauth-protected-resource/mcp/telegram",
+                "/.well-known/oauth-protected-resource/hub/mcp",
                 "/authorize", "/token", "/register", "/revoke",
                 "/oauth/internal/consent"}):
             from vera_mcp.oauth_discovery import discovery_response
@@ -219,12 +221,23 @@ class BearerAuthMiddleware:
         if path == duet.PATH:
             await self._telegram(scope, receive, send)
             return
+        if path == duet.HUB_PATH:
+            await self._telegram_hub(scope, receive, send)
+            return
+        if path == google_hub.HUB_PATH:
+            await self._google_hub(scope, receive, send)
+            return
         if path == MEMORY_PATH:
             await self._memory(scope, receive, send)
             return
         provided = bearer_of(scope.get("headers", []))
         client = match_token(provided, load_tokens())
         room_client = match_token(provided, load_room_tokens())
+        if room_client == "office-qa":
+            # Static worker only, before OAuth lookup and delegation.
+            scope[CLIENT_SCOPE_KEY], scope[REALM_SCOPE_KEY] = room_client, "office-qa"
+            await self.app(scope, receive, send)
+            return
         kind = static_source_kind(room_client or client or DEFAULT_CLIENT)
         if room_client is None and self.room_oauth is not None and provided:
             grant = await self.room_oauth.load_access_token(provided)
@@ -269,6 +282,71 @@ class BearerAuthMiddleware:
         await self.app({**scope, "path": "/mcp", "raw_path": b"/mcp",
                         CLIENT_SCOPE_KEY: grant.subject, REALM_SCOPE_KEY: duet.TELEGRAM,
                         DUET_SCOPES_KEY: frozenset(grant.scopes)}, receive, send)
+
+    async def _telegram_hub(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """`/mcp/telegram-hub`: only the hub's service token, for Duet and DOT, only while the
+        hub still lets that agent use the Telegram connector (read on every request)."""
+        from vera_shared.db.engine import get_session
+        from vera_shared.hub.telegram import hub_agent_may
+
+        headers = scope.get("headers", [])
+        provided = bearer_of(headers)
+        service = (match_token(provided, load_room_tokens())
+                   or match_token(provided, load_tokens()))
+        if service is None or service not in hub_clients():
+            await JSONResponse({"error": "unauthorized"}, status_code=401,
+                               headers={"WWW-Authenticate": "Bearer"})(scope, receive, send)
+            return
+        agent = delegated_client(service, headers).removeprefix("hub/")
+        if agent == service:
+            # The hub names an agent only on tools/call. initialize, notifications/initialized and
+            # the catalog's tools/list come without one: they only open a session and list the
+            # six tools. A call without an agent is refused in telegram_hub_tools._call.
+            scope = {**scope, CLIENT_SCOPE_KEY: service}
+        else:
+            if agent not in duet.HUB_AGENTS:
+                await JSONResponse({"error": "forbidden"}, status_code=403)(scope, receive, send)
+                return
+            async with get_session() as db:
+                allowed = await hub_agent_may(db, agent)
+            if not allowed:
+                await JSONResponse({"error": "forbidden"}, status_code=403)(scope, receive, send)
+                return
+            scope = {**scope, CLIENT_SCOPE_KEY: f"hub/{agent}"}
+        await self.app({**scope, "path": "/mcp", "raw_path": b"/mcp",
+                        REALM_SCOPE_KEY: duet.HUB_REALM}, receive, send)
+
+    async def _google_hub(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """`/mcp/google-hub`: only the hub's service token, for Duet and DOT, only while the
+        hub still lets that agent use the Google connector (read on every request)."""
+        from vera_shared.db.engine import get_session
+
+        headers = scope.get("headers", [])
+        provided = bearer_of(headers)
+        service = (match_token(provided, load_room_tokens())
+                   or match_token(provided, load_tokens()))
+        if service is None or service not in hub_clients():
+            await JSONResponse({"error": "unauthorized"}, status_code=401,
+                               headers={"WWW-Authenticate": "Bearer"})(scope, receive, send)
+            return
+        agent = delegated_client(service, headers).removeprefix("hub/")
+        if agent == service:
+            # The hub names an agent only on tools/call; initialize and tools/list come without
+            # one and only open a session and list the tools. A call without one is refused in
+            # google_hub_tools._call.
+            scope = {**scope, CLIENT_SCOPE_KEY: service}
+        else:
+            if agent not in google_hub.HUB_AGENTS:
+                await JSONResponse({"error": "forbidden"}, status_code=403)(scope, receive, send)
+                return
+            async with get_session() as db:
+                allowed = await google_hub.hub_agent_may(db, agent)
+            if not allowed:
+                await JSONResponse({"error": "forbidden"}, status_code=403)(scope, receive, send)
+                return
+            scope = {**scope, CLIENT_SCOPE_KEY: f"hub/{agent}"}
+        await self.app({**scope, "path": "/mcp", "raw_path": b"/mcp",
+                        REALM_SCOPE_KEY: google_hub.HUB_REALM}, receive, send)
 
     async def _memory(self, scope: Scope, receive: Receive, send: Send) -> None:
         """`/mcp/memory`: личная память по OAuth-гранту памяти или по токену MCP.

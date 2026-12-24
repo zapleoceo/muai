@@ -1,9 +1,10 @@
 """Общие типы аргументов и проверка комнаты для MCP-инструментов комнаты агентов."""
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Any
 
-from pydantic import Field
+from pydantic import Field, ValidationError, ValidatorFunctionWrapHandler, WrapValidator
+from vera_shared.room.task_refs import MAX_REFS, InvalidRefs, validate_refs
 
 from vera_mcp.auth import allowed_rooms
 from vera_mcp.room_oauth import configured_agents
@@ -16,6 +17,25 @@ Project = Annotated[str, Field(pattern=r"^[A-Za-z0-9_.-]{1,64}$")]
 Paths = Annotated[list[Annotated[str, Field(max_length=500)]], Field(max_length=50)]
 # handle экземпляра из room_instance_hello; без него — старый режим аренды (legacy)
 Instance = Annotated[str | None, Field(max_length=200)]
+# сколько карточек исполнитель готов взять сразу; больше своего предела сервер не даёт
+Batch = Annotated[int | None, Field(ge=1, le=100)]
+# имя, которое владелец дал исполнителю; пульт показывает его вместо составного
+DisplayName = Annotated[str | None, Field(max_length=128)]
+
+
+def _explain_refs(value: Any, handler: ValidatorFunctionWrapHandler) -> Any:
+    """Отказ по форме приходит раньше инструмента: отдаём ту же причину, что и комната."""
+    try:
+        return handler(value)
+    except ValidationError:
+        try:
+            validate_refs(value)
+        except InvalidRefs as exc:
+            raise ValueError(f"invalid_refs: {exc}") from exc
+        raise
+
+
+Refs = Annotated[list[dict[str, Any]] | None, Field(max_length=MAX_REFS), WrapValidator(_explain_refs)]
 MAX_BODY_CHARS = 20_000
 DEFAULT_LEASE_S = 900
 MAX_LEASE_S = 4 * 3600

@@ -1,0 +1,145 @@
+@import "tokens.css";
+:root { font: var(--font); }
+
+body {
+  color-scheme: light;
+  margin: 0;
+  height: 100dvh;
+  overflow: hidden;
+  color: var(--ink);
+  background: var(--desktop);
+  -webkit-font-smoothing: antialiased;
+}
+
+body.dark { color-scheme: dark; }
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+button, input, textarea, select { font: inherit; color: inherit; }
+button, a, summary { -webkit-tap-highlight-color: transparent; cursor: pointer; }
+button { border: 0; padding: 0; background: none; text-align: inherit; }
+button:disabled { cursor: default; opacity: .5; }
+:where(button, a, input, textarea, select, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+svg, img { flex: none; vertical-align: middle; }
+a { color: var(--accent); text-decoration: none; }
+h1, h2, h3, p, ul { margin: 0; }
+h1, h2, h3 { line-height: var(--lh-tight); letter-spacing: var(--track-heading); font-weight: var(--fw-semibold); }
+small { font-size: var(--fs-s); line-height: 1.34; color: var(--muted); }
+
+/* Sign-in pages: the lock screen of the desktop, light text on the wallpaper in both themes. */
+.signin { display: grid; grid-template-rows: 1fr auto; place-items: center; text-align: center; padding: 24px; overflow: auto; }
+.signin main { display: grid; justify-items: center; gap: 14px; width: min(100%, 378px); padding: 38px 24px;
+  border: 0; border-radius: var(--radius-widget); }
+.signin main > img { width: 64px; height: 64px; }
+.signin h1 { font-size: var(--fs-xl); }
+.signin p { color: var(--muted); font-size: var(--fs-m); }
+.signin footer { color: var(--shell-ink); font-size: var(--fs-s); }
+.signin a { display: inline-flex; align-items: center; gap: var(--space-2); min-height: 38px; margin-top: 6px;
+  padding: 0 20px; color: var(--on-accent); background: var(--accent-fill); border-radius: var(--radius-pill); font-weight: var(--fw-medium); }
+.signin a:hover { filter: brightness(.94); }
+
+#bar,#dock,.titlebar{user-select:none}
+#bar,#dock{display:flex;align-items:center}
+#bar,#stage,#dock,#toast{--bar-h:28px;--desk-top:calc(var(--bar-h) + env(safe-area-inset-top));--dock-space:84px}
+@media(pointer:coarse){#bar,#stage,#dock,#toast{--bar-h:46px}}
+#bar{height:var(--desk-top);color:var(--shell-ink);font-size:var(--fs-m);gap:2px;
+  padding:env(safe-area-inset-top) max(10px,env(safe-area-inset-right)) 0 max(10px,env(safe-area-inset-left))}
+#bar button{display:flex;align-items:center;justify-content:center;gap:7px;height:24px;padding:0 9px;
+  color:var(--shell-ink);border-radius:var(--radius-xs);font-weight:var(--fw-regular)}
+#bar button svg{width:16px;height:16px}
+#bar button:is(:hover,[aria-expanded=true]){background:var(--shell-hover)}
+#bar .brand{font-weight:var(--fw-bold)}
+#clock{font-variant-numeric:tabular-nums;margin:0 7px}
+#stage{position:absolute;inset:var(--desk-top) env(safe-area-inset-right) calc(var(--dock-space) + env(safe-area-inset-bottom)) env(safe-area-inset-left)}
+/* Widgets scroll under the dock, windows stop above it. */
+#stage>.desktop{height:calc(100% + var(--dock-space));padding-bottom:var(--dock-space)}
+@media(max-width:850px){#stage:has(>.win:not([hidden]))>.desktop{height:100%}}
+.space{flex:1}
+.win{position:absolute;display:flex;flex-direction:column;border-radius:var(--radius-window);overflow:hidden;
+  container:app-window / inline-size}
+.titlebar{height:46px;flex:none;display:grid;grid-template-columns:minmax(max-content,1fr) minmax(0,auto) minmax(0,1fr);
+  align-items:center;gap:var(--space-2);padding:0 var(--space-3);cursor:move;touch-action:none}
+.titlebar strong{justify-self:center;min-width:0;white-space:nowrap;font-size:var(--fs-l);font-weight:var(--fw-semibold);display:flex;align-items:center;gap:7px;
+  border-radius:var(--radius-control);padding:3px 5px}
+.win:not(.front) .titlebar strong{color:var(--muted)}
+.titlebar strong:focus-visible{outline:2px solid var(--focus);outline-offset:1px}
+.titlebar strong span{overflow:hidden;text-overflow:ellipsis}
+.titlebar>.row{justify-self:end}
+.titlebar .window-controls{display:flex}
+.titlebar .window-controls button{width:34px;height:34px;border-radius:var(--radius-control);display:grid;place-content:center;color:var(--muted)}
+.titlebar .window-controls button:hover{background:var(--hover);color:var(--ink)}
+/* Wide window: the side column runs the full height, the title starts where the content starts. */
+@container app-window (min-width:741px){
+  .titlebar{position:absolute;inset:0 0 auto;z-index:3;height:62px;grid-template-columns:auto minmax(0,1fr) auto;padding:0 18px}
+  .titlebar strong{justify-self:start;padding-inline:2px}
+  .titlebar strong svg{display:none}
+  .frame{padding-top:62px}
+  .section-strip:not([hidden])>aside{margin-top:-62px;padding-top:66px}
+  .win:has(.section-strip:not([hidden])) .titlebar .window-controls{width:182px}
+}
+@media (pointer:fine) and (forced-colors:none) {
+  .window-controls [data-action=close] { --signal:var(--signal-close); }
+  .window-controls [data-action=min] { --signal:var(--signal-min); }
+  .window-controls [data-action=max] { --signal:var(--signal-max); }
+  .titlebar .window-controls button, .titlebar .window-controls button:hover { width:24px; background:none; }
+  .titlebar .window-controls button svg {
+    width:13px; height:13px; padding:2px; border-radius:50%;
+    color:transparent; background:var(--signal-off); box-shadow:inset 0 0 0 .5px #0000001f;
+  }
+  .front .window-controls button svg, .titlebar:is(:hover,:focus-within) .window-controls button svg { background:var(--signal); }
+  .titlebar:is(:hover,:focus-within) .window-controls button svg { color:#00000099; }
+}
+.tool{display:inline-flex;justify-content:center;align-items:center;color:var(--muted);padding:6px;border-radius:var(--radius-control)}
+.tool:hover,.item:hover{background:var(--hover);color:var(--ink)}
+.content{flex:1;overflow:auto;min-height:0;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--muted) 44%,transparent) transparent;overscroll-behavior:contain}
+.grip{position:absolute;right:0;bottom:0;width:24px;height:24px;cursor:nwse-resize;touch-action:none;color:var(--muted)}
+.grip::after{content:"";position:absolute;right:6px;bottom:6px;width:8px;height:8px;border:solid currentColor;
+  border-width:0 1px 1px 0;border-bottom-right-radius:3px;opacity:.65}
+.max .grip{display:none}
+#dock{position:fixed;z-index:var(--z-dock);bottom:max(10px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);
+  gap:6px;padding:8px 10px;border-radius:var(--radius-dock)}
+#dock button{position:relative;color:var(--shell-ink);display:block;flex:none;width:50px;height:50px;line-height:1.1;
+  font-size:var(--fs-s);font-weight:var(--fw-medium);border-radius:22.37%}
+#dock .open::after{content:"";position:absolute;left:calc(50% - 2px);bottom:-6px;width:4px;height:4px;border-radius:50%;background:var(--shell-ink)}
+#dock .counter{position:absolute;top:-4px;right:-4px;margin:0;min-width:18px;padding:0 5px;
+  line-height:18px;font-size:var(--fs-xs);text-align:center;background:var(--accent-fill);color:var(--on-accent)}
+#popover,#toast{color:var(--ink);border-radius:var(--radius-card)}
+dialog{color:var(--ink);border:0;width:min(530px,94vw);max-height:91dvh;padding:0;border-radius:var(--radius-widget);scrollbar-width:thin}
+#popover{position:fixed;z-index:var(--z-popover);min-width:240px;max-height:80dvh;overflow:auto;padding:6px}
+.item{padding:4px 10px;border-radius:var(--radius-control);width:100%;display:flex;align-items:center;gap:10px;min-height:28px;font-size:var(--fs-m);font-weight:var(--fw-regular)}
+#popover .item{min-height:26px}
+#popover .item:is(:hover,:focus-visible){background:var(--accent-fill);color:var(--on-accent)}
+dialog::backdrop{background:var(--backdrop);backdrop-filter:var(--glass-blur)}
+dialog>header{position:sticky;top:0;z-index:3;display:flex;align-items:center;justify-content:space-between;
+  background:var(--glass-dialog);padding:12px var(--space-4);border-bottom:1px solid var(--line)}
+dialog>header h2{font-size:var(--fs-l)}dialog>.body{padding:var(--space-4)}
+#toast{position:fixed;z-index:var(--z-toast);top:calc(var(--desk-top) + 10px);right:max(12px,env(safe-area-inset-right));
+  display:flex;align-items:center;width:344px;max-width:calc(100vw - 24px);min-height:52px;padding:10px 16px;
+  border-radius:var(--radius-toast);font-size:var(--fs-m);font-weight:var(--fw-medium);overflow-wrap:anywhere}
+#toast[data-tone=success]{background:linear-gradient(color-mix(in srgb,var(--green) 14%,transparent) 0 0),var(--glass-dialog);box-shadow:inset 3px 0 var(--green),var(--shadow-menu)}
+#toast[data-tone=error]{background:linear-gradient(color-mix(in srgb,var(--red) 14%,transparent) 0 0),var(--glass-dialog);box-shadow:inset 3px 0 var(--red),var(--shadow-menu)}
+@media(pointer:coarse){#popover .item,.item{min-height:44px}}
+/* Labels of the dock: a pill above the tile for a mouse, a caption under the tile on a narrow screen. */
+@media(min-width:851px){
+ #dock button>span:nth-child(2){position:absolute;bottom:calc(100% + 16px);left:50%;transform:translateX(-50%);
+  padding:4px 10px;border-radius:var(--radius-pill);background:#000000b3;color:var(--shell-ink);white-space:nowrap;pointer-events:none;opacity:0}
+ #dock button:is(:hover,:focus-visible)>span:nth-child(2){opacity:1}
+}
+@media(max-width:850px){
+ #bar{padding-inline:max(6px,env(safe-area-inset-left)) max(6px,env(safe-area-inset-right));gap:0}
+ #bar .wide{display:none}#bar button{padding:0 6px}#clock{margin:0 4px}
+ #stage{inset:var(--desk-top) max(4px,env(safe-area-inset-right)) calc(var(--dock-space) + env(safe-area-inset-bottom)) max(4px,env(safe-area-inset-left))}
+ #stage,#dock{--dock-space:76px}
+ #dock{bottom:calc(4px + env(safe-area-inset-bottom));gap:2px;padding:6px;
+  width:min(380px,calc(100% - 12px - env(safe-area-inset-left) - env(safe-area-inset-right)))}
+ #dock button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;flex:1;min-width:0;height:54px;font-size:var(--fs-xs)}
+ #dock .open::after{bottom:-4px}
+ #dock .counter{top:0;right:4px}
+ .grip,.titlebar .window-controls button[data-action=max]{display:none}
+ .titlebar{cursor:default;touch-action:auto}
+}
+@media(max-width:400px){#bar .small-hide{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}

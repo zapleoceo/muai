@@ -12,8 +12,8 @@ from bot_telegram import help_worker, voice_worker
 from gateway.voice_command import accept_voice_command
 from vera_shared.room import tasks
 from vera_shared.room.tasks import TaskBusy
-from vera_shared.voice_help.policy import project_for
-from vera_shared.voice_help.tracking import CLOSED, ESCALATE, REMIND, TAKEN, next_step
+from vera_shared.voice_help.policy import about_it_step, project_for
+from vera_shared.voice_help.tracking import CLOSED, ESCALATE, TAKEN, next_step
 from voice_help_kit import (
     OWNER,
     ROOM,
@@ -50,22 +50,22 @@ async def _opened() -> tuple[Recorder, object]:
 
 
 @uses_db
-async def test_escalation_and_reminder_by_the_clock():
+async def test_silent_escalation_without_timer_reminder():
     rec, opened = await _opened()
     assert await help_worker.track_help(rec, opened + timedelta(minutes=4)) == 0
     assert await help_worker.track_help(rec, opened + timedelta(minutes=5)) == 1
-    assert rec.sent == [help_worker.ESCALATED_TEXT]
+    assert rec.sent == []
     esc = [m for m in await messages_in(ROOM) if m.to_agent == "dot"]
     assert len(esc) == 1 and (esc[0].status, esc[0].task_id) == ("request", TASK)
     assert await help_worker.track_help(rec, opened + timedelta(minutes=6)) == 0
-    assert await help_worker.track_help(rec, opened + timedelta(minutes=20)) == 1
-    assert rec.sent[-1] == help_worker.REMIND_TEXT
+    assert await help_worker.track_help(rec, opened + timedelta(minutes=20)) == 0
+    assert rec.sent == []
     assert await help_worker.track_help(rec, opened + timedelta(minutes=40)) == 0
     row = await queue_row("vc-help1")
-    assert row.escalated_at and row.reminded_at and row.help_state == "reminded"
+    assert row.escalated_at and not row.reminded_at and row.help_state == "escalated"
     await hand_to(ROOM, TASK, "codex")
     assert await help_worker.track_help(rec, opened + timedelta(minutes=41)) == 1
-    assert rec.sent == [help_worker.ESCALATED_TEXT, help_worker.REMIND_TEXT]
+    assert rec.sent == []
 
 
 @uses_db
@@ -143,7 +143,7 @@ def test_next_step_rules():
     assert next_step("opened", 4 * m, None, "open") is None
     assert next_step("opened", 5 * m, None, "open") == ESCALATE
     assert next_step("escalated", 19 * m, None, "open") is None
-    assert next_step("escalated", 20 * m, None, "open") == REMIND
+    assert next_step("escalated", 20 * m, None, "open") is None
     assert next_step("reminded", 60 * m, None, "open") is None
     assert next_step("opened", 1 * m, None, "cancelled") == CLOSED
     assert next_step("opened", 1 * m, None, None) == CLOSED
@@ -152,11 +152,28 @@ def test_next_step_rules():
 @pytest.mark.parametrize(("app", "window", "project"), [
     ("Code.exe", "myAI — vera3", "Vera"),
     (None, None, "Vera"),
-    ("chrome.exe", "SIN-4792 — Jira", "itstep"),
+    ("chrome.exe", "SIN-4792 — Jira", "Vera"),  # окно IT STEP не мешает завести карточку
     ("Telegram.exe", "Веранда — финансы", "veranda"),
 ])
 def test_project_routing(app, window, project):
     assert project_for(app, window) == project
+
+
+@pytest.mark.parametrize(("text", "work"), [
+    ("Выключи звук на ноутбуке, где сейчас открыта Jira", False),
+    ("Выключи звук на ноутбуке, на котором открыта джира.", False),
+    ("Пока Jira открыта, выключи экран", False),
+    ("Выключи звук там, где у меня открыто окно с Jira", False),
+    ("Заведи задачу в Jira", True),
+    ("Закрой Jira", True),
+    ("Где открыта Jira, там закрой задачу", True),
+    ("Выключи звук, где открыта Jira, и закрой SIN-12", True),
+    ("На ноутбуке, где открыта Jira, посмотри бюджет Sintegrum", True),
+    ("Найди, где открыта вакансия в Jira", True),
+    ("Проверь, где в Jira открыта ошибка", True),
+])
+def test_open_work_window_is_a_place_not_a_topic(text, work):
+    assert about_it_step(text) is work
 
 
 @uses_db

@@ -14,12 +14,19 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.db.models_voice import VoiceCommandRow
 from vera_shared.redact import redact_secrets
-from vera_shared.voice_commands import GUARD_VERSION
+from vera_shared.room.jira_only import JIRA_NOTICE
+from vera_shared.room.task_number import task_number
 from vera_shared.voice_help.delivery_claim import classify_send_error, settle
 from vera_shared.voice_help.fact_route import PREFIX as FRESH_PREFIX
 from vera_shared.voice_help.fact_route import external_facts, fresh_result
-from vera_shared.voice_help.hold import is_confirmed, lift_hold
-from vera_shared.voice_help.policy import help_room, source_uncertain
+from vera_shared.voice_help.hold import (
+    awaits_owner,
+    became_work,
+    is_confirmed,
+    lift_hold,
+    take_details,
+)
+from vera_shared.voice_help.policy import help_room, source_trusted
 from vera_shared.voice_help.preliminary import (
     confirm_preliminary,
     confirmable,
@@ -28,7 +35,6 @@ from vera_shared.voice_help.preliminary import (
 )
 from vera_shared.voice_help.queue_state import (
     mark_escalated,
-    mark_reminded,
     mark_taken,
     watched_help,
 )
@@ -55,28 +61,19 @@ from vera_shared.voice_help.tracking import (
     CLOSED,
     ESCALATE,
     FINAL_TASK_STATUSES,
-    REMIND,
     TAKEN,
     next_step,
     task_holder,
 )
 
 from bot_telegram.formatting import TELEGRAM_MAX_CHARS
-from bot_telegram.help_notices import send_help_notice
+from bot_telegram.office_links import numbered_message
 
 log = logging.getLogger(__name__)
 
 Send = Callable[[str, str], Awaitable[int]]
 
 REPROMPT_TEXT = "Не расслышала поручение, повтори."
-
-
-def uncertain_source_text(instruction: str) -> str:
-    return f"Не уверена, что это твоё поручение: «{redact_secrets(instruction)}». Если это ты, повтори его."
-
-
-ESCALATED_TEXT = "Пока никто не взял, эскалировала dot."
-REMIND_TEXT = "Срочную просьбу всё ещё никто не взял (20 мин). Посмотри комнату."
 
 
 async def say(send: Send, text: str) -> None:
@@ -87,6 +84,23 @@ async def say(send: Send, text: str) -> None:
 def result_text(text: str) -> str:
     body = redact_secrets(text)
     return body if len(body) <= TELEGRAM_MAX_CHARS else body[:TELEGRAM_MAX_CHARS - 1] + "…"
+
+
+async def _closure_message(task_id: str, owner_result: str) -> tuple[str, str]:
+    """HTML и простой текст. Без owner_result — только заголовок и ссылка: note владельцу не показываем.
+
+    Вид тот же, что у отчёта Офиса о закрытии: разбор входящих узнаёт по нему эхо своего бота."""
+    async with get_session() as session:
+        task = await session.get(RoomTaskRow, (help_room(), task_id))
+        number = await task_number(session, help_room(), task_id)
+    body = owner_result
+    if not body:
+        title = " ".join(redact_secrets((task.title if task else None) or "").split())
+        title = title.removeprefix("Срочно: ")
+        body = f"Просьба «{title}» закрыта. Подробности в карточке." if title else "Просьба закрыта. Подробности в карточке."
+    # Номер — первое событие карточки; у закрытой карточки событие есть всегда.
+    html, plain, _ = numbered_message("✅ " + redact_secrets(body), help_room(), task_id, number or 0, None)
+    return html, plain
 
 
 async def _result_unknown(command_id: str, why: str, now: datetime) -> None:
@@ -101,12 +115,11 @@ async def deliver_result(send: Send, row: VoiceCommandRow, now: datetime) -> boo
     """Результат исполнителя → владельцу. → True, если строку можно закрывать.
 
     Двухфазно (см. result_state): намерение пишется ДО отправки; квитанция — после.
-    Нет текста (или он старше выкатки) — слать нечего, закрываем как раньше.
+    Уходит owner_result либо проверенный ответ FRESH_FACTS_V1. Сырой note не уходит: без
+    owner_result владелец получает нейтральную строку со ссылкой, ведь ответ ему обещан.
+    Нет ни того, ни другого (или команда старше выкатки) — слать нечего, строка ждёт разбора.
     """
-    source = row.source or {}
-    uncertain = (source.get("guard_version") != GUARD_VERSION or source.get("guard") != "own"
-                 or source_uncertain(row.confidence, source.get("doubts") or []))
-    if uncertain:
+    if not source_trusted(row.confidence, row.source):
         async with get_session() as session:
             task = await session.get(RoomTaskRow, (help_room(), row.task_id))
         if task is None or not is_confirmed(task.refs):
@@ -120,7 +133,7 @@ async def deliver_result(send: Send, row: VoiceCommandRow, now: datetime) -> boo
     if found is None:
         await review_result(row.command_id, "missing_final_text", now)
         return False
-    body = found[1]
+    _, body, owner_result = found
     if confirms_preliminary(body):
         # «Подтверждаю» без второго сообщения — только поверх доставленного ответа по сути.
         if not confirmable(row.source):
@@ -129,16 +142,29 @@ async def deliver_result(send: Send, row: VoiceCommandRow, now: datetime) -> boo
         return await confirm_preliminary(row.command_id, row.help_state or "", now)
     # Контракт FRESH_FACTS_V1 узнаём по самому телу: шаблоны external_facts не ловят
     # всё (06.12.2026 «что сегодня на веранде» ушло владельцу сырым JSON).
-    if body.startswith(FRESH_PREFIX) or external_facts(row.instruction):
+    fresh = body.startswith(FRESH_PREFIX) or external_facts(row.instruction)
+    if fresh:
         checked = fresh_result(body, now)
         if checked is None:
             await review_result(row.command_id, "unverified_external_result", now)
             return False
         body = checked
-    if internal_marker(body):
+    if internal_marker(f"{body}\n{owner_result}"):
         # Последний рубеж до заявки: после reserve_result review уже не сработал бы.
         await review_result(row.command_id, "internal_marker_in_result", now)
         return False
+    if fresh:
+        text = result_text(body)
+        html = escape(text, quote=False)
+    else:
+        html, text = await _closure_message(row.task_id or "", owner_result)
+    return await _send_final(send, row, html, text, now)
+
+
+async def _send_final(send: Send, row: VoiceCommandRow, html: str, text: str, now: datetime) -> bool:
+    """Последнее сообщение по просьбе: заявка, отправка, квитанция. → True, если доставлено.
+
+    Карточку перечитываем уже под заявкой: рабочей она могла стать, пока готовился текст."""
     errors = result_errors(row)
     if errors >= RESULT_MAX_ERRORS:
         return False
@@ -147,9 +173,10 @@ async def deliver_result(send: Send, row: VoiceCommandRow, now: datetime) -> boo
         if held.get("owner") == "brain":
             await review_result(row.command_id, "legacy_brain_final", now)
         return False
-    text = result_text(body)
+    if await became_work(help_room(), row.task_id or ""):
+        html = text = JIRA_NOTICE
     try:
-        message_id = await send(escape(text, quote=False), text)
+        message_id = await send(html, text)
     except Exception as e:
         # send_to_owner без OWNER_TELEGRAM_ID бросает — это и есть fail-closed.
         if classify_send_error(e) == "error":
@@ -194,9 +221,13 @@ async def _track_one(send: Send, row: VoiceCommandRow, now: datetime) -> str | N
             return None
         await _result_unknown(row.command_id, "stale reservation", now)
         return UNKNOWN
+    if await became_work(help_room(), row.task_id or ""):
+        return CLOSED if await _send_final(send, row, JIRA_NOTICE, JIRA_NOTICE, now) else None
     if row.instruction and await lift_hold(
             help_room(), row.task_id, normal_action(redact_secrets(row.instruction), reference_at=row.created_at)):
         log.info("help-worker: %s источник подтверждён владельцем", row.command_id)
+    if await take_details(help_room(), row.task_id):
+        log.info("help-worker: %s владелец уточнил поручение", row.command_id)
     holder, status = await task_holder(help_room(), row.task_id)
     elapsed = now - (row.task_opened_at or now)
     step = next_step(row.help_state, elapsed, holder, status)
@@ -206,12 +237,10 @@ async def _track_one(send: Send, row: VoiceCommandRow, now: datetime) -> str | N
         # Исполнитель виден в Офисе; не прерываем владельца служебным статусом.
         await mark_taken(row.command_id, holder, now)
     elif step == ESCALATE:
+        if await awaits_owner(help_room(), row.task_id):
+            return None
         await escalate(task_id=row.task_id)
-        if await send_help_notice(send, row.command_id, ESCALATE, ESCALATED_TEXT, now):
-            await mark_escalated(row.command_id, now)
-    elif step == REMIND:
-        if await send_help_notice(send, row.command_id, REMIND, REMIND_TEXT, now):
-            await mark_reminded(row.command_id, now)
+        await mark_escalated(row.command_id, now)
     elif step == CLOSED:
         if status == "done":
             if not await deliver_result(send, row, now):
@@ -226,18 +255,6 @@ async def _track_one(send: Send, row: VoiceCommandRow, now: datetime) -> str | N
 
 ASSIGNED, OFFERED, ESCALATING, FAILED, EXECUTOR_FINAL = (
     "assigned", "offered", "escalating", "failed", "executor_final")
-NOTICE_KEY = "notice"
-
-
-def assigned_text(agent: str) -> str:
-    return f"Мозг не ответил; задача у {agent}, в работе."
-
-
-def offered_text(agent: str) -> str:
-    return f"Мозг не ответил. Передаю задачу {agent}, жду принятия."
-
-
-NO_TAKER_TEXT = "Мозг не ответил; никто не взял задачу, эскалировала dot."
 
 
 async def failure_route(row: VoiceCommandRow) -> tuple[str, str]:
@@ -258,10 +275,8 @@ async def failure_route(row: VoiceCommandRow) -> tuple[str, str]:
         return FAILED, ""
     async with get_session() as s:
         task = await s.get(RoomTaskRow, (help_room(), row.task_id))
-    source = row.source or {}
-    uncertain = (source.get("guard") != "own"
-                 or source_uncertain(row.confidence, source.get("doubts") or []))
-    if task is None or (uncertain and not is_confirmed(task.refs)):
+    if task is None or not (source_trusted(row.confidence, row.source)
+                            or is_confirmed(task.refs)):
         return FAILED, ""
     if holder:
         return ASSIGNED, holder

@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 import pytest_asyncio
+from console_kit import client, console_app
 from sqlalchemy import select
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_graph import PairStatsRow
@@ -24,6 +25,7 @@ from vera_shared.graph.pair_roles import (
 from vera_shared.graph.pair_roles_prompt import pack_payload
 from vera_shared.graph.pair_roles_store import roles_of
 from vera_shared.graph.pair_stats import PairStats
+from vera_shared.graph.repo import graph_snapshot
 from vera_shared.journal.undo import undo_entry
 from vera_shared.links import index
 from vera_shared.links.context import ContextBuilder
@@ -125,7 +127,42 @@ async def test_role_is_stored_with_quotes_and_shown_in_the_card(world):
     assert card["main"]["source"] == "history" and card["main"]["source_label"] == "выведено из переписки"
     assert card["main"]["quotes"][0] == QUOTE and card["main"]["inferred"] is True
     edge = (await connections.connections_among([world["owner"], world["boss"]]))[0]
-    assert (edge["predicate"], edge["source"], edge["source"] == "history") == ("boss_of", "history", True)
+    assert (edge["predicate"], edge["origin"]) == ("boss_of", "history")
+    assert isinstance(edge["source"], int) and isinstance(edge["target"], int)
+    assert {edge["source"], edge["target"]} == {world["owner"], world["boss"]}
+
+
+async def link_through_lisa(world) -> None:
+    """В ядро графа попадают люди с записанными связями: как на проде, где роль из переписки
+    стоит между двумя уже известными людьми."""
+    for who in (world["owner"], world["boss"]):
+        await repo.upsert_relationship(subject_entity_id=who, object_entity_id=world["lisa"],
+                                       predicate="works_with", confidence=0.8)
+
+
+async def test_graph_snapshot_with_a_history_role_keeps_numeric_edge_ends(world):
+    """Раньше метка «из переписки» затирала `source` строкой, и граф падал на сравнении str с int."""
+    with fake_llm(reply(boss_role())):
+        await infer_pair(world["boss"], world["owner"])
+    await link_through_lisa(world)
+    snap = await graph_snapshot(min_degree=1, limit=300)
+    assert snap["edges"], "ребро с ролью из переписки должно попасть в граф"
+    for edge in snap["edges"]:
+        assert isinstance(edge["source"], int) and isinstance(edge["target"], int)
+    assert any(e.get("origin") == "history" for e in snap["edges"])
+
+
+async def test_console_people_graph_opens_with_a_history_role(world):
+    """Прод 19.12: `GET /console/api/vera/people/graph` отвечал 500 из-за такого ребра."""
+    with fake_llm(reply(boss_role())):
+        await infer_pair(world["boss"], world["owner"])
+    await link_through_lisa(world)
+    async with client(console_app()) as owner:
+        reply_ = await owner.get("/console/api/vera/people/graph", params={"min_degree": 1})
+    assert reply_.status_code == 200
+    body = reply_.json()
+    assert {n["id"] for n in body["nodes"]} >= {world["owner"], world["boss"]}
+    assert all(isinstance(e["source"], int) for e in body["edges"])
 
 
 async def test_unchanged_pack_does_not_call_the_model_again_but_new_messages_do(world):

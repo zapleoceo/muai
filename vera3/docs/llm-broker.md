@@ -40,6 +40,14 @@ reader of `meta["cost_usd"]` / the `/search` response uses `… or 0.0`, never
 `AnswerResponse.cost_usd: float`, and every `vera_recall` failed with 500
 "brain-search error" (Room #7895).
 
+`_chat_meta` also carries `cache_read_tokens` and `cache_write_tokens` from the
+broker response (the subset of `tokens_in` read from / written to the provider's
+prompt cache, B1; missing, null or non-numeric → `0`, via `_count`). They are not written to Vera's
+`usage_log`; server agents read them per call for the H2 cache share
+(`cache_share`, [agent-runtime.md](agent-runtime.md)). `embed_via_broker` remembers the
+model of the last embedding answer in the process (`last_embed_model`); brain-search keys
+its query-vector cache by it.
+
 If broker returns non-2xx or network error → `BrokerCallFailed` →
 re-raised as `LLMCallFailed`. Caller decides:
 - **brain-triage** worker: returns event to `pending` status; next tick
@@ -88,6 +96,14 @@ defaults, but `dict.get(key, default)` only falls back when the key is
 Vera bug) sailed straight through as `None` into `usage_log`'s `NOT NULL`
 columns and crashed the insert. Fixed via `meta.get(...) or fallback`,
 which catches both "missing" and "present but null/empty".
+
+### Long poll (2026-12-23)
+
+Plain polling sleeps 5–10 s between polls (`poll_after_s` of the broker), so a finished answer waited for the
+next one. `chat_async(long_poll=True)` holds the poll open instead (`?wait=`, `LONG_POLL_S` = 10 s) and gets the
+answer as soon as the job ends. A job that is still pending, a network error or a 429 is polled again after
+`LONG_POLL_RETRY_S` = 2 s. The job priority does not change, unlike `interactive=True`, which is only for a first
+decision. brain-triage uses it for both its calls.
 
 ### Resuming a job the broker is still working on (2026-09-12)
 
@@ -172,8 +188,9 @@ circuit early via `reset_llm_cooldown()`.
 
 Workers additionally gate their claim loops so events aren't claimed
 into guaranteed failure: brain-triage `worker.py` checks
-`llm_cooldown_remaining_s("chat:fast")`, media-worker checks `"vision"`;
-both sleep in ≤60s slices and log «LLM circuit open».
+`llm_cooldown_remaining_s("chat:fast")` and sleeps in ≤60s slices, logging
+«LLM circuit open»; media-worker checks `"vision"` and keeps polling for
+voice only (see [`media-worker.md`](media-worker.md)).
 
 ### Broker-outage breaker (`vera_shared/llm/outage.py`)
 
@@ -321,3 +338,48 @@ ssh hetzner-root "docker exec vera3-postgres psql -U vera -d vera -c \"
   FROM usage_log WHERE created_at > now() - interval '1 hour'
   GROUP BY 1,2 ORDER BY 3 DESC\""
 ```
+
+## Agent route queues (Office redesign B3, 2026-12-19)
+
+Triage, media vision and the Claude-session parser call the broker with
+`queue=` (`vera_shared/llm/queue_route.py`: `agent.triage`,
+`agent.media-vision`, `agent.session-parser`; the merge phase uses the system
+queue of its `merge_capability`, which exists in the broker already). It is
+**opt-in**: `AGENT_QUEUES=on` in the service env turns every queue on, a comma
+separated list of names (`AGENT_QUEUES=agent.memory`) only those; unset or `off` means the capability route everywhere (exact rollback, no code
+deploy). A call falls back to its old `capability=` only on the broker's structured
+refusal sent before any job exists: HTTP 404 with `error.type=queue_absent` or
+HTTP 503 with `error.type=queues_off`, and `error.stage=before_job`. Crossed
+pairs, another or missing stage, or any other type: raised, no second POST, no
+text matching. Only an older broker with no `error` object is matched by its
+text, as a pair (404 `unknown route queue`, 503 `route queues are switched off`).
+The absence is remembered for 60 s. Any other refusal or error is raised and never retried
+on another route, so no job is submitted twice. Step 1 ships the client only;
+step 2, after B2, defines the queues with measured steps. A queue is defined in
+the broker (`/management/queues`, part B2), not here; a non-system queue has at
+most 5 steps and no free-first reshaping, so it is not a copy of `vision` or
+`chat:fast` — measure before activating.
+
+**`agent.triage` (2026-12-23).** The first pass of an incoming event waited 60 s on a hung
+provider call before the next step, so slow events took 65-75 s. The queue has the free
+providers of `chat:fast` with 6-18 s per step and a 65 s deadline, no paid step. The
+deadline stays above 60 s on purpose: below that the broker fails the job instead of
+requeueing it. `brain-triage` reads `AGENT_QUEUES` from the server env. Turn it on with
+`AGENT_QUEUES=agent.memory,agent.triage`, turn it off by removing the name; both need the
+containers recreated.
+
+Memory (plan 6.3, [memory-entry.md](memory-entry.md)): `memory-judge` and the
+memory `find` call only the queue `memory_queue()` — `MEMORY_AGENT_QUEUE`, default
+`agent.memory`, with `require_queue`. The chain Sonnet → Sol → free Gemini → paid Gemini is
+defined on that broker queue, not in Vera; until it exists memory works without a model.
+The ordinary search `agent-loop` stays on `chat:smart`.
+
+Helpers in `queue_route.py`: `queue_enabled(queue)` reads the `AGENT_QUEUES`
+switch; `is_queue_absent(status, message, refusal)` is the only fallback test;
+`system_queue_for(capability)` names the built-in queue of a capability; `queue_usable(queue)` is false while the queue is switched off or
+remembered absent; `mark_absent(queue)` starts the 60 s memory;
+`reset_absent()` clears it (tests).
+
+The decision tables are `STRUCTURED_ABSENT` (404 `queue_absent`, 503
+`queues_off`, stage `STAGE_BEFORE_JOB`) and `LEGACY_ABSENT` (older broker text
+pairs) in `queue_route.py`.

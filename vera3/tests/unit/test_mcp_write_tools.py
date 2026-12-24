@@ -139,6 +139,24 @@ async def test_remember_semantic_duplicate_is_audited(sqlite_db):
     assert res["audit_id"] and res["similar_event_id"] == 2
 
 
+async def test_remember_update_of_a_similar_fact_is_undone_to_the_old_text(sqlite_db):
+    """План 6.3: похожая запись обновляется; журнал — update_event, undo возвращает текст."""
+    from vera_shared.events import edit as event_edit
+
+    await add_event(7, "office in Canggu", status="done")
+    async with get_session() as s:
+        before, after = await event_edit.update_event(s, 7, content_text="office moved to Ubud")
+    outcome = RememberOutcome(event_id=7, deduped=True, dedup_reason="updated",
+                              similar_event_id=7, similarity=0.95, before=before, after=after)
+    with patch("vera_mcp.write_tools.remember_fact", fake_remember(outcome)):
+        res = await w.remember("office moved to Ubud", ctx("codex"))
+    assert res["dedup_reason"] == "updated" and res["audit_id"]
+    (row,) = await audit_rows()
+    assert (row.tool, row.target_id, row.args["via"]) == ("update_event", 7, "remember")
+    await w.undo(res["audit_id"], ctx())
+    assert (await event(7)).content_text == "office in Canggu"
+
+
 # ─── update_event ────────────────────────────────────────────────────────────
 
 
@@ -571,11 +589,11 @@ async def test_merge_of_an_entity_with_identity_nodes_needs_force(sqlite_db):
 
 
 async def test_remember_after_undo_revives_the_hidden_event_and_audits_it(sqlite_db):
-    from vera_shared.memory.remember import _content_hash
+    from vera_shared.memory.store import content_hash
 
     text = "a fact that was undone"
     async with get_session() as s:
-        s.add(EventRow(id=3, source="claude", source_event_id=_content_hash(text),
+        s.add(EventRow(id=3, source="claude", source_event_id=content_hash(text),
                        content_text=text, occurred_at=datetime(2026, 1, 1),
                        triage_status="hidden", triage_metadata={"hidden_prev_status": "done"}))
     res = await w.remember(text, ctx("codex"))
@@ -583,7 +601,7 @@ async def test_remember_after_undo_revives_the_hidden_event_and_audits_it(sqlite
     assert res["audit_id"]
     assert (await event(3)).triage_status == "done"                  # вернулся, не молчит
     (row,) = await audit_rows()
-    assert (row.tool, row.target_id, row.client) == ("remember", 3, "codex")
+    assert (row.tool, row.target_id, row.client) == ("unhide_event", 3, "codex")
 
     await w.undo(res["audit_id"], ctx())                             # откат снова скрывает
     assert (await event(3)).triage_status == "hidden"
@@ -592,11 +610,11 @@ async def test_remember_after_undo_revives_the_hidden_event_and_audits_it(sqlite
 
 
 async def test_remember_exact_duplicate_of_a_visible_event_stays_a_noop(sqlite_db):
-    from vera_shared.memory.remember import _content_hash
+    from vera_shared.memory.store import content_hash
 
     text = "a visible fact"
     async with get_session() as s:
-        s.add(EventRow(id=4, source="claude", source_event_id=_content_hash(text),
+        s.add(EventRow(id=4, source="claude", source_event_id=content_hash(text),
                        content_text=text, occurred_at=datetime(2026, 1, 1),
                        triage_status="done"))
     res = await w.remember(text, ctx())

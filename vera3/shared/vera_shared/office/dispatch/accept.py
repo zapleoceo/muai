@@ -4,9 +4,9 @@
 (`_locked`, как в room_task_claim), затем офер и исполнитель FOR UPDATE. Под этими
 блокировками сервер заново проверяет всё, от чего зависит выдача: канарейку проекта,
 эпоху оферов, офер (свой, sent, не истёк), отсутствие живой аренды и запретов новой
-аренды, и через ту же чистую route() — допуск (текущая версия), правило, готовность
-текущей эпохи экземпляра, квоту, ёмкость и подтверждённый доступ к проекту. Только
-затем — аренда на (instance, epoch) и офер accepted с её fencing.
+аренды, и через ту же чистую route() — правило, готовность текущей эпохи экземпляра, квоту и
+ёмкость, а для серверного исполнителя ещё допуск и подтверждённый доступ к проекту.
+Только затем — аренда на (instance, epoch) и офер accepted с её fencing.
 
 Перепроверка сериализована с отзывом допуска, правила и доступа: разделяемая блокировка
 политики (policy_lock) держится до commit, а их запись берёт её исключительной (#8917).
@@ -14,7 +14,8 @@
 
 Повтор после потери ACK: тот же подтверждённый экземпляр (instance и epoch) с той же
 эпохой офера получает ровно прежний Accepted, если аренда жива и её текущий fencing —
-выданный этим accept; аренда не продлевается и новая не выдаётся. Иначе — OfferLost."""
+выданный этим accept; аренда не продлевается и новая не выдаётся. Иначе — OfferLost.
+Карточка, ставшая личной после accept, повтором отдаётся только тем, кто читает личное."""
 from __future__ import annotations
 
 from datetime import UTC, datetime
@@ -25,12 +26,16 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_offers import OfficeOfferRow
 from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.office import file_barrier, fitness, pm_access, pm_models
 from vera_shared.office.dispatch import offers_repo
-from vera_shared.office.dispatch.canary import is_canary
+from vera_shared.office.dispatch.canary import accepts_offers
+from vera_shared.office.executors.broker_marks import BROKER_PREFIX, unresolved
+from vera_shared.office.pick.rank import limits_exhausted
 from vera_shared.office.ports.executor import Accepted, DeclineReason, NotAllowed, OfferLost
 from vera_shared.office.ports.router import DEFAULT_TASK_TYPE
 from vera_shared.office.registry import registry_repo
-from vera_shared.office.registry.directory import NoVerifiedAccess, ProjectAccess
+from vera_shared.office.registry.directory import ProjectAccess
+from vera_shared.office.registry.pg_project_access import PgProjectAccess
 from vera_shared.office.registry.refusals import HelloRequired
 from vera_shared.office.registry.tiers import tier_of
 from vera_shared.office.routing import policy_repo
@@ -38,7 +43,6 @@ from vera_shared.office.routing.pg_policy import rule_of
 from vera_shared.office.routing.policy import ExecutorSnapshot, RoutingInput, route
 from vera_shared.office.routing.policy_lock import hold_policy
 from vera_shared.office.routing.project_key import project_key_or_none
-from vera_shared.room.claim_gate import check_new_lease
 from vera_shared.room.lease_instances import LeaseIdentity, resolve_instance
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import apply_claim
@@ -51,6 +55,7 @@ ACCEPT_LEASE_S = 900
 async def office_accept(principal: str, instance: str, offer_id: str, offer_epoch: int, *,
                         access: ProjectAccess | None = None) -> Accepted:
     async with get_session() as s:
+        await file_barrier.enter(s)
         ident = await resolve_instance(s, principal, instance)
         if ident is None:
             raise ValueError("office_accept needs the instance handle from room_instance_hello")
@@ -67,13 +72,27 @@ async def office_accept(principal: str, instance: str, offer_id: str, offer_epoc
         if executor is None:
             raise HelloRequired
         if offer.state == "accepted":
+            # The answer carries the card: its mark may be newer than the lease.
+            if reason := await pm_models.private_refusal(s, task, principal, None, ident):
+                raise OfferLost(reason)
             return _replay(offer, offer_epoch, task, ident, now)
         await _check_offer(s, offer, offer_epoch, task, now)
         await _check_eligible(s, task, executor, principal, ident, now,
-                              access or NoVerifiedAccess())
-        refusal = await check_new_lease(s, task, now, agent=principal, via="next")
-        if refusal is not None:
-            raise OfferLost(refusal.code)
+                              access or PgProjectAccess(task.room))
+        if not await offers_repo.can_receive_offer(s, task, now, principal):
+            raise OfferLost("task no longer eligible")
+        if (not principal.startswith(BROKER_PREFIX)
+                and await unresolved(s, task.room, task.task_id)):
+            raise OfferLost("an earlier broker run is unresolved")
+        if reason := await pm_models.refusal(s, task, now, principal, None, ident):
+            raise OfferLost(reason)
+        if await pm_models.owner_chose_other(s, task, ident.instance_id):
+            raise OfferLost("the owner has named another executor")
+        if lacking := await fitness.withheld(s, task, ident.instance_id):
+            raise OfferLost(str(lacking))  # the passport changed after the offer
+        if reason := await file_barrier.refusal(
+                s, task, file_barrier.Taker(principal, ident.instance_id), via="offer"):
+            raise OfferLost(reason)
         apply_claim(task, agent=principal, now=now, lease_seconds=ACCEPT_LEASE_S,
                     session=None, account=None, identity=ident)
         offer.state, offer.accepted_fencing, offer.answered_at = (
@@ -111,7 +130,7 @@ async def _check_offer(s: AsyncSession, offer: OfficeOfferRow, offer_epoch: int,
         raise OfferLost("epoch mismatch")
     if offer.expires_at <= now:
         raise OfferLost("expired")
-    if not is_canary(task.project):
+    if not accepts_offers(task.project):
         raise OfferLost("canary off")
     current = await offers_repo.dispatch_epoch(s, task.room, task.task_id, create=False)
     if current != offer.offer_epoch:
@@ -128,22 +147,28 @@ async def _check_eligible(s: AsyncSession, task: RoomTaskRow, executor: OfficeEx
     if (project is None or executor.principal != principal
             or executor.epoch != ident.epoch):
         raise NotAllowed("executor or project changed")
-    grant = await policy_repo.current_grant(s, task.room, project)
     rows = await policy_repo.active_rules(s, DEFAULT_TASK_TYPE)
     rules = tuple(rule_of(r.task_type, r.version, r.candidates) for r in rows)
     leases = await registry_repo.live_leases(s, [executor.executor_id], now)
     at = now.replace(tzinfo=UTC)
+    if limits_exhausted(executor.quota_state, executor.limits or (), at):
+        raise NotAllowed("none_eligible")
+    # Допуск и доказанный доступ обязательны только серверному исполнителю: он работает без человека.
+    allowed, projects = True, frozenset({project})
+    if pm_access.is_server(principal):
+        grant = await policy_repo.current_grant(s, task.room, project)
+        allowed = principal in policy_repo.principals_of(grant)
+        projects = frozenset(filter(None, map(project_key_or_none, await access.verified(
+            executor.executor_id, executor.epoch, at, session=s))))
     view = ExecutorSnapshot(
         executor_id=executor.executor_id, tier=tier_of(principal),
         status=executor.status,  # type: ignore[arg-type]
         quota_state=executor.quota_state,  # type: ignore[arg-type]
         ready_until=_aware(executor.ready_until), paused_until=_aware(executor.paused_until),
-        projects_available=frozenset(filter(None, map(project_key_or_none, await access.verified(
-            executor.executor_id, executor.epoch, at, session=s)))),
+        projects_available=projects,
         active_leases=leases.get(executor.executor_id, 0), max_parallel=executor.max_parallel)
-    authorized = (frozenset({executor.executor_id})
-                  if principal in policy_repo.principals_of(grant) else frozenset())
-    decision = route(RoutingInput(DEFAULT_TASK_TYPE, project, ident.epoch, authorized),
+    decision = route(RoutingInput(DEFAULT_TASK_TYPE, project, ident.epoch,
+                                  frozenset({executor.executor_id}) if allowed else frozenset()),
                      rules, (view,), now=at)
     if decision.reason != "ranked":
         raise NotAllowed(decision.reason)

@@ -9,9 +9,33 @@ from sqlalchemy.orm import load_only
 from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
+from vera_shared.redact_view import redact_view
+from vera_shared.room.lease_instances import SESSION_KEY
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.registrations import registration_reference
+from dashboard.console.overview_contracts import TaskBrief
+from dashboard.console.passport_view import passport_view
+from dashboard.console.registrations import (
+    display_text,
+    registration_reference,
+    visible_name,
+)
+
+
+def task_brief(row: RoomTaskRow) -> TaskBrief | None:
+    if row.lease_until is None or row.status not in {"in_progress", "blocked"}:
+        return None
+    project = (row.project or "").casefold()
+    if project in {"office", "vera", "muai", "academy"}:
+        title = redact_view(row.title or "")
+        prefix, _, subject = title.partition(" · ")
+        if subject and prefix.casefold() in {"офис", "вера", "vera", "office", "muai"}:
+            title = subject
+        words = [word for word in title.split() if word.strip("·–—-:,.")]
+        label = " ".join(words[:3]) or "Задача Офиса"
+    else:
+        label = {"personal": "Личная задача", "family": "Семейная задача"}.get(project, "Задача проекта")
+    return TaskBrief(room=row.room, task_id=row.task_id, label=label, lease_until=row.lease_until)
 
 
 async def created_since(s: AsyncSession, since: datetime) -> list[datetime]:
@@ -67,6 +91,25 @@ async def environments(s: AsyncSession, leases: list[RoomTaskRow]) -> dict[Actor
     return result
 
 
+def name_key(agent: str, session: str | None) -> tuple[str, str]:
+    return agent, (session or "").casefold()
+
+
+async def display_names(s: AsyncSession, since: datetime) -> dict[tuple[str, str], str]:
+    """Имя для показа по принципалу и сессии: побеждает последний вход."""
+    i, reg = RoomLeaseInstanceRow, OfficeExecutorRow
+    q = (select(i.principal, i.label, i.client_info, reg)
+         .outerjoin(reg, (reg.executor_id == i.instance_id) & (reg.epoch == i.epoch)
+                    & (reg.principal == i.principal))
+         .where(i.label.is_not(None), i.last_seen_at >= since).order_by(i.last_seen_at))
+    names: dict[tuple[str, str], str] = {}
+    for principal, label, info, row in await s.execute(q):
+        if own := display_text(label):
+            names[name_key(principal, (info or {}).get(SESSION_KEY))] = visible_name(
+                own, info, row, passport_view(row))
+    return names
+
+
 async def done_since(s: AsyncSession, since: datetime) -> list[tuple[Actor | None, datetime]]:
     e = RoomTaskEventRow
     q = select(e.agent, e.session, e.at).where(e.kind == "done", e.at >= since)
@@ -74,13 +117,17 @@ async def done_since(s: AsyncSession, since: datetime) -> list[tuple[Actor | Non
 
 
 async def last_seen(s: AsyncSession, since: datetime) -> dict[Actor, datetime]:
-    e, m = RoomTaskEventRow, RoomMessageRow
+    e, m, t = RoomTaskEventRow, RoomMessageRow, RoomTaskRow
     events = (select(e.agent, e.session, func.max(e.at))
               .where(e.at >= since, e.agent.is_not(None)).group_by(e.agent, e.session))
     posts = (select(m.from_agent, m.from_session, func.max(m.created_at))
              .where(m.created_at >= since).group_by(m.from_agent, m.from_session))
+    # Empty lease renewals leave no event, only this mark of the current holder.
+    holders = (select(t.lease_holder, t.holder_session, func.max(t.holder_seen_at))
+               .where(t.holder_seen_at >= since, t.lease_holder.is_not(None))
+               .group_by(t.lease_holder, t.holder_session))
     seen: dict[Actor, datetime] = {}
-    for agent, session, at in await s.execute(events.union_all(posts)):
+    for agent, session, at in await s.execute(events.union_all(posts, holders)):
         key = actor(agent, session)
         seen[key] = max(seen.get(key, at), at)
     return seen
@@ -104,3 +151,16 @@ async def writer_kinds(s: AsyncSession, since: datetime) -> dict[str, frozenset[
     for agent, kind in (await s.execute(q)).all():
         kinds.setdefault(agent, set()).add(kind)
     return {agent: frozenset(found) for agent, found in kinds.items()}
+
+
+async def current_sessions(s: AsyncSession) -> dict[Actor, tuple[str, datetime]]:
+    """Only explicit session bindings. Ambiguous or absent identities prove nothing."""
+    inst = RoomLeaseInstanceRow
+    query = select(inst.principal, inst.client_info["session"].as_string(), inst.instance_id, inst.epoch, inst.created_at).where(
+        inst.client_info["session"].as_string().is_not(None))
+    matches = {}
+    for principal, session, ident, epoch, started in await s.execute(query):
+        if session:
+            key = actor(principal, session)
+            matches[key] = (registration_reference(ident, epoch), started) if key not in matches else None
+    return {key: value for key, value in matches.items() if value}

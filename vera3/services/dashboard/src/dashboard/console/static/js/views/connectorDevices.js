@@ -24,11 +24,15 @@ export function deviceInfo(s) {
     if (s.model) facts.push(["Модель",s.model]);
     if (s.client) facts.push(["Версия клиента",s.client]);
   }
-  if (s.last_seen) facts.push([s.key === "listener" || s.key === "whatsapp" ? "Последняя связь" : "Последний опрос",
-    new Date(s.last_seen).toLocaleString("ru-RU")]);
+  const seenAt = s.last_seen ? new Date(s.last_seen).toLocaleString("ru-RU") : null;
+  const anonymousSignal = s.key === "listener" && !s.id && seenAt;
+  if (seenAt && !anonymousSignal) {
+    const label = s.key === "listener" ? "Последний сигнал" :
+      s.key === "whatsapp" ? "Последняя связь" : "Последний опрос";
+    facts.push([label, seenAt]);
+  }
   return h("details", {class:"connector-device"},
-    h("summary", {}, s.key === "listener" && !s.id && s.last_seen ?
-      "Без привязки · " + new Date(s.last_seen).toLocaleString("ru-RU") : place + " · " + source),
+    h("summary", {}, anonymousSignal ? "Последний сигнал · " + seenAt : place + " · " + source),
     h("dl", {}, ...facts.flatMap(([k,v]) => [h("dt", {}, k), h("dd", {}, v)])));
 }
 
@@ -57,6 +61,7 @@ export function deviceForm(view) {
     approve && muted("На своём ноутбуке откройте PowerShell. Если Listener установлен в стандартную папку, выполните команду ниже."),
     approve && h("code", {}, '& "$HOME\\.vera\\listener\\venv\\Scripts\\python.exe" -m vera_listener --device-code'),
     approve && muted("Введите код только со своего компьютера. Не отправляйте его в чат."),
+    approve && muted("Голосовые поручения с этого компьютера Вера будет принимать как ваши, без вопроса об авторстве."),
     approve && h("label", {}, "Код установки", code),
     !disable && h("label", {}, "Имя устройства", name),
     !disable && h("label", {}, "Модель (необязательно)", model),

@@ -8,8 +8,10 @@ from contextlib import suppress
 
 import asyncpg
 from vera_shared.db.engine import get_engine
+from vera_shared.inbox import live_dispatcher
+from vera_shared.inbox.sla import DECISION_SLA_MS
 
-from dashboard.console.inbox import delivery, jobs, rapid
+from dashboard.console.inbox import catchup, delivery, jobs, rapid
 from dashboard.console.studio_team import state as st
 
 log = logging.getLogger(__name__)
@@ -36,16 +38,19 @@ async def _listen(wake: asyncio.Event) -> None:
         await asyncio.sleep(2)
 
 
-async def run_one(kind: str) -> bool:
+async def run_one(kind: str, *, server_dispatcher: bool = False) -> bool:
     ticket = await jobs.reserve(kind)
     if not ticket:
         return False
     try:
         async with asyncio.timeout(10):
             if kind == jobs.INPUT:
-                await rapid.process_event(ticket)
+                if live_dispatcher.configured_live():
+                    await rapid.process_event(ticket, target_s=DECISION_SLA_MS / 1000)
+                else:
+                    await rapid.process_event(ticket)
             else:
-                await delivery.deliver(ticket)
+                await delivery.deliver(ticket, server_dispatcher=server_dispatcher)
     except Exception as exc:
         await jobs.retry(kind, ticket, exc)
         log.warning("inbox job retry: %s", type(exc).__name__)
@@ -58,6 +63,11 @@ async def _worker(kind: str, wake: asyncio.Event) -> None:
             wake.clear()
             cfg = await st.find("inbox", "config")
             if cfg and cfg.get("enabled") and cfg.get("fast_dispatch"):
+                owned = (await live_dispatcher.active() if kind == jobs.INPUT
+                         else await live_dispatcher.owns_delivery())
+            else:
+                owned = True
+            if not owned:
                 for _ in range(8):
                     if not await run_one(kind):
                         break
@@ -80,6 +90,7 @@ async def serve() -> None:
     wake = asyncio.Event()
     async with asyncio.TaskGroup() as group:
         group.create_task(_listen(wake))
+        group.create_task(catchup.loop())
         group.create_task(_worker(jobs.DELIVERY, wake))
         for _ in range(2):
             group.create_task(_worker(jobs.INPUT, wake))

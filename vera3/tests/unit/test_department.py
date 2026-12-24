@@ -9,7 +9,13 @@ import pytest
 import pytest_asyncio
 from console_kit import client, console_app
 from dashboard.console import studio_broker
-from dashboard.console.department import api, documents, routing, worker
+from dashboard.console.department import (
+    api,
+    documents,
+    routing,
+    store,
+    worker,
+)
 from dashboard.console.studio_team import scheduler
 from dashboard.console.studio_team import state as st
 from fastapi import HTTPException
@@ -115,19 +121,25 @@ async def test_revoke_while_model_runs(broker):
 
 async def test_plan_targets_only_its_agent_and_fires_once(broker):
     fake, _ = broker
-    for i, agent in enumerate(["staff-iris", "staff-atlas"]):
+    for i, (agent, audience) in enumerate([("staff-iris", "shared"), ("staff-atlas", "dot")]):
         key = f"t{i}"
-        data = {**DUTY, "source": "schedule", "kind": "daily", "time": "12:30", "agent": agent}
+        data = {**DUTY, "source": "schedule", "kind": "daily", "time": "12:30", "agent": agent,
+                "audience": audience}
         d = await api.save_duty(key, api.Duty(**data))
         assert datetime.fromisoformat(d["next"]).hour == 5
         before = (datetime.now(UTC) - timedelta(minutes=2)).isoformat()
         await st.put(routing.DUTY, key, {**d, "next": before})
+        saved = await api.save_duty(key, api.Duty(**{**data, "rev": d["rev"]}))
+        assert saved["next"] == before and saved["audience"] == audience
     await scheduler.tick(schedule=False)
     assert not fake.calls
     await scheduler.tick(schedule=True)
     await scheduler.tick(schedule=True)
     assert sorted(a["agent_def_id"] for a, _ in fake.calls) == ["staff-atlas", "staff-iris"]
-    assert len(await st.rows(routing.EVENT)) == 2
+    assert len(await store.rows()) == 2
+    receipts = await st.scheduled_duty_runs(["t0", "t1"])
+    assert receipts.keys() == {"t0", "t1"}
+    assert all(r["started_at"] for r in receipts.values())
 
 
 async def test_stop_and_manual(broker):
@@ -215,10 +227,10 @@ async def test_unconfirmed_write_is_not_replayed(broker):
     fake, _ = broker
     await api.save_duty("duty", api.Duty(**DUTY))
     event = await api.receive(api.Incoming(**EVENT))
-    row = await st.require(routing.EVENT, event["id"])
+    row = await store.require(event["id"])
     row.update(state="executing", actions=[{"tool": "office.create_task", "status": "executing"}],
                at=(datetime.now(UTC) - timedelta(minutes=4)).isoformat())
-    await st.put(routing.EVENT, event["id"], row)
+    await store.save(row)
     await worker.tick(schedule=False)
     await worker.tick(schedule=False)
     result = await api.event_detail(row["id"])
@@ -241,3 +253,63 @@ async def test_repeat_read_after_write_uses_new_text(broker):
     result = await api.event_detail(event["id"])
     assert result["state"] == "done" and len(fake.calls) == 2
     assert [a["result"]["rev"] for a in result["actions"]] == [1, 2, 2]
+
+
+async def test_rejected_reply_is_asked_again_without_side_effects(broker):
+    fake, answers = broker
+    await api.save_grants(DUTY["agent"], api.Grants(rev=0, tools=["knowledge.save"], documents=[]))
+    await api.save_duty("duty", api.Duty(**DUTY))
+    event = await api.receive(api.Incoming(**EVENT))
+    write = {"tool": "knowledge.save", "args": {"id": "new", "rev": 0, "title": "Итог", "text": "Текст"}}
+    answers.update({1: "просто текст", 2: {"actions": [write, {"tool": "knowledge.save", "args": {"id": "x"}}]},
+                    3: {"actions": [write]}})
+    for _ in range(5):
+        await worker.tick(schedule=False)
+    assert not await st.rows("document")
+    assert "вне формата" in fake.calls[1][1] and "Проверьте аргументы" in fake.calls[2][1]
+    for _ in range(4):
+        await worker.tick(schedule=False)
+    result = await api.event_detail(event["id"])
+    assert result["state"] == "done" and len(fake.calls) == 4
+    assert "Прошлый ответ не принят" not in fake.calls[3][1]
+    assert [d["rev"] for d in await st.rows("document")] == [1]
+
+
+async def test_reply_that_stays_invalid_fails_after_repairs(broker):
+    fake, answers = broker
+    await api.save_duty("duty", api.Duty(**DUTY))
+    event = await api.receive(api.Incoming(**EVENT))
+    answers.update(dict.fromkeys(range(1, 9), "просто текст"))
+    for _ in range(10):
+        await worker.tick(schedule=False)
+    result = await api.event_detail(event["id"])
+    assert result["state"] == "failed" and "вне формата" in result["error"]
+    assert len(fake.calls) == 1 + worker.REPAIRS
+
+
+async def test_failed_read_returns_to_agent(broker):
+    fake, answers = broker
+    await api.save_grants(DUTY["agent"], api.Grants(rev=0, tools=["vera.event"], documents=[]))
+    await api.save_duty("duty", api.Duty(**DUTY))
+    event = await api.receive(api.Incoming(**EVENT))
+    answers[1] = {"actions": [{"tool": "vera.event", "args": {"event_id": 404}}]}
+    for _ in range(4):
+        await worker.tick(schedule=False)
+    result = await api.event_detail(event["id"])
+    assert result["state"] == "done" and result["actions"][0]["status"] == "failed"
+    assert "Событие не найдено" in fake.calls[1][1]
+
+
+@pytest.mark.parametrize(("code", "shown"), [
+    ("quota_exhausted", "Лимит подписки"), ("cli_failed", "(cli_failed)"), (None, "Брокер не завершил запрос")])
+async def test_broker_failure_shows_reason(broker, monkeypatch, code, shown):
+    await api.save_duty("duty", api.Duty(**DUTY))
+    event = await api.receive(api.Incoming(**EVENT))
+
+    async def failed(job, *, cancel=False):
+        return {"agent": "staff-iris", "status": "error", "error_code": code}
+    monkeypatch.setattr(studio_broker, "job_detail", failed)
+    await worker.tick(schedule=False)
+    await worker.tick(schedule=False)
+    result = await api.event_detail(event["id"])
+    assert result["state"] == "failed" and shown in result["error"]

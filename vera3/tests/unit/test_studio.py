@@ -12,7 +12,9 @@ from fastapi import HTTPException
 from vera_shared import control
 from vera_shared.office.agents import builder
 from vera_shared.office.agents.draft import AgentDraft
+from vera_shared.room.task_lifecycle import claim
 from vera_shared.room.task_open import open_task
+from vera_shared.room.task_wait import wait
 
 pytestmark = pytest.mark.asyncio
 ROOT = "/console/api/studio"
@@ -36,12 +38,6 @@ def _routes(routes):
             yield from _routes(route.original_router.routes)
         else:
             yield route
-
-
-def _state(card: dict) -> tuple:
-    item = card["item"]
-    return (item["state"], item["holder"], item["next_step"], item["progress_text"],
-            len(card["events"]), card["questions"])
 
 
 async def test_no_route_is_registered_twice():
@@ -95,6 +91,8 @@ async def test_broker_scope(sqlite_db, monkeypatch):
         if path == "jobs" and "post" in kwargs:
             assert kwargs["post"]["no_shell"] is True and "tools" not in kwargs["post"]
             assert kwargs["post"]["labels"]["agent"] == "iris"
+            assert kwargs["post"]["labels"]["registry_agent"] == "studio"
+            assert "prompt_version" in kwargs["post"]["labels"]
             assert kwargs["key"].endswith(RUN["request_id"])
             return own
         if path == "usage":
@@ -125,7 +123,7 @@ async def test_settings_and_team_flag(sqlite_db, monkeypatch):
     monkeypatch.setattr(control, "set_control", setter)
     monkeypatch.delenv(scheduler.FLAG, raising=False)
     async with client(console_app()) as c:
-        assert len((await c.get(ROOT + "/settings")).json()) == 8
+        assert len((await c.get(ROOT + "/settings")).json()) == 10
         for key in ("unknown", "monitor_backlog_enabled"):
             assert (await c.post(ROOT + "/settings/" + key, json={"value": 2})).status_code == 422
         assert (await c.post(ROOT + "/settings/monitor_fail_streak", json={"value": 3})).status_code == 200
@@ -133,6 +131,22 @@ async def test_settings_and_team_flag(sqlite_db, monkeypatch):
         monkeypatch.setenv(scheduler.FLAG, "1")
         assert (await c.get(ROOT + "/team")).json()["scheduler_enabled"] is True
     setter.assert_awaited_once_with("monitor_fail_streak", "3")
+
+
+async def test_registration_archive_is_shown_and_changed_in_the_pult(sqlite_db, monkeypatch):
+    monkeypatch.setattr(control, "get_settings_values",
+                        AsyncMock(return_value={s.key: s.default for s in control.SETTINGS}))
+    setter = AsyncMock()
+    monkeypatch.setattr(control, "set_control", setter)
+    path = ROOT + "/settings/" + control.REGISTRATION_ARCHIVE
+    async with client(console_app()) as c:
+        shown = {s["key"]: s["value"] for s in (await c.get(ROOT + "/settings")).json()}
+        assert shown[control.REGISTRATION_ARCHIVE] == "0"
+        assert (await c.post(path, json={"value": 3})).status_code == 422
+        for value in (1, 2, 0):
+            assert (await c.post(path, json={"value": value})).status_code == 200
+    assert [call.args for call in setter.await_args_list] == [
+        (control.REGISTRATION_ARCHIVE, v) for v in ("1", "2", "0")]
 
 
 async def test_broker_network(monkeypatch):
@@ -162,7 +176,9 @@ async def test_console_broker_range_and_metadata(sqlite_db, monkeypatch):
             assert kwargs == {"status": "error", "cursor": "abc_1", "limit": "40", "label.source": "vera-studio"}
             return {"jobs": [row, {**row, "labels": {"source": "other"}}], "next_cursor": "abc_2"}
         if path == "models":
-            return {"data": [{**MODEL, "price": {"input_usd_per_mtok": 1.5, "key": "private"}}]}
+            return {"data": [{**MODEL, "price": {"input_usd_per_mtok": 1.5, "key": "private"}},
+                             {"id": "vivix/vivix-w1", "video_queue_eligible": True, "video_queue_active": False,
+                              "capabilities": ["video"], "output_modalities": ["video"], "key": "private"}]}
         assert path == "jobs/7"
         return row
 
@@ -178,7 +194,9 @@ async def test_console_broker_range_and_metadata(sqlite_db, monkeypatch):
         jobs = (await c.get(ROOT + "/jobs?status=error&cursor=abc_1")).json()
         assert len(jobs["jobs"]) == 1 and jobs["next_cursor"] == "abc_2"
         assert jobs["jobs"][0]["retry_count"] == 2
-        model = (await c.get(ROOT + "/models")).json()[0]
+        model, vivix = (await c.get(ROOT + "/models")).json()
+        assert vivix["video_queue_eligible"] is True and vivix["video_queue_active"] is False
+        assert vivix["output_modalities"] == ["video"] and "key" not in vivix
         assert model["price"] == {"input_usd_per_mtok": 1.5} and model["eligible"]
         detail = (await c.get(ROOT + "/jobs/7")).json()
         assert detail["tokens_out"] == 16 and detail["provider"] == "atlas"
@@ -194,7 +212,7 @@ async def test_pool_totals_only(sqlite_db, monkeypatch):
         assert (await c.get(ROOT + "/pool")).json() == {"alive": 3, "dead": 2, "cooldown": 1, "total": 6}
 
 
-async def test_office_tasks_and_protected_projects(sqlite_db):
+async def test_office_tasks_idempotency(sqlite_db):
     draft = {"title": "Задача", "client_id": "a" * 32, "project": "Vera", "priority": 2,
              "goal": "Проверить результат"}
     async with client(console_app()) as c:
@@ -207,20 +225,52 @@ async def test_office_tasks_and_protected_projects(sqlite_db):
         assert (await c.post(task + "/actions/pause", json={"reason": "Тест"})).status_code == 200
         assert (await c.post(ROOT + "/tasks/main/no/actions/pause",
                              json={"reason": "Тест"})).status_code == 404
-        for project in ("SIM", "Veranda", "SnifferBot"):
+
+
+@pytest.mark.parametrize("project", ["SIM", "Veranda", "SnifferBot", "custom.Project_7-x", "a" * 64])
+async def test_studio_tasks_accept_any_room_project(sqlite_db, project):
+    draft = {"title": "Задача", "client_id": "b" * 32, "project": project, "goal": "Проверить результат"}
+    async with client(console_app()) as c:
+        result = await c.post(ROOT + "/tasks", json=draft)
+        assert result.status_code == 200 and result.json()["created"]
+        task = "/tasks/main/" + result.json()["task_id"]
+        for base, action in ((ROOT, "pause"), ("/console/api", "resume")):
+            card = (await c.get(base + task)).json()
+            assert card["item"]["project"] == project
+            assert action in card["actions"]
+            assert (await c.post(base + task + "/actions/" + action, json={"reason": "Тест"})).status_code == 200
+
+
+async def test_studio_rejects_invalid_room_project_before_intake(sqlite_db):
+    draft = {"title": "Задача", "client_id": "c" * 32, "goal": "Проверить результат"}
+    async with client(console_app()) as c:
+        for project in ("", " ", "a/b", "x" * 65):
             assert (await c.post(ROOT + "/tasks", json={**draft, "project": project})).status_code == 422
-            await open_task(room="main", task_id=project, title="Защищённая",
-                            project=project, agent="test", paths=None)
-            for base in ("/console/api/tasks/main/", ROOT + "/tasks/main/"):
-                before = (await c.get(base + project)).json()
-                for action in ("pause", "resume", "cancel", "continue", "snooze", "wait_resolve"):
-                    resp = await c.post(base + project + "/actions/" + action, json={"reason": "Тест"})
-                    assert resp.status_code == 403, (base, action)
-                    assert resp.json()["detail"] == "Подключённый проект доступен только для просмотра"
-                answer = await c.post(base + project + "/answer", json={"qid": 1, "text": "Тест"})
-                assert answer.status_code == 403
-                after = await c.get(base + project)
-                assert after.status_code == 200 and _state(after.json()) == _state(before)
+        assert (await c.post(ROOT + "/tasks", json={**draft, "project": "New_Project"})).json()["created"]
+
+
+@pytest.mark.parametrize("base", ["/console/api", ROOT])
+async def test_owner_cancels_waiting_connected_card_only_once(sqlite_db, base):
+    key = {"room": "main", "task_id": "dm-Sentinel-test"}
+    await open_task(**key, title="Фото", project="SIM", agent="test", paths=None)
+    lease = await claim(**key, agent="test", lease_seconds=600)
+    await wait(**key, agent="test", fencing_token=lease["fencing_token"], until_seconds=3600, reason="Фото")
+    path = base + "/tasks/main/dm-Sentinel-test"
+    url = path + "/actions/cancel"
+    body = {"reason": "не нужно уже"}
+    app = console_app()
+    async with client(app, signed_in=False) as guest:
+        assert (await guest.post(url, json=body)).status_code == 401
+    async with client(app) as c:
+        assert (await c.post(url, json=body, headers={"origin": "https://elsewhere.test"})).status_code == 403
+        assert (await c.post(url, json={"reason": " "})).status_code == 422
+        assert {"pause", "wait_resolve", "cancel"} <= set((await c.get(path)).json()["actions"])
+        assert (await c.post(url, json=body)).status_code == 200
+        assert (await c.post(url, json=body)).status_code == 200
+        card = (await c.get(path)).json()
+        assert not card["actions"] and not card["item"]["holder"]
+        assert [e["kind"] for e in card["events"]].count("cancelled") == 1
+        assert (await c.post(base + "/tasks/main/missing/actions/cancel", json=body)).status_code == 404
 
 
 async def test_protected_guards_on_both_url_groups(sqlite_db):

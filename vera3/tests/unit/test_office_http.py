@@ -9,7 +9,7 @@ import pytest_asyncio
 from vera_mcp.auth import OFFICE_PRINCIPAL_KEY, OFFICE_REALM, REALM_SCOPE_KEY
 from vera_mcp.office_routes import office_app
 from vera_mcp.server import _RealmDispatch, build_app
-from vera_shared.office import intake
+from vera_shared.office import intake, task_intake
 from vera_shared.office.acl import OfficePrincipal
 from vera_shared.room import questions, tasks
 
@@ -89,7 +89,7 @@ async def test_realm_dispatch_never_serves_office_realm():
     async def send(message):
         sent.append(message)
 
-    dispatch = _RealmDispatch(app, app, app)
+    dispatch = _RealmDispatch(app, app, app, app, app)
     await dispatch({"type": "http", REALM_SCOPE_KEY: OFFICE_REALM}, None, send)
     assert sent[0]["status"] == 403
 
@@ -143,7 +143,7 @@ async def test_validation_malformed_and_busy_codes(client, monkeypatch):
     async def busy(*_a, **_k):
         raise intake.IntakeBusy("in progress")
 
-    monkeypatch.setattr(intake, "create_task", busy)
+    monkeypatch.setattr(task_intake, "create_task", busy)
     r = await client.post("/office/v1/tasks", json=PAYLOAD, headers=_h(OFFICE))
     assert r.status_code == 503 and r.json()["retryable"] is True
     assert r.headers["retry-after"] == "1"

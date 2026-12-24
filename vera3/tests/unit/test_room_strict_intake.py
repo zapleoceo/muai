@@ -19,8 +19,7 @@ VALID = {"project": "office", "priority": None, "responsible": "editor", "auto_p
 
 @pytest.mark.parametrize(("field", "value"), [
     ("project", None), ("project", "  "), ("responsible", None), ("responsible", "   "),
-    ("next_action", None), ("next_action", "   "), ("auto_pickup", None),
-    ("auto_pickup", False),
+    ("next_action", None), ("next_action", "   "),
 ])
 def test_missing_fields(field: str, value: object) -> None:
     with pytest.raises(ValueError, match=field):
@@ -43,7 +42,7 @@ ACTOR = SimpleNamespace(request_context=SimpleNamespace(
 async def test_open_errors_are_actionable_and_leave_no_task_or_event(sqlite_db) -> None:
     with pytest.raises(ToolError) as caught:
         await room.room_task_open("new", ACTOR)
-    for key in ("responsible", "project", "next_action", "auto_pickup", "waiting_reason"):
+    for key in ("responsible", "project", "next_action"):
         assert key in str(caught.value)
     for changes in ({"waiting_reason": "wait"}, {"auto_pickup": False, "waiting_reason": " \t"},
                     {"auto_pickup": False, "waiting_reason": "x" * 4001}):
@@ -70,6 +69,8 @@ async def test_manual_card_preserves_p0_and_replay_is_read_only(sqlite_db) -> No
     assert len((await room.room_task_history("manual"))["events"]) == 1
     another = await room.room_task_open("reason", ACTOR, **{**fields, "auto_pickup": None})
     assert not another["task"]["auto_pickup"]
+    ordinary = await room.room_task_open("ordinary", ACTOR, **{**VALID, "auto_pickup": None})
+    assert ordinary["task"]["auto_pickup"]
 
 
 @pytest.mark.parametrize(("to", "body"), [

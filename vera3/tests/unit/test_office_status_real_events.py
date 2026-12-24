@@ -48,12 +48,18 @@ async def info_of(task_id: str):
                           None, control, await following_event(control))
 
 
-async def test_update_blocked_with_note_flip_has_no_text_but_row_note_confirms(sqlite_db):
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_update_blocked_preserves_reason_and_supports_legacy_events(sqlite_db, legacy):
     token = await held("B1")
     await tasks.update(room="main", task_id="B1", agent="claude", fencing_token=token,
                        status="blocked", note="ждём ключ API")
     _, control = await snapshot("B1")
-    assert (control.kind, control.text) == ("blocked", None)
+    assert (control.kind, control.text) == ("blocked", "ждём ключ API")
+    if legacy:
+        async with get_session() as db:
+            event = await db.get(RoomTaskEventRow, control.id)
+            event.text = None
+            await db.commit()
     info = await info_of("B1")
     assert (info.status, info.blocker_confidence) == (BLOCKER, CONFIRMED)
     assert info.wait_reason == "ждём ключ API"

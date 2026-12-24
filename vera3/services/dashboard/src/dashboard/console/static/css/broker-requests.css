@@ -1,0 +1,96 @@
+.breq-grid { --breq-details-stacked:0; display:grid; grid-template-columns:minmax(0,1fr); gap:16px; align-items:start }
+.breq-grid:has(.breq-drawer:not([hidden])) { grid-template-columns:minmax(0,1fr) minmax(300px,30%) }
+.breq-list { min-width:0 }
+.breq-heading { flex-wrap:wrap; gap:8px }
+.bo-export { color:var(--br-color); padding:4px 8px }
+.breq-form,.breq-fields { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px }
+.breq-form { grid-template-columns:repeat(3,minmax(0,1fr)) minmax(0,1.35fr) }
+.breq-form .field { min-width:0 }
+.breq-form input,.breq-form select { width:100%; min-width:0 }
+.breq-more,.breq-actions { grid-column:1 / -1 }
+.breq-more summary { cursor:pointer; width:max-content }
+.breq-fields { margin-top:8px }
+.breq-range { display:grid; grid-column:span 2; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px }
+.breq-status:empty,.breq-paging:empty { display:none }
+.breq-status,.breq-paging { display:flex; flex-wrap:wrap; gap:8px }
+.breq-notice { margin:0; color:var(--muted) }
+.breq-table-area { min-width:0 }
+.breq-scroll,.breq-top-scroll { max-width:100%; overflow-x:auto; overscroll-behavior-x:contain }
+.breq-top-scroll { margin-inline:1px; padding-bottom:2px; scrollbar-color:var(--muted) var(--pane) }
+.breq-top-scroll > div { height:4px }
+.breq-table { width:100%; min-width:1030px; border-collapse:collapse; table-layout:fixed }
+.breq-table th,.breq-table td { padding:7px 9px; text-align:left; vertical-align:middle }
+.breq-table th:nth-child(2),.breq-table th:nth-child(7) { width:15% }
+.breq-table th:nth-child(4) { width:13% }
+.breq-table th:nth-child(9) { width:7% }
+.breq-table td { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.breq-table td:nth-child(4) { white-space:normal }
+.breq-table tbody tr.selected { background:var(--tint) }
+.breq-table tbody tr[data-key] { cursor:pointer }
+.breq-table .breq-sort,.breq-table .breq-id { display:inline-block; padding:3px 0; max-width:100%; min-height:24px;
+  border:0; background:none; box-shadow:none; color:inherit; font:inherit; text-align:left; cursor:pointer;
+  vertical-align:middle; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.breq-table .breq-id { color:var(--br-color); text-decoration:underline }
+.breq-table th > span { margin-left:4px; color:var(--br-color) }
+.breq-state { display:inline-block; max-width:100%; padding:2px 7px; border-radius:var(--radius-pill); background:var(--control); }
+.breq-state:is([data-state="done"],[data-state="ok"]) { color:var(--green); background:var(--green-soft); }
+.breq-state:is([data-state="error"],[data-state="failed"]) { color:var(--red); background:var(--red-soft); }
+.breq-state:is([data-state="pending"],[data-state="running"]) { color:var(--accent); background:var(--tint); }
+.breq-drawer { position:sticky; top:0; min-width:0; padding:14px; border:1px solid var(--line); border-radius:var(--radius-card);
+  background:var(--surface); max-height:min(74vh,720px); overflow:auto; overscroll-behavior:contain; overflow-wrap:anywhere }
+.breq-drawer-head { gap:8px; align-items:flex-start }
+.breq-drawer h2 { min-width:0; margin:0; font-size:var(--fs-l) }
+.breq-drawer h3 { margin:14px 0 5px }
+.breq-facts { display:grid; grid-template-columns:minmax(88px,1fr) minmax(0,1.6fr); margin:10px 0 0; gap:7px 10px; font-size:var(--fs-s) }
+.breq-facts dt { color:var(--muted) }
+.breq-facts dd { margin:0 }
+.breq-mode-hint { display:block; margin-top:3px; color:var(--muted) }
+.breq-attempt { display:grid; gap:3px; padding:7px 0; border-bottom:1px solid var(--separator) }
+@container(max-width:710px) {
+  .breq-grid { --breq-details-stacked:1 }
+  .breq-grid:has(.breq-drawer:not([hidden])) { grid-template-columns:minmax(0,1fr) }
+  .breq-drawer { grid-row:1; position:static; max-height:none; border:0; border-bottom:1px solid var(--line); border-radius:0; background:none; padding:8px 0 16px }
+  .breq-form,.breq-fields { grid-template-columns:repeat(2,minmax(0,1fr)) }
+}
+@container(max-width:400px) {
+  .breq-range { grid-template-columns:minmax(0,1fr) }
+  .breq-form :is(input,select), .breq-actions button { min-height:40px; max-width:100% }
+  .breq-actions { flex-wrap:wrap }
+}
+
+/* Keep sorting and all fields in the same table when a drawer narrows the list. */
+.breq-table-area { container: request-list / inline-size }
+.breq-actions .breq-toggle { margin-inline-start:auto }
+.breq-actions .breq-toggle[aria-pressed=true] { color:var(--accent); background:var(--tint) }
+@container request-list (min-width:780px) and (max-width:1029px) {
+  .breq-table-area:not(.breq-wide) .breq-table { min-width:0 }
+  .breq-table-area:not(.breq-wide) .breq-table :is(td,th) { padding:8px 4px }
+  .breq-table-area:not(.breq-wide) .breq-table :is(th:nth-child(2),th:nth-child(7)) { width:12% }
+  .breq-table-area:not(.breq-wide) .breq-table .breq-sort { white-space:normal; overflow-wrap:anywhere }
+}
+@container request-list (max-width:779px) {
+  .breq-table-area:not(.breq-wide) .breq-table { display:block; min-width:0 }
+  .breq-table-area:not(.breq-wide) :is(thead,tbody) { display:block }
+  .breq-table-area:not(.breq-wide) thead tr { display:flex; flex-wrap:wrap; gap:2px 12px; padding-block:6px }
+  .breq-table-area:not(.breq-wide) .breq-table th {
+    display:flex; align-items:center; width:auto; padding:0; border:0; background:none; color:var(--muted);
+  }
+  .breq-table-area:not(.breq-wide) th[aria-sort]:not([aria-sort=none]) .breq-sort { color:var(--accent) }
+  .breq-table-area:not(.breq-wide) tbody tr:not([hidden]) {
+    display:grid; grid-template-columns:repeat(5,minmax(0,1fr));
+    border-top:1px solid var(--line); padding:12px 4px; gap:10px 12px;
+  }
+  .breq-table-area:not(.breq-wide) .breq-table td {
+    display:grid; justify-items:start; align-content:start; min-width:0; gap:3px;
+    border:0; padding:0; white-space:normal; overflow-wrap:anywhere; font-size:var(--fs-m);
+  }
+  .breq-table-area:not(.breq-wide) td::before { content:attr(data-label); color:var(--muted); font-size:var(--fs-s) }
+  .breq-table-area:not(.breq-wide) td[colspan] { grid-column:1/-1 }
+  .breq-table-area:not(.breq-wide) .breq-id {
+    min-height:0; max-width:100%; padding:0; white-space:normal; overflow-wrap:anywhere;
+  }
+}
+@container request-list (max-width:640px) {
+  .breq-table-area:not(.breq-wide) tbody tr:not([hidden]) { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .breq-table-area:not(.breq-wide) .breq-sort { min-height:34px }
+}

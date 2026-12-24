@@ -46,14 +46,17 @@ def lease_length(lease_until: datetime, claimed_at: datetime | None) -> timedelt
 
 def decide(task: Any, att: Attention, *, now: datetime, claimed_at: datetime | None,
            expired_seen: bool,
-           notices: dict[str, datetime | None], mode: str = "off") -> list[Action]:
-    """Для каждой точки текущей аренды хранится время запроса или None после эскалации."""
+           notices: dict[str, datetime | None], mode: str = "off",
+           checkpoints: bool = True, escalate: bool = True) -> list[Action]:
+    """Для каждой точки текущей аренды хранится время запроса или None после эскалации.
+    checkpoints=False — контрольные точки ведёт дисциплина O1 (OFFICE_DISCIPLINE=on).
+    escalate=False — на одну точку только запрос держателю."""
     if task.waiting_decision_owner:
         return []
     if att.state == LEASE_EXPIRED and task.lease_until is not None:
         return _expired(task, att, now, claimed_at, expired_seen, mode)
-    if att.state in (IN_PROGRESS, STALE_PROGRESS):
-        return _checkpoint(task, now, claimed_at, notices)
+    if checkpoints and att.state in (IN_PROGRESS, STALE_PROGRESS):
+        return _checkpoint(task, now, claimed_at, notices, escalate)
     return []
 
 
@@ -88,7 +91,7 @@ def _expired(task: Any, att: Attention, now: datetime, claimed_at: datetime | No
 
 
 def _checkpoint(task: Any, now: datetime, claimed_at: datetime | None,
-                notices: dict[str, datetime | None]) -> list[Action]:
+                notices: dict[str, datetime | None], escalate: bool) -> list[Action]:
     base = max((t for t in (claimed_at, task.last_progress_at) if t), default=None)
     cp = task.next_checkpoint_at
     if cp is None or (base and cp <= base):
@@ -100,7 +103,7 @@ def _checkpoint(task: Any, now: datetime, claimed_at: datetime | None,
     mark = cp.isoformat()
     if mark in notices:
         sent = notices[mark]
-        if sent is None or now < sent + REVIEW_AFTER:
+        if not escalate or sent is None or now < sent + REVIEW_AFTER:
             return []
         return [Action("watchdog_action", "После запроса нет нового результата. "
                        "PM и свободные исполнители, помогите держателю или согласуйте передачу. "

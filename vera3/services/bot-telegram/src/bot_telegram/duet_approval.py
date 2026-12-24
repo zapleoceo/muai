@@ -2,7 +2,8 @@
 
 The agent cannot approve itself: only a button press whose from.id is OWNER_TELEGRAM_ID,
 on the very preview message, moves a pending send to approved — once. The bot then asks
-the userbot to send it over a secret only these two services hold.
+the userbot to send it over a secret only these two services hold. A message to the owner
+himself needs no approval: see own_messages.
 """
 from __future__ import annotations
 
@@ -10,7 +11,6 @@ import asyncio
 import logging
 import os
 from collections.abc import Awaitable, Callable
-from html import escape
 
 import httpx
 from aiogram import Bot
@@ -24,7 +24,8 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from vera_shared.db import duet_direct as direct
 from vera_shared.db import duet_pending as pending
 
-from bot_telegram import react_llm_notice
+from bot_telegram import own_messages, react_llm_notice
+from bot_telegram.message_style import Field, Quote, card, clock, moment
 
 log = logging.getLogger(__name__)
 PREFIX = "td:"
@@ -39,21 +40,21 @@ def enabled() -> bool:
     return bool(os.environ.get("DUET_APPROVAL_SECRET", ""))
 
 
+def _fields(item: pending.Pending) -> list[Field]:
+    reply = [("В ответ на сообщение", item.reply_to)] if item.reply_to else []
+    return [("Кому", item.chat_title or item.chat_id), *reply]
+
+
 def preview_html(item: pending.Pending) -> str:
-    reply = f"\nВ ответ на сообщение {item.reply_to}" if item.reply_to else ""
-    until = item.expires_at.strftime("%H:%M UTC")
-    return (f"<b>Claude Duet просит отправить от твоего имени</b>\n"
-            f"Кому: {escape(item.chat_title or str(item.chat_id))}{reply}\n"
-            f"Текст:\n<pre>{escape(item.text or '')}</pre>\nКнопки действуют до {until}.")
+    return card("Claude Duet просит отправить от твоего имени", _fields(item), [Quote(item.text or "")],
+                note=f"Кнопки действуют до {clock(item.expires_at)}.")
 
 
 def direct_notice_html(item: pending.Pending) -> str:
-    when = item.created_at.strftime("%Y-%m-%d %H:%M UTC") if item.created_at else "—"
-    reply = f"\nВ ответ на сообщение {item.reply_to}" if item.reply_to else ""
-    return (f"<b>Claude Duet отправил от твоего имени без подтверждения</b>\n"
-            f"Кому: {escape(item.chat_title or str(item.chat_id))}{reply}\nКогда: {when}\n"
-            f"Начало текста:\n<pre>{escape(item.text or '')}</pre>\n"
-            "Закрыть прямую отправку: Disconnect коннектора в claude.ai.")
+    when = [("Когда", moment(item.created_at))] if item.created_at else []
+    return card("Claude Duet отправил от твоего имени без подтверждения", [*_fields(item), *when],
+                [Quote(item.text or "", "Начало текста")],
+                note="Закрыть прямую отправку: Disconnect коннектора в claude.ai.")
 
 
 def buttons(pending_id: str) -> InlineKeyboardMarkup:
@@ -107,6 +108,7 @@ async def sync(bot: Bot, owner_id: int) -> None:
         await pending.announced(item.id, sent.message_id)
     for item in await direct.unshown():
         await _show_direct(bot, owner_id, item)
+    await own_messages.deliver_queued(bot, owner_id)
     await react_llm_notice.announce(bot, owner_id)
 
 

@@ -192,7 +192,10 @@ matches on it. If the watchdog re-pended an event mid-run (processing
 exceeded `STUCK_AFTER_S`) and another replica re-claimed it, the slow
 worker's stale result matches 0 rows and is discarded (logged as
 "fenced out") instead of overwriting the fresher state; its rel-extract
-is skipped too.
+is skipped too. Only events whose update matched contribute to counters,
+embedding and chunk writes, project overrides, or the `try_wake(id, TRIAGE)` call
+that releases the waiting inbox job after a `done` result. This check happens at
+the status update. The subsequent writes use separate transactions.
 
 `rel_extract` is **not** batched (fires per-event, fire-and-forget,
 unaffected either way).
@@ -338,9 +341,11 @@ brain-search отбирал ≤200 кандидатов полнотекстом
   `retrieval._primary_with_degrade`); по таймауту поиск повторяется без вектора
   и без ANN, то есть на полнотексте. Без вектора запроса `event_embeddings`
   в запросе не участвует вовсе.
-- **Дедуп `/v1/claude/remember`**: один запрос, косинус по halfvec в SQL
-  (`ORDER BY <=> LIMIT 1`), питоновского перебора нет. Индекс не нужен:
-  claude-событий за 7 дней десятки. Вектор запроса кастуется в `halfvec` без
+- **Дедуп `remember`** ([memory-entry.md](memory-entry.md)): один запрос, косинус по halfvec в SQL
+  (`ORDER BY (<=>) + 0 LIMIT 1`), питоновского перебора нет. С 22.12.2026 (план 6.3)
+  среди всех видимых фактов памяти (`claude`, `vera_memory`) без срока давности;
+  «+ 0» намеренно уводит запрос с общего ANN-индекса — фильтр по источнику после
+  ANN мог бы вернуть пустоту, а фактов памяти мало. Вектор запроса кастуется в `halfvec` без
   размерности — pgvector сверяет её с колонкой при сравнении (зашитая
   `halfvec(1024)` 13.09.2026 уронила CI, где колонка `halfvec(3)`). Запись —
   одна функция `vectors.embedding_upsert(event_id, vec)` для триажа, reembed и
@@ -551,6 +556,89 @@ processing is paused/paced.
   verified LLM citation or proof that the linked source supports the answer;
   post-deploy answer and source checks remain required. Other sources have no
   original link until account-specific resolution is implemented.
+
+### API контекста (`context/`, часть V1 «Офиса с нуля», 18.12.2026)
+
+`POST /context/event` и `POST /context/transaction` — пакет контекста для агентов
+одним вызовом, без LLM (формы — `api.md`). Свободный `/search` для агентов медленный
+(7–10 с без фильтров, T0), поэтому контекст собирается прямыми запросами по индексам.
+
+- **Дедлайн** (`context/deadline.py`): части ответа идут параллельно, каждая в своей
+  сессии. Каждая получает остаток `budget_ms` и как `asyncio.wait_for`, и как
+  `statement_timeout` в Postgres. Опоздавшая часть отдаёт пустое значение, ответ
+  получает `degraded=true`; вызов не падает.
+- **Видимость** — как у `/search`: скрытое событие — 404, скрытое и разговоры с Верой не
+  попадают в переписку и недавнее. Права доступа не меняются: вызов под тем же
+  `X-Internal-Secret`, что и `/search`.
+- **Переписка** (`thread`) — `vera_shared/events/neighbours.py` (`chat_scope`,
+  `side_query`): тот же чат Telegram/Slack/WhatsApp в пределах суток, та же цепочка
+  письма Gmail (`metadata.thread_id`) в пределах 90 дней. Тот же аккаунт, скрытое не
+  попадает. Источник без чата (запись голоса, письмо без `thread_id`) — только само событие.
+- **Автор** — связь `author` из `event_entities`; `role` — самая уверенная текущая связь
+  с владельцем из `relationships` (`client_of`, `boss_of`…), `owner` — пишет сам владелец.
+  `last_contact_at` и `related` — последние события с человеком до этого в том же аккаунте
+  и с той же видимостью, что соседи поиска (`neighbours.visible`): id берутся по
+  индексу `(entity_id, role, event_id DESC)` отдельно на каждую роль присутствия
+  (общий запрос с сортировкой по времени шёл 1,2 с).
+- **Карточки** — незакрытые `room_tasks` со ссылкой `refs` `{kind: event, ref: <id>}`.
+- `owner_actions` пока пустой: журнал действий владельца (миграция 092) ведёт часть D2.
+- **Транзакция** (`tx_repo.py`, `tx_match.py`): граница — то же правило, что у Финансов пульта
+  (`console-finance.md`): проект `personal` и точные пары (источник, аккаунт) из
+  `VERA_FINANCE_SOURCES` (`finance_scope`); пустой список — кандидатов нет. Окно `at ± window_days` (+12 ч). Регулярка в базе
+  отсекает строки без целой части суммы с любыми разделителями разрядов
+  (`1500` → `1[., ]?500`); сумму и валюту проверяет `vera_shared.money.amounts`
+  (общая с Финансами: `MONEY`, `parse_money`, `MASK` — маска остаётся только в Финансах). `match.amount`: `exact` — та же сумма
+  и валюта, `amount` — то же число без валюты или в другой. Оценка: 0,55 сумма + 0,25 близость
+  даты + 0,2 контрагент (слова из `counterparty_raw` без банковского шума в тексте или
+  авторе). Отрывок ±120 знаков вокруг суммы, через тот же `redact_view`, что у выдачи поиска;
+  новых фильтров и масок API не добавляет (правило владельца 18.12, комната #12688).
+  Кандидатов по сумме отдаёт `event_money` (098, часть V2, `event-money.md`) по индексу, регулярка по тексту добирает остальное.
+
+Код по файлам: маршруты `context_event`, `context_transaction` (`app.py`); формы
+`EventContextQuery`, `EventContext`, `ThreadItem`, `Author`, `Related`, `TransactionQuery`,
+`TransactionContext`, `Candidate`, `Match` (`context/models.py`); `Deadline`
+(`context/deadline.py`); `event_context` (`context/event_context.py`); `load_event`,
+`thread_before`, `recent_with`, `open_tasks` (`context/event_repo.py`); автор — `author_of`
+(→ `Person`) и `role_to_owner` в `vera_shared/graph/repo_event_author.py` (графовые таблицы
+сервисы читают только через `graph.repo`); `transaction_context` (`context/tx_context.py`); `Row`,
+`integer_pattern`, `rows_with_amount` (`context/tx_repo.py`); `find_amount`,
+`counterparty_tokens`, `score_row` (`context/tx_match.py`). Окно соседей по источнику —
+`window_for` в `vera_shared/events/neighbours.py`; заголовки письма для дозаполнения —
+`fetch_headers` в `ingestor_gmail/gmail_api.py`.
+
+**Кеш результатов (H2, T1 §18.3 п.4).** Флаг `CONTEXT_CACHE` (`context_cache_on`), по
+умолчанию выключен. Без него маршруты считают всё как раньше. С флагом маршруты идут через
+`cached_event_context` и `cached_transaction_context` (`context/cached.py`), а `embed_query`
+(`pipeline.py`) держит вектор запроса сутки (`VECTOR_TTL_S`). Ключ — модель последнего
+ответа эмбеддинга в процессе (`last_embed_model` в `broker_client.py`) и текст запроса:
+после смены модели у Брокера первый же промах переводит ключи на новую модель.
+
+- **`/context/event`** кешируется на 5 минут (`CONTEXT_TTL_S`). Ключ: событие, `before` и
+  отметка последнего видимого события того же чата (`chat_marker`). Новое или
+  дозагруженное сообщение чата меняет ключ.
+- **`/context/transaction`** кешируется по всем полям запроса, кроме `budget_ms`, и
+  отметке последнего события базы (`latest_event_id`).
+- Ответ с `degraded` и отказ «нет события» не кешируются.
+- Перед выдачей из кеша проверяется, не скрыл ли владелец одно из событий ответа
+  (`any_hidden`). Если скрыл, ответ считается заново.
+- Ключ кеша считается не дольше четверти бюджета ответа. Если не успел, ответ считается
+  без кеша. Ключ, проверка скрытых после попадания и расчёт идут под одной общей
+  границей `budget_ms`: проверка скрытых, не успевшая в остаток, не отдаёт ответ из кеша;
+  расчёт получает ровно остаток. Если осталось меньше `MIN_STATEMENT_MS` (50 мс), расчёт
+  не начинается и ответ сразу `degraded` (у `/context/event` — пустой пакет с `event_id`),
+  без нового обращения к базе. Дедлайн вызывающего (D1 — 1,5 с) так не превышается.
+- Хранилище — `TtlCache` в памяти процесса `brain-search`: 512 ответов по событиям, 256 по
+  операциям, 1024 вектора. Сброс — `forget_context_cache`. В базу и логи кеш не пишет.
+- Чего кеш не видит: карточки (`open_tasks`) и роль автора могут отставать до 5 минут.
+  Это заложенная в T1 цена кеша.
+- Тесты: `tests/unit/test_context_cache.py`.
+
+**Созвоны в поиске.** Триаж ставит всем событиям `voice` `nature=conversation_with_me`
+(`brain_triage/postprocess.py`), и поиск их отбрасывал вместе с разговорами с Верой:
+`kind=call` давал 0 результатов. Теперь `retrieval_filters.NOT_A_WORLD_EVENT`,
+`project_clause` и видимость соседей пропускают только пару `source='voice'` +
+`nature='conversation_with_me'` (`VOICE_IS_WORLD`); прочие исключённые классы (`my_intent`,
+`vera_chat`, скрытое) — как были, паритет проверяет `tests/unit/test_context_boundaries.py`.
 
 ### Полнотекст на нескольких языках (`fts.py`, миграция 031)
 
@@ -785,6 +873,38 @@ monthly report; exact-search refusals still apply. SIM uses it for СимДим�
 `shared_buffers` 512 МБ, каждый кортеж ANN под фильтр — случайное чтение. Дальше
 — память Postgres или хранимый tsvector (ранг без пересчёта to_tsvector).
 
+#### Частые слова вне полнотекста (`frequent_terms.py`, 13.12.2026)
+
+Прод 12.12.2026: «Что такое Wizardium?» — 6.5–7.7 с на вопрос, остальные 2–4 с.
+Замер по шагам в контейнере: эмбеддинг 0.6 с, ANN 2.7 с (параллельно), скоринг
+2 мс, а основная выборка — **7.1 с**. Это SQL полнотекста, не индекс: план —
+BitmapOr по всем четырём GIN (0.18 с), Parallel Bitmap Heap Scan 18 тыс. строк ×
+3 воркера, но в узле скана 7.0 с — `ts_rank` пересчитывает to_tsvector на каждом
+совпадении, плюс external merge sort 14 МБ на воркер; `EXPLAIN (ANALYZE, BUFFERS)`
+— 7.8 с, `shared read=17788`. Причина — стем: «такое» → `так`, и префикс `так:*`
+(так, также, такси, таких…) матчит 39 тыс. событий, 37 млн символов выжимок и
+12 млн — стенограмм. Одно `wizardium:*` (17 тыс. сообщений одного чата) — 1.0 с,
+«Hetzner» и «Кудрявцев» — 0.4–0.6 с.
+
+- **Стоп-лист** (`lang.py`): формы «такой»/«такий» — служебные, как уже были
+  «какой»/«який».
+- **Частые слова — по оценке планировщика** (`frequent_terms.drop_frequent_terms`,
+  вызывают `run_search` и `search_ranked` один раз до всех выборок, поэтому события
+  человека из вопроса ищутся по тому же запросу). Для
+  запроса из двух и более слов на каждое — `EXPLAIN (FORMAT JSON)` по
+  `ix_events_fts_russian` (только план, статистика GIN-выражения, ~5–10 мс на
+  запрос целиком); слово с оценкой ≥ `FREQUENT_TERM_SHARE` (5%) от `reltuples`
+  событий уходит из tsquery (`informative_terms`). Если за порогом все слова —
+  запрос как был, его цену держит бюджет. Оценка — по одной русской выжимке: OR
+  четырёх индексов планировщик складывает без пересечений. На SQLite и при
+  ошибке оценки — запрос без изменений (WARNING `fts: оценка частоты слов не
+  удалась`), в том числе когда она не уложилась в бюджет выборки (`side_step_ms`) или ждёт
+  блокировку дольше `LOCK_TIMEOUT_MS`. На проде (570 тыс. событий, порог 28 тыс.) уходит `такое:*`
+  (34 тыс.), остаются `wizardium` 17 тыс., `аренда` 27 тыс., `стоит` 20 тыс.
+- **Эффект** (тот же замер): основная выборка 7.1 → 1.3 с, `fetch_candidates`
+  6.5 → 0.7 с. Индекс не нужен, миграции нет. Дальше по той же цене —
+  хранимый tsvector (ранг без пересчёта to_tsvector).
+
 Any additional quotation (including a quoted chat name), unmatched/nested quote
 delimiters, escaped/newline quotations, quotations longer than 500 characters, and
 recognized negative wording outside the quotation retain the previous search
@@ -895,6 +1015,7 @@ from sums rather than silently treated as zero.
 | `lang.py` | `STOPWORDS` ru/uk/en/id, `is_stopword`, `content_words` — единственный список служебных слов |
 | `pipeline.py` | `query_terms` (tsquery + имена для account), `embed_query`, `search_ranked` — общий путь `/search` и инструмента агента |
 | `retrieval.py` | режимы выборки (`fetch_candidates`), основная выборка и ANN параллельно |
+| `frequent_terms.py` | `drop_frequent_terms`: слова в ≥ `FREQUENT_TERM_SHARE` событий вне полнотекста (оценка планировщика, `informative_terms`) |
 | `semantic.py` | ANN по векторам событий и кускам параллельно, `merge_legs` |
 | `accounts.py` | account, совпавшие со словами запроса (`fetch_matching_accounts`, подстрока — `matching_accounts`) |
 | `budget.py` | `SearchBudget`: `DEFAULT` и `LIVE` (потолки `retrieve_only`); `is_canceled` — таймаут, а не блокировка |
@@ -921,6 +1042,41 @@ from sums rather than silently treated as zero.
 ящиков и чатов (`PROJECT_ALIASES`, ILIKE по account, `chat_title = ANY`) у
 поиска больше нет: колонка `events.project` заполнена у 99.8% событий
 (532 из 471 тыс. — NULL; замер 2026-10-03).
+
+**Человек из вопроса** (2026-12-12, `person_names.py`, `person_scope.py`,
+`person_rows.py`, `person_search.py`). Слова с заглавной буквы (кроме первого слова
+фразы, `name_tokens`) приводятся к именительному падежу (`nominative_forms`: окончание вопроса →
+окончания, с которыми имя стоит в графе, плюс беглая гласная «Павлом» → Павел) и ищутся в именах,
+алиасах и username людей целым словом, кириллицей и латиницей (`name_pattern`: «Кудрявцевым»
+находит Kudryavtsev, «Сергеем» — Сергій, «Соловьева» — Соловьёв). Общая форма («Евгении», «Александра») ведёт
+и к мужскому, и к женскому имени: есть в графе оба — выбрать нельзя. Начало слова не совпадение:
+раньше пять букв резались до трёх, и «Slack» находил Славу, а «Мария» — Марка.
+Нужны оба слова имени, одиночное — от пяти букв. Кандидатов отдаёт графовый репозиторий
+(`find_people_by_name_pattern` → `PersonNamesRow`, `repo_person_lookup.py`): число совпавших слов
+считает сам SQL, до `MAX_PEOPLE_ROWS`, а при полном потолке список неполон и ответ пуст;
+сервис в таблицы графа сам не ходит. `resolve_people` берёт до трёх сущностей с хотя бы тремя
+событиями, владельца не считает. Несколько сущностей на одних словах вопроса — это один человек
+или никто (`unambiguous`). Один человек (`same_person`) — полные имена (от двух слов) сходятся до транслита и
+уменьшительных (`name_words`, `name_group`), у сущностей не по своему аккаунту Telegram и пара не
+отклонена владельцем (`rejected_pairs`): те же признаки, что у поиска дублей графа. Иначе это
+разные люди, выбрать нельзя, и поиск идёт без человека.
+`person_pool` одним запросом (`fetch_person_rows`, SQL — `person_rows_sql`, индекс `ix_event_entities_entity`)
+берёт последние 120 его событий плюс до 120 самых новых совпавших по словам среди последних 3000 и
+идёт параллельно с основной выборкой; `merge_focus` ставит их в начало пула.
+Событие, найденное и основной выборкой, сохраняет лучшие ранг и косинус, поэтому точный тикет
+остаётся первым. Вся цепочка запросов живёт в одном бюджете (`Deadline`, `side_step_ms`): для `LIVE` — потолок полнотекста, для
+обычного поиска — предел смыслового шага, ожидание блокировки — `LOCK_TIMEOUT_MS`. Превышение или
+сбой базы дают прежний результат без человека, в журнал идёт только тип ошибки.
+Пул подчиняется тому же контракту допустимых строк, что и основная выборка: `semantic_filter`
+(проект и окно дат из вопроса, без скрытых и без разговоров с Верой) плюс только связи
+`scope_ok`. Контракт применяется внутри отбора id, до LIMIT, иначе недопустимые свежие
+события вытесняли бы допустимые (интеграционный тест `test_person_rows_pg.py`).
+`score_candidates` даёт им `FOCUS_BONUS`, свежесть считает только у них и втрое
+сильнее (`FOCUS_RECENCY_FACTOR`). Замер на проде до правок ревью 22.12.2026 (7 вопросов, топ-5, два прогона): событий про нужного человека
+было 1, 3, 4, 0, 0 из 5 — стало 5 во всех пяти; время 2,2–4,2 с, кроме «последние
+сообщения от Ли Визардиум» — 7 с, как и без человека (медленна основная выборка этого
+вопроса). Вопросы без людей не изменились. Первая версия гоняла полную выборку на
+каждую сущность и шла до 11 с.
 
 **Свежесть** (2026-12-12, `recency.py`). К score добавляется
 `recency_weight × 0,5^(возраст_в_днях/30)`: `recency_bonus` — сама надбавка,
@@ -1049,3 +1205,9 @@ it does not alter stored events, triage, links, or embedding jobs.
 `ready_subtype` (2026-11-12) убран и из строгой JSON-схемы триажа, и из записи воркера,
 и из ответа gateway: поле было IT STEP-специфичным и без читателей. Колонка
 `events.ready_subtype` осталась (без миграции), новые строки получают NULL.
+
+## Размер запросов
+
+В brain-triage общая схема и правила идут до текста события. Для групп общий префикс совпадает при одинаковом размере группы и одинаковых инструкциях. Содержимое и идентификаторы передаются при каждом вызове. Попадание в кэш зависит от провайдера и измеряется отдельно.
+
+Диспетчер, PM и brain-search используют prompt_json из vera_shared.llm.prompt_json для компактной записи JSON в тексте запроса. Порядок ключей, пробелы внутри строк и пустые значения сохраняются. Лимиты контекста поиска применяются к итоговому представлению.

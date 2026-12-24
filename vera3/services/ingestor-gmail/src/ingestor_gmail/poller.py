@@ -25,6 +25,7 @@ from vera_shared.ingest import insert_events, sync_author_entities
 from vera_shared.timeutil import utc_naive_now
 
 from ingestor_gmail import gmail_api
+from ingestor_gmail.attachments import apply_blocks, attachment_blocks, live_enabled
 from ingestor_gmail.gmail_api import (
     HistoryExpired,
     ScopeInsufficient,
@@ -146,6 +147,8 @@ class Sync:
             messages = await fetch_full_messages(self.token, [mid])
             specs = [_format_event(acc.email, m) for m in messages
                      if not {"SPAM", "TRASH", "DRAFT"}.intersection(m.get("labelIds", []))]
+            if specs:
+                await self.add_attachments(messages[0], specs[0])
             del messages  # release MIME parts before fetching another message
             if not specs:
                 continue
@@ -157,6 +160,19 @@ class Sync:
             await sync_author_entities(fresh, source="gmail",
                                        author_of=_correspondent_entity_of(acc.email))
         return True
+
+    async def add_attachments(self, msg: dict, spec: dict) -> None:
+        """Текст вложений в событие; сбой чтения вложений не мешает сохранить письмо.
+        Только по явному режиму и для личных ящиков (`attachments.live_enabled`)."""
+        if not live_enabled(self.account.email):
+            return
+        try:
+            async with httpx.AsyncClient(timeout=30) as client:
+                blocks, names = await attachment_blocks(client, self.token, msg)
+        except Exception as e:  # noqa: BLE001 — письмо важнее вложения
+            log.warning("вложения письма %s пропущены: %s", msg.get("id"), e)
+            return
+        apply_blocks(spec, blocks, names)
 
     async def run(self, box: Mailbox) -> str | None:
         acc = self.account
@@ -258,11 +274,28 @@ async def schedule(boxes: dict[int, Mailbox]) -> None:
             box.task = asyncio.create_task(poll_account(account, box))
 
 
+async def start_hub_server():
+    """Internal `/hub/{op}` for the MCP hub, on :8000 inside the Docker network only."""
+    import uvicorn
+    from fastapi import FastAPI
+
+    from ingestor_gmail.hub_http import router
+    from ingestor_gmail.mark_read import router as mark_read_router
+
+    app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
+    app.include_router(router())
+    app.include_router(mark_read_router())
+    server = uvicorn.Server(uvicorn.Config(app, host="0.0.0.0", port=8000,
+                                           log_level="warning", access_log=False))
+    return asyncio.create_task(server.serve())
+
+
 async def main_loop() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
     await init_engine()
     boxes: dict[int, Mailbox] = {}
+    _hub_task = await start_hub_server()
     log.info("Gmail history polling every %ss", POLL_S)
     while True:
         start = monotonic()

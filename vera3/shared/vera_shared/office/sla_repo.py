@@ -6,7 +6,7 @@ from datetime import datetime
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-CAPTURE_KINDS = ("claimed", "handoff_accept")
+CAPTURE_KINDS = ("claimed", "handoff_accept", "offer_accepted")
 
 # Окно — по created_at задачи; тестовые комнаты и проект Sandbox не в выборке.
 # full — от получения источником (room_task_origin.created_at), если задача пришла через intake.

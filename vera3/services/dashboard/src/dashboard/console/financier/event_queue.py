@@ -1,0 +1,171 @@
+"""Read dispatcher handoffs, never raw messages. Keep one current decision per event in Studio (084)."""
+from __future__ import annotations
+
+from typing import Any
+
+from sqlalchemy import (
+    ColumnElement,
+    String,
+    and_,
+    bindparam,
+    cast,
+    func,
+    or_,
+    select,
+    text,
+)
+from sqlalchemy.ext.asyncio import AsyncSession
+from vera_shared.db.engine import get_session
+from vera_shared.db.models import EventRow as Event
+from vera_shared.db.models_console import ConsoleStudioItemRow as Doc
+from vera_shared.db.models_inbox import InboxItemRow as Item
+from vera_shared.db.models_money import EventMoneyRow as Money
+from vera_shared.inbox import business
+from vera_shared.inbox.clarification import KIND as QUESTION
+from vera_shared.inbox.policy import verified_projects
+from vera_shared.inbox.project_rules import inbox_project_key
+from vera_shared.projects.source_identity import is_sepay_sender, is_veranda_mail
+from vera_shared.timeutil import utc_naive_now
+
+from dashboard.console.financier import flag, media_wait
+from dashboard.console.financier.suggestions import fingerprint
+
+KIND = "finance_event_result"
+LABELS = {"include": "Учесть", "exclude": "Исключить", "clarify": "Уточнить"}
+NO_OPERATION = "no_operation"  # set by event_outcome, never by the model
+
+
+def in_queue() -> ColumnElement[bool]:
+    """Items of the Financier. One with a project card made by `event_outcome` stays, a statement may come later."""
+    carded = select(Doc.id).where(Doc.kind == KIND, Doc.id == Item.source_ref,
+                                  Doc.body["card"].as_string().is_not(None)).exists()
+    return and_(Item.source_kind == "event", Item.status == "decided",
+                or_(and_(Item.reaction == "to_finance", Item.task_id.is_(None)), carded))
+
+
+async def handoffs(db: AsyncSession, *, ids: list[int], lock: bool = False) -> list[dict[str, Any]]:
+    """What the Financier may review. The last guard: reports of a business project never get here."""
+    return (await _split(db, ids, lock))[0]
+
+
+async def reports(db: AsyncSession, *, ids: list[int], lock: bool = False) -> dict[int, str]:
+    """Handed over earlier, but these are ordinary reports of a business project without an operation."""
+    return (await _split(db, ids, lock))[1]
+
+
+async def _split(db: AsyncSession, ids: list[int], lock: bool) -> tuple[list[dict[str, Any]], dict[int, str]]:
+    query = select(Item, Event.id, Event.project, Event.source, Event.account, Event.metadata_, Event.nature,
+                   Event.triage_metadata, Event.triage_status, Event.content_text, Event.occurred_at).join(
+        Event, Item.source_ref == cast(Event.id, String)).where(
+        in_queue(), Event.triage_status.is_distinct_from("hidden"))
+    query = query.where(Event.id.in_(ids))
+    if lock:
+        await db.execute(select(Event.id).where(Event.id.in_(ids)).with_for_update())
+        query = query.with_for_update(of=Item)
+    rows = await db.execute(query.order_by(Item.id.desc()))
+    batch, events = [], []
+    for item, ident, project, source, account, meta, nature, triage, status, content, at in rows:
+        receipt = item.kv_receipt or {}
+        if (is_sepay_sender(source, meta) or is_veranda_mail(source, account, meta)
+                or is_veranda_mail(item.source, item.account, meta)
+                or receipt.get("project_rule") in ("veranda_mail", "veranda_sepay")):
+            continue
+        batch.append({"event_id": ident, "item_id": item.id, "source": source,
+                      "project": inbox_project_key(receipt.get("project") or project),
+                      "tx_id": item.tx_id})
+        events.append({"id": ident, "source": source, "account": account, "meta": meta, "nature": nature,
+                       "triage": triage, "status": status, "content": content, "at": at})
+    if not batch:
+        return [], {}
+    keys = [row["event_id"] for row in batch]
+    links = await db.execute(text(
+        "SELECT event_id, min(tx_id) FROM fin_tx_links WHERE kind='receipt' AND event_id IN :ids"
+        " GROUP BY event_id HAVING count(*)=1").bindparams(bindparam("ids", expanding=True)), {"ids": keys})
+    linked = dict(links.all())
+    questions = dict((await db.execute(select(Doc.id, Doc.body).where(
+        Doc.kind == QUESTION, Doc.id.in_([str(k) for k in keys])))).all())
+    answers = {key: body.get("answered_at") for key, body in questions.items()}
+    choices = await verified_projects(events, db)
+    for event in events:
+        event["owner_answer"] = questions.get(str(event["id"]), {}).get("answer")
+    kept = await business.confirmed(db, events, choices)
+    facts: dict[int, list[dict]] = {}
+    for money in (await db.execute(select(Money.event_id, Money.amount, Money.currency, Money.origin,
+                                          Money.occurred_at).where(Money.event_id.in_(keys))
+                                   .order_by(Money.id))).mappings():
+        facts.setdefault(money["event_id"], []).append(dict(money))
+    saved = await decisions(db, batch)
+    media = {event["id"]: event for event in events}
+    for row in batch:
+        before = saved.get(row["event_id"], {})
+        if before.get("operation"):  # a new input, so the message is reviewed again
+            row["operation"] = before["operation"]
+        if before.get("media"):
+            row["media"] = before["media"]
+        if before.get("decision") in media_wait.REASONS:  # recognized, failed for good or queued again
+            state = media_wait.state(media[row["event_id"]], utc_naive_now())
+            if state != before["decision"]:
+                row["media"] = state
+        row["tx_id"] = row["tx_id"] or linked.get(row["event_id"])
+        row["money"] = facts.get(row["event_id"], [])
+        row["revision"] = fingerprint(row, answers.get(str(row["event_id"])))
+        if before.get("card"):
+            row["card"] = before["card"]
+        choice = choices.get(row["event_id"])
+        row["business"] = bool(choice and choice.project in business.BUSINESS_PROJECTS)
+    return [row for row in batch if row["event_id"] not in kept], kept
+
+
+async def decisions(db: AsyncSession, items: list[dict]) -> dict[int, dict]:
+    keys = [str(item["event_id"]) for item in items]
+    if not keys:
+        return {}
+    return {int(key): body for key, body in await db.execute(
+        select(Doc.id, Doc.body).where(Doc.kind == KIND, Doc.id.in_(keys)))}
+
+
+async def progress() -> dict[str, int]:
+    """Финансовые события всех дат: сколько всего, решено, ждёт владельца, осталось и закрыто как отчёты проекта."""
+    count = {"total": 0, "done": 0, "waiting_owner": 0, "left": 0}
+    async with get_session() as db:
+        for name, kind, field, value in (
+                ("closed_reports", QUESTION, "closed_by", business.RULE),
+                ("closed_no_operation", QUESTION, "closed_by", NO_OPERATION),
+                ("no_operation", KIND, "decision", NO_OPERATION),
+                ("waiting_recognition", KIND, "decision", media_wait.WAITING),
+                ("unread_media", KIND, "decision", media_wait.UNREAD)):
+            count[name] = int(await db.scalar(select(func.count()).select_from(Doc).where(
+                Doc.kind == kind, Doc.body[field].as_string() == value)) or 0)
+    before = None
+    while True:
+        async with get_session() as db:
+            query = select(Item.id, Item.source_ref).where(in_queue())
+            if before is not None:
+                query = query.where(Item.id < before)
+            page = (await db.execute(query.order_by(Item.id.desc()).limit(500))).all()
+            if not page:
+                return count
+            before = page[-1].id
+            ids = [int(ref) for _, ref in page if ref.isdecimal() and int(ref) < 2**63]
+            items = await handoffs(db, ids=ids) if ids else []
+            docs = await decisions(db, items)
+        for item in items:
+            body = docs.get(item["event_id"], {})
+            decided = body.get("decision") if body.get("revision") == item["revision"] else None
+            count["total"] += 1
+            count["left" if not decided or decided == media_wait.WAITING else "waiting_owner" if decided == "clarify" else "done"] += 1
+
+
+async def event_results(ids: list[int]) -> dict[int, str]:
+    if not ids or not flag.enabled():
+        return {}
+    async with get_session() as db:
+        items = await handoffs(db, ids=ids)
+        docs = await decisions(db, items)
+    results = {}
+    for item in items:
+        body = docs.get(item["event_id"], {})
+        label = {**LABELS, **dict.fromkeys((NO_OPERATION, *media_wait.REASONS), "Информация проекта")}.get(body.get("decision"))
+        if label and body.get("revision") == item["revision"]:
+            results[item["event_id"]] = f"Финансист · {label} · {body['reason']}"
+    return results

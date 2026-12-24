@@ -78,32 +78,70 @@ async def test_oauth_enrollment_and_independent_acknowledgements(
             assert data["agent"] == actor
             assert data["rules"] == snapshot()
         assert data["required"] == "room_executor_register"
-        assert not (await tool(b, "room_task_claim", task_id="fixture-task"))["ok"]
+        # Registration stays mandatory before admission (owner's rule).
+        refused = await tool(b, "room_task_claim", task_id="fixture-unregistered")
+        assert not refused["ok"] and refused["required"] == "room_executor_register"
+        assert not (await tool(b, "room_task_next"))["ok"]
         one = await tool(b, "room_executor_register", model="fixture-1")
         two = await tool(b, "room_executor_register", model="fixture-2")
         assert one["instance_id"] != two["instance_id"]
         handle = one["instance"]
+        assert one["passport_request"]["tool"] == "room_executor_report"
+        response = await tool(b, "room_executor_report", instance=handle,
+                              model={"declared": "fixture-1"}, hardware={"name": "Acer"})
+        assert response["ok"] and response["executor_id"] == one["instance_id"]
+        assert "passport_request" not in await tool(b, "room_inbox", instance=handle)
         rule = snapshot()
         ack = {"version": rule["version"], "sha256": rule["sha256"], "instance": handle}
         assert not (await tool(b, "room_rules_ack", **{**ack, "version": -1}))["ok"]
         assert (await tool(a, "room_rules_ack", **ack))["stale"]
-        assert not (
-            await tool(b, "room_post", body="test", status="request", instance=handle)
+        for method in ("room_tasks", "room_task_inventory", "room_task_changes", "room_history"):
+            work = {"messages", "tasks", "my_tasks", "events", "changes"}
+            blocked = await tool(b, method)
+            assert blocked["required"] == "room_executor_register"
+            assert blocked["ok"] is False and not work.intersection(blocked)
+            # Unread rules are a hint next to the answer, not a refusal.
+            served = await tool(b, method, instance=handle)
+            assert "required" not in served and work.intersection(served)
+            assert served["rules_outdated"] and served["rules_hint"]
+        sender = (await tool(a, "room_executor_register", model="fixture-3", session="trial"))["instance"]
+        assert (await tool(a, "room_rules_ack", **{**ack, "instance": sender}))["ok"]
+        early = await tool(b, "room_task_claim", task_id="fixture-unregistered", instance=handle)
+        assert early["ok"] and early["rules_outdated"] and "required" not in early
+        assert (await tool(b, "room_rules_ack", **ack))["ok"]
+        assert "required" not in await tool(a, "room_task_next", instance=sender)
+        for actor, own in [(a, sender), (b, handle)]:
+            reported = await tool(actor, "room_executor_report", instance=own, work=[])
+            assert reported["passport_receipt"]["recorded"] and reported["next_step"] == "room_task_next"
+        assert (await tool(b, "room_task_claim", task_id="fixture-unregistered", instance=handle))["ok"]
+        report = await tool(b, "room_executor_report", instance=handle, work=[{"task_id": "stale"}])
+        check = report["pm_briefing"]["work_check"]
+        assert check["missing_from_report"] == ["fixture-unregistered"]
+        assert check["without_current_lease"] == ["stale"]
+        assert report["next_step"] == "room_task_next"
+        fixed = await tool(b, "room_executor_report", instance=handle, work=[{"task_id": "fixture-unregistered"}])
+        assert not fixed["pm_briefing"]["work_check"]["missing_from_report"]
+        other = await tool(a, "room_executor_report", instance=sender, work=[])
+        assert "fixture-unregistered" not in repr(other)
+        assert (
+            await tool(b, "room_post", body="test", status="request",
+                       task_id="fixture-unregistered", instance=handle)
         )["ok"]
         for _ in range(2):
             assert (await tool(b, "room_rules_ack", **ack))["ok"]
         assert "rules" not in await tool(b, "room_inbox", instance=handle)
-        assert (await tool(b, "room_inbox", instance=two["instance"]))[
-            "required"
-        ] == "room_rules_ack"
+        unread = await tool(b, "room_inbox", instance=two["instance"])
+        assert unread["rules"] == snapshot() and "required" not in unread
         with monkeypatch.context() as changed:
             changed.setattr("vera_mcp.office_rules.VERSION", rule["version"] + 1)
-            assert (await tool(b, "room_task_next", instance=handle))["rules_outdated"]
+            assert (await tool(b, "room_inbox", instance=handle))["rules_outdated"]
+            going = await tool(b, "room_task_next", instance=handle)
+            assert going["rules_outdated"] and "required" not in going
         msg = (
             await tool(
                 a,
                 "room_post",
-                message_id="fixture-msg",
+                instance=sender, message_id="fixture-msg",
                 body="synthetic",
                 status="info",
             )
@@ -115,41 +153,37 @@ async def test_oauth_enrollment_and_independent_acknowledgements(
             (b, "other", False),
             (a, "shared", False),
         ]:
-            q = await tool(actor, "room_inbox", consumer=key)
+            q = await tool(actor, "room_inbox", consumer=key, instance=sender if actor == a else handle)
             assert (q["cursor"] == msg["id"]) == seen
         claim = await tool(
-            a, "room_task_claim", task_id="fixture-task", session="trial"
+            a, "room_task_claim", task_id="fixture-task", session="trial", instance=sender
         )
         assert claim["ok"]
         hand = await tool(
             a,
-            "room_task_handoff",
+            "room_task_handoff", instance=sender,
             task_id="fixture-task",
             fencing_token=claim["task"]["fencing_token"],
             to=b,
         )
         assert hand["ok"]
-        assert not (
-            await tool(
-                b,
-                "room_task_handoff_accept",
-                task_id="fixture-task",
-                instance=two["instance"],
-            )
-        )["ok"]
         new = await tool(
             b,
             "room_task_handoff_accept",
             task_id="fixture-task",
             session="receiver",
-            instance=handle,
+            instance=two["instance"],
         )
-        assert new["ok"] and new["task"]["lease_holder"] == b
+        assert new["ok"] and new["task"]["lease_holder"] == b and new["rules_outdated"]
         assert new["task"]["fencing_token"] > claim["task"]["fencing_token"]
         renewed = await tool(
             b, "room_executor_register", model="fixture-3", resume=handle
         )
         assert (await tool(b, "room_rules_ack", **ack))["stale"]
-        assert (await tool(b, "room_inbox", instance=renewed["instance"]))[
-            "required"
-        ] == "room_rules_ack"
+        again = await tool(b, "room_inbox", instance=renewed["instance"])
+        assert again["rules_outdated"] and "required" not in again
+        assert renewed["instance_id"] == one["instance_id"]
+        current = renewed["instance"]
+        repeat = await tool(b, "room_rules_ack", **{**ack, "instance": current})
+        assert repeat["next_step"] == "room_executor_report"
+        assert "required" not in await tool(b, "room_task_next", instance=current)

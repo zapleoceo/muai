@@ -30,7 +30,7 @@ async def _app(scope, receive, send) -> None:
 async def _call(headers=None, body: bytes | None = None) -> list[dict]:
     payload = body if body is not None else json.dumps(
         {"jsonrpc": "2.0", "id": 7, "method": "tools/call",
-         "params": {"name": "room_post", "arguments": {"text": CANARY}}}).encode()
+         "params": {"name": "room_post", "arguments": {"body": CANARY, "instance": "li_TEST.private-handle"}}}).encode()
     msgs = [{"type": "http.request", "body": payload, "more_body": False}]
     sent: list[dict] = []
 
@@ -65,6 +65,7 @@ async def test_insert_scheduled_with_sanitized_fields(monkeypatch) -> None:
     await _call([(b"x-request-id", b"cid-1"), (b"user-agent", b"cl ient/1;\n")])
     await _drain()
     (row,) = rows
+    assert "private-handle" not in str(row) and CANARY not in str(row)
     assert row["cid"] == "cid-1"
     assert (row["method"], row["actor"], row["rpc"], row["tool"], row["rpc_id"]) == (
         "POST", "claude", "tools/call", "room_post", "7")

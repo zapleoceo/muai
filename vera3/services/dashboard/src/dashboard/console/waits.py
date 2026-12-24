@@ -1,0 +1,209 @@
+"""Кого или чего ждёт карточка доски: владельца, агента, срока или другой карточки. Только чтение.
+
+Правила и порядок описаны в docs/agents-now.md. Число запросов постоянно и не зависит от числа карточек.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+
+from sqlalchemy import and_, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
+from vera_shared.redact_view import redact_view
+from vera_shared.room.attention import (
+    ANSWERED,
+    CANCELLED,
+    DONE,
+    JIRA,
+    NEEDS_OWNER,
+    RECOVERY_HOLD,
+)
+
+from dashboard.console.areas import AreaRules, area_of
+from dashboard.console.contracts import WaitsFor
+from dashboard.tasks_service import TaskItem
+
+FINAL = (DONE, CANCELLED)
+OWNER_NAMES = frozenset({"owner", "dima"})
+QUESTION_WINDOW = timedelta(days=7)
+QUESTION_LIMIT = 500
+_HELD, _WAITING, _OFFER = ("claimed", "handoff_accept"), "waiting", "handoff_offer"
+
+Key = tuple[str, str]
+Marks = dict[tuple[str, str, str], datetime]
+
+
+@dataclass(frozen=True)
+class Waits:
+    """Ответ для набора карточек; нет ключа — ожидания (или живого держателя) нет."""
+    waits_for: dict[Key, WaitsFor] = field(default_factory=dict)
+    held_since: dict[Key, datetime] = field(default_factory=dict)
+
+
+def asks_owner(item: TaskItem) -> bool:
+    """Ждёт ответа владельца на вопрос, а не проверки доставки голосового результата."""
+    row = item.row
+    # Older clients recorded a decision request as wait(owner). It has a dedicated
+    # wait_resolve action and must not trigger a second Telegram message.
+    legacy = (row.status not in FINAL and row.waiting_decision_owner == "owner"
+              and row.waiting_until is not None and bool(row.waiting_reason) and item.attention.question_with != JIRA)
+    return (item.attention.state == NEEDS_OWNER or legacy) and item.voice_delivery is None
+
+
+def _key(row: RoomTaskRow) -> Key:
+    return row.room, row.task_id
+
+
+def _live(row: RoomTaskRow, now: datetime) -> bool:
+    return bool(row.lease_holder and row.lease_until is not None and row.lease_until > now)
+
+
+def _name(value: str | None) -> str | None:
+    """Имя с похожей на секрет частью не показываем совсем."""
+    return value if value and redact_view(value) == value else None
+
+
+def _is_owner(name: str | None) -> bool:
+    return (name or "").strip().casefold() in OWNER_NAMES
+
+
+async def _marks(s: AsyncSession, keys: set[Key]) -> Marks:
+    """Время последнего взятия, объявленного ожидания и предложенной передачи."""
+    e = RoomTaskEventRow
+    offer = and_(e.kind == _OFFER, e.data["action"].as_string() == "offer")
+    rows = (await s.execute(
+        select(e.room, e.task_id, e.kind, func.max(e.at))
+        .where(e.room.in_({r for r, _ in keys}), e.task_id.in_({t for _, t in keys}),
+               or_(e.kind.in_((*_HELD, _WAITING)), offer))
+        .group_by(e.room, e.task_id, e.kind))).all()
+    return {(room, task_id, kind): at for room, task_id, kind, at in rows if (room, task_id) in keys}
+
+
+async def _open_dependencies(s: AsyncSession, rows: list[RoomTaskRow]) -> dict[Key, RoomTaskRow]:
+    wanted = {(r.room, str(d)) for r in rows for d in r.depends_on or []}
+    if not wanted:
+        return {}
+    t = RoomTaskRow
+    found = await s.scalars(
+        select(t).options(load_only(t.room, t.task_id, t.project, t.refs, t.paths, t.lease_holder,
+                                    t.holder_session, t.lease_until))
+        .where(t.room.in_({r for r, _ in wanted}), t.task_id.in_({d for _, d in wanted}),
+               t.status.notin_(FINAL)))
+    return {_key(row): row for row in found if _key(row) in wanted}
+
+
+async def _agent_questions(s: AsyncSession, rows: list[RoomTaskRow],
+                           now: datetime) -> dict[Key, tuple[str, datetime]]:
+    """Последний вопрос держателя другому агенту по этой карточке, на который тот не ответил."""
+    held = {_key(row): row for row in rows if _live(row, now)}
+    if not held:
+        return {}
+    m = RoomMessageRow
+    scope = (m.room.in_({r for r, _ in held}), m.task_id.in_({t for _, t in held}))
+    asked = (await s.execute(
+        select(m.id, m.message_id, m.room, m.task_id, m.from_agent, m.from_session, m.to_agent,
+               m.created_at)
+        .where(*scope, m.status == "question", m.to_agent.is_not(None),
+               m.created_at >= now - QUESTION_WINDOW)
+        .order_by(m.id.desc()).limit(QUESTION_LIMIT))).all()
+    asked = [q for q in asked if _by_holder(q, held.get((q.room, q.task_id)), now)]
+    if not asked:
+        return {}
+    replies = (await s.execute(
+        select(m.id, m.room, m.task_id, m.from_agent, m.in_reply_to)
+        .where(m.room.in_({q.room for q in asked}), m.id > min(q.id for q in asked),
+               m.from_agent.in_({q.to_agent for q in asked}), m.status != "ack",
+               or_(m.in_reply_to.in_({q.message_id for q in asked}),
+                   m.task_id.in_({q.task_id for q in asked}))))).all()
+    out: dict[Key, tuple[str, datetime]] = {}
+    for q in asked:
+        answered = any(r.room == q.room and r.from_agent == q.to_agent and r.id > q.id
+                       and (r.in_reply_to == q.message_id or r.task_id == q.task_id) for r in replies)
+        if not answered:
+            out.setdefault((q.room, q.task_id), (q.to_agent, q.created_at))
+    return out
+
+
+def _by_holder(question, row: RoomTaskRow | None, now: datetime) -> bool:
+    """Вопрос нынешнего держателя другому агенту, после которого он не пошёл дальше."""
+    if (row is None or question.from_agent != row.lease_holder or not question.to_agent
+            or question.to_agent == question.from_agent or _is_owner(question.to_agent)):
+        return False
+    if question.from_session and row.holder_session and question.from_session != row.holder_session:
+        return False
+    waits = row.waiting_until is not None and row.waiting_until > now
+    return waits or row.last_progress_at is None or row.last_progress_at <= question.created_at
+
+
+def _dependency(row: RoomTaskRow, found: dict[Key, RoomTaskRow], rules: AreaRules,
+                now: datetime) -> WaitsFor | None:
+    """Карточку другой области или с похожим на секрет номером не называем: только сам факт ожидания."""
+    cards = [found[(row.room, str(d))] for d in row.depends_on or []
+             if str(d) != row.task_id and (row.room, str(d)) in found]
+    if not cards:
+        return None
+    area = area_of(row, rules)
+    shown = next((c for c in cards if area_of(c, rules) == area and _name(c.task_id)), None)
+    if shown is None:
+        return WaitsFor(kind="task")
+    live = _live(shown, now)
+    return WaitsFor(kind="task", task_id=shown.task_id,
+                    agent=_name(shown.lease_holder) if live else None,
+                    session=_name(shown.holder_session) if live else None)
+
+
+def _wait(item: TaskItem, now: datetime, rules: AreaRules, marks: Marks,
+          questions: dict[Key, tuple[str, datetime]],
+          found: dict[Key, RoomTaskRow]) -> WaitsFor | None:
+    """Первая подходящая причина: владелец, агент, срок, карточка."""
+    row, att = item.row, item.attention
+    declared = marks.get((*_key(row), _WAITING))
+    if asks_owner(item):
+        return WaitsFor(kind="owner", since=att.since if att.state == NEEDS_OWNER else declared)
+    if att.question_with:
+        return WaitsFor(kind="agent", agent=att.question_with, since=att.since)
+    if att.owner_paused:
+        return WaitsFor(kind="time" if att.snoozed_until else "owner")
+    if _is_owner(row.waiting_decision_owner):
+        return WaitsFor(kind="owner", since=declared)
+    if att.state == RECOVERY_HOLD:
+        return WaitsFor(kind="owner", since=att.since)
+    if att.state == ANSWERED:
+        return None  # ответ уже есть, ход за исполнителем
+    if row.pending_handoff_to and _live(row, now):
+        return WaitsFor(kind="agent", agent=_name(row.pending_handoff_to),
+                        since=marks.get((*_key(row), _OFFER)))
+    if row.waiting_decision_owner:
+        return WaitsFor(kind="agent", agent=_name(row.waiting_decision_owner), since=declared)
+    if _key(row) in questions:
+        agent, since = questions[_key(row)]
+        return WaitsFor(kind="agent", agent=_name(agent), since=since)
+    if row.waiting_until is not None and row.waiting_until > now:
+        return WaitsFor(kind="time", since=declared)
+    return _dependency(row, found, rules, now)
+
+
+async def board_waits(items: list[TaskItem], now: datetime, rules: AreaRules) -> Waits:
+    """Ожидания и время взятия для открытых карточек: не больше четырёх запросов на весь набор."""
+    opened = [item for item in items if item.row.status not in FINAL]
+    if not opened:
+        return Waits()
+    rows = [item.row for item in opened]
+    async with get_session() as s:
+        marks = await _marks(s, {_key(row) for row in rows})
+        found = await _open_dependencies(s, rows)
+        questions = await _agent_questions(s, rows, now)
+    waits: dict[Key, WaitsFor] = {}
+    held: dict[Key, datetime] = {}
+    for item in opened:
+        key = _key(item.row)
+        wait = _wait(item, now, rules, marks, questions, found)
+        if wait is not None:
+            waits[key] = wait
+        taken = [at for kind in _HELD if (at := marks.get((*key, kind))) is not None]
+        if taken and _live(item.row, now):
+            held[key] = max(taken)
+    return Waits(waits, held)

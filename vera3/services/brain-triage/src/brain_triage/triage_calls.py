@@ -14,6 +14,7 @@ from typing import Any
 from vera_shared.db.models import EventRow
 from vera_shared.llm.circuit import llm_cooldown_remaining_s
 from vera_shared.llm.client import chat_async, embed
+from vera_shared.llm.queue_route import TRIAGE_QUEUE
 from vera_shared.text_chunks import llm_excerpt
 from vera_shared.timeutil import utc_naive_now
 
@@ -71,10 +72,12 @@ async def triage_one(event_row: EventRow) -> dict[str, Any] | None:
     response_text, meta = await chat_async(
         messages=[{"role": "user", "content": prompt}],
         capability=await resolve_triage_capability() or "chat:fast",
+        queue=TRIAGE_QUEUE,
+        long_poll=True,
         response_format=TRIAGE_JSON_SCHEMA,
         max_tokens=1500,
         temperature=0.3,
-        workflow="triage",
+        workflow="triage", agent="triage",
         event_id=event_row.id,
     )
 
@@ -84,7 +87,7 @@ async def triage_one(event_row: EventRow) -> dict[str, Any] | None:
     if not isinstance(parsed, dict):
         raise ValueError(f"Expected JSON object, got {type(parsed).__name__}")
 
-    parsed = postprocess_triage(parsed, event_row.source)
+    parsed = postprocess_triage(parsed, event_row.source, event_row.metadata_)
     parsed["triaged_by_provider"] = meta.get("provider")
     parsed["triaged_by_model"] = meta.get("model")
     parsed["triaged_at"] = utc_naive_now().isoformat()
@@ -108,10 +111,12 @@ async def triage_group_batch(rows: list[EventRow]) -> dict[int, dict[str, Any] |
     response_text, meta = await chat_async(
         messages=[{"role": "user", "content": prompt}],
         capability=await resolve_triage_capability() or "chat:fast",
+        queue=TRIAGE_QUEUE,
+        long_poll=True,
         response_format=TRIAGE_BATCH_JSON_SCHEMA,
         max_tokens=350 * len(rows) + 500,
         temperature=0.3,
-        workflow="triage",
+        workflow="triage", agent="triage-batch", template_vars={"n": len(rows)},
         event_id=rows[0].id,
     )
 
@@ -121,15 +126,15 @@ async def triage_group_batch(rows: list[EventRow]) -> dict[int, dict[str, Any] |
         raise ValueError(f"Expected {{'results': [...]}}, got {type(parsed).__name__}")
 
     by_id: dict[int, dict[str, Any]] = {}
-    src_by_id = {r.id: r.source for r in rows}
+    row_by_id = {r.id: r for r in rows}
     for item in parsed["results"]:
         if not isinstance(item, dict):
             continue
         eid = item.get("event_id")
-        if not isinstance(eid, int) or eid not in src_by_id:
+        if not isinstance(eid, int) or eid not in row_by_id:
             continue  # LLM выдумала event_id — игнорируем, не наше событие
         item.pop("event_id", None)
-        item = postprocess_triage(item, src_by_id[eid])
+        item = postprocess_triage(item, row_by_id[eid].source, row_by_id[eid].metadata_)
         item["triaged_by_provider"] = meta.get("provider")
         item["triaged_by_model"] = meta.get("model")
         item["triaged_at"] = utc_naive_now().isoformat()

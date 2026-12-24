@@ -11,11 +11,12 @@ import asyncio
 import logging
 from collections.abc import Callable
 
+from vera_shared.office.executors.broker_access import WorkspaceChecks
 from vera_shared.office.executors.broker_adapter import BrokerExecutor
 from vera_shared.office.executors.broker_config import configured_access, configured_workers
 from vera_shared.office.executors.broker_evidence import WorkspaceEvidenceSink
 from vera_shared.office.executors.broker_port import BrokerJobs
-from vera_shared.office.registry.directory import ProjectAccess
+from vera_shared.office.registry.directory import NoVerifiedAccess, ProjectAccess
 
 log = logging.getLogger(__name__)
 
@@ -28,6 +29,7 @@ class BrokerExecutors:
                  evidence: WorkspaceEvidenceSink | None = None) -> None:
         self._factory, self._evidence = broker_factory, evidence
         self._access = access if access is not None else configured_access()
+        self._prove = access is None and not isinstance(self._access, NoVerifiedAccess)
         self._broker: BrokerJobs | None = None
         self.executors: dict[str, BrokerExecutor] = {}
 
@@ -40,8 +42,10 @@ class BrokerExecutors:
             self._broker = self._factory()
         for principal, worker in workers.items():
             if principal not in self.executors and self._broker is not None:
+                checks = WorkspaceChecks(self._broker, self._access) if self._prove else None
                 self.executors[principal] = BrokerExecutor(
-                    worker, self._broker, access=self._access, evidence=self._evidence)
+                    worker, self._broker, access=self._access, evidence=self._evidence,
+                    checks=checks)
         return self.executors
 
     async def tick(self) -> None:
@@ -50,10 +54,20 @@ class BrokerExecutors:
                 await ex.tick()
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                log.exception("broker executor %s: tick failed", principal)
+            except Exception as exc:
+                log.warning("broker executor %s: tick failed (%s)", principal, type(exc).__name__)
+
+    async def stop(self) -> None:
+        executors, self.executors = self.executors, {}
+        results = await asyncio.gather(*(ex.stop() for ex in executors.values()), return_exceptions=True)
+        for principal, result in zip(executors, results, strict=True):
+            if isinstance(result, BaseException):
+                log.warning("broker executor %s: stop failed (%s)", principal, type(result).__name__)
 
     async def run_forever(self) -> None:
-        while True:
-            await self.tick()
-            await asyncio.sleep(TICK_S)
+        try:
+            while True:
+                await self.tick()
+                await asyncio.sleep(TICK_S)
+        finally:
+            await self.stop()

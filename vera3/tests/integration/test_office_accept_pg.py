@@ -194,21 +194,23 @@ async def test_turning_the_canary_off_blocks_accept_at_once(pg_db, monkeypatch):
         await accept_offer(handle, offer)
 
 
-async def test_current_grant_access_and_readiness_are_rechecked(pg_db):
+async def test_server_executor_grant_and_access_are_rechecked(pg_db, monkeypatch):
     from vera_shared.office.dispatch.accept import office_accept
     from vera_shared.office.ports.executor import NotAllowed
     from vera_shared.office.routing.grants_service import set_project_grants
 
-    handle = await ready_executor()
-    await set_policy(pg_db, ["claude"])
+    server = "broker-claude"
+    monkeypatch.setenv("OFFICE_EXECUTOR_TIERS", f"{server}:primary")
+    handle = await ready_executor(server)
+    await set_policy(pg_db, [server])
     await open_task(pg_db, "t1")
     offer = await offered(pg_db, "t1")
     with pytest.raises(NotAllowed):
-        await office_accept("claude", handle, offer.offer_id, offer.offer_epoch)
+        await office_accept(server, handle, offer.offer_id, offer.offer_epoch)
     await set_project_grants(room="main", project="Office", principals=["dot"],
                              changed_by="test", reason="допуск снят")
     with pytest.raises(NotAllowed, match="none_eligible"):
-        await accept_offer(handle, offer)
+        await accept_offer(handle, offer, server)
 
 
 async def test_expired_offer_is_lost_and_the_next_round_follows(pg_db):

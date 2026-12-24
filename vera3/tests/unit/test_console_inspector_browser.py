@@ -1,0 +1,94 @@
+"""Карточки Пульта сохраняют контекст рабочего окна и историю возврата."""
+
+import pytest
+import test_console_browser as browser
+
+served = browser.served
+chromium = browser.chromium
+pytestmark = pytest.mark.asyncio
+
+
+@pytest.mark.parametrize("width", [375, 768, 1280])
+async def test_task_and_event_in_one_window(served, chromium, width):
+    page, errors = await browser.open_console(chromium, served, width, "#tasks")
+    try:
+        await page.route("**/api/inbox/42/message", lambda route: route.fulfill(json={
+            "source": "Telegram", "at": "2026-01-01T15:00:00Z", "attachments": [], "text": "Проверить договор",
+        }))
+        app = browser.window(page, "office")
+        board = app.locator(".board")
+        async def measured(route):
+            response = await route.fetch()
+            data = await response.json()
+            await route.fulfill(json={**data, "task_number": 64677, "performers": ["Acer Demo"],
+                                      "work_seconds": 3720, "tokens": 0, "tokens_uncertain": True})
+
+        await page.route("**/api/tasks/main/T-held", measured)
+        trigger = board.locator(".kcard[data-task='T-held']")
+        await trigger.press("Enter")
+        dialog = app.get_by_role("dialog", name="Задача №64677")
+        await dialog.get_by_text("Acer Demo", exact=True).wait_for()
+        await dialog.get_by_text("1 ч 2 мин", exact=True).wait_for()
+        assert await dialog.locator("dt:has-text(\"Токены по квитанциям\") + dd").inner_text() == "≈ 0"
+        draft = dialog.get_by_label("Ответ", exact=True)
+        await draft.fill("Согласовать")
+        await browser.shot(page, f"inspect-{width}")
+        assert await dialog.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
+        if width == 1280:
+            left, right = await app.locator(".frame > .content, .frame > .inspector").evaluate_all(
+                "nodes => nodes.map(n => n.getBoundingClientRect())")
+            assert left["width"] > 300 and left["right"] <= right["left"]
+            expand = dialog.get_by_role("button", name="Развернуть карточку")
+            await expand.click()
+            assert await board.is_hidden()
+            await expand.click()
+            assert await board.is_visible()
+            await draft.focus()
+        else:
+            assert await board.is_hidden()
+        await page.evaluate("location.hash='event:42'")
+        event = app.get_by_role("dialog", name="Сообщение")
+        await event.get_by_text("Проверить договор").wait_for()
+        assert await event.locator(".return:focus").count() == 1
+        assert len(page.context.pages) == 1
+        await page.keyboard.press("Escape")
+        await page.wait_for_url("**/#task:main:T-held")
+        assert await draft.input_value() == "Согласовать"
+        assert await draft.evaluate("e => e === document.activeElement")
+        await page.keyboard.press("Escape")
+        await page.wait_for_url("**/#tasks")
+        assert await board.is_visible()
+        assert await trigger.evaluate("e => e === document.activeElement")
+        assert errors == []
+    finally:
+        await page.context.close()
+
+
+async def test_detail_preserves_originating_app(served, chromium):
+    page, errors = await browser.open_console(chromium, served, 1280, "#hub")
+    try:
+        vera = browser.window(page, "vera")
+        await vera.get_by_role("heading", name="Хаб MCP").wait_for()
+        await page.locator("#bar").get_by_role("button", name="Создать").click()
+        await page.locator("#popover").get_by_role("button", name="Новая задача").click()
+        await vera.get_by_placeholder("Что нужно сделать?").fill("Проверить источник")
+        await page.keyboard.press("Escape")
+        await page.route("**/api/family", lambda route: route.fulfill(json={
+            "people": [], "relations": [], "sources": [
+                {"title": "Поручение", "url": f"{served}/#task:main:T-held"},
+                {"title": "Архив", "url": "https://example.org/#task:main:T-held"},
+            ],
+        }))
+        await page.evaluate("location.hash='family-tree'")
+        await vera.locator(".ft-page").get_by_text("Источники", exact=True).click()
+        assert await vera.get_by_role("link", name="Архив").get_attribute("target") == "_blank"
+        await vera.get_by_role("link", name="Поручение").click()
+        await vera.locator(".inspector").get_by_text("Какой домен?").first.wait_for()
+        assert not await browser.window(page, "office").count()
+        await page.keyboard.press("Escape")
+        await page.wait_for_url("**/#family-tree")
+        assert len(page.context.pages) == 1
+        assert await vera.get_by_role("link", name="Поручение").is_visible()
+        assert errors == []
+    finally:
+        await page.context.close()

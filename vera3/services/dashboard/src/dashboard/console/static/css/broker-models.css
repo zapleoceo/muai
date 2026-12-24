@@ -1,0 +1,9 @@
+/* Брокер → «Мои модели»: карточки моделей по провайдерам; на узком экране в один столбец. */
+.bmm { min-width:0; container-type:inline-size }
+.bmm-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr)); gap:10px }
+.bmm-model { display:grid; align-content:start; gap:8px; min-width:0; padding:12px;
+  border:1px solid var(--line); border-radius:var(--radius-card); overflow-wrap:anywhere }
+.bmm-model .tag { white-space:normal }
+.bmm-check[data-state=ok] { color:var(--green) }
+.bmm-check[data-state=failed] { color:var(--red) }
+.bmm-warning { background:var(--warn-soft); white-space:normal }

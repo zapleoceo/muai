@@ -43,7 +43,7 @@ async def test_progress_sets_fields_and_heartbeat_does_not(sqlite_db):
     assert (done["holder_session"], done["holder_account"]) == ("laptop", "a1")
     again = (await r.room_task_update("T1", 1, CLAUDE, extend_seconds=600))["task"]
     assert again["last_progress_at"] == done["last_progress_at"]
-    assert await kinds() == ["created", "claimed", "heartbeat", "progress", "heartbeat"]
+    assert await kinds() == ["created", "claimed", "progress"]
 
 
 async def test_progress_requires_live_lease_and_current_token(sqlite_db):

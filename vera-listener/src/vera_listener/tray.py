@@ -22,6 +22,7 @@ import subprocess
 import threading
 from pathlib import Path
 
+from vera_listener import screen
 from vera_listener.pause import CHOICES
 from vera_listener.status import DEAF, IDLE, OFFLINE, PAUSED, TALKING, Status
 
@@ -133,8 +134,18 @@ def run(status: Status, *, log_file: Path, queue_dir: Path,
         lines = tooltip(status.snapshot()).split("\n")
         return lines[0] if status.pause.active() else lines[1]
 
+    cursor = screen.create()
+    screen_items = [] if cursor is None else [pystray.MenuItem(
+        "Экран", lambda: cursor.set_enabled(not cursor.enabled),
+        checked=lambda _item: cursor.enabled)]
+
+    def _screen_off() -> None:
+        if cursor is not None:
+            cursor.set_enabled(False)
+
     icon.menu = pystray.Menu(
         pystray.MenuItem(_status_text, None, enabled=False),
+        *screen_items,
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("Пауза", pystray.Menu(*[
             pystray.MenuItem(label, _pause_action(status, seconds)) for label, seconds in CHOICES
@@ -145,7 +156,7 @@ def run(status: Status, *, log_file: Path, queue_dir: Path,
         pystray.MenuItem("Открыть лог", lambda: _open(log_file)),
         pystray.MenuItem("Открыть очередь", lambda: _open(queue_dir)),
         pystray.Menu.SEPARATOR,
-        pystray.MenuItem("Выход", lambda: (on_quit(), icon.stop())),
+        pystray.MenuItem("Выход", lambda: (_screen_off(), on_quit(), icon.stop())),
     )
 
     stop = threading.Event()
@@ -158,6 +169,12 @@ def run(status: Status, *, log_file: Path, queue_dir: Path,
                 icon.title = tooltip(snap)
             except Exception as e:  # noqa: BLE001 — трей не должен ронять слушателя
                 log.debug("иконка не обновилась: %s", e)
+            if cursor is not None:
+                try:
+                    cursor.poll()
+                except Exception as e:  # noqa: BLE001 — «Экран» не должен ронять трей
+                    log.warning("«Экран» выключен после ошибки: %s", e)
+                    _screen_off()
 
     threading.Thread(target=_refresh, name="tray-refresh", daemon=True).start()
     try:
@@ -171,4 +188,5 @@ def run(status: Status, *, log_file: Path, queue_dir: Path,
         return False
     finally:
         stop.set()
+        _screen_off()
     return True

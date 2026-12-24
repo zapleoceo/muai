@@ -686,3 +686,25 @@ class TestQueueOnSqlite:
 
         defer.assert_awaited_once()
         fail.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_session_parser_calls_carry_agent_queues():
+    """Окна — на agent.session-parser, сборка — на системной очереди своей capability."""
+    from unittest.mock import AsyncMock, patch
+
+    from vera_shared.llm import fold as fold_mod
+
+    seen = []
+
+    async def fake_chat(**kwargs):
+        seen.append((kwargs["capability"], kwargs["queue"]))
+        return json.dumps({"summary": "s", **{f: [] for f in SPEC.list_fields}}), {}
+
+    lines = ["x" * 50 for _ in range(30)]
+    spec = SPEC.__class__(**{**SPEC.__dict__, "window_chars": 200, "max_windows": 3})
+    with patch.object(fold_mod, "chat_async", AsyncMock(side_effect=fake_chat)):
+        await fold_mod.fold(lines, spec, {"project": "p", "branch": "b"})
+    assert ("structured", "agent.session-parser") in seen
+    assert seen[-1] == (spec.merge_capability, "chat-smart")
+    assert spec.merge_capability == "chat:smart"

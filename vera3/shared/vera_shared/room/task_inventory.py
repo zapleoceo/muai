@@ -10,6 +10,7 @@ from sqlalchemy import func, select
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.room.privacy import visible
 from vera_shared.room.task_attention import tasks_with_attention
 from vera_shared.timeutil import utc_naive_now
 
@@ -47,11 +48,12 @@ async def page(*, room: str, limit: int, cursor: str | None = None) -> dict[str,
     """
     if not 1 <= limit <= 200:
         raise ValueError("inventory limit must be 1..200")
+    shown = visible(RoomTaskRow.room, RoomTaskRow.task_id)
     async with get_session() as s:
         if cursor is None:
             expected, high = (await s.execute(select(
                 func.count(), func.max(RoomTaskRow.task_id),
-            ).where(RoomTaskRow.room == room))).one()
+            ).where(RoomTaskRow.room == room, shown))).one()
             after, seen = "", 0
         else:
             high, after, seen, expected = _decode(cursor, room)
@@ -60,7 +62,7 @@ async def page(*, room: str, limit: int, cursor: str | None = None) -> dict[str,
                     "returned_count": 0, "complete": True, "inconsistent": False}
         rows = (await s.execute(select(RoomTaskRow).where(
             RoomTaskRow.room == room, RoomTaskRow.task_id > after,
-            RoomTaskRow.task_id <= high,
+            RoomTaskRow.task_id <= high, shown,
         ).order_by(RoomTaskRow.task_id).limit(limit + 1))).scalars().all()
         more = len(rows) > limit
         rows = rows[:limit]

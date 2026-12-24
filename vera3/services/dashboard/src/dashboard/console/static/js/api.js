@@ -1,7 +1,13 @@
 /** Единственный вход в API очереди. Типы ответов — `console/contracts.py`. */
 
-async function request(path, options) {
-  const response = await fetch(path, { credentials: "same-origin", ...options });
+async function request(path, options, badGatewayDelays = []) {
+  const fetchOptions = { credentials: "same-origin", ...options };
+  let response = await fetch(path, fetchOptions);
+  for (const delay of badGatewayDelays) {
+    if (response.status !== 502) break;
+    await new Promise(resolve => setTimeout(resolve, delay));
+    response = await fetch(path, fetchOptions);
+  }
   if (response.status === 401) {
     location.reload();
     throw new Error("Сессия закончилась");
@@ -12,7 +18,7 @@ async function request(path, options) {
   });
   if (!response.ok) {
     const detail = typeof body?.detail === "string" ? body.detail : `Ошибка ${response.status}`;
-    throw new Error(detail);
+    throw Object.assign(new Error(detail), {status:response.status});
   }
   return body;
 }
@@ -23,47 +29,126 @@ const post = (path, payload) => request(path, {
   body: JSON.stringify(payload ?? {}),
 });
 
+const put = (path, payload) => request(path, {
+  method: "PUT",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(payload ?? {}),
+});
+
 const enc = encodeURIComponent;
 const taskPath = (room, id) => `api/tasks/${enc(room)}/${enc(id)}`;
 
+async function queueRequest(path) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 25000);
+  try {
+    return await request(path, { signal: controller.signal });
+  } catch (error) {
+    if (controller.signal.aborted) throw new Error("Задачи не загрузились за 25 с. Обновите доску.");
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export const api = {
+  promptProposals: () => request("api/prompt-proposals", {cache:"no-store",signal:AbortSignal.timeout(15000)}),
+  decidePrompt: (id, decision) => post("api/prompt-proposals/" + enc(id), decision),
+  officeProjects: () => request("api/office-projects"),
+  createOfficeProject: data => post("api/office-projects/create", data),
+  previewOfficeTransfer: data => post("api/office-projects/preview", data),
+  transferOfficeProject: data => post("api/office-projects/transfer", data),
+  saveOfficeProject: (key, scope, data) => put("api/office-projects/" + enc(key) + "?scope=" + enc(scope), data),
   connectors: () => request("api/connectors"),
-  whatsapp: action => post("api/connectors/whatsapp/" + enc(action), {confirmed:action === "start"}),
+  telegramRevoke: (id, revision) => post("api/connectors/telegram/revoke", {id, revision, confirmed:true}),
+  whatsapp: (action, target = {}) => post("api/connectors/whatsapp/" + enc(action),
+    {...target, confirmed:action === "start" || action === "revoke"}),
   listener: (mode, id, data) => post("api/connectors/listener/" +
     (mode === "approve" ? "approve" : enc(id) + "/" + mode), id && mode === "approve" ? {...data, expected:id} : data),
   disconnect: (key, active) => post("api/connectors/" + enc(key) + "/disconnect", {confirmed:true, active}),
   zalo: (action, payload) => post("api/connectors/zalo/" + enc(action), payload),
-  inbox: (options = {}) => {
+  inbox: (options = {}, requestOptions) => {
     const query = new URLSearchParams();
     for (const [k,v] of Object.entries(options)) if (v) query.set(k,v);
-    return request("api/inbox?" + query);
+    return request("api/inbox?" + query, requestOptions);
   },
+  inboxFeed: (since = "") => request("api/inbox/feed?" + new URLSearchParams({ since })),
+  inboxDispatcherRoute: signal => request("api/inbox/dispatcher-route", {signal}),
   inboxMessage: (id, signal) => request("api/inbox/" + enc(id) + "/message",
     {signal, cache:"no-store", redirect:"error"}),
   inboxTask: id => post("api/inbox/" + enc(id) + "/task", {}),
-  queue: async (tab, area = null, project = null) => {
+  agentRules: agent => request("api/inbox/rules?" + new URLSearchParams({agent})),
+  saveAgentRules: (text, agent) => put("api/inbox/rules", {text, agent}),
+  revertAgentRules: agent => post("api/inbox/rules/revert", {agent}),
+  inboxRecovery: (before, signal) => request("api/inbox/recovery?before=" + enc(before || 0), {signal}),
+  retryInbox: id => post("api/inbox/" + enc(id) + "/retry", {}),
+  closeInboxWithoutTask: id => post("api/inbox/" + enc(id) + "/close-without-task", {}),
+  inboxRuleProjects: () => request("api/inbox/rules/projects"),
+  inboxRules: project => request(project ? "api/inbox/rules?" + new URLSearchParams({project}) : "api/inbox/rules"),
+  saveInboxRules: (text, project) => put("api/inbox/rules", project ? {text, project} : {text}),
+  revertInboxRules: project => post("api/inbox/rules/revert", project ? {project} : {}),
+  inboxExpected: id => post("api/inbox/" + enc(id) + "/expected", {}),
+  queue: (tab, area = null, project = null) => {
     const query = new URLSearchParams({ tab });
     if (area) query.set("area", area);
     if (project !== null) query.set("project", project);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 25000);
-    try {
-      return await request(`api/queue?${query}`, { signal: controller.signal });
-    } catch (error) {
-      if (controller.signal.aborted) throw new Error("Задачи не загрузились за 25 с. Обновите доску.");
-      throw error;
-    } finally {
-      clearTimeout(timer);
-    }
+    return queueRequest(`api/queue?${query}`);
   },
+  boardQueue: () => queueRequest("api/queue/board"),
+  queueCompleted: (before = null, filters = {}) => {
+    const query = new URLSearchParams();
+    if (before !== null) query.set("before", before);
+    for (const [key, value] of Object.entries(filters)) if (value) query.set(key, value);
+    return queueRequest("api/queue/completed" + (query.size ? "?" + query : ""));
+  },
+  queueChanges: (since, activeOnly = false) =>
+    request(`api/queue/changes?since=${enc(since)}${activeOnly ? "&active_only=true" : ""}`),
+  prefs: () => request("api/prefs"),
+  setPref: (key, value, options = {}) => request(`api/prefs/${enc(key)}`, {
+    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ value }), ...options }),
+  taskSource: (room, id, signal) => request(taskPath(room, id) + "/source",
+    {signal, cache:"no-store", redirect:"error"}),
+  taskOrigin: (room, id, area) => request(taskPath(room, id) + "/origin" + (area === "all" ? "" : "?area=" + enc(area)),
+    {cache:"no-store", redirect:"error"}),
   task: (room, id) => request(taskPath(room, id)),
   act: (room, id, action, reason) => post(`${taskPath(room, id)}/actions/${enc(action)}`, { reason }),
+  handoff: (room, id, to, hours, version) => post(taskPath(room, id) + "/handoff",
+    {to, estimate_hours: hours, expected_fencing_token: version}),
   closeQuestion: (room, id, qid, reason, version) =>
     post(taskPath(room, id) + "/close-question", {qid, reason, expected_fencing_token: version}),
   answer: (room, id, qid, text) => post(`${taskPath(room, id)}/answer`, { qid, text }),
+  addNote: (room, id, text, client_id) => post(`${taskPath(room, id)}/notes`, { text, client_id }),
+  personalTask: (room, id, personal) => post(`${taskPath(room, id)}/personal`, { personal }),
+  personalEvent: (id, personal) => post("api/inbox/" + enc(id) + "/personal", { personal }),
   overview: () => request("api/overview"),
+  desktopGantt: (period,offset) => request("api/desktop/gantt?" + new URLSearchParams(offset ? {period,offset} : {period}),
+    {signal:AbortSignal.timeout(10000)}),
+  sniffer: (part, signal) => request("api/sniffer/" + part,
+    { signal, cache: "no-store", redirect: "error" }, [2000, 4000, 8000]),
+  snifferRetry: (key, op) => post("api/sniffer/reject-retry", { key, request_id: op }),
+  snifferSessionStart: phone => post("api/sniffer/session/start", { phone }),
+  snifferSessionVerify: (flowId, code, password) =>
+    post("api/sniffer/session/verify", { flow_id: flowId, code, password }),
+  stuck: () => request("api/stuck"),
+  pendingCancellations: () => request("api/pending-cancellations"),
+  applyCancellations: (revision, shown) => post("api/pending-cancellations/apply", { revision, shown }),
+  hubStatus: () => request("api/hub/status"),
+  agents: signal => request("api/agents", { signal }),
+  financier: signal => request("api/finance/financier", {signal}),
+  hubAgents: signal => request("api/vera/hub/admin", {signal, cache:"no-store"}),
+  agentActivity: signal => request("api/agents/activity", { signal }),
+  agentRoles: signal => request("api/agents/roles", { signal }),
+  agentConnectors: signal => request("api/agents/connectors", { signal, cache:"no-store" }),
+  setAgentConnector: payload => post("api/agents/connectors", payload),
+  assignAgent: payload => request("api/agents/assign", {method:"POST",
+    headers:{"Content-Type":"application/json"}, body:JSON.stringify(payload), signal:AbortSignal.timeout(125000)}),
+  setDispatcherMode: mode => put("api/agents/dispatcher-mode", { mode }),
+  agentQueueChain: signal => request("api/studio/broker/queues", {signal}),
   sla: (days) => request(`api/sla?days=${enc(days)}`),
   sites: (host, days) => request(`api/sites?host=${enc(host)}&days=${enc(days)}`),
+  duetWake: () => request("api/duet-wake"),
+  duetWakeSave: (address, token) => post("api/duet-wake", { address, token }),
+  duetWakeCheck: () => post("api/duet-wake/check", {}),
   cloudflare: () => request("api/sites/cloudflare"),
   cloudflareConnect: (token) => post("api/sites/cloudflare", { token }),
   cloudflareDisconnect: () => request("api/sites/cloudflare", { method: "DELETE" }),

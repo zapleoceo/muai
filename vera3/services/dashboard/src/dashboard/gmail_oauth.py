@@ -17,6 +17,7 @@ from html import escape as _esc
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
+from dashboard import calendar_oauth
 from dashboard.auth import (
     COOKIE_NAME,
     issue_oauth_state,
@@ -32,6 +33,7 @@ from dashboard.gmail_oauth_service import (
 from dashboard.ui.shell import standalone_html
 
 router = APIRouter()
+router.add_api_route("/api/calendar/start", calendar_oauth.calendar_start, methods=["GET"])
 
 
 def _page(title: str, body_html: str, *, code: int = 200) -> HTMLResponse:
@@ -76,6 +78,8 @@ async def gmail_start(request: Request):
 @router.get("/api/gmail/oauth/callback")
 async def gmail_callback(request: Request):
     qp = dict(request.query_params)
+    if qp.get("state", "").startswith(calendar_oauth.PREFIX):
+        return await calendar_oauth.calendar_callback(request)
     if qp.get("error"):
         # Public, no-auth endpoint (Google redirects here) — qp['error'] is
         # fully attacker-controlled via a crafted link. Must escape.

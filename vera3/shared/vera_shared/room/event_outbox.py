@@ -6,13 +6,18 @@ import uuid
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import Select, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from vera_shared.db.models_room import RoomTaskEventRow
+from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_room_events import RoomEventOutboxRow, RoomEventSubscriptionRow
+from vera_shared.room.personal import is_personal, private_recipient
 from vera_shared.timeutil import utc_naive_now
 
+MESSAGE_EVENT = "message"
+# Клиент со старым списком событий не видит message, поэтому сообщения можно попросить и через blocker.
+MESSAGE_CARRIER = "blocker"
+DOT = "dot"
 EVENT_NAMESPACE = uuid.UUID("6f1c3a52-0b7e-5d4f-9a31-7e2b8c4d1f90")
 
 # kind журнала задачи -> имя события MCP Events
@@ -28,19 +33,33 @@ def event_id_for(room: str, task_id: str, revision: int, kind: str) -> str:
     return str(uuid.uuid5(EVENT_NAMESPACE, f"{room}/{task_id}/{revision}/{kind}"))
 
 
-def build_body(*, event_id: str, name: str, row: RoomTaskEventRow, revision: int,
-               causation_id: str | None) -> str:
+def build_body(*, event_id: str, name: str, room: str, task_id: str, kind: str, actor: str,
+               revision: int, causation_id: str | None = None) -> str:
     stamp = utc_naive_now().isoformat(timespec="seconds") + "Z"
-    data = {"task_id": row.task_id, "room": row.room, "revision": revision, "kind": row.kind,
-            "correlation_id": f"{row.room}/{row.task_id}", "causation_id": causation_id,
-            "actor": row.agent or "system"}
+    data = {"task_id": task_id, "room": room, "revision": revision, "kind": kind,
+            "correlation_id": f"{room}/{task_id}", "causation_id": causation_id, "actor": actor}
     return json.dumps({"eventId": event_id, "name": name, "timestamp": stamp, "data": data,
                        "cursor": None}, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
-def _matches(sub: RoomEventSubscriptionRow, row: RoomTaskEventRow) -> bool:
-    return ((sub.task_id is None or sub.task_id == row.task_id)
-            and (not sub.kinds or row.kind in sub.kinds))
+def _matches(sub: RoomEventSubscriptionRow, task_id: str | None, kind: str) -> bool:
+    return (sub.task_id is None or sub.task_id == task_id) and (not sub.kinds or kind in sub.kinds)
+
+
+def _active(room: str, *names: str) -> Select[tuple[RoomEventSubscriptionRow]]:
+    return select(RoomEventSubscriptionRow).where(
+        RoomEventSubscriptionRow.room == room, RoomEventSubscriptionRow.event_name.in_(names),
+        RoomEventSubscriptionRow.status == "active",
+        RoomEventSubscriptionRow.expires_at > utc_naive_now())
+
+
+async def may_notify(db: AsyncSession, principal: str, room: str, task_id: str, *,
+                     message: bool = False) -> bool:
+    """О личной карточке узнаёт Дуэт, а DOT только из сообщения, которое адресовано ему (решение владельца)."""
+    if private_recipient(principal, None) or (message and principal == DOT):
+        return True
+    card = await db.get(RoomTaskRow, (room, task_id))
+    return card is None or not is_personal(card)
 
 
 async def _previous(db: AsyncSession, sub_id: str, task_id: str) -> RoomEventOutboxRow | None:
@@ -67,26 +86,57 @@ async def enqueue_task_event(db: AsyncSession, row: RoomTaskEventRow) -> list[Ro
     if name is None:
         return []
     revision, now, actor = row.id, utc_naive_now(), row.agent or "system"
-    q = select(RoomEventSubscriptionRow).where(
-        RoomEventSubscriptionRow.room == row.room, RoomEventSubscriptionRow.event_name == name,
-        RoomEventSubscriptionRow.status == "active", RoomEventSubscriptionRow.expires_at > now)
     event_id = event_id_for(row.room, row.task_id, revision, row.kind)
     queued: list[RoomEventOutboxRow] = []
-    for sub in (await db.execute(q)).scalars():
-        if not _matches(sub, row) or await _exists(db, sub.id, event_id):
+    for sub in (await db.execute(_active(row.room, name))).scalars():
+        if not _matches(sub, row.task_id, row.kind) or await _exists(db, sub.id, event_id):
+            continue
+        if not await may_notify(db, sub.principal, row.room, row.task_id):
             continue
         prev = await _previous(db, sub.id, row.task_id) if sub.principal == actor else None
         if prev is not None and prev.event_name == name:
             continue
         out = RoomEventOutboxRow(
             subscription_id=sub.id, event_id=event_id, event_name=name, task_id=row.task_id,
-            body=build_body(event_id=event_id, name=name, row=row, revision=revision,
+            body=build_body(event_id=event_id, name=name, room=row.room, task_id=row.task_id,
+                            kind=row.kind, actor=actor, revision=revision,
                             causation_id=prev.event_id if prev else None),
             source_event_id=row.id, next_attempt_at=now)
         db.add(out)
         queued.append(out)
     await db.flush()
     return queued
+
+
+def _message_kind(sub: RoomEventSubscriptionRow, status: str) -> str | None:
+    """Через blocker сообщения идут только тем, кто назвал их в kind."""
+    if sub.event_name == MESSAGE_EVENT:
+        return status
+    return MESSAGE_EVENT if MESSAGE_EVENT in sub.kinds else None
+
+
+async def enqueue_message_event(db: AsyncSession, row: RoomMessageRow) -> None:
+    """Адресату сообщения: номер, статус и автор без текста. Пишется в транзакции самого сообщения."""
+    if row.to_agent is None or row.to_agent == row.from_agent:
+        return
+    task_id = row.task_id or ""
+    event_id = event_id_for(row.room, task_id, row.id, MESSAGE_EVENT)
+    subs = _active(row.room, MESSAGE_EVENT, MESSAGE_CARRIER).where(RoomEventSubscriptionRow.principal == row.to_agent)
+    for sub in (await db.execute(subs)).scalars():
+        kind = _message_kind(sub, row.status)
+        if (kind is not None and _matches(sub, row.task_id, kind)
+                and await may_notify(db, sub.principal, row.room, task_id, message=True)):
+            db.add(RoomEventOutboxRow(
+                subscription_id=sub.id, event_id=event_id, event_name=sub.event_name, task_id=task_id,
+                body=build_body(event_id=event_id, name=sub.event_name, room=row.room, task_id=task_id,
+                                kind=kind, actor=row.from_agent, revision=row.id),
+                source_event_id=row.id, next_attempt_at=utc_naive_now()))
+    await db.flush()
+
+
+def announces_message(row: RoomEventOutboxRow, room: str) -> bool:
+    return row.source_event_id is not None and row.event_id == event_id_for(
+        room, row.task_id, row.source_event_id, MESSAGE_EVENT)
 
 
 def parse_body(body: str) -> dict[str, Any]:

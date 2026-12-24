@@ -114,9 +114,8 @@ async def test_press_applies_then_redraws(board, monkeypatch):
     assert bot.edited == [42]
 
 
-async def test_flag_is_off_by_default(monkeypatch):
-    monkeypatch.delenv("STALL_BOARD_ENABLED", raising=False)
-    assert stall_worker.enabled() is False
+async def test_legacy_flag_cannot_start_background_messages(monkeypatch):
     monkeypatch.setenv("STALL_BOARD_ENABLED", "1")
-    assert stall_worker.enabled() is True
+    assert not stall_worker.enabled()
+    await stall_worker.run_forever(FakeBot(), OWNER)
     assert stall_worker.markup([]) is None

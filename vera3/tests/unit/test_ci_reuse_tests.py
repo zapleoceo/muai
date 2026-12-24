@@ -1,0 +1,186 @@
+"""Production may skip tests only for the exact tree a release branch already passed."""
+from __future__ import annotations
+
+import os
+import runpy
+import shutil
+import subprocess
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+import yaml
+
+VERA = Path(__file__).resolve().parents[2]
+SCRIPT = VERA / "scripts" / "ci_reuse_tests.py"
+module = runpy.run_path(str(SCRIPT))
+head_of, already_tested = module["tested_head"], module["already_tested"]
+NOW = datetime(2026, 12, 24, 12, tzinfo=UTC)
+REPO, SHA, TREE = "owner/repo", "a" * 40, "d" * 40
+JOBS = ["typecheck", *module["REQUIRED"]]
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+
+    def commit(name, text="x"):
+        (tmp_path / name).write_text(text)
+        git("add", ".")
+        git("commit", "-qm", name)
+        return git("rev-parse", "HEAD")
+
+    git("init", "-q", "-b", "master")
+    git("config", "user.name", "CI test")
+    git("config", "user.email", "ci@example.invalid")
+    git("config", "commit.gpgsign", "false")
+    monkeypatch.chdir(tmp_path)
+    before = commit("base")
+    git("checkout", "-qb", "release/1")
+    topic = commit("feature")
+    git("checkout", "-q", "master")
+    return git, commit, before, topic
+
+
+def test_merge_commit_with_the_same_tree_names_the_tested_commit(repo):
+    git, _, before, topic = repo
+    git("merge", "-q", "--no-ff", "-m", "release", topic)
+    assert head_of(git("rev-parse", "HEAD"), before) == topic
+
+
+def test_squash_moved_master_and_edited_merge_run_every_test(repo):
+    git, commit, before, topic = repo
+    git("merge", "-q", "--squash", topic)
+    git("commit", "-qm", "squash")
+    assert head_of(git("rev-parse", "HEAD"), before) is None
+    git("reset", "-q", "--hard", before)
+    git("merge", "-q", "--no-ff", "--no-commit", topic)
+    (Path.cwd() / "feature").write_text("changed while merging")
+    git("add", ".")
+    git("commit", "-qm", "edited")
+    assert head_of(git("rev-parse", "HEAD"), before) is None
+    git("reset", "-q", "--hard", before)
+    moved = commit("other")
+    git("merge", "-q", "--no-ff", "-m", "release", topic)
+    head = git("rev-parse", "HEAD")
+    assert head_of(head, moved) is None
+    assert head_of(head, before) is None
+
+
+def api(run=None, jobs=None, trees=(TREE,), missing=0):
+    entry = {"id": 7, "event": "pull_request", "conclusion": "success", "head_sha": SHA,
+             "path": ".github/workflows/deploy.yml", "head_branch": "release/1",
+             "head_repository": {"full_name": REPO}, "updated_at": "2026-12-24T11:00:00Z"}
+    entry.update(run or {})
+    listed = [{"name": name, "conclusion": "success"} for name in JOBS] if jobs is None else jobs
+
+    def fetch(path):
+        if path.endswith("/jobs?per_page=100"):
+            return {"total_count": len(listed) + missing, "jobs": listed}
+        if path.endswith("/artifacts?per_page=100"):
+            names = ["coverage-1", *(f"tested-tree-{tree}" for tree in trees)]
+            return {"total_count": len(names), "artifacts": [{"name": name} for name in names]}
+        return {"workflow_runs": [entry]}
+    return fetch
+
+
+def test_green_release_run_is_reused():
+    assert already_tested(REPO, SHA, TREE, api(), NOW)
+
+
+@pytest.mark.parametrize("run", [
+    {"conclusion": "failure"}, {"conclusion": None}, {"event": "push"}, {"head_sha": "b" * 40},
+    {"path": ".github/workflows/other.yml"}, {"head_branch": "claude/x"},
+    {"head_repository": {"full_name": "fork/repo"}}, {"head_repository": None},
+    {"updated_at": (NOW - timedelta(hours=25)).isoformat()},
+])
+def test_any_other_run_is_not_a_proof(run):
+    assert not already_tested(REPO, SHA, TREE, api(run), NOW)
+
+
+@pytest.mark.parametrize("name", module["REQUIRED"])
+def test_a_missing_skipped_or_doubled_job_is_not_a_proof(name):
+    jobs = [{"name": job, "conclusion": "skipped" if job == name else "success"} for job in JOBS]
+    green = [{**job, "conclusion": "success"} for job in jobs]
+    for listing in (jobs, [job for job in green if job["name"] != name],
+                    [*green, {"name": name, "conclusion": "success"}]):
+        assert not already_tested(REPO, SHA, TREE, api(jobs=listing), NOW)
+
+
+def test_a_cut_listing_or_another_tree_is_not_a_proof():
+    assert not already_tested(REPO, SHA, TREE, api(missing=1), NOW)
+    for trees in ((), ("e" * 40,), (TREE, "e" * 40)):
+        assert not already_tested(REPO, SHA, TREE, api(trees=trees), NOW)
+
+
+@pytest.mark.parametrize("event", ["pull_request", "push"])
+def test_cli_answers_false_when_it_cannot_prove(repo, event):
+    git, _, before, topic = repo
+    git("merge", "-q", "--no-ff", "-m", "release", topic)
+    env = dict(os.environ, CI_EVENT=event, CI_HEAD=git("rev-parse", "HEAD"), CI_BEFORE=before)
+    env.pop("GITHUB_REPOSITORY", None)
+    answer = subprocess.check_output([sys.executable, str(SCRIPT)], env=env, text=True)
+    assert answer.strip() == "false"
+
+
+def test_deploy_needs_the_proof_or_every_green_test():
+    workflow = yaml.safe_load(
+        (VERA.parent / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))
+    jobs = workflow["jobs"]
+    for name in ("test-shard", "console-e2e"):
+        assert jobs[name]["if"] == "needs.docs.outputs.tested != 'true'"
+    expected = [f"{name} ({n})" for name in ("test-shard", "console-e2e")
+                for n in jobs[name]["strategy"]["matrix"]["shard"]]
+    assert [name for name in module["REQUIRED"] if "(" in name] == expected
+    condition = jobs["deploy"]["if"]
+    for needed in ("needs.docs.result == 'success'", "needs.quality.result == 'success'",
+                   "needs['test-shard'].result == 'success'", "needs.test.result == 'success'",
+                   "needs['console-e2e'].result == 'success'", "!cancelled()"):
+        assert needed in condition
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash required")
+def test_release_train_takes_reviewed_commits_and_names_the_rest(repo, tmp_path_factory):
+    git, commit, before, topic = repo
+    git("checkout", "-qb", "conflict", before)
+    conflict = commit("feature", "another text")
+    git("checkout", "-qb", "second", before)
+    second = commit("second")
+    git("checkout", "-q", "master")
+    remote = tmp_path_factory.mktemp("remote") / "origin.git"
+    subprocess.check_call(["git", "clone", "-q", "--bare", ".", str(remote)])
+    for number, sha in ((1, topic), (2, conflict), (3, second), (4, second)):
+        git("--git-dir", str(remote), "update-ref", f"refs/pull/{number}/head", sha)
+    out = subprocess.check_output(
+        ["bash", (VERA / "scripts/release_train.sh").as_posix(), f"1:{topic}", f"2:{conflict}",
+         f"3:{second}", f"4:{'c' * 40}"],
+        env=dict(os.environ, TRAIN_REMOTE=str(remote), TRAIN_DRY_RUN="1"), text=True)
+    skipped, taken = out.split("Вошли:")
+    assert "#2: конфликт" in skipped and "#4: ветка сдвинулась" in skipped
+    assert f"#1 @ {topic}" in taken and f"#3 @ {second}" in taken and "#2" not in taken
+    assert git("rev-parse", "--abbrev-ref", "HEAD").startswith("release/")
+    assert git("status", "--porcelain") == ""
+    assert (Path.cwd() / "second").exists() and (Path.cwd() / "feature").read_text() == "x"
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash required")
+def test_release_train_shows_reviews_and_pushes_nothing_when_a_gate_fails(repo, tmp_path_factory):
+    git, _, _, topic = repo
+    remote = tmp_path_factory.mktemp("remote") / "origin.git"
+    subprocess.check_call(["git", "clone", "-q", "--bare", ".", str(remote)])
+    git("--git-dir", str(remote), "update-ref", "refs/pull/1/head", topic)
+    branches = git("--git-dir", str(remote), "branch", "--list")
+    tools = tmp_path_factory.mktemp("tools")
+    gh = tools / "gh"
+    gh.write_text(f'#!/usr/bin/env bash\necho "$1 $2 $3" >> "{(tools / "calls").as_posix()}"\necho "review BLOCK"\n')
+    gh.chmod(0o755)
+    # В пробном репозитории нет vera3/scripts/ci_gate_*.sh, поэтому быстрые проверки падают.
+    done = subprocess.run(
+        ["bash", (VERA / "scripts/release_train.sh").as_posix(), f"1:{topic}"], text=True, capture_output=True,
+        env=dict(os.environ, TRAIN_REMOTE=str(remote), PATH=f"{tools}{os.pathsep}{os.environ['PATH']}"))
+    assert done.returncode == 1
+    assert "review BLOCK" in done.stdout and "не отправлена" in done.stdout
+    assert (tools / "calls").read_text().splitlines() == ["pr view 1"]
+    assert git("--git-dir", str(remote), "branch", "--list") == branches

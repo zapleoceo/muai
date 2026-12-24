@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_office_dispatch import OfficeDispatchShadowRow, OfficeTaskDispatchRow
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.dispatch.schedule import ROUND_OFFSETS_S
+from vera_shared.office.self_pickup import in_self_pickup
 
 START_EPOCH = 1
 WAITING_STATUSES = ("open", "in_progress")  # blocked ждёт решения, не исполнителя
@@ -49,7 +50,7 @@ async def candidates(s: AsyncSession, *, room: str, since: datetime, now: dateti
         ).correlate(task, dispatch).scalar_subquery()
         query = query.outerjoin(dispatch, and_(
             dispatch.room == task.room, dispatch.task_id == task.task_id,
-        )).where(recorded < due).order_by(task.task_id)
+        )).where(recorded < due, ~in_self_pickup(task.project)).order_by(task.task_id)
     rows = (await s.execute(query.limit(limit))).scalars().all()
     return [Candidate(r.room, r.task_id, r.project, r.created_at,
                       r.lease_holder if r.lease_until and r.lease_until > now else None)

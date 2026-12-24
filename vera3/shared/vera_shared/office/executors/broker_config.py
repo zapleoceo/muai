@@ -1,6 +1,8 @@
 """OFFICE_BROKER_EXECUTORS — какие воркеры брокера становятся исполнителями Офиса.
 
-Формат: `broker-claude=claude@<account>,broker-codex=codex@<account>[/<max_parallel>]`.
+Формат: `broker-claude=claude:<model>@<account>[/<max_parallel>]`, записи через запятую.
+Модель обязательна и точная (как в политике проекта брокера, без `claude-sub/`): прогон без
+модели брокер отвергает 403 на каждой карточке, поэтому запись без неё — ошибка при старте.
 Принципал обязан начинаться с `broker-`: так он не совпадает ни с одним человеческим или
 клиентским принципалом (`claude`, `codex`), и у него свои tier, допуски и отзыв. Пусто —
 ни одного исполнителя: ничего не регистрируется. Флаг читается на каждом такте, поэтому
@@ -17,12 +19,14 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
+from vera_shared.office.agent_names import agent_name
 from vera_shared.office.ports.executor_directory import ProjectAccess
 from vera_shared.office.registry.directory import NoVerifiedAccess
 
 ENV = "OFFICE_BROKER_EXECUTORS"
 MAX_PARALLEL_CAP = 4
-_ENTRY_RE = re.compile(r"^(broker-[a-z0-9_-]{1,57})=(claude|codex)@"
+_ENTRY_RE = re.compile(r"^(broker-[a-z0-9_-]{1,57})=(claude|codex)"
+                       r":([A-Za-z0-9][A-Za-z0-9_.-]{0,127})@"
                        r"([A-Za-z0-9][A-Za-z0-9_.:-]{0,63})(?:/([1-9]))?$")
 
 BrokerCapability = Literal["agent:claude", "agent:codex"]
@@ -32,6 +36,8 @@ ACCESS_MODULE = "vera_shared.office.registry.pg_project_access"
 ACCESS_CLASS = "PgProjectAccess"
 #: допуски и результаты проверяющего имеют область room + project; оферы брокеру — из main
 ACCESS_ROOM = "main"
+#: место в имени и паспорте; в office_hello остаётся machine=server
+HOST_NAME = "Hetzner"
 
 
 @dataclass(frozen=True)
@@ -39,11 +45,17 @@ class BrokerWorker:
     principal: str
     capability: BrokerCapability
     account_id: str
+    model: str
     max_parallel: int = 1
 
     @property
     def runtime(self) -> str:
         return f"aibroker-{self.capability.removeprefix('agent:')}"
+
+    @property
+    def display_name(self) -> str:
+        """Подпись для людей: модель и место. Права и допуски по-прежнему у principal."""
+        return agent_name(None, self.model, HOST_NAME)
 
 
 def parse_workers(raw: str | None) -> tuple[BrokerWorker, ...]:
@@ -53,13 +65,13 @@ def parse_workers(raw: str | None) -> tuple[BrokerWorker, ...]:
             continue
         m = _ENTRY_RE.match(entry.strip())
         if m is None:
-            raise ValueError(f"{ENV} entries look like broker-claude=claude@<account>[/n], "
-                             f"got {entry.strip()!r}")
-        principal, kind, account, parallel = m.groups()
+            raise ValueError(f"{ENV} entries look like broker-claude=claude:<model>@<account>[/n] "
+                             f"and the model is required; check {entry.partition('=')[0].strip()[:64]!r}")
+        principal, kind, model, account, parallel = m.groups()
         if principal in workers:
             raise ValueError(f"{ENV} lists {principal} twice")
         capability: BrokerCapability = "agent:claude" if kind == "claude" else "agent:codex"
-        workers[principal] = BrokerWorker(principal, capability, account,
+        workers[principal] = BrokerWorker(principal, capability, account, model,
                                           min(int(parallel or 1), MAX_PARALLEL_CAP))
     return tuple(workers.values())
 

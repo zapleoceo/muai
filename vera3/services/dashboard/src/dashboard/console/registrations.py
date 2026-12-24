@@ -13,10 +13,15 @@ from vera_shared.db.models_office_registry import OfficeExecutorEventRow as Even
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_office_routing import OfficeProjectGrantRow as Grant
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
+from vera_shared.office import pm_presence
+from vera_shared.office.agent_names import agent_name
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
+from vera_shared.room.lease_instances import RECOVERY_KEY
+from vera_shared.room.registration_cleanup import held_by, obligations
 
-from dashboard.console.overview_contracts import RegisteredExecutor
+from dashboard.console.overview_contracts import PassportView, RegisteredExecutor
+from dashboard.console.passport_view import passport_view
 
 
 def registration_reference(ident: str, epoch: int) -> str:
@@ -24,7 +29,7 @@ def registration_reference(ident: str, epoch: int) -> str:
     return hashlib.sha256(f"{ident}:{epoch}".encode()).hexdigest()[:10]
 
 
-def _display(value: str | None) -> str | None:
+def display_text(value: str | None) -> str | None:
     if not value or not value.isprintable() or re.search(r"li_\S+~|[^\s@]+@[^\s@]+\.[^\s@]+", value):
         return None
     return redact_view(value)
@@ -33,6 +38,13 @@ def _display(value: str | None) -> str | None:
 def _anonymous(kind: str | None, ident: str) -> str:
     """Без подписи клиента: окружение и метка, общая для всех эпох экземпляра."""
     return f"{kind or 'Экземпляр'} · {hashlib.sha256(ident.encode()).hexdigest()[:6]}"
+
+
+def visible_name(own: str, info: dict | None, reg: Reg | None, passport: PassportView) -> str:
+    """Имя для показа. reg — только запись текущей эпохи; для сверок остаётся исходная подпись."""
+    return agent_name(own, passport.declared_model or display_text((info or {}).get("executor_model")),
+                      display_text(passport.hardware.get("name")),
+                      display_text(reg.machine) if reg else None)
 
 
 def _latest(*kinds: str):
@@ -85,28 +97,42 @@ async def registrations(s: AsyncSession, now: datetime) -> list[RegisteredExecut
                  access.principal == Reg.principal, access.machine == Reg.machine))
              .order_by(Instance.label, Instance.instance_id, access.project_key)
              .execution_options(populate_existing=True))
+    held = await obligations(s, now)
     result: dict[str, RegisteredExecutor] = {}
     for ident, label, principal, epoch, seen, info, reg, hello, report, project, principals in await s.execute(query):
         current = reg is not None and reg.epoch == epoch and reg.principal == principal
         if ident not in result:
             status, source = _state(reg, current, now)
+            pulse = max(seen, reg.last_seen_at) if current else seen
+            if status != "disabled" and pm_presence.detached(info or {}, epoch, pulse):
+                status, source = "offline", "registry"
             checked = (current and (hello or {}).get("account_checked") is True
                        and hello.get("epoch") == epoch and reg.account == principal)
             quota = (report or {}).get("quota_state") if current and (report or {}).get("epoch") == epoch else None
             claimed = reg.projects_available if current else []
+            passport = passport_view(reg if current else None)
+            own = (display_text(label)
+                   or _anonymous(display_text(reg.runtime if reg else None) or display_text(principal), ident))
+            due = pm_presence.sync_due(info or {}, epoch, pulse)
+            deadline = pm_presence.presence_deadline(status, pulse, now, reg.ready_until if current else None, due)
             result[ident] = RegisteredExecutor(
                 reference=registration_reference(ident, epoch),
-                configured_model=_display((info or {}).get("executor_model")),
-                label=_display(label) or _anonymous(_display(reg.runtime if reg else None) or _display(principal), ident),
-                principal=_display(principal) or "Не указано",
-                account=_display(principal) if checked else None,
-                runtime=_display(reg.runtime) if current else None,
-                machine=_display(reg.machine) if current else None,
+                configured_model=display_text((info or {}).get("executor_model")) or passport.declared_model,
+                archived=pm_presence.is_archived(info, pulse) and not held_by(held, ident, info, principal),
+                recovery_bound=bool((info or {}).get(RECOVERY_KEY)),
+                label=visible_name(own, info, reg if current else None, passport), raw_label=own,
+                session_name=display_text((info or {}).get("session")),
+                principal=display_text(principal) or "Не указано",
+                account=display_text(principal) if checked else None,
+                runtime=display_text(reg.runtime) if current else None,
+                machine=display_text(reg.machine) if current else None,
                 status=status, status_source=source,
-                last_seen_at=max(seen, reg.last_seen_at) if current else seen,
+                last_seen_at=pulse, alive=bool(deadline and now < deadline),
+                next_sync_at=due if deadline else None, presence_until=deadline,
                 ready_until=reg.ready_until if status == "ready" else None,
-                claimed_projects=[name for key in claimed if isinstance(key, str) and (name := _display(key))],
-                verified_projects=[], quota_report=quota if quota in ("ok", "low", "exhausted") else None)
+                claimed_projects=[name for key in claimed if isinstance(key, str) and (name := display_text(key))],
+                verified_projects=[], quota_report=quota if quota in ("ok", "low", "exhausted") else None,
+                passport=passport)
         if current and reg.status != "disabled" and project and principal in principals:
             result[ident].verified_projects.append(project)
     return list(result.values())

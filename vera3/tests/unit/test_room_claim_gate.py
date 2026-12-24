@@ -8,6 +8,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 import pytest
+from question_kit import for_the_owner
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.room import (
@@ -119,6 +120,17 @@ async def test_g1_open_question_and_owner_wait_refuse_claim(sqlite_db):
         await claim("codex")
     await mutate(waiting_decision_owner="owner")
     assert await gate(via="next") == "owner_question"  # вопрос раньше ожидания
+
+
+async def test_legacy_owner_request_is_visible_after_expiry(sqlite_db):
+    from dashboard.console.queue_view import queue_item
+    from dashboard.tasks_service import load_detail
+    tok = (await claim())["fencing_token"]
+    await wait(room=R, task_id=T, agent="claude", fencing_token=tok, until_seconds=3600,
+               reason="жду решения", decision_owner="owner")
+    now = utc_naive_now() + timedelta(hours=2)
+    item, *_ = await load_detail(R, T, now)
+    assert queue_item(item, now).owner_signal == "question"
 
 
 async def test_g1_owner_wait_refuses_claim_next_accept(sqlite_db):
@@ -298,3 +310,28 @@ async def test_entry_points_fail_loudly_when_flag_is_on(sqlite_db, monkeypatch):
             await claim()
     finally:
         se.single_executor_mode.cache_clear()
+
+async def test_owner_snooze_survives_watchdog_and_question_wins(sqlite_db):
+    from dashboard.console.queue_view import queue_item
+    from dashboard.tasks_service import load_detail
+    from vera_shared.room.owner_task_actions import snooze_by_owner
+    from vera_shared.room.task_events import record_event
+
+    tok = (await claim())["fencing_token"]
+    await snooze_by_owner(room=R, task_id=T, reason="позже", span=timedelta(hours=2))
+    async with get_session() as db:
+        await record_event(db, room=R, task_id=T, kind="watchdog_action", data={"action": "notice"})
+    now = utc_naive_now()
+    item, *_ = await load_detail(R, T, now)
+    assert item.attention.owner_paused
+    assert queue_item(item, now).owner_signal == "deferred"
+    expired, *_ = await load_detail(R, T, now + timedelta(hours=3))
+    assert not expired.attention.owner_paused
+    assert queue_item(expired, now).owner_signal is None
+    await ask(tok)
+    await for_the_owner()
+    item, *_ = await load_detail(R, T, now)
+    assert item.attention.owner_paused
+    assert queue_item(item, now).owner_signal == "question"
+    await expire()
+    assert await gate() == "paused"

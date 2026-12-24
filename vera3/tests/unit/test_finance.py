@@ -159,6 +159,30 @@ async def seed_receipts(rows):
             db.add(EventRow(**{**event, **row}))
 
 
+async def test_project_mail_never_enters_finance_even_when_mislabeled_personal(sqlite_db, monkeypatch):
+    from dashboard.console.finance import sources
+
+    mailbox = "payments+1@example.invalid"
+    monkeypatch.setenv("VERANDA_PAYMENT_MAILBOX", mailbox)
+    monkeypatch.setenv("VERA_FINANCE_SOURCES", f'[["gmail","fixture"],["gmail","{mailbox}"]]')
+    header = f"Other <other@example.invalid>, Desk <{mailbox.upper()}>"
+    await seed_receipts([
+        {"content_text": "Оплачено 10 USD", "metadata_": {"to": header}},
+        {"content_text": "Оплачено 11 USD", "account": mailbox},
+        {"content_text": "Оплачено 12 USD", "metadata_": {"from": header}},
+        {"content_text": "Оплачено 13 USD", "metadata_": {"cc": header}},
+        {"content_text": "Оплачено 14 USD", "metadata_": {"delivered_to": header}, "triage_status": "error"},
+        {"content_text": "Оплачено 15 USD", "metadata_": {"to": "payments+10@example.invalid"}},
+    ])
+    assert sources.extract({"source": "gmail", "account": "fixture", "meta": {"to": header}}, set()) == []
+    async with get_session() as db:
+        rows = (await db.execute(sources.query())).mappings().all()
+    assert [row["content"] for row in rows] == ["Оплачено 15 USD"]
+    result = await sources.BudgetAgent.review("2026-01")
+    assert [item["amount"] for item in result["items"]] == ["15"]
+    assert result["coverage"][0]["gaps"] == 0
+
+
 async def test_budget_agent_exact_scope_and_revocation(sqlite_db, monkeypatch):
     await seed_receipts([
         {"content_text": "Оплачено 10 USD"},
@@ -287,9 +311,9 @@ async def test_source_scope_is_not_a_cartesian_product(sqlite_db, monkeypatch):
     processed = []
     original = sources.extract
 
-    def trace(row, chats):
+    def trace(row, chats, own):
         processed.append((row["source"], row["account"]))
-        return original(row, chats)
+        return original(row, chats, own)
 
     monkeypatch.setattr(sources, "extract", trace)
     async with client(console_app()) as c:

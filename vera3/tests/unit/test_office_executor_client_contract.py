@@ -8,20 +8,27 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 import sys
+from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
-import office_executor_client as oec  # noqa: E402
-from executor_state import StateFile  # noqa: E402
-from vera_shared.db import (  # noqa: F401, E402 — таблицы для sqlite_db
+import office_executor_client as oec
+from executor_state import StateFile
+from office_access_kit import git_repo, grant, ls_remote_via, workspace
+from vera_shared.db import (  # noqa: F401 — таблицы для sqlite_db
     models_office_registry,
     models_room_lease,
 )
+from vera_shared.office.registry.pg_project_access import PgProjectAccess
+from workspace_checks import check_workspace
 
 pytestmark = pytest.mark.asyncio
 SECRET = "internal detail from a dependency"
@@ -30,13 +37,20 @@ SECRET = "internal detail from a dependency"
 @pytest.fixture
 def server(monkeypatch):
     from mcp.server.mcpserver import MCPServer
-    from vera_mcp import office_executor_tools, room_instance_tools
+    from vera_mcp import (
+        office_access_tools,
+        office_executor_tools,
+        room_enrollment,
+        room_instance_tools,
+    )
 
-    for module in (office_executor_tools, room_instance_tools):
+    for module in (office_access_tools, office_executor_tools, room_enrollment, room_instance_tools):
         monkeypatch.setattr(module, "client_of", lambda ctx: "claude")
     monkeypatch.setenv(office_executor_tools.ENV, "claude")
+    monkeypatch.setenv(office_access_tools.ENV, "claude")
     built = MCPServer("contract")
-    for tool in (*room_instance_tools.INSTANCE_TOOLS, *office_executor_tools.EXECUTOR_TOOLS):
+    for tool in (*room_instance_tools.INSTANCE_TOOLS, *office_executor_tools.EXECUTOR_TOOLS,
+                 *office_access_tools.ACCESS_TOOLS):
         built.tool()(tool)
     return built
 
@@ -142,4 +156,48 @@ async def test_every_contract_refusal_has_a_distinct_fixed_code() -> None:
     codes = [text.split(":", 1)[0] for _, text in REFUSALS]
     assert len(set(codes)) == len(codes)
     assert codes[:3] == [oec.STALE_MARK, oec.NO_EXECUTOR_MARK, oec.DISABLED_MARK]
-    assert codes[3:] == ["offer_lost", "not_allowed"]
+    assert codes[3:] == ["offer_lost", "not_allowed", "registration_conflict"]
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+async def test_v3_client_proves_own_workspace_and_rechecks_on_resume(
+    sqlite_db, server, tmp_path, monkeypatch,
+) -> None:
+    work, origin = git_repo(tmp_path)
+    monkeypatch.chdir(work)
+    checks = partial(check_workspace, run=ls_remote_via(origin))
+    monkeypatch.setattr(oec, "answer_access_probe", partial(oec.answer_access_probe, checks=checks))
+    await grant()
+    await workspace(path=str(work))
+    wire = Wire(server, asyncio.get_running_loop())
+    with StateFile(tmp_path / "v3.json") as state:
+        client = oec.Client(
+            wire, projects=["Vera"], machine="acer", max_parallel=1, state=state, account="claude",
+            passport={"model": {"declared": "claude-test-3"},
+                      "provider_account": {"provider": "anthropic", "label": "fixture@example.invalid"}},
+            workspace_id="ws-acer",
+        )
+        first = await asyncio.to_thread(client.beat)
+        assert (first["status"], first["workspace_access"]) == ("ready", "ok")
+        assert client.instance == state.load()
+        assert wire.calls == [
+            "room_executor_register", "room_rules_ack", "office_hello", "office_report", "office_wait", "office_probe_result",
+            "office_access_probe", "office_access_result",
+        ]
+        old_handle = client.instance
+        executor_id = old_handle.split("~", 1)[0]
+        from vera_shared.room.lease_instances import instance_profile
+
+        info = await instance_profile("claude", old_handle)
+        assert info["executor_model"] == "claude-test-3"
+        assert await PgProjectAccess("main").verified(
+            executor_id, info["epoch"], datetime.now(UTC),
+        ) == {"vera"}
+        await asyncio.to_thread(client.beat)
+        assert wire.calls.count("office_access_probe") == 1
+        await asyncio.to_thread(client._hello)
+        assert wire.calls.count("office_report") == 1
+        await asyncio.to_thread(client.enroll)
+        assert client.instance != old_handle
+        assert (await asyncio.to_thread(client.beat))["workspace_access"] == "ok"
+        assert wire.calls.count("office_access_result") == 2

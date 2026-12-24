@@ -9,29 +9,60 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Reques
 from dashboard.console import actions, session, studio_broker
 from dashboard.console.finance import (
     balances,
+    bybit_ledger,
     bybit_setup,
     bybit_sync,
+    calendar_api,
+    feed_api,
+    fx_api,
     history,
     ledger,
     mono_api,
+    obligations_api,
+    overview,
+    poster_review,
+    poster_sync,
     sources,
 )
+from dashboard.console.financier import api as financier_api
+from dashboard.console.studio_team import finance_read as fr
 from dashboard.console.studio_team import state as st
 
 router = APIRouter(prefix="/console/api/finance", dependencies=[Depends(session.require_console)])
 router.include_router(mono_api.router)
+router.include_router(calendar_api.router)
+router.include_router(fx_api.router)
+router.include_router(feed_api.router)
+router.include_router(obligations_api.router)
+router.include_router(financier_api.router)
 Month = Annotated[str, Query(pattern=r"^(?:[0-9]{4}-[0-9]{2})?$")]
 Key = Annotated[str, Path(pattern=r"^(?:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|bybit-[0-9a-f]{32}|evt-[1-9][0-9]{0,17}-[0-9]{1,9})$")]
 
 
 @router.get("")
 async def get_dashboard(month: Month = "") -> dict:
-    return ledger.dashboard(await st.rows(ledger.STORE), month)
+    return ledger.dashboard(await fr.rows(ledger.STORE), month)
+
+
+@router.get("/overview", dependencies=[Depends(bybit_setup.settings)])
+async def get_overview(before_day: str = Query("", pattern=r"^(?:[0-9]{4}-[0-9]{2}-[0-9]{2})?$"),
+                       before_id: str = Query("", max_length=128)) -> dict:
+    return await overview.read(before_day, before_id)
 
 
 @router.get("/balances")
 async def get_balances(month: Month = "") -> dict:
     return await balances.read(month)
+
+
+@router.post("/balances/color", dependencies=[Depends(actions.require_same_origin)])
+async def color_account(change: balances.Color) -> dict:
+    return await balances.save(change)
+
+
+@router.post("/balances/shown", dependencies=[Depends(actions.require_same_origin)])
+async def show_account(change: balances.Shown) -> dict:
+    return await balances.save(change)
 
 
 @router.post("/balances/selection", dependencies=[Depends(actions.require_same_origin)])
@@ -60,6 +91,17 @@ async def connect_bybit(request: Request) -> dict:
 @router.get("/bybit/status", dependencies=[Depends(bybit_setup.settings)])
 async def bybit_status() -> dict:
     return await bybit_sync.status()
+
+
+@router.get("/bybit/history", dependencies=[Depends(bybit_setup.settings)])
+async def bybit_history() -> dict:
+    return {"endpoints": await bybit_ledger.completeness()}
+
+
+@router.post("/poster/review", dependencies=[Depends(actions.require_same_origin)])
+async def review_poster(change: poster_review.Decision) -> dict:
+    """Владелец решает, его ли это операция кафе. В Poster ничего не меняется."""
+    return await poster_sync.decide(change)
 
 
 @router.post("/bybit/sync", dependencies=[Depends(actions.require_same_origin), Depends(bybit_setup.settings)])
@@ -149,7 +191,8 @@ async def save(key: Key, record: ledger.Record) -> dict:
         if record.kind in ("opening", "budget"):
             ledger.validate_unique(record, key, await st.rows(ledger.STORE))
         body = {**record.clean(), "source": original.get("source", "Вручную"),
-                "proof": original.get("proof", ""), "classification": original.get("classification")}
+                "proof": original.get("proof", ""), "classification": original.get("classification"),
+                "account_key": original.get("account_key", "")}
         if old and not old.get("reopened"):
             for field in ("purpose", "rule_exception", "applied_rule", "verified_recipient"):
                 if field in old:

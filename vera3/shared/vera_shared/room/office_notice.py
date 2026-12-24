@@ -4,60 +4,32 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, select, text
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import text
 
 from vera_shared.db.engine import get_session
-from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
-from vera_shared.redact import redact_secrets
-from vera_shared.room.office_report import closure_report
+from vera_shared.room.office_report import owner_result_text
+from vera_shared.room.office_source import task_original_link
+from vera_shared.room.task_number import task_number
 
 
-def _report(title: str, result: str, check: str, start: str, end: datetime, spent: str) -> str:
-    fields = [v.strip() for v in (title, result, check, start, spent)]
-    if not all(fields) or any(len(v) > 500 for v in fields):
-        raise ValueError("report fields must contain 1–500 characters")
-    title, result, check, start, spent = fields
-    return redact_secrets(f"✅ {title}\nРезультат: {result}\nЯк перевірити: {check}\n"
-                          f"Початок: {start} · Готово (UTC): {end:%Y-%m-%d %H:%M}\n"
-                          f"Витрачено: {spent}")
-
-
-async def prepare_automatic_notice(db: AsyncSession, *, event_id: int, task_id: str, body: str) -> None:
-    """Promote only the fresh row inserted by the ordinary-done trigger in this transaction."""
-    await db.execute(text("""
-        UPDATE office_notice SET state='ready', body=:body, permit_until=NULL
-        WHERE event_id=:event AND task_id=:task AND state='pending'
-          AND attempts=0 AND message_id IS NULL AND body IS NULL
-    """), {"event": event_id, "task": task_id, "body": body})
-
-
-async def queue_closure_report(db: AsyncSession, task: RoomTaskRow, event: RoomTaskEventRow) -> None:
-    """No backfill. A NULL deadline on ready means automatic, including overnight."""
-    if event.room != "main" or event.kind != "done" or event.task_id.startswith("help-"):
-        return
-    if db.get_bind().dialect.name != "postgresql":
-        return
-    if not await db.scalar(text("SELECT to_regclass('office_notice') IS NOT NULL")):
-        return
-    first = await db.scalar(select(func.min(RoomTaskEventRow.at)).where(
-        RoomTaskEventRow.room == event.room, RoomTaskEventRow.task_id == event.task_id,
-        RoomTaskEventRow.kind == "claimed", RoomTaskEventRow.id < event.id,
-    ))
-    body = closure_report(task, event, first)
-    await prepare_automatic_notice(db, event_id=event.id, task_id=event.task_id, body=body)
+def _report(result: str, authored: str | None) -> str:
+    approved = owner_result_text(result)
+    if authored is not None and approved != authored:
+        raise ValueError("Use the closing executor's exact owner_result")
+    return "✅ " + approved
 
 
 async def manage_notice(*, agent: str, task_id: str, event_id: int, action: str,
                         result: str, check: str, start: str, spent: str) -> dict[str, Any]:
     """Inspect, permit, or withdraw one new verified closure; no arbitrary recipient."""
+    _ = check, start, spent  # Legacy arguments are accepted but never included in the message.
     if agent != "dot" or action not in {"status", "allow", "hold"}:
         raise ValueError("owner coordinator only")
     async with get_session() as db:
         if not await db.scalar(text("SELECT to_regclass('office_notice') IS NOT NULL")):
             return {"state": "migration_required"}
         row = (await db.execute(text("""
-            SELECT n.attempts,n.state,n.message_id,n.body,n.permit_until,e.at,t.title,t.status
+            SELECT n.attempts,n.state,n.message_id,n.body,n.permit_until,e.data->>'owner_result' AS authored,t.status
               FROM office_notice n JOIN room_task_events e ON e.id=n.event_id
               JOIN room_tasks t ON t.room=e.room AND t.task_id=n.task_id
              WHERE n.task_id=:task AND n.event_id=:id AND e.room='main' FOR UPDATE OF n
@@ -82,7 +54,7 @@ async def manage_notice(*, agent: str, task_id: str, event_id: int, action: str,
             raise ValueError("definite-rejection limit reached")
         if row["status"] != "done":
             raise ValueError("task is not done")
-        body = _report(row["title"] or task_id, result, check, start, row["at"], spent)
+        body = _report(result, row["authored"])
         if row["body"] is not None and row["body"] != body:
             raise ValueError("a prepared report is immutable")
         await db.execute(text("UPDATE office_notice SET state='ready',body=:body, "
@@ -91,18 +63,20 @@ async def manage_notice(*, agent: str, task_id: str, event_id: int, action: str,
         return {"state": "ready"}
 
 
-async def claim_notice(since: datetime) -> tuple[int, str, datetime | None] | None:
+async def claim_notice(since: datetime) -> tuple[int, str, datetime | None, str, str | None, int] | None:
     if since.tzinfo is None:
         raise ValueError("an explicit timezone is required")
     async with get_session() as db:
         row = (await db.execute(text("""
-            WITH picked AS (
-                SELECT n.event_id FROM office_notice n JOIN room_task_events e ON e.id=n.event_id
+            WITH retired AS (
+                UPDATE office_notice SET state='pending',body=NULL
+                WHERE state='ready' AND permit_until IS NULL AND attempts=0 AND message_id IS NULL
+            ), picked AS (
+                SELECT n.event_id,t.refs FROM office_notice n JOIN room_task_events e ON e.id=n.event_id
                 JOIN room_tasks t ON t.task_id=n.task_id AND t.room=e.room
                 WHERE n.state='ready' AND n.attempts<3 AND t.status='done'
                 AND n.body IS NOT NULL AND n.message_id IS NULL
-                AND ((n.permit_until IS NULL AND n.attempts=0)
-                     OR n.permit_until>clock_timestamp() + interval '1 second')
+                AND n.permit_until>clock_timestamp() + interval '1 second'
                 AND e.at>=:cut AND e.room='main' AND e.kind='done' AND e.task_id=n.task_id
                 AND NOT (COALESCE(e.data,'{}'::jsonb) ?| ARRAY['receipt_id','attestation_event_id'])
                 AND t.task_id NOT LIKE 'help-%'
@@ -115,9 +89,13 @@ async def claim_notice(since: datetime) -> tuple[int, str, datetime | None] | No
                      AND x.task_id=e.task_id AND x.kind='done' AND x.id>e.id)
                 ORDER BY n.event_id LIMIT 1 FOR UPDATE OF n SKIP LOCKED)
             UPDATE office_notice n SET state='sending',attempts=n.attempts+1 FROM picked p WHERE n.event_id=p.event_id
-            RETURNING n.event_id,n.body,n.permit_until
+            RETURNING n.event_id,n.body,n.permit_until,n.task_id,p.refs
         """), {"cut": since.astimezone(UTC).replace(tzinfo=None)})).one_or_none()
-        return (row[0], row[1], row[2]) if row else None
+        if row is None:
+            return None
+        original = await task_original_link(db, "main", row[3], row[4])
+        number = await task_number(db, "main", row[3])
+        return row[0], row[1], row[2], row[3], original, number or row[0]
 
 
 async def settle_notice(event_id: int, state: str, receipt: int | None = None) -> None:

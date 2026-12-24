@@ -1,23 +1,26 @@
 """Office owner actions for Studio under `/console/api/studio/`.
 
-Same handlers and the same connected-project restriction as the classic console routes
-(`actions.writable_task`, `actions.editable_guard`); new tasks only for Vera, Office, AIbroker.
+Office tasks use Room project identifiers. Connected service guards remain separate.
 """
 from __future__ import annotations
 
 import hashlib
-from typing import Any, Literal
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from vera_shared.office.intake_common import office_room
+from vera_shared.office import fitness
+from vera_shared.office.acl import OfficePrincipal
+from vera_shared.office.intake_common import IntakeConflict, office_room
+from vera_shared.office.owner_task import console_origin, owner_acts
+from vera_shared.office.task_intake import submit
 from vera_shared.redact_view import redact_view
-from vera_shared.room.task_open import open_task
+from vera_shared.room.jira_only import JIRA_ONLY_TEXT, is_jira_only
+from vera_shared.room.task_fields import PROJECT_RE
 
-from dashboard.console import actions, routes, session
+from dashboard.console import actions, office_pm, routes, session
 from dashboard.console.contracts import TaskCard
-from dashboard.console.inbox import repo, selection
-from dashboard.console.inbox.policy import STEP
+from dashboard.console.inbox import repo, routing_gate, selection
 from dashboard.console.studio_team import state as st
 
 router = APIRouter(prefix="/console/api/studio", dependencies=[Depends(session.require_console)])
@@ -28,18 +31,23 @@ class NewTask(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     title: str = Field(min_length=1, max_length=300)
     goal: str = Field(min_length=1, max_length=1800)
-    project: Literal["Vera", "Office", "AIbroker"]
-    priority: int = Field(ge=0, le=3)
+    project: str = Field(pattern=PROJECT_RE.pattern)
+    priority: int | None = Field(default=None, ge=0, le=3)  # None: приоритет по умолчанию (2)
     client_id: str = Field(pattern=r"^[a-f0-9]{32}$")
 
 
 @router.post("/tasks", dependencies=WRITE)
+async def create_owner_task(body: NewTask) -> dict[str, Any]:
+    with owner_acts():
+        return await create_office_task(body)
+
+
 async def create_office_task(body: NewTask) -> dict[str, Any]:
     title, goal = redact_view(body.title.strip()), redact_view(body.goal.strip())
     if not title or not goal:
         raise HTTPException(422, "Заполните название и ожидаемый результат")
-    if STEP.search(title + " " + goal):
-        raise HTTPException(409, "Рабочие поручения IT STEP ведутся в Jira")
+    if is_jira_only(project=body.project):
+        raise HTTPException(409, JIRA_ONLY_TEXT)
     task_id = "studio-" + body.client_id
     room = office_room()
     fingerprint = hashlib.sha256(body.model_dump_json().encode()).hexdigest()
@@ -48,20 +56,33 @@ async def create_office_task(body: NewTask) -> dict[str, Any]:
         if prior and prior.get("fingerprint"):
             if prior["fingerprint"] != fingerprint:
                 raise HTTPException(409, "Этот запрос уже обработан с другими данными")
-            return {"task_id": prior["task_id"], "room": room, "created": False}
+            return {"task_id": prior["task_id"], "room": room, "created": False,
+                    "preparing": bool(prior.get("pm_preparing"))}
         if not prior and (existing := await selection.active_goal(body.project, title, goal)):
             await st.put(repo.RECEIPT, task_id, {"decision": "action", "task_id": existing, "at": st.clock(),
                                                  "fingerprint": fingerprint, "reason": "Повтор действующей цели"})
             return {"task_id": existing, "room": room, "created": False}
+        if await office_pm.required(body.project, title, goal):
+            key = await office_pm.enqueue(task_id=task_id, project=body.project, title=title, goal=goal,
+                                          priority=routing_gate.owner_priority(body.priority, title, goal),
+                                          trusted=True)
+            pending = await office_pm.preparing(key)
+            await st.put(repo.RECEIPT, task_id, {"decision": "action", "task_id": key, "at": st.clock(),
+                         "fingerprint": fingerprint, "role": "tech", "pm_preparing": pending,
+                         "reason": "Готовится ТЗ PM" if pending else "Повтор действующей цели"})
+            return {"task_id": key, "room": room, "created": key == task_id, "preparing": pending}
         description = title + " " + goal
-        role = selection.direct_role(description)
+        role = fitness.direct_role(description)
         target, recipient, why = await selection.select_executor(body.project, role, description)
-        row, created = await open_task(room=room, task_id=task_id, agent="office_dashboard", title=title,
-                                      project=body.project, priority=body.priority, paths=None,
-                                      auto_pickup=False, next_action=goal, responsible=target)
-        if not created and (row["created_by"], row["title"], row["project"], row["priority"],
-                            row["next_action"]) != ("office_dashboard", title, body.project, body.priority, goal):
-            raise HTTPException(409, "Задача уже создана с другими данными. Проверьте очередь")
+        try:
+            made = await submit(
+                OfficePrincipal(name="office_dashboard", project=body.project), key=task_id,
+                title=title, body=goal, origin=console_origin(),
+                result_recipient={"channel": "console"}, task_id=task_id,
+                priority=body.priority, suggested=target)
+        except IntakeConflict as exc:
+            raise HTTPException(409, "Задача уже создана с другими данными. Проверьте очередь") from exc
+        created = made["created"]
         if created and recipient:
             await selection.request_pickup(task_id, target, recipient)
         if not prior:
@@ -71,12 +92,21 @@ async def create_office_task(body: NewTask) -> dict[str, Any]:
     return {"task_id": task_id, "room": room, "created": created}
 
 
+@router.get("/pm-preparations")
+async def preparations() -> dict[str, Any]:
+    rows = await st.rows(office_pm.KIND, states=(*office_pm.ACTIVE, office_pm.FAILED))
+    fields = ("title", "project", "at", "attempts", "reason", "complexity", "models",
+              "qa_required", "decision_reason", "executor_model", "priority")
+    return {"items": [{"task_id": row["id"], "status": row["state"],
+                       **{k: row[k] for k in fields if k in row}} for row in rows]}
+
+
 router.add_api_route("/tasks/{room}/{task_id}", routes.get_task, methods=["GET"],
                      response_model=TaskCard)
-for path, handler in (("/tasks/{room}/{task_id}/actions/{action}", actions.task_action),
-                      ("/tasks/{room}/{task_id}/answer", actions.answer)):
-    router.add_api_route(path, handler, methods=["POST"],
-                         dependencies=[*WRITE, *actions.TASK_WRITE])
+router.add_api_route("/tasks/{room}/{task_id}/actions/{action}", actions.task_action,
+                     methods=["POST"], dependencies=WRITE)
+router.add_api_route("/tasks/{room}/{task_id}/answer", actions.answer,
+                     methods=["POST"], dependencies=[*WRITE, *actions.TASK_WRITE])
 for path, handler in (("/guards/{key}", actions.set_guard),
                       ("/guards/{key}/rollback", actions.rollback_guard)):
     router.add_api_route(path, handler, methods=["POST"],

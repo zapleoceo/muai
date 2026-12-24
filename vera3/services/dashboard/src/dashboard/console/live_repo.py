@@ -1,12 +1,18 @@
-"""SQL живых обновлений: только номера событий журнала, без адресов и текста.
+"""SQL живых обновлений: только курсоры тем (номера и отметки), без адресов и текста.
 
 Видимость та же, что у очереди (`tasks_repo.all_tasks` читает `room_tasks`): событие
 учитывается, только если его задача есть в `room_tasks`.
 """
 from __future__ import annotations
 
+import hashlib
+
 from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from vera_shared.db.models import EventRow
+from vera_shared.db.models_console import ConsolePrefRow
+from vera_shared.db.models_hub import HubCategoryRow, HubUpstreamRow
+from vera_shared.db.models_inbox import InboxAttemptRow, InboxItemRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 
 _VISIBLE = and_(RoomTaskRow.room == RoomTaskEventRow.room,
@@ -14,11 +20,67 @@ _VISIBLE = and_(RoomTaskRow.room == RoomTaskEventRow.room,
 
 
 async def last_event_id(s: AsyncSession) -> int:
-    q = select(func.max(RoomTaskEventRow.id)).join(RoomTaskRow, _VISIBLE)
+    # Keep the visibility join, but stop the backward index scan at its first match.
+    q = (select(RoomTaskEventRow.id).join(RoomTaskRow, _VISIBLE)
+         .order_by(RoomTaskEventRow.id.desc()).limit(1))
     return int((await s.execute(q)).scalar() or 0)
 
 
-async def events_after(s: AsyncSession, after: int, limit: int) -> list[int]:
-    q = (select(RoomTaskEventRow.id).join(RoomTaskRow, _VISIBLE)
+async def events_after(s: AsyncSession, after: int, limit: int) -> list[tuple[int, str]]:
+    """Пары (id, kind): вид нужен потоку, чтобы не будить экран событиями, которых не видно."""
+    q = (select(RoomTaskEventRow.id, RoomTaskEventRow.kind, RoomTaskEventRow.data)
+         .join(RoomTaskRow, _VISIBLE)
          .where(RoomTaskEventRow.id > after).order_by(RoomTaskEventRow.id).limit(limit))
-    return [int(i) for i in (await s.execute(q)).scalars().all()]
+    # продление аренды с правкой метаданных виден на доске: как в task_changes, это metadata_updated
+    return [(int(i), "metadata_updated" if k == "heartbeat" and (d or {}).get("metadata_changed")
+             else str(k)) for i, k, d in (await s.execute(q)).all()]
+
+
+async def last_inbox_event_id(s: AsyncSession) -> int:
+    return int((await s.execute(select(func.max(EventRow.id)))).scalar() or 0)
+
+
+async def inbox_items_version(s: AsyncSession) -> str:
+    """Курсор ленты входящих: правка строки двигает updated_at, попытка очереди — число и время попыток."""
+    top = (await s.execute(select(func.max(InboxItemRow.updated_at), func.max(InboxItemRow.id)))).one()
+    tries = (await s.execute(select(func.count(), func.max(InboxAttemptRow.at)))).one()
+    return f"{top[0].isoformat() if top[0] else ''}|{top[1] or 0}|{tries[0]}|{tries[1].isoformat() if tries[1] else ''}"
+
+
+async def prefs_version(s: AsyncSession) -> str:
+    top = (await s.execute(select(func.max(ConsolePrefRow.updated_at)))).scalar()
+    return top.isoformat() if top else ""
+
+
+async def changed_tasks(s: AsyncSession, after: int,
+                        limit: int) -> tuple[int, list[tuple[str, str]] | None]:
+    """Курсор и задачи с видимыми событиями после `after`; None — событий больше `limit`."""
+    q = (select(RoomTaskEventRow.id, RoomTaskEventRow.room, RoomTaskEventRow.task_id,
+                RoomTaskEventRow.kind, RoomTaskEventRow.data)
+         .join(RoomTaskRow, _VISIBLE)
+         .where(RoomTaskEventRow.id > after).order_by(RoomTaskEventRow.id).limit(limit + 1))
+    rows = (await s.execute(q)).all()
+    top = max((int(r[0]) for r in rows), default=after)
+    if len(rows) > limit:
+        return top, None
+    keys = {(r, t) for _, r, t, k, d in rows
+            if k != "heartbeat" or (d or {}).get("metadata_changed")}
+    return top, sorted(keys)
+
+
+async def events_between(s: AsyncSession, low: int, high: int) -> int:
+    """Число событий журнала в (low, high]: рост — поздний коммит ниже окна перечитывания."""
+    q = select(func.count(RoomTaskEventRow.id)).where(RoomTaskEventRow.id > low,
+                                                      RoomTaskEventRow.id <= high)
+    return int((await s.execute(q)).scalar() or 0)
+
+
+async def hub_version(s: AsyncSession) -> str:
+    """Отпечаток видимого состояния хаба: ежеминутная проверка без перемен экран не будит."""
+    up = HubUpstreamRow
+    rows = (await s.execute(select(
+        up.id, up.health, up.enabled, up.tool_count, up.category_id, up.title, up.summary,
+        up.secret_enc.is_(None)).order_by(up.id))).all()
+    cats = (await s.execute(select(HubCategoryRow.id, HubCategoryRow.title, HubCategoryRow.sort)
+                            .order_by(HubCategoryRow.id))).all()
+    return hashlib.sha1(repr((rows, cats)).encode()).hexdigest()[:16]

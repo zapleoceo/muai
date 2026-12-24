@@ -24,10 +24,12 @@ from vera_shared.db.models_room_events import (
     RoomEventOutboxRow,
     RoomEventSubscriptionRow,
 )
+from vera_shared.room.event_outbox import MESSAGE_CARRIER, MESSAGE_EVENT
+from vera_shared.room.messages import MESSAGE_STATUSES
 from vera_shared.timeutil import utc_naive_now
 
 from vera_mcp.auth import allowed_rooms, client_of
-from vera_mcp.events_catalog import TASK_KINDS
+from vera_mcp.events_catalog import EVENT_NAMES
 from vera_mcp.events_net import (
     CallbackRejected,
     check_callback_url,
@@ -79,14 +81,16 @@ def _invalid(reason: str) -> MCPError:
     return MCPError(INVALID_PARAMS, "Invalid params", {"reason": reason})
 
 
-def canonical_arguments(raw: dict[str, Any]) -> dict[str, Any]:
+def canonical_arguments(name: str, raw: dict[str, Any]) -> dict[str, Any]:
     try:
         args = RoomArguments.model_validate(raw)
     except ValidationError as exc:
         raise _invalid("bad_arguments") from exc
     if args.room not in allowed_rooms():
         raise _invalid("room_not_allowed")
-    if any(k not in EVENT_KINDS for k in args.kind):
+    carried = (MESSAGE_EVENT,) if name == MESSAGE_CARRIER else ()
+    allowed = MESSAGE_STATUSES if name == MESSAGE_EVENT else (*EVENT_KINDS, *carried)
+    if any(k not in allowed for k in args.kind):
         raise _invalid("unknown_kind")
     return {"room": args.room, "task_id": args.task_id, "kind": sorted(set(args.kind))}
 
@@ -97,7 +101,7 @@ def subscription_id(principal: str, url: str, name: str, args: dict[str, Any]) -
 
 
 def _check_name(name: str) -> None:
-    if name not in TASK_KINDS:
+    if name not in EVENT_NAMES:
         raise _invalid("unknown_event")
 
 
@@ -142,7 +146,7 @@ async def subscribe(ctx: ServerRequestContext, params: SubscribeParams) -> dict[
     d = params.delivery
     if d.mode != "webhook" or not d.secret:
         raise _invalid("webhook_secret_required")
-    args = canonical_arguments(params.arguments)
+    args = canonical_arguments(params.name, params.arguments)
     try:
         validate_secret(d.secret)
         addresses = await check_callback_url(d.url)
@@ -181,6 +185,6 @@ async def revoke_subscription(sub_id: str) -> None:
 async def unsubscribe(ctx: ServerRequestContext, params: UnsubscribeParams) -> dict[str, Any]:
     principal = principal_of(ctx)
     _check_name(params.name)
-    args = canonical_arguments(params.arguments)
+    args = canonical_arguments(params.name, params.arguments)
     await revoke_subscription(subscription_id(principal, params.delivery.url, params.name, args))
     return {"resultType": "complete"}

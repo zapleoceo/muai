@@ -7,20 +7,42 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Literal, Protocol, runtime_checkable
 
 PROFILE = "agent-executor"
 TERMINAL_EVENTS = frozenset({"run.completed", "run.failed", "run.cancelled", "run.timed_out"})
 
-RefusalCode = Literal["busy", "quota", "not_allowed", "no_repo", "disabled", "unavailable"]
+RefusalCode = Literal["busy", "quota", "not_allowed", "no_repo", "disabled", "unavailable",
+                      "bad_request", "git_failed", "timeout"]
 
 
 class BrokerRefused(RuntimeError):
-    """Брокер не принял прогон; `code` — короткая причина без текста ответа."""
+    """Брокер не принял прогон; `code` — короткая причина без текста ответа.
+    retry_after_s — срок из Retry-After, если брокер его назвал."""
 
-    def __init__(self, code: RefusalCode) -> None:
+    def __init__(self, code: RefusalCode, retry_after_s: int | None = None) -> None:
         super().__init__(code)
-        self.code = code
+        self.code, self.retry_after_s = code, retry_after_s
+
+
+@dataclass(frozen=True)
+class BrokerQuotaWindow:
+    """Окно лимита учётки брокера; времена — ISO 8601 в UTC."""
+    window: Literal["5h", "week"]
+    percent_used: float
+    resets_at: str
+    measured_at: str
+
+
+@dataclass(frozen=True)
+class BrokerAccount:
+    """Учётка брокера из capacity: короткое имя (owner, claude-2), не email."""
+    account_id: str
+    plan: str | None = None
+    quota_windows: tuple[BrokerQuotaWindow, ...] = ()
+    #: почему окон нет (QUOTA_UNKNOWN); None — окна есть или брокер причину не назвал
+    quota_unknown: str | None = None
 
 
 @dataclass(frozen=True)
@@ -32,6 +54,8 @@ class BrokerCapacity:
     waiting_quota: int
     free: int
     projects: frozenset[str]
+    #: None — брокер поля не прислал (старая версия), прислал null или неверный вид
+    account: BrokerAccount | None = None
 
 
 @dataclass(frozen=True)
@@ -45,6 +69,7 @@ class BrokerRunRequest:
     wall_timeout_s: int = 3600
     idle_timeout_s: int = 600
     model: str | None = None
+    publish_message: str | None = None
 
 
 @dataclass(frozen=True)
@@ -52,6 +77,7 @@ class BrokerEvent:
     seq: int
     type: str
     payload: dict[str, Any] = field(default_factory=dict)
+    at: datetime | None = None  # наивный UTC, время события у брокера
 
 
 @dataclass(frozen=True)
@@ -59,6 +85,17 @@ class BrokerEvents:
     events: tuple[BrokerEvent, ...]
     next_after_seq: int
     finished: bool
+
+
+@dataclass(frozen=True)
+class WorkspaceCheck:
+    """Что брокер увидел в каталоге проекта после обновления; nonce выдал Office."""
+    project_key: str
+    repo: str
+    branch: str
+    local_head: str
+    remote_head: str
+    nonce: str
 
 
 @runtime_checkable
@@ -70,3 +107,6 @@ class BrokerJobs(Protocol):
     async def events(self, run_id: int, after_seq: int) -> BrokerEvents: ...
 
     async def cancel(self, run_id: int) -> None: ...
+
+    async def workspace_check(self, capability: str, project_key: str,
+                              nonce: str) -> WorkspaceCheck: ...

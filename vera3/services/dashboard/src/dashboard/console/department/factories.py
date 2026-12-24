@@ -10,9 +10,9 @@ from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, ValidationError
 from vera_shared.redact_view import redact_tree
 
-from dashboard.console import routes, studio, studio_broker
+from dashboard.console import studio, studio_broker
 from dashboard.console.department import adapters as ops
-from dashboard.console.department import reads
+from dashboard.console.department import memory, reads
 from dashboard.console.studio_team import sources
 from dashboard.console.studio_team.plans import Form
 
@@ -32,12 +32,14 @@ _TOOLS = {
     "office.queue": Tool("Очередь задач", ops.queue, ops.Queue),
     "office.task": Tool("Карточка задачи", ops.task, ops.Task),
     "office.create_task": Tool("Создать задачу", ops.create_task, ops.CreateTask, write=True),
-    "office.sla": Tool("Сроки приёма задач", routes.get_sla, ops.Sla),
-    "office.activity": Tool("Активность Офиса", sources.activity),
+    "office.sla": Tool("Сроки приёма задач", reads.sla, ops.Sla),
+    "office.activity": Tool("Активность Офиса", reads.activity),
     "office.executors": Tool("Сессии исполнителей и задачи", reads.executors),
     "office.guards": Tool("Правила Офиса, изменения и срабатывания", reads.guards),
     "office.sites": Tool("Аналитика сайта", reads.analytics, reads.SiteQuery),
     "office.cloudflare": Tool("Состояние подключения Cloudflare", reads.cloudflare),
+    "vera.search": Tool("Поиск по памяти Веры", memory.search, memory.Search),
+    "vera.event": Tool("Полный текст события по event_id", memory.event, memory.Event),
     "vera.sources": Tool("Состояние источников", sources.runtime),
     "vera.hub": Tool("Подключения хаба", sources.access),
     "vera.settings": Tool("Параметры обработки", studio.studio_settings),
@@ -67,6 +69,10 @@ def catalog() -> list[Row]:
             for key, tool in _TOOLS.items() if key.startswith(source + ".")
         ]} for source, title in _SERVICES.items()
     ]
+
+
+def is_write(tool: str) -> bool:
+    return _TOOLS[tool].write
 
 
 def _public(data: Any) -> Any:

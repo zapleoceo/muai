@@ -29,6 +29,9 @@ from datetime import timedelta
 from typing import Any
 
 from vera_shared.backoff import exp_backoff
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_office import RoomTaskOriginRow
+from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.owner_routing import verified_office_origin
 from vera_shared.redact import redact_secrets
 from vera_shared.room import handoff, task_queue, task_wait, tasks
@@ -228,6 +231,18 @@ async def _settle(task: dict[str, Any]) -> bool:
     if (_ref_value(task["refs"], DISPATCHED_PREFIX) and not retry_wait
             and await _delivered(task)):
         return await _offer(task)
+    # Return only our own unanswered fallback. Never recall a real handoff or an ACK.
+    if (task.get("project") == DEFAULT_PROJECT and task.get("responsible") == SERVER_DISPATCHER
+            and task.get("auto_pickup") and not task.get("pending_handoff_to")
+            and not task.get("holder_session") and not _ref_value(task["refs"], OFFER_RETRY_PREFIX)
+            and _ref_value(task["refs"], DISPATCHED_PREFIX) == f"dispatch-{task_id}"
+            and (task.get("waiting_reason") or "").startswith("квитанция доставки,")):
+        async with get_session() as db:
+            office = await db.get(RoomTaskOriginRow, (room, task_id)) is not None
+        if office:
+            await tasks.release(room=room, task_id=task_id, agent=AGENT, fencing_token=token,
+                                status="open")
+            return True
     if utc_naive_now() < due:
         return False
     if int(_ref_value(task["refs"], ATTEMPTS_PREFIX) or 0) >= MAX_ATTEMPTS:
@@ -269,13 +284,14 @@ async def _dispatch_one() -> bool:
     task = await task_queue.next_task(
         room=help_room(), agent=AGENT, project="Veranda", lease_seconds=LEASE_S,
         session=None, account=None, skip_ref_prefix=DISPATCHED_PREFIX,
-        required_ref=OWNER_OFFICE_REF, created_by="veranda_bot")
+        required_ref=OWNER_OFFICE_REF, created_by="veranda_bot", relay=True)
     if task is None:
         task = await task_queue.next_task(
             room=help_room(), agent=AGENT, project=DEFAULT_PROJECT, lease_seconds=LEASE_S,
-            # Inbox already issued the request atomically. Do not lease it for a second route.
-            session=None, account=None, skip_ref_prefix=DISPATCHED_PREFIX,
-            skip_origin=("office_dashboard", "vera-inbox-"))
+            # Only voice-help cards. Agent cards go to their own responsible through the
+            # Office delivery; leasing them here pinged dot and blocked them after an hour.
+            session=None, account=None, skip_ref_prefix=DISPATCHED_PREFIX, created_by=AGENT,
+            skip_origin=("office_dashboard", "vera-inbox-"), skip_office_intake=True, relay=True)
     if task is None:
         return False
     try:

@@ -141,7 +141,8 @@ async def fetch_candidates(
     phrase: str | None = None,
     budget: SearchBudget = DEFAULT,
 ) -> Candidates:
-    """Кандидаты для скоринга: основной режим + смысловые из ANN."""
+    """Кандидаты для скоринга: основной режим + смысловые из ANN. Частые слова из `ts_query`
+    уже убраны (`frequent_terms`): это делает вызывающий, один раз для всех своих выборок."""
     if exact_event_ids or phrase:
         async with get_session() as s:
             if exact_event_ids:

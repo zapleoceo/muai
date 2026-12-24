@@ -6,6 +6,7 @@ from typing import Any
 
 from vera_shared.room.task_refs import validate_refs
 
+ASSIGNED = "Исполнитель назначен, ожидается приём карточки"
 MAX_DEPENDS_ON = 20
 PROJECT_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 
@@ -34,16 +35,20 @@ def clean_decision_owner(value: str | None) -> str | None:
     return text or None
 
 
+class InvalidDependsOn(ValueError):
+    """depends_on breaks the contract. The text goes to the client and never repeats the input."""
+
+
 def validate_depends_on(task_id: str, depends_on: list[str]) -> list[str]:
     if not isinstance(depends_on, list) or len(depends_on) > MAX_DEPENDS_ON:
-        raise ValueError(f"depends_on must be a list of at most {MAX_DEPENDS_ON} task_ids")
+        raise InvalidDependsOn(f"depends_on must be a list of at most {MAX_DEPENDS_ON} task_ids")
     for dep in depends_on:
         if not isinstance(dep, str) or not 1 <= len(dep) <= 128:
-            raise ValueError("depends_on items must be task_id strings of 1..128 chars")
+            raise InvalidDependsOn("depends_on items must be task_id strings of 1..128 chars")
     if task_id in depends_on:
-        raise ValueError("a task cannot depend on itself")
+        raise InvalidDependsOn("a task cannot depend on itself")
     if len(set(depends_on)) != len(depends_on):
-        raise ValueError("depends_on must not contain duplicates")
+        raise InvalidDependsOn("depends_on must not contain duplicates")
     return list(depends_on)
 
 
@@ -64,8 +69,10 @@ def validate_open_fields(task_id: str, *, project: str | None, priority: int | N
     if require_assignment:
         missing = [name for name, value in (("project", project), ("responsible", responsible),
                                             ("next_action", next_action)) if not (value or "").strip()]
-        if auto_pickup is not True and not reason:
-            missing.append("auto_pickup=true or waiting_reason")
+        if auto_pickup is None:
+            auto_pickup = not reason
+        if not auto_pickup and not reason:
+            missing.append("waiting_reason")
         if missing:
             raise IncompleteTask("task_incomplete: provide " + ", ".join(missing))
         if reason and auto_pickup:

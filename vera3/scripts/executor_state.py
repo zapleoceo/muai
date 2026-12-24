@@ -11,8 +11,31 @@ import os
 import secrets
 from pathlib import Path
 from types import TracebackType
+from typing import Any
 
 STATE_FILE = Path.home() / ".vera" / "office_executor.json"
+
+
+def read_private(path: Path) -> dict[str, Any]:
+    """Содержимое приватного JSON. Нет файла или он битый: пустой словарь."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def write_private(path: Path, data: dict[str, Any]) -> None:
+    """Атомарная замена файла с правами 0600."""
+    tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 class StateBusy(RuntimeError):
@@ -54,20 +77,8 @@ class StateFile:
             self._lock_fd = None
 
     def load(self) -> str | None:
-        try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return None
-        instance = data.get("instance") if isinstance(data, dict) else None
+        instance = read_private(self.path).get("instance")
         return instance if isinstance(instance, str) and "~" in instance else None
 
     def save(self, instance: str) -> None:
-        tmp = self.path.with_name(f".{self.path.name}.{secrets.token_hex(4)}.tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump({"instance": instance}, fh)
-            os.replace(tmp, self.path)
-        except BaseException:
-            tmp.unlink(missing_ok=True)
-            raise
+        write_private(self.path, {"instance": instance})

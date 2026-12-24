@@ -1,11 +1,14 @@
 /** Коннекторы Офиса. Только переход в существующую форму начинает вход. */
 import { api } from "../api.js";
 import { h } from "../dom.js";
-import { icon } from "../../studio/ui.js";
+import { preserve } from "../preserve.js";
+import { icon } from "../kit.js";
 
 import { deviceActions, deviceForm, deviceInfo } from "./connectorDevices.js";
 import { zaloDetails, zaloForm } from "./connectorZalo.js";
-import { whatsappForm } from "./connectorWhatsApp.js";
+import { telegramAccounts } from "./connectorTelegram.js";
+import { duetWakeSection } from "./duetWake.js";
+import { whatsappAccounts, whatsappForm } from "./connectorWhatsApp.js";
 
 const rowKey = s => s.id ? s.key + "-" + s.id : s.key;
 const descriptions = {
@@ -13,7 +16,7 @@ const descriptions = {
   whatsapp: ["Личный аккаунт", "Приём сообщений на сервере, даже когда ноутбук выключен.",
     "Подключите WhatsApp с телефона через QR-код в пульте."],
   telegram: ["Личный аккаунт", "Новые сообщения из диалогов Telegram.",
-    "Введите настроенный на сервере номер, затем код Telegram и пароль, если он включён. Для смены работающей сессии может потребоваться перезапуск сервиса."],
+    "Введите номер основного аккаунта в защищённой форме. После входа можно добавить другие аккаунты."],
   gmail: ["Аккаунт Google", "Проверка почты в подключённых ящиках.",
     "Выберите нужный ящик в Google и разрешите доступ. Если вход отменён или срок подтверждения истёк, откройте форму заново."],
   slack: ["Участник рабочего пространства", "Каналы и ответы в обсуждениях Slack.",
@@ -25,7 +28,7 @@ const descriptions = {
 };
 const states = {
   online:"На связи", silent:"Нет свежего сигнала", unlisted:"Нет привязки к пульту", unverified:"Ждём сигнал",
-  new:"Не подключён", inactive:"Отключён", connected:"Подключён", partial:"Часть ящиков недоступна",
+  new:"Не подключён", inactive:"Отключён", connected:"Подключён", partial:"Часть аккаунтов недоступна",
   expired:"Нужен повторный вход", error:"Сбой связи", unknown:"Статус недоступен",
   disconnected:"Нет связи", stale:"Нет свежего сигнала", pairing:"Ждёт привязки", connecting:"Идёт проверка",
   manual:"Нет активных досок", boards:"Доски найдены", unsupported:"Пока недоступен",
@@ -39,7 +42,7 @@ const note = text => h("p", {class:"muted"}, text);
 function hint(s, guide) {
   if (s.state === "unknown") return "Не удалось прочитать состояние. Обновите статус, прежде чем менять доступ.";
   if (s.key === "listener") {
-    if (s.state === "online") return "Клиент на связи. Чтобы увидеть имя ноутбука и отличать его от других устройств, подтвердите установку.";
+    if (s.state === "online") return "Имя устройства появится после подтверждения установки.";
     if (s.state === "silent") return "Больше пяти минут без сигнала. Проверьте сеть и запуск Listener, затем обновите статус.";
     if (s.state === "unlisted" && s.last_received) return "Последние данные Listener получены " +
       new Date(s.last_received).toLocaleString("ru-RU") +
@@ -78,9 +81,17 @@ function entry(s, view) {
     panel.append(...zaloDetails(s, view));
     return panel;
   }
+  if (s.key === "telegram" && s.accounts?.length) {
+    panel.append(...telegramAccounts(s, view, states));
+    return panel;
+  }
+  if (s.key === "whatsapp" && s.accounts?.length) {
+    panel.append(...whatsappAccounts(s, view, states));
+    return panel;
+  }
   const [type, purpose, guide] = descriptions[s.key];
   panel.append(deviceInfo(s),
-    s.key !== "listener" && h("div", {}, h("strong", {}, type), note(purpose)), h("p", {}, hint(s, guide)));
+    ...(s.key === "listener" ? [] : [h("div", {}, h("strong", {}, type), note(purpose))]), h("p", {}, hint(s, guide)));
   if (s.key === "listener") {
     const actions = deviceActions(s, view);
     if (actions) panel.append(actions);
@@ -108,8 +119,7 @@ function entry(s, view) {
     actions.append(btn("Проверить статус", () => view.check(s.key)));
   }
   if (view.confirming === s.key) {
-    const extra = {slack:"Серверный доступ Slack, если он задан отдельно, сохранится.",
-      telegram:"Уже запущенный клиент может работать до перезапуска сервиса."}[s.key];
+    const extra = s.key === "slack" && "Серверный доступ Slack, если он задан отдельно, сохранится.";
     const yes = btn("Подтвердить отключение", () => view.stop(s), "danger");
     const cancel = btn("Отмена", () => view.confirm(null));
     yes.disabled = cancel.disabled = view.busy;
@@ -121,7 +131,11 @@ function entry(s, view) {
   return panel;
 }
 
-export function connectorsView(root, ctx) {
+export function connectorsView(host, ctx) {
+  const root = h("div", {});
+  // Отдельно от списка: его фоновая перерисовка не должна сбивать ввод ключа.
+  const wake = h("div", {class:"connector-page"}, duetWakeSection());
+  host.replaceChildren(root);
   let rows = [], sequence = 0, filter = "all", last = 0, message = "", failure = false;
   function reveal() {
     const active = [...root.querySelectorAll("article")].find(el => el.dataset.connector === view.key);
@@ -148,7 +162,7 @@ export function connectorsView(root, ctx) {
       } else root.querySelector(".connector-form input, .connector-form button")?.focus();
     },
     saved(id, text) {
-      view.key = id === "zalo" ? id : "listener-" + id;
+      view.key = ["zalo", "whatsapp", "telegram"].includes(id) ? id : "listener-" + id;
       view.pending = null;
       view.editing = null;
       view.busy = false;
@@ -183,11 +197,13 @@ export function connectorsView(root, ctx) {
   };
   function render() {
     if (view.editing) {
+      wake.remove();
       const editor = view.editing.mode === "whatsapp" ? whatsappForm(view) :
         view.editing.row?.key === "zalo" ? zaloForm(view) : deviceForm(view);
       root.replaceChildren(h("div", {class:"connector-page"}, editor));
       return;
     }
+    if (!wake.parentNode) host.append(wake);
     const heading = line(h("h1", {}, "Коннекторы"), line(
       btn("Добавить Listener", () => view.edit("approve")), btn("Обновить статус", () => refresh())));
     const visible = rows.filter(s => filter === "all" || (filter === "attention" ? attention(s) : connected(s)));
@@ -206,9 +222,12 @@ export function connectorsView(root, ctx) {
     }}, h("option", {value:"", disabled:true}, "Выберите сервис"),
     ...rows.map(s => h("option", {value:rowKey(s)}, s.title + " · " + states[s.state])));
     jump.value = view.key || "";
+    filters.classList.add("connector-filters");
+    filters.setAttribute("role", "group");
+    filters.setAttribute("aria-label", "Статус подключения");
     const grid = h("div", {class:"connector-grid"}, ...visible.map(s => entry(s, view)));
     root.replaceChildren(h("div", {class:"connector-page"}, heading,
-      note("Статус по данным Веры. После подтверждения входа обновите статус подключения."),
+      note("После входа обновите статус подключения."),
       message && h("p", {role:failure ? "alert" : "status", class:failure ? "error" : "connector-notice"}, message),
       rows.length > 0 && h("div", {class:"connector-tools"}, filters, jump),
       visible.length ? grid : !failure && note("Нет подключений с таким статусом."),
@@ -246,7 +265,8 @@ export function connectorsView(root, ctx) {
     } finally {
       if (current === sequence) {
         root.removeAttribute("aria-busy");
-        render();
+        if (keepInput) preserve(root, render);
+        else render();
         if (view.key && (!keepInput || !lastBefore)) reveal();
       }
     }

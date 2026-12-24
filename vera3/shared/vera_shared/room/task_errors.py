@@ -13,3 +13,14 @@ class TaskBusy(RuntimeError):
 
 class StaleLease(RuntimeError):
     """Аренда не твоя, истекла или fencing_token устарел."""
+
+
+class NoOpenRun(RuntimeError):
+    """Конец работы без начала, записанного этим экземпляром под этой арендой."""
+
+
+class PersonalCard(PermissionError):
+    """Личную карточку видят и берут только владелец, Дуэт и DOT."""
+
+    def __init__(self, task_id: str) -> None:
+        super().__init__(f"Личный контур: карточку {task_id!r} видят и берут только Дуэт и DOT.")

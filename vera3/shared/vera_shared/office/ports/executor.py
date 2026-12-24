@@ -21,7 +21,9 @@ ExecutorStatus = Literal["enrolling", "ready", "busy", "sleeping", "quota", "off
 #: что исполнитель может сообщить о себе сам; ready/enrolling/disabled выставляет только сервер
 SelfStatus = Literal["busy", "sleeping", "quota", "offline"]
 QuotaState = Literal["ok", "low", "exhausted"]
-DeclineReason = Literal["busy", "quota", "no_repo", "no_access", "probe_failed", "other"]
+#: disabled — исполнитель сейчас выключен или на паузе из-за сбоя сервера, причина временная
+DeclineReason = Literal["busy", "quota", "disabled", "no_repo", "no_access", "probe_failed",
+                        "other"]
 
 
 @dataclass(frozen=True)

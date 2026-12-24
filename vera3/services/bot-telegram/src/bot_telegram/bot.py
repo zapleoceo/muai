@@ -12,10 +12,10 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command
-from aiogram.types import CallbackQuery, ForceReply, Message
+from aiogram.types import CallbackQuery, ForceReply, LinkPreviewOptions, Message
 from vera_shared.office.dispatch import live as office_dispatch
 from vera_shared.office.dispatch.mode import dispatch_mode
-from vera_shared.office.dispatch.wiring import shadow_router
+from vera_shared.office.dispatch.wiring import pick_router
 from vera_shared.room import stall_board
 from vera_shared.room.single_executor import single_executor_mode
 from vera_shared.telegram_react import settings as react_settings
@@ -24,8 +24,10 @@ from vera_shared.voice_help.result_state import log_delivery_mode
 from bot_telegram import (
     dispatcher,
     duet_approval,
+    office_alarms,
     office_notice_worker,
     office_questions,
+    office_waiting,
     react_loop,
     stall_worker,
     voice_worker,
@@ -165,11 +167,12 @@ async def send_to_owner(html: str, plain: str, *, question: bool = False) -> int
         raise RuntimeError("OWNER_TELEGRAM_ID not set — refusing to send")
     options: dict[str, Any] = {}
     if question:
+        options["link_preview_options"] = LinkPreviewOptions(is_disabled=True)
         options["reply_markup"] = ForceReply(input_field_placeholder="Ответ исполнителю Офиса")
     try:
         sent = await bot.send_message(OWNER_ID, html, **options)
     except TelegramBadRequest as e:
-        log.warning("HTML message rejected by Telegram (%s) — plain fallback", e)
+        log.warning("HTML message rejected by Telegram (%s) — plain fallback", type(e).__name__)
         sent = await bot.send_message(OWNER_ID, plain, parse_mode=None, **options)
     return sent.message_id
 
@@ -228,15 +231,19 @@ async def main():
         sender = partial(send_to_owner, question=True)
         workers.append(asyncio.create_task(office_questions.run_forever(sender, OWNER_ID, bot.id),
                                            name="office-questions"))
+        workers.append(asyncio.create_task(office_waiting.waiting_loop(send_to_owner),
+                                           name="office-waiting-cards"))
+        workers.append(asyncio.create_task(office_alarms.alarm_loop(send_to_owner), name="office-alarms"))
     if OWNER_ID and (since := office_notice_worker.notice_cutover()) is not None:
         workers.append(asyncio.create_task(office_notice_worker.notice_loop(send_to_owner, since),
                                            name="office-closure-notices"))
     if office_mode == "shadow":
-        workers.append(asyncio.create_task(office_dispatch.run_forever(shadow_router()),
+        workers.append(asyncio.create_task(office_dispatch.run_forever(pick_router()),
                                            name="office-dispatch-shadow"))
-    if stall_worker.enabled():
-        workers.append(asyncio.create_task(stall_worker.run_forever(bot, OWNER_ID),
-                                           name="stall-board"))
+        from bot_telegram import office_broker
+
+        if office_broker.configured():
+            workers.append(asyncio.create_task(office_broker.run_forever(), name="office-broker"))
     if duet_approval.enabled():
         workers.append(asyncio.create_task(duet_approval.run_forever(bot, OWNER_ID),
                                            name="duet-approval"))

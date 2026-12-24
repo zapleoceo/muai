@@ -1,0 +1,179 @@
+"""PM_ENGINE on Postgres: two processes with different values never work on the same brief or question."""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+from contextvars import ContextVar
+from datetime import timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+import pytest_asyncio
+
+# The dashboard reads them on import. The same values as in tests/unit/conftest.py.
+for name, value in {"TOKEN_SECRET": "0" * 44, "TELEGRAM_BOT_TOKEN": "1:test", "OWNER_TELEGRAM_ID": "169510539"}.items():
+    os.environ.setdefault(name, value)
+
+from bot_telegram import office_questions as bot
+from dashboard.console import (
+    office_pm,
+    pm_brief,
+    pm_role,
+    pm_server_role,
+    studio_broker,
+)
+from dashboard.console.department import role_worker, roles, sending, store, worker
+from dashboard.console.studio_team import repo
+from dashboard.console.studio_team import state as st
+from sqlalchemy import func, select
+from vera_shared.db.engine import close_engine, get_session, init_engine
+from vera_shared.db.models_room import (
+    RoomMessageRow,
+    RoomTaskAnswerRow,
+    RoomTaskQuestionRow,
+    RoomTaskRow,
+)
+from vera_shared.office import pm_engine
+from vera_shared.room import messages, questions, tasks
+from vera_shared.timeutil import utc_naive_now
+
+URL = os.environ.get("TEST_DATABASE_URL")
+pytestmark = [pytest.mark.asyncio, pytest.mark.skipif(not URL, reason="requires local PostgreSQL test database")]
+BRIEF = json.dumps({**dict.fromkeys(pm_brief.FIELDS, "Проверить пульт"), "complexity": "standard", "model": "sonnet",
+                    "qa_required": True, "decision_reason": "Обычная доработка"})
+RULES = "Справка PM: Берите ДД.ММ"
+WORK = json.dumps({"kind": "fact", "fact": next(iter(pm_role.facts_of(RULES)))})
+
+MODE: ContextVar[str] = ContextVar("pm_mode", default="on")  # one value per task, as in two processes
+
+
+async def _as(mode: str, step):
+    MODE.set(mode)
+    return await step()
+
+
+@pytest_asyncio.fixture
+async def pg(monkeypatch, pg_schema_reset):
+    await close_engine()
+    engine = await init_engine(URL)
+    async with engine.begin() as conn:
+        await pg_schema_reset(conn)
+    monkeypatch.setenv("PM_ENGINE", "on")
+    monkeypatch.setattr(roles, "ROLES", {})
+    roles.register(pm_server_role.ROLE)
+    monkeypatch.setattr(office_pm, "_policy", AsyncMock(return_value=SimpleNamespace(
+        allowed=True, prompt="Правила", project_rules=RULES, receipt={"version": 1})))
+    monkeypatch.setattr(studio_broker, "queue_ready", AsyncMock(return_value=True))
+    monkeypatch.setattr(studio_broker, "post_job", AsyncMock(return_value={"job_id": 1}))
+    yield
+    await close_engine()
+
+
+async def _order() -> None:
+    async with st.atomic():
+        await office_pm.enqueue(task_id="c", project="muai", title="Пульт", goal="Добавить поле", trusted=True)
+
+
+async def _count(table) -> int:
+    async with get_session() as db:
+        return await db.scalar(select(func.count()).select_from(table))
+
+
+async def _behind_the_lock(*steps):
+    """Start the steps together while another connection holds the Studio lock, then let them race."""
+    async with get_session() as other:
+        await repo.lock_all(other)
+        running = [asyncio.create_task(step) for step in steps]
+        await asyncio.sleep(0.3)
+        assert not any(task.done() for task in running)
+    return await asyncio.gather(*running)
+
+
+@pytest.mark.parametrize("old_first", [False, True])
+async def test_the_engine_and_the_old_pm_never_share_a_brief(pg, monkeypatch, old_first):
+    await _order()
+    monkeypatch.setattr(pm_engine, "_mode", MODE.get)
+    steps = [_as("on", pm_server_role.intake), _as("off", office_pm._claim)]
+    await _behind_the_lock(*(reversed(steps) if old_first else steps))
+    row = await st.require(office_pm.KIND, "c")
+    events = await store.rows()
+    assert (row["state"] == "running") != bool(row.get("engine"))
+    assert bool(row.get("engine")) == bool(events)
+
+
+async def test_the_old_pm_does_not_take_a_stored_turn_and_a_late_apply_is_refused(pg, monkeypatch):
+    await _order()
+    await worker.tick(schedule=False)
+    event, = await store.rows()
+    assert event["state"] == "running"
+    late = await pm_server_role.apply(event, roles.Answer(BRIEF, {}))
+    monkeypatch.setenv("PM_ENGINE", "off")
+    assert await office_pm._claim() is None
+    with pytest.raises(sending.Superseded):
+        await role_worker._finish(event, late)
+    assert await _count(RoomTaskRow) == 0 and (await store.require(event["id"]))["state"] == "running"
+    monkeypatch.setenv("PM_ENGINE", "drain")
+    await role_worker._finish(event, late)
+    assert await _count(RoomTaskRow) == 1 and (await st.require(office_pm.KIND, "c"))["state"] == "ready"
+
+
+async def test_the_engine_does_not_take_a_turn_of_the_old_pm(pg, monkeypatch):
+    await _order()
+    monkeypatch.setenv("PM_ENGINE", "off")
+    row = await office_pm._claim()
+    row = await office_pm._reserve(row, {"version": 1}, {"prompt_version": "1", "prompt_hash": "h"})
+    async with st.atomic():
+        await st.put(office_pm.KIND, "c", {**row, "until": ""})
+    monkeypatch.setenv("PM_ENGINE", "on")
+    await worker.tick(schedule=False)
+    assert await store.rows() == []
+    assert (await office_pm._claim())["broker_key"] == row["broker_key"]
+
+
+async def test_a_question_moves_once_from_pm_to_the_curators_and_then_to_the_owner(pg, monkeypatch):
+    claim = await tasks.claim(room="main", task_id="t", agent="claude", title="Отчёт", lease_seconds=600)
+    asked = await questions.ask(room="main", task_id="t", agent="claude", fencing_token=claim["fencing_token"],
+                                question="Какой формат даты взять в отчёте?")
+    async with get_session() as db:
+        (await db.get(RoomTaskRow, ("main", "t"))).project = "muai"
+    await worker.tick(schedule=False)
+    event, = await store.rows()
+    late = await pm_server_role.apply(event, roles.Answer(WORK, {}))
+    monkeypatch.setenv("PM_ENGINE", "off")
+    send = AsyncMock(return_value=5)
+    assert not await bot.send_next(send, 7, 8)
+    async with get_session() as db:
+        (await db.get(RoomTaskQuestionRow, asked["qid"])).asked_at = utc_naive_now() - timedelta(minutes=4)
+    # Two bots at once: the lock lets only one hand the question over, and nobody writes to the owner.
+    assert await asyncio.gather(bot.send_next(send, 7, 8), bot.send_next(send, 7, 8)) == [False, False]
+    async with get_session() as db:
+        sent = [m.to_agent for m in await db.scalars(select(RoomMessageRow)) if m.from_agent == "pm"]
+    assert sorted(sent) == ["claude-duet", "dot"] and not send.await_count
+    await messages.post_message(room="main", message_id="blank", from_agent="dot", task_id="t", status="blocked",
+                                from_session="DOT", in_reply_to=pm_engine.request_id(asked["qid"], "dot"), body=" \n\t")
+    assert not await bot.send_next(send, 7, 8)  # no reason, no confirmation
+    await messages.post_message(room="main", message_id="c", from_agent="dot", task_id="t", status="blocked",
+                                from_session="DOT", in_reply_to=pm_engine.request_id(asked["qid"], "dot"), body="Решает только он")
+    assert await bot.send_next(send, 7, 8)
+    monkeypatch.setenv("PM_ENGINE", "on")
+    await role_worker._finish(event, late)
+    assert await _count(RoomTaskAnswerRow) == 0 and await st.find(pm_engine.DELIVERY, str(asked["qid"]))
+
+
+@pytest.mark.parametrize("text,to_owner", [("Оплатить счёт за хостинг?", True), ("Закрываем карточку?", False)])
+async def test_with_off_two_bots_route_a_new_question_once(pg, monkeypatch, text, to_owner):
+    monkeypatch.setenv("PM_ENGINE", "off")
+    claim = await tasks.claim(room="main", task_id="t", agent="claude", title="Отчёт", lease_seconds=600)
+    await questions.ask(room="main", task_id="t", agent="claude", fencing_token=claim["fencing_token"], question=text)
+    send = AsyncMock(return_value=5)
+    await asyncio.gather(bot.send_next(send, 7, 8), bot.send_next(send, 7, 8))
+    await bot.send_next(send, 7, 8)
+    async with get_session() as db:
+        sent = [m.to_agent for m in await db.scalars(select(RoomMessageRow)) if m.from_agent == "pm"]
+        (await db.get(RoomTaskRow, ("main", "t"))).refs = [{"kind": "jira", "ref": "X-1"}]
+    await questions.ask(room="main", task_id="t", agent="claude", fencing_token=claim["fencing_token"],
+                        question="Оплатить второй счёт?")
+    assert not await bot.send_next(send, 7, 8)  # the card is now in the work contour
+    assert send.await_count == to_owner and sorted(sent) == ([] if to_owner else ["claude-duet", "dot"])

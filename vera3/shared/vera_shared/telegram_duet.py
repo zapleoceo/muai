@@ -18,7 +18,16 @@ DIRECT = "telegram:send.direct"
 RULES = "telegram:rules"
 SCOPES = [READ, SEARCH, SEND, DIRECT, RULES]
 OPERATIONS = {"chats": READ, "history": READ, "search": SEARCH, "prepare": SEND, "status": SEND,
-              "send_direct": DIRECT}
+              "check": SEND, "send_direct": DIRECT}
+
+# The MCP hub reaches the same connector for exactly these agents through the trusted
+# internal path (/mcp/telegram-hub -> /hub/{operation}). Never direct send, never rules.
+HUB_REALM = "telegram_hub"
+HUB_PATH = "/mcp/telegram-hub"
+HUB_FAMILY = "hub:"
+HUB_AGENTS = frozenset({ACTOR, "dot"})
+HUB_OPERATIONS = ("chats", "history", "search", "prepare", "status", "check")
+HUB_SCOPES = (READ, SEARCH, SEND)
 
 
 def pinned_client() -> str:

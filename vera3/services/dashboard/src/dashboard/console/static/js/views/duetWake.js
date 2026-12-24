@@ -1,0 +1,65 @@
+/** Будильник Duet: адрес и ключ уходят только на сервер, обратно приходит лишь статус. */
+import { api } from "../api.js";
+import { h } from "../dom.js";
+import { when } from "../format.js";
+
+function stateText(state) {
+  if (state.source === "console") return `Включён, сохранён ${when(state.saved_at)}.`;
+  if (state.source === "server") return "Включён настройкой сервера. Сохранённое здесь заменит её.";
+  return "Не настроен.";
+}
+
+function field(label, type) {
+  const input = h("input", { type, autocomplete: "off", spellcheck: false, required: true,
+    maxLength: 500, "aria-label": label });
+  return [input, h("label", { class: "field" }, h("span", { class: "faint" }, label), input)];
+}
+
+export function duetWakeSection() {
+  const state = h("p", { class: "muted" }, "Загружаем…");
+  const [address, addressField] = field("Адрес вызова", "text");
+  const [token, tokenField] = field("Ключ", "password");
+  const save = h("button", { type: "submit", class: "primary" }, "Сохранить");
+  const check = h("button", { type: "button", disabled: true }, "Проверить");
+  const result = h("p", { "aria-live": "polite" });
+  let connected = false;
+
+  function show(next) {
+    connected = next.connected;
+    state.textContent = stateText(next);
+    check.disabled = !connected;
+  }
+  async function run(action) {
+    save.disabled = check.disabled = true;
+    result.className = "";
+    result.textContent = "";
+    try {
+      result.textContent = await action();
+    } catch (failure) {
+      result.className = "error";
+      result.textContent = failure.message;
+    } finally {
+      save.disabled = false;
+      check.disabled = !connected;
+    }
+  }
+  const form = h("form", { class: "form" }, addressField, tokenField, save, check);
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const secret = token.value;
+    token.value = "";
+    run(async () => {
+      show(await api.duetWakeSave(address.value, secret));
+      address.value = "";
+      return "Сохранено. Теперь нажми «Проверить».";
+    });
+  });
+  check.addEventListener("click", () => run(async () => {
+    await api.duetWakeCheck();
+    return "Вызов принят. Посмотри, появился ли в Claude новый чат с текстом «проверка».";
+  }));
+  api.duetWake().then(show).catch((failure) => { state.textContent = failure.message; });
+  return h("section", { "data-section": "duet-wake" }, h("h2", {}, "Будильник Duet"),
+    h("p", { class: "faint" }, "Запускает чат Duet, когда DOT ждёт ответа. Ключ после сохранения не показывается."),
+    state, form, result);
+}

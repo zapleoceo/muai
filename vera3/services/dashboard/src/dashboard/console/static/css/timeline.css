@@ -1,0 +1,68 @@
+/* Сетка и подписи используют одинаковые координаты на всех строках. */
+.desk-timeline-panel {
+  container:timeline / inline-size;
+  display:flex; flex-direction:column; min-width:0; max-height:250px; overflow:hidden;
+  color:var(--ink); background:var(--surface); border:1px solid var(--line);
+  border-radius:var(--radius-widget); padding:12px 16px 8px;
+  font-variant-numeric:tabular-nums;
+}
+.desk-timeline-panel header,.tl-key,.tl-key span {display:flex; align-items:center; gap:8px}
+.desk-timeline-panel header {flex-wrap:wrap; margin-bottom:8px}
+.desk-timeline-panel h2 {font-size:var(--fs-l); margin:0; letter-spacing:-.02em}
+.desk-timeline-panel small,.tl-scale,.tl-key,.tl-detail time {font-size:var(--fs-xs); color:var(--muted)}
+.tl-key {margin-left:auto; gap:15px}
+.tl-key span {gap:5px}
+.desk-timeline-panel i {
+  display:block; width:8px; height:8px; flex:none; border-radius:50%;
+  background:var(--accent); box-shadow:0 0 0 1px var(--pane);
+}
+.desk-timeline-panel i[data-tone=done] {background:var(--green); border-radius:2px}
+.desk-timeline-panel i[data-tone=blocked] {background:var(--red); border-radius:1px; rotate:45deg}
+.desk-timeline-panel i[data-tone=pulse] {background:none; border:2px solid var(--green)}
+.tl-scale,.tl-row {
+  --agent-col:clamp(148px,21cqi,248px);
+  --last-col:clamp(175px,22cqi,235px);
+  display:grid; grid-template-columns:var(--agent-col) minmax(0,1fr);
+  align-items:center; position:relative;
+}
+.tl-scale[hidden] {display:none}
+.tl-scale {grid-template-columns:var(--agent-col) minmax(0,1fr) var(--last-col); padding-block:3px 6px; overflow-y:auto; scrollbar-width:thin; scrollbar-gutter:stable}
+.tl-scale > span:last-child {padding-left:22px}
+.tl-scale .tl-axis {display:flex; justify-content:space-between}
+.tl-scale .tl-axis span {width:0; display:flex; justify-content:center}
+.tl-rows {min-height:0; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; scrollbar-gutter:stable}
+.tl-row {border-top:1px solid var(--line)}
+.tl-person,.tl-track {border-radius:var(--radius-xs); min-height:44px; min-width:0; padding:0; cursor:pointer}
+.tl-person:hover,.tl-track:hover,.tl-track[aria-expanded=true] {background:var(--hover)}
+.tl-person {display:grid; align-content:center; text-align:left; padding-right:20px}
+.tl-person strong,.tl-person small,.tl-last {white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+.tl-person strong {font-size:var(--fs-s)}
+.tl-track {display:grid; grid-template-columns:minmax(0,1fr) calc(var(--last-col) - 16px) 16px; align-items:center}
+.tl-track svg {color:var(--muted)}
+.tl-track[aria-expanded=true] svg {rotate:180deg}
+.tl-last {padding-left:22px; font-size:var(--fs-s); text-align:left}
+.tl-last b {margin-right:6px; font-weight:var(--fw-medium); color:var(--muted)}
+.tl-track .tl-axis {
+  height:36px; position:relative;
+  background:linear-gradient(var(--line),var(--line)) center/100% 1px no-repeat,
+    repeating-linear-gradient(90deg,var(--line) 0 1px,transparent 1px calc(100% / 6));
+  box-shadow:inset -1px 0 var(--line);
+}
+.tl-axis i {position:absolute; top:50%; translate:-50% -50%}
+.tl-axis i[data-tone=pulse] {top:20%}
+.tl-axis i[data-tone=done],.tl-axis i[data-tone=blocked] {top:75%}
+.tl-detail {grid-column:1/-1; font-size:var(--fs-s); padding:6px 0 10px; overflow-wrap:anywhere}
+.tl-detail li {display:grid; grid-template-columns:52px 10px minmax(0,1fr); gap:8px; padding-block:3px; align-items:center}
+.tl-detail button {color:var(--accent); text-align:left; min-height:30px}
+.tl-detail button:hover {text-decoration:underline}
+.tl-task {display:block}
+.tl-empty {font-size:var(--fs-m); text-align:center; color:var(--muted); padding:24px 0}
+@container timeline (max-width:690px) {
+  .tl-key {flex-basis:100%; margin:0; gap:10px; flex-wrap:wrap}
+  .tl-key span {font-size:var(--fs-xs); gap:4px}
+  .tl-scale,.tl-row {--agent-col:clamp(94px,32cqi,160px); --last-col:24px}
+  .tl-last,.tl-scale > span:last-child,.tl-scale .tl-axis span:not(:first-child,:nth-child(4),:last-child) {display:none}
+  .tl-track {grid-template-columns:minmax(0,1fr) var(--last-col)}
+  .tl-track svg {justify-self:end}
+  .tl-detail button {min-height:38px}
+}

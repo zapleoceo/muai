@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 import pytest
 from room_kit import ROUTING
+from room_rpc_kit import enrolled_instance
 from sqlalchemy import select
 from vera_mcp.room_oauth import RESOURCE, RoomOAuthProvider
 from vera_mcp.room_source_kind import parse_source_kinds, static_source_kind
@@ -79,11 +80,13 @@ async def _client():
         yield c
 
 
-async def _open(c: httpx.AsyncClient, token: str, task_id: str) -> None:
+async def _open(c: httpx.AsyncClient, token: str, task_id: str, instance: str | None = None) -> None:
+    handle = instance or await enrolled_instance(c, token)
     rpc = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-           "params": {"name": "room_task_open", "arguments": {"task_id": task_id, **ROUTING}}}
+           "params": {"name": "room_task_open", "arguments": {"task_id": task_id, "instance": handle, **ROUTING}}}
     r = await c.post("/mcp", json=rpc, headers={**HEADERS, "Authorization": f"Bearer {token}"})
     assert r.status_code == 200 and r.json()["result"].get("isError") is not True, r.text
+    assert r.json()["result"]["structuredContent"]["created"]
 
 
 @pytest.mark.asyncio
@@ -147,7 +150,8 @@ async def test_parallel_requests_keep_their_own_kind_and_reset_the_context(
     monkeypatch.setenv("ROOM_SOURCE_KINDS", "smoke:test")
     calls = [(ROOM_SMOKE if i % 2 else ROOM_CLAUDE, f"T-par-{i}") for i in range(12)]
     async with _client() as c:
-        await asyncio.gather(*(_open(c, token, task_id) for token, task_id in calls))
+        actors = {tok: await enrolled_instance(c, tok) for tok in (ROOM_CLAUDE, ROOM_SMOKE)}
+        await asyncio.gather(*(_open(c, token, task_id, actors[token]) for token, task_id in calls))
         assert current_source_kind() is None
     for token, task_id in calls:
         expected = ("smoke", "test") if token == ROOM_SMOKE else ("claude", "agent")
@@ -161,9 +165,11 @@ async def test_a_tool_argument_cannot_set_the_kind(monkeypatch, sqlite_db):
         "name": "room_task_open",
         "arguments": {"task_id": "T-forged", "source_kind": "service", **ROUTING}}}
     async with _client() as c:
+        rpc["params"]["arguments"]["instance"] = await enrolled_instance(c, ROOM_CLAUDE)
         r = await c.post("/mcp", json=rpc,
                          headers={**HEADERS, "Authorization": f"Bearer {ROOM_CLAUDE}"})
     assert r.status_code == 200
+    assert "required" not in r.json()["result"].get("structuredContent", {})
     assert await _kinds(sqlite_db, "T-forged") in ([], [("claude", "agent")])
 
 

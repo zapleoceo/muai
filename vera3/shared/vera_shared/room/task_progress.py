@@ -5,7 +5,10 @@ from datetime import timedelta
 from typing import Any
 
 from vera_shared.db.engine import get_session
+from vera_shared.office.batch_claims import keep_waiting, not_its_turn
+from vera_shared.room import estimate
 from vera_shared.room.owner_block import BY_HOLDER, PAUSE_KINDS, OwnerBlock, owner_block
+from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_events import list_events, record_event
 from vera_shared.room.task_lease import held_row
 from vera_shared.room.tasks import clear_holder_wait, task_dict
@@ -20,7 +23,9 @@ MIN_CHECKPOINT_S, MAX_CHECKPOINT_S = 60, 86_400
 
 async def progress(*, room: str, task_id: str, agent: str, fencing_token: int, result: str,
                    next_checkpoint_seconds: int | None = None,
-                   instance: str | None = None) -> dict[str, Any]:
+                   instance: str | None = None,
+                   remaining_hours: float | str | None = None,
+                   estimate_reason: str | None = None) -> dict[str, Any]:
     if next_checkpoint_seconds is not None and not (
             MIN_CHECKPOINT_S <= next_checkpoint_seconds <= MAX_CHECKPOINT_S):
         raise ValueError(f"next_checkpoint_seconds must be {MIN_CHECKPOINT_S}.."
@@ -30,16 +35,21 @@ async def progress(*, room: str, task_id: str, agent: str, fencing_token: int, r
         if await attestation_for(s, room, task_id):
             raise ValueError("attested task permits only receipt completion")
         now = utc_naive_now()
+        if reason := await not_its_turn(s, row, now):
+            raise TaskBusy(reason)
         row.last_progress_at, row.last_progress_text, row.updated_at = now, result, now
         clear_holder_wait(row)  # результат закрывает ожидание держателя, не владельца
         if next_checkpoint_seconds is not None:
             row.next_checkpoint_at = now + timedelta(seconds=next_checkpoint_seconds)
+        estimated = estimate.record(row, remaining_hours, estimate_reason)
         await record_event(s, room=room, task_id=task_id, kind="progress", agent=agent,
                            session=row.holder_session, account=row.holder_account,
                            fencing_token=fencing_token, text=result,
-                           data={"next_checkpoint_seconds": next_checkpoint_seconds})
+                           data={"next_checkpoint_seconds": next_checkpoint_seconds, **estimated})
+        await keep_waiting(s, row, now)
         await s.refresh(row)
-        return task_dict(row)
+        return {**task_dict(row), **estimate.hint_field(
+            estimate.progress_hint(row, remaining_hours, estimated))}
 
 
 async def set_state(*, room: str, task_id: str, agent: str, fencing_token: int, state: str,

@@ -8,14 +8,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_voice import VoiceCommandRow
-from vera_shared.voice_commands import GUARD_VERSION
+from vera_shared.office.question_route import jira_only
 from vera_shared.voice_help.policy import (
     AGENT,
     SOURCE_ATTESTED,
     SOURCE_CONFIRMED,
     help_room,
     help_task_id,
-    source_uncertain,
+    source_trusted,
 )
 from vera_shared.voice_help.preliminary import CONFIRMED_OUTCOME, confirmable
 from vera_shared.voice_help.result_state import RESULT_MAX_ERRORS, parse_since
@@ -66,12 +66,6 @@ def voice_delivery_phase(help_state: str | None, status: str,
     return SENDING
 
 
-def _listener_verified(confidence: float | None, source: dict[str, Any] | None) -> bool:
-    source = source if isinstance(source, dict) else {}
-    return (source.get("guard_version") == GUARD_VERSION and source.get("guard") == "own"
-            and not source_uncertain(confidence, source.get("doubts") or []))
-
-
 def _marked(row: RoomTaskRow, mark: str) -> bool:
     return any(isinstance(r, dict) and r.get("kind") == "source" and r.get("ref") == mark
                for r in row.refs or [])
@@ -116,7 +110,8 @@ async def load_voice_delivery(s: AsyncSession, rows: list[RoomTaskRow],
         refs = [r.get("ref") for r in (row.refs or [])
                 if isinstance(r, dict) and r.get("kind") == "voice_command"]
         if (len(refs) == 1 and isinstance(refs[0], str)
-                and refs[0] and help_task_id(refs[0]) == row.task_id):
+                and refs[0] and help_task_id(refs[0]) == row.task_id
+                and not jira_only(row)):  # результат рабочей карточки в Telegram не уходит
             expected[refs[0]] = row
     if not expected:
         return {}
@@ -124,7 +119,7 @@ async def load_voice_delivery(s: AsyncSession, rows: list[RoomTaskRow],
     matched = (await s.execute(select(q.command_id, q.task_id, q.help_state, q.status,
                                       q.source, q.confidence)
                                .where(q.command_id.in_(expected)))).all()
-    bound = [(expected[cid], state, status, source, _listener_verified(confidence, source))
+    bound = [(expected[cid], state, status, source, source_trusted(confidence, source))
              for cid, tid, state, status, source, confidence in matched
              if tid == expected[cid].task_id]
     confirmed, already_completed = await _source_authority(s, room, list(expected.values()))

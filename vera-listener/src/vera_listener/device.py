@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import http.client
 import json
+import logging
 import os
 import platform
 import re
@@ -20,8 +21,10 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 if TYPE_CHECKING:
     from vera_listener.config import Config
 
+log = logging.getLogger("listener.device")
+
 ENDPOINT = "https://my.zapleo.com/listener/signal"
-VERSION = "0.1.2"
+VERSION = "0.1.4"
 
 
 def _protect(raw: bytes, *, read: bool) -> bytes:
@@ -65,6 +68,24 @@ def signed_signal(key: Ed25519PrivateKey) -> dict:
     return {"sent": sent, "system": system, "release": release, "client": VERSION,
             "public": key.public_key().public_bytes_raw().hex(),
             "signature": key.sign(message.encode("ascii")).hex()}
+
+
+def command_proof(root: Path, body: bytes) -> dict[str, str]:
+    """Заголовок с подписью тела поручения. Ключа нет или он не читается — без подписи.
+
+    Сервер верит установке только по этой подписи; что считать подтверждённым, решает он."""
+    try:
+        key = identity(root)
+    except Exception as e:                                  # noqa: BLE001
+        log.warning("ключ установки не читается (%s) — поручение уйдёт без подписи",
+                    type(e).__name__)
+        return {}
+    if key is None:
+        return {}
+    sent = time.time_ns() // 1_000_000
+    message = f"vera-listener-command/v1|{sent}|{hashlib.sha256(body).hexdigest()}"
+    return {"X-Listener-Device": f"{key.public_key().public_bytes_raw().hex()}.{sent}."
+                                 f"{key.sign(message.encode('ascii')).hex()}"}
 
 
 def _presence(config: Config) -> None:

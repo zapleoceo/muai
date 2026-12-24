@@ -13,11 +13,14 @@ from __future__ import annotations
 
 import re
 
-from sqlalchemy import select
+from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskAnswerRow, RoomTaskQuestionRow, RoomTaskRow
+from vera_shared.office.question_route import jira_only
+from vera_shared.redact import redact_secrets
+from vera_shared.room.attention import JIRA_QUESTION
 from vera_shared.room.messages import add_message
 from vera_shared.room.questions import OWNER, question_message_id
 from vera_shared.room.source_kind import SERVICE
@@ -37,28 +40,43 @@ from vera_shared.voice_help.policy import (
 )
 
 
-def _our_question(room: str, task_id: str) -> object:
+def _our_question(room: str, task_id: str) -> Select[tuple[int]]:
     q = RoomTaskQuestionRow
     return select(q.qid).where(q.room == room, q.task_id == task_id, q.asked_by == AGENT)
 
 
-async def ask_owner_once(room: str, task_id: str) -> bool:
+async def awaits_owner(room: str, task_id: str) -> bool:
+    """Вопрос Веры по задаче ещё без ответа: исполнителя торопить не о чем."""
+    async with get_session() as s:
+        return (await s.execute(_our_question(room, task_id).where(
+            RoomTaskQuestionRow.status == "open").limit(1))).first() is not None
+
+
+async def became_work(room: str, task_id: str) -> bool:
+    """Карточка сейчас рабочая: ни вопрос, ни название, ни результат владельцу не уходят."""
+    async with get_session() as s:
+        task = await s.get(RoomTaskRow, (room, task_id))
+    return task is not None and task.status != "cancelled" and jira_only(task)
+
+
+async def ask_owner_once(room: str, task_id: str, question: str = UNCERTAIN_QUESTION) -> bool:
     """→ задан ли вопрос сейчас (False — уже был)."""
     async with get_session() as s:
-        if await _locked(s, room, task_id) is None:
+        if (task := await _locked(s, room, task_id)) is None:
             raise TaskNotFound(room, task_id)
         if (await s.execute(_our_question(room, task_id).limit(1))).first():
             return False
         q = RoomTaskQuestionRow(room=room, task_id=task_id, asked_by=AGENT,
-                                question=UNCERTAIN_QUESTION, status="open")
+                                question=question, status="open")
         s.add(q)
         await s.flush()
+        shown = JIRA_QUESTION if jira_only(task) else question
         await record_event(s, room=room, task_id=task_id, kind="question", agent=AGENT,
                            source_kind=SERVICE,
-                           text=UNCERTAIN_QUESTION, data={"qid": q.qid})
+                           text=shown, data={"qid": q.qid})
         await add_message(s, room=room, message_id=question_message_id(q.qid),
                           from_agent=AGENT, task_id=task_id, status="question",
-                          body=f"[вопрос #{q.qid} по {task_id}] {UNCERTAIN_QUESTION}")
+                          body=f"[вопрос #{q.qid} по {task_id}] {shown}")
         return True
 
 
@@ -98,7 +116,8 @@ async def lift_hold(room: str, task_id: str, action: str) -> bool:
             await _ack_own_questions(s, room, task_id)
             return False
         answer = (await s.execute(
-            select(a.text).where(a.qid.in_(_our_question(room, task_id)),
+            select(a.text).where(a.qid.in_(_our_question(room, task_id).where(
+                                     RoomTaskQuestionRow.question == UNCERTAIN_QUESTION)),
                                  a.answered_by == OWNER)
             .order_by(a.id.desc()).limit(1))).scalar_one_or_none()
         if answer is None:
@@ -131,6 +150,31 @@ async def lift_hold(room: str, task_id: str, action: str) -> bool:
         await record_event(s, room=room, task_id=task_id, kind="progress", agent=AGENT,
                            source_kind=SERVICE,
                            text=CONFIRMED_NOTE, data={"ref": SOURCE_CONFIRMED})
+        return True
+
+
+async def take_details(room: str, task_id: str) -> bool:
+    """Владелец ответил на вопрос о содержании → ответ в next_action, задача в очередь."""
+    q, a = RoomTaskQuestionRow, RoomTaskAnswerRow
+    async with get_session() as s:
+        task = await _locked(s, room, task_id)
+        if task is None or task.status in ("done", "cancelled"):
+            return False
+        answer = (await s.execute(
+            select(a.text).join(q, q.qid == a.qid).where(
+                q.room == room, q.task_id == task_id, q.asked_by == AGENT,
+                q.status == "answered",  # после переноса вопрос закрыт, повтора нет
+                q.question != UNCERTAIN_QUESTION, a.answered_by == OWNER)
+            .order_by(a.id.desc()).limit(1))).scalar_one_or_none()
+        if answer is None:
+            return False
+        await _ack_own_questions(s, room, task_id)
+        task.next_action = f"Уточнение владельца: {redact_secrets(answer)}\n\n{task.next_action}"[:2000]
+        task.auto_pickup = True
+        task.updated_at = utc_naive_now()
+        await record_event(s, room=room, task_id=task_id, kind="progress", agent=AGENT,
+                           source_kind=SERVICE, text="Владелец уточнил поручение",
+                           data={"details": True})
         return True
 
 

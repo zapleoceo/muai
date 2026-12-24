@@ -16,9 +16,9 @@ from vera_shared.ingest_policy import (
 from vera_shared.redact_view import redact_tree, redact_view
 
 from dashboard.console.department import listener_repo as repo
+from dashboard.console.department import store
 from dashboard.console.studio_team import state as st
 
-CURSOR = "dep_cursor"
 BATCH = 32
 Pair = tuple[str, str]
 Accept = Callable[[str, str, str, st.Row], Awaitable[Any]]
@@ -44,12 +44,13 @@ async def prepare(source: str, kind: str) -> None:
     """Call on the transition from no enabled rules to one, inside the rule transaction."""
     key = _key(source, kind)
     async with st.atomic(), get_session() as s:
-        await st.put(CURSOR, key, {"last": await repo.head(s, source)})
+        await store.save_cursor(key, {"last": await repo.head(s, source)})
 
 
 def _payload(source: str, kind: str, row: st.Row) -> st.Row | None:
     body = {k: v.isoformat() if isinstance(v, datetime) else v for k, v in row.items() if k != "id"}
     if source == "vera":
+        body["event_id"] = row["id"]  # vera.event opens the full text
         sender, chat, title, channel, channel_kind = (
             str(body.pop(k) or "") for k in
             ("sender_username", "chat_username", "chat_title", "channel_name", "channel_kind"))
@@ -113,7 +114,7 @@ async def poll(subscriptions: set[Pair], accept: Accept) -> None:
     if not subscriptions:
         return
     async with st.atomic():
-        current = {c["id"]: c for c in await st.rows(CURSOR)}
+        current = await store.cursors()
         cursors = {k: v.copy() for k, v in current.items()}
         ordered = await _read(sorted(subscriptions), cursors)
         more = {pair for _, _, pair, _ in ordered[BATCH:]}
@@ -130,4 +131,4 @@ async def poll(subscriptions: set[Pair], accept: Accept) -> None:
                 cursors[key] = {"last": cursors[key]["high"]}
         for key, cursor in cursors.items():
             if cursor != current.get(key):
-                await st.put(CURSOR, key, cursor)
+                await store.save_cursor(key, cursor)

@@ -1,12 +1,15 @@
 """Real Room transactions and synthetic Telegram messages. No Telegram network calls."""
 from __future__ import annotations
 
+import re
+from html import unescape
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock
 
 import pytest
 from bot_telegram import bot, brain, office_followup
 from bot_telegram import office_questions as office
+from question_kit import for_the_owner
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.room import messages, questions, tasks
@@ -27,20 +30,64 @@ async def ask(task_id="order", agent="dot", room="main", text="Какой <до�
     row = await tasks.claim(room=room, task_id=task_id, agent=agent, title="Запуск", lease_seconds=600)
     key = {"room": room, "task_id": task_id, "agent": agent, "fencing_token": row["fencing_token"]}
     question = await questions.ask(**key, question=text)
+    await for_the_owner()  # who gets a question is checked in test_pm_answers
     return {**key, "qid": question["qid"]}
+
+
+async def test_concise_question_has_unambiguous_link_and_cannot_replay(sqlite_db):
+    prompt = "Выберите вариант. " + "подробности " * 250 + "Какой подходит?"
+    info = await ask("plan:1", text=prompt)
+    retry = await questions.ask(**{k: v for k, v in info.items() if k != "qid"}, question=prompt)
+    assert retry["qid"] == info["qid"]
+    sender = AsyncMock(return_value=113)
+    assert await office.send_next(sender, OWNER, BOT)
+    html, plain = sender.await_args.args
+    assert '<a href="https://my.zapleo.com/#task:main:plan%3A1">№' in html
+    assert "Карточка задачи" not in html
+    assert len(plain) < 450 and "Выберите вариант." in plain and "Какой подходит?" in plain
+    assert plain.endswith("https://my.zapleo.com/#task:main:plan%3A1")
+    async with get_session() as db:
+        claim = await db.get(office.Item, (office.KIND, str(info["qid"])))
+        claim.body = {**claim.body, "retry_at": "2000-01-01"}
+    assert not await office.send_next(sender, OWNER, BOT)
+    sender.assert_awaited_once()
+
+
+async def test_original_mail_link_is_delivery_only_and_replies_still_work(sqlite_db):
+    from vera_shared.db.models import EventRow
+    from vera_shared.timeutil import utc_naive_now
+
+    async with get_session() as db:
+        db.add(EventRow(id=38, source="gmail", account="owner@example.invalid",
+                        source_event_id="abcdef1234567890", occurred_at=utc_naive_now(), triage_status="done"))
+    await tasks.open_task(room="main", task_id="vera-inbox-38", agent="office_dashboard", title="Письмо",
+                          paths=None, project="Vera")
+    asked = await ask("vera-inbox-38")
+    sender = AsyncMock(return_value=101)
+    assert await office.send_next(sender, OWNER, BOT)
+    for message in sender.await_args.args:
+        assert "https://my.zapleo.com/#task:main:vera-inbox-38" in message
+        assert "https://mail.google.com/mail/?authuser=owner%40example.invalid#all/abcdef1234567890" in message
+    async with get_session() as db:
+        receipt = await db.get(office.Item, (office.KIND, str(asked["qid"])))
+        assert "example.invalid" not in str(receipt.body)
+    assert await office.handle_reply(reply(), OWNER, BOT)
+    assert (await questions.questions_of("main", "vera-inbox-38"))[0]["status"] == "answered"
 
 
 async def test_multiple_questions_out_of_order_and_ack(sqlite_db):
     first = await ask()
     second = (await questions.ask(room="main", task_id="order", agent="dot",
                                   fencing_token=first["fencing_token"], question="Когда?"))["qid"]
+    await for_the_owner()
     other = await ask("billing", agent="claude")
     sender = AsyncMock(side_effect=[101, 102, 103])
     for _ in range(3):
         assert await office.send_next(sender, OWNER, BOT)
     assert not await office.send_next(sender, OWNER, BOT)
     html, plain = sender.await_args_list[0].args
-    assert "&lt;домен&gt; &amp;" in html and "order" in plain and "dot" in plain
+    assert "&lt;домен&gt; &amp;" in html and "dot" not in plain
+    assert plain.endswith("https://my.zapleo.com/#task:main:order")
     assert str(first["qid"]) in plain
     for mid, text in [(103, "Биллинг"), (102, "В пятницу"), (101, "Мой домен")]:
         msg = reply(mid, text, update=mid + 500)
@@ -140,7 +187,7 @@ async def test_positive_rejection_retries_only_open_questions(sqlite_db):
         claim = await db.get(office.Item, (office.KIND, str(q["qid"])))
         claim.body = {**claim.body, "retry_at":"2000-01-01"}
     assert await office.send_next(send, OWNER, BOT)
-    assert len(send.await_args.args[1]) <= 4096
+    assert len(send.await_args.args[1]) <= 550
     assert not await office.send_next(send, OWNER, BOT)
 
 
@@ -203,3 +250,35 @@ async def test_free_message_saves_reply_chain_and_bot_role(monkeypatch):
     user, vera = (c.kwargs["json"]["metadata"] for c in post.await_args_list)
     assert user["private"] and user["role"] == "user" and user["reply_to_msg_id"] == 103
     assert vera["role"] == "vera" and vera["reply_to_msg_id"] == 501
+
+
+async def test_reply_to_visible_number_after_ambiguous_delivery(sqlite_db):
+    await ask()
+    send = AsyncMock(side_effect=TimeoutError)
+    assert await office.send_next(send, OWNER, BOT)
+    message = reply()
+    message.reply_to_message.text = unescape(re.sub(r"</?(?:a|b)(?: [^>]+)?>", "", send.await_args.args[0]))
+    assert await office.handle_reply(message, OWNER, BOT)
+    assert (await questions.questions_of("main", "order"))[0]["status"] == "answered"
+
+
+async def test_question_open_for_a_day_gets_one_reminder(sqlite_db, monkeypatch):
+    monkeypatch.setattr(office, "awake", lambda now: True)
+    asked = {project: await ask(project) for project in ("muai", "Vera")}
+    sender = AsyncMock(side_effect=[101, 102, 103])
+    assert await office.send_next(sender, OWNER, BOT) and await office.send_next(sender, OWNER, BOT)
+    assert not await office.send_next(sender, OWNER, BOT)
+    async with get_session() as db:
+        for project, info in asked.items():
+            (await db.get(RoomTaskRow, ("main", project))).project = project
+            question = await db.get(office.Question, info["qid"])
+            question.asked_at = question.asked_at - office.REMIND_AFTER
+    monkeypatch.setattr(office, "awake", lambda now: False)
+    assert not await office.send_next(sender, OWNER, BOT)
+    monkeypatch.setattr(office, "awake", lambda now: True)
+    assert await office.send_next(sender, OWNER, BOT)
+    assert not await office.send_next(sender, OWNER, BOT)
+    _, plain = sender.await_args.args
+    assert plain.startswith(f"Вопрос Офиса №{asked['muai']['qid']} ") and "Напоминание" in plain
+    assert await office.handle_reply(reply(103, "Готово"), OWNER, BOT)
+    assert (await questions.questions_of("main", "muai"))[0]["status"] == "answered"

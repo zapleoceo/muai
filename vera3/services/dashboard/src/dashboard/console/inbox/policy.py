@@ -11,9 +11,10 @@ from vera_shared.ingest_policy import (
     is_ignored_slack_channel,
 )
 from vera_shared.projects.rules import ACCOUNT_RULES, chat_key, is_owner
+from vera_shared.projects.source_identity import is_veranda_mail
 from vera_shared.redact_view import redact_view
 
-from dashboard.console.areas import load_rules
+from dashboard.console.areas import AreaRules, load_rules
 from dashboard.event_text import describe, one_line, parse_content
 
 NAMES = {"office": "Офис", "vera": "Вера", "telegram": "Telegram", "gmail": "Почта · Gmail",
@@ -27,6 +28,11 @@ CHANNELS = (*VERA, *(k for k in NAMES if k not in ("office", "vera", "system")))
 STEP = re.compile(r"(?<!\w)(?:it[ ._-]?step|sintegrum|sinhrm|sintos|sinos|sin-\d+|step-\d+)(?!\w)", re.I)
 MESSENGERS = ("telegram", "whatsapp", "instagram", "slack", "gmail")
 Row = dict[str, Any]
+VERANDA_REASON = "Письмо сохранено в проекте Веранда"
+
+
+def veranda_mail(row: Row) -> bool:
+    return is_veranda_mail(row.get("source"), row.get("account"), row.get("meta"))
 
 
 def channel(source: str) -> str:
@@ -51,8 +57,8 @@ def visible(row: Row) -> bool:
     return True
 
 
-def work(row: Row, chats: set[str]) -> bool:
-    if row["source"] == "slack" or load_rules().is_work_project(row["project"]):
+def work(row: Row, chats: set[str], rules: AreaRules | None = None) -> bool:
+    if row["source"] == "slack" or (rules or load_rules()).is_work_project(row["project"]):
         return True
     meta = row["meta"] or {}
     hints = [meta.get(k) for k in ("subject", "from", "to", "chat_title", "window_title", "project_dir")]
@@ -78,8 +84,21 @@ def linked_history(row: Row) -> bool:
     return bool(row["source"] == "whatsapp" and (row["meta"] or {}).get("history"))
 
 
-def classify(row: Row, chats: set[str]) -> tuple[str, str]:
+def skip_outcome(row: Row | None, chats: set[str]) -> tuple[str, str] | None:
+    """Final outcome for an input the dispatcher never sends to a model."""
+    if row is None:
+        return "memory", "Источник скрыт или недоступен · без разбора"
     if work(row, chats):
+        return "work", "IT STEP · рабочие поручения ведутся в Jira"
+    if linked_history(row):
+        return "memory", "История WhatsApp · без автоматического поручения"
+    if not visible(row):
+        return "memory", "Исходящее или служебное сообщение · без разбора"
+    return None
+
+
+def classify(row: Row, chats: set[str], rules: AreaRules | None = None) -> tuple[str, str]:
+    if work(row, chats, rules):
         return "work", "IT STEP · рабочие поручения ведутся в Jira"
     if linked_history(row):
         return "memory", "История WhatsApp · без автоматического поручения"
@@ -106,7 +125,7 @@ def _sender(who: str, venue: str) -> str:
     return who
 
 
-def preview(row: Row) -> tuple[str, str]:
+def describe_preview(row: Row) -> tuple[str, str, str]:
     # Заголовок ингестора («Author: … From: … Chat: …») в ленте не показываем: только кто, где и текст.
     parsed = parse_content(redact_view(row["content"] or "")[:2400])
     line = describe(parsed, row["meta"] or {})
@@ -115,4 +134,9 @@ def preview(row: Row) -> tuple[str, str]:
     lead = _sender(line.who, line.venue) if parsed.headers else ""
     text = redact_view(summary).strip() or one_line(body, 145)
     title = f"{lead}: {text}" if lead and text else lead or text
-    return title[:145] or NAMES[channel(row["source"])], body
+    return title[:145] or NAMES[channel(row["source"])], body, lead
+
+
+def preview(row: Row) -> tuple[str, str]:
+    title, body, _party = describe_preview(row)
+    return title, body

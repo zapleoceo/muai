@@ -3,6 +3,7 @@ from datetime import timedelta
 
 import pytest
 from dashboard import watchdog_blocked as wd
+from legacy_cards import legacy_jira_cards
 from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
@@ -46,8 +47,9 @@ async def test_one_signal_per_block(sqlite_db):
 
 async def test_pauses_waits_work_and_backlog(sqlite_db):
     now = utc_naive_now()
-    for key in ("p", "w", "d", "a", "b", "SINOS-1", "jira", "recover"):
-        await _block(key)
+    with legacy_jira_cards():
+        for key in ("p", "w", "d", "a", "b", "SINOS-1", "jira", "recover"):
+            await _block(key)
     await _state("p", "paused")
     async with get_session() as db:
         for row in await db.scalars(select(RoomTaskRow)):

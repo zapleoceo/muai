@@ -161,7 +161,7 @@ async def test_claim_batch_returns_empty_on_zero_limit():
 
 def test_claim_batch_voice_only_filters_kind():
     # voice_only=True добавляет фильтр по kind, чтобы при капе vision
-    # разбирать только whisper-события; без него — весь media_pending
+    # разбирать только whisper-события; без него — весь Telegram media_pending
     import inspect
     src = inspect.getsource(repo._claim_batch)
     assert "voice_only" in inspect.signature(repo._claim_batch).parameters
@@ -188,6 +188,17 @@ class _FakeClaimSession:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("voice_only", [False, True])
+async def test_claim_limits_telegram_before_lease(voice_only):
+    """The download contract requires Telegram IDs, even for voice-only batches."""
+    sess = _FakeClaimSession()
+    with patch.object(repo, "get_session", lambda: sess):
+        await repo._claim_batch(1, voice_only=voice_only)
+    selection = sess.sql.split("SELECT id FROM events")[1].split("FOR UPDATE")[0]
+    assert "source = 'telegram'" in selection.split("ORDER BY")[0]
+
+
+@pytest.mark.asyncio
 async def test_claim_batch_builds_kind_filter_only_when_voice_only():
     sess = _FakeClaimSession()
     with patch.object(repo, "get_session", lambda: sess):
@@ -211,9 +222,8 @@ def test_lease_covers_worst_case_batch():
     assert repo.LEASE_MIN * 60 >= repo.BATCH * rec.VISION_DEADLINE_S
 
 
-def test_vision_deadline_exceeds_observed_local_max():
-    # локальный `local/qwen3vl` замерен на 222с максимум; дефолт клиента
-    # (120с) обрывал брокера на полпути
+def test_vision_deadline_exceeds_the_client_default():
+    # дефолт клиента (120с) обрывал джобу, которая ещё ждёт ключ в очереди брокера
     assert rec.VISION_DEADLINE_S >= 300
 
 
@@ -267,8 +277,9 @@ async def test_recognize_photo_sends_multimodal_and_returns_text():
     assert txt == "на фото кот"
     assert captured["capability"] == "vision"
     assert captured["event_id"] == 42
+    assert captured["kw"]["queue"] == "agent.media-vision"
     # без явного дедлайна chat_async взял бы 120с из broker_client и бросил
-    # бы локальную vision-джобу, которую брокер ещё считает
+    # бы vision-джобу, которую брокер ещё считает
     assert captured["kw"]["poll_deadline_s"] == rec.VISION_DEADLINE_S
     content = captured["messages"][0]["content"]
     assert content[0]["type"] == "text"
@@ -306,9 +317,12 @@ class _FakeResp:
 
 
 @pytest.mark.asyncio
-async def test_recognize_audio_returns_text():
+async def test_recognize_audio_returns_text(sqlite_db):
     async def fake_post(self, url, params=None, files=None, headers=None, **kw):
         assert "transcribe" in url
+        assert headers["X-Agent-Id"] == "media_transcribe"
+        assert headers["X-Prompt-Version"] == "0"
+        assert all(kw["data"][field] for field in ("task", "context", "prompt"))
         assert files is not None
         return _FakeResp(200, {"text": "привет это голосовое"})
 
@@ -318,7 +332,7 @@ async def test_recognize_audio_returns_text():
 
 
 @pytest.mark.asyncio
-async def test_recognize_audio_placeholder_on_silence():
+async def test_recognize_audio_placeholder_on_silence(sqlite_db):
     async def fake_post(self, url, params=None, files=None, headers=None, **kw):
         return _FakeResp(200, {"text": ""})
 
@@ -328,7 +342,7 @@ async def test_recognize_audio_placeholder_on_silence():
 
 
 @pytest.mark.asyncio
-async def test_recognize_audio_raises_on_http_error():
+async def test_recognize_audio_raises_on_http_error(sqlite_db):
     async def fake_post(self, url, params=None, files=None, headers=None, **kw):
         return _FakeResp(503, {"detail": "no key"})
 
@@ -338,7 +352,7 @@ async def test_recognize_audio_raises_on_http_error():
 
 
 @pytest.mark.asyncio
-async def test_recognize_audio_rejects_oversize():
+async def test_recognize_audio_rejects_oversize(sqlite_db):
     big = b"x" * (rec._MAX_AUDIO_BYTES + 1)
     with pytest.raises(RuntimeError, match="413"):
         await rec._recognize_audio(big, "audio/ogg")
@@ -685,9 +699,7 @@ async def test_on_success_forgets_the_job_id():
 
 @pytest.mark.asyncio
 async def test_batch_rows_are_processed_concurrently():
-    """Последовательный батч упирал темп в одно фото за раз (145с → потолок
-    24 в час), при том что локальный слот брокера простаивал 88% времени.
-    Проверяем именно ОДНОВРЕМЕННОСТЬ: второй ряд стартует, не дожидаясь
+    """Последовательная обработка упирает темп в одно фото за раз. Проверяем именно ОДНОВРЕМЕННОСТЬ: второй ряд стартует, не дожидаясь
     первого."""
     import asyncio
 
@@ -734,3 +746,167 @@ async def test_one_bad_row_does_not_sink_its_neighbours():
     assert {c.args[0] for c in ok.await_args_list} == {1, 3}
     assert fail.await_args.args[0] == 2
     assert "unexpected: RuntimeError" in fail.await_args.args[2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("err,action,woken", [
+    (None, "", True), ("vision", "degraded", True), ("vision", "retry#1 in 2m", False)])
+async def test_dispatcher_is_woken_only_when_the_text_is_final(monkeypatch, err, action, woken):
+    from unittest.mock import AsyncMock
+
+    from media_worker import __main__ as worker
+    from vera_shared.inbox import wake as inbox_wake
+
+    wake = AsyncMock(side_effect=RuntimeError("db"))
+    monkeypatch.setattr(worker, "_process_one", AsyncMock(return_value=("text", {}, err)))
+    monkeypatch.setattr(worker, "_on_success", AsyncMock())
+    monkeypatch.setattr(worker, "_on_failure", AsyncMock(return_value=action))
+    monkeypatch.setattr(inbox_wake, "wake", wake)
+    await worker._handle_row({"id": 7, "metadata": {}})
+    assert wake.await_count == int(woken)
+
+
+@pytest.mark.asyncio
+async def test_slow_row_does_not_hold_the_other_lane(monkeypatch):
+    """2026-12-23: one photo took 900 s, and voices of that time were claimed 10-15 minutes later."""
+    import asyncio
+
+    queue = [1, 2]
+    done: list[int] = []
+
+    async def claim(limit, **_):
+        return [{"id": queue.pop(0), "metadata": {}} for _ in range(min(limit, len(queue)))]
+
+    async def process(row):
+        if row["id"] == 1:
+            await asyncio.Event().wait()
+        done.append(row["id"])
+        return "text", {}, None
+
+    monkeypatch.setattr(mw, "POLL_S", 0)
+    monkeypatch.setattr(mw, "_claim_batch", claim)
+    monkeypatch.setattr(repo, "is_backfill_paused", AsyncMock(return_value=False))
+    monkeypatch.setattr(repo, "reserve_backfill_allowance", AsyncMock(return_value=None))
+    monkeypatch.setattr("vera_shared.llm.circuit.llm_cooldown_remaining_s", AsyncMock(return_value=0))
+    monkeypatch.setattr(mw, "llm_cooldown_remaining_s", AsyncMock(return_value=0), raising=False)
+    monkeypatch.setattr(mw, "_process_one", process)
+    for name in ("init_engine", "warm_entity_cache", "_on_success", "try_wake"):
+        monkeypatch.setattr(mw, name, AsyncMock())
+    worker = asyncio.create_task(mw.main_loop())
+    try:
+        async with asyncio.timeout(3):
+            while done != [2]:
+                await asyncio.sleep(0)
+            # Arrives while the first row is still being recognized.
+            queue.append(3)
+            while done != [2, 3]:
+                await asyncio.sleep(0)
+    finally:
+        worker.cancel()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cooldown,voice_only", [(0, False), (30, True), (500, True)])
+async def test_idle_lane_claims_what_it_may(monkeypatch, cooldown, voice_only):
+    claim = AsyncMock(return_value=[])
+    monkeypatch.setattr(mw, "_claim_batch", claim)
+    monkeypatch.setattr(mw, "_claim_limit", AsyncMock(return_value=1))
+    monkeypatch.setattr(mw, "llm_cooldown_remaining_s", AsyncMock(return_value=cooldown))
+    assert await mw._turn() == mw.POLL_S
+    claim.assert_awaited_once_with(1, voice_only=voice_only)
+
+
+@pytest.mark.asyncio
+async def test_voice_arriving_during_vision_cooldown_is_claimed_on_the_next_poll(monkeypatch):
+    """An idle lane slept up to 60 s of the cooldown, and a voice message received meanwhile waited."""
+    import asyncio
+
+    clock, cooldown_ends = 0.0, 500.0
+    queue = [{"id": 1, "kind": "photo", "at": 0.0}, {"id": 2, "kind": "voice", "at": 1.0}]
+    claimed: dict[int, float] = {}
+
+    async def cooldown(_capability):
+        return max(0.0, cooldown_ends - clock)
+
+    async def claim(_limit, *, voice_only):
+        for row in queue:
+            if row["at"] <= clock and (row["kind"] == "voice" or not voice_only):
+                queue.remove(row)
+                claimed[row["id"]] = clock
+                return [{"id": row["id"], "metadata": {}}]
+        return []
+
+    async def sleep(seconds):
+        nonlocal clock
+        clock += seconds
+        if not queue:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(mw, "llm_cooldown_remaining_s", cooldown)
+    monkeypatch.setattr(mw, "_claim_limit", AsyncMock(return_value=1))
+    monkeypatch.setattr(mw, "_claim_batch", claim)
+    monkeypatch.setattr(mw, "_handle_row", AsyncMock())
+    monkeypatch.setattr(mw.asyncio, "sleep", sleep)
+    with pytest.raises(asyncio.CancelledError):
+        await mw._lane()
+
+    assert claimed[2] == mw.POLL_S, "the voice message waited for the vision cooldown"
+    assert cooldown_ends <= claimed[1] < cooldown_ends + mw.POLL_S, "the photo was claimed outside its time"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("broken", [
+    "llm_cooldown_remaining_s", "_claim_limit", "_claim_batch", "_process_one", "_on_success", "_on_failure", "wake"])
+async def test_error_in_one_lane_does_not_interrupt_the_other(monkeypatch, broken):
+    import asyncio
+
+    from vera_shared.inbox import wake as inbox_wake
+
+    queue = [11]
+    failed = 0
+    started, release, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    def step(name, result):
+        async def run(*args, **_):
+            nonlocal failed
+            # Only the other lane meets the error, and only while row 11 is being recognized.
+            first = bool(args) and (args[0] == 11 or isinstance(args[0], dict) and args[0]["id"] == 11)
+            if name == broken and started.is_set() and not first:
+                failed += 1
+                raise RuntimeError("db")
+            return await result(*args) if result else None
+        return run
+
+    async def claim(_limit):
+        return [{"id": queue.pop(0), "metadata": {}}] if queue else []
+
+    async def process(row):
+        if row["id"] == 11:
+            started.set()
+            await release.wait()
+            finished.set()
+        return "text", {}, "vision" if broken == "_on_failure" and row["id"] != 11 else None
+
+    monkeypatch.setattr(mw, "POLL_S", 0)
+    monkeypatch.setattr(mw, "llm_cooldown_remaining_s", step("llm_cooldown_remaining_s", AsyncMock(return_value=0)))
+    monkeypatch.setattr(mw, "_claim_limit", step("_claim_limit", AsyncMock(return_value=1)))
+    monkeypatch.setattr(mw, "_claim_batch", step("_claim_batch", claim))
+    monkeypatch.setattr(mw, "_process_one", step("_process_one", process))
+    monkeypatch.setattr(mw, "_on_success", step("_on_success", None))
+    monkeypatch.setattr(mw, "_on_failure", step("_on_failure", AsyncMock(return_value="degraded")))
+    monkeypatch.setattr(inbox_wake, "wake", step("wake", None))
+    for name in ("init_engine", "warm_entity_cache"):
+        monkeypatch.setattr(mw, name, AsyncMock())
+    worker = asyncio.create_task(mw.main_loop())
+    try:
+        async with asyncio.timeout(3):
+            await started.wait()
+            queue.extend((12, 13))
+            while failed < 2 and not worker.done():
+                await asyncio.sleep(0)
+            assert not worker.done(), "the error ended the worker"
+            release.set()
+            await finished.wait()
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)

@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from bot_telegram import help_worker, voice_worker
+from dashboard.console.inbox import markers
 from gateway.voice_command import accept_voice_command
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_voice import VoiceCommandRow
@@ -74,20 +76,62 @@ async def _opened(*, brain_delivered: bool = False):
     return (await queue_row("vc-help1")).task_opened_at, brain
 
 
-async def _finish(note: str | None, agent: str = "codex") -> None:
+async def _finish(note: str | None, agent: str = "codex", owner_result: str | None = None) -> None:
     held = await tasks.claim(room=ROOM, task_id=TASK, agent=agent, lease_seconds=900)
     await tasks.release(room=ROOM, task_id=TASK, agent=agent,
-                        fencing_token=held["fencing_token"], status="done", note=note)
+                        fencing_token=held["fencing_token"], status="done", note=note,
+                        owner_result=owner_result)
+
+
+def _visible(plain: str) -> str:
+    """Текст, который видит владелец: в HTML адрес спрятан под номером карточки."""
+    link = f" https://my.zapleo.com/#task:{ROOM}:{TASK}"
+    assert plain.endswith(link)
+    return plain.removesuffix(link)
+
+
+def _is_own_echo(visible: str) -> bool:
+    return markers.own_service_notice({"source": "telegram", "content": visible,
+                                       "meta": {"sender_username": markers.DEFAULT_BOT}})
+
+
+@uses_db
+@pytest.mark.parametrize("note", ["PR #512, CI 400, prod 83d3cbca, pytest зелёный", None])
+async def test_owner_gets_owner_result_and_never_the_technical_note(note):
+    opened, _ = await _opened()
+    await _finish(note, owner_result="Бот снова отвечает. Перезапускать ничего не нужно.")
+    rec = Recorder()
+    for minute in (1, 2, 600):
+        await help_worker.track_help(rec, opened + timedelta(minutes=minute))
+    [plain] = rec.sent  # закрытая карточка второго сообщения не даёт
+    visible = _visible(plain)
+    assert re.fullmatch(r"✅ Бот снова отвечает\. Перезапускать ничего не нужно\.\n\n№[1-9]\d*", visible)
+    assert _is_own_echo(visible)
+    assert (await queue_row("vc-help1")).help_state == "closed"
+
+
+@uses_db
+async def test_missing_owner_result_gives_neutral_line_without_note():
+    opened, _ = await _opened()
+    await _finish("PR #512, CI 400, prod 83d3cbca")
+    rec = Recorder()
+    await help_worker.track_help(rec, opened + timedelta(minutes=1))
+    await help_worker.track_help(rec, opened + timedelta(minutes=2))
+    [plain] = rec.sent
+    visible = _visible(plain)
+    assert visible.startswith(f"✅ Просьба «{INSTRUCTION}» закрыта. Подробности в карточке.\n\n№")
+    assert "512" not in visible and "83d3cbca" not in visible
+    assert _is_own_echo(visible)
 
 
 @uses_db
 async def test_result_sent_once_across_ticks_and_restart():
     opened, _ = await _opened()
-    await _finish("готово: логи чистые")
+    await _finish("CI 400", owner_result="Логи чистые, бот работает.")
     rec = Recorder()
     await help_worker.track_help(rec, opened + timedelta(minutes=1))
     await help_worker.track_help(rec, opened + timedelta(minutes=2))
-    assert rec.sent == ["готово: логи чистые"]
+    assert [_visible(m).partition("\n")[0] for m in rec.sent] == ["✅ Логи чистые, бот работает."]
     row = await queue_row("vc-help1")
     assert row.source["result_message_id"] == 1 and row.help_state == "closed"
     assert row.status == "done"
@@ -191,6 +235,7 @@ async def test_secret_is_redacted_in_result():
     rec = Recorder()
     await help_worker.track_help(rec, opened + timedelta(minutes=1))
     assert len(rec.sent) == 1 and "sk-ant-api03" not in rec.sent[0]
+    assert "secret" not in help_worker.result_text("https://user:secret@host/")
 
 
 @uses_db
@@ -342,16 +387,16 @@ async def _brain_failed() -> None:
 
 
 @uses_db
-async def test_failed_brain_with_live_holder_sends_status_once():
+async def test_failed_brain_with_live_holder_silently_consumes_status():
     await _opened()
     await hand_to(ROOM, TASK, "dot")
     await _brain_failed()
     rec = Recorder()
-    assert await voice_worker.notify_failed(rec) == 1
     assert await voice_worker.notify_failed(rec) == 0
-    assert rec.sent == [help_worker.assigned_text("dot")]
+    assert await voice_worker.notify_failed(rec) == 0
+    assert rec.sent == []
     row = await queue_row("vc-help1")
-    assert row.notified_at is not None and row.source["notice"]["message_id"] == 1
+    assert row.notified_at is not None and "notice" not in row.source
 
 
 @uses_db
@@ -364,8 +409,7 @@ async def test_failed_brain_pending_offer_is_offered_not_working():
     await _brain_failed()
     rec = Recorder()
     await voice_worker.notify_failed(rec)
-    assert rec.sent == [help_worker.offered_text("codex")]
-    assert "жду принятия" in rec.sent[0] and "в работе" not in rec.sent[0]
+    assert rec.sent == []
 
 
 @uses_db
@@ -376,7 +420,7 @@ async def test_failed_brain_without_taker_escalates_instead_of_failure():
     rec = Recorder()
     await voice_worker.notify_failed(rec)
     await voice_worker.notify_failed(rec)
-    assert rec.sent == [help_worker.NO_TAKER_TEXT]
+    assert rec.sent == []
     esc = [m for m in await messages_in(ROOM) if m.to_agent == "dot"]
     assert len(esc) == 1
     assert (await queue_row("vc-help1")).help_state == "escalated"
@@ -408,16 +452,15 @@ async def test_failed_brain_no_authority_keeps_honest_failure():
 
 
 @uses_db
-async def test_failed_status_send_error_is_retried_once():
+async def test_failed_brain_suppressed_status_is_not_queued_for_retry():
     await _opened()
     await hand_to(ROOM, TASK, "dot")
     await _brain_failed()
-    rec = Flaky(fail=1)
+    rec = AsyncMock(side_effect=ConnectionRefusedError())
     await voice_worker.notify_failed(rec)
-    assert (await queue_row("vc-help1")).notified_at is None
+    assert (await queue_row("vc-help1")).notified_at is not None
     await voice_worker.notify_failed(rec)
-    await voice_worker.notify_failed(rec)
-    assert rec.sent == [help_worker.assigned_text("dot")]
+    rec.assert_not_awaited()
 
 
 class ReadTimeout(Exception):
@@ -569,13 +612,13 @@ async def test_brain_claim_before_accept_wins_and_executor_then_sends_nothing():
     assert len(out.sent) == 1
 
 
-async def _offer_accept_done(note: str = "итог исполнителя") -> None:
+async def _offer_accept_done(owner_result: str = "итог исполнителя") -> None:
     from vera_shared.room import handoff
     held = await tasks.claim(room=ROOM, task_id=TASK, agent="vera", lease_seconds=900)
     await handoff.offer(room=ROOM, task_id=TASK, agent="vera",
                         fencing_token=held["fencing_token"], to_agent="codex")
     await handoff.accept(room=ROOM, task_id=TASK, agent="codex")
-    await _finish(note, agent="codex")
+    await _finish(None, agent="codex", owner_result=owner_result)
 
 
 @uses_db
@@ -604,7 +647,7 @@ async def test_executor_result_sent_once_after_done_and_late_brain():
     out = Recorder()
     await help_worker.track_help(out, opened + timedelta(minutes=1))
     await help_worker.track_help(out, opened + timedelta(minutes=2))
-    assert out.sent == ["текст исполнителя"]
+    assert [_visible(m).partition("\n")[0] for m in out.sent] == ["✅ текст исполнителя"]
 
 
 @uses_db

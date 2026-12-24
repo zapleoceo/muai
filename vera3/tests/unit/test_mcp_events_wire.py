@@ -62,7 +62,7 @@ async def test_c2_events_list_shape():
     async with open_client() as c:
         result = (await rpc(c, ROOM, "events/list"))["result"]
     events = {e["name"]: e for e in result["events"]}
-    assert set(events) == {"ready", "result", "blocker"}
+    assert set(events) == {"ready", "result", "blocker", "message"}
     for event in events.values():
         assert event["delivery"] == ["webhook"]
         props = event["inputSchema"]["properties"]

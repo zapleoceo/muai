@@ -1,8 +1,8 @@
 """Voice intake: help belongs to the existing Room executor; non-help uses memory.
 
-A verified help command first gets Vera's own preliminary answer (`preliminary`,
-one message within seconds); the Room task then goes to the executor for review
-and an optional supplement, carrying what the owner already received.
+A verified help command gets Vera's own preliminary message (`preliminary`, within
+seconds): an answer before the Room task, a handoff notice only after the task exists.
+The executor reviews and may supplement, seeing what the owner already received.
 
 Help intake notices and finals use separate conservative delivery reservations.
 Uncertain sources remain on the existing owner-confirmation hold. No historic
@@ -16,9 +16,11 @@ from datetime import datetime, timedelta
 from html import escape
 
 from vera_shared.db.models_voice import VoiceCommandRow
+from vera_shared.redact import redact_secrets
+from vera_shared.room.jira_only import JIRA_NOTICE, JiraOnly
+from vera_shared.room.office_report import task_link
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_commands import (
-    GUARD_VERSION,
     claim_command,
     fail_command,
     finish_command,
@@ -29,9 +31,25 @@ from vera_shared.voice_commands import (
     pending_notifications,
     revive_stale,
 )
-from vera_shared.voice_help.delivery_claim import claim, classify_send_error, settle
-from vera_shared.voice_help.policy import source_uncertain
-from vera_shared.voice_help.preliminary import PRELIMINARY_KEY, preliminary_note
+from vera_shared.voice_help.completeness import (
+    CLARIFY,
+    decision,
+    resolve,
+    undecided,
+    waited,
+)
+from vera_shared.voice_help.hold import became_work
+from vera_shared.voice_help.policy import (
+    about_it_step,
+    help_room,
+    in_work_window,
+    source_trusted,
+)
+from vera_shared.voice_help.preliminary import (
+    HANDOFF,
+    PRELIMINARY_KEY,
+    preliminary_note,
+)
 from vera_shared.voice_help.queue_state import (
     WATCHED,
     hold_command,
@@ -44,22 +62,19 @@ from vera_shared.voice_help.room_intake import escalate, open_help_task
 from bot_telegram.answer_delivery import deliver_answer
 from bot_telegram.brain import BrainError, ask_brain, save_event
 from bot_telegram.help_worker import (
-    ASSIGNED,
     ESCALATING,
-    EXECUTOR_FINAL,
     FAILED,
-    NO_TAKER_TEXT,
-    NOTICE_KEY,
-    OFFERED,
     REPROMPT_TEXT,
-    assigned_text,
     failure_route,
-    offered_text,
     say,
     track_help,
-    uncertain_source_text,
 )
-from bot_telegram.preliminary import send_preliminary
+from bot_telegram.preliminary import (
+    drop_preliminary,
+    reserve_preliminary,
+    send_jira_notice,
+    send_preliminary,
+)
 
 log = logging.getLogger(__name__)
 
@@ -81,8 +96,12 @@ MAX_AGE = timedelta(minutes=30)
 
 def stale_text(instruction: str, age: timedelta) -> str:
     minutes = int(age.total_seconds() // 60)
-    return (f"Поручение дошло с опозданием ({minutes} мин), не выполняю: "
-            f"„{instruction}“. Скажи ещё раз, если ещё нужно.")
+    quote = f": „{instruction}“" if instruction else ""
+    return f"Поручение дошло с опозданием ({minutes} мин), не выполняю{quote}. Скажи ещё раз, если ещё нужно."
+
+
+#: Команда без карточки при окне IT STEP: тема неизвестна, а в ответе мозга мог бы оказаться рабочий текст.
+NOT_DONE_TEXT = "Голосовую просьбу не выполнила: открыто рабочее окно. Повтори позже или вне этого окна."
 
 
 def ack_text(instruction: str) -> str:
@@ -91,6 +110,9 @@ def ack_text(instruction: str) -> str:
 
 def failed_text(instruction: str) -> str:
     if instruction:
+        instruction = " ".join(redact_secrets(instruction).split())
+        if len(instruction) > 200:
+            instruction = instruction[:199] + "…"
         return f"Не смогла выполнить поручение: „{instruction}“."
     return "Не смогла выполнить голосовое поручение."
 
@@ -100,63 +122,93 @@ def _ms(since: datetime | None, now: datetime) -> str:
 
 
 async def open_and_notify(send: Send, row: VoiceCommandRow, now: datetime,
-                          owner_id: int = 0) -> bool:
-    """Подтверждённый источник: предварительный ответ Веры, затем задача на проверку.
+                          owner_id: int = 0) -> str:
+    """→ task_id. Обрывок сюда приходит уже разобранным (`completeness.resolve`).
 
-    Неподтверждённый источник — только задача с пометкой и уведомление:
-    ответ мозга не запускается, ничего не исполняется.
+    Подтверждённый источник: предварительный ответ Веры, затем задача на проверку.
+    «Завела задачу» — наоборот, после задачи: до неё это было бы неправдой.
+    Если не хватает содержания — задача с одним вопросом о нём.
+    Неподтверждённый источник — только задача с пометкой и вопросом об авторстве:
+    ответ мозга не запускается, ничего не исполняется. Вопрос владельцу доставляет
+    `office_questions`, второго сообщения о том же отсюда нет.
     """
     source = row.source or {}
-    uncertain = (source.get("guard_version") != GUARD_VERSION
-                 or source.get("guard") != "own"
-                 or source_uncertain(row.confidence, source.get("doubts") or []))
-    prelim = source.get(PRELIMINARY_KEY)
-    if not uncertain and not row.task_id and (prelim is None or prelim.get("state") == "error"):
-        prelim = await send_preliminary(send, row.command_id, owner_id, row.instruction, now)
-    task_id = await open_help_task(
-        command_id=row.command_id, event_id=row.event_id,
-        instruction=row.instruction, source=row.source, uncertain=uncertain,
-        reference_at=row.created_at,
-        preliminary="" if uncertain else preliminary_note(prelim))
+    uncertain = not source_trusted(row.confidence, source)
+    verdict, instruction = decision(row), row.instruction
+    question = verdict.question if verdict.kind == CLARIFY and not uncertain else ""
+    prelim, notice = source.get(PRELIMINARY_KEY), False
+    if not uncertain and not question and not row.task_id and (prelim is None or prelim.get("state") == "error"):
+        prelim, mine = await reserve_preliminary(row.command_id, owner_id, instruction, now, source)
+        notice = mine and prelim["kind"] == HANDOFF
+        if mine and not notice:
+            prelim = await send_preliminary(send, row.command_id, prelim)
+    try:
+        task_id = await open_help_task(
+            command_id=row.command_id, event_id=row.event_id,
+            instruction=instruction, source=row.source, uncertain=uncertain,
+            reference_at=row.created_at, question=question,
+            preliminary="" if uncertain else preliminary_note(prelim))
+    except Exception:
+        if notice:
+            await drop_preliminary(row.command_id)
+        raise
+    if notice:
+        await send_preliminary(send, row.command_id, prelim)
     if row.help_state != "opened":
         await mark_opened(row.command_id, task_id, now)
     opened = utc_naive_now()
-    if uncertain and row.acked_at is None:
-        held = await claim(row.command_id, "intake", now, "intake_notice")
-        if held is None:
-            text = uncertain_source_text(row.instruction)
-            try:
-                msg_id = await send(escape(text, quote=False), text)
-            except Exception as exc:
-                await settle(row.command_id, "intake", classify_send_error(exc), key="intake_notice")
-                raise
-            await settle(row.command_id, "intake", "sent" if msg_id else "unknown",
-                         msg_id, key="intake_notice")
-            if msg_id:
-                await mark_acked(row.command_id)
     log.info("voice-worker: %s очередь→задача %s мс%s",
              row.command_id, _ms(row.created_at, opened),
              " (источник не подтверждён)" if uncertain else "")
-    return uncertain
+    return task_id
 
 
-async def process_one(send: Send, owner_id: int) -> bool:
-    """Claim one command; hold help for executor final, process ordinary memory normally."""
-    row = await claim_command()
+async def _resolve(row: VoiceCommandRow) -> None:
+    try:
+        await resolve(row, utc_naive_now())
+    except Exception as e:                                  # noqa: BLE001
+        # Сбой БД: строку вернёт в очередь `revive_stale`, попытки уже обнулены.
+        log.warning("voice-worker: разбор обрывка %s прерван (%s)",
+                    row.command_id, type(e).__name__)
+
+
+async def process_one(send: Send, owner_id: int,
+                      resolving: set[asyncio.Task[None]] | None = None) -> bool:
+    """Claim one command; hold help for executor final, process ordinary memory normally.
+
+    `resolving` — место фонового разбора обрывков, оно одно: пока занято, следующие обрывки
+    ждут в очереди нетронутыми, а полные команды идут мимо них.
+    """
+    row = await claim_command(skip=undecided if resolving else None)
     if row is None:
         return False
     try:
         now = utc_naive_now()
         held = row.help_state in WATCHED
         age = now - row.spoken_at
-        if row.help_state and age > MAX_AGE and not row.task_id:
+        if row.help_state and age > MAX_AGE and not row.task_id and not waited(row):
             await review_result(row.command_id, "stale_unopened", now)
+            return True
+        if undecided(row):
+            if resolving is None:
+                await _resolve(row)
+            else:
+                task = asyncio.create_task(_resolve(row))
+                resolving.add(task)
+                task.add_done_callback(resolving.discard)
             return True
         if row.help_state and row.answered_at is not None:
             await hold_command(row.command_id, now)
             return True
+        if row.answered_at is None and row.task_id is None and about_it_step(row.instruction):
+            # Тема рабочая ещё до ответа: ни цитаты, ни мозга, ни карточки в общей комнате.
+            if not await send_jira_notice(send, row.command_id, now):
+                raise RuntimeError("Jira notice rejected")
+            await mark_answered(row.command_id)
+            await finish_command(row.command_id)
+            return True
         if not row.help_state and row.answered_at is None and row.acked_at is None and age > MAX_AGE:
-            text = stale_text(row.instruction, age)
+            text = stale_text("" if in_work_window(row.source) else row.instruction, age)
             await send(escape(text, quote=False), text)
             await mark_answered(row.command_id)
         elif row.kind == "reprompt":
@@ -172,6 +224,11 @@ async def process_one(send: Send, owner_id: int) -> bool:
             if row.help_state:
                 # Help has one final owner, including after restart/legacy intake.
                 await hold_command(row.command_id, now)
+                return True
+            if in_work_window(row.source):
+                await say(send, NOT_DONE_TEXT)
+                await mark_answered(row.command_id)
+                await finish_command(row.command_id)
                 return True
             if row.acked_at is None:
                 await say(send, ack_text(row.instruction))
@@ -199,45 +256,6 @@ def _reason(e: Exception) -> str:
     return f"BrainError {e}" if isinstance(e, BrainError) else type(e).__name__
 
 
-async def _route_failed(command_id: str) -> tuple[str, str]:
-    row = await get_command(command_id)
-    if row is None or row.help_state is None:
-        return FAILED, ""  # не срочная просьба: как раньше
-    return await failure_route(row)
-
-
-async def _status_notice(send: Send, command_id: str, route: str, agent: str) -> int:
-    """Вместо «не смогла»: задача жива. Один раз, квитанция — message_id заявки notice."""
-    now = utc_naive_now()
-    lost = await claim(command_id, "notice", now, NOTICE_KEY)
-    if lost is not None:
-        log.info("voice-worker: %s — статус уже в заявке (%s), не повторяю",
-                 command_id, lost["state"])
-        if lost["state"] != "error":
-            await mark_notified(command_id)
-        return 0
-    row = await get_command(command_id)
-    text = {ASSIGNED: assigned_text, OFFERED: offered_text}.get(route, lambda _a: NO_TAKER_TEXT)(agent)
-    try:
-        if route == ESCALATING:
-            await escalate(task_id=row.task_id)
-        msg_id = await send(escape(text, quote=False), text)
-    except Exception as e:
-        state = classify_send_error(e)
-        await settle(command_id, "notice", state, key=NOTICE_KEY)
-        log.warning("voice-worker: статус по %s не отправлен (%s), %s", command_id,
-                    type(e).__name__, "повторю" if state == "error" else "исход неизвестен")
-        return 0
-    if not msg_id:
-        await settle(command_id, "notice", "unknown", key=NOTICE_KEY)
-        return 0
-    await settle(command_id, "notice", "sent", msg_id, key=NOTICE_KEY)
-    if route == ESCALATING and row.help_state == "opened":
-        await mark_escalated(command_id, now)
-    await mark_notified(command_id)
-    return 1
-
-
 async def notify_failed(send: Send) -> int:
     """Сообщить владельцу о поручениях, выполнить которые не вышло. → сколько.
 
@@ -251,15 +269,25 @@ async def notify_failed(send: Send) -> int:
             # «Не смогла» поверх полученного ответа — ложь владельцу.
             await mark_notified(command_id)
             continue
-        route, agent = await _route_failed(command_id)
-        if route == EXECUTOR_FINAL:
-            log.info("voice-worker: %s — финал за исполнителем, «не смогла» не шлю", command_id)
-            await mark_notified(command_id)
+        row = await get_command(command_id)
+        if row and row.task_id and await became_work(help_room(), row.task_id):
+            await mark_notified(command_id)  # `track_help` скажет одну нейтральную строку
             continue
-        if route != FAILED:
-            done += await _status_notice(send, command_id, route, agent)
-            continue
-        text = failed_text(instruction)
+        if row and row.help_state is not None:
+            route, _ = await failure_route(row)
+            if route != FAILED:
+                # A live task or an executor result supersedes the failed preliminary answer.
+                if route == ESCALATING and row.help_state == "opened":
+                    await escalate(task_id=row.task_id)
+                    await mark_escalated(command_id, utc_naive_now())
+                await mark_notified(command_id)
+                continue
+        # Цитата и ссылка на карточку только там, где ничто не говорит о работе. Нет строки — тема неизвестна.
+        work = about_it_step(instruction) or row is not None and row.error == JiraOnly.__name__  # см. `_reason`
+        quoted = not work and row is not None and not in_work_window(row.source)
+        text = JIRA_NOTICE if work else failed_text(instruction if quoted else "")
+        if quoted and row.task_id:
+            text += "\n" + task_link(row.task_id, help_room())
         try:
             await send(escape(text, quote=False), text)
         except Exception as e:
@@ -278,12 +306,13 @@ async def run_forever(send: Send, owner_id: int) -> None:
         log.error("voice-worker: OWNER_TELEGRAM_ID не задан — поручения не исполняю")
         return
     log.info("voice-worker: запущен")
+    resolving: set[asyncio.Task[None]] = set()
     while True:
         try:
             await revive_stale()
             await notify_failed(send)
             await track_help(send, utc_naive_now())
-            busy = await process_one(send, owner_id)
+            busy = await process_one(send, owner_id, resolving)
         except asyncio.CancelledError:
             raise
         except Exception:

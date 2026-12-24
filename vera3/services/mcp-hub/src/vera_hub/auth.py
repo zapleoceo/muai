@@ -1,8 +1,12 @@
 """Вход в хаб: свой токен у каждого агента, в БД только sha256.
 
-Найденный агент кэшируется на AGENT_CACHE_S: отключение или ротация в админке
-действует не позже чем через это время. Неверный токен тоже кэшируется — перебор
-не превращается в нагрузку на БД.
+Найденный по токену `vhub_…` агент кэшируется на AGENT_CACHE_S: отключение или
+ротация в админке действует не позже чем через это время. OAuth-грант (Duet и DOT,
+право `*`) в кэш не попадает: грант, включение и права агента читаются из БД на
+каждом запросе, поэтому отзыв гранта, отключение агента и снятие права действуют со
+следующего вызова, в том числе на уже открытом соединении (хаб stateless, без
+долгих потоков). Неверный токен тоже кэшируется — перебор не превращается в
+нагрузку на БД.
 """
 from __future__ import annotations
 
@@ -11,8 +15,9 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from vera_shared.db.models_hub import HubAgentRow
+from vera_shared.hub.oauth import agent_by_grant
 from vera_shared.hub.repo_agents import agent_by_token, touch_agent
-from vera_shared.hub.secrets import token_hash
+from vera_shared.hub.secrets import AGENT_TOKEN_PREFIX, token_hash
 
 AGENT_CACHE_S = 30.0
 TOUCH_EVERY_S = 300.0
@@ -25,13 +30,27 @@ class AgentCtx:
     id: int
     name: str
     allow: tuple[str, ...]
+    tools_mode: str = "full"
 
 
 Lookup = Callable[[str], Awaitable[HubAgentRow | None]]
 
 
+async def agent_for_bearer(token: str) -> HubAgentRow | None:
+    """Токен хаба `vhub_…` или OAuth-грант Веры на ресурс `/hub/mcp` (Duet, DOT)."""
+    if token.startswith(AGENT_TOKEN_PREFIX):
+        return await agent_by_token(token)
+    return await agent_by_grant(token)
+
+
+def cacheable(token: str) -> bool:
+    """Кэшировать найденного агента можно только по токену хаба: OAuth-грант
+    проверяется на каждом запросе, чтобы отзыв действовал сразу."""
+    return token.startswith(AGENT_TOKEN_PREFIX)
+
+
 class AgentAuth:
-    def __init__(self, lookup: Lookup = agent_by_token,
+    def __init__(self, lookup: Lookup = agent_for_bearer,
                  touch: Callable[[int], Awaitable[None]] = touch_agent) -> None:
         self._lookup, self._touch = lookup, touch
         self._cache: dict[str, tuple[float, AgentCtx | None]] = {}
@@ -58,8 +77,10 @@ class AgentAuth:
             agent = hit[1]
         else:
             row = await self._lookup(token)
-            agent = AgentCtx(row.id, row.name, tuple(row.allow or ())) if row else None
-            self._remember(key, now, agent)
+            agent = AgentCtx(row.id, row.name, tuple(row.allow or ()),
+                             getattr(row, "tools_mode", None) or "full") if row else None
+            if agent is None or cacheable(token):
+                self._remember(key, now, agent)
         last = self._touched.get(agent.id) if agent else None
         if agent and (last is None or now - last > TOUCH_EVERY_S):
             self._touched[agent.id] = now

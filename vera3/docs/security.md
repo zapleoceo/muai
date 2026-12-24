@@ -44,10 +44,8 @@ above need rotation.
 Every state-changing dashboard POST checks the owner session AND
 `csrf.same_origin_or_403` (`Sec-Fetch-Site: same-origin` or `Origin` equal to
 `Host`) before any side effect; `SameSite=Lax` alone is not relied on. Gated
-since 2026-11-12 in addition to graph/merge/tasks/sources routes:
-`/control/settings`, `/control/backfill`, `/control/backfill-rate`, `/search-ui`,
-`/api/telegram/start`, `/api/telegram/verify`, `/api/instagram/start`,
-`/api/instagram/verify`, `/api/slack/start`, `/graph/recluster`.
+since 2026-11-12: `/api/telegram/start`, `/api/telegram/verify`, `/api/instagram/start`, `/api/instagram/verify`,
+`/api/slack/start`, `/api/sources/{key}/disconnect`, `/entities/roster-sync` and the task actions of `/office/hourly`. Console writes use `require_same_origin`.
 `/room/oauth/consent` keeps its own stricter check (`Origin` must equal the
 public origin exactly). Tests: `tests/unit/test_dashboard_csrf_gates.py`.
 
@@ -109,20 +107,19 @@ source=`monitor` or `vera_memory`.
   `entity_merge(dry_run=false)` только записывают предложение
   (`journal.proposals.propose`): строка `mcp_audit` с `target_kind='proposal'`,
   `status='proposed'`, предпросмотр цели в `after.preview`. Миграция не нужна.
-  Применяет владелец на `/approvals` (`approvals_page`, разметка
-  `approvals_body`, `proposal_html`, `memory_html`; POST
-  `/api/approvals/decide` - `decide`, тело `Decision`): `approve` атомарно
+  Применяет владелец в пульте («Вера» → «Согласования», `console/vera/approvals.py`): `approve` атомарно
   переводит `proposed → applying` (двойной клик не применит правку дважды),
   применяет её тем же путём, что раньше, и пишет обычную запись журнала от
-  имени предложившего клиента - её откатывают `undo`/`entity_unmerge` и
-  `/journal`. Сбой применения возвращает предложение в `proposed`; `reject`
+  имени предложившего клиента - её откатывают `undo`/`entity_unmerge`. Сбой применения возвращает предложение в `proposed`; `reject`
   закрывает его (`rejected`), повтор решения - `ProposalNotPending` (409).
   `undo` строку-предложение не трогает: для вида `proposal` нет обработчика.
   Неразрушительные и обратимые правки (`remember`, `update_event`,
   `entity_rename`, `relationship_set`, `entity_unmerge`, `unhide_event`) идут
   как прежде.
-- **Факты агента поиска.** `memory.remember` агента пишет через
-  `memory.agent_memory.write_agent_memory`: событие `vera_memory` сразу
+- **Факты агента поиска.** `memory.remember` агента пишет через единый вход
+  `memory.remember.remember_fact(trusted=False)` ([memory-entry.md](memory-entry.md));
+  недоверенная запись не обновляет видимые факты и не зовёт модель, точный
+  повтор не пишется. Событие `vera_memory` сразу
   скрыто (`hidden`, прежний статус `pending`), `metadata.written_by =
   "search_agent"`, `metadata.verified=false`. Скрытое событие не видит ни
   один путь поиска и ни один воркер, поэтому письмо «запомни, что …» не
@@ -209,16 +206,11 @@ hex/base64, номера карт, IBAN, «пароль …» в свободн�
 
 - **gateway** `GET /api/events/{id}`: `content_text` и `triage_metadata` (`redact_tree`);
   id, время, источник, статус не трогаются.
-- **Дашборд**: карточка события (`event_card`: тело, заголовки, стенограмма
-  `content_extra`, `metadata`, `triage_error`) и список/поиск «Входящее» (`event_row`)
+- **Дашборд**: карточка события (тело, заголовки, стенограмма
+  `content_extra`, `metadata`, `triage_error`) и список/поиск «Событий»
   маскируют строку через `redact_event_row` до разбора и до `esc`. Панель графа
   (`panel_events.recent_events_status`: `snippet`, `subject`) и `event_links.timeline_events`
   (`content_preview`) маскируют текст до обрезки, чтобы обрезка не оставила половину ключа.
-- **«Показать как есть»**: `?raw=1` на `/events/{id}` учитывает `owner_wants_raw` только при
-  действующей сессии владельца (проверка `require_owner` повторяется внутри, а не
-  берётся из маршрута); без сессии или с чужой cookie, а также при любом другом значении
-  параметра отдаётся маска. Ответ карточки идёт с `Cache-Control: no-store`; сырой текст
-  не логируется.
 - **Комната агентов** (`room_inbox`, `room_history`, `room_tasks`, `room_task_history`,
   `room_task_questions`; модуль `vera_mcp/room_redact.py`: `messages_view`, `tasks_view`,
   `events_view`, `questions_view`) маскируют только свободный текст: `body`; `title`, `note`,
@@ -253,7 +245,7 @@ hex/base64, номера карт, IBAN, «пароль …» в свободн�
 Хранимые события остаются сырыми: FTS, `identifier_hits` и точные совпадения
 считаются по ним до вызова, маскируется лишь исходящий текст (в том числе вход
 embedding-эндпоинта). Лог тела ответа апстрима (`bot-telegram` `save_event`,
-dashboard `search_routes` и `entities_routes`, `_short` в `broker_client`)
+dashboard `entities_routes`, `_short` в `broker_client`)
 проходит через `redact_view`. Предел: эвристика ловит только помеченные формы
 (`token=...`, префиксы ключей); пароль «в свободной форме» не маскируется.
 Тесты: `tests/unit/test_llm_redact_boundary.py` (синтетический CANARY).

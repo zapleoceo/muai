@@ -1,4 +1,4 @@
-"""Agent room: messages, leased tasks, and read cursors (migrations 047, 049, 067, 079)."""
+"""Agent room: messages, leased tasks, and read cursors (migrations 047, 049, 067, 079, 124)."""
 from __future__ import annotations
 
 from datetime import datetime
@@ -9,6 +9,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    Double,
     ForeignKey,
     Index,
     SmallInteger,
@@ -18,10 +19,11 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, validates
 
 from vera_shared.db.engine import Base
 from vera_shared.db.models import BigIntPk, JsonType
+from vera_shared.room.personal import private_project
 from vera_shared.room.source_kind import SOURCE_KINDS
 
 
@@ -32,6 +34,8 @@ class RoomMessageRow(Base):
         UniqueConstraint("room", "message_id", name="uq_room_messages_message_id"),
         Index("ix_room_messages_room_id", "room", "id"),
         Index("ix_room_messages_created_at", "created_at"),
+        Index("ix_room_messages_task", "room", "task_id", "id",
+              postgresql_where=text("task_id IS NOT NULL"), sqlite_where=text("task_id IS NOT NULL")),
     )
 
     id: Mapped[int] = mapped_column(BigIntPk, primary_key=True, autoincrement=True)
@@ -80,6 +84,7 @@ class RoomTaskRow(Base):
     last_progress_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     next_checkpoint_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     pending_handoff_to: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    estimate_hours: Mapped[float | None] = mapped_column(Double, nullable=True)
     plan_start: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     plan_end: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     project: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -95,6 +100,17 @@ class RoomTaskRow(Base):
     # экземпляр и эпоха держателя (миграция 067); NULL — аренда старого клиента без instance
     holder_instance: Mapped[str | None] = mapped_column(String(64), nullable=True)
     holder_epoch: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # последнее обращение держателя (миграция 123): продления аренды в журнал не пишутся
+    holder_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # видят только владелец, Дуэт и DOT (миграция 124); NULL — строка старого кода, решает проект
+    personal: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=False)
+
+    @validates("project")
+    def _private_project_marks(self, _key: str, project: str | None) -> str | None:
+        """Попадание в личный проект ставит отметку. Уход из него отметку не снимает."""
+        if private_project(project):
+            self.personal = True
+        return project
 
 
 class RoomSingletonRow(Base):
@@ -130,7 +146,7 @@ EVENT_KINDS = (
     # миграция 076 (Офис v2 E4): боевые оферы; SLA считает только offer_accepted
     "offer_sent", "offer_declined", "offer_expired", "offer_withdrawn", "offer_accepted",
     # миграция 086: приём входящих — падение CI привязано к карточке
-    "ci_failed",
+    "ci_failed", "qa_required", "qa_submitted", "qa_running", "qa_fallback", "qa_passed", "qa_rejected", "qa_deployed",
 )
 _KINDS_SQL = ", ".join(f"'{k}'" for k in EVENT_KINDS)
 _SOURCE_KINDS_SQL = ", ".join(f"'{k}'" for k in SOURCE_KINDS)

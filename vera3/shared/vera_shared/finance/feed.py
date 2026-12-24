@@ -1,0 +1,223 @@
+"""Лента транзакций и список разбора «неизвестных» (T1 §8.3, часть F6).
+
+Читает fin_transactions, fin_tx_links и, когда доступны, объяснения F5. Ответ владельца остаётся в fin_transactions:
+status unknown | needs_owner -> explained, explained_by=owner. Личный контур — как у обзора и Входящих
+(`vera_shared.finance.scope.confirmed_refs`), проводки — как у FinanceSource.
+"""
+
+from __future__ import annotations
+
+import os
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import DateTime, bindparam, text
+
+from vera_shared.db.engine import get_session
+from vera_shared.finance import explain_repo
+from vera_shared.finance.scope import POSTING_KINDS
+from vera_shared.timeutil import utc_naive_now
+
+KINDS = ", ".join(f"'{k}'" for k in POSTING_KINDS)
+STATUSES = ("explained", "unknown", "pending")  # unknown — вся очередь разбора; pending — ещё не разбиралась
+# На что владелец может ответить. Не разбиравшаяся тоже: автоматический разбор может быть выключен
+ANSWERABLE = ("unknown", "needs_owner", "pending")
+SIGNS = {"in": "t.amount > 0", "out": "t.amount < 0"}
+MAX_LIMIT = 200
+MAX_EXPLANATION = 300
+SOURCE_LABELS = {"mono": "Mono", "bybit": "Bybit"}
+# Быстрые ответы «в одно нажатие»; «Другое» — свой текст. Список только для интерфейса.
+PRESETS = ("Еда и кафе", "Транспорт", "Подписки и сервисы", "Дом и быт", "Перевод между своими", "Доход", "Налоги и сборы")
+
+
+def enabled() -> bool:
+    value = os.getenv("FINANCE_FEED", "off").strip().lower() or "off"
+    if value not in ("off", "on"):
+        raise ValueError(f"FINANCE_FEED={value!r}: ожидается off или on")
+    return value == "on"
+
+
+def shown() -> bool:
+    """Неверное значение флага — как off: интерфейс не ломаем."""
+    try:
+        return enabled()
+    except ValueError:
+        return False
+
+
+async def _f5_available(s) -> bool:
+    try:
+        enabled = explain_repo.enabled()
+    except ValueError:
+        return False
+    return enabled and await explain_repo.storage_available(s)
+
+
+_POSTINGS = " FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id"
+_CONTOUR = f"a.provider_ref IN :refs AND t.op_type IN ({KINDS})"
+
+
+def _open(status: str) -> str:
+    return f"({status}) IN ('unknown', 'needs_owner')"
+
+
+def _answerable(status: str) -> str:
+    return f"COALESCE({status}, 'pending') IN ({', '.join(repr(s) for s in ANSWERABLE)})"
+
+
+def _aware(s, moment: datetime) -> datetime:
+    # at — timestamptz: PostgreSQL ждёт время с поясом, SQLite хранит без него.
+    return moment.replace(tzinfo=UTC) if s.bind.dialect.name == "postgresql" else moment.replace(tzinfo=None)
+
+
+def parse_cursor(value: str) -> tuple[datetime, int] | None:
+    if not value:
+        return None
+    stamp, _, ident = value.rpartition("|")
+    try:
+        at = datetime.fromisoformat(stamp)
+        return (at.astimezone(UTC).replace(tzinfo=None) if at.tzinfo else at), int(ident)
+    except ValueError:
+        return None
+
+
+def _cursor(at: datetime, ident: int) -> str:
+    moment = at.astimezone(UTC).replace(tzinfo=None) if at.tzinfo else at
+    return f"{moment.isoformat()}|{ident}"
+
+
+def _view(r: Any, links: dict[int, list[dict]]) -> dict[str, Any]:
+    at = r.at if r.at.tzinfo else r.at.replace(tzinfo=UTC)
+    return {"id": r.id, "at": at.isoformat(), "account": {"id": r.account_id, "name": r.account_name,
+            "source": r.source, "label": SOURCE_LABELS.get(r.source, r.source)},
+            "amount": str(r.amount), "currency": r.currency, "sign": "in" if r.amount > 0 else "out",
+            "counterparty": r.counterparty_raw, "description": r.description, "category": r.category,
+            "status": r.status or "pending", "explanation": r.explanation, "explained_by": r.explained_by,
+            "confidence": r.confidence, "links": links.get(r.id, [])}
+
+
+async def accounts(refs: set[str]) -> list[dict[str, Any]]:
+    if not refs:
+        return []
+    stmt = text("SELECT id, source, name, currency FROM fin_accounts WHERE provider_ref IN :refs ORDER BY source, name"
+                ).bindparams(bindparam("refs", expanding=True))
+    async with get_session() as s:
+        rows = (await s.execute(stmt, {"refs": sorted(refs)})).all()
+    return [{"id": r.id, "name": r.name, "source": r.source, "currency": r.currency} for r in rows]
+
+
+async def review_count(refs: set[str]) -> int:
+    if not refs:
+        return 0
+    async with get_session() as s:
+        f5 = await _f5_available(s)
+        effective_status = explain_repo.explanation_field("status", f5)
+        stmt = text(f"SELECT count(*){_POSTINGS}{explain_repo.explanation_join(f5)}"
+                    f" WHERE {_CONTOUR} AND {_open(effective_status)}").bindparams(bindparam("refs", expanding=True))
+        return int(await s.scalar(stmt, {"refs": sorted(refs)}) or 0)
+
+
+def _rows(f5: bool, where: list[str], tail: str = ""):
+    fields = ", ".join(f"{explain_repo.explanation_field(k, f5)} AS {k}"
+                       for k in ("status", "explanation", "explained_by", "confidence"))
+    return text(
+        "SELECT t.id, t.account_id, t.at, t.amount, t.currency, t.counterparty_raw, t.description, t.category,"
+        f" {fields}, a.name AS account_name, a.source{_POSTINGS}{explain_repo.explanation_join(f5)}"
+        f" WHERE {' AND '.join(where)} ORDER BY t.at DESC, t.id DESC{tail}"
+    ).columns(at=DateTime(timezone=True))
+
+
+async def named(refs: set[str], ids: set[int]) -> dict[int, dict[str, Any]]:
+    """Названные операции личного контура по номеру. Чужих и удалённых в ответе нет."""
+    if not refs or not ids:
+        return {}
+    async with get_session() as s:
+        stmt = _rows(await _f5_available(s), [_CONTOUR, "t.id IN :ids"]).bindparams(
+            bindparam("refs", expanding=True), bindparam("ids", expanding=True))
+        rows = (await s.execute(stmt, {"refs": sorted(refs), "ids": sorted(ids)})).all()
+    return {r.id: _view(r, {}) for r in rows}
+
+
+async def page(refs: set[str], *, account_id: int | None = None, sign: str = "", status: str = "",
+               before: str = "", limit: int = 50) -> dict[str, Any]:
+    """Одна страница ленты, новые сверху; `next` — курсор следующей страницы или None."""
+    if not refs:
+        return {"items": [], "next": None}
+    limit = max(1, min(limit, MAX_LIMIT))
+    where = [_CONTOUR]
+    args: dict[str, Any] = {"refs": sorted(refs), "limit": limit + 1}
+    if account_id:
+        where.append("t.account_id = :account")
+        args["account"] = account_id
+    if sign in SIGNS:
+        where.append(SIGNS[sign])
+    cur = parse_cursor(before)
+    if cur:
+        where.append("(t.at < :before_at OR (t.at = :before_at AND t.id < :before_id))")
+        args["before_id"] = cur[1]
+    async with get_session() as s:
+        f5 = await _f5_available(s)
+        effective_status = explain_repo.explanation_field("status", f5)
+        if status == "unknown":
+            where.append(_open(effective_status))
+        elif status == "explained":
+            where.append(f"({effective_status}) = 'explained'")
+        elif status == "pending":
+            where.append(f"({effective_status}) IS NULL")
+        stmt = _rows(f5, where, " LIMIT :limit").bindparams(bindparam("refs", expanding=True))
+        if cur:
+            args["before_at"] = _aware(s, cur[0])
+        rows = (await s.execute(stmt, args)).all()
+        shown_rows = rows[:limit]
+        links = await _links(s, [r.id for r in shown_rows])
+    items = [_view(r, links) for r in shown_rows]
+    nxt = _cursor(shown_rows[-1].at, shown_rows[-1].id) if len(rows) > limit else None
+    return {"items": items, "next": nxt}
+
+
+async def _links(s, ids: list[int]) -> dict[int, list[dict]]:
+    if not ids:
+        return {}
+    stmt = text("SELECT tx_id, event_id, kind FROM fin_tx_links WHERE tx_id IN :ids ORDER BY event_id"
+                ).bindparams(bindparam("ids", expanding=True))
+    out: dict[int, list[dict]] = {}
+    for r in (await s.execute(stmt, {"ids": ids})).all():
+        out.setdefault(r.tx_id, []).append({"event_id": r.event_id, "kind": r.kind})
+    return out
+
+
+class NotFound(LookupError):
+    """Операции нет или она вне личного контура."""
+
+
+class AlreadyDecided(LookupError):
+    """Операция уже разобрана (например, в другой вкладке): чужой ответ не затираем."""
+
+
+async def classify(refs: set[str], tx_id: int, explanation: str) -> None:
+    """Владелец разобрал одну операцию: explained/owner/1.0. Проверка состояния и UPDATE — в одной транзакции:
+    границы (личный контур, статус из ANSWERABLE) стоят в самом UPDATE, поэтому ответ из устаревшей вкладки
+    не затирает уже разобранную запись. Нет такой в контуре — NotFound, уже разобрана — AlreadyDecided
+    (транзакция откатывается, ничего не меняется). Пакетный разбор «похожих» здесь намеренно отсутствует."""
+    explanation = " ".join(explanation.split())[:MAX_EXPLANATION]
+    if not explanation:
+        raise ValueError("Пустое объяснение")
+    if not refs:
+        raise NotFound(tx_id)
+    args = {"text": explanation, "now": utc_naive_now(), "id": tx_id, "refs": sorted(refs)}
+    async with get_session() as s:
+        f5 = await _f5_available(s)
+        effective_status = explain_repo.explanation_field("status", f5)
+        scoped = f"SELECT t.id{_POSTINGS}{explain_repo.explanation_join(f5)} WHERE t.id = :id AND {_CONTOUR}"
+        # Outer condition is rechecked under the transaction row lock when two requests race.
+        done = await s.scalar(text(
+            "UPDATE fin_transactions AS t SET status = 'explained', explanation = :text, explained_by = 'owner',"
+            " confidence = 1.0, explained_at = :now, updated_at = :now"
+            f" WHERE t.id IN ({scoped} AND {_answerable(effective_status)})"
+            f" AND NOT COALESCE(({explain_repo.OWNER_ANSWER}), false) RETURNING id"
+        ).bindparams(bindparam("refs", expanding=True)), args)
+        if done:
+            return
+        known = await s.scalar(text(f"SELECT t.id{_POSTINGS} WHERE t.id = :id AND {_CONTOUR}"
+                                    ).bindparams(bindparam("refs", expanding=True)), args)
+    raise AlreadyDecided(tx_id) if known else NotFound(tx_id)

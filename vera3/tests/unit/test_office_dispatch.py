@@ -9,6 +9,7 @@ import pytest
 from bot_telegram import dispatcher, help_worker, voice_worker
 from bot_telegram.dispatcher import dispatch_one
 from gateway.voice_command import accept_voice_command
+from legacy_cards import legacy_jira_cards
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office import intake
@@ -55,6 +56,60 @@ async def test_empty_queue_makes_no_writes():
     assert await messages_in(ROOM) == [] and await tasks_in(ROOM) == []
 
 
+async def _office_card(monkeypatch):
+    monkeypatch.setenv("OFFICE_ROOM", ROOM)
+    monkeypatch.setenv("OFFICE_AUTO_PICKUP", "1")
+    made = await intake.create_task(
+        OfficePrincipal(name="dot", project="Vera"), "test-exclusive",
+        "ordinary", "ordinary", {"channel": "chatgpt"}, {"channel": "chatgpt"})
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, (ROOM, made["task_id"]))
+        row.responsible = "Server_Dispatcher"
+    return made["task_id"]
+
+
+@uses_db
+async def test_office_intake_not_leased_by_voice_fallback(monkeypatch):
+    task_id = await _office_card(monkeypatch)
+    assert not await dispatch_one()
+    assert not _dispatch_msgs(await messages_in(ROOM))
+    held = await next_task(room=ROOM, agent="dot", project="Vera", session="Acer_Vera",
+                           account=None, lease_seconds=60)
+    assert held["task_id"] == task_id
+
+
+@uses_db
+@pytest.mark.parametrize("creator", ["claude", "dot", "claude-duet"])
+async def test_agent_card_is_left_to_its_responsible(creator):
+    await _open("AGENT-1", agent=creator)
+    assert not await dispatch_one()
+    assert not _dispatch_msgs(await messages_in(ROOM))
+    held = await next_task(room=ROOM, agent=creator, project="Vera", session=None,
+                           account=None, lease_seconds=60)
+    assert held["task_id"] == "AGENT-1"
+
+
+@uses_db
+@pytest.mark.parametrize("ack", [True, False])
+async def test_legacy_office_receipt_wait(monkeypatch, ack):
+    task_id = await _office_card(monkeypatch)
+    held = await tasks.claim(room=ROOM, task_id=task_id, agent="vera", lease_seconds=60)
+    await dispatcher._attempt(held)
+    if ack:
+        await _ack(task_id)
+    assert await dispatch_one()
+    assert not await dispatch_one()
+    assert len(_dispatch_msgs(await messages_in(ROOM))) == 1
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, (ROOM, task_id))
+        assert row.responsible == "Server_Dispatcher"
+        if ack:
+            assert row.pending_handoff_to == "dot"
+        else:
+            assert row.status == "open" and row.lease_holder is None
+            assert row.waiting_reason is None and row.waiting_until is None
+
+
 @uses_db
 async def test_only_marked_veranda_task_is_dispatched(monkeypatch):
     monkeypatch.setenv("OFFICE_ROOM", ROOM)
@@ -69,6 +124,15 @@ async def test_only_marked_veranda_task_is_dispatched(monkeypatch):
         {"channel": "telegram", "chat": "-1002884053196", "message": 12885,
          "from_id": 169510539},
         {"channel": "telegram", "chat": "-1002884053196", "reply_to": 12885})
+    # Приём больше не повышает карточку по origin (T2): маркер ставит исполнитель вручную,
+    # а диспетчер по-прежнему сверяет неизменяемый origin.
+    held = await tasks.claim(room=ROOM, task_id=made["task_id"], agent="alice",
+                             lease_seconds=300)
+    await tasks.update(room=ROOM, task_id=made["task_id"], agent="alice",
+                       fencing_token=held["fencing_token"], auto_pickup=True,
+                       refs=[{"kind": "source", "ref": "owner_dispatch: dot"}])
+    await tasks.release(room=ROOM, task_id=made["task_id"], agent="alice",
+                        fencing_token=held["fencing_token"], status="open")
     assert await dispatch_one() is True
     assert [m.message_id for m in _dispatch_msgs(await messages_in(ROOM))] == [
         f"dispatch-{made['task_id']}"]
@@ -180,6 +244,7 @@ async def test_receipt_offers_handoff_keeps_vera_lease_and_no_more_posts():
     (row,) = await tasks_in(ROOM)
     assert row.status == "in_progress" and row.lease_holder == "vera"
     assert row.pending_handoff_to == "dot"
+    assert row.estimate_hours is None
     assert any(r["ref"] == "handoff_offered: dot" for r in row.refs)
     assert row.lease_until > utc_naive_now() + timedelta(seconds=dispatcher.LEASE_S)
     assert await dispatch_one() is False
@@ -298,7 +363,8 @@ async def test_held_task_with_open_question_is_skipped():
 
 @uses_db
 async def test_other_project_and_held_lease_are_skipped():
-    await _open("T1", project="itstep")
+    with legacy_jira_cards():
+        await _open("T1", project="itstep")
     await _open("T2")
     held = await tasks.claim(room=ROOM, task_id="T2", agent="codex", lease_seconds=600)
     assert held["status"] == "in_progress"
