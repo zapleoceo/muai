@@ -91,6 +91,7 @@ async def _fill(pg_db, issued, task):  # noqa: F811
                       instance=issued["instance"])
     binding = {"room": "main", "project_key": "muai", "workspace_id": "w", "repo": "r", "principal": "codex",
                "instance_id": ident, "machine": "m", "epoch": 1, "grant_version": 1, "nonce_sha256": ident}
+    binding = {name: value for name, value in binding.items() if name in OfficeAccessProbeRow.__table__.columns}
     async with pg_db() as db:
         await db.execute(update(RoomTaskRow).where(RoomTaskRow.task_id == task).values(
             lease_until=now - timedelta(days=3)))
