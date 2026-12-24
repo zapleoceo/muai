@@ -1,6 +1,11 @@
 """Единое видимое имя агента: «модель · место · подпись»."""
 import pytest
-from vera_shared.office.agent_names import agent_name, agent_parts, model_title, place_title
+from vera_shared.office.agent_names import (
+    agent_name,
+    agent_parts,
+    model_title,
+    place_title,
+)
 
 
 @pytest.mark.parametrize(("model", "title"), [
