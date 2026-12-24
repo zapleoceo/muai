@@ -40,7 +40,7 @@ SENT, FAILED, UNKNOWN = "sent", "failed", "unknown"
 OUTCOMES = (SENT, FAILED, UNKNOWN)
 MAX_LABEL, MAX_NOTE = 60, 300
 _YES = frozenset({"да", "ок", "ok", "отправляй", "отправь", "отправляйте", "подтверждаю", "согласен", "можно"})
-CHANNELS = {"telegram": "Telegram", "email": "почта", "calendar": "календарь", "other": "другой канал"}
+CHANNELS = {"telegram": "Telegram", "zalo": "Zalo", "email": "почта", "calendar": "календарь", "other": "другой канал"}
 
 
 class SendRefused(RuntimeError):
@@ -140,6 +140,15 @@ async def _uncertain(db: AsyncSession, room: str, task_id: str, key: str,
             for (_, card, _), send in latest.items() if send["step"] in (STARTED, UNKNOWN)]
 
 
+async def _settled(db: AsyncSession, digest: str) -> list[dict[str, Any]]:
+    """Неясные попытки, которые автор объявил неотправленными, в этой карточке и в других."""
+    rows = await db.execute(select(Event.task_id, Event.data).where(
+        Event.kind == KIND, Event.data["send"]["digest"].as_string() == digest,
+        Event.data["send"]["step"].as_string() == FAILED).order_by(Event.id))
+    return [{"task_id": r.task_id, "step": UNKNOWN, "at": send["unclear_at"], "settled": FAILED}
+            for r in rows if (send := r.data["send"]).get("unclear_at")]
+
+
 async def _one_at_a_time(db: AsyncSession, digest: str) -> None:
     """Две карточки не начнут одно сообщение вместе. Берётся после строки карточки, до конца транзакции."""
     if db.get_bind().dialect.name == "postgresql":
@@ -237,9 +246,13 @@ async def words_of(room: str, task_id: str) -> str | None:
 
 
 async def earlier_uncertain(room: str, task_id: str, key: str, digest: str) -> list[dict[str, Any]]:
-    """Показать проверяющему прежние попытки с неизвестным исходом."""
+    """Показать проверяющему прежние попытки с неизвестным исходом.
+
+    Если автор сам уточнил неясный исход до «не отправлено», повтор разрешён, но попытка остаётся
+    видна с `settled`: подтверждает её только слово автора.
+    """
     async with get_session() as db:
-        return await _uncertain(db, room, task_id, key, digest)
+        return await _uncertain(db, room, task_id, key, digest) + await _settled(db, digest)
 
 
 async def earlier_sent(digest: str) -> list[dict[str, Any]]:
@@ -322,6 +335,13 @@ async def start(room: str, task_id: str, key: str, author: Actor, *,
             **last, "step": STARTED, "note": "Подтвердил владелец" if approved else None})
 
 
+def _unclear(last: dict[str, Any], outcome: str) -> dict[str, Any]:
+    """След прежнего неясного исхода, когда автор уточняет его до «не отправлено»."""
+    if last["step"] != UNKNOWN or outcome != FAILED:
+        return {"note": None}
+    return {"note": "Уточнил автор, до этого исход был неизвестен", "unclear_at": last["at"]}
+
+
 async def finish(room: str, task_id: str, key: str, author: Actor, outcome: str,
                  link: str | None = None) -> dict[str, Any]:
     """Итог начатой отправки; `unknown` можно позже уточнить до `sent` или `failed`."""
@@ -336,7 +356,7 @@ async def finish(room: str, task_id: str, key: str, author: Actor, outcome: str,
         if last["author"] != author.name:
             raise SendRefused("only_author_sends")
         return await _write(db, row, author, {
-            **last, "step": outcome, "link": link, "note": None})
+            **last, "step": outcome, "link": link, **_unclear(last, outcome)})
 
 
 async def record_direct(room: str, task_id: str, message: Message, author: Actor, outcome: str,

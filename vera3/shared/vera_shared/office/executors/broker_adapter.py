@@ -60,8 +60,8 @@ from vera_shared.office.executors.broker_scale import ScaleBoard
 from vera_shared.office.executors.broker_stop import stop_runs
 from vera_shared.office.executors.broker_submit import submit_run
 from vera_shared.office.ports.executor import DeclineReason, NotAllowed, OfferLost
+from vera_shared.office.ports.executor_directory import ProjectAccess
 from vera_shared.office.registry import enrollment, probing
-from vera_shared.office.registry.directory import ProjectAccess
 from vera_shared.office.registry.passport import Profile, UsageReport, office_report
 from vera_shared.office.registry.refusals import HelloRequired
 from vera_shared.office.routing.project_key import project_key_or_none

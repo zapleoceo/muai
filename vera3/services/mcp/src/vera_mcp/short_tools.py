@@ -39,6 +39,7 @@ from vera_mcp.room_inbox_wait import MAX_WAIT_S, room_inbox_wait
 from vera_mcp.room_passport import room_executor_report
 from vera_mcp.room_redact import tasks_view
 from vera_mcp.room_tools import room_ack, room_inbox, room_message_get, room_post
+from vera_mcp.session_probe import session_probe
 from vera_mcp.short_access import mark_rules_read, short_refusals, short_tool
 from vera_mcp.short_views import (
     MESSAGE_CHARS,
@@ -161,5 +162,5 @@ async def event_get(
     return filled({key: value for key, value in event.items() if key != "metadata"})
 
 
-MESSAGE_TOOLS = (short_refusals(room_refusals(hello)),
+MESSAGE_TOOLS = (short_refusals(session_probe(room_refusals(hello))),
                  *(short_tool(tool) for tool in (inbox, post, event_get)))

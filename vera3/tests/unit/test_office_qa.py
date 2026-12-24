@@ -5,7 +5,7 @@ import httpx
 import pytest
 from sqlalchemy import select
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow
-from vera_shared.room import qa, qa_broker, tasks
+from vera_shared.room import qa, qa_broker, task_wait, tasks
 from vera_shared.room.task_events import record_event
 
 pytestmark = pytest.mark.asyncio
@@ -246,3 +246,87 @@ async def test_the_start_keeps_the_time_of_the_ci(sqlite_db):
     revision, _, _ = await qa.start(**KEY, revision=await submit(), ci=1, base=BASE, tree=TREE, ci_span=span)
     async with sqlite_db() as db:
         assert (await db.get(RoomTaskEventRow, revision)).data["ci_span"] == span
+
+
+async def offered(author="claude"):
+    """The automatic review ended without a verdict and offered the card to the reserve reviewer."""
+    held = {**KEY, "agent": author, "fencing_token": 1}
+    revision = (await qa.submit(**held, repo="muai", pr=12, sha=SHA))["revision"]
+    revision, _, _ = await qa.start(**KEY, revision=revision, ci=1, base=BASE, tree=TREE)
+    return (await qa.finish(**KEY, revision=revision, approved=None, reason="Лимит"))["revision"]
+
+
+async def card(sqlite_db):
+    from vera_shared.db.models_room import RoomTaskRow
+    async with sqlite_db() as db:
+        return await db.get(RoomTaskRow, ("main", "qa-test"))
+
+
+async def setup_author(sqlite_db, author="claude"):
+    await tasks.open_task(**KEY, title="Fix", project="Vera", agent=author, paths=None)
+    await tasks.claim(**KEY, agent=author, lease_seconds=14400)
+    async with sqlite_db() as db:
+        await record_event(db, **KEY, kind="qa_required", data={"role": "developer"})
+
+
+@pytest.mark.parametrize("reviewer", qa.REVIEWERS)
+async def test_reserve_reviewer_takes_the_offer_while_the_author_waits(sqlite_db, reviewer):
+    await setup_author(sqlite_db)
+    revision = await offered()
+    await task_wait.wait(**KEY, agent="claude", fencing_token=1, until_seconds=7200, reason="Вердикт ОТК")
+    before = await card(sqlite_db)
+    assert [i["revision"] for i in await qa.pending("main", reviewer=reviewer)] == [revision]
+    for who, sha in (("claude", SHA), ("codex", SHA), (reviewer, BASE)):
+        with pytest.raises(tasks.TaskBusy):
+            await qa.take(**KEY, revision=revision, sha=sha, reviewer=who)
+    taken = await qa.take(**KEY, revision=revision, sha=SHA, reviewer=reviewer)
+    other, = set(qa.REVIEWERS) - {reviewer}
+    for who, number in ((other, revision), (other, taken["revision"]), (reviewer, taken["revision"])):
+        with pytest.raises(tasks.TaskBusy):
+            await qa.take(**KEY, revision=number, sha=SHA, reviewer=who)
+    assert not await qa.pending("main", reviewer=other)
+    after = await card(sqlite_db)
+    for field in ("lease_holder", "lease_until", "fencing_token", "waiting_until", "waiting_reason"):
+        assert getattr(after, field) == getattr(before, field)
+    verdict = {**KEY, "revision": taken["revision"], "approved": True, "reason": "Checked", "reviewer": reviewer}
+    proof = {"sha": SHA, "ci": 2, "ci_status": "success", "base": BASE}
+    with pytest.raises(tasks.TaskBusy):
+        await qa.finish(**verdict, evidence={**proof, "sha": BASE})
+    assert (await qa.finish(**verdict, evidence=proof))["status"] == "qa_passed"
+
+
+async def test_expired_reserve_of_the_offer_starts_a_new_review(sqlite_db, monkeypatch):
+    await setup_author(sqlite_db)
+    revision = (await qa.submit(**{**HELD, "agent": "claude"}, repo="muai", pr=12, sha=SHA))["revision"]
+    failed, _, _ = await qa.start(**KEY, revision=revision, ci=1, base=BASE, tree=TREE, run="failed-run")
+    offer = await qa.finish(**KEY, revision=failed, approved=None, reason="Лимит")
+    taken = await qa.take(**KEY, revision=offer["revision"], sha=SHA, reviewer="dot")
+    later = qa.utc_naive_now() + qa.RESERVE
+    monkeypatch.setattr(qa, "utc_naive_now", lambda: later)
+    item, = await qa.pending("main", review_only=True)
+    assert (item["revision"], item["run"], item["job"]) == (taken["revision"], None, None)
+    _, data, _ = await qa.start(**KEY, revision=item["revision"], ci=1, base=BASE, tree=TREE, run="next-run")
+    assert data["submission"] == revision and data["run"] == "next-run"
+
+
+async def test_author_who_is_a_reviewer_cannot_take_the_offer(sqlite_db):
+    await setup_author(sqlite_db, "claude-duet")
+    revision = await offered("claude-duet")
+    assert not await qa.pending("main", reviewer="claude-duet")
+    with pytest.raises(tasks.TaskBusy):
+        await qa.take(**KEY, revision=revision, sha=SHA, reviewer="claude-duet")
+    assert (await qa.take(**KEY, revision=revision, sha=SHA, reviewer="dot"))["status"] == "qa_fallback"
+
+
+async def test_wait_of_the_author_does_not_stop_the_review(sqlite_db):
+    await setup_author(sqlite_db)
+    submitted = await qa.submit(**{**HELD, "agent": "claude"}, repo="muai", pr=12, sha=SHA)
+    wait = {**KEY, "agent": "claude", "fencing_token": 1, "until_seconds": 7200, "reason": "Вердикт ОТК"}
+    await task_wait.wait(**wait)
+    assert [i["revision"] for i in await qa.pending("main", review_only=True)] == [submitted["revision"]]
+    running, _, _ = await qa.start(**KEY, revision=submitted["revision"], ci=1, base=BASE, tree=TREE, run="r")
+    assert (await qa.running(**KEY, run="r"))[0] == running
+    await task_wait.wait(**wait, decision_owner="owner")
+    assert not await qa.pending("main", review_only=True)
+    with pytest.raises(tasks.TaskBusy, match="приостановлен"):
+        await qa.running(**KEY, run="r")

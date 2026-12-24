@@ -112,6 +112,16 @@ async def since(refs: set[str], day: date) -> list[dict[str, Any]] | Unavailable
         return rows(await s.execute(stmt, {"refs": sorted(refs), "kinds": list(POSTINGS), "day": day}))
 
 
+async def ids_by_hash(hashes: set[str]) -> dict[str, int]:
+    """Номера операций по ключу провайдера; без таблицы ответ пуст."""
+    if not hashes or not await has_table("fin_transactions"):
+        return {}
+    stmt = text("SELECT external_hash, id FROM fin_transactions WHERE external_hash IN :hashes").bindparams(
+        bindparam("hashes", expanding=True))
+    async with get_session() as s:
+        return dict((await s.execute(stmt, {"hashes": sorted(hashes)})).tuples().all())
+
+
 async def account_names(refs: set[str]) -> list[str] | Unavailable:
     """Names of these accounts. A bank account is named by the last digits of its cards."""
     if not await has_table("fin_accounts"):

@@ -6,6 +6,8 @@ import { icon } from "../kit.js";
 
 import { deviceActions, deviceForm, deviceInfo } from "./connectorDevices.js";
 import { zaloDetails, zaloForm } from "./connectorZalo.js";
+import { PERSONAL_ZALO, personalZaloDetails, personalZaloForm } from "./connectorZaloPersonal.js";
+import { gmailMailboxes } from "./connectorGmail.js";
 import { telegramAccounts } from "./connectorTelegram.js";
 import { duetWakeSection } from "./duetWake.js";
 import { whatsappAccounts, whatsappForm } from "./connectorWhatsApp.js";
@@ -32,6 +34,7 @@ const states = {
   expired:"Нужен повторный вход", error:"Сбой связи", unknown:"Статус недоступен",
   disconnected:"Нет связи", stale:"Нет свежего сигнала", pairing:"Ждёт привязки", connecting:"Идёт проверка",
   manual:"Нет активных досок", boards:"Доски найдены", unsupported:"Пока недоступен",
+  replaced:"Уступает Zalo в браузере",
 };
 const attention = s => ["expired","error","partial","unknown","stale","disconnected","pairing"].includes(s.state);
 const connected = s => ["connected","partial","online"].includes(s.state);
@@ -81,6 +84,10 @@ function entry(s, view) {
     panel.append(...zaloDetails(s, view));
     return panel;
   }
+  if (s.key === PERSONAL_ZALO) {
+    panel.append(...personalZaloDetails(s, view));
+    return panel;
+  }
   if (s.key === "telegram" && s.accounts?.length) {
     panel.append(...telegramAccounts(s, view, states));
     return panel;
@@ -97,13 +104,14 @@ function entry(s, view) {
     if (actions) panel.append(actions);
     return panel;
   }
+  if (s.mailboxes?.length) panel.append(gmailMailboxes(s, view));
   const actions = line();
   if (s.key === "whatsapp" && s.server && !s.linked && s.state !== "unknown") {
     actions.append(btn("Подключить WhatsApp", () => view.edit("whatsapp", s), "primary"));
   }
   const showForm = s.connect && s.state !== "unknown";
   if (showForm) {
-    const title = s.state === "new" ? "Подключить" : "Переподключить";
+    const title = s.mailboxes?.length ? "Добавить ящик" : s.state === "new" ? "Подключить" : "Переподключить";
     const link = h("a", {href:s.connect, target:"_blank", rel:"noreferrer", class:"connector-start",
       onclick:() => {
         view.pending = view.key = s.key;
@@ -162,7 +170,7 @@ export function connectorsView(host, ctx) {
       } else root.querySelector(".connector-form input, .connector-form button")?.focus();
     },
     saved(id, text) {
-      view.key = ["zalo", "whatsapp", "telegram"].includes(id) ? id : "listener-" + id;
+      view.key = ["zalo", PERSONAL_ZALO, "whatsapp", "telegram"].includes(id) ? id : "listener-" + id;
       view.pending = null;
       view.editing = null;
       view.busy = false;
@@ -199,6 +207,7 @@ export function connectorsView(host, ctx) {
     if (view.editing) {
       wake.remove();
       const editor = view.editing.mode === "whatsapp" ? whatsappForm(view) :
+        view.editing.mode === PERSONAL_ZALO ? personalZaloForm(view) :
         view.editing.row?.key === "zalo" ? zaloForm(view) : deviceForm(view);
       root.replaceChildren(h("div", {class:"connector-page"}, editor));
       return;
@@ -243,7 +252,7 @@ export function connectorsView(host, ctx) {
     try {
       const data = await api.connectors();
       if (current !== sequence) return;
-      rows = data.filter(s => s.key === "zalo" || Object.hasOwn(descriptions, s.key));
+      rows = data.filter(s => ["zalo", PERSONAL_ZALO].includes(s.key) || Object.hasOwn(descriptions, s.key));
       if (view.key === "listener") {
         const first = rows.find(s => s.key === "listener" && connected(s)) || rows.find(s => s.key === "listener");
         if (first) view.key = rowKey(first);

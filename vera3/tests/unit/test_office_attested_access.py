@@ -10,6 +10,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from vera_shared.office.ports.executor_directory import ProjectAccess
 from vera_shared.office.registry import access_contract
 from vera_shared.office.registry.access_contract import (
     AccessAttestation,
@@ -20,7 +21,6 @@ from vera_shared.office.registry.access_contract import (
     attestation_payload,
 )
 from vera_shared.office.registry.attested_access import AttestedAccess
-from vera_shared.office.registry.directory import ProjectAccess
 
 pytestmark = pytest.mark.asyncio
 NOW = datetime(2026, 12, 13, 1, 0, tzinfo=UTC)

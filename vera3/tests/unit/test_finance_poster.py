@@ -12,6 +12,7 @@ from dashboard.console.finance import (
     ledger,
     overview,
     poster,
+    poster_owner,
     poster_review,
     poster_sync,
 )
@@ -73,7 +74,7 @@ class FakeStore:
 
     async def entries(self, ref):
         return [{"id": r["id"], "op": o, "day": r["day"], "at": r["at"], "amount": r["amount"], "currency": "VND",
-                 "number": n, **{k: r["raw"][k] for k in ("state", "method", "proof", "category", "comment")}, "description": deposit_repo._OPS[o][2].format(n)}
+                 "number": n, **{k: r["raw"][k] for k in ("state", "method", "proof", "category", "comment", "check_sum")}, "description": deposit_repo._OPS[o][2].format(n)}
                 for (a, o, n), r in self.rows.items() if a in (ref, ref + deposit_repo.CAFE)]
 
 
@@ -306,24 +307,109 @@ async def decide(op, number, mine):
 TOPUP, DIVIDEND = deposit_repo.TOPUP, deposit_repo.DIVIDEND
 
 
-async def test_name_only_makes_a_candidate(sqlite_db, cafe):
-    # 10 — полный тёзка или повтор: в Poster такую операцию от своей не отличить.
+async def test_poster_facts_are_enough_and_a_bare_name_is_a_question(sqlite_db, cafe):
     cafe.flows["70"].append(flow("10", "70", 20000000, "Test Owner topped up the e-Wallet in cash", "2"))
     assert await poster_sync.tick() == poster_sync.HOUR
     topups, dividends = await rows_of(TOPUP), await rows_of(DIVIDEND)
     assert set(topups) == {"1", "3", "10"} and set(dividends) == {"4", "6"}
-    for row in (*topups.values(), *dividends.values()):
+    for row in (topups["1"], topups["10"], dividends["4"]):
+        assert (row["account_owner"], row["status"], row["sign"], row["review"]) == ("self", "reference", "+", "auto")
+    for row in (topups["3"], dividends["6"]):  # имя без доказательства; два получателя
         assert (row["account_owner"], row["status"], row["sign"], row["review"]) == ("unknown", "unknown", "", "pending")
-        assert "Нужно подтвердить" in row["note"]
+        assert row["note"] == "Нужно подтвердить"
     text = str(await overview.read()) + str(cafe.rows) + str(cafe.state)
     assert "Чужой" not in text and "secret" not in text and "Ownerson" not in text
-    assert "Пополнения: прочитано, нужно подтвердить: 3. Дивиденды: прочитано, нужно подтвердить: 2." in text
+    assert "Пополнения: прочитано, нужно подтвердить: 1. Дивиденды: прочитано, нужно подтвердить: 1." in text
     # Подтверждение действует на одну операцию и переживает следующее чтение.
-    assert (await decide(TOPUP, "1", True))["account_owner"] == "self"
+    assert (await decide(TOPUP, "3", True))["account_owner"] == "self"
     await poster_sync.tick()
-    topups = await rows_of(TOPUP)
-    assert {n: (r["account_owner"], r["sign"], r["review"]) for n, r in topups.items()} == {
-        "1": ("self", "+", "decided"), "3": ("unknown", "", "pending"), "10": ("unknown", "", "pending")}
+    assert (await rows_of(TOPUP))["3"]["review"] == "decided"
+
+
+async def test_orders_and_charges_of_the_client_are_never_a_question(sqlite_db, cafe):
+    await poster_sync.tick()
+    for op in (deposit_repo.OP_TYPE, deposit_repo.ORDER):
+        rows = (await rows_of(op)).values()
+        assert rows and all((r["account_owner"], r["review"]) == ("self", "") for r in rows)
+
+
+async def test_own_dividends_and_topups_stay_out_of_income_and_expense(sqlite_db, cafe):
+    today = ledger.today()
+    paid = ledger.Record(rev=0, kind="income", currency="VND", amount="500000", title="Поступление", day=today)
+    await st.edit(ledger.STORE, str(uuid4()), 0, {**paid.clean(), "source": "Вручную"})
+    before = ledger.dashboard(await st.rows(ledger.STORE), "")
+    await poster_sync.tick()
+    assert (await rows_of(DIVIDEND))["4"]["account_owner"] == (await rows_of(TOPUP))["1"]["account_owner"] == "self"
+    assert ledger.dashboard(await st.rows(ledger.STORE), "") == before
+    assert [r["kind"] for r in (await overview.read())["items"] if r["origin"] == "ledger"] == ["income"]
+
+
+@pytest.mark.parametrize(("comment", "mine"), [
+    ("Тест", True), (" тест. ", True), ("Test", True), ("Дивиденды Тест 1.200.000 со счета", True),
+    ("Тест дивиденды часть счет Степана", True), ("Дивиденды Тест перевод со счета Степана 5млн", True),
+    ("Тест (ушло за краску)", True), ("Тест. В счёт краски.", True), ("Вторая половина дивидендов Тест 700т", True),
+    ("Created by someone@example.com тест", True), ("Created by someone@example.comДивиденды Тест", True),
+    ("Тест Чужой", False), ("Чужой Тест", False), ("Тест, Чужой", False), ("Тест + Чужой", False), ("Тест и Чужой", False),
+    ("Тест/Чужой", False), ("Тест со счета Чужой", False), ("Дивиденды Чужой со счета Теста", False),
+    ("не Тест", False), ("Тест?", False), ("Тест Тест", False), ("Тестов", False),
+    ("Created by test@example.com", False), ("", False)])
+async def test_dividend_is_his_only_when_he_is_the_only_payee(comment, mine):
+    assert poster_owner.is_only_payee(comment, ["test", "тест"]) is mine
+
+
+async def test_client_with_one_name_is_not_proof(sqlite_db, cafe):
+    cafe.answers[poster.CLIENT]["response"][0].update(firstname="Test", lastname="")
+    cafe.flows["70"][0]["comment"] = "Test topped up the e-Wallet in cash"
+    await poster_sync.tick()
+    assert (await rows_of(TOPUP))["1"]["review"] == "pending"
+
+
+async def test_payee_removed_from_settings_is_a_question_again(sqlite_db, cafe, monkeypatch):
+    monkeypatch.setattr(ledger, "today", lambda: date(2026, 1, 20))
+    await poster_sync.tick()
+    monkeypatch.setenv("VERA_POSTER_PAYEE", "Test")
+    await poster_sync.tick()
+    assert (await rows_of(DIVIDEND))["4"]["review"] == "pending"
+
+
+DAY = timedelta(days=1)
+
+
+def entry(ident, op, day, amount, **fields):
+    return {"id": ident, "op": op, "number": ident, "at": AT + day * DAY, "amount": Decimal(amount), "state": "charged",
+            "method": "account", "proof": "mention" if op == TOPUP else None, "category": "70", "comment": "h" + ident,
+            "check_sum": None, **fields}
+
+
+def spent(ident, day, amount, check_sum):
+    return entry(ident, deposit_repo.OP_TYPE, day, -amount, check_sum=str(check_sum))
+
+
+def mine_of(rows, points=(), decisions=None):
+    return {ident: o.mine for ident, o in poster_owner.owners(rows, decisions or {}, points).items()}
+
+
+async def test_topup_is_proven_by_the_change_of_the_deposit():
+    # Депозит кончился на втором чеке: всё списанное с нуля равно пополнению.
+    rows = [entry("t", TOPUP, 0, 500), spent("a", 1, 300, 300), spent("b", 2, 200, 900)]
+    assert mine_of(rows)["t"] is True
+    assert mine_of([*rows, entry("other", TOPUP, 1, 70)]) | {"a": 0, "b": 0} == {"t": True, "other": None, "a": 0, "b": 0}
+    # Два одинаковых пополнения не различить, пропавшая операция и лишний донг ничего не доказывают.
+    assert mine_of([*rows, entry("twin", TOPUP, 1, 500)])["t"] is None
+    assert mine_of([*rows, entry("gone", TOPUP, 1, 9, state="missing")])["t"] is None
+    assert mine_of([entry("t", TOPUP, 0, 501), *rows[1:]])["t"] is None
+    # Чек оплачен полностью: был ли после него ноль, неизвестно.
+    assert mine_of([*rows[:2], spent("b", 2, 200, 200)])["t"] is None
+
+
+async def test_topup_is_proven_between_two_readings():
+    rows = [entry("t", TOPUP, 1, 500), entry("sure", TOPUP, 1, 40, proof="client"), spent("a", 1, 100, 100)]
+    points = [(AT, Decimal(1000)), (AT + 2 * DAY, Decimal(1440))]
+    assert mine_of(rows, points)["t"] is True
+    assert mine_of(rows, [points[0], (AT + 2 * DAY, Decimal(940))])["t"] is None  # остаток не вырос: пополнил другой человек
+    assert mine_of(rows, points[:1])["t"] is None  # второго остатка ещё нет
+    seen = {"mine": False, "seen": poster_owner.fingerprint(rows[0])}
+    assert mine_of(rows, points, {poster_owner.key(TOPUP, "t"): seen})["t"] is False  # решение владельца сильнее
 
 
 async def test_owner_can_reject_and_return_a_candidate(sqlite_db, cafe):
@@ -342,37 +428,79 @@ async def test_number_from_settings_is_only_a_candidate(sqlite_db, cafe, monkeyp
     monkeypatch.setenv("VERA_POSTER_CANDIDATES", "20")
     await poster_sync.tick()
     row = (await rows_of(DIVIDEND))["20"]
-    assert (row["account_owner"], row["review"]) == ("unknown", "pending") and "номер указан в настройках" in row["note"]
+    assert (row["account_owner"], row["review"]) == ("unknown", "pending")
     assert (await decide(DIVIDEND, "20", True))["account_owner"] == "self"
 
 
-CHANGES = [{"comment": "Test Ownerson topped up the e-Wallet in cash"}, {"comment": "Test Owner topped up the e-Wallet with a card"},
-           {"amount": "20000100"}, {"date": "2026-01-08 01:30:00"}, {"date": "2026-01-07 01:31:00"}, {"account_id": "1"},
-           {"category_id": "71"}]
+async def test_owner_decision_is_stronger_than_the_rule(sqlite_db, cafe, monkeypatch):
+    monkeypatch.setattr(ledger, "today", lambda: date(2026, 1, 20))
+    await poster_sync.tick()
+    for op, number in ((TOPUP, "1"), (DIVIDEND, "4")):
+        row = await decide(op, number, False)
+        assert (row["account_owner"], row["status"], row["sign"], row["review"]) == ("unknown", "cancelled", "", "rejected")
+    cafe.flows["70"][0]["amount"] = "30000000"  # сумму поправили, комментарий прежний: отказ держится
+    await poster_sync.tick()
+    row = (await rows_of(TOPUP))["1"]
+    assert (row["amount"], row["review"]) == ("300000", "rejected")
+    cafe.flows["70"][0]["comment"] = "Test Owner topped up the e-Wallet with a card"  # это уже другая запись
+    await poster_sync.tick()
+    assert (await rows_of(TOPUP))["1"]["review"] == "auto"
+    assert (await decide(DIVIDEND, "4", None))["review"] == "auto"
+
+
+SAME = [{"comment": "Test Owner topped up the e-Wallet with a card"}, {"amount": "20000100"}, {"date": "2026-01-08 01:30:00"},
+        {"date": "2026-01-07 01:31:00"}, {"account_id": "1"}, {"category_id": "71"}]
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+@pytest.mark.parametrize("change", SAME)
+async def test_changed_operation_with_the_same_facts_asks_nothing(sqlite_db, cafe, monkeypatch, change, confirmed):
+    monkeypatch.setattr(ledger, "today", lambda: date(2026, 1, 20))
+    await poster_sync.tick()
+    if confirmed:
+        await decide(TOPUP, "1", True)
+    row = {**cafe.flows["70"].pop(0), **change}
+    cafe.flows[row["category_id"]].insert(0, row)
+    await poster_sync.tick()
+    now = (await rows_of(TOPUP))["1"]
+    assert (now["account_owner"], now["sign"], now["review"]) == ("self", "+", "auto")
+
+
+@pytest.mark.parametrize("change", [{"comment": "Тест и Чужой"}, {"comment": "Тест Чужой"}])
+async def test_dividend_with_a_new_payee_is_a_question(sqlite_db, cafe, monkeypatch, change):
+    monkeypatch.setattr(ledger, "today", lambda: date(2026, 1, 20))
+    await poster_sync.tick()
+    await decide(DIVIDEND, "4", True)
+    cafe.flows["80"][0].update(change)
+    await poster_sync.tick()
+    row = (await rows_of(DIVIDEND))["4"]
+    assert (row["account_owner"], row["review"], row["note"]) == ("unknown", "pending", "Нужно подтвердить")
+    cafe.flows["80"][0]["comment"] = "Чужой"
+    await poster_sync.tick()
+    assert (await rows_of(DIVIDEND))["4"]["account_owner"] == "unknown"
+
+
+CHANGES = [{"comment": "Тест депозит 2"}, {"amount": "1000"}, {"date": "2026-01-08 01:30:00"}, {"account_id": "2"}]
 
 
 @pytest.mark.parametrize("change", CHANGES)
-async def test_changed_operation_needs_a_new_decision(sqlite_db, cafe, monkeypatch, change):
+async def test_changed_operation_known_only_by_name_needs_a_new_decision(sqlite_db, cafe, monkeypatch, change):
     monkeypatch.setattr(ledger, "today", lambda: date(2026, 1, 20))
     await poster_sync.tick()
-    old = (await rows_of(TOPUP))["1"]
-    await decide(TOPUP, "1", True)
+    old = (await rows_of(TOPUP))["3"]
+    await decide(TOPUP, "3", True)
     await poster_sync.tick()
-    assert (await rows_of(TOPUP))["1"]["account_owner"] == "self"  # без изменений решение действует
-    row = {**cafe.flows["70"].pop(0), **change}
-    cafe.flows[row["category_id"]].insert(0, row)
+    assert (await rows_of(TOPUP))["3"]["account_owner"] == "self"  # без изменений решение действует
+    cafe.flows["70"][2].update(change)
     for _ in range(2):
         await poster_sync.tick()
-        now = (await rows_of(TOPUP))["1"]
+        now = (await rows_of(TOPUP))["3"]
         assert (now["account_owner"], now["status"], now["sign"], now["review"]) == ("unknown", "unknown", "", "pending")
-        assert "изменилась после вашего решения" in now["note"]
-    assert "Пополнения: прочитано, нужно подтвердить: 2" in await checks_status()
     for mine in (True, False, None):  # решение по старому экрану
         with pytest.raises(HTTPException) as refused:
             await poster_sync.decide(poster_review.Decision(id=old["id"], seen=old["seen"], mine=mine))
         assert refused.value.status_code == 409 and "изменилась в Poster" in refused.value.detail
-    assert (await rows_of(TOPUP))["1"]["review"] == "pending"
-    assert (await decide(TOPUP, "1", True))["account_owner"] == "self"
+    assert (await decide(TOPUP, "3", True))["account_owner"] == "self"
 
 
 async def test_operation_moved_to_another_kind_is_not_his(sqlite_db, cafe, monkeypatch):
@@ -382,7 +510,7 @@ async def test_operation_moved_to_another_kind_is_not_his(sqlite_db, cafe, monke
     cafe.flows["80"].append({**cafe.flows["70"].pop(2), "category_id": "80"})
     await poster_sync.tick()
     assert (await rows_of(TOPUP))["3"]["status"] == "cancelled"
-    assert (await rows_of(DIVIDEND))["3"]["review"] == "pending"
+    assert (await rows_of(DIVIDEND))["3"]["review"] == "pending"  # лишнее слово: получатель не однозначен
 
 
 async def test_unreadable_row_in_another_category_is_unknown(sqlite_db, cafe, monkeypatch):
@@ -404,21 +532,21 @@ async def test_decision_answers_with_the_row_as_it_is_now(sqlite_db, cafe, monke
 
     async def slow(scope, doc, **fields):
         await save(scope, doc, **fields)
-        cafe.rows["poster:" + scope, TOPUP, "1"]["amount"] = Decimal(300000)  # чтение Poster успело раньше ответа
+        cafe.rows["poster:" + scope, TOPUP, "3"]["amount"] = Decimal(300000)  # чтение Poster успело раньше ответа
 
     monkeypatch.setattr(poster_review, "_save", slow)
-    row = await decide(TOPUP, "1", True)
+    row = await decide(TOPUP, "3", True)
     assert (row["amount"], row["account_owner"], row["review"]) == ("300000", "unknown", "pending")
-    assert row["seen"] == (await rows_of(TOPUP))["1"]["seen"]
+    assert row["seen"] == (await rows_of(TOPUP))["3"]["seen"]
 
 
-async def test_rows_saved_as_his_by_name_ask_again_without_any_reading(sqlite_db, cafe, monkeypatch):
+async def test_rows_saved_before_the_rule_become_his_without_any_reading(sqlite_db, cafe, monkeypatch):
     await poster_sync.tick()
     monkeypatch.setenv("VERA_POSTER_TOPUP_CATEGORIES", "")
     before = dict(cafe.rows)
     row = (await rows_of(TOPUP))["1"]
     assert cafe.rows == before and before["poster:" + poster.account_scope(), TOPUP, "1"]["raw"]["proof"] == "client"
-    assert (row["account_owner"], row["review"]) == ("unknown", "pending")
+    assert (row["account_owner"], row["review"]) == ("self", "auto")
 
 
 def state_of(server, op):
@@ -510,7 +638,7 @@ async def test_client_name_is_compared_with_case(sqlite_db, cafe):
 
 
 async def known(cafe, monkeypatch):
-    """Всё прочитано и подтверждено: остаток за два дня, чек и пополнение между ними."""
+    """Всё прочитано: остаток за два дня, чек и пополнение между ними."""
     now = datetime.now(UTC)
     start = (now - timedelta(days=5)).astimezone(st.TZ)
     inside = now - timedelta(days=2)
@@ -522,8 +650,6 @@ async def known(cafe, monkeypatch):
         "account": poster_sync.ACCOUNT, "day": start.date().isoformat(), "balance": "1184000", "provider": "poster",
         "observed_at": start.isoformat(timespec="seconds")}]})
     await poster_sync.tick()
-    await decide(TOPUP, "1", True)
-    await decide(DIVIDEND, "4", True)
 
 
 async def test_reconciliation_compares_one_period_with_its_opening_balance(sqlite_db, cafe, monkeypatch):
@@ -536,7 +662,8 @@ async def test_reconciliation_compares_one_period_with_its_opening_balance(sqlit
     cafe.answers[poster.CLIENT]["response"][0]["ewallet"] = "123500000"
     await poster_sync.tick()
     assert "не объяснено 1000." in await checks_status(ledger.today().isoformat())
-    await decide(TOPUP, "1", None)
+    cafe.flows["70"].append({**cafe.flows["70"][0], "transaction_id": "3", "amount": "900", "comment": "Тест депозит"})
+    await poster_sync.tick()
     assert "неизвестно, есть неподтверждённые пополнения." in await checks_status(ledger.today().isoformat())
     # Срок обрезан раньше второго остатка: сравнивать не с чем.
     past = (ledger.today() - timedelta(days=1)).isoformat()
@@ -728,7 +855,7 @@ async def test_owner_confirms_a_candidate_in_the_console(served, chromium, cafe,
         await cdp.send("Emulation.setTouchEmulationEnabled", {"enabled": True})  # палец: цель 44 px
         view = browser.window(page, "finance").locator(".fin-page")
         await view.get_by_role("button", name="На разбор", exact=True).click()
-        row = view.locator(f'.fin-entry[data-key="deposit:{DIVIDEND}-4"]')
+        row = view.locator(f'.fin-entry[data-key="deposit:{DIVIDEND}-6"]')
         await row.get_by_text("Нужно подтвердить", exact=False).wait_for()
         for dark in (False, True):
             await page.evaluate("dark => document.body.classList.toggle('dark', dark)", dark)
@@ -745,7 +872,16 @@ async def test_owner_confirms_a_candidate_in_the_console(served, chromium, cafe,
         await view.get_by_role("button", name="История", exact=True).click()
         await row.get_by_role("button", name="Вернуть на проверку", exact=True).wait_for()
         assert await row.get_attribute("data-direction") == "income"
-        assert (await rows_of(DIVIDEND))["4"]["account_owner"] == "self"
+        assert (await rows_of(DIVIDEND))["6"]["account_owner"] == "self"
+        # Своя по правилу: вопроса нет, но ошибку можно поправить и вернуть.
+        auto = view.locator(f'.fin-entry[data-key="deposit:{DIVIDEND}-4"]')
+        assert await auto.get_by_text("Нужно подтвердить", exact=False).count() == 0
+        await auto.get_by_role("button", name="Не моя", exact=True).click()
+        await auto.get_by_role("button", name="Всё-таки моя", exact=True).click()
+        await auto.get_by_role("button", name="Не моя", exact=True).wait_for()
+        await view.get_by_role("button", name="Источники", exact=True).click()
+        deposit = view.locator(".fin-source-row").filter(has_text=poster_sync.ACCOUNT)
+        assert "1 234 000 VND" in " ".join((await deposit.inner_text()).split())
         assert not errors
     finally:
         await page.context.close()

@@ -78,7 +78,7 @@ async def test_detail_preserves_originating_app(served, chromium):
         await vera.get_by_role("heading", name="Хаб MCP").wait_for()
         await page.locator("#bar").get_by_role("button", name="Создать").click()
         await page.locator("#popover").get_by_role("button", name="Новая задача").click()
-        await vera.get_by_placeholder("Что нужно сделать?").fill("Проверить источник")
+        await page.get_by_placeholder("Что нужно сделать?").fill("Проверить источник")
         await page.keyboard.press("Escape")
         await page.route("**/api/family", lambda route: route.fulfill(json={
             "people": [], "relations": [], "sources": [

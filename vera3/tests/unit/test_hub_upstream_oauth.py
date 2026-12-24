@@ -1,0 +1,228 @@
+"""Апстрим хаба со входом OAuth: обновление токена, гонка, отзыв, кеш и отсутствие секретов."""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+
+import httpx
+import pytest
+from hub_oauth_support import SCOPES, URL, FakeOAuth
+from hub_support import HUB_KEY
+from vera_hub.catalog import Catalog
+from vera_hub.errors import UpstreamError
+from vera_hub.health import check_all
+from vera_hub.response_cache import read_only
+from vera_hub.upstreams import Registry
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_console import ConsoleSecretRow
+from vera_shared.db.models_hub import HubUpstreamRow, upstream_dict
+from vera_shared.hub import upstream_oauth as oauth
+from vera_shared.hub.names import HubNameError
+from vera_shared.hub.repo_oauth import login_secret, open_grant, save_grant
+from vera_shared.hub.repo_upstreams import list_upstreams, save_upstream
+from vera_shared.hub.spec import UpstreamSpec
+from vera_shared.hub.status import connector_state, connector_view
+
+pytestmark = pytest.mark.asyncio
+SPEC = {"project": "vera", "slug": "cloudflare", "url": URL, "auth_kind": "oauth"}
+
+
+@pytest.fixture
+def fake(monkeypatch, sqlite_db) -> FakeOAuth:
+    monkeypatch.setenv("HUB_SECRET_KEY", HUB_KEY)
+    return FakeOAuth()
+
+
+async def _signed_in(fake: FakeOAuth, **over) -> tuple[Registry, int]:
+    uid = await save_upstream(UpstreamSpec(**SPEC))
+    assert await save_grant(uid, URL, fake.grant(**over))
+    return Registry(http=fake.client()), uid
+
+
+async def _call(reg: Registry):
+    up = await reg.find("vera", "cloudflare")
+    return await reg.call(up, "tools/call", {"name": "execute", "arguments": {}})
+
+
+async def _row() -> HubUpstreamRow:
+    return (await list_upstreams())[0]
+
+
+async def test_valid_token_is_sent_without_touching_the_token_endpoint(fake):
+    reg, _ = await _signed_in(fake, renew_at=int(time.time()) + 3000)
+    assert (await _call(reg))["content"]
+    assert fake.token_calls == []
+    await reg.close()
+
+
+@pytest.mark.parametrize("why", ["early", "401"])
+async def test_concurrent_calls_renew_once_and_the_new_grant_is_stored_first(fake, why):
+    reg, _ = await _signed_in(fake, renew_at=1 if why == "early" else 0)
+    old = fake.refresh
+    if why == "401":
+        fake.access = "revoked-early"
+    fake.token_delay = 0.05
+    before = await _row()
+    results = await asyncio.gather(*(_call(reg) for _ in range(4)))
+    assert len(results) == 4 and len(fake.token_calls) == 1
+    assert fake.token_calls[0]["refresh_token"] == old
+    row = await _row()
+    grant = open_grant(row.secret_enc)
+    assert (grant["access"], grant["refresh"]) == (fake.access, fake.refresh) and grant["refresh"] != old
+    assert grant["renew_at"] > time.time() + 3000
+    # смена токена не правка настроек: клиент, список инструментов и кеш остаются прежними
+    assert row.updated_at == before.updated_at
+    same = (await reg.upstreams(fresh=True))[0]
+    assert same == await reg.find("vera", "cloudflare") and same.secret() == fake.access
+    assert fake.mcp.sessions_issued == 1
+    await reg.close()
+
+
+async def test_second_hub_takes_the_stored_token_instead_of_renewing_again(fake):
+    first, _ = await _signed_in(fake)
+    second = Registry(http=fake.client())
+    await _call(second)
+    fake.access = "expired"
+    await _call(first)
+    await _call(second)
+    assert len(fake.token_calls) == 1
+    await first.close()
+    await second.close()
+
+
+async def test_call_timeout_does_not_lose_the_rotated_refresh_token(fake):
+    reg, _ = await _signed_in(fake, renew_at=1)
+    fake.token_delay = 0.2
+    up = await reg.find("vera", "cloudflare")
+    with pytest.raises(UpstreamError) as exc:
+        await reg.call(up, "tools/list", {}, timeout_s=0.05)
+    assert exc.value.kind == "timeout"
+    await reg.close()
+    assert open_grant((await _row()).secret_enc)["refresh"] == fake.refresh == "refresh-LEAK-2"
+
+
+@pytest.mark.parametrize("error", ["invalid_grant", "invalid_client"])
+async def test_revoked_login_asks_the_owner_once_and_stops(fake, caplog, error):
+    caplog.set_level(logging.DEBUG)
+    reg, uid = await _signed_in(fake)
+    async with get_session() as s:
+        s.add(ConsoleSecretRow(name=login_secret(uid), value_enc="enc1:client", generation=3))
+        (await s.get(HubUpstreamRow, uid)).last_ok_at = (await _row()).updated_at
+    fake.access = "revoked"
+    fake.token_error = httpx.Response(400, json={"error": error, "error_description": "LEAK"})
+    for _ in range(3):
+        with pytest.raises(UpstreamError, match="sign-in required"):
+            await _call(reg)
+    assert len(fake.token_calls) == 1
+    seen = {}
+
+    async def write(uid, health, *_):
+        seen[uid] = health
+    await check_all(reg, Catalog(reg), write)
+    assert seen == {uid: "needs_login"} and len(fake.token_calls) == 1
+    assert connector_state(await _row()) == ("no_secret", "нужно войти заново")
+    async with get_session() as s:
+        kept = (await s.get(ConsoleSecretRow, login_secret(uid))).value_enc
+    assert (kept is None) == (error == "invalid_client")
+    assert not any(secret in caplog.text for secret in fake.secrets) and "LEAK" not in caplog.text
+    await reg.close()
+
+
+async def test_outage_keeps_the_login_and_the_old_token(fake):
+    reg, _ = await _signed_in(fake, renew_at=1)
+    for answer in (httpx.Response(429, json={"error": "temporarily_unavailable"}), httpx.Response(403, text="<html>")):
+        fake.token_error = answer
+        assert (await _call(reg))["content"]
+    assert len(fake.token_calls) == 1  # пауза между попытками
+    fake.access = "expired"
+    with pytest.raises(UpstreamError, match="retry later"):
+        await _call(reg)
+    assert (await _row()).secret_enc
+    await reg.close()
+
+
+async def test_fresh_token_refused_by_the_server_is_not_renewed_in_a_loop(fake):
+    reg, _ = await _signed_in(fake)
+    fake.issue()
+    issued = fake.issue
+
+    def broken():
+        body = issued()
+        fake.access = "server-ignores-its-own-tokens"
+        return body
+    fake.issue, fake.refresh = broken, open_grant((await _row()).secret_enc)["refresh"]
+    for _ in range(3):
+        with pytest.raises(UpstreamError, match="credentials"):
+            await _call(reg)
+    assert len(fake.token_calls) == 1
+    await reg.close()
+
+
+async def test_without_refresh_token_expiry_needs_a_login(fake):
+    reg, _ = await _signed_in(fake, refresh="")
+    fake.access = "expired"
+    with pytest.raises(UpstreamError, match="sign-in required"):
+        await _call(reg)
+    assert fake.token_calls == []
+    await reg.close()
+
+
+async def test_login_belongs_to_one_address_and_never_becomes_a_key(fake):
+    _, uid = await _signed_in(fake)
+    await save_upstream(UpstreamSpec(**SPEC, title="Cloudflare"), uid)
+    assert (await _row()).secret_enc
+    with pytest.raises(HubNameError):
+        await save_upstream(UpstreamSpec(**SPEC), uid, secret="typed")
+    for change in ({"url": "https://other.example/mcp"}, {"auth_kind": "bearer"}):
+        assert await save_grant(uid, URL, fake.grant())
+        await save_upstream(UpstreamSpec(**(SPEC | change)), uid)
+        assert (await _row()).secret_enc is None
+        assert not await save_grant(uid, URL, fake.grant())  # вход, начатый до правки
+        await save_upstream(UpstreamSpec(**SPEC), uid)
+    await save_upstream(UpstreamSpec(**(SPEC | {"auth_kind": "bearer"})), uid, secret="key")
+    await save_upstream(UpstreamSpec(**SPEC), uid)
+    assert (await _row()).secret_enc is None
+    with pytest.raises(HubNameError, match="https"):
+        UpstreamSpec(**(SPEC | {"url": "http://mcp.example/mcp"})).validate()
+
+
+async def test_no_token_in_views_and_repr(fake):
+    reg, _ = await _signed_in(fake)
+    row, up = await _row(), await reg.find("vera", "cloudflare")
+    shown = repr(up) + json.dumps([upstream_dict(row), connector_view(row)], default=str)
+    assert not any(secret in shown for secret in fake.secrets) and "enc1:" not in shown
+    await reg.close()
+
+
+async def test_execute_is_never_treated_as_a_cacheable_read(fake):
+    # отметки, с которыми Cloudflare отдаёт свои инструменты
+    assert not read_only({"name": "execute", "annotations": {"readOnlyHint": False, "destructiveHint": True}})
+    assert not read_only({"name": "search", "annotations": {"readOnlyHint": False, "destructiveHint": False}})
+
+
+async def test_discovery_and_the_full_scope_request(fake):
+    async with fake.client() as http:
+        server = await oauth.discover(http, URL)
+        client = await oauth.register_client(http, server, "https://my.example/cb")
+        params = httpx.URL(oauth.authorize_url(server, client, "s", "v")).params
+        assert params["scope"].split() == SCOPES and params["resource"] == URL
+        assert params["code_challenge_method"] == "S256"
+        assert oauth.client_fits(client, server, "https://my.example/cb")
+        assert not oauth.client_fits(client, server, "https://my.example/other")
+        assert not oauth.client_fits(client | {"expires_at": 5}, server, "https://my.example/cb")
+        fake.resource = None  # старые серверы без метаданных ресурса
+        assert (await oauth.discover(http, URL)).resource == ""
+        for part, reason in (({"issuer": "https://evil.example"}, "issuer"),
+                             ({"code_challenge_methods_supported": ["plain"]}, "unsupported"),
+                             ({"registration_endpoint": None}, "unsupported"),
+                             ({"authorization_endpoint": "javascript:alert(1)"}, "unsupported")):
+            good, fake.meta = fake.meta, fake.meta | part
+            with pytest.raises(oauth.OAuthError) as exc:
+                await oauth.discover(http, URL)
+            assert exc.value.reason == reason
+            fake.meta = good
+        fake.resource = {"resource": "https://other.example/mcp"}
+        with pytest.raises(oauth.OAuthError, match="issuer"):
+            await oauth.discover(http, URL)

@@ -53,6 +53,7 @@ function profile(p,today,finance,refresh) {
     finally{token.value="";connect.disabled=false;}
   }},p.connected?"Обновить подключение":"Подключить");
   return h("details",{class:"fin-block"},h("summary",{},h("strong",{},p.title+" · mono"),
+    p.own&&p.owner!=="self"?" · ваши деньги":"",
     p.connected?" · "+p.accounts.length+" сч.":" · Подключить"),
     p.retry&&note("Проверка не завершена, повторим автоматически. При отзыве ключа обновите подключение."),
     p.profile&&note("Балансы на "+when(p.profile)+" по Вьетнаму. Карты одного счёта объединены."),

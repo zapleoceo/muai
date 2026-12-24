@@ -44,6 +44,15 @@ async def telegram_connect(slot: str, request: Request):
     return _connect(request, target, f"/api/telegram/start?slot={slot}", "Telegram")
 
 
+@router.get("/sources/gmail/connect/{mailbox}")
+async def gmail_connect(mailbox: str, request: Request):
+    """Переподключить один ящик: вход в другой ящик не примет `complete_gmail_oauth`."""
+    target = f"/sources/gmail/connect/{mailbox}"
+    if direct_login.safe_next(target) != target:
+        return HTMLResponse("Неизвестный ящик", status_code=404)
+    return _connect(request, target, f"/api/gmail/start?mailbox={mailbox}", "Gmail")
+
+
 @router.get("/sources/{key}/connect")
 async def connector_start(key: str, request: Request):
     """Вход из пульта только по адресу из каталога и с отдельной сессией дашборда."""

@@ -35,7 +35,7 @@ _OPS = {OP_TYPE: ("", -1, "Veranda, чек № {}"), ORDER: ("order:", -1, "Vera
 class Check:
     """Чек или операция источника. Действует только state=charged; у прочих состояний at и amount пусты.
 
-    method — чем оплачено; proof — почему операция кафе показана владельцу; category — её категория; comment — хеш
+    method — чем оплачено; proof — чем операция кафе похожа на операцию владельца; category — её категория; comment — хеш
     комментария, по нему операция узнаётся после смены имени в карточке клиента.
     """
 
@@ -123,7 +123,7 @@ async def entries(ref: str) -> list[dict[str, Any]]:
         rows = await s.execute(text(
             "SELECT t.id, t.op_type AS op, t.at, t.day, t.amount, t.currency, t.description, t.raw->>'state' AS state,"
             " t.raw->>'method' AS method, t.raw->>'number' AS number, t.raw->>'proof' AS proof,"
-            " t.raw->>'category' AS category, t.raw->>'comment' AS comment FROM fin_transactions t"
-            " JOIN fin_accounts a ON a.id = t.account_id WHERE a.provider_ref IN (:ref, :cafe)"
+            " t.raw->>'category' AS category, t.raw->>'comment' AS comment, t.raw->>'check_sum' AS check_sum"
+            " FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id WHERE a.provider_ref IN (:ref, :cafe)"
             " ORDER BY t.at DESC, t.id DESC"), {"ref": ref, "cafe": ref + CAFE})
         return [dict(r) for r in rows.mappings()]

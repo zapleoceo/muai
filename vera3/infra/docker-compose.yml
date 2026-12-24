@@ -112,10 +112,15 @@ services:
       context: ..
       dockerfile: services/mcp/Dockerfile
     container_name: vera3-mcp
+    volumes:
+      - zalo_send:/run/zalo-send:ro  # только отправка: вход и отключение у пульта
     depends_on:
+      ingestor-zalo:
+        condition: service_started
       postgres:
         condition: service_healthy
     environment:
+      ZALO_SEND_SOCKET: /run/zalo-send/send.sock
       MEMORY_MODELS: ${MEMORY_MODELS:-off}
       AGENT_QUEUES: ${AGENT_QUEUES:-off}
       MEMORY_AGENT_QUEUE: ${MEMORY_AGENT_QUEUE:-agent.memory}
@@ -624,6 +629,29 @@ services:
     restart: unless-stopped
     logging: *default-logging
 
+  # Личный Zalo (docs/zalo-personal.md): до QR в пульте служба к Zalo не обращается.
+  ingestor-zalo:
+    build:
+      context: ..
+      dockerfile: services/ingestor-zalo/Dockerfile
+    container_name: vera3-ingestor-zalo
+    mem_limit: 256m  # Node, one WebSocket and text only: no media is downloaded
+    depends_on:
+      gateway:
+        condition: service_started
+    environment:
+      INTERNAL_SECRET: ${INTERNAL_SECRET:?INTERNAL_SECRET must be set}
+    volumes:
+      - zalo_data:/data
+      - zalo_key:/key
+      - zalo_control:/run/zalo
+      - zalo_send:/run/zalo-send
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    logging: *default-logging
+
   # ─── Dashboard ──────────────────────────────────────────────────────────
   dashboard:
     build:
@@ -635,11 +663,14 @@ services:
     stop_grace_period: 30s
     volumes:
       - wa_control:/run/wa:ro
+      - zalo_control:/run/zalo:ro
       # Icons and portraits of the console, not in git (docs/console-library.md). Outside vera3/: deploy.sh
       # runs rsync --delete over that tree.
       - ${CONSOLE_LIBRARY_HOST_DIR:-/var/www/vera3-library}:/run/library:ro
     depends_on:
       ingestor-whatsapp:
+        condition: service_started
+      ingestor-zalo:
         condition: service_started
       postgres:
         condition: service_healthy
@@ -649,6 +680,7 @@ services:
       PULT_MCP_KEY: "${PULT_MCP_KEY:-}"
       VERANDA_PAYMENT_MAILBOX: "${VERANDA_PAYMENT_MAILBOX:-}"
       WA_SOCKET: /run/wa/control.sock
+      ZALO_SOCKET: /run/zalo/control.sock
       VERA_FINANCE_SOURCES: "${VERA_FINANCE_SOURCES:-}"
       # Recompute the derived finance calendar after 02:00 ICT; 0 disables it.
       VERA_FINANCE_CALENDAR_NIGHTLY: "${VERA_FINANCE_CALENDAR_NIGHTLY:-1}"
@@ -872,6 +904,10 @@ volumes:
   wa_control:
   wa_data:
   wa_key:
+  zalo_control:
+  zalo_data:
+  zalo_key:
+  zalo_send:
   vera3_pgdata:
     driver: local
   vera3_tg_sessions:

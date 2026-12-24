@@ -63,8 +63,9 @@ def next_hour(at):
 
 
 def _paused(row, label):
-    return (row.recovery_hold or row.pending_handoff_to or label.owner_paused
-            or label.state in ("needs_owner", "paused", "waiting", "answered")
+    """The author's own wait is not a pause: usually it waits for this very review."""
+    return (row.recovery_hold or row.pending_handoff_to or label.owner_paused or label.question_with
+            or label.state in ("needs_owner", "paused", "answered")
             or row.waiting_decision_owner in ("owner", "dima") and (row.waiting_reason or row.waiting_until))
 
 
@@ -227,7 +228,7 @@ async def pending(room: str, after: int = 0, *, review_only: bool = False, urgen
                     if _expired(e, now):
                         if reviewer:
                             continue
-                    elif not reviewer or e.data.get("recipient") != reviewer:
+                    elif not reviewer or e.data.get("manual") and e.data.get("recipient") != reviewer:
                         if reservations is not None and row.priority == 0 and e.data.get("manual"):
                             reservations.append(e.at + RESERVE)
                         continue
@@ -259,11 +260,16 @@ async def _current(db, room, task_id, revision, kinds):
 
 async def take(room, task_id, revision, sha, reviewer):
     async with get_session() as db:
-        row, old = await _current(db, room, task_id, revision, ("qa_submitted",))
+        row, old = await _current(db, room, task_id, revision, ("qa_submitted", "qa_fallback"))
+        if old.data.get("manual"):
+            raise TaskBusy("Проверку уже взял " + old.data["recipient"])
         if reviewer not in REVIEWERS or reviewer == row.lease_holder or sha != old.data["sha"]:
             raise TaskBusy("Нужен независимый ОТК актуального SHA")
-        row.lease_until = max(row.lease_until, utc_naive_now() + LEASE)
-        data = {**old.data, "manual": True, "recipient": reviewer, "submission": old.id,
+        if old.kind == "qa_submitted":
+            row.lease_until = max(row.lease_until, utc_naive_now() + LEASE)
+        # The run and the job of a failed automatic review stay behind: an expired reserve starts a new one.
+        data = {**{k: old.data[k] for k in ("repo", "pr", "sha", "developer", "project")},
+                "manual": True, "recipient": reviewer, "submission": old.data.get("submission", old.id),
                 "ci": None, "tree": None, "base": None}
         event = await _write(db, row, "qa_fallback", data, "Ручная проверка на 20 минут", reviewer)
         return {"status": event.kind, "revision": event.id, "sha": sha, "urgent": row.priority == 0,
