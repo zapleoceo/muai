@@ -3,14 +3,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections import defaultdict
-from datetime import UTC, datetime, time
+from collections import Counter, defaultdict
 from decimal import Decimal
 from typing import Literal
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import or_
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow as E
 from vera_shared.redact_view import redact_view
@@ -67,7 +65,7 @@ def _classify(entry: dict, candidate: dict, state: dict, duplicate: bool) -> dic
     rule = state["rules"].get(group)
     posted = bool(entry.get("rev")) and not entry.get("reopened")
     reason = ""
-    if kind not in TYPES or candidate["classification"] in ("bill", "hold", "declined", "unverified"):
+    if kind not in TYPES or candidate["classification"] in ("bill", "hold", "declined", "unverified", "offer"):
         reason = candidate["reason"]
     elif role[1:] != ("self", "self"):
         reason = "Требуется сверка плательщика и владельца счёта"
@@ -87,9 +85,10 @@ def _classify(entry: dict, candidate: dict, state: dict, duplicate: bool) -> dic
     return {"id": ident, "kind": kind, "posted": posted, "day": entry["day"], "currency": entry["currency"],
             "amount": format(Decimal(entry["amount"]), "f"), "name": name, "category": category, "source": entry["source"],
             "payer": role[1], "account_owner": role[2], "reason": reason, "rule": rule, "key": key,
-            "confirmation_required": not posted or "unknown" in role[1:],
+            "confirmation_required": candidate.get("needs_review", True) and not posted or posted and "unknown" in role[1:],
             "group": group if not reason else ident, "alias": bool(key and group != key),
-            "receipt_category": profile["category"],
+            "receipt_category": profile["category"], "confirmed": posted or bool(candidate.get("confirmed")),
+            "others": candidate.get("others", []),
             "stamp": _stamp(ident, entry["rev"], role, key, profile, candidate["proof"], entry["day"],
                             entry["currency"], entry["amount"], reason)}
 
@@ -112,7 +111,8 @@ async def _card_candidates(month: str, existing: dict) -> dict:
             row = existing.get(key, item)
             if not row.get("archived") and row["day"].startswith(month):
                 items[key] = {**item, "rev": 0}
-    return items
+    answered = await bybit_sync.confirmed(items.values())
+    return {key: {**item, **answered.get(key, {})} for key, item in items.items()}
 
 
 async def _month(month: str, state: dict, rows=st.rows) -> tuple[list[dict], dict]:
@@ -122,33 +122,33 @@ async def _month(month: str, state: dict, rows=st.rows) -> tuple[list[dict], dic
     month = start.strftime("%Y-%m")
     book = await rows(ledger.STORE)
     existing = {r["id"]: r for r in book if not r.get("reopened")}
-    confirmed = {r["proof"] for r in existing.values() if r.get("proof")}
+    confirmed = await sources.posted_proofs(book)
     known = sources.known_signatures(book)
-    left, right = (datetime.combine(d, time(), st.TZ).astimezone(UTC).replace(tzinfo=None) for d in (start, end))
-    ids = {int(r["id"].split("-")[1]) for r in existing.values()
-           if r["id"].startswith("evt-") and not r["archived"] and r["day"].startswith(month)}
-    stmt = sources.query().where(or_(sources.received(left, right), E.id.in_(ids)))
+    stmt = sources.month_letters(start, end, book)
     chats, own = await repo.work_chats(), bidv.owned(book)
     candidates = {}
-    keep_ids = frozenset(existing)
+    inside = defaultdict(list)
     async with get_session() as db:
         result = await db.stream(stmt.order_by(E.occurred_at.desc(), E.id.desc()).execution_options(yield_per=200))
-        async for row in result.mappings():
-            for item in sources.extract(dict(row), chats, own, keep_ids=keep_ids):
-                item.pop("excerpt")
+        async for page in result.mappings().partitions(200):
+            ready = await sources.folded([dict(row) for row in page], chats, own, book, confirmed)
+            for item in (item for row in page for item in ready[row["id"]]):
                 stored = existing.get(item["id"])
-                if stored:
-                    if stored["archived"] or not stored["day"].startswith(month):
-                        continue
-                elif item["proof"] in confirmed or not item["day"].startswith(month):
+                if not (stored or item)["day"].startswith(month):
+                    continue
+                if not stored and item["proof"] in confirmed:
+                    inside[confirmed[item["proof"]]] += sources.foreign(item)
                     continue
                 identity = item["id"] if stored else item["proof"] or item["id"]
                 if identity in candidates:
                     sources.merge_evidence(candidates[identity], item)
                 else:
                     candidates[identity] = item
+    for key, quotes in inside.items():
+        if key in candidates:
+            candidates[key]["others"] += quotes
     candidates.update(await _card_candidates(month, existing))
-    counts = defaultdict(int)
+    counts, twins = defaultdict(int), Counter(item.get("twin") for item in candidates.values() if sources.moved(item))
     for item in candidates.values():
         if item["id"] not in existing and sources.moved(item):
             counts[sources.signature(item)] += 1
@@ -157,7 +157,8 @@ async def _month(month: str, state: dict, rows=st.rows) -> tuple[list[dict], dic
         key = item["id"]
         saved = existing.get(key)
         sig = sources.signature(item)
-        report.append(_classify(saved or item, item, state, sig in known or counts[sig] > 1))
+        report.append(_classify(saved or item, item, state, sig in known or counts[sig] > 1
+                                or item.get("repeat", False) or bool(item.get("twin")) and twins[item["twin"]] > 1))
         originals[key] = item
     categories = defaultdict(set)
     for row in report:
