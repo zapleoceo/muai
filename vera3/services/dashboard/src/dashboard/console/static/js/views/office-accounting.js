@@ -17,6 +17,14 @@ function filter(name, current, options, onpick) {
   return label(name, control);
 }
 
+/** По скольким карточкам посчитаны p50 и p95. Неполный охват не округляется ни до нуля, ни до ста процентов. */
+function measured({known, total: all}) {
+  if (!known) return `нет данных, 0 из ${number(all)}`;
+  if (known === all) return `${number(known)} из ${number(all)} · 100 %`;
+  const share = Math.min(99, Math.max(1, Math.round(known / all * 100)));
+  return `${number(known)} из ${number(all)} · ${share} %, неполных ${number(all - known)}`;
+}
+
 function deviation(row) {
   return [h("a", {href: `#task:${row.room}:${row.task_id}`}, row.task_id), row.project, hoursLabel(row.plan_hours), spell(row.work_seconds), signed(row.deviation_seconds)];
 }
@@ -31,8 +39,8 @@ function content(data) {
     h("p", {class: "od-meta"}, `Закрыто карточек: ${number(data.cards)}. С оценкой: ${number(data.planned)}`
       + (data.planned_late ? `, из них оценка дана после начала: ${number(data.planned_late)}` : "")
       + (data.truncated ? ". Карточек больше, показаны последние." : ".") + hidden),
-    table("Сводка закрытых карточек", ["Показатель", "Обычно (p50)", "Почти всегда не больше (p95)", "Есть данные"],
-      data.metrics.map((m) => [METRICS[m.id][0], METRICS[m.id][1](m.p50), METRICS[m.id][1](m.p95), `${number(m.known)} из ${number(m.total)}`])),
+    box("od-measured", table("Сводка закрытых карточек", ["Показатель", "Обычно (p50)", "Почти всегда не больше (p95)", "Есть данные"],
+      data.metrics.map((m) => [METRICS[m.id][0], METRICS[m.id][1](m.p50), METRICS[m.id][1](m.p95), measured(m)]))),
     h("h3", {}, "Из чего сложился срок"),
     partsTable("Доли срока закрытых карточек", data.parts, (part) => part.share),
     work.agents.length ? table("Подтверждённая работа по исполнителям", ["Исполнитель", "Работа"],
