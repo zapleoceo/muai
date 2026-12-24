@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+from contextlib import asynccontextmanager
 
 import pytest
 import test_console_browser as browser
@@ -315,6 +316,180 @@ async def test_added_model_raises_a_full_deadline(served, chromium):
     assert len(requests) == 1
     assert_save(requests[0], 5, steps=[*steps, {**haiku, "timeout_ms": 60000}], deadline_ms=180000, **config)
     await context.close()
+
+
+async def test_manual_subscription_step_and_raised_deadline_after_a_failed_save(served, chromium):
+    """Проверка #705: модель подписки, введённая вручную, получала 8 с, а поднятый дедлайн при отказе
+    сохранения молча оставался в поле."""
+    context = await chromium.new_context(viewport={"width": 1280, "height": 800}, reduced_motion="reduce")
+    await context.add_cookies([{"name": session.CONSOLE_COOKIE, "value": console_token(), "url": served}])
+    steps = [{"provider": "codex-sub", "model": "codex-sub/gpt-6.1-terra", "timeout_ms": 90000},
+             {"provider": "gemini", "model": "gemini/fixture", "tier": "free", "timeout_ms": 30000}]
+    haiku = {"provider": "claude-sub", "model": "claude-sub/claude-haiku-5-5"}
+    models = [{"id": step["model"], "name": step["model"], "owned_by": step["provider"],
+               "capabilities": ["chat:sales"]} for step in steps]
+    config = {"capability": "chat:sales", "json_required": False, "data_policy": "personal_ok"}
+    queue = {"name": "agent.sniffer", "kind": "agent", "active_version": 5, "owner_project_id": None,
+             "versions": [version(5, "active", steps=steps, deadline_ms=120000, **config)]}
+    requests = []
+
+    async def api(route):
+        path = route.request.url.split("/api/studio/", 1)[1].split("?")[0]
+        payload = [queue] if path == "broker/queues" else models if path == "models" else []
+        if path.endswith("/stats"):
+            payload = {"jobs": 0, "spend_usd": 0, "answered": []}
+        elif path.endswith("/save"):
+            requests.append(route.request.post_data_json)
+            if len(requests) == 1:
+                await route.fulfill(status=409, json={"detail": "Цепочку уже изменили."})
+                return
+            sent = {k: requests[-1][k] for k in ("steps", "deadline_ms")}
+            payload = {**queue, "active_version": 6, "versions": [version(6, "active", **sent, **config)]}
+        await route.fulfill(json=payload)
+
+    await context.route(re.compile(r"/console/api/studio/"), api)
+    page = await context.new_page()
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    await page.goto(f"{served}/console/#queues")
+    view = page.locator(".bq-wrap").first
+    await view.get_by_role("button", name="Добавить шаг").click()
+    await view.get_by_text("Параметры", exact=True).click()
+    await view.get_by_text("Модели вручную", exact=True).click()
+    manual = view.locator(".bq-manual-step").nth(2)
+    timeout = view.get_by_label("Таймаут шага 3, с")
+    await manual.get_by_label("Поставщик").fill("gemini")
+    await manual.get_by_label("ID модели").fill("gemini/fixture-2")
+    assert await timeout.input_value() == "8"
+    await manual.get_by_label("Поставщик").fill(haiku["provider"])
+    await manual.get_by_label("ID модели").fill(haiku["model"])
+    assert await timeout.input_value() == "60"
+    await view.get_by_role("button", name=SAVE).click()
+    refused = view.get_by_text("Цепочку уже изменили. Дедлайн увеличен до 180 с по сумме таймаутов, "
+                               "но цепочка не сохранена.", exact=True)
+    await refused.wait_for()
+    seen = "el => { const r = el.getBoundingClientRect(); return el.contains(document.elementFromPoint(r.x + 5, r.y + 5)); }"
+    assert await refused.evaluate(seen)  # кнопка внизу длинной формы, сообщение вверху
+    assert await view.get_by_label("Дедлайн, с").input_value() == "180"
+    await view.get_by_role("button", name=SAVE).click()
+    await view.get_by_text(SAVED + ". Дедлайн увеличен до 180 с по сумме таймаутов.", exact=True).wait_for()
+    assert len(requests) == 2
+    for body in requests:
+        assert_save(body, 5, steps=[*steps, {**haiku, "timeout_ms": 60000}], deadline_ms=180000, **config)
+    assert not errors
+    await context.close()
+
+
+@asynccontextmanager
+async def _sales_chain(served, chromium, steps, *, refusals=0):
+    """Открытая цепочка с дедлайном 120 с; первые refusals сохранений получают отказ."""
+    context = await chromium.new_context(viewport={"width": 1280, "height": 800}, reduced_motion="reduce")
+    await context.add_cookies([{"name": session.CONSOLE_COOKIE, "value": console_token(), "url": served}])
+    config = {"capability": "chat:sales", "json_required": False, "data_policy": "personal_ok"}
+    queue = {"name": "agent.sniffer", "kind": "agent", "active_version": 5, "owner_project_id": None,
+             "versions": [version(5, "active", steps=steps, deadline_ms=120000, **config)]}
+    models = [{"id": step["model"], "name": step["model"], "owned_by": step["provider"],
+               "capabilities": ["chat:sales"]} for step in [*steps, HAIKU]]
+    requests = []
+
+    async def api(route):
+        path = route.request.url.split("/api/studio/", 1)[1].split("?")[0]
+        payload = [queue] if path == "broker/queues" else models if path == "models" else []
+        if path.endswith("/stats"):
+            payload = {"jobs": 0, "spend_usd": 0, "answered": []}
+        elif path.endswith("/save"):
+            requests.append(route.request.post_data_json)
+            if len(requests) <= refusals:
+                await route.fulfill(status=409, json={"detail": "Цепочку уже изменили."})
+                return
+            sent = {k: requests[-1][k] for k in ("steps", "deadline_ms")}
+            payload = {**queue, "active_version": 6, "versions": [version(6, "active", **sent, **config)]}
+        await route.fulfill(json=payload)
+
+    await context.route(re.compile(r"/console/api/studio/"), api)
+    page = await context.new_page()
+    await page.goto(f"{served}/console/#queues")
+    view = page.locator(".bq-wrap").first
+    await view.get_by_text("Параметры", exact=True).click()
+    await view.get_by_text("Модели вручную", exact=True).click()
+    yield view, requests
+    await context.close()
+
+
+HAIKU = {"provider": "claude-sub", "model": "claude-sub/claude-haiku-5-5"}
+TERRA = {"provider": "codex-sub", "model": "codex-sub/gpt-6.1-terra", "timeout_ms": 90000}
+FREE = {"provider": "gemini", "model": "gemini/fixture", "tier": "free", "timeout_ms": 30000}
+
+
+async def test_a_timeout_set_by_a_person_stays_eight_seconds(served, chromium):
+    """Сохранённые 8 с и 8 с, введённые руками, не поднимает ни правка модели, ни смена поставщика."""
+    steps = [{**HAIKU, "timeout_ms": 8000}, {**FREE, "timeout_ms": 8000}]
+    async with _sales_chain(served, chromium, steps) as (view, _):
+        first, second = (view.get_by_label(f"Таймаут шага {n}, с") for n in (1, 2))
+        saved, plain = (view.locator(".bq-manual-step").nth(n) for n in (0, 1))
+        await saved.get_by_label("ID модели").press_sequentially("x")
+        assert await first.input_value() == "8"
+        provider = saved.get_by_label("Поставщик")
+        await provider.press("End")
+        await provider.press("Backspace")
+        await provider.press_sequentially("b")
+        assert await first.input_value() == "8"
+        await second.fill("9")
+        await second.fill("8")
+        await plain.get_by_label("Поставщик").fill("codex-sub")
+        await plain.get_by_label("ID модели").press_sequentially("x")
+        await view.get_by_role("combobox", name="Модель шага 2").select_option(model_option(HAIKU))
+        assert await second.input_value() == "8"
+
+
+async def test_an_untouched_timeout_is_raised_once(served, chromium):
+    async with _sales_chain(served, chromium, [TERRA, {**FREE, "timeout_ms": 8000}]) as (view, _):
+        timeout, step = view.get_by_label("Таймаут шага 2, с"), view.locator(".bq-manual-step").nth(1)
+        await step.get_by_label("Поставщик").fill("claude-sub")
+        assert await timeout.input_value() == "60"
+        await timeout.fill("8")
+        await step.get_by_label("ID модели").press_sequentially("x")
+        assert await timeout.input_value() == "8"
+
+
+RAISED = "Цепочку уже изменили. Дедлайн увеличен до 180 с по сумме таймаутов, но цепочка не сохранена."
+
+
+async def _refused_with_a_third_step(view):
+    await view.get_by_role("button", name="Добавить шаг").click()
+    await view.get_by_role("combobox", name="Модель шага 3").select_option(model_option(HAIKU))
+    await view.get_by_role("button", name=SAVE).click()
+    await view.get_by_text(RAISED, exact=True).wait_for()
+
+
+async def test_the_raised_deadline_is_named_at_every_refusal(served, chromium):
+    async with _sales_chain(served, chromium, [TERRA, FREE], refusals=3) as (view, requests):
+        await _refused_with_a_third_step(view)
+        async with view.page.expect_response(re.compile("/save$")):
+            await view.get_by_role("button", name=SAVE).click()
+        await view.get_by_text(RAISED, exact=True).wait_for()
+        await view.get_by_label("Дедлайн, с").fill("200")  # теперь это выбор человека
+        await view.get_by_role("button", name=SAVE).click()
+        await view.get_by_text("Цепочку уже изменили.", exact=True).wait_for()
+        await view.get_by_role("button", name=SAVE).click()
+        await view.get_by_text(SAVED, exact=True).wait_for()
+        assert [body["deadline_ms"] for body in requests] == [180000, 180000, 200000, 200000]
+
+
+@pytest.mark.parametrize("way", ["delete", "shorten"])
+async def test_the_deadline_comes_back_when_the_raise_is_not_needed(served, chromium, way):
+    async with _sales_chain(served, chromium, [TERRA, FREE], refusals=1) as (view, requests):
+        await _refused_with_a_third_step(view)
+        if way == "delete":
+            await view.get_by_role("button", name="Удалить шаг 3").click()
+        else:
+            await view.get_by_label("Таймаут шага 1, с").fill("30")
+            await view.get_by_label("Таймаут шага 1, с").blur()
+        await view.get_by_text("Дедлайн снова 120 с: сумма таймаутов в него укладывается.", exact=True).wait_for()
+        assert await view.get_by_label("Дедлайн, с").input_value() == "120"
+        await view.get_by_role("button", name=SAVE).click()
+        await view.get_by_text(SAVED, exact=True).wait_for()
+        assert [body["deadline_ms"] for body in requests] == [180000, 120000]
 
 
 async def test_legacy_id_and_structured_defaults(served, chromium):
