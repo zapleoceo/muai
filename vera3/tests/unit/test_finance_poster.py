@@ -385,6 +385,33 @@ async def test_operation_moved_to_another_kind_is_not_his(sqlite_db, cafe, monke
     assert (await rows_of(DIVIDEND))["3"]["review"] == "pending"
 
 
+async def test_unreadable_row_in_another_category_is_unknown(sqlite_db, cafe, monkeypatch):
+    monkeypatch.setattr(ledger, "today", lambda: date(2026, 1, 20))
+    await poster_sync.tick()
+    moved = {**cafe.flows["70"].pop(0), "category_id": "80", "comment": "Тест"}
+    cafe.flows["80"].append({**moved, "amount": "?"})
+    await poster_sync.tick()
+    row = (await rows_of(TOPUP))["1"]
+    assert (row["status"], row["sign"]) == ("unknown", "") and row["note"].startswith("Неизвестно")
+    cafe.flows["80"][-1] = moved  # строка прочитана: теперь перенос виден
+    await poster_sync.tick()
+    assert (await rows_of(TOPUP))["1"]["status"] == "cancelled"
+
+
+async def test_decision_answers_with_the_row_as_it_is_now(sqlite_db, cafe, monkeypatch):
+    await poster_sync.tick()
+    save = poster_review._save
+
+    async def slow(scope, doc, **fields):
+        await save(scope, doc, **fields)
+        cafe.rows["poster:" + scope, TOPUP, "1"]["amount"] = Decimal(300000)  # чтение Poster успело раньше ответа
+
+    monkeypatch.setattr(poster_review, "_save", slow)
+    row = await decide(TOPUP, "1", True)
+    assert (row["amount"], row["account_owner"], row["review"]) == ("300000", "unknown", "pending")
+    assert row["seen"] == (await rows_of(TOPUP))["1"]["seen"]
+
+
 async def test_rows_saved_as_his_by_name_ask_again_without_any_reading(sqlite_db, cafe, monkeypatch):
     await poster_sync.tick()
     monkeypatch.setenv("VERA_POSTER_TOPUP_CATEGORIES", "")
@@ -691,14 +718,28 @@ async def test_transition_ignores_a_check_that_never_charged():
     assert len(deposit_repo.transition(raw, replace(paid, amount=Decimal(8)), "t", "s")["changes"]) == 1
 
 
-async def test_owner_confirms_a_candidate_in_the_console(served, chromium, cafe):
+@pytest.mark.parametrize("width", [320, 1280])
+async def test_owner_confirms_a_candidate_in_the_console(served, chromium, cafe, width):
     await poster_sync.tick()
-    page, errors = await browser.open_console(chromium, served, 1280, "#finance")
+    page, errors = await browser.open_console(chromium, served, max(width, 375), "#finance")
     try:
+        await page.set_viewport_size({"width": width, "height": 740})
+        cdp = await page.context.new_cdp_session(page)
+        await cdp.send("Emulation.setTouchEmulationEnabled", {"enabled": True})  # палец: цель 44 px
         view = browser.window(page, "finance").locator(".fin-page")
         await view.get_by_role("button", name="На разбор", exact=True).click()
         row = view.locator(f'.fin-entry[data-key="deposit:{DIVIDEND}-4"]')
         await row.get_by_text("Нужно подтвердить", exact=False).wait_for()
+        for dark in (False, True):
+            await page.evaluate("dark => document.body.classList.toggle('dark', dark)", dark)
+            yes, no = await row.locator("button").evaluate_all("""buttons => buttons.map(b => {
+                const r = b.getBoundingClientRect(), s = getComputedStyle(b);
+                return {left: r.left, right: r.right, top: r.top, height: r.height,
+                        border: parseFloat(s.borderTopWidth), color: s.borderTopColor};})""")
+            assert yes["top"] == no["top"] and 0 < no["left"] - yes["right"] <= 12 and no["right"] <= width
+            for button in (yes, no):
+                assert button["height"] >= 44 and button["border"] >= 1 and button["color"] != "rgba(0, 0, 0, 0)"
+            assert await browser.no_sideways_scroll(page)
         await row.get_by_role("button", name="Моя операция", exact=True).click()
         await row.wait_for(state="detached")
         await view.get_by_role("button", name="История", exact=True).click()

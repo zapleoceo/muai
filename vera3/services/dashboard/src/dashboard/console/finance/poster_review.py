@@ -58,11 +58,15 @@ def is_mine(row: dict, decisions: Mapping[str, dict]) -> bool | None:
     return True if row["op"] in (OP_TYPE, ORDER) else decided(row, decisions)
 
 
+async def _row(scope: str, ident: str) -> dict:
+    for row in await deposit_repo.entries("poster:" + scope):
+        if f"deposit:{row['id']}" == ident and row["op"] in (TOPUP, DIVIDEND):
+            return row
+    raise HTTPException(404, "Операция не найдена. Обновите страницу")
+
+
 async def decide(scope: str, change: Decision) -> dict:
-    row = next((r for r in await deposit_repo.entries("poster:" + scope)
-                if f"deposit:{r['id']}" == change.id and r["op"] in (TOPUP, DIVIDEND)), None)
-    if row is None:
-        raise HTTPException(404, "Операция не найдена. Обновите страницу")
+    row = await _row(scope, change.id)
     if change.seen != fingerprint(row):
         raise HTTPException(409, "Операция изменилась в Poster. Обновите страницу и проверьте её ещё раз")
     async with st.atomic():
@@ -71,7 +75,7 @@ async def decide(scope: str, change: Decision) -> dict:
         if change.mine is not None:
             decisions[key(row["op"], row["number"])] = {"mine": change.mine, "seen": change.seen, "at": st.clock()}
         await _save(scope, doc, decisions=decisions)
-    return row
+    return await _row(scope, change.id)  # пока решение сохранялось, чтение Poster могло изменить строку
 
 
 async def remember(scope: str, skipped: Mapping[str, Span], clear: Iterable[str] = (), asked: Iterable[str] = ()) -> int:
