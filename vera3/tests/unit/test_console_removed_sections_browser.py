@@ -104,6 +104,33 @@ async def test_sites_live_inside_connectors(served, chromium, width, link) -> No
         await page.context.close()
 
 
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_connectors_are_read_again_on_return_after_half_a_minute(served, chromium, width) -> None:
+    page, errors = await browser.open_console(chromium, served, width, "#connectors")
+    row = {"key": "slack", "title": "Slack", "state": "connected", "active": 1, "usable": 1, "connect": "/sources/slack"}
+
+    async def rows(route) -> None:
+        await route.fulfill(json=[row])
+
+    try:
+        await page.route(re.compile(r"/console/api/connectors$"), rows)
+        await page.reload()
+        screen = browser.view(page, "connectors")
+        state = screen.locator("article[data-connector=slack] .connector-state")
+        await expect(state).to_have_text("Подключён")
+        await screen.get_by_label("Токен Cloudflare").fill("draft")
+        await page.evaluate("location.hash = 'tasks'")
+        await expect(browser.view(page, "tasks").locator(".board")).to_be_visible()
+        row["state"] = "expired"
+        await page.evaluate("() => { const now = Date.now; Date.now = () => now() + 31000; }")
+        await page.evaluate("location.hash = 'connectors'")
+        await expect(state).to_have_text("Нужен повторный вход")
+        await expect(screen.get_by_label("Токен Cloudflare")).to_have_value("draft")
+        assert errors == []
+    finally:
+        await page.context.close()
+
+
 async def test_dashboard_link_opens_the_office_figures(served, chromium) -> None:
     page, errors = await browser.open_console(chromium, served, 1280, "#office-telemetry")
     try:
