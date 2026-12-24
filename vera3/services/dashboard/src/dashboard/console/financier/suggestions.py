@@ -132,7 +132,7 @@ async def widen_group(similar: dict[str, Any], kinds: tuple[str, ...] = ("questi
     if not await has_table("financier_suggestions"):
         return widened
     t, ids = suggestions_table.c, set(similar["tx_ids"])
-    async with get_session() as s:
+    async with st.atomic(), st._use() as s:  # строк несколько: общий замок вместо порядка их блокировки
         open_rows = (await s.execute(select(t.id, t.tx_id, t.payload).where(
             t.status == "open", t.kind.in_(kinds), t.tx_id.is_not(None)))).all()
         for ident, tx_id, payload in open_rows:
@@ -140,7 +140,6 @@ async def widen_group(similar: dict[str, Any], kinds: tuple[str, ...] = ("questi
                 widened = True
                 await s.execute(update(suggestions_table).where(t.id == ident, t.status == "open").values(
                     payload={**payload, "similar": json.loads(json.dumps(similar, default=str))}))
-        await s.commit()
     return widened
 
 
@@ -193,7 +192,7 @@ async def share_answer(group: str, answer: GroupAnswer) -> bool:
         return False
     t, key = suggestions_table.c, answer_key(group, answer.explanation)
     similar = answer.rest if answer.spreads else None
-    async with get_session() as s:
+    async with st.atomic(), st._use() as s:  # как в `widen_group`
         opened = (await s.execute(select(t.id, t.kind, t.key, t.tx_id, t.payload).where(
             t.status == "open", t.kind.in_(("question", "explanation"))))).all()
         members = set(answer.tx_ids) if answer.spreads else set()
@@ -212,7 +211,6 @@ async def share_answer(group: str, answer: GroupAnswer) -> bool:
                                      created_at=utc_naive_now())
             await s.execute(stmt.on_conflict_do_update(
                 index_elements=["kind", "key"], set_={"payload": stmt.excluded.payload}, where=t.status == "open"))
-        await s.commit()
     return bool(stale)
 
 
