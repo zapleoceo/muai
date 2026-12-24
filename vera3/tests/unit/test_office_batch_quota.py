@@ -318,6 +318,16 @@ async def test_a_report_with_another_offset_means_the_same_moment(sqlite_db) -> 
     assert (await _left(sqlite_db, one)).cards == 3
 
 
+async def test_a_card_whose_lease_ran_out_since_the_measurement_is_counted(sqlite_db) -> None:
+    """The watchdog has freed the card, nobody holds it, and only the journal knows who worked on it."""
+    one, now = await _report(await _join("One"), _windows(50, ago=10)), utc_naive_now()
+    await _add(sqlite_db, _card("b1", fencing_token=1), *(RoomTaskEventRow(
+        room="main", task_id="b1", kind=kind, agent=agent, fencing_token=1, at=now - timedelta(minutes=ago),
+        data={"instance_id": one.split("~")[0], "epoch": 1}) for kind, agent, ago in (
+            ("claimed", "dot", 60), ("lease_expired", "watchdog", 3))))
+    assert (await _left(sqlite_db, one)).cards == 3
+
+
 @pytest.mark.parametrize(("ended", "left"), [(None, 3), ("before", 4), ("after", 3)])
 async def test_a_lease_that_ended_in_silence_before_the_next_holder(sqlite_db, ended, left) -> None:
     """One lost the card without a word and a session of another provider took it."""
