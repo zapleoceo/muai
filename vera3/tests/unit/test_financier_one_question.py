@@ -154,6 +154,79 @@ async def test_earlier_twins_leave_the_explanation(rules_db, clock):  # noqa: F8
     assert await _open() == [("explanation", (1,)), ("explanation", (2,))]
 
 
+async def _explain(ident, *more):
+    await suggestions.suggest("explanation", str(ident), {"explanation": "Еда", "similar": {"tx_ids": [ident, *more]}}, tx_id=ident)
+
+
+async def _refuse(ident, *more):
+    await suggestions.ask_owner(ident, {"question": "?", "similar": {"tx_ids": [ident, *more]}})
+    asked, = [row for row in await suggestions.open_list() if (row["kind"], row["tx_id"]) == ("question", ident)]
+    assert await suggestions.reject(asked["id"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["Shop One", RIDE])
+async def test_a_refused_operation_never_returns(rules_db, clock, name):  # noqa: F811
+    for ident in (1, 2, 3):
+        await _add(rules_db, ident, name=name.format(ident))
+    await _pass(clock, _model(DONE)[0])
+    await _refuse(1, 2, 3)
+    await _explain(1)
+    await _add(rules_db, 4, name=name.format(4))
+    ask, _ = _model(DONE)
+    await _pass(clock, ask)
+    assert await _open() == [("explanation", (1,)), ("question", (4,))]
+    await _stable(rules_db, clock, ask)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["Shop One", RIDE])
+async def test_explanations_of_refused_questions_stay(rules_db, clock, name):  # noqa: F811
+    for ident in (1, 2):
+        await _add(rules_db, ident, name=name.format(ident))
+        await _refuse(ident)
+        await _explain(ident)
+    ask, _ = _model(DONE)
+    await _pass(clock, ask)
+    assert await _open() == [("explanation", (1,)), ("explanation", (2,))]
+    await _stable(rules_db, clock, ask)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("similar", [(), (2,)])
+async def test_a_question_returns_once_after_its_explanation_is_refused(rules_db, clock, similar):  # noqa: F811
+    for ident in (1, 2):
+        await _add(rules_db, ident, name=f"Shop {'One' if similar else ident * 'I'}")
+    ask, _ = _model(DONE)
+    await _pass(clock, ask)
+    await _explain(1, *similar)
+    await suggestions.ask_owner(1, {"question": "?", "similar": {"tx_ids": [1, *similar]}})
+    await _pass(clock, ask)
+    assert await _open() == [("explanation", (1, *similar))]
+    await _stable(rules_db, clock, ask)
+    offer, = await suggestions.open_list()
+    assert await suggestions.reject(offer["id"])
+    await _pass(clock, ask)
+    assert await _open() == [("question", (1, *similar))]
+    await _stable(rules_db, clock, ask)
+    asked, = await suggestions.open_list()
+    assert await suggestions.reject(asked["id"])
+    await _pass(clock, ask)
+    assert await _open() == []
+    await _stable(rules_db, clock, ask)
+
+
+@pytest.mark.asyncio
+async def test_a_question_that_cannot_be_asked_again_stays(rules_db):  # noqa: F811
+    await _ride(rules_db, 1, 2)
+    await suggestions.suggest("question", "other", {"question": "?", "similar": {"tx_ids": [1]}}, tx_id=1)
+    await suggestions.suggest("question", "more", {"question": "?", "similar": {"tx_ids": [2]}}, tx_id=2)
+    await sql(rules_db, "INSERT INTO financier_suggestions (kind, key, payload, status, decided_by, created_at)"
+                        " SELECT 'question', id, '{}', 'rejected', 'owner', :now FROM fin_transactions", {"now": NOW})
+    await one_question.refresh(CTX.refs, "v", NOW)
+    assert await _open() == [("question", (1,)), ("question", (2,))]
+
+
 def test_the_text_names_who_how_many_the_sum_and_the_period():
     def one(who, amount, day, currency="USD"):
         return Operation(who, None, Decimal(amount), currency, NOW.date().replace(month=day[1], day=day[0]))

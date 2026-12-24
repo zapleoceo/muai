@@ -2,7 +2,8 @@
 
 Вопросы и объяснения модели об операциях одной группы (`account_group`) сходятся в один вопрос обо всех её необъяснённых
 операциях. Если объяснение одно и охватывает их все, остаётся оно. Прежние строки закрывает код (`REVISION`), они
-остаются в истории, отказом владельца это не считается. Операции, на которые владелец ответил или отвечать отказался, в
+остаются в истории, отказом владельца это не считается. Вопрос, закрытый из-за объяснения,
+возвращает `pair_questions`, если владелец объяснение отклонил. Операции, на которые владелец ответил или отвечать отказался, в
 общий вопрос не входят. Операция с открытым объяснением в вопросе не стоит.
 """
 from __future__ import annotations
@@ -14,7 +15,7 @@ from vera_shared.finance.recipient_name import identifies, numbered
 
 from dashboard.console.financier import backlog_queue, pair_questions, suggestions
 from dashboard.console.financier.deps import has_table
-from dashboard.console.financier.journal import columns, named_in
+from dashboard.console.financier.journal import columns, named_in, refused_in
 from dashboard.console.financier.matching import account_group
 from dashboard.console.financier.question_text import Operation, question
 from dashboard.console.financier.tables import suggestions_table
@@ -45,21 +46,25 @@ def _named(rows: list[Row]) -> set[int]:
     return {ident for row in rows for ident in named_in(row)}
 
 
-async def _merge(refs: set[str], rows: list[Row], members: dict[int, Row], held: set[int], version: str,
+async def _merge(refs: set[str], rows: list[Row], members: dict[int, Row], gone: set[int], version: str,
                  now: datetime) -> None:
+    """`gone` — операции, о которых отвечать отказались или у которых остаётся своё объяснение."""
     first = members[rows[0]["tx_id"]]
     rest, _ = await backlog_queue.remainder(refs, first)
     fresh = {ident for ident in (rest or {}).get("tx_ids", ()) if not members[ident]["known"]}
     # Правило подходит к операции, но вопрос о ней уже открыт: закрывает его только ответ владельца.
     asked = {ident for ident in _named(rows) if ident in members and not members[ident]["explanation"]}
-    ids = (fresh | asked) - held
+    ids = (fresh | asked) - gone
     if not ids or len(rows) == 1 and (not numbered(first["counterparty_raw"]) or ids <= named_in(rows[0])):
         return
     offers = [row for row in rows if row["kind"] == "explanation"]
     kept = offers[0] if len(offers) == 1 and ids <= named_in(offers[0]) else None
+    async with st._use() as s:
+        if not kept and not await pair_questions.askable(s, ids, [row["id"] for row in rows]):
+            return
     for row in rows:
-        if row is not kept:
-            await pair_questions.revise(row, {}, set(), now, "merged")
+        if row is not kept:  # владелец отклонит объяснение: вопрос вернётся (`pair_questions`)
+            await pair_questions.revise(row, {}, named_in(row) & ids if kept else set(), now, "offered" if kept else "merged")
     if not kept:
         left = [members[ident] for ident in sorted(ids)]
         async with st._use() as s:
@@ -75,7 +80,10 @@ async def _release(refs: set[str], now: datetime) -> None:
     for row in rows:
         if row["kind"] == "question" and (twice := named_in(row) & offered):
             left = await pair_questions.operations(refs, named_in(row) - twice)
-            await pair_questions.revise(row, left, set(), now, "offered")
+            async with st._use() as s:
+                possible = not left or await pair_questions.askable(s, left, [row["id"]])
+            if possible:
+                await pair_questions.revise(row, left, twice, now, "offered")
 
 
 def _text(found: list[Row]) -> str:
@@ -94,13 +102,14 @@ async def refresh(refs: set[str], version: str, now: datetime) -> None:
         known = await backlog_queue.groups(refs)
         home = {tx["id"]: (group, tx) for group, found in known.items() for tx in found}
         alike: dict[str, list[Row]] = {}
-        held = set[int]()
+        refused = await refused_in(sorted(_named(opened)))
+        gone = set(refused)
         for row in opened:
             group, tx = home.get(row["tx_id"], ("", None))
-            if _joins(row, tx):
+            if _joins(row, tx) and (row["kind"] == "question" or not named_in(row) & refused):
                 alike.setdefault(group, []).append(row)
             elif row["kind"] == "explanation":
-                held |= named_in(row)
+                gone |= named_in(row)
         for group, rows in alike.items():
-            await _merge(refs, rows, {tx["id"]: tx for tx in known[group]}, held, version, now)
+            await _merge(refs, rows, {tx["id"]: tx for tx in known[group]}, gone, version, now)
         await _release(refs, now)

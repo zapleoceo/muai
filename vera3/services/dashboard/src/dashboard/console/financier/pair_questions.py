@@ -16,7 +16,13 @@ from sqlalchemy import select, update
 from vera_shared.finance import repo
 
 from dashboard.console.financier import backlog_queue, suggestions
-from dashboard.console.financier.journal import columns, in_pairs, named_in, naming
+from dashboard.console.financier.journal import (
+    columns,
+    in_pairs,
+    named_in,
+    naming,
+    offered,
+)
 from dashboard.console.financier.tables import CLOSED, REVISION, suggestions_table
 from dashboard.console.financier.text_groups import PREFIX
 from dashboard.console.studio_team import state as st
@@ -42,6 +48,14 @@ async def operations(refs: set[str], ids: Iterable[int]) -> dict[int, Row]:
     wanted = sorted(ids)
     found = [tx for named in (True, False) for tx in await backlog_queue.operations(refs, named=named, only=wanted)]
     return {tx["id"]: tx for tx in sorted(found, key=lambda tx: tx["id"])}
+
+
+async def askable(s: Any, tx_ids: Iterable[int], closing: Iterable[int] = ()) -> bool:
+    """Останется ли для вопроса ключ, когда строки `closing` закроются. Иначе `ask` вернёт None."""
+    t = suggestions_table.c
+    wanted = {str(ident) for ident in tx_ids}
+    taken = await s.scalars(select(t.key).where(t.kind == "question", t.key.in_(wanted), t.id.not_in(list(closing))))
+    return bool(wanted.difference(taken))
 
 
 async def ask(s: Any, payload: Row, tx_ids: list[int], now: datetime) -> str | None:
@@ -146,10 +160,10 @@ async def _return(refs: set[str], version: str, now: datetime, paired: Iterable[
     due = set(await backlog_queue.due(refs, version, now, fresh=now.replace(tzinfo=UTC), limit=len(ids),
                                       paired=paired, only=ids))
     ready = {ident for ident, tx in found.items() if tx["outcome"] == "done" and ident not in due}
-    waits = await in_pairs(ids, "open")
+    waits = await in_pairs(ids, "open") | await offered(ids)
     for row in closed:
         moved = set(row["payload"]["closed"]["moved"])
-        covered = await _covered(sorted(moved))
+        covered = await _covered(sorted(moved)) - waits  # пара или объяснение ещё открыты: решит владелец
         back = {ident: found[ident] for ident in sorted((moved & ready) - waits - covered)
                 if not found[ident]["known"]}
         left = sorted(moved - covered - (ready - waits))
