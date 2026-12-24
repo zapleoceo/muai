@@ -3,6 +3,9 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+import httpx
+import pytest
+from vera_shared.office.mail_intake import ci_github
 from vera_shared.office.mail_intake.ci_github import RunFacts
 from vera_shared.office.mail_intake.ci_mail import CiMail, parse_ci_mail
 from vera_shared.office.mail_intake.ci_rules import (
@@ -144,6 +147,8 @@ def test_same_workflow_and_branch_that_does_not_start_is_one_problem():
                   {"repo": "zapleoceo/sim"}, {"conclusion": "failure"}):
         assert not concerns(refs, again(**other), set()), other
     assert not concerns(["junk", {"ref": 5}], again(), set())
+    assert concerns(refs, again(path=broken.path + "@feat/x"), set())
+    assert not concerns(card_refs(again(path="a.yml@feat/x"), ()), again(path="b.yml@feat/x"), set())
     assert not any("/workflows/" in ref["ref"] for ref in card_refs(run(path=broken.path), ()))
 
 
@@ -151,3 +156,11 @@ def test_startup_wording_of_the_subject_is_accepted_only_as_a_run_failure():
     subject = "[zapleoceo/muai] Run failed at startup: .github/workflows/deploy.yml - master (d8a8bd9)"
     assert parse_ci_mail({**META, "subject": subject}, TEXT) == CiMail("zapleoceo/muai", 49178270406)
     assert parse_ci_mail({**META, "subject": subject.replace("at startup", "at lunch")}, TEXT) is None
+
+
+@pytest.mark.asyncio
+async def test_answer_that_is_not_json_counts_as_unavailable():
+    page = httpx.MockTransport(lambda request: httpx.Response(200, text="<html>"))
+    async with ci_github.client(page) as http:
+        with pytest.raises(ci_github.GithubUnavailable):
+            await ci_github.fetch_run(http, "zapleoceo/muai", 19)

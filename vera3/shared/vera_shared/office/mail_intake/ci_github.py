@@ -79,7 +79,10 @@ async def _get(http: httpx.AsyncClient, path: str, params: dict[str, Any] | None
         raise GithubRateLimited(f"{path}: rate limited")
     if resp.status_code != 200:
         raise GithubUnavailable(f"{path}: HTTP {resp.status_code}")
-    return resp.json()
+    try:
+        return resp.json()
+    except ValueError as e:
+        raise GithubUnavailable(f"{path}: not JSON") from e
 
 
 def _facts(repo: str, body: dict[str, Any]) -> RunFacts:

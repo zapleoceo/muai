@@ -64,7 +64,7 @@ async def refusal(asked: gmail_mark_read.MarkRead) -> str | None:
     if (stamp(receipt) != asked.decision or mark.get("reaction") not in quiet
             or mark.get("expected") or mark.get("tx_id")):
         return "decision_changed"
-    return None if await admitted(row, receipt) else "not_admitted"
+    return None if await admitted(row, receipt) else gmail_mark_read.NOT_ADMITTED
 
 
 @router.post(gmail_mark_read.PERMIT_PATH, include_in_schema=False)

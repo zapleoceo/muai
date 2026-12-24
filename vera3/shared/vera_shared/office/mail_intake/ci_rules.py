@@ -58,7 +58,7 @@ def start_ref(run: RunFacts) -> str | None:
     """Где не запускается: workflow и ветка. Новый коммит с той же поломкой идёт в ту же карточку."""
     if not run.never_started or not run.head_branch:
         return None
-    workflow = run.path.rsplit("/", 1)[-1] or run.workflow_id
+    workflow = run.path.partition("@")[0].rsplit("/", 1)[-1] or run.workflow_id  # бывает «a.yml@ветка»
     return (f"https://github.com/{run.repo}/actions/workflows/{workflow}"
             f"?query={quote(f'branch:{run.head_branch}', safe='')}")
 
