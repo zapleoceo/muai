@@ -15,6 +15,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import signal
+from contextlib import suppress
 
 from vera_shared.db.engine import init_engine
 from vera_shared.inbox.wake import MEDIA, try_wake
@@ -27,6 +29,7 @@ from media_worker.repository import (
     _claim_limit,
     _on_failure,
     _on_success,
+    _release,
 )
 
 log = logging.getLogger("media-worker")
@@ -36,10 +39,16 @@ POLL_S = int(os.environ.get("MEDIA_POLL_S", "3"))
 async def main_loop() -> None:  # pragma: no cover — glue, pieces unit-tested
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    # As PID 1 the worker ignores SIGTERM by default, and a deploy killed it in the middle of a photo.
+    with suppress(NotImplementedError):
+        asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
     await init_engine()
     log.info("media-worker started, poll=%ss lanes=%s", POLL_S, BATCH)
     await warm_entity_cache()
-    await asyncio.gather(*(_lane() for _ in range(BATCH)))
+    # Unlike gather(), a stopped group waits for every lane, so each one gives its row back.
+    async with asyncio.TaskGroup() as lanes:
+        for _ in range(BATCH):
+            lanes.create_task(_lane())
 
 
 async def _lane() -> None:
@@ -63,7 +72,15 @@ async def _turn() -> float:
         return POLL_S
     if not rows:
         return POLL_S   # also while vision cools down: a voice may arrive any moment
-    await _handle_row(rows[0])
+    try:
+        await _handle_row(rows[0])
+    except asyncio.CancelledError:
+        # The worker is stopping: the next one takes the row at once, not after the lease.
+        try:
+            await _release(rows[0])
+        except Exception as e:
+            log.exception("release event %s failed: %s", rows[0]["id"], e)
+        raise
     return 0
 
 
@@ -95,4 +112,5 @@ async def _handle_row(row: dict) -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main_loop())
+    with suppress(asyncio.CancelledError):
+        asyncio.run(main_loop())

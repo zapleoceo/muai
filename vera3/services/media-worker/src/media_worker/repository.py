@@ -151,6 +151,18 @@ async def _claim_batch(limit: int = BATCH, *, voice_only: bool = False) -> list[
     return [dict(r) for r in rs]
 
 
+async def _release(row: dict) -> None:
+    """Give back a row whose recognition was interrupted. Only the own lease is dropped, no attempt is spent."""
+    lease = (row.get("metadata") or {}).get("media_next_retry_at")
+    async with get_session() as s:
+        await s.execute(text("""
+            UPDATE events SET metadata = metadata - 'media_next_retry_at'
+            WHERE id = :id AND source = 'telegram' AND triage_status = 'media_pending'
+              AND metadata->>'media_next_retry_at' = :lease
+        """), {"id": row["id"], "lease": lease})
+    log.info("event %s: interrupted by shutdown → back to the queue", row["id"])
+
+
 async def _on_success(event_id: int, append: str, extra_meta: dict | None = None) -> None:
     """Append recognized text + merge extra metadata (how the media was
     recognized: media_recognition=ok_local|ok_broker — voice AND photo).

@@ -281,6 +281,8 @@ async def test_recognize_photo_sends_multimodal_and_returns_text():
     # без явного дедлайна chat_async взял бы 120с из broker_client и бросил
     # бы vision-джобу, которую брокер ещё считает
     assert captured["kw"]["poll_deadline_s"] == rec.VISION_DEADLINE_S
+    # Without it a ready answer waits for the end of a 5-10 s sleep between polls.
+    assert captured["kw"]["long_poll"] is True
     content = captured["messages"][0]["content"]
     assert content[0]["type"] == "text"
     assert content[1]["type"] == "image_url"
@@ -910,3 +912,78 @@ async def test_error_in_one_lane_does_not_interrupt_the_other(monkeypatch, broke
     finally:
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_photo_answer_is_taken_as_soon_as_the_broker_has_it(monkeypatch):
+    """Through the real client: the first poll goes at once and holds the request open, nothing sleeps."""
+    import httpx
+    from vera_shared.llm import broker_client as bc
+    from vera_shared.llm import broker_jobs, client
+
+    polls, pauses = [], []
+
+    async def submit(*_a, **_kw):
+        return {"job_id": 1, "poll_after_s": 5}
+
+    async def get(url, params=None):
+        polls.append(params)
+        return httpx.Response(200, json={"status": "done", "text": "чек", "provider": "gemini", "model": "m"})
+
+    async def sleep(seconds):
+        pauses.append(seconds)
+
+    monkeypatch.setattr(client, "_require_broker", lambda: None)
+    monkeypatch.setattr(client, "_circuit_precheck", AsyncMock())
+    monkeypatch.setattr(client, "_circuit_reset", AsyncMock())
+    monkeypatch.setattr(bc, "prepare_payload", AsyncMock(return_value={"labels": {"prompt_version": "1"}}))
+    monkeypatch.setattr(bc, "_submit_job", submit)
+    monkeypatch.setattr(bc, "_client", AsyncMock(return_value=AsyncMock(get=get)))
+    monkeypatch.setattr(bc, "_log_usage", AsyncMock())
+    monkeypatch.setattr(broker_jobs.asyncio, "sleep", sleep)
+    assert await rec._recognize_photo("b64", "image/jpeg") == "чек"
+    assert polls == [{"wait": broker_jobs.LONG_POLL_S}]
+    assert sum(pauses) == 0
+
+
+@pytest.mark.asyncio
+async def test_sigterm_gives_every_row_back(monkeypatch):
+    """A deploy killed the worker with the lease on, and the photo waited 50 minutes for its end."""
+    import asyncio
+    import signal
+
+    queue, started, released = [1, 2], [], []
+
+    async def claim(_limit, *, voice_only):
+        return [{"id": queue.pop(0), "metadata": {}}] if queue else []
+
+    async def process(row):
+        started.append(row["id"])
+        await asyncio.Event().wait()
+
+    async def release(row):
+        await asyncio.sleep(0.01 * row["id"])   # the rows are not returned at the same moment
+        if row["id"] == 1:
+            released.append(1)
+            raise RuntimeError("db")   # must not cut off the other lane
+        released.append(row["id"])
+
+    monkeypatch.setattr(mw, "llm_cooldown_remaining_s", AsyncMock(return_value=0))
+    monkeypatch.setattr(mw, "_claim_limit", AsyncMock(return_value=1))
+    monkeypatch.setattr(mw, "_claim_batch", claim)
+    monkeypatch.setattr(mw, "_process_one", process)
+    monkeypatch.setattr(mw, "_release", release)
+    for name in ("init_engine", "warm_entity_cache"):
+        monkeypatch.setattr(mw, name, AsyncMock())
+    worker = asyncio.create_task(mw.main_loop())
+    try:
+        async with asyncio.timeout(3):
+            while len(started) < 2:
+                await asyncio.sleep(0)
+            signal.raise_signal(signal.SIGTERM)
+            with pytest.raises(asyncio.CancelledError):
+                await worker
+    finally:
+        worker.cancel()
+        asyncio.get_running_loop().remove_signal_handler(signal.SIGTERM)
+    assert released == [1, 2]

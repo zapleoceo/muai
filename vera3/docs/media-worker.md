@@ -64,6 +64,12 @@ Code layout (one responsibility per file):
    `test_batch_fits_the_container_memory_ceiling`); and *pressure* — free cloud
    keys answered 429 even under one-at-a-time submission. The lease does not
    scale with the number of lanes: it has to cover the worst single row.
+   **A stop gives the rows back.** On SIGTERM (every deploy) `main_loop` cancels the
+   lanes and `_release` drops the lease of the rows in work, so the next worker takes
+   them right after its start. No attempt is spent. Until 2026-12-24 the process, being
+   PID 1, ignored SIGTERM and was killed with the lease on: on 17–21.12.2026 five photos
+   without a failed attempt were claimed 3001–3011 s after arrival, which is one lease. A kill without
+   SIGTERM (out of memory, power) still waits for the lease; the row is not lost.
 5. For each: POST to ingestor-telegram `/media/download` → bytes + mime.
    That endpoint downloads through `ingestor_telegram.media_download.
    download_capped()`, which enforces the 25 MB cap **before** any bytes
@@ -90,6 +96,10 @@ Code layout (one responsibility per file):
    September 2026 for the broker's local model (median 120–180 s, 57 jobs a day
    over the earlier 420 s ceiling). That model was removed on 2026-12-23
    (AIbroker #327), and the ceiling has not been measured again since.
+   The answer is taken with `long_poll=True` ([`llm-broker.md`](llm-broker.md)). Until
+   2026-12-24 the worker slept between polls, and a ready text lay at the broker: over
+   16 photos of that day the model took 2.7 s (median), while claim to text took 5.7 s
+   longer than the model (p90 8.4 s): the download and the sleeps.
    And even past 900 s the job is no longer lost: the deadline surfaces as
    `LLMJobPending(job_id)`, `_process_one` hands the id back as
    `carry_meta={"media_job_id": …}`, `_on_failure` persists it on the retry

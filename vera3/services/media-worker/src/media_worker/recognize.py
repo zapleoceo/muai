@@ -110,6 +110,7 @@ async def _recognize_photo(image_b64: str, mime: str, event_id: int | None = Non
             messages=messages, capability="vision", queue=MEDIA_VISION_QUEUE, max_tokens=400,
             temperature=0.1, workflow="media_vision", agent="media-vision", event_id=event_id,
             poll_deadline_s=VISION_DEADLINE_S, resume_job_id=resume_job_id,
+            long_poll=True,  # the dispatcher waits for this text
         )
     except LLMJobPending:
         raise
