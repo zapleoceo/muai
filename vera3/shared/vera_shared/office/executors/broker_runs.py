@@ -21,7 +21,10 @@ from vera_shared.office.executors.broker_alerts import alert_quota_cycle, alert_
 from vera_shared.office.executors.broker_branch import look_up_branch
 from vera_shared.office.executors.broker_evidence import WorkspaceEvidenceSink, evidence_from
 from vera_shared.office.executors.broker_faults import (
-    FAULT_LIMIT, QUOTA_ALERT_LIMIT, card_faults, temporary_return,
+    FAULT_LIMIT,
+    QUOTA_ALERT_LIMIT,
+    card_faults,
+    temporary_return,
 )
 from vera_shared.office.executors.broker_guard import handover_problem
 from vera_shared.office.executors.broker_instructions import UNCHECKED
