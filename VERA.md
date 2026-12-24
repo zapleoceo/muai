@@ -182,8 +182,8 @@ alerts by DM to the owner. Backup: `/usr/local/bin/vera-backup.sh`, cron
 | Git | Remote is SSH `git@github.com:zapleoceo/muai.git`. Write access via a repo deploy key (`~/.ssh/muai_github_ed25519`). The Git Credential Manager entry belongs to account `dimondra`, which has **no write access** — HTTPS pushes return 403. |
 
 Secrets never enter the repo: `.env`, `infra/.env`, and `*.session` are
-gitignored and excluded from the deploy rsync. `detect-private-key` runs
-as a pre-commit hook.
+gitignored and excluded from the deploy rsync. The secret scan runs
+in the pre-push hook and in CI.
 
 ---
 

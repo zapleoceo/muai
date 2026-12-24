@@ -297,6 +297,9 @@ class GuardHit(BaseModel):
     action: str
     room: str | None
     task_id: str | None
+    # имя агента и название карточки для экрана; у рабочей карточки названия нет
+    who: str | None = None
+    title: str | None = None
     reason: str
     at: datetime
 
@@ -305,3 +308,4 @@ class GuardsView(Availability):
     items: list[Guard] = []
     history: list[GuardChange] = []
     hits: list[GuardHit] = []
+    hits_next: int | None = None  # курсор следующей страницы срабатываний

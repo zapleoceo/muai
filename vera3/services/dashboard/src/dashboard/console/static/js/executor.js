@@ -12,7 +12,7 @@ const PLAIN = new Set([DISPATCHER, "owner", "dima"]);
 /** Имя из книги, а пока она не прочитана, из паспорта. Место и занятие уже в имени. */
 function who(id, role, holder, passport, face) {
   const known = knownName(holder?.session ? holder.agent + "/" + holder.session : id);
-  return {id, role, agent: holder?.agent ?? null, face, name: known ?? passport?.name ?? (holder ? actorName(holder) : agentName(id).replaceAll("_", " ")),
+  return {id, role, agent: holder?.agent ?? null, face, name: known ?? passport?.name ?? (holder ? actorName(holder) : agentName(id)),
     model: PLAIN.has(id.toLowerCase()) ? null : passport?.model ?? "модель неизвестна"};
 }
 

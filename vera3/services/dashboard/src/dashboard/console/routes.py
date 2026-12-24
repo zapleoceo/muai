@@ -145,8 +145,9 @@ async def get_sla(days: Annotated[int, Query(ge=1, le=90)] = 7) -> SlaView:
 
 
 @api.get("/guards", response_model=GuardsView)
-async def get_guards(store: Annotated[GuardStore, Depends(deps.guard_store)]) -> GuardsView:
-    return await store.view()
+async def get_guards(store: Annotated[GuardStore, Depends(deps.guard_store)],
+                     before: Annotated[int | None, Query(ge=1, lt=2**63)] = None) -> GuardsView:
+    return await store.view(before)
 
 
 @api.get("/sites", response_model=SitesView)

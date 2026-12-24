@@ -98,7 +98,7 @@ async def test_inbox_route_filter_and_enqueue(served, chromium, width):
     await page.locator('[data-card="task:main:T-free"]').wait_for()
     assert posts == ["/console/api/inbox/1/task"]
     await page.get_by_role("button", name="Назад", exact=True).click()
-    await view.locator(".inbox-person", has_text="PM_Astra_Acer").wait_for()
+    await view.locator(".inbox-person", has_text="PM Astra Acer").wait_for()
     await view.get_by_text("Дот", exact=True).wait_for()
     assert not await view.get_by_role("button", name="Поставить в очередь").count()
     await view.get_by_role("button", name="Открыть карточку").click()
@@ -171,7 +171,7 @@ async def test_linked_messages_show_delivery_and_no_task_filters(served, chromiu
         await view.get_by_role("button", name="Лента", exact=True).click()
         await view.get_by_text("Доставляется", exact=True).wait_for()
         assert "Принял Вера" not in await view.inner_text()
-        await view.get_by_text("Ждём, когда Acer_Office подтвердит приём").wait_for()
+        await view.get_by_text("Ждём, когда Acer Office подтвердит приём").wait_for()
         await browser.shot(page, f"{width}-feed")
         await view.get_by_role("button", name="Фильтры", exact=True).click()
         await view.get_by_label("Источник входящих").wait_for()

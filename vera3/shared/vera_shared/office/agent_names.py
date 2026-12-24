@@ -15,8 +15,8 @@ _PLACES = (("Облако", re.compile(r"\bcloud\b|\bобла[кч]", re.I)),
 _CLAUDE = {"opus", "sonnet", "haiku"}
 _SNAPSHOT = re.compile(r"-(?:\d{8}|\d{4}-\d{2}-\d{2})$")
 #: у этих участников одно имя: они не сессии
-SERVICES = {"vera": "Вера", "owner": "Дима", "system": "Система", "watchdog": "Сторож", "office_dashboard": "Пульт",
-            "office-qa": "Проверка Офиса", "server_dispatcher": "Диспетчер", "dispatcher": "Диспетчер",
+SERVICES = {"vera": "Вера", "owner": "Дима", "system": "Система", "watchdog": "Сторож", "janitor": "Сторож карточек",
+            "office_dashboard": "Пульт", "office-qa": "ОТК", "server_dispatcher": "Диспетчер", "dispatcher": "Диспетчер",
             "e2e-script": "Автопроверка"}
 PRINCIPALS = ("claude", "claude-duet", "dot", "codex", "broker-claude", "broker-codex", *SERVICES)
 _PROGRAMS = (("Claude", re.compile(r"claude|opus|sonnet|haiku|fable", re.I)),

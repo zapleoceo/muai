@@ -7,13 +7,19 @@
 """
 from __future__ import annotations
 
+import re
 import time
 from typing import Any
 from urllib.parse import urlsplit
 
 from sqlalchemy.exc import SQLAlchemyError
 from vera_shared.agent_runtime.sources import clean_purpose
-from vera_shared.hub.names import allowed, split_tool_name
+from vera_shared.hub.names import (
+    WRITE_GRANT_UPSTREAMS,
+    needs_write,
+    split_tool_name,
+    tool_allowed,
+)
 
 from vera_hub.auth import AgentCtx
 from vera_hub.calls import record_call, record_source
@@ -41,6 +47,7 @@ INSTRUCTIONS = (
 
 PARSE_ERROR, INVALID_REQUEST, METHOD_NOT_FOUND, INVALID_PARAMS = -32700, -32600, -32601, -32602
 UPSTREAM_FAILED = -32001
+_OPERATION = re.compile(r"[a-z_]{1,32}(\.[a-z_]{1,32})?")
 
 
 def error(rid: Any, code: int, message: str) -> dict[str, Any]:
@@ -164,13 +171,19 @@ class HubRpc:
         name = params.get("name") if isinstance(params.get("name"), str) else ""
         parts = split_tool_name(name)
         up = await self.registry.find(parts[0], parts[1]) if parts else None
-        if parts is None or up is None or not allowed(agent.allow, parts[0], parts[1]) \
+        arguments = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+        logged = _logged_name(name, parts, arguments)
+        if parts is None or up is None or not tool_allowed(agent.allow, *parts) \
                 or up.blocker() is not None:
-            record_call(agent.name, "tools/call", "denied", _ms(started), tool=name)
+            record_call(agent.name, "tools/call", "denied", _ms(started), tool=logged)
             return error(rid, INVALID_PARAMS, f"unknown tool: {name[:160]}")
         project, slug, tool = parts
-        arguments = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
-        log = {"tool": name, "project": project, "upstream": slug}
+        log = {"tool": logged, "project": project, "upstream": slug}
+
+        async def still_granted() -> bool:
+            fresh = await self.meta.fresh(agent)
+            return fresh is not None and tool_allowed(fresh.allow, *parts)
+
         key, reading = await self._cached(agent, up, tool, arguments)
         key = key if cached else None
         if not reading:
@@ -182,7 +195,14 @@ class HubRpc:
         generation = self.cache.generation(up.id)
         try:
             result = await self.registry.call(up, "tools/call",
-                                              {"name": tool, "arguments": arguments}, agent.name)
+                                              {"name": tool, "arguments": arguments}, agent.name,
+                                              authorize=still_granted if needs_write(*parts) else None)
+        except PermissionError:
+            record_call(agent.name, "tools/call", "denied", _ms(started), **log)
+            return error(rid, INVALID_PARAMS, f"unknown tool: {name[:160]}")
+        except SQLAlchemyError as exc:  # право на запись не сверить — отказ, а не старые права
+            record_call(agent.name, "tools/call", "error", _ms(started), error=type(exc).__name__, **log)
+            return error(rid, UPSTREAM_FAILED, "agent rights are unavailable, retry later")
         except UpstreamError as exc:
             status = exc.kind if exc.kind in ("timeout", "busy") else "error"
             record_call(agent.name, "tools/call", status, _ms(started), error=exc.kind, **log)
@@ -198,6 +218,16 @@ class HubRpc:
         if key is not None:
             self.cache.put(key, up.cache_ttl_s, result, generation)
         return _ok(rid, _marked(result, "miss", started))
+
+
+def _logged_name(name: str, parts: tuple[str, str, str] | None, arguments: dict[str, Any]) -> str:
+    """Имя для журнала. У коннектора с операциями инструмент один на многие действия, поэтому
+    рядом пишется имя операции: `aib__broker__write:projects.delete`."""
+    op = arguments.get("operation")
+    if parts and f"{parts[0]}/{parts[1]}" in WRITE_GRANT_UPSTREAMS and isinstance(op, str) \
+            and _OPERATION.fullmatch(op):
+        return f"{name}:{op}"
+    return name
 
 
 def _marked(result: dict[str, Any], cache: str, started: float) -> dict[str, Any]:

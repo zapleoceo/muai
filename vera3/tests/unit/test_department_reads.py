@@ -58,7 +58,7 @@ async def test_executor_tool_keeps_online_sessions_and_offline_sessions_with_tas
     result = await read("office.executors")
     assert [item["session_name"] for item in result["items"]] == ["online", "holding", "assigned"]
     assert result["hidden_offline"] == 1
-    card = {"room": "main", "task_id": "T-1", "title": "Проверка", "lease_until": "2026-12-23T12:00:00Z"}
+    card = {"room": "main", "task_id": "T-1", "title": "Проверка", "held": False, "lease_until": "2026-12-23T12:00:00Z"}
     assert result["items"][1]["tasks"] == [card] and result["items"][2]["assigned"] == [card]
 
 

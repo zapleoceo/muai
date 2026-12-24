@@ -60,7 +60,7 @@ export function statusOf(item) {
   return batchStatus(item) ?? STATUS[item.state] ?? { word: item.state_label, tone: "neutral", group: "work" };
 }
 /** Имя из книги имён сервера по учётке, метке сессии или подписи. Для сверок не годится. */
-export const agentName = (agent) => knownName(agent) ?? agent;
+export const agentName = (agent) => knownName(agent) ?? agent?.replaceAll("_", " ");
 const PROGRAM = { dot: "codex", "claude-duet": "claude" };
 /** Метка сессии, которой ещё нет в книге, на экран не попадает: до её обновления видна программа, а не Дот или Дуэт. */
 export const actorName = ({ agent, session }) => session

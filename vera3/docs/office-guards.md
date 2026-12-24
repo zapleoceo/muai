@@ -90,7 +90,7 @@ mode, reason)`. `Decision(allowed, hits)`, `blocked_by` — ключи в `enfor
   неизвестный режим, пустой автор → `InvalidChange` (422).
 - `rollback_guard(key, to_version, …)` — откат = **новая** версия с режимом версии
   `to_version` и `rollback_of=to_version`; история не переписывается.
-- `guard_history(key)` — журнал версий; `list_guard_hits(key, since, limit)` — журнал
+- `guard_history(key)` — журнал версий; `list_guard_hits(key, since, limit, before_id)` — журнал
   срабатываний (≤200 строк за запрос).
 
 SQL — `policy/repository.py`: `ensure_guards` (досоздаёт ключи каталога в `observe` v1,

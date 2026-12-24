@@ -84,7 +84,7 @@ def tell_apart(names: dict[str, str], busy: Iterable[tuple[str, str]]) -> dict[s
                         if name and len(keys) > 1 for key in keys}}
 
 
-async def _known_names(s: AsyncSession) -> dict[str, str]:
+async def known_names(s: AsyncSession) -> dict[str, str]:
     """Имена всех, кто встречается в карточках, журнале и сообщениях, по ключу `name_key`."""
     book = await _facts(s)
     actors = {(agent, session or None) for agent, session in await s.execute(union(
@@ -109,7 +109,7 @@ def _by_text(names: dict[str, str]) -> dict[str, str]:
 
 async def executor_names(s: AsyncSession, now: datetime) -> dict[str, str]:
     """Книга имён для экранов: ключи `name_key`, метка сессии и свободная подпись."""
-    names = await _known_names(s)
+    names = await known_names(s)
     holders = await s.execute(select(Task.lease_holder, Task.holder_session, Task.title).where(
         Task.lease_until > now, Task.lease_holder.is_not(None), Task.holder_session.is_not(None))
         .order_by(Task.updated_at))
