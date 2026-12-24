@@ -1,6 +1,6 @@
 """Система забывает исполнителя, который давно молчит: его регистрация удаляется, а не копится.
 
-Срок один, SILENT_AFTER: от последнего обращения или от конца последней аренды, что позже. Живая аренда и
+Срок один, SILENT_AFTER: от последнего обращения, сообщения в Room или конца последней аренды, что позже. Живая аренда и
 неотвеченный офер держат запись. Открытая карточка не держит: она уходит в общую очередь (forgotten_cards.py).
 Прежние записи серверного исполнителя (`broker-*`) удаляются, как только его сменила новая и они ничего не держат.
 Остаются имена с правами (personal.PERMANENT_NAMES) и отключённые владельцем. Вернувшийся регистрируется заново.
@@ -27,6 +27,7 @@ from vera_shared.db.models_office_registry import (
     OfficeProbeRow,
 )
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
+from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office.executors.broker_account_store import ACCOUNT_KEY
@@ -46,10 +47,14 @@ CHILDREN = (OfficeExecutorEventRow, OfficeExecutorReportRow, OfficeProbeRow, Off
 
 
 def _quiet_since(cut: datetime) -> Any:
-    return and_(Instance.last_seen_at < cut, ~exists().where(
-        Reg.executor_id == Instance.instance_id, Reg.last_seen_at >= cut), ~exists().where(
-        held_by(Instance.instance_id, Instance.principal, func.lower(Instance.client_info[SESSION_KEY].as_string())),
-        Task.lease_until >= cut))
+    name = func.lower(Instance.client_info[SESSION_KEY].as_string())
+    return and_(
+        Instance.last_seen_at < cut,
+        ~exists().where(Reg.executor_id == Instance.instance_id, Reg.last_seen_at >= cut),
+        ~exists().where(held_by(Instance.instance_id, Instance.principal, name), Task.lease_until >= cut),
+        # старый клиент пишет в Room без instance, и время его записи не двигается
+        ~exists().where(Message.created_at >= cut, Message.from_agent == Instance.principal,
+                        func.lower(Message.from_session) == name))
 
 
 def _replaced(now: datetime) -> Any:

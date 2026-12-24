@@ -14,8 +14,9 @@ from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTas
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office.absence import presence_of
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
-from vera_shared.office.pm_presence import ARCHIVED_KEY, KEY
+from vera_shared.office.pm_presence import KEY
 from vera_shared.room.lease_instances import register_instance
+from vera_shared.room.session_forget import forget_silent
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_queue import next_task
 from vera_shared.room.tasks import claim
@@ -134,10 +135,8 @@ async def test_personal_owner_chosen_final_and_unknown_names_stay(sqlite_db):
 async def test_presence_counts_the_day_the_archive_and_unregistered_writers(sqlite_db):
     now = utc_naive_now()
     hour = timedelta(hours=1)
-    mark = {"at": now.isoformat(), "reason": "superseded"}
     await _register(sqlite_db, "Day", silent=23 * hour)
     await _register(sqlite_db, "Old", silent=25 * hour)
-    await _register(sqlite_db, "Shelved", silent=2 * hour, **{ARCHIVED_KEY: mark})
     await _register(sqlite_db, "Answered", silent=2 * hour, **{KEY: {"epoch": 1, "status": "archived"}})
     await _register(sqlite_db, "Quiet", silent=2 * hour, **{KEY: {"epoch": 1, "status": "offline"}})
     await _register(sqlite_db, "Writer")
@@ -145,8 +144,8 @@ async def test_presence_counts_the_day_the_archive_and_unregistered_writers(sqli
         db.add(RoomMessageRow(room="main", message_id="m", from_agent="dot", from_session="Writer", body="b",
                               status="info", created_at=now - hour))
     async with sqlite_db() as db:
-        found = await presence_of(db, ["Day", "Old", "Shelved", "Answered", "Quiet", "Writer", "Nobody"], now)
-    assert found == {"Day": True, "Old": False, "Shelved": False, "Answered": False, "Quiet": True, "Writer": True}
+        found = await presence_of(db, ["Day", "Old", "Answered", "Quiet", "Writer", "Nobody"], now)
+    assert found == {"Day": True, "Old": False, "Answered": False, "Quiet": True, "Writer": True}
 
 
 async def test_the_watchdog_writes_to_the_present_stand_in_and_never_to_the_archive(sqlite_db):
@@ -184,3 +183,79 @@ async def test_a_new_card_without_an_executor_goes_to_the_pool_once_the_coordina
     assert (await selection.select_executor("Vera", "tech", "Работа"))[0] == PM
     await _register(sqlite_db, PM)
     assert (await selection.select_executor("Vera", "tech", "Работа"))[:2] == (SERVER_DISPATCHER, None)
+
+
+async def test_a_removed_coordinator_stays_absent(sqlite_db):
+    """Its registration is gone. Only the history of Room still says that the name was a session."""
+    issued = await _register(sqlite_db, PM)
+    await _register(sqlite_db, "Acer_Dispatcher")
+    old = utc_naive_now() - DAYS
+    async with sqlite_db() as db:
+        await record_event(db, room="main", task_id="past", kind="claimed", agent="dot", session=PM, at=old)
+        db.add(RoomMessageRow(room="main", message_id="old", from_agent="dot", from_session="Acer_Dispatcher", body="b",
+                              status="info", created_at=old))
+    assert (await forget_silent())["sessions"] == 2
+    async with sqlite_db() as db:
+        assert await db.get(Instance, issued["instance_id"]) is None
+        assert await presence_of(db, [PM, "Acer_Dispatcher", "Дмитрий"], utc_naive_now()) == {
+            PM: False, "Acer_Dispatcher": False}
+        assert await coordinator.choose(db, utc_naive_now(), PM) == ("", False, "", "")
+    assert (await selection.select_executor("Vera", "tech", "Работа"))[:2] == (SERVER_DISPATCHER, None)
+    await _card(sqlite_db)
+    assert await replace_absent() == ["card"]
+    assert (await _state(sqlite_db))["responsible"] == SERVER_DISPATCHER
+    await _register(sqlite_db, PM, silent=timedelta(0))  # It came back under its own name.
+    async with sqlite_db() as db:
+        assert await presence_of(db, [PM], utc_naive_now()) == {PM: True}
+
+
+async def _message(sqlite_db, session, *, agent="dot", ago=timedelta(hours=1)):
+    async with sqlite_db() as db:
+        db.add(RoomMessageRow(room="main", message_id=f"{agent}-{session}-{ago}", from_agent=agent, from_session=session,
+                              body="b", status="info", created_at=utc_naive_now() - ago))
+
+
+async def _here(sqlite_db, *names):
+    async with sqlite_db() as db:
+        return await presence_of(db, names, utc_naive_now())
+
+
+async def test_a_message_from_before_the_archive_does_not_restore_presence(sqlite_db):
+    issued = await _register(sqlite_db, PM, silent=timedelta(minutes=5), **{KEY: {"epoch": 1, "status": "archived"}})
+    await _message(sqlite_db, PM)
+    assert await _here(sqlite_db, PM) == {PM: False}
+    await _card(sqlite_db)
+    assert await replace_absent() == ["card"]
+    await register_instance(principal="dot", session=PM, label=PM, resume=issued["instance"])
+    assert await _here(sqlite_db, PM) == {PM: True}  # The mark belongs to the previous epoch.
+
+
+async def test_a_message_from_before_the_removal_does_not_restore_presence(sqlite_db):
+    issued = await _register(sqlite_db, PM)
+    await _message(sqlite_db, PM)
+    async with sqlite_db() as db:
+        await db.delete(await db.get(Instance, issued["instance_id"]))
+    assert await _here(sqlite_db, PM) == {PM: False}
+    await register_instance(principal="dot", session=PM, label=PM)
+    assert await _here(sqlite_db, PM) == {PM: True}
+
+
+async def test_another_live_session_of_the_account_is_not_this_one(sqlite_db):
+    await _register(sqlite_db, PM)
+    await _register(sqlite_db, "Other", silent=timedelta(0))
+    await _message(sqlite_db, "Other")
+    await _message(sqlite_db, PM, agent="claude")
+    assert await _here(sqlite_db, PM, "Other") == {PM: False, "Other": True}
+    assert (await forget_silent())["sessions"] == 1
+    assert await _here(sqlite_db, PM, "Other") == {PM: False, "Other": True}
+
+
+async def test_an_old_client_that_only_writes_is_neither_removed_nor_absent(sqlite_db):
+    issued = await _register(sqlite_db, "Writer")
+    await _message(sqlite_db, "Writer")
+    await _card(sqlite_db, responsible="Writer")
+    assert await forget_silent() == {}
+    assert await _here(sqlite_db, "Writer") == {"Writer": True}
+    assert await replace_absent() == []
+    async with sqlite_db() as db:
+        assert await db.get(Instance, issued["instance_id"]) is not None

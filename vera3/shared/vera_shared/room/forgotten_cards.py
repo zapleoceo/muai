@@ -1,7 +1,8 @@
 """Карточки исполнителя, которого система забывает: снять с него и вернуть в общую очередь.
 
 Вопрос, ожидание, пауза владельца, проверка результата и блокировка остаются как были: карточка только
-перестаёт числиться за ушедшим. Что он успел, следующий видит в карточке и в её журнале."""
+перестаёт числиться за ушедшим. Личные карточки и живую аренду возврат не трогает. Что он успел, следующий видит
+в карточке и в её журнале."""
 from __future__ import annotations
 
 import re
@@ -17,6 +18,7 @@ from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.room.answer_requeue import requeue_answered
 from vera_shared.room.lease_instances import SESSION_KEY
 from vera_shared.room.owner_block import owner_wait, unresolved_questions
+from vera_shared.room.personal import is_personal
 from vera_shared.room.review_guard import under_review
 from vera_shared.room.source_kind import HUMAN, SERVICE
 from vera_shared.room.task_events import record_event
@@ -34,7 +36,9 @@ _BRANCH = re.compile(r"\b(?:claude|codex|dot|feat|feature|fix|refactor)/[\w.-]+(
 
 
 def held_by(instance_id: Any, principal: Any, session: Any) -> Any:
-    """Карточка за экземпляром. Старый клиент без instance узнаётся по учётке и метке сессии."""
+    """Карточка за экземпляром. Старый клиент без instance узнаётся по учётке и метке сессии, без метки никак."""
+    if session is None:
+        return Task.holder_instance == instance_id
     return or_(Task.holder_instance == instance_id, and_(
         Task.holder_instance.is_(None), Task.lease_holder == principal, func.lower(Task.holder_session) == session))
 
@@ -109,13 +113,15 @@ async def return_cards(s: AsyncSession, gone: Instance, now: datetime) -> int | 
     if name and not await s.scalar(select(exists().where(
             Instance.instance_id != gone.instance_id,
             func.lower(Instance.client_info[SESSION_KEY].as_string()) == name))):
-        mine = or_(mine, and_(func.lower(Task.responsible) == name,
-                              or_(Task.lease_until.is_(None), Task.lease_until <= now)))
-    query = select(Task).where(Task.status.not_in(FINAL), mine).order_by(Task.room, Task.task_id)
+        mine = or_(mine, func.lower(Task.responsible) == name)
+    query = select(Task).where(
+        Task.status.not_in(FINAL), Task.personal.is_not(True), mine,
+        or_(Task.lease_until.is_(None), Task.lease_until <= now)).order_by(Task.room, Task.task_id)
     expected = await s.scalar(select(func.count()).select_from(query.order_by(None).subquery()))
     rows = list(await s.scalars(query.with_for_update(skip_locked=True).execution_options(populate_existing=True)))
     if len(rows) != expected:
         return None
+    rows = [row for row in rows if not is_personal(row)]  # старая строка без отметки: решает проект
     for row in rows:
         await _return(s, row, gone, name and session, now)
     return len(rows)

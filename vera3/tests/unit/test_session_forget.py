@@ -191,6 +191,46 @@ async def test_a_question_a_block_and_a_ban_on_pickup_survive_the_return(sqlite_
     assert not rows["manual"].auto_pickup
 
 
+@pytest.mark.parametrize("mark", [{"personal": True}, {"personal": None, "project": "family"}])
+async def test_a_personal_card_is_not_touched(sqlite_db, mark):
+    gone = await _enter(sqlite_db, session="Dev")
+    await _claim(sqlite_db, gone, responsible="Dev", auto_pickup=False, lease_ago=LONG)
+    async with sqlite_db() as db:
+        await db.execute(update(Task).values(**mark))
+        await db.commit()
+    await _quiet(sqlite_db, gone)
+
+    async def state():
+        row = await _task(sqlite_db)
+        return {column.name: getattr(row, column.name) for column in Task.__table__.columns}
+
+    before = await state()
+    assert await forget_silent() == {"sessions": 1, "cards": 0}
+    assert await state() == before and before["holder_instance"] == gone["instance_id"]
+
+
+async def test_a_nameless_silent_instance_never_takes_a_lease_of_its_account(sqlite_db):
+    await _enter(sqlite_db)
+    now = utc_naive_now()
+    async with sqlite_db() as db:
+        for key, until in (("live", now + timedelta(minutes=5)), ("over", now - timedelta(hours=LONG))):
+            db.add(Task(room="main", task_id=key, title="t", created_by="codex", status="in_progress",
+                        lease_holder="codex", lease_until=until))
+        await db.commit()
+    assert await forget_silent() == {"sessions": 1, "cards": 0}
+    assert [(await _task(sqlite_db, key)).lease_holder for key in ("live", "over")] == ["codex", "codex"]
+
+
+async def test_a_live_lease_of_another_holder_survives_the_end_of_its_responsible(sqlite_db):
+    await _enter(sqlite_db, session="Dev")
+    async with sqlite_db() as db:
+        db.add(Task(room="main", task_id="work", title="t", created_by="owner", status="in_progress", responsible="Dev",
+                    lease_holder="claude", lease_until=utc_naive_now() + timedelta(minutes=5)))
+        await db.commit()
+    assert await forget_silent() == {"sessions": 1, "cards": 0}
+    assert (await _task(sqlite_db)).lease_holder == "claude"
+
+
 async def test_a_card_assigned_to_a_name_is_freed_only_with_the_last_owner_of_the_name(sqlite_db):
     first = await _enter(sqlite_db, session="Dev")
     second = await register_instance(principal="claude", session="Dev")
