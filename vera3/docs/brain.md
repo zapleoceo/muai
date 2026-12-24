@@ -65,7 +65,17 @@ The "intelligence layer" — three sub-services that turn events into useful ans
 `_claim_batch()` fills a batch in two steps: first fresh live messages (up to a day old, no `metadata.bulk`), then
 everything else, newest first. This is order only: every event is still triaged, and free places in a batch go to
 mailings. The same condition (`claim.is_live`) sends the Broker job as `interactive`. Both steps use
-`ix_events_pending_claim`.
+`ix_events_pending_claim`. `process_pending()` starts the calls in the same order: live singles and live batches first,
+then the rest.
+
+**A waiting Broker job keeps its events together.** Broker finds the earlier job only by the same request, so when a claim
+takes one event of a waiting batch (`triage_error` holds the job number), it takes all of them, even above the limit. A
+transaction-level advisory lock makes claims go one after another, so two replicas cannot share such a batch.
+If another transaction holds a row of the batch, the claim does not wait: it leaves the whole batch pending, takes other events
+instead, and tries the batch again on the next pass.
+
+The outer limit of a triage call (180 s) must stay above the deadline of the `agent.triage` queue (65 s now), otherwise the job
+number is lost and the retry makes a second job.
 
 The order does not bring back free-model quota that a mailing has already spent: on 2026-12-24, 374 Jira letters took
 one `chat:fast` call each within 20 minutes, and live messages that arrived afterwards waited for the keys to recover.
@@ -155,7 +165,8 @@ batch response, same shape as the single-event path.
 live messages or chats. A letter longer than `BATCH_EVENT_CHARS` (4000) goes alone, because a batch would cut it
 shorter than the single call does. A batch also fits into one Groq minute (8000 tokens with the answer, `BULK_BATCH_CHARS`):
 usually 3-4 Jira letters or up to 10 short ones, the rest go in the next batch. It takes only what one claim returned, it does not wait for more letters.
-`chunk_bulk_rows()` builds the batches: letters that wait for the same Broker job are batched together again, so the retry finds that job.
+`chunk_bulk_rows()` builds the batches. `chunk_by_job()`, also used for Telegram groups, puts events that wait for the same Broker job into
+one batch again, so the retry finds that job.
 
 **Partial-response handling**: if the LLM returns fewer `results` than
 events sent (truncation, refusal on one item), the missing event_ids get
@@ -166,7 +177,7 @@ such events are **excluded from group batching** and retried singly —
 otherwise the batch path could omit the same event forever
 (pending → batched → omitted → pending …). Nothing is silently dropped.
 An unusable answer for the whole batch (not JSON, wrong shape, content failure) sends every event of it to a single
-retry the same way. If nobody could answer (pending job, cap, outage, 429), the batch is retried as a batch.
+retry the same way. An event sent to a single retry stays single until it gets an answer. If nobody could answer (pending job, cap, outage, 429), the batch is retried as a batch.
 An `event_id` that came back twice is retried singly too: the records cannot be told apart.
 A hallucinated `event_id` not in the request is ignored rather than
 corrupting an unrelated event.

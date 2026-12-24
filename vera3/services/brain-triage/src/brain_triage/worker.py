@@ -40,11 +40,12 @@ from brain_triage.background_loops import (
 )
 from brain_triage.chunks import embed_event_chunks
 from brain_triage.claim import (
-    _chunk_group_rows,
     _claim_batch,
     chat_kind,
     chunk_bulk_rows,
+    chunk_by_job,
     is_bulk,
+    is_live,
 )
 from brain_triage.concurrency import (
     BATCH_MISS_ERROR,
@@ -124,10 +125,12 @@ async def process_pending() -> int:
     single_rows = [r for r in rows if r.id not in group_ids]
 
     sem = asyncio.Semaphore(CONCURRENCY)
-    tasks = [_process_one_with_sem(sem, row) for row in single_rows]
-    tasks += [_process_group_chunk_with_sem(sem, chunk)
-              for chunk in _chunk_group_rows(group_rows) + bulk_chunks]
-    nested_results = await asyncio.gather(*tasks, return_exceptions=False)
+    # Семафор пускает в порядке постановки: сначала всё живое, и одиночное, и пачками, потом остальное.
+    units = [(is_live(row), _process_one_with_sem(sem, row)) for row in single_rows]
+    units += [(any(map(is_live, chunk)), _process_group_chunk_with_sem(sem, chunk))
+              for chunk in chunk_by_job(group_rows) + bulk_chunks]
+    units.sort(key=lambda unit: not unit[0])
+    nested_results = await asyncio.gather(*(task for _, task in units), return_exceptions=False)
     results = [item for sub in nested_results for item in sub]
 
     src_by_id = {r.id: r.source for r in rows}

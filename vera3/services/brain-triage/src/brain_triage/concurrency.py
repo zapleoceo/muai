@@ -32,15 +32,20 @@ async def _process_one_with_sem(
     """Triage под семафором. Возвращает [(event_id, status, metadata, error)] —
     список из ОДНОГО элемента, чтобы форма результата совпадала с
     _process_group_chunk_with_sem() и обе ветки flatten'ились одним кодом
-    в process_pending()."""
+    в process_pending().
+
+    Пропущенное пачкой событие остаётся одиночным, пока не получит ответ: иначе ждущее задание
+    на него бросили бы и отправили событие снова в составе пачки."""
+    missed = BATCH_MISS_ERROR if row.triage_error == BATCH_MISS_ERROR else None
     async with sem:
         try:
-            metadata = await asyncio.wait_for(triage_one(row), timeout=120)
+            # Дольше, чем опрос Брокера (120 с): номер ждущего задания приходит с его ошибкой.
+            metadata = await asyncio.wait_for(triage_one(row), timeout=180)
             return [(row.id, "done", metadata, None)]
         except asyncio.TimeoutError:
-            return [(row.id, "pending", None, "timeout")]
+            return [(row.id, "pending", None, missed or "timeout")]
         except LLMCallFailed as e:
-            return [(row.id, "pending", None, str(e)[:200])]
+            return [(row.id, "pending", None, missed or str(e)[:200])]
         except Exception as e:
             log.warning("Triage failed for event %s: %s", row.id, e)
             return [(row.id, "error", None, str(e)[:500])]
