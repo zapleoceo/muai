@@ -30,7 +30,6 @@ from vera_shared.room.attention import (
     STALE_PROGRESS,
     Attention,
 )
-from vera_shared.room.discipline_mode import discipline_mode
 from vera_shared.room.messages import add_message
 from vera_shared.room.owner_block import owner_wait
 from vera_shared.room.review_guard import under_review
@@ -133,9 +132,7 @@ async def check_task(room: str, task_id: str, now: datetime) -> list[Action]:
                 and (claimed := await batch_claims.turn(s, row, batch, now)) is None):
             return []
         actions = decide(row, att, now=now, claimed_at=claimed, expired_seen=expired,
-                         notices=notices, mode=single_executor_mode(),
-                         # дисциплина O1 самоподбор не ведёт, поэтому точки остаются сторожу
-                         checkpoints=own or discipline_mode() != "on", escalate=not own)
+                         notices=notices, mode=single_executor_mode(), escalate=not own)
         if actions and (att.owner_paused or await under_review(s, row)
                         or await attestation_for(s, room, task_id)):
             return []

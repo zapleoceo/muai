@@ -23,10 +23,10 @@ from sqlalchemy import func
 from sqlalchemy.dialects.postgresql import JSONB
 from test_console_browser import no_sideways_scroll, shot
 from test_console_login_e2e import NginxMyZapleo
-from test_console_pending_cancel import seed_open, seed_scope
 from test_dashboard_voice_command import CLIP, _view
 from test_office_broker_close import _left_running, _marks
 from test_office_broker_publication import env  # noqa: F401
+from vera_shared.room import tasks
 from vera_shared.voice_command_audio import StoredClip
 
 chromium = browser.chromium
@@ -294,7 +294,7 @@ async def test_slack_token_and_disconnect(dashboard, chromium, monkeypatch, widt
 async def test_google_consent_answers(dashboard, chromium, width):
     tab = await visit(chromium, dashboard, width)
     for name, path, status in (
-            ("gmail-denied", "/api/gmail/oauth/callback?error=access_denied", 400),
+            ("gmail-denied-without-state", "/api/gmail/oauth/callback?error=access_denied", 403),
             ("gmail-stale", "/api/gmail/oauth/callback?code=x&state=bad", 403),
             ("calendar-stale", "/api/gmail/oauth/callback?code=x&state=calendaroauth:bad", 403)):
         response = await tab.page.goto(dashboard + path)
@@ -371,24 +371,18 @@ async def test_hourly_closes_a_reconciled_broker_run(
 
 
 @widths
-async def test_hourly_applies_pending_cancellations(dashboard, chromium, width):
-    await seed_open("T-a", "T-b")
-    await seed_scope(["T-a", "T-b"])
+async def test_hourly_shows_closed_cards_only_on_request(dashboard, chromium, width):
+    held = await tasks.claim(room="main", task_id="T-a", agent="codex", lease_seconds=900,
+                             session="s", title="Задача T-a")
+    await tasks.release(room="main", task_id="T-a", agent="codex",
+                        fencing_token=held["fencing_token"], status="done")
     tab = await visit(chromium, dashboard, width)
     page = tab.page
+    card = page.locator("button[data-detail$='/main/T-a']")
     await page.goto(dashboard + "/office/hourly")
-    await page.get_by_text("Отмена владельца ожидает записи в Room: 2").click()
-    await tab.looks_right(f"hourly-cancellations-{width}")
-    apply = page.get_by_role("button", name="Отменить все 2")
-    page.once("dialog", lambda dialog: dialog.dismiss())
-    await apply.click()
-    assert await apply.is_visible()
-    page.once("dialog", lambda dialog: dialog.accept())
-    await apply.click()
-    await page.get_by_text("ожидающих записи отмен нет").wait_for()
-    await tab.looks_right(f"hourly-cancelled-{width}")
+    assert await card.count() == 0
     response = await page.goto(dashboard + "/office/hourly?show_closed=true")
-    assert await page.locator("button[data-detail$='/main/T-a']").count() == 1
+    assert await card.count() == 1
     await tab.looks_right(f"hourly-closed-shown-{width}", 200, response)
     await page.context.close()
 

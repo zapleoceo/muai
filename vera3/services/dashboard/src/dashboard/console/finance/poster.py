@@ -20,6 +20,13 @@ from vera_shared.finance.deposit_repo import (
     Check,
 )
 
+from dashboard.console.finance.poster_owner import (
+    BY_CLIENT,
+    BY_ID,
+    BY_MENTION,
+    BY_PAYEE,
+    is_only_payee,
+)
 from dashboard.console.studio_team import state as st
 
 HOST = "https://joinposter.com/api/"
@@ -36,8 +43,6 @@ _CLOSED = "2"
 _REFUND = "2"  # print_fiscal: фискальный возврат
 _PAID_FROM = {"1": "account", "2": "account", "3": "cash"}  # тип счёта кафе, finance.getAccounts
 _CATEGORIES = {TOPUP: "TOPUP_CATEGORIES", DIVIDEND: "DIVIDEND_CATEGORIES"}
-# Почему операция кафе показана владельцу. Это лишь повод спросить: своей её делает только его решение.
-BY_CLIENT, BY_PAYEE, BY_MENTION, BY_ID = "client", "payee", "mention", "listed"
 _TOPPED = re.compile(r"(.+) topped up the e-Wallet (?:in cash|with a card)")  # этот текст пишет сам Poster
 # httpx пишет в журнал полный адрес запроса, а Poster принимает токен только в адресе.
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -210,11 +215,13 @@ def _payees() -> list[str]:
 
 
 def _reason(op: str, comment: str, client: str) -> str | None:
-    """Чем операция похожа на операцию владельца. Поля клиента в ответе нет, поэтому это не доказательство."""
+    """Чем операция похожа на операцию владельца. Поля клиента в ответе нет, поэтому судим по комментарию."""
     if op == TOPUP and (topped := _TOPPED.fullmatch(comment)):
-        return BY_CLIENT if topped[1] == client else None
+        if topped[1] != client:
+            return None
+        return BY_CLIENT if " " in client else BY_MENTION  # одно имя без фамилии бывает у нескольких клиентов
     plain, payees = comment.casefold(), _payees()
-    if op == DIVIDEND and plain in payees:
+    if op == DIVIDEND and is_only_payee(comment, payees):
         return BY_PAYEE
     named = "|".join(map(re.escape, payees))
     return BY_MENTION if named and re.search(rf"(?<!\w)(?:{named})(?!\w)", plain) else None
@@ -227,7 +234,8 @@ def _operation(op: str, category: str, row: dict, client: str, account: str | No
     digest = hashlib.sha256(comment.encode()).hexdigest()
     reason = _reason(op, comment, client)
     if reason is None and old and old["comment"] == digest:
-        reason = old["proof"]  # имя сменили в карточке клиента, сама операция прежняя
+        # Имя сменили в карточке клиента, сама операция прежняя. Получатель, которого убрали из настройки, уже не он.
+        reason = BY_MENTION if old["proof"] == BY_PAYEE else old["proof"]
     if reason is None and asked:
         reason = BY_ID
     if reason is None:

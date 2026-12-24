@@ -10,6 +10,7 @@ from dashboard.console.vera import (
     duplicates,
     events,
     hub_admin,
+    hub_login,
     people,
     people_edit,
     progress,
@@ -18,6 +19,6 @@ from dashboard.console.vera import (
 
 ROUTERS: tuple[APIRouter, ...] = (
     search.router, events.router, people.router, people_edit.router, duplicates.router,
-    approvals.router, progress.router, hub_admin.router, connect.router,
+    approvals.router, progress.router, hub_admin.router, hub_login.router, connect.router,
     deploy_params.router,
 )

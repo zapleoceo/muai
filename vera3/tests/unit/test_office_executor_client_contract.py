@@ -42,9 +42,11 @@ def server(monkeypatch):
         office_executor_tools,
         room_enrollment,
         room_instance_tools,
+        session_probe,
     )
 
-    for module in (office_access_tools, office_executor_tools, room_enrollment, room_instance_tools):
+    for module in (office_access_tools, office_executor_tools, room_enrollment, room_instance_tools,
+                   session_probe):
         monkeypatch.setattr(module, "client_of", lambda ctx: "claude")
     monkeypatch.setenv(office_executor_tools.ENV, "claude")
     monkeypatch.setenv(office_access_tools.ENV, "claude")

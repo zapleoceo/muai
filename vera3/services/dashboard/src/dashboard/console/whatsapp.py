@@ -1,7 +1,6 @@
 """Private Unix socket to the read-only receiver. No QR in connector summaries."""
 from __future__ import annotations
 
-import asyncio
 import base64
 import hashlib
 import os
@@ -13,7 +12,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
-from dashboard.console import session
+from dashboard.console import receiver_socket, session
 from dashboard.console.cf_routes import require_console_origin
 
 router = APIRouter(prefix="/console/api/connectors/whatsapp", dependencies=[
@@ -36,22 +35,7 @@ def enabled() -> bool:
 
 
 async def call(action: str, **body) -> dict:
-    socket = os.getenv("WA_SOCKET")
-    if not socket:
-        raise HTTPException(503, "Приёмник WhatsApp недоступен")
-    timeout = 2
-    try:
-        async with asyncio.timeout(timeout), httpx.AsyncClient(
-            transport=httpx.AsyncHTTPTransport(uds=socket), timeout=timeout, trust_env=False,
-        ) as client:
-            response = await client.post(f"http://receiver/{action}", json=body)
-            response.raise_for_status()
-            data = response.json()
-            if not isinstance(data, dict):
-                raise ValueError
-            return data
-    except (httpx.HTTPError, TimeoutError, OSError, ValueError):
-        raise HTTPException(503, "Приёмник WhatsApp недоступен") from None
+    return await receiver_socket.ask(os.getenv("WA_SOCKET"), action, body, name="WhatsApp")
 
 
 def _summary(data: dict) -> dict:

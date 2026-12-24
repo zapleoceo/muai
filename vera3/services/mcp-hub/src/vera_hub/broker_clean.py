@@ -16,6 +16,7 @@ _SECRET_FIELDS = frozenset({
     "key", "secret", "password", "authorization", "access_token", "refresh_token", "id_token"})
 _SECRET_TEXT = re.compile(
     r"\baib_prj_[A-Za-z0-9_-]+|\b(?:sk|pk|rk|gsk|csk|xai|nvapi|hf|sess)[-_][A-Za-z0-9_-]{16,}"
+    r"|\b(?:gh[pousr]_|github_pat_|r8_)[A-Za-z0-9_]{16,}|\bAQ\.[A-Za-z0-9_-]{16,}"
     r"|\bAIza[A-Za-z0-9_-]{20,}|(?i:\bbearer\s+[A-Za-z0-9._-]{16,})"
     r"|\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
 HIDDEN = "[hidden]"

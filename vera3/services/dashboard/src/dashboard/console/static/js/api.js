@@ -67,6 +67,8 @@ export const api = {
     (mode === "approve" ? "approve" : enc(id) + "/" + mode), id && mode === "approve" ? {...data, expected:id} : data),
   disconnect: (key, active) => post("api/connectors/" + enc(key) + "/disconnect", {confirmed:true, active}),
   zalo: (action, payload) => post("api/connectors/zalo/" + enc(action), payload),
+  zaloPersonal: action => post("api/connectors/zalo/personal/" + enc(action),
+    {confirmed:action === "start" || action === "revoke"}),
   inbox: (options = {}, requestOptions) => {
     const query = new URLSearchParams();
     for (const [k,v] of Object.entries(options)) if (v) query.set(k,v);
@@ -130,8 +132,6 @@ export const api = {
   snifferSessionVerify: (flowId, code, password) =>
     post("api/sniffer/session/verify", { flow_id: flowId, code, password }),
   stuck: () => request("api/stuck"),
-  pendingCancellations: () => request("api/pending-cancellations"),
-  applyCancellations: (revision, shown) => post("api/pending-cancellations/apply", { revision, shown }),
   hubStatus: () => request("api/hub/status"),
   agents: signal => request("api/agents", { signal }),
   financier: signal => request("api/finance/financier", {signal}),

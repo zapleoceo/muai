@@ -14,6 +14,7 @@ from fastapi import FastAPI, Response
 from vera_shared.db.engine import close_engine, init_engine
 from vera_shared.room.single_executor import single_executor_mode
 
+from dashboard.access_log import hide_login_codes
 from dashboard.assets_routes import router as assets_router
 from dashboard.auth_routes import router as auth_router
 from dashboard.console import (
@@ -105,6 +106,7 @@ roles.register(office_qa_role.ROLE)
 roles.register(financier_role.ROLE)
 roles.register(pm_server_role.ROLE)
 
+hide_login_codes()
 app = FastAPI(title="Vera 3.0 Dashboard", lifespan=lifespan)
 app.add_middleware(RetiredPages)
 

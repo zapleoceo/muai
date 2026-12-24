@@ -15,7 +15,7 @@ PROJECTS: dict[str, str] = {
     "sniffer": "SnifferBot",
     "sim": "SIM",
     "stepan": "Stepan2",
-    "itstep": "IT STEP / SintOS",
+    "itstep": "IT STEP",
     "personal": "Personal",
 }
 SEP = "__"

@@ -46,6 +46,7 @@ _REQUEST_FILTERS = (
 _VERSION_BODY = ("{steps:[{provider, model?, tier?:free|paid, timeout_ms?, follow_latest?}], "
                  "kind?:request_type|agent|system, capability?, deadline_ms?, max_concurrency?, "
                  "budget_usd_day?, data_policy?:personal_ok|no_personal, json_required?, note?}")
+_SNIFFER = " agent.sniffer меняет только Дмитрий, по его прямому слову."
 _KEY_FIELDS = ("tier?:free|paid|trial, scopes?:[], is_reserve?, daily_cost_cap_usd?, account_id?, "
                "manual_req_limit?, manual_tok_limit?, manual_tok_in_limit?, manual_tok_out_limit?")
 
@@ -115,15 +116,15 @@ _WRITE = (
     Op("projects.delete", "write", "DELETE", "/projects/{project_id}", "projects:manage",
        "Delete the project and its queued jobs. Cannot be undone."),
     Op("queues.save", "write", "POST", "/queues/{name}/save", "queues:write",
-       "Save a chain and make it active at once.",
+       "Save a chain and make it active at once." + _SNIFFER,
        body=_VERSION_BODY[:-1] + ", expected_current (active_version you saw, null for a new "
             "chain), op (new 32 lowercase hex)}"),
     Op("queues.draft", "write", "POST", "/queues/{name}/versions", "queues:write",
-       "Save a draft version without switching to it.", body=_VERSION_BODY),
+       "Save a draft version without switching to it." + _SNIFFER, body=_VERSION_BODY),
     Op("queues.activate", "write", "POST", "/queues/{name}/versions/{version}/activate",
-       "queues:write", "Switch a chain to a saved version.", body="{op (8-64 chars)}, optional"),
+       "queues:write", "Switch a chain to a saved version." + _SNIFFER, body="{op (8-64 chars)}, optional"),
     Op("queues.rollback", "write", "POST", "/queues/{name}/rollback", "queues:write",
-       "Return a chain to an earlier version; 0 is the built-in chain or inactive.",
+       "Return a chain to an earlier version; 0 is the built-in chain or inactive." + _SNIFFER,
        body="{expected_current, to (see rollback_to in queues.get), op (8-64 chars)}"),
     Op("models.add", "write", "POST", "/models", "providers:manage",
        "Add a model and probe it with one short real call (may cost a fraction of a cent).",
@@ -136,8 +137,9 @@ _WRITE = (
     Op("models.probe", "write", "POST", "/models/probe", "providers:manage",
        "One short real call; success switches a new model on.", body="{id}"),
     Op("models.provider_save", "write", "PUT", "/models/providers/{name}", "providers:manage",
-       "Add or change an OpenAI-compatible provider.",
-       body="{base_url, key_id? (id of a saved key, not the key)}"),
+       "Add or change an OpenAI-compatible provider. Only a key saved for this provider; with a "
+       "saved key the address is changed by the owner in the console.",
+       body="{base_url, key_id? (id of a key saved for this provider)}"),
     Op("provider_keys.create", "write", "POST", "/providers/keys", "providers:manage",
        "Save a provider key. It is stored encrypted and never returned; a key typed in a chat "
        "stays in that chat, so the console is the better place.",

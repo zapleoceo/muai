@@ -40,12 +40,17 @@ async def set_stdio(args: argparse.Namespace, secret: str) -> str:
         raise SystemExit("empty secret on stdin")
     project, _, slug = args.target.partition("/")
     row = next((u for u in await list_upstreams() if (u.project, u.slug) == (project, slug)), None)
+    # выключатель и настройки владельца из админки повтор команды не меняет
+    kept = {} if row is None else {
+        "enabled": row.enabled, "hint": row.hint, "max_concurrency": row.max_concurrency,
+        "direct_for": list(row.direct_for or [])}
     spec = UpstreamSpec(project=project, slug=slug, title=args.title, transport="stdio",
                         command=list(args.command), auth_kind="env", auth_header=args.env,
                         timeout_s=args.timeout, category_id=args.category, summary=args.summary,
-                        cache_ttl_s=0)
+                        cache_ttl_s=0, **kept)
     await save_upstream(spec, row.id if row else None, secret=secret)
-    return f"stdio upstream {args.target} saved (secret encrypted)"
+    off = "" if spec.enabled else "; it stays switched off"
+    return f"stdio upstream {args.target} saved (secret encrypted){off}"
 
 
 async def set_agent(name: str, allow: list[str] | None, enabled: bool | None) -> str:

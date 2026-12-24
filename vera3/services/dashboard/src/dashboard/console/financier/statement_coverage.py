@@ -6,7 +6,7 @@ from typing import Any
 
 from sqlalchemy import text
 from vera_shared.db.engine import get_session
-from vera_shared.finance.scope import OWNER_DOC, mono_docs
+from vera_shared.finance.scope import is_own, mono_docs
 
 from dashboard.console.finance import bybit_ledger, bybit_sync
 from dashboard.console.financier.deps import has_table
@@ -52,11 +52,11 @@ async def _bybit(scope: str, low: datetime, high: datetime, now: datetime) -> bo
 async def gaps(refs: set[str], low: datetime, high: datetime, now: datetime) -> list[str]:
     """Sources whose statements were not read from `low` to `high`. Naive UTC."""
     high = min(high, now - LAG)
-    own = next((doc for doc in await mono_docs() if doc["id"] == OWNER_DOC), {})
+    own = {key: doc for doc in await mono_docs() if is_own(doc) for key in doc.get("accounts", {})}
     missing = set()
     for ref in refs:
         source, _, key = ref.partition(":")
-        read = (_mono(own, key, low, high) if source == "mono"
+        read = (_mono(own.get(key, {}), key, low, high) if source == "mono"
                 else await _bybit(key, low, high, now) if source == "bybit" else False)
         if not read:
             missing.add(source)

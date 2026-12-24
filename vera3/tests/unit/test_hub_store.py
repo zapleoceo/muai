@@ -25,7 +25,13 @@ from vera_shared.hub.repo_agents import (
     touch_agent,
     update_agent,
 )
-from vera_shared.hub.repo_upstreams import list_upstreams, save_upstream, set_health
+from vera_shared.hub.repo_upstreams import (
+    forget_secret,
+    list_upstreams,
+    save_upstream,
+    set_health,
+    set_upstream_enabled,
+)
 from vera_shared.hub.secrets import HubKeyMissing, hub_key, seal, unseal
 from vera_shared.hub.spec import UpstreamSpec
 
@@ -103,7 +109,9 @@ async def test_upstream_secret_is_stored_sealed_and_write_only(sqlite_db):
     assert shown["has_secret"] is True and "secret_enc" not in shown
     await save_upstream(spec, uid, secret=None)
     assert (await list_upstreams())[0].secret_enc == stored.secret_enc, "пусто = прежний секрет"
-    await save_upstream(spec, uid, clear_secret=True)
+    await save_upstream(spec, uid, secret="new-key")
+    assert unseal((await list_upstreams())[0].secret_enc) == "new-key"
+    await forget_secret(uid)
     assert (await list_upstreams())[0].secret_enc is None
     await set_health(uid, "ok", "", 3)
     await set_health(999, "ok")
@@ -210,3 +218,8 @@ async def test_cli_sets_up_a_stdio_upstream_and_keeps_its_card(sqlite_db, monkey
     await cli._run(cli._parser().parse_args(["secret", "aib/broker"]))
     (saved,) = await list_upstreams()  # смена секрета не сбрасывает категорию, описание и кеш
     assert (saved.category_id, saved.summary, saved.cache_ttl_s) == ("projects", "Брокер", 0)
+    await set_upstream_enabled("aib", "broker", False)
+    monkeypatch.setattr("sys.stdin", io.StringIO(SECRET + "-3"))
+    assert "stays switched off" in await cli._run(cli._parser().parse_args(setup))
+    (saved,) = await list_upstreams()  # выключенный владельцем апстрим смена ключа не включает
+    assert saved.enabled is False and unseal(saved.secret_enc) == SECRET + "-3"

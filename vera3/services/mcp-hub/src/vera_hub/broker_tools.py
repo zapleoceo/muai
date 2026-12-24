@@ -147,7 +147,8 @@ WRITE_TOOLS = (
     Tool("run", "Broker: paid run",
          "Run a model or generate a video or an image at the expense of a project, within its "
          "limits. Returns job_id; read the result with jobs.get. After an unknown outcome do not "
-         "start a new run: the same idempotency_key returns the first job.",
+         "start a new run: the same idempotency_key returns the first job. A finished job is kept "
+         "for 7 days; later the same key answers 409 and starts nothing.",
          {"operation": _operation("run"), "params": _PARAMS, "body": _BODY,
           "idempotency_key": {"type": "string", "pattern": "^" + _RUN_KEY.pattern + "$"}},
          ("operation", "params", "body", "idempotency_key"),

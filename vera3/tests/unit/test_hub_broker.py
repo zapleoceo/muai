@@ -134,6 +134,8 @@ async def test_catalog_describes_what_to_send():
     (limits,) = said(await call(conn, "catalog", {"search": "projects.limits"}))["operations"]
     assert limits["params_required"] == ["project_id"] and "version" in limits["body"]
     assert (await call(conn, "catalog", {"search": 5}))["isError"]
+    for name in ("save", "draft", "activate", "rollback"):
+        assert "agent.sniffer меняет только Дмитрий, по его прямому слову" in OPS[f"queues.{name}"].about
 
 
 @pytest.mark.asyncio
@@ -190,6 +192,10 @@ async def test_no_secret_in_answers_errors_or_logs(caplog):
     for secret in (KEY, LEAK, PROJECT_KEY, "aib_prj_SYN"):
         assert secret not in everything
     assert said(results[4])["reason"] == [{"field": "token", "problem": "too short"}]
+    for key in ("AQ.Ab8" + "x" * 40, "ghp_" + "a1" * 18, "gho_" + "a1" * 18, "github_pat_" + "a_1" * 20,
+                "r8_" + "b2" * 18):
+        assert clean({"note": f"key={key}, end"}) == {"note": "key=[hidden], end"}
+    assert clean("FAQ.Answers_to_the_question") == "FAQ.Answers_to_the_question"
     assert clean({"note": "sk-1"}) == {"note": "sk-1"} and reason("text") is None
 
 
