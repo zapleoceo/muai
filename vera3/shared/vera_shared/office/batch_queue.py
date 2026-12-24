@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office import file_barrier
+from vera_shared.office.batch_claims import declined_by
 from vera_shared.office.batches import (
     TAKEN,
     URGENT,
@@ -45,6 +46,7 @@ class BatchQueue:
         self.mode = batch_mode() if mode is None else mode
         self.barrier = batch_mode() if barrier is None else barrier
         self.files_busy: str | None = None  # the most urgent card passed over because of its files
+        self.plan: list[Card] = []  # cards of the queue in the order of this executor
         self._room, self._who, self._taker = room, instance_id or agent, Taker(agent, instance_id, session)
         self._instance = instance_id
         self._finished: list[Card] = []
@@ -66,13 +68,14 @@ class BatchQueue:
             return
         async with get_session() as s:
             work, cards = await self._look(s, queue)
+            returned = await self._returned(s)
         self._waiting = Waiting(self._room, cards, ready)
         self._known_taken = {card.task_id for card in cards if self._place(card, work) == TAKEN}
         for task_id in (key for key in queue if key in work.running):
             yield task_id  # the run is already there, its broker only has to finish it
-        for card in self._in_order(cards, work):
-            if card.task_id in work.running:
-                continue
+        self.plan = [card for card in self._in_order(cards, work)
+                     if card.task_id not in work.running and card.task_id not in returned]
+        for card in self.plan:
             async with get_session() as s:
                 free = await self._files_free(s, card, work)
             if free:
@@ -90,7 +93,7 @@ class BatchQueue:
             reason = await file_barrier.refusal(s, row, self._taker, via="next", mode=self.barrier)
             self.files_busy = self.files_busy or reason and BUSY
             return reason is None
-        work, card = await self._work(s, utc_naive_now()), Card.of(row)
+        work, card = await self.work(s, utc_naive_now()), Card.of(row)
         if await file_barrier.refusal(s, row, self._taker, via="next", work=work, mode="on"):
             self._note(card, work)
             return False
@@ -104,14 +107,17 @@ class BatchQueue:
         self._last.append(card.task_id)
         return False
 
+    async def is_ready(self, s: AsyncSession, task_id: str) -> bool:
+        return await self._waiting.is_ready(s, task_id)
+
     async def _look(self, s: AsyncSession, ids: list[str]) -> tuple[Work, list[Card]]:
         now, task = utc_naive_now(), RoomTaskRow
         cards = [Card.of(row) for row in await s.execute(select(*FIELDS).where(
             task.room == self._room, task.task_id.in_(ids)))]
         self._finished = await self._done(s, now)
-        return await self._work(s, now), cards
+        return await self.work(s, now), cards
 
-    async def _work(self, s: AsyncSession, now: datetime) -> Work:
+    async def work(self, s: AsyncSession, now: datetime) -> Work:
         return Work.of(await in_work(s, self._room, now), self._taker)
 
     async def _files_free(self, s: AsyncSession, card: Card, work: Work) -> bool:
@@ -147,6 +153,11 @@ class BatchQueue:
         return [Card.of(row) for row in await s.execute(select(*FIELDS).where(
             task.room == self._room, in_self_pickup(task.project), task.status == "done",
             task.task_id.in_(claimed)))]
+
+    async def _returned(self, s: AsyncSession) -> set[str]:
+        if not self._instance:
+            return set()
+        return await declined_by(s, self._room, self._instance, utc_naive_now() - RECENT)
 
     async def _log_plan(self, ids: list[str]) -> None:
         """Shadow only reports. Its failure must not cost the executor a card."""
