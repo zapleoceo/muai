@@ -139,7 +139,7 @@ async def test_the_retry_shows_the_same_batch(sqlite_db, on) -> None:  # noqa: F
     one = await _join("One")
     first, again = await _ask(one), await _ask(one)
     assert again["action"] == "continue" and again["batch"] == first["batch"] and len(_ids(again)) == 3
-    assert "batch" not in await _ask(one, batch=None)
+    assert (await _ask(one, batch=None))["batch"] == first["batch"]  # the number was named, so nothing is hidden
 
 
 @pytest.mark.parametrize("fields", [
@@ -264,7 +264,7 @@ async def test_a_card_hidden_after_the_claim_still_stands_first(sqlite_db, on) -
             seen = await batch_claims.held_batch(s, await s.get(RoomTaskRow, ("main", "a2")), utc_naive_now())
         assert _order({"batch": seen}) == {"a2": ("waiting", [batch_claims.HIDDEN]),
                                            "a3": ("waiting", [batch_claims.HIDDEN, "a2"])}
-        assert "a1" not in str(seen)
+        assert "'a1'" not in str(seen)  # quoted: the random id of the batch may contain a1
         with pytest.raises(TaskBusy, match="сначала другая карточка") as refused:
             await _progress(sqlite_db, one, "a2")
     assert "a1" not in str(refused.value)

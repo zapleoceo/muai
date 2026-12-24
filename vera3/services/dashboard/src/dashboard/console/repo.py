@@ -3,22 +3,24 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import func, select, tuple_
+from sqlalchemy import Row, func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+from vera_shared.office.batch_stages import batch_now
 from vera_shared.office.sla_repo import CAPTURE_KINDS
 from vera_shared.office.sla_service import DISPATCHER_AGENT
 
 SANDBOX_PROJECT = "sandbox"
 
 
-async def live_leases(s: AsyncSession, now: datetime) -> list[RoomTaskRow]:
-    q = (select(RoomTaskRow)
+async def live_leases(s: AsyncSession, now: datetime) -> list[Row[tuple[RoomTaskRow, str | None]]]:
+    """Карточки в руках и пачка, в которой каждую выдали (без пачки None)."""
+    q = (select(RoomTaskRow, batch_now(RoomTaskRow))
          .where(RoomTaskRow.lease_holder.is_not(None), RoomTaskRow.lease_until > now,
                 RoomTaskRow.status.notin_(("done", "cancelled")))
          .order_by(RoomTaskRow.lease_holder, RoomTaskRow.task_id))
-    return list((await s.execute(q)).scalars().all())
+    return list(await s.execute(q))
 
 
 def _capture():

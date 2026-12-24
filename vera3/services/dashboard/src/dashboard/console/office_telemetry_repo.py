@@ -17,6 +17,7 @@ from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox.clarification import KIND as CLARIFICATION
+from vera_shared.office.batch_stages import Key, batch_now, reserved
 from vera_shared.room.owner_block import (
     BY_HOLDER,
     BY_OWNER,
@@ -70,6 +71,8 @@ def _scope(room: str):
         Task.waiting_until,
         Task.waiting_decision_owner,
         Task.recovery_hold,
+        Task.room,
+        batch_now(Task).label("batch"),
     ).where(Task.room == room)
 
 
@@ -200,7 +203,7 @@ async def _paused(
 
 
 def _task_state(
-    row: Any, now: datetime, questions: set[str], paused: bool, snoozed: bool
+    row: Any, now: datetime, questions: set[str], paused: bool, snoozed: bool, waiting: set[Key]
 ) -> str:
     if "open" in questions or row.waiting_decision_owner or row.recovery_hold:
         return "owner"
@@ -213,7 +216,7 @@ def _task_state(
     if snoozed or (row.waiting_until and row.waiting_until > now):
         return "deferred"
     if row.holder and row.until and row.until > now:
-        return "working"
+        return "reserved" if (row.room, row.task_id) in waiting else "working"
     return "waiting"
 
 
@@ -268,9 +271,10 @@ async def _current(
         and not (row.source_kind == "event" and row.source_ref in origins)
         and (state := _inbox_state(row, inbox_questions))
     )
+    waiting = await reserved(db, ((task, task.batch) for task in active), now)
     task_states = Counter(
         _task_state(
-            t, now, task_questions.get(t.task_id, set()), t.task_id in paused, t.task_id in snoozed
+            t, now, task_questions.get(t.task_id, set()), t.task_id in paused, t.task_id in snoozed, waiting
         )
         for t in active
     )

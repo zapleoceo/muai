@@ -51,10 +51,11 @@ async def executors() -> st.Row:
     overview = await routes.get_overview()
     # The Office session name is a public display label, not the console session cookie.
     # `online` is the Office presence flag; offline sessions stay only with an open card.
-    shown = [item for item in overview.executors if item.online or item.tasks or item.assigned]
+    shown = [item for item in overview.executors if item.online or item.tasks or item.reserved or item.assigned]
     items = [
-        {**item.model_dump(mode="json", exclude={"session", "tasks", "assigned"}), "session_name": item.session,
-         "tasks": [_card(t) for t in item.tasks], "assigned": [_card(t) for t in item.assigned]}
+        {**item.model_dump(mode="json", exclude={"session", "tasks", "assigned", "reserved"}), "session_name": item.session,
+         "tasks": [_card(t) for t in item.tasks], "assigned": [_card(t) for t in item.assigned],
+         **({"reserved": [_card(t) for t in item.reserved]} if item.reserved else {})}
         for item in shown
     ]
     return {"generated_at": overview.generated_at, "revision": revision, "items": items,

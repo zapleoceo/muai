@@ -88,10 +88,12 @@ Production releases run one at a time, so ready pull requests ship together.
 1. `bash vera3/scripts/release_train.sh 585:<full SHA> 593:<full SHA>` in a clean
    checkout merges the reviewed commits into a new `release/<UTC time>` branch and
    opens one pull request. A pull request whose head moved or that conflicts is
-   left out and named. The script never writes to `master`. `TRAIN_DRY_RUN=1`
+   left out and named, again on the last line. The API alone names the head: the pull ref can lag, and
+   without an answer the pull request is left out. The script never writes to `master`. `TRAIN_DRY_RUN=1`
    only shows the result. Before pushing it runs `preflight.sh --quick` on the whole batch and
    stops on a failure: the docs name check compares the whole batch, so a pull request that
-   passed alone can fail in it. It also prints every GitHub review of each reviewed SHA:
+   passed alone can fail in it. New migrations are listed in two groups: to apply before the merge, and those marked
+   `-- deferred-until:`, which must wait until after it. It also prints every GitHub review of each reviewed SHA:
    read them before the merge, and once more on the batch itself, because a review can say BLOCK
    without any status check.
 2. The batch passes the full CI once, with every affected image.

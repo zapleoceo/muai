@@ -22,9 +22,12 @@ TAKEN=""
 SKIPPED=""
 for item in "$@"; do
   pr="${item%%:*}"; sha="${item#*:}"
-  git fetch -q "$REMOTE" "refs/pull/$pr/head"
-  if [ "$(git rev-parse FETCH_HEAD)" != "$sha" ]; then
-    SKIPPED="$SKIPPED"$'\n'"- #$pr: ветка сдвинулась, проверенный $sha уже не последний"
+  # Последний коммит называет только API: refs/pull отстаёт на десятки минут (#581). Нет ответа — PR не берётся.
+  head="$(gh pr view "$pr" --json headRefOid -q .headRefOid 2>/dev/null)" || head=""
+  if [ "$head" != "$sha" ]; then
+    SKIPPED="$SKIPPED"$'\n'"- #$pr: ветка сдвинулась или GitHub не ответил, проверенный $sha не подтверждён"
+  elif ! git fetch -q "$REMOTE" "$sha"; then
+    SKIPPED="$SKIPPED"$'\n'"- #$pr: коммит $sha не получен"
   elif git merge -q --no-ff -m "Merge PR #$pr" "$sha" >/dev/null 2>&1; then
     TAKEN="$TAKEN"$'\n'"- #$pr @ $sha"
   else
@@ -39,10 +42,25 @@ echo "Вошли:$TAKEN"
 
 # Выкладка миграции не накатывает: код пакета #602 вышел раньше своей миграции 128.
 MIGRATIONS="$(git diff --name-only --diff-filter=A "$BASE" HEAD -- 'vera3/infra/migrations/*.sql' ":(exclude)vera3/infra/migrations/rollback/*")"
-if [ -n "$MIGRATIONS" ]; then
-  TAKEN="$TAKEN"$'\n\n'"Миграции, накатить на сервере ДО слияния (apply_migration.sh):"
-  while IFS= read -r file; do TAKEN="$TAKEN"$'\n'"- $file"; done <<< "$MIGRATIONS"
-  echo "Миграции, накатить ДО слияния:"$'\n'"$MIGRATIONS"
+# Пометка deferred-until (check_migrations.sh): миграцию накатывают после слияния, в своё окно. Срок прошёл — уже не отложена.
+BEFORE=""
+DEFERRED=""
+while IFS= read -r file; do
+  [ -n "$file" ] || continue
+  until="$(sed -nE 's/^-- deferred-until: ([0-9]{4}-[0-9]{2}-[0-9]{2}).*/\1/p' "$(git rev-parse --show-toplevel)/$file" | head -n 1)"
+  if [ -n "$until" ] && [[ ! "$(date -u +%F)" > "$until" ]]; then
+    DEFERRED="$DEFERRED"$'\n'"- $file"
+  else
+    BEFORE="$BEFORE"$'\n'"- $file"
+  fi
+done <<< "$MIGRATIONS"
+if [ -n "$BEFORE" ]; then
+  TAKEN="$TAKEN"$'\n\n'"Миграции, накатить на сервере ДО слияния (apply_migration.sh):$BEFORE"
+  echo "Миграции, накатить ДО слияния:$BEFORE"
+fi
+if [ -n "$DEFERRED" ]; then
+  TAKEN="$TAKEN"$'\n\n'"Отложенные миграции, до слияния НЕ накатывать, срок и порядок в файле:$DEFERRED"
+  echo "Отложенные миграции, до слияния НЕ накатывать:$DEFERRED"
 fi
 [ "${TRAIN_DRY_RUN:-0}" != 1 ] || exit 0
 
@@ -62,3 +80,4 @@ git push -q "$REMOTE" "HEAD:refs/heads/$BRANCH"
 gh pr create --base master --head "$BRANCH" --title "release: пакет ${BRANCH#release/}" \
   --body "Общий выпуск проверенных PR. Сливать только merge-коммитом, не squash.$TAKEN"
 echo "После зелёного CI: gh pr merge <номер> --merge --match-head-commit $(git rev-parse HEAD)"
+[ -z "$SKIPPED" ] || echo "ВНИМАНИЕ, не вошли:$SKIPPED"

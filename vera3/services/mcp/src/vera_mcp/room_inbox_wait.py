@@ -10,6 +10,7 @@ from typing import Annotated, Any
 
 from mcp.server.mcpserver import Context
 from pydantic import Field
+from vera_shared.office.batch_capacity import invited
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.pm_presence import MAX_POLL_S, PULSE_INTERVAL_S
 from vera_shared.room import messages
@@ -64,7 +65,7 @@ async def room_inbox_wait(
         if ((result["messages"] or (not ready and remaining <= 0))
                 and instance and session and not result.get("required")
                 and await _work_available(client_of(ctx), room, to, instance, session)):
-            result.update(next_step="room_task_next", work_hint=WORK_HINT)
+            result.update(next_step="room_task_next", work_hint=invited(WORK_HINT))
             ready = True
         if ready or remaining <= 0:
             return {**result, "timed_out": not ready}

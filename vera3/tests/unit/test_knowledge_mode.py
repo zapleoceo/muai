@@ -1,0 +1,57 @@
+"""KNOWLEDGE_QUEUE: выключено по умолчанию и при незнакомом значении, выключенный цикл не трогает базу."""
+from __future__ import annotations
+
+import logging
+
+import pytest
+from brain_triage import knowledge_loop as loop
+from vera_shared.knowledge.intake import PassReport
+from vera_shared.knowledge.mode import QueueMode, queue_mode
+
+
+@pytest.mark.parametrize(("value", "mode"), [
+    (None, QueueMode.OFF), ("", QueueMode.OFF), ("off", QueueMode.OFF), ("on", QueueMode.OFF),
+    ("1", QueueMode.OFF), ("shadow", QueueMode.SHADOW), (" Shadow ", QueueMode.SHADOW)])
+def test_only_shadow_turns_it_on(monkeypatch, value, mode):
+    monkeypatch.delenv("KNOWLEDGE_QUEUE", raising=False)
+    if value is not None:
+        monkeypatch.setenv("KNOWLEDGE_QUEUE", value)
+    assert queue_mode() is mode
+
+
+@pytest.mark.asyncio
+async def test_off_ends_without_a_pass(monkeypatch):
+    async def forbidden(*_):
+        raise AssertionError("pass started")
+
+    monkeypatch.setenv("KNOWLEDGE_QUEUE", "off")
+    monkeypatch.setattr(loop, "run_pass", forbidden)
+    await loop.knowledge_loop()
+
+
+class _Stop(BaseException):
+    pass
+
+
+@pytest.mark.asyncio
+async def test_a_failed_pass_is_logged_without_its_text(monkeypatch, caplog):
+    pauses = []
+
+    async def sleep(seconds: float) -> None:
+        pauses.append(seconds)
+        if len(pauses) == 3:
+            raise _Stop
+
+    async def run_pass(batch: int, pause: float) -> PassReport:
+        if len(pauses) == 1:
+            raise ValueError("somebody@example.org")
+        return PassReport(changes=1, lost=2, journal_ok=False)
+
+    monkeypatch.setenv("KNOWLEDGE_QUEUE", "shadow")
+    monkeypatch.setattr(loop, "run_pass", run_pass)
+    monkeypatch.setattr(loop.asyncio, "sleep", sleep)
+    with caplog.at_level(logging.INFO), pytest.raises(_Stop):
+        await loop.knowledge_loop()
+    assert "ValueError" in caplog.text and "изменений 1" in caplog.text and "журнала 2" in caplog.text
+    assert "журнал изменений неисправен" in caplog.text
+    assert "somebody" not in caplog.text
