@@ -32,14 +32,13 @@ from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
 from dashboard import pm_review_wait, pm_waiting
-from dashboard.console.areas import PERSONAL, area_of, load_rules
 from dashboard.console.inbox import (
     coordinator,
     delivery,
     delivery_recovery,
     selection,
 )
-from dashboard.pm_recovery import recover
+from dashboard.pm_recovery import is_external, recover
 from dashboard.pm_self_pickup import free_ready_cards
 
 log = logging.getLogger(__name__)
@@ -307,8 +306,7 @@ async def _signal(room: str, key: str, now: datetime) -> bool:
             return False
         attempt = min(6, int(prior.get("attempt", 0)) + 1)
         due = now + timedelta(minutes=min(120, 15 * 2 ** (attempt - 1)))
-        external = area_of(row, load_rules()) != PERSONAL or any(
-            isinstance(ref, dict) and ref.get("kind") == "jira" for ref in row.refs or ())
+        external = is_external(row)
         if await attestation_for(db, room, key):
             return False
         if _owner_review(row, label):

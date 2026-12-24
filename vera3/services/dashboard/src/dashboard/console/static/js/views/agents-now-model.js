@@ -122,7 +122,8 @@ function waitOf(item, titles, offer, late) {
   }
   if (w?.kind === "task") {
     return { kind: "task", target: w.task_id ? titled(w.task_id) : "другую карточку",
-      reason: w.agent ? "её ведёт " + named(w) : "ещё не закрыта", since: since ?? utcMs(item.state_since) };
+      reason: w.agent ? "её ведёт " + named(w) : "ещё не закрыта", since: since ?? utcMs(item.state_since),
+      until: item.wait_elapsed ? null : utcMs(item.waiting_until) };
   }
   if (w?.kind === "time" || (item.waiting_until && !item.wait_elapsed)) {
     return { kind: "time", target: "срок", reason: "ждёт до срока", since, until: utcMs(item.waiting_until) };

@@ -24,7 +24,6 @@ from dashboard.console.areas import Area
 from dashboard.console.cloudflare_rum import AnalyticsError
 from dashboard.console.contracts import (
     CompletedQueue,
-    ExecutorsView,
     GuardsView,
     QueueChanges,
     QueueView,
@@ -33,12 +32,11 @@ from dashboard.console.contracts import (
 )
 from dashboard.console.desktop_gantt import DesktopGantt, Period, desktop_gantt
 from dashboard.console.employee_tasks import assign_employee
-from dashboard.console.executors import executors_view
 from dashboard.console.overview import overview
 from dashboard.console.overview_contracts import Overview
 from dashboard.console.pages import SECURITY_HEADERS, login_page, shell_page
 from dashboard.console.pending_cancel import PendingCancellations, pending_view
-from dashboard.console.ports import ExecutorRegistry, GuardStore
+from dashboard.console.ports import GuardStore
 from dashboard.console.queue_changes import queue_changes
 from dashboard.console.queue_view import (
     board_view,
@@ -130,12 +128,6 @@ async def get_task(room: str, task_id: str) -> TaskCard:
 
 api.add_api_route("/tasks/{room}/{task_id}/source", task_source, methods=["GET"])
 api.add_api_route("/tasks/{room}/{task_id}/origin", task_origin, methods=["GET"])
-
-
-@api.get("/executors", response_model=ExecutorsView)
-async def get_executors(
-        registry: Annotated[ExecutorRegistry, Depends(deps.executor_registry)]) -> ExecutorsView:
-    return await executors_view(registry)
 
 
 @api.get("/sla", response_model=SlaView)

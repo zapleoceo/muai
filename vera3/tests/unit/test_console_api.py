@@ -8,7 +8,6 @@ from console_kit import client, console_app, seed_guard_hit, seed_tasks
 from dashboard.console.sla import summarize
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_guards import OfficeGuardChangeRow
-from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 from vera_shared.room import tasks
 
 CARD = "/console/api/tasks/main/T-held"
@@ -78,19 +77,6 @@ async def test_actions_are_validated_and_owner_only(sqlite_db):
     assert foreign.status_code == 403
     async with client(console_app(), signed_in=False) as c:
         assert (await c.post(f"{CARD}/actions/cancel", json={"reason": "x"})).status_code == 401
-
-
-@pytest.mark.asyncio
-async def test_executors_show_live_leases_instances_and_pending_registry(sqlite_db):
-    await seed_tasks()
-    async with get_session() as s:
-        s.add(RoomLeaseInstanceRow(instance_id="li_1", principal="claude", epoch=2,
-                                   secret_sha256="0" * 64, label="acer"))
-    async with client(console_app()) as c:
-        view = (await c.get("/console/api/executors")).json()
-    assert view["holders"][0]["tasks"] == ["T-held"]
-    assert view["instances"][0]["label"] == "acer" and "secret" not in str(view)
-    assert view["registry"] == {"available": False, "stage": "E1", "executors": []}
 
 
 @pytest.mark.asyncio

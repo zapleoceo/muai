@@ -117,7 +117,7 @@ async def test_listening_duet_answers_for_an_absent_coordinator(sqlite_db):
                             client_info={"executor_model": "claude-opus-5-6"})
     async with sqlite_db() as db:
         inst = await db.scalar(select(Instance).where(Instance.label == "duet-session"))
-        listening(inst, now).last_seen_at = now
+        listening(inst, now, pool=True).last_seen_at = now
     assert await dispatch_blocked(now) == [KEY]
     messages, _ = await _journal(sqlite_db)
     assert [m.to_agent for m in messages] == ["claude-duet"] and messages[0].body.startswith("duet-session")
@@ -127,3 +127,33 @@ async def test_listening_duet_answers_for_an_absent_coordinator(sqlite_db):
     await coordinator_on(sqlite_db, now)
     async with sqlite_db() as db:
         assert (await coordinator.choose(db, now, selection.PM)).recipient == "dot"
+
+
+async def test_listening_alone_does_not_make_a_session_the_pm(sqlite_db):
+    """A session of the Duet account polls Room for its own task and never offered itself for shared work."""
+    await _blocked(sqlite_db)
+    now = utc_naive_now() + timedelta(minutes=3)
+    await register_instance(principal="claude-duet", label="disk-copy", session="disk-copy",
+                            client_info={"executor_model": "claude-opus-5-6"})
+    async with sqlite_db() as db:
+        inst = await db.scalar(select(Instance).where(Instance.label == "disk-copy"))
+        listening(inst, now).last_seen_at = now
+    assert await dispatch_blocked(now) == [KEY]
+    later = now + timedelta(minutes=16)
+    async with sqlite_db() as db:
+        listening(await db.scalar(select(Instance).where(Instance.label == "disk-copy")), later).last_seen_at = later
+    assert await pm.reconcile_office(later) == [KEY]
+    messages, _ = await _journal(sqlite_db)
+    assert messages and all(m.to_agent == "dot" and "disk-copy" not in m.body for m in messages)
+    assert "Координатор не на связи" in await _reason(later)
+
+
+async def test_dot_stands_in_without_an_offer_for_shared_work(sqlite_db):
+    now = utc_naive_now()
+    await register_instance(principal="dot", label="DOT", session="DOT",
+                            client_info={"executor_model": "claude-opus-5-6"})
+    async with sqlite_db() as db:
+        listening(await db.scalar(select(Instance).where(Instance.label == "DOT")), now).last_seen_at = now
+    async with sqlite_db() as db:
+        pick = await coordinator.choose(db, now, selection.PM)
+    assert (pick.name, pick.live, pick.recipient) == ("DOT", True, "dot")

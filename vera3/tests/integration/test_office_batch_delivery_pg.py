@@ -5,6 +5,7 @@ import asyncio
 import statistics
 import sys
 import time
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,10 @@ from test_office_batches_pg import (  # noqa: E402
     _start_together,
 )
 from test_room_pg import pg_db, pytestmark  # noqa: E402, F401
+from vera_shared.db import (  # noqa: E402, F401 - their tables are read here
+    models_agents,
+    models_console,
+)
 
 
 def _cards(name, count, **fields):
@@ -252,12 +257,15 @@ async def test_the_numbers_of_every_screen(pg_db, monkeypatch):  # noqa: F811
     """The SQL of the proof of a start and of the batch of a lease, through every reader that uses it."""
     from dashboard.console import (
         agent_usage,
+        card_accounting,
+        card_accounting_repo,
         desktop_gantt,
         office_telemetry_repo,
+        office_telemetry_work_repo,
         repo,
         task_effort,
     )
-    from vera_shared.db.models_room import RoomTaskRow
+    from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
     from vera_shared.office.batch_stages import reserved
     from vera_shared.room.task_events import record_event
     from vera_shared.timeutil import utc_naive_now
@@ -268,7 +276,7 @@ async def test_the_numbers_of_every_screen(pg_db, monkeypatch):  # noqa: F811
     async with pg_db() as s:
         row = await s.get(RoomTaskRow, ("main", "a2"))
         await record_event(s, room="main", task_id="a2", kind="metadata_updated", agent="dot", session=row.holder_session,
-                           fencing_token=row.fencing_token, data={"session_run": {"state": "start", "stage": "work"}})
+                           fencing_token=row.fencing_token, data={"session_run": {"state": "start", "stage": "work", "instance": one}})
         await record_event(s, room="main", task_id="a1", kind="metadata_updated", agent="dot", session=row.holder_session,
                            fencing_token=row.fencing_token, data={"title": "new"})
     now = utc_naive_now()
@@ -280,6 +288,28 @@ async def test_the_numbers_of_every_screen(pg_db, monkeypatch):  # noqa: F811
         assert states == {"working": 1, "reserved": 3}
         found = [(await task_effort.task_effort(s, "main", key, now))["performers"] for key in ("a1", "a2")]
         assert found[0] == [] and len(found[1]) == 1
+        # a Broker run brings its boundaries as JSON
+        row = await s.get(RoomTaskRow, ("main", "a3"))
+        row.created_at = now - timedelta(minutes=1)
+        began, end = (f"{(now - timedelta(seconds=ago)).isoformat()}+00:00" for ago in (30, 10))
+        await s.execute(update(RoomTaskEventRow).where(RoomTaskEventRow.task_id == "a3").values(at=now - timedelta(minutes=1)))
+        await record_event(s, room="main", task_id="a3", kind="progress", agent="dot", session=row.holder_session,
+                           fencing_token=row.fencing_token, at=now - timedelta(seconds=40),
+                           data={"broker_run": {"state": "started", "run_id": 7, "principal": "dot"}})
+        await record_event(s, room="main", task_id="a3", kind="progress", agent="dot", session=row.holder_session,
+                           fencing_token=row.fencing_token, at=now, data={"broker_run": {"state": "settled", "run_id": 7, "work": [[began, end]]}})
+        for spoiled in ("abc", 7.5, True, 2**40, {"a": 1}, None):  # one bad record must not break every lane
+            await record_event(s, room="main", task_id="a3", kind="progress", agent="dot", session=row.holder_session,
+                               fencing_token=row.fencing_token, at=now, data={"broker_run": {"state": "settled", "run_id": spoiled, "work": [[began, end]]}})
+            await record_event(s, room="main", task_id="a3", kind="metadata_updated", agent="dot", session=row.holder_session,
+                               fencing_token=row.fencing_token, at=now, data={"session_run": {
+                                   "state": "stop", "run_id": spoiled, "instance": one, "usage": [{"model": "m"}]}})
     lanes = {lane.task_id: [bar.kind for bar in lane.bars] for lane in (await desktop_gantt.desktop_gantt()).items}
-    assert lanes == {"a0": ["reserved"], "a1": ["reserved"], "a2": ["reserved", "work"], "a3": ["reserved"]}
+    assert lanes == {"a0": ["reserved"], "a1": ["reserved"], "a2": ["reserved", "running"], "a3": ["reserved", "held", "work", "held"]}
     assert "a1" not in str(await agent_usage.agent_usage(1, 0))
+    async with pg_db() as s:
+        card = await card_accounting.card_accounting(s, "main", "a3", now)
+        assert (card["work"]["seconds"], card["holding"]["marked"]) == (20, 20)
+        found = await office_telemetry_work_repo.work_data(s, "main", now - timedelta(hours=1), now, {"a3": None})
+        assert [(row["busy_ms"], row["runs"]) for row in found["agents"]] == [(20_000, 1)]
+        assert await card_accounting_repo.read_spent_runs(s, "main", ["dot"], now - timedelta(hours=1), now) == []

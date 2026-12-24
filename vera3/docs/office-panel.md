@@ -249,7 +249,7 @@ AIbroker (маршрут `/management/usage` со скоупом `usage:read`); 
 ## API
 
 Все ответы типизированы в `console/contracts.py`; `Availability` помечает то, чего ещё нет. Чтение — `console/routes.py`
-(`console_index`, `get_queue`, `get_task`, `get_executors`, `get_sla`, `get_guards`, `get_stream`),
+(`console_index`, `get_queue`, `get_task`, `get_sla`, `get_guards`, `get_stream`),
 изменения — `console/actions.py`: сессия пульта плюс `require_same_origin`.
 
 | Метод и путь | Ответ / тело | Откуда данные |
@@ -259,7 +259,6 @@ AIbroker (маршрут `/management/usage` со скоупом `usage:read`); 
 | `GET /console/api/tasks/{room}/{id}` | `TaskCard` (`EventView`, `QuestionView`, `AnswerView`, `Holder`) | `task_card` → `load_detail` |
 | `POST …/{id}/answer` | `AnswerBody` | `answer` |
 | `POST …/{id}/actions/{continue\|snooze\|pause\|resume\|wait_resolve\|cancel}` | `ReasonBody` | `task_action` |
-| `GET /console/api/executors` | `ExecutorsView`: `LeaseHolderView`, `InstanceView`, `RegistryView` | `executors_view` → `live_leases`, `recent_instances` |
 | `GET /console/api/inbox/dispatcher-route` | `OfficeDispatcherRoute` с версией и шагами `RouteStep` | `get_dispatcher_route` → `office_dispatcher_route`, `dispatcher_runtime` и `queue_detail` |
 | `GET /console/api/sla?days=1..90` | `SlaView` | `sla_view` → `created_and_first_claim`, `summarize` |
 | `GET /console/api/guards` | `GuardsView`: `Guard`, `GuardChange`, `GuardHit` | порт `GuardStore.view` |
@@ -363,7 +362,7 @@ AIbroker (маршрут `/management/usage` со скоупом `usage:read`); 
   `writer_kinds` собирает все явные `source_kind` имени за 7 дней. Имя — НЕ исполнитель,
   только если каждый его явный род в окне `service` или `test`; хоть одно событие `agent`
   или `human` — исполнитель (один принципал может и обслуживать, и работать). Это правило
-  и для сводки, и для держателей аренды на экране «Исполнители». Род — только подпись для
+  и для сводки, и для держателей аренды в ней (`overview`). Род — только подпись для
   отображения, прав не даёт.
   Зарезервированные имена системы (`NOT_EXECUTORS`: owner, office_dashboard, veranda_bot,
   system) не исполнители при любом роде. **Запасной путь** — только для имён без явного
@@ -469,13 +468,13 @@ PR с теми же путями под `/console/api/studio/`. Ключ раз�
 | Экран | Сейчас | Ждёт |
 |---|---|---|
 | Главная, задачи, карточка, действия | боевые `room_tasks` и события | — |
-| Исполнители | живые аренды и экземпляры (`room_lease_instances`) | E1: `ExecutorRegistry.snapshot` → `ExecutorEntry` |
 | SLA | первый `claimed` на задачу; отменённые и проект Sandbox не считаются, незахваченная моложе 15 с не в выборке | E4: считать `office_accept` |
 | Настройки | ограничители E7 (`office_guards`): пять правил каталога, журнал «сработал бы», история с откатом | E7: «блокирует» — когда у правила появится доверенный адаптер |
 
-Порты и заглушки — `console/ports.py` (`PendingExecutorRegistry`, `NotAvailable`,
-`GuardConflict`, `GuardNotFound`), подмена — `console/deps.py` (`executor_registry`,
-`guard_store`). Интерфейс по `available=false` пишет, какого этапа ждать, и ничего не
+Порты — `console/ports.py` (`GuardStore`, `NotAvailable`, `GuardConflict`,
+`GuardNotFound`), подмена — `console/deps.py` (`guard_store`). Маршрут
+`/console/api/executors` и заглушка реестра исполнителей удалены: исполнителей отдаёт
+`/console/api/overview`. Интерфейс по `available=false` пишет, какого этапа ждать, и ничего не
 выдумывает.
 
 Ограничители — `PolicyGuardStore` (`console/guards.py`) поверх
@@ -684,7 +683,7 @@ data: {"topic":"tasks","cursor":43}
 `registrations.visible_name` берёт модель из паспорта или регистрации, место — из `hardware.name`
 или `machine`, только для текущей эпохи. Это лишь показ: в БД, проверке занятых имён, допусках,
 арендах, адресах сообщений и распознавании DOT и Duet остаются исходные `label` и `session`.
-Архив сверяет `raw_label`, `GET /console/api/executors` тоже отдаёт исходную подпись. В карточках
+Архив сверяет `raw_label`. В карточках
 задач держатель показан адресом: сессия и подключение.
 
 Координатор `claude-duet` без сессии показан по своей подписи. Он попадает в «Команду», только

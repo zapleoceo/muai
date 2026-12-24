@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
@@ -24,6 +25,7 @@ from vera_shared.room.attention import (
     NEEDS_OWNER,
     RECOVERY_HOLD,
 )
+from vera_shared.room.wait_link import awaited_cards
 
 from dashboard.console.areas import AreaRules, area_of
 from dashboard.console.contracts import BatchStage, WaitsFor
@@ -145,19 +147,19 @@ def _by_holder(question, row: RoomTaskRow | None, now: datetime) -> bool:
     return waits or row.last_progress_at is None or row.last_progress_at <= question.created_at
 
 
-def _dependency(row: RoomTaskRow, found: dict[Key, RoomTaskRow], rules: AreaRules,
-                now: datetime) -> WaitsFor | None:
+def _dependency(row: RoomTaskRow, keys: Collection[str], found: dict[Key, RoomTaskRow], rules: AreaRules,
+                now: datetime, since: datetime | None = None) -> WaitsFor | None:
     """Карточку другой области или с похожим на секрет номером не называем: только сам факт ожидания."""
-    cards = [found[(row.room, str(d))] for d in row.depends_on or []
+    cards = [found[(row.room, str(d))] for d in keys
              if str(d) != row.task_id and (row.room, str(d)) in found]
     if not cards:
         return None
     area = area_of(row, rules)
     shown = next((c for c in cards if area_of(c, rules) == area and _name(c.task_id)), None)
     if shown is None:
-        return WaitsFor(kind="task")
+        return WaitsFor(kind="task", since=since)
     live = _live(shown, now)
-    return WaitsFor(kind="task", task_id=shown.task_id,
+    return WaitsFor(kind="task", task_id=shown.task_id, since=since,
                     agent=_name(shown.lease_holder) if live else None,
                     session=_name(shown.holder_session) if live else None)
 
@@ -189,8 +191,9 @@ def _wait(item: TaskItem, now: datetime, rules: AreaRules, marks: Marks,
         agent, since = questions[_key(row)]
         return WaitsFor(kind="agent", agent=_name(agent), since=since)
     if row.waiting_until is not None and row.waiting_until > now:
-        return WaitsFor(kind="time", since=declared)
-    return _dependency(row, found, rules, now)
+        return (_dependency(row, sorted(awaited_cards(row)), found, rules, now, declared)
+                or WaitsFor(kind="time", since=declared))
+    return _dependency(row, row.depends_on or [], found, rules, now)
 
 
 def _batch(stage: Stage) -> BatchStage:

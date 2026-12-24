@@ -32,6 +32,7 @@ from vera_shared.room.task_lease import (
     apply_claim,
     claim_event,
     clear_holder_wait,
+    ended_wait,
     held_row,
     renewal_note,
     require_instance_if_canary,
@@ -238,11 +239,12 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
         if clean_resp is not None:
             row.responsible = clean_resp
         row.updated_at = row.holder_seen_at = now
+        ended: dict[str, str] = {}
         if status is not None or note is not None:
             # Only substantive progress can clear a wait or advance last_progress_at.
             row.last_progress_at = now
             row.last_progress_text = note if note is not None else f"status: {status}"
-            clear_holder_wait(row)
+            ended = ended_wait(clear_holder_wait(row), now)
             kind = "progress"
             # переход блокировки пишется раньше progress: Гантт не рисует вспышку работы
             flip = ("blocked" if status == "blocked" and prev_status != "blocked" else
@@ -274,7 +276,7 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
         await keep_waiting(s, row, now)
         await s.flush()
         await s.refresh(row)
-        return task_dict(row)
+        return {**task_dict(row), **ended}
 
 
 async def release(*, room: str, task_id: str, agent: str, fencing_token: int,

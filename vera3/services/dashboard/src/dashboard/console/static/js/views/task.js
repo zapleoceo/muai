@@ -6,7 +6,7 @@ import { duration, when } from "../format.js";
 import { invalidate, taskData } from "../store.js";
 import { actorName, agentName, checkpointText, firstSentence, plain, statusPill } from "../ui.js";
 import { liveView, reasonForm } from "../view.js";
-import { estimateFacts, estimateHistory } from "./task-estimate.js";
+import { estimateFacts, workFacts, estimateHistory } from "./task-estimate.js";
 import { taskAccounting } from "./task-accounting.js";
 import { personalMark } from "./personal-mark.js";
 import { taskSource } from "./task-source.js";
@@ -71,14 +71,6 @@ function handoff(card, reload) {
     h("p", {class: "muted"}, "Укажите, сколько времени потребуется выбранному агенту. Прогноз не меняет срок задачи. До приёма задача остаётся у PM."), form);
 }
 
-function workDuration(seconds) {
-  if (seconds < 60) return seconds + " с";
-  const minutes = Math.floor(seconds / 60) % 60;
-  const hours = Math.floor(seconds / 3600);
-  return [hours && hours + " ч", minutes && minutes + " мин", !hours && seconds % 60 && seconds % 60 + " с"]
-    .filter(Boolean).join(" ");
-}
-
 function facts(card) {
   const item = card.item;
   const pairs = [
@@ -90,7 +82,7 @@ function facts(card) {
     ["Причина", item.attention_reason && !item.waiting_until && item.attention_reason],
     ["Выполняли", card.performers?.length > 1 && card.performers.join(", ")],
     ["Исполнитель", card.performers?.length === 1 && card.performers[0]],
-    ["Владение без пауз", card.work_seconds != null && workDuration(card.work_seconds)],
+    ...workFacts(card),
     ["Токены по квитанциям", card.tokens != null && (card.tokens_uncertain ? "≈ " : "") + card.tokens.toLocaleString("ru-RU")],
     ["Отвечает", card.responsible === "Server_Dispatcher" && !item.holder
       ? (item.waiting_until && !item.wait_elapsed ? "Диспетчер" : "Диспетчер подбирает исполнителя")

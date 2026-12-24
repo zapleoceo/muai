@@ -21,7 +21,9 @@ async def test_task_and_event_in_one_window(served, chromium, width):
             response = await route.fetch()
             data = await response.json()
             await route.fulfill(json={**data, "task_number": 64677, "performers": ["Acer Demo"],
-                                      "work_seconds": 3720, "tokens": 0, "tokens_uncertain": True})
+                                      "work_seconds": 3720, "work_partial": False, "work_paused": 600,
+                                      "holding": {"seconds": 7320, "marked": 3720, "waited": 0, "unmarked": 3600, "at_least": True},
+                                      "tokens": 0, "tokens_uncertain": True})
 
         await page.route("**/api/tasks/main/T-held", measured)
         trigger = board.locator(".kcard[data-task='T-held']")
@@ -29,6 +31,10 @@ async def test_task_and_event_in_one_window(served, chromium, width):
         dialog = app.get_by_role("dialog", name="Задача №64677")
         await dialog.get_by_text("Acer Demo", exact=True).wait_for()
         await dialog.get_by_text("1 ч 2 мин", exact=True).wait_for()
+        for name, value in (("Подтверждённая работа", "1 ч 2 мин"), ("Пауза во время прогона", "10 мин, это время входит в работу"), ("Была у исполнителя", "не меньше 2 ч 2 мин"),
+                            ("Из них не отмечено", "не меньше 1 ч")):
+            shown = await dialog.locator(f"dt:text-is('{name}') + dd").first.inner_text()
+            assert shown.replace("\xa0", " ") == value, name
         assert await dialog.locator("dt:has-text(\"Токены по квитанциям\") + dd").inner_text() == "≈ 0"
         draft = dialog.get_by_label("Ответ", exact=True)
         await draft.fill("Согласовать")
@@ -89,6 +95,38 @@ async def test_detail_preserves_originating_app(served, chromium):
         await page.wait_for_url("**/#family-tree")
         assert len(page.context.pages) == 1
         assert await vera.get_by_role("link", name="Поручение").is_visible()
+        assert errors == []
+    finally:
+        await page.context.close()
+
+
+async def test_words_about_recorded_work(served, chromium):
+    """Nothing recorded is never a zero, and an estimate is compared only with recorded work."""
+    page, errors = await browser.open_console(chromium, served, 1280)
+    try:
+        found = await page.evaluate("""async () => {
+          const {estimateFacts, workFacts} = await import('./static/js/views/task-estimate.js');
+          const estimate = more => ({history:[], waits:[], closed:false, first_hours:2, remaining_seconds:null, unmarked_seconds:0, ...more});
+          const held = {seconds:7200, marked:null, waited:0, unmarked:7200, at_least:false};
+          const show = (facts, name) => (facts.find(f => f[0] === name)?.[1] || null)?.replaceAll('\\u00a0', ' ') ?? null;
+          const left = more => show(estimateFacts({estimate_hours:2, work_seconds:null, estimate:estimate(more)}), 'Осталось');
+          const done = more => show(estimateFacts({estimate:estimate({closed:true}), ...more}), 'Оценка и работа');
+          const card = more => ['Подтверждённая работа', 'Была у исполнителя', 'Из них не отмечено']
+            .map(name => show(workFacts({work_seconds:null, ...more}), name));
+          return {
+            left: [left({}), left({unmarked_seconds:7200}), left({remaining_seconds:3600, unmarked_seconds:1200}),
+              left({remaining_seconds:3600}), left({remaining_seconds:0})],
+            done: [done({work_seconds:null}), done({work_seconds:600, work_partial:true}), done({work_seconds:600})],
+            card: [card({holding:held}), card({work_seconds:600, work_partial:true, holding:{...held, unmarked:null, at_least:true}}), card({})],
+          };
+        }""")
+        assert found == {
+            "left": ["не сравнить: законченной работы не отмечено", "не сравнить: законченной работы не отмечено, не отмечено 2 ч",
+                     "не больше 1 ч, не отмечено 20 мин", "≈ 1 ч", "по оценке время вышло, нужна новая"],
+            "done": ["первая оценка 2 ч, работа не отмечена, не сравнить", "первая оценка 2 ч, работа не меньше 10 мин, не сравнить",
+                     "первая оценка 2 ч, работа 10 мин"],
+            "card": [["не отмечена", "2 ч", "2 ч"], ["не меньше 10 мин", "не меньше 2 ч", "неизвестно сколько"], [None, None, None]],
+        }
         assert errors == []
     finally:
         await page.context.close()

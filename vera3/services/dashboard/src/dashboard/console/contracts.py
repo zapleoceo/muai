@@ -176,16 +176,29 @@ class EstimateView(BaseModel):
     """Оценка собственной работы агента (docs/agent-room.md). Ожидание — отдельно."""
     closed: bool = False
     first_hours: float | None = None
-    remaining_seconds: int | None = None
+    remaining_seconds: int | None = None  # None: no recorded work to compare the estimate with
+    unmarked_seconds: int = 0  # in hand after the estimate without a record: the remainder is an upper bound
     ready_at: datetime | None = None
     waits: list[WaitTime] = []
     history: list[EstimatePoint] = []
 
 
+class HoldingView(BaseModel):
+    """`card_coverage.holding_row`: the time in hand, recorded work, waits and the rest. None is unknown."""
+    seconds: int
+    marked: int | None
+    waited: int
+    unmarked: int | None
+    at_least: bool
+
+
 class TaskCard(BaseModel):
     task_number: int | None = None
     performers: list[str] = []
-    work_seconds: int | None = None
+    work_seconds: int | None = None  # only recorded runs, None without one
+    work_partial: bool = False
+    work_paused: int = 0  # a pause was recorded during a confirmed run: inside `work_seconds`, a conflict
+    holding: HoldingView | None = None
     tokens: int | None = None
     tokens_uncertain: bool = False
     estimate_hours: float | None = None
@@ -204,46 +217,6 @@ class TaskCard(BaseModel):
     actions: list[str]
     events: list[EventView]
     questions: list[QuestionView]
-
-
-class LeaseHolderView(BaseModel):
-    agent: str
-    session: str | None
-    account: str | None
-    tasks: list[str]
-    lease_until: datetime
-
-
-class InstanceView(BaseModel):
-    instance_id: str
-    principal: str
-    label: str | None
-    epoch: int
-    seen_age_s: int
-
-
-class ExecutorEntry(BaseModel):
-    """Поля реестра по контракту e0-1 (`office_executors`)."""
-    executor_id: str
-    principal: str
-    runtime: str
-    machine: str
-    account: str | None
-    status: Literal["enrolling", "ready", "busy", "sleeping", "quota", "offline", "disabled"]
-    tier: str
-    quota_state: Literal["ok", "low", "exhausted"]
-    quota_reset_at: datetime | None
-    ready_until: datetime | None
-
-
-class RegistryView(Availability):
-    executors: list[ExecutorEntry] = []
-
-
-class ExecutorsView(BaseModel):
-    holders: list[LeaseHolderView]
-    instances: list[InstanceView]
-    registry: RegistryView
 
 
 class StageSla(BaseModel):
