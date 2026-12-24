@@ -168,6 +168,11 @@ def test_same_mask_in_another_mailbox_is_another_card():
     assert bidv.fingerprint("fixture", " ") == ""
 
 
+def test_words_of_refusal_in_the_text_do_not_hide_a_payment():
+    item = parse("Total paid 250,000 VND\nNếu giao dịch không thành công, vui lòng liên hệ", "BIDV: notice")
+    assert item["classification"] == "unverified" and item["needs_review"] and "отказе" in item["reason"]
+
+
 def test_refusal_on_an_own_card_stays_declined():
     assert parse(refusal(), DECLINED, own=OWN)["classification"] == "declined"
 

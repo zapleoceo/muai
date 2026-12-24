@@ -20,6 +20,14 @@ TOTAL = re.compile(r"(?<![\w-])(?<!sub )(?:grand total|total|итого|всег
 DUE = re.compile(r"(?:amount due|total due|balance due|сумма к оплате|итого к оплате|cần thanh toán)\s*[:=]?\s*$", re.I)
 MOVED = re.compile(r"(?:charged|debited|refunded|received|payment(?: of)?|instal?lment(?: \d+(?: of \d+)?)?|взнос|предоплата|списан[оаы]?|оплачен[оаы]?|возврат)\s*[:=]?\s*$", re.I)
 SEVERAL = re.compile(r"instal?lment|взнос|рассрочк|предоплат|partial payment|\bdeposit\b|\bbalance paid\b|\b\d+ of \d+ payments", re.I)
+_MOVE = (r"(?:paid|charged|debited|spent|credited|refunded|received|списан[оаы]?|оплачен[оаы]?|зачислен[оаы]?|возвращен[оаы]?|"
+         r"оплатил[аи]?|заплатил[аи]?|потратил[аи]?|отдал[аи]?|перев[её]л[аи]?|đã thanh toán|bạn trả|ghi nợ|ghi có)")
+_LINK = (r"(?:you|us|your|the|a|total|of|only|just|exactly|card|account|balance|from|with|using|to|sum|amount|"
+         r"вам|вас|всего|ровно|с|со|на|карты?|карту|карте|сч[её]та?|баланса|сумм[аыу])")
+BEFORE = re.compile(rf"(?<!\w){_MOVE}(?:\s+{_LINK}(?!\w)){{0,5}}\s*[:=+−–—-]?\s*$", re.I)
+AFTER = re.compile(rf"\s*(?:(?:was|were|has been|have been|is|успешно)\s+)?{_MOVE}(?!\w)(?!\s+(?:monthly|per|every|each|ежемесячно))", re.I)
+NOT_YET = re.compile(r"(?:(?<!\w)(?:will|would|may|can|could|might|must|should|to|not|never|if|unless|until|get|gets|getting|earn|"
+                     r"не|если|буд[уе]т)|n['’]t|['’]ll)(?:\s+(?:you|we|вы|be|been|have|has|already|get|уже))*\s*$", re.I)
 MARK = r"(?:number|no\.|no(?!\w)|id(?!\w)|code|номер|#|№)"
 NUMBERS = {kind: re.compile(rf"(?<!\w)(?:{words})\s*[:#№]?\s*(?=[\w.‐-―-]*\d)([a-z0-9][a-z0-9.‐-―-]{{3,40}})(?<!\.)", re.I)
            for kind, words in (("receipt", rf"(?:receipt|чека?|квитанци[ия])\s*{MARK}|номер чека"),
@@ -51,16 +59,24 @@ class Receipt:
     when: datetime | None = None
 
     def identity(self, seller: str) -> str:
-        """Доказанный номер оплаты для склейки писем. Пусто — письма остаются отдельными строками.
+        """Доказанный номер оплаты для склейки писем одного отправителя. Пусто — письма остаются отдельными строками.
 
         По одному заказу, брони или счёту платят несколько раз, даже в один день: их номер оплату не доказывает.
         """
-        if self.kind not in STRONG:
+        if self.kind not in STRONG or not seller:
             return ""
         day = self.when.date().isoformat() if self.when else ""
         if len(self.number) < UNIQUE:
-            return ":".join((self.kind, seller, self.number, day)) if seller and day else ""
-        return self.number if self.kind == "payment" else ":".join((self.kind, seller, self.number))
+            return ":".join((self.kind, seller, self.number, day)) if day else ""
+        return ":".join((self.kind, seller, self.number))
+
+
+def stated(line: str, after: str) -> bool:
+    """Рядом с суммой прямо сказано, что деньги прошли: «You paid 5 USD», «5 USD списано». «Will be charged» — ещё нет."""
+    if AFTER.match(after):
+        return True
+    m = BEFORE.search(line)
+    return bool(m) and not NOT_YET.search(line[:m.start()])
 
 
 @dataclass
@@ -136,6 +152,10 @@ def read(body: str, subject: str, matches: list[re.Match], quoted: set[int]) -> 
     (total, places), = found.values.items()
     if len(places) > 1 and (not repeats or SEVERAL.search(text)):
         return None  # без номера чека не доказать, что это повтор, а не вторая такая же оплата
+    told = {i for i in active if parse_money(matches[i]) and stated(
+        body[max(matches[i-1].end() if i else 0, matches[i].start()-95):matches[i].start()].rstrip().split("\n")[-1], "")}
+    for i in told:
+        moved.setdefault(parse_money(matches[i]), []).append(i)
     if any(money[0] == total[0] and i not in places for money, hits in moved.items() for i in hits):
         return None  # другая валюта — это та же оплата, пересчитанная банком
     same = {i for i in active if parse_money(matches[i]) == total}

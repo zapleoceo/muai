@@ -1,12 +1,15 @@
 """Один платёж — одна строка на разборе. Все письма, номера и суммы выдуманы."""
 from __future__ import annotations
 
+from collections import defaultdict
 from datetime import datetime
+from decimal import Decimal
 
 import pytest
 import test_console_browser as browser
 from console_kit import client, console_app
 from dashboard.console.finance import ledger, receipt, sources
+from dashboard.console.studio_team import state as st
 from test_finance import URL, entry, seed_receipts, write
 from vera_shared.money.amounts import MONEY
 
@@ -132,6 +135,13 @@ async def test_order_or_invoice_number_does_not_swallow_the_second_payment(sqlit
         assert (await c.get(URL + MONTH)).json()["summaries"]["USD"]["expense"] == str(2 * int(amount))
 
 
+def _rows(monkeypatch, text, subject="Notice"):
+    monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["gmail","fixture"]]')
+    row = defaultdict(lambda: None, id=1, source="gmail", account="fixture", project="personal", at=datetime(2026, 1, 3, 5),
+                      content=text, meta={"subject": subject, "from": SHOP})
+    return sources.extract(row, set())
+
+
 def _letter(text, day=3, subject="Payment confirmation", shop=SHOP, **meta):
     return {"content_text": text, "metadata_": {"subject": subject, "from": shop, "payer": "self", "account_owner": "self", **meta},
             "occurred_at": datetime(2026, 1, day, 5)}
@@ -167,8 +177,20 @@ REAL = {
         {"text": "Receipt. Amount paid $30.00"}, {"text": "Receipt. Amount paid $30.00"}]}}]),
     "repeated receipt letter": (1, [_paid("Receipt number 1111-2222", 30, 3), _paid("Receipt number 1111-2222", 30, 3)]),
     "repeated short receipt of one day": (1, [_paid("Receipt number 0001", 30, 3), _paid("Receipt number 0001", 30, 3)]),
-    "bank and shop name one operation": (1, [_letter("Receipt. Transaction ID OP-12345678 Amount paid $30.00"),
-                                             _letter("Charged 30 USD transaction ID OP-12345678", **NOTE, shop="Bank <b@bank.example>")]),
+    "long payment number of two shops": (2, [_letter("Charged 30 USD transaction ID PAY12345678", **NOTE),
+                                             _letter("Charged 30 USD transaction ID PAY12345678", **NOTE, shop="Other <pay@other.example>")]),
+    "long number in receipts of two shops": (2, [_letter("Receipt. Transaction ID PAY12345678 Amount paid $30.00"),
+                                                 _letter("Receipt. Transaction ID PAY12345678 Amount paid $30.00",
+                                                         shop="Other <pay@other.example>")]),
+    "two shops of one payment service": (2, [_letter("Charged 30 USD transaction ID PAY12345678", **NOTE, shop="A <r@pay.example>"),
+                                             _letter("Charged 30 USD transaction ID PAY12345678", **NOTE, shop="B <r@pay.example>")]),
+    "one person forwards two shops": (2, [
+        _letter(f"From: {shop}\nCharged 30 USD transaction ID PAY12345678", subject="Fwd: Notice", shop="Me <me@home.example>")
+        for shop in (SHOP, "Other <pay@other.example>")]),
+    "same letter of one shop": (1, [_letter("Charged 30 USD transaction ID PAY12345678", **NOTE)] * 2),
+    "letter and its forwarded copy": (1, [
+        _letter("Charged 30 USD transaction ID PAY12345678", **NOTE),
+        _letter(f"From: {SHOP}\nCharged 30 USD transaction ID PAY12345678", subject="Fwd: Notice", shop="Me <me@home.example>")]),
 }
 
 
@@ -199,7 +221,7 @@ async def test_rejecting_one_instalment_keeps_the_other_and_the_bill(sqlite_db):
 
 
 @pytest.mark.parametrize(("text", "status"), [
-    ("Receipt number 1111-2222 Amount paid $12.00 Payment failed", "declined"),
+    ("Receipt number 1111-2222 Amount paid $12.00 Payment failed", "unverified"),
     ("Payment failed\nReceipt number 1111-2222\nAmount paid $12.00", "unverified"),
     ("Receipt number 1111-2222 Amount paid $12.00 If a payment failed, write us", "unverified"),
     ("Receipt number 1111-2222 Amount paid $12.00 pending", "hold"),
@@ -209,6 +231,46 @@ async def test_refusal_inside_a_receipt_is_not_an_expense(sqlite_db, text, statu
     async with client(console_app()) as c:
         item, = await _items(c)
         assert item["classification"] == status and item["needs_review"] is (status != "declined")
+
+
+@pytest.mark.parametrize("sign", ["special offer", "special price", "starting at 3 months", "will be charged later",
+                                  "if you upgrade", "Payment failed yesterday", "declined before", "unsubscribe", "promo code",
+                                  "предлагаем скидку", "Отклонён прошлый платёж", "limit"])
+@pytest.mark.parametrize("paid", ["You paid 5 USD", "charged your card a total of 5 USD", "5 USD was charged", "Списано: 5 USD",
+                                  "Заплатил 5 USD", "Paid with account balance: 5 USD"])
+async def test_no_sign_outweighs_an_explicit_payment(monkeypatch, sign, paid):
+    item, = _rows(monkeypatch, f"{sign}, thank you. {paid}")
+    assert item["needs_review"] and item["classification"] in ("receipt", "unverified")
+
+
+async def test_offer_beside_a_payment_is_a_receipt_and_a_promise_is_not(monkeypatch):
+    item, = _rows(monkeypatch, "special offer for you. You paid 5 USD")
+    assert item["classification"] == "receipt" and item["kind"] == "expense"
+    for text in ("special offer: you will be charged 5 USD", "special offer: get paid 5 USD", "special offer if you paid 5 USD",
+                 "special price, you could have paid 5 USD", "special price 5 USD"):
+        assert not any(i["needs_review"] for i in _rows(monkeypatch, text)), text
+    assert _rows(monkeypatch, "special offer, вам не списано 5 USD")[0]["classification"] == "offer"
+
+
+async def test_other_payment_inside_a_receipt_is_not_its_part(monkeypatch):
+    rows = _rows(monkeypatch, "Receipt number 1111-2222 Amount paid $12.00\nYesterday you paid $5.00")
+    assert [i["amount"] for i in rows if i["needs_review"]] == ["12.00", "5.00"]
+
+
+@pytest.mark.parametrize("legacy", ["PAY12345678"])
+async def test_posted_proof_without_a_sender_does_not_hide_another_shop(sqlite_db, legacy):
+    await seed_receipts([_letter(f"Charged 30 USD transaction ID {legacy}", **NOTE, shop=shop)
+                         for shop in (SHOP, "Other <pay@other.example>")])
+    async with client(console_app()) as c:
+        first, second = await _items(c)
+        assert second["possible_duplicate"]
+        await write(c, entry(amount="30", day=first["day"], account="Карта"), first["id"])
+        row = await st.find(ledger.STORE, first["id"])
+        old = {**row, "proof": sources._proof(legacy, "expense", "USD", Decimal("30"))}
+        await st.edit(ledger.STORE, first["id"], row["rev"], {k: v for k, v in old.items() if k not in ("id", "rev")})
+        left, = await _items(c)
+        assert left["id"] == second["id"] and left["possible_duplicate"]
+        assert len((await c.get(URL + "/history" + MONTH)).json()["items"]) == 2
 
 
 async def test_family_group_is_not_a_channel(sqlite_db):
