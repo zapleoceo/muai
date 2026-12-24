@@ -160,7 +160,7 @@ progress{width:100%;height:10px;accent-color:var(--accent)}
 .sections-menu{display:none}
 /* An outward ring gets cropped by the horizontal section scroller and the dock. */
 #bar :focus-visible,
-:is(.section-strip,.desk-timeline,.desk-actions,.lane-grid,.desk-accounts,.subsections) :focus-visible {
+:is(.section-strip,.desk-timeline,.desk-actions,.desk-accounts,.subsections) :focus-visible {
   outline:2px solid var(--focus); outline-offset:-3px;
 }
 #bar :focus-visible, #dock :focus-visible { outline-color:var(--shell-ink); }

@@ -815,55 +815,33 @@ async def test_board_live_titles_age_and_reorder_keep_the_right_action(served, c
 
 
 @pytest.mark.parametrize("width", [375, 1280])
-async def test_summary_area_switch_keeps_legacy_history_all_only(served, chromium, width):
-    await tasks.claim(room="main", task_id="T-work", agent="codex", lease_seconds=60,
-                      title="Рабочая задача", paths=["D:/Projects/SintOS/api"])
-    await tasks.release(room="main", task_id="T-work", agent="codex", fencing_token=1,
-                        status="open")
+async def test_desktop_has_no_task_board_and_ignores_the_saved_area(served, chromium, width):
+    """Доска задач живёт в разделе «Задачи». Сохранённая раньше область стол не прячет."""
     page, problems = await open_console(chromium, served, width)
+    asked = []
+    page.on("request", lambda request: asked.append(request.url))
+    await page.evaluate("""localStorage.setItem("console.kanban", JSON.stringify({area: "work"}))""")
+    await page.reload()
     summary = view(page, "summary")
     await summary.get_by_role("heading", name="Тебя ждёт 1 вопрос").wait_for()
-    switch = summary.get_by_role("group", name="Область")
-
-    async def check_feeds():
-        inbox = await summary.locator(".inbox-feed").bounding_box()
-        events = await page.locator("#launcher .now").bounding_box()
-        assert inbox and events
-        if width > 850:
-            assert abs(inbox["y"] - events["y"]) <= 1
-            assert inbox["x"] >= events["x"] + events["width"]
-        else:
-            assert inbox["y"] >= events["y"] + events["height"]
-            assert inbox["x"] + inbox["width"] <= width
-
-    await check_feeds()
-    # вопрос T-held — личная задача: в «Работе» его нет, цифры — только рабочих задач
-    await switch.get_by_role("button", name="Работа").click()
-    await page.locator("#vo-unified-dashboard").wait_for(state="detached")
-    assert not await summary.locator(".desk-actions").count()
-    assert not await page.locator("#launcher .inbox-feed, #launcher .now").count()
-    office = page.locator("#launcher .vo-office")
-    show_all = office.get_by_role("button", name="показать всё")
-    await show_all.wait_for()
-    await office.locator("[data-vo-open=owner]").click()
-    await office.locator("[data-vo-dept-window=owner]").click()
-    board = view(page, "tasks").locator(".board")
-    await board.locator("[data-task='T-work']").wait_for()
-    assert not await board.locator("[data-task='T-held']").count()
-    await page.get_by_role("button", name="Рабочий стол", exact=True).click()
-    await page.reload()
-    await office.wait_for()
-    await page.wait_for_function(
-        "document.querySelector('.vo-office').dataset.voScope === 'work'"
-    )
-    await show_all.wait_for()
-    assert not await page.locator("#vo-unified-dashboard").count()
-    await show_all.click()
-    await summary.get_by_role("heading", name="Тебя ждёт 1 вопрос").wait_for()
-    await check_feeds()
-    await summary.locator(".inbox-feed").scroll_into_view_if_needed()
-    await shot(page, f"feeds-{width}")
-    assert await summary.get_by_text("Задачи за 24 часа").count() == 0
+    assert not await page.locator("#launcher").get_by_text("Все задачи").count()
+    assert not await page.locator("#launcher").get_by_role("group", name="Область").count()
+    assert not [url for url in asked if url.endswith("/api/stuck")]
+    inbox = await summary.locator(".inbox-feed").bounding_box()
+    events = await page.locator("#launcher .now").bounding_box()
+    if width > 850:
+        assert abs(inbox["y"] - events["y"]) <= 1
+        assert inbox["x"] >= events["x"] + events["width"]
+        # На месте убранного виджета не остаётся пустой строки.
+        gantt = await page.locator("#launcher .desk-gantt").bounding_box()
+        assert 0 <= events["y"] - (gantt["y"] + gantt["height"]) <= 20
+    else:
+        assert inbox["y"] >= events["y"] + events["height"]
+        assert inbox["x"] + inbox["width"] <= width
+    assert await no_sideways_scroll(page)
+    await shot(page, f"desktop-{width}")
+    await go(page, "office", "tasks")
+    await view(page, "tasks").locator("[data-task='T-held']").wait_for()
     assert problems == []
 
 
@@ -1290,15 +1268,7 @@ async def test_phone_lands_on_real_cards_and_labels_blockers(served, chromium):
     async def queue(route):
         await route.fulfill(json={"items": items, "done_day": {"all": 0}, "completed_count": 0})
 
-    async def stuck(route):
-        # честное «Застряли» (K3): заблокированные названы отдельно и в колонку не входят
-        area = {"count": 0, "items": [], "groups": [
-            {"key": "stuck", "label": "застряли", "count": 0},
-            {"key": "blocked", "label": "заблокированы", "count": 9}]}
-        await route.fulfill(json={"after_s": 3600, "areas": dict.fromkeys(("all", "work", "personal"), area)})
-
     await context.route("**/api/queue/board", queue)
-    await context.route("**/api/stuck", stuck)
     page = await context.new_page()
     await page.goto(f"{served}/console/#tasks")
     board = view(page, "tasks").locator(".board")
@@ -1315,14 +1285,6 @@ async def test_phone_lands_on_real_cards_and_labels_blockers(served, chromium):
     blocked = board.locator("[data-column='stuck']")
     assert await blocked.get_by_text("заблокирована", exact=True).count() == 9
     assert await no_sideways_scroll(page)
-    await go(page, "office", "summary")
-    figures = view(page, "summary").locator("[data-figure] b")
-    await figures.first.wait_for()
-    counts = await figures.evaluate_all(
-        "nodes => Object.fromEntries(nodes.map(n => [n.closest('[data-lane]').dataset.lane, n.textContent]))")
-    assert counts == {"new": "8", "work": "1", "me": "0", "waiting": "0", "stuck": "0", "done": "0"}
-    assert "заблокированы 9" in await view(page, "summary").locator(".lane-note").inner_text()
-    await shot(page, "390-summary")
     await context.close()
 
 

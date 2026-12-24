@@ -36,7 +36,7 @@ def _routes(count=len(NAMES), down=(), moves=None, twin=False):
         _card("T-1", "Собрать отчёт по сверке операций за прошлую неделю", "claude", "Claude-A"),
         _card("T-2", "Проверить выкладку", "claude", "Claude-A"),
         _card("T-3", "Ждёт решения по доступу", "claude-duet", "Duet-1", "blocked"),
-        _card("T-4", "Разобрать очередь", "broker-claude", "Server-A"),
+        {**_card("T-4", "Разобрать очередь", "broker-claude", "Server-A"), "asks_owner": True},
         _card("T-5", "Работа без регистрации", "codex", "Нет в реестре"),
     ] if count else []
 
@@ -134,15 +134,21 @@ async def test_every_active_agent_is_on_the_map_with_its_facts(served, chromium,
         lead = person("Claude-A")
         await expect(lead).to_have_attribute("data-state", "work")
         await expect(lead.locator(".vo-person-doing")).to_have_text("Собрать отчёт по сверке операций…")
-        await expect(lead).to_contain_text("claude-opus-5-6 · claude-code")
+        await expect(lead.locator(".vo-tasks [title^='в работе: 2']")).to_have_count(1)
+        # Справа от портрета только имя и карточка; состояние точкой под ним, модель и отметки в панели.
+        assert (await lead.locator(".vo-person-text").inner_text()).split("\n") == [
+            "Claude-A", "Собрать отчёт по сверке операций…"]
+        await expect(lead.locator(".vo-under .vo-state")).to_have_attribute("title", re.compile("^в работе"))
+        dot_box, face_box = [await lead.locator(css).bounding_box() for css in (".vo-under", ".portrait")]
+        assert dot_box["y"] >= face_box["y"] + face_box["height"]
         await expect(lead.locator(".vo-tasks b")).to_have_text("2")
-        await expect(lead.locator(".vo-chart rect[data-empty=false]")).to_have_count(3)
         await expect(person("Claude-B")).to_contain_text("пауза по квоте")
         await expect(person("Duet-1")).to_have_attribute("data-state", "stuck")
         await expect(person("Duet-2")).to_contain_text("свободен")
-        await expect(person("Duet-2").locator(".vo-chart")).to_have_count(0)
-        await expect(person("Codex-A")).to_contain_text("модель не сообщена")
         await expect(person("Нет в реестре")).to_contain_text("Работа без регистрации")
+        # Дмитрий не агент: фигуры нет, вопрос к нему виден у того, кто ждёт ответа.
+        await expect(office.locator("[data-vo-room=owner]")).to_have_count(0)
+        await expect(person("Server-A").locator(".vo-tasks i[data-s=asks]")).to_have_text("?")
         await expect(office.locator("[data-vo-room=otk]")).to_contain_text("sonnet-fixture")
         await expect(office.locator("[data-vo-room=pm]")).to_contain_text("неизвестно")
         # У каждой картинки есть файл, у отдела и сессии разные лица, у DOT одно и то же.
@@ -178,7 +184,12 @@ async def test_every_active_agent_is_on_the_map_with_its_facts(served, chromium,
         await expect(office).not_to_contain_text(EMPTY)
         assert await browser.no_sideways_scroll(page)
 
+        await person("Codex-A").click()
+        await expect(panel).to_contain_text("сессия не сообщила")
+        await expect(panel.locator(".vo-chart")).to_have_count(0)
         await lead.click()
+        await expect(panel).to_contain_text("claude-opus-5-6")
+        await expect(panel.locator(".vo-chart rect[data-empty=false]")).to_have_count(3)
         await expect(panel.locator(".vo-dept-leases .vo-card")).to_have_count(2)
         await expect(panel).to_contain_text("отдал 2 · получил 3")
         await expect(panel.locator("h4")).to_be_in_viewport()
@@ -420,7 +431,6 @@ async def test_unknown_is_never_shown_as_confirmed(served, chromium, fault):
         await expect(people.filter(has_text="Карточек нет")).to_have_count(0)
         await expect(office.locator(".vo-floor .vo-person:not([data-state=unknown])")).to_have_count(0)
         await expect(office.locator("[data-vo-room=dev] .vo-state")).to_have_text("неизвестно")
-        await expect(office.locator("[data-vo-room=owner] .vo-state")).to_have_text("неизвестно")
         await expect(office.locator(".vo-hop")).to_have_count(0)
         await expect(panel).to_contain_text("Неизвестно: доска")
         await spoil()

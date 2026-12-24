@@ -55,6 +55,6 @@ async def test_no_line_when_the_endpoint_is_down(served, chromium, sqlite_db):
     await context.route("**/api/pending-cancellations", lambda route: route.fulfill(status=500, body="boom"))
     page = await context.new_page()
     await page.goto(f"{served}/console/#summary")
-    await view(page, "summary").locator(".desk-kanban").wait_for()
+    await view(page, "summary").locator(".inbox-feed").wait_for()
     assert await page.locator("details.pending-cancel").count() == 0
     await context.close()

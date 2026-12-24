@@ -1,5 +1,4 @@
 /** Стол пользуется тем же потоком событий и кэшем, что и открытые окна. */
-import { loadArea } from "../area.js";
 import { api, h, icon, usd } from "../kit.js";
 import { spending } from "../views/owner-usage.js";
 import { openSpending } from "../views/broker-usage.js";
@@ -11,7 +10,6 @@ import { virtualOffice } from "./virtual-office.js";
 import { timeline } from "./timeline.js";
 import { gantt } from "./gantt.js";
 import { homeView } from "../views/home.js";
-import { suspendInboxFeed } from "../views/inbox-feed.js";
 import { accountHeader, accountOf, confirmedExecutors, connectedSession, linkedExecutors } from "./accounts.js";
 
 const clock = new Intl.DateTimeFormat("ru-RU", { hour: "2-digit", minute: "2-digit" });
@@ -89,7 +87,7 @@ function executorGroups(entries, generatedAt, openExecutor, people) {
       })));
 }
 
-export function widgets(ctx, open) {
+export function widgets(ctx) {
   const root = document.getElementById("launcher");
   const scope = document.createTextNode("Расходы API");
   const cost = metric(scope, "wallet", () => openSpending(ctx));
@@ -123,12 +121,11 @@ export function widgets(ctx, open) {
   const officeMap = virtualOffice(ctx, () => visible() && !ctx.focus());
   const unified=h("div", { id: "vo-unified-dashboard", class: "desk-grid" },
     h("div", { class: "desk-metrics" }, inboxSla.node, devSla.node, cost.node, people.node, health.node, names, connectorDetails), feed, side);
-  root.append(officeMap.root);
-  if (loadArea()==="all") root.append(unified);
+  root.append(officeMap.root, unified);
 
   let version = 0;
   let lastStats = 0;
-  let home, redrawHome=false;
+  let home;
   function visible() { return !document.hidden && !root.hidden; }
   let serviceVersion = 0;
   let connectorGroups = [];
@@ -144,7 +141,6 @@ export function widgets(ctx, open) {
     if (!connectorDetails.hidden) connectorRows();
   }
   function services() {
-    if (loadArea()!=="all") return;
     const current = ++serviceVersion;
     spending(ctx).then(([area, today, month]) => {
       if (current !== serviceVersion) return;
@@ -156,7 +152,6 @@ export function widgets(ctx, open) {
   }
   let hubVersion = 0;
   function refreshHub() {
-    if (loadArea()!=="all") return;
     const current = ++hubVersion;
     return hubData().then(status => {
       if (current !== hubVersion) return;
@@ -206,11 +201,9 @@ export function widgets(ctx, open) {
   async function changed() {
     if (!visible()) return;
     officeMap.refresh();
-    if (loadArea()!=="all") return true;
     const current = ++version;
-    if (!home) home = homeView(queue, { open });
-    else home.refresh({ keepInput: !redrawHome });
-    redrawHome=false;
+    if (!home) home = homeView(queue);
+    else home.refresh({ keepInput: true });
     if (Date.now() - lastStats > 5000) {
       lastStats = Date.now();
       updateStats(lastStats);
@@ -259,16 +252,5 @@ export function widgets(ctx, open) {
   }
   document.addEventListener("visibilitychange", show);
   setInterval(show, 60000);
-  function areaChanged() {
-    lastStats=0; version++; serviceVersion++; hubVersion++;
-    if (loadArea()==="all") {
-      if(!unified.isConnected){root.append(unified);redrawHome=true;}
-    } else {
-      suspendInboxFeed();
-      unified.remove();
-    }
-    officeMap.areaChanged();
-    if(visible())show();
-  }
-  return {show,changed,refreshHub,inboxChanged:()=>officeMap.refresh(),areaChanged};
+  return {show,changed,refreshHub,inboxChanged:()=>officeMap.refresh(),areaChanged:officeMap.areaChanged};
 }
