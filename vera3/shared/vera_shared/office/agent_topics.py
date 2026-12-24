@@ -33,6 +33,7 @@ def from_label(label: str) -> str:
     while words and _KNOWN.fullmatch(words[-1].strip(",.:;·")):
         words.pop()
     text = " ".join(words).strip(" ,.:;·–—-")
+    text = re.sub(r"^\d+\s*[·–—-]\s*", "", text)  # «Claude Acer 2 · помощник A»: номер окна не занятие
     if not re.search(r"[а-яё]{3}", text, re.I):
         return ""
     if len(text) > LIMIT:

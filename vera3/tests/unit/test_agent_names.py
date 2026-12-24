@@ -44,6 +44,8 @@ def test_a_recognized_place_wins_over_an_unfamiliar_text():
     ("owner", None, None, None, "Дима"),
     ("", "vera", None, None, "Вера"),
     ("", "", None, None, "Исполнитель"),
+    ("", "Терра", None, None, "Терра"),
+    ("", "unit_7", None, None, "Исполнитель"),
 ])
 def test_agent_name(principal, session, label, place, name):
     assert agent_name(principal, session, label, place) == name

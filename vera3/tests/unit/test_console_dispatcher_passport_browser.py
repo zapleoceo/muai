@@ -457,7 +457,7 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         await expect(group.locator(".ag-window")).to_contain_text("использовано 27% · сброс")
         await expect(acer.locator(".ag-report")).to_have_text("Отчёт · 5 мин назад")
         await expect(group.locator(".ag-report.muted")).to_have_text("Устаревший отчёт · 45 мин назад")
-        await expect(route_map.get_by_text("Codex, облако", exact=True)).to_be_visible()
+        await expect(route_map.get_by_text("Codex", exact=True).first).to_be_visible()
         await acer.locator("summary").click()
         await expect(acer.locator('dt:has-text("Субагенты") + dd')).to_have_text("3")
         await expect(acer.get_by_text("codex-fixture", exact=True)).to_be_visible()

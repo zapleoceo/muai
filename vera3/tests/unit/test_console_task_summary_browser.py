@@ -141,7 +141,7 @@ async def test_state_line_and_path(served, chromium, case, width):
             assert marks == ["past", "past", "past", "unknown", "now"]
         if case == "blocked":
             by = card.locator(".task-state .task-by")
-            await expect(by).to_contain_text("Записал Site_Launch, ")
+            await expect(by).to_contain_text("Записал Claude, ")
             await expect(by).to_contain_text("следующая проверка ")
             await expect(card.locator("[data-key=step-done] .task-text")).to_have_text(
                 "Чтение репозиториев через Хаб работает. Запись пока закрыта.")
@@ -190,7 +190,7 @@ async def test_people_time_and_open_blocks_survive_live_update(served, chromium)
         assert await folded.evaluate("e => e.open")
         others = card.locator("[data-key=performers]")
         await others.locator("summary", has_text="ещё 5").click()
-        await expect(others).to_contain_text("Codex_Asus")
+        await expect(others).to_contain_text("Codex")
         await browser.shot(page, "work-open-dark-1280")
         inner = card.locator("[data-key=service]")
         await inner.locator("summary", has_text="Служебное").click()

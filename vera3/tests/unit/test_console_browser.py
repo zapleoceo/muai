@@ -1310,7 +1310,7 @@ async def test_phone_lands_on_real_cards_and_labels_blockers(served, chromium):
     assert await board.locator("[data-task='T-0']").evaluate("e=>e.getBoundingClientRect().width > 300")
     await shot(page, "390-queue")
     work = board.locator("[data-column='work']")
-    assert "Держит Codex, Acer" in await work.inner_text()
+    assert "Держит Codex" in await work.inner_text()
     assert "Отвечает Cloud" in await work.inner_text()
     blocked = board.locator("[data-column='stuck']")
     assert await blocked.get_by_text("заблокирована", exact=True).count() == 9
@@ -1346,12 +1346,16 @@ async def test_executors_distinguish_two_sessions_and_responsibility(served, chr
     panel = window(page, "team").locator(".am-panel")
     await rows.first.wait_for()
     assert await rows.count() == 4
-    await rows.filter(has_text="Fixture_Local").click()
+
+    def person(session: str):  # имена совпадают, поэтому строку находит технический адрес
+        return directory.locator(f'.ag-found[data-key*="{session}"]')
+
+    await person("Fixture_Local").click()
     work = panel.get_by_role("button", name=re.compile("^Общая задача"))
     assert await work.inner_text() == "Общая задача · В работе"
     assert "Устройство или облако" in await panel.inner_text()
     await panel.get_by_role("button", name="К поиску").click()
-    await rows.filter(has=page.get_by_text("Dot", exact=True)).click()
+    await person("Dot").click()
     assert "Задача Dot · Отвечает" in await panel.inner_text()
     assert "без сессии" not in await panel.inner_text()
     await shot(page, "375-explicit-dot")
@@ -1360,7 +1364,7 @@ async def test_executors_distinguish_two_sessions_and_responsibility(served, chr
     assert "Общая задача" not in await panel.inner_text()
     await panel.get_by_text("Открытых задач нет").wait_for()
     await panel.get_by_role("button", name="К поиску").click()
-    await rows.filter(has_text="Fixture_Remote").click()
+    await person("Fixture_Remote").click()
     assert await work.inner_text() == "Общая задача · Отвечает"
     assert await no_sideways_scroll(page)
     await shot(page, "375-sessions")
@@ -1368,8 +1372,8 @@ async def test_executors_distinguish_two_sessions_and_responsibility(served, chr
     detail = page.locator("[data-card='task:main:session-live']")
     people = detail.locator(".task-person")
     await playwright.expect(people).to_have_count(2)
-    await playwright.expect(people.nth(0)).to_contain_text("ОтветственныйFixture_Remote")
-    await playwright.expect(people.nth(1)).to_contain_text("В работе уFixture_LocalDot · с ")
+    await playwright.expect(people.nth(0)).to_contain_text("ОтветственныйCodex")
+    await playwright.expect(people.nth(1)).to_contain_text("В работе уCodexс ")
     assert problems == []
 
 

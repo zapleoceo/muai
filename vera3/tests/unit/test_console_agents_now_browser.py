@@ -93,7 +93,7 @@ async def test_who_works_waits_and_is_stuck(served, chromium, sqlite_db, width, 
         await expect(waiting.nth(1)).to_contain_text(re.compile(r"передача не принята · 1[2-4]\s+мин"))
 
         work = _row(root, LONG)
-        await expect(work.locator(".an-who")).to_contain_text("alpha")
+        await expect(work.locator(".an-who")).to_contain_text("Codex")
         await expect(work.locator(".an-why")).to_contain_text(re.compile(r"в работе · с .*\d\d:\d\d · 2[2-4]\s+мин"))
         await expect(work.locator(".an-extra")).not_to_contain_text("⚠")
         await expect(_row(root, "Собрать макет").locator(".an-extra")).to_contain_text("⚠")
@@ -166,7 +166,7 @@ async def test_lost_connection_keeps_rows_open_blocks_and_scroll(served, chromiu
         root = browser.view(page, "agents-now")
         free = root.locator("details[data-key=free]")
         await free.locator("summary").click()
-        await expect(free).to_contain_text("delta")
+        await expect(free).to_contain_text("Codex")
         await expect(root.locator(".an-fresh")).to_contain_text("обновлено")
         before = await root.evaluate("""node => {
           node.querySelector('.an-row').seen = true;
@@ -187,6 +187,7 @@ async def test_model_without_dom(served, chromium):
     page, errors = await browser.open_console(chromium, served, 1280)
     try:
         result = await page.evaluate("""async () => {
+          await (await import('./static/js/names.js')).refreshNames();
           const {buildNow, lasting} = await import('./static/js/views/agents-now-model.js');
           const now = Date.parse('2026-12-23T12:00:00Z');
           const at = '2026-12-23T12:00:00';

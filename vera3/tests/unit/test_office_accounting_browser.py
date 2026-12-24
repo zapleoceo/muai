@@ -45,7 +45,7 @@ async def test_plan_and_fact(chromium, served, monkeypatch, width):
         assert await table.evaluate("el => el.parentElement.scrollWidth <= el.parentElement.clientWidth")
         await table.scroll_into_view_if_needed()
         await shot(page, f"accounting-measured-{width}")
-        await section.locator(".field select").first.select_option("DOT")
+        await section.locator(".field select").first.select_option("Дот")
         await section.get_by_text("Закрыто карточек: 1", exact=False).wait_for()
         assert await table.locator("tbody tr td:last-child").all_inner_texts() == [
             "1 из 1 · 100 %", *["нет данных, 0 из 1"] * 3]

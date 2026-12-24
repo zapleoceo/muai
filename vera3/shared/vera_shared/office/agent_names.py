@@ -72,9 +72,9 @@ def _place(principal: str, places: tuple[str | None, ...], texts: tuple[str, ...
     """Место из паспорта, без него — слово в подписи или метке. Код компьютера местом не становится."""
     if principal.startswith("broker-"):
         return "сервер"
-    if place := place_title(*places):
-        if place in _SPOKEN or any(place == name for name, _ in _PLACES) or _PLAIN_PLACE.fullmatch(place):
-            return _SPOKEN.get(place, place)
+    place = place_title(*places)
+    if place in _SPOKEN or any(place == name for name, _ in _PLACES) or _PLAIN_PLACE.fullmatch(place):
+        return _SPOKEN.get(place, place)
     for text in texts:
         for name, mark in _MARKS:
             if mark in text.casefold():
@@ -106,6 +106,6 @@ def agent_name(principal: str | None, session: str | None = None, label: str | N
         return f"{permanent}: {topic}" if topic else permanent
     program = _program(who, f"{mark} {own}") or (who.capitalize() if re.fullmatch("[a-z]{3,20}", who) else "")
     if not program:
-        return topic or "Исполнитель"
+        return topic or (mark.capitalize() if re.fullmatch(r"[^\W\d_]{3,20}", mark) else "Исполнитель")
     place = _place(who, places, (own, mark))
     return f"{program}{', ' + place if place else ''}{': ' + topic if topic else ''}"

@@ -7,7 +7,7 @@ from collections import defaultdict
 from collections.abc import Iterable
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import select, union
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
@@ -38,7 +38,7 @@ async def remember_name(s: AsyncSession, principal: str, session: str | None, **
     row = await s.get(Item, (KIND, ident))
     if row is None:
         s.add(Item(kind=KIND, id=ident, body=known))
-    elif {**row.body, **known} != row.body:
+    elif row.body != {**row.body, **known}:
         row.body = {**row.body, **known}
 
 
@@ -87,10 +87,9 @@ def tell_apart(names: dict[str, str], busy: Iterable[tuple[str, str]]) -> dict[s
 async def _known_names(s: AsyncSession) -> dict[str, str]:
     """Имена всех, кто встречается в карточках, журнале и сообщениях, по ключу `name_key`."""
     book = await _facts(s)
-    actors = {(agent, session or None) for query in (
-        select(Event.agent, Event.session).distinct(), select(Message.from_agent, Message.from_session).distinct(),
-        select(Task.lease_holder, Task.holder_session).distinct(), select(Instance.principal, Instance.label).distinct(),
-    ) for agent, session in await s.execute(query) if agent}
+    actors = {(agent, session or None) for agent, session in await s.execute(union(
+        select(Event.agent, Event.session), select(Message.from_agent, Message.from_session),
+        select(Task.lease_holder, Task.holder_session), select(Instance.principal, Instance.label))) if agent}
     names = {key: agent_name(key) for key in PRINCIPALS}
     for agent, session in sorted(actors, key=lambda pair: (pair[0], pair[1] or "")):
         fact = book.get(name_key(agent, session)[:128], {})
@@ -116,16 +115,18 @@ async def executor_names(s: AsyncSession, now: datetime) -> dict[str, str]:
         .order_by(Task.updated_at))
     names = _by_text(tell_apart(names, [(name_key(agent, session), redact_view(title or "") or "без названия")
                                         for agent, session, title in holders]))
-    for column in (Task.responsible, Task.created_by, Task.owner):
-        for text in await s.scalars(select(column).distinct()):
-            if text:
-                names.setdefault(text.casefold(), agent_name("", text))
+    for text in await s.scalars(union(select(Task.responsible), select(Task.created_by), select(Task.owner))):
+        if text:
+            names.setdefault(text.casefold(), agent_name("", text))
     return names
 
 
 async def shown_name(s: AsyncSession, text: str) -> str:
     """Имя для сообщения человеку. Без пояснения о текущей карточке: записанный текст не должен меняться."""
-    return _by_text(await _known_names(s)).get(text.casefold()) or agent_name("", text)
+    row = (await s.execute(select(Item.id, Item.body).where(
+        Item.kind == KIND, Item.id.endswith("/" + text.casefold(), autoescape=True)).limit(1))).first()
+    fact = row.body if row else {}
+    return agent_name(row.id.removeprefix("hub/").partition("/")[0] if row else "", text, redact_view(fact.get("label") or ""), fact.get("place"))
 
 
 async def registered_name(s: AsyncSession, principal: str, session: str | None, label: str | None = None) -> str:

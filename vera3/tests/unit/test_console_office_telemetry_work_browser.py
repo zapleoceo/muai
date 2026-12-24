@@ -29,11 +29,11 @@ async def test_gantt_shows_ownership_and_work_separately(chromium, served, monke
         def lane(agent: str):
             return gantt.locator(f'[data-agent="{agent}"]')
 
-        dot = lane("DOT")
+        dot = lane("Дот")
         assert (await dot.locator(".od-lease").get_attribute("aria-label")).startswith("Владение задачей:")
         await dot.get_by_text("нет данных о времени работы").wait_for()
         assert await dot.locator(".od-work-lane").count() == 0
-        server = lane("broker-claude")
+        server = lane("Claude, сервер")
         assert await server.locator('.od-work[data-state="confirmed"]').count() == 1
         assert await server.locator('.od-work[data-state="running"]').count() == 0
         seen = await server.locator('.od-work[data-state="observed"]').get_attribute("aria-label")

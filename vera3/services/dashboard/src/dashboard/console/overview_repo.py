@@ -10,7 +10,6 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 from vera_shared.redact_view import redact_view
-from vera_shared.room.lease_instances import SESSION_KEY
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.overview_contracts import TaskBrief

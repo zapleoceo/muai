@@ -61,8 +61,10 @@ export function statusOf(item) {
 }
 /** Имя из книги имён сервера по учётке, метке сессии или подписи. Для сверок не годится. */
 export const agentName = (agent) => knownName(agent) ?? agent;
-/** Метка сессии, которой ещё нет в книге, на экран не попадает: до её обновления видна программа. */
-export const actorName = ({ agent, session }) => (session && knownName(agent + "/" + session)) || agentName(agent);
+const PROGRAM = { dot: "codex", "claude-duet": "claude" };
+/** Метка сессии, которой ещё нет в книге, на экран не попадает: до её обновления видна программа, а не Дот или Дуэт. */
+export const actorName = ({ agent, session }) => session
+  ? knownName(agent + "/" + session) || agentName(PROGRAM[agent] ?? agent) : agentName(agent);
 export const executorName = (e) => e.name || (e.agent ? actorName(e) : agentName(e.session || e.label));
 
 export function executorLabels(executors) {

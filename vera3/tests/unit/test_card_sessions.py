@@ -48,32 +48,32 @@ async def test_a_closed_run_is_confirmed_work(office):  # noqa: F811
                      estimate_hours=1.0)
     assert data["missing"] == [] and "spans" not in data
     assert data["work"] == {"seconds": 1800, "partial": False,
-                            "rows": [{"agent": "DOT", "stage": "work", "seconds": 1800}]}
+                            "rows": [{"agent": "Дот", "stage": "work", "seconds": 1800}]}
     assert {p["id"]: p["seconds"] for p in data["parts"]} == {"queue": 600, "work": 1800}
     assert data["deviation_seconds"] == -1800
     tokens = data["tokens"]
     assert (tokens["input"], tokens["cache"], tokens["output"], tokens["total"], tokens["partial"]) == (
         100, 60, 10, 110, False)
-    assert [(r["agent"], r["billing"], r["usd"]) for r in tokens["rows"]] == [("DOT", "subscription", None)]
+    assert [(r["agent"], r["billing"], r["usd"]) for r in tokens["rows"]] == [("Дот", "subscription", None)]
 
 
 async def test_a_start_without_an_end_is_not_work(office):  # noqa: F811
     data = await one([claimed(), *session("T", 1, 50), event("T", 0, "done")])
-    assert data["missing"] == [{"kind": "session", "agent": "DOT"}]
+    assert data["missing"] == [{"kind": "session", "agent": "Дот"}]
     assert data["work"] == {"seconds": None, "partial": True, "rows": []}
 
 
 async def test_one_open_run_keeps_the_closed_ones_partial(office):  # noqa: F811
     data = await one([claimed(), *session("T", 1, 50, 40), *session("T", 2, 30), event("T", 0, "done"),
                       paid("T", 1, 40)])
-    assert data["missing"] == [{"kind": "session", "agent": "DOT"}]
+    assert data["missing"] == [{"kind": "session", "agent": "Дот"}]
     assert data["work"]["seconds"] == 600 and data["work"]["partial"] and data["tokens"]["partial"]
 
 
 async def test_another_silent_session_of_the_agent_stays_missing(office):  # noqa: F811
     data = await one([claimed(), *session("T", 1, 50, 40), claimed("T", 30, "li-2"), event("T", 0, "done"),
                       paid("T", 1, 40)])
-    assert data["missing"] == [{"kind": "session", "agent": "DOT"}] and data["work"]["seconds"] == 600
+    assert data["missing"] == [{"kind": "session", "agent": "Дот"}] and data["work"]["seconds"] == 600
 
 
 @pytest.mark.parametrize("parts", [0, 1, 2])
@@ -118,7 +118,7 @@ async def test_a_session_on_two_cards_is_one_union_and_a_personal_card_is_apart(
         data = (await owner.get(PATH)).json()
         alone = (await owner.get(PATH, params={"project": "Личные карточки"})).json()
     assert (data["cards"], data["personal"]) == (3, 1)
-    assert data["work"] == {"seconds": 4200, "partial_cards": 0, "agents": [{"agent": "DOT", "seconds": 4200}]}
+    assert data["work"] == {"seconds": 4200, "partial_cards": 0, "agents": [{"agent": "Дот", "seconds": 4200}]}
     assert next(m for m in data["metrics"] if m["id"] == "work")["p50"] == 1800
     assert data["tokens"]["input"] == 600
     assert next(m for m in data["metrics"] if m["id"] == "tokens") == {
@@ -128,7 +128,7 @@ async def test_a_session_on_two_cards_is_one_union_and_a_personal_card_is_apart(
 
 
 @pytest.mark.parametrize(("second", "missing"), [
-    ([], [{"kind": "session", "agent": "DOT"}]), ([(2, 30, 0)], [])])
+    ([], [{"kind": "session", "agent": "Дот"}]), ([(2, 30, 0)], [])])
 async def test_every_holding_needs_its_own_report(office, second, missing):  # noqa: F811
     reports = [row for number, began, ended in second
                for row in (*session("T", number, began, ended), paid("T", number, ended))]
@@ -169,7 +169,7 @@ async def test_a_rebind_of_the_same_instance_is_the_same_holding(office):  # noq
     data = await one([claimed(minutes=55), *session("T", 1, 55, 40), paid("T", 1, 40),
                       event("T", 45, "rebind", "dot", to_instance="li-1"), event("T", 40, "done")])
     assert data["missing"] == [] and data["work"] == {
-        "seconds": 900, "partial": False, "rows": [{"agent": "DOT", "stage": "work", "seconds": 900}]}
+        "seconds": 900, "partial": False, "rows": [{"agent": "Дот", "stage": "work", "seconds": 900}]}
 
 
 @pytest.mark.parametrize(("neighbour", "shared"), [
@@ -189,8 +189,8 @@ async def test_tokens_of_overlapping_runs_on_two_cards_are_uncertain(office, nei
 
 async def test_the_broker_adds_only_what_no_session_covers():
     def span(session_id: str | None, began: float, ended: float) -> WorkSpan:
-        return WorkSpan("DOT", "work", session_id, ago(began), ago(ended))
+        return WorkSpan("Дот", "work", session_id, ago(began), ago(ended))
 
     assert agent_time([span(None, 60, 30), span("a", 40, 20), span("b", 40, 20)]) == [
-        {"agent": "DOT", "seconds": (20 + 20 + 20) * 60}]
+        {"agent": "Дот", "seconds": (20 + 20 + 20) * 60}]
     assert agent_time([]) == []
