@@ -541,3 +541,15 @@ async def test_role_is_registered_and_off_by_default(monkeypatch):
     monkeypatch.delenv("OFFICE_QA_ENGINE", raising=False)
     assert app and roles.ROLES["otk"] is office_qa_role.ROLE and not office_qa_role.ROLE.enabled()
     assert office_qa.PART == 60_000
+
+
+async def test_a_spent_quota_gives_the_review_to_a_person_at_once(engine, github):
+    await card(engine)
+    await submit()
+    await poll()
+    reset = datetime.now(UTC) + timedelta(days=3)
+    await drive([SimpleNamespace(text=None, job={"status": "error", "error_code": "quota_exhausted",
+                                                 "retry_at": reset.isoformat()})])
+    row = await last_event()
+    assert row["state"] == "failed" and row["error"] == "Лимит подписки исчерпан" and len(row["jobs"]) == 1
+    assert await state() == "qa_fallback"

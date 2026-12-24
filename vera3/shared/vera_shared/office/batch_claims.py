@@ -75,9 +75,9 @@ def _parked(card: Any, now: datetime) -> bool:
 async def keep_waiting(s: AsyncSession, row: RoomTaskRow, now: datetime) -> None:
     """The session has just done something with this card, so it is alive and its other cards may wait on.
 
-    A parked card proves no work, so renewing it holds nothing else.
+    A parked card proves no work, so renewing it holds nothing else. One given back is no longer parked in these hands.
     A row that somebody else has locked is skipped: the caller already holds one lock."""
-    if batch_mode() != "on" or not row.holder_instance or _parked(row, now):
+    if batch_mode() != "on" or not row.holder_instance or (row.lease_holder and _parked(row, now)):
         return
     for mate in await s.scalars(_in_hand(row, _batch_of(row), now).where(RoomTaskRow.task_id != row.task_id)
                                 .with_for_update(skip_locked=True, of=RoomTaskRow)):

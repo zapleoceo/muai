@@ -617,3 +617,19 @@ def test_a_text_with_a_code_is_hidden_whole(text):
     ("IBAN UA213223130000026007233566001", "UA2132"), ("ключ sk-ant-abcdefghijklmnop1234", "abcdefghijk")])
 def test_bank_secrets_are_hidden(text, secret):
     assert secret not in str(minimal.obligation_fields({"id": 1, "terms": text}, texts=True))
+
+
+async def test_a_spent_quota_is_not_an_attempt(sqlite_db, monkeypatch, broker):
+    await _one_operation(sqlite_db, monkeypatch)
+    broker.replies = [None, DONE]
+    await _tick(1, intake=True)
+    broker.jobs[1] |= {"error_code": "quota_exhausted",
+                       "retry_at": (datetime.now(UTC) + timedelta(hours=11)).isoformat()}
+    await _tick(3, intake=True)
+    row, = await _events()
+    assert row["state"] == "queued" and row["failures"] == 0 and "лимита подписки" in row["trace"][-1]["message"]
+    await store.save({**row, "due": None})
+    await _tick(3)
+    row, = await _events()
+    assert row["state"] == "done" and len(broker.posts) == 2
+    assert (await suggestions.seen("tx:1"))["outcome"] == "done"

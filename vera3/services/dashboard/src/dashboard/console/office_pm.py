@@ -163,12 +163,20 @@ def _after(seconds: int) -> str:
     return (datetime.now(UTC) + timedelta(seconds=seconds)).isoformat(timespec="seconds")
 
 
+def waits_quota(event: dict) -> bool:
+    """The event only waits for the subscription quota, no request is in flight."""
+    return event["state"] == "queued" and bool(event.get("waits"))
+
+
 async def _engine_has(row: dict) -> bool:
     """An unfinished event of the engine owns the brief, whatever PM_ENGINE says in this process."""
     from dashboard.console.department import store
 
     event = await store.find(row["engine"]) if row.get("engine") else None
-    return bool(event and event["state"] not in ENDED)
+    if not event or event["state"] in ENDED:
+        return False
+    # Nothing is at the Broker during this wait, so a switched off engine does not keep the brief.
+    return pm_engine.enabled() or not waits_quota(event)
 
 
 async def _claim() -> dict | None:
@@ -187,8 +195,11 @@ async def _claim() -> dict | None:
         if not row:
             return None
         row.pop("engine", None)  # a late step of the ended event no longer finds its brief
-        return await st.put(KIND, row["id"], dict(row, state="running", attempts=row["attempts"] + 1,
-                                          until=_after(210), reason="PM проверяет контекст и ТЗ"))
+        row = await st.put(KIND, row["id"], dict(row, state="running", attempts=row["attempts"] + 1,
+                                         until=_after(210), reason="PM проверяет контекст и ТЗ"))
+        if row.get("quota_told"):
+            await show_reason(row)
+        return row
 
 
 async def _held(row: dict) -> dict | None:
@@ -268,6 +279,26 @@ async def give_up(key: str, reason: str) -> None:
                 message_id=f"pm-brief-failed-{key}-{principal}",
                 body=(f"{name}, подготовка ТЗ {key} остановлена, карточки в Room нет. Проект: {live['project']}. "
                       f"Причина: {reason}. Поручение нужно повторить."))
+
+
+async def show_reason(live: dict) -> None:
+    """The receipts of the assignment repeat the reason of its brief."""
+    for source in live["sources"]:
+        receipt = await st.find(repo.RECEIPT, source)
+        if receipt and receipt.get("task_id") == live["id"]:
+            await st.put(repo.RECEIPT, source, dict(receipt, reason=live["reason"]))
+
+
+async def tell_quota(live: dict) -> None:
+    """The brief waits for the subscription quota: Duet and DOT hear it once per assignment."""
+    await st.put(KIND, live["id"], dict(live, quota_told=True))
+    async with st._use() as db:
+        for principal, name in pm_engine.PRIVATE_RECIPIENTS.items():
+            await add_message(
+                db, room=office_room(), from_agent=pm_engine.PM, to_agent=principal, status="info",
+                message_id=f"pm-brief-quota-{live['id']}-{principal}",
+                body=(f"{name}, подготовка ТЗ {live['id']}. {live['reason']}. Проект: {live['project']}. "
+                      "Продолжится сама, повторять поручение не нужно."))
 
 
 async def _publish(row: dict) -> None:

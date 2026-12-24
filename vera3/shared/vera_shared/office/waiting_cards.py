@@ -15,7 +15,8 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import device_route
 from vera_shared.office.batch_claims import untouched_fences
 from vera_shared.office.batch_quota import nobody_has_room
-from vera_shared.office.batches import URGENT
+from vera_shared.office.batches import URGENT, batch_mode
+from vera_shared.office.dispatch import quota_waits
 from vera_shared.office.executors.broker_returns import RETURNED
 from vera_shared.office.files_in_work import files_free_since, files_wait
 from vera_shared.office.self_pickup import in_self_pickup, is_self_pickup
@@ -37,6 +38,7 @@ SELF_PICKUP_AFTER = timedelta(minutes=15)  # nobody hands these cards out, so th
 _URGENT = 1
 FILES_BUSY = "срочная, но ждёт карточку в работе: файлы у них общие или не указаны"  # nobody else would tell the owner
 NO_QUOTA = "у всех подключённых исполнителей нет подтверждённого запаса подписки 10%"
+NO_SERVER_QUOTA = "у серверных исполнителей нет подтверждённого запаса подписки 10%"
 PER_PASS = 50  # each card takes several queries
 # After these the card is free again. Updates of the row do not count: every pickup request makes one.
 _FREED = ("claimed", "handoff_accept", "offer_accepted", "released", "lease_expired", "unblocked", "resumed",
@@ -108,6 +110,8 @@ async def _reason(db: AsyncSession, task: Task, answered: bool) -> str | None:
         return "исполнители не отвечают на запросы"
     if ticket.get("state") == "unroutable":
         return "назначенный исполнитель не подключён к Офису"
+    if batch_mode() == "on" and await quota_waits.is_open(db, task.room, task.task_id):
+        return NO_SERVER_QUOTA
     if ticket.get("state") in {"waiting_executor", "waiting_model"}:
         return "нет свободного исполнителя"
     return None

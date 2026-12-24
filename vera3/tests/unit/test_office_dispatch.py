@@ -111,6 +111,19 @@ async def test_legacy_office_receipt_wait(monkeypatch, ack):
 
 
 @uses_db
+async def test_a_delivered_attested_card_goes_back_without_the_wait_for_its_receipt(monkeypatch):
+    task_id = await _office_card(monkeypatch)
+    held = await tasks.claim(room=ROOM, task_id=task_id, agent="vera", lease_seconds=60)
+    await dispatcher._attempt(held)
+    await _ack(task_id)
+    monkeypatch.setattr(dispatcher, "is_attested", AsyncMock(return_value=True))
+    assert await dispatch_one()
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, (ROOM, task_id))
+    assert (row.status, row.lease_holder, row.waiting_until, row.waiting_reason) == ("open", None, None, None)
+
+
+@uses_db
 async def test_only_marked_veranda_task_is_dispatched(monkeypatch):
     monkeypatch.setenv("OFFICE_ROOM", ROOM)
     monkeypatch.setenv("OWNER_TELEGRAM_ID", "169510539")
