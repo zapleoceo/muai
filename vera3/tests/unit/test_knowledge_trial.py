@@ -126,6 +126,12 @@ def test_a_breach_or_a_missing_measure_stops_and_cleans(world: World, name: str,
     assert world.clean()
 
 
+def test_the_pass_is_found_by_the_lock_the_queue_takes() -> None:
+    from vera_shared.knowledge.intake_repo import INTAKE_LOCK_KEY
+
+    assert f"l.objid={INTAKE_LOCK_KEY} " in SCRIPT.read_text(encoding="utf-8")
+
+
 def test_a_failure_of_another_loop_is_not_a_queue_failure(world: World) -> None:
     world.put("log", "ERROR brain_triage.links_loop: event-links: проход не удался")
     assert world.run().returncode == 0

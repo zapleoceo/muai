@@ -29,6 +29,7 @@ jobs:
           import asyncio
           from sqlalchemy.ext.asyncio import create_async_engine
           from conftest import reset_schema
+          from vera_shared.knowledge import processing  # noqa: F401 — таблицы Офиса и студии
           async def main():
               async with create_async_engine("postgresql+asyncpg://vera:test@localhost:5433/vera").begin() as c:
                   await reset_schema(c)

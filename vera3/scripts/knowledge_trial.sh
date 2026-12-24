@@ -63,8 +63,9 @@ S
 }
 memory(){ timeout 30 docker stats --no-stream --format '{{.MemUsage}}' "$1" | awk '
   $1 ~ /^[0-9.]+GiB$/ {print int($1*1024); next} $1 ~ /^[0-9.]+MiB$/ {print int($1+0)}'; }
+# Транзакция, которая держит замок прохода (INTAKE_LOCK_KEY): обычный приём событий сюда не попадает.
 pass_age(){ sql "select coalesce(round(max(extract(epoch from clock_timestamp()-a.xact_start))::numeric,1),0) from pg_stat_activity a
- where a.xact_start is not null and exists (select 1 from pg_locks l where l.pid=a.pid and l.locktype='relation' and l.relation=to_regclass('public.knowledge_cursors'))"; }
+ join pg_locks l on l.pid=a.pid where l.locktype='advisory' and l.classid=0 and l.objid=7340129 and l.granted"; }
 # Строк с ошибками в журнале контейнера; журнал не прочитан = ошибка.
 log_errors(){ local text; text=$(timeout 30 docker logs --since "$2" "$1" 2>&1) || return 1; grep -cE "$3" <<< "$text" || true; }
 
