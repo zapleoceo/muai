@@ -66,7 +66,7 @@ class Card:
     def of(cls, row: Any) -> Card:
         """The same url (a PR, an issue, a page) in two cards means one common result."""
         urls = {f"url:{ref['ref'].rstrip('/')}" for ref in row.refs or ()
-                if isinstance(ref, dict) and ref.get("kind") == "url" and ref.get("ref")}
+                if isinstance(ref, dict) and ref.get("kind") == "url" and isinstance(ref.get("ref"), str)}
         cards = {f"card:{key}" for key in (row.task_id, *(row.depends_on or ()))}
         return cls(row.task_id, _area(row), row.priority, row.created_at,
                    clean_files(row.paths), frozenset(urls | cards), project_key_or_none(row.project))
@@ -79,6 +79,15 @@ class Card:
     def names_files(self) -> bool:
         return bool(self.project and self.files)
 
+    @property
+    def in_unknown_group(self) -> bool:
+        """Nobody said what the card changes. Only where cards are taken by themselves, so not personal or Jira ones."""
+        return self.area is not None and not self.files
+
+    @property
+    def may_wait(self) -> bool:
+        return self.names_files or self.in_unknown_group
+
 
 def _inside(path: str, place: str) -> bool:
     return path == place or path.startswith(place + "/")
@@ -89,6 +98,12 @@ def share_files(one: Card, two: Card) -> bool:
     if one.project is None or one.project != two.project:
         return False
     return any(_inside(a, b) or _inside(b, a) for a in one.files for b in two.files)
+
+
+def collide(one: Card, two: Card) -> bool:
+    """Two executors must not lead these at the same time. Cards without files form one queue in their area,
+    cards that name files neither wait for that queue nor stop it."""
+    return share_files(one, two) or one.in_unknown_group and two.in_unknown_group and one.area == two.area
 
 
 def one_after_another(one: Card, two: Card) -> bool:
@@ -124,7 +139,7 @@ def bonds(card: Card, others: Iterable[Card]) -> list[str]:
 
 def waits_for_files(card: Card, busy: Iterable[Card]) -> bool:
     """Priority gives a place in the queue, never a second writer: a P0 waits like any other card."""
-    return any(share_files(card, other) for other in busy)
+    return any(collide(card, other) for other in busy)
 
 
 def ahead(card: Card, queue: Iterable[Card], in_work: Collection[Card]) -> Iterator[Card]:

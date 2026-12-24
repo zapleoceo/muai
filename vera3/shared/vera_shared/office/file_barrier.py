@@ -13,7 +13,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.office.batches import BatchMode, Card, batch_mode, share_files
+from vera_shared.office.batches import BatchMode, Card, batch_mode, collide
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX
 from vera_shared.office.files_in_work import in_work
 from vera_shared.room.personal import is_personal
@@ -75,7 +75,7 @@ class Work:
 
     def holder(self, card: Card) -> Card | None:
         """The card in work that keeps the files of this one, a card that may be named first."""
-        found = [other for other in self.busy if other.task_id != card.task_id and share_files(card, other)]
+        found = [other for other in self.busy if other.task_id != card.task_id and collide(card, other)]
         return min(found, key=lambda other: (other.task_id not in self.named, other.queue_key), default=None)
 
     def unknown(self, card: Card) -> int:
@@ -130,6 +130,9 @@ def _judge(card: Card, work: Work, via: Via, verdict: str, changed: bool) -> str
              verdict, via, _public(card), _public(holder), unknown)
     who = f"карточка {holder.task_id}" if holder.task_id in work.named else "другая карточка"
     more = f" Ещё у {unknown} карточек в работе файлы не указаны." if unknown else ""
+    if not card.names_files:
+        return (f"files_busy: у этой карточки не указаны файлы, а {who} без файлов уже в работе. Такие карточки "
+                "проекта ведутся по одной. Назовите файлы в paths при захвате или дождитесь очереди.")
     return (f"files_busy: файлы этой карточки сейчас меняет {who}. Приоритет очередь не обходит: "
             f"карточку можно взять, когда та освободится или её срок выйдет.{more}")
 

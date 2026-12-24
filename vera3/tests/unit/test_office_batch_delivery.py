@@ -473,9 +473,10 @@ async def test_two_sessions_lead_two_batches(sqlite_db, on) -> None:  # noqa: F8
 
 async def test_the_work_of_another_session_is_not_split_up(sqlite_db, on) -> None:  # noqa: F811
     """a2 is related to both, so it is left to the session that already leads its result."""
-    await _add(sqlite_db, _card("b1", priority=0, refs=OTHER_PR))
+    await _add(sqlite_db, _card("b1", priority=0, refs=OTHER_PR, paths=["b.py"]))
     await _ask(await _join("Other"), batch=None)
-    await _add(sqlite_db, _card("a1", refs=PR), _card("a2", refs=[*PR, *OTHER_PR]), _card("a3", refs=PR))
+    await _add(sqlite_db, _card("a1", refs=PR), _card("a2", refs=[*PR, *OTHER_PR], paths=["a.py"]),
+               _card("a3", refs=PR))
     assert _ids(await _ask(await _join("One"))) == ["a1", "a3"]
 
 
