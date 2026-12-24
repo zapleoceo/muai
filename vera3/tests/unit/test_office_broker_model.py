@@ -1,0 +1,133 @@
+"""The model PM chose for the card reaches the run of a Broker executor, or the journal says why not."""
+from __future__ import annotations
+
+import httpx
+import pytest
+from office_broker_fake import FakeBroker
+from sqlalchemy import select
+from test_office_broker_executor import (  # noqa: F401 - env is a fixture
+    MODEL,
+    PRINCIPAL,
+    _offered,
+    _ready,
+    env,
+)
+from test_office_broker_recovery import _next_executor
+from vera_shared.db.models_console import ConsoleStudioItemRow
+from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
+from vera_shared.office import pm_models
+from vera_shared.office.executors.broker_http import HttpBrokerJobs
+from vera_shared.office.executors.broker_port import BrokerRefused
+
+pytestmark = pytest.mark.asyncio
+CATALOG = ("codex-sub/gpt-6-astra", "codex-sub/gpt-6.2-astra", "claude-sub/claude-opus-5-5",
+           "claude-sub/claude-opus-5-6", "claude-sub/claude-sonnet-5-6")
+OPUS = "claude-opus-5-6"
+
+
+@pytest.fixture
+def chosen(sqlite_db, monkeypatch):
+    """PM has prepared card t1 with these models, the preferred one first."""
+    import office_e4_synthetic
+    import test_office_broker_executor as kit
+
+    async def profiles(db, _now):
+        return {i.instance_id: (i.principal, i.label, MODEL) for i in await db.scalars(select(RoomLeaseInstanceRow))}
+
+    def choose(*models):
+        async def open_task(db, task_id):
+            await office_e4_synthetic.open_task(db, task_id)
+            async with db() as s:
+                (await s.get(RoomTaskRow, ("main", task_id))).created_by = "office_dashboard"
+                s.add(ConsoleStudioItemRow(kind="office_pm", id=task_id, body={
+                    "models": list(models), "access_required": False}))
+        monkeypatch.setattr(kit, "open_task", open_task)
+        monkeypatch.setattr(pm_models, "profiles", profiles)
+    return choose
+
+
+async def _launch(db, broker):
+    ex = await _ready(db, broker)
+    await _offered(db, ex)
+    async with db() as s:
+        task = await s.get(RoomTaskRow, ("main", "t1"))
+        marks = [e.data["broker_run"] for e in await s.scalars(select(RoomTaskEventRow).where(
+            RoomTaskEventRow.kind == "progress").order_by(RoomTaskEventRow.id))
+            if "broker_run" in (e.data or {})]
+    return ex, task, marks
+
+
+async def test_the_choice_of_pm_is_launched(sqlite_db, env, chosen):  # noqa: F811
+    chosen("opus", "astra")
+    broker = FakeBroker()
+    broker.catalog = CATALOG
+    _, task, marks = await _launch(sqlite_db, broker)
+    assert [r.model for r in broker.submitted] == [OPUS]  # the newest of the family
+    assert task.last_progress_text == f"broker: прогон 101 поставлен (agent:claude). PM выбрал opus, запущена {OPUS}"
+    assert [m["state"] for m in marks] == ["submitting", "started"]
+    assert all(m["model"] == {"launched": OPUS, "chosen": "opus", "why": None} for m in marks)
+
+
+@pytest.mark.parametrize(("models", "catalog", "why"), [
+    (("astra", "opus"), CATALOG, "astra работает по другой подписке"),
+    (("haiku", "terra"), CATALOG, "haiku сейчас недоступна в каталоге Брокера"),
+    (("opus", "astra"), None, "каталог моделей Брокера не ответил")])
+async def test_the_executor_keeps_its_model_and_says_why(sqlite_db, env, chosen, models, catalog, why):  # noqa: F811
+    chosen(*models)
+    broker = FakeBroker()
+    broker.catalog = catalog
+    _, task, _ = await _launch(sqlite_db, broker)
+    assert [r.model for r in broker.submitted] == [MODEL] and task.lease_holder == PRINCIPAL
+    assert task.last_progress_text.endswith(f"PM выбрал {models[0]}, запущена {MODEL}: {why}")
+
+
+async def test_its_own_family_needs_no_catalog(sqlite_db, env, chosen):  # noqa: F811
+    chosen("sonnet", "sol")
+    broker = FakeBroker()
+    broker.catalog = None
+    _, task, _ = await _launch(sqlite_db, broker)
+    assert broker.submitted[0].model == MODEL
+    assert task.last_progress_text.endswith(f"PM выбрал sonnet, запущена {MODEL}")
+
+
+async def test_a_card_without_a_choice_works_as_before(sqlite_db, env):  # noqa: F811
+    broker = FakeBroker()
+    broker.catalog = None
+    _, task, _ = await _launch(sqlite_db, broker)
+    assert broker.submitted[0].model == MODEL
+    assert task.last_progress_text == "broker: прогон 101 поставлен (agent:claude)"
+
+
+async def test_a_model_the_broker_forbids_does_not_return_the_card(sqlite_db, env, chosen):  # noqa: F811
+    chosen("opus", "astra")
+    broker = FakeBroker()
+    broker.catalog, broker.forbidden_models = CATALOG, {OPUS}
+    ex, task, marks = await _launch(sqlite_db, broker)
+    assert [r.model for r in broker.submitted] == [MODEL] and ex.runs
+    assert task.last_progress_text.endswith("Брокер не разрешил исполнителю выбранную модель")
+    assert [m["model"]["launched"] for m in marks] == [OPUS, MODEL, MODEL]
+
+
+async def test_a_repeated_submission_keeps_the_model(sqlite_db, env, chosen):  # noqa: F811
+    """The answer was lost, the catalog has changed since. The same key must bring the same run."""
+    chosen("opus", "astra")
+    broker = FakeBroker()
+    broker.catalog, broker.lose_answer = CATALOG, True
+    _, task, _ = await _launch(sqlite_db, broker)
+    assert task.status == "blocked"
+    broker.catalog, broker.lose_answer = (), False
+    run = (await _next_executor(sqlite_db, broker)).runs[("main", "t1")]
+    assert (run.run_id, run.pick.launched) == (101, OPUS) and [r.model for r in broker.submitted] == [OPUS]
+
+
+async def test_only_working_subscription_models_are_read_from_the_catalog():
+    rows = [{"id": "codex-sub/gpt-6.2-astra", "billing_type": "subscription", "available": True},
+            {"id": "codex-sub/gpt-6-astra", "billing_type": "subscription", "available": False},
+            {"id": "openai/gpt-6.2-astra", "billing_type": "api"}, "x"]
+    replies = [{"data": rows}, {"data": None}]
+    client = HttpBrokerJobs("http://broker.test", "k", transport=httpx.MockTransport(
+        lambda _: httpx.Response(200, json=replies.pop(0))))
+    assert await client.models() == ("codex-sub/gpt-6.2-astra",)
+    with pytest.raises(BrokerRefused):
+        await client.models()

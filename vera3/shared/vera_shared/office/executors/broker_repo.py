@@ -16,6 +16,7 @@ from vera_shared.office.executors.broker_marks import (
     submitted_card,
     submitter_of,
 )
+from vera_shared.office.executors.broker_run_state import ModelPick
 
 #: текст карточки, с которым ставился прогон: по нему видно правку, и им повторяется постановка
 CARD_FIELDS = ("project", "title", "next_action", "note")
@@ -39,7 +40,7 @@ class Submission:
     """Незакрытая постановка; run_id нет — ответ брокера не записан.
 
     changed — текст карточки с тех пор правил не Офис; retaken — её брал другой держатель;
-    principal — кто её поставил."""
+    principal — кто её поставил; pick — с какой моделью."""
     state: str
     key: str
     run_id: int | None
@@ -48,6 +49,7 @@ class Submission:
     changed: bool = False
     retaken: bool = False
     principal: str | None = None
+    pick: ModelPick | None = None
 
 
 def card_of(task: OfferedTask) -> dict[str, Any]:
@@ -85,7 +87,8 @@ async def open_submission(s: AsyncSession, task: OfferedTask) -> Submission | No
     return Submission(mark["state"], mark["key"], mark.get("run_id"), mark.get("repo"), card,
                       changed=not await _same_text(s, task, card),
                       retaken=bool(mark.get("retaken")) or await _taken_since(s, row),
-                      principal=submitter_of(row))
+                      principal=submitter_of(row),
+                      pick=ModelPick(**mark["model"]) if mark.get("model") else None)
 
 
 async def offered_task(s: AsyncSession, executor_id: str, offer_id: str) -> OfferedTask | None:

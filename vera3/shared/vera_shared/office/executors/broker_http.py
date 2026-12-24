@@ -189,6 +189,14 @@ class HttpBrokerJobs:
                               projects=frozenset(str(p) for p in d.get("projects") or ()),
                               account=parse_account(d.get("account")))
 
+    async def models(self) -> tuple[str, ...]:
+        """Подписочные модели, которые сейчас отвечают, с провайдером: `codex-sub/gpt-6.2-astra`."""
+        rows = (await self._call("GET", "/v1/models")).get("data")
+        if not isinstance(rows, list):
+            raise BrokerRefused("unavailable")
+        return tuple(str(m["id"]) for m in rows if isinstance(m, dict) and "id" in m
+                     and m.get("billing_type") == "subscription" and m.get("available") is True)
+
     async def submit(self, req: BrokerRunRequest) -> int:
         body: dict[str, Any] = {
             "capability": req.capability, "prompt": req.prompt, "task_id": req.task_id,

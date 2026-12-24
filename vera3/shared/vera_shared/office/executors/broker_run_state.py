@@ -34,6 +34,20 @@ class LeaseHolder:
     capability: str
 
 
+@dataclass(frozen=True)
+class ModelPick:
+    """С какой моделью ставится прогон. chosen — семейство, которое выбрал PM; why — почему не оно."""
+    launched: str
+    chosen: str | None = None
+    why: str | None = None
+
+    @property
+    def note(self) -> str:
+        if self.chosen is None:
+            return ""
+        return f". PM выбрал {self.chosen}, запущена {self.launched}" + (f": {self.why}" if self.why else "")
+
+
 @dataclass
 class ActiveRun:
     room: str
@@ -61,6 +75,7 @@ class ActiveRun:
     stop_asked: bool = False
     card: dict[str, Any] | None = None
     retaken: bool = False
+    pick: ModelPick | None = None  # модель новой постановки
     submitter: str | None = None  # чья это постановка, если её доводит другой исполнитель
     pr: PullRequest | None = None
     release_request: str | None = None

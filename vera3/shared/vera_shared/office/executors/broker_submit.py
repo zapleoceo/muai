@@ -25,6 +25,7 @@ from vera_shared.office.executors.broker_faults import (
 )
 from vera_shared.office.executors.broker_guard import registered_repo
 from vera_shared.office.executors.broker_journal import journal, read_rest
+from vera_shared.office.executors.broker_model import NOT_ALLOWED, pick_model
 from vera_shared.office.executors.broker_port import BrokerJobs, BrokerRefused, BrokerRunRequest
 from vera_shared.office.executors.broker_pr import PullRequest
 from vera_shared.office.executors.broker_progress import RunOutcome, outcome_of
@@ -40,6 +41,7 @@ from vera_shared.office.executors.broker_run_state import (
     CLOSE_HINT,
     ActiveRun,
     LeaseHolder,
+    ModelPick,
     with_publication,
 )
 from vera_shared.office.executors.broker_runs import release_run
@@ -157,6 +159,19 @@ async def _no_room(who: LeaseHolder, run: ActiveRun, prior: Submission | None,
     return "no_room", None
 
 
+async def _place(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, run: ActiveRun,
+                 req: BrokerRunRequest, again: bool) -> int:
+    """403 на выбор PM — не отказ карточке: прогона нет, ставим с моделью исполнителя."""
+    try:
+        return await broker.submit(req)
+    except BrokerRefused as exc:
+        if again or exc.code != "not_allowed" or run.pick is None or req.model == w.model:
+            raise
+    run.pick = replace(run.pick, launched=w.model, why=NOT_ALLOWED)
+    await journal(who, run, "submitting")
+    return await broker.submit(replace(req, model=w.model))
+
+
 async def submit_run(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, task: OfferedTask,
                      fencing: int, prior: Submission | None = None, *,
                      may_start: bool = True, recheck: Recheck | None = None) -> Result:
@@ -187,17 +202,20 @@ async def submit_run(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, task
                                   f", verify broker key {run.key}{CLOSE_HINT}" if prior else ""))
             return "policy_unavailable", None
         run.repo = await registered_repo(who, project)
+        # повтор идёт с прежней моделью: другой запрос с тем же ключом брокер отвергнет
+        run.pick = (await pick_model(w, broker, task.room, task.task_id) if prior is None
+                    else prior.pick or ModelPick(w.model))
         if recheck is not None and (
                 why := await recheck(task, project, prior is not None)) is not None:
             return await _no_room(who, run, prior, why)
         await journal(who, run, "submitting")
         placed = True
         parts = (policy.prompt, RETAKEN if run.retaken else "", task_prompt(task))
-        run.run_id = await broker.submit(BrokerRunRequest(
+        run.run_id = await _place(who, w, broker, run, BrokerRunRequest(
             capability=w.capability, account_id=w.account_id, project_key=project,
             task_id=task.task_id, prompt="\n\n".join(p for p in parts if p),
-            idempotency_key=run.key, model=w.model,
-            publish_message=publish_message(task.task_id)))
+            idempotency_key=run.key, model=run.pick.launched,
+            publish_message=publish_message(task.task_id)), again=prior is not None)
     except (StaleLease, TaskNotFound):
         return "lost", None
     except BrokerRefused as exc:
