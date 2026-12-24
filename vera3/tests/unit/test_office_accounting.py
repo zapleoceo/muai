@@ -258,6 +258,14 @@ async def test_a_receipt_of_another_run_does_not_cover_a_lost_one(office):
 
 
 @pytest.mark.asyncio
+async def test_a_claude_run_shows_the_cache_it_read_and_a_lower_bound(office):
+    data = await one([event("T", 50, "claimed"), *run("T", 1, 50, 40, (49, 41)), event("T", 40, "done"),
+                      usage("run:1", 40, tokens=(32, 10), agent="broker-claude", task="T", counted=True, cache=700)])
+    assert (data["tokens"]["input"], data["tokens"]["cache"], data["tokens"]["total"]) == (732, 700, 742)
+    assert data["missing"] == [{"kind": "cache_write", "count": 1}] and data["tokens"]["partial"]
+
+
+@pytest.mark.asyncio
 async def test_a_brief_without_its_receipt_makes_the_tokens_partial(office):
     data = await one([event("T", 50, "claimed"), *run("T", 1, 50, 40, (49, 41)), event("T", 40, "done"),
                       usage("run:1", 40, agent="broker-claude", task="T", counted=True)],

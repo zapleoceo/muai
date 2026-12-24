@@ -16,7 +16,7 @@ from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox.repo import event_task_links
 from vera_shared.llm.employee_roles import ROLES, role_for_tool
-from vera_shared.llm.usage_receipts import billing_evidence
+from vera_shared.llm.usage_receipts import billing_evidence, cache_apart, full_input
 from vera_shared.office.intake_common import office_room
 from vera_shared.room.intervals import UNKNOWN, WORK, build_segments
 from vera_shared.room.work_start import start_marks
@@ -96,6 +96,10 @@ class _Report:
     def call(self, c: Any) -> None:
         at, linked, workflow, capability, event_id, tokens_in, tokens_out, provider, latency, success, meter = c
         meta = meter or {}
+        read = meta.get("cache")
+        counted = meta.get("counted", bool(tokens_in or tokens_out))
+        apart = counted and cache_apart(tokens_in, read)
+        tokens_in = full_input(tokens_in, read) if counted else tokens_in
         op = self.label(workflow) or "unknown"
         tool = self.label(meta.get("agent"))
         role = role_for_tool(tool)
@@ -111,16 +115,16 @@ class _Report:
         if meta.get("timed", bool(latency)):
             row["latency_ms"] += latency or 0
             row["timed"] += 1
-        row["measured"] += int(meta.get("counted", bool(tokens_in or tokens_out)))
+        row["measured"] += int(counted)
         row["input"] += tokens_in
         row["output"] += tokens_out
-        read = meta.get("cache")
         if type(read) is int and 0 <= read <= tokens_in:
             row["cached"] += 1
             row["cache"] += read
             row["cache_hits"] += int(read > 0)
             # A CLI run can bundle turns where only some report cache usage.
-            if op != "office-run" and meta.get("counted") and tokens_in:
+            # Without the cache writes the whole input is unknown, so is the share.
+            if op != "office-run" and not apart and meta.get("counted") and tokens_in:
                 row["cache_input"] += tokens_in
                 row["cache_matched"] += read
         # Same item and operation, different receipts. A repeated task alone is not proof.

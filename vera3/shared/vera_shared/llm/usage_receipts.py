@@ -20,6 +20,18 @@ def _counter(value: Any) -> int | None:
     return value if type(value) is int and 0 <= value < 2**31 else None
 
 
+def cache_apart(tokens_in: int, cache: Any) -> bool:
+    """The Claude CLI counts cache reads outside the input, and the Broker passes them on as they are.
+
+    A part cannot exceed the whole, so a cache above the input proves it. Cache writes are not reported."""
+    return type(cache) is int and cache > tokens_in
+
+
+def full_input(tokens_in: int, cache: Any) -> int:
+    """The input together with the cache reads, whichever way the provider counted them."""
+    return tokens_in + cache if cache_apart(tokens_in, cache) else tokens_in
+
+
 def _name(value: Any, size: int) -> str | None:
     if isinstance(value, str) and len(value) <= size and re.fullmatch(r"[\w./:+-]+", value):
         return value
