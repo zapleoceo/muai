@@ -1,6 +1,7 @@
 """Production may skip tests only for the exact tree a release branch already passed."""
 from __future__ import annotations
 
+import json
 import os
 import runpy
 import shutil
@@ -141,12 +142,26 @@ def test_deploy_needs_the_proof_or_every_green_test():
         assert needed in condition
 
 
-def _gh(tools: Path, heads: dict[int, str]) -> dict[str, str]:
-    """Подставной gh: последний коммит PR из `heads`, на остальное — «review BLOCK». Возвращает окружение."""
-    gh, cases = tools / "gh", "".join(f"  */pulls/{pr}) echo {sha};;\n" for pr, sha in heads.items())
-    gh.write_text(f'#!/usr/bin/env bash\necho "$*" >> "{(tools / "calls").as_posix()}"\n'
-                  'case "$*" in *reviews*) exec echo "review BLOCK";; esac\n'
-                  f'case "$2" in\n{cases}  *) exit 1;;\nesac\n')
+def _review(sha: str, body: str, state: str = "COMMENTED", by: str = "OWNER") -> dict[str, str]:
+    return {"commit_id": sha, "state": state, "author_association": by, "body": body, "submitted_at": "2026-12-24"}
+
+
+def _gh(tools: Path, heads: dict[int, str], reviews: dict[int, list[dict[str, str]] | None] | None = None,
+        cut: int = 0) -> dict[str, str]:
+    """Подставной gh: последний коммит PR из `heads`, ревью через настоящий jq, по умолчанию «CODE PASS».
+
+    None вместо ревью — GitHub отказал; `cut` — номер PR, чей список оборвался после первой страницы."""
+    known = {pr: [_review(sha, "CODE PASS")] for pr, sha in heads.items()} | (reviews or {})
+    for pr, found in known.items():
+        if found is not None:
+            (tools / f"reviews-{pr}.json").write_text(json.dumps(found), encoding="utf-8")
+    at = tools.as_posix()
+    cases = "".join(f"  */pulls/{pr}) echo {sha};;\n" for pr, sha in heads.items())
+    gh = tools / "gh"
+    gh.write_text(f'#!/usr/bin/env bash\necho "${{*//[[:space:]]/ }}" >> "{at}/calls"\n'
+                  'if [ "$2" = --paginate ]; then pr="${3%/reviews}"; pr="${pr##*/}"\n'
+                  f'  jq -r "$5" "{at}/reviews-$pr.json" && [ "$pr" != {cut} ]; exit; fi\n'
+                  f'case "$2" in\n{cases}  *) exit 1;;\nesac\n', encoding="utf-8")
     gh.chmod(0o755)
     return dict(os.environ, PATH=f"{tools}{os.pathsep}{os.environ['PATH']}")
 
@@ -188,11 +203,42 @@ def test_release_train_shows_reviews_and_pushes_nothing_when_a_gate_fails(repo, 
         ["bash", (VERA / "scripts/release_train.sh").as_posix(), f"1:{topic}"], text=True, capture_output=True,
         env=dict(env, TRAIN_REMOTE=str(remote)))
     assert done.returncode == 1
-    assert "review BLOCK" in done.stdout and "не отправлена" in done.stdout
+    assert "PASS 2026-12-24 CODE PASS" in done.stdout and "не отправлена" in done.stdout
     calls = (tools / "calls").read_text().splitlines()
     assert len(calls) == 2 and calls[0].endswith("pulls/1 --jq .head.sha") and "pulls/1/reviews" in calls[1]
     assert topic in calls[1]
     assert git("--git-dir", str(remote), "branch", "--list") == branches
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="jq required")
+def test_release_train_takes_nothing_without_an_exact_pass(repo, tmp_path_factory):
+    _, _, before, topic = repo
+    remote = tmp_path_factory.mktemp("remote") / "origin.git"
+    subprocess.check_call(["git", "clone", "-q", "--bare", ".", str(remote)])
+    passed = _review(topic, "CODE PASS")
+    reviews = {
+        1: None,
+        2: [passed],
+        3: [],
+        4: [_review(before, "CODE PASS")],
+        5: [passed, _review(topic, "Docs are fine.\nBLOCK release-train change")],
+        6: [_review(topic, "CODE PASS", by="NONE")],
+        7: [passed, _review(topic, "", state="CHANGES_REQUESTED")],
+        8: [_review(topic, "CODE PASS", state="DISMISSED")],
+        9: [_review(topic, "BLOCK"), passed, _review(topic, "CI is green")],
+    }
+    env = _gh(tmp_path_factory.mktemp("tools"), dict.fromkeys(reviews, topic), reviews, cut=2)
+    out = subprocess.check_output(
+        ["bash", (VERA / "scripts/release_train.sh").as_posix(), *(f"{pr}:{topic}" for pr in reviews)],
+        env=dict(env, TRAIN_REMOTE=str(remote), TRAIN_DRY_RUN="1"), text=True)
+    skipped, taken = out.split("Вошли:")
+    assert "#1: ревью не прочитаны" in skipped and "#2: ревью не прочитаны" in skipped
+    for pr in (3, 4, 6, 8):
+        assert f"#{pr}: последнее решение по {topic} — нет" in skipped
+    for pr in (5, 7):
+        assert f"#{pr}: последнее решение по {topic} — BLOCK" in skipped
+    assert "BLOCK 2026-12-24 Docs are fine. BLOCK release-train change" in skipped
+    assert [line for line in taken.splitlines() if line.startswith("- #")] == [f"- #9 @ {topic}"]
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="bash required")
