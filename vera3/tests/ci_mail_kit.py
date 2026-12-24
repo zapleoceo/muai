@@ -46,7 +46,7 @@ async def card(task_id=CARD, **changes):
     await open_task(room="main", task_id=task_id, agent="author", title="Fix", paths=None, refs=[])
     async with get_session() as db:
         row = await db.get(RoomTaskRow, ("main", task_id))
-        for name, value in changes.items():
+        for name, value in {"responsible": "author", **changes}.items():
             setattr(row, name, value)
 
 

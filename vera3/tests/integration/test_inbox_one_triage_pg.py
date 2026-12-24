@@ -12,6 +12,7 @@ from ci_mail_kit import MAILBOX as CI_MAILBOX
 from ci_mail_kit import RUN, ci_letter
 from dashboard.console.inbox import (
     jobs,
+    mark_read_later,
     mark_read_permit,
     marks,
     mirror,
@@ -156,7 +157,13 @@ async def test_mark_read_permit_after_a_checked_ci_failure(one_triage, monkeypat
     assert await refusal() == "not_admitted"  # still pending
     await ci_service.run_once(github.transport(), on_bound=bound.append)
     assert bound == [ident] and (await marks.marks([ident]))[ident]["reaction"] == "assign"
+    assert await refusal() == "not_admitted"  # the card is open, nobody has it
+    assert set(await mark_read_later._unanswered()) == {ident}
+    await one_triage.execute("UPDATE room_tasks SET responsible='author'")
     assert await refusal() is None
+    await one_triage.execute("""INSERT INTO mcp_audit (client, tool, target_kind, status, args)
+        VALUES ('t', 'mark_read', 'gmail_mark_read', 'applied', jsonb_build_object('event_id', $1::bigint, 'result', 'would_mark'))""", ident)
+    assert not await mark_read_later._unanswered()
     await one_triage.execute(
         "UPDATE inbox_items SET reaction='needs_owner' WHERE source_ref=$1", str(ident))
     assert await refusal() == "decision_changed"

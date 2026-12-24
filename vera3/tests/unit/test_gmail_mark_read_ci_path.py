@@ -3,23 +3,21 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-import httpx
 import pytest
 from ci_mail_kit import KEY, PAYLOAD, RUN, arrive, card, ci_env, ci_letter, journal
+from ci_path_kit import pr_card, settle, world
 from dashboard import watchdog_loop
 from dashboard.console.inbox import mark_read as caller
 from dashboard.console.inbox import mark_read_permit, rapid, repo
+from dashboard.console.inbox.mark_read_later import ask_later
 from dashboard.console.studio_team import state as st
-from gmail_mark_read_kit import Gmail, audit, wire
-from office_mail_fake import MAILBOX, PR_URL, FakeGithub, run_body
-from test_inbox_recovery import configure, lease
-from vera_shared.crypto import encrypt
+from gmail_mark_read_kit import Gmail, audit
+from office_mail_fake import MAILBOX, run_body
+from test_inbox_recovery import lease
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_inbox import InboxItemRow
-from vera_shared.db.models_sources import GmailAccountRow
 from vera_shared.ingest.gmail_mark_read import MarkRead
 from vera_shared.office.mail_intake import ci_service
-from vera_shared.room.task_open import open_task
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -30,42 +28,11 @@ def env(monkeypatch):
     ci_env(monkeypatch)
 
 
-async def world(monkeypatch, mode, *, google=None, run=None):
-    google = google or Gmail(labels=("INBOX", "UNREAD"), payload=PAYLOAD)
-    transport = await wire(monkeypatch, google, mode)
-    async with get_session() as db:
-        db.add(GmailAccountRow(email=MAILBOX, refresh_token_enc=encrypt("synthetic-refresh")))
-    calls = []
-
-    def client():
-        calls.append(1)
-        return httpx.AsyncClient(transport=transport)
-
-    monkeypatch.setattr(caller, "_client", client)
-    github = FakeGithub()
-    github.runs[RUN] = run or run_body(RUN)
-
-    async def intake(**kwargs):
-        return await ci_service.run_once(github.transport(), **kwargs)
-
-    monkeypatch.setattr(watchdog_loop, "mail_intake_once", intake)
-    await configure()
-    await watchdog_loop.mail_intake_pass()  # the first pass only puts the cursor
-    return google, github, calls
-
-
-async def settle():
-    await watchdog_loop.mail_intake_pass()
-    for task in list(caller._running):
-        await task
-
-
 @pytest.mark.parametrize("mode,result", [("dry_run", "would_mark"), ("on", "marked"), ("off", None)])
 @pytest.mark.parametrize("dispatcher_first", [True, False])
 async def test_letter_is_marked_after_the_check(sqlite_db, monkeypatch, mode, result, dispatcher_first):
     google, _, calls = await world(monkeypatch, mode)
-    await open_task(room="main", task_id="active-pr", agent="author", title="Fix", paths=None,
-                    refs=[{"kind": "url", "ref": PR_URL}])
+    await pr_card()
     await arrive()
     ticket = await lease(1)
     if dispatcher_first:
@@ -101,6 +68,7 @@ async def test_unavailable_run_stays_unread(sqlite_db, monkeypatch):
 
 async def test_dry_intake_and_legacy_triage_never_ask(sqlite_db, monkeypatch):
     _, _, calls = await world(monkeypatch, "dry_run")
+    await pr_card()
     monkeypatch.setenv("OFFICE_MAIL_INTAKE", "dry")
     await arrive()
     await watchdog_loop.mail_intake_pass()
@@ -115,14 +83,16 @@ async def test_dry_intake_and_legacy_triage_never_ask(sqlite_db, monkeypatch):
 @pytest.mark.parametrize("field", ["occurred_at", "received_at"])
 async def test_old_letter_is_not_marked(sqlite_db, monkeypatch, field):
     _, _, calls = await world(monkeypatch, "dry_run")
+    await pr_card()
     await arrive(**{field: utc_naive_now() - timedelta(hours=2)})
     await settle()
     assert (await st.find(repo.RECEIPT, "1"))["ci_key"] == KEY and not calls
 
 
-async def test_off_reads_nothing(monkeypatch):
+async def test_off_reads_nothing(monkeypatch):  # there is no database here
     monkeypatch.setenv("GMAIL_MARK_READ", "off")
     assert caller.after_ci(1) is None and not caller._running
+    await ask_later()
 
 
 @pytest.mark.parametrize("google,code", [
@@ -130,8 +100,10 @@ async def test_off_reads_nothing(monkeypatch):
     ({"payload": PAYLOAD, "labels": ("UNREAD", "IMPORTANT")}, "kept_for_owner")])
 async def test_gmail_side_refusals_stay(sqlite_db, monkeypatch, google, code):
     double, _, _ = await world(monkeypatch, "on", google=Gmail(**google))
+    await pr_card()
     await arrive()
-    await settle()
+    for _ in range(3):  # a final refusal is not repeated
+        await settle()
     assert [row.args["result"] for row in await audit()] == [code] and not double.writes
 
 

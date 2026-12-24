@@ -1,6 +1,8 @@
 """The separate rule for GitHub "run failed" letters, each condition in both directions."""
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pytest
 from ci_mail_kit import CARD, KEY, RUN, card, ci_env, ci_letter, journal
 from dashboard.console.inbox.mark_read_ci import admitted
@@ -8,7 +10,9 @@ from dashboard.console.inbox.mark_read_gate import may_mark_read
 from gmail_letter import letter
 from office_mail_fake import REPO
 from vera_shared.db.engine import get_session
+from vera_shared.db.models_office_mail import OfficeMailItemRow
 from vera_shared.db.models_room import RoomTaskQuestionRow
+from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
 QUIET = {"receipt__decision": "memory", "receipt__task_id": None, "receipt__task_ids": []}
@@ -126,3 +130,28 @@ async def test_every_linked_card_is_checked(sqlite_db):
 
 async def test_general_rule_still_refuses_a_ci_text():
     assert not may_mark_read(*letter(content="Jobs: build failed"))
+
+
+@pytest.mark.parametrize("status", ["open", "in_progress", "blocked"])
+@pytest.mark.parametrize("held,expected", [
+    ({}, False), ({"responsible": "Server_Dispatcher"}, False), ({"responsible": " "}, False),
+    ({"responsible": "author"}, True),
+    ({"lease_holder": "dot", "lease_until": utc_naive_now() + timedelta(hours=1)}, True),
+    ({"lease_holder": "dot", "lease_until": utc_naive_now() - timedelta(minutes=1)}, False),
+    ({"lease_holder": "dot", "lease_until": None}, False)])
+async def test_unfinished_card_needs_somebody(sqlite_db, status, held, expected):
+    await card(**{"status": status, "responsible": None, **held})
+    await journal()
+    assert await admitted(*ci_letter()) is expected
+
+
+@pytest.mark.parametrize("later,changes,expected", [
+    ("succeeded", {}, True), ("superseded_by_green", {}, True), ("not_failure", {}, False),
+    ("pending", {}, False), (None, {}, False), ("succeeded", {"recovery_hold": True}, False),
+    ("succeeded", {"waiting_decision_owner": "owner"}, False)])
+async def test_green_run_needs_no_holder(sqlite_db, later, changes, expected):
+    await card(responsible=None, **changes)
+    await journal()
+    async with get_session() as db:
+        (await db.get(OfficeMailItemRow, KEY)).data = {"later": later}
+    assert await admitted(*ci_letter()) is expected

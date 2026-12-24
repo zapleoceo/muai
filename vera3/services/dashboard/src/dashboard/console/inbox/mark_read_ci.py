@@ -7,12 +7,20 @@ from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_mail import OfficeMailItemRow as Signal
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.mail_intake import trust
+from vera_shared.office.mail_intake.ci_green import is_green
 from vera_shared.office.mail_intake.ci_mail import failure_repo, run_links
-from vera_shared.office.mail_intake.ci_rules import LIVE_STATUSES, SUCCEEDED, SUPERSEDED
+from vera_shared.office.mail_intake.ci_rules import (
+    LIVE_STATUSES,
+    SUCCEEDED,
+    SUPERSEDED,
+    live_holder,
+)
 from vera_shared.office.mail_intake.repository import ROOM
 from vera_shared.room.owner_block import owner_block
 from vera_shared.room.personal import is_personal
+from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.inbox.ci import ci_notice
 from dashboard.console.inbox.mark_read_gate import OPEN, may_mark_read
@@ -24,7 +32,7 @@ _NOTHING_TO_DO = (SUCCEEDED, SUPERSEDED)
 # "Run failed: workflow - branch (sha)". A title written by a person ends with "(Issue #N)" and the like.
 _RUN_SUBJECT = re.compile(r"\[[^\]]+\] (?:PR )?[Rr]un failed: .+ - .+ \([0-9a-f]{7}\)")
 _HOLDERS = ("responsible", "lease_holder", "owner", "waiting_decision_owner", "pending_handoff_to")
-_LINKED = ("notified", "card_opened")
+LINKED = ("notified", "card_opened")
 
 
 def checked_key(row: Row, receipt: Row) -> str | None:
@@ -55,15 +63,21 @@ def _owners(card: Task) -> bool:
     return is_personal(card) or bool(names & OWNER_NAMES)
 
 
-async def _with_developer(keys: list[str]) -> bool:
-    """Every linked card exists, is not cancelled and does not wait for the owner."""
+def _taken(card: Task) -> bool:
+    """Done, or somebody has it. The server dispatcher in `responsible` means it still looks for one."""
+    return (card.status == "done" or (card.responsible or "").strip() not in ("", SERVER_DISPATCHER)
+            or live_holder(card.lease_holder, card.lease_until, utc_naive_now()) is not None)
+
+
+async def _with_developer(keys: list[str], green: bool) -> bool:
+    """Every linked card is somebody's (or the run is green now) and does not wait for the owner."""
     async with get_session() as s:
         cards = list(await s.scalars(select(Task).where(Task.room == ROOM, Task.task_id.in_(keys))))
         if len(cards) != len(set(keys)):
             return False
         for card in cards:
             if (card.status not in (*LIVE_STATUSES, "done") or card.recovery_hold
-                    or _owners(card) or (await owner_block(s, card)).active):
+                    or not (green or _taken(card)) or _owners(card) or (await owner_block(s, card)).active):
                 return False
     return True
 
@@ -80,9 +94,9 @@ async def _settled(row: Row, receipt: Row) -> bool:
     if item.decision == "ignored":
         return (item.reason in _NOTHING_TO_DO and decision == "memory"
                 and not tasks and not receipt.get("task_id"))
-    return (item.decision in _LINKED and decision == "action" and bool(tasks)
+    return (item.decision in LINKED and decision == "action" and bool(tasks)
             and tasks == item.task_ids and receipt.get("task_id") == tasks[0]
-            and await _with_developer(tasks))
+            and await _with_developer(tasks, is_green(item)))
 
 
 async def admitted(row: Row, receipt: Row | None) -> bool:

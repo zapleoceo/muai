@@ -21,6 +21,7 @@ from vera_shared.room.watchdog import run_once
 from vera_shared.voice_clip_retention import purge_expired_clips
 
 from dashboard.console.inbox.mark_read import after_ci
+from dashboard.console.inbox.mark_read_later import ask_later
 from dashboard.pm_presence import check_presence
 from dashboard.pm_supervision import reconcile_office
 from dashboard.watchdog_blocked import dispatch_blocked
@@ -89,6 +90,7 @@ async def mail_intake_pass() -> None:
     """Сбой приёма входящих не останавливает сторожа: курсор стоит, письмо разберётся позже."""
     try:
         await mail_intake_once(on_bound=after_ci)
+        await ask_later()
     except asyncio.CancelledError:
         raise
     except Exception:

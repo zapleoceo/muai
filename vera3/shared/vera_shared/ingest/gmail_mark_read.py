@@ -10,6 +10,8 @@ INGESTOR_URL = "http://ingestor-gmail:8000"
 PATH = "/internal/mark_read"
 DASHBOARD_URL = "http://dashboard:8000"
 PERMIT_PATH = "/internal/mark_read/permit"
+AUDIT_KIND = "gmail_mark_read"  # `mcp_audit.target_kind`: one row per request, refusals too
+NOT_ADMITTED = "not_admitted"
 # Everything `ingestor_gmail.message_parse.bulk_markers` may write into `metadata.bulk`.
 BULK_REASONS = frozenset({"list-unsubscribe", "list-id", "precedence", "category_promotions",
                           "category_social", "category_forums"})

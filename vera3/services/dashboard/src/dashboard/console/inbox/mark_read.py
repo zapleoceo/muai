@@ -61,8 +61,12 @@ async def _mark(ident: int) -> None:
         log.warning("gmail mark_read failed: event %s, %s", ident, type(exc).__name__)
 
 
+def enabled() -> bool:
+    return gmail_mark_read.mode() != "off" and unified()
+
+
 def _start(ident: int) -> asyncio.Task:
-    task = asyncio.create_task(_mark(ident))
+    task = asyncio.create_task(_mark(ident), name=str(ident))
     _running.add(task)
     task.add_done_callback(_running.discard)
     return task
@@ -70,7 +74,7 @@ def _start(ident: int) -> asyncio.Task:
 
 def after_decision(ticket: Row, row: Row) -> asyncio.Task | None:
     """Runs in the background so the decision budget is not spent on Gmail. Off means no call."""
-    if (gmail_mark_read.mode() == "off" or not unified() or row.get("source") != "gmail"
+    if (not enabled() or row.get("source") != "gmail"
             or any(ticket.get(key) for key in _NOT_NEW) or not fresh(row)
             or ci_notice(row)):  # a CI letter is only pending here, see after_ci
         return None
@@ -79,4 +83,12 @@ def after_decision(ticket: Row, row: Row) -> asyncio.Task | None:
 
 def after_ci(ident: int) -> asyncio.Task | None:
     """The mail intake has saved the checked attempt of a CI letter: this is its final decision."""
-    return None if gmail_mark_read.mode() == "off" or not unified() else _start(ident)
+    return _start(ident) if enabled() else None
+
+
+def ask_again(idents: list[int]) -> None:
+    """A letter whose request is still on its way is not asked about twice."""
+    busy = {task.get_name() for task in _running}
+    for ident in idents:
+        if str(ident) not in busy:
+            _start(ident)

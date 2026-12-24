@@ -22,7 +22,6 @@ from ingestor_gmail import hub_http
 from ingestor_gmail.sender_proof import ci_unproven
 
 MODIFY_SCOPES = frozenset({"https://www.googleapis.com/auth/gmail.modify", "https://mail.google.com/"})
-AUDIT_KIND = "gmail_mark_read"
 UNREAD = "UNREAD"
 # Gmail's own marks that the owner may want this letter.
 _KEPT = frozenset({"STARRED", "IMPORTANT"})
@@ -79,7 +78,7 @@ async def _audit(message_id: str, facts: dict[str, Any]) -> None:
     before, after = facts.get("before"), facts.get("after")
     async with get_session() as db:
         db.add(McpAuditRow(
-            client="internal/inbox", tool="mark_read", target_kind=AUDIT_KIND, target_id=None,
+            client="internal/inbox", tool="mark_read", target_kind=gmail_mark_read.AUDIT_KIND, target_id=None,
             args={"message_id": message_id, "account_id": facts.get("account_id"),
                   "event_id": facts["event_id"], "result": facts["result"]},
             before=None if before is None else {"unread": before},
