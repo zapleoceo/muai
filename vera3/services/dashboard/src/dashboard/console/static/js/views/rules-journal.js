@@ -3,7 +3,7 @@ import { api } from "../api.js";
 import { h } from "../dom.js";
 import { agentName, plural } from "../ui.js";
 import { liveView } from "../view.js";
-import { cardLink, exactTime, facts, journalHead, journalTable } from "./journal-table.js";
+import { cardLink, catchUp, exactTime, facts, journalHead, journalTable } from "./journal-table.js";
 import { guardSettings, rollback, word } from "./settings.js";
 
 // Подсказки сторожа карточек (vera_shared.office.janitor.rules)
@@ -19,6 +19,7 @@ const ACTIONS = {
   send_message: "отправка сообщения",
 };
 const cardKey = (item) => `${item.room}/${item.task_id}`;
+const hitKey = (hit) => [hit.at, hit.guard_key, hit.action, hit.actor, cardKey(hit)].join("|");
 
 function about(items) {
   const active = items.filter((g) => g.mode === "enforce").map((g) => `«${g.title}»`);
@@ -95,13 +96,11 @@ function row(group) {
 }
 
 /** Состояние карточек берётся с доски Офиса: на ней стоят все незакрытые. */
-async function openCards(hits) {
-  if (!hits.some((hit) => hit.task_id && HINTS[hit.action])) return {};
-  const wanted = new Set(hits.map(cardKey));
+async function openCards() {
   try {
     const { items } = await api.boardQueue();
-    return Object.fromEntries(items.filter((item) => wanted.has(cardKey(item)))
-      .map((item) => [cardKey(item), { held: Boolean(item.holder), waits: Boolean(item.waiting_until) }]));
+    return Object.fromEntries(items.map((item) =>
+      [cardKey(item), { held: Boolean(item.holder), waits: Boolean(item.waiting_until) }]));
   } catch {
     return null; // без доски журнал всё равно читается: итог подсказок останется пустым
   }
@@ -110,68 +109,97 @@ async function openCards(hits) {
 export function guardLogView(root) {
   let onlyOpen = false;
   let setup = false;
-  const opened = new Set();
-  return liveView(root, async () => {
-    const guards = await api.guards();
-    return { ...guards, cards: guards.available ? await openCards(guards.hits) : null };
-  }, (data, reload) => {
-    if (!data.available) {
-      return [h("div", { class: "page jr-page" }, journalHead("Журнал правил"),
-        h("p", { class: "muted" }, `Правила появятся с этапом ${data.stage}.`))];
-    }
-    // первые версии правил создаёт сама система: владельцу они ничего не говорят
-    const changes = data.history.filter((change) => change.changed_by !== "system")
-      .map((change) => changeEntry(change, data, reload));
-    let hits = data.hits.map((hit) => hitEntry(hit, data));
-    let boardFailed = !data.cards;
-    let next = data.hits_next;
-    let loading = false;
-    let failure = null;
-    const table = journalTable({ label: "Журнал правил", opened, more: () => void older() });
-    const settings = guardSettings(data.items, reload);
-    const filter = h("button", { type: "button", class: "plain", onclick: () => { onlyOpen = !onlyOpen; paint(); } });
-    const tune = h("button", { type: "button", class: "text", onclick: () => { setup = !setup; paint(); } },
-      "Настроить правила");
+  let data = null;
+  let board = null; // незакрытые карточки; null — узнать не удалось
+  let known = { items: [], next: null };
+  let entries = { hits: [], changes: [] };
+  let refreshing = 0;
+  let older = null; // идущая подгрузка старых записей
+  let failure = null;
+  const table = journalTable({ label: "Журнал правил", more: () => void more() });
+  const filter = h("button", { type: "button", class: "plain", onclick: () => { onlyOpen = !onlyOpen; paint(); } });
+  const tune = h("button", { type: "button", class: "text", onclick: () => { setup = !setup; paint(); } },
+    "Настроить правила");
+  let settings = null;
+  const page = h("div", { class: "page jr-page" });
 
-    async function older() {
-      if (loading || !next) return;
-      loading = true;
-      failure = null;
+  /** Первая страница обновляется, дочитанные записи остаются под ней. */
+  async function load() {
+    refreshing += 1;
+    try {
+      await older;
+      let first = null;
+      const hits = await catchUp(known, hitKey, async (before) => {
+        const page = await api.guards(before ?? undefined);
+        first ??= page;
+        return { items: page.hits, next: page.hits_next };
+      });
+      board = first.available ? await openCards() : null;
+      // в данные экрана идут только упомянутые карточки: чужие перемены на доске его не перерисовывают
+      const cards = board && Object.fromEntries(hits.items.map(cardKey).filter((key) => board[key]).map((key) => [key, board[key]]));
+      return { ...first, known: hits, cards };
+    } finally {
+      refreshing -= 1;
+      if (known.next) table.watch(); // конец списка мог показаться, пока шло обновление
+    }
+  }
+
+  function more() {
+    if (older || refreshing || !known.next) return;
+    failure = null;
+    older = (async () => {
       try {
-        const page = await api.guards(next);
-        const cards = await openCards(page.hits);
-        boardFailed ||= !cards;
-        hits = [...hits, ...page.hits.map((hit) => hitEntry(hit, { ...data, cards }))];
-        next = page.hits_next;
+        const page = await api.guards(known.next);
+        known = { items: [...known.items, ...page.hits], next: page.hits_next };
+        entries.hits = [...entries.hits, ...page.hits.map((hit) => hitEntry(hit, { ...data, cards: board }))];
       } catch (error) {
         failure = error;
       }
-      loading = false;
+      older = null;
       paint();
-    }
+    })();
+  }
 
-    function paint() {
-      const entries = [...hits, ...changes].sort((a, b) => (a.at < b.at ? 1 : -1));
-      const waiting = entries.filter((entry) => entry.attention);
-      const shown = onlyOpen ? waiting : entries;
-      // пока прочитаны не все записи, число неполное
-      filter.textContent = `Требуют внимания: ${waiting.length}${next ? "+" : ""}`;
-      filter.setAttribute("aria-pressed", String(onlyOpen));
-      tune.setAttribute("aria-expanded", String(setup));
-      settings.hidden = !setup;
-      table.set(fold(shown).map(row));
-      if (failure) {
-        table.note(failure.message, " ", h("button", { type: "button", class: "text", onclick: () => void older() }, "Повторить"));
-        return;
-      }
-      table.note(next ? "Загружаю ещё… "
-        : !shown.length && (onlyOpen ? "Сейчас ничего не требует внимания. " : "Правила пока ничего не заметили. "),
-      boardFailed && "Не удалось узнать, закрыты ли карточки. Обновите страницу.");
-      if (next) table.watch();
+  function paint() {
+    const all = [...entries.hits, ...entries.changes].sort((a, b) => (a.at === b.at ? 0 : a.at < b.at ? 1 : -1));
+    const waiting = all.filter((entry) => entry.attention);
+    const shown = onlyOpen ? waiting : all;
+    // пока прочитаны не все записи, число неполное
+    filter.textContent = `Требуют внимания: ${waiting.length}${known.next ? "+" : ""}`;
+    filter.setAttribute("aria-pressed", String(onlyOpen));
+    tune.setAttribute("aria-expanded", String(setup));
+    settings.hidden = !setup;
+    table.set(fold(shown).map(row));
+    if (failure) {
+      table.note(failure.message, " ", h("button", { type: "button", class: "text", onclick: more }, "Повторить"));
+      return;
     }
+    table.note(known.next ? "Загружаю ещё… "
+      : !shown.length && (onlyOpen ? "Сейчас ничего не требует внимания. " : "Правила пока ничего не заметили. "),
+    !board && known.items.some((hit) => HINTS[hit.action]) && "Не удалось узнать, закрыты ли карточки. Обновите страницу.");
+    if (known.next) table.watch();
+  }
+
+  return liveView(root, load, (fresh, reload) => {
+    if (!fresh.available) {
+      return [h("div", { class: "page jr-page" }, journalHead("Журнал правил"),
+        h("p", { class: "muted" }, `Правила появятся с этапом ${fresh.stage}.`))];
+    }
+    data = fresh;
+    known = fresh.known;
+    failure = null;
+    entries = {
+      hits: known.items.map((hit) => hitEntry(hit, data)),
+      // первые версии правил создаёт сама система: владельцу они ничего не говорят
+      changes: data.history.filter((change) => change.changed_by !== "system")
+        .map((change) => changeEntry(change, data, reload)),
+    };
+    settings = guardSettings(data.items, reload);
     paint();
-    return [h("div", { class: "page jr-page" },
+    // страница одна и та же: таблица ни на миг не уходит с экрана, иначе прокрутка сбросится
+    page.replaceChildren(
       journalHead("Журнал правил", h("p", {}, about(data.items)), h("div", { class: "jr-tools" }, filter, tune)),
-      settings, table.root)];
+      settings, table.root);
+    return [page];
   });
 }

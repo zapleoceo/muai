@@ -81,7 +81,8 @@ async def test_waiting_text_is_readable_in_light(served, chromium, route, host, 
 
 
 async def test_touch_keeps_large_targets(served, chromium):
-    context = await chromium.new_context(viewport={"width": 375, "height": 740}, has_touch=True, is_mobile=True)
+    context = await chromium.new_context(viewport={"width": 375, "height": 740}, has_touch=True, is_mobile=True,
+                                         reduced_motion="reduce")
     page, _ = await open_console(chromium, served, 375, "#broker-requests")
     cookies = await page.context.cookies()
     await page.context.close()
