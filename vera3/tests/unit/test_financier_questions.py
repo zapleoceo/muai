@@ -85,3 +85,36 @@ async def test_whole_text_of_own_operations_and_a_mark_of_more(ledger, monkeypat
     cut = await api.get_questions()
     assert len(cut["items"]) == 2 and cut["has_more"]
     assert await api.reject_suggestion(cut["items"][0]["id"]) == {"ok": True}
+
+
+async def test_raw_list_keeps_hidden_content_out(ledger):
+    await create_tables()
+    await suggestions.suggest("question", "a", {"question": "SENTINEL", "tx_ids": [2, 5]})
+    await suggestions.suggest("question", "b", {"question": "своё", "tx_ids": [2, 3]})
+    own, mixed = (await api.get_suggestions())["items"]
+    assert own["payload"]["question"] == "своё"
+    assert mixed["payload"]["hidden"] == 1 and "SENTINEL" not in str(mixed)
+
+
+async def test_refusal_of_a_question_that_changed_after_the_check_keeps_it_open(ledger, monkeypatch):
+    await create_tables()
+    await suggestions.ask_owner(2, {"question": "Что это?"})
+    (row,) = await suggestions.open_list()
+    checked = open_questions._hidden
+
+    async def then_changes(rows):
+        found = await checked(rows)
+        await suggestions.ask_owner(2, {"question": "Что это?", "similar": {"tx_ids": [2, 5]}})
+        return found
+
+    monkeypatch.setattr(open_questions, "_hidden", then_changes)
+    with pytest.raises(HTTPException) as refused:
+        await api.reject_suggestion(row["id"])
+    assert refused.value.status_code == 409 and await suggestions.count() == 1
+
+
+async def test_operation_without_an_automatic_pass_is_still_a_question(ledger):
+    await create_tables()
+    await suggestions.suggest("question", "text:a", {"question": "Что?", "tx_ids": [7]})
+    (item,) = (await api.get_questions())["items"]
+    assert [(tx["id"], tx["open"]) for tx in item["operations"]] == [(7, True)]

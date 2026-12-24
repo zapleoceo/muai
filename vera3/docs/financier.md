@@ -616,16 +616,18 @@ WHERE q.kind='inbox_clarification' AND f.body->>'project'='veranda' GROUP BY 1, 
   Ночной итог выбирается отдельно от частых дневных прогонов через `runs.recent(with_summary=True)`.
   Ответ также включает ошибки (`FinancierError`) и `card.dependencies`. Карточка Финансиста на экране
   «Агенты» показывает период и итог плана, если доступен ночной прогноз.
-- `GET /console/api/finance/financier/suggestions` (`api.get_suggestions`) — открытые предложения.
+- `GET /console/api/finance/financier/suggestions` (`api.get_suggestions`) — открытые предложения
+  (`open_questions.scoped_suggestions`). Если строка называет операцию вне личных счетов, вместо содержания `hidden` и фраза.
 - `GET /console/api/finance/financier/questions` (`api.get_questions` → `open_questions.open_questions`) — то же для
   экрана: полный текст и каждая названная операция личного контура (`feed.named`), вне личных счетов только число `hidden`.
-  При `hidden` вместо текста и пометки стоит нейтральная фраза, а отказ отвечает 409 (`open_questions.names_hidden`,
-  `suggestions.open_one`). Больше 200 строк: `has_more=true`.
+  При `hidden` вместо текста и пометки стоит нейтральная фраза, а отказ отвечает 409 (`open_questions.refuse`,
+  `NamesHidden`, `suggestions.open_one`). Больше 200 строк: `has_more=true`.
   `open` у операции значит, что её ещё можно объяснить. Вопрос, где объяснено всё, не показывается: строку закроет
   ближайший проход. Без журнала `available=false`, это не «вопросов нет».
   Экран: «Финансы» → «Транзакции», `finance-questions.js`. Владелец отмечает операции сам, заранее выбрана только
   единственная. Каждая уходит отдельным `POST feed/{tx_id}/classify`, проводки не меняются. Отказ в два нажатия.
 - `POST /console/api/finance/financier/suggestions/{id}/reject` (`api.reject_suggestion`) — отказ владельца.
+  Содержание сверяется под блокировкой строки: изменилось после проверки — `suggestions.Changed`, HTTP 409, строка открыта.
   До миграции 108 возвращает HTTP 503 с объяснением, что хранилище ещё не обновлено.
 
 Тесты: `tests/unit/test_financier_matching.py`, `test_financier_deps.py`, `test_financier_suggestions.py`,
