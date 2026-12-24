@@ -9,16 +9,21 @@ from vera_shared.db.models_office_mail import OfficeMailItemRow as Signal
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.mail_intake import trust
 from vera_shared.office.mail_intake.ci_mail import failure_repo, run_links
-from vera_shared.office.mail_intake.ci_rules import LIVE_STATUSES
+from vera_shared.office.mail_intake.ci_rules import LIVE_STATUSES, SUCCEEDED, SUPERSEDED
 from vera_shared.office.mail_intake.repository import ROOM
-from vera_shared.room.owner_block import OWNER_LABELS, owner_block
+from vera_shared.room.owner_block import owner_block
+from vera_shared.room.personal import is_personal
 
 from dashboard.console.inbox.ci import ci_notice
 from dashboard.console.inbox.mark_read_gate import OPEN, may_mark_read
 from dashboard.console.inbox.policy import Row, visible, work
+from dashboard.console.waits import OWNER_NAMES
 
-# Why a checked run needs nobody. A run in progress, an unavailable one or a Jira-only project is not here.
-_NOTHING_TO_DO = ("not_failure", "superseded_by_green")
+# Why a checked run needs nobody: it is green now. Cancelled, startup failure and the rest are not here.
+_NOTHING_TO_DO = (SUCCEEDED, SUPERSEDED)
+# "Run failed: workflow - branch (sha)". A title written by a person ends with "(Issue #N)" and the like.
+_RUN_SUBJECT = re.compile(r"\[[^\]]+\] (?:PR )?[Rr]un failed: .+ - .+ \([0-9a-f]{7}\)")
+_HOLDERS = ("responsible", "lease_holder", "owner", "waiting_decision_owner", "pending_handoff_to")
 _LINKED = ("notified", "card_opened")
 
 
@@ -28,6 +33,7 @@ def checked_key(row: Row, receipt: Row) -> str | None:
     repository = failure_repo(meta.get("from"), meta.get("subject"))
     if (row.get("source") != "gmail" or repository not in trust.office_repos()
             or not trust.trusted_mailbox(row.get("account")) or meta.get("direction") != "received"
+            or not _RUN_SUBJECT.fullmatch(str(meta.get("subject")).strip())
             or meta.get("attachment_names") or row.get("status") != "done"
             or not visible(row) or work(row, set())):
         return None
@@ -43,6 +49,12 @@ def checked_key(row: Row, receipt: Row) -> str | None:
     return key if repo == repository and attempt and named <= {int(attempt[1])} else None
 
 
+def _owners(card: Task) -> bool:
+    """The owner's own card: personal, or his name stands in any of its roles."""
+    names = {(getattr(card, role) or "").strip().casefold() for role in _HOLDERS}
+    return is_personal(card) or bool(names & OWNER_NAMES)
+
+
 async def _with_developer(keys: list[str]) -> bool:
     """Every linked card exists, is not cancelled and does not wait for the owner."""
     async with get_session() as s:
@@ -51,8 +63,7 @@ async def _with_developer(keys: list[str]) -> bool:
             return False
         for card in cards:
             if (card.status not in (*LIVE_STATUSES, "done") or card.recovery_hold
-                    or {card.responsible, card.lease_holder} & OWNER_LABELS
-                    or (await owner_block(s, card)).active):
+                    or _owners(card) or (await owner_block(s, card)).active):
                 return False
     return True
 

@@ -4,4 +4,7 @@ AUTH = ("mx.google.com; dkim=pass header.i=@github.com header.s=pf2014 header.b=
         "smtp.mailfrom=noreply@github.com; "
         "dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=github.com")
 FROM = "GitHub <notifications@github.com>"
-GITHUB_HEADERS = [{"name": "Authentication-Results", "value": AUTH}, {"name": "From", "value": FROM}]
+SUBJECT = "[zapleoceo/muai] PR run failed: CI - fix things (abababa)"
+CC = "Someone <someone@example.test>, Ci activity <ci_activity@noreply.github.com>"
+GITHUB_HEADERS = [{"name": name, "value": value} for name, value in (
+    ("Authentication-Results", AUTH), ("From", FROM), ("Subject", SUBJECT), ("Cc", CC))]

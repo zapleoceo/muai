@@ -9,6 +9,8 @@ from typing import Any
 from vera_shared.office.mail_intake.ci_github import FAILED, RunFacts
 
 PROJECTS = {"zapleoceo/muai": "Vera", "zapleoceo/sim": "SIM", "zapleoceo/aibroker": "AIbroker"}
+# Итог, после которого по письму о сбое делать нечего. Остальные итоги вне FAILED — `not_failure`.
+SUCCEEDED, SUPERSEDED = "succeeded", "superseded_by_green"
 LIVE_STATUSES = ("open", "in_progress", "blocked")
 
 
@@ -16,10 +18,12 @@ def skip_reason(run: RunFacts, newest: RunFacts | None) -> str | None:
     """None — падение актуально и его надо разнести; иначе причина, почему не будим."""
     if run.status != "completed":
         return "pending"
+    if run.conclusion == "success":
+        return SUCCEEDED
     if run.conclusion not in FAILED:
         return "not_failure"
     if newest is not None and newest.run_id != run.run_id and newest.conclusion == "success":
-        return "superseded_by_green"
+        return SUPERSEDED
     return None
 
 

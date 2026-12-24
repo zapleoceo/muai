@@ -30,7 +30,7 @@ async def test_failure_with_a_card_is_admitted(sqlite_db, decision, status):
 
 
 @pytest.mark.parametrize("reason,expected", [
-    ("not_failure", True), ("superseded_by_green", True),
+    ("succeeded", True), ("not_failure", False), ("superseded_by_green", True),
     ("pending", False), ("run_unavailable", False), ("jira_only", False), (None, False)])
 async def test_only_a_checked_harmless_run_needs_no_card(sqlite_db, reason, expected):
     await journal("ignored", reason, ())
@@ -48,6 +48,9 @@ async def test_only_a_checked_harmless_run_needs_no_card(sqlite_db, reason, expe
     {"meta__subject": f"Re: [{REPO}] PR run failed: CI"},
     {"meta__subject": f"[{REPO}] Run cancelled: CI"},
     {"meta__subject": "[stranger/muai] Run failed: CI"},
+    *({"meta__subject": f"[{REPO}] Run failed: {title}"} for title in (
+        "CI - main (Issue #7)", "CI - main (abcdef1) (Issue #7)", "CI - main (abcdef1) (PR #7)",
+        "CI - main (abcdef1) (Discussion #7)", "CI - main (abcdef1) - v1.0", "CI - main", "(abcdef1)")),
     {"content": ""},
     {"content": "no link"},
     {"content": " ".join([LINK, *(f"https://github.com/{REPO}/actions/runs/{n}" for n in range(20, 60))])},
@@ -86,7 +89,7 @@ async def test_repository_outside_the_office_is_refused(sqlite_db, monkeypatch):
 
 
 @pytest.mark.parametrize("journaled", [
-    None, {"decision": "would_notify"}, {"decision": "ignored", "reason": "not_failure"},
+    None, {"decision": "would_notify"}, {"decision": "ignored", "reason": "succeeded"},
     {"tasks": ("another",)}, {"key": KEY + "0"}])
 async def test_receipt_alone_is_not_proof(sqlite_db, journaled):
     await card()
@@ -98,7 +101,10 @@ async def test_receipt_alone_is_not_proof(sqlite_db, journaled):
 
 @pytest.mark.parametrize("changes", [
     {"status": "cancelled"}, {"responsible": "owner"}, {"lease_holder": "owner"},
-    {"waiting_decision_owner": "owner"}, {"recovery_hold": True}])
+    {"waiting_decision_owner": "owner"},
+    {"waiting_decision_owner": "dima"}, {"waiting_decision_owner": " Dima "}, {"responsible": "dima"},
+    {"pending_handoff_to": "dima"}, {"owner": "owner"}, {"personal": True}, {"project": "personal"},
+    {"recovery_hold": True}])
 async def test_card_that_waits_for_the_owner(sqlite_db, changes):
     await card(**changes)
     await journal()

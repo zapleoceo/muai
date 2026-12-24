@@ -81,7 +81,8 @@ async def test_letter_is_marked_after_the_check(sqlite_db, monkeypatch, mode, re
 
 
 @pytest.mark.parametrize("run,marked", [
-    ({"conclusion": "success"}, True), ({"status": "in_progress", "conclusion": None}, False)])
+    ({"conclusion": "success"}, True), ({"conclusion": "startup_failure"}, False),
+    ({"conclusion": "cancelled"}, False), ({"status": "in_progress", "conclusion": None}, False)])
 async def test_rerun_state_decides(sqlite_db, monkeypatch, run, marked):
     _, _, calls = await world(monkeypatch, "dry_run", run={**run_body(RUN), **run})
     await arrive()

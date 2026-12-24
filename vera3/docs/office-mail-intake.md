@@ -43,8 +43,9 @@
 3. `_verify` (до транзакции): `ci_github.fetch_run` даёт `RunFacts` — актуальную попытку,
    статус, SHA, ветку, PR. `ci_rules.skip_reason` решает, будить ли:
    - `pending` — прогон ещё идёт (перезапуск);
-   - `not_failure` — последняя попытка не `failure`/`timed_out` (перезапуск прошёл);
-   - `superseded_by_green` — `latest_on_branch` нашёл более новый завершённый зелёный прогон
+   - `succeeded` (`SUCCEEDED`) — последняя попытка зелёная (перезапуск прошёл);
+   - `not_failure` — другой итог вне `failure`/`timed_out`: отмена, `startup_failure`, `stale` и т. п.;
+   - `superseded_by_green` (`SUPERSEDED`) — `latest_on_branch` нашёл более новый завершённый зелёный прогон
      того же workflow на той же ветке: старый красный SHA после зелёного не будит.
    Для push-прогона без PR номер PR берётся из `prs_of_commit`, упавшие задания попытки — из
    `failed_jobs` (`/attempts/<n>/jobs`).

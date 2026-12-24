@@ -228,14 +228,16 @@ FROM sample
   сроки. Нет поля — нет допуска.
 - Письма GitHub «run failed» (`ci_notice`) идут только по отдельному правилу `admitted` /
   `checked_key` (`dashboard.console.inbox.mark_read_ci`), общее правило для них не действует и не
-  ослаблено. Нужны: точный отправитель и тема (`failure_repo`), доверенный ящик, репозиторий из
+  ослаблено. Нужны: точный отправитель (`failure_repo`) и тема вида «Run failed: workflow - ветка (sha)»
+  (все 819 писем за 60 дней такие; заголовки людей GitHub дополняет `(Issue #N)`, `(PR #N)`), доверенный ящик, репозиторий из
   `trust.office_repos()`, готовый триаж, ссылки письма только на один прогон (`run_links`) и
   `ci_key` квитанции с тем же репозиторием и прогоном; названная в письме попытка должна совпасть.
   Итог берётся из журнала `office_mail_items`:
-  - `notified`, `card_opened`: все карточки из `task_ids` существуют, не отменены и не ждут
-    владельца (вопрос, ожидание, пауза, `recovery_hold`, ответственный `owner`);
-  - `ignored` с причиной `not_failure` или `superseded_by_green`: делать нечего.
-  Остаются непрочитанными: ожидание сверки, `pending` (прогон идёт), `run_unavailable`,
+  - `notified`, `card_opened`: все карточки из `task_ids` существуют, не отменены, не личные и не ждут
+    владельца (вопрос, ожидание, пауза, `recovery_hold`, имя из `waits.OWNER_NAMES` в любой роли);
+  - `ignored` с причиной `succeeded` (попытка зелёная) или `superseded_by_green`: делать нечего.
+  Остаются непрочитанными: ожидание сверки, `pending` (прогон идёт), `not_failure` (отмена,
+  `startup_failure` и прочие итоги), `run_unavailable`,
   `jira_only`, приём выключен или сухой, нет подтверждения за сутки, любая пометка владельцу.
   Важность и `needs_action` триажа не учитываются: сбой уже проверен по GitHub.
   Вызов: `after_ci` из `mail_intake_pass` (`run_once(on_bound=…)`) после `bind_attempt`; решение
@@ -244,9 +246,12 @@ FROM sample
   GitHub или простое письмо может не успеть и останется непрочитанным.
 - Подлинность отправителя: приём не сохраняет `Authentication-Results`, DKIM и SPF, поэтому
   пульт знает только текст `From`. Перед пометкой `ingestor-gmail` уже читает письмо целиком, и
-  `github_unproven` (`ingestor_gmail.sender_proof`) требует для любого `From` с `github.com` один
-  точный отправитель и `dmarc=pass header.from=github.com` в верхнем заголовке от
-  `mx.google.com`. Иначе 409 `sender_unproven`. Ничего нового не хранится.
+  `ci_unproven` (`ingestor_gmail.sender_proof`) проверяет письма, идущие по правилу CI: один `From`,
+  в верхнем `Authentication-Results` от `mx.google.com` и `dmarc=pass header.from=github.com`, и
+  `dkim=pass` с `header.i=@github.com` (один SPF не годится: его диапазоны общие), а в `Cc` адрес
+  `ci_activity@noreply.github.com`. Это причина уведомления по документации GitHub; у писем об
+  issue, PR, обсуждениях и релизах она другая. Иначе 409 `sender_unproven`. Кавычки допустимы
+  только вокруг `header.b`. Ничего нового не хранится, на остальные письма проверка не действует.
   Если Gmail сам поставил такому письму `IMPORTANT`, отказ `kept_for_owner` остаётся.
 - Вызов: `after_decision` (`dashboard.console.inbox.mark_read`) после сохранения решения в
   `rapid.process_event`, фоном. Только письма моложе часа; хвост истории, ручной повтор и ответы
