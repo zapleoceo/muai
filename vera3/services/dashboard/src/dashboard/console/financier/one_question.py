@@ -63,7 +63,7 @@ async def _merge(refs: set[str], rows: list[Row], members: dict[int, Row], held:
     if not kept:
         left = [members[ident] for ident in sorted(ids)]
         async with st._use() as s:
-            await pair_questions.ask(s, {"question": text_of(left), "source": "group",
+            await pair_questions.ask(s, {"question": _text(left), "source": "group",
                                          "similar": backlog_queue.summary(left)}, sorted(ids), now)
     await suggestions.remember(account_group(first), version, "done")  # новые операции входят сюда без модели
 
@@ -78,7 +78,7 @@ async def _release(refs: set[str], now: datetime) -> None:
             await pair_questions.revise(row, left, set(), now, "offered")
 
 
-def text_of(found: list[Row]) -> str:
+def _text(found: list[Row]) -> str:
     return question(Operation(tx["counterparty_raw"], tx["description"], tx["amount"], tx["currency"],
                               tx["at"].replace(tzinfo=UTC).astimezone(st.TZ).date()) for tx in found)
 
