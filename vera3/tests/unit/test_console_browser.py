@@ -1157,6 +1157,24 @@ async def test_agent_form_keeps_active_state_when_the_model_catalog_fails(served
     assert saved and saved[0]["active"] is True
 
 
+async def test_agent_form_offers_only_models_the_account_lists_and_keeps_the_saved_one(served, chromium):
+    page, _ = await open_console(chromium, served, 1280)
+    await view(page, "summary").get_by_role("heading", name="Тебя ждёт 1 вопрос").wait_for()
+    row = {"owned_by": "codex-sub", "capabilities": ["chat:fast"], "eligible": True}
+    models = [{**row, "id": ATLAS["model"], "offered": False}, {**row, "id": "codex-sub/fixture-gone", "offered": False},
+              {**row, "id": "codex-sub/fixture-new", "offered": True}, {**row, "id": "codex-sub/fixture-unknown"}]
+    await page.route(re.compile(r"/api/studio/models"), lambda route: route.fulfill(json=models))
+    panel = await open_atlas_editor(page)
+    picker = panel.get_by_label("Модель Брокера")
+    await picker.locator("option", has_text="fixture-new").wait_for(state="attached")
+    assert await picker.input_value() == ATLAS["model"]
+    assert await picker.locator("option").all_inner_texts() == [
+        ATLAS["model"] + " · аккаунт сейчас не предлагает", "codex-sub/fixture-new", "codex-sub/fixture-unknown",
+        "Ввести ID модели для черновика"]
+    assert await panel.get_by_label("Активировать агента").is_checked()
+    await panel.get_by_text("Модель доступна по подписке").wait_for()
+
+
 async def test_late_agent_save_does_not_close_the_new_task_draft(served, chromium):
     page, problems = await open_console(chromium, served, 1280)
     await view(page, "summary").get_by_role("heading", name="Тебя ждёт 1 вопрос").wait_for()

@@ -192,6 +192,8 @@ async def test_reorder_steps_and_keep_settings(served, chromium, touch):
             data = [
                 {"id": "codex-sub/fixture-terra", "name": "Terra fixture", "owned_by": "codex-sub",
                  "capabilities": ["chat:fast"], "billing_type": "subscription", "available": True},
+                {"id": "codex-sub/fixture-gone", "name": "Gone fixture", "owned_by": "codex-sub", "offered": False,
+                 "capabilities": ["chat:fast"], "billing_type": "subscription", "available": True},
                 {"id": "test/vision", "name": "Terra vision", "owned_by": "codex-sub", "capabilities": ["vision"]},
                 {"id": "gemini/fixture", "name": "Gemini fixture", "owned_by": "gemini",
                  "capabilities": ["chat:fast"], "billing_type": "api"},
@@ -257,6 +259,7 @@ async def test_reorder_steps_and_keep_settings(served, chromium, touch):
     assert steps[0]["model"] in await picker.locator("option:checked").inner_text()
     await picker.locator("option", has_text="Terra fixture").wait_for(state="attached")
     assert await picker.locator("option", has_text="Terra vision").count() == 0
+    assert await picker.locator("option", has_text="Gone fixture").count() == 0
     assert await picker.locator("optgroup").count() > 0
     await picker.select_option(model_option({**steps[0], "model": "codex-sub/fixture-terra"}))
     await rows.first.get_by_role("button", name="Перетащить шаг 1", exact=False).press("ArrowDown")

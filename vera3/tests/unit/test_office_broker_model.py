@@ -197,10 +197,12 @@ async def test_a_card_back_at_the_first_executor_finds_its_live_run(
 async def test_only_working_subscription_models_are_read_from_the_catalog():
     rows = [{"id": "codex-sub/gpt-6.2-astra", "billing_type": "subscription", "available": True},
             {"id": "codex-sub/gpt-6-astra", "billing_type": "subscription", "available": False},
+            {"id": "codex-sub/gpt-6.3-astra", "billing_type": "subscription", "available": True, "offered": False},
+            {"id": "codex-sub/gpt-6.2-sol", "billing_type": "subscription", "available": True, "offered": None},
             {"id": "openai/gpt-6.2-astra", "billing_type": "api"}, "x"]
     replies = [{"data": rows}, {"data": None}]
     client = HttpBrokerJobs("http://broker.test", "k", transport=httpx.MockTransport(
         lambda _: httpx.Response(200, json=replies.pop(0))))
-    assert await client.models() == ("codex-sub/gpt-6.2-astra",)
+    assert await client.models() == ("codex-sub/gpt-6.2-astra", "codex-sub/gpt-6.2-sol")
     with pytest.raises(BrokerRefused):
         await client.models()
