@@ -166,7 +166,7 @@ def _due(row: Task, label: Attention, prior: dict[str, Any], now: datetime) -> d
     if row.status in _TERMINAL or row.recovery_hold or label.owner_paused:
         return None
     if label.question_with:
-        return None  # PM, Duet or DOT has the question for a few minutes, then it goes to the owner
+        return None  # PM, Duet or DOT has the question. They were asked for it already, a third message would add nothing
     if _owner_review(row, label):
         return _review_due(row, label, prior, now)
     if row.waiting_until and row.waiting_until > now and label.state != "answered":

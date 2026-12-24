@@ -8,6 +8,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 import pytest
+from question_kit import for_the_owner
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.room import (
@@ -328,6 +329,7 @@ async def test_owner_snooze_survives_watchdog_and_question_wins(sqlite_db):
     assert not expired.attention.owner_paused
     assert queue_item(expired, now).owner_signal is None
     await ask(tok)
+    await for_the_owner()
     item, *_ = await load_detail(R, T, now)
     assert item.attention.owner_paused
     assert queue_item(item, now).owner_signal == "question"

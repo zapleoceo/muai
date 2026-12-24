@@ -14,6 +14,8 @@ JIRA_ONLY_PROJECTS = frozenset({
 JIRA_ONLY_TASK_PREFIXES = ("sinos-", "sintos-", "sintegrum-", "itstep-")
 JIRA_ONLY_TEXT = ("Задачи IT STEP ведутся только в Jira. "
                   "Работай по карточке Jira, в Офисе её не заводи")
+#: Владельцу о голосовом запросе, без его текста.
+JIRA_NOTICE = "Рабочий запрос решается в Jira"
 
 
 class JiraOnly(ValueError):
