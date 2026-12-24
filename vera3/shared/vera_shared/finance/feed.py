@@ -111,6 +111,27 @@ async def review_count(refs: set[str]) -> int:
         return int(await s.scalar(stmt, {"refs": sorted(refs)}) or 0)
 
 
+def _rows(f5: bool, where: list[str], tail: str = ""):
+    fields = ", ".join(f"{explain_repo.explanation_field(k, f5)} AS {k}"
+                       for k in ("status", "explanation", "explained_by", "confidence"))
+    return text(
+        "SELECT t.id, t.account_id, t.at, t.amount, t.currency, t.counterparty_raw, t.description, t.category,"
+        f" {fields}, a.name AS account_name, a.source{_POSTINGS}{explain_repo.explanation_join(f5)}"
+        f" WHERE {' AND '.join(where)} ORDER BY t.at DESC, t.id DESC{tail}"
+    ).columns(at=DateTime(timezone=True))
+
+
+async def named(refs: set[str], ids: set[int]) -> dict[int, dict[str, Any]]:
+    """Названные операции личного контура по номеру. Чужих и удалённых в ответе нет."""
+    if not refs or not ids:
+        return {}
+    async with get_session() as s:
+        stmt = _rows(await _f5_available(s), [_CONTOUR, "t.id IN :ids"]).bindparams(
+            bindparam("refs", expanding=True), bindparam("ids", expanding=True))
+        rows = (await s.execute(stmt, {"refs": sorted(refs), "ids": sorted(ids)})).all()
+    return {r.id: _view(r, {}) for r in rows}
+
+
 async def page(refs: set[str], *, account_id: int | None = None, sign: str = "", status: str = "",
                before: str = "", limit: int = 50) -> dict[str, Any]:
     """Одна страница ленты, новые сверху; `next` — курсор следующей страницы или None."""
@@ -137,13 +158,7 @@ async def page(refs: set[str], *, account_id: int | None = None, sign: str = "",
             where.append(f"({effective_status}) = 'explained'")
         elif status == "pending":
             where.append(f"({effective_status}) IS NULL")
-        fields = ", ".join(f"{explain_repo.explanation_field(k, f5)} AS {k}"
-                           for k in ("status", "explanation", "explained_by", "confidence"))
-        stmt = text(
-            "SELECT t.id, t.account_id, t.at, t.amount, t.currency, t.counterparty_raw, t.description, t.category,"
-            f" {fields}, a.name AS account_name, a.source{_POSTINGS}{explain_repo.explanation_join(f5)}"
-            f" WHERE {' AND '.join(where)} ORDER BY t.at DESC, t.id DESC LIMIT :limit"
-        ).columns(at=DateTime(timezone=True)).bindparams(bindparam("refs", expanding=True))
+        stmt = _rows(f5, where, " LIMIT :limit").bindparams(bindparam("refs", expanding=True))
         if cur:
             args["before_at"] = _aware(s, cur[0])
         rows = (await s.execute(stmt, args)).all()
