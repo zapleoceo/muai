@@ -1,0 +1,117 @@
+"""Очередь «На разбор»: одна сборка строк и для списка на экране, и для числа в меню."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import time as clock
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, time
+from weakref import WeakKeyDictionary
+
+from vera_shared.finance import deposit_repo, feed
+
+from dashboard.console.finance import (
+    bybit,
+    bybit_sync,
+    ledger,
+    mono_sync,
+    overview,
+    poster,
+    poster_review,
+    poster_sync,
+    receipt,
+    review_queue_repo,
+    sources,
+)
+from dashboard.console.financier import open_questions
+from dashboard.console.financier.deps import Unavailable
+from dashboard.console.inbox import repo
+from dashboard.console.studio_team import state as st
+
+KINDS = (ledger.STORE, "finance_review", bybit_sync.STORE, mono_sync.STORE, mono_sync.CACHE, poster_review.STORE)
+# Письмо той же переписки за другой месяц отпечаток не видит, поэтому сборка живёт недолго.
+MAX_AGE_S = 600
+KEEP_MONTHS = 3
+
+
+def settled(row: dict) -> bool:
+    """Отказ или предложение: денег не двигали, решения не требуют."""
+    return row["origin"] == "candidate" and row.get("needs_review", True) is False and not row.get("confirmed")
+
+
+def waiting(row: dict) -> bool:
+    """Строка ждёт владельца: предложение, операция кафе на проверке или запись, где неизвестно, чьи это деньги.
+
+    Подтверждённое владельцем не спрашивают второй раз, даже если у записи нет счёта.
+    """
+    if settled(row) or row.get("confirmed") or row.get("classification") == "offer":
+        return False
+    if row["origin"] == "ledger":
+        return "unknown" in (row.get("payer"), row.get("account_owner"))
+    return row["origin"] == "candidate" or row.get("review") == "pending"
+
+
+async def _collect(month: str) -> list[dict]:
+    page = await bybit_sync.append_review(await sources.BudgetAgent.review(month, size=None), month)
+    book, found = await overview.read(limit=None), {r["id"]: r for r in page["items"]}
+    attached = page.get("attached", {})
+    rows = {}
+    for row in book["items"]:  # новые сверху: у ежемесячной записи остаётся последний срок
+        rows.setdefault(row["id"], {**found.get(row["id"], {}), **row, **attached.get(row["id"], {})})
+    for key, row in found.items():
+        rows.setdefault(key, {**row, "origin": "candidate", "movement_day": row["day"]})
+    kept = [{**r, "open": waiting(r)} for r in rows.values() if waiting(r) or settled(r)]
+    return sorted(kept, key=lambda r: r["movement_day"], reverse=True)
+
+
+async def _mark(month: str) -> str:
+    """Дешёвый отпечаток всего, от чего зависят строки. Не изменился — очередь не пересобирается."""
+    start, end = ledger.period(month)
+    parts = [str(start), str(ledger.today()), bybit.account_scope(), await review_queue_repo.documents_mark(KINDS)]
+    if sources.enabled():
+        left, right = (datetime.combine(d, time(), st.TZ).astimezone(UTC).replace(tzinfo=None) for d in (start, end))
+        parts += [await review_queue_repo.letters_mark(left - receipt.EARLY, right + receipt.LATE), sorted(await repo.work_chats())]
+    if scope := bybit.account_scope():  # ответ в ленте лежит вне документов Финансов
+        cards = [item for doc in await st.rows(bybit_sync.STORE) if doc["id"].startswith(scope + "/") for item in doc["items"].values()]
+        parts.append(sorted((key, said["explanation"]) for key, said in (await bybit_sync.confirmed(cards)).items()))
+    if poster.configured():
+        parts.append(await deposit_repo.entries(poster_sync.SOURCE + ":" + poster.account_scope()))
+    return hashlib.sha256(repr(parts).encode()).hexdigest()
+
+
+@dataclass
+class _Shelf:
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    months: dict[str, tuple[float, dict]] = field(default_factory=dict)
+
+
+_shelves: WeakKeyDictionary[asyncio.AbstractEventLoop, _Shelf] = WeakKeyDictionary()
+
+
+async def read(month: str = "") -> dict:
+    """Строки очереди и `count` ждущих. Одновременные запросы ждут одну сборку."""
+    month = f"{ledger.period(month)[0]:%Y-%m}"
+    shelf = _shelves.setdefault(asyncio.get_running_loop(), _Shelf())
+    async with shelf.lock:
+        mark = await _mark(month)
+        at, known = shelf.months.get(month, (0.0, {}))
+        if known.get("cursor") == mark and clock.monotonic() - at < MAX_AGE_S:
+            return known
+        items = await _collect(month)
+        built = {"month": month, "cursor": mark, "count": sum(r["open"] for r in items), "items": items}
+        shelf.months.pop(month, None)
+        shelf.months[month] = (clock.monotonic(), built)
+        while len(shelf.months) > KEEP_MONTHS:
+            del shelf.months[next(iter(shelf.months))]
+        return built
+
+
+async def counts(month: str = "") -> dict:
+    """Числа для меню. `None` — неизвестно, это не ноль."""
+    queue = await read(month)
+    asked = await open_questions.open_questions() if feed.shown() else {"items": [], "has_more": False}
+    numbers = {"month": queue["month"], "cursor": queue["cursor"], "review": queue["count"]}
+    if isinstance(asked, Unavailable):
+        return {**numbers, "questions": None, "proposals": None, "more": False}
+    questions = sum(item["kind"] == "question" for item in asked["items"])
+    return {**numbers, "questions": questions, "proposals": len(asked["items"]) - questions, "more": asked["has_more"]}
