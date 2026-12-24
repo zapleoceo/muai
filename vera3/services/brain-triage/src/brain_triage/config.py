@@ -14,6 +14,10 @@ WORKER_ID = os.environ.get("HOSTNAME", "worker") + ":" + str(os.getpid())
 # Должно быть БОЛЬШЕ чем самый медленный LLM-вызов × CONCURRENCY.
 STUCK_AFTER_S = int(os.environ.get("TRIAGE_STUCK_AFTER_S", "600"))
 
+# Живое сообщение (не рассылка) этого возраста разбирается раньше остального (claim.is_live).
+# Старше суток — уже архив: он идёт вместе со всеми, свежее первым.
+LIVE_WINDOW_S = 86400
+
 # Доэмбеддинг событий, оставшихся без вектора (reembed.py).
 REEMBED_INTERVAL_S = float(os.environ.get("TRIAGE_REEMBED_INTERVAL_S", "600"))
 REEMBED_BATCH = int(os.environ.get("TRIAGE_REEMBED_BATCH", "50"))

@@ -40,7 +40,7 @@ async def poll_job(c: httpx.AsyncClient, base_url: str, job_id: int | str, *,
     долгой джобы.
 
     `long_poll` — ждать готовности внутри запроса (`?wait=`), а не спать между опросами.
-    `interactive` — то же для ответа владельцу: после сбоя повтор почти сразу.
+    `interactive` — то же для ответа владельцу: после сбоя повтор почти сразу (вместе с `long_poll` — обычная пауза).
     """
     deadline = time.monotonic() + ceiling
     url = f"{base_url}/v1/jobs/{job_id}"
@@ -53,7 +53,7 @@ async def poll_job(c: httpx.AsyncClient, base_url: str, job_id: int | str, *,
         await asyncio.sleep(poll_after_s)
         try:
             if waits:
-                poll_after_s = 0.25 if interactive else LONG_POLL_RETRY_S
+                poll_after_s = 0.25 if interactive and not long_poll else LONG_POLL_RETRY_S
                 remaining = deadline - time.monotonic()
                 async with asyncio.timeout(remaining):
                     r = await c.get(url, params={"wait": min(LONG_POLL_S, max(0, remaining))})
