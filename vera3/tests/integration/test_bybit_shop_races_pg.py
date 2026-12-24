@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from contextlib import asynccontextmanager
 from datetime import date, datetime
 
 import pytest
 import pytest_asyncio
-from dashboard.console.finance import bybit, bybit_sync, feed_api, ledger
+from dashboard.console.finance import bybit, bybit_sync, ledger
 from dashboard.console.financier import (
     backlog,
     deps,
@@ -251,6 +252,9 @@ async def group(pg_schema_reset, monkeypatch):
             await conn.execute(_sql(f"{name}.sql"))
         engine_module.AsyncSessionLocal = async_sessionmaker(engine, expire_on_commit=False)  # сбросит close_engine
         monkeypatch.setenv("FINANCE_EXPLAIN", "off")
+        # Пульт читает TOKEN_SECRET при импорте, в интеграционном прогоне его задаём сами.
+        monkeypatch.setenv("TOKEN_SECRET", os.environ.get("TOKEN_SECRET") or "x" * 64)
+        from dashboard.console.finance import feed_api
 
         async def confirmed():
             return REFS
@@ -270,9 +274,16 @@ async def group(pg_schema_reset, monkeypatch):
         await _close_test_connections(conn)
 
 
+async def _classify(tx_id):
+    """Обработчик HTTP; импорт после фикстуры `group`, она задаёт TOKEN_SECRET."""
+    from dashboard.console.finance import feed_api
+
+    await feed_api.classify(tx_id, feed_api.Classify(explanation="Еда"))
+
+
 async def _answer_route(answered, ids):
     """Весь путь ответа: обработчик HTTP, затем шаги прохода: правило, общее предложение, предложения по правилу."""
-    await feed_api.classify(answered, feed_api.Classify(explanation="Еда"))
+    await _classify(answered)
     assert await owner_rules.learn(REFS) == 1
     await backlog._share_answers(REFS)
     for tx in await deps_ledger.transactions(REFS, ids=[ident for ident in ids if ident != answered]):
@@ -336,7 +347,7 @@ async def test_whole_refusal_route_beside_the_pass(group, refusal_first, other):
 async def test_sharing_a_repeated_answer_beside_close_covered(group, share_first):
     """Общее предложение старше нового вопроса о группе: без общего замка строки занимались в разном порядке."""
     conn, (a, b, c), _ = group
-    await feed_api.classify(a, feed_api.Classify(explanation="Еда"))
+    await _classify(a)
     await backlog._share_answers(REFS)  # без правила: общее предложение остаётся за b и c
     await suggestions.ask_owner(c, {"question": "?", "similar": {"tx_ids": [b, c]}})
     routes = [lambda: backlog._share_answers(REFS), lambda: pair_questions.close_covered(b, NOW)]
