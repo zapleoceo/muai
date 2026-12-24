@@ -1,4 +1,5 @@
 """Депозит Poster: вымышленные аккаунт, клиент и чеки, без сети."""
+import os
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -718,14 +719,30 @@ async def test_transition_ignores_a_check_that_never_charged():
     assert len(deposit_repo.transition(raw, replace(paid, amount=Decimal(8)), "t", "s")["changes"]) == 1
 
 
-async def test_owner_confirms_a_candidate_in_the_console(served, chromium, cafe):
+@pytest.mark.parametrize("width", [320, 1280])
+async def test_owner_confirms_a_candidate_in_the_console(served, chromium, cafe, width):
     await poster_sync.tick()
-    page, errors = await browser.open_console(chromium, served, 1280, "#finance")
+    page, errors = await browser.open_console(chromium, served, max(width, 375), "#finance")
     try:
+        await page.set_viewport_size({"width": width, "height": 740})
+        cdp = await page.context.new_cdp_session(page)
+        await cdp.send("Emulation.setTouchEmulationEnabled", {"enabled": True})  # палец: цель 44 px
         view = browser.window(page, "finance").locator(".fin-page")
         await view.get_by_role("button", name="На разбор", exact=True).click()
         row = view.locator(f'.fin-entry[data-key="deposit:{DIVIDEND}-4"]')
         await row.get_by_text("Нужно подтвердить", exact=False).wait_for()
+        for dark in (False, True):
+            await page.evaluate("dark => document.body.classList.toggle('dark', dark)", dark)
+            yes, no = await row.locator("button").evaluate_all("""buttons => buttons.map(b => {
+                const r = b.getBoundingClientRect(), s = getComputedStyle(b);
+                return {left: r.left, right: r.right, top: r.top, height: r.height,
+                        border: parseFloat(s.borderTopWidth), color: s.borderTopColor};})""")
+            assert yes["top"] == no["top"] and 0 < no["left"] - yes["right"] <= 12 and no["right"] <= width
+            for button in (yes, no):
+                assert button["height"] >= 44 and button["border"] >= 1 and button["color"] != "rgba(0, 0, 0, 0)"
+            assert await browser.no_sideways_scroll(page)
+            if os.getenv("POSTER_SHOTS"):
+                await row.screenshot(path=os.environ["POSTER_SHOTS"] + f"/row-{width}-{dark}.png")
         await row.get_by_role("button", name="Моя операция", exact=True).click()
         await row.wait_for(state="detached")
         await view.get_by_role("button", name="История", exact=True).click()
