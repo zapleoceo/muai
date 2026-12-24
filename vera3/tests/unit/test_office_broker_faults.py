@@ -23,6 +23,7 @@ from vera_shared.office.executors.broker_claim import NO_ROOM, NO_ROOM_AFTER, Em
 from vera_shared.office.executors.broker_faults import (
     FAULT_LIMIT,
     PAUSE_MAX,
+    QUOTA_ALERT_LIMIT,
     WHOLE,
     FaultPauses,
     card_faults,
@@ -185,7 +186,7 @@ async def test_card_returned_by_the_quota_again_and_again_remains_in_pool(
     broker = FakeBroker()
     ex = await _ready(sqlite_db, broker)
     await _offered(sqlite_db, ex)
-    for number in range(1, 5 + 1):
+    for number in range(1, QUOTA_ALERT_LIMIT + 3):
         broker.emit(100 + number, "run.failed", error_class="quota_exhausted", message="m",
                     reset_at="2026-01-01T00:00:00Z")
         await ex.tick()
@@ -195,15 +196,19 @@ async def test_card_returned_by_the_quota_again_and_again_remains_in_pool(
         ex._quota_until = None
         await _after_the_pause(ex)
         assert await retry.retry_pass(router()) == 1
-        if number < 5:
+        if number < QUOTA_ALERT_LIMIT + 2:
             await ex.tick()
-    assert len(broker.submitted) == 5
+    assert len(broker.submitted) == QUOTA_ALERT_LIMIT + 2
     task = await _row(sqlite_db, RoomTaskRow, KEY)
     assert task.status == "open" and "it will be offered again" in task.note
     assert {o.reason for o in await _offers(sqlite_db) if o.state == "accepted"} == {"returned_quota"}
     async with sqlite_db() as s:
         assert not list(await s.scalars(select(RoomMessageRow).where(
             RoomMessageRow.message_id.startswith("broker-stop:"))))
+        alerts = list(await s.scalars(select(RoomMessageRow).where(
+            RoomMessageRow.message_id.startswith("broker-quota-cycle:"))))
+    assert len(alerts) == 2 and {alert.to_agent for alert in alerts} == {"dot", "claude-duet"}
+    assert all(alert.task_id == "t1" and "обычном подборе" in alert.body for alert in alerts)
 
 
 async def test_broker_outage_does_not_cost_a_live_run_its_lease(

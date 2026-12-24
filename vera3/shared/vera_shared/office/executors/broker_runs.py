@@ -17,10 +17,12 @@ from datetime import UTC, datetime
 from vera_shared.db.engine import get_session
 from vera_shared.llm.usage_receipts import save_receipt
 from vera_shared.office.dispatch import retry_repo
-from vera_shared.office.executors.broker_alerts import alert_stopped
+from vera_shared.office.executors.broker_alerts import alert_quota_cycle, alert_stopped
 from vera_shared.office.executors.broker_branch import look_up_branch
 from vera_shared.office.executors.broker_evidence import WorkspaceEvidenceSink, evidence_from
-from vera_shared.office.executors.broker_faults import FAULT_LIMIT, card_faults, temporary_return
+from vera_shared.office.executors.broker_faults import (
+    FAULT_LIMIT, QUOTA_ALERT_LIMIT, card_faults, temporary_return,
+)
 from vera_shared.office.executors.broker_guard import handover_problem
 from vera_shared.office.executors.broker_instructions import UNCHECKED
 from vera_shared.office.executors.broker_journal import journal
@@ -152,6 +154,8 @@ async def release_settled(who: LeaseHolder, run: ActiveRun, outcome: RunOutcome)
     await journal(who, run, "settled")
     await release_run(who, run, "blocked" if stopped else status, note[:4000 - len(why)] + why,
                       temporary)
+    if outcome.out_of_quota and faults >= QUOTA_ALERT_LIMIT:
+        await alert_quota_cycle(who, run, faults)
     if stopped:
         await alert_stopped(who, run, outcome.error_class or QUOTA_EXHAUSTED, faults)
     if run.release_to is not None and run.pr is not None and run.pr.url:

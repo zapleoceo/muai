@@ -42,6 +42,8 @@ PROJECT_FAULTS = frozenset({
 LOST = frozenset({"worker_lost", "workspace_lost"})
 #: сбоев сервера на одну карточку у всех исполнителей, пока её не вернёт человек
 FAULT_LIMIT = 3
+#: repeated started runs returning quota: escalate, never block the card
+QUOTA_ALERT_LIMIT = 5
 PAUSE_FIRST = timedelta(minutes=5)
 PAUSE_MAX = timedelta(hours=1)
 #: ключ паузы самого исполнителя; остальные ключи — проекты
@@ -114,7 +116,7 @@ def temporary_return(run: ActiveRun, outcome: RunOutcome,
     """(временная причина возврата или None, добавка к заметке) для карточки, идущей в open.
     faults — ответ card_faults: только серверные сбои на FAULT_LIMIT требуют человека."""
     if outcome.out_of_quota:  # прогон кончился или отменён с подтверждением: второго рядом не будет
-        return "quota", OFFERED_AGAIN
+        return "quota", "; subscription capacity exhausted: it will be offered again"
     if outcome.kind == "cancelled" and (run.adopted or run.cancelled or run.stop_asked):
         return "busy", ""  # отменил сам Офис: при остановке или потере аренды
     if not faults:

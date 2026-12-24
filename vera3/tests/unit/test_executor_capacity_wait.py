@@ -29,9 +29,9 @@ def test_real_or_uncertain_dependency(reason):
     assert not quota_only(reason)
 
 
-async def _open():
+async def _open(*, auto_pickup=True):
     await tasks.open_task(room=KEY[0], task_id=KEY[1], agent="dot", title="Verification",
-                          paths=[], project="muai", auto_pickup=True)
+                          paths=[], project="muai", auto_pickup=auto_pickup)
     held = await tasks.claim(room=KEY[0], task_id=KEY[1], agent="claude", lease_seconds=600)
     return {"room": KEY[0], "task_id": KEY[1], "agent": "claude", "fencing_token": held["fencing_token"]}
 
@@ -45,6 +45,21 @@ async def test_capacity_releases_for_second_agent(sqlite_db):
     other = await task_queue.next_task(room=KEY[0], agent="codex", project="muai",
                                        session="second", account="other", lease_seconds=600)
     assert other and other["task_id"] == KEY[1] and other["fencing_token"] > held["fencing_token"]
+
+
+@pytest.mark.asyncio
+async def test_manual_card_keeps_holder_and_timer(sqlite_db):
+    held = await _open(auto_pickup=False)
+    result = await task_wait.wait(**held, until_seconds=3600, reason=REASON)
+    assert result["status"] == "in_progress" and result["lease_holder"] == "claude"
+    assert result["waiting_until"] and result["waiting_reason"] == REASON
+    assert not result["auto_pickup"]
+    assert not await free_ready_cards(utc_naive_now())
+    with pytest.raises(TaskBusy, match="manual-pickup"):
+        await tasks.release(**held, status="open", executor_quota_seconds=3600)
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, KEY)
+        assert row.lease_holder == "claude" and row.waiting_reason == REASON
 
 
 @pytest.mark.asyncio

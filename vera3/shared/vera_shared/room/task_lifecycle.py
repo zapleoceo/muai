@@ -322,9 +322,11 @@ async def release(*, room: str, task_id: str, agent: str, fencing_token: int,
             if reason := await not_its_turn(s, row, utc_naive_now()):
                 raise TaskBusy(reason)
         now = utc_naive_now()
-        capacity_wait = (quota_only(row.waiting_reason) and not row.waiting_decision_owner
+        capacity_wait = (row.auto_pickup and quota_only(row.waiting_reason) and not row.waiting_decision_owner
                          and not await awaited_ci(s, row) and not await unresolved(s, room, task_id))
         if executor_quota_seconds is not None:
+            if not row.auto_pickup:
+                raise TaskBusy("manual-pickup card retains its holder wait")
             if row.pending_handoff_to or await unresolved(s, room, task_id):
                 raise TaskBusy("confirm the previous run or handoff before returning the card for quota")
             from vera_shared.office.dispatch.waits_repo import record_quota_pause
