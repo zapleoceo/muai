@@ -21,7 +21,7 @@ async def test_task_and_event_in_one_window(served, chromium, width):
         async def measured(route):
             response = await route.fetch()
             data = await response.json()
-            await route.fulfill(json={**data, "task_number": 64677, "performers": ["Acer Demo"],
+            await route.fulfill(json={**data, "task_number": 64677, "performed": [{"name": "Acer Demo", "agent": "codex", "since": "2026-12-24T10:00:00", "until": "2026-12-24T11:00:00"}],
                                       "work_seconds": 3720, "work_partial": False, "work_paused": 600,
                                       "holding": {"seconds": 7320, "marked": 3720, "waited": 0, "unmarked": 3600, "at_least": True},
                                       "tokens": 0, "tokens_uncertain": shared, "tokens_partial": True})
@@ -30,15 +30,13 @@ async def test_task_and_event_in_one_window(served, chromium, width):
         trigger = board.locator(".kcard[data-task='T-held']")
         await trigger.press("Enter")
         dialog = app.get_by_role("dialog", name="Задача №64677")
-        others = dialog.locator("[data-key=performers]")
-        await others.locator("summary", has_text="ещё 1").click()
-        await others.get_by_text("Раньше выполняли: Acer Demo", exact=True).wait_for()
+        await dialog.locator(".task-person").get_by_text("Acer Demo", exact=True).wait_for()
         time = dialog.locator(".task-time")
         assert (await time.locator("[role=img]").get_attribute("aria-label")).replace("\xa0", " ") == (
-            "Была у исполнителя не меньше 2 ч 2 мин. Работа: 1 ч 2 мин, Не отмечено: не меньше 1 ч")
+            "Время с карточкой: работа 1 ч 2 мин, нет данных от 1 ч")
         paused = await dialog.locator("dt:text-is('Пауза во время прогона') + dd").text_content()
         assert paused.replace("\xa0", " ") == "10 мин, это время входит в работу"
-        assert await time.locator("small", has_text="Токены").inner_text() == ("Токены ≈ 0" if shared else "Токены ≥ 0")
+        assert await time.locator("dt:text-is('Токены') + dd").inner_text() == ("≈ 0" if shared else "≥ 0")
         draft = dialog.get_by_label("Ответ", exact=True)
         await draft.fill("Согласовать")
         await browser.shot(page, f"inspect-{width}")
@@ -114,8 +112,7 @@ async def test_words_about_recorded_work(served, chromium):
           const show = (facts, name) => (facts.find(f => f[0] === name)?.[1] || null)?.replaceAll('\\u00a0', ' ') ?? null;
           const left = more => show(estimateFacts({estimate_hours:2, work_seconds:null, estimate:estimate(more)}), 'Осталось');
           const done = more => show(estimateFacts({estimate:estimate({closed:true}), ...more}), 'Оценка и работа');
-          const card = more => timeBlock({work_seconds:null, ...more})?.querySelector('[role=img]')
-            .getAttribute('aria-label').replaceAll('\\u00a0', ' ') ?? null;
+          const card = more => timeBlock({work_seconds:null, ...more})?.textContent.replaceAll('\\u00a0', ' ') ?? null;
           return {
             left: [left({}), left({unmarked_seconds:7200}), left({remaining_seconds:3600, unmarked_seconds:1200}),
               left({remaining_seconds:3600}), left({remaining_seconds:0})],
@@ -128,8 +125,7 @@ async def test_words_about_recorded_work(served, chromium):
                      "не больше 1 ч, не отмечено 20 мин", "≈ 1 ч", "по оценке время вышло, нужна новая"],
             "done": ["первая оценка 2 ч, работа не отмечена, не сравнить", "первая оценка 2 ч, работа не меньше 10 мин, не сравнить",
                      "первая оценка 2 ч, работа 10 мин"],
-            "card": ["Была у исполнителя 2 ч. Работа: не отмечена, Не отмечено: 2 ч",
-                     "Была у исполнителя не меньше 2 ч. Работа: не меньше 10 мин, Не отмечено: неизвестно сколько", None],
+            "card": ["Потрачено временинет данныхнет данных 2 ч", "Потрачено времени" "не меньше 10 мин", None],
         }
         assert errors == []
     finally:

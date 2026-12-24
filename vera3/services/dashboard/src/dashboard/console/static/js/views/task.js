@@ -5,11 +5,11 @@ import { duration, when } from "../format.js";
 import { invalidate, taskData } from "../store.js";
 import { agentName, plain } from "../ui.js";
 import { liveView, reasonForm } from "../view.js";
-import { estimateHistory } from "./task-estimate.js";
-import { taskAccounting } from "./task-accounting.js";
 import { personalMark } from "./personal-mark.js";
+import { taskAccounting } from "./task-accounting.js";
+import { estimateHistory } from "./task-estimate.js";
 import { taskSource } from "./task-source.js";
-import { stateLine, taskSummary } from "./task-summary.js";
+import { serviceFacts, stateLine, taskSummary } from "./task-summary.js";
 
 const ACTIONS = {
   continue: "Вернуть в очередь", snooze: "Отложить", pause: "Пауза",
@@ -181,14 +181,14 @@ function story(events) {
     e.text ? h("div", { class: "story-text" }, isNote(e) ? e.text : plain(e.text)) : null)));
 }
 
-function service(card) {
-  const item = card.item;
+function service(card, item) {
   const pairs = [["ID", item.task_id], ["Комната", item.room], ["Создал", agentName(card.created_by)],
     ["Сессия", item.holder?.session], ["Аккаунт", item.holder?.account], ["Заметка", card.note],
-    ["Поручение целиком", item.next_step]];
-  return h("details", {}, h("summary", {}, "Служебное"),
+    ["Поручение целиком", item.next_step], ...serviceFacts(card, item)];
+  return h("details", {"data-key": "service"}, h("summary", {}, "Служебное"),
     h("dl", { class: "facts", style: "margin-top:10px" },
-      ...pairs.filter(([, v]) => v).flatMap(([k, v]) => [h("dt", {}, k), h("dd", { class: "faint" }, v)])));
+      ...pairs.filter(([, v]) => v).flatMap(([k, v]) => [h("dt", {}, k), h("dd", { class: "faint" }, v)])),
+    estimateHistory(card), taskAccounting(item));
 }
 
 export function taskView(root, { params }) {
@@ -210,8 +210,6 @@ export function taskView(root, { params }) {
       open.length ? h("ul", { class: "bare asks" }, ...open.map((q) => question(card, q, reload))) : null,
       taskSummary(card, item),
       taskSource(card),
-      estimateHistory(card),
-      taskAccounting(item),
       handoff(card, reload),
       actions(card, reload),
       personalMark(card.personal, async (personal) => {
@@ -221,6 +219,6 @@ export function taskView(root, { params }) {
       }),
       noteForm(item, reload),
       h("section", {}, h("h2", {}, "Ход работы"), story(card.events)),
-      service(card))];
+      service(card, item))];
   });
 }

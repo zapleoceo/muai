@@ -135,6 +135,7 @@ class EventView(BaseModel):
     at: datetime
     kind: str
     agent: str | None
+    session: str | None = None
     text: str | None
     data: dict[str, Any] | None
 
@@ -192,9 +193,18 @@ class HoldingView(BaseModel):
     at_least: bool
 
 
+class PerformerView(BaseModel):
+    """First and last moment with the card in hand. Pauses between them are not listed."""
+    name: str
+    agent: str
+    since: datetime
+    until: datetime
+
+
 class TaskCard(BaseModel):
     task_number: int | None = None
     performers: list[str] = []
+    performed: list[PerformerView] = []
     work_seconds: int | None = None  # only recorded runs, None without one
     work_partial: bool = False
     work_paused: int = 0  # a pause was recorded during a confirmed run: inside `work_seconds`, a conflict

@@ -1,27 +1,32 @@
-/** Верх карточки задачи: состояние, путь, сделано и дальше, время, люди. Остальное в «Подробнее». */
+/** Верх карточки задачи: только то, из чего можно сделать вывод. Остальное лежит в «Служебном». */
 import { batchText } from "../batch-stage.js";
 import { h } from "../dom.js";
-import { duration, when } from "../format.js";
+import { duration, parseUtc, when } from "../format.js";
 import { AGENTS, avatar, claimPortraits, sessionKey } from "../portraits.js";
-import { agentName, checkpointText, executorName, plain } from "../ui.js";
+import { agentName, checkpointText, executorName, plain, since } from "../ui.js";
 import { estimateFacts, pauseFact, timeBlock } from "./task-estimate.js";
-import { DISPATCHER, PICKING, finished, headline, path } from "./task-state.js";
+import { DISPATCHER, finished, headline, path } from "./task-state.js";
+import { gist, lastDone, lead, repeats } from "./task-words.js";
 
-const LONG = 120;
+const LONG = 120, RECENT = 3;
 const MARKS = {past: "пройдено", now: "сейчас", next: "впереди", unknown: "нет записи"};
 
-/** Длинный текст виден двумя строками, целиком раскрывается по нажатию. */
-function fold(key, name, head, text) {
-  const content = [head, text ? h("span", {class: "task-text"}, text) : null];
-  return text?.length > LONG
-    ? h("details", {class: name + " task-fold", "data-key": key}, h("summary", {}, ...content))
+const label = (text) => h("span", {class: "task-label"}, text);
+
+/** Короткий текст на виду, полный открывается по нажатию. Длинный без короткого варианта виден двумя строками. */
+function fold(key, name, head, short, full = short, foot = null) {
+  const same = plain(full) === plain(short);
+  const content = [head, short ? h("span", {class: "task-text"}, short) : null, foot ? h("small", {class: "task-by"}, foot) : null];
+  return (same ? short?.length > LONG : full)
+    ? h("details", {class: name + " task-fold", "data-key": key}, h("summary", {}, ...content),
+      same ? null : h("p", {class: "task-full"}, full))
     : h("div", {class: name, "data-key": key}, ...content);
 }
 
 export function stateLine(card, item) {
-  const {tone, word, text, side} = headline(card, item);
+  const {tone, word, text, full, side, by} = headline(card, item);
   return fold("state", "task-state tone-" + tone, h("span", {class: "task-state-head"},
-    h("b", {class: "status"}, word), side ? h("span", {class: "task-side"}, side) : null), text);
+    h("b", {class: "status"}, word), side ? h("span", {class: "task-side"}, side) : null), text, full ?? text, by);
 }
 
 function track(card, item) {
@@ -31,63 +36,78 @@ function track(card, item) {
     }, name, h("span", {class: "task-sr"}, ", " + MARKS[mark]))));
 }
 
-const letters = (text) => plain(text).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-/** Повтор уже показанного текста не несёт нового. */
-const repeats = (text, shown) => Boolean(text && shown) && ` ${letters(shown)} `.includes(` ${letters(text)} `);
-
-function steps(card, item) {
-  const {text: state} = headline(card, item);
-  const done = plain(item.progress_text), next = plain(item.next_step);
-  const age = item.state === "in_progress" ? "" : ` · ${duration(item.progress_age_s)} назад`;
-  const label = (text) => h("span", {class: "task-label"}, text);
-  return [
-    done && !repeats(done, state) ? fold("step-done", "task-step", label("Сделано" + age), done) : null,
-    next && !finished(item) && !repeats(next, state) && letters(next) !== letters(done) ? fold("step-next", "task-step", label("Дальше"), next) : null,
-  ];
+function doneStep(card, item) {
+  const done = lastDone(card.events);
+  if (done) return fold("step-done", "task-step", label(`Сделано · ${duration(since(done.at))} назад`), done.short, done.full);
+  return card.performers?.length || item.progress_text
+    ? fold("step-done", "task-step", label("Сделано"), "Понятной записи о сделанном пока нет") : null;
 }
 
-/** Один человек стоит в списке один раз со всеми своими ролями. */
+function nextStep(card, item) {
+  const next = item.next_step, {text: state} = headline(card, item);
+  const short = next && (gist(next) ?? lead(next) ?? plain(next));
+  return short && !finished(item) && !repeats(short, state) ? fold("step-next", "task-step", label("Дальше"), short, next) : null;
+}
+
+/** «24.12 10:12 – 11:40», «23.12 – 24.12» или «с 24.12 10:12», пока карточка на руках. */
+function worked(span, holding) {
+  if (!span) return null;
+  const from = when(span.since).replace(",", ""), to = when(span.until).replace(",", "");
+  if (holding) return "с " + from;
+  if (from === to) return from;
+  return parseUtc(span.since).toDateString() === parseUtc(span.until).toDateString() ? `${from} – ${to.slice(6)}` : `${from.slice(0, 5)} – ${to.slice(0, 5)}`;
+}
+
+function person({key, name, face, program, roles, time}) {
+  return h("div", {class: "task-person", "data-key": key},
+    h("span", {"data-local": face}, avatar(face, name)),
+    h("span", {}, roles.length ? h("small", {}, roles.join(" и ")) : null, h("b", {}, name),
+      h("small", {}, [program !== name && program, time].filter(Boolean).join(" · "))));
+}
+
+/** Один человек стоит в списке один раз. Кто держал карточку раньше, показан без роли. */
 function people(card, item) {
-  const {holder} = item, performers = card.performers ?? [], shown = new Map();
-  const add = (key, role, name = agentName(key), face = key.toLowerCase(), agent = name) => {
-    if (shown.has(key)) shown.get(key).roles.push(role);
-    else shown.set(key, {key, name, face, agent, roles: [role]});
+  const {holder} = item, spans = new Map((card.performed ?? []).map((span) => [span.name, span]));
+  const live = holder && (holder.session || holder.agent), shown = new Map();
+  const add = (key, role) => {
+    const span = spans.get(key), agent = key === live ? holder.agent : span?.agent;
+    const entry = shown.get(key) ?? {key, name: key === live ? executorName(holder) : agentName(key),
+      face: key === live ? sessionKey(holder) : key.toLowerCase(), program: agent && agentName(agent), roles: [], time: worked(span, key === live)};
+    if (role) entry.roles.push(role);
+    shown.set(key, entry);
   };
-  if (holder) add(holder.session || holder.agent, "держит", executorName(holder), sessionKey(holder), agentName(holder.agent));
-  else if (performers.length === 1) add(performers[0], "выполнял");
   if (card.responsible === DISPATCHER) {
-    const picking = !holder && !finished(item) && !(item.waiting_until && !item.wait_elapsed)
-      && headline(card, item).text !== PICKING;
-    add(DISPATCHER, picking ? "подбирает исполнителя" : "отвечает", AGENTS.dispatcher.name, "dispatcher");
-  } else if (card.responsible) add(card.responsible, "отвечает");
-  const rest = performers.filter((name) => !shown.has(name));
-  if (!shown.size && !rest.length) return null;
-  claimPortraits([...shown.values()].map((person) => person.face));
+    shown.set(DISPATCHER, {key: DISPATCHER, name: AGENTS.dispatcher.name, face: "dispatcher", roles: ["Ответственный"]});
+  } else if (card.responsible) add(card.responsible, "Ответственный");
+  if (live) add(live, shown.has(live) ? "исполнитель" : "В работе у");
+  const main = [...shown.values()];
+  const past = [...spans.values()].filter((span) => !shown.has(span.name)).sort((a, b) => parseUtc(b.until) - parseUtc(a.until));
+  for (const span of past) add(span.name);
+  if (!shown.size) return null;
+  claimPortraits([...shown.values()].map(({face}) => face));
+  const cards = past.map((span) => person(shown.get(span.name))), rest = cards.splice(RECENT);
   return h("div", {class: "task-people", "data-key": "people"},
-    ...[...shown.values()].map(({key, name, face, agent, roles}) => h("div", {class: "task-person", "data-key": key},
-      h("span", {"data-local": face}, avatar(face, name)), h("span", {}, h("b", {}, name), h("small", {}, roles.join(" и ") + (agent === name ? "" : " · " + agent))))),
-    rest.length ? h("details", {"data-key": "performers"},
-      h("summary", {}, (shown.size ? "ещё " : "Выполняли: ") + rest.length),
-      h("p", {}, (shown.size ? "Раньше выполняли: " : "") + rest.map(agentName).join(", "))) : null);
+    ...main.map(person), past.length ? label("Выполняли") : null, ...cards,
+    rest.length ? h("details", {"data-key": "performers"}, h("summary", {}, "ещё " + rest.length), h("div", {class: "task-people"}, ...rest)) : null);
 }
 
-function more(card, item) {
-  const {text: state} = headline(card, item), stage = batchText(item);
-  const unseen = (text) => text && !repeats(text, state) && plain(text);
-  const pairs = [
-    ["Этап", unseen(stage)],
+/** Факты для «Служебного»: ничего не теряется, но и вывода из них не сделать. */
+export function serviceFacts(card, item) {
+  const {text, full} = headline(card, item);
+  const unseen = (value) => value && !repeats(value, text) && !repeats(value, full) && value;
+  return [
+    ["Этап", unseen(batchText(item))],
     ["Причина ожидания", item.waiting_until && unseen(card.waiting_reason)],
     ["Причина", unseen(item.attention_reason)],
-    ["Отвечает", checkpointText(item) && !card.responsible && !item.holder && "Не назначен"],
-    ["Контроль", checkpointText(item) && (item.next_checkpoint_at ? when(item.next_checkpoint_at) : "Не назначен")],
+    ["Последняя запись", unseen(item.progress_text)],
+    ["Ответственный", checkpointText(item) && !card.responsible && "Не назначен"],
+    ["Следующая проверка", checkpointText(item) && (item.next_checkpoint_at ? when(item.next_checkpoint_at) : "Не назначена")],
     pauseFact(card),
     ...estimateFacts(card),
-  ].filter(([, value]) => value);
-  return pairs.length ? h("details", {"data-key": "more"}, h("summary", {}, "Подробнее"),
-    h("dl", {class: "facts"}, ...pairs.flatMap(([name, value]) => [h("dt", {}, name), h("dd", {}, value)]))) : null;
+  ];
 }
 
 export function taskSummary(card, item) {
   return h("section", {class: "task-summary", "aria-label": "Главное о задаче"},
-    track(card, item), ...steps(card, item), timeBlock(card), people(card, item), more(card, item));
+    track(card, item), doneStep(card, item), nextStep(card, item), timeBlock(card), people(card, item));
 }

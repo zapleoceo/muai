@@ -240,7 +240,7 @@ def done_projects(done: list[TaskItem], now: datetime, rules: AreaRules) -> dict
 
 
 def _event(event: RoomTaskEventRow) -> EventView:
-    return EventView(id=event.id, at=event.at, kind=event.kind, agent=event.agent,
+    return EventView(id=event.id, at=event.at, kind=event.kind, agent=event.agent, session=_text(event.session),
                      text=_text(event.text),
                      data=redact_tree(event.data) if event.data else None)
 

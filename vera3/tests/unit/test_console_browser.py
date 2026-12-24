@@ -1367,8 +1367,9 @@ async def test_executors_distinguish_two_sessions_and_responsibility(served, chr
     await work.click()
     detail = page.locator("[data-card='task:main:session-live']")
     people = detail.locator(".task-person")
-    assert [" ".join((await people.nth(i).locator("span").last.inner_text()).split()) for i in range(2)] == [
-        "Fixture_Local держит · Dot", "Fixture_Remote отвечает"]
+    await playwright.expect(people).to_have_count(2)
+    await playwright.expect(people.nth(0)).to_contain_text("ОтветственныйFixture_Remote")
+    await playwright.expect(people.nth(1)).to_contain_text("В работе уFixture_LocalDot · с ")
     assert problems == []
 
 

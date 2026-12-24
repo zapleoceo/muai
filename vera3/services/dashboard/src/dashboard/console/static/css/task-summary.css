@@ -11,10 +11,12 @@
 .task-text { display: block; color: var(--ink); max-width: 72ch; overflow-wrap: anywhere; }
 .page details.task-fold { padding-block: 0; }
 .page details.task-state { padding-block: 12px; }
-.task-fold > summary { list-style: none; color: inherit; border-radius: var(--radius-xs); }
+.page .task-fold > summary { list-style: none; color: inherit; border-radius: var(--radius-xs); }
 .task-fold > summary::-webkit-details-marker { display: none; }
 .task-fold > summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
-.task-fold > summary::after { content: "Показать целиком"; color: var(--accent); font-size: var(--fs-s); }
+.task-by { display: block; margin-top: 4px; color: var(--text-2); font-size: var(--fs-s); }
+.task-full { margin: 8px 0 0; max-width: 72ch; color: var(--ink); font-size: var(--fs-m); white-space: pre-wrap; overflow-wrap: anywhere; }
+.task-fold > summary::after { content: "Полный текст"; color: var(--accent); font-size: var(--fs-s); }
 .task-fold[open] > summary::after { content: "Свернуть"; }
 .task-fold:not([open]) .task-text { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 
@@ -35,9 +37,12 @@
 .task-path [data-mark=now]::before { top: 3px; left: calc(50% - 7px); width: 14px; height: 14px; border: 4px solid var(--now, var(--ink)); }
 .task-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
-.task-time { display: grid; gap: 4px; }
-.task-time small { color: var(--text-2); font-size: var(--fs-s); }
-.task-bar { display: flex; gap: 2px; height: 8px; margin-block: 6px; overflow: hidden; border-radius: var(--radius-pill); }
+.task-time { display: grid; gap: 8px; }
+.task-totals { display: grid; grid-template-columns: repeat(3, minmax(0, max-content)); gap: 8px 24px; margin: 0; }
+.task-totals dt { color: var(--text-2); font-size: var(--fs-s); }
+.task-totals dd { margin: 0; font-size: var(--fs-l); font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; }
+@container (max-width: 500px) { .task-totals { gap: 8px 14px; } .task-totals dd { font-size: var(--fs-m); } }
+.task-bar { display: flex; gap: 2px; height: 8px; margin-bottom: 6px; overflow: hidden; border-radius: var(--radius-pill); }
 .task-bar i { flex: 1 1 0; min-width: 4px; }
 .task-legend { display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: var(--fs-s); color: var(--text-2); }
 .task-legend b { color: var(--ink); font-weight: var(--fw-medium); }
@@ -46,11 +51,12 @@
 .task-time [data-part=wait] { background: var(--s3); }
 .task-time [data-part=rest] { background: var(--control-line); }
 
-.task-people { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; --portrait: 32px; }
+.task-people { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 170px), 1fr)); gap: 12px 16px; --portrait: 32px; }
+.task-people > :is(.task-label, details) { grid-column: 1 / -1; }
+.task-people > .task-label { margin-bottom: -6px; }
 .task-person { display: flex; align-items: center; gap: 9px; min-width: 0; }
 .task-person > span:last-child { display: grid; min-width: 0; line-height: 1.3; }
 .task-person b { font-size: var(--fs-m); font-weight: var(--fw-semibold); overflow-wrap: anywhere; }
 .task-person small { color: var(--text-2); font-size: var(--fs-s); }
-.task-people > details { padding: 0; font-size: var(--fs-m); }
-.task-people > details[open] { flex-basis: 100%; }
-.task-summary dl.facts { margin-top: 10px; }
+.page .task-people > details { padding: 0; font-size: var(--fs-m); }
+.task-people .task-people { margin-top: 10px; }
