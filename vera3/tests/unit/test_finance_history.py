@@ -28,7 +28,8 @@ async def _receipt(key, merchant, amount, kind="Receipt charged", day=3, **meta)
                         occurred_at=datetime(2026, 4, day, 8), triage_status="done",
                         content_text=f"{kind} {amount} USD", metadata_={
                             "merchant_id": merchant, "transaction_id": key, "merchant_name": "Один бренд",
-                            "payer": "self", "account_owner": "self", **meta}))
+                            "payer": "self", "account_owner": "self",
+                            "from": "Shop <pay@shop.example>", **meta}))
 
 
 def _choice(view, rows, **options):

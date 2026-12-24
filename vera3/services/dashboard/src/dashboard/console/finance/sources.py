@@ -245,6 +245,8 @@ REPLY = re.compile(
     r"\b\d{4} ?г?\.?,? [^\n]{0,120}?(?:пишет|написал[аи]?):")
 
 
+RELAYED = re.compile(r"\s*(?:fwd?|re|пересл|отв)\s*:", re.I)
+ORIGIN = re.compile(r"(?im)^[ \t>*]*(?:from|от):[ \t*]*([^\n]*@[^\n]*)$")
 PAYING = re.compile(CONFIRM.pattern + r"|\bоплат|\bзаплат|\bотдал|\bпотрат|\bперев[её]л|\bспис|\bpay(?:ment|ing)?\b", re.I)
 CONDITION = re.compile(r"\b(?:if|when|unless|should|если|когда|в случае)\b", re.I)
 
@@ -255,6 +257,18 @@ def _quoted(body: str, matches: list[re.Match]) -> tuple[set[int], set[int]]:
               if body[body.rfind("\n", 0, m.start())+1:m.start()].lstrip().startswith(">")}
     boundary = REPLY.search(body)
     return marked, {i for i, m in enumerate(matches) if boundary and m.start() >= boundary.start()} - marked
+
+
+def _issuer(row: dict, meta: dict, subject: str) -> str:
+    """Who numbered the payment. A forwarded or answered letter names its sender in the text, the header names a person."""
+    if row["source"] != "gmail":
+        return ""
+    body, sender = row["content"] or "", str(meta.get("from") or "")
+    if RELAYED.match(subject) or REPLY.search(body):
+        inner = {m[1].strip() for m in ORIGIN.finditer(body)}
+        sender = inner.pop() if len(inner) == 1 else ""
+    name, address = parseaddr(sender)
+    return f"{name} <{address}>".casefold() if address else ""
 
 
 def _document(body: str, subject: str, matches: list[re.Match], marked: set[int], after: set[int]) -> receipt.Receipt | None:
@@ -313,17 +327,19 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset(), *,
     meta = row["meta"] or {}
     subject = str(meta.get("subject") or "")
     combined = "\n".join([subject, row["content"] or "", str(meta.get("from", "")), str(meta.get("chat_title", ""))])
-    if SENSITIVE.search(combined) or SKIP.search(combined) or OUTSIDE.search(combined):
+    if SENSITIVE.search(combined) or OUTSIDE.search(combined):
         return []
     src = _name(row["source"])
     when = row["at"].replace(tzinfo=UTC).astimezone(st.TZ)
     refused = row["source"] == "gmail" and bidv.refused(row["content"] or "", subject, str(meta.get("from") or ""))
+    # The bank's own subject speaks of the whole operation, words elsewhere in its text may be a footer.
+    final = refused and bidv.refused("", subject, str(meta.get("from") or ""))
     found = []
     pos = -1
     public, proven = _public_chat(row, meta), {}
-    seller = parseaddr(str(meta.get("from") or ""))[1].casefold()
+    seller, bulk = _issuer(row, meta, subject), SKIP.search(combined)
     for body, attachment in _parts(row):
-        unsafe = SENSITIVE.search(body) or SKIP.search(body) or OUTSIDE.search(body) or policy.STEP.search(body)
+        unsafe = SENSITIVE.search(body) or OUTSIDE.search(body) or policy.STEP.search(body)
         matches = list(MONEY.finditer(body))
         letter = (bidv.read(body, subject, str(meta.get("from") or ""), matches)
                   if row["source"] == "gmail" and not attachment else None)
@@ -346,9 +362,11 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset(), *,
             after = body[match.end():min(right, match.end()+90)]
             if match["suffix"] and re.match(r"\w", body[match.end():match.end()+1]):
                 continue
-            if BALANCE.search(before):
-                continue
             line = before.rstrip().split("\n")[-1]
+            # An explicit payment next to the amount outweighs every sign that takes a row away from the review.
+            told = receipt.stated(line, after.split("\n")[0])
+            if BALANCE.search(before) and not told:
+                continue
             nearby = line + " " + match[0] + after.split("\n")[0]
             local = line + " " + (after.split("\n")[0] if index+1 == len(matches) else "")
             if not index and not any(rx.search(local) for k, rx in PATTERNS if k != "unknown"):
@@ -364,6 +382,10 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset(), *,
                 kind = "expense" if document.paid else "bill"
             if not kind and index and re.fullmatch(r"\s*(?:и|and|,)\s*", before, re.I):
                 kind = _direction("", body[:matches[0].start()][-95:], subject)
+            if (bulk or SKIP.search(body)) and not (told or document and document.paid):
+                continue
+            if not kind and told:
+                kind = "unknown"
             if not kind:
                 continue
             context = local + " " + subject
@@ -384,18 +406,21 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset(), *,
                 reference = proven.setdefault((money, document.kind, document.number), document.identity(seller))
                 twin = _proof(document.invoice or document.number, "twin", cur, amount)
             elif not bank and reference:
+                twin = _proof(reference, "twin", cur, amount)
                 # One id of the whole letter cannot stand for two equal amounts in its text.
-                if not ref and (money, kind, base) in proven:
+                # A number is unique only inside its sender, however long it is.
+                if not seller or not ref and (money, kind, base) in proven:
                     reference = ""
-                elif len(reference) < receipt.UNIQUE:
-                    reference = f"{reference}:{seller}:{when.date()}" if seller else ""
+                else:
+                    reference = f"payment:{seller}:{reference}" + f":{when.date()}" * (len(reference) < receipt.UNIQUE)
                 proven[(money, kind, base)] = ""
             status = kind if kind in ("bill", "transfer", "refund") else "receipt" if CONFIRM.search(context) else "unverified"
             if kind == "unknown":
                 status = "unverified"
             elif kind in ("income", "expense") and (CREDIT.search(line) or DEBIT.search(line)):
                 status = "receipt"
-            if status in ("receipt", "unverified") and (OFFER.search(line) or OFFERED.match(after)) or public and not (ref or PAYING.search(nearby)):
+            if not told and (status in ("receipt", "unverified") and (OFFER.search(line) or OFFERED.match(after))
+                             or public and not (ref or PAYING.search(nearby))):
                 status = "offer"
             if document:
                 status = _document_status(document, line + match[0] + after, body)
@@ -407,6 +432,9 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset(), *,
                 status = "receipt" if kind == "expense" else kind
             if refused:
                 status = "declined"
+            doubt = document and status == "unverified" and DECLINE.search(body) or (told or bank) and status == "declined" and not final
+            if doubt:
+                status = "unverified"
             owner = "other" if FOREIGN.search(context) else _party(meta.get("account_owner"))
             payer = "other" if OTHER_PAYER.search(context) else _party(meta.get("payer"))
             account_key = bidv.fingerprint(row["account"], bank.account) if bank else ""
@@ -423,7 +451,7 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset(), *,
             reason = [REASONS[status]]
             if old:
                 reason.append("Сумма стоит после цитаты прежнего письма, оплата могла быть раньше")
-            if document and status == "unverified" and DECLINE.search(body):
+            if doubt:
                 reason.append("В письме есть слова об отказе. Сверьте, прошла ли оплата")
             if not dated:
                 reason.append("Письмо говорит о давней оплате " + document.when.strftime("%d.%m.%Y") + ", показана дата письма")

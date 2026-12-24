@@ -128,7 +128,8 @@ async def test_budget_on_team_and_finance(served, chromium, monkeypatch, width):
         for n in range(2):
             db.add(EventRow(source="gmail", account="fixture", source_event_id=str(n), project="personal",
                             occurred_at=utc_naive_now(), triage_status="done",
-                            content_text="Receipt charged 12 USD transaction ID C5000000"))
+                            content_text="Receipt charged 12 USD transaction ID C5000000",
+                            metadata_={"from": "Shop <pay@shop.example>"}))
     page, errors = await browser.open_console(chromium, served, width, "#summary")
     try:
         await page.route("**/api/studio/team", lambda route: route.continue_())
@@ -267,7 +268,8 @@ async def test_finance_review_distinguishes_gaps_repeats_and_empty_ledger(served
             ("Payment due", "pending"), ("Receipt", "done"),
         ]):
             db.add(EventRow(source="gmail", account="fixture", source_event_id=str(n), project="personal",
-                            occurred_at=utc_naive_now(), triage_status=state, content_text=text))
+                            occurred_at=utc_naive_now(), triage_status=state, content_text=text,
+                            metadata_={"from": "Shop <pay@shop.example>"}))
     page, errors = await browser.open_console(chromium, served, width, "#finance")
     view = browser.window(page, "finance").locator(".fin-page")
     await view.get_by_role("button", name="Ручной журнал и исключения").click()
