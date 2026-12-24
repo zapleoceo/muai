@@ -12,6 +12,7 @@ import re
 from typing import Any
 
 from vera_shared.db.models import EventRow
+from vera_shared.llm.broker_client import JOB_POLL_DEADLINE_S
 from vera_shared.llm.circuit import llm_cooldown_remaining_s
 from vera_shared.llm.client import chat_async, embed
 from vera_shared.llm.queue_route import TRIAGE_QUEUE
@@ -74,6 +75,7 @@ async def triage_one(event_row: EventRow) -> dict[str, Any] | None:
         capability=await resolve_triage_capability() or "chat:fast",
         queue=TRIAGE_QUEUE,
         long_poll=True,
+        poll_deadline_s=JOB_POLL_DEADLINE_S,  # раньше внешнего предела: номер ждущего задания не теряется
         response_format=TRIAGE_JSON_SCHEMA,
         max_tokens=1500,
         temperature=0.3,
@@ -113,6 +115,7 @@ async def triage_group_batch(rows: list[EventRow]) -> dict[int, dict[str, Any] |
         capability=await resolve_triage_capability() or "chat:fast",
         queue=TRIAGE_QUEUE,
         long_poll=True,
+        poll_deadline_s=JOB_POLL_DEADLINE_S,  # раньше внешнего предела: номер ждущего задания не теряется
         response_format=TRIAGE_BATCH_JSON_SCHEMA,
         max_tokens=350 * len(rows) + 500,
         temperature=0.3,

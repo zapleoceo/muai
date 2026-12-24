@@ -13,6 +13,7 @@ const STEP_TIMEOUT_MS = 8000;
 const SUBSCRIPTION_TIMEOUT_MS = 60_000; // подписочный CLI только запускается несколько секунд
 const MAX_DEADLINE_MS = 3_600_000;
 const AGENT_SERVICE_MS = 30_000; // столько Брокер добавляет цепочке агента на ожидание слота и передачу подписке
+const NO_RETRY_MS = 60_000; // цепочку со сроком не длиннее Брокер не повторяет
 const KIND = { system: "Системная", agent: "Для агента", request_type: "Для типа запроса" };
 const REQUEST_NAMES = { "chat:fast": "Быстрый ответ", "chat:smart": "Сложный запрос", "chat:sales": "Продажи",
   "chat:code": "Код", "chat:edit": "Редактирование", "chat:batch": "Пакетный запрос",
@@ -239,8 +240,11 @@ export function brokerQueues(root, ctx) {
       say(`Шаг перемещён на позицию ${to + 1}`);
     }
     const savedMs = draft.steps.reduce((sum, s) => sum + s.timeout_ms, 0);
+    // при сохранении Брокер не укорачивает срок, заданный больше суммы шагов, и не убирает повторы
+    const keptMs = !source ? 0 : source.deadline_ms > savedMs ? source.deadline_ms
+      : source.deadline_ms > NO_RETRY_MS ? NO_RETRY_MS + 1 : 0;
     function drawTotal() {
-      const ms = neededMs() === savedMs && source?.run_deadline_ms || neededMs() + AGENT_SERVICE_MS;
+      const ms = Math.max(neededMs() + AGENT_SERVICE_MS, keptMs);
       total.textContent = `Всего до ${Math.ceil(ms / 1000)} с: таймауты шагов и время на ожидание.`;
     }
     const neededMs = () => draft.steps.reduce((sum, s) => sum + (s.timeout_ms || STEP_TIMEOUT_MS), 0);

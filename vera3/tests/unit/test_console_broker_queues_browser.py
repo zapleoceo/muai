@@ -701,6 +701,11 @@ async def test_an_agent_chain_is_models_order_and_timeouts(served, chromium, wid
     await last.fill("45")
     await view.get_by_text("Всего до 225 с", exact=False).wait_for()
     assert await view.locator(".bq-detail").evaluate("(node) => node.scrollWidth <= node.clientWidth + 1")
+    for i in (1, 2, 3):   # 15 с на всю цепочку: повторы, а с ними и срок больше 60 с, Брокер оставляет
+        await view.get_by_label(f"Таймаут шага {i}, с").fill("5")
+    await view.get_by_text("Всего до 61 с", exact=False).wait_for()
+    for i, seconds in enumerate(("90", "60", "45"), 1):
+        await view.get_by_label(f"Таймаут шага {i}, с").fill(seconds)
     await browser.shot(page, f"broker-queues-agent-{width}")
     await view.get_by_role("button", name=SAVE).click()
     await view.get_by_text(old_broker, exact=True).wait_for()

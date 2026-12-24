@@ -76,7 +76,9 @@ ceiling they had before) bounds the poll loop client-side, independent
 of the broker's own ~20-min stale-job timeout. For an agent chain the broker
 answers the submit with `wait_s`, the longest the chain may run; a caller
 without its own `poll_deadline_s` waits at least that long, so the answer of
-the last model is not lost. The job is still submitted once.
+the last model is not lost. The job is still submitted once. brain-triage passes
+`poll_deadline_s=JOB_POLL_DEADLINE_S` itself: it has an outer limit per event and
+returns for the waiting job later.
 
 **Every chat-capability call site in Vera is on `chat_async()`** (migrated
 2026-07-10, ahead of the broker disabling sync `/v1/chat`): brain-triage's
