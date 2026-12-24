@@ -43,7 +43,7 @@ async def _bybit(scope: str, low: datetime, high: datetime, now: datetime) -> bo
         month = day.replace(tzinfo=UTC).astimezone(st.TZ)
         page = await st.find(bybit_sync.STORE, f"{scope}/{month:%Y-%m}")
         following = (month.replace(day=1, hour=0, minute=0, second=0, microsecond=0) + timedelta(days=32)).replace(day=1)
-        if not page or naive(datetime.fromisoformat(page["at"])) < min(high, naive(following)):
+        if not page or not page["at"] or naive(datetime.fromisoformat(page["at"])) < min(high, naive(following)):
             return False
         day += timedelta(days=1)
     return True

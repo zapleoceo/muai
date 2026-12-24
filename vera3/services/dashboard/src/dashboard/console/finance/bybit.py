@@ -34,6 +34,9 @@ _TYPES = {"purchases": "SIDE_QUERY_FINANCIAL_ALL", "refunds": "SIDE_QUERY_FINANC
 _FAILURES = (httpx.HTTPError, ValueError, KeyError, TypeError, InvalidOperation)
 _RATE_LIMITED = 10006
 _RATE_RETRIES = 3
+# Seconds between card requests. On 24.12.2026 the card endpoint refused (10006) every request sent right after
+# the previous one and accepted every one sent 2 s later.
+CARD_PAUSE = 2
 
 
 class BybitError(ValueError):
@@ -84,6 +87,7 @@ class _Reader:
         # Codes only: the console shows this report, and provider messages stay in the log.
         self.refusals: dict[str, int] = {}
         self.private: rsa.RSAPrivateKey | None = None
+        self.card_at: float | None = None
         if not self.secret:
             pem = base64.b64decode(encoded, validate=True) if encoded else Path(path).read_bytes()
             private = serialization.load_pem_private_key(pem, password=None)
@@ -103,10 +107,17 @@ class _Reader:
         return {"X-BAPI-API-KEY": self.key, "X-BAPI-SIGN": value, "X-BAPI-TIMESTAMP": timestamp,
                 "X-BAPI-RECV-WINDOW": window, "Content-Type": "application/json"}
 
+    async def _pace(self) -> None:
+        now = time.monotonic()
+        if self.card_at is not None and (rest := self.card_at + CARD_PAUSE - now) > 0:
+            await asyncio.sleep(rest)
+        self.card_at = time.monotonic()
+
     async def query(self, path: str, **params: int | str) -> dict:
         """GET signs the query string, POST (card history) signs the JSON body it sends."""
         for attempt in range(_RATE_RETRIES):
             if path == _CARD:
+                await self._pace()
                 # Query parameters with an empty body are refused as param_illegal (120110001).
                 body = json.dumps(params, separators=(",", ":"))
                 response = await self.client.post(path, content=body, headers=self.headers(body))
@@ -145,25 +156,35 @@ class _Reader:
         except _FAILURES:
             result["errors"].append("unified")
 
-    async def history(self, kind: str, start: int, end: int) -> list[dict] | None:
-        rows: list[dict] = []
-        page = 1
+    async def history(self, source: str, start: int, end: int, progress: dict) -> bool:
+        """Read one list to its end, page by page. False: refused, the pages read so far stay in `progress`.
+
+        Bybit can answer with fewer rows than `limit` asks for (about 10, judging by the reads of 24.12.2026),
+        so a month can need many requests."""
         try:
-            while True:
-                data = await self.query(_CARD, type=_TYPES[kind], page=page, limit=500,
+            while not _finished(state := progress.get(source) or {"page": 0, "total": None, "rows": []}):
+                page = state["page"] + 1
+                data = await self.query(_CARD, type=_TYPES[source], page=page, limit=500,
                                         createBeginTime=start, createEndTime=end - 1)
-                batch = _rows(data["data"])
-                rows.extend(batch)
-                if len(rows) >= int(data["totalCount"]):
-                    return rows
-                if not batch or int(data.get("page", page)) != page:
+                batch, total = _rows(data["data"]), int(data["totalCount"])
+                if state["total"] not in (None, total):
+                    progress.pop(source)  # the list has changed, so the page numbers have moved
+                    continue
+                if (not batch and len(state["rows"]) < total) or int(data.get("page", page)) != page:
                     raise ValueError
-                page += 1
+                rows = [_entry(self.scope, row, source == "authorizations", start, end) for row in batch]
+                progress[source] = {"page": page, "total": total, "rows": state["rows"] + rows}
+            return True
         except _FAILURES as exc:
+            if not isinstance(exc, (BybitError, httpx.HTTPError)):
+                progress.pop(source, None)  # the pages do not add up: read the list again
             if not isinstance(exc, BybitError):
-                log.warning("Bybit card %s: %s", kind, type(exc).__name__)
-            # Never present a truncated series as complete.
-            return None
+                log.warning("Bybit card %s: %s", source, type(exc).__name__)
+            return False
+
+
+def _finished(state: dict) -> bool:
+    return state["total"] is not None and len(state["rows"]) >= state["total"]
 
 
 def _dict(value: object) -> dict:
@@ -206,38 +227,45 @@ def _classify(row: dict, auth: bool) -> str:
     return "ignored"
 
 
-def _collect(result: dict, scope: str, groups: list[list[dict] | None], start: int, end: int) -> None:
+def _entry(scope: str, row: dict, auth: bool, start: int, end: int) -> dict:
+    """What is kept of one row of a list: no card numbers and no raw provider fields."""
+    try:
+        when = int(row["txnCreate"])
+        if not start <= when < end:
+            return {"kind": "outside"}
+        ref = row.get("txnId") or row.get("orderNo")
+        if not ref:
+            raise ValueError
+        kind = _classify(row, auth)
+        identity = json.dumps([scope, kind, ref, row.get("orderNo")])
+        entry = {"id": hashlib.sha256(identity.encode()).hexdigest(), "kind": kind}
+        # An approved hold is counted, settled later or not, and is never proof of spending.
+        if kind in ("hold", "pending", "declined", "ignored"):
+            return entry
+        amount = _amount(row["basicAmount"]).lstrip("-")
+        currency = str(row["basicCurrency"]).upper()
+        if not re.fullmatch("[A-Z]{3}", currency) or not Decimal(amount):
+            return {**entry, "kind": "ignored"}
+        return {**entry, "at": when, "amount": amount, "currency": currency,
+                "merchant": _merchant(row.get("merchName"))}
+    except (ValueError, KeyError, TypeError, InvalidOperation, OverflowError):
+        return {"kind": "ignored"}
+
+
+def _collect(result: dict, progress: dict) -> None:
+    """Only lists read to their end count: a truncated one is never presented as complete."""
     seen = set()
-    for source, rows in zip(_TYPES, groups, strict=True):
-        if rows is None:
-            result["errors"].append(source)
-            continue
-        for row in rows:
-            kind = _classify(row, source == "authorizations")
-            try:
-                when = int(row["txnCreate"])
-                if not start <= when < end:
-                    continue
-                ref = row.get("txnId") or row.get("orderNo")
-                if not ref:
-                    raise ValueError
-                identity = json.dumps([scope, kind, ref, row.get("orderNo")])
-                key = hashlib.sha256(identity.encode()).hexdigest()
-                if key in seen:
-                    continue
-                seen.add(key)
-                # An approved hold is counted, settled later or not, and is never proof of spending.
-                if kind in ("hold", "pending", "declined", "ignored"):
-                    result[kind] += 1
-                    continue
-                amount = _amount(row["basicAmount"]).lstrip("-")
-                currency = str(row["basicCurrency"]).upper()
-                if not re.fullmatch("[A-Z]{3}", currency) or not Decimal(amount):
-                    raise ValueError
-                result["transactions"].append({"id": key, "at": when, "kind": kind, "amount": amount,
-                                               "currency": currency, "merchant": _merchant(row.get("merchName"))})
-            except (ValueError, KeyError, TypeError, InvalidOperation, OverflowError):
-                result["ignored"] += 1
+    for source in _TYPES:
+        state = progress.get(source)
+        for entry in state["rows"] if state and _finished(state) else ():
+            if entry["kind"] == "outside" or entry.get("id") in seen:
+                continue
+            if "id" in entry:
+                seen.add(entry["id"])
+            if "at" in entry:
+                result["transactions"].append(entry)
+            else:
+                result[entry["kind"]] += 1
     result["transactions"].sort(key=lambda item: item["at"], reverse=True)
 
 
@@ -247,8 +275,12 @@ async def reader() -> AsyncIterator[_Reader]:
         yield _Reader(client)
 
 
-async def snapshot(start_ms: int, end_ms: int) -> dict:
-    """Current USD equity and proposals for [start_ms, end_ms). No raw provider errors or IDs."""
+async def snapshot(start_ms: int, end_ms: int, progress: dict | None = None, until: float | None = None) -> dict:
+    """Current USD equity and proposals for [start_ms, end_ms). No raw provider errors or IDs.
+
+    `progress` keeps the card pages already read and gains the new ones. The reading stops at `until` (loop time)
+    with the error `partial`; the next call with the same `progress` and period goes on from there."""
+    progress = {} if progress is None else progress
     result: dict = {"configured": configured(), "total_usd": None, "scope": None, "transactions": [],
                     "hold": 0, "pending": 0, "declined": 0, "ignored": 0, "errors": []}
     if not result["configured"]:
@@ -266,7 +298,13 @@ async def snapshot(start_ms: int, end_ms: int) -> dict:
             return result
         # The card endpoint rate-limits parallel requests (10006), so the three kinds go one by one.
         await reader.portfolio(result)
-        groups = [await reader.history(kind, start_ms, end_ms) for kind in _TYPES]
-        _collect(result, reader.scope, groups, start_ms, end_ms)
+        try:
+            async with asyncio.timeout_at(until):
+                for source in _TYPES:
+                    if not await reader.history(source, start_ms, end_ms, progress):
+                        result["errors"].append(source)
+        except TimeoutError:
+            result["errors"].append("partial")
+        _collect(result, progress)
         result["refusals"] = reader.refusals
     return result

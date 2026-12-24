@@ -1,7 +1,7 @@
 """Bybit integration with synthetic results, no exchange connection."""
 import asyncio
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -40,7 +40,7 @@ def exchange(monkeypatch):
               "hold": 3, "pending": 1, "declined": 1, "ignored": 0, "errors": []}
     calls = []
 
-    async def snapshot(left, right):
+    async def snapshot(left, right, progress=None, until=None):
         calls.append((left, right))
         assert left == at
         return result
@@ -197,7 +197,7 @@ async def test_card_waits_for_the_key_and_reports_a_busy_one(sqlite_db, exchange
 
 
 async def test_slow_exchange_ends_the_card_read_within_its_budget(sqlite_db, exchange, monkeypatch):
-    async def slow(left, right):
+    async def slow(*_):
         await asyncio.sleep(10)
 
     monkeypatch.setattr(bybit, "snapshot", slow)
@@ -205,6 +205,47 @@ async def test_slow_exchange_ends_the_card_read_within_its_budget(sqlite_db, exc
     async with client(console_app()) as c:
         assert (await c.post(SYNC, json=MONTH)).status_code == 504
         assert (await c.get(STATUS)).json()["last_sync"] is None
+
+
+async def test_an_unfinished_month_is_shown_as_partial_and_goes_on(sqlite_db, exchange, monkeypatch):
+    result, _ = exchange
+    card, refund = result["transactions"][0], result["transactions"][2]
+    seen = []
+
+    async def snapshot(left, right, progress, until):
+        seen.append((right, sorted(progress)))
+        progress["purchases"] = {"page": 2, "total": 45, "rows": [{"kind": "hold"}]}
+        return {**result, "transactions": [refund], "errors": ["partial"]}
+
+    async def rest(left, right, progress, until):
+        seen.append((right, sorted(progress)))
+        return {**result, "transactions": [refund, card]}
+
+    async def month(c):
+        page = (await c.get(URL)).json()
+        return len(page["items"]), page["coverage"][0]["partial"], page["coverage"][0]["latest"]
+
+    async with client(console_app()) as c:
+        monkeypatch.setattr(bybit, "snapshot", snapshot)
+        assert (await c.post(SYNC, json=MONTH)).json()["errors"] == ["partial"]
+        assert await month(c) == (1, True, None)
+        monkeypatch.setattr(bybit, "snapshot", rest)
+        done = (await c.post(SYNC, json=MONTH)).json()
+        assert done["errors"] == [] and done["counts"]["added"] == 1
+        amount, partial, latest = await month(c)
+        assert (amount, partial) == (2, False) and latest
+        assert seen == [(seen[0][0], []), (seen[0][0], ["purchases"])]  # the same period, the kept pages
+        # A later unfinished read keeps the time of the last whole one, and a repeat adds nothing.
+        monkeypatch.setattr(bybit, "snapshot", snapshot)
+        assert (await c.post(SYNC, json=MONTH)).json()["counts"]["added"] == 0
+        assert await month(c) == (2, True, latest)
+
+
+def test_an_old_unfinished_read_starts_again():
+    at = datetime.now().astimezone()
+    fresh, old = ({"at": (at - age).isoformat(), "end": 5, "lists": {}} for age in (timedelta(), timedelta(hours=2)))
+    assert bybit_sync._progress({"progress": fresh}, 9) is fresh
+    assert bybit_sync._progress({"progress": old}, 9)["end"] == bybit_sync._progress(None, 9)["end"] == 9
 
 
 def test_card_wait_and_read_fit_the_proxy_limit():

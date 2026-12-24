@@ -41,6 +41,8 @@ async def _run(scope: str, month: str, interval: int) -> int:
         result = await bybit_sync.sync(month, rollover=interval > HOUR)
     if not result["configured"] or result["scope"] is None:
         return RETRY
+    if "partial" in result["errors"]:
+        return RETRY  # a long month goes on from the page where it stopped
     async with st.atomic():
         await st.put(STORE, key, {"due": int(time.time()) + interval})
     return interval
