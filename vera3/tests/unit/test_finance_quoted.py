@@ -95,10 +95,12 @@ B = "Receipt number BBBB-2222\nAmount paid $30.00"
     (_mail("Invoice number IN-1\nAmount due $30.00", 2, meta={"subject": "Invoice"}), A, False),
     (_mail("Payment 30 USD", 2), A, False),
     (_mail("Payment declined 30 USD", 2), A, False),
+    (_mail("Receipt number AAAA-1111\nRefunded $30.00", 2, meta={"subject": "Refund"}), A, False),
+    (_mail(B.replace("BBBB-2222", "AAAA-1111"), 2), A.replace("Amount paid $30.00", "Refunded $30.00"), False),
     (_mail(A.replace("AAAA", "CCCC"), 7), A, False),
     (_mail(A.replace("Jan 2", "Jan 3"), 7), A, False),
 ], ids=["other day and number", "other number", "other day", "same payment", "same day, one number", "no day and number", "same day, no number", "same number, no day", "bill",
-        "unverified", "declined", "second quote, number", "second quote, day"])
+        "unverified", "declined", "refund, quoted payment", "payment, quoted refund", "second quote, number", "second quote, day"])
 @pytest.mark.parametrize("target", [0, 1], ids=["original", "quote"])
 @pytest.mark.parametrize("archived", [False, True], ids=["posted", "rejected"])
 async def test_quote_is_never_dropped(sqlite_db, other, quote, inside, target, archived):
@@ -119,6 +121,21 @@ async def test_quote_is_never_dropped(sqlite_db, other, quote, inside, target, a
         left = _tree(await _items(c))
         assert ids[target] not in left
         assert (rest in left) is (rest in waiting)  # что ждало решения, ждёт и дальше
+
+
+@pytest.mark.parametrize("target", [1, 2, 3])
+@pytest.mark.parametrize("archived", [False, True], ids=["posted", "rejected"])
+async def test_quote_does_not_choose_between_two_receipts(sqlite_db, target, archived):
+    """Номер, день и сумма одни, отправители разные: какой из чеков в цитате, сказать нельзя."""
+    letter = B.replace("BBBB-2222", "AAAA-1111")
+    await seed_receipts([_mail(letter, 2), _mail(letter, 2, meta={"from": "Other <pay@other.example>"}), _mail(A, 8)])
+    async with client(console_app()) as c:
+        items = await _items(c)
+        assert _tree(items) == {"evt-1-0": [], "evt-2-0": [], "evt-3-0": []}
+        assert next(i for i in items if i["id"] == "evt-3-0")["possible_duplicate"]
+        gone = f"evt-{target}-0"
+        await write(c, entry(amount="30", day="2026-01-02", account="Карта", separate=True, archived=archived), gone)
+        assert set(_tree(await _items(c))) == {"evt-1-0", "evt-2-0", "evt-3-0"} - {gone}
 
 
 async def test_another_sum_in_the_quote_is_another_payment(sqlite_db):
