@@ -27,6 +27,8 @@ WORK_WINDOW = "Оргструктура · Sintegrum OS - Google Chrome"
 PLAIN_WINDOW = "Форма отчёта - Google Chrome"
 ACADEMY = "Обсудили набор студентов в академию IT STEP и карточку лида в Sintegrum."
 PULT = "Дима просит PM разобрать входящие в Пульте и сгруппировать карточки, ждущие лимита модели."
+FINANCE_ACADEMY = "Правили урок Академии финансовой грамотности и страницу для её учеников."
+CYRILLIC_ACADEMY = "Академия в Джакарте: обсудили группы, лидов и должников."
 UNCLEAR = "Договорились вернуться к вопросу завтра."
 
 
@@ -67,6 +69,14 @@ def test_voice_note_makes_the_window_a_hint_and_names_both_sides():
     itstep, other = _VOICE_NOTE.split("Личные системы Димы")
     assert "Sintegrum/SintOS" in itstep and "Офис и Пульт" in other
     assert "проект неясен — other" in other
+
+
+def test_voice_note_separates_the_two_academies():
+    itstep, finance = _VOICE_NOTE.split("«Академия финансовой грамотности»")
+    assert "академии IT STEP (филиал в Джакарте" in itstep
+    assert "даже если название IT STEP не прозвучало" in itstep
+    assert "academy.zapleo.com" in finance and "other, не itstep" in finance
+    assert "Одно слово «академия» ещё не означает itstep" in finance
 
 
 def test_note_precedes_the_event_and_only_for_voice():
@@ -111,6 +121,21 @@ async def test_unclear_conversation_asks_instead_of_naming_a_project(model, sqli
     event = _event(3, UNCLEAR, PLAIN_WINDOW)
     choice = await resolve_project(_inbox_row(event, await triage_calls.triage_one(event)))
     assert (choice.project, choice.reason, choice.question) == (None, "unknown_project", QUESTION)
+
+
+@pytest.mark.asyncio
+async def test_two_academies_take_different_routes(model, sqlite_db):
+    _, answers = model
+    answers += ["itstep", "other"]
+    itstep = _event(5, CYRILLIC_ACADEMY, PLAIN_WINDOW)
+    finance = _event(6, FINANCE_ACADEMY, PLAIN_WINDOW)
+    itstep_row = _inbox_row(itstep, await triage_calls.triage_one(itstep))
+    finance_row = _inbox_row(finance, await triage_calls.triage_one(finance))
+    assert work(itstep_row, set())
+    assert not work(finance_row, set())
+    # Названия финансовой академии маршрут не знает: запись уточняют, а не относят к IT STEP.
+    choice = await resolve_project(finance_row)
+    assert (choice.project, choice.reason) == (None, "unknown_project")
 
 
 @pytest.mark.parametrize(("text", "window", "project"), [
