@@ -2,17 +2,20 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
-from bot_telegram import dispatcher
+from bot_telegram import dispatcher, help_worker
 from vera_mcp.room_handoff_tools import room_task_handoff_accept
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_voice import VoiceCommandRow
 from vera_shared.room import handoff, tasks
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.fast_receive import receive_state
-from voice_help_kit import ROOM, messages_in
+from vera_shared.voice_help.nbu_rate import KYIV, _parse
+from voice_help_kit import ROOM, Recorder, messages_in, queue_row
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("sqlite_db")]
 
@@ -23,15 +26,18 @@ def _env(monkeypatch):
     monkeypatch.setenv("VOICE_HELP_ROOM", ROOM)
 
 
-async def open_voice(suffix: str, *, guard: str = "own") -> str:
+async def open_voice(suffix: str, *, guard: str = "own", instruction: str = "",
+                     explicit: bool = False) -> str:
     cmd = f"vc-{suffix}"
     task = f"help-{cmd}"
     await tasks.open_task(room=ROOM, task_id=task, agent="vera", title="synthetic",
                           project="Vera", priority=0, paths=None, auto_pickup=True,
-                          refs=[{"kind": "voice_command", "ref": cmd}])
+                          refs=[{"kind": "voice_command", "ref": cmd}, *(
+                              [{"kind": "source", "ref": "result_recipient: dot"}] if explicit else [])])
     async with get_session() as s:
         s.add(VoiceCommandRow(command_id=cmd, task_id=task, spoken_at=utc_naive_now(),
-                              source={"guard": guard, "guard_version": 2}, confidence=0.99))
+                              source={"guard": guard, "guard_version": 2}, confidence=0.99,
+                              instruction=instruction, kind="command"))
     return task
 
 
@@ -164,3 +170,112 @@ async def test_winner_releases_between_offer_read_and_accept(sqlite_db, monkeypa
     assert await receive(tid) == {"ok": False, "state": "already_completed"}
     ack = [m for m in await messages_in(ROOM) if m.status == "ack"]
     assert len(ack) == 1 and ack[0].in_reply_to == f"dispatch-{tid}"
+
+
+PUBLIC_QUESTION = "Какой сегодня актуальный курс гривны к доллару?"
+
+
+def _voice_clock(monkeypatch):
+    now = [utc_naive_now()]
+    monkeypatch.setattr(dispatcher, "utc_naive_now", lambda: now[0])
+    monkeypatch.setattr(dispatcher.random, "uniform", lambda a, b: 1.0)
+    return now
+
+
+async def test_public_voice_without_dot_ack_switches_to_duet_and_accepts_once(sqlite_db, monkeypatch):
+    now = _voice_clock(monkeypatch)
+    monkeypatch.setattr(dispatcher, "nbu_public_rate", AsyncMock(return_value=None))
+    task = await open_voice("public", instruction=PUBLIC_QUESTION)
+    assert await dispatcher.dispatch_one()
+    with pytest.raises(handoff.HandoffError):
+        await receive_state(room=ROOM, task_id=task, actor="claude-duet")
+    now[0] += timedelta(seconds=31)
+    assert await dispatcher.dispatch_one()
+    msgs = await messages_in(ROOM)
+    assert [(m.message_id, m.to_agent) for m in msgs if m.message_id.startswith("dispatch-")] == [
+        (f"dispatch-{task}", "dot"), (f"dispatch-{task}-claude-duet", "claude-duet")]
+    assert await receive_state(room=ROOM, task_id=task, actor="dot") == "not_runnable"
+    from vera_shared.room.messages import post_message
+
+    await post_message(room=ROOM, task_id=task, message_id="late-primary-ack",
+                       from_agent="dot", to_agent="vera", status="ack",
+                       in_reply_to=f"dispatch-{task}", body="late")
+    assert not await dispatcher.dispatch_one()
+    assert await receive_state(room=ROOM, task_id=task, actor="claude-duet") == "waiting_for_offer"
+    assert await dispatcher.dispatch_one()
+    result = await receive(task, "claude-duet")
+    assert result["ok"] and result["task"]["lease_holder"] == "claude-duet"
+    assert await receive(task, "claude-duet") == {"ok": False, "state": "already_taken"}
+    assert await receive(task, "dot") == {"ok": False, "state": "not_runnable"}
+    assert len([m for m in await messages_in(ROOM) if m.status == "ack" and m.from_agent == "claude-duet"]) == 1
+
+
+@pytest.mark.parametrize(("guard", "instruction", "explicit"), [
+    ("unknown", PUBLIC_QUESTION, False), ("own", "Прочитай мою историю", False),
+    ("own", PUBLIC_QUESTION, True),
+    ("own", "Посмотри в моей банковской выписке, какой курс доллара сегодня", False),
+    ("own", "Какая сегодня погода и прочитай мою переписку", False),
+    ("own", PUBLIC_QUESTION + " И прочитай мою почту", False),
+])
+async def test_only_trusted_public_voice_without_explicit_recipient_uses_fallback(
+        sqlite_db, monkeypatch, guard, instruction, explicit):
+    now = _voice_clock(monkeypatch)
+    task = await open_voice("not-fallback", guard=guard, instruction=instruction, explicit=explicit)
+    assert await dispatcher.dispatch_one()
+    now[0] += timedelta(seconds=31)
+    assert not await dispatcher.dispatch_one()
+    assert [m.to_agent for m in await messages_in(ROOM) if m.message_id.startswith("dispatch-")] == ["dot"]
+    with pytest.raises(handoff.HandoffError):
+        await receive_state(room=ROOM, task_id=task, actor="claude-duet")
+
+
+async def test_live_dot_handoff_is_not_recalled(sqlite_db, monkeypatch):
+    now = _voice_clock(monkeypatch)
+    task = await open_voice("dot-live", instruction=PUBLIC_QUESTION)
+    assert await dispatcher.dispatch_one()
+    assert await receive_state(room=ROOM, task_id=task, actor="dot") == "waiting_for_offer"
+    assert await dispatcher.dispatch_one()
+    assert (await receive(task))["ok"]
+    now[0] += timedelta(seconds=31)
+    assert not await dispatcher.dispatch_one()
+    assert not [m for m in await messages_in(ROOM) if m.to_agent == "claude-duet"]
+
+
+async def test_verified_nbu_rate_is_delivered_by_normal_help_receipt_without_an_agent(sqlite_db, monkeypatch):
+    now = _voice_clock(monkeypatch)
+    monkeypatch.setenv("VOICE_RESULT_DELIVERY_SINCE", "2000-01-01T00:00:00Z")
+    checked = datetime.now(UTC)
+    day = checked.astimezone(KYIV).date()
+    result = _parse([{"cc": "USD", "rate": 45.1234, "exchangedate": day.strftime("%d.%m.%Y")}], checked)
+    assert result is not None
+    official = AsyncMock(return_value=result)
+    monkeypatch.setattr(dispatcher, "nbu_public_rate", official)
+    task = await open_voice("nbu", instruction=PUBLIC_QUESTION)
+    command_id = task.removeprefix("help-")
+    async with get_session() as s:
+        row = await s.get(VoiceCommandRow, command_id)
+        row.status, row.help_state, row.task_opened_at = "opened", "opened", utc_naive_now()
+    assert await dispatcher.dispatch_one()
+    now[0] += timedelta(seconds=31)
+    assert await dispatcher.dispatch_one()
+    official.assert_awaited_once()
+    assert await receive(task) == {"ok": False, "state": "already_completed"}
+    assert not [m for m in await messages_in(ROOM) if m.status == "ack"]
+    sender = Recorder()
+    # The polling pass started just before the verified result was produced.
+    pass_started = checked.replace(tzinfo=None) - timedelta(milliseconds=1)
+    await help_worker.track_help(sender, pass_started)
+    row = await queue_row(command_id)
+    assert row.help_state == "closed" and row.source["delivery"]["message_id"] == 1
+    assert len(sender.sent) == 1 and "45,1234" in sender.sent[0]
+    assert "https://bank.gov.ua/en/markets/exchangerates" in sender.sent[0]
+    await help_worker.track_help(sender, utc_naive_now())
+    assert len(sender.sent) == 1
+
+
+def test_nbu_parser_refuses_wrong_currency_date_and_nonfinite_rate():
+    now = datetime(2026, 12, 24, 12, tzinfo=UTC)
+    row = {"cc": "USD", "rate": 45.1234, "exchangedate": "24.12.2026"}
+    assert _parse([row], now) is not None
+    for changed in ({"cc": "EUR"}, {"exchangedate": "23.12.2026"}, {"rate": "NaN"}, {"rate": 0}):
+        assert _parse([{**row, **changed}], now) is None

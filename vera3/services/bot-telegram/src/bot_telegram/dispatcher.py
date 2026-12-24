@@ -22,15 +22,18 @@ in_reply_to="dispatch-<task_id>")`. Она отдельна от квитанц�
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import random
 import re
 from datetime import timedelta
 from typing import Any
 
+from sqlalchemy import text
 from vera_shared.backoff import exp_backoff
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office import RoomTaskOriginRow
+from vera_shared.db.models_voice import VoiceCommandRow
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.owner_routing import verified_office_origin
 from vera_shared.redact import redact_secrets
@@ -39,13 +42,19 @@ from vera_shared.room.messages import has_reply, post_message
 from vera_shared.room.source_kind import SERVICE, writing_as
 from vera_shared.timeutil import parse_iso_naive, utc_naive_now
 from vera_shared.voice_help.attest_state import is_attested
+from vera_shared.voice_help.nbu_rate import nbu_public_rate
 from vera_shared.voice_help.policy import (
     AGENT,
     DEFAULT_PROJECT,
     ESCALATE_TO,
     RESULT_RECIPIENT_REF,
+    VOICE_FALLBACK_REF,
+    VOICE_FALLBACK_TO,
+    VOICE_RECEIPT_WAIT_S,
     attest_recipient_blocked,
+    can_fallback_public_voice,
     help_room,
+    voice_dispatch_id,
 )
 
 log = logging.getLogger(__name__)
@@ -84,6 +93,30 @@ def recipient_of(refs: list[dict[str, Any]]) -> str:
     return name if _NAME.match(name) else ESCALATE_TO
 
 
+def _is_fallback(task: dict[str, Any]) -> bool:
+    return any(r.get("ref") == VOICE_FALLBACK_REF for r in task["refs"])
+
+
+def _dispatch_recipient(task: dict[str, Any]) -> str:
+    return VOICE_FALLBACK_TO if _is_fallback(task) else recipient_of(task["refs"])
+
+
+async def _fast_public_voice(task: dict[str, Any]) -> bool:
+    """A stored, trusted owner voice command, not just an editable reference on a card."""
+    task_id = task["task_id"]
+    if (task.get("created_by") != AGENT or task.get("project") != DEFAULT_PROJECT
+            or task.get("priority") != 0 or not task.get("auto_pickup")
+            or not task_id.startswith("help-vc-")
+            or await is_attested(task["room"], task_id)):
+        return False
+    command_id = task_id.removeprefix("help-")
+    async with get_session() as db:
+        cmd = await db.get(VoiceCommandRow, command_id)
+        return bool(cmd and cmd.kind == "command" and cmd.task_id == task_id and can_fallback_public_voice(
+            instruction=cmd.instruction, confidence=cmd.confidence, source=cmd.source,
+            refs=task["refs"], command_id=command_id))
+
+
 def dispatch_body(task: dict[str, Any]) -> str:
     title = redact_secrets(task.get("title") or "")[:TITLE_CHARS]
     return (f"Задача {task['task_id']} ждёт исполнителя "
@@ -100,21 +133,22 @@ def _without(refs: list[dict[str, Any]], prefix: str) -> list[dict[str, Any]]:
 
 
 async def _post(task: dict[str, Any]) -> str:
-    message_id = f"dispatch-{task['task_id']}"
+    message_id = voice_dispatch_id(task["task_id"], fallback=_is_fallback(task))
     await post_message(room=task["room"], message_id=message_id, from_agent=AGENT,
-                       to_agent=recipient_of(task["refs"]), task_id=task["task_id"],
+                       to_agent=_dispatch_recipient(task), task_id=task["task_id"],
                        status="request", body=dispatch_body(task))
     return message_id
 
 
-def backoff_s(attempt: int) -> int:
-    return int(exp_backoff(attempt, RECEIPT_WAIT_S,
+def backoff_s(attempt: int, wait_s: int = RECEIPT_WAIT_S) -> int:
+    return int(exp_backoff(attempt, wait_s,
                            jitter=random.uniform(1 - JITTER, 1 + JITTER)))
 
 
 async def _delivered(task: dict[str, Any]) -> bool:
-    return await has_reply(room=task["room"], in_reply_to=f"dispatch-{task['task_id']}",
-                           from_agent=recipient_of(task["refs"]), status="ack")
+    return await has_reply(room=task["room"],
+                           in_reply_to=voice_dispatch_id(task["task_id"], fallback=_is_fallback(task)),
+                           from_agent=_dispatch_recipient(task), status="ack")
 
 
 async def _attempt(task: dict[str, Any]) -> None:
@@ -134,6 +168,12 @@ async def _attempt(task: dict[str, Any]) -> None:
                             note=ATTEST_BLOCKED_NOTE)
         log.warning("dispatcher: %s — %s", task["task_id"], ATTEST_BLOCKED_NOTE)
         return
+    fast = await _fast_public_voice(task)
+    if _is_fallback(task) and not fast:
+        await tasks.release(room=task["room"], task_id=task["task_id"], agent=AGENT,
+                            fencing_token=task["fencing_token"], status="blocked",
+                            note="резервный маршрут голосовой просьбы не подтверждён")
+        return
     attempts = int(_ref_value(refs, ATTEMPTS_PREFIX) or 0) + 1
     try:
         message_id = await _post(task)
@@ -141,16 +181,39 @@ async def _attempt(task: dict[str, Any]) -> None:
     except Exception as e:
         log.warning("dispatcher: %s не доставлена (%s), попытка %d/%d", task["task_id"],
                     type(e).__name__, attempts, MAX_ATTEMPTS)
-    pause = backoff_s(attempts)
+    pause = backoff_s(attempts, VOICE_RECEIPT_WAIT_S if fast else RECEIPT_WAIT_S)
     refs = _with(refs, ATTEMPTS_PREFIX, str(attempts))
     refs = _with(refs, NEXT_AT_PREFIX, (utc_naive_now() + timedelta(seconds=pause)).isoformat())
     room, task_id, token = task["room"], task["task_id"], task["fencing_token"]
     await tasks.update(room=room, task_id=task_id, agent=AGENT, fencing_token=token,
                        refs=refs, extend_seconds=pause + LEASE_S)
     await task_wait.wait(room=room, task_id=task_id, agent=AGENT, fencing_token=token,
-                         until_seconds=pause, reason=f"квитанция доставки, попытка {attempts}")
+                         until_seconds=max(task_wait.MIN_WAIT_S, pause), reason=f"квитанция доставки, попытка {attempts}")
     log.info("dispatcher: %s → %s, жду квитанцию %d с (попытка %d)", task_id,
-             recipient_of(refs), pause, attempts)
+             _dispatch_recipient(task), pause, attempts)
+
+
+async def _switch_to_voice_fallback(task: dict[str, Any]) -> bool:
+    """No live recipient owns the card: answer from a public source or retain Vera's lease."""
+    # For the narrow allowlisted rate question, an actual NBU response can be delivered
+    # without relying on a sleeping Duet routine or spending a subscription.
+    if rate := await nbu_public_rate():
+        note, owner_result = rate
+        await tasks.release(room=task["room"], task_id=task["task_id"], agent=AGENT,
+                            fencing_token=task["fencing_token"], status="done",
+                            note=note, owner_result=owner_result, keep_wait=False)
+        return True
+    refs = task["refs"]
+    for prefix in (DISPATCHED_PREFIX, OFFERED_PREFIX, OFFER_ID_PREFIX, OFFER_RETRY_PREFIX):
+        refs = _without(refs, prefix)
+    refs = _with(refs, ATTEMPTS_PREFIX, "0")
+    refs = _with(refs, NEXT_AT_PREFIX, utc_naive_now().isoformat())
+    refs = [*refs, {"kind": "source", "ref": VOICE_FALLBACK_REF}]
+    moved = await tasks.update(room=task["room"], task_id=task["task_id"], agent=AGENT,
+                               fencing_token=task["fencing_token"], refs=refs,
+                               extend_seconds=VOICE_RECEIPT_WAIT_S + LEASE_S)
+    await _attempt(moved)
+    return True
 
 
 async def _offer(task: dict[str, Any]) -> bool:
@@ -161,7 +224,11 @@ async def _offer(task: dict[str, Any]) -> bool:
                             status="open", keep_wait=False)
         log.info("dispatcher: %s доставлена (аттестована) — отпущена без передачи", task_id)
         return True
-    to = recipient_of(task["refs"])
+    to = _dispatch_recipient(task)
+    if _is_fallback(task) and not await _fast_public_voice(task):
+        await tasks.release(room=room, task_id=task_id, agent=AGENT, fencing_token=token,
+                            status="blocked", note="резервный маршрут голосовой просьбы не подтверждён")
+        return True
     if task.get("pending_handoff_to") != to:  # уже предложено (рестарт) — второй раз не шлём
         try:
             offered = await handoff.offer(room=room, task_id=task_id, agent=AGENT,
@@ -175,7 +242,7 @@ async def _offer(task: dict[str, Any]) -> bool:
             return True
     else:
         offer_id = await handoff.active_offer_id(room, task_id, to)
-    pause = RECEIPT_WAIT_S
+    pause = VOICE_RECEIPT_WAIT_S if await _fast_public_voice(task) else RECEIPT_WAIT_S
     refs = _with(_without(task["refs"], OFFER_RETRY_PREFIX), OFFERED_PREFIX, to)
     if offer_id:
         refs = _with(refs, OFFER_ID_PREFIX, offer_id)
@@ -183,7 +250,7 @@ async def _offer(task: dict[str, Any]) -> bool:
     await tasks.update(room=room, task_id=task_id, agent=AGENT, fencing_token=token,
                        refs=refs, extend_seconds=pause + LEASE_S)
     await task_wait.wait(room=room, task_id=task_id, agent=AGENT, fencing_token=token,
-                         until_seconds=pause, reason=f"приём передачи агентом {to}")
+                         until_seconds=max(task_wait.MIN_WAIT_S, pause), reason=f"приём передачи агентом {to}")
     log.info("dispatcher: %s предложена %s, жду handoff_accept %d с", task_id, to, pause)
     return True
 
@@ -200,6 +267,8 @@ async def _offer_lapsed(task: dict[str, Any]) -> bool:
         log.warning("dispatcher: %s — приём обогнал отмену, оставляю (%s)", task_id, e)
         return True
     token = task["fencing_token"]
+    if not _is_fallback(task) and await _fast_public_voice(task):
+        return await _switch_to_voice_fallback(task)
     attempts = int(_ref_value(task["refs"], ATTEMPTS_PREFIX) or 0)
     if attempts >= MAX_ATTEMPTS:
         await tasks.release(room=room, task_id=task_id, agent=AGENT, fencing_token=token,
@@ -207,7 +276,7 @@ async def _offer_lapsed(task: dict[str, Any]) -> bool:
         log.warning("dispatcher: %s — %s", task_id, OFFER_BLOCKED_NOTE)
         return True
     attempts += 1
-    pause = backoff_s(attempts)
+    pause = backoff_s(attempts, VOICE_RECEIPT_WAIT_S if await _fast_public_voice(task) else RECEIPT_WAIT_S)
     refs = _with(_without(task["refs"], OFFERED_PREFIX), OFFER_RETRY_PREFIX, "1")
     refs = _without(refs, OFFER_ID_PREFIX)
     refs = _with(refs, ATTEMPTS_PREFIX, str(attempts))
@@ -215,7 +284,7 @@ async def _offer_lapsed(task: dict[str, Any]) -> bool:
     await tasks.update(room=room, task_id=task_id, agent=AGENT, fencing_token=token,
                        refs=refs, extend_seconds=pause + LEASE_S)
     await task_wait.wait(room=room, task_id=task_id, agent=AGENT, fencing_token=token,
-                         until_seconds=pause, reason=f"повтор передачи, попытка {attempts}")
+                         until_seconds=max(task_wait.MIN_WAIT_S, pause), reason=f"повтор передачи, попытка {attempts}")
     return True
 
 
@@ -243,9 +312,15 @@ async def _settle(task: dict[str, Any]) -> bool:
             await tasks.release(room=room, task_id=task_id, agent=AGENT, fencing_token=token,
                                 status="open", keep_wait=False)
             return True
+    # A verified public voice command should not spend an hour waiting for the same unavailable Dot.
+    # Already waiting legacy cards with repeated misses also switch on the first pass after deployment.
+    attempts = int(_ref_value(task["refs"], ATTEMPTS_PREFIX) or 0)
+    if (not _is_fallback(task) and (attempts > 1 or utc_naive_now() >= due)
+            and await _fast_public_voice(task)):
+        return await _switch_to_voice_fallback(task)
     if utc_naive_now() < due:
         return False
-    if int(_ref_value(task["refs"], ATTEMPTS_PREFIX) or 0) >= MAX_ATTEMPTS:
+    if attempts >= MAX_ATTEMPTS:
         await tasks.release(room=room, task_id=task_id, agent=AGENT, fencing_token=token,
                             status="blocked", note=BLOCKED_NOTE)
         log.warning("dispatcher: %s — %s", task_id, BLOCKED_NOTE)
@@ -275,7 +350,15 @@ async def _settle_pending() -> bool:
 async def dispatch_one() -> bool:
     """Одна единица работы: квитанция/повтор по ожидающей или новая задача. False — пусто."""
     with writing_as(SERVICE):
-        return await _dispatch_one()
+        # Vera's lease uses the same service principal in every replica; serialize the
+        # ACK/offer versus fallback decision so two passes cannot select different recipients.
+        async with get_session() as db:
+            if db.bind.dialect.name == "postgresql":
+                key = int.from_bytes(hashlib.sha256(f"voice-dispatch:{help_room()}".encode()).digest()[:8],
+                                     signed=True)
+                if not await db.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": key}):
+                    return False
+            return await _dispatch_one()
 
 
 async def _dispatch_one() -> bool:

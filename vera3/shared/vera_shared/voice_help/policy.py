@@ -32,6 +32,9 @@ ESCALATE_AFTER = timedelta(minutes=5)
 AGENT = "vera"
 RESPONSIBLE = "Claude"
 ESCALATE_TO = "dot"
+VOICE_FALLBACK_TO = "claude-duet"
+VOICE_FALLBACK_REF = f"voice_dispatch_target: {VOICE_FALLBACK_TO}"
+VOICE_RECEIPT_WAIT_S = 30
 DEFAULT_PROJECT = "Vera"
 #: Системы IT STEP по имени, кроме слов из `projects.rules.QUERY_TRIGGERS`.
 IT_STEP_WORDS = r"(?<!\w)(?:sinos|sintos|sintegrum|sinhrm|jira|синос|синтос|синтегрум|джир)"
@@ -186,3 +189,32 @@ def attest_recipient_blocked(refs: list[dict[str, str]] | None,
     """Задача под делегированным подтверждением: результат — только в канал владельца."""
     return (attested or attest_limited(refs)) and (
         recipient or "").lower() not in OWNER_RECIPIENTS
+
+
+def voice_dispatch_id(task_id: str, *, fallback: bool = False) -> str:
+    """Stable per-recipient request; a late primary receipt cannot acknowledge the fallback."""
+    suffix = f"-{VOICE_FALLBACK_TO}" if fallback else ""
+    return f"dispatch-{task_id}{suffix}"
+
+
+# Positive, full-command allowlist. The general external-facts heuristic is intentionally
+# broader and must not authorize rerouting a mixed or personal request.
+_PUBLIC_USD_UAH_RATE = re.compile(
+    r"\s*(?:какой\s+)?(?:(?:сегодня|сейчас|актуальный|текущий|официальный)\s+)*"
+    r"курс\s+(?:гривн(?:ы|и)\s+к\s+доллару|доллара\s+(?:к\s+гривне|в\s+гривнах)|"
+    r"доллара\s+США|usd\s*[/\-]?\s*uah|uah\s*[/\-]?\s*usd)"
+    r"(?:\s+(?:сегодня|сейчас))?\s*[?!.]?\s*",
+    re.IGNORECASE,
+)
+
+
+def can_fallback_public_voice(*, instruction: str | None, confidence: float | None,
+                              source: dict[str, Any] | None, refs: list[dict[str, str]] | None,
+                              command_id: str) -> bool:
+    """Only verified owner requests for public facts with no explicitly chosen result recipient."""
+    marks = refs or []
+    return (source_trusted(confidence, source)
+            and [r.get("ref") for r in marks if r.get("kind") == "voice_command"] == [command_id]
+            and not any(str(r.get("ref", "")).startswith("result_recipient:") for r in marks)
+            and not attest_limited(marks)
+            and bool(instruction and _PUBLIC_USD_UAH_RATE.fullmatch(instruction)))
