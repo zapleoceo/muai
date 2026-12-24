@@ -356,9 +356,13 @@ async def test_manual_subscription_step_and_raised_deadline_after_a_failed_save(
     await view.get_by_text("Параметры", exact=True).click()
     await view.get_by_text("Модели вручную", exact=True).click()
     manual = view.locator(".bq-manual-step").nth(2)
+    timeout = view.get_by_label("Таймаут шага 3, с")
+    await manual.get_by_label("Поставщик").fill("gemini")
+    await manual.get_by_label("ID модели").fill("gemini/fixture-2")
+    assert await timeout.input_value() == "8"
     await manual.get_by_label("Поставщик").fill(haiku["provider"])
     await manual.get_by_label("ID модели").fill(haiku["model"])
-    assert await view.get_by_label("Таймаут шага 3, с").input_value() == "60"
+    assert await timeout.input_value() == "60"
     await view.get_by_role("button", name=SAVE).click()
     await view.get_by_text("Цепочку уже изменили. Дедлайн увеличен до 180 с по сумме таймаутов, "
                            "но цепочка не сохранена.", exact=True).wait_for()
