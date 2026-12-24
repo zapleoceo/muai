@@ -1,7 +1,7 @@
 /** Рабочий стол: кто чем занят в Офисе — отделы, участники и подтверждённые передачи. Только чтение. */
 import { api } from "../api.js";
 import { AREAS, loadArea, saveArea } from "../area.js";
-import { h } from "../dom.js";
+import { fill, h } from "../dom.js";
 import { svg } from "../kit.js";
 import { patchChildren } from "../patch.js";
 import { avatar, claimPortraits } from "../portraits.js";
@@ -73,7 +73,7 @@ function drawLoad({node,tasks},cards) {
   node.toggleAttribute("data-loaded",cards.length>0);
   node.style.setProperty("--work",share(load.work));
   node.style.setProperty("--calm",share(load.work+load.waiting));
-  tasks.replaceChildren(...loadDots(cards));
+  fill(tasks,...loadDots(cards));
 }
 
 export function virtualOffice(ctx,visible) {
@@ -218,7 +218,7 @@ export function virtualOffice(ctx,visible) {
   /** Линии только по журналу: известны оба участника, карточка в текущей области, событие не старше часа. */
   function drawLinks(now) {
     const pairs=handoffs(moved??[],now);
-    route.links.replaceChildren(...pairs.map(({from,to,done})=>
+    fill(route.links,...pairs.map(({from,to,done})=>
       svg("path",{class:"vo-link",d:segment(from,to),"data-from":from,"data-to":to,"data-done":String(done>0),"stroke-width":String(Math.min(1+done*.5,3))})));
     patchChildren(hops,pairs.map(({from,to,done,offered,loose,last})=>{
       const rest=[offered&&"предложено "+offered,loose&&"без номера "+loose].filter(Boolean);

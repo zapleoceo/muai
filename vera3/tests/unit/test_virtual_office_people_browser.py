@@ -424,7 +424,7 @@ async def test_unknown_is_never_shown_as_confirmed(served, chromium, fault):
         await expect(office.locator(".vo-feed-info")).to_have_text("Передачи: неизвестно.")
         await expect(office.locator(".vo-hop, .vo-link, .vo-feed li")).to_have_count(0)
         await expect(panel.locator("dt:text-is('Передачи за час') + dd")).to_have_text("неизвестно")
-        await expect(office.get_by_text(re.compile("предлож|без номера"))).to_have_count(0)
+        await expect(office.get_by_text(re.compile("предлож|без номера|null|false|undefined"))).to_have_count(0)
         await spoil()
         await healthy()
 
