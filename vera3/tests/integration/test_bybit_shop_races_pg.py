@@ -8,8 +8,18 @@ from datetime import date, datetime
 
 import pytest
 import pytest_asyncio
-from dashboard.console.finance import bybit, bybit_sync, ledger
-from dashboard.console.financier import deps, pair_questions, suggestions
+from dashboard.console.finance import bybit, bybit_sync, feed_api, ledger
+from dashboard.console.financier import (
+    backlog,
+    deps,
+    deps_ledger,
+    deps_plan,
+    journal,
+    open_questions,
+    owner_rules,
+    pair_questions,
+    suggestions,
+)
 from dashboard.console.studio_team import state as st
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_finance_explanations_pg import _close_test_connections
@@ -20,6 +30,7 @@ from test_financier_runs_migration_pg import (  # noqa: F401 — фикстур�
     _url,
     db,
 )
+from vera_shared.db import engine as engine_module
 from vera_shared.finance import explain_repo, feed, repo
 
 pytestmark = pytest.mark.asyncio
@@ -222,3 +233,112 @@ async def test_closing_and_widening_together_do_not_deadlock(asked):
         await asyncio.wait_for(asyncio.gather(*(suggestions.widen_group(similar) for _ in range(3)),
                                               pair_questions.close_covered(4, NOW)), 20)
     assert await _states(asked) == [OPEN, BY_CODE, OPEN]
+
+
+FINANCIER = "DROP TABLE IF EXISTS financier_runs, financier_suggestions, financier_seen"
+REFS = {"mono:k1"}
+
+
+@pytest_asyncio.fixture
+async def group(pg_schema_reset, monkeypatch):
+    """Настоящие таблицы. Операции a, b, c одного магазина: общий вопрос на a и прежний отдельный вопрос о b."""
+    conn = await _migrated(pg_schema_reset)
+    engine = create_async_engine(_url().replace("postgresql:", "postgresql+asyncpg:", 1),
+                                 connect_args={"server_settings": {"lock_timeout": "8s"}})
+    try:
+        await conn.execute(FINANCIER)
+        for name in ("106_fin_explanations", "108_financier_runs", "128_fin_explain_rule_source"):
+            await conn.execute(_sql(f"{name}.sql"))
+        engine_module.AsyncSessionLocal = async_sessionmaker(engine, expire_on_commit=False)  # сбросит close_engine
+        monkeypatch.setenv("FINANCE_EXPLAIN", "off")
+
+        async def confirmed():
+            return REFS
+
+        monkeypatch.setattr(feed_api.scope, "confirmed_refs", confirmed)
+        ids = [await conn.fetchval(
+            "INSERT INTO fin_transactions (account_id, external_hash, op_type, at, day, amount, currency, counterparty_raw)"
+            " SELECT id, $1, 'statement', '2026-01-05 09:00+00', '2026-01-05', -5, 'UAH', 'Shop One' FROM fin_accounts"
+            " WHERE provider_ref = 'mono:k1' RETURNING id", f"race:{n}") for n in "abc"]
+        similar = {"tx_ids": ids, "count": 3}
+        await suggestions.ask_owner(ids[0], {"question": "?", "similar": similar})
+        await suggestions.ask_owner(ids[1], {"question": "?"})
+        yield conn, ids, similar
+    finally:
+        await engine.dispose()
+        await conn.execute(FINANCIER)
+        await _close_test_connections(conn)
+
+
+async def _answer_route(answered, ids):
+    """Весь путь ответа: обработчик HTTP, затем шаги прохода: правило, общее предложение, предложения по правилу."""
+    await feed_api.classify(answered, feed_api.Classify(explanation="Еда"))
+    assert await owner_rules.learn(REFS) == 1
+    await backlog._share_answers(REFS)
+    for tx in await deps_ledger.transactions(REFS, ids=[ident for ident in ids if ident != answered]):
+        assert await suggestions.rule_offer(tx["id"], await deps_plan.rule_explanation(tx))
+
+
+async def _refusal_route(ident):
+    row = next(row for row in await suggestions.open_list() if row["id"] == ident)
+    return await open_questions.refuse(ident, suggestions.content_mark(row))
+
+
+async def _overlap(conn, first, second):
+    """Оба маршрута стоят на занятых строках в заданном порядке, затем идут одновременно."""
+    async with conn.transaction():
+        await conn.execute("SELECT id FROM financier_suggestions WHERE status = 'open' ORDER BY id FOR UPDATE")
+        await conn.execute("SELECT id FROM fin_transactions WHERE external_hash LIKE 'race:%' ORDER BY id FOR UPDATE")
+        started = [asyncio.create_task(first())]
+        await asyncio.sleep(0.7)
+        started.append(asyncio.create_task(second()))
+        await asyncio.sleep(0.7)
+        assert not any(task.done() for task in started)
+    return await asyncio.wait_for(asyncio.gather(*started), 20)
+
+
+async def _nothing_lost(conn, ids, answered):
+    said = await conn.fetch("SELECT id FROM fin_transactions WHERE explained_by = 'owner' AND explanation = 'Еда'")
+    assert [row["id"] for row in said] == [answered]
+    named = {ident for row in await journal.naming(ids) if row["status"] == "open" for ident in journal.named_in(row)}
+    assert named >= set(ids) - {answered}  # о каждой операции без ответа владельца по-прежнему спрашивают
+    assert await conn.fetchval("SELECT count(*) FROM financier_suggestions WHERE decided_by = 'owner'") == 0
+
+
+@pytest.mark.parametrize("answer_first", [True, False])
+@pytest.mark.parametrize("other", ["close_covered", "widen_group"])
+@pytest.mark.parametrize("answered", [0, 1], ids=["group operation", "single operation"])
+async def test_whole_answer_route_beside_the_pass(group, answer_first, other, answered):
+    conn, ids, similar = group
+    routes = [lambda: _answer_route(ids[answered], ids),
+              (lambda: pair_questions.close_covered(ids[1], NOW)) if other == "close_covered"
+              else (lambda: suggestions.widen_group(similar))]
+    await _overlap(conn, *(routes if answer_first else reversed(routes)))
+    await _nothing_lost(conn, ids, ids[answered])
+
+
+@pytest.mark.parametrize("refusal_first", [True, False])
+@pytest.mark.parametrize("other", ["close_covered", "widen_group"])
+async def test_whole_refusal_route_beside_the_pass(group, refusal_first, other):
+    """Отказ от общего вопроса сохраняется в любом порядке, отдельный вопрос закрыт, только если общий ещё был открыт."""
+    conn, ids, similar = group
+    asked = next(row["id"] for row in await suggestions.open_list() if row["tx_id"] == ids[0])
+    routes = [lambda: _refusal_route(asked),
+              (lambda: pair_questions.close_covered(ids[1], NOW)) if other == "close_covered"
+              else (lambda: suggestions.widen_group(similar))]
+    await _overlap(conn, *(routes if refusal_first else reversed(routes)))
+    states = await _states(conn)
+    assert states[0] == BY_OWNER
+    assert states[1] == (BY_CODE if other == "close_covered" and not refusal_first else OPEN)
+
+
+@pytest.mark.parametrize("share_first", [True, False])
+async def test_sharing_a_repeated_answer_beside_close_covered(group, share_first):
+    """Общее предложение старше нового вопроса о группе: без общего замка строки занимались в разном порядке."""
+    conn, (a, b, c), _ = group
+    await feed_api.classify(a, feed_api.Classify(explanation="Еда"))
+    await backlog._share_answers(REFS)  # без правила: общее предложение остаётся за b и c
+    await suggestions.ask_owner(c, {"question": "?", "similar": {"tx_ids": [b, c]}})
+    routes = [lambda: backlog._share_answers(REFS), lambda: pair_questions.close_covered(b, NOW)]
+    await _overlap(conn, *(routes if share_first else reversed(routes)))
+    await _nothing_lost(conn, [a, b, c], a)
