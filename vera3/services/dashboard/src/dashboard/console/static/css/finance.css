@@ -375,3 +375,8 @@ body.dark {
 .fin-question-op .fin-plus { color: var(--fin-income); }
 .fin-question-op .fin-minus { color: var(--fin-expense); }
 .fin-question-refuse { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.fin-page .fin-nested { padding: 0 6px 8px; font-size: var(--fs-s); }
+.fin-page .fin-nested > summary { color: var(--text-2); cursor: pointer; padding: 4px 0; }
+.fin-page .fin-nested > button { display: flex; justify-content: space-between; align-items: center; gap: 12px; width: 100%; min-height: 32px; padding: 0 0 0 14px;
+  border: 0; background: none; box-shadow: none; font-weight: inherit; font-variant-numeric: tabular-nums; }
+.fin-page .fin-nested small { color: var(--accent); }

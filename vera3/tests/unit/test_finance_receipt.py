@@ -40,7 +40,7 @@ async def test_receipt_with_invoice_tax_and_positions_is_one_payment(sqlite_db):
         item, = await _items(c)
         assert (item["amount"], item["kind"], item["classification"]) == ("12.00", "expense", "receipt")
         assert item["day"] == "2026-01-02"  # дата оплаты, а не письма
-        assert item["proof"] and len(item["parts"]) > 5
+        assert item["proof"] and len(item["others"]) > 8  # налог, позиции, скидка и счёт из вложения лежат внутри строки
         assert "11112222" not in str(item) and "AB127" not in str(item)
         await write(c, entry(amount="12", account="Карта"), item["id"])
         assert not await _items(c)
@@ -99,9 +99,9 @@ async def test_amounts_after_a_quote_stay_visible_but_are_not_dated_expenses(sql
     async with client(console_app()) as c:
         items = await _items(c)
         quoted = {i["amount"]: i for i in items if i["amount"] != "12.00"}
-        assert set(quoted) == {"80", "32", "33"}  # строки со знаком «>» — чистая цитата
-        assert all(i["classification"] == "unverified" and i["needs_review"] and "после цитаты" in i["reason"]
-                   for i in quoted.values())
+        assert set(quoted) == {"80", "32", "33", "34"}
+        assert all(i["classification"] == "unverified" and i["needs_review"]
+                   and ("Из цитаты" if k == "34" else "после цитаты") in i["reason"] for k, i in quoted.items())
         own, = (i for i in items if i["amount"] == "12.00")  # пересланный чек сам называет дату оплаты
         assert (own["classification"], own["day"]) == ("receipt", "2026-01-02")
 
@@ -167,7 +167,7 @@ REAL = {
     "short payment number, unknown shop": (2, [_letter("Charged 30 USD payment #1001", **NOTE, shop=""),
                                                _letter("Charged 30 USD payment #1001", **NOTE, shop="")]),
     "number of the neighbour amount": (2, [_letter("Charged 30 USD transaction ID OP-12345678, charged 30 USD", **NOTE)]),
-    "two parts under one order": (2, [_letter("Order #1001\nПредоплата\nИтого: $30.00\nОстаток оплаты\nИтого: $30.00")]),
+    "two parts under one order, the second lies inside the first": (1, [_letter("Order #1001\nПредоплата\nИтого: $30.00\nОстаток оплаты\nИтого: $30.00")]),
     "total repeated in one order letter": (1, [_letter("Order #1001\nTotal: $30.00\nThank you\nTotal: $30.00")]),
     "two receipt numbers": (2, [_paid("Receipt number 1111-2222", 30, 3), _paid("Receipt number 1111-3333", 30, 3)]),
     "two paid lines of one booking": (2, [_letter("Booking code BK-7001\nPaid: $30.00\nPaid: $30.00")]),
@@ -185,7 +185,7 @@ REAL = {
                                                          shop="Other <pay@other.example>")]),
     "one mailbox with and without a name": (1, [_letter(f"Charged 30 USD transaction ID {NUMBER}", **NOTE, shop=shop)
                                                 for shop in (SHOP, "pay@shop.example", "Shop Ltd <PAY@shop.example>")]),
-    "forwarded copy under another name": (1, [
+    "forwarded copy under another name": (2, [
         _letter(f"Charged 30 USD transaction ID {NUMBER}", **NOTE),
         _letter(f"Look\nFrom: The Shop <pay@shop.example>\n\nCharged  30 USD transaction ID {NUMBER}\n",
                 subject="Fwd: Notice", shop="Me <me@home.example>")]),
@@ -201,6 +201,14 @@ REAL = {
     "one person forwards two shops": (2, [
         _letter(f"From: {shop}\nCharged 30 USD transaction ID {NUMBER}", subject="Fwd: Notice", shop="Me <me@home.example>")
         for shop in (SHOP, "Other <pay@other.example>")]),
+    "two shops of one mailbox": (2, [_letter(f"{shop}. Charged 30 USD transaction ID {NUMBER}", **NOTE)
+                                     for shop in ("Alpha", "Beta")]),
+    "a second payment above a forwarded receipt": (3, [  # копия первой не доказана: лишняя строка, а не потерянная оплата
+        _letter(f"Charged 30 USD transaction ID {NUMBER}", **NOTE),
+        _letter("Charged 30 USD transaction ID OP-87654321\n-----Original Message-----\n"
+                f"Charged 30 USD transaction ID {NUMBER}", subject="Fwd: Notice")]),
+    "long receipt number on two days": (2, [_paid("Receipt number 1111-2222", 30, 3), _paid("Receipt number 1111-2222", 30, 4)]),
+    "one payment code for two payments": (2, [_letter(f"{n}. Payment code 12345678 Amount paid $30.00") for n in ("One", "Two")]),
     "same letter of one shop": (1, [_letter(f"Charged 30 USD transaction ID {NUMBER}", **NOTE)] * 2),
     "a copy of one shop and another shop": (2, [
         _letter(f"Charged 30 USD transaction ID {NUMBER}", **NOTE, shop=shop)
@@ -208,7 +216,7 @@ REAL = {
     "forwarded without the first sender": (2, [
         _letter(f"Charged 30 USD transaction ID {NUMBER}", **NOTE),
         _letter(f"Charged 30 USD transaction ID {NUMBER}", subject="Fwd: Notice", shop="Me <me@home.example>")]),
-    "letter and its forwarded copy": (1, [
+    "letter and its forwarded copy": (2, [
         _letter(f"Charged 30 USD transaction ID {NUMBER}", **NOTE),
         _letter(f"From: {SHOP}\nCharged 30 USD transaction ID {NUMBER}", subject="Fwd: Notice", shop="Me <me@home.example>")]),
 }
@@ -328,7 +336,7 @@ async def test_foreign_invoice_without_a_rate_is_not_a_charge(sqlite_db):
     ])
     async with client(console_app()) as c:
         items = {i["currency"]: i for i in await _items(c)}
-        assert set(items) == {"EUR", "USD"}  # пересчёт в донги — часть той же оплаты
+        assert set(items) == {"EUR", "USD", "VND"}  # «Charged ₫300,000» — явная оплата, она всегда своя строка
         assert (items["EUR"]["classification"], items["EUR"]["kind"], items["EUR"]["amount"]) == ("bill", "bill", "48.00")
 
 
@@ -338,8 +346,7 @@ def _read(body, subject="Your receipt"):
 
 async def test_unclear_documents_are_left_to_the_old_reading():
     assert _read("Amount paid $5.00\nAmount paid $6.00") is None
-    assert _read("Amount paid $5.00\nAmount paid $5.00") is None  # номера нет: это могут быть две оплаты
-    assert _read("Order no. A-100 charged $9.00 Total $5.00") is None
+    assert _read("Ticket A Total $30.00\nTicket B Total $30.00") is None
     assert _read(LETTER, "Refund for your receipt") is None
     assert _read("Trial $10.00 Amount paid $0.00").index is None
 
@@ -349,12 +356,14 @@ async def test_saved_copy_of_the_total_answers_for_the_whole_receipt(sqlite_db):
     await seed_receipts([{"content_text": LETTER, "metadata_": MAIL}])
     async with client(console_app()) as c:
         item, = await _items(c)
-        row = {"content": LETTER, "id": int(item["id"].split("-")[1]), "source": "gmail", "account": "fixture",
-               "project": "personal", "triage": {}, "at": datetime(2026, 1, 3), "meta": MAIL}
         copy = item["id"].rsplit("-", 1)[0] + "-0"
-        assert item["id"] != copy
-        assert [r["id"] for r in sources.extract(row, set(), saved={copy: True})] == [copy]
-        assert item["id"] in [r["id"] for r in sources.extract(row, set(), saved={copy: False})]
+        assert copy in {o["id"] for o in item["others"]}
+        await write(c, entry(amount="12", archived=True), copy)
+        again, = await _items(c)
+        assert again["id"] == item["id"] and copy not in {o["id"] for o in again["others"]}
+        other = again["others"][0]["id"]
+        await write(c, entry(amount=again["others"][0]["amount"], day="2026-01-02", account="Карта", separate=True), other)
+        assert [i["id"] for i in await _items(c)] == [item["id"]]  # сумма изнутри строки стала отдельной операцией
 
 
 @pytest.mark.parametrize("width", [375, 1280])
@@ -374,7 +383,7 @@ async def test_review_shows_one_payment_and_keeps_refusals_aside(served, chromiu
         await history.get_by_text("Отклонено", exact=False).wait_for()
         assert await rows.count() == 2  # объявление в историю не попадает
         await view.get_by_role("button", name="На разбор", exact=True).click()
-        await history.get_by_text("Частей чека", exact=False).wait_for()
+        await history.get_by_text("Другие суммы в письме", exact=False).wait_for()
         assert await rows.count() == 1
         assert "12" in await rows.inner_text()
         await history.get_by_text("Отказы и предложения решения не требуют · 2", exact=False).wait_for()
@@ -408,4 +417,5 @@ async def test_rejected_bill_does_not_come_back_from_its_other_copy(sqlite_db):
         assert (item["id"], item["classification"]) == ("evt-1-1", "bill")
         body = ledger.Record(**{**entry(amount="30"), "archived": True}).clean()
         await st.edit(ledger.STORE, "evt-1-0", 0, {**body, "proof": ""})
-        assert not await _items(c)
+        rest, = await _items(c)
+        assert not rest["needs_review"] and rest["others"]

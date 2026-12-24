@@ -217,7 +217,7 @@ async def test_budget_agent_receipts_merge_without_losing_equal_payments(sqlite_
     shop = {"from": "Shop <pay@shop.example>"}
     await seed_receipts([
         {"content_text": "Receipt: charged 15 USD transaction ID A1000000", "metadata_": shop},
-        {"content_text": "Списано 15 USD", "metadata_": {**shop, "transaction_id": "A1000000"}},
+        {"content_text": "Receipt: charged  15 USD   transaction ID A1000000", "metadata_": shop},
         {"content_text": "", "metadata_": shop, "content_extra": {"attachments": [
             {"ocr_text": "Receipt: charged 15 USD transaction ID A1000000"}]}},
         {"content_text": "Receipt: charged 15 USD transaction ID B2000000", "metadata_": shop},

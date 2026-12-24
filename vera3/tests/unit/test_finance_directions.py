@@ -101,8 +101,9 @@ def test_unknown_can_be_dismissed_but_not_posted():
 
 
 def test_paid_receipt_components_not_independent_movements(parse):
-    rows = parse("Subtotal: 10 USD\nTax: 2 USD\nAmount paid: 12 USD", "Payment receipt")
-    assert [(r["id"], r["amount"], r["kind"]) for r in rows] == [("evt-1-2", "12", "expense")]
+    row, = sources.fold(parse("Subtotal: 10 USD\nTax: 2 USD\nAmount paid: 12 USD", "Payment receipt"), {})
+    assert (row["id"], row["amount"], row["kind"]) == ("evt-1-2", "12", "expense")
+    assert [o["id"] for o in row["others"]] == ["evt-1-0", "evt-1-1"]
     # An incomplete or multi-payment document cannot be collapsed by amount.
     rows = parse("Amount paid: 12 USD\nAmount paid: 12 USD", "Payment receipt")
     assert [r["id"] for r in rows] == ["evt-1-0", "evt-1-1"]
@@ -110,6 +111,6 @@ def test_paid_receipt_components_not_independent_movements(parse):
 
 def test_reply_does_not_recreate_quoted_payment(parse):
     rows = parse("Charged 13 USD\nOn Mon, Example wrote:\n> Charged 12 USD", "Payment receipt")
-    assert [(r["id"], r["amount"]) for r in rows] == [("evt-1-0", "13")]
+    assert [(r["id"], r["amount"], r["cited"]) for r in rows] == [("evt-1-0", "13", False), ("evt-1-1", "12", True)]
     rows = parse("> Charged 12 USD\nCharged 15 USD", "Payment receipt")
-    assert [(r["id"], r["amount"]) for r in rows] == [("evt-1-1", "15")]
+    assert [(r["id"], r["amount"], r["cited"]) for r in rows] == [("evt-1-0", "12", True), ("evt-1-1", "15", False)]
