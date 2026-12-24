@@ -227,11 +227,13 @@ async def test_service_runs_both_loops_with_heartbeat(monkeypatch, tmp_path):
 
     async def bybit_loop(wake, ledger):
         events.append(f"ledger={ledger}")
-        await asyncio.sleep(0.01)
+        async with asyncio.timeout(10):              # отметка пишется в потоке: ждём её, а не 10 мс
+            while not service.HEARTBEAT.exists():
+                await asyncio.sleep(0.01)
         raise RuntimeError("stop")
 
     async def mono_loop():
-        await asyncio.sleep(1)
+        await asyncio.sleep(60)
 
     monkeypatch.setattr(service, "HEARTBEAT", tmp_path / "alive")
     monkeypatch.setattr(service, "init_engine", engine)
