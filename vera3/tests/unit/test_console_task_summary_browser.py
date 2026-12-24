@@ -52,6 +52,12 @@ def _card(case: str) -> dict:
             "estimate": {"closed": False, "first_hours": 2, "remaining_seconds": 2880, "unmarked_seconds": 4680,
                          "ready_at": _at(hours=2), "waits": [], "history": []},
             "events": [_event(1, "created", "dot", "Разместить сайт"), _event(2, "claimed"), _event(9, "progress", text=LONG)]}
+    if case.startswith("server"):
+        served_by = ["broker-codex", "broker-claude"]
+        card["performed"] = [{**span, "agent": span["name"]} for span in _worked(served_by)]
+        if case == "server":
+            item["holder"] = {"agent": "broker-claude", "session": None, "account": None, "lease_until": _at(hours=1), "passport": None}
+            card["responsible"] = "broker-claude"
     if case == "owner":
         reason = "ответ Дмитрия: где разместить сайт"
         item |= {"state": "waiting", "asks_owner": True, "owner_signal": "question", "waiting_until": _at(hours=6, minutes=5), "attention_reason": reason,
@@ -244,6 +250,24 @@ async def test_words_for_people(served, chromium):
         assert found == {
             "gist": ["Ждём ключ от Дмитрия.", "Ждём выкладки", "Нужен доступ", None, None],
             "lead": ["Ждём ключ от Дмитрия.", "Ждём выкладки", "Нужен доступ", None, "Проверка не прошла."], "none": None}
+        assert errors == []
+    finally:
+        await page.context.close()
+
+
+@pytest.mark.parametrize("holder", [None, "Site_Launch"])
+async def test_server_agent_without_passport_has_a_name(served, chromium, holder):
+    """Код broker-claude не виден ни у нынешнего исполнителя, ни среди прежних."""
+    page, card, errors = await _open(chromium, served, 1280, {"case": "server" if holder is None else "server-before"})
+    try:
+        people = card.locator(".task-people").first
+        if holder is None:
+            await expect(people.locator(".task-now .executor-pill")).to_have_text(
+                "Серверный агент Claude (брокер) · модель неизвестна")
+        before = people.locator("[data-key=broker-codex]")
+        await expect(before.locator("b")).to_have_text("Серверный агент")
+        await expect(before.locator("small")).to_contain_text("Codex (брокер)")
+        await expect(people).not_to_contain_text("broker-")
         assert errors == []
     finally:
         await page.context.close()
