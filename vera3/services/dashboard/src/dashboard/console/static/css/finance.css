@@ -368,3 +368,15 @@ body.dark {
 .fin-feed-choose { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .fin-feed-free { display: inline-flex; gap: 6px; flex: 1 1 220px; }
 .fin-feed-free input { min-width: 0; }
+.fin-feed-stack { display: grid; gap: 12px; min-width: 0; }
+.fin-question-list, .fin-question-ops { list-style: none; margin: 0; padding: 0; display: grid; min-width: 0; }
+.fin-question { padding: 12px 2px; border-block-start: 1px solid var(--separator); display: grid; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
+.fin-question > :is(button, .fin-badge) { justify-self: start; }
+.fin-question-text { margin: 0; white-space: pre-line; }
+.fin-question-op, .fin-question-op label { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; min-width: 0; }
+.fin-question-op label { flex: 1 1 100%; min-height: var(--target); }
+.fin-question-op span { flex: 1 1 160px; min-width: 0; }
+.fin-question-op small { flex-basis: 100%; color: var(--text-2); }
+.fin-question-op .fin-plus { color: var(--fin-income); }
+.fin-question-op .fin-minus { color: var(--fin-expense); }
+.fin-question-refuse { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }

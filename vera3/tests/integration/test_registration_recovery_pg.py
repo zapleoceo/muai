@@ -140,3 +140,47 @@ async def test_heartbeat_racing_the_archive_always_leaves_the_agent_listed(pg_db
         row = await _row(pg_db)
         assert not is_archived(row.client_info, row.last_seen_at)
     assert await _live(pg_db, first) == [1]
+
+
+@pytest.mark.parametrize("contact", ["touch", "resume"])
+async def test_a_call_that_waited_for_the_archive_is_later_than_its_mark(pg_db, contact):
+    """The call starts before the mark is set and gets the row lock only after the archive commits."""
+    from sqlalchemy import text
+    from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
+    from vera_shared.office.pm_presence import ARCHIVED_KEY, is_archived
+    from vera_shared.room.passport_poll import touch
+    from vera_shared.timeutil import utc_naive_now
+    first = await _dot()
+    await _silence(pg_db)
+    async with pg_db() as db:
+        row = await db.scalar(select(RoomLeaseInstanceRow).where(
+            RoomLeaseInstanceRow.instance_id == first["instance_id"]).with_for_update())
+        call = asyncio.create_task(touch("dot", first["instance"]) if contact == "touch"
+                                   else _dot(resume=first["instance"]))
+        async with pg_db() as other:
+            for _ in range(200):
+                if await other.scalar(text("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                                           "AND datname = current_database()")):
+                    break
+                await other.rollback()  # The activity view is fixed for a transaction.
+                await asyncio.sleep(0.02)
+            else:
+                raise AssertionError("the call never waited for the row")
+        row.client_info = {**row.client_info, ARCHIVED_KEY: {"at": utc_naive_now().isoformat(), "reason": "expired"}}
+        await db.commit()
+    await call
+    row = await _row(pg_db)
+    assert ARCHIVED_KEY in row.client_info and not is_archived(row.client_info, row.last_seen_at)
+
+
+async def test_touch_racing_the_archive_always_leaves_the_agent_listed(pg_db):
+    from vera_shared.office.pm_presence import is_archived
+    from vera_shared.room.passport_poll import touch
+    from vera_shared.room.registration_cleanup import archive_inactive
+    await _office_at_work(pg_db)
+    first = await _dot()
+    for _ in range(12):
+        await _silence(pg_db)
+        await asyncio.gather(touch("dot", first["instance"]), archive_inactive())
+        row = await _row(pg_db)
+        assert not is_archived(row.client_info, row.last_seen_at)

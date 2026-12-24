@@ -247,6 +247,16 @@ async def open_list(limit: int = 100) -> list[dict[str, Any]] | Unavailable:
         return [dict(r) for r in rows.mappings()]
 
 
+async def open_one(suggestion_id: int) -> dict[str, Any] | None:
+    if not await has_table("financier_suggestions"):
+        return None
+    t = suggestions_table.c
+    async with get_session() as s:
+        row = (await s.execute(select(suggestions_table).where(
+            t.id == suggestion_id, t.status == "open"))).mappings().first()
+    return dict(row) if row else None
+
+
 async def open_with(kind: str, prefix: str, *, after: int, limit: int) -> list[dict[str, Any]]:
     """Открытые предложения вида, чей ключ начинается с `prefix`, от старых к новым, после номера `after`."""
     t = suggestions_table.c
