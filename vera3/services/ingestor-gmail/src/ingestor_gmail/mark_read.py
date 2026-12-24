@@ -19,6 +19,7 @@ from vera_shared.ingest import gmail_mark_read
 from vera_shared.ingest.gmail_mark_read import MarkRead
 
 from ingestor_gmail import hub_http
+from ingestor_gmail.sender_proof import github_unproven
 
 MODIFY_SCOPES = frozenset({"https://www.googleapis.com/auth/gmail.modify", "https://mail.google.com/"})
 AUDIT_KIND = "gmail_mark_read"
@@ -69,6 +70,8 @@ def _keep_reason(message: dict[str, Any]) -> str | None:
         return "kept_for_owner"
     if not isinstance(message.get("payload"), dict):
         return "attachments_unknown"
+    if github_unproven(message["payload"]):
+        return "sender_unproven"
     return "has_attachments" if _has_file(message["payload"]) else None
 
 
