@@ -164,6 +164,35 @@ async def test_explanation_by_code_does_not_deadlock_with_the_read(shop, monkeyp
     assert await _copies(conn, tx) == NAMED
 
 
+async def test_late_write_does_not_reopen_a_month_read_to_its_end(shop, monkeypatch):
+    """Первая сверка прочитала часть месяца и задержалась перед записью, вторая тем временем его дочитывает."""
+    real, seen, both = st.atomic, [], []
+    page = {"page": 1, "size": 10, "total": 11, "rows": []}
+
+    async def snapshot(_left, _right, lists, _until):
+        seen.append(dict(lists))
+        if len(seen) == 1:
+            lists["purchases"] = page
+            both.append(asyncio.create_task(bybit_sync.sync(MONTH)))
+        return {"configured": True, "scope": "all", "transactions": [], "errors": ["partial"] if len(seen) == 1 else []}
+
+    @asynccontextmanager
+    async def delayed():
+        if asyncio.current_task() is not both[0]:
+            await asyncio.wait(both, timeout=2)
+        async with real():
+            yield
+
+    monkeypatch.setattr(bybit, "snapshot", snapshot)
+    monkeypatch.setattr(st, "atomic", delayed)
+    first = await asyncio.wait_for(bybit_sync.sync(MONTH), 15)
+    second = await asyncio.wait_for(both[0], 15)
+    assert (first["errors"], second["errors"]) == (["partial"], [])
+    doc = await st.find(bybit_sync.STORE, f"{SCOPE}/{MONTH}")
+    assert "progress" not in doc and doc["at"]
+    assert seen == [{}, {"purchases": page}]  # вторая продолжила с записанной страницы, а не с того же места
+
+
 @pytest_asyncio.fixture
 async def asked(db, monkeypatch):  # noqa: F811
     """Общий вопрос 1 об операциях 3 и 4 и прежний отдельный вопрос 2 об операции 4."""

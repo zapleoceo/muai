@@ -108,14 +108,23 @@ async def sync(month: str, *, rollover: bool = False) -> dict:
     right = min(right, int(datetime.now(UTC).timestamp()*1000))
     month_key = f"{scope}/{start:%Y-%m}"
     try:
-        async with bybit_guard.hold(scope, wait_s=CARD_WAIT), asyncio.timeout(CARD_BUDGET) as limit:
-            progress = _progress(await st.find(STORE, month_key), right)
-            right = progress["end"]
-            result = await bybit.snapshot(left, right, progress["lists"], limit.when() - 1)
+        async with bybit_guard.hold(scope, wait_s=CARD_WAIT):
+            return await _read_and_save(scope, month_key, left, right, rollover)
     except bybit_guard.Busy:
         raise HTTPException(409, "Bybit уже читается. Повторите через минуту") from None
     except TimeoutError:
         raise HTTPException(504, "Bybit отвечает слишком долго. Повторите через несколько минут") from None
+
+
+async def _read_and_save(scope: str, month_key: str, left: int, right: int, rollover: bool) -> dict:
+    """The caller holds the key until the month is committed, so the next read goes on from these pages.
+
+    Order of locks: the key, then the Studio lock. Never take the key inside `st.atomic`.
+    """
+    async with asyncio.timeout(CARD_BUDGET) as limit:
+        progress = _progress(await st.find(STORE, month_key), right)
+        right = progress["end"]
+        result = await bybit.snapshot(left, right, progress["lists"], limit.when() - 1)
     errors = list(result["errors"])
     counts = {k: result.get(k, 0) for k in ("hold", "pending", "declined", "ignored")}
     counts.update(received=len(result["transactions"]), added=0)

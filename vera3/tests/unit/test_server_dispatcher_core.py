@@ -506,3 +506,20 @@ async def test_owner_rules_change_without_redeploy(sqlite_db, monkeypatch):
 def _agent_input(text="inbox event"):
     from server_dispatcher.prompt import GOAL
     return [{"role": "system", "content": GOAL}, {"role": "user", "content": text}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("context", "outcome"), [
+    (None, "timeout"), (None, "error"), ({"thread": [], "degraded": True}, "degraded")])
+async def test_a_failed_context_is_not_an_empty_input(context, outcome):
+    class Failed(FakeContext):
+        async def event(self, event_id, budget_ms):
+            return ContextResult(context, outcome)
+
+    queue = FakeQueue(ok_result())
+    d = await decide(item(), ports(queue, Clock(T0), Failed()), idem_prefix="s")
+    assert (d.reaction, d.decided_by, d.sla_state) == ("needs_owner", "rule:model_unavailable", "breach_model")
+    assert queue.calls == []
+    assert [s["detail"] for s in d.steps if s["step"] in ("context", "model")] == [outcome, "no_context"]
+    known = await decide(item(summary="Счёт на оплату"), ports(queue, Clock(T0), Failed()), idem_prefix="s")
+    assert known.reaction == "reply_needed"

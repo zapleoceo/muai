@@ -508,7 +508,8 @@ async def test_interactive_wait_no_resubmit(monkeypatch, terminal):
 
 
 @pytest.mark.asyncio
-async def test_long_poll_takes_the_answer_at_once_and_keeps_the_priority(monkeypatch):
+@pytest.mark.parametrize("extra,priority", [({}, None), ({"interactive": True}, "interactive")])
+async def test_long_poll_takes_the_answer_at_once_with_a_calm_retry(monkeypatch, extra, priority):
     client = AsyncMock()
     busy = _fake_poll("pending", poll_after_s=30)
     limited = AsyncMock(status_code=429)
@@ -520,10 +521,10 @@ async def test_long_poll_takes_the_answer_at_once_and_keeps_the_priority(monkeyp
     pause = AsyncMock()
     monkeypatch.setattr(bc.asyncio, "sleep", pause)
     text, _ = await bc.chat_async_via_broker(
-        agent="studio", messages=[{"role": "user", "content": "x"}], long_poll=True)
+        agent="studio", messages=[{"role": "user", "content": "x"}], long_poll=True, **extra)
     assert text == "ok"
     post.assert_awaited_once()
-    assert "priority" not in post.await_args.args[-1]
+    assert post.await_args.args[-1].get("priority") == priority
     assert [call.args[0] for call in pause.await_args_list] == [0, 2.0, 2.0]
     assert all(call.kwargs["params"] == {"wait": 10.0} for call in client.get.await_args_list)
 
