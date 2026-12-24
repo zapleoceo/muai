@@ -5,3 +5,5 @@
 *.ps1 text eol=crlf
 # Shell-скрипты уезжают на Linux — CRLF там даёт «bad interpreter».
 *.sh text eol=lf
+# Git-хуки без расширения, но это те же shell-скрипты.
+vera3/scripts/hooks/* text eol=lf
