@@ -131,7 +131,7 @@ raising the limit right away. Example: on 22.12.2026 the PR #472 rollout was cut
 off at `console-e2e (2)`, and a rerun fixed it.
 
 Shared CI plumbing lives in two scripts so it exists once:
-`vera3/scripts/ci_install.sh lint|monitor|test|report|typecheck|e2e` (the ONLY dependency list — add a new
+`vera3/scripts/ci_install.sh lint|monitor|test|report|typecheck|e2e` (the ONLY dependency list; `test` and `e2e` are stopped after 4 minutes and tried once more — add a new
 service package there) and `vera3/scripts/ci_diff_base.sh` (diff base for
 push vs pull request). For a GitHub PR merge ref, the checked merge commit's first
 parent is the base when its second parent matches the event's PR head. This keeps
