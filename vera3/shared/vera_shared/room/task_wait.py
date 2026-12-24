@@ -33,6 +33,8 @@ async def wait(*, room: str, task_id: str, agent: str, fencing_token: int,
     owner = clean_decision_owner(decision_owner)
     if ci and (owner or has_mark(reason)):
         raise ValueError("a wait ends with one event: ci excludes decision_owner and the marks in reason")
+    if ci and quota_only(reason):  # an unpinned check leaves only the text, and recovery would read it as a quota
+        raise ValueError("a wait ends with one event: ci excludes a quota-only reason, name the check instead")
     transferable_quota = False
     if not ci and not owner and not has_mark(reason) and quota_only(reason):
         async with get_session() as s:

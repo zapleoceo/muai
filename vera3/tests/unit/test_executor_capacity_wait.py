@@ -72,6 +72,26 @@ async def test_real_dependency_is_not_lost(sqlite_db):
 
 
 @pytest.mark.asyncio
+async def test_requested_ci_is_never_read_as_quota(sqlite_db, monkeypatch):
+    async def unpinned(**_):
+        return None
+
+    monkeypatch.setattr(task_wait, "pin", unpinned)
+    held = await _open()
+    ci = {"repo": "muai", "pr": 7, "check": "test"}
+    with pytest.raises(ValueError, match="one event"):
+        await task_wait.wait(**held, until_seconds=3600, reason=REASON, ci=ci)
+    result = await task_wait.wait(**held, until_seconds=3600, reason="CI", ci=ci)
+    assert result["status"] == "in_progress" and result["wait_hint"] == task_wait.NO_CI
+    assert not await free_ready_cards(utc_naive_now())
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, KEY)
+        row.lease_until = utc_naive_now() - timedelta(minutes=1)
+        await db.commit()
+    assert not await free_ready_cards(utc_naive_now())
+
+
+@pytest.mark.asyncio
 async def test_legacy_wait_recovers_only_without_live_lease(sqlite_db):
     held = await _open()
     await task_wait.wait(**held, until_seconds=3600, reason="old timer")
