@@ -65,6 +65,7 @@ async def test_vera_layout(served, chromium, width, monkeypatch):
             if section == "connectors":
                 await panel.locator(".connector-filters button").first.wait_for()
             if section == "events":
+                await panel.get_by_role("button", name="Настроить правила").click()
                 await panel.locator(".guard-row select").first.wait_for()
             if folder := os.environ.get("VERA_SHOTS"):
                 await page.screenshot(path=Path(folder) / f"{section}-{width}.png")

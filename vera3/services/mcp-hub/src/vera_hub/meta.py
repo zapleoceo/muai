@@ -14,7 +14,7 @@ from vera_shared.hub.repo_categories import list_categories
 from vera_shared.hub.repo_upstreams import list_upstreams
 
 from vera_hub.auth import AgentCtx
-from vera_hub.catalog import Catalog, prefixed
+from vera_hub.catalog import Catalog, visible
 from vera_hub.lazy import catalog_view
 from vera_hub.upstreams import Registry
 
@@ -55,5 +55,5 @@ class MetaTools:
         if up is None or up.blocker() is not None or not allowed(agent.allow, project, slug):
             return None
         tools = await self.catalog.ensure(up)
-        listed = [p for t in tools if (p := prefixed(up, t)) is not None]
-        return tool_result({"connector": f"{project}/{slug}", "tools": listed})
+        return tool_result({"connector": f"{project}/{slug}",
+                            "tools": visible(up, tools, agent.allow)})

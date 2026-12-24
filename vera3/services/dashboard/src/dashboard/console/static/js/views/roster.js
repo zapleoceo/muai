@@ -1,6 +1,7 @@
 /** Офис сообщает о сессиях и захватах. Профили Studio настраиваются отдельно. */
-import { actorName, statusOf } from "../ui.js";
-import { box, button, empty, h, icon, input, span, sub } from "../kit.js";
+import { executorLine, executorOf } from "../executor.js";
+import { statusPill } from "../ui.js";
+import { box, button, empty, h, icon, input, sub } from "../kit.js";
 
 function search(ctx, key, placeholder, paint) {
   const field = input(placeholder, { type: "search", "aria-label": placeholder, value: ctx[key] || "" });
@@ -26,14 +27,13 @@ export function structure(ctx, data) {
     const groups = new Map();
     for (const item of data.items) {
       const project = projectTitle(item.project);
-      const owner = item.responsible || "Не назначен";
-      const worker = item.holder ? actorName(item.holder) : "Нет захвата";
-      if (![project || "Без проекта", item.project, item.task_id, item.title, owner, worker].join(" ").toLowerCase().includes(query)) continue;
+      const person = executorOf(item);
+      if (![project || "Без проекта", item.project, item.task_id, item.title, item.responsible, item.holder?.session,
+        person?.name, person?.place, person?.model].join(" ").toLowerCase().includes(query)) continue;
       const key = project?.toLowerCase() ?? null;
       if (!groups.has(key)) groups.set(key, { name: project, rows: [] });
       groups.get(key).rows.push(button(box("copy", h("b", {}, item.title || item.task_id),
-        sub("Ответственный · " + owner), sub("Исполнитель · " + worker),
-        span(statusOf(item).word, "tag")), () => ctx.task(item.room, item.task_id), "record"));
+        person ? executorLine(person) : sub("Исполнитель не назначен"), statusPill(item)), () => ctx.task(item.room, item.task_id), "record"));
     }
     list.replaceChildren(...Array.from(groups.values(), ({ name, rows }) =>
       box("tile", h("h3", {}, (name || "Без проекта") + " · " + rows.length), ...rows)));

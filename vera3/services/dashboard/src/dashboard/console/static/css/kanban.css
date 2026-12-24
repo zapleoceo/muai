@@ -37,7 +37,7 @@
 .kmeta > * { min-width:0; max-width:100%; overflow-wrap:anywhere; }
 .kcol-head { min-height:32px; }
 .kcol[data-column=work] .count { color:var(--accent); }
-.kcol[data-column=waiting] .count { color:var(--warning); }
+.kcol[data-column=waiting] .count { color:var(--s4); }
 .kcol > .kcards { gap:8px; }
 @container (max-width:680px) {
   .kbar { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; }

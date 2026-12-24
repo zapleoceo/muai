@@ -76,7 +76,12 @@ def _own_label(label: str, title: str, place: str) -> str:
     return " ".join(kept) if len(kept) > 1 and kept[0][0].isalnum() else rest
 
 
+def agent_parts(label: str | None, model: str | None, *places: str | None) -> tuple[str, str, str]:
+    """Модель, место и своя подпись по отдельности; неизвестное пусто."""
+    title, place = model_title(_known(model)), place_title(*places)
+    return title, place, _own_label(label or "", title, place)
+
+
 def agent_name(label: str | None, model: str | None, *places: str | None) -> str:
     """Неизвестная часть пропускается, а не выдумывается."""
-    title, place = model_title(_known(model)), place_title(*places)
-    return " · ".join(part for part in (title, place, _own_label(label or "", title, place)) if part)
+    return " · ".join(part for part in agent_parts(label, model, *places) if part)

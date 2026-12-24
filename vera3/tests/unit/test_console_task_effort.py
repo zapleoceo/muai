@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+from unittest.mock import ANY
 
 import pytest
 from dashboard.console.task_effort import task_effort
@@ -8,7 +9,7 @@ from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 
 pytestmark = pytest.mark.asyncio
 NOW = datetime(2026, 12, 21, 12)
-NOTHING = {"performers": [], "work_seconds": None, "work_partial": False, "work_paused": 0, "holding": None,
+NOTHING = {"performers": [], "performed": [], "work_seconds": None, "work_partial": False, "work_paused": 0, "holding": None,
            "tokens": None, "tokens_uncertain": False, "tokens_partial": False}
 
 
@@ -45,7 +46,9 @@ async def test_work_intervals_without_pauses_or_waits(sqlite_db):
         ])
         await db.flush()
         assert await task_effort(db, "main", "T", NOW) == {
-            "performers": ["runner", "helper"], "work_seconds": None, "work_partial": True, "work_paused": 0,
+            "performers": ["runner", "helper"], "performed": [
+                {"name": "runner", "agent": "dot", "since": ago(100), "until": ago(60)},
+                {"name": "helper", "agent": "helper", "since": ago(60), "until": ago(50)}], "work_seconds": None, "work_partial": True, "work_paused": 0,
             "holding": {"seconds": 80, "marked": None, "waited": 10, "unmarked": 70, "at_least": False},
             "tokens": None, "tokens_uncertain": False, "tokens_partial": False,
         }
@@ -97,7 +100,7 @@ async def test_known_zero_and_active_lease(sqlite_db):
         db.add_all([card(lease_until=ago(-10)), event(10, "claimed"), usage(0, task="T", counted=True)])
         await db.flush()
         assert await task_effort(db, "main", "T", NOW) == {
-            **NOTHING, "performers": ["runner"], "work_partial": True, "work_paused": 0, "tokens": 0,
+            **NOTHING, "performers": ["runner"], "performed": ANY, "work_partial": True, "work_paused": 0, "tokens": 0,
             "holding": {"seconds": 10, "marked": None, "waited": 0, "unmarked": 10, "at_least": False},
         }
         assert await task_effort(db, "other", "T", NOW) == NOTHING
