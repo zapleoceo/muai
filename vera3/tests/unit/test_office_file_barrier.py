@@ -172,13 +172,17 @@ async def test_off_never_looks_and_shadow_only_records(sqlite_db, monkeypatch, c
     via = way if way in REFUSED else "next"
     assert f"file barrier would refuse: via={via} card=second holder=first" in caplog.text
 
-    async def _never(*_args, **_kwargs):
-        raise AssertionError("off must not look at the files")
+    looks = []  # an error would be swallowed like any failed look, so the calls are counted
+
+    async def _count(*args, **_kwargs):
+        looks.append(args)
+        return []
 
     monkeypatch.setenv("OFFICE_PM_BATCHES", "off")
-    monkeypatch.setattr(file_barrier, "in_work", _never)
+    monkeypatch.setattr(file_barrier, "in_work", _count)
     assert await _try(way, sqlite_db, "third") is None
     assert (await _row(sqlite_db, "third")).lease_holder == ("vera" if way == "relay" else "codex")
+    assert not looks
 
 
 async def test_a_failed_shadow_look_costs_nothing(sqlite_db, monkeypatch, caplog) -> None:
@@ -345,6 +349,26 @@ async def test_unknown_files_are_marked_and_not_refused(sqlite_db, monkeypatch, 
     if mode == "on":
         with pytest.raises(TaskBusy, match="Ещё у 1 карточек в работе файлы не указаны"):
             await _claim("second", "gemini")
+
+
+async def test_cards_without_files_go_one_after_another_in_their_project(sqlite_db) -> None:
+    await _add(sqlite_db, _card("blank"), _card("blank2"), _card("named", **FILES), _card("far", project="vera"),
+               _card("own", personal=True))
+    await _claim("blank")
+    with pytest.raises(TaskBusy, match="не указаны файлы, а карточка blank .*Назовите файлы в paths"):
+        await _claim("blank2", "codex")
+    for free in ("named", "far", "own"):  # files are named, another project, no common pickup
+        assert await _claim(free, "claude-duet")
+    assert (await _claim("blank2", "codex", paths=["lib/x.py"]))["lease_holder"] == "codex"
+    assert (await _claim("blank"))["lease_holder"]  # a renewal is never refused
+
+
+async def test_the_queue_passes_over_a_second_card_without_files(sqlite_db) -> None:
+    await _add(sqlite_db, _card("p2", priority=2))
+    assert (await _visit(await _join("One")))["task"]["task_id"] == "p2"
+    await _add(sqlite_db, _card("p0", priority=0), _card("named", priority=3, **FILES))
+    assert (await _visit(await _join("Two")))["task"]["task_id"] == "named"
+    assert "срочная p0 ждёт p2" in (await _visit(await _join("Three")))["reason"]
 
 
 async def test_a_refusal_leaves_no_trace_in_the_journal(sqlite_db) -> None:
