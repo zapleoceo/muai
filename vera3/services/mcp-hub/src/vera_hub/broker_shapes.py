@@ -14,7 +14,7 @@ MAX_ITEMS = 200
 # ("map", схема) — словарь с произвольными ключами-строками.
 _STEP = {"provider": "str", "model": "str", "tier": "str", "timeout_ms": "int"}
 _VERSION = {"version": "int", "status": "str", "capability": "str", "steps": [_STEP],
-            "deadline_ms": "int", "max_concurrency": "int", "budget_usd_day": "num",
+            "deadline_ms": "int", "run_deadline_ms": "int", "max_concurrency": "int", "budget_usd_day": "num",
             "data_policy": "str", "json_required": "bool", "created_at": "str",
             "problems": ["str"]}
 _QUEUE = {"name": "str", "kind": "str", "active_version": "int", "versions": [_VERSION]}

@@ -587,3 +587,21 @@ async def test_cancelled_job_is_not_replaced_for_other_callers(monkeypatch, opti
                                        capability="chat:fast", resume_job_id=7, **options)
     assert not isinstance(exc.value, bc.BrokerJobErrored)
     post.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wait_s,own,ceiling", [
+    (300, None, 300.0), (None, None, 120.0), (40, None, 120.0), (300, 15.0, 15.0)])
+async def test_an_agent_chain_is_awaited_as_long_as_the_broker_says(monkeypatch, wait_s, own, ceiling):
+    """24.12: цепочка 90+60+30 с дольше общего потолка 120 с — ответ последней модели терялся."""
+    monkeypatch.setattr(bc, "JOB_POLL_DEADLINE_S", 120.0)
+    monkeypatch.setattr(bc, "prepare_payload", AsyncMock(return_value={"labels": {"prompt_version": "1"}}))
+    monkeypatch.setattr(bc, "_client", AsyncMock())
+    post = AsyncMock(return_value={"job_id": 1, "wait_s": wait_s})
+    monkeypatch.setattr(bc, "_post", post)
+    poll = AsyncMock(return_value=("ok", {}))
+    monkeypatch.setattr(bc, "_poll_job", poll)
+    await bc.chat_async_via_broker(agent="memory-judge", messages=[{"role": "user", "content": "x"}],
+                                   queue="agent.memory", poll_deadline_s=own)
+    post.assert_awaited_once()
+    assert ceiling in [*poll.await_args.args, *poll.await_args.kwargs.values()]

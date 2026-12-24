@@ -42,7 +42,7 @@ HEALTH = {"providers": {"groq": {"keys": 2, "usable": 1, "cooldown": 0, "dead": 
 QUEUE = {"name": "chat-fast", "kind": "system", "active_version": 2, "owner_project_id": 7,
          "versions": [{"version": 2, "status": "active", "capability": "chat",
                        "steps": [{"provider": "groq", "timeout_ms": 5000, "secret": KEY}],
-                       "deadline_ms": 9000, "note": LEAK, "created_by": "console:owner",
+                       "deadline_ms": 9000, "run_deadline_ms": 39000, "note": LEAK, "created_by": "console:owner",
                        "problems": []}]}
 
 
