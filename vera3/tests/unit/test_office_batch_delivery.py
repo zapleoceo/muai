@@ -139,7 +139,7 @@ async def test_the_retry_shows_the_same_batch(sqlite_db, on) -> None:  # noqa: F
     one = await _join("One")
     first, again = await _ask(one), await _ask(one)
     assert again["action"] == "continue" and again["batch"] == first["batch"] and len(_ids(again)) == 3
-    assert "batch" not in await _ask(one, batch=None)
+    assert (await _ask(one, batch=None))["batch"] == first["batch"]  # the number was named, so nothing is hidden
 
 
 @pytest.mark.parametrize("fields", [

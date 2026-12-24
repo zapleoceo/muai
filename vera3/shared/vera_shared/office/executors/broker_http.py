@@ -18,6 +18,7 @@ import httpx
 from vera_shared.llm.agent_registry import get_agent
 from vera_shared.office.executors.broker_port import (
     PROFILE,
+    BrokerAbsentWindow,
     BrokerAccount,
     BrokerCapacity,
     BrokerEvent,
@@ -52,6 +53,8 @@ def refusal_for(status: int, codes: Mapping[int, RefusalCode] = _REFUSALS) -> Re
 
 #: как account в OFFICE_BROKER_EXECUTORS: короткое имя, не email и не ключ
 _ACCOUNT_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}")
+#: account_fingerprint брокера: HMAC, короткий hex
+_FINGERPRINT_RE = re.compile(r"[0-9a-f]{16,64}")
 _PLAN_MAX = 64
 QUOTA_WINDOWS = ("5h", "week")
 QUOTA_UNKNOWN = ("login_unconfirmed", "not_measured", "provider_no_data")
@@ -91,6 +94,15 @@ def _quota_window(raw: Any) -> BrokerQuotaWindow | None:
     return BrokerQuotaWindow(raw["window"], float(used), resets, measured)
 
 
+def _absent_window(raw: Any) -> BrokerAbsentWindow | None:
+    """{window, not_applicable: true, measured_at}: только точное true и время подтверждения."""
+    if (not isinstance(raw, dict) or raw.get("window") not in QUOTA_WINDOWS
+            or raw.get("not_applicable") is not True):
+        return None
+    measured = _iso_utc(raw.get("measured_at"))
+    return BrokerAbsentWindow(raw["window"], measured) if measured is not None else None
+
+
 def parse_account(raw: Any) -> BrokerAccount | None:
     """Поле account из capacity. Нет поля, null, не объект или неверный account_id — None.
     Неверный plan — plan=None; неверное окно отбрасывается, остальные остаются."""
@@ -111,10 +123,20 @@ def parse_account(raw: Any) -> BrokerAccount | None:
         if old is None or (datetime.fromisoformat(w.measured_at)
                            > datetime.fromisoformat(old.measured_at)):
             latest[w.window] = w
-    reason = raw.get("quota_unknown")
+    absent: dict[str, BrokerAbsentWindow] = {}
+    for a in filter(None, map(_absent_window, windows if isinstance(windows, list) else [])):
+        seen = absent.get(a.window)
+        if seen is None or (datetime.fromisoformat(a.measured_at)
+                            > datetime.fromisoformat(seen.measured_at)):
+            absent[a.window] = a
+    reason, mark = raw.get("quota_unknown"), raw.get("account_fingerprint")
+    if not isinstance(mark, str) or not _FINGERPRINT_RE.fullmatch(mark):
+        mark = None
     return BrokerAccount(account_id, plan.strip() if plan else None,
                          tuple(latest[k] for k in QUOTA_WINDOWS if k in latest),
-                         reason if not latest and reason in QUOTA_UNKNOWN else None)
+                         reason if not latest and reason in QUOTA_UNKNOWN else None,
+                         tuple(absent[k] for k in QUOTA_WINDOWS if k in absent),
+                         mark)
 
 
 def _retry_after(r: httpx.Response) -> int | None:
