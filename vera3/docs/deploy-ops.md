@@ -93,7 +93,12 @@ Production releases run one at a time, so ready pull requests ship together.
    only shows the result. Before pushing it runs `preflight.sh --quick` on the whole batch and
    stops on a failure: the docs name check compares the whole batch, so a pull request that
    passed alone can fail in it. New migrations are listed in two groups: to apply before the merge, and those marked
-   `-- deferred-until:`, which must wait until after it. It also prints every GitHub review of each reviewed SHA:
+   `-- deferred-until:`, which must wait until after it. A pull request also needs a GitHub review
+   of exactly that SHA from the owner or a collaborator with the separate
+   line `VERDICT: PASS`. A quote or the words "CODE PASS" inside a sentence are not a verdict. `VERDICT: BLOCK`, requested
+   changes, or the word BLOCK in a review without a verdict line keep it out until a later `VERDICT: PASS` on the same SHA.
+   No verdict, or a page GitHub did not return, keeps it out too. All agents review from the owner's account, so the
+   script does not prove that the reviewer is independent: the release holder checks that. The script prints every review of each SHA it took:
    read them before the merge, and once more on the batch itself, because a review can say BLOCK
    without any status check.
 2. The batch passes the full CI once, with every affected image.
