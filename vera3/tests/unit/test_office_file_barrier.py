@@ -385,12 +385,14 @@ async def test_no_code_writes_a_holder_past_the_barrier() -> None:
     """A new path to a lease must call the barrier: both `enter` and the check, in the same function.
     A function inside a function runs in the transaction of the outer one, so it is judged with it."""
     checks = {"refusal", "allows"}
-    takes = {}
+    takes, enters = {}, set()
     root = SHARED.parents[1]
     for path in (*SHARED.rglob("*.py"), *root.glob("services/*/src/**/*.py")):
         for fn in _outer_functions(ast.parse(path.read_text(encoding="utf-8"))):
             calls = {node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
                      for node in ast.walk(fn) if isinstance(node, ast.Call)}
+            if "enter" in calls:
+                enters.add(f"{path.stem}.{fn.name}")
             writes = any(
                 isinstance(node, ast.Assign) and not (isinstance(node.value, ast.Constant) and node.value.value is None)
                 and "lease_holder" in {target.attr for goal in node.targets for target in ast.walk(goal)
@@ -399,8 +401,9 @@ async def test_no_code_writes_a_holder_past_the_barrier() -> None:
             if "apply_claim" in calls or writes and fn.name != "apply_claim":
                 takes[f"{path.stem}.{fn.name}"] = "enter" in calls and bool(checks & calls)
     assert takes == dict.fromkeys(
-        ("task_lifecycle.claim", "task_queue.next_task", "broker_pickup._take", "accept.office_accept",
+        ("task_lifecycle.claim", "task_queue.picker", "broker_pickup._take", "accept.office_accept",
          "handoff.accept"), True)
+    assert "task_queue.next_task" in enters  # it leases through the picker and has to lock before it reads the visit
 
 
 def _outer_functions(node: ast.AST):

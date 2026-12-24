@@ -39,7 +39,7 @@
 | `office_hello` | `Hello(runtime, machine, account, projects_available, max_parallel, resume, client_info)` | `Enrolled(executor_id, instance, epoch, status, tier, capabilities, ready_ttl_s)` | регистрирует instance (как `room_instance_hello`), статус `enrolling`; сервер выставляет пробу |
 | `office_wait` | `instance, cursor, timeout_s ≤ 85` | `WaitResult(offers, probes, cursor, status, ready_until)` | long-poll; оферы — только живому `ready`, пробы — `enrolling`; продлевает `ready_until` только живому `ready` (не истёкшему); аренды задач не продлевает; wake-событие лишь будит раньше; после reconnect — с `cursor` (replay). `timeout_s > LONG_POLL_MAX_S` → `ValueError` |
 | `office_probe_result` | `instance, probe_id, answer` | `ProbeVerdict(status, passed, ready_until)` | сервер сверяет ответ с вызовом пробы; только `passed` переводит `enrolling → ready` |
-| `office_accept` | `instance, offer_id, offer_epoch` | `Accepted(task_id, fencing_token, instance_id, epoch)` | CAS, см. ниже; проигравший — `OfferLost`. Единственный путь выдачи задачи из офера |
+| `office_accept` | `instance, offer_id, offer_epoch` | `Accepted(task_id, fencing_token, instance_id, epoch)` | CAS, см. ниже; проигравший — `OfferLost`. Необязательный `batch` порт не меняет ([office-batches.md](./office-batches.md#пачка-в-предложении-pm)). Единственный путь выдачи задачи из офера |
 | `office_decline` | `instance, offer_id, offer_epoch, reason` | — | `reason`: busy, quota, no_repo, no_access, probe_failed, other |
 | `office_state` | `instance, status: SelfStatus, quota_state, quota_reset_at` | новый `ExecutorStatus` | сам исполнитель сообщает только `busy, sleeping, quota, offline`; `ready` (и выход из `disabled`) — `NotAllowed` |
 

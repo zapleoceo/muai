@@ -16,6 +16,7 @@ from vera_shared.office import batch_capacity
 from vera_shared.office.batch_claims import BATCH, held_batch
 from vera_shared.office.batches import batch_mode
 from vera_shared.office.dispatch.delivery import deliverable_offers
+from vera_shared.office.dispatch.offer_batches import KEY
 from vera_shared.office.pm_presence import PULSE_INTERVAL_S, listening_at
 from vera_shared.office.registry.rows import readiness_of
 from vera_shared.room import attention, task_queue
@@ -65,7 +66,8 @@ async def _offer(s, room, identity, now):
     offers = await deliverable_offers(s, identity.instance_id, now, room=room)
     if offers:
         return {"action": "accept_offer", "task": None, **offers[0],
-                "reason": "Примите адресное предложение через office_accept до начала работы."}
+                "reason": "Примите адресное предложение через office_accept до начала работы."
+                          + (f" {offers[0][KEY]['rule']}" if KEY in offers[0] else "")}
     return None
 
 

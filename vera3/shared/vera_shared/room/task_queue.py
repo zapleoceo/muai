@@ -1,6 +1,8 @@
 """Очередь задач комнаты: список с вниманием и атомарный подбор следующей задачи."""
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable, Collection
+from dataclasses import dataclass
 from hashlib import sha256
 from typing import Any, Literal
 
@@ -191,27 +193,31 @@ async def _candidate_ids(query, *, sqlite, size=CANDIDATES):
             return
 
 
-async def next_task(*, room: str, agent: str, project: str | None, lease_seconds: int,
-                    session: str | None, account: str | None,
-                    skip_ref_prefix: str | None = None,
-                    required_ref: str | None = None,
-                    created_by: str | None = None,
-                    skip_origin: tuple[str, str] | None = None,
-                    skip_office_intake: bool = False,
-                    instance: str | None = None, visit=None,
-                    probe_only: bool = False, relay: bool = False,
-                    batch: int | None = None) -> dict[str, Any] | None:
-    """Берёт одну подходящую задачу. Каждый кандидат блокируется FOR UPDATE SKIP LOCKED
-    и перепроверяется под блокировкой: параллельный подбор не отдаст одну задачу двоим.
+@dataclass(frozen=True)
+class Picker:
+    """One caller's queue: which cards may be asked for, their order, and every check of one card with its lease."""
+    query: Any
+    batches: BatchQueue
+    delivery: BatchDelivery | None
+    ready: Callable[[AsyncSession, RoomTaskRow], Awaitable[bool]]
+    take: Callable[..., Awaitable[dict[str, Any] | None]]
 
-    relay: служба только передаёт карточку дальше и сама её не выполняет, пригодность не проверяется.
-    batch: сколько смежных карточек экземпляр готов взять сразу (`office.batch_delivery`). Без визита не действует:
-    повтор запроса узнаётся только по карточкам, которые экземпляр уже держит."""
-    async with get_session() as s:
-        first = await resolve_instance(s, agent, instance)
-        require_instance_if_canary(agent, first)
-        label = await _own_label(s, first, session)
-        sqlite = s.get_bind().dialect.name == "sqlite"
+    async def prepare(self, s: AsyncSession) -> None:
+        """The plan inside the caller's transaction, for a first card that did not come from the queue."""
+        ids = await s.scalars(self.query.order_by(
+            RoomTaskRow.priority, RoomTaskRow.created_at, RoomTaskRow.task_id).limit(WHOLE_QUEUE))
+        await self.batches.prepare(s, list(ids), self.ready)
+
+
+async def picker(s: AsyncSession, *, room: str, agent: str, first: LeaseIdentity | None, project: str | None = None,
+                 session: str | None = None, account: str | None = None, lease_seconds: int = 0,
+                 skip_ref_prefix: str | None = None, required_ref: str | None = None,
+                 created_by: str | None = None, skip_origin: tuple[str, str] | None = None,
+                 skip_office_intake: bool = False, visit=None, probe_only: bool = False, relay: bool = False,
+                 batch: int | None = None, via: str = "next", spoken: Collection[str] = (),
+                 joined: Collection[str] = ()) -> Picker:
+    """The one set of rules for `next_task` and for the companions of an offer (`office.dispatch.offer_batches`)."""
+    label = await _own_label(s, first, session)
     q = (select(RoomTaskRow.task_id).where(
         RoomTaskRow.room == room, RoomTaskRow.status == "open",
         _takeable(label), _no_live_lease(utc_naive_now()),
@@ -242,19 +248,22 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
     batches = BatchQueue(room=room, agent=agent, instance_id=first.instance_id if first else None,
                          session=session, mode="off" if relay or quiet else mode, barrier="off" if quiet else mode)
 
-    delivery = (BatchDelivery(batches, batch, room=room, instance_id=first.instance_id)
-                if batch and visit and first and not probe_only and batches.mode == "on" else None)
+    delivery = (BatchDelivery(batches, batch, room=room, instance_id=first.instance_id, spoken=spoken, joined=joined)
+                if batch and first and not probe_only and batches.mode == "on" else None)
 
     async def ready(s: AsyncSession, row: RoomTaskRow) -> bool:
         return await _still_eligible(s, row, utc_naive_now(), agent, named=_named_for(row, label))
 
     async def take(s: AsyncSession, task_id: str, identity: LeaseIdentity | None, seconds: int = lease_seconds,
-                   fits: Fits | None = None) -> dict[str, Any] | None:
-        """Every check of one card and its lease. None: this caller does not get the card now."""
+                   fits: Fits | None = None, *, peek: bool = False) -> dict[str, Any] | None:
+        """Every check of one card and its lease. None: this caller does not get the card now.
+        peek: the checks alone, without a lock that would hide the card from a real request."""
+        if not (probe_only or peek):
+            await batches.enter(s)  # the caller has entered first of all, this only keeps the rule with the lease
+        card = select(RoomTaskRow).where(RoomTaskRow.room == room, RoomTaskRow.task_id == task_id)
         row = (await s.execute(
-            select(RoomTaskRow).where(RoomTaskRow.room == room,
-                                      RoomTaskRow.task_id == task_id)
-            .with_for_update(skip_locked=True).execution_options(populate_existing=True))).scalar_one_or_none()
+            (card if peek else card.with_for_update(skip_locked=True))
+            .execution_options(populate_existing=True))).scalar_one_or_none()
         now = utc_naive_now()  # после блокировки: ожидание могло занять время
         named = row is not None and _named_for(row, label)
         if row is None or not await _still_eligible(s, row, now, agent, named=named):
@@ -293,7 +302,7 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
             return None
         if fits and not fits(Card.of(row)) or not await batches.allows(s, row):
             return None
-        if probe_only:
+        if probe_only or peek:
             return {"available": True}
         answered = await answered_questions(s, row)
         apply_claim(row, agent=agent, now=now, lease_seconds=seconds,
@@ -301,14 +310,43 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
         await record_event(s, room=room, task_id=task_id, kind="claimed", agent=agent,
                            session=session, account=account,
                            fencing_token=row.fencing_token,
-                           data={"via": "next", **({"instance_id": identity.instance_id} if identity else {}),
+                           data={"via": via, **({"instance_id": identity.instance_id} if identity else {}),
                                  **({BATCH: delivery.id} if delivery else {}),
                                  **({"answered_qids": [a["qid"] for a in answered]} if answered else {})})
         await s.refresh(row)
         return {**task_dict(row), **({"answered_questions": answered} if answered else {})}
 
+    return Picker(q, batches, delivery, ready, take)
+
+
+async def next_task(*, room: str, agent: str, project: str | None, lease_seconds: int,
+                    session: str | None, account: str | None,
+                    skip_ref_prefix: str | None = None,
+                    required_ref: str | None = None,
+                    created_by: str | None = None,
+                    skip_origin: tuple[str, str] | None = None,
+                    skip_office_intake: bool = False,
+                    instance: str | None = None, visit=None,
+                    probe_only: bool = False, relay: bool = False,
+                    batch: int | None = None) -> dict[str, Any] | None:
+    """Берёт одну подходящую задачу. Каждый кандидат блокируется FOR UPDATE SKIP LOCKED
+    и перепроверяется под блокировкой: параллельный подбор не отдаст одну задачу двоим.
+
+    relay: служба только передаёт карточку дальше и сама её не выполняет, пригодность не проверяется.
+    batch: сколько смежных карточек экземпляр готов взять сразу (`office.batch_delivery`). Без визита не действует:
+    повтор запроса узнаётся только по карточкам, которые экземпляр уже держит."""
+    async with get_session() as s:
+        first = await resolve_instance(s, agent, instance)
+        require_instance_if_canary(agent, first)
+        pick = await picker(
+            s, room=room, agent=agent, first=first, project=project, session=session, account=account,
+            lease_seconds=lease_seconds, skip_ref_prefix=skip_ref_prefix, required_ref=required_ref,
+            created_by=created_by, skip_origin=skip_origin, skip_office_intake=skip_office_intake,
+            visit=visit, probe_only=probe_only, relay=relay, batch=batch if visit else None)
+        sqlite = s.get_bind().dialect.name == "sqlite"
+    batches, delivery, take = pick.batches, pick.delivery, pick.take
     async for task_id in batches.walk(_candidate_ids(
-            q, sqlite=sqlite, size=CANDIDATES if batches.mode == "off" else WHOLE_QUEUE), ready):
+            pick.query, sqlite=sqlite, size=CANDIDATES if batches.mode == "off" else WHOLE_QUEUE), pick.ready):
         async with get_session() as s:
             if not probe_only:
                 await batches.enter(s)
