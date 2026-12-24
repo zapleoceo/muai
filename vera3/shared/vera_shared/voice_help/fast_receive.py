@@ -14,14 +14,23 @@ from vera_shared.room.messages import add_message
 from vera_shared.room.tasks import _unconfirmed_voice
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
-from vera_shared.voice_help.policy import AGENT, ESCALATE_TO, help_room, source_trusted
+from vera_shared.voice_help.policy import (
+    AGENT,
+    ESCALATE_TO,
+    VOICE_FALLBACK_REF,
+    VOICE_FALLBACK_TO,
+    can_fallback_public_voice,
+    help_room,
+    source_trusted,
+    voice_dispatch_id,
+)
 
 State = Literal["waiting_for_dispatch", "waiting_for_offer", "offered", "already_taken",
                 "already_completed", "not_runnable"]
 
 
 async def receive_state(*, room: str, task_id: str, actor: str) -> State:
-    if room != help_room() or actor != ESCALATE_TO or not task_id.startswith("help-vc-"):
+    if room != help_room() or actor not in {ESCALATE_TO, VOICE_FALLBACK_TO} or not task_id.startswith("help-vc-"):
         raise HandoffError("not an eligible addressed voice task")
     command_id = task_id.removeprefix("help-")
     async with get_session() as s:
@@ -37,6 +46,13 @@ async def receive_state(*, room: str, task_id: str, actor: str) -> State:
             return "waiting_for_dispatch"  # ready hook can lead the inbox/queue commit
         if cmd.task_id != task_id:
             raise HandoffError("voice command is not linked to this task")
+        fallback = any(r.get("ref") == VOICE_FALLBACK_REF for r in task.refs or [])
+        if actor == VOICE_FALLBACK_TO and (not fallback or cmd.kind != "help" or not can_fallback_public_voice(
+                instruction=cmd.instruction, confidence=cmd.confidence, source=cmd.source,
+                refs=task.refs, command_id=command_id)):
+            raise HandoffError("not an eligible addressed voice fallback")
+        if actor == ESCALATE_TO and fallback:
+            return "not_runnable"  # the old primary callback may arrive after routing switched
         if task.status == "done":
             return "already_completed"  # work ended; not evidence of owner delivery
         if task.status not in {"open", "in_progress"} or task.recovery_hold:
@@ -49,7 +65,7 @@ async def receive_state(*, room: str, task_id: str, actor: str) -> State:
             raise HandoffError("task is routed elsewhere")
         if task.lease_holder != AGENT or not task.lease_until or task.lease_until <= utc_naive_now():
             return "waiting_for_dispatch"
-        dispatch = f"dispatch-{task_id}"
+        dispatch = voice_dispatch_id(task_id, fallback=fallback)
         if not await s.scalar(select(Msg.id).where(
                 Msg.room == room, Msg.task_id == task_id, Msg.status == "request",
                 Msg.message_id == dispatch, Msg.from_agent == AGENT, Msg.to_agent == actor)):
