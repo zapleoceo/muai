@@ -181,3 +181,32 @@ async def test_cli_stores_secret_from_stdin_and_manages_agents(sqlite_db, monkey
         await cli._run(cli._parser().parse_args(["agent-set", "ghost"]))
     with pytest.raises(SystemExit):
         await cli._run(cli._parser().parse_args(["secret", "vera/none"]))
+
+
+@pytest.mark.asyncio
+async def test_cli_sets_up_a_stdio_upstream_and_keeps_its_card(sqlite_db, monkeypatch):
+    from vera_hub import cli
+
+    async def _noop(*_a, **_k):
+        return None
+    monkeypatch.setattr(cli, "init_engine", _noop)
+    monkeypatch.setattr(cli, "close_engine", _noop)
+    setup = ["stdio-set", "aib/broker", "--env", "BROKER_MANAGEMENT_KEY", "--category", "projects",
+             "--summary", "Брокер", "--timeout", "60", "--",
+             "python", "-m", "vera_hub.broker_mcp", "--allow-writes"]
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))
+    with pytest.raises(SystemExit):  # без секрета ничего не заводится
+        await cli._run(cli._parser().parse_args(setup))
+    assert await list_upstreams() == []
+    for secret in (SECRET, SECRET + "-2"):  # второй раз — смена ключа, а не второй апстрим
+        monkeypatch.setattr("sys.stdin", io.StringIO(secret))
+        assert SECRET not in await cli._run(cli._parser().parse_args(setup))
+        (saved,) = await list_upstreams()
+        assert unseal(saved.secret_enc) == secret and SECRET not in saved.secret_enc
+    assert saved.command == ["python", "-m", "vera_hub.broker_mcp", "--allow-writes"]
+    assert (saved.transport, saved.auth_kind, saved.auth_header, saved.timeout_s,
+            saved.cache_ttl_s) == ("stdio", "env", "BROKER_MANAGEMENT_KEY", 60, 0)
+    monkeypatch.setattr("sys.stdin", io.StringIO(SECRET))
+    await cli._run(cli._parser().parse_args(["secret", "aib/broker"]))
+    (saved,) = await list_upstreams()  # смена секрета не сбрасывает категорию, описание и кеш
+    assert (saved.category_id, saved.summary, saved.cache_ttl_s) == ("projects", "Брокер", 0)

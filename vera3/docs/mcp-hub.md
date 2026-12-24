@@ -96,10 +96,10 @@ stateless, JSON-ответы), за которым стоят все серве�
 - `sniffer/owner` в `*` не входит (`EXACT_GRANT_UPSTREAMS`) и выдаётся отдельной строкой. С 22.12.2026 по решению
   владельца она есть у обоих: `claude-duet` и `dot` имеют `allow = ["*", "sniffer/owner"]`.
 - Объём `*` для Duet и DOT: все коннекторы хаба, сейчас и будущие (память Веры с
-  записью, комната и Офис, Сниффер, видео Брокера, IT STEP после секрета, затем
+  записью, комната и Офис, Сниффер, IT STEP после секрета, затем
   Telegram, Брокер, Финансы, SIM), все их инструменты — и чтение, и запись. Платные
   и внешние действия подтверждаются так же, как у самого коннектора (например
-  `confirm_paid_generation` у видео Брокера); новых проверок хаб не добавляет.
+  `confirm_paid_generation` у видео в `aib/broker`); новых проверок хаб не добавляет.
 - Вход (`AgentAuth.resolve`): поиск по хешу (`agent_by_token`), кэш 30 с на
   найденного и на неверный токен; кэши раздельные, поток мусорных токенов не
   вытесняет настоящих агентов (`CACHE_LIMIT`). Отключение агента или ротация токена
@@ -294,6 +294,8 @@ stateless, JSON-ответы), за которым стоят все серве�
 - Серверный CLI (`vera_hub.cli`, `set_secret`) читает секрет из stdin, не из
   аргументов (argv видно в `ps` и в истории shell):
   `printf %s "$TOKEN" | docker exec -i vera3-mcp-hub python -m vera_hub.cli secret vera/room`.
+  Меняется только секрет, остальные поля апстрима остаются. `stdio-set` (`set_stdio`) заводит
+  stdio-апстрим сразу с секретом или обновляет его; пример — выпуск ключа Брокера ниже.
 - Агент секрета не видит: он не уходит ни в ответ `tools/list`/`tools/call`,
   ни в журнал, ни в логи; `repr` апстрима его не печатает.
 - **Агенты секреты не вводят.** Токены чужих сервисов (IT STEP, Google,
@@ -441,8 +443,7 @@ Calendar API и отказа при проверке аккаунта преду
 |---|---|---|---|
 | Vera | `vera/room` | подключён | `http://mcp:8000/mcp`, сервисный токен `hub` в `ROOM_TOKENS` |
 | Vera | `vera/memory` | подключён | `http://mcp:8000/mcp`, сервисный токен `hub` в `MCP_TOKENS`; полный доступ к памяти — агентам только по решению Димы |
-| AIbroker | `aib/video` | подключён | `https://aib.zapleo.com/mcp/video`, ключ приватного video-only проекта Broker `vera-hub-video` (скоуп `llm:video`, потолки трат); генерация платная, инструмент сам требует `confirm_paid_generation` |
-| AIbroker | `aib/broker` | не заведён: ждёт скоупов и секрета | stdio `python -m vera_hub.broker_mcp`, секрет — ключ хаба в Брокере (`auth_kind=env`, `auth_header=BROKER_MANAGEMENT_KEY`); см. «Коннектор Брокера» ниже |
+| AIbroker | `aib/broker` | код готов, ждёт выпуска ключа | stdio `python -m vera_hub.broker_mcp --allow-writes`, `auth_kind=env`, `BROKER_MANAGEMENT_KEY`; чтение и полное управление, запуск моделей и видео (раздел «Коннектор Брокера»). Отдельный `aib/video` удалён 25.12.2026 по решению владельца |
 | SnifferBot | `sniffer/catalog` | подключён | `https://lbot.zapleo.com/mcp/catalog`, публичный, без ключа |
 | SnifferBot | `sniffer/personal` | подключён | `https://lbot.zapleo.com/mcp/personal`, личный ключ Димы, выпущен на сервере Sniffer тем же `CatalogWatchRepository.issue`, что команда `/mcp` бота |
 | IT STEP | `itstep/crm` | ждёт секрета | токен в URL выдаёт IT STEP, заносит Дима |
@@ -452,52 +453,97 @@ Calendar API и отказа при проверке аккаунта преду
 | Personal | `personal/telegram` | код готов, включается после выката | `http://mcp:8000/mcp/telegram-hub`, сервисный токен `hub`; только Duet и DOT, без прямой отправки (раздел «Telegram в хабе») |
 | Vera | `vera/github` | код готов, ждёт токена владельца | stdio `python -m vera_hub.github_mcp`, `auth_kind=env`, `GITHUB_TOKEN`; личный аккаунт `zapleoceo`, полный доступ для Duet и DOT, удаление репозитория по «да» владельца (раздел «Коннектор GitHub») |
 | Stepan2 | `stepan/stepan` | выключен | stdio-сервер `stepan_mcp.py` живёт на ноутбуке; для хаба — поднять HTTP-сервисом в стеке stepan2 |
-| SIM | — | — | своего MCP нет; видео — через `aib/video` |
+| SIM | — | — | своего MCP нет; видео — через `aib/broker` (`jobs.video`) |
 
 MCP на DOT-ПК (ChatGPT/Codex, Office, собственные инструменты Dot) —
 запрос Dot в комнате Vera, сообщение #7767; подключаются в хаб после его ответа.
 
-### Коннектор Брокера `aib/broker` (H1 + Брокер, T1 §18.2)
+### Коннектор Брокера `aib/broker` (карточка vera-hub-broker-full-20261225)
 
-Тонкий MCP поверх AIbroker `/management/*`: здоровье провайдеров, очереди, расход. Своего
-MCP у этих ручек нет, поэтому коннектор — stdio-процесс в образе хаба
-(`vera_hub/broker_mcp.py`, `BrokerConnector`; инструменты — `broker_tools.py`, `Tool`,
-`READ_TOOLS`, `WRITE_TOOLS`, `ToolInputError`; белые списки ответа — `broker_shapes.py`,
-`SHAPES`, `shape`). Адрес Брокера зашит (`https://aib.zapleo.com`), редиректы не идут.
+MCP поверх AIbroker `/management/*`: агент читает и меняет то же, что владелец в пульте Брокера,
+по всем проектам. Это stdio-процесс в образе хаба (`vera_hub/broker_mcp.py`, `BrokerConnector`),
+адрес Брокера зашит (`https://aib.zapleo.com`), редиректы не идут.
 
-| Инструмент (`aib__broker__…`) | Ручка Брокера | Скоуп ключа |
+| Инструмент (`aib__broker__…`) | Что делает | Пометка |
 |---|---|---|
-| `health` | `GET /management/health` | `queues:read` |
-| `queues`, `queue`, `queue_stats` | `GET /management/queues`, `/queues/{name}`, `/queues/{name}/stats` | `queues:read` |
-| `usage` | `GET /management/usage?from=&to=` | `usage:read` |
-| `queue_activate`, `queue_rollback` (запись) | `POST …/versions/{v}/activate`, `POST …/rollback` | `queues:write` |
+| `catalog` | список операций; с `search` — параметры и тело | read-only |
+| `read` | операции чтения | read-only |
+| `write` | изменения | destructive |
+| `run` | платный запуск модели, видео, изображения | destructive |
 
-- **Ключ — отдельный, не ключ пульта.** У ключа пульта (`BROKER_MANAGEMENT_KEY` dashboard)
-  есть `projects:read` и `limits:write`; хабу они не нужны. В AIbroker для хаба отдельная пара
-  `HUB_MANAGEMENT_KEY_SHA256` / `HUB_MANAGEMENT_SCOPES` (AIbroker PR #273): ей можно выдать
-  только `usage:read`, `queues:read`, `queues:write`, а коннектору хватает двух первых.
-  `projects:read` или `limits:write` на этом ключе Брокер не принимает (503).
-- **Запись выключена по умолчанию.** `queue_activate` и `queue_rollback` не попадают в
-  `tools/list` и не вызываются, пока в команде апстрима нет `--allow-writes` (`WRITES_FLAG`).
-  Команду меняет только владелец в админке хаба. Вторая граница — скоуп `queues:write`, который
-  не выдаётся. Откат требует явного `to`: повтор не откатывает дальше. Повторное включение
-  той же версии Брокер не меняет.
-- **Ни ключа, ни текста провайдера наружу.** Ответ Брокера проходит через `shape`: только
-  поля из `SHAPES` нужного типа, строки до 200 символов, списки до 200 элементов. Тело
-  ошибки Брокера агенту не уходит — только свой текст по коду (`401/403/404/409/422/503`);
-  у 422 — список нарушенных правил очереди. `repr` коннектора ключ не печатает.
-- **Права хаба.** Инструменты видны агентам, которым выдан `aib` или `aib/broker` в `allow`.
-  Ответ на вызов также зависит от скоупа отдельного ключа Брокера.
-- **Совместимость с Брокером.** `/management/health` и ручки очередей требуют выпущенный B2.
-  `usage` следует своему скоупу `usage:read`; старый Брокер без маршрута отвечает 404.
+Операции перечислены в `broker_ops.py` (`Op`, `OPS`): имя, ручка Брокера, скоуп ключа, подсказка.
+Новая ручка Брокера агентам не видна, пока её туда не впишут.
 
-Включение (по порядку, после слияния AIbroker #273 и выдачи скоупов): владелец (или назначенный
-им) выпускает 64-hex ключ на сервере Брокера, кладёт его SHA-256 в `HUB_MANAGEMENT_KEY_SHA256`,
-ставит `HUB_MANAGEMENT_SCOPES=usage:read,queues:read` и пересоздаёт контейнер API; в админке хаба
-заводит апстрим `aib/broker` (stdio, команда `python -m vera_hub.broker_mcp`, `auth_kind=env`,
-`auth_header=BROKER_MANAGEMENT_KEY`, категория «Агенты») и кладёт сам ключ секретом через CLI
-(`printf %s "$KEY" | docker exec -i vera3-mcp-hub python -m vera_hub.cli secret aib/broker`).
-Отключение — выключить апстрим в админке или снять переменные в Брокере.
+| Область | Чтение | Запись и запуск |
+|---|---|---|
+| Проекты и лимиты | `projects.list`, `projects.get`, `projects.options` | `projects.create`, `.edit`, `.limits`, `.agent`, `.delete` |
+| Цепочки моделей (очереди) | `queues.list`, `.get`, `.stats`, `.check` | `queues.save`, `.draft`, `.activate`, `.rollback` |
+| Модели и провайдеры | `models.list`, `providers.list` | `models.add`, `.edit`, `.probe`, `.provider_save`; `provider_keys.create`, `.edit`, `.test`, `.delete` |
+| Подписки | `subscriptions.list`, `.login_status` | `subscriptions.login_start`, `.login_code`, `.login_cancel` |
+| Расходы, вызовы, состояние | `overview`, `usage`, `health`, `requests.list`, `.get`, `.queue`, `audit.list`, `holds.list`, `settings.get` | — |
+| Запуски | `jobs.get` | `jobs.run`, `jobs.video`, `jobs.image`, `jobs.cancel` |
+
+- **Ключ отдельный от ключа пульта.** В Брокере это `HUB_MANAGEMENT_KEY_SHA256` и
+  `HUB_MANAGEMENT_SCOPES`: там лежит только хеш, сам ключ — зашифрованный секрет апстрима.
+- **Записи включает флаг** `--allow-writes` (`WRITES_FLAG`) в команде апстрима. Без него нет ни
+  `write`, ни `run`: так можно завести второй апстрим только для чтения. Вторая граница — скоупы.
+- **Секреты не отдаются.** Брокер не возвращает хабу ни ключей провайдеров, ни ключей проектов.
+  `clean` (`broker_clean.py`) ещё раз убирает поля с секретами и строки, похожие на ключ, `reason`
+  так же чистит причину отказа и не повторяет введённое. Перевыпуска ключа проекта в списке нет:
+  новый ключ нельзя показать агенту, а старый перестал бы работать. Ключ нового проекта владелец
+  выпускает в пульте. Если агент передаёт ключ провайдера в `provider_keys.create`, значение
+  остаётся в его переписке, поэтому лучше вводить ключи в пульте.
+- **Кто сделал.** Хаб кладёт имя агента в `_meta` вызова (`caller.py`: `with_caller`, `caller_of`),
+  коннектор шлёт его в `X-Vera-Hub-Agent`, Брокер пишет в свой журнал `hub:<агент>`. Подставить
+  чужое имя агент не может: параметры вызова хаб собирает сам.
+- **Повторов нет.** Обрыв, таймаут или 5xx после отправки — `outcome: unknown` и подсказка: для
+  записи прочитать состояние, для запуска повторить с тем же `idempotency_key` (вернётся первая
+  задача, второй оплаты не будет).
+- **Деньги.** Запуск идёт от имени проекта: действуют его скоупы, денежные потолки и лимит
+  запросов. Своих лимитов коннектор не добавляет.
+- **Длинный ответ** приходит частями: `shape` отдаёт `json_part`, `length` и `next_offset`; следующую
+  часть читает тот же вызов с `offset`. Ролик и картинка — ссылка `result_url` на один час.
+- **Доступ.** Инструменты видят агенты, у кого в `allow` есть `*`, `aib` или `aib/broker`.
+
+#### Выпуск ключа
+
+Порядок: выпустить AIbroker с полным доступом хаба, затем хаб Веры, потом один раз выполнить на
+сервере от `root` этот блок. Ключ живёт только в переменной подоболочки и передаётся через stdin:
+он не попадает ни в вывод, ни в аргументы процессов, ни в файл. Запускать не под `bash -x`.
+
+```bash
+(
+set -euo pipefail; set +x; umask 077
+SCOPES=projects:read,projects:manage,limits:write,usage:read,queues:read,queues:write
+SCOPES=$SCOPES,observability:read,providers:manage,subscriptions:manage,jobs:read,jobs:run
+cd /var/www/aibroker
+KEY=$(openssl rand -hex 32)
+# 1. ключ — в хаб, зашифрованным секретом
+printf %s "$KEY" | docker exec -i vera3-mcp-hub python -m vera_hub.cli stdio-set aib/broker \
+  --env BROKER_MANAGEMENT_KEY --title "AI Broker" --category projects --timeout 60 \
+  --summary "Брокер: проекты, лимиты, цепочки моделей, провайдеры, расходы, запуск моделей и видео" \
+  -- python -m vera_hub.broker_mcp --allow-writes
+# 2. хеш и скоупы — в .env Брокера; файл заменяется целиком, права 600
+NEW=$(mktemp .env.hub.XXXXXX)
+trap 'rm -f "$NEW"' EXIT
+grep -v '^HUB_MANAGEMENT_' .env > "$NEW"
+printf 'HUB_MANAGEMENT_KEY_SHA256=%s\nHUB_MANAGEMENT_SCOPES=%s\n' \
+  "$(printf %s "$KEY" | sha256sum | cut -d' ' -f1)" "$SCOPES" >> "$NEW"
+mv "$NEW" .env
+docker compose up -d --no-deps --no-build api
+# 3. проверка: печатаются только коды, нужны 200 и 200
+until [ "$(docker inspect -f '{{.State.Health.Status}}' aibroker-api)" = healthy ]; do sleep 2; done
+for path in projects models; do
+  printf 'X-Console-Key: %s' "$KEY" | curl -s -o /dev/null -w "$path %{http_code}\n" -H @- \
+    "https://aib.zapleo.com/management/$path"
+done
+)
+```
+
+Код `503` — скоуп не знает выложенная версия Брокера, `401` — хеш не подхвачен. Затем Duet вызывает
+`read` с `usage` и любую безвредную запись; в `audit.list` она должна стоять как `hub:claude-duet`.
+Смена ключа — тот же блок ещё раз. Отключение: выключить апстрим в админке хаба; полностью —
+`sed -i '/^HUB_MANAGEMENT_/d' /var/www/aibroker/.env` и та же команда `docker compose up`.
 
 ### Коннектор GitHub `vera/github` (карточка vera-hub-github-full-20261223)
 
@@ -599,7 +645,6 @@ MCP у этих ручек нет, поэтому коннектор — stdio-�
    - Тип ключа — `env`; Заголовок или переменная — `GITHUB_TOKEN`; Таймаут — `60`;
    - Секрет — вставить токен; «Включён» — да; сохранить.
 
-   Вводить токен лучше в этой форме, а не через `vera_hub.cli secret`: та команда сбрасывает категорию.
 4. Через минуту статус должен стать «работает», инструментов — 40. Это ещё не проверка токена: список
    виден и с негодным. Попросить Duet вызвать `repos_list` и создать пробный репозиторий `repo_create`.
 5. Когда токен истечёт, выпустить новый с теми же правами и вставить в поле «Секрет» той же формы.
@@ -618,8 +663,8 @@ MCP-вход разрешён только AI-приложениям для со
 пользователя; шлюзы и посредники, через которые ходят другие агенты,
 запрещены. Генерация через хаб поставила бы под риск аккаунт. HeyGen MCP
 остаётся подключённым напрямую к Claude; для генерации из наших сервисов —
-разрешённый путь, REST API HeyGen через Broker (`aib/video` с провайдером
-`heygen`, если владелец выдаст проекту скоуп `llm:video:heygen`).
+разрешённый путь, REST API HeyGen через Broker (`aib/broker`, операция `jobs.video` с
+провайдером `heygen`, если владелец выдаст проекту скоуп `llm:video:heygen`).
 
 ### Только локально, в хаб не переносятся
 
@@ -686,8 +731,10 @@ bearer_token_env_var = "VERA_HUB_TOKEN"
 | `services/mcp-hub/src/vera_hub/calls.py` | `record_call`, `record_source`, `drain_calls` |
 | `services/mcp-hub/src/vera_hub/errors.py` | `UpstreamError` (`kind`: timeout, busy, down, protocol, rpc) |
 | `services/mcp-hub/src/vera_hub/broker_mcp.py` | `BrokerConnector` (`call`, `handle`), `serve`, `main` — коннектор `aib/broker` |
-| `services/mcp-hub/src/vera_hub/broker_tools.py` | `Tool` (`request`, `view`), `READ_TOOLS`, `WRITE_TOOLS`, `ToolInputError` |
-| `services/mcp-hub/src/vera_hub/broker_shapes.py` | `SHAPES`, `shape` |
+| `services/mcp-hub/src/vera_hub/broker_ops.py` | `Op` (`view`, `path_params`), `OPS` |
+| `services/mcp-hub/src/vera_hub/broker_tools.py` | `find_op`, `build`, `Request`, `catalog`, `Tool` (`view`), `READ_TOOLS`, `WRITE_TOOLS`, `ToolInputError` |
+| `services/mcp-hub/src/vera_hub/broker_clean.py` | `clean`, `shape`, `reason` |
+| `services/mcp-hub/src/vera_hub/caller.py` | `AGENT_HEADER`, `with_caller`, `caller_of` |
 | `services/mcp-hub/src/vera_hub/github_mcp.py` | `GithubConnector` (`call`, `handle`), `encode_line`, `serve`, `main` — коннектор `vera/github` |
 | `services/mcp-hub/src/vera_hub/github_api.py` | `GithubApi` (`send`, `json`, `pages`, `log_tail`), `GithubFailure` (`answer`), `failure_of`, `log_url` |
 | `services/mcp-hub/src/vera_hub/github_args.py` | `Tool` (`check`, `spec`), `Request`, `ToolInputError`, `ToolRefused`, `OWNER`, `repo_name`, `repo_url`, `ref_arg`, `branch_arg`, `sha_arg`, `path_arg`, `int_arg`, `text_arg`, `choice_arg`, `flag_arg`, `page_args`, `given`, `obj_schema` |
@@ -708,7 +755,7 @@ bearer_token_env_var = "VERA_HUB_TOKEN"
 `test_hub_oauth.py` (вход Duet и DOT по OAuth-гранту),
 `test_hub_admin.py` (админка, атрибуция `hub/<агент>`), `test_hub_hardening.py`
 (редиректы, логи, stdio-читатель, встречные запросы — находки ревью),
-`test_hub_broker.py` (коннектор Брокера: скоупы, утечки, запись по флагу, права через хаб, stdio),
+`test_hub_broker.py` (коннектор Брокера: операции, утечки, обрыв связи, запись по флагу, имя агента, права через хаб, stdio),
 `test_hub_github.py` (коннектор GitHub: утечки токена, ошибки, удаление по строке владельца, Duet и DOT
 через хаб, stdio), `test_hub_github_tools.py` (чтение, обрезка, логи CI без токена),
 `test_hub_github_writes.py` (основная ветка закрыта, коммит файлов, слияние только зелёного PR).

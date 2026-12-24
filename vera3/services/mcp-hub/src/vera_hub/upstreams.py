@@ -23,13 +23,13 @@ from vera_shared.hub.repo_upstreams import list_upstreams
 from vera_shared.hub.secrets import HubKeyMissing, unseal
 from vera_shared.hub.spec import needs_secret
 
+from vera_hub.caller import AGENT_HEADER
 from vera_hub.errors import UpstreamError
 from vera_hub.upstream_http import HttpUpstream
 from vera_hub.upstream_stdio import StdioUpstream
 
 CONFIG_TTL_S = 15.0
 BUSY_WAIT_S = 2.0
-AGENT_HEADER = "X-Vera-Hub-Agent"
 
 
 class Client(Protocol):

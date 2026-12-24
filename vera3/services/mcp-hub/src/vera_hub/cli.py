@@ -17,7 +17,8 @@ from vera_shared.hub.repo_upstreams import list_upstreams, save_upstream
 from vera_shared.hub.spec import UpstreamSpec
 
 _SPEC_FIELDS = ("project", "slug", "title", "transport", "url", "auth_kind", "auth_header",
-                "enabled", "hint", "timeout_s", "max_concurrency")
+                "enabled", "hint", "timeout_s", "max_concurrency", "category_id", "summary",
+                "cache_ttl_s")
 
 
 async def set_secret(target: str, secret: str) -> str:
@@ -27,9 +28,24 @@ async def set_secret(target: str, secret: str) -> str:
         raise SystemExit(f"no upstream {target}")
     if not secret:
         raise SystemExit("empty secret on stdin")
-    spec = UpstreamSpec(**{k: getattr(row, k) for k in _SPEC_FIELDS}, command=list(row.command))
+    spec = UpstreamSpec(**{k: getattr(row, k) for k in _SPEC_FIELDS}, command=list(row.command),
+                        direct_for=list(row.direct_for or []))
     await save_upstream(spec, row.id, secret=secret)
     return f"secret stored for {target} (encrypted)"
+
+
+async def set_stdio(args: argparse.Namespace, secret: str) -> str:
+    """Завести stdio-апстрим сразу с секретом или обновить его команду, секрет и описание."""
+    if not secret:
+        raise SystemExit("empty secret on stdin")
+    project, _, slug = args.target.partition("/")
+    row = next((u for u in await list_upstreams() if (u.project, u.slug) == (project, slug)), None)
+    spec = UpstreamSpec(project=project, slug=slug, title=args.title, transport="stdio",
+                        command=list(args.command), auth_kind="env", auth_header=args.env,
+                        timeout_s=args.timeout, category_id=args.category, summary=args.summary,
+                        cache_ttl_s=0)
+    await save_upstream(spec, row.id if row else None, secret=secret)
+    return f"stdio upstream {args.target} saved (secret encrypted)"
 
 
 async def set_agent(name: str, allow: list[str] | None, enabled: bool | None) -> str:
@@ -46,6 +62,14 @@ def _parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="cmd", required=True)
     sec = sub.add_parser("secret", help="store an upstream secret read from stdin")
     sec.add_argument("target", help="project/slug")
+    std = sub.add_parser("stdio-set", help="create or update a stdio upstream; secret on stdin")
+    std.add_argument("target", help="project/slug")
+    std.add_argument("--env", required=True, help="variable that carries the secret")
+    std.add_argument("--title", default="")
+    std.add_argument("--summary", default="")
+    std.add_argument("--category")
+    std.add_argument("--timeout", type=int, default=30)
+    std.add_argument("command", nargs="+", help="after --: the command, word by word")
     new = sub.add_parser("agent-create", help="create an agent; prints its token once")
     new.add_argument("name")
     new.add_argument("allow", nargs="*", help="project or project/upstream")
@@ -62,6 +86,8 @@ async def _run(args: argparse.Namespace) -> str:
     try:
         if args.cmd == "secret":
             return await set_secret(args.target, sys.stdin.read().strip())
+        if args.cmd == "stdio-set":
+            return await set_stdio(args, sys.stdin.read().strip())
         if args.cmd == "agent-create":
             return await create_agent(args.name, args.allow, note="created via cli")
         enabled = False if args.disable else (True if args.enable else None)
