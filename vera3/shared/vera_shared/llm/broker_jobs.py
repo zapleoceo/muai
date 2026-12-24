@@ -10,6 +10,7 @@ import httpx
 
 from vera_shared.llm.broker_errors import (
     BrokerCallFailed,
+    BrokerJobCancelled,
     BrokerJobErrored,
     BrokerJobGone,
     BrokerJobPending,
@@ -81,6 +82,8 @@ async def poll_job(c: httpx.AsyncClient, base_url: str, job_id: int | str, *,
             continue
         if status == "error":
             raise BrokerJobErrored(job_id, data.get("error"))
+        if status == "cancelled":
+            raise BrokerJobCancelled(job_id)
         if status != "done":
             # Malformed/unexpected response (bad JSON, new status we don't
             # know about) must NOT be treated as a silent success with an
