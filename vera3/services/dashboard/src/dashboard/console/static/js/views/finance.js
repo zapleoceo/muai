@@ -4,7 +4,9 @@ import { financeCalendar } from "./finance-calendar.js";
 import { obligationsPanel } from "./finance-obligations.js";
 import { balanceChart } from "./finance-balances.js";
 import { balanceLines } from "./finance-lines.js";
-import { feedPanel, feedState } from "./finance-feed.js";
+import { feedPanel, feedState, forgetFeed, presets } from "./finance-feed.js";
+import { questionsPanel } from "./finance-questions.js";
+import { paintCount, watchCounts } from "./finance-menu.js";
 import { monoPanel } from "./finance-mono.js";
 import { bybitPanel } from "./finance-bybit.js";
 import { h } from "../dom.js";
@@ -245,6 +247,7 @@ export function financeView(root,ctx) {
   let report=null,jumpFilter=null,unified=null,forecast=null,staleOverview=false,obligations=null;
   const filters={account:"",direction:"",visible:50};
   let primary="history",feedOn=null;
+  let menu=null,queue=null,queueError="",queueRun=0,queueBusy=false,panel=null,shown=null,followed=null;
   async function history(){
     const seq=generation;
     tab="history";report=null;editing=false;draw();
@@ -519,7 +522,7 @@ export function financeView(root,ctx) {
   function sectionTabs(items, selected, select) {
     const previous = page.querySelector(".fin-tabs")?.scrollLeft ?? 0;
     const nav = h("nav", {class:"fin-tabs", "aria-label":"Разделы финансов", "data-key":"finance-tabs"},
-      ...items.map(([key,label])=>btn(label,()=>select(key),"",{"aria-pressed":String(selected===key)})));
+      ...items.map(([key,label])=>btn(label,()=>select(key),"",{"aria-pressed":String(selected===key),"data-tab":key})));
     requestAnimationFrame(() => {
       if (!nav.isConnected) return;
       const active = nav.querySelector('[aria-pressed="true"]');
@@ -527,6 +530,71 @@ export function financeView(root,ctx) {
       nav.scrollLeft = Math.min(active.offsetLeft, Math.max(previous, active.offsetLeft + active.offsetWidth - nav.clientWidth));
     });
     return nav;
+  }
+  const ASKED=["questions","proposals"];
+  /** Вопросы и предложения есть в меню, пока они есть, неизвестны или открыты. */
+  const sections=()=>[["history","История"],["calendar","Календарь"],["unresolved","На разбор"],
+    ...(feedOn?.enabled?[...[["questions","Вопросы"],["proposals","Предложения"]].filter(([key])=>primary===key||menu?.[key]!==0),
+      ["feed","Транзакции"+(feedOn.review?" · "+feedOn.review:"")]]:[]),["sources","Источники"]];
+  function menuBar(){
+    const nav=sectionTabs(sections(),primary,key=>{primary=key;filters.visible=50;draw();});
+    paintMenu(nav);
+    return nav;
+  }
+  function paintMenu(nav){
+    for(const [key,count,more] of [["unresolved",menu?.review],...ASKED.map(k=>[k,menu?.[k],menu?.more])]) {
+      const item=nav.querySelector(`[data-tab="${key}"]`);
+      if(item) paintCount(item,count,more);
+    }
+  }
+  const shownMenu=()=>tab==="home"&&!editing&&data&&unified&&page.querySelector(":scope > .fin-tabs");
+  function countsChanged(next){
+    if(next===menu||next.month!==month) return; // a failed read repeats the numbers we already have
+    menu=next;
+    const nav=shownMenu();
+    if(!nav) return;
+    if([...nav.children].map(b=>b.dataset.tab).join()===sections().map(([key])=>key).join()) paintMenu(nav);
+    else nav.replaceWith(menuBar());
+    // The open list follows its number: the same change on the server moved both.
+    // Each new number is followed once: a list that still differs does not start a circle of requests.
+    const [late,now]=primary==="unresolved" ? [queue&&queue.cursor!==menu.cursor,menu.cursor]
+      : [ASKED.includes(primary)&&menu[primary]!=null&&shown!=null&&menu[primary]!==shown,menu[primary]];
+    if(!late) followed=null;
+    else if(followed!==now) {
+      if(primary==="unresolved") {followed=now;loadQueue();}
+      else if(!panel.contains(document.activeElement)) {followed=now;panel.reload();}
+    }
+  }
+  async function loadQueue(){
+    const run=++queueRun;
+    queueBusy=true;queueError="";
+    try {
+      const answer=await finance("/queue?"+new URLSearchParams({month}));
+      if(run!==queueRun) return;
+      queue=answer;
+      if(menu&&queue.cursor!==menu.cursor) recount(month);
+    } catch(err) {
+      if(run!==queueRun) return;
+      queueError=err.message;followed=null;
+    }
+    queueBusy=false;
+    if(primary==="unresolved"&&tab==="home"&&data&&!editing) preserve(page,draw);
+  }
+  function queueView(actions){
+    if(!queue&&!queueBusy&&!queueError) loadQueue();
+    const problem=queueError&&div("warning",queueError,btn("Повторить",()=>{loadQueue();draw();},"ghost"));
+    if(queue) return div("block",problem,unifiedHistory({...unified,items:queue.items,next:null},filters,actions));
+    return h("section",{class:"fin-card fin-ledger","aria-label":"История транзакций"},title("Неразобранные"),problem||note("Собираем очередь…"));
+  }
+  function questionsView(){
+    shown=null;
+    panel=questionsPanel({finance,presets,proposals:primary==="proposals",
+      onShown:count=>{shown=count;if(menu&&menu[primary]!=null&&menu[primary]!==count) recount(month);},
+      onAnswered:()=>{
+        forgetFeed();recount(month);
+        feedState(finance).then(s=>{feedOn=s;const nav=shownMenu();if(nav)nav.replaceWith(menuBar());});
+      }});
+    return panel;
   }
   function drawUnified(){
     if (!unified) {
@@ -538,20 +606,18 @@ export function financeView(root,ctx) {
     const existing=new Set(unified.items.map(item=>item.id));
     const additions=(drafts||[]).filter(r=>!existing.has(r.id)).map(row=>({...row,origin:"candidate",movement_day:row.day}));
     const combined={...unified,items:[...unified.items.map(r=>({...r,...attached[r.id]})),...additions].sort((a,b)=>b.movement_day.localeCompare(a.movement_day))};
-    const sections=[["history","История"],["calendar","Календарь"],["unresolved","На разбор"],
-      ...(feedOn?.enabled?[["feed","Транзакции"+(feedOn.review?" · "+feedOn.review:"")]]:[]),["sources","Источники"]];
-    const switcher=sectionTabs(sections,primary,key=>{primary=key;filters.visible=50;draw();});
     page.replaceChildren(...[h("header",{class:"fin-head fin-head-unified"},h("h1",{},"Финансы"),
       btn(icon("refresh",16),()=>refresh(),"plain fin-refresh",{"aria-label":"Обновить финансы"})),
-      switcher,staleOverview?note("Обновление недоступно. Показаны ранее прочитанные данные."):null,
+      menuBar(),staleOverview?note("Обновление недоступно. Показаны ранее прочитанные данные."):null,
       primary==="history"?balanceLines(unified,{finance,reload:async()=>{unified=await finance("/overview");preserve(page,draw);}}):null,
-      primary==="calendar"?financeCalendar({data,forecast,edit,add}):primary==="feed"&&feedOn?.enabled?feedPanel({finance,onReview:n=>{feedOn.review=n;}}):primary==="sources"?unifiedSources(unified,{stale:staleOverview,redraw:()=>preserve(page,draw)}):unifiedHistory(combined,filters,{
+      primary==="calendar"?financeCalendar({data,forecast,edit,add}):ASKED.includes(primary)?questionsView():
+        primary==="feed"&&feedOn?.enabled?feedPanel({finance,onReview:n=>{if(feedOn.review!==n)recount(month);feedOn.review=n;}}):primary==="sources"?unifiedSources(unified,{stale:staleOverview,redraw:()=>preserve(page,draw)}):(primary==="unresolved"?queueView:actions=>unifiedHistory(combined,filters,actions))({
         edit:row=>edit(row),review:row=>edit({...drafts?.find(item=>item.id===row.id),...row,
           kind:row.classification==="unverified"?"unknown":row.kind},true),redraw:()=>preserve(page,draw),
         async decide(row,mine) {
           const saved=await finance("/poster/review",{id:row.id,seen:row.seen,mine});
           unified={...unified,items:unified.items.map(r=>r.id===saved.id?{...r,...saved}:r)};
-          preserve(page,draw);
+          if(primary==="unresolved") await loadQueue();else {queue=null;recount(month);preserve(page,draw);}
         },
         async loadOlder() {
           const prev=unified;
@@ -673,6 +739,9 @@ export function financeView(root,ctx) {
       forecast=calendar || (background ? forecast : null);
       data={...result,balances,bybit};month=result.month;broker=null;sourceError="";drafts=null;attached={};next=null;
       busy=false;seen.clear();signatures.clear();
+      if(background&&primary==="unresolved") loadQueue();
+      else {queue=null;queueRun+=1;queueBusy=false;queueError="";}
+      recount(month);
       if(!code) code=Object.keys(data.balances?.currencies||{})[0]||Object.keys(data.summaries)[0]||"VND";
       if(background)preserve(page,draw);else draw();
       loadSources(seq);
@@ -699,6 +768,7 @@ export function financeView(root,ctx) {
   const observer=new ResizeObserver(resume);
   observer.observe(page);
   document.addEventListener("visibilitychange",resume);
+  const recount=watchCounts(page,finance,month,countsChanged);
   feedState(finance).then(s=>{feedOn=s;if(s.enabled&&tab==="home"&&!editing&&data)draw();});
   refresh();
   return {refresh};

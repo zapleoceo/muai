@@ -24,7 +24,7 @@ from vera_shared.projects.source_identity import (
 )
 from vera_shared.redact_view import redact_view
 
-from dashboard.console.finance import bidv, receipt
+from dashboard.console.finance import bidv, letter_cache, receipt
 from dashboard.console.finance.ledger import STORE, period
 from dashboard.console.inbox import policy, repo
 from dashboard.console.studio_team import state as st
@@ -467,7 +467,7 @@ async def collect(month: str, before: str = "") -> dict:
     return await BudgetAgent.review(month, before)
 
 
-def _permitted():
+def permitted():
     headers = [E.metadata_[key].as_string() for key in VERANDA_MAIL_FIELDS]
     pattern = veranda_mail_pattern()
     excluded = or_(*(func.lower(func.coalesce(value, "")).regexp_match(pattern)
@@ -491,7 +491,7 @@ def query():
     return select(E.id, E.source, E.account, E.project, E.occurred_at.label("at"),
                   E.metadata_.label("meta"), E.triage_metadata.label("triage"),
                   E.content_extra.label("extra"), E.content_text.label("content")).where(
-        E.triage_status == "done", *_permitted(),
+        E.triage_status == "done", *permitted(),
         or_(text & E.content_text.regexp_match(financial), text & E.metadata_["subject"].as_string().regexp_match(financial),
             attachment))
 
@@ -552,10 +552,14 @@ def place_quotes(items: list[dict]) -> list[dict]:
     return items
 
 
+async def _read_letters(rows: list[Mapping], chats: set[str], own: frozenset[str]) -> dict[int, list[dict]]:
+    return await letter_cache.parsed(rows, lambda row: extract(row, chats, own), sorted(chats), sorted(own), sorted(_scope()))
+
+
 async def folded(rows: list[dict], chats: set[str], own: frozenset[str], book: list[dict], posted: Mapping[str, str]) -> dict[int, list[dict]]:
     """Строки каждого письма. Переписка с цитатами складывается целиком, строка принадлежит письму своей главной суммы."""
     decided = saved_ids(book)
-    found = {row["id"]: extract(row, chats, own) for row in rows}
+    found = await _read_letters(rows, chats, own)
     result = {key: fold(place_quotes(items), decided) for key, items in found.items()}
     thread = E.metadata_["thread_id"].as_string()
     names = {str(r["meta"]["thread_id"]) for r in rows if r["source"] == "gmail" and (r["meta"] or {}).get("thread_id")}
@@ -566,11 +570,11 @@ async def folded(rows: list[dict], chats: set[str], own: frozenset[str], book: l
     threads = defaultdict(list)
     for row in letters:
         threads[row["account"], str(row["meta"]["thread_id"])].append(row)
-    for part in threads.values():
-        if not any(re.search(receipt.QUOTED, row["content"] or "") for row in part):
-            continue
+    parts = [part for part in threads.values() if any(re.search(receipt.QUOTED, row["content"] or "") for row in part)]
+    found |= await _read_letters([row for part in parts for row in part if row["id"] not in found], chats, own)
+    for part in parts:
         ids = [row["id"] for row in part]
-        items = [i for row in part for i in (found[row["id"]] if row["id"] in found else extract(dict(row), chats, own))]
+        items = [i for row in part for i in found[row["id"]]]
         # A copy of a rejected letter is rejected too, the quotes inside it are not.
         gone = {i["id"]: False for i in items if i["id"] not in decided and decided.get(posted.get(i["proof"])) is False}
         result.update({key: [] for key in ids if key in result})
@@ -623,7 +627,8 @@ async def posted_proofs(rows: list[dict]) -> dict[str, str]:
         async with get_session() as db:
             events = (await db.execute(query().where(E.id.in_({int(i.split("-")[1]) for i in old})))).mappings().all()
         chats, own = await repo.work_chats(), bidv.owned(rows)
-        proofs |= {i["proof"]: i["id"] for e in events for i in extract(dict(e), chats, own) if i["id"] in old and i["proof"]}
+        found = await _read_letters(events, chats, own)
+        proofs |= {i["proof"]: i["id"] for e in events for i in found[e["id"]] if i["id"] in old and i["proof"]}
     return proofs
 
 
@@ -655,6 +660,9 @@ def known_signatures(rows: list[dict]) -> set[tuple]:
     return known
 
 
+PAGE = 200
+
+
 class BudgetAgent:
     """Local, read-only Office agent. No model, scheduler, payment or ledger-write capabilities."""
 
@@ -665,7 +673,8 @@ class BudgetAgent:
                 "policy": {"department": "Личные финансы", "role": "Сверка чеков и платежей", "lead": None}}
 
     @staticmethod
-    async def review(month: str, before: str = "") -> dict:
+    async def review(month: str, before: str = "", size: int | None = PAGE) -> dict:
+        """Страница писем месяца, с `size=None` весь месяц сразу и без сводки о пропусках."""
         start, end = period(month)
         left, right = (datetime.combine(d, time(), st.TZ).astimezone(UTC).replace(tzinfo=None)
                        for d in (start, end))
@@ -677,12 +686,12 @@ class BudgetAgent:
         rows = await st.rows(STORE)
         stmt = month_letters(start, end, rows)
         async with get_session() as db:
-            if not before:
+            if size and not before:
                 # Count incomplete financial candidates without retrieving their content.
                 text, _, attachment = _signals()
                 missing = ~text & ~func.coalesce(attachment, False)
                 incomplete = select(E.source, E.triage_status, func.count(E.id)).where(
-                    *_permitted(), E.occurred_at >= left, E.occurred_at < right,
+                    *permitted(), E.occurred_at >= left, E.occurred_at < right,
                     or_(E.content_text.regexp_match(r"(?i)(?:чек|квитанци|плат[её]ж|оплат|оплач|списан|receipt|invoice|payment|charged)"),
                         E.category.in_(("receipt", "finance", "payment"))),
                     or_(E.triage_status != "done", missing),
@@ -696,7 +705,7 @@ class BudgetAgent:
                 if anchor is None:
                     raise HTTPException(409, "История изменилась. Обновите источники")
                 stmt = stmt.where(tuple_(E.occurred_at, E.id) < (anchor, int(before)))
-            result = await db.execute(stmt.order_by(E.occurred_at.desc(), E.id.desc()).limit(201))
+            result = await db.execute(stmt.order_by(E.occurred_at.desc(), E.id.desc()).limit(size and size + 1))
             batch = result.mappings().all()
         chats = await repo.work_chats()
         own = bidv.owned(rows)
@@ -704,7 +713,7 @@ class BudgetAgent:
         known = known_signatures(rows)
         state = await st.find("finance_review", "groups") or {}
         groups, attached, twins = {}, {}, set()
-        page = [dict(row) for row in batch[:200]]
+        page = [dict(row) for row in batch[:size]]
         ready = await folded(page, chats, own, rows, posted)
         for row in page:
             for item in ready[row["id"]]:
@@ -746,5 +755,5 @@ class BudgetAgent:
                 item["category"] = rule["category"]
             elif item["merchant"]["category"]:
                 item["category"] = item["merchant"]["category"]
-        return {"items": items, "attached": attached, "next": str(batch[199]["id"]) if len(batch) > 200 else None,
+        return {"items": items, "attached": attached, "next": str(batch[size - 1]["id"]) if size and len(batch) > size else None,
                 "channels": channels, "coverage": list(coverage.values())}

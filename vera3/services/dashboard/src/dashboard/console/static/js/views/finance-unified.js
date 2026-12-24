@@ -86,10 +86,10 @@ export function unifiedHistory(report, state, {edit, review, redraw, loadOlder, 
   const movement=select("Направление",[["","Все операции"],["income","Доход"],["expense","Расход"],
     ["transfer","Перевод"],["deposit","С депозита"],["unknown","Не подтверждено"],["settled","Отказы и предложения"]],
     state.direction,value=>{state.direction=value;state.visible=50;redraw();});
+  // What waits for the owner is decided by the server (review_queue.waiting): the menu shows the same number.
   const rows=items.filter(row=>accountOf(row,state.account)&&(state.direction==="settled" ? settled(row) :
-    (!state.unresolved || !settled(row)&&!confirmed(row)&&(missingFields(row).length || row.origin==="candidate" || row.review==="pending"))
-    &&row.classification!=="offer"&&(!state.direction || direction(row)===state.direction)));
-  const quiet=state.unresolved&&!state.direction ? items.filter(row=>settled(row)&&accountOf(row,state.account)).length : 0;
+    (state.unresolved ? row.open : row.classification!=="offer")&&(!state.direction || direction(row)===state.direction)));
+  const quiet=state.unresolved&&!state.direction ? items.filter(row=>!row.open&&accountOf(row,state.account)).length : 0;
   let group, lastDay;
   for (const row of rows.slice(0,state.visible)) {
     if (row.movement_day !== lastDay || !group) {

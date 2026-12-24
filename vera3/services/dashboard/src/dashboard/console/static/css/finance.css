@@ -37,6 +37,8 @@
   font-weight: var(--fw-medium); white-space: nowrap; }
 .fin-page .fin-tabs button:is(:hover,[aria-pressed=true]) { background: var(--hover); color: var(--ink); }
 .fin-page .fin-tabs button[aria-pressed=true] { color: var(--accent); background: var(--tint); }
+.fin-page .fin-tabs .counter { display: inline-block; min-width: 18px; margin-inline-start: 6px; padding: 0 5px;
+  line-height: 18px; font-size: var(--fs-xs); text-align: center; }
 .fin-page :is(.fin-card,.fin-form,.fin-split,.fin-fields,.fin-overview,.fin-metrics,.fin-block,.fin-category) {
   min-width: 0; display: grid; grid-template-columns: minmax(0,1fr); gap: 12px; align-content: start;
 }
@@ -242,7 +244,9 @@
     padding-inline: 2px; font-size: clamp(11px,3.4cqw,13px);
   }
   .fin-page .fin-head-unified ~ .fin-tabs:has(button:nth-child(5)) button { flex-basis: 28%; }
-  .fin-page .fin-head-unified ~ .fin-tabs:has(button:nth-child(5)) button:nth-last-child(-n+2) { flex-basis: 44%; }
+  .fin-page .fin-head-unified ~ .fin-tabs:has(button:nth-child(5)):not(:has(button:nth-child(6))) button:nth-last-child(-n+2),
+  .fin-page .fin-head-unified ~ .fin-tabs:has(button:nth-child(7)) button:nth-last-child(-n+4) { flex-basis: 44%; }
+  .fin-page .fin-head-unified ~ .fin-tabs .counter { min-width: 16px; margin-inline-start: 3px; padding: 0 4px; line-height: 16px; }
 }
 @container (max-width: 320px) {
   .fin-page:has(> .fin-head-unified) > .fin-tabs { gap: 1px; }
@@ -361,7 +365,6 @@ body.dark {
 .fin-feed-free { display: inline-flex; gap: 6px; flex: 1 1 220px; }
 .fin-feed-free input { min-width: 0; }
 .fin-feed-free button { flex: none; }
-.fin-feed-stack { display: grid; gap: 12px; min-width: 0; }
 .fin-question-list, .fin-question-ops { list-style: none; margin: 0; padding: 0; display: grid; min-width: 0; }
 .fin-question { padding: 12px 2px; border-block-start: 1px solid var(--separator); display: grid; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
 .fin-question > :is(button, .fin-badge) { justify-self: start; }
