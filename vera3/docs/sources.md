@@ -506,6 +506,12 @@ FROM sample
 (`shared/vera_shared/db/models_sources.py`, таблицы `slack_conversations` и
 `slack_threads`, миграция 024).
 
+## zalo
+
+Личный Zalo: `vera3-ingestor-zalo`, неофициальный клиент zca-js, события через `POST /event/zalo`.
+Ключ дедупликации — хэш аккаунта, чата и номера сообщения. Автор — алиас `(zalo, user:<id>)`.
+Подробности, риск и отключение: [zalo-personal.md](zalo-personal.md).
+
 ## voice (ноутбук)
 
 - Контейнера нет: приём в gateway — `POST /v1/voice/session` (см. `api.md`).

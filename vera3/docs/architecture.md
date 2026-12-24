@@ -54,6 +54,7 @@
 | `vera3-ingestor-instagram` | instagrapi inbox polling. Profile `optional`: off since 2026-08-28, not started by the deploy |
 | `vera3-ingestor-trello` | Trello actions-фид всех досок + суточный дайджест сроков. Профиль `optional`: ключей нет, деплой не поднимает |
 | `vera3-ingestor-slack` | Slack: сообщения каналов, личек и тредов (треды опрашиваются отдельно — history их не отдаёт) |
+| `vera3-ingestor-zalo` | Личный Zalo через zca-js: приём и отправка по проверенной карточке (`zalo-personal.md`). Без входа владельца по QR бездействует |
 | `vera3-dashboard` | HTMX UI on :8003 |
 | `vera3-prune` | daily `image prune -f` (dangling only) + `builder prune --filter until=72h`. Never `system prune -a` — the daemon is shared with aibroker/stepan2 and `-a` would delete their tagged images |
 

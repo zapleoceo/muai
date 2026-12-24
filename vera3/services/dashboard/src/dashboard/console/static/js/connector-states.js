@@ -5,6 +5,7 @@ export const CONNECTOR_STATES = {
   expired: "Нужен повторный вход", error: "Сбой связи", unknown: "Статус недоступен",
   disconnected: "Нет связи", stale: "Нет свежего сигнала", pairing: "Ждёт привязки", connecting: "Идёт проверка",
   manual: "Нет активных досок", boards: "Доски найдены", unsupported: "Пока недоступен",
+  replaced: "Уступает Zalo в браузере",
 };
 const ATTENTION = ["expired", "error", "partial", "unknown", "stale", "disconnected", "pairing"];
 const CONNECTED = ["connected", "partial", "online", "boards"];

@@ -40,7 +40,7 @@ SENT, FAILED, UNKNOWN = "sent", "failed", "unknown"
 OUTCOMES = (SENT, FAILED, UNKNOWN)
 MAX_LABEL, MAX_NOTE = 60, 300
 _YES = frozenset({"да", "ок", "ok", "отправляй", "отправь", "отправляйте", "подтверждаю", "согласен", "можно"})
-CHANNELS = {"telegram": "Telegram", "email": "почта", "calendar": "календарь", "other": "другой канал"}
+CHANNELS = {"telegram": "Telegram", "zalo": "Zalo", "email": "почта", "calendar": "календарь", "other": "другой канал"}
 
 
 class SendRefused(RuntimeError):
