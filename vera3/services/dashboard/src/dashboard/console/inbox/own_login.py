@@ -97,9 +97,10 @@ def past_notice(row: Row) -> Notice | None:
 
 async def known(row: Row) -> str | None:
     """The reason to store instead of an alarm, or None."""
-    found = notice(row)
+    if not (found := notice(row)):
+        return None
     login = row["at"]
-    if not found or not login - SKEW <= row["received_at"] <= login + DELAY:
+    if not login - SKEW <= row["received_at"] <= login + DELAY:
         return None
     params, why = found.params, None
     if "ip" in params:
