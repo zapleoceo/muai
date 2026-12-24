@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select, update
+from vera_shared.finance import repo
 
 from dashboard.console.financier import backlog_queue, suggestions
 from dashboard.console.financier.journal import columns, in_pairs, named_in, naming
@@ -74,10 +75,29 @@ async def _revise(row: Row, found: dict[int, Row], moved: set[int], now: datetim
 
 
 async def close_single(tx_ids: list[int], now: datetime) -> None:
-    """Пара предложена: вопросы о самих её операциях закрываются сразу, общие сверяет проход очереди."""
+    """Вопросы о самих операциях закрываются сразу, общие сверяет проход очереди."""
     for row in await _questions(suggestions_table.c.status == "open", suggestions_table.c.tx_id.in_(tx_ids)):
         if "similar" not in row["payload"]:
             await _revise(row, {}, named_in(row), now)
+
+
+async def close_covered(tx_id: int, now: datetime) -> None:
+    """Операция вошла в открытый вопрос или объяснение на всю группу: её прежний отдельный вопрос закрывается.
+
+    Обе строки перечитаны под блокировкой. Группу успели закрыть или сузить либо владелец уже ответил об операции:
+    отдельный вопрос остаётся."""
+    t = suggestions_table.c
+    async with st.atomic(), st._use() as s:
+        ids = [row["id"] for row in await naming([tx_id]) if row["status"] == "open"]
+        if len(ids) < 2:
+            return
+        found = await s.execute(columns().where(t.id.in_(ids), t.status == "open").order_by(t.id).with_for_update())
+        rows = [dict(row) for row in found.mappings()]
+        if (any(tx_id in (row["payload"].get("similar") or {}).get("tx_ids", ()) for row in rows)
+                and not await repo.owner_answered(s, [tx_id], "id")):
+            for row in rows:
+                if row["kind"] == "question" and row["tx_id"] == tx_id and "similar" not in row["payload"]:
+                    await _revise(row, {}, named_in(row), now)
 
 
 async def _release(refs: set[str], now: datetime) -> None:

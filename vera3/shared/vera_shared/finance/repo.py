@@ -6,11 +6,13 @@ import json
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
-from sqlalchemy import text
+from sqlalchemy import bindparam, inspect, text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
+from vera_shared.finance.explain_repo import OWNER_ANSWER, row_lock
 from vera_shared.timeutil import utc_naive_now
 
 
@@ -74,6 +76,46 @@ async def upsert_operations(account_id: int, operations: list[Operation]) -> int
                 "raw": json.dumps(op.raw, ensure_ascii=False, default=str),
             })
     return len(operations)
+
+
+async def _has(s: AsyncSession, table: str) -> bool:
+    return await (await s.connection()).run_sync(lambda c: inspect(c).has_table(table))
+
+
+async def _answered(s: AsyncSession) -> str:
+    """Условие «владелец объяснил операцию сам»: в самой операции или ручной правкой объяснения."""
+    said = f"COALESCE(({OWNER_ANSWER}), false)"
+    if await _has(s, "fin_explanations"):
+        said += " OR EXISTS (SELECT 1 FROM fin_explanations e WHERE e.tx_id = t.id AND e.edited_by_owner)"
+    return f"({said})"
+
+
+async def owner_answered(s: AsyncSession, keys: list[Any], by: Literal["external_hash", "id"] = "external_hash") -> set[Any]:
+    """Какие из операций владелец уже объяснил сам. Строки остаются заблокированы до конца транзакции `s`.
+
+    Ту же блокировку берут `feed.classify` и `explain_repo.owner_edit`: новый ответ ждёт нашей записи, а начатый
+    раньше виден здесь. Ответ читает отдельный запрос: снимок первого сделан до ожидания блокировки.
+    """
+    if not keys or not await _has(s, "fin_transactions"):
+        return set()
+    these, args = f" FROM fin_transactions t WHERE t.{by} IN :keys", {"keys": keys}
+    several = bindparam("keys", expanding=True)
+    await s.execute(text(f"SELECT t.id{these} ORDER BY t.id{row_lock(s)}").bindparams(several), args)
+    return set((await s.execute(
+        text(f"SELECT t.{by}{these} AND {await _answered(s)}").bindparams(several), args)).scalars())
+
+
+async def fill_counterparty(s: AsyncSession, names: dict[str, str]) -> int:
+    """Получатель от источника: `external_hash` -> имя. Записанное имя и операция с ответом владельца не меняются."""
+    if not names or not await _has(s, "fin_transactions"):
+        return 0
+    filled, answered = 0, await _answered(s)
+    for key, name in names.items():
+        filled += (await s.execute(text(
+            "UPDATE fin_transactions AS t SET counterparty_raw = :name, updated_at = :now"
+            f" WHERE t.external_hash = :key AND coalesce(trim(t.counterparty_raw), '') = '' AND NOT {answered}"),
+            {"name": name, "key": key, "now": utc_naive_now()})).rowcount
+    return filled
 
 
 async def sync_position(source: str, scope: str, endpoint: str) -> SyncPosition:

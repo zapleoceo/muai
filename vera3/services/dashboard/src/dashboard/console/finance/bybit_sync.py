@@ -7,12 +7,15 @@ from datetime import UTC, datetime, time
 from decimal import Decimal
 
 from fastapi import HTTPException
+from vera_shared.finance import repo
+from vera_shared.finance.recipient_name import identifies
 
 from dashboard.console.finance import balances, bybit, bybit_guard, ledger, sources
 from dashboard.console.studio_team import state as st
 
 STORE = "finance_bybit"
 CHANNEL = balances.BYBIT_CARD_CHANNEL
+HASH = "bybit-card:"  # prefix of fin_transactions.external_hash for card operations
 CARD_WAIT = 20  # seconds; longer than bybit_ledger.REQUEST_BUDGET, so the card gets the key before history goes on
 CARD_BUDGET = 35  # seconds for the whole read; with the wait it stays under the 60 s limit of the proxy
 
@@ -23,7 +26,7 @@ async def status() -> dict:
     if result:
         return {k: v for k, v in result.items() if k != "id"}
     return {"configured": bybit.configured(), "last_sync": None, "scope": None, "errors": [],
-            "counts": {"received": 0, "added": 0, "pending": 0, "declined": 0, "ignored": 0},
+            "counts": {"received": 0, "added": 0, "hold": 0, "pending": 0, "declined": 0, "ignored": 0},
             "snapshot_saved": False}
 
 
@@ -31,14 +34,32 @@ def _candidate(tx: dict, moment: datetime) -> dict:
     kind = tx["kind"]
     key = f"bybit-{moment:%Y%m}" + tx["id"][:26]
     title = "Возврат по карте" if kind == "refund" else "Покупка по карте"
+    name = tx.get("merchant", "")
     return {"id": key, "source": CHANNEL, "day": moment.date().isoformat(),
             "currency": tx["currency"], "amount": tx["amount"], "kind": kind,
-            "title": title + " · Bybit", "payer": "unknown", "account_owner": "unknown",
-            "merchant": {"name": "", "category": "", "id": "", "scope": "", "mixed": False},
+            "title": f"{title} · {name or 'Bybit'}", "payer": "unknown", "account_owner": "unknown",
+            "merchant": {"name": name, "category": "", "id": "", "scope": "", "mixed": False},
             "classification": "refund" if kind == "refund" else "receipt",
             "reason": "Сверьте сумму, плательщика и владельца счёта",
             "preview": moment.strftime("Bybit Card · %d.%m.%Y %H:%M"), "proof": tx["id"],
             "evidence": [key], "monthly_hint": False}
+
+
+def _merchant(item: dict) -> str:
+    return (item.get("merchant") or {}).get("name", "")
+
+
+def _named(old: dict, new: dict) -> dict:
+    """A stored operation only gains the shop name it lacked; everything else stays as first read."""
+    return old if _merchant(old) or not _merchant(new) else {**old, "title": new["title"], "merchant": new["merchant"]}
+
+
+async def _name_rows(items: dict, answered: set[str]) -> None:
+    """The mirror has no recipient for card rows, so the name goes to them here, in the same transaction."""
+    async with st._use() as s:
+        await repo.fill_counterparty(s, {
+            HASH + item["proof"]: name for item in items.values()
+            if item["proof"] not in answered and identifies(name := _merchant(item))})
 
 
 async def _snapshot(total: str, errors: list) -> bool:
@@ -77,7 +98,7 @@ async def sync(month: str, *, rollover: bool = False) -> dict:
     except TimeoutError:
         raise HTTPException(504, "Bybit отвечает слишком долго. Повторите через несколько минут") from None
     errors = list(result["errors"])
-    counts = {k: result.get(k, 0) for k in ("pending", "declined", "ignored")}
+    counts = {k: result.get(k, 0) for k in ("hold", "pending", "declined", "ignored")}
     counts.update(received=len(result["transactions"]), added=0)
     async with st.atomic():
         if bybit.account_scope() != scope:
@@ -85,6 +106,9 @@ async def sync(month: str, *, rollover: bool = False) -> dict:
         month_key = f"{scope}/{start:%Y-%m}"
         cache = await st.find(STORE, month_key) or {"items": {}}
         items = cache["items"]
+        async with st._use() as s:
+            answered = {key.removeprefix(HASH) for key in await repo.owner_answered(
+                s, [HASH + item["proof"] for item in items.values()])}
         for tx in result["transactions"]:
             if (tx["kind"] not in ("expense", "refund") or not left <= tx["at"] < right
                     or not re.fullmatch("[0-9a-f]{64}", tx["id"])):
@@ -92,12 +116,15 @@ async def sync(month: str, *, rollover: bool = False) -> dict:
                 continue
             moment = datetime.fromtimestamp(tx["at"]/1000, st.TZ)
             record = _candidate(tx, moment)
-            if record["id"] in items:
+            if old := items.get(record["id"]):
+                if old["proof"] not in answered:
+                    items[record["id"]] = _named(old, record)
                 continue
             items[record["id"]] = record
             counts["added"] += 1
         if items or not errors:
             await st.put(STORE, month_key, {"items": items, "at": st.clock()})
+            await _name_rows(items, answered)
         saved = False
         if not rollover and result["scope"] == "all" and result.get("total_usd") is not None:
             saved = await _snapshot(result["total_usd"], errors)
