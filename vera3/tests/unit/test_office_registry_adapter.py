@@ -34,8 +34,8 @@ def _tiers(monkeypatch):
 
 
 class Access:
-    async def verified(self, executor_id, epoch, now, *, session=None):
-        return frozenset({"Vera"})
+    async def proven(self, epochs, now):
+        return dict.fromkeys(epochs, frozenset({"Vera"}))
 
 
 async def _enrolled(principal: str = "claude") -> tuple[str, str]:

@@ -272,7 +272,7 @@ Console получает доступных адресатов и версию �
 сессия или аккаунт держателя (`data.holder_changed`) либо это первое обращение после срока
 ожидания (`data.wait_over`). Старые строки `heartbeat` читаются по-прежнему. Когда держателя
 видели последний раз, показывают события вместе с `holder_seen_at`: так считают `last_seen`
-в Пульте, `last_attempt_at` в дисциплине и возврат карточки после ожидания в `pm_recovery`.
+в Пульте и возврат карточки после ожидания в `pm_recovery`.
 Перед выкладкой кода применить
 `scripts/apply_migration.sh infra/migrations/123_room_task_holder_seen.sql`.
 `update` с `note` или `status` — `progress`: ставит `last_progress_at` и
