@@ -18,14 +18,14 @@ const direct=(id,extra)=>new UserMessage(SELF,raw(id,extra))
 const group=(id,extra)=>new GroupMessage(SELF,raw(id,{idTo:GROUP,...extra}))
 
 // Stands for zca-js: records every contact with Zalo, sends nothing anywhere.
-function fake({refuse=()=>false}={}) {
+function fake({refuse=()=>false,own=()=>SELF}={}) {
   const log=[], apis=[], codes=[]
   function api() {
     const listener=new EventEmitter()
     listener.start=()=>log.push('listen')
     listener.stop=()=>log.push('stop')
     listener.requestOldMessages=(type,last)=>log.push(['old',type,last])
-    const live={listener,getOwnId:()=>SELF,
+    const live={listener,getOwnId:own,
       getContext:()=>({imei:'fixture-imei',userAgent:'fixture-agent',cookie:{toJSON:()=>({cookies:[{key:'fixture-cookie'}]})}}),
       getGroupInfo:async ids=>{log.push(['groups',ids]); return {gridInfoMap:{[GROUP]:{name:'Family'}}}},
       getUserInfo:async()=>({changed_profiles:{x:{userId:'303',displayName:'Minh'}}}),
@@ -203,6 +203,27 @@ test('messages missed while offline are new, not history; the link date survives
   await settle()
   assert.deepEqual((await events(db)).map(e=>[e.metadata.message_id,e.metadata.history]),
     [['20',false],['10',true],['30',false],['40',false]])
+})
+
+test('another account starts its own link date',async t=>{
+  const errors=[], refused=Object.assign(Error('no'),{name:'ZcaApiError'})
+  let uid=SELF
+  const {db,apis,codes,receiver}=await link(t,fake({refuse:()=>errors.shift(),own:()=>uid}))
+  errors.push(...Array(4).fill(refused))
+  apis[0].listener.emit('closed',1006,'')
+  for (const wait of [5000,60000,120000,180000]) {
+    t.mock.timers.tick(wait)
+    await settle()
+  }
+  assert.equal(receiver.status().state,'expired')
+  uid='909'
+  receiver.pairing('start',{session:owner})
+  codes[1].confirm()
+  await settle()
+  assert.deepEqual([db.session().self,db.session().linkedAt],['909',NOW+365000])
+  apis[1].listener.emit('old_messages',[direct(1,{ts:String(NOW+60000)})],0)
+  await settle()
+  assert.equal((await events(db))[0].metadata.history,true)
 })
 
 test('a login confirmed after cancelling is signed out at Zalo',async t=>{

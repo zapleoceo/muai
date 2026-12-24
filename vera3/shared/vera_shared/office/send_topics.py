@@ -30,27 +30,26 @@ _PRIVATE = (
     r"\b(?:диагноз|медкарт|истори\w* болезни|результат\w* анализ|паспорт\w*|снилс|инн\b|свидетельств\w* о рождении)",
     r"\b(?:diagnosis|medical record|passport)\b",
 )
-# Вьетнамский сверяется без диакритики: так пишут и люди, и телефоны.
+# Вьетнамский. Слово ищется в точном написании, а без диакритики только там, где его не спутать с обычным:
+# «ho chieu nay den» это «họ chiều nay đến», а не паспорт. Имя Tien или Toan пишут с заглавной буквы.
+_VI_WHO = r"(?:(?:cho|anh|em|chị|cô|chú|bác|bạn|mình|tôi|chi|co|chu|bac|ban|minh|toi)\W+){0,3}"
+_VI_SUM = (r"\d[\d.,]*\s?(?:k|tr|triệu|nghìn|ngàn|tỷ|đồng|đ|trieu|nghin)\b"
+           r"(?!\s+(?:lượt|người|dân|ảnh|tin|bước|sao|km|view|follow|run|luot|nguoi|dan|anh chup))")
 _VIETNAMESE = (
-    r"\b(?:chuyen (?:khoan|tien)|ck|thanh toan|(?:tra|gui|nop|hoan|nhan|rut|vay|muon|no|ung|tam ung) tien|tien (?:coc|mat|luong|cong|thue|phong|nha)|dat coc|hoa don|ngan hang|(?:so )?tai khoan|stk|so the|the tin dung)\b",
-    r"\d\s?(?:trieu|tr|nghin|ngan|ty|dong)\b|\d{1,3}(?:[.,]\d{3})+\s?d\b|\d{4,}\s?d\b",
-    r"\b(?:chuyen|gui|tra|dua)\b.{0,30}\d\s?k\b",
-    r"\b(?:mat khau|(?:ma|so) (?:xac nhan|xac thuc|xac minh|bao mat|bi mat|truy cap|kich hoat|pin|otp)|khoa (?:api|bi mat)|cum tu khoi phuc|dang nhap|truy cap|quan tri vien|cap quyen|quyen (?:admin|quan tri|chinh sua))\b",
-    r"\b(?:ho chieu|can cuoc|cccd|cmnd|chung minh (?:nhan dan|thu)|giay khai sinh|benh an|chan doan|ket qua xet nghiem|ma so thue)\b",
+    r"\b(?:chuyển (?:khoản|tiền)|(?:gửi|trả|nộp|hoàn|nhận|rút|vay|mượn) tiền(?! (?:đạo|vệ|bối|tố|sử|đề)\b)|thanh toán|đặt cọc|h(?:óa|oá) đơn)\b",
+    r"\btiền (?:cọc|mặt|lương|thuê|phòng|nhà|điện|nước|phạt|lãi|thưởng)\b|\b(?:số tài khoản|stk|số thẻ|thẻ tín dụng|mã số thuế)\b",
+    r"\b(?:chuyen khoan|(?:chuyen|tra|hoan|vay) (?-i:tien)|thanh (?-i:toan)|dat coc|(?-i:tien) coc|so tai khoan|the tin dung|ma so thue)\b",
+    r"\d(?:[.,]\d{3})+\s?(?-i:đ)\b|\d{4,}(?-i:đ)\b",
+    r"(?:\d(?:[.,]\d{3})+|\d\s?(?:triệu|nghìn|ngàn|tỷ)) (?-i:đồng)\b(?! (?:nghiệp|bào|hồ|chí|đội))",
+    rf"\b(?:chuyển|gửi|trả|đưa|nợ|vay|mượn|cọc|(?<!đánh )giá|phí|lương|ck|chuyen)\W+{_VI_WHO}{_VI_SUM}|{_VI_SUM}\W+ck\b",
+    r"\b(?:mật khẩu|mã (?:xác nhận|xác thực|bảo mật|truy cập|otp|pin)|cấp quyền|quyền (?:truy cập|quản trị|admin))\b",
+    r"\b(?:mat khau|ma (?:xac nhan|xac thuc|bao mat|truy cap|otp)|cap quyen|quyen (?:truy cap|quan tri|admin))\b",
+    r"\b(?:hộ chiếu|căn cước|cccd|cmnd|chứng minh nhân dân|giấy khai sinh|bệnh án|kết quả xét nghiệm|chung minh nhan dan|giay khai sinh|ket qua xet nghiem)\b",
+    r"\bchẩn đoán (?:bệnh|mắc|ung thư|tiểu đường|viêm|của bác sĩ)|\bbác sĩ\b.{0,20}\bchẩn đoán\b",
 )
-# Без диакритики эти слова совпали бы с обычными: tiền и tiện, mua и mưa.
-_VIETNAMESE_EXACT = (r"\btiền\b", r"\bmua\b", r"\d\s?đ\b")
-_OWNER_TOPIC = re.compile("|".join(_MONEY + _ACCESS + _PRIVATE + _VIETNAMESE_EXACT), re.IGNORECASE)
-_OWNER_TOPIC_PLAIN = re.compile("|".join(_VIETNAMESE), re.IGNORECASE)
-
-
-def _plain(text: str) -> str:
-    """Текст без диакритики: «Chuyển khoản» → «chuyen khoan»."""
-    letters = unicodedata.normalize("NFD", text.casefold().replace("đ", "d"))
-    return "".join(c for c in letters if not unicodedata.combining(c))
+_OWNER_TOPIC = re.compile("|".join(_MONEY + _ACCESS + _PRIVATE + _VIETNAMESE), re.IGNORECASE)
 
 
 def owner_topic(text: str) -> bool:
     """Проверки DOT или Дуэта мало: в тексте деньги, реквизиты, доступ, секрет или личные данные."""
-    text = unicodedata.normalize("NFC", text)
-    return bool(_OWNER_TOPIC.search(text) or _OWNER_TOPIC_PLAIN.search(_plain(text)))
+    return _OWNER_TOPIC.search(unicodedata.normalize("NFC", text)) is not None
