@@ -41,7 +41,7 @@ RETRIES = 10  # дней с неразобранными чеками за пр�
 # Правила принадлежности меняются только с перезапуском, поэтому после него движение денег читается с начала.
 _flow_cursor: dict[str, int] = {}
 _REASONS = {poster.BY_CLIENT: "имя совпало с карточкой клиента", poster.BY_PAYEE: "получатель записан вашим именем",
-            poster.BY_MENTION: "в комментарии есть ваше имя", poster.BY_ID: "номер убран из подтверждённых"}
+            poster.BY_MENTION: "в комментарии есть ваше имя", poster.BY_ID: "номер указан в настройках"}
 _METHODS = {"cash": "наличными", "card": "картой", "cash+card": "наличными и картой", "account": "по безналу"}
 
 
@@ -100,9 +100,9 @@ async def _cashflow(start: date, end: date, scope: str) -> SyncResult:
     ref = SOURCE + ":" + scope
     stored = {TOPUP: await deposit_repo.active(ref, TOPUP), DIVIDEND: await deposit_repo.active(ref + CAFE, DIVIDEND)}
     decisions = (await poster_review.load(scope)).get("decisions", {})
-    mine = {(op, n) for op, rows in stored.items() for n in rows
+    asked = {(op, n) for op, rows in stored.items() for n in rows
             if (d := decisions.get(poster_review.key(op, n))) and d["mine"]}
-    flow = await poster.cashflow(start, end, stored, mine)
+    flow = await poster.cashflow(start, end, stored, asked)
     known, everywhere = {(c.op, c.number) for c in flow.found}, set().union(*flow.seen.values())
     for op, rows in stored.items():
         for n, r in rows.items():
@@ -191,7 +191,7 @@ def _has(rows: list[dict], *ops: str) -> bool:
     return any(r["op"] in ops for r in rows)
 
 
-def _note(op: str, row: dict, mine: bool | None) -> str:
+def _note(op: str, row: dict, mine: bool | None, changed: bool) -> str:
     if row["state"] == MISSING:
         return "Неизвестно: Poster больше не показывает эту операцию, но и не отметил её удалённой"
     if row["state"] != CHARGED:
@@ -199,7 +199,8 @@ def _note(op: str, row: dict, mine: bool | None) -> str:
     how = _METHODS.get(row["method"] or "", "способ неизвестен")
     if mine is None:
         what = "Дивиденды" if op == DIVIDEND else "Депозит"
-        return f"Нужно подтвердить: {_REASONS.get(row['proof'], 'основание неизвестно')} · {what}: {how} · нигде не учтено"
+        why = "запись в Poster изменилась после вашего решения" if changed else _REASONS.get(row["proof"], "основание неизвестно")
+        return f"Нужно подтвердить: {why} · {what}: {how} · нигде не учтено"
     if not mine:
         return "Не ваша операция · нигде не учтена"
     return {OP_TYPE: "Оплата с депозита · в расходы не входит",
@@ -211,13 +212,14 @@ def _note(op: str, row: dict, mine: bool | None) -> str:
 def _item(row: dict, decisions: dict) -> dict:
     op, amount, mine = row["op"], Decimal(str(row["amount"])), poster_review.is_mine(row, decisions)
     live, unknown = row["state"] == CHARGED, row["state"] == MISSING or row["state"] == CHARGED and mine is None
-    decided = poster_review.key(op, row["number"]) in decisions
+    cafe = op in (TOPUP, DIVIDEND)
     return {"id": f"deposit:{row['id']}", "movement_day": str(row["day"]), "day": str(row["day"]),
             "account": ACCOUNT if op in (OP_TYPE, TOPUP) else CAFE_ACCOUNT, "currency": row["currency"],
             "amount": format(abs(amount), "f"),
             "sign": "" if not (live and mine and amount) else "+" if amount > 0 else "−",
-            "kind": op, "title": row["description"], "note": _note(op, row, mine),
-            "review": "decided" if decided else "pending" if live and mine is None else "",
+            "kind": op, "title": row["description"], "note": _note(op, row, mine, poster_review.key(op, row["number"]) in decisions),
+            "review": "" if not cafe else "decided" if mine is not None else "pending" if live else "",
+            "seen": poster_review.fingerprint(row) if cafe else "",
             "account_source": "Poster", "account_owner": "self" if mine else "unknown", "origin": "deposit",
             "status": "unknown" if unknown else "cancelled" if not (live and mine)
             else "funding_unknown" if op == OP_TYPE else "reference"}

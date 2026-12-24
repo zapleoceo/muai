@@ -547,7 +547,7 @@ export function financeView(root,ctx) {
         edit:row=>edit(row),review:row=>edit({...drafts?.find(item=>item.id===row.id),...row,
           kind:row.classification==="unverified"?"unknown":row.kind},true),redraw:()=>preserve(page,draw),
         async decide(row,mine) {
-          const saved=await finance("/poster/review",{id:row.id,mine});
+          const saved=await finance("/poster/review",{id:row.id,seen:row.seen,mine});
           unified={...unified,items:unified.items.map(r=>r.id===saved.id?{...r,...saved}:r)};
           preserve(page,draw);
         },

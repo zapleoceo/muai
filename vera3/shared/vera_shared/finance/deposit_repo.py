@@ -122,7 +122,8 @@ async def entries(ref: str) -> list[dict[str, Any]]:
     async with get_session() as s:
         rows = await s.execute(text(
             "SELECT t.id, t.op_type AS op, t.at, t.day, t.amount, t.currency, t.description, t.raw->>'state' AS state,"
-            " t.raw->>'method' AS method, t.raw->>'number' AS number, t.raw->>'proof' AS proof FROM fin_transactions t"
+            " t.raw->>'method' AS method, t.raw->>'number' AS number, t.raw->>'proof' AS proof,"
+            " t.raw->>'category' AS category, t.raw->>'comment' AS comment FROM fin_transactions t"
             " JOIN fin_accounts a ON a.id = t.account_id WHERE a.provider_ref IN (:ref, :cafe)"
             " ORDER BY t.at DESC, t.id DESC"), {"ref": ref, "cafe": ref + CAFE})
         return [dict(r) for r in rows.mappings()]

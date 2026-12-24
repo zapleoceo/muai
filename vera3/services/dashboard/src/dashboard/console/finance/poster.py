@@ -36,8 +36,8 @@ _CLOSED = "2"
 _REFUND = "2"  # print_fiscal: фискальный возврат
 _PAID_FROM = {"1": "account", "2": "account", "3": "cash"}  # тип счёта кафе, finance.getAccounts
 _CATEGORIES = {TOPUP: "TOPUP_CATEGORIES", DIVIDEND: "DIVIDEND_CATEGORIES"}
-# Почему операция кафе показана владельцу. Имя — только повод спросить; своей её делает подтверждённый номер.
-BY_CLIENT, BY_PAYEE, BY_MENTION, BY_ID = "client", "payee", "mention", "confirmed"
+# Почему операция кафе показана владельцу. Это лишь повод спросить: своей её делает только его решение.
+BY_CLIENT, BY_PAYEE, BY_MENTION, BY_ID = "client", "payee", "mention", "listed"
 _TOPPED = re.compile(r"(.+) topped up the e-Wallet (?:in cash|with a card)")  # этот текст пишет сам Poster
 # httpx пишет в журнал полный адрес запроса, а Poster принимает токен только в адресе.
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -192,11 +192,6 @@ def _ids(name: str) -> set[str]:
     return set(re.findall(r"[0-9]+", _env(name)))
 
 
-def confirmed() -> set[str]:
-    """Номера операций, которые владелец подтвердил в настройках."""
-    return _ids("CONFIRMED")
-
-
 def reads(op: str) -> bool:
     return bool(_ids(_CATEGORIES[op]))
 
@@ -226,13 +221,15 @@ def _reason(op: str, comment: str, client: str) -> str | None:
 
 
 def _operation(op: str, category: str, row: dict, client: str, account: str | None, old: Mapping | None,
-               mine: bool) -> Check | None:
+               asked: bool) -> Check | None:
     number, comment = str(int(row["transaction_id"])), _spaced(row["comment"])
     # Хеш вместо текста: по нему видно, что комментарий не меняли, а чужие слова не сохраняются.
     digest = hashlib.sha256(comment.encode()).hexdigest()
-    reason = _reason(op, comment, client) or (BY_ID if mine else None)
+    reason = _reason(op, comment, client)
     if reason is None and old and old["comment"] == digest:
         reason = old["proof"]  # имя сменили в карточке клиента, сама операция прежняя
+    if reason is None and asked:
+        reason = BY_ID
     if reason is None:
         return Check(number, "removed", op=op) if old else None
     if str(row["delete"]) == "1":
@@ -243,8 +240,11 @@ def _operation(op: str, category: str, row: dict, client: str, account: str | No
 
 
 async def cashflow(start: date, end: date, stored: Mapping[str, Mapping[str, Mapping]],
-                   mine: Collection[tuple[str, str]]) -> Cashflow:
-    """Метод отдаёт операции всего кафе: чужие строки остаются только в памяти этого вызова."""
+                   asked: Collection[tuple[str, str]]) -> Cashflow:
+    """Метод отдаёт операции всего кафе: чужие строки остаются только в памяти этого вызова.
+
+    asked — операции, которые владелец уже признал своими: их видно, даже если комментарий теперь о другом.
+    """
     me = await _client()
     client = _spaced(f"{me['firstname'] or ''} {me['lastname'] or ''}")
     paid_from = {str(a["account_id"]): _PAID_FROM.get(str(a["type"])) for a in await _request(ACCOUNTS)}
@@ -260,7 +260,7 @@ async def cashflow(start: date, end: date, stored: Mapping[str, Mapping[str, Map
                     number = str(int(row["transaction_id"]))
                     seen.add(number)
                     check = _operation(op, category, row, client, paid_from.get(str(row["account_id"])),
-                                       stored.get(op, {}).get(number), number in confirmed() or (op, number) in mine)
+                                       stored.get(op, {}).get(number), number in _ids("CANDIDATES") or (op, number) in asked)
                 except FAILURES:
                     result.unclear.add(str(row.get("transaction_id")))
                     continue

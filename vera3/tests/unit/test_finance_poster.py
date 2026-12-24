@@ -73,7 +73,7 @@ class FakeStore:
 
     async def entries(self, ref):
         return [{"id": r["id"], "op": o, "day": r["day"], "at": r["at"], "amount": r["amount"], "currency": "VND",
-                 "number": n, **{k: r["raw"][k] for k in ("state", "method", "proof")}, "description": deposit_repo._OPS[o][2].format(n)}
+                 "number": n, **{k: r["raw"][k] for k in ("state", "method", "proof", "category", "comment")}, "description": deposit_repo._OPS[o][2].format(n)}
                 for (a, o, n), r in self.rows.items() if a in (ref, ref + deposit_repo.CAFE)]
 
 
@@ -299,7 +299,8 @@ async def rows_of(op):
 
 
 async def decide(op, number, mine):
-    return await poster_sync.decide(poster_review.Decision(id=f"deposit:{op}-{number}", mine=mine))
+    seen = (await rows_of(op))[number]["seen"]
+    return await poster_sync.decide(poster_review.Decision(id=f"deposit:{op}-{number}", seen=seen, mine=mine))
 
 
 TOPUP, DIVIDEND = deposit_repo.TOPUP, deposit_repo.DIVIDEND
@@ -331,18 +332,57 @@ async def test_owner_can_reject_and_return_a_candidate(sqlite_db, cafe):
     assert (row["account_owner"], row["status"], row["sign"], row["review"]) == ("unknown", "cancelled", "", "decided")
     assert (await decide(DIVIDEND, "6", None))["review"] == "pending"
     for op, number in ((deposit_repo.OP_TYPE, "11"), (DIVIDEND, "999")):
-        with pytest.raises(HTTPException):
-            await decide(op, number, True)
+        with pytest.raises(HTTPException) as refused:
+            await poster_sync.decide(poster_review.Decision(id=f"deposit:{op}-{number}", seen="", mine=True))
+        assert refused.value.status_code == 404
 
 
-async def test_number_confirmed_in_settings_is_his_until_it_is_withdrawn(sqlite_db, cafe, monkeypatch):
+async def test_number_from_settings_is_only_a_candidate(sqlite_db, cafe, monkeypatch):
     cafe.flows["80"].append(flow("20", "80", -700, "аванс"))
-    monkeypatch.setenv("VERA_POSTER_CONFIRMED", "3, 20")
+    monkeypatch.setenv("VERA_POSTER_CANDIDATES", "20")
     await poster_sync.tick()
-    assert (await rows_of(TOPUP))["3"]["account_owner"] == (await rows_of(DIVIDEND))["20"]["account_owner"] == "self"
-    monkeypatch.setenv("VERA_POSTER_CONFIRMED", "")
+    row = (await rows_of(DIVIDEND))["20"]
+    assert (row["account_owner"], row["review"]) == ("unknown", "pending") and "номер указан в настройках" in row["note"]
+    assert (await decide(DIVIDEND, "20", True))["account_owner"] == "self"
+
+
+CHANGES = [{"comment": "Test Ownerson topped up the e-Wallet in cash"}, {"comment": "Test Owner topped up the e-Wallet with a card"},
+           {"amount": "20000100"}, {"date": "2026-01-08 01:30:00"}, {"date": "2026-01-07 01:31:00"}, {"account_id": "1"},
+           {"category_id": "71"}]
+
+
+@pytest.mark.parametrize("change", CHANGES)
+async def test_changed_operation_needs_a_new_decision(sqlite_db, cafe, monkeypatch, change):
+    monkeypatch.setattr(ledger, "today", lambda: date(2026, 1, 20))
     await poster_sync.tick()
-    assert {r["review"] for r in (*(await rows_of(TOPUP)).values(), *(await rows_of(DIVIDEND)).values())} == {"pending"}
+    old = (await rows_of(TOPUP))["1"]
+    await decide(TOPUP, "1", True)
+    await poster_sync.tick()
+    assert (await rows_of(TOPUP))["1"]["account_owner"] == "self"  # без изменений решение действует
+    row = {**cafe.flows["70"].pop(0), **change}
+    cafe.flows[row["category_id"]].insert(0, row)
+    for _ in range(2):
+        await poster_sync.tick()
+        now = (await rows_of(TOPUP))["1"]
+        assert (now["account_owner"], now["status"], now["sign"], now["review"]) == ("unknown", "unknown", "", "pending")
+        assert "изменилась после вашего решения" in now["note"]
+    assert "Пополнения: прочитано, нужно подтвердить: 2" in await checks_status()
+    for mine in (True, False, None):  # решение по старому экрану
+        with pytest.raises(HTTPException) as refused:
+            await poster_sync.decide(poster_review.Decision(id=old["id"], seen=old["seen"], mine=mine))
+        assert refused.value.status_code == 409 and "изменилась в Poster" in refused.value.detail
+    assert (await rows_of(TOPUP))["1"]["review"] == "pending"
+    assert (await decide(TOPUP, "1", True))["account_owner"] == "self"
+
+
+async def test_operation_moved_to_another_kind_is_not_his(sqlite_db, cafe, monkeypatch):
+    monkeypatch.setattr(ledger, "today", lambda: date(2026, 1, 20))
+    await poster_sync.tick()
+    await decide(TOPUP, "3", True)
+    cafe.flows["80"].append({**cafe.flows["70"].pop(2), "category_id": "80"})
+    await poster_sync.tick()
+    assert (await rows_of(TOPUP))["3"]["status"] == "cancelled"
+    assert (await rows_of(DIVIDEND))["3"]["review"] == "pending"
 
 
 async def test_rows_saved_as_his_by_name_ask_again_without_any_reading(sqlite_db, cafe, monkeypatch):
