@@ -30,7 +30,7 @@ async def _open(chromium, served, width, fixtures):
         fixtures["activity_read"] = True
         prior = {"id": "synthetic-prior", "at": at, "kind": "handoff_accept", "label": "Передача",
                  "room": "main", "task_id": "T-held", "title": "Синтетическая карточка",
-                 "source": {"agent": "dispatcher"}, "target": {"agent": "finance"}}
+                 "offer_id": "offer-1", "source": {"agent": "dispatcher"}, "target": {"agent": "finance"}}
         items = [prior]
         if event := fixtures.get("new_event"):
             items.insert(0, {**prior, **event})
@@ -247,6 +247,13 @@ async def test_virtual_office_only_animates_new_confirmed_scoped_transfer(served
         await refresh.click()
         await expect(routes).to_have_count(1)
         await expect(office.locator(".vo-route-info")).to_contain_text("Диспетчер → Финансист")
+        # Предложение и запись без номера не выдаются за состоявшуюся передачу.
+        for event, words in (({"kind": "offer_sent", "offer_id": "offer-2"}, "Финансист · предложено"),
+                             ({"offer_id": None}, "Финансист · без номера")):
+            fixtures["new_event"] = {"id": "synthetic-" + words, **event}
+            await refresh.click()
+            await expect(office.locator(".vo-route-info")).to_contain_text(words)
+            await expect(routes).to_have_count(0)
         # Этап без передачи подсвечивает агента и не рисует выдуманный маршрут.
         fixtures["new_event"] = {"id": "synthetic-step", "kind": "claimed", "label": "Задача принята",
                                  "source": {"agent": "finance"}, "target": None}

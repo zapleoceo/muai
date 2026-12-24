@@ -76,7 +76,7 @@ def _routes(count=len(NAMES), down=(), moves=None, twin=False):
     async def activity(route):
         def move(n, source, target, minutes):
             return {"id": f"event:{n}", "at": _iso(minutes=minutes), "kind": "handoff_accept", "label": "Передача принята",
-                    "room": "main", "task_id": "T-1", "title": "Собрать отчёт", "source": source, "target": target}
+                    "room": "main", "task_id": "T-1", "title": "Собрать отчёт", "offer_id": f"offer-{n}", "source": source, "target": target}
         duet, lead = {"agent": "claude-duet", "session": "Duet-1"}, {"agent": "claude", "session": "Claude-A"}
         items = [
             move(1, {"agent": "dispatcher"}, lead, 2), move(2, duet, lead, 5), move(3, lead, duet, 6), move(4, duet, lead, 9),
@@ -238,14 +238,16 @@ async def test_missing_portrait_is_asked_once_and_leaves_initials(served, chromi
 
 @pytest.mark.parametrize("moves,line,sent", [
     ([("question", "T-1", None), ("request", "T-2", None)], None, None),
-    ([("handoff_offer", "T-2", "a"), ("handoff_accept", "T-1", "b")], "→2", "отдал 2"),
-    ([("handoff_accept", "T-1", "a"), ("handoff_offer", "T-1", "a"), ("question", "T-1", None)], "→1", "отдал 1"),
-    # На границе часа: принятие старого предложения и новое предложение той же карточки — две передачи.
-    ([("offer_sent", "T-1", "new"), ("offer_accepted", "T-1", "old")], "→2", "отдал 2"),
-    # Без номера предложения связь не доказана: записи не склеиваются.
-    ([("handoff_accept", "T-1", None), ("handoff_offer", "T-1", None)], "→2", "отдал 2"),
+    ([("handoff_accept", "T-2", "a"), ("handoff_accept", "T-1", "b")], "→2", "отдал 2 · получил 0 · по"),
+    ([("handoff_accept", "T-1", "a"), ("handoff_offer", "T-1", "a"), ("question", "T-1", None)], "→1", "отдал 1 · получил 0 · по"),
+    # Предложение без принятия — не передача.
+    ([("handoff_offer", "T-1", "a")], "→предложено 1", "отдал 0 · получил 0 · предложил 1"),
+    # На границе часа: принятие старого предложения и новое предложение той же карточки.
+    ([("offer_sent", "T-1", "new"), ("offer_accepted", "T-1", "old")], "→1предложено 1", "отдал 1 · получил 0 · предложил 1"),
+    # Без номера предложения связь не доказана: ни приём, ни предложение передачей не считаются.
+    ([("handoff_accept", "T-1", None), ("handoff_offer", "T-1", None)], "→без номера 2", "отдал 0 · получил 0 · без номера 2"),
 ])
-async def test_offer_and_its_acceptance_are_one_handoff_only_by_offer_id(served, chromium, moves, line, sent):
+async def test_only_an_acceptance_with_the_same_offer_id_is_a_handoff(served, chromium, moves, line, sent):
     page, errors = await _open(chromium, served, 1280, {"inbox_error": False, "routes": _routes(moves=moves)})
     try:
         office = page.locator("#launcher .vo-office")
@@ -254,11 +256,14 @@ async def test_offer_and_its_acceptance_are_one_handoff_only_by_offer_id(served,
         hop = office.locator(".vo-hop[data-from=dev][data-to=pm]")
         await expect(hop).to_have_count(1 if line else 0)
         await expect(office.locator(".vo-link")).to_have_count(1 if line else 0)
+        await expect(office.locator(".vo-link[data-done=true]")).to_have_count(1 if re.match(r"→\d", line or "") else 0)
         await office.locator(".vo-person", has_text="Claude-A").click()
         panel = office.locator("#vo-dept-detail")
         await expect(panel.locator("h4")).to_have_text("Claude-A")
         if line:
             await expect(hop).to_have_text(line)
+            await expect(hop).to_be_visible()
+            assert await hop.evaluate("e => e.getBoundingClientRect().right <= e.closest('.vo-plan').getBoundingClientRect().right + 1")
             await expect(panel).to_contain_text(sent)
         else:
             await expect(panel).not_to_contain_text("Передачи за час")
@@ -339,7 +344,8 @@ NEEDED = {"queue/board": ["items"], "overview": ["registrations"], "agents": ["a
 @pytest.mark.parametrize("fault", ["нет данных", "устарели", "неполные", "сбой"])
 async def test_unknown_is_never_shown_as_confirmed(served, chromium, fault):
     """Держатель, передачи, активность и счётчики: после показа живых данных источник портится по очереди."""
-    routes, broken = _routes(), set()
+    routes = _routes(moves=[("handoff_accept", "T-1", "a"), ("handoff_offer", "T-1", "b"), ("handoff_accept", "T-2", None)])
+    broken = set()
 
     async def inbox(route):
         await route.fulfill(json={"etag": "e", "items": [], "next": None, "clarifications": [],
@@ -385,11 +391,11 @@ async def test_unknown_is_never_shown_as_confirmed(served, chromium, fault):
             await expect(people).to_have_count(11)
             await expect(lead).to_have_attribute("data-state", "work")
             await expect(lead.locator(".vo-chart")).to_have_count(1)
-            await expect(office.locator(".vo-hop[data-from=duet][data-to=dev]")).to_have_text("→2")
+            await expect(office.locator(".vo-hop[data-from=dev][data-to=pm]")).to_have_text("→1предложено 1 · без номера 1")
             await expect(numbers["inbox"]).to_have_text("3")
             await expect(numbers["total"]).to_have_text("5")
             await expect(numbers["closed"]).to_have_text("0")
-            await expect(panel).to_contain_text("отдал 2 · получил 3")
+            await expect(panel).to_contain_text("отдал 1 · получил 0 · предложил 1 · без номера 1")
 
         async def spoil(*sources):
             broken.clear()
@@ -418,6 +424,7 @@ async def test_unknown_is_never_shown_as_confirmed(served, chromium, fault):
         await expect(office.locator(".vo-feed-info")).to_have_text("Передачи: неизвестно.")
         await expect(office.locator(".vo-hop, .vo-link, .vo-feed li")).to_have_count(0)
         await expect(panel.locator("dt:text-is('Передачи за час') + dd")).to_have_text("неизвестно")
+        await expect(office.get_by_text(re.compile("предлож|без номера|null|false|undefined"))).to_have_count(0)
         await spoil()
         await healthy()
 

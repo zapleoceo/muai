@@ -62,6 +62,13 @@ export function personRow(person, {area, now, open, selected}) {
     person.problems.length ? h("small", {class:"vo-warn"}, person.problems.join(" · ")) : null)));
 }
 
+function movesFact(sent, got) {
+  const loose = sent.loose + got.loose;
+  if (!(sent.done + got.done + sent.offered + got.offered + loose)) return null;
+  return ["Передачи за час", joined("отдал " + sent.done, "получил " + got.done, sent.offered && "предложил " + sent.offered,
+    got.offered && "предложено ему " + got.offered, loose && "без номера " + loose, "по карточкам доски")];
+}
+
 /** Факты участника для правой панели. events — передачи за час, null — журнал неизвестен. */
 export function personFacts(person, {area, now, events}) {
   const private_ = area === "work", {sent, got} = exchanged(events ?? [], person.actor, now), main = person.cards.length && mainCard(person.cards);
@@ -74,7 +81,7 @@ export function personFacts(person, {area, now, events}) {
     ["Среда", private_ ? HIDDEN : joined(person.runtime, person.machine) || (person.known.overview ? "сессия не сообщила" : UNKNOWN)],
     ["Связь", private_ ? HIDDEN : !person.known.overview ? UNKNOWN : person.alive === null ? "сессия не найдена в реестре"
       : joined(person.alive ? "на связи" : "нет сигнала", "отметка " + time(person.seenAt))],
-    !events && !private_ ? ["Передачи за час", UNKNOWN] : sent || got ? ["Передачи за час", joined("отдал " + sent, "получил " + got, "по карточкам доски")] : null,
+    !events && !private_ ? ["Передачи за час", UNKNOWN] : movesFact(sent, got),
     person.limit ? ["Лимит аккаунта", h("span", {}, h("progress", {max:100, value:Math.round(person.limit.percent_used)}),
       ` ${person.limit.window}: использовано ${Math.round(person.limit.percent_used)}%`)] : null,
     person.done7d != null ? ["Закрыто за 7 дней", String(person.done7d)] : null,

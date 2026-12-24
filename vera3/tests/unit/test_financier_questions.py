@@ -69,7 +69,7 @@ async def test_nothing_about_a_hidden_operation_leaks_or_is_refused(ledger, kind
     (item,) = found["items"]
     assert "SENTINEL" not in str(found) and item["hidden"] == 1
     with pytest.raises(HTTPException) as refused:
-        await api.reject_suggestion(item["id"])
+        await api.reject_suggestion(api.Refusal(seen="x"), item["id"])
     assert refused.value.status_code == 409 and "SENTINEL" not in refused.value.detail
     assert await suggestions.count(kind) == 1
 
@@ -84,7 +84,8 @@ async def test_whole_text_of_own_operations_and_a_mark_of_more(ledger, monkeypat
     monkeypatch.setattr(open_questions, "LIMIT", 2)
     cut = await api.get_questions()
     assert len(cut["items"]) == 2 and cut["has_more"]
-    assert await api.reject_suggestion(cut["items"][0]["id"]) == {"ok": True}
+    first = cut["items"][0]
+    assert await api.reject_suggestion(api.Refusal(seen=first["seen"]), first["id"]) == {"ok": True}
 
 
 async def test_raw_list_keeps_hidden_content_out(ledger):
@@ -94,23 +95,36 @@ async def test_raw_list_keeps_hidden_content_out(ledger):
     own, mixed = (await api.get_suggestions())["items"]
     assert own["payload"]["question"] == "своё"
     assert mixed["payload"]["hidden"] == 1 and "SENTINEL" not in str(mixed)
+    assert not {"tx_id", "target_id", "key"} & mixed.keys()
 
 
-async def test_refusal_of_a_question_that_changed_after_the_check_keeps_it_open(ledger, monkeypatch):
+async def _refused(item):
+    with pytest.raises(HTTPException) as refused:
+        await api.reject_suggestion(api.Refusal(seen=item["seen"]), item["id"])
+    assert refused.value.status_code == 409 and await suggestions.count() == 1
+    return refused.value.detail
+
+
+async def test_refusal_of_a_question_that_changed_after_it_was_shown_keeps_it_open(ledger):
     await create_tables()
     await suggestions.ask_owner(2, {"question": "Что это?"})
-    (row,) = await suggestions.open_list()
-    checked = open_questions._hidden
+    (shown,) = (await api.get_questions())["items"]
+    await suggestions.ask_owner(2, {"question": "Что это?", "similar": {"tx_ids": [2, 3]}})
+    assert "изменился" in await _refused(shown)
+    (fresh,) = (await api.get_questions())["items"]
+    assert await api.reject_suggestion(api.Refusal(seen=fresh["seen"]), fresh["id"]) == {"ok": True}
 
-    async def then_changes(rows):
-        found = await checked(rows)
-        await suggestions.ask_owner(2, {"question": "Что это?", "similar": {"tx_ids": [2, 5]}})
-        return found
 
-    monkeypatch.setattr(open_questions, "_hidden", then_changes)
-    with pytest.raises(HTTPException) as refused:
-        await api.reject_suggestion(row["id"])
-    assert refused.value.status_code == 409 and await suggestions.count() == 1
+async def test_account_that_left_the_contour_after_the_question_was_shown_keeps_it_open(ledger, monkeypatch):
+    await create_tables()
+    await suggestions.suggest("question", "a", {"question": "Что?", "tx_ids": [2, 7]})
+    (shown,) = (await api.get_questions())["items"]
+
+    async def fewer():
+        return {"mono:k1"}
+
+    monkeypatch.setattr(scope, "confirmed_refs", fewer)
+    assert "вне личных счетов" in await _refused(shown)
 
 
 async def test_operation_without_an_automatic_pass_is_still_a_question(ledger):

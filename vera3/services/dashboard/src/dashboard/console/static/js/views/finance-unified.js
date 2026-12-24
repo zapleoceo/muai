@@ -5,7 +5,7 @@ const money = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:8});
 const dateHeading = new Intl.DateTimeFormat("ru-RU", {day:"numeric", month:"long", year:"numeric", timeZone:"UTC"});
 const note = text => h("p", {class:"fin-note"}, text);
 const POSTER = {deposit_charge:"deposit", deposit_topup:"deposit", cafe_order:"expense", dividend:"income"};
-const direction = row => POSTER[row.kind] ? POSTER[row.kind] : row.origin!=="ledger" && row.classification==="unverified" ? "unknown" :
+const direction = row => row.review==="pending" || row.origin==="deposit" && row.status==="unknown" ? "unknown" : POSTER[row.kind] ? POSTER[row.kind] : row.origin!=="ledger" && row.classification==="unverified" ? "unknown" :
   ["income","refund","receivable"].includes(row.kind) ? "income" :
   ["expense","bill","payable"].includes(row.kind) ? "expense" : row.kind==="transfer" ? "transfer" : "unknown";
 const accountOf = (row, id) => !id || row.account_id === id || row.target_id === id;
@@ -53,7 +53,12 @@ function evidenceLabel(row) {
   return row.statement_verified ? "В журнале · сверено с выпиской" : "В журнале";
 }
 
-export function unifiedHistory(report, state, {edit, review, redraw, loadOlder}) {
+export function unifiedHistory(report, state, {edit, review, redraw, loadOlder, decide}) {
+  const verdict=(row,label,mine)=>h("button",{type:"button",class:"ghost",onclick:async event=>{
+    event.target.disabled=true;
+    try { await decide(row,mine); }
+    catch(err) { event.target.disabled=false;event.target.parentElement.append(h("small",{class:"fin-row-warning"},err.message)); }
+  }},label);
   const body=h("div",{class:"fin-results"});
   const items=report.items;
   const accounts=select("Счёт", [["","Все счета"],...accountChoices(report.account_options||[])],state.account,
@@ -61,7 +66,7 @@ export function unifiedHistory(report, state, {edit, review, redraw, loadOlder})
   const movement=select("Направление",[["","Все операции"],["income","Доход"],["expense","Расход"],
     ["transfer","Перевод"],["deposit","С депозита"],["unknown","Не подтверждено"]],
     state.direction,value=>{state.direction=value;state.visible=50;redraw();});
-  const rows=items.filter(row=>(!state.unresolved || missingFields(row).length || row.origin==="candidate")&&accountOf(row,state.account)&&(!state.direction || direction(row)===state.direction));
+  const rows=items.filter(row=>(!state.unresolved || missingFields(row).length || row.origin==="candidate" || row.review==="pending")&&accountOf(row,state.account)&&(!state.direction || direction(row)===state.direction));
   let group, lastDay;
   for (const row of rows.slice(0,state.visible)) {
     if (row.movement_day !== lastDay || !group) {
@@ -84,7 +89,9 @@ export function unifiedHistory(report, state, {edit, review, redraw, loadOlder})
     const props={class:"fin-entry","data-key":row.id,"data-kind":type,"data-direction":type};
     if (row.origin==="statement") group.append(h("details",props,h("summary",{},label),
       note(`Источник: выписка ${row.account_source || "банка"}. ${account}, ${row.movement_day}, ${amount}.`)));
-    else if (row.origin==="deposit") group.append(h("div",props,label));
+    else if (row.origin==="deposit") group.append(h("div",props,label,
+      row.review==="pending" ? h("div",{class:"fin-pair"},verdict(row,"Моя операция",true),verdict(row,"Не моя",false)) :
+      row.review==="decided" ? h("div",{class:"fin-pair"},verdict(row,"Вернуть на проверку",null)) : null));
     else group.append(h("button",{...props,type:"button",onclick:()=>row.origin==="ledger"?edit(row):review(row)},label));
   }
   if (!rows.length) body.append(note("Нет записей по этому отбору. Это не подтверждает отсутствие операций в банке."));

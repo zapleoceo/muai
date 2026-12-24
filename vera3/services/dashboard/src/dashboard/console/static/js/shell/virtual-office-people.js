@@ -18,8 +18,18 @@ const SENT = new Set(["handoff_offer", "offer_sent"]), ACCEPTED = new Set(["hand
 /** Вопрос и запрос — не передача. */
 const transfer = e => SENT.has(e.kind) || ACCEPTED.has(e.kind);
 
-/** Предложение и его принятие связывает только номер предложения. Запись без номера считается отдельно. */
-const moves = events => new Set(events.map(e => e.offer_id ? "offer:" + e.offer_id : e.id)).size;
+const accepted = events => new Set(events.filter(e => ACCEPTED.has(e.kind)).map(e => e.offer_id));
+
+/** Передача состоялась, только если есть принятие с тем же номером предложения (taken).
+ * Предложения без принятия и записи без номера считаются отдельно. */
+function moves(events, taken) {
+  const ids = [...new Set(events.map(e => e.offer_id).filter(Boolean))], done = ids.filter(id => taken.has(id)).length;
+  return {done, offered:ids.length - done, loose:events.filter(e => !e.offer_id).length};
+}
+
+/** Чем запись не дотягивает до состоявшейся передачи; у принятия с номером и у прочих событий — пусто. */
+export const doubtOf = e => transfer(e)
+  ? [SENT.has(e.kind) && "предложено", !e.offer_id && "без номера"].filter(Boolean).join(", ") : "";
 
 /** Повторный вход без возобновления оставляет две живые регистрации одной сессии: остаётся последняя. */
 function latest(rows) {
@@ -162,7 +172,7 @@ export function roleCalls(overview) {
 
 /** Передачи за час по парам отделов: последняя запись и счётчик в каждую сторону. */
 export function handoffs(events, now) {
-  const pairs = new Map();
+  const pairs = new Map(), taken = accepted(events);
   for (const e of events.filter(transfer)) {
     const from = zoneOf(e.source), to = zoneOf(e.target), at = utcMs(e.at);
     if (!from || !to || from === to || at === null || now - at > HOUR || at > now) continue;
@@ -170,15 +180,15 @@ export function handoffs(events, now) {
     pair.all.push(e);
     pairs.set(key, pair);
   }
-  return [...pairs.values()].map(({from, to, all}) => ({from, to, count:moves(all), last:all[0]}));
+  return [...pairs.values()].map(({from, to, all}) => ({from, to, ...moves(all, taken), last:all[0]}));
 }
 
-/** Сколько передач отдал и получил участник за час. */
+/** Передачи участника за час: отдал и получил, у каждой стороны состоявшиеся, предложенные и без номера. */
 export function exchanged(events, actor, now) {
-  const name = identity(actor), recent = events.filter(e => transfer(e) && e.target && now - utcMs(e.at) <= HOUR);
-  return {sent:moves(recent.filter(e => identity(e.source) === name)),
-    got:moves(recent.filter(e => identity(e.target) === name))};
+  const name = identity(actor), taken = accepted(events), recent = events.filter(e => transfer(e) && e.target && now - utcMs(e.at) <= HOUR);
+  return {sent:moves(recent.filter(e => identity(e.source) === name), taken),
+    got:moves(recent.filter(e => identity(e.target) === name), taken)};
 }
 
-export const eventText = (e, name) => [SENT.has(e.kind) && e.target ? "Передаёт → " + name(e.target) : e.label, brief(e.title)]
+export const eventText = (e, name) => [SENT.has(e.kind) && e.target ? "Предлагает → " + name(e.target) : e.label, brief(e.title)]
   .filter(Boolean).join(": ");
