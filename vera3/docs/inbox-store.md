@@ -118,7 +118,7 @@ SELECT body FROM console_studio_items WHERE kind='inbox' AND id='parity';
 ## FinanceSource (F4)
 `vera_shared.inbox.finance_source.FinanceSource(refs)` — порт `InboxSource` для Финансов: новые проводки (`statement`, `card`,
 `deposit`, `withdrawal`) за двое суток по счетам личного контура. Контур один с обзором Финансов:
-`vera_shared.finance.scope.confirmed_refs` — Mono из документа `finance_mono/self` и Bybit только для текущего ключа
+`vera_shared.finance.scope.confirmed_refs` — Mono из документа `finance_mono/self` и подключений, отмеченных своими (`finance.scope.is_own`), и Bybit только для текущего ключа
 (`bybit:<область>`), отбор по `fin_accounts.provider_ref`; `dashboard.console.finance.scope.confirmed_refs` подставляет
 текущий ключ. Нет ключа — нет Bybit. `finance_intake.run_once(source)` кладёт операции в `inbox_items`
 (`source_kind=transaction`, `source_ref`=`fin_transactions.id`, `tx_id`; сумма, описание и счёт не копируются) через `admit`:
