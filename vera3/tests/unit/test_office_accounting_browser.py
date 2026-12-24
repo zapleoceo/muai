@@ -24,6 +24,7 @@ async def test_plan_and_fact(chromium, served, monkeypatch, width):
     page.on("request", lambda r: asked.append(r.url) if "office/accounting" in r.url else None)
     try:
         block = page.locator("[data-key='accounting']")
+        await page.locator("[data-key='service'] > summary").click()
         await block.wait_for()
         assert asked == []
         await block.locator("summary").click()
@@ -49,6 +50,7 @@ async def test_a_silent_tail_is_shown_next_to_the_holding(chromium, served, monk
     page, problems = await open_console(chromium, served, width, "#task:main:T-app")
     try:
         block = page.locator("[data-key='accounting']")
+        await page.locator("[data-key='service'] > summary").click()
         await block.locator("summary").click()
         await block.get_by_text("DOT: отмечено не всё время", exact=False).wait_for()
         shown = dict(zip(await block.locator("dt").all_inner_texts(), await block.locator("dd").all_inner_texts(),
