@@ -4,7 +4,8 @@ from __future__ import annotations
 from datetime import timedelta
 from itertools import groupby
 
-from sqlalchemy import text
+from sqlalchemy import RowMapping, text
+from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.timeutil import utc_naive_now
@@ -40,8 +41,7 @@ def is_live(row: EventRow) -> bool:
             and row.occurred_at > utc_naive_now() - timedelta(seconds=LIVE_WINDOW_S))
 
 
-def _claim_sql(only: str = "", *, limited: bool = True) -> str:
-    limit = "ORDER BY occurred_at DESC LIMIT :batch FOR UPDATE SKIP LOCKED" if limited else "FOR UPDATE"
+def _claim_sql(only: str = "") -> str:
     return f"""
             UPDATE events
             SET triage_status = 'processing',
@@ -49,12 +49,32 @@ def _claim_sql(only: str = "", *, limited: bool = True) -> str:
             WHERE id IN (
               SELECT id FROM events
               WHERE triage_status = 'pending' AND content_text != '' {only}
-              {limit}
+              ORDER BY occurred_at DESC
+              LIMIT :batch
+              FOR UPDATE SKIP LOCKED
             )
             RETURNING id, source, source_event_id, account, category,
                       content_text, occurred_at, importance, metadata,
                       triage_started_at, triage_error
             """
+
+
+async def _claim_waiting(s: AsyncSession, taken: list[RowMapping]) -> tuple[list[RowMapping], list[str]]:
+    """Добрать ждущие пачки, начатые в `taken`. Чужая транзакция держит строку пачки: ждать её нельзя
+    (взаимная блокировка, и стоят все реплики), поэтому пачка возвращается целиком до следующего захвата."""
+    waiting = sorted({m["triage_error"] for m in taken if _WAITING_MARK in (m["triage_error"] or "")})
+    if not waiting:
+        return taken, []
+    rs = await s.execute(text(_claim_sql("AND triage_error = ANY(:waiting)")), {"waiting": waiting, "batch": None})
+    taken = [*taken, *rs.mappings().all()]
+    busy = list(await s.scalars(text(
+        "SELECT DISTINCT triage_error FROM events WHERE triage_status = 'pending' AND content_text != '' "
+        "AND triage_error = ANY(:waiting)"), {"waiting": waiting}))
+    if busy:
+        await s.execute(text("UPDATE events SET triage_status = 'pending', triage_started_at = NULL "
+                             "WHERE id = ANY(:ids)"),
+                        {"ids": [m["id"] for m in taken if m["triage_error"] in busy]})
+    return [m for m in taken if m["triage_error"] not in busy], busy
 
 
 async def _claim_batch(limit: int = BATCH_SIZE) -> list[EventRow]:
@@ -73,16 +93,21 @@ async def _claim_batch(limit: int = BATCH_SIZE) -> list[EventRow]:
     async with get_session() as s:
         await s.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _CLAIM_LOCK_KEY})
         since = utc_naive_now() - timedelta(seconds=LIVE_WINDOW_S)
-        rs = await s.execute(text(_claim_sql(_LIVE_SQL)), {"batch": limit, "live_since": since})
-        mappings = list(rs.mappings().all())
-        if len(mappings) < limit:
-            rs = await s.execute(text(_claim_sql()), {"batch": limit - len(mappings)})
-            mappings += rs.mappings().all()
-        waiting = {m["triage_error"] for m in mappings if _WAITING_MARK in (m["triage_error"] or "")}
-        if waiting:
-            rs = await s.execute(text(_claim_sql("AND triage_error = ANY(:waiting)", limited=False)),
-                                 {"waiting": sorted(waiting)})
-            mappings += rs.mappings().all()
+        mappings: list[RowMapping] = []
+        skipped: list[str] = []     # занятые пачки: их место в этом захвате достаётся другим событиям
+        while (room := limit - len(mappings)) > 0:
+            free = "AND COALESCE(triage_error, '') != ALL(CAST(:skipped AS text[]))"
+            rs = await s.execute(text(_claim_sql(f"{_LIVE_SQL} {free}")),
+                                 {"batch": room, "live_since": since, "skipped": skipped})
+            taken = list(rs.mappings().all())
+            if len(taken) < room:
+                rs = await s.execute(text(_claim_sql(free)), {"batch": room - len(taken), "skipped": skipped})
+                taken += rs.mappings().all()
+            taken, busy = await _claim_waiting(s, taken)
+            mappings += taken
+            if not busy:
+                break
+            skipped += busy
 
     if not mappings:
         return []

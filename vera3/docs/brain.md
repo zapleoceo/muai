@@ -71,6 +71,11 @@ then the rest.
 **A waiting Broker job keeps its events together.** Broker finds the earlier job only by the same request, so when a claim
 takes one event of a waiting batch (`triage_error` holds the job number), it takes all of them, even above the limit. A
 transaction-level advisory lock makes claims go one after another, so two replicas cannot share such a batch.
+If another transaction holds a row of the batch, the claim does not wait: it leaves the whole batch pending, takes other events
+instead, and tries the batch again on the next pass.
+
+The outer limit of a triage call (180 s) must stay above the deadline of the `agent.triage` queue (65 s now), otherwise the job
+number is lost and the retry makes a second job.
 
 The order does not bring back free-model quota that a mailing has already spent: on 2026-12-24, 374 Jira letters took
 one `chat:fast` call each within 20 minutes, and live messages that arrived afterwards waited for the keys to recover.
