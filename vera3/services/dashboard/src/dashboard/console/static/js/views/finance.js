@@ -560,7 +560,8 @@ export function financeView(root,ctx) {
       onAnswered:()=>{
         recount(month);
         feedState(finance).then(s=>{feedOn=s;});
-        reload().catch(()=>{staleOverview=true;});
+        // Экран не перерисовывается: под вопросом остаётся ответ «Записано». Историю покажет переход на неё.
+        finance("/overview").then(answer=>{unified=answer;calendar?.view.reload();},()=>{staleOverview=true;});
       }});
     return panel;
   }

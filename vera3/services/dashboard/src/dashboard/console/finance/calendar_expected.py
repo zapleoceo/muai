@@ -35,7 +35,7 @@ def planned(rows: list[dict], month: str) -> list[dict]:
         if due != month and not (due < month == today[:7]):
             continue
         monthly = row.get("repeat") == "monthly"
-        outside = "self" != row.get("account_owner", "self") or "self" != row.get("payer", "self")
+        outside = any((row.get(who) or "self") != "self" for who in ("account_owner", "payer"))
         found.append({
             "key": f"plan:{row['id']}:{row['day']}", "day": row["day"], "title": row["title"], "kind": KIND[row["kind"]],
             "direction": "in" if row["kind"] == "receivable" else "out", "amount": row["amount"], "min": None, "max": None,
