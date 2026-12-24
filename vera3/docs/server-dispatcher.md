@@ -153,7 +153,7 @@ python -m dashboard.console.inbox.own_login_past 2026-12-24T17:35 --write  # з�
 ```
 
 Берутся только Windows, Android и Linux: два ноутбука и смартфон, чей браузер в режиме «версия для ПК» называет
-себя Linux. iPhone, Mac и Pixel не берутся: это не его устройства. `past_notice` проверяет только адрес `From`, потому
+себя Linux. iPhone, Mac и Pixel не берутся: владелец назвал только два ноутбука и смартфон. `past_notice` проверяет только адрес `From`, потому
 что подписи у старых писем не сохранены.
 
 Забыть устройство: поставить `confirmed=false` у его записей в `owner_actions`.
