@@ -3,6 +3,7 @@
 
     python merge_graph_duplicates.py --plan plan.json            # по умолчанию, БД не меняет
     python merge_graph_duplicates.py --plan plan.json --snapshot export.json
+    python merge_graph_duplicates.py --plan plan.json --service-mailboxes list.json
     python merge_graph_duplicates.py --apply plan.json --report rollback.json
     python merge_graph_duplicates.py --undo rollback.json
 
@@ -33,6 +34,7 @@ from vera_shared.graph.dupe_apply import (
 )
 from vera_shared.graph.dupe_detect import build_plan
 from vera_shared.graph.dupe_snapshot import load_snapshot, snapshot_from_dict
+from vera_shared.graph.service_mailboxes import load_confirmed
 
 log = logging.getLogger("merge-graph-duplicates")
 
@@ -47,12 +49,15 @@ def _parser() -> argparse.ArgumentParser:
                    help="куда писать отчёт для отката (обязателен с --apply)")
     p.add_argument("--snapshot", metavar="EXPORT.json",
                    help="планировать по SELECT-выгрузке, без подключения к БД")
-    p.add_argument("--case", type=int, action="append", choices=range(1, 6),
+    p.add_argument("--service-mailboxes", metavar="LIST.json",
+                   help="проверенные служебные адреса {адрес: имя} для случая 6 (с --plan)")
+    p.add_argument("--case", type=int, action="append", choices=range(1, 7),
                    help="применять только этот случай (можно повторять)")
     return p
 
 
-async def _plan(out: Path, snapshot: str | None) -> None:
+async def _plan(out: Path, snapshot: str | None, mailboxes: str | None) -> None:
+    confirmed = load_confirmed(mailboxes) if mailboxes else {}
     if snapshot:
         snap = snapshot_from_dict(json.loads(Path(snapshot).read_text(encoding="utf-8")))
         source = f"snapshot:{Path(snapshot).name}"
@@ -60,7 +65,7 @@ async def _plan(out: Path, snapshot: str | None) -> None:
         await init_engine()
         snap = await load_snapshot()
         source = "db"
-    doc = plan_document(build_plan(snap), source)
+    doc = plan_document(build_plan(snap, confirmed), source)
     out.write_text(json.dumps(doc, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"план: {doc['to_apply']} действий к применению, счётчики по случаям "
           f"{json.dumps(doc['counts'])} → {out}")
@@ -78,9 +83,14 @@ async def _run(args: argparse.Namespace) -> int:
               f"→ отчёт {args.report}")
     elif args.undo:
         await init_engine()
-        print(f"откатано {await undo_report(args.undo)}")
+        undone = await undo_report(args.undo)
+        entries = json.loads(Path(args.undo).read_text(encoding="utf-8"))["entries"]
+        conflicts = [e["conflict"] for e in entries if e.get("conflict")]
+        print("\n".join([f"откатано {undone}, не тронуто из-за правок {len(conflicts)}",
+                         *conflicts]))
+        return 1 if conflicts else 0
     else:
-        await _plan(Path(args.plan or "merge_plan.json"), args.snapshot)
+        await _plan(Path(args.plan or "merge_plan.json"), args.snapshot, args.service_mailboxes)
     return 0
 
 

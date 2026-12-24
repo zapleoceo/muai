@@ -2,8 +2,18 @@
 from __future__ import annotations
 
 import pytest
+from dashboard.console.card_coverage import Holding, cover
+from dashboard.console.office_telemetry_work import WorkRun
 from test_card_sessions import claimed, paid, session
-from test_office_accounting import ago, card, event, office, one, run  # noqa: F401
+from test_office_accounting import (  # noqa: F401
+    ago,
+    card,
+    event,
+    office,
+    one,
+    run,
+    usage,
+)
 from vera_shared.db.engine import get_session
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("office")]
@@ -67,6 +77,59 @@ async def test_runs_of_another_session_or_card_cover_nothing():
         db.add_all(session("T-b", 3, 60, 0))
     data = await report(*session("T", 1, 60, 0, instance="li-2"), event("T", 0, "done"))
     assert data["missing"][0] == SESSION and data["holding"] == held(3600, None, 0, 3600)
+
+
+def broker(number: int, began: float, ended: float) -> list:
+    """A run of the Broker names the agent, never the registration that sent it."""
+    return [*run("T", number, began, ended, (began, ended), agent="dot"),
+            usage(f"run:{number}", ended, agent="dot", task="T", counted=True)]
+
+
+def second_registration(released: bool) -> list:
+    """li-2 takes the card over from li-1, or claims it after a return."""
+    if released:
+        return [event("T", 30.5, "released", "dot"), claimed("T", 30, "li-2")]
+    return [event("T", 30, "rebind", "dot", to_instance="li-2")]
+
+
+@pytest.mark.parametrize(("released", "first"), [(False, 1800), (True, 1770)])
+async def test_one_run_without_a_session_never_completes_two_holdings(released, first):
+    """Only the holding in which the run was sent is known to be its own, the other one stays partial."""
+    data = await report(*second_registration(released), *broker(7, 60, 0), event("T", 0, "done"))
+    assert data["missing"] == [UNMARKED] and not full(data)
+    assert data["holding"] == held(first + 1800, first, 0, 1800)
+
+
+@pytest.mark.parametrize("released", [False, True])
+async def test_each_registration_is_covered_by_the_run_sent_in_its_holding(released):
+    data = await report(*second_registration(released), *broker(7, 60, 30.5), *broker(8, 30, 0), event("T", 0, "done"))
+    assert data["missing"] == [] and full(data)
+
+
+def taken_again(kind: str) -> list:
+    """The same registration loses the card and claims it again."""
+    return [event("T", 30.5, kind, "dot" if kind == "released" else None), claimed("T", 30)]
+
+
+@pytest.mark.parametrize(("kind", "holding"), [("released", held(3570, 1770, 0, 1800)),
+                                             ("lease_expired", held(1800, None, 0, 1800, at_least=True))])
+async def test_a_run_of_the_same_session_does_not_cover_its_next_holding(kind, holding):
+    data = await report(*taken_again(kind), *session("T", 1, 60, 0), paid("T", 1, 0), event("T", 0, "done"))
+    assert not full(data) and data["missing"] == [SESSION] and data["holding"] == holding
+
+
+@pytest.mark.parametrize("named", ["li-1", None])
+async def test_a_run_covers_only_the_holding_in_which_it_began(named):
+    began, again, end = ago(60), ago(30), ago(0)
+    whole = WorkRun("DOT", "session", began, ((began, end),), session=named)
+    first, second = (cover(Holding("DOT", "li-1", *span), [whole], []) for span in ((began, again), (again, end)))
+    assert first.full and not second.reported and second.unmarked == end - again
+
+
+async def test_a_new_run_covers_the_next_holding_of_the_same_session():
+    data = await report(*taken_again("released"), *session("T", 1, 60, 30.5), paid("T", 1, 30.5),
+                        *session("T", 2, 30, 0), paid("T", 2, 0), event("T", 0, "done"))
+    assert data["missing"] == [] and full(data) and data["holding"] == held(3570, 3570, 0, 0)
 
 
 async def test_an_open_run_is_not_marked_work():

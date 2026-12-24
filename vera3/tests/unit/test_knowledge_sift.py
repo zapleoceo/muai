@@ -103,3 +103,18 @@ def test_long_hostile_text_does_not_hold_the_worker(piece, tail):
     "1 500 000 ₫", "15 млн. VND", "12345678901234567890123456789012 usd", "100   usd", "от 20 до 30 тыс. руб"])
 def test_bounded_amounts_are_still_money(text):
     assert _sift(text).reason == "money"
+
+
+@pytest.mark.parametrize("text", [
+    "курс доллар вырос, встречаемся вечером", "вчера 100 человек, а евро потом", "12 usdx и рядом слова всякие"])
+def test_currency_without_an_amount_is_not_money(text):
+    assert _sift(text).reason == "kept"
+
+
+def test_a_batch_of_digit_texts_is_quick():
+    """Репетиция на 600 000 событий: 200 таких текстов занимали проход на 10 с при пределе 3."""
+    texts = [f"{n * 7919} " * 1400 for n in range(1, 41)]
+    started = time.perf_counter()
+    for text in texts:
+        _sift(text)
+    assert time.perf_counter() - started < 0.5

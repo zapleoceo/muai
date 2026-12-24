@@ -93,7 +93,12 @@ Production releases run one at a time, so ready pull requests ship together.
    only shows the result. Before pushing it runs `preflight.sh --quick` on the whole batch and
    stops on a failure: the docs name check compares the whole batch, so a pull request that
    passed alone can fail in it. New migrations are listed in two groups: to apply before the merge, and those marked
-   `-- deferred-until:`, which must wait until after it. It also prints every GitHub review of each reviewed SHA:
+   `-- deferred-until:`, which must wait until after it. A pull request also needs a GitHub review
+   of exactly that SHA from the owner or a collaborator with the separate
+   line `VERDICT: PASS`. A quote or the words "CODE PASS" inside a sentence are not a verdict. `VERDICT: BLOCK`, requested
+   changes, or the word BLOCK in a review without a verdict line keep it out until a later `VERDICT: PASS` on the same SHA.
+   No verdict, or a page GitHub did not return, keeps it out too. All agents review from the owner's account, so the
+   script does not prove that the reviewer is independent: the release holder checks that. The script prints every review of each SHA it took:
    read them before the merge, and once more on the batch itself, because a review can say BLOCK
    without any status check.
 2. The batch passes the full CI once, with every affected image.
@@ -779,6 +784,34 @@ $RUN --undo /reports/rollback-2026-10-03.json
   дошёл ли коммит.
 - Случаи 3 и 4 без доказательства (миграция, `sender_id == chat_id`) попадают в
   план как `skip` с причиной — их разбирает владелец вручную.
+- **Служебные ящики (случай 6)** применяются отдельно от остального плана.
+  Меняются только `entities.type` и `entities.name`; связи, алиасы и события
+  остаются на месте. Список — JSON `{"адрес": "имя организации"}` в каталоге
+  отчётов, права 600, в репозиторий не кладётся; адреса только точные.
+
+  ```bash
+  # дамп двух таблиц и проверка, что он читается и полный
+  D=/var/lib/vera3-reports/entities-before-$(date +%F).dump
+  (umask 077; docker exec vera3-postgres pg_dump -U vera -d vera -Fc \
+    -t entities -t entity_aliases > "$D")
+  docker exec -i vera3-postgres pg_restore -a -t entities -f - < "$D" \
+    | awk '/^COPY /{on=1;next} /^\\\.$/{on=0} on{n++} END{print n+0}'
+  docker exec vera3-postgres psql -U vera -d vera -Atc 'select count(*) from entities'
+
+  $RUN --plan /reports/mailboxes.json --service-mailboxes /reports/service-mailboxes.json
+  jq '.actions[] | select(.case==6)' /var/lib/vera3-reports/mailboxes.json   # глазами
+  $RUN --apply /reports/mailboxes.json --case 6 --report /reports/mailboxes-rollback.json
+  $RUN --undo /reports/mailboxes-rollback.json                               # откат
+  ```
+
+  Прогон прервался — отчёт годен для `--undo`. Чтобы продолжить применение,
+  повторите `--apply` тем же планом с НОВЫМ файлом отчёта: сделанное попадёт в
+  `skipped`, остальное применится; откатывать тогда оба отчёта, сначала новый.
+  Прерванный `--undo` запускается повторно тем же файлом. Если сущность правили
+  после применения, откат её не трогает, печатает причину и выходит с кодом 1.
+
+  Без `--case 6` применится весь план. Старые упоминания по имени, уже
+  записанные в `event_entities`, уйдут только при пересчёте связей.
 - Не запускайте `--apply` по плану, составленному до деплоя фиксов
   первопричин: ингестор успеет завести новые дубли того же класса.
 
