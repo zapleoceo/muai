@@ -15,11 +15,13 @@ from vera_shared.redact_view import redact_view
 from vera_shared.room.intervals import (
     BLOCKED,
     PAUSED,
+    RESERVED,
     REVIEW,
     UNKNOWN,
     WAITING,
     WORK,
 )
+from vera_shared.room.work_start import start_marks
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.areas import PERSONAL, area_of, load_rules
@@ -32,7 +34,7 @@ WINDOW = {
 }
 ROW_LIMIT = 24
 KIND_LABELS = {WORK: "работа", PAUSED: "пауза", REVIEW: "проверка", BLOCKED: "блок",
-               WAITING: "ожидание", UNKNOWN: "неизвестно"}
+               WAITING: "ожидание", UNKNOWN: "неизвестно", RESERVED: "выдана, не начата"}
 
 
 class Bar(BaseModel):
@@ -97,10 +99,10 @@ async def desktop_gantt(period: Period = "day", offset: int = 0) -> DesktopGantt
                        if area_of(row, rules) == PERSONAL and redact_view(row.task_id) == row.task_id]
             by_task = defaultdict(list)
             if visible:
-                # Only waits need event metadata. Keep the entire transition history of each lane.
+                # Only waits and starts need event metadata. Keep the entire transition history of each lane.
                 history = select(
                     event.task_id, event.kind, event.at, event.session, event.agent,
-                    case((event.kind == "waiting", event.data)).label("data"),
+                    case((event.kind == "waiting", event.data)).label("data"), *start_marks(event),
                 ).where(event.room == room, event.task_id.in_([r.task_id for _, r in visible])).order_by(event.id)
                 for entry in await db.execute(history):
                     by_task[entry.task_id].append(entry)

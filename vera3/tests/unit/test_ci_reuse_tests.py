@@ -141,6 +141,16 @@ def test_deploy_needs_the_proof_or_every_green_test():
         assert needed in condition
 
 
+def _gh(tools: Path, heads: dict[int, str]) -> dict[str, str]:
+    """Подставной gh: последний коммит PR из `heads`, на остальное — «review BLOCK». Возвращает окружение."""
+    gh, cases = tools / "gh", "".join(f"  {pr}) echo {sha};;\n" for pr, sha in heads.items())
+    gh.write_text(f'#!/usr/bin/env bash\necho "$1 $2 $3 $5" >> "{(tools / "calls").as_posix()}"\n'
+                  '[ "$5" = headRefOid ] || exec echo "review BLOCK"\n'
+                  f'case "$3" in\n{cases}  *) exit 1;;\nesac\n')
+    gh.chmod(0o755)
+    return dict(os.environ, PATH=f"{tools}{os.pathsep}{os.environ['PATH']}")
+
+
 @pytest.mark.skipif(shutil.which("bash") is None, reason="bash required")
 def test_release_train_takes_reviewed_commits_and_names_the_rest(repo, tmp_path_factory):
     git, commit, before, topic = repo
@@ -151,14 +161,14 @@ def test_release_train_takes_reviewed_commits_and_names_the_rest(repo, tmp_path_
     git("checkout", "-q", "master")
     remote = tmp_path_factory.mktemp("remote") / "origin.git"
     subprocess.check_call(["git", "clone", "-q", "--bare", ".", str(remote)])
-    for number, sha in ((1, topic), (2, conflict), (3, second), (4, second)):
-        git("--git-dir", str(remote), "update-ref", f"refs/pull/{number}/head", sha)
+    # refs/pull не участвует: он отстаёт, у #4 API называет другой коммит, о #5 не отвечает.
+    gh = _gh(tmp_path_factory.mktemp("tools"), {1: topic, 2: conflict, 3: second, 4: second})
     out = subprocess.check_output(
         ["bash", (VERA / "scripts/release_train.sh").as_posix(), f"1:{topic}", f"2:{conflict}",
-         f"3:{second}", f"4:{'c' * 40}"],
-        env=dict(os.environ, TRAIN_REMOTE=str(remote), TRAIN_DRY_RUN="1"), text=True)
+         f"3:{second}", f"4:{topic}", f"5:{topic}"],
+        env=dict(gh, TRAIN_REMOTE=str(remote), TRAIN_DRY_RUN="1"), text=True)
     skipped, taken = out.split("Вошли:")
-    assert "#2: конфликт" in skipped and "#4: ветка сдвинулась" in skipped
+    assert "#2: конфликт" in skipped and "#4: ветка сдвинулась" in skipped and "#5: ветка" in skipped
     assert f"#1 @ {topic}" in taken and f"#3 @ {second}" in taken and "#2" not in taken
     assert git("rev-parse", "--abbrev-ref", "HEAD").startswith("release/")
     assert git("status", "--porcelain") == ""
@@ -170,17 +180,33 @@ def test_release_train_shows_reviews_and_pushes_nothing_when_a_gate_fails(repo, 
     git, _, _, topic = repo
     remote = tmp_path_factory.mktemp("remote") / "origin.git"
     subprocess.check_call(["git", "clone", "-q", "--bare", ".", str(remote)])
-    git("--git-dir", str(remote), "update-ref", "refs/pull/1/head", topic)
     branches = git("--git-dir", str(remote), "branch", "--list")
     tools = tmp_path_factory.mktemp("tools")
-    gh = tools / "gh"
-    gh.write_text(f'#!/usr/bin/env bash\necho "$1 $2 $3" >> "{(tools / "calls").as_posix()}"\necho "review BLOCK"\n')
-    gh.chmod(0o755)
+    env = _gh(tools, {1: topic})
     # В пробном репозитории нет vera3/scripts/ci_gate_*.sh, поэтому быстрые проверки падают.
     done = subprocess.run(
         ["bash", (VERA / "scripts/release_train.sh").as_posix(), f"1:{topic}"], text=True, capture_output=True,
-        env=dict(os.environ, TRAIN_REMOTE=str(remote), PATH=f"{tools}{os.pathsep}{os.environ['PATH']}"))
+        env=dict(env, TRAIN_REMOTE=str(remote)))
     assert done.returncode == 1
     assert "review BLOCK" in done.stdout and "не отправлена" in done.stdout
-    assert (tools / "calls").read_text().splitlines() == ["pr view 1"]
+    assert (tools / "calls").read_text().splitlines() == ["pr view 1 headRefOid", "pr view 1 number,reviews"]
     assert git("--git-dir", str(remote), "branch", "--list") == branches
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash required")
+def test_release_train_keeps_deferred_migrations_for_after_the_merge(repo, tmp_path_factory):
+    git, commit, before, _ = repo
+    git("checkout", "-qb", "migrations", before)
+    (Path.cwd() / "vera3/infra/migrations").mkdir(parents=True)
+    commit("vera3/infra/migrations/200_now.sql", "SELECT 1;\n")
+    commit("vera3/infra/migrations/199_expired.sql", "-- deferred-until: 2020-01-01\nSELECT 1;\n")
+    topic = commit("vera3/infra/migrations/201_later.sql", "-- deferred-until: 2099-01-01\nSELECT 1;\n")
+    git("checkout", "-q", "master")
+    remote = tmp_path_factory.mktemp("remote") / "origin.git"
+    subprocess.check_call(["git", "clone", "-q", "--bare", ".", str(remote)])
+    out = subprocess.check_output(
+        ["bash", (VERA / "scripts/release_train.sh").as_posix(), f"1:{topic}"], text=True,
+        env=dict(_gh(tmp_path_factory.mktemp("tools"), {1: topic}), TRAIN_REMOTE=str(remote), TRAIN_DRY_RUN="1"))
+    first, later = out.split("Отложенные миграции")
+    assert "200_now.sql" in first and "199_expired.sql" in first and "201_later.sql" not in first
+    assert "201_later.sql" in later and "200_now.sql" not in later

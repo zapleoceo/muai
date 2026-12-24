@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, SerializerFunctionWrapHandler, model_serializer
 
 
 class HourFlow(BaseModel):
@@ -30,8 +31,10 @@ class ActiveTask(BaseModel):
 
 
 class Executor(BaseModel):
-    """`state`: busy — держит задачу, online — был активен за 15 минут, offline — дольше.
+    """`state`: busy — ведёт задачу, online — был активен за 15 минут, offline — дольше.
 
+    `reserved` — карточки, выданные вместе с другими, начало которых ничем не подтверждено: они у исполнителя,
+    но в работе не считаются. Без них поля в ответе нет.
     `name` — модель, место и имя, которое исполнитель передал при входе в Офис."""
     agent: str
     session: str | None = None
@@ -46,6 +49,14 @@ class Executor(BaseModel):
     registration_reference: str | None = None
     runtime: str | None = None
     machine: str | None = None
+    reserved: list[ActiveTask] = []
+
+    @model_serializer(mode="wrap")
+    def _without_empty_reserve(self, dump: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data = dump(self)
+        if not data.get("reserved"):
+            data.pop("reserved", None)
+        return data
 
 
 class LimitView(BaseModel):

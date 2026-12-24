@@ -1,0 +1,279 @@
+"""One rule for every number: a card given in a batch is work only from a confirmed start."""
+from __future__ import annotations
+
+from datetime import timedelta
+
+import pytest
+from console_kit import client, console_app
+from dashboard.console.agent_usage import agent_usage
+from dashboard.console.agents_screen import _count
+from dashboard.console.inbox.feed import _summary
+from dashboard.console.task_effort import task_effort
+from dashboard.console.waits import item_stages
+from dashboard.tasks_service import load_tabs
+from sqlalchemy import select, update
+from test_office_batch_stages import (
+    SAME,
+    _add,
+    _ask,
+    _board,
+    _events,
+    _family,
+    _give_back,
+    _join,
+    _names,
+    _progress,
+    _row,
+    _statements,
+    _taken,
+    _wait,
+    coder,  # noqa: F401
+    on,  # noqa: F401
+)
+from test_office_self_pickup import _card
+from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+from vera_shared.room import owner_actions, task_progress, tasks
+from vera_shared.room.lease_instances import register_instance
+from vera_shared.room.session_runs import report_run
+from vera_shared.room.task_events import record_event
+from vera_shared.timeutil import utc_naive_now
+
+pytestmark = pytest.mark.asyncio
+HOUR = timedelta(hours=1)
+# queries of one request, counted on master c3639435, without this rule
+PLAIN = {"overview": 16, "agents": 19, "stuck": 8, "office/telemetry": 18, "desktop/gantt": 3}
+
+
+async def _run(db, key, state="start", **fields):
+    """The event a session writes about its own run (room.session_runs), by hand to be able to spoil it."""
+    row = await _row(db, key)
+    async with db() as s:
+        await record_event(s, **{"room": "main", "task_id": key, "kind": "metadata_updated", "agent": row.lease_holder,
+                                 "session": row.holder_session, "fencing_token": row.fencing_token,
+                                 "data": {"session_run": {"state": state, "stage": "work", "instance": row.holder_instance}},
+                                 **fields})
+
+
+async def _age(db, delta, *kinds):
+    async with db() as s:
+        await s.execute(update(RoomTaskEventRow).where(RoomTaskEventRow.kind.in_(kinds)).values(
+            at=utc_naive_now() - delta))
+
+
+async def _numbers(db) -> dict:
+    """What every screen says about the cards in hand: (in work, in reserve)."""
+    async with client(console_app()) as api:
+        async def get(path):
+            reply = await api.get("/console/api/" + path)
+            assert reply.status_code == 200, path
+            return reply.json()
+
+        board, overview, agents = await get("queue/board"), await get("overview"), await get("agents")
+        stuck, telemetry, gantt = await get("stuck"), await get("office/telemetry"), await get("desktop/gantt")
+    stages = [item.get("batch", {}).get("stage") for item in board["items"]]
+    people = [e for e in overview["executors"] if e["tasks"] or e.get("reserved")]
+    groups = {g["key"]: g["count"] for g in stuck["areas"]["all"]["groups"]}
+    states = telemetry["current"]["tasks"]["states"]
+    last = [max(lane["bars"], key=lambda bar: bar["end"])["kind"] for lane in gantt["items"]]
+    return {
+        "board": (stages.count("active"), sum(s in ("given", "next", "waiting") for s in stages)),
+        "header": (sum(len(e["tasks"]) for e in people), sum(len(e.get("reserved", [])) for e in people)),
+        "stuck": (groups["fresh"], groups.get("reserved", 0)),
+        "telemetry": (states.get("working", 0), states.get("reserved", 0)),
+        "gantt": (last.count("work"), last.count("reserved")),
+        "busy": (sum(e["state"] == "busy" for e in people), agents["counters"]["busy"],
+                 sum(s["cards_in_work"] for a in agents["accounts"] for s in a["sessions"])),
+    }
+
+
+def _agree(found, active, reserve):
+    assert {key: value for key, value in found.items() if key != "busy"} == dict.fromkeys(
+        ("board", "header", "stuck", "telemetry", "gantt"), (active, reserve))
+    assert found["busy"] == (min(active, 1), min(active, 1), active)
+
+
+@pytest.mark.parametrize("fields", [{}, SAME])
+@pytest.mark.parametrize("start", [_run, None])
+async def test_every_number_is_the_same(sqlite_db, on, fields, start) -> None:  # noqa: F811
+    one = await _taken(sqlite_db, *_family(4, **fields))
+    _agree(await _numbers(sqlite_db), 0, 4)
+    await (start(sqlite_db, "a1") if start else _progress(sqlite_db, one, "a1"))
+    _agree(await _numbers(sqlite_db), 1, 3)
+
+
+async def test_the_mark_the_office_writes_is_a_start_and_its_end_undoes_nothing(sqlite_db, on) -> None:  # noqa: F811
+    one = await _taken(sqlite_db, *_family(4))
+    for state in ("start", "stop"):
+        await report_run(room="main", task_id="a1", agent="dot", instance=one, state=state,
+                         fencing_token=(await _row(sqlite_db, "a1")).fencing_token)
+        _agree(await _numbers(sqlite_db), 1, 3)
+
+
+async def test_a_start_out_of_turn_is_still_a_start(sqlite_db, on) -> None:  # noqa: F811
+    await _taken(sqlite_db, *_family(4, **SAME))
+    await _run(sqlite_db, "a3")
+    _agree(await _numbers(sqlite_db), 1, 3)
+    found = (await _board())["a3"]
+    (mark,) = await _events(sqlite_db, "a3", "metadata_updated")
+    assert (found.stage, found.since, found.reported, found.after) == ("active", mark.at, False, ["a1", "a2"])
+
+
+@pytest.mark.parametrize("fields", [
+    {"fencing_token": 7}, {"fencing_token": None}, {"data": {"session_run": {"state": "stop"}}},
+    {"data": {"title": "new"}}, {"data": None}, {"kind": "heartbeat"}])
+async def test_other_events_start_nothing(sqlite_db, on, fields) -> None:  # noqa: F811
+    await _taken(sqlite_db, *_family(4))
+    await _run(sqlite_db, "a1", **fields)
+    _agree(await _numbers(sqlite_db), 0, 4)
+
+
+async def test_a_start_survives_a_reconnect_and_ends_with_the_return(sqlite_db, on) -> None:  # noqa: F811
+    one = await _taken(sqlite_db, *_family(4))
+    await _run(sqlite_db, "a1")
+    again = (await register_instance(principal="dot", label="One", session="One", client_info={"session": "One"},
+                                     resume=one))["instance"]
+    for key in ("a1", "a2", "a3", "a4"):
+        await tasks.claim(room="main", task_id=key, agent="dot", instance=again, lease_seconds=900)
+    _agree(await _numbers(sqlite_db), 1, 3)
+    await _give_back(sqlite_db, again, "a1")
+    await _give_back(sqlite_db, again, "a2")
+    found = await _numbers(sqlite_db)
+    assert found["board"] == found["header"] == found["telemetry"] == (0, 2) and found["stuck"][1] == 2
+    # a new lease outside the batch is an ordinary one: taken means in work
+    await tasks.claim(room="main", task_id="a2", agent="codex", lease_seconds=600)
+    assert (await _numbers(sqlite_db))["header"] == (1, 2)
+
+
+async def test_a_pause_does_not_start_a_card(sqlite_db, on) -> None:  # noqa: F811
+    one = await _taken(sqlite_db, *_family(4))
+    await _wait(sqlite_db, one, "a1")
+    found = await _numbers(sqlite_db)
+    assert found["header"] == (0, 4) and found["telemetry"] == (0, 3) and found["board"] == (0, 3)
+    for state in ("blocked", "unblocked", "paused", "resumed"):
+        await task_progress.set_state(room="main", task_id="a2", agent="dot", instance=one, state=state, reason="нет",
+                                      fencing_token=(await _row(sqlite_db, "a2")).fencing_token)
+        assert (await _numbers(sqlite_db))["telemetry"][0] == (await _numbers(sqlite_db))["gantt"][0] == 0, state
+    await owner_actions.pause_by_owner(room="main", task_id="a3", reason="позже")
+    await owner_actions.resume_by_owner(room="main", task_id="a3", reason="дальше")
+    found = await _numbers(sqlite_db)
+    assert found["header"] == (0, 4) and found["board"] == found["telemetry"] == (0, 3) and found["gantt"][0] == 0
+    async with client(console_app()) as api:
+        lanes = (await api.get("/console/api/desktop/gantt")).json()["items"]
+    assert "work" not in {bar["kind"] for lane in lanes for bar in lane["bars"]}
+
+
+async def test_the_bar_of_work_begins_at_the_mark(sqlite_db, on) -> None:  # noqa: F811
+    await _taken(sqlite_db, *_family(2))
+    await _age(sqlite_db, 3 * HOUR, "claimed")
+    await _run(sqlite_db, "a1")
+    (claim,), (mark,) = await _events(sqlite_db, "a1"), await _events(sqlite_db, "a1", "metadata_updated")
+    async with client(console_app()) as api:
+        lanes = (await api.get("/console/api/desktop/gantt")).json()
+        spent = {key: (await api.get(f"/console/api/tasks/main/{key}")).status_code for key in ("a1", "a2")}
+    bars = {lane["task_id"]: [(b["kind"], b["start"], b["end"]) for b in lane["bars"]] for lane in lanes["items"]}
+    given, began = claim.at.isoformat(), mark.at.isoformat()
+    assert bars["a1"] == [("reserved", given, began), ("work", began, lanes["now"])]
+    assert [bar[0] for bar in bars["a2"]] == ["reserved"] and set(spent.values()) == {200}
+
+
+async def test_silence_of_the_first_card_is_a_problem_only_after_its_turn(sqlite_db, on) -> None:  # noqa: F811
+    one = await _taken(sqlite_db, *_family(3, **SAME))
+    await _age(sqlite_db, 3 * HOUR, "claimed")
+
+    async def groups():
+        view = (await _statements(sqlite_db, "/console/api/stuck"))[1]["areas"]["all"]
+        return {g["key"]: g["count"] for g in view["groups"] if g["count"]}
+
+    async def feed():
+        now = utc_naive_now()
+        items = (await load_tabs(now))["work"]
+        stages = await item_stages(items, now)
+        return {i.row.task_id: _summary(i, now, None, "work", stages[i.row.room, i.row.task_id])[1]["group"] for i in items}
+
+    board = await _board()
+    assert _names(board) == {"a1": "next", "a2": "waiting", "a3": "waiting"}
+    assert [board[key].overdue for key in ("a1", "a2", "a3")] == [True, False, False]
+    assert await groups() == {"progress": 1, "reserved": 2}
+    assert await feed() == {"a1": "stuck", "a2": "waiting", "a3": "waiting"}
+    # the first one is given back: the turn of the second has only begun, though it was given three hours ago
+    await _give_back(sqlite_db, one, "a1")
+    board = await _board()
+    assert board["a2"].stage == "next" and not board["a2"].overdue
+    assert (await groups())["reserved"] == 2 and (await feed())["a2"] == "waiting"
+
+
+async def test_hidden_numbers_stay_hidden(sqlite_db, on) -> None:  # noqa: F811
+    await _taken(sqlite_db, *_family(3, **SAME))
+    await _run(sqlite_db, "a3")
+    async with sqlite_db() as s:
+        await s.execute(update(RoomTaskRow).where(RoomTaskRow.task_id == "a1").values(personal=True))
+    found = (await _board())["a3"]
+    assert (found.stage, found.after, found.after_hidden) == ("active", ["a2"], True)
+
+
+async def test_stored_samples_count_open_cards_only(sqlite_db, on) -> None:  # noqa: F811
+    """Nothing in the history depends on the start, so nothing has to be counted again."""
+    from dashboard.console.office_telemetry_repo import record_queue_sample
+    from vera_shared.db.models_console import ConsoleStudioItemRow
+
+    await _taken(sqlite_db, *_family(4))
+    async with sqlite_db() as s:
+        await record_queue_sample(s, "main", utc_naive_now())
+        (body,) = await s.scalars(select(ConsoleStudioItemRow.body).where(
+            ConsoleStudioItemRow.kind == "office_telemetry_snapshot"))
+    assert set(body) == {"at", "inbox", "tasks"} and body["tasks"] == 4
+
+
+async def test_a_report_of_the_session_and_the_time_of_work_follow_the_same_rule(sqlite_db, on) -> None:  # noqa: F811
+    assert _count([{"task_id": "a1", "subagents": 2}, {"task_id": "a2", "subagents": 1}], {"a2"}) == (1, 2)
+    await _taken(sqlite_db, *_family(2))
+    await _age(sqlite_db, 3 * HOUR, "claimed")
+    await _run(sqlite_db, "a1")
+    await _age(sqlite_db, HOUR, "metadata_updated")
+    now = utc_naive_now()
+    async with sqlite_db() as s:
+        effort = {key: await task_effort(s, "main", key, now) for key in ("a1", "a2")}
+    assert effort["a2"]["work_seconds"] is None and effort["a2"]["performers"] == []
+    assert effort["a1"]["work_seconds"] == pytest.approx(3600, abs=5)
+    rows = [row for row in (await agent_usage(2, 0))["rows"] if row.get("work_ms")]
+    assert {row["task"] for row in rows} == {"a1"} and sum(row["work_ms"] for row in rows) == pytest.approx(3600e3, abs=5e3)
+
+
+async def test_a_single_card_and_the_queries_are_as_before(sqlite_db, monkeypatch) -> None:
+    async def _never(*_args, **_kwargs):
+        raise AssertionError("must not run")
+
+    monkeypatch.delenv("OFFICE_PM_BATCHES", raising=False)
+    monkeypatch.setattr("vera_shared.office.batch_stages.batch_stages", _never)
+    monkeypatch.setattr("dashboard.console.waits.batch_stages", _never)
+    await _add(sqlite_db, *_family(2))
+    await _ask(await _join("One"))
+    counted = {}
+    for path in PLAIN:
+        await _statements(sqlite_db, "/console/api/" + path)
+        counted[path], answer = await _statements(sqlite_db, "/console/api/" + path)
+        assert "reserved" not in str(answer) and "выданы" not in str(answer)
+    found = await _numbers(sqlite_db)
+    assert found["header"] == found["telemetry"] == found["gantt"] == (1, 0) and found["busy"] == (1, 1, 1)
+    assert counted == PLAIN
+
+
+async def test_the_price_of_batches_is_constant(sqlite_db, on) -> None:  # noqa: F811
+    async def count() -> dict:
+        found = {}
+        for path in PLAIN:
+            await _statements(sqlite_db, "/console/api/" + path)
+            found[path] = (await _statements(sqlite_db, "/console/api/" + path))[0]
+        return found
+
+    await _taken(sqlite_db, *_family(2))
+    small = await count()
+    link = [{"kind": "url", "ref": "https://github.com/o/r/pull/9"}]
+    await _taken(sqlite_db, *(_card(f"b{n}", refs=link, paths=[f"b{n}.py"]) for n in range(4)), who="Two")
+    many = await count()
+    assert all(many[path] <= small[path] for path in PLAIN)
+    async with sqlite_db() as s:  # the same cards, taken one by one
+        await s.execute(update(RoomTaskEventRow).where(RoomTaskEventRow.kind == "claimed").values(data=None))
+    plain = await count()
+    assert {path: many[path] - plain[path] for path in PLAIN} == {
+        "overview": 2, "agents": 2, "stuck": 2, "office/telemetry": 2, "desktop/gantt": 0}

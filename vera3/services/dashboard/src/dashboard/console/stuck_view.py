@@ -11,6 +11,7 @@ from dashboard.console import stuck
 from dashboard.console.areas import area_of, load_rules
 from dashboard.console.contracts import QueueItem
 from dashboard.console.queue_view import queue_item
+from dashboard.console.waits import item_stages
 from dashboard.tasks_service import TaskItem, load_tabs
 
 LIST_LIMIT = 50
@@ -42,7 +43,7 @@ def _area_view(pairs: list[tuple[TaskItem, str]], now: datetime, rules) -> Stuck
     found = sorted((i for i, g in pairs if g == stuck.STUCK), key=lambda i: stuck.last_event(i) or now)
     return StuckArea(
         count=len(found), groups=[StuckGroup(key=k, label=label, count=counts[k])
-                                  for k, label in stuck.GROUPS],
+                                  for k, label in stuck.GROUPS if k != stuck.RESERVED or counts[k]],
         items=[queue_item(i, now, rules) for i in found[:LIST_LIMIT]])
 
 
@@ -50,7 +51,8 @@ async def stuck_view() -> StuckView:
     now = utc_naive_now()
     tabs = await load_tabs(now)
     rules = load_rules()
-    pairs = stuck.assign([*tabs["me"], *tabs["work"]], now)
+    items = [*tabs["me"], *tabs["work"]]
+    pairs = stuck.assign(items, now, await item_stages(items, now))
     return StuckView(after_s=int(stuck.STUCK_AFTER.total_seconds()), areas={
         name: _area_view([p for p in pairs if name == "all" or area_of(p[0].row, rules) == name],
                          now, rules)
