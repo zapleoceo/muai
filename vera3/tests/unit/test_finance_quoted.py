@@ -88,14 +88,16 @@ B = "Receipt number BBBB-2222\nAmount paid $30.00"
     (_mail(B, 2), A, False),
     (_mail(B.replace("BBBB-2222", "AAAA-1111"), 5), A, False),
     (_mail(B.replace("BBBB-2222", "AAAA-1111"), 2), A, True),
-    (_mail("Charged 30 USD", 2), A, True),
-    (_mail(B, 5), "Ok\n> paid 30 USD", True),
+    (_mail("Charged 30 USD", 2), A, False),
+    (_mail(B, 5), "Ok\n> paid 30 USD", False),
+    (_mail(B, 5), QUOTE, False),
+    (_mail(B, 5), "Ok\n> Receipt number BBBB-2222\n> Amount paid $30.00", False),
     (_mail("Invoice number IN-1\nAmount due $30.00", 2, meta={"subject": "Invoice"}), A, False),
     (_mail("Payment 30 USD", 2), A, False),
     (_mail("Payment declined 30 USD", 2), A, False),
     (_mail(A.replace("AAAA", "CCCC"), 7), A, False),
     (_mail(A.replace("Jan 2", "Jan 3"), 7), A, False),
-], ids=["other day and number", "other number", "other day", "same payment", "same day", "no day and number", "bill",
+], ids=["other day and number", "other number", "other day", "same payment", "same day, one number", "no day and number", "same day, no number", "same number, no day", "bill",
         "unverified", "declined", "second quote, number", "second quote, day"])
 @pytest.mark.parametrize("target", [0, 1], ids=["original", "quote"])
 @pytest.mark.parametrize("archived", [False, True], ids=["posted", "rejected"])
