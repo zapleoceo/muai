@@ -25,6 +25,9 @@ DUE_NOW = literal_column(
     """to_char(statement_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US')"""
 )
 LEASE = timedelta(seconds=12)
+# After the quick rechecks. Not longer: an input must not wait for hours once the models answer again.
+SLOW_RECHECK = timedelta(minutes=15)
+QUICK_FAILURES = 5
 
 
 def stamp(at: datetime) -> str:
@@ -87,6 +90,13 @@ async def reserve(kind: str) -> Row | None:
         if kind == INPUT and job.body.get("tail") and await history_scope.excluded(db, [int(job.id)]):
             finish(job, "manual", manual_review=True)
             return None
+        if kind == INPUT and job.body.get("fence"):
+            # The lease ran out, so the process died during the attempt. The lease itself was the short pause.
+            failures = job.body.get("failures", 0) + 1
+            if failures >= QUICK_FAILURES:
+                _slow_down(job, now, failures, "LeaseExpired")
+                return None
+            job.body = {**job.body, "failures": failures, "error": "LeaseExpired"}
         job.body = {**job.body, "fence": uuid4().hex, "due": stamp(now + LEASE)}
         if kind == INPUT and job.body.get("state") in {"specialist", "fallback"}:
             job.body = {**job.body, "state": "rechecking"}
@@ -155,7 +165,7 @@ def finish_input(item: Item, state: str, **facts: object) -> None:
                    rechecks=count + 1, **facts)
             return
         # A slow lane survives persistent handler failures and process restarts.
-        finish(item, state, due=utc_naive_now() + timedelta(minutes=min(120, 15 * 2 ** min(count - 2, 3))),
+        finish(item, state, due=utc_naive_now() + SLOW_RECHECK,
                rechecks=count + 1, manual_review=True, **facts)
         return
     item.body = {k: v for k, v in item.body.items() if k not in {"manual_review", "error", "failures"}}
@@ -169,6 +179,11 @@ async def settle(ident: int, outcome: tuple[str, str]) -> None:
         await st.put(RECEIPT, str(ident), {**receipt, "decision": outcome[0], "reason": outcome[1]})
 
 
+def _slow_down(item: Item, now: datetime, failures: int, error: str) -> None:
+    finish(item, "fallback", failures=failures, error=error, manual_review=True,
+           due=now + SLOW_RECHECK, rechecks=max(2, item.body.get("rechecks", 0)))
+
+
 async def retry(kind: str, ticket: Row, error: Exception) -> None:
     async with get_session() as db:
         item = await held(db, kind, ticket)
@@ -176,10 +191,8 @@ async def retry(kind: str, ticket: Row, error: Exception) -> None:
             return
         now = utc_naive_now()
         failures = item.body.get("failures", 0) + 1
-        if kind == INPUT and failures >= 5:
-            finish(item, "fallback", failures=failures, error=type(error).__name__, manual_review=True,
-                   due=now + timedelta(minutes=min(120, 15 * 2 ** min(failures - 5, 3))),
-                   rechecks=max(2, item.body.get("rechecks", 0)))
+        if kind == INPUT and failures >= QUICK_FAILURES:
+            _slow_down(item, now, failures, type(error).__name__)
             return
         finish(
             item,

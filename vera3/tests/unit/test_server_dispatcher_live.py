@@ -117,7 +117,7 @@ async def test_d1_pass_uses_the_leased_job_and_reports_actual_result(
         await live.run_live(ports(queue, Clock(T0)), stop, pulse_file)
     reserve.assert_awaited_with(jobs.INPUT)
     live.server.run_one.assert_awaited_with(jobs.DELIVERY, server_dispatcher=True)
-    assert queue.calls[0][2] == "d1-live-7"
+    assert queue.calls[0][2] == "d1-live-test-7"
     capture.assert_awaited_once_with("server-dispatcher", 321, answer.usage, agent="D1", item=7, task_id="test-card")
     payload = next(call.args[2] for call in writes.await_args_list if call.args[2].get("last_item_id") == 7)
     assert payload["mode"] == "live" and payload["queue"] == "agent.office" and payload["delivery_queue"]
@@ -425,3 +425,32 @@ async def test_prompt_asks_for_a_result_instead_of_a_handover():
     await decide(item(), ports(queue, Clock(T0)), idem_prefix="d1-live")
     system = queue.calls[0][0][0]["content"]
     assert "needs_executor" in system and "result" in system
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed", [False, True])
+async def test_a_repeated_manual_retry_asks_the_model_again(sqlite_db, monkeypatch, changed):
+    """The Broker keeps the answer of a key and refuses the key with another body."""
+    jobs_by_key = {}
+
+    async def gateway(request):
+        key, body = request.headers["Idempotency-Key"], request.content
+        if key in jobs_by_key and jobs_by_key[key][0] != body:
+            return httpx.Response(409, json={"error": "idempotency_conflict"})
+        reaction = "no_action" if jobs_by_key else "ignore"  # the first answer names an unknown reaction
+        _, answer = jobs_by_key.setdefault(key, (body, json.dumps({"reaction": reaction, "confidence": 0.9})))
+        return httpx.Response(200, json={"status": "done", "text": answer})
+
+    monkeypatch.setattr(live.repo, "get", AsyncMock(return_value=item()))
+    row = {"id": 501, "project": "personal", "_renew_budget": True}
+    async with broker_http("fixture-key", httpx.MockTransport(gateway)) as http:
+        runtime = ports(QueueClient(http, "https://example.test"), Clock(T0))
+        taken = []
+        for fence in ("first", "second"):
+            # Every press of the button resets the job, so the tickets differ only by the lease.
+            _, decision = await live.decide_row(
+                runtime, {"id": "501", "manual_retry": True, "fence": fence}, row, 20)
+            taken.append((decision.decided_by == "rule:model_unavailable", decision.reaction))
+            if changed:
+                monkeypatch.setattr("server_dispatcher.queue_client.MAX_TOKENS", 999)
+    assert taken[0][0] and taken[1] == (False, "no_action") and len(jobs_by_key) == 2

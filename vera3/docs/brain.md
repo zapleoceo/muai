@@ -60,6 +60,16 @@ The "intelligence layer" — three sub-services that turn events into useful ans
 > ~0.05ms, 1 buffer touch. Applied `CONCURRENTLY` directly on production
 > (see migration file for why); load average dropped to <1 within a minute.
 
+### Claim order: live messages first, mailings after (2026-12-24)
+
+`_claim_batch()` fills a batch in two steps: first fresh live messages (up to a day old, no `metadata.bulk`), then
+everything else, newest first. This is order only: every event is still triaged, and free places in a batch go to
+mailings. The same condition (`claim.is_live`) sends the Broker job as `interactive`. Both steps use
+`ix_events_pending_claim`.
+
+The order does not bring back free-model quota that a mailing has already spent: on 2026-12-24, 374 Jira letters took
+one `chat:fast` call each within 20 minutes, and live messages that arrived afterwards waited for the keys to recover.
+
 ## Structured output: json_schema, not json_object
 
 2026-07-02: both `worker.py::triage_one` (workflow=`triage`) and
@@ -141,6 +151,12 @@ never touched by triage, batched or not. Only the *triage call grouping*
 changes — `events.triage_metadata` is still written per-event from the
 batch response, same shape as the single-event path.
 
+**Mailings are batched too (2026-12-24).** Letters with `metadata.bulk` (`claim.is_bulk`) go up to 10 per call, never together with
+live messages or chats. A letter longer than `BATCH_EVENT_CHARS` (4000) goes alone, because a batch would cut it
+shorter than the single call does. A batch also fits into one Groq minute (8000 tokens with the answer, `BULK_BATCH_CHARS`):
+usually 3-4 Jira letters or up to 10 short ones, the rest go in the next batch. It takes only what one claim returned, it does not wait for more letters.
+`chunk_bulk_rows()` builds the batches: letters that wait for the same Broker job are batched together again, so the retry finds that job.
+
 **Partial-response handling**: if the LLM returns fewer `results` than
 events sent (truncation, refusal on one item), the missing event_ids get
 `None` → `triage_group_batch()` returns `{event_id: None}` for them →
@@ -149,6 +165,9 @@ the caller sets those back to `pending` with
 such events are **excluded from group batching** and retried singly —
 otherwise the batch path could omit the same event forever
 (pending → batched → omitted → pending …). Nothing is silently dropped.
+An unusable answer for the whole batch (not JSON, wrong shape, content failure) sends every event of it to a single
+retry the same way. If nobody could answer (pending job, cap, outage, 429), the batch is retried as a batch.
+An `event_id` that came back twice is retried singly too: the records cannot be told apart.
 A hallucinated `event_id` not in the request is ignored rather than
 corrupting an unrelated event.
 

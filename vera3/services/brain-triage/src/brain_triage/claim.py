@@ -1,35 +1,48 @@
 """Claim-batch DB query + group-chat classification/chunking for batching."""
 from __future__ import annotations
 
+from datetime import timedelta
+from itertools import groupby
+
 from sqlalchemy import text
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
+from vera_shared.timeutil import utc_naive_now
 
 from brain_triage.config import (
     BATCH_SIZE,
+    BULK_BATCH_CHARS,
+    BULK_EVENT_OVERHEAD_CHARS,
+    LIVE_WINDOW_S,
     TRIAGE_GROUP_BATCH_MAX_CHARS,
     TRIAGE_GROUP_BATCH_SIZE,
 )
 
+# Только порядок: первый проход берёт живые сообщения, второй добирает пачку остальными.
+# Два простых запроса, а не сортировка по признаку: каждый идёт по ix_events_pending_claim,
+# иначе при большом архиве в очереди каждый claim сортировал бы её целиком.
+_LIVE_SQL = "AND occurred_at > :live_since AND NOT COALESCE(metadata ? 'bulk', FALSE)"
 
-async def _claim_batch(limit: int = BATCH_SIZE) -> list[EventRow]:
-    """Захватить batch событий ОДНИМ запросом через UPDATE ... RETURNING *.
 
-    Старый код делал UPDATE + второй SELECT — между ними окно для гонки/потери
-    видимости. Теперь всё в одной сессии, и `triage_started_at = NOW()` ставится
-    атомарно вместе с claim'ом. `limit` урезается rate-лимитером бэкфилла.
-    """
-    if limit <= 0:
-        return []
-    async with get_session() as s:
-        rs = await s.execute(text(
-            """
+def is_bulk(row: EventRow) -> bool:
+    """Письмо рассылки: признак ставит ingestor_gmail.message_parse.bulk_markers."""
+    return "bulk" in (row.metadata_ or {})
+
+
+def is_live(row: EventRow) -> bool:
+    """Свежее и не рассылка. То же условие, что _LIVE_SQL."""
+    return (row.occurred_at is not None and not is_bulk(row)
+            and row.occurred_at > utc_naive_now() - timedelta(seconds=LIVE_WINDOW_S))
+
+
+def _claim_sql(only: str = "") -> str:
+    return f"""
             UPDATE events
             SET triage_status = 'processing',
                 triage_started_at = NOW()
             WHERE id IN (
               SELECT id FROM events
-              WHERE triage_status = 'pending' AND content_text != ''
+              WHERE triage_status = 'pending' AND content_text != '' {only}
               ORDER BY occurred_at DESC
               LIMIT :batch
               FOR UPDATE SKIP LOCKED
@@ -38,8 +51,24 @@ async def _claim_batch(limit: int = BATCH_SIZE) -> list[EventRow]:
                       content_text, occurred_at, importance, metadata,
                       triage_started_at, triage_error
             """
-        ), {"batch": limit})
+
+
+async def _claim_batch(limit: int = BATCH_SIZE) -> list[EventRow]:
+    """Захватить batch событий через UPDATE ... RETURNING *: живые сообщения, затем остальные.
+
+    Старый код делал UPDATE + второй SELECT — между ними окно для гонки/потери
+    видимости. Теперь всё в одной сессии, и `triage_started_at = NOW()` ставится
+    атомарно вместе с claim'ом. `limit` урезается rate-лимитером бэкфилла.
+    """
+    if limit <= 0:
+        return []
+    async with get_session() as s:
+        since = utc_naive_now() - timedelta(seconds=LIVE_WINDOW_S)
+        rs = await s.execute(text(_claim_sql(_LIVE_SQL)), {"batch": limit, "live_since": since})
         mappings = list(rs.mappings().all())
+        if len(mappings) < limit:
+            rs = await s.execute(text(_claim_sql()), {"batch": limit - len(mappings)})
+            mappings += rs.mappings().all()
 
     if not mappings:
         return []
@@ -85,6 +114,7 @@ def _chunk_group_rows(
     rows: list[EventRow],
     max_batch: int = TRIAGE_GROUP_BATCH_SIZE,
     max_chars: int = TRIAGE_GROUP_BATCH_MAX_CHARS,
+    overhead: int = 0,
 ) -> list[list[EventRow]]:
     """Пачки для группового батчинга: до max_batch событий, но не больше
     max_chars суммарного текста — один аномально длинный текст не должен
@@ -93,7 +123,7 @@ def _chunk_group_rows(
     current: list[EventRow] = []
     current_chars = 0
     for row in rows:
-        length = len(row.content_text or "")
+        length = len(row.content_text or "") + overhead
         if current and (len(current) >= max_batch or current_chars + length > max_chars):
             chunks.append(current)
             current, current_chars = [], 0
@@ -102,3 +132,13 @@ def _chunk_group_rows(
     if current:
         chunks.append(current)
     return chunks
+
+
+def chunk_bulk_rows(rows: list[EventRow]) -> list[list[EventRow]]:
+    """Пачки писем рассылки. Письма с одной прошлой ошибкой идут вместе и по порядку id: в ошибке
+    стоит номер ждущей джобы, и тот же состав вернёт её ответ вместо нового вызова. Что не вошло
+    в размер (BULK_BATCH_CHARS), идёт следующей пачкой."""
+    ordered = sorted(rows, key=lambda r: (r.triage_error or "", r.id))
+    return [chunk for _, same in groupby(ordered, key=lambda r: r.triage_error or "")
+            for chunk in _chunk_group_rows(
+                list(same), max_chars=BULK_BATCH_CHARS, overhead=BULK_EVENT_OVERHEAD_CHARS)]

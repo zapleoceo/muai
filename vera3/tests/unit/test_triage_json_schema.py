@@ -11,9 +11,11 @@ from __future__ import annotations
 import json
 import os
 import sys
+from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from vera_shared.timeutil import utc_naive_now
 
 sys.path.insert(0, os.path.join(
     os.path.dirname(__file__), "..", "..",
@@ -22,7 +24,7 @@ sys.path.insert(0, os.path.join(
 
 from brain_triage.postprocess import PROJECT_VOCAB  # noqa: E402
 from brain_triage.schemas import TRIAGE_JSON_SCHEMA  # noqa: E402
-from brain_triage.triage_calls import triage_one  # noqa: E402
+from brain_triage.triage_calls import triage_group_batch, triage_one  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -108,6 +110,28 @@ def test_schema_is_json_serializable():
     остаться валидным JSON null, а не сломать сериализацию."""
     encoded = json.dumps(TRIAGE_JSON_SCHEMA)
     assert json.loads(encoded) == TRIAGE_JSON_SCHEMA
+
+
+@pytest.mark.parametrize(("metadata", "age_h", "live"), [
+    ({"chat_kind": "private"}, 1, True),
+    (None, 1, True),
+    ({"bulk": ["precedence"]}, 1, False),
+    ({"chat_kind": "private"}, 48, False),   # архив
+])
+@pytest.mark.asyncio
+async def test_live_message_goes_ahead_of_mailings_in_the_broker(metadata, age_h, live):
+    event = _FakeEvent()
+    event.metadata_, event.occurred_at = metadata, utc_naive_now() - timedelta(hours=age_h)
+    one = AsyncMock(return_value=(json.dumps({"importance": 5}), {}))
+    batch = AsyncMock(return_value=(json.dumps({"results": []}), {}))
+
+    with patch("brain_triage.triage_calls.chat_async", one):
+        await triage_one(event)
+    with patch("brain_triage.triage_calls.chat_async", batch):
+        await triage_group_batch([event])
+
+    assert one.await_args.kwargs["interactive"] is live
+    assert batch.await_args.kwargs["interactive"] is live
 
 
 @pytest.mark.asyncio
