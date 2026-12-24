@@ -73,7 +73,10 @@ def _identity(row: Instance) -> str | None:
 
 
 async def obligations(s: AsyncSession, now: datetime) -> dict[tuple[str, ...], str]:
-    """Кого держит работа: экземпляр, session или вся учётка, если адресат передачи внутри неё не назван."""
+    """Кого держит работа: экземпляр, session или вся учётка.
+
+    Учётку держит передача без названной session и карточка, где ответственной названа она сама, если карточку
+    никто не держит живой арендой: взять её может любая session этой учётки (task_queue._delivery_reserved)."""
     held: dict[tuple[str, ...], str] = {}
     tasks = list(await s.execute(select(
         Task.holder_instance, Task.holder_session, Task.responsible, Task.pending_handoff_to, Task.lease_until)
@@ -88,7 +91,9 @@ async def obligations(s: AsyncSession, now: datetime) -> dict[tuple[str, ...], s
             if name:
                 held.setdefault(("session", name.casefold()), why if name == session else "open_card")
         if handoff:
-            held.setdefault(("principal", handoff), "pending_handoff")
+            held.setdefault(("principal", handoff.casefold()), "pending_handoff")
+        if responsible and why == "open_card":
+            held.setdefault(("principal", responsible.casefold()), why)
     for instance in await s.scalars(select(Offer.executor_id).where(Offer.state == "sent", Offer.expires_at > now)):
         held.setdefault(("instance", instance), "pending_offer")
     return held
@@ -97,7 +102,7 @@ async def obligations(s: AsyncSession, now: datetime) -> dict[tuple[str, ...], s
 def held_by(held: dict[tuple[str, ...], str], instance_id: str, info: dict[str, Any] | None,
             principal: str) -> str | None:
     session = str((info or {}).get(SESSION_KEY) or "").casefold()
-    return next((held[key] for key in (("instance", instance_id), ("session", session), ("principal", principal))
+    return next((held[key] for key in (("instance", instance_id), ("session", session), ("principal", principal.casefold()))
                  if key in held), None)
 
 

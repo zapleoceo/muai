@@ -346,6 +346,7 @@ async def register_instance(*, principal: str, label: str | None = None,
         recovered = False
         if resume is not None:
             row = await _verified(s, principal, resume, for_update=True)
+            now = utc_naive_now()  # After the lock: later than an archive mark set while we waited.
             bound = await _bind_session(s, principal, session, _stored_session(row.client_info))
             if label and label != row.label:
                 await _check_name(s, principal, label, row.instance_id)
