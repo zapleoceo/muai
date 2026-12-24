@@ -825,11 +825,11 @@ async def test_live_decision_uses_same_fence_and_receipt_as_legacy(pg_schema_res
                 return None
 
             async def ask(self, messages, deadline_s, idem_key):
-                if idem_key == f"d1-live-{slow.id}":
+                if idem_key == f"d1-live-{fences[slow.source_ref]}-{slow.id}":
                     slow_started.set()
                     await fast_started.wait()
                 else:
-                    assert idem_key == f"d1-live-{fast.id}"
+                    assert idem_key == f"d1-live-{fences[fast.source_ref]}-{fast.id}"
                     await slow_started.wait()
                     fast_started.set()
                 calls.append(idem_key)
@@ -858,7 +858,7 @@ async def test_live_decision_uses_same_fence_and_receipt_as_legacy(pg_schema_res
         finally:
             stop.set()
             await asyncio.wait_for(runner, 3)
-        assert calls == [f"d1-live-{fast.id}", f"d1-live-{slow.id}"]
+        assert calls == [f"d1-live-{fences[row.source_ref]}-{row.id}" for row in (fast, slow)]
         assert set(fences) == set(map(str, concurrent)) and len(set(fences.values())) == 2
         assert await conn.fetchval("SELECT count(*) FROM room_tasks") == 3
     finally:
