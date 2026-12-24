@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any
 
 from vera_shared.finance import explain_rules
@@ -22,7 +22,10 @@ TEXT = "Перевод между своими счетами"
 CONFIDENCE = 0.8
 PAGE = 200
 Row = dict[str, Any]
-CLOSE = timedelta(minutes=5)  # банк проводит обе стороны сразу; единственность проверяется шире, за два часа
+
+
+def pair_key(one: int, other: int) -> str:
+    return "transfer:{}:{}".format(*sorted((one, other)))
 
 
 @dataclass(frozen=True)
@@ -36,7 +39,7 @@ class Pair:
 
     @property
     def key(self) -> str:
-        return "transfer:{}:{}".format(*self.ids)
+        return pair_key(*self.ids)
 
     def other(self, tx_id: int) -> int:
         return next(one for one in self.ids if one != tx_id)
@@ -67,9 +70,7 @@ async def pairs_of(operations: list[Row], refs: set[str]) -> dict[int, Pair] | U
         return back
     found = {tx["id"]: as_tx(explain_rules, tx) for tx in (*operations, *near, *back)}
     return {one: Pair(*sorted((found[one], found[other]), key=lambda tx: tx.amount))
-            for one, other in explain_rules.transfer_pairs(found.values()).items()
-            if one in asked and abs(found[one].at - found[other].at) <= CLOSE
-            and not any(explain_rules.names_other_purpose(found[side]) for side in (one, other))}
+            for one, other in explain_rules.own_transfer_pairs(found.values()).items() if one in asked}
 
 
 async def pair_of(tx: dict[str, Any], refs: set[str]) -> Pair | None | Unavailable:
@@ -82,6 +83,13 @@ async def pair_of(tx: dict[str, Any], refs: set[str]) -> Pair | None | Unavailab
         return pairs
     pair = pairs.get(tx["id"])
     return pair if pair and not await suggestions.rejections([pair.key]) else None
+
+
+async def refused(pairs: list[tuple[str, str]]) -> set[tuple[str, str]]:
+    """Какие из пар, названных ключами операций (`external_hash`), владелец отклонил."""
+    ids = await deps_ledger.ids_by_hash({key for pair in pairs for key in pair})
+    keys = {pair_key(ids[one], ids[other]): (one, other) for one, other in pairs if one in ids and other in ids}
+    return {keys[key] for key in await suggestions.rejections(list(keys))}
 
 
 async def waiting(operations: list[Row], refs: set[str]) -> list[int] | Unavailable:

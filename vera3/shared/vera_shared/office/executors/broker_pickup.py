@@ -26,8 +26,8 @@ from vera_shared.office.executors.broker_reservations import UNGATED, Admission,
 from vera_shared.office.executors.broker_returns import pickup_returns
 from vera_shared.office.executors.broker_run_state import LeaseHolder
 from vera_shared.office.ports.executor import NotAllowed
+from vera_shared.office.ports.executor_directory import ProjectAccess
 from vera_shared.office.registry import registry_repo
-from vera_shared.office.registry.directory import ProjectAccess
 from vera_shared.office.routing import policy_repo
 from vera_shared.office.routing.policy_lock import hold_policy
 from vera_shared.office.routing.project_key import project_key_or_none

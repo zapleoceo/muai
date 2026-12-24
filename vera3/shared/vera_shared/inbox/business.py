@@ -25,7 +25,7 @@ BUSINESS_PROJECTS = frozenset({"veranda"})
 RULE = "business_report"
 REASON = "Отчёт проекта сохранён как информация. В личные финансы не передаётся"
 # Chats of people only. Bank letters come by mail, so mail is never an ordinary report.
-_CHATS = frozenset({"telegram", "whatsapp", "instagram", "slack"})
+_CHATS = frozenset({"telegram", "whatsapp", "zalo", "instagram", "slack"})
 _QUIET_SIGNALS = frozenset({"news", "event"})
 _MAX_TEXT = 4000  # the inbox reads this much, the rest of a longer message was not checked
 _TAG = re.compile(r"(?<![\w.])@\w{3,}|tg://user", re.I)

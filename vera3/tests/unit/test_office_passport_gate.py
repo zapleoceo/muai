@@ -23,8 +23,8 @@ WAIT_KEYS = {"offers", "probes", "cursor", "status", "ready_until"}
 
 
 class Access:
-    async def verified(self, executor_id, epoch, now, *, session=None):
-        return frozenset({"Vera"})
+    async def proven(self, epochs, now):
+        return dict.fromkeys(epochs, frozenset({"Vera"}))
 
 
 @pytest.fixture(autouse=True)

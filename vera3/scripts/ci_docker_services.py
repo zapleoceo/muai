@@ -58,7 +58,7 @@ def _selected_services(paths: list[str] | None, services: set[str]) -> set[str] 
         if path in NON_IMAGE_FILES or path.startswith(NON_IMAGE_PATHS):
             continue
         if path == "vera3/shared" or path.startswith("vera3/shared/"):
-            selected.update(services - {"ingestor-whatsapp"})
+            selected.update(services - {"ingestor-whatsapp", "ingestor-zalo"})
             continue
         if not path.startswith(SERVICE_DIR):
             return None

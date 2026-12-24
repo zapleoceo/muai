@@ -42,8 +42,8 @@ PROJECT_FAULTS = frozenset({
 LOST = frozenset({"worker_lost", "workspace_lost"})
 #: сбоев сервера на одну карточку у всех исполнителей, пока её не вернёт человек
 FAULT_LIMIT = 3
-#: возвратов карточки из-за лимита подписки: сброс назван неверно, и новый прогон его не минует
-QUOTA_LIMIT = 5
+#: repeated started runs returning quota: escalate, never block the card
+QUOTA_ALERT_LIMIT = 5
 PAUSE_FIRST = timedelta(minutes=5)
 PAUSE_MAX = timedelta(hours=1)
 #: ключ паузы самого исполнителя; остальные ключи — проекты
@@ -97,10 +97,6 @@ class FaultPauses:
         return scope
 
 
-def card_limit(outcome: RunOutcome) -> int:
-    return QUOTA_LIMIT if outcome.out_of_quota else FAULT_LIMIT
-
-
 async def card_faults(run: ActiveRun, outcome: RunOutcome) -> int:
     """Который это сбой сервера или возврат по квоте; 0 — ни то ни другое. Считаются
     возвраты всех исполнителей из базы, без уже сделанной отметки о самом этом
@@ -118,11 +114,9 @@ async def card_faults(run: ActiveRun, outcome: RunOutcome) -> int:
 def temporary_return(run: ActiveRun, outcome: RunOutcome,
                      faults: int) -> tuple[str | None, str]:
     """(временная причина возврата или None, добавка к заметке) для карточки, идущей в open.
-    faults — ответ card_faults: с card_limit карточка ждёт человека."""
+    faults — ответ card_faults: только серверные сбои на FAULT_LIMIT требуют человека."""
     if outcome.out_of_quota:  # прогон кончился или отменён с подтверждением: второго рядом не будет
-        return "quota", "" if faults < QUOTA_LIMIT else (
-            f"; the subscription limit returned this card {faults} times: "
-            "it stays blocked until a person reopens it")
+        return "quota", "; subscription capacity exhausted: it will be offered again"
     if outcome.kind == "cancelled" and (run.adopted or run.cancelled or run.stop_asked):
         return "busy", ""  # отменил сам Офис: при остановке или потере аренды
     if not faults:

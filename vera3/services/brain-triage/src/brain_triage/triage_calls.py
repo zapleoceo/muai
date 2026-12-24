@@ -17,12 +17,11 @@ from vera_shared.llm.broker_client import JOB_POLL_DEADLINE_S
 from vera_shared.llm.circuit import llm_cooldown_remaining_s
 from vera_shared.llm.client import chat_async, embed
 from vera_shared.llm.queue_route import TRIAGE_QUEUE
-from vera_shared.text_chunks import llm_excerpt
 from vera_shared.timeutil import utc_naive_now
 
 from brain_triage.claim import is_live
 from brain_triage.postprocess import postprocess_triage
-from brain_triage.prompts import TRIAGE_PROMPT_TEMPLATE, build_batch_prompt
+from brain_triage.prompts import build_batch_prompt, build_single_prompt
 from brain_triage.schemas import TRIAGE_BATCH_JSON_SCHEMA, TRIAGE_JSON_SCHEMA
 
 log = logging.getLogger(__name__)
@@ -64,13 +63,7 @@ def _parse_json_object(response_text: str) -> dict[str, Any]:
 
 async def triage_one(event_row: EventRow) -> dict[str, Any] | None:
     """Триаж одного события. Возвращает metadata."""
-    content = llm_excerpt(event_row.content_text or "")
-    prompt = TRIAGE_PROMPT_TEMPLATE.format(
-        source=event_row.source,
-        account=event_row.account or "—",
-        occurred_at=event_row.occurred_at.isoformat() if event_row.occurred_at else "—",
-        content=content,
-    )
+    prompt = build_single_prompt(event_row)
 
     response_text, meta = await chat_async(
         messages=[{"role": "user", "content": prompt}],

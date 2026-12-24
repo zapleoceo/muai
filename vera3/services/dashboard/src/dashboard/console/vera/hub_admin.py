@@ -15,11 +15,13 @@ from vera_shared.hub.repo_agents import (
 )
 from vera_shared.hub.repo_categories import list_categories
 from vera_shared.hub.repo_upstreams import (
+    forget_secret,
     list_upstreams,
     save_upstream,
     set_upstream_enabled,
 )
 from vera_shared.hub.secrets import HubKeyMissing
+from vera_shared.hub.spec import takes_key
 from vera_shared.hub.status import connector_view
 
 from dashboard.console.session import dashboard_base_url
@@ -50,7 +52,6 @@ class UpstreamBody(BaseModel):
     timeout_s: int = Field(default=30, ge=1, le=120)
     max_concurrency: int = Field(default=4, ge=1, le=16)
     secret: str = ""
-    clear_secret: bool = False
 
 
 class AgentBody(BaseModel):
@@ -69,6 +70,11 @@ class UpstreamSwitch(BaseModel):
     enabled: bool
 
 
+class ForgetBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: _Id
+
+
 class RotateBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: _Id
@@ -84,12 +90,13 @@ def _public_url(url: str) -> str:
 
 BAD_FIELDS = "Проверьте поля: имя, права и параметры сервера заданы неверно"
 NOT_FOUND = "Запись не найдена"
+KEY_NOT_TAKEN = "Вы ввели ключ, но выбран вход без него. Выберите другой тип ключа или очистите поле"
 KEEP = ("command", "auth_header", "hint")
 
 
 def _fields(body: UpstreamBody, stored: Any | None) -> dict[str, Any]:
     """Поля, которых экран не показывает (команда, заголовок, подсказка), при правке остаются прежними."""
-    data = body.model_dump(exclude={"id", "secret", "clear_secret", "enabled", "category_id"})
+    data = body.model_dump(exclude={"id", "secret", "enabled", "category_id"})
     old = {"command": "\n".join(stored.command or []) if stored else "",
            "auth_header": stored.auth_header if stored else "", "hint": stored.hint if stored else ""}
     for key in KEEP:
@@ -115,6 +122,11 @@ def _keep_stored(spec: Any, stored: Any) -> None:
         spec.url = stored.url
 
 
+def _state(row: Any) -> dict[str, Any]:
+    view = connector_view(row)
+    return {key: view[key] for key in ("state", "login", "error")}
+
+
 @router.get("/hub/admin")
 async def vera_hub_admin() -> dict[str, Any]:
     """Только то, что нужно экрану. Команда, заголовок, подсказка и заметки остаются на сервере:
@@ -128,7 +140,7 @@ async def vera_hub_admin() -> dict[str, Any]:
                            "transport": u.transport, "url": _public_url(u.url), "auth_kind": u.auth_kind,
                            "has_secret": bool(u.secret_enc), "has_command": bool(u.command),
                            "has_auth_header": bool(u.auth_header), "has_hint": bool(u.hint),
-                           "enabled": u.enabled, "state": connector_view(u)["state"],
+                           "enabled": u.enabled, **_state(u),
                            "personal_hub": visible_in_personal_hub(u.project, u.slug),
                            "setup_url": gmail_setup if (u.project, u.slug) == ("personal", "google") else None,
                            "calendar_setup_url": (calendar_setup if (u.project, u.slug) == ("personal", "google")
@@ -143,6 +155,9 @@ async def vera_hub_admin() -> dict[str, Any]:
 async def vera_hub_upstream(body: UpstreamBody) -> dict[str, bool]:
     if len(body.secret) > 2000:
         raise HTTPException(422, "Секрет слишком длинный")
+    secret = body.secret.strip()
+    if secret and not takes_key(body.auth_kind):
+        raise HTTPException(422, KEY_NOT_TAKEN)
     try:
         stored = await _stored(body.id)
         spec = upstream_from_form(_fields(body, stored))
@@ -152,14 +167,22 @@ async def vera_hub_upstream(body: UpstreamBody) -> dict[str, bool]:
             if body.category_id and body.category_id not in {cat.id for cat in await list_categories()}:
                 raise HTTPException(422, "Категория не найдена")
             spec.category_id = body.category_id or None
-        await save_upstream(spec, body.id, secret=body.secret.strip() or None,
-                            clear_secret=body.clear_secret)
+        await save_upstream(spec, body.id, secret=secret or None)
     except HubKeyMissing as error:
         raise HTTPException(503, "Ключ шифрования хаба не настроен") from error
     except LookupError as error:
         raise HTTPException(404, NOT_FOUND) from error
     except HubNameError as error:
         raise HTTPException(422, BAD_FIELDS) from error
+    return {"ok": True}
+
+
+@router.post("/hub/upstream/forget", dependencies=WRITE)
+async def vera_hub_forget(body: ForgetBody) -> dict[str, bool]:
+    try:
+        await forget_secret(body.id)
+    except LookupError as error:
+        raise HTTPException(404, NOT_FOUND) from error
     return {"ok": True}
 
 

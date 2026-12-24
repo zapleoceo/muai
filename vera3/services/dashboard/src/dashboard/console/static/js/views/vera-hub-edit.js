@@ -1,13 +1,13 @@
 /** Хаб MCP: правка апстримов и агентов. Секрет апстрима не читается, токен агента показывается один раз. */
 import { api, box, button, form, h, hide, input, label, modal, select, span, sub, toast } from "../kit.js";
 import { invalidate } from "../store.js";
+import { forgetButton, saveAndCheck } from "./hub-save.js";
 
-const AUTH = [["none", "без ключа"], ["bearer", "Bearer"], ["header", "свой заголовок"], ["url", "ключ в адресе"], ["env", "переменная окружения"]];
+const AUTH = [["none", "без ключа"], ["bearer", "Bearer"], ["header", "свой заголовок"], ["url", "ключ в адресе"], ["env", "переменная окружения"], ["oauth", "вход через браузер"]];
 const GUIDES = {
   "personal/telegram": "Служебный ключ задаёт оператор хаба. Когда ключ сохранён, включите коннектор. Используется серверная сессия Telegram Веры.",
   "personal/google": "Выберите личный аккаунт Google. Для чтения событий основного календаря нужно отдельное разрешение. Повторно подключать Gmail не нужно.",
-  "itstep/sintos": "Возьмите Bearer-токен у администратора среды Sintos Stage и вставьте его в поле «Секрет».",
-  "itstep/atlassian": "Возьмите токен для рабочего аккаунта Atlassian и задайте способ доступа, настроенный для этого сервера.",
+  "itstep/atlassian": "Ключ не нужен. Откройте «Параметры сервера», впишите адрес https://mcp.atlassian.com/v2/mcp, выберите тип ключа «вход через браузер», отметьте «Включён» и сохраните. Затем нажмите «Войти через браузер».",
 };
 
 export const hubNeedsSetup = item => item.enabled && ["off", "no_secret"].includes(item.state);
@@ -15,13 +15,32 @@ export const hubNeedsSetup = item => item.enabled && ["off", "no_secret"].includ
 export function hubConnectionStatus(item) {
   const labels = {off: "Не настроен", no_secret: "Нужен ключ", pending: "Ещё нет проверки", ok: "Активен", down: "Не активен"};
   const active = item.enabled && item.state === "ok";
-  const label = item.enabled ? (labels[item.state] || "Не активен") : "Не активен";
+  const word = item.login && item.state === "no_secret" ? (/заново/.test(item.error) ? "Нужно войти заново" : "Нужно войти")
+    : labels[item.state];
+  const label = item.enabled ? (word || "Не активен") : "Не активен";
   return box("row wrap", span(item.enabled ? "Включён" : "Выключен", "tag"),
     span(label, "tag" + (active ? " ok" : "")));
 }
 
+/** Вкладку открываем до запроса: после ответа браузер счёл бы её всплывающим окном. */
+function loginButton(item) {
+  const control = button("Войти через браузер", async () => {
+    const tab = window.open("about:blank", "_blank");
+    if (tab) tab.opener = null;
+    control.disabled = true;
+    try {
+      const { url } = await api("vera/hub/oauth/start", {id: item.id});
+      (tab || window).location.assign(url);
+    } catch (error) { tab?.close(); toast(error.message); }
+    finally { control.disabled = false; }
+  }, "primary");
+  return control;
+}
+
 function connectionGuide(item) {
   if (!item) return null;
+  if (item.login) return box("stack",
+    sub("Откроется страница сервиса. Проверьте список прав и подтвердите доступ. Ключ вводить не нужно."), loginButton(item));
   const guide = GUIDES[`${item.project}/${item.slug}`] ||
     (item.auth_kind === "none" ? "Проверьте адрес сервера и включите коннектор."
       : "Возьмите ключ в настройках сервиса или у администратора. Введите его в поле «Секрет».");
@@ -78,15 +97,15 @@ export function addCategory(done) {
   }, label("Код категории", id), label("Название", title)));
 }
 
-function upstreamForm(item, {projects, categories = []}, done) {
+function upstreamForm(item, {projects, categories = []}, done, saved) {
   const category = select([["", "Без категории"], ...categories.map(c => [c.id, c.title])], item?.category_id ?? "");
   const f = { project: select(projects.map((p) => [p.key, p.title]), item?.project ?? "vera"), slug: input("slug: a-z, 2–16", { value: item?.slug ?? "", maxLength: 16, required: true }),
     title: input("Название", { value: item?.title ?? "", maxLength: 128 }), transport: select([["http", "http"], ["stdio", "stdio"]], item?.transport ?? "http"),
     url: input("https://…", { value: item?.url ?? "", maxLength: 2000 }),
     command: h("textarea", { rows: 3, maxLength: 2000, placeholder: item?.has_command ? "Задана. Оставьте пустым, чтобы не менять" : "команда, по одному аргументу в строке" }),
     auth_kind: select(AUTH, item?.auth_kind ?? "none"), auth_header: input(item?.has_auth_header ? "Задан. Оставьте пустым, чтобы не менять" : "заголовок или переменная", { maxLength: 64 }),
-    secret: input(item?.has_secret ? "Секрет задан. Новый — только если меняете" : "Секрет", { type: "password", autocomplete: "off", maxLength: 2000 }),
-    clear: h("input", { type: "checkbox" }), enabled: h("input", { type: "checkbox", checked: item?.enabled ?? true }),
+    secret: input(item?.has_secret ? "Ключ сохранён. Чтобы заменить, вставьте новый" : "Секрет", { type: "password", autocomplete: "off", maxLength: 2000 }),
+    enabled: h("input", { type: "checkbox", checked: item?.enabled ?? true }),
     hint: input(item?.has_hint ? "Задана. Оставьте пустым, чтобы не менять" : "Подсказка агентам", { maxLength: 2000 }),
     timeout: input("30", { type: "number", min: 1, max: 120, value: item?.timeout_s ?? 30 }), max: input("4", { type: "number", min: 1, max: 16, value: item?.max_concurrency ?? 4 }) };
   const options = [label("Проект", f.project), label("Короткое имя", f.slug), label("Название", f.title),
@@ -96,23 +115,26 @@ function upstreamForm(item, {projects, categories = []}, done) {
   const advanced = item ? h("details", {}, h("summary", {}, "Параметры сервера"), box("stack", ...options))
     : box("stack", ...options);
   modal(item ? `Сервер ${item.project}/${item.slug}` : "Новый сервер", form("Сохранить", async (close) => {
-    await api("vera/hub/upstream", { ...(item ? { id: item.id } : {}), project: f.project.value, slug: f.slug.value.trim().toLowerCase(), title: f.title.value.trim(),
+    const result = await saveAndCheck({ ...(item ? { id: item.id } : {}), project: f.project.value, slug: f.slug.value.trim().toLowerCase(), title: f.title.value.trim(),
       ...(item && !category.value && category.selectedIndex < 0 ? {} : {category_id: category.value || null}),
       transport: f.transport.value, url: f.url.value.trim(), auth_kind: f.auth_kind.value,
       ...(f.command.value.trim() ? { command: f.command.value } : item ? {} : { command: "" }),
       ...(f.auth_header.value.trim() ? { auth_header: f.auth_header.value.trim() } : item ? {} : { auth_header: "" }),
       ...(f.hint.value.trim() ? { hint: f.hint.value.trim() } : item ? {} : { hint: "" }),
       enabled: f.enabled.checked, timeout_s: Number(f.timeout.value) || 30, max_concurrency: Number(f.max.value) || 4,
-      secret: f.secret.value, clear_secret: f.clear.checked });
-    invalidate();
-    if (close()) { toast("Сохранено"); done(); }
-  }, connectionGuide(item), !item && advanced, label("Секрет", f.secret),
-  item?.has_secret && label("Стереть сохранённый секрет", f.clear), label("Включён", f.enabled), item && advanced));
+      secret: f.secret.value });
+    if (close()) {
+      if (result.row) upstreamForm(result.row, result.data, done, result);
+      else toast(result.text, result.tone);
+    }
+    done();
+  }, saved && h("p", {class: saved.tone === "error" ? "error" : null, role: "status"}, saved.text), connectionGuide(item), !item && advanced, !item?.login && label("Секрет", f.secret),
+  item?.has_secret && box("toolbar", forgetButton(item, done)), label("Включён", f.enabled), item && advanced));
 }
 
 export function agentForm(item, done) {
   const name = input("Имя: a-z, 2–32", { value: item?.name ?? "", maxLength: 32, required: true, disabled: Boolean(item) });
-  const allow = input("vera, aib/video", { value: (item?.allow ?? []).join(", "), maxLength: 2000 });
+  const allow = input("vera, sniffer/catalog", { value: (item?.allow ?? []).join(", "), maxLength: 2000 });
   const note = input(item?.has_note ? "Заметка задана. Оставьте пустой, чтобы не менять" : "Заметка", { maxLength: 500 });
   const enabled = h("input", { type: "checkbox", checked: item?.enabled ?? true });
   modal(item ? `Агент ${item.name}` : "Новый агент", form("Сохранить", async (close) => {
@@ -144,6 +166,7 @@ export function hubEditView(root) {
         const rows = items.map(u => {
           const info = box("copy", h("b", {}, u.title || u.slug), sub(`${u.project}/${u.slug} · ${u.transport}`));
           const controls = box("toolbar",
+            u.login && loginButton(u),
             button("Подключить", () => upstreamForm(u, data, load), "plain"), hubSwitch(u, load));
           return h("li", {}, box("row between wrap", info, hubConnectionStatus(u), controls));
         });
