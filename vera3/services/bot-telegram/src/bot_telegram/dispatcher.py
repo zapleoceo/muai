@@ -42,6 +42,7 @@ from vera_shared.room.messages import has_reply, post_message
 from vera_shared.room.source_kind import SERVICE, writing_as
 from vera_shared.timeutil import parse_iso_naive, utc_naive_now
 from vera_shared.voice_help.attest_state import is_attested
+from vera_shared.voice_help.nbu_rate import nbu_public_rate
 from vera_shared.voice_help.policy import (
     AGENT,
     DEFAULT_PROJECT,
@@ -193,7 +194,15 @@ async def _attempt(task: dict[str, Any]) -> None:
 
 
 async def _switch_to_voice_fallback(task: dict[str, Any]) -> bool:
-    """No live recipient owns the card: retain Vera's lease and persist the new address first."""
+    """No live recipient owns the card: answer from a public source or retain Vera's lease."""
+    # For the narrow allowlisted rate question, an actual NBU response can be delivered
+    # without relying on a sleeping Duet routine or spending a subscription.
+    if rate := await nbu_public_rate():
+        note, owner_result = rate
+        await tasks.release(room=task["room"], task_id=task["task_id"], agent=AGENT,
+                            fencing_token=task["fencing_token"], status="done",
+                            note=note, owner_result=owner_result, keep_wait=False)
+        return True
     refs = task["refs"]
     for prefix in (DISPATCHED_PREFIX, OFFERED_PREFIX, OFFER_ID_PREFIX, OFFER_RETRY_PREFIX):
         refs = _without(refs, prefix)
