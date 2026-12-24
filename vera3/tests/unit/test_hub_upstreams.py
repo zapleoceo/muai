@@ -73,6 +73,26 @@ async def test_sse_reply_is_parsed():
     assert _message_from_sse("data: not-json\n\n", 1) is None
 
 
+@pytest.mark.parametrize(("headers", "body", "shown"), [
+    ({}, {"error": "insufficient_scope",
+          "error_description": "Token lacks required user:read or account:read scope"},
+     "upstream needs scopes (403): user:read, account:read"),
+    ({"WWW-Authenticate": 'Bearer error="insufficient_scope", scope="read:jira:agent-interface"'}, {},
+     "upstream needs scopes (403): read:jira:agent-interface"),
+    ({}, {"error": "insufficient_scope", "error_description": "key:topsecret https://u:p@h.example/x denied"},
+     "upstream needs scopes (403): "),
+    ({}, {"error": "access_denied", "error_description": "user:read"}, "upstream refused credentials (403)"),
+])
+async def test_refusal_names_the_missing_scopes_only(headers, body, shown):
+    async def handler(_request):
+        return httpx.Response(403, headers=headers, json=body)
+    client = HttpUpstream(httpx.AsyncClient(transport=httpx.MockTransport(handler)), "https://u.example/",
+                          {"Authorization": "Bearer key:topsecret"})
+    with pytest.raises(UpstreamError) as exc:
+        await client.request("tools/list", {})
+    assert str(exc.value) == shown
+
+
 @pytest.mark.parametrize(("status", "kind"), [(401, "down"), (500, "down")])
 async def test_http_errors_become_upstream_errors(status, kind):
     async def handler(_request):

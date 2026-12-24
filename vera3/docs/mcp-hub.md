@@ -53,7 +53,7 @@ stateless, JSON-ответы), за которым стоят все серве�
 ## Проекты
 
 `PROJECTS`: `vera` (Vera), `aib` (AIbroker), `sniffer` (SnifferBot), `sim`
-(SIM), `stepan` (Stepan2), `itstep` (IT STEP / SintOS), `personal` (Personal).
+(SIM), `stepan` (Stepan2), `itstep` (IT STEP), `personal` (Personal).
 Список зашит в коде, а не в БД: проект — граница прав, а не настройка.
 
 ## Агенты и права
@@ -96,10 +96,10 @@ stateless, JSON-ответы), за которым стоят все серве�
 - `sniffer/owner` в `*` не входит (`EXACT_GRANT_UPSTREAMS`) и выдаётся отдельной строкой. С 22.12.2026 по решению
   владельца она есть у обоих: `claude-duet` и `dot` имеют `allow = ["*", "sniffer/owner"]`.
 - Объём `*` для Duet и DOT: все коннекторы хаба, сейчас и будущие (память Веры с
-  записью, комната и Офис, Сниффер, видео Брокера, IT STEP после секрета, затем
+  записью, комната и Офис, Сниффер, Jira и Confluence IT STEP после входа, затем
   Telegram, Брокер, Финансы, SIM), все их инструменты — и чтение, и запись. Платные
-  и внешние действия подтверждаются так же, как у самого коннектора (например
-  `confirm_paid_generation` у видео Брокера); новых проверок хаб не добавляет.
+  и внешние действия подтверждаются так же, как у самого коннектора; новых проверок хаб
+  не добавляет.
 - Вход (`AgentAuth.resolve`): поиск по хешу (`agent_by_token`), кэш 30 с на
   найденного и на неверный токен; кэши раздельные, поток мусорных токенов не
   вытесняет настоящих агентов (`CACHE_LIMIT`). Отключение агента или ротация токена
@@ -291,7 +291,11 @@ stateless, JSON-ответы), за которым стоят все серве�
   отдельный от общего `TOKEN_SECRET`: его получают только `mcp-hub` и
   `dashboard`. `mcp-hub` без ключа не стартует (`HubKeyMissing`).
 - Админка: поле секрета — только на запись (`type=password`, пустое значение
-  оставляет прежний секрет, отдельная галка — стереть). После сохранения
+  оставляет прежний секрет). Введённый ключ сохраняется всегда; с входом, где ключа нет
+  (`takes_key`), сервер отвечает 422 и ничего не меняет. Стирает только отдельная кнопка
+  «Удалить ключ» / «Забыть вход» (`POST /console/api/vera/hub/upstream/forget`, `ForgetBody`,
+  `vera_hub_forget` → `forget_secret`). После «Сохранить» пульт сразу проверяет коннектор
+  (`hub/check`) и пишет итог в той же карточке. После сохранения
   страница показывает лишь «задан / нет» (`upstream_dict` отдаёт `has_secret`,
   без шифротекста). Страницы `/hub` — `Cache-Control: no-store`.
 - Серверный CLI (`vera_hub.cli`, `set_secret`) читает секрет из stdin, не из
@@ -496,6 +500,37 @@ Calendar API и отказа при проверке аккаунта преду
 - вход живёт **30 дней** с момента согласия, обновления его не продлевают (в коде сервера
   `refreshTokenTTL` без `refreshTokenIdleTTL`). Раз в месяц владелец входит заново.
 
+### Atlassian: Jira и Confluence
+
+Коннектор `itstep/atlassian` входит тем же общим способом: нужны только адрес и тип ключа,
+отдельного кода и миграции нет.
+
+1. Один раз администратор организации Atlassian (IT STEP) разрешает адрес Веры: Atlassian
+   Administration → организация → Connectors → Atlassian MCP server → Add domain →
+   `https://my.zapleo.com/**`. В стандартном списке Atlassian этого адреса нет.
+2. Пульт → «Вера» → «Настройка хаба» → «Atlassian (Jira / Confluence)» → «Подключить» →
+   «Параметры сервера»: адрес `https://mcp.atlassian.com/v2/mcp`, тип ключа «вход через
+   браузер», отметить «Включён» → «Сохранить».
+3. «Войти через браузер» → войти рабочим аккаунтом, выбрать сайт IT STEP, проверить права, подтвердить.
+
+Проверено 24.12.2026 по документации и открытым метаданным, без входа:
+
+- `v2/mcp` — рекомендуемый адрес, старый `v1` Atlassian сам переведёт на инструменты v2 01.03.2027;
+- клиента сервер входа `auth.atlassian.com` выдаёт сам (открытая регистрация), PKCE `S256` есть;
+- объявлено 42 области: чтение, запись, поиск и удаление в Jira, Confluence и остальные продукты
+  (Bitbucket, Trello, Loom, Assets и другие), `offline_access` для обновления. Каждый вызов
+  ограничен ещё и правами самого человека в Jira и Confluence;
+- срок входа Atlassian не публикует. Обновление работает само, а при отзыве появится «Нужно войти заново».
+
+Доступ сразу получат агенты с правом `*`: `claude-duet` и `dot`, вместе с записью и удалением.
+Правило «IT STEP только в Jira» не меняется: карточки Jira в Офис не переносятся.
+
+### Отказ из-за прав
+
+Если сервер ответил `403 insufficient_scope`, пульт пишет «ключ верный, не хватает прав: …»
+(при входе через браузер — «вход выполнен, не хватает прав: …»). `missing_scopes` берёт из ответа
+только имена прав, остальной текст чужого сервера в базу и на экран не попадает.
+
 ## Админка хаба
 
 Список, вызовы и подключения — раздел «Вера» пульта (`studio/hub`), запись (апстримы, агенты, ротация токена с одноразовым показом) — «Вера» → «Настройка хаба» (`console/vera/hub_admin.py`). Закладка `/hub` ведёт в пульт.
@@ -506,18 +541,16 @@ Calendar API и отказа при проверке аккаунта преду
 |---|---|---|---|
 | Vera | `vera/room` | подключён | `http://mcp:8000/mcp`, сервисный токен `hub` в `ROOM_TOKENS` |
 | Vera | `vera/memory` | подключён | `http://mcp:8000/mcp`, сервисный токен `hub` в `MCP_TOKENS`; полный доступ к памяти — агентам только по решению Димы |
-| AIbroker | `aib/video` | подключён | `https://aib.zapleo.com/mcp/video`, ключ приватного video-only проекта Broker `vera-hub-video` (скоуп `llm:video`, потолки трат); генерация платная, инструмент сам требует `confirm_paid_generation` |
 | AIbroker | `aib/broker` | не заведён: ждёт скоупов и секрета | stdio `python -m vera_hub.broker_mcp`, секрет — ключ хаба в Брокере (`auth_kind=env`, `auth_header=BROKER_MANAGEMENT_KEY`); см. «Коннектор Брокера» ниже |
 | SnifferBot | `sniffer/catalog` | подключён | `https://lbot.zapleo.com/mcp/catalog`, публичный, без ключа |
 | SnifferBot | `sniffer/personal` | подключён | `https://lbot.zapleo.com/mcp/personal`, личный ключ Димы, выпущен на сервере Sniffer тем же `CatalogWatchRepository.issue`, что команда `/mcp` бота |
 | IT STEP | `itstep/crm` | ждёт секрета | токен в URL выдаёт IT STEP, заносит Дима |
-| IT STEP | `itstep/sintos` | ждёт секрета | bearer-токен выдаёт IT STEP, заносит Дима |
-| IT STEP | `itstep/atlassian` | выключен | решение Димы: свой API-токен или OAuth-клиент Atlassian |
+| IT STEP | `itstep/atlassian` | ждёт входа владельца | `https://mcp.atlassian.com/v2/mcp`, вход через браузер (раздел «Atlassian: Jira и Confluence») |
 | Personal | `personal/google` | код готов, выключен | Gmail только чтение для Duet и DOT через `http://mcp:8000/mcp/google-hub`; календаря нет (раздел «Google (Gmail) в хабе») |
 | Personal | `personal/telegram` | код готов, включается после выката | `http://mcp:8000/mcp/telegram-hub`, сервисный токен `hub`; только Duet и DOT, без прямой отправки (раздел «Telegram в хабе») |
 | Vera | `vera/github` | код готов, ждёт токена владельца | stdio `python -m vera_hub.github_mcp`, `auth_kind=env`, `GITHUB_TOKEN`; личный аккаунт `zapleoceo`, полный доступ для Duet и DOT, удаление репозитория по «да» владельца (раздел «Коннектор GitHub») |
 | Stepan2 | `stepan/stepan` | выключен | stdio-сервер `stepan_mcp.py` живёт на ноутбуке; для хаба — поднять HTTP-сервисом в стеке stepan2 |
-| SIM | — | — | своего MCP нет; видео — через `aib/video` |
+| SIM | — | — | своего MCP нет |
 
 MCP на DOT-ПК (ChatGPT/Codex, Office, собственные инструменты Dot) —
 запрос Dot в комнате Vera, сообщение #7767; подключаются в хаб после его ответа.
@@ -683,8 +716,8 @@ MCP-вход разрешён только AI-приложениям для со
 пользователя; шлюзы и посредники, через которые ходят другие агенты,
 запрещены. Генерация через хаб поставила бы под риск аккаунт. HeyGen MCP
 остаётся подключённым напрямую к Claude; для генерации из наших сервисов —
-разрешённый путь, REST API HeyGen через Broker (`aib/video` с провайдером
-`heygen`, если владелец выдаст проекту скоуп `llm:video:heygen`).
+разрешённый путь, REST API HeyGen через Broker (провайдер `heygen`, если владелец
+выдаст проекту скоуп `llm:video:heygen`).
 
 ### Только локально, в хаб не переносятся
 
@@ -692,7 +725,7 @@ claude-in-chrome, computer-use, встроенный браузер, terminal,
 scheduled-tasks, mcp-registry, служебные `ccd_*`, Codex `node_repl` —
 привязаны к ноутбуку или приложению. Коннекторы claude.ai на OAuth аккаунта
 (Gmail, Drive, Calendar, Atlassian) в хаб не переносятся: для сервера нужен
-собственный клиент.
+собственный клиент. У Atlassian он свой, хаб входит через браузер сам.
 
 ## Подключить агента
 
@@ -737,14 +770,14 @@ bearer_token_env_var = "VERA_HUB_TOKEN"
 | `services/dashboard/src/dashboard/console/hub_api.py` | `status` — `GET /console/api/hub/status`; `put_category` (тело `Category`) — `POST /console/api/hub/categories` |
 | `shared/vera_shared/hub/names.py` | `PROJECTS`, `ALL`, `HubNameError`, `valid_slug`, `valid_category`, `valid_agent_name`, `tool_name`, `split_tool_name`, `normalize_allow`, `allowed` |
 | `shared/vera_shared/hub/secrets.py` | `hub_key`, `HubKeyMissing`, `seal`, `unseal`, `new_agent_token`, `token_hash` |
-| `shared/vera_shared/hub/spec.py` | `UpstreamSpec` (`validate`), `needs_secret` |
+| `shared/vera_shared/hub/spec.py` | `UpstreamSpec` (`validate`), `needs_secret`, `takes_key` |
 | `shared/vera_shared/hub/repo_upstreams.py` | `list_upstreams`, `save_upstream`, `set_health` |
 | `shared/vera_shared/hub/repo_agents.py` | `list_agents`, `create_agent`, `update_agent`, `rotate_agent`, `agent_by_token`, `agent_rights`, `touch_agent`, `insert_call`, `recent_calls` |
 | `services/mcp-hub/src/vera_hub/app.py` | `build_app`: `/hub/mcp`, `/healthz`, `/hub/status`, lifespan с `health_loop` |
 | `services/mcp-hub/src/vera_hub/rpc.py` | `HubRpc` (`handle`), `error` — JSON-RPC-ответ с ошибкой |
 | `services/mcp-hub/src/vera_hub/auth.py` | `AgentAuth` (`resolve`), `AgentCtx` (`tools_mode`), `agent_for_bearer`, `cacheable` |
 | `services/mcp-hub/src/vera_hub/upstreams.py` | `Registry` (`upstreams`, `find`, `call`, `close`), `Upstream` (`of`, `blocker`, `secret`), `Client`, `internal_hosts` |
-| `services/mcp-hub/src/vera_hub/upstream_http.py` | `HttpUpstream` (`request`) |
+| `services/mcp-hub/src/vera_hub/upstream_http.py` | `HttpUpstream` (`request`), `missing_scopes` |
 | `services/mcp-hub/src/vera_hub/upstream_stdio.py` | `StdioUpstream` (`request`) |
 | `services/mcp-hub/src/vera_hub/catalog.py` | `Catalog` (`refresh`, `cached`, `tool_spec`, `ensure`, `tools_for`), `prefixed` |
 | `services/mcp-hub/src/vera_hub/lazy.py` | `META_TOOLS`, `catalog_mode_on`, `catalog_view` |
