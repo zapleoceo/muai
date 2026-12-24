@@ -9,6 +9,7 @@ from typing import Any, get_type_hints
 
 from mcp.server.mcpserver import Context
 from vera_shared.room import privacy
+from vera_shared.room.passport_poll import touch
 
 from vera_mcp.auth import client_of
 from vera_mcp.room_common import Instance, _room
@@ -33,6 +34,7 @@ def require_executor(tool):
             if tool.__name__ == "room_task_image":
                 raise ValueError(hint["required"])
             return {"ok": False, "agent": actor, **hint}
+        await touch(actor, kwargs.get("instance"))
         with privacy.reading_as(await privacy.reader(actor, kwargs.get("instance"))):
             if task_id := kwargs.get("task_id"):
                 await privacy.require_readable(_room(kwargs.get("room") or "main"), task_id)

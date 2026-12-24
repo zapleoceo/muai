@@ -3,15 +3,14 @@ from __future__ import annotations
 
 import logging
 from collections.abc import AsyncIterator, Iterable
-from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+from vera_shared.office import file_barrier
 from vera_shared.office.batches import (
     TAKEN,
     URGENT,
@@ -22,6 +21,7 @@ from vera_shared.office.batches import (
     related,
     waits_for_files,
 )
+from vera_shared.office.file_barrier import Taker, Work
 from vera_shared.office.files_in_work import FIELDS, Ready, Waiting, in_work
 from vera_shared.office.self_pickup import in_self_pickup
 from vera_shared.timeutil import utc_naive_now
@@ -29,20 +29,8 @@ from vera_shared.timeutil import utc_naive_now
 log = logging.getLogger(__name__)
 #: a finished card keeps its executor in the batch this long
 RECENT = timedelta(hours=12)
-LOCK_KEY = 7_365_020_402
+BUSY = "файлы карточек, которые сейчас меняет другой исполнитель"
 _logged: dict[str, str] = {}
-
-
-@dataclass(frozen=True)
-class Work:
-    """What is in work now, as the executor who asks sees it."""
-    held: list[Card]
-    others: list[Card]
-    running: frozenset[str]
-
-    @property
-    def cards(self) -> list[Card]:
-        return [*self.held, *self.others]
 
 
 class BatchQueue:
@@ -52,12 +40,13 @@ class BatchQueue:
     by one, so the second one already sees the lease of the first and turns to another batch."""
 
     def __init__(self, *, room: str, agent: str, instance_id: str | None, session: str | None = None,
-                 parallel: bool = False, mode: BatchMode | None = None) -> None:
-        """parallel: it works on its own cards at the same time, so their files are busy for it too."""
+                 mode: BatchMode | None = None, barrier: BatchMode | None = None) -> None:
+        """mode: the order of the queue. barrier: the check of files, which holds for a relay too."""
         self.mode = batch_mode() if mode is None else mode
-        self.files_busy = False  # some card was passed over because of its files
-        self._room, self._agent, self._instance, self._session = room, agent, instance_id, session
-        self._parallel = parallel
+        self.barrier = batch_mode() if barrier is None else barrier
+        self.files_busy: str | None = None  # the most urgent card passed over because of its files
+        self._room, self._who, self._taker = room, instance_id or agent, Taker(agent, instance_id, session)
+        self._instance = instance_id
         self._finished: list[Card] = []
         self._waiting = Waiting(room, (), _nobody)
         self._last: list[str] = []
@@ -93,15 +82,18 @@ class BatchQueue:
             yield task_id
 
     async def enter(self, s: AsyncSession) -> None:
-        """First thing in the claiming transaction: whoever waits here holds no other lock."""
-        if self.mode == "on" and s.get_bind().dialect.name == "postgresql":
-            await s.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": LOCK_KEY})
+        await file_barrier.enter(s, self.barrier)
 
     async def allows(self, s: AsyncSession, row: RoomTaskRow) -> bool:
         """The plan may be older than the lease of a neighbour: look at the work again."""
         if self.mode != "on":
-            return True
+            reason = await file_barrier.refusal(s, row, self._taker, via="next", mode=self.barrier)
+            self.files_busy = self.files_busy or reason and BUSY
+            return reason is None
         work, card = await self._work(s, utc_naive_now()), Card.of(row)
+        if await file_barrier.refusal(s, row, self._taker, via="next", work=work, mode="on"):
+            self._note(card, work)
+            return False
         if card.task_id in work.running:
             return True
         if not await self._files_free(s, card, work):
@@ -120,22 +112,23 @@ class BatchQueue:
         return await self._work(s, now), cards
 
     async def _work(self, s: AsyncSession, now: datetime) -> Work:
-        rows = await in_work(s, self._room, now)
-        held, others = [], []
-        for row in rows:
-            (held if self._holds(row) else others).append(Card.of(row))
-        return Work(held, others, frozenset(row.task_id for row in rows if row.running))
+        return Work.of(await in_work(s, self._room, now), self._taker)
 
     async def _files_free(self, s: AsyncSession, card: Card, work: Work) -> bool:
-        if not card.area or not card.files:
+        if not card.names_files:
             return True
-        if waits_for_files(card, self._busy(work)) or await self._waiting.before(s, card, work.cards):
-            self.files_busy = True
+        if waits_for_files(card, work.busy) or await self._waiting.before(s, card, work.cards):
+            self._note(card, work)
             return False
         return True
 
-    def _busy(self, work: Work) -> list[Card]:
-        return work.cards if self._parallel else work.others
+    def _note(self, card: Card, work: Work) -> None:
+        if self.files_busy:
+            return
+        holder = work.holder(card)
+        named = card.area and holder and holder.task_id in work.named
+        self.files_busy = BUSY + (f" ({'срочная ' if card.priority == URGENT else ''}{card.task_id} "
+                                  f"ждёт {holder.task_id})" if named else "")
 
     def _place(self, card: Card, work: Work) -> int:
         return place(card, held=work.held, finished=self._finished, others=work.others)
@@ -143,13 +136,6 @@ class BatchQueue:
     def _in_order(self, cards: Iterable[Card], work: Work) -> list[Card]:
         return sorted(cards, key=lambda card: (
             card.priority != URGENT, self._place(card, work), card.queue_key))
-
-    def _holds(self, row: Any) -> bool:
-        if row.lease_holder != self._agent:
-            return False
-        if self._instance or row.holder_instance:
-            return row.holder_instance == self._instance
-        return row.holder_session == self._session
 
     async def _done(self, s: AsyncSession, now: datetime) -> list[Card]:
         if not self._instance:
@@ -172,14 +158,13 @@ class BatchQueue:
             return
         # cards without an area are personal or belong to Jira: not even their ids go to the log
         cards = [card for card in self._in_order(cards, work) if card.area]
-        withheld = [card for card in cards if waits_for_files(card, self._busy(work))]
+        withheld = [card for card in cards if waits_for_files(card, work.busy)]
         free = [card for card in cards if card not in withheld]
         mates = [card for card in free[1:] if related(free[0], card)]
         plan = f"next={_ids(free[:1])} batch={_ids(free[:1] + mates)} withheld={_ids(withheld)}"
-        who = self._instance or self._agent
-        if _logged.get(who) != plan:
-            _logged[who] = plan
-            log.info("batch plan for %s: %s", who, plan)
+        if _logged.get(self._who) != plan:
+            _logged[self._who] = plan
+            log.info("batch plan for %s: %s", self._who, plan)
 
 
 def _ids(cards: Iterable[Card]) -> str:

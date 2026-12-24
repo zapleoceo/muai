@@ -2,10 +2,11 @@
 """Private passport prompts. A locked instance owns one delivery deadline per epoch."""
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import SQLAlchemyError
 
 from vera_shared.db.engine import get_session
@@ -19,11 +20,13 @@ from vera_shared.office.pm_presence import (
     declared_poll,
     listening_at,
 )
-from vera_shared.room.lease_instances import StaleInstance, verified_for_update
+from vera_shared.room.lease_instances import StaleInstance, handle_owner, verified_for_update
 from vera_shared.room.source_kind import AGENT, current_source_kind
 from vera_shared.timeutil import utc_naive_now
 
 INTERVAL = REPORT_INTERVAL
+log = logging.getLogger(__name__)
+TOUCH_EVERY = timedelta(minutes=1)
 KEY = POLL_KEY
 QUESTION = (
     "Обновите, пожалуйста, свой паспорт. Какая модель сейчас работает? "
@@ -122,6 +125,20 @@ async def request_due(principal: str, instance: str | None) -> dict[str, Any]:
             return {}
         return {"passport_request": {"tool": "room_executor_report", "interval_s": int(INTERVAL.total_seconds()),
                                      "text": QUESTION, "fields": FIELDS}}
+
+
+async def touch(principal: str, instance: str | None) -> None:
+    """Any Room call with a live handle is contact. One conditional write per row and minute."""
+    if not instance:
+        return
+    now = utc_naive_now()
+    try:
+        async with get_session() as db:
+            await db.execute(update(Client).where(
+                handle_owner(principal, instance), Client.last_seen_at <= now - TOUCH_EVERY)
+                .values(last_seen_at=now).execution_options(synchronize_session=False))
+    except (SQLAlchemyError, TimeoutError):  # the mark must not fail the call itself
+        log.warning("last contact of an instance was not saved")
 
 
 async def after_write(principal: str, instance: str | None) -> dict[str, Any]:

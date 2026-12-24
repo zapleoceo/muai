@@ -2,7 +2,7 @@
 
 В граф обычно попадают только те, кто хоть раз ПИСАЛ (entity_sync идёт по
 сообщениям). Участники-лурκеры невидимы. Этот модуль по явной команде
-владельца (кнопка на /entities/duplicates) опрашивает get_participants
+владельца (кнопка в пульте, «Дубли») опрашивает get_participants
 ТОЛЬКО для чатов из project_membership (рабочие группы, ~10-15 штук) и
 создаёт для молчунов Entity + Membership.
 
@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from datetime import UTC, datetime
 from typing import Any
 
 from telethon.errors import ChatAdminRequiredError, FloodWaitError
@@ -73,6 +74,7 @@ async def run_roster_sync(client: Any) -> dict[str, Any]:
         return {"status": "already_running"}
     state["running"] = True
     stats: dict[str, Any] = {"chats": 0, "people": 0, "errors": 0, "skipped": []}
+    last = None  # сорванный прогон итога не оставляет: нули выглядели бы результатом
     try:
         chats = await project_chats()
         log.info("roster sync: %d project chats", len(chats))
@@ -95,8 +97,9 @@ async def run_roster_sync(client: Any) -> dict[str, Any]:
                 stats["errors"] += 1
                 log.warning("roster: «%s» failed: %s", chat["name"], e)
             await asyncio.sleep(CHAT_DELAY_S)
+        last = {**stats, "finished_at": datetime.now(UTC).isoformat()}
     finally:
         state["running"] = False
-        state["last"] = stats
+        state["last"] = last
     log.info("roster sync done: %s", stats)
     return stats

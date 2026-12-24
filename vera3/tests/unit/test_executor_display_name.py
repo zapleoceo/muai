@@ -16,6 +16,7 @@ from vera_shared.db.models_office_registry import (
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 from vera_shared.room.lease_instances import (
     MAX_CLIENT_INFO_KEYS,
+    RECOVERY_KEY,
     SESSION_KEY,
     register_instance,
 )
@@ -74,12 +75,14 @@ async def test_every_entry_point_keeps_the_owner_given_name_and_session(sqlite_d
         _ctx("dot"), model="gpt-6.1", resume=first["instance"])
     row = await _row(sqlite_db, first["instance_id"])
     assert row.label == "Acer Broker"
-    assert row.client_info == {"executor_model": "gpt-6.1", SESSION_KEY: "Acer_Broker"}
+    named = {k: v for k, v in row.client_info.items() if k != RECOVERY_KEY}
+    assert named == {"executor_model": "gpt-6.1", SESSION_KEY: "Acer_Broker"}
 
     resumed = await room_instance_tools.room_instance_hello(
         _ctx("dot"), resume=again["instance"], session="acer_broker")
     row = await _row(sqlite_db, first["instance_id"])
-    assert row.client_info == {"executor_model": "gpt-6.1", SESSION_KEY: "Acer_Broker"}
+    named = {k: v for k, v in row.client_info.items() if k != RECOVERY_KEY}
+    assert named == {"executor_model": "gpt-6.1", SESSION_KEY: "Acer_Broker"}
 
     await tools.office_hello(_ctx("dot"), resumed["instance"], "codex", "acer",
                              name="Acer Broker GPT", session="Acer_Broker")
