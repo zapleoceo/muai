@@ -378,7 +378,8 @@ Docker (82% всех) никем не востребованы** плюс **3.74
   затронутым тестам, без порогов покрытия и diff-cover) подразумевает
   `--partial`. `--base REF` — своя база диффа.
 - **`--quick`** — перед каждым push, Python не нужен: документация, секреты и имена, а ruff
-  и vulture, если установлены. Секунды, итог `RESULT: QUICK` или `FAIL`. За 21–23.12
+  и vulture, если установлены. Без ruff `ci_gate_imports.sh` проверяет
+  длину импортов: от этого правила CI падал чаще всего. Секунды, итог `RESULT: QUICK` или `FAIL`. За 21–23.12
   из 63 упавших заданий CI 21 пришлось на документацию, 15 на ruff.
 - Editable-установки venv (`vera_shared`, `services/*`) должны указывать на проверяемый worktree, иначе тесты идут по чужому коду; перепривязка: `<python> -m pip install --no-deps -e vera3/shared -e vera3/services/<имя> …` из корня этого worktree.
 - База — `git merge-base origin/master HEAD` после `git fetch`.

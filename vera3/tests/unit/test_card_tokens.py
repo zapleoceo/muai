@@ -31,7 +31,7 @@ def test_unknown_counters_are_not_zero():
     assert token_total([row])["total"] is None and token_total([])["total"] is None
     assert token_total(token_rows([lost, zero])) | {"model_ms": None} == {
         "calls": 2, "counted": 1, "failed": 0, "input": 0, "cache": None, "output": 0, "usd": None,
-        "model_ms": None, "total": 0}
+        "model_ms": None, "uncertain": False, "total": 0}
 
 
 def test_models_accounts_and_billing_are_kept_apart():

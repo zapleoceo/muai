@@ -109,8 +109,8 @@ async def _cashflow(start: date, end: date, scope: str) -> SyncResult:
             seen = flow.seen.get((op, r["category"]))
             if seen is None or n in seen or (op, n) in known or not start <= r["day"] <= end:
                 continue
-            # Операция нашлась в другой категории — её перенесли. Не нашлась нигде — это ещё не удаление.
-            flow.found.append(Check(n, "removed", op=op) if n in everywhere else Check(
+            # Операция прочитана в другой категории — её перенесли. Не нашлась или не разобрана — это ещё не удаление.
+            flow.found.append(Check(n, "removed", op=op) if n in everywhere - flow.unclear else Check(
                 n, MISSING, op=op, method=r["method"], proof=r["proof"], category=r["category"], comment=r["comment"]))
     written = await _save(scope, flow.found, poster.CASHFLOW)
     left = await poster_review.unclear_flow(scope, flow.unclear, everywhere, afresh=start == BEGIN)
