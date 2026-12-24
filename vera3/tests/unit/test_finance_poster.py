@@ -385,6 +385,33 @@ async def test_operation_moved_to_another_kind_is_not_his(sqlite_db, cafe, monke
     assert (await rows_of(DIVIDEND))["3"]["review"] == "pending"
 
 
+async def test_unreadable_row_in_another_category_is_unknown(sqlite_db, cafe, monkeypatch):
+    monkeypatch.setattr(ledger, "today", lambda: date(2026, 1, 20))
+    await poster_sync.tick()
+    moved = {**cafe.flows["70"].pop(0), "category_id": "80", "comment": "Тест"}
+    cafe.flows["80"].append({**moved, "amount": "?"})
+    await poster_sync.tick()
+    row = (await rows_of(TOPUP))["1"]
+    assert (row["status"], row["sign"]) == ("unknown", "") and row["note"].startswith("Неизвестно")
+    cafe.flows["80"][-1] = moved  # строка прочитана: теперь перенос виден
+    await poster_sync.tick()
+    assert (await rows_of(TOPUP))["1"]["status"] == "cancelled"
+
+
+async def test_decision_answers_with_the_row_as_it_is_now(sqlite_db, cafe, monkeypatch):
+    await poster_sync.tick()
+    save = poster_review._save
+
+    async def slow(scope, doc, **fields):
+        await save(scope, doc, **fields)
+        cafe.rows["poster:" + scope, TOPUP, "1"]["amount"] = Decimal(300000)  # чтение Poster успело раньше ответа
+
+    monkeypatch.setattr(poster_review, "_save", slow)
+    row = await decide(TOPUP, "1", True)
+    assert (row["amount"], row["account_owner"], row["review"]) == ("300000", "unknown", "pending")
+    assert row["seen"] == (await rows_of(TOPUP))["1"]["seen"]
+
+
 async def test_rows_saved_as_his_by_name_ask_again_without_any_reading(sqlite_db, cafe, monkeypatch):
     await poster_sync.tick()
     monkeypatch.setenv("VERA_POSTER_TOPUP_CATEGORIES", "")
