@@ -575,8 +575,7 @@ export function financeView(root,ctx) {
     }
     filters.feed=Boolean(feedOn?.enabled);
     filters.waiting=feedOn?.review||0;
-    page.replaceChildren(...[h("header",{class:"fin-head fin-head-unified"},h("h1",{},"Финансы"),
-      btn(icon("refresh",16),()=>refresh(),"plain fin-refresh",{"aria-label":"Обновить финансы"})),
+    page.replaceChildren(...[h("header",{class:"fin-head fin-head-unified"},h("h1",{},"Финансы")),
       menuBar(),staleOverview?note("Обновление недоступно. Показаны ранее прочитанные данные."):null,
       ...(primary==="history"?firstPage():primary==="calendar"?calendarPage():[ASKED.includes(primary)?questionsView():queueView(rowActions)]),
       h("footer",{class:"fin-footer"},btn("Ручной журнал и исключения",()=>go("legacy"),"ghost"))].filter(Boolean));
@@ -586,10 +585,9 @@ export function financeView(root,ctx) {
     const additions=(drafts||[]).filter(r=>!existing.has(r.id)).map(row=>({...row,origin:"candidate",movement_day:row.day}));
     const combined={...unified,items:[...unified.items.map(r=>({...r,...attached[r.id]})),...additions].sort((a,b)=>b.movement_day.localeCompare(a.movement_day))};
     if(unified.next&&narrowed(filters)&&!filters.failed) loadRest();
-    return [balanceLines(unified,{finance,reload}),
-      ...accountsPanel(unified,{finance,state:accountState,redraw:()=>preserve(page,draw),reload,refresh,stale:staleOverview,month,today:data.today,
-        bybit:data.bybit,coverage:data.coverage,sourceError,setMonth:value=>{month=value;refresh();}}),
-      unifiedHistory(combined,filters,rowActions)];
+    const [now,accounts,links]=accountsPanel(unified,{finance,state:accountState,redraw:()=>preserve(page,draw),reload,refresh,stale:staleOverview,month,
+      today:data.today,bybit:data.bybit,coverage:data.coverage,sourceError,setMonth:value=>{month=value;refresh();}});
+    return [balanceLines(unified,{finance,reload}),now,accounts,unifiedHistory(combined,filters,rowActions),links];
   }
   function calendarPage(){
     calendar??={view:financeCalendar({finance,today:data.today,rowActions,edit:row=>edit(row),add,

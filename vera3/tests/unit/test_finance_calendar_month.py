@@ -90,6 +90,40 @@ async def test_own_plan_replaces_the_forecast_and_an_old_debt_is_overdue(sqlite_
     assert "прошлых поступлений не найдено" in january["expected"][0]["basis"]  # просроченное живёт в текущем месяце
 
 
+async def paid(category="Зарплата", **fields):
+    for n, day in enumerate(("2026-10-10", "2026-11-10", "2026-12-10")):
+        await journal(f"pay-{n}", **{"kind": "income", "title": "ACME", "amount": "1000", "day": day, "category": category, **fields})
+
+
+async def test_salary_is_expected_once(sqlite_db):
+    await paid()
+    data = await month("2027-01")
+    assert [(e["title"], e["kind"], e["amount"]) for e in data["expected"]] == [("ACME", "Зарплата", "1000")]
+    assert data["totals"]["expected"]["in"]["by"] == {"USD": "1000"}
+
+
+@pytest.mark.parametrize("title", ["Зарплата ACME", "ACME", "Зарплата", "Заработная плата ACME"])
+async def test_own_salary_plan_replaces_the_forecast(sqlite_db, title):
+    await paid()
+    await journal("plan", kind="receivable", title=title, amount="1100", day="2027-01-12")
+    data = await month("2027-01")
+    assert [(e["title"], e["amount"]) for e in data["expected"]] == [(title, "1100")]
+    assert data["totals"]["expected"]["in"]["by"] == {"USD": "1100"}
+
+
+async def test_plan_of_another_payer_or_a_payment_keeps_the_salary_forecast(sqlite_db):
+    await paid()
+    await journal("other", kind="receivable", title="Зарплата Луна", amount="5", day="2027-01-12")
+    await journal("nanny", kind="bill", title="Зарплата", amount="7", day="2027-01-12")
+    totals = (await month("2027-01"))["totals"]["expected"]
+    assert totals["in"]["by"] == {"USD": "1005"} and totals["out"]["by"] == {"USD": "7"}
+
+
+async def test_transfer_to_self_without_its_other_side_is_not_a_regular_payment(sqlite_db):
+    await paid(kind="expense", category="Перевод между своими счетами")
+    assert [e["kind"] for e in (await month("2027-01"))["expected"]] == ["Зарплата"]  # только срок без суммы
+
+
 async def test_unknown_rate_keeps_the_exact_sum(sqlite_db):
     await journal("spent", kind="expense", currency="VND", amount="50000")
     day = on(await month(), "2026-12-10")

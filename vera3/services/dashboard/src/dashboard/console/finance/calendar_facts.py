@@ -1,6 +1,7 @@
 """Операции месяца по дням: проведённое, ждущее в «На разбор» и справочное. Ничего не пишет."""
 from __future__ import annotations
 
+import re
 from collections import Counter, defaultdict
 from datetime import date
 from decimal import Decimal
@@ -11,6 +12,9 @@ from dashboard.console.finance.recurring import Move
 IN, OUT = ("income", "refund", "receivable"), ("expense", "bill", "payable")
 FACT, REVIEW, OTHER = "fact", "review", "other"
 Sums = dict[str, dict[str, Decimal]]
+# Перевод себе, у которого вторая сторона не нашлась: узнаётся по словам владельца, а не по имени получателя.
+_TO_SELF = re.compile(r"(?:между|між)\s+сво|(?:перевод|переказ)\w*\s+(?:самому\s+)?(?:себе|собі)|на\s+сво[йюї]\w*\s+(?:сч[её]т|рахун|карт)",
+                      re.IGNORECASE)
 
 
 def direction(row: dict) -> str | None:
@@ -84,6 +88,9 @@ def moves(book: list[dict]) -> list[Move]:
                 or row.get("status") in ("hold", own_transfers.STATUS)):
             continue
         said = " ".join(tx["explanation"] or "" for tx in row.get("txs", []))
+        topic = f"{row['title']} {row.get('category') or ''} {said}"
+        if _TO_SELF.search(topic):
+            continue
         found.append(Move(date.fromisoformat(row["movement_day"]), Decimal(row["amount"]), row["currency"], side, _name(row),
-                          row.get("account") or "", f"{row['title']} {row.get('category') or ''} {said}"))
+                          row.get("account") or "", topic))
     return found

@@ -901,7 +901,7 @@ async def test_zero_deposit_and_the_toggle(served, chromium, server):
         await sources.get_by_text("Скрыто счетов с нулём: 1", exact=False).wait_for()
         # Последнее удачное чтение остатка устарело: ноль больше не подтверждён и счёт виден.
         server.state[poster.CLIENT]["last_ok_at"] = datetime(2026, 1, 1)
-        await view.get_by_role("button", name="Обновить финансы", exact=True).click()
+        await browser.window(page, "finance").get_by_role("button", name="Обновить раздел", exact=True).click()
         await sources.get_by_text(poster_sync.ACCOUNT, exact=True).wait_for()
         assert not errors
     finally:

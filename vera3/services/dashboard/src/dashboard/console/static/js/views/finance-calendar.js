@@ -44,8 +44,8 @@ const rough = sums => [sums.usd == null ? "" : whole.format(sums.usd) + " USD", 
 function amountOf(e) {
   if (e.amount == null) return "сумма неизвестна";
   const range = e.min != null && e.max != null && Number(e.min) !== Number(e.max);
-  return SIGN[e.direction] + " " + (range ? digits.format(e.min) + " – " + digits.format(e.max) :
-    (e.estimate ? "≈ " : "") + digits.format(e.amount)) + " " + e.currency;
+  const signed = v => SIGN[e.direction] + digits.format(v);
+  return (range ? "от " + signed(e.min) + " до " + signed(e.max) : (e.estimate ? "≈ " : "") + signed(e.amount)) + " " + e.currency;
 }
 
 /**

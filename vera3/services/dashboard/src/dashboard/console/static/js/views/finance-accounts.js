@@ -3,6 +3,7 @@ import { h } from "../dom.js";
 import { getStored, remember } from "../kit.js";
 import { bybitPanel } from "./finance-bybit.js";
 import { monoPanel } from "./finance-mono.js";
+import { totalNotes } from "./finance-totals.js";
 
 const digits = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:8});
 const cents = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:2});
@@ -97,7 +98,6 @@ export function accountsPanel(report, ctx) {
   const codes = order([...new Set(rows.map(r => r.source.currency))]);
 
   const total = usd?.totals.at(-1);
-  const partial = usd?.carried?.at(-1);
   const tiles = codes.filter(code => currencies[code]).map(code => {
     const sum = currencies[code].totals.at(-1), carried = currencies[code].carried?.at(-1);
     return h("div", {class:"fin-tile", "data-key":"tile:" + code}, h("span", {}, code),
@@ -107,8 +107,9 @@ export function accountsPanel(report, ctx) {
     h("header", {class:"fin-panel-header"}, h("h2", {}, "Текущий баланс"), h("small", {}, days.length ? "на " + day(days.at(-1)) : "")),
     h("div", {class:"fin-now-row"}, h("strong", {class:"fin-now-total"}, total == null ? "—" : "≈ " + cents.format(total) + " USD"),
       tiles.length ? h("div", {class:"fin-tiles"}, ...tiles) : null),
-    total == null ? note(usd?.gaps?.length ? "Нет курса: " + usd.gaps.map(g => g.currency).join(", ") + ". Остатки по валютам ниже точные." :
-      "Общая сумма пока неизвестна.") : note("Все валюты вместе по последнему курсу." + (partial ? " У части счетов взят последний известный остаток." : "")));
+    ...(total != null ? ["Все валюты вместе по последнему курсу.", ...totalNotes(usd, days.length - 1, days)] :
+      usd?.gaps?.length ? ["Нет курса: " + usd.gaps.map(g => g.currency).join(", ") + ". Остатки по валютам точные."] :
+        totalNotes(usd, days.length - 1, days)).map(text => note(text)));
 
   function row({source, group, account, point}) {
     const key = source.currency + ":" + source.account, open = state.balance === key;

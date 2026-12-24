@@ -149,6 +149,7 @@ async def test_zero_balances_hide_only_when_confirmed_today(served, chromium, mo
         names = sources.locator(".fin-source-account strong")
         toggle = sources.get_by_label("Показывать нулевые балансы", exact=True)
         await sources.wait_for()
+        await page.wait_for_load_state("networkidle")  # догрузка источников перерисовывает экран
         assert await toggle.is_checked() and await names.count() == 3
         assert (await sources.locator(".fin-zero-toggle").bounding_box())["height"] <= 48  # one line of text
         await toggle.click()

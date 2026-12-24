@@ -16,8 +16,6 @@
 .fin-page :is(.fin-pair,.fin-line,.fin-head,.fin-axis) { justify-content: space-between; }
 .fin-page :is(.fin-head,.fin-pair,.fin-actions,.fin-keys) { flex-wrap: wrap; }
 .fin-head .fin-pair { gap: 12px; }
-.fin-head-unified { min-height: 38px; }
-.fin-page .fin-refresh { display: inline-grid; place-items: center; width: 38px; min-height: 38px; padding: 0; }
 .fin-footer { display: flex; justify-content: flex-start; }
 .fin-month { position: relative; display: flex; justify-content: space-between; gap: 8px; align-items: center;
   width: 176px; min-height: 40px; border: 1px solid var(--line-strong); border-radius: var(--radius-control);
@@ -198,24 +196,22 @@
 
 /* One toolbar per window. The shell already names the app. */
 .fin-page:has(> .fin-head-unified) {
-  grid-template-columns: minmax(0,1fr) auto;
+  grid-template-columns: minmax(0,1fr);
   gap: 12px 4px;
   padding-block-start: 8px;
 }
 .fin-page:has(> .fin-head-unified) > * { grid-column: 1/-1; min-width: 0; }
-.fin-page:has(> .fin-head-unified) > .fin-head-unified { grid-area: 1/2; }
+.fin-page:has(> .fin-head-unified) > .fin-head-unified { position: absolute; }
 .fin-page .fin-head-unified h1 {
   position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
 }
 .fin-page:has(> .fin-head-unified) > .fin-tabs {
-  grid-area: 1/1; gap: 4px; padding: 0; border: none;
+  gap: 4px; padding: 0; border: none;
 }
-.fin-page .fin-refresh { background: transparent; border-color: transparent; box-shadow: none; }
-.fin-page .fin-refresh:hover { background: var(--hover); }
 .fin-page .fin-head-unified ~ .fin-tabs:has(button:nth-child(5)) { flex-wrap: wrap; }
 @container (max-width: 520px) {
   .fin-page .fin-head-unified ~ .fin-tabs button {
-    flex: 1 1 auto; min-width: 0; white-space: normal; overflow-wrap: anywhere;
+    flex: 1 1 auto; justify-content: center; min-width: 0; text-align: center; white-space: normal; overflow-wrap: anywhere;
     padding-inline: 2px; font-size: clamp(11px,3.4cqw,13px);
   }
   .fin-page .fin-head-unified ~ .fin-tabs:has(button:nth-child(5)) button { flex-basis: 28%; }
@@ -336,24 +332,22 @@ body.dark {
 .fin-totals .fin-lines-path.lone { stroke-width: 7; stroke-dasharray: none; }
 .fin-totals, .fin-totals-extra, .fin-totals-details, .fin-lines-accounts { display: grid; gap: var(--space-2); min-width: 0; }
 .fin-lines-accounts .fin-lines-codes { justify-self: start; }
-.fin-totals-notes { display: grid; gap: 2px; }
-.fin-totals-notes:empty { display: none; }
 .fin-totals-caption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px var(--space-3); color: var(--muted); }
 .fin-totals-caption small { font-size: var(--fs-s); }
 .fin-totals-body { grid-template-columns: 48px minmax(0,1fr) 28px; }
 .fin-totals .fin-lines-ticks { margin-inline: 54px 34px; }
 .fin-totals-ends { position: relative; }
 .fin-totals-ends small { position: absolute; left: 0; transform: translateY(-50%); font-size: var(--fs-xs); color: var(--muted); }
-.fin-totals-tip { max-width: none; }
+.fin-totals-tip { max-width: none; z-index: 1; }
+.fin-page .fin-totals-tip .fin-note { width: 0; min-width: 100%; margin: 0; font-size: var(--fs-xs); white-space: normal; }
 .fin-totals-tip .fin-lines-row { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .fin-totals-tip .fin-lines-row span { color: var(--muted); }
 .fin-totals-tip .fin-lines-row.total { grid-template-columns: 1fr auto; }
-.fin-totals-legend { display: grid; grid-template-columns: repeat(auto-fit,minmax(140px,1fr)); gap: var(--space-2); }
-.ov .fin-page .fin-totals-key { display: grid; gap: 2px; justify-items: start; min-width: 0; min-height: var(--target); padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--line); border-radius: var(--radius-control); background: none; color: var(--ink); text-align: start; white-space: normal; }
+.fin-totals-legend { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2); }
+.ov .fin-page .fin-totals-key { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-2); min-width: 0; min-height: var(--target); padding: var(--space-1) var(--space-2);
+  border: 0; border-radius: var(--radius-control); background: none; color: var(--ink); text-align: start; white-space: normal; }
 .ov .fin-page .fin-totals-key:hover:enabled { background: var(--hover); }
 .fin-totals-key span { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-s); color: var(--muted); }
-.fin-totals-key strong { font-size: var(--fs-l); font-weight: var(--fw-semibold); overflow-wrap: anywhere; }
 .fin-totals-key small { font-size: var(--fs-s); color: var(--muted); }
 .fin-totals-key[aria-pressed="false"]:enabled { opacity: .55; }
 .fin-totals-key[aria-pressed="false"]:enabled span { text-decoration: line-through; }

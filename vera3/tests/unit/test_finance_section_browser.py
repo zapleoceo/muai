@@ -81,13 +81,16 @@ async def test_balance_accounts_and_calendar(served, chromium, monkeypatch, hous
         await accounts.wait_for()
         order = await view.locator(":scope > section, :scope > .fin-card").evaluate_all(
             "nodes => nodes.map(n => n.getAttribute('aria-label')).filter(Boolean)")
-        assert [o for o in order if o in ("Текущий баланс", "Счета", "История транзакций")] == [
-            "Текущий баланс", "Счета", "История транзакций"]
+        assert [o for o in order if o != "Подсказка"] == [
+            "Остатки счетов", "Текущий баланс", "Счета", "История транзакций", "Источники и подключения"]
         menu = await view.get_by_role("navigation", name="Разделы финансов").locator("button").evaluate_all(
             "nodes => nodes.map(n => n.firstChild.textContent)")
         assert menu == ["Баланс", "Календарь", "На разбор"]
         now = view.get_by_role("region", name="Текущий баланс")
         assert "≈ 1 041,4 USD" in (await now.inner_text()).replace("\xa0", " ").replace("\u202f", " ")
+        chart = view.get_by_role("region", name="Остатки счетов")
+        assert "хотя бы за два дня" in await chart.inner_text() and (await chart.bounding_box())["height"] < 220
+        assert await view.get_by_role("button", name="Обновить", exact=False).count() == 0
         assert await accounts.locator(".fin-source-row").count() == 4
         mono = accounts.locator(".fin-source-row", has_text="Карта Альфа")
         for words in ("Прямое подключение · Mono", "Обновлено", "Последняя проверка банка не удалась"):
@@ -110,9 +113,9 @@ async def test_balance_accounts_and_calendar(served, chromium, monkeypatch, hous
         await view.get_by_role("button", name="Календарь", exact=True).click()
         ahead = view.get_by_role("region", name="Впереди")
         await ahead.get_by_text("Хостинг Пример", exact=True).first.wait_for()
-        text = await ahead.inner_text()
+        text = (await ahead.inner_text()).replace("\xa0", " ")
         for words in ("Прогноз: списаний примерно раз в месяц подряд 3", "Ваша запись в журнале, повторяется каждый месяц",
-                      "срок прошёл, оплата не отмечена"):
+                      "срок прошёл, оплата не отмечена", "≈ −12 USD", "−300 USD", "+50 USD"):
             assert words in text
         for dark in (False, True):
             await page.evaluate("dark => document.body.classList.toggle('dark', dark)", dark)

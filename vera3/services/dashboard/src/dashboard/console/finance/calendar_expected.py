@@ -15,7 +15,8 @@ from dashboard.console.finance.recurring import Move, Series
 EXPECTED, OVERDUE, MISSED = "expected", "overdue", "missed"
 KIND = {"bill": "Платёж по плану", "payable": "Я должен", "receivable": "Мне должны"}
 OVERDUE_FROM = timedelta(days=366)
-_PAY = re.compile(r"зарплат|заработн|заробітн|salary|payroll", re.IGNORECASE)
+_PAY = re.compile(r"зарплат\w*|зар[ао]б[оі]тн\w*(?:\s+плат\w*)?|salary|payroll", re.IGNORECASE)
+Taken = set[tuple[str, str, str]]  # что владелец запланировал сам: имя, валюта, направление
 
 
 def _ru(day: str | date) -> str:
@@ -82,19 +83,36 @@ def _regular(series: Series, due: date, today: date) -> dict:
         "basis": f"Прогноз: {what} примерно раз в месяц подряд {len(series.moves)}, последние {dates}"}
 
 
-def regular(moves: list[Move], start: date, today: date, taken: set[tuple[str, str]]) -> list[dict]:
+def regular(moves: list[Move], start: date, today: date, taken: Taken) -> list[dict]:
     """Прогноз по рядам. То, что владелец уже запланировал сам, второй раз не показывается."""
     return [_regular(series, due, today) for series in recurring.find(moves, today)
-            if (due := series.due(start)) and (recurring.key(series.last.name), series.last.currency) not in taken]
+            if (due := series.due(start)) and (recurring.key(series.last.name), series.last.currency, series.last.direction) not in taken]
 
 
-def salary(moves: list[Move], month: str) -> list[dict]:
+def _is_pay(move: Move) -> bool:
+    return move.direction == "in" and bool(_PAY.search(f"{move.name} {move.topic}"))
+
+
+def _employer(name: str) -> str:
+    """Кто платит, без слова «зарплата»; пусто, если назвали только её."""
+    return recurring.key(_PAY.sub(" ", name))
+
+
+def _planned_pay(title: str, currency: str | None, taken: Taken) -> bool:
+    """Владелец сам запланировал эту зарплату: «ACME», «Зарплата ACME» или просто «Зарплата»."""
+    who = _employer(title)
+    return any(side == "in" and currency in (None, code) and (
+        _employer(name) == who if not _PAY.search(name) else not who or _employer(name) in ("", who)) for name, code, side in taken)
+
+
+def salary(moves: list[Move], month: str, taken: Taken) -> list[dict]:
+    """Прогноз зарплаты по зарплатным поступлениям. Запланированная владельцем второй раз не показывается."""
     known = [{"id": f"move:{n}", "kind": "income", "day": m.day.isoformat(), "title": m.name, "account": m.account,
-              "currency": m.currency, "amount": str(m.amount), "category": "salary" if _PAY.search(f"{m.name} {m.topic}") else ""}
-             for n, m in enumerate(moves) if m.direction == "in"]
+              "currency": m.currency, "amount": str(m.amount), "category": "salary"}
+             for n, m in enumerate(moves)]
     found = []
     for item in calendar_api.build_forecast(known, month, ledger.today())["incomes"]:
-        if item["category"] != "salary" or item["status"] == "received":
+        if item["category"] != "salary" or item["status"] == "received" or _planned_pay(item["title"], item["currency"], taken):
             continue
         count = item["sample_count"]
         if item["status"] == "awaiting_evidence" and not count:
@@ -114,8 +132,10 @@ async def _month(rows: list[dict], moves: list[Move], month: str) -> list[dict]:
     own = planned(rows, month) + await owed(start, end)
     if month < today.isoformat()[:7]:
         return own  # прошлый месяц не предсказывают
-    taken = {(recurring.key(e["title"]), e["currency"]) for e in own if e["day"][:7] == month}
-    return own + regular(moves, start, today, taken) + salary(moves, month)
+    taken = {(recurring.key(e["title"]), e["currency"], e["direction"]) for e in own if e["day"][:7] == month}
+    # Одни и те же поступления дают один прогноз: зарплатные идут только в зарплату.
+    pay, rest = [m for m in moves if _is_pay(m)], [m for m in moves if not _is_pay(m)]
+    return own + regular(rest, start, today, taken) + salary(pay, month, taken)
 
 
 async def read(rows: list[dict], moves: list[Move], month: str) -> list[dict]:
