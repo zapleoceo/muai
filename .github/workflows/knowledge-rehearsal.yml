@@ -18,7 +18,7 @@ jobs:
         ports: ["5432:5432"]
         # Память как у боевого Postgres.
         options: >-
-          --memory 1280m --cpus 2
+          --memory 1280m --cpus 2 --shm-size 256m
           --health-cmd "pg_isready -U vera -d vera_test"
           --health-interval 5s --health-timeout 5s --health-retries 10
     env:
@@ -43,6 +43,6 @@ jobs:
           docker exec ${{ job.services.postgres.id }} psql -U vera -d vera_test -c "ALTER SYSTEM SET shared_buffers='512MB'"
           docker restart ${{ job.services.postgres.id }} && sleep 5
           (while sleep 5; do docker stats --no-stream --format '{{.MemUsage}} {{.CPUPerc}}' ${{ job.services.postgres.id }}; done > /tmp/pg.txt) &
-          pytest tests/integration/test_knowledge_volume_pg.py -s -q --no-header; code=$?
+          pytest tests/integration/test_knowledge_volume_pg.py -s -q --no-header || code=$?
           echo "REHEARSAL postgres_memory $(sort -h /tmp/pg.txt | tail -1)"
-          exit $code
+          exit ${code:-0}
