@@ -127,19 +127,26 @@ async def _month(month: str, state: dict, rows=st.rows) -> tuple[list[dict], dic
     stmt = sources.month_letters(start, end, book)
     chats, own = await repo.work_chats(), bidv.owned(book)
     candidates = {}
-    saved = sources.saved_ids(list(existing.values()))
+    inside = defaultdict(list)
     async with get_session() as db:
         result = await db.stream(stmt.order_by(E.occurred_at.desc(), E.id.desc()).execution_options(yield_per=200))
-        async for row in result.mappings():
-            for item in sources.fold(await sources.entries(dict(row), chats, own, book), saved):
+        async for page in result.mappings().partitions(200):
+            ready = await sources.folded([dict(row) for row in page], chats, own, book, confirmed)
+            for item in (item for row in page for item in ready[row["id"]]):
                 stored = existing.get(item["id"])
-                if not (stored or item)["day"].startswith(month) or not stored and item["proof"] in confirmed:
+                if not (stored or item)["day"].startswith(month):
+                    continue
+                if not stored and item["proof"] in confirmed:
+                    inside[confirmed[item["proof"]]] += sources.foreign(item)
                     continue
                 identity = item["id"] if stored else item["proof"] or item["id"]
                 if identity in candidates:
                     sources.merge_evidence(candidates[identity], item)
                 else:
                     candidates[identity] = item
+    for key, quotes in inside.items():
+        if key in candidates:
+            candidates[key]["others"] += quotes
     candidates.update(await _card_candidates(month, existing))
     counts, twins = defaultdict(int), Counter(item.get("twin") for item in candidates.values() if sources.moved(item))
     for item in candidates.values():
@@ -151,7 +158,7 @@ async def _month(month: str, state: dict, rows=st.rows) -> tuple[list[dict], dic
         saved = existing.get(key)
         sig = sources.signature(item)
         report.append(_classify(saved or item, item, state, sig in known or counts[sig] > 1
-                                or bool(item.get("twin")) and twins[item["twin"]] > 1))
+                                or item.get("repeat", False) or bool(item.get("twin")) and twins[item["twin"]] > 1))
         originals[key] = item
     categories = defaultdict(set)
     for row in report:

@@ -71,15 +71,46 @@ def test_every_sum_of_any_letter_stays_reachable(seed):
                 assert explicit <= {r["id"] for r in rest if r["needs_review"]}, letter
 
 
+@pytest.mark.parametrize("seed", range(6))
+def test_every_quoted_payment_of_any_thread_stays_reachable(seed):
+    rnd = random.Random(seed)
+    for _ in range(60):
+        items, expected = [], 0
+        for ident in range(1, rnd.randint(2, 5)):
+            body, sums = _text(rnd)
+            quotes = rnd.choices(["paid 30 USD", "Receipt number 1111-2222; Amount paid $30.00", "Order #7; you paid 60 USD", "price 5 USD"], k=2)
+            head = rnd.choice(["On Tue, Jan 6, 2026 at 10:00 AM Me wrote:", "On Mon, Jan 5, 2026 at 10:00 AM Me wrote:", "Look"])
+            letter = _row(f"{body};\n{head}\n> " + "\n> ".join(quotes), "Re: lessons")
+            letter["id"] = ident
+            letter["at"] = datetime(2026, 1, 4 + ident, 5)
+            items += sources.extract(letter, set())
+            expected += len(sums) + sum("price" not in q for q in quotes)
+        ids = {i["id"] for i in items}
+        assert len(items) == len(ids) == expected
+        placed = sources.place_quotes(items)
+        rows = sources.fold(placed, {})
+        assert set(_reach(rows)) == ids
+        for item in items:
+            for verdict in (True, False):
+                rest = sources.fold(placed, {item["id"]: verdict})
+                assert set(_reach(rest)) == ids - (set() if verdict else {item["id"]})
+                explicit = {r["id"] for r in rows if r["needs_review"] and r["cited"] and not r["others"]} - {item["id"]}
+                assert explicit <= {r["id"] for r in rest if r["needs_review"]}
+
+
 @pytest.mark.parametrize(("body", "rows", "inside"), [
     ("Receipt number 1111-2222\nAmount paid $30.00\nVAT $6.00\n$5.00 was charged yesterday", ["30.00", "5.00"], ["6.00"]),
     ("Receipt number 1111-2222\nAmount paid $30.00\nyou paid 5 EUR", ["30.00", "5"], []),
     ("Amount paid $0.00\nPlan $10.00\n$5.00 was charged", ["5.00"], ["10.00"]),
     ("Total $60.00\nPaid $30.00 Visa, Paid $30.00 Cash", ["60.00", "30.00", "30.00"], []),
     ("Receipt number 1111-2222\nTotal $60.00\nPaid $30.00 Visa, Paid $30.00 Cash", ["60.00", "30.00", "30.00"], []),
+    ("Amount paid $30.00\nОплачено картой 5 USD", ["30.00", "5"], []),
+    ("Amount paid $30.00\nPaid by Visa $5.00", ["30.00", "5.00"], []),
+    ("Amount paid $30.00\nYou paid Ann $5.00", ["30.00", "5.00"], []),
+    ("Amount paid $30.00\nПокупка 5 USD", ["30.00", "5"], []),
     ("Ticket A Total $30.00\nTicket B Total $30.00", ["30.00", "30.00"], []),
     ("$30.00 Paid January 2, 2026\nReceipt number 1111-2222\nAmount paid $30.00", ["30.00"], ["30.00"]),
-], ids=["yesterday", "other currency", "zero receipt", "two cards", "two cards, numbered", "two tickets", "heading"])
+], ids=["yesterday", "other currency", "zero receipt", "two cards", "two cards, numbered", "by card", "by Visa", "to Ann", "purchase", "two tickets", "heading"])
 def test_explicit_payments_are_rows_and_the_rest_lies_inside(body, rows, inside):
     items = sources.extract(_row(body), set())
     found = sources.fold(items, {})
@@ -93,7 +124,7 @@ def test_after_the_main_sum_is_rejected_only_implicit_sums_need_no_decision():
     left = sources.fold(items, {main["id"]: False})
     assert [r["amount"] for r in left if r["needs_review"]] == ["5"]
     rest, = (r for r in left if not r["needs_review"])
-    assert rest["classification"] == "offer" and {o["amount"] for o in rest["others"]} == {"24.00", "6.00"}
+    assert rest["classification"] == "offer" and [rest["amount"], *(o["amount"] for o in rest["others"])] == ["24.00", "6.00"]
 
 
 RECEIPT = "Receipt number 1111-2222\nPaid January 31, 2026\nVAT $6.00\nAmount paid $30.00"

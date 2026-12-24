@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections import defaultdict
 from collections.abc import Mapping
 from datetime import UTC, date, datetime, time
 from decimal import Decimal
@@ -125,6 +126,7 @@ def rule_for(item: dict, record: dict, state: dict) -> dict | None:
 
 def merge_evidence(merged: dict, item: dict) -> None:
     merged["evidence"].append(item["id"])
+    merged["others"] = [*merged.get("others", []), *foreign(item)]
     for field in ("payer", "account_owner"):
         if item[field] != merged[field]:
             merged[field] = "unknown"
@@ -367,7 +369,7 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset()) -> li
             following = MONEY.search(tail)
             ref = REFERENCE.search(tail[:following.start()] if following else tail)
             ref = ref or REFERENCE.search(before.split("\n")[-1])
-            number = ref[1] if ref else str(meta.get("transaction_id") or "").strip() or (slip.number if slip else "")
+            number = ref[1] if ref else "" if cited else str(meta.get("transaction_id") or "").strip() or (slip.number if slip else "")
             status = kind if kind in ("bill", "transfer", "refund") else "receipt" if CONFIRM.search(context) else "unverified"
             if kind == "unknown":
                 status = "unverified"
@@ -412,7 +414,7 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset()) -> li
             if doubt:
                 reason.append("В письме есть слова об отказе. Сверьте, прошла ли оплата")
             if cited:
-                reason.insert(0, "Из цитаты, в переписке других следов этой оплаты нет")
+                reason.insert(0, "Из цитаты прежнего письма")
             if named and not dated:
                 reason.append(f"Письмо говорит о давней оплате {named:%d.%m.%Y}, показана дата письма")
             elif cited and not named:
@@ -431,9 +433,14 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset()) -> li
             day, proof = moment.date().isoformat(), ""
             if bank and bank.reference:
                 proof = _proof("bidv", bank.reference, day, "declined" if status == "declined" else bank.kind, cur, str(amount.normalize()))
-            elif number and seller and not bank:
+            elif number and seller and not bank and not cited:
                 proof = _proof(seller, number, day, letter_text, str(pos))
-            number = re.sub(r"[^a-z0-9]", "", (ref[1] if ref else slip.known if slip else number).casefold())
+            quote = receipt.quote(body, match.start()) if cited else ("", 0)
+            text = quote[0] if cited else subject + "\n" + (body[:matches[min(quoted)].start()] if quoted else body)
+            numbers = {k: receipt.numbers(k, text) for k in receipt.NUMBERS}
+            if ref:
+                numbers["payment"] = {re.sub(r"[^a-z0-9]", "", ref[1].casefold())}
+            number = re.sub(r"[^a-z0-9]", "", (ref[1] if ref else slip.known if slip and not cited else number).casefold())
             merchant = _merchant({**row, "meta": {}} if cited else row)
             if bank:
                 merchant["name"] = merchant["name"] or _shown(bank.party)[:80]
@@ -448,7 +455,8 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset()) -> li
                           "preview": ("Вложение" if attachment else "Из цитаты" if cited else "Событие") + " · " + moment.strftime("%d.%m.%Y %H:%M"),
                           "proof": proof, "evidence": [key], "needs_review": status not in SETTLED,
                           "twin": _proof("twin", number, cur, str(amount.normalize())) if number and not inner else "",
-                          "group": group, "lead": bool(document), "inner": inner, "cited": cited,
+                          "group": f"{row['id']}-{group}", "lead": bool(document), "inner": inner, "cited": cited,
+                          "numbers": numbers, "quote": quote, "named": named.date().isoformat() if named else "",
                           "received_at": when.isoformat(), "fee": str(fee[1]) if fee else "",
                           "account_key": account_key,
                           "excerpt": _shown(nearby)[:180]})
@@ -504,9 +512,8 @@ async def proposal(key: str) -> dict | None:
     async with get_session() as db:
         row = (await db.execute(query().where(E.id == ident))).mappings().first()
     if row:
-        book = await st.rows(STORE)
-        return next((r for r in await entries(dict(row), await repo.work_chats(), bidv.owned(book), book)
-                     if r["id"] == key), None)
+        own = bidv.owned(await st.rows(STORE))
+        return next((r for r in extract(dict(row), await repo.work_chats(), own) if r["id"] == key), None)
     return None
 
 
@@ -514,23 +521,65 @@ def _money(item: dict) -> tuple[str, Decimal]:
     return item["currency"], Decimal(str(item["amount"]))
 
 
-async def entries(row: dict, chats: set[str], own: frozenset[str], book: list[dict]) -> list[dict]:
-    """`extract`, где оплата из цитаты осталась, только если в переписке у неё нет ни суммы, ни проводки: одна на переписку."""
-    items = extract(row, chats, own)
-    if not any(i["cited"] for i in items):
-        return items
-    letters, ids, thread = [row], {row["id"]}, (row["meta"] or {}).get("thread_id")
-    if thread:
-        same = (E.source == "gmail", E.account == row["account"], E.metadata_["thread_id"].as_string() == str(thread))
-        async with get_session() as db:
-            letters = (await db.execute(query().where(*same).order_by(E.occurred_at, E.id))).mappings().all()
-            ids |= set(await db.scalars(select(E.id).where(*same)))
-    found = [i for e in letters for i in extract(dict(e), chats, own)]
-    decided = [r for r in book if r["id"].startswith("evt-") and int(r["id"].split("-")[1]) in ids and not r.get("reopened")]
-    traces = {_money(i) for i in (*(i for i in found if not i["cited"] and moved(i)), *decided)}
-    first = {_money(i): i["id"] for i in reversed(found) if i["cited"]}
-    kept = {*(first[m] for m in first.keys() - traces), *(r["id"] for r in decided)}
-    return [i for i in items if not i["cited"] or i["id"] in kept]
+def _another(item: dict, quote: dict) -> bool:
+    """Дата или номер цитаты прямо говорят о другой оплате."""
+    return (bool(quote["named"]) and quote["named"] not in (item["day"], item["received_at"][:10])
+            or any(item["numbers"][k] and found and not item["numbers"][k] & found for k, found in quote["numbers"].items()))
+
+
+def place_quotes(items: list[dict]) -> list[dict]:
+    """Цитата лежит внутри подтверждённой строки переписки с той же суммой или внутри первой такой же цитаты, иначе она своя строка.
+
+    Решения владельца на место не влияют. Счёт и неподтверждённая сумма цитату не забирают.
+    """
+    items = [{**i} for i in items]
+    sure = [i for i in items if not i["cited"] and not i["inner"] and i["classification"] in ("receipt", "refund", "transfer")]
+    first = {}
+    for item in (i for i in items if i["cited"]):
+        home = next((i for i in sure if _money(i) == _money(item) and not _another(i, item)), None)
+        if not home and item["named"]:  # без даты нельзя сказать, что это та же цитата
+            key = (*_money(item), item["named"], *item["quote"], *(tuple(sorted(n)) for n in item["numbers"].values()))
+            home = first.setdefault(key, item)
+        home = home or item
+        if not home["lead"]:
+            home.update(group=home["id"], lead=True)
+        if home is not item:
+            item.update(group=home["group"], inner=True)
+        item["repeat"] = any(i is not item and _money(i) == _money(item) for i in items)
+    return items
+
+
+async def folded(rows: list[dict], chats: set[str], own: frozenset[str], book: list[dict], posted: Mapping[str, str]) -> dict[int, list[dict]]:
+    """Строки каждого письма. Переписка с цитатами складывается целиком, строка принадлежит письму своей главной суммы."""
+    decided = saved_ids(book)
+    found = {row["id"]: extract(row, chats, own) for row in rows}
+    result = {key: fold(place_quotes(items), decided) for key, items in found.items()}
+    thread = E.metadata_["thread_id"].as_string()
+    names = {str(r["meta"]["thread_id"]) for r in rows if r["source"] == "gmail" and (r["meta"] or {}).get("thread_id")}
+    if not names:
+        return result
+    async with get_session() as db:
+        letters = (await db.execute(query().where(E.source == "gmail", thread.in_(names)).order_by(E.occurred_at, E.id))).mappings().all()
+    threads = defaultdict(list)
+    for row in letters:
+        threads[row["account"], str(row["meta"]["thread_id"])].append(row)
+    for part in threads.values():
+        if not any(re.search(receipt.QUOTED, row["content"] or "") for row in part):
+            continue
+        ids = [row["id"] for row in part]
+        items = [i for row in part for i in (found[row["id"]] if row["id"] in found else extract(dict(row), chats, own))]
+        # A copy of a rejected letter is rejected too, the quotes inside it are not.
+        gone = {i["id"]: False for i in items if i["id"] not in decided and decided.get(posted.get(i["proof"])) is False}
+        result.update({key: [] for key in ids if key in result})
+        for item in fold(place_quotes(items), {**decided, **gone}):
+            if (key := int(item["id"].split("-")[1])) in result:
+                result[key].append(item)
+    return result
+
+
+def foreign(item: dict) -> list[dict]:
+    """Цитаты из других писем внутри строки: у копии письма их может не быть."""
+    return [i for i in item.get("others", []) if i["id"].split("-")[1] != item["id"].split("-")[1]]
 
 
 def fold(items: list[dict], decided: Mapping[str, bool]) -> list[dict]:
@@ -543,7 +592,7 @@ def fold(items: list[dict], decided: Mapping[str, bool]) -> list[dict]:
     for group in dict.fromkeys(i["group"] for i in items):
         part = [i for i in items if i["group"] == group]
         main = next((i for i in part if i["lead"]), None)
-        copies = [i for i in part if main and (i is main or i["inner"] and _money(i) == _money(main))]
+        copies = [i for i in part if main and (i is main or i["inner"] and _money(i) == _money(main) and i["cited"] == main["cited"])]
         lead = next((i for i in copies if decided.get(i["id"])), None)
         # A bill moved no money: one refusal is enough for all copies of its sum.
         if main and not lead and main["id"] not in decided and not (main["kind"] == "bill" and any(i["id"] in decided for i in copies)):
@@ -551,15 +600,15 @@ def fold(items: list[dict], decided: Mapping[str, bool]) -> list[dict]:
         inner = [i for i in part if i is not lead and (i["inner"] or i is main) and i["id"] not in decided]
         rows += [i for i in part if i is not lead and i not in inner and decided.get(i["id"]) is not False]
         if not lead and inner:
-            lead = {**inner[0], "needs_review": False, "classification": "offer", "proof": "", "twin": "",
-                    "title": f"Остальные суммы письма · {inner[0]['source']}", "reason": "Главной оплаты в письме нет или она отклонена"}
+            lead = {**inner.pop(0), "needs_review": False, "leftover": True, "classification": "offer", "proof": "", "twin": "",
+                    "title": "Остальные суммы письма", "reason": "Главной оплаты в письме нет или она отклонена"}
         if lead:
             rows.append({**lead, "others": [_public(i) for i in inner]})
     return [{"others": [], **i} for i in rows]
 
 
 def _public(item: dict) -> dict:
-    return {k: v for k, v in item.items() if k not in ("group", "lead", "inner", "cited", "account_key", "excerpt")}
+    return {k: v for k, v in item.items() if k not in ("group", "lead", "inner", "cited", "numbers", "quote", "named", "account_key", "excerpt")}
 
 
 async def posted_proofs(rows: list[dict]) -> dict[str, str]:
@@ -652,8 +701,10 @@ class BudgetAgent:
         known = known_signatures(rows)
         state = await st.find("finance_review", "groups") or {}
         groups, attached, twins = {}, {}, set()
-        for row in batch[:200]:
-            for item in fold(await entries(dict(row), chats, own, rows), saved):
+        page = [dict(row) for row in batch[:200]]
+        ready = await folded(page, chats, own, rows, posted)
+        for row in page:
+            for item in ready[row["id"]]:
                 old = seen.get(item["id"])
                 if not start.isoformat() <= (old["day"] if saved.get(item["id"]) else item["day"]) < end.isoformat():
                     continue
@@ -671,15 +722,16 @@ class BudgetAgent:
                 if record:
                     inside = attached.setdefault(record, {"others": [], "evidence": [record]})
                     if record == item["id"]:
-                        inside["others"] = item["others"]
+                        inside["others"] += item["others"]
                     else:
                         inside["evidence"].append(item["id"])
+                        inside["others"] += foreign(item)
                     continue
                 ident = item["proof"] or item["id"]
                 if ident in groups:
                     merge_evidence(groups[ident], item)
                     continue
-                item["possible_duplicate"] = moved(item) and (again or signature(item) in known)
+                item["possible_duplicate"] = moved(item) and (again or item.get("repeat", False) or signature(item) in known)
                 if moved(item):
                     known.add(signature(item))
                 groups[ident] = _public(item)

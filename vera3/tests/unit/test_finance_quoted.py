@@ -52,15 +52,71 @@ async def test_only_trace_in_a_quote_is_an_unconfirmed_row(sqlite_db):
         assert not (await c.get(URL + MONTH)).json()["items"]  # сама расходом не становится
 
 
-async def test_many_quotes_of_one_payment_are_one_row_until_it_is_decided(sqlite_db):
-    deeper = QUOTE.replace("> I paid", "> > I paid")
-    await seed_receipts([_mail(QUOTE, 8), _mail(deeper, 9), _mail(QUOTE + "\n> yes, paid 30 USD", 10), _mail(QUOTE, 8, "t2")])
+def _tree(items):
+    return {i["id"]: sorted(o["id"] for o in i["others"]) for i in items if i["needs_review"]}
+
+
+async def _reach(c, book=()):
+    """Все суммы, до которых владелец может дойти: строки, их списки и списки под проводками."""
+    page = (await c.get(URL + "/suggestions" + MONTH)).json()
+    shown = {i["id"] for r in page["items"] for i in (r, *r["others"])}
+    under = {i["id"] for r in page["attached"].values() for i in r["others"]} | set(page["attached"])
+    history = {i["id"] for r in await _history(c) for i in (r, *r["others"])}
+    assert shown | under == history
+    return history
+
+
+async def test_same_quotes_are_one_row_and_different_ones_are_not(sqlite_db):
+    deeper, longer = QUOTE.replace("> I paid", "> > I paid"), QUOTE + "\n> yes"
+    await seed_receipts([_mail(QUOTE, 8), _mail("Fine\n" + QUOTE, 9), _mail(longer, 10), _mail(QUOTE, 8, "t2"),
+                         _mail(QUOTE.replace("Jan 5", "Jan 4"), 11), _mail("Ok\n> I paid 30 USD yesterday", 11), _mail(deeper, 12)])
     async with client(console_app()) as c:
-        assert {i["id"] for i in await _items(c)} == {"evt-1-0", "evt-4-0"}  # вторая переписка — отдельная оплата
-        assert len(await _history(c)) == 2
+        items = await _items(c)
+        assert _tree(items) == {"evt-1-0": ["evt-2-0"], "evt-3-0": [], "evt-4-0": [], "evt-5-0": [], "evt-6-0": [], "evt-7-0": []}
+        assert all(i["possible_duplicate"] for i in items if i["id"] != "evt-4-0")
         await write(c, entry(amount="30", day="2026-01-05", account="Карта", separate=True), "evt-1-0")
-        assert [i["id"] for i in await _items(c)] == ["evt-4-0"]
-        assert {r["id"]: r["posted"] for r in await _history(c)} == {"evt-1-0": True, "evt-4-0": False}
+        assert set(_tree(await _items(c))) == {"evt-3-0", "evt-4-0", "evt-5-0", "evt-6-0", "evt-7-0"}
+        assert await _reach(c) == {f"evt-{n}-0" for n in range(1, 8)}
+
+
+A = f"Thanks\n{HEADER.replace('Jan 5', 'Jan 2')}\n> Receipt number AAAA-1111\n> Amount paid $30.00"
+B = "Receipt number BBBB-2222\nAmount paid $30.00"
+
+
+@pytest.mark.parametrize(("other", "quote", "inside"), [
+    (_mail(B, 5), A, False),
+    (_mail(B, 2), A, False),
+    (_mail(B.replace("BBBB-2222", "AAAA-1111"), 5), A, False),
+    (_mail(B.replace("BBBB-2222", "AAAA-1111"), 2), A, True),
+    (_mail("Charged 30 USD", 2), A, True),
+    (_mail(B, 5), "Ok\n> paid 30 USD", True),
+    (_mail("Invoice number IN-1\nAmount due $30.00", 2, meta={"subject": "Invoice"}), A, False),
+    (_mail("Payment 30 USD", 2), A, False),
+    (_mail("Payment declined 30 USD", 2), A, False),
+    (_mail(A.replace("AAAA", "CCCC"), 7), A, False),
+    (_mail(A.replace("Jan 2", "Jan 3"), 7), A, False),
+], ids=["other day and number", "other number", "other day", "same payment", "same day", "no day and number", "bill",
+        "unverified", "declined", "second quote, number", "second quote, day"])
+@pytest.mark.parametrize("target", [0, 1], ids=["original", "quote"])
+@pytest.mark.parametrize("archived", [False, True], ids=["posted", "rejected"])
+async def test_quote_is_never_dropped(sqlite_db, other, quote, inside, target, archived):
+    await seed_receipts([other, _mail(quote, 8)])
+    async with client(console_app()) as c:
+        items = await _items(c)
+        both = {i["id"] for r in items for i in (r, *r["others"])}
+        ids = [next(i for i in both if i.startswith(f"evt-{n}-")) for n in (1, 2)]
+        assert len(both) == 2 and await _reach(c) == both
+        waiting = _tree(items)
+        assert (waiting == {ids[0]: [ids[1]]}) if inside else (ids[1] in waiting and not any(waiting.values()))
+        if not inside:
+            assert next(i for i in items if i["id"] == ids[1])["possible_duplicate"]
+        archived |= "declined" in other["content_text"] and not target  # отказ провести нельзя
+        await write(c, entry(amount="30", day="2026-01-03", account="Карта", separate=True, archived=archived), ids[target])
+        rest = ids[1 - target]
+        assert await _reach(c) == ({rest} if archived else both)
+        left = _tree(await _items(c))
+        assert ids[target] not in left
+        assert (rest in left) is (rest in waiting)  # что ждало решения, ждёт и дальше
 
 
 async def test_another_sum_in_the_quote_is_another_payment(sqlite_db):
@@ -69,28 +125,16 @@ async def test_another_sum_in_the_quote_is_another_payment(sqlite_db):
         assert {i["amount"] for i in await _items(c)} == {"30", "31"}  # цена без слова об оплате не показывается
 
 
-async def test_quote_adds_nothing_to_a_row_of_the_same_thread(sqlite_db):
-    await seed_receipts([_mail("Receipt charged 30 USD", 5), _mail(QUOTE), _mail(f"I paid 30 USD\n{QUOTE}", 9, "t2")])
+async def test_quote_stays_inside_a_letter_that_came_twice(sqlite_db):
+    """Второй экземпляр письма складывается с первым, а цитата есть только в одной из переписок."""
+    letter = "Charged 30 USD transaction ID AB123456"
+    await seed_receipts([_mail(letter, 5, "t1"), _mail(letter, 5, "t2"), _mail(QUOTE, 8, "t1")])
     async with client(console_app()) as c:
-        items = await _items(c)
-        assert {i["id"] for i in items} == {"evt-1-0", "evt-3-0"} and not any("Из цитаты" in i["reason"] for i in items)
-
-
-@pytest.mark.parametrize("archived", [False, True], ids=["posted", "rejected"])
-@pytest.mark.parametrize("hidden", [False, True], ids=["readable", "own letter"])
-async def test_quote_adds_nothing_to_a_decision_of_the_same_thread(sqlite_db, archived, hidden):
-    await seed_receipts([OWN if hidden else _mail("Receipt charged 30 USD", 5), _mail(QUOTE), _mail(QUOTE, 9)])
-    async with client(console_app()) as c:
-        body = ledger.Record(**{**entry(amount="30", day="2026-01-05"), "archived": archived}).clean()
-        await st.edit(ledger.STORE, "evt-1-0", 0, {**body, "proof": "", "source": "Почта"})
-        assert not await _items(c)
-        assert not [r for r in await _history(c) if not r["posted"]]
-
-
-async def test_offer_or_refusal_is_not_a_trace_of_the_payment(sqlite_db):
-    await seed_receipts([_mail("special price 30 USD, payment by card", 4), _mail("Payment declined 30 USD", 5), _mail(QUOTE)])
-    async with client(console_app()) as c:
-        assert [i["id"] for i in await _items(c) if i["needs_review"]] == ["evt-3-0"]
+        for archived in (None, False, True):
+            if archived is not None:
+                row = await st.find(ledger.STORE, "evt-2-0") or {"rev": 0}
+                await write(c, entry(amount="30", day="2026-01-05", account="Карта", separate=True, archived=archived, rev=row["rev"]), "evt-2-0")
+            assert "evt-3-0" in await _reach(c)
 
 
 @pytest.mark.parametrize(("text", "day", "note"), [

@@ -17,9 +17,9 @@ PAID = re.compile(r"(?:(?<!\w)(?:amount paid|total paid|total charged|total paym
 TOTAL = re.compile(r"(?<![\w-])(?<!sub )(?:grand total|total|итого|всего|усього|tổng cộng)(?:\s*\([^()\n]{1,30}\))?\s*[:=]?\s*$", re.I)
 DUE = re.compile(r"(?:amount due|total due|balance due|сумма к оплате|итого к оплате|cần thanh toán)\s*[:=]?\s*$", re.I)
 _MOVE = (r"(?:paid|charged|debited|spent|credited|refunded|received|списан[оаы]?|оплачен[оаы]?|зачислен[оаы]?|возвращен[оаы]?|"
-         r"оплатил[аи]?|заплатил[аи]?|потратил[аи]?|отдал[аи]?|перев[её]л[аи]?|đã thanh toán|bạn trả|ghi nợ|ghi có)")
-_LINK = (r"(?:you|us|your|the|a|total|of|only|just|exactly|card|account|balance|from|with|using|to|sum|amount|"
-         r"вам|вас|всего|ровно|с|со|на|карты?|карту|карте|сч[её]та?|баланса|сумм[аыу])")
+         r"оплатил[аи]?|заплатил[аи]?|потратил[аи]?|покупка|you paid(?:\s+[\w.&'-]+){1,3}|отдал[аи]?|перев[её]л[аи]?|đã thanh toán|bạn trả|ghi nợ|ghi có)")
+_LINK = (r"(?:you|us|your|the|a|total|of|only|just|exactly|card|account|balance|from|with|using|by|via|visa|mastercard|to|sum|amount|"
+         r"вам|вас|всего|ровно|с|со|на|карты?|карту|карте|картой|сч[её]та?|баланса|сумм[аыу])")
 BEFORE = re.compile(rf"(?<!\w){_MOVE}(?:\s+{_LINK}(?!\w)){{0,5}}\s*[:=+−–—-]?\s*$", re.I)
 AFTER = re.compile(rf"\s*(?:(?:was|were|has been|have been|is|успешно)\s+)?{_MOVE}(?!\w)(?!\s+(?:monthly|per|every|each|ежемесячно))", re.I)
 NOT_YET = re.compile(r"(?:(?<!\w)(?:will|would|may|can|could|might|must|should|to|not|never|if|unless|until|get|gets|getting|earn|"
@@ -41,7 +41,8 @@ PAID_ON = r"date paid|paid on|paid|payment date|дата оплаты|оплач
 STATED = re.compile(rf"(?:{PAID_ON})\s*:?\s*" + _DATE, re.I)
 DATED = re.compile(r"(?<!\d)" + _DATE, re.I)
 #: Письмо может назвать день оплаты в соседнем месяце: такие письма ищем с запасом.
-DAYS = rf"(?i){PAID_ON}|(^|\n)[ \t]*>"
+QUOTED = r"(^|\n)[ \t]*>"
+DAYS = rf"(?i){PAID_ON}|{QUOTED}"
 EARLY, LATE = timedelta(days=1), timedelta(days=31)
 
 
@@ -82,7 +83,7 @@ def _find(label: re.Pattern, body: str, matches: list[re.Match], active: list[in
     return found
 
 
-def _numbers(kind: str, text: str) -> set[str]:
+def numbers(kind: str, text: str) -> set[str]:
     """В письме номер с дефисами, в приложенном PDF без них."""
     return {re.sub(r"[^a-z0-9]", "", m[1].casefold()) for m in NUMBERS[kind].finditer(text)}
 
@@ -98,13 +99,27 @@ def _when(m: re.Match) -> datetime | None:
         return None
 
 
+def _depth(line: str) -> int:
+    return re.match(r"[ \t>]*", line)[0].count(">")
+
+
+def quote(body: str, start: int) -> tuple[str, int]:
+    """Цитата вокруг суммы без знаков «>» и место суммы в ней: по ним узнаётся та же цитата в другом письме."""
+    lines, n = body.split("\n"), body.count("\n", 0, start)
+    first = last = n
+    while first and _depth(lines[first-1]) == _depth(lines[n]):
+        first -= 1
+    while last + 1 < len(lines) and _depth(lines[last+1]) == _depth(lines[n]):
+        last += 1
+    before = "\n".join([*lines[first:n], lines[n][:start - body.rfind("\n", 0, start) - 1]])
+    text = "\n".join(line.lstrip(" \t>") for line in lines[first:last+1])
+    return " ".join(text.split()).casefold(), len(re.sub(r"[\s>]", "", before))
+
+
 def quoted_on(body: str, start: int) -> datetime | None:
     """День из шапки цитаты («On Mon, Dec 1, 2025 … wrote:»): она стоит над цитатой и на один «>» мельче."""
-    def depth(line: str) -> int:
-        return re.match(r"[ \t>]*", line)[0].count(">")
-
     lines = body[:start].split("\n")
-    above = [line.strip(" \t\r>") for line in lines[:-1] if line.strip(" \t\r>") and depth(line) == depth(lines[-1]) - 1]
+    above = [line.strip(" \t\r>") for line in lines[:-1] if line.strip(" \t\r>") and _depth(line) == _depth(lines[-1]) - 1]
     for i in range(len(above) - 1, -1, -1):
         if above[i].endswith(":") and (m := DATED.search(" ".join(above[max(0, i-2):i+1]))):
             return _when(m)
@@ -122,7 +137,7 @@ def read(body: str, subject: str, matches: list[re.Match], quoted: set[int]) -> 
         return None
     active = [i for i in range(len(matches)) if i not in quoted]
     text = subject + "\n" + (body[:matches[min(quoted)].start()] if quoted else body)
-    names = {kind: _numbers(kind, text) for kind in NUMBERS}
+    names = {kind: numbers(kind, text) for kind in NUMBERS}
     known = next((min(names[k]) for k in ("invoice", "receipt", "payment", "order") if len(names[k]) == 1), "")
     found, paid = _find(PAID, body, matches, active), True
     if not found.values and DOCUMENT.search(head):

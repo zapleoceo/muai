@@ -68,7 +68,7 @@ export function nested(row, open) {
     h("summary",{},title+" · "+rows.length),
     ...rows.map(r=>h("button",{type:"button",class:"plain","data-key":"nested:"+r.id,
       "aria-label":"Отдельной операцией · "+money.format(r.amount)+" "+r.currency,onclick:()=>open(r)},
-      h("span",{},money.format(r.amount)+" "+r.currency),h("small",{},"Отдельной операцией ›"))));
+      h("span",{},money.format(r.amount)+" "+r.currency+(r.day!==row.day?" · "+r.day:"")),h("small",{},"Отдельной операцией ›"))));
   const others=row.others||[];
   return [list("Другие суммы в письме",others.filter(r=>!same(r))),list("Копии",others.filter(same))].filter(Boolean);
 }

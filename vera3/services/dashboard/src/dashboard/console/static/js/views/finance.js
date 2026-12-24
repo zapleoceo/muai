@@ -21,7 +21,7 @@ const date = value => value.split("-").reverse().join(".");
 const now = () => new Date(Date.now() + 7*3600000).toISOString().slice(0,10);
 const parties = {unknown:"Неизвестно",self:"Я",other:"Другой"};
 const personal = r => (!r.payer || r.payer==="self") && (!r.account_owner || r.account_owner==="self");
-const stopped = r => ["declined","hold","offer"].includes(r.classification);
+const stopped = r => !r.leftover&&["declined","hold","offer"].includes(r.classification);
 const div = (cls, ...children) => h("div", {class:"fin-" + cls}, ...children);
 const title = text => h("h2", {}, text);
 const note = text => h("p", {class:"fin-note"}, text);
@@ -620,6 +620,7 @@ export function financeView(root,ctx) {
           const merged=item.proof&&drafts.find(d=>d.proof===item.proof);
           if(merged){
             merged.evidence.push(...item.evidence);
+            merged.others.push(...item.others.filter(o=>o.id.split("-")[1]!==item.id.split("-")[1])); // цитаты из других писем
             for(const field of ["payer","account_owner"]) {
               if(merged[field]!==item[field]){
                 merged[field]="unknown";

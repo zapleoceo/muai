@@ -418,4 +418,4 @@ async def test_rejected_bill_does_not_come_back_from_its_other_copy(sqlite_db):
         body = ledger.Record(**{**entry(amount="30"), "archived": True}).clean()
         await st.edit(ledger.STORE, "evt-1-0", 0, {**body, "proof": ""})
         rest, = await _items(c)
-        assert not rest["needs_review"] and rest["others"]
+        assert not rest["needs_review"] and rest["leftover"]
