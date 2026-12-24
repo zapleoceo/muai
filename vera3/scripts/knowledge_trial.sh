@@ -4,15 +4,17 @@
 #   guard    сторож из cron: процесс пробы пропал или вышел срок -> restore
 #   restore  off на всех репликах -> откат -> проверка; не вышло -> код 1, тревога, сторож повторит
 # Коды start: 0 прошла, 3 остановлена и убрана, 1 не начата или не убрана. Замера нет = остановка.
+# Час и ещё 3 минуты: первый проход очереди идёт через KNOWLEDGE_START_DELAY_S после запуска копии.
 # .env не меняется: тень включает отдельный compose-файл, обычный `compose up` её выключает.
 set -uo pipefail
 ROOT=${ROOT:-/var/www/vera3}
 STATE=${STATE:-/var/lib/knowledge-trial}
 CRON=${CRON:-/etc/cron.d/knowledge-trial}
 DEPLOY_LOCK=${DEPLOY_LOCK:-/var/lock/vera3-deploy.lock}
-TRIAL_S=${TRIAL_S:-3600} CHECK_S=${CHECK_S:-60} FULL_EVERY=${FULL_EVERY:-5} SPARE_S=${SPARE_S:-600}
+TRIAL_S=${TRIAL_S:-3780} CHECK_S=${CHECK_S:-60} FULL_EVERY=${FULL_EVERY:-5} SPARE_S=${SPARE_S:-600}
 LOCK_WAIT_S=${LOCK_WAIT_S:-300} PAUSE_S=${PAUSE_S:-5} MIN_DISK_GB=${MIN_DISK_GB:-12}
-QUEUE_ERRORS='проход не удался|неисправен|потеряно записей'
+# Приставка обязательна: «проход не удался» пишут и другие фоновые циклы brain-triage.
+QUEUE_ERRORS='knowledge-queue: (проход не удался|журнал изменений неисправен|потеряно записей)'
 INGEST_ERRORS='knowledge_(change|event|queue|cursor|fact)'
 REASON=""
 
@@ -67,7 +69,7 @@ pass_age(){ sql "select coalesce(round(max(extract(epoch from clock_timestamp()-
 log_errors(){ local text; text=$(timeout 30 docker logs --since "$2" "$1" 2>&1) || return 1; grep -cE "$3" <<< "$text" || true; }
 
 # Строки очереди в журнале содержат только тип ошибки и счётчики.
-queue_errors(){ timeout 30 docker logs --since "$SINCE" "$1" 2>&1 | grep "knowledge-queue: " | grep -E "$QUEUE_ERRORS" | tail -3 | cut -c1-200; }
+queue_errors(){ timeout 30 docker logs --since "$SINCE" "$1" 2>&1 | grep -E "$QUEUE_ERRORS" | tail -3 | cut -c1-200; }
 
 alarm(){ say "ТРЕВОГА: $1"
   [ -e "$STATE/alarmed" ] && return; touch "$STATE/alarmed"

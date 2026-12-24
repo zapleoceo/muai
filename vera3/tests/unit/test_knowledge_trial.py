@@ -126,6 +126,11 @@ def test_a_breach_or_a_missing_measure_stops_and_cleans(world: World, name: str,
     assert world.clean()
 
 
+def test_a_failure_of_another_loop_is_not_a_queue_failure(world: World) -> None:
+    world.put("log", "ERROR brain_triage.links_loop: event-links: проход не удался")
+    assert world.run().returncode == 0
+
+
 def test_a_worker_left_in_shadow_blocks_the_rollback_until_the_guard_gets_it_off(world: World) -> None:
     world.put("fail-off", "")
     assert world.run().returncode == 1
