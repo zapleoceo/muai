@@ -11,11 +11,11 @@ from sqlalchemy.exc import SQLAlchemyError
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 from vera_shared.office import batch_capacity
 from vera_shared.office.batch_claims import BATCH, held_batch
 from vera_shared.office.batches import batch_mode
 from vera_shared.office.dispatch.delivery import deliverable_offers
+from vera_shared.office.dispatch.offer_batches import KEY
 from vera_shared.office.pm_presence import PULSE_INTERVAL_S, listening_at
 from vera_shared.office.registry.rows import readiness_of
 from vera_shared.room import attention, task_queue
@@ -65,7 +65,8 @@ async def _offer(s, room, identity, now):
     offers = await deliverable_offers(s, identity.instance_id, now, room=room)
     if offers:
         return {"action": "accept_offer", "task": None, **offers[0],
-                "reason": "Примите адресное предложение через office_accept до начала работы."}
+                "reason": "Примите адресное предложение через office_accept до начала работы."
+                          + (f" {offers[0][KEY]['rule']}" if KEY in offers[0] else "")}
     return None
 
 
@@ -76,9 +77,10 @@ class Visit:
         self.room, self.agent, self.instance, self.project = room, agent, instance, project
         self.result = None
         self.reasons = set()
+        self.row = None  # kept, so the locked instance is not read twice
 
     async def check(self, s):
-        row = await verified_for_update(s, self.agent, self.instance)
+        self.row = row = await verified_for_update(s, self.agent, self.instance)
         identity = LeaseIdentity(row.instance_id, row.epoch)
         now = utc_naive_now()
         self.result = await _held(s, self.room, self.agent, identity, self.project, now)
@@ -103,9 +105,9 @@ async def visit_work(*, room: str, agent: str, instance: str, project: str | Non
                      batch: int | None = None) -> dict:
     visit = Visit(room, agent, instance, project)
     async with get_session() as s:
-        identity = await visit.check(s)
+        await visit.check(s)
         # locked by the check above, so two requests at once agree on the number
-        batch = batch_capacity.settle(await s.get_one(RoomLeaseInstanceRow, identity.instance_id), batch)
+        batch = batch_capacity.settle(visit.row, batch)
         if visit.result:
             return await _with_batch(s, visit, batch)
     told = str if batch else batch_capacity.invited

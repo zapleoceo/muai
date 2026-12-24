@@ -29,5 +29,13 @@ def retype_action(case: int, e: Ent, new_type: str, reason: str) -> Action:
             "reason": reason, "who": {e.id: e.brief()}}
 
 
+def reclassify_action(case: int, e: Ent, new_type: str, new_name: str, reason: str) -> Action:
+    """Тип и имя одним действием; `expect` — вся личность, сверяется под блокировкой."""
+    return {"case": case, "action": "reclassify", "entity": e.id, "new_type": new_type,
+            "new_name": new_name, "reason": reason, "who": {e.id: e.brief()},
+            "expect": {"type": e.type, "name": e.name, "attributes": e.attributes,
+                       "aliases": sorted(f"{s}:{i}" for s, i in e.aliases)}}
+
+
 def heaviest(ents: list[Ent]) -> Ent:
     return min(ents, key=lambda e: (-e.degree, e.id))

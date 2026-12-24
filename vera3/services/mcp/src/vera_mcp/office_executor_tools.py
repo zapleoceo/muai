@@ -14,7 +14,7 @@ from typing import Annotated, Any, Literal
 from mcp.server.mcpserver import Context
 from pydantic import Field
 from vera_shared.office.access_library import access_guide
-from vera_shared.office.dispatch import accept
+from vera_shared.office.dispatch import accept, offer_batches
 from vera_shared.office.registry import enrollment, passport, probing
 from vera_shared.room.lease_instances import instance_profile
 from vera_shared.room.passport_poll import after_write
@@ -31,8 +31,9 @@ from vera_mcp.office_passport_types import (
     limits_of,
     profile_of,
 )
-from vera_mcp.room_common import DisplayName, Ident, Project, check_session
+from vera_mcp.room_common import Batch, DisplayName, Ident, Project, check_session
 from vera_mcp.room_enrollment import registration_gate, reported, rules_reminder
+from vera_mcp.room_redact import tasks_view
 from vera_mcp.tool_errors import ToolsDisabled, contract_refusals
 
 Handle = Annotated[str, Field(min_length=1, max_length=200)]
@@ -134,15 +135,17 @@ async def office_report(
 
 async def office_accept(
     ctx: Context, instance: Handle, offer_id: Short,
-    offer_epoch: Annotated[int, Field(ge=1)],
+    offer_epoch: Annotated[int, Field(ge=1)], batch: Batch = None,
 ) -> dict[str, Any]:
-    """Принять офер из office_wait (CAS): при успехе — аренда задачи и fencing_token для room_task_progress/release. Название и проект задачи — только здесь: офер из office_wait непрозрачен. Повтор того же accept после потери ответа вернёт тот же fencing. offer_lost — офер уже не твой; not_allowed — сейчас тебе нельзя. Accept an offer."""
+    """Принять офер из office_wait (CAS): при успехе — аренда задачи и fencing_token для room_task_progress/release. Название и проект задачи — только здесь: офер из office_wait непрозрачен. Повтор того же accept после потери ответа вернёт тот же fencing. Если в офере есть batch_offer, вместе с задачей закрепляются смежные: номера захвата и порядок в batch.cards, тексты в batch.tasks. batch=<число> берёт меньше, batch=1 только саму задачу офера. offer_lost — офер уже не твой; not_allowed — сейчас тебе нельзя. Accept an offer."""
     if required := await registration_gate(_principal(ctx), instance):
         return required
-    got = await accept.office_accept(_principal(ctx), instance, offer_id, offer_epoch)
+    got = await accept.office_accept(_principal(ctx), instance, offer_id, offer_epoch, batch=batch)
+    given = await offer_batches.accepted_batch(offer_id, got)
     return {"ok": True, "task_id": got.task_id, "fencing_token": got.fencing_token,
             "instance_id": got.instance_id, "epoch": got.epoch, "project": got.project,
-            "title": got.title, "access_guide": access_guide(got.project), **rules_reminder()}
+            "title": got.title, "access_guide": access_guide(got.project),
+            **({"batch": {**given, "tasks": tasks_view(given["tasks"])}} if given else {}), **rules_reminder()}
 
 
 async def office_decline(

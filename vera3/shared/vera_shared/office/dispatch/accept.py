@@ -15,7 +15,10 @@
 Повтор после потери ACK: тот же подтверждённый экземпляр (instance и epoch) с той же
 эпохой офера получает ровно прежний Accepted, если аренда жива и её текущий fencing —
 выданный этим accept; аренда не продлевается и новая не выдаётся. Иначе — OfferLost.
-Карточка, ставшая личной после accept, повтором отдаётся только тем, кто читает личное."""
+Карточка, ставшая личной после accept, повтором отдаётся только тем, кто читает личное.
+
+Сессии, назвавшей число карточек, та же транзакция выдаёт и смежные карточки (offer_batches.py).
+Повтор пачку не добирает: её состав читает accepted_batch."""
 from __future__ import annotations
 
 from datetime import UTC, datetime
@@ -27,8 +30,10 @@ from vera_shared.db.models_office_offers import OfficeOfferRow
 from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office import file_barrier, fitness, pm_access, pm_models
+from vera_shared.office.batch_claims import BATCH
 from vera_shared.office.dispatch import offers_repo
 from vera_shared.office.dispatch.canary import accepts_offers
+from vera_shared.office.dispatch.offer_batches import on_accept
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX, unresolved
 from vera_shared.office.pick.rank import limits_exhausted
 from vera_shared.office.ports.executor import Accepted, DeclineReason, NotAllowed, OfferLost
@@ -53,7 +58,8 @@ ACCEPT_LEASE_S = 900
 
 
 async def office_accept(principal: str, instance: str, offer_id: str, offer_epoch: int, *,
-                        access: ProjectAccess | None = None) -> Accepted:
+                        batch: int | None = None, access: ProjectAccess | None = None) -> Accepted:
+    """batch: сколько карточек взять из предложенной пачки, 1 — только саму карточку офера."""
     async with get_session() as s:
         await file_barrier.enter(s)
         ident = await resolve_instance(s, principal, instance)
@@ -93,6 +99,7 @@ async def office_accept(principal: str, instance: str, offer_id: str, offer_epoc
         if reason := await file_barrier.refusal(
                 s, task, file_barrier.Taker(principal, ident.instance_id), via="offer"):
             raise OfferLost(reason)
+        companions = await on_accept(s, task, offer, principal, ident, batch)
         apply_claim(task, agent=principal, now=now, lease_seconds=ACCEPT_LEASE_S,
                     session=None, account=None, identity=ident)
         offer.state, offer.accepted_fencing, offer.answered_at = (
@@ -101,10 +108,13 @@ async def office_accept(principal: str, instance: str, offer_id: str, offer_epoc
                 "executor_id": offer.executor_id, "round": offer.round}
         await record_event(s, room=task.room, task_id=task.task_id, kind="claimed",
                            agent=principal, fencing_token=task.fencing_token,
-                           data={"via": "office_accept", **data})
+                           data={"via": "office_accept", **data, **(
+                               {"instance_id": ident.instance_id, BATCH: companions.id} if companions else {})})
         await record_event(s, room=task.room, task_id=task.task_id, kind="offer_accepted",
                            agent=principal, fencing_token=task.fencing_token, data=data)
         await offers_repo.withdraw_open(s, task.room, task.task_id, now, "accepted")
+        if companions:
+            await companions.fill(s, task.room)
         await s.commit()
         return Accepted(task.task_id, task.fencing_token, ident.instance_id, ident.epoch,
                         task.project, task.title)

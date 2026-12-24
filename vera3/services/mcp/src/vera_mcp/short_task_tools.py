@@ -8,6 +8,7 @@ from typing import Annotated, Any, Literal
 from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
+from vera_shared.office.dispatch.offer_batches import KEY
 
 from vera_mcp.auth import client_of
 from vera_mcp.room_common import (
@@ -76,7 +77,7 @@ async def task_next(
                                   batch=batch)
     if not result["ok"]:
         return result
-    offer = {key: result.get(key) for key in ("task_id", "offer_id", "offer_epoch")}
+    offer = {key: result.get(key) for key in ("task_id", "offer_id", "offer_epoch", KEY)}
     answer = {"ok": True, **filled({"reason": new_names(result.get("reason") or ""), **offer})}
     if result["task"]:
         return {**answer, "task": taken_card(result["task"]), **taken_batch(result.get("batch")), "next": START}

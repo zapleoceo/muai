@@ -1,4 +1,4 @@
-"""Детектор точных дублей графа — пять случаев аудита 2026-09-26.
+"""Детектор точных дублей графа — шесть случаев.
 
 Правила осознанно узкие: лучше пропустить дубль, чем слить двух разных людей.
 Всё, что не прошло проверку однозначности, уходит в `skipped` с причиной, а не
@@ -9,7 +9,8 @@
 2. организации, заведённые по адресу отправителя, а не по домену;
 3. группа, ставшая супергруппой (две сущности с одним именем);
 4. заглушка `tg_user_<id>` на месте чата с тем же tg_id;
-5. сервисные отправители, записанные как person.
+5. сервисные отправители, записанные как person;
+6. ящики трекеров и служебные адреса из проверенного списка (`service_mailboxes`).
 
 НЕ сливаются: тёзки с разными Telegram-аккаунтами; канал и его отдельная
 группа обсуждений.
@@ -29,6 +30,7 @@ from vera_shared.graph.dupe_keys import name_key, org_domain, plain_name
 from vera_shared.graph.dupe_orgs import detect_generic_names, detect_orgs
 from vera_shared.graph.dupe_snapshot import Ent, Snapshot
 from vera_shared.graph.identity import entity_kind_for_email
+from vera_shared.graph.service_mailboxes import detect_service_mailboxes
 
 CHAT_TYPES = ("group", "supergroup", "channel")
 WORK_DOMAIN = "itstep.org"
@@ -169,9 +171,17 @@ def detect_service_people(snap: Snapshot) -> list[Action]:
 # ─── всё вместе ─────────────────────────────────────────────────────────────
 
 
-def build_plan(snap: Snapshot) -> list[Action]:
-    """Порядок важен при применении: retype → переименования → слияния."""
-    retypes = detect_service_people(snap)
+def build_plan(snap: Snapshot, confirmed: dict[str, str] | None = None) -> list[Action]:
+    """Порядок важен при применении: retype → переименования → слияния.
+
+    `confirmed` — проверенный список служебных ящиков для случая 6. Такой ящик
+    другими случаями этого же плана не трогается: одно решение за раз."""
+    mailboxes = detect_service_mailboxes(snap, confirmed or {})
+    boxes = {a["entity"] for a in mailboxes if a["action"] != "skip"}
+    mixed = {eid for a in mailboxes if a["action"] == "skip" for eid in a["who"]}
+    snap = Snapshot({i: e for i, e in snap.entities.items() if i not in boxes},
+                    snap.self_posting)
+    retypes = [a for a in detect_service_people(snap) if a["entity"] not in mixed]
     becoming = {a["entity"]: snap.entities[a["entity"]] for a in retypes}
     orgs = detect_orgs(snap, becoming)
     renamed = {a["entity"] for a in orgs if a["action"] == "rename"}
@@ -180,7 +190,7 @@ def build_plan(snap: Snapshot) -> list[Action]:
     generic = detect_generic_names(snap, renamed | merged)
     # заглушка вливается в группу раньше, чем сама группа — в супергруппу
     merges = [*detect_people(snap), *detect_placeholders(snap), *detect_migrated_chats(snap)]
-    ordered = [*retypes, *[a for a in (*orgs, *generic) if a["action"] == "rename"],
+    ordered = [*mailboxes, *retypes, *[a for a in (*orgs, *generic) if a["action"] == "rename"],
                *[a for a in orgs if a["action"] == "merge"], *merges,
                *[a for a in orgs if a["action"] == "skip"]]
     for n, action in enumerate(ordered, 1):

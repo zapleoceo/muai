@@ -21,6 +21,7 @@ from vera_shared.db.models_graph import EntityAliasRow, EntityRow
 from vera_shared.graph import entity_edit
 from vera_shared.graph.dupe_actions import Action
 from vera_shared.graph.merge import merge_entities
+from vera_shared.graph.reclassify import ReclassifyRefused, reclassify, undo_reclassify
 from vera_shared.graph.report_file import write_json_atomic
 from vera_shared.graph.unmerge import unmerge
 
@@ -69,6 +70,8 @@ async def _stale(action: Action, touched: set[int]) -> str | None:
 
 async def _exec(action: Action, s: AsyncSession) -> dict[str, Any]:
     """Выполнить действие в чужой сессии: flush без commit."""
+    if action["action"] == "reclassify":
+        return {"kind": "reclassify", "report": await reclassify(s, action)}
     if action["action"] == "merge":
         report = await merge_entities(action["keep"], action["drop"],
                                       f"case {action['case']}: {action['reason']}",
@@ -79,6 +82,11 @@ async def _exec(action: Action, s: AsyncSession) -> dict[str, Any]:
     else:
         edit = await entity_edit.rename_entity(action["entity"], action["new_name"], session=s)
     return {"kind": "edit", "report": edit}
+
+
+def _skip(out: dict[str, Any], action: Action, reason: str) -> None:
+    log.warning("действие %s пропущено: %s", action["id"], reason)
+    out["skipped"].append({"action_id": action["id"], "reason": reason})
 
 
 async def apply_plan(plan: dict[str, Any], report_path: str | Path | None, *,
@@ -96,21 +104,28 @@ async def apply_plan(plan: dict[str, Any], report_path: str | Path | None, *,
     for action in plan["actions"]:
         if action["action"] == "skip" or (cases and action["case"] not in cases):
             continue
-        if reason := await _stale(action, touched):
-            log.warning("действие %s пропущено: %s", action["id"], reason)
-            out["skipped"].append({"action_id": action["id"], "reason": reason})
+        # reclassify сверяется сам, в той же транзакции, что и пишет
+        atomic = action["action"] == "reclassify"
+        if not atomic and (reason := await _stale(action, touched)):
+            _skip(out, action, reason)
             continue
-        async with get_session() as s:
-            entry = {"action_id": action["id"], "case": action["case"],
-                     "undone": False, "status": "intent", **await _exec(action, s)}
-            # Намерение — на диск ДО коммита: смерть между коммитом и записью
-            # отчёта иначе оставила бы изменение без пути назад.
-            out["entries"].append(entry)
+        try:
+            async with get_session() as s:
+                entry = {"action_id": action["id"], "case": action["case"],
+                         "undone": False, "status": "intent", **await _exec(action, s)}
+                # Намерение — на диск ДО коммита: смерть между коммитом и записью
+                # отчёта иначе оставила бы изменение без пути назад.
+                out["entries"].append(entry)
+                write_json_atomic(path, out)
+        except ReclassifyRefused as e:
+            _skip(out, action, str(e))
             write_json_atomic(path, out)
+            continue
         entry["status"] = "done"
         write_json_atomic(path, out)
-        touched.add(entry["report"]["entity_id"] if entry["kind"] == "edit"
-                    else entry["report"]["keep_id"])
+        if not atomic:
+            touched.add(entry["report"]["entity_id"] if entry["kind"] == "edit"
+                        else entry["report"]["keep_id"])
     return out
 
 
@@ -126,6 +141,23 @@ async def _committed(entry: dict[str, Any]) -> bool:
         return row is not None and getattr(row, rep["field"]) == rep["new"]
 
 
+async def _undo_reclassify(entry: dict[str, Any]) -> bool:
+    """Откатить запись в своей транзакции. Отказ остаётся в `conflict`, запись —
+    неоткатанной: после разбора откат можно повторить."""
+    entry.pop("conflict", None)
+    try:
+        async with get_session() as s:
+            changed = await undo_reclassify(s, entry["report"])
+    except ReclassifyRefused as e:
+        log.warning("откат действия %s пропущен: %s", entry["action_id"], e)
+        entry["conflict"] = str(e)
+        return False
+    entry["undone"] = True
+    if not changed:
+        entry["note"] = "тип и имя уже прежние — откатывать нечего"
+    return changed
+
+
 async def undo_report(report_path: str | Path) -> int:
     """Откатить в обратном порядке; уже откатанное пропускается, записи-намерения
     с незакоммиченной транзакцией — тоже. → сколько откатили."""
@@ -134,6 +166,10 @@ async def undo_report(report_path: str | Path) -> int:
     undone = 0
     for entry in reversed(data["entries"]):
         if entry["undone"]:
+            continue
+        if entry["kind"] == "reclassify":
+            undone += await _undo_reclassify(entry)
+            write_json_atomic(path, data)
             continue
         if entry.get("status") == "intent" and not await _committed(entry):
             entry["undone"] = True

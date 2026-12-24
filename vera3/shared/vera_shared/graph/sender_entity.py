@@ -14,10 +14,13 @@ from typing import Any
 
 from vera_shared.graph.dupe_keys import SHARED_PLATFORMS, domain_brand, is_generic_name, org_domain
 from vera_shared.graph.identity import entity_kind_for_email
+from vera_shared.graph.identity_kind import tracker_brand
 
 
 def sender_entity(addr: str, display: str) -> dict[str, Any]:
     kind = entity_kind_for_email(addr)
+    # В заголовке трекера стоит коллега, чьё действие вызвало письмо, а не отправитель.
+    display = tracker_brand(addr) or display
     spec: dict[str, Any] = {
         "type": kind, "name": display, "identifier": addr,
         "display_name": display, "attributes": {"email": addr},

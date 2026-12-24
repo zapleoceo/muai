@@ -88,3 +88,9 @@
 .od-period-delta { color: var(--s1); font-size: var(--fs-2xl); font-variant-numeric: tabular-nums; }
 .od-card.od-accounting > summary { color:var(--ink); font-size:var(--fs-l); font-weight:var(--fw-semibold); }
 .od-accounting > .od-body { margin-top:var(--space-3); }
+/* На узком экране строка сводки складывается: показатель, p50 и p95, охват. Шапка повторяет тот же порядок. */
+@container (max-width:480px) {
+  .od-measured .kit-table tr { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); padding:var(--space-2) 0; border-bottom:var(--border-w) solid var(--line); }
+  .od-measured .kit-table tr > :is(th,td) { height:auto; border:0; white-space:normal; }
+  .od-measured .kit-table tr > :is(:first-child,:last-child) { grid-column:1 / -1; }
+}

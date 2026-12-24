@@ -363,6 +363,51 @@ async def test_cards_without_files_go_one_after_another_in_their_project(sqlite_
     assert (await _claim("blank"))["lease_holder"]  # a renewal is never refused
 
 
+async def _park(db, key, agent="claude"):
+    from vera_shared.room.task_wait import wait
+
+    await wait(room="main", task_id=key, agent=agent, until_seconds=600, reason="ждёт ответа",
+               fencing_token=(await _row(db, key)).fencing_token)
+
+
+async def _report(db, key, agent):
+    return await tasks.update(room="main", task_id=key, agent=agent, note="готов шаг",
+                              fencing_token=(await _row(db, key)).fencing_token)
+
+
+@pytest.mark.parametrize("fields", [{}, FILES])
+@pytest.mark.parametrize("resume", ["report", "progress", "renewal", "longer wait", "time"])
+async def test_a_waiting_card_is_still_in_work(sqlite_db, fields, resume) -> None:
+    """The holder may go on before the time it named, and the server learns of an edit only after it.
+    So nobody else gets a card of the same files, before the return and after it."""
+    from vera_shared.room.task_progress import progress
+
+    await _add(sqlite_db, *(_card(key, **fields) for key in "abc"))
+    await _claim("a")
+    await _park(sqlite_db, "a")
+    two = await _join("Two")
+    refused = "сейчас меняет карточка a" if fields else "не указаны файлы, а карточка a"
+    assert (await _visit(two))["action"] == "wait"
+    with pytest.raises(TaskBusy, match=refused):
+        await _claim("b", "codex")
+    if resume == "report":
+        await _report(sqlite_db, "a", "claude")
+    elif resume == "progress":
+        await progress(room="main", task_id="a", agent="claude", fencing_token=1, result="готов шаг")
+        assert (await _row(sqlite_db, "a")).waiting_until is None
+    elif resume == "renewal":
+        assert (await _claim("a"))["fencing_token"] == 1
+    elif resume == "longer wait":
+        await _park(sqlite_db, "a")
+    else:
+        await _set(sqlite_db, "a", waiting_until=utc_naive_now() - timedelta(seconds=1))
+    assert (await _visit(two))["action"] == "wait"
+    with pytest.raises(TaskBusy, match=refused):
+        await _claim("c", "codex")
+    await tasks.release(room="main", task_id="a", agent="claude", status="done", note="готово", fencing_token=1)
+    assert (await _claim("b", "codex"))["lease_holder"] == "codex"
+
+
 async def test_the_queue_passes_over_a_second_card_without_files(sqlite_db) -> None:
     await _add(sqlite_db, _card("p2", priority=2))
     assert (await _visit(await _join("One")))["task"]["task_id"] == "p2"
@@ -385,12 +430,14 @@ async def test_no_code_writes_a_holder_past_the_barrier() -> None:
     """A new path to a lease must call the barrier: both `enter` and the check, in the same function.
     A function inside a function runs in the transaction of the outer one, so it is judged with it."""
     checks = {"refusal", "allows"}
-    takes = {}
+    takes, enters = {}, set()
     root = SHARED.parents[1]
     for path in (*SHARED.rglob("*.py"), *root.glob("services/*/src/**/*.py")):
         for fn in _outer_functions(ast.parse(path.read_text(encoding="utf-8"))):
             calls = {node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
                      for node in ast.walk(fn) if isinstance(node, ast.Call)}
+            if "enter" in calls:
+                enters.add(f"{path.stem}.{fn.name}")
             writes = any(
                 isinstance(node, ast.Assign) and not (isinstance(node.value, ast.Constant) and node.value.value is None)
                 and "lease_holder" in {target.attr for goal in node.targets for target in ast.walk(goal)
@@ -399,8 +446,9 @@ async def test_no_code_writes_a_holder_past_the_barrier() -> None:
             if "apply_claim" in calls or writes and fn.name != "apply_claim":
                 takes[f"{path.stem}.{fn.name}"] = "enter" in calls and bool(checks & calls)
     assert takes == dict.fromkeys(
-        ("task_lifecycle.claim", "task_queue.next_task", "broker_pickup._take", "accept.office_accept",
+        ("task_lifecycle.claim", "task_queue.picker", "broker_pickup._take", "accept.office_accept",
          "handoff.accept"), True)
+    assert "task_queue.next_task" in enters  # it leases through the picker and has to lock before it reads the visit
 
 
 def _outer_functions(node: ast.AST):

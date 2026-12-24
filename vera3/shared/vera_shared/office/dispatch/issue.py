@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_office_offers import OfficeOfferRow
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.office.dispatch.offer_batches import announce
 from vera_shared.office.dispatch.schedule import LAST_ROUND, due_at
 from vera_shared.room.task_events import record_event
 
@@ -38,7 +39,7 @@ async def issue_offer(s: AsyncSession, task: RoomTaskRow, target: str, epoch: in
                            offer_epoch=epoch, state="sent", sent_at=now,
                            expires_at=offer_deadline(start, round_no))
     s.add(offer)
-    data = offer_data(offer)
+    data = {**offer_data(offer), **await announce(s, task, target)}
     if retry is not None:
         data["retry"] = retry
     await record_event(s, room=task.room, task_id=task.task_id, kind="offer_sent", data=data)
