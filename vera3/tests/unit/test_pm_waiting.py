@@ -146,3 +146,14 @@ async def test_listening_alone_does_not_make_a_session_the_pm(sqlite_db):
     messages, _ = await _journal(sqlite_db)
     assert messages and all(m.to_agent == "dot" and "disk-copy" not in m.body for m in messages)
     assert "Координатор не на связи" in await _reason(later)
+
+
+async def test_dot_stands_in_without_an_offer_for_shared_work(sqlite_db):
+    now = utc_naive_now()
+    await register_instance(principal="dot", label="DOT", session="DOT",
+                            client_info={"executor_model": "claude-opus-5-6"})
+    async with sqlite_db() as db:
+        listening(await db.scalar(select(Instance).where(Instance.label == "DOT")), now).last_seen_at = now
+    async with sqlite_db() as db:
+        pick = await coordinator.choose(db, now, selection.PM)
+    assert (pick.name, pick.live, pick.recipient) == ("DOT", True, "dot")

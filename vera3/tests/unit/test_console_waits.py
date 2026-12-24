@@ -248,8 +248,8 @@ async def test_wait_for_a_named_card_shows_the_card_and_the_deadline(sqlite_db):
     until, since = now + timedelta(days=1), now - timedelta(minutes=30)
     wait = {"waiting_until": until, "depends_on": ["dep-1"]}
     await _seed(sqlite_db, _card("dep-1", now, lease_holder=None, lease_until=None),
-                _card("T", now, waiting_reason="жду dep-1", **wait), _event("T", "waiting", since),
-                _card("other", now, waiting_reason="жду окно", **wait))
+                _card("T", now, waiting_reason="depends_on=dep-1", **wait), _event("T", "waiting", since),
+                _card("other", now, waiting_reason="жду окно, не dep-1", **wait))
     board = await _board(now)
     assert _wait(board["T"]) == {"kind": "task", "task_id": "dep-1", "since": since}
     assert board["T"].waiting_until == until and _wait(board["other"]) == {"kind": "time"}

@@ -35,7 +35,7 @@ async def waiting(monkeypatch, pg_schema_reset):
         await tasks.open_task(room="main", task_id=key, agent="dot", title=key, paths=None, project="muai",
                               auto_pickup=True, next_action="do", responsible="dot", depends_on=deps)
         await tasks.claim(room="main", task_id=key, agent="claude", lease_seconds=600)
-    await task_wait.wait(task_id="card-1", until_seconds=86_400, reason="жду dep-1", **WHO)
+    await task_wait.wait(task_id="card-1", until_seconds=86_400, reason="depends_on=dep-1", **WHO)
     await tasks.release(task_id="dep-1", status="done", **WHO)
     async with get_session() as s:
         (await s.get(RoomTaskRow, ("main", "card-1"))).lease_until = utc_naive_now() - timedelta(seconds=1)
