@@ -74,12 +74,20 @@ async def test_total_includes_unified_and_card_clearing_only(api):
     result = await bybit.snapshot(10, 20)
     assert not result["errors"] and result["scope"] == "all" and result["total_usd"] == "12.34567891"
     assert len(calls) == 5 and bybit._WALLET not in calls
-    assert result["pending"] == result["declined"] == result["ignored"] == 1
+    assert result["pending"] == result["declined"] == result["ignored"] == result["hold"] == 1
+    assert {r["merchant"] for r in result["transactions"]} == {"Cafe"}
     assert "9876" not in json.dumps(result)
     rows = result["transactions"]
     assert [(r["kind"], r["amount"]) for r in rows] == [("expense", "12.3"), ("refund", "1.5"), ("expense", "12.3")]
     assert len({r["id"] for r in rows}) == 3
     assert rows == (await bybit.snapshot(10, 20))["transactions"]
+
+
+@pytest.mark.parametrize("said,name", [
+    ("  Shop \n One ", "Shop One"), ("Shop 4111 1111 1111 1111", "Shop [скрыто]"), ("4111111111111111", ""),
+    ("Shop DE89370400440532013000", "Shop [скрыто]"), ("Shop 12", "Shop 12"), (None, ""), (" - ", ""), ("S" * 200, "S" * 160)])
+async def test_merchant_name_is_cleaned(said, name):
+    assert bybit._merchant(said) == name
 
 
 async def test_incomplete_snapshot_and_failed_second_page(api):

@@ -97,7 +97,7 @@ def _payload(key: str, found: list[Row], made: list[Row], link: Row) -> Row:
 
 async def _save(offers: dict[str, Row], stale: list[int], narrowed: list[Row]) -> int:
     t = suggestions_table.c
-    async with st._use() as s:
+    async with st.atomic(), st._use() as s:
         for row in narrowed:  # вопрос о группе остаётся за операциями, которые банк не назвал
             key = str(row["tx_id"])
             if (await s.execute(select(t.id).where(t.kind == row["kind"], t.key == key, t.id != row["id"]))).first():

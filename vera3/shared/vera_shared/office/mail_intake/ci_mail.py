@@ -15,7 +15,7 @@ _SUBJECT = re.compile(
     r"^\[(?P<repo>[A-Za-z0-9-]{1,39}/[A-Za-z0-9_.-]{1,100})\] (?:PR )?[Rr]un failed: .+$")
 _RUN_URL = re.compile(
     r"https://github\.com/(?P<repo>[A-Za-z0-9-]{1,39}/[A-Za-z0-9_.-]{1,100})/actions/runs/"
-    r"(?P<run>\d{1,19})")
+    r"(?P<run>\d{1,19})(?:/attempts/(?P<attempt>\d{1,9}))?")
 
 
 @dataclass(frozen=True)
@@ -37,6 +37,12 @@ def parse_ci_mail(metadata: dict[str, Any] | None, text: str) -> CiMail | None:
     meta = metadata or {}
     repo = failure_repo(meta.get("from"), meta.get("subject"))
     return run_from_text(repo, text) if repo else None
+
+
+def run_links(text: str) -> set[tuple[str, int, int | None]]:
+    """Все прогоны, на которые ссылается письмо: репозиторий, номер, попытка, если она названа."""
+    return {(m["repo"].lower(), int(m["run"]), int(m["attempt"]) if m["attempt"] else None)
+            for m in _RUN_URL.finditer(text)}
 
 
 def run_from_text(repo: str, text: str) -> CiMail | None:

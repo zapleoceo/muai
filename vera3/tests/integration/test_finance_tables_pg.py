@@ -259,6 +259,37 @@ async def _account_of(conn: asyncpg.Connection, tx_hash: str) -> str:
 
 
 @pytest.mark.asyncio
+async def test_bybit_shop_is_added_to_the_same_card_row(pg_schema_reset):
+    """Повторное чтение: магазин в той же строке, решённая владельцем строка не меняется, сверка сходится."""
+    conn = await _migrated(pg_schema_reset)
+    try:
+        key = SCOPE + "/2026-12"
+        doc = await st.find("finance_bybit", key)
+        card = doc["items"]["bybit-202612p1"]
+        doc["items"]["bybit-202612p2"] = {**card, "id": "bybit-202612p2", "proof": "p2"}
+        await st.put("finance_bybit", key, doc)
+        await conn.execute("UPDATE fin_transactions SET status='explained', explained_by='owner', explanation='Еда'"
+                           " WHERE external_hash='bybit-card:p2'")
+        fields = ("SELECT id, external_hash, amount, currency, day, at, status, explanation FROM fin_transactions"
+                  " WHERE op_type='card' ORDER BY external_hash")
+        before = await conn.fetch(fields)
+        async with st.atomic(), st._use() as s:
+            assert await repo.owner_answered(s, ["bybit-card:p1", "bybit-card:p2"]) == {"bybit-card:p2"}
+            doc["items"]["bybit-202612p1"] = {**card, "title": "Покупка по карте · Shop One", "merchant": {"name": "Shop One"}}
+            await st.put("finance_bybit", key, doc)
+            assert await repo.fill_counterparty(s, {"bybit-card:p1": "Shop One"}) == 1
+            assert await repo.fill_counterparty(s, {"bybit-card:p1": "Shop Two"}) == 0
+        assert await conn.fetch(fields) == before and len(before) == 2
+        names = await conn.fetch("SELECT description, counterparty_raw FROM fin_transactions WHERE op_type='card'"
+                                 " ORDER BY external_hash")
+        assert [tuple(r) for r in names] == [("Покупка по карте · Shop One", "Shop One"), (card["title"], None)]
+        await _parity_ok()
+    finally:
+        await conn.close()
+        await close_engine()
+
+
+@pytest.mark.asyncio
 async def test_same_name_accounts_and_bybit_scope_change_stay_apart(pg_schema_reset):
     conn = await _migrated(pg_schema_reset)
     try:

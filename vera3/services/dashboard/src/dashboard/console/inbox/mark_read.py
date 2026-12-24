@@ -10,8 +10,9 @@ from vera_shared.ingest import gmail_mark_read
 from vera_shared.ingest.gmail_ids import message_id
 
 from dashboard.console.inbox import repo
-from dashboard.console.inbox.mark_read_gate import may_mark_read
-from dashboard.console.inbox.mark_read_permit import TRIAGE_WAITS, fresh, stamp
+from dashboard.console.inbox.ci import ci_notice
+from dashboard.console.inbox.mark_read_ci import admitted
+from dashboard.console.inbox.mark_read_permit import TRIAGE_WAITS, WINDOW, fresh, stamp
 from dashboard.console.inbox.policy import Row
 from dashboard.console.inbox.triage_mode import unified
 from dashboard.console.studio_team import state as st
@@ -40,7 +41,7 @@ async def _mark(ident: int) -> None:
     try:
         row = await _triaged(ident)
         receipt = await st.find(repo.RECEIPT, str(ident))
-        if not row or not may_mark_read(row, receipt):
+        if not row or not fresh(row, WINDOW) or not await admitted(row, receipt):
             return
         account = row["account"] or ""
         letter = message_id(account, row["source_event_id"] or "")
@@ -60,12 +61,22 @@ async def _mark(ident: int) -> None:
         log.warning("gmail mark_read failed: event %s, %s", ident, type(exc).__name__)
 
 
-def after_decision(ticket: Row, row: Row) -> asyncio.Task | None:
-    """Runs in the background so the decision budget is not spent on Gmail. Off means no call."""
-    if (gmail_mark_read.mode() == "off" or not unified() or row.get("source") != "gmail"
-            or any(ticket.get(key) for key in _NOT_NEW) or not fresh(row)):
-        return None
-    task = asyncio.create_task(_mark(row["id"]))
+def _start(ident: int) -> asyncio.Task:
+    task = asyncio.create_task(_mark(ident))
     _running.add(task)
     task.add_done_callback(_running.discard)
     return task
+
+
+def after_decision(ticket: Row, row: Row) -> asyncio.Task | None:
+    """Runs in the background so the decision budget is not spent on Gmail. Off means no call."""
+    if (gmail_mark_read.mode() == "off" or not unified() or row.get("source") != "gmail"
+            or any(ticket.get(key) for key in _NOT_NEW) or not fresh(row)
+            or ci_notice(row)):  # a CI letter is only pending here, see after_ci
+        return None
+    return _start(row["id"])
+
+
+def after_ci(ident: int) -> asyncio.Task | None:
+    """The mail intake has saved the checked attempt of a CI letter: this is its final decision."""
+    return None if gmail_mark_read.mode() == "off" or not unified() else _start(ident)

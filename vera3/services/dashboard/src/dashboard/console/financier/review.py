@@ -25,6 +25,7 @@ from dashboard.console.financier import (
     deps_ledger,
     deps_plan,
     own_transfer,
+    pair_questions,
     resume,
     suggestions,
     text_questions,
@@ -286,6 +287,8 @@ async def _join_group(tx: dict[str, Any], similar: dict[str, Any], refused: bool
         asked = await suggestions.widen_group(similar, ("question",))
     if not asked:
         await _ask_rest(tx, similar)
+    # Получателя источник назвал позже: прежний вопрос об одной операции не остаётся рядом с общим о группе.
+    await pair_questions.close_covered(tx["id"], utc_naive_now())
 
 
 async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | Handoff | None = None,

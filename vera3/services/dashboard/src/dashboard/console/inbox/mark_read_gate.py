@@ -11,8 +11,8 @@ from dashboard.console.inbox.policy import Row, visible, work
 
 _LOW = 50
 _QUIET_REACTIONS = ("memory", "noise", "news", "notice", "no_action")
-_OPEN = ("task_id", "question", "review", "clarification", "fallback", "handover", "pm_preparing",
-         "answer_unresolved", "security", "project_rule")
+OPEN = ("task_id", "question", "review", "clarification", "fallback", "handover", "pm_preparing",
+        "answer_unresolved", "security", "project_rule")
 _TOPICS = frozenset({"финансы", "должники", "зарплата", "найм", "документы", "виза"})
 # A query string in a link is not a question to the owner.
 _URL = re.compile(r"https?://\S+", re.I)
@@ -33,7 +33,7 @@ def _final(receipt: Row) -> bool:
             # A routine letter the agent wanted to ask about is closed without a question.
             and (receipt.get("reaction") in _QUIET_REACTIONS
                  or receipt.get("reaction") == "ask" and reaction == "no_action")
-            and not any(receipt.get(key) for key in _OPEN))
+            and not any(receipt.get(key) for key in OPEN))
 
 
 def _low(value: object) -> bool:

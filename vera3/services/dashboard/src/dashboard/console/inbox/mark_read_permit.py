@@ -13,7 +13,7 @@ from vera_shared.ingest.gmail_ids import message_id
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.inbox import marks, repo
-from dashboard.console.inbox.mark_read_gate import may_mark_read
+from dashboard.console.inbox.mark_read_ci import admitted
 from dashboard.console.inbox.policy import Row
 from dashboard.console.inbox.triage_mode import unified
 from dashboard.console.studio_team import state as st
@@ -21,6 +21,7 @@ from dashboard.console.studio_team import state as st
 NEW = timedelta(hours=1)
 # The decision is usually saved before triage ends; the letter is looked at again after these pauses.
 TRIAGE_WAITS = (0, 20, 60, 180, 600)
+WINDOW = NEW + timedelta(seconds=sum(TRIAGE_WAITS))
 # Reactions of an inbox_items row that leave the letter nobody's business.
 _QUIET = (None, "no_action", "spam")
 router = APIRouter()
@@ -52,16 +53,18 @@ async def refusal(asked: gmail_mark_read.MarkRead) -> str | None:
     if (row["source"] != "gmail" or account.casefold() != asked.account.casefold()
             or message_id(account, row["source_event_id"] or "") != asked.message_id):
         return "event_mismatch"
-    if not fresh(row, NEW + timedelta(seconds=sum(TRIAGE_WAITS))):
+    if not fresh(row, WINDOW):
         return "event_not_fresh"
     receipt = await st.find(repo.RECEIPT, str(asked.event_id))
     if not receipt:
         return "decision_missing"
     mark = (await marks.marks([asked.event_id])).get(asked.event_id) or {}
-    if (stamp(receipt) != asked.decision or mark.get("reaction") not in _QUIET
+    # A checked CI failure is assigned to a developer's card, not to the owner.
+    quiet = (*_QUIET, "assign") if receipt.get("ci_key") else _QUIET
+    if (stamp(receipt) != asked.decision or mark.get("reaction") not in quiet
             or mark.get("expected") or mark.get("tx_id")):
         return "decision_changed"
-    return None if may_mark_read(row, receipt) else "not_admitted"
+    return None if await admitted(row, receipt) else "not_admitted"
 
 
 @router.post(gmail_mark_read.PERMIT_PATH, include_in_schema=False)

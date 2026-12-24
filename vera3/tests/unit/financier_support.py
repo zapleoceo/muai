@@ -33,7 +33,7 @@ LEDGER_DDL = (
     " occurred_at TIMESTAMP, origin TEXT, excerpt TEXT)",
 )
 PLAN_DDL = ("CREATE TABLE fin_plan_items (id INTEGER PRIMARY KEY, obligation_id INTEGER, status TEXT, tx_id INTEGER)",)
-F5_DDL = ("CREATE TABLE fin_explain_rules (id INTEGER PRIMARY KEY)", "CREATE TABLE fin_explanations (tx_id INTEGER PRIMARY KEY)")
+F5_DDL = ("CREATE TABLE fin_explain_rules (id INTEGER PRIMARY KEY)", "CREATE TABLE fin_explanations (tx_id INTEGER PRIMARY KEY, edited_by_owner BOOLEAN)")
 
 
 async def ddl(db: Any, statements: tuple[str, ...]) -> None:
