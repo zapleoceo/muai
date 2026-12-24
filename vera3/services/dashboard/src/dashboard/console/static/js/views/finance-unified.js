@@ -9,6 +9,8 @@ const nonMovement = row => row.origin==="candidate" && ["declined","hold","bill"
 const direction = row => nonMovement(row) ? "unknown" : row.review==="pending" || row.origin==="deposit" && row.status==="unknown" ? "unknown" : POSTER[row.kind] ? POSTER[row.kind] : row.origin!=="ledger" && row.classification==="unverified" ? "unknown" :
   ["income","refund","receivable"].includes(row.kind) ? "income" :
   ["expense","bill","payable"].includes(row.kind) ? "expense" : row.kind==="transfer" ? "transfer" : "unknown";
+// What the owner can answer: a question, a correction of the rule, or taking that correction back.
+const CHOICES = {pending:[["Моя операция",true],["Не моя",false]], auto:[["Не моя",false]], rejected:[["Всё-таки моя",null]]};
 const accountOf = (row, id) => !id || row.account_id === id || row.target_id === id;
 const unknown = value => !value || value==="unknown";
 function select(label, choices, value, onChange) {
@@ -92,7 +94,7 @@ export function unifiedHistory(report, state, {edit, review, redraw, loadOlder, 
     if (row.origin==="statement") group.append(h("details",props,h("summary",{},label),
       note(`Источник: выписка ${row.account_source || "банка"}. ${account}, ${row.movement_day}, ${amount}.`)));
     else if (row.origin==="deposit") group.append(h("div",props,label,
-      row.review==="pending" ? h("div",{class:"fin-feed-choose"},verdict(row,"Моя операция",true),verdict(row,"Не моя",false)) :
+      CHOICES[row.review] ? h("div",{class:"fin-feed-choose"},...CHOICES[row.review].map(([label,mine])=>verdict(row,label,mine))) :
       row.review==="decided" ? h("div",{class:"fin-feed-choose"},verdict(row,"Вернуть на проверку",null)) : null));
     else group.append(h("button",{...props,type:"button",onclick:()=>row.origin==="ledger"?edit(row):review(row)},label));
   }

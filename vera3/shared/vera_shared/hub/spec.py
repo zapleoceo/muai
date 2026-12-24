@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 from vera_shared.hub.names import PROJECTS, HubNameError, valid_category, valid_slug
 
-HTTP_AUTH = ("none", "bearer", "header", "url")
+HTTP_AUTH = ("none", "bearer", "header", "url", "oauth")
 STDIO_AUTH = ("none", "env")
 _HEADER = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,63}")
 MAX_SUMMARY = 200
@@ -75,6 +75,8 @@ class UpstreamSpec:
                 raise HubNameError("url must be http(s)://host/…")
             if parts.username or parts.password:
                 raise HubNameError("credentials do not belong in url: use the secret field")
+            if self.auth_kind == "oauth" and parts.scheme != "https":
+                raise HubNameError("oauth needs an https url")
         elif self.enabled and self.auth_kind != "url":
             raise HubNameError("enabled http upstream needs a url")
         if self.auth_kind == "header" and (

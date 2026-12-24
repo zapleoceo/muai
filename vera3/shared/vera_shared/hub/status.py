@@ -15,6 +15,7 @@ from vera_shared.hub.spec import needs_secret
 
 OTHER = {"id": "other", "title": "Без категории"}
 NOT_CHECKED = "ещё не проверялся"
+LOGIN, LOGIN_AGAIN = "нужно войти", "нужно войти заново"
 # В health_error бывают текст ошибки апстрима (rpc) и подробности транспорта. Наружу —
 # только вид ошибки и код HTTP: ни адресов (у auth_kind=url секрет и есть адрес), ни ответов.
 _KIND_TEXT = {"timeout": "не ответил вовремя", "busy": "занят", "down": "недоступен",
@@ -36,6 +37,8 @@ def connector_state(row: HubUpstreamRow) -> tuple[str, str]:
     if not row.enabled:
         return "off", ""
     if needs_secret(row.auth_kind) and not row.secret_enc:
+        if row.auth_kind == "oauth":
+            return "no_secret", LOGIN_AGAIN if row.last_ok_at else LOGIN
         return "no_secret", ""
     if (row.transport == "stdio" and not row.command) or (
             row.transport == "http" and not row.url and row.auth_kind != "url"):
@@ -44,7 +47,8 @@ def connector_state(row: HubUpstreamRow) -> tuple[str, str]:
         return "ok", ""
     if row.health == "unknown" or row.health_at is None:
         return "down", NOT_CHECKED
-    return "down", public_error(row.health_error or row.health)
+    error = public_error(row.health_error or row.health)
+    return "down", error.replace("проверьте ключ", "войдите заново") if row.auth_kind == "oauth" else error
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -54,12 +58,13 @@ def _iso(value: datetime | None) -> str | None:
 def connector_view(row: HubUpstreamRow) -> dict[str, Any]:
     state, error = connector_state(row)
     if state in {"ok", "down"} and (row.health_at is None or row.health in {
-        "unknown", "disabled", "needs_config", "needs_secret",
+        "unknown", "disabled", "needs_config", "needs_secret", "needs_login",
     }):
         state, error = "pending", NOT_CHECKED
     return {"id": f"{row.project}/{row.slug}", "title": row.title or row.slug,
             "project": PROJECTS.get(row.project, row.project), "summary": row.summary,
             "direct_for": list(row.direct_for or []), "enabled": row.enabled, "state": state,
+            "login": row.auth_kind == "oauth",
             "last_ok_at": _iso(row.last_ok_at), "checked_at": _iso(row.health_at),
             "latency_ms": row.latency_ms, "tools": row.tool_count, "error": error}
 

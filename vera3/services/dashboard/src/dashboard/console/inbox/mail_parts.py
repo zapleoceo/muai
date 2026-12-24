@@ -10,7 +10,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_sources import GmailAccountRow
 from vera_shared.ingest.gmail_ids import message_id
 
-from dashboard import gmail_oauth_service as oauth
+from dashboard import google_consent as oauth
 from dashboard.console.inbox import media_source as media
 from dashboard.console.inbox.policy import Row
 
@@ -20,7 +20,7 @@ async def _headers(account: str) -> dict[str, str]:
         refresh = await s.scalar(select(GmailAccountRow.refresh_token_enc).where(
             GmailAccountRow.email == account, GmailAccountRow.is_active.is_(True),
             GmailAccountRow.needs_reauth.is_(False)))
-    if not refresh or not oauth.gmail_oauth_configured():
+    if not refresh or not oauth.configured():
         raise media.Unavailable
     result = await media.request_json("POST", "https://oauth2.googleapis.com/token", data={
         "grant_type": "refresh_token", "refresh_token": decrypt(refresh),

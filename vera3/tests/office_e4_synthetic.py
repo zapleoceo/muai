@@ -15,6 +15,9 @@ class SyntheticAccess:
                        session: object = None) -> frozenset[str]:
         return frozenset({"office"})
 
+    async def proven(self, epochs: dict[str, int], now: datetime) -> dict[str, frozenset[str]]:
+        return dict.fromkeys(epochs, frozenset({"office"}))
+
 
 def router():
     from vera_shared.office.dispatch.route_adapter import SolRouter

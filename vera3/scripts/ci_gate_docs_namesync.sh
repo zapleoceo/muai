@@ -5,7 +5,7 @@
 # usage: ci_gate_docs_namesync.sh BASE HEAD
 set -euo pipefail
 BASE="${1:?BASE}"; HEAD="${2:?HEAD}"
-if git log --format=%B "${BASE}..${HEAD}" 2>/dev/null | grep -qiF "docs-not-needed"; then
+if git log --format=%B "${BASE}..${HEAD}" 2>/dev/null | grep -iF "docs-not-needed" >/dev/null; then
   echo "::notice::'docs-not-needed' marker — skip docs name-sync"
   exit 0
 fi
