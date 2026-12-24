@@ -8,13 +8,12 @@
 --
 -- Триггеры на events пишут в knowledge_changes один номер строки и только по событиям, разбор которых закончен.
 -- Они работают с момента наката, поэтому накатывать перед включением KNOWLEDGE_QUEUE=shadow, а не заранее:
--- при off журнал никто не разбирает. Накат — только вместе с коротким пробным shadow, порядок и пределы — docs/knowledge-wiki.md.
+-- при off журнал никто не разбирает. Порядок наката и пределы — docs/knowledge-wiki.md.
 --
 -- Накат: scripts/apply_migration.sh infra/migrations/129_knowledge_queue.sql (после 120: проход идёт по её индексу).
 -- Откат: KNOWLEDGE_QUEUE=off, пересоздать brain-triage, затем
 -- infra/migrations/rollback/129_knowledge_queue.down.sql. Данные событий не затрагиваются.
--- Накат ПОСЛЕ слияния и выкладки, в согласованном окне пробного shadow; до этого монитор о ней молчит.
--- deferred-until: 2027-01-31
+-- Тень — постоянный режим (решение владельца 25.12.2026), планового отката нет.
 
 \set ON_ERROR_STOP on
 BEGIN;

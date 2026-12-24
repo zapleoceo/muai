@@ -75,6 +75,16 @@ async def test_own_transfer_needs_both_sides_in_scope(sqlite_db):
     assert await explain_repo.run_rules(fixed(set())) == 0  # нет контура — нет объяснений
 
 
+async def test_connection_marked_as_own_enters_the_live_scope(sqlite_db):
+    await _seed(sqlite_db, [(3, 3, "statement", 30, "-7", "SILPO")])
+    await explain_repo.add_rule("silpo", "Продукты")
+    assert await explain_repo.run_rules(fixed({"mono:k2"})) == 0  # подключение чужое: вставку не пускает живой контур
+    async with sqlite_db() as s:
+        await s.execute(text("UPDATE console_studio_items SET body = json_set(body, '$.account_owner', 'self') WHERE id = 'mother'"))
+        await s.commit()
+    assert await explain_repo.run_rules(fixed({"mono:k2"})) == 1
+
+
 async def test_unconfirmed_matching_pair_is_not_explained(sqlite_db):
     await _seed(sqlite_db, ROWS)
     assert await explain_repo.run_rules(fixed(REFS)) == 0  # сумма и время совпали, но перевод не подтверждён
