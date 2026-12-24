@@ -6,10 +6,11 @@ import contextlib
 import logging
 from collections.abc import AsyncIterator
 from time import monotonic
+from typing import Any
 
 import httpx
 from vera_shared.office.mail_intake import ci_github
-from vera_shared.room import qa, qa_broker, qa_coverage, qa_source
+from vera_shared.room import qa, qa_broker, qa_coverage, qa_landing, qa_source
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.timeutil import utc_naive_now
 
@@ -39,7 +40,13 @@ async def current_pull(http: httpx.AsyncClient, item: dict) -> dict:
     response = await http.get(f"{source}/pulls/{pr}")
     if response.status_code == 404:
         raise ReviewSourceMismatch("PR не найден.")
-    pull = response.raise_for_status().json()
+
+    async def read(path: str, params: dict) -> Any:
+        facts = await http.get(path, params=params)
+        _refused(facts)
+        return facts.raise_for_status().json()
+
+    pull = await qa_landing.with_landing(read, repo, response.raise_for_status().json())
     if problem := qa_source.pull_problem(item, pull):
         raise ReviewSourceMismatch(problem)
     return pull
@@ -87,7 +94,7 @@ async def _listed(http: httpx.AsyncClient, source: str, pull: dict) -> list[str]
 
 
 async def review_diff(http: httpx.AsyncClient, item: dict, receipt: dict | None = None) -> tuple[str, str]:
-    """The exact diff of the submitted SHA against the base of its open PR. Fails closed.
+    """The exact diff of the submitted SHA against the base of its PR. Fails closed.
 
     `receipt`, when given, gets the coverage: SHA, base, number of files, length and digest of the diff.
     """
