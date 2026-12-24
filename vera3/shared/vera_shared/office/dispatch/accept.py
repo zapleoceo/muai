@@ -14,7 +14,8 @@
 
 Повтор после потери ACK: тот же подтверждённый экземпляр (instance и epoch) с той же
 эпохой офера получает ровно прежний Accepted, если аренда жива и её текущий fencing —
-выданный этим accept; аренда не продлевается и новая не выдаётся. Иначе — OfferLost."""
+выданный этим accept; аренда не продлевается и новая не выдаётся. Иначе — OfferLost.
+Карточка, ставшая личной после accept, повтором отдаётся только тем, кто читает личное."""
 from __future__ import annotations
 
 from datetime import UTC, datetime
@@ -70,6 +71,9 @@ async def office_accept(principal: str, instance: str, offer_id: str, offer_epoc
         if executor is None:
             raise HelloRequired
         if offer.state == "accepted":
+            # The answer carries the card: its mark may be newer than the lease.
+            if reason := await pm_models.private_refusal(s, task, principal, None, ident):
+                raise OfferLost(reason)
             return _replay(offer, offer_epoch, task, ident, now)
         await _check_offer(s, offer, offer_epoch, task, now)
         await _check_eligible(s, task, executor, principal, ident, now,
