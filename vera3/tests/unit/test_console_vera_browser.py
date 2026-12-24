@@ -41,6 +41,15 @@ def pane(page, section: str):
     return window(page, "vera").locator(f"[data-view='{section}']")
 
 
+async def no_stray_words(page) -> bool:
+    """Нативный replaceChildren печатает false и null текстом; h() их пропускает."""
+    return await page.evaluate("""() => {
+      const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      while (walk.nextNode()) if (/^(false|null|undefined)$/.test(walk.currentNode.data.trim())) return false;
+      return true;
+    }""")
+
+
 def filtered_get(response, path, **filters):
     url = httpx.URL(response.url)
     return (response.request.method == "GET" and url.path == "/console/api/vera/" + path
@@ -125,6 +134,7 @@ async def test_approval_decision_reaches_the_service(served, chromium):
         await go(page, "vera", "vera-approvals")
         view = pane(page, "vera-approvals")
         await view.get_by_text("Событие №41 (gmail): Счёт").wait_for()
+        assert await no_stray_words(page)
         await view.get_by_role("button", name="Подтвердить").click()
         await view.get_by_text("Ждущих решения нет").wait_for()
         approve.assert_awaited_once_with(7)
@@ -180,11 +190,13 @@ async def test_people_graph_card_and_merge_preview(served, chromium, width):
     assert await view.get_by_label("Сколько связей показывать").input_value() == "1"
     assert await view.get_by_label("Вид связи").input_value() == "coworker_of"
     assert await no_sideways_scroll(page)
+    assert await no_stray_words(page)
     await view.get_by_role("button", name="Это тот же человек…").click()
     dialog = window(page, "vera").locator(".inspector")
     await dialog.get_by_label("Кого искать").fill("Anna T.")
     await dialog.get_by_role("button", name="Это он").first.click()
     await dialog.get_by_text("Останется главной").wait_for()
+    assert await no_stray_words(page)
     await dialog.get_by_role("button", name="Объединить", exact=True).click()
     await dialog.get_by_text("Карточки объединены").wait_for()
     await dialog.get_by_role("button", name="Вернуть", exact=True).click()
@@ -272,6 +284,7 @@ async def test_duplicates_manual_refresh_keeps_selected_pair_and_primary_record(
         view = pane(page, "vera-dupes")
         await view.get_by_role("button", name="Пропустить", exact=True).click()
         await view.get_by_text("Лицо 3", exact=True).wait_for()
+        assert await no_stray_words(page)
         async with page.expect_response(lambda r: filtered_get(r, "duplicates/pair", a="3", b="4", keep="4")):
             await view.get_by_role("button", name="Поменять местами", exact=True).click()
         async with (
@@ -285,3 +298,20 @@ async def test_duplicates_manual_refresh_keeps_selected_pair_and_primary_record(
         assert not problems
     finally:
         await page.context.close()
+
+
+async def test_absent_blocks_leave_no_words_on_the_page(served, chromium):
+    page, _ = await open_console(chromium, served, 1280)
+    await page.route("**/api/vera/duplicates", lambda r: r.fulfill(json={"items": [{"a": 1, "b": 2, "kind": "email"}]}))
+    await page.route("**/api/vera/duplicates/pair?**", lambda r: r.fulfill(status=409, json={"detail": "Пара устарела"}))
+    await page.route("**/api/vera/search", lambda r: r.fulfill(json={"answer": "", "sources": [], "found": 0}))
+    await go(page, "vera", "vera-dupes")
+    await pane(page, "vera-dupes").get_by_text("Пара устарела").wait_for()
+    assert await no_stray_words(page)
+    await go(page, "vera", "vera-search")
+    view = pane(page, "vera-search")
+    await view.get_by_label("Вопрос").fill("Что с счётом?")
+    await view.get_by_role("button", name="Спросить").click()
+    await view.get_by_text("Ответа нет").wait_for()
+    assert await no_stray_words(page)
+    await page.context.close()

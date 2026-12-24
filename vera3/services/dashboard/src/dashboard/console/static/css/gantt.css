@@ -1,8 +1,8 @@
 .desktop .desk-gantt { grid-row:2; grid-column:1/-1 }
 .desk-agent-history { min-width:0; margin-top:4px }
 .desk-agent-history summary {
-  width:fit-content; padding:5px 4px; border-radius:8px; cursor:pointer;
-  color:var(--muted); font-size:12px;
+  width:fit-content; padding:5px 4px; border-radius:var(--radius-control); cursor:pointer;
+  color:var(--muted); font-size:var(--fs-s);
 }
 .desk-agent-history summary:hover { background:var(--hover); color:var(--ink) }
 .desk-agent-history[open] summary { margin-bottom:4px }
@@ -15,25 +15,25 @@
   font-variant-numeric:tabular-nums;
 }
 .desk-gantt header { display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:6px }
-.desk-gantt h2 { margin:0; font-size:15px; letter-spacing:-.02em }
-.gantt-pages:not([hidden]) { display:flex; gap:4px; align-items:center; color:var(--muted); font-size:12px }
-.gantt-pages button { text-align:center; cursor:pointer; border-radius:6px; font-size:19px; width:30px; min-height:30px }
+.desk-gantt h2 { margin:0; font-size:var(--fs-l); letter-spacing:-.02em }
+.gantt-pages:not([hidden]) { display:flex; gap:4px; align-items:center; color:var(--muted); font-size:var(--fs-s) }
+.gantt-pages button { text-align:center; cursor:pointer; border-radius:var(--radius-xs); font-size:var(--fs-xl); width:30px; min-height:30px }
 .gantt-pages button:hover:not(:disabled) { background:var(--hover) }
 .gantt-pages button:disabled { opacity:.3; cursor:default }
 .gantt-short { display:none }
-.gantt-period { margin-left:auto; display:flex; border:1px solid var(--line); border-radius:9px; padding:2px; flex:none }
+.gantt-period { margin-left:auto; display:flex; border-radius:var(--radius-pill); padding:2px; background:var(--glass-track); flex:none }
 .gantt-period button {
-  text-align:center; padding:4px 9px; min-height:27px; border-radius:6px; color:var(--muted); font-size:11px; cursor:pointer;
+  text-align:center; padding:4px 9px; min-height:27px; border-radius:var(--radius-pill); color:var(--muted); font-size:var(--fs-xs); cursor:pointer;
 }
 .gantt-period button:hover { color:var(--ink); background:var(--hover) }
-.gantt-period button[aria-pressed=true] { color:var(--ink); background:var(--hover); font-weight:650 }
+.gantt-period button[aria-pressed=true] { color:var(--ink); background:var(--thumb); box-shadow:var(--shadow-control); font-weight:var(--fw-semibold) }
 
 .gantt-scale,.gantt-lane {
   display:grid; grid-template-columns:var(--gantt-label) minmax(0,1fr);
   gap:12px; align-items:center;
 }
 .gantt-scale {
-  padding:4px 1px 5px; color:var(--muted); font-size:11px;
+  padding:4px 1px 5px; color:var(--muted); font-size:var(--fs-xs);
   overflow:auto; scrollbar-width:thin; scrollbar-gutter:stable;
 }
 .gantt-scale[hidden] { display:none }
@@ -57,8 +57,8 @@
 .gantt-lane:focus-visible { outline-offset:-2px }
 .gantt-label { min-width:0; display:grid; gap:2px }
 .gantt-label strong,.gantt-label small { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
-.gantt-label strong { font-size:12px }
-.gantt-label small,.gantt-legend,.gantt-note { color:var(--muted); font-size:11px }
+.gantt-label strong { font-size:var(--fs-s) }
+.gantt-label small,.gantt-legend,.gantt-note { color:var(--muted); font-size:var(--fs-xs) }
 .gantt-label small:empty { display:none }
 .gantt-track {
   position:relative; display:block; min-width:0; height:28px; overflow:hidden;
@@ -73,7 +73,7 @@
 .desk-gantt [data-kind=work] { --gantt-color:var(--accent) }
 .desk-gantt [data-kind=review] { --gantt-color:var(--green) }
 .desk-gantt [data-kind=blocked] { --gantt-color:var(--red) }
-.desk-gantt [data-kind=waiting] { --gantt-color:var(--amber,var(--warn,var(--muted))) }
+.desk-gantt [data-kind=waiting] { --gantt-color:var(--serious) }
 .desk-gantt [data-kind=paused] { --gantt-color:var(--muted) }
 .desk-gantt [data-kind=unknown] { --gantt-color:var(--line) }
 .desk-gantt [data-kind=plan] { background:none; border:1px dashed var(--muted) }
@@ -82,7 +82,7 @@
 .gantt-legend:empty { display:none }
 .gantt-legend button {
   display:inline-flex; align-items:center; gap:5px; cursor:pointer; color:inherit;
-  font:inherit; min-height:30px; padding:0 6px; border-radius:7px;
+  font:inherit; min-height:30px; padding:0 6px; border-radius:var(--radius-xs);
 }
 .gantt-legend button:hover,.gantt-legend button:focus-visible { color:var(--ink); background:var(--hover) }
 .gantt-legend button[aria-pressed=false] { text-decoration:line-through }

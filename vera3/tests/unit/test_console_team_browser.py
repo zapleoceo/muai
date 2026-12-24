@@ -141,11 +141,12 @@ async def test_connected_agent_keeps_registration_in_its_panel(served, chromium,
 
 
 @pytest.mark.asyncio
-async def test_archived_registrations_stay_findable(served, chromium):
+@pytest.mark.parametrize("mark", [{}, {"archived": True, "last_seen_at": "2026-12-15T09:00:00"}])
+async def test_archived_registrations_stay_findable(served, chromium, mark):
     page, problems = await open_console(chromium, served, 1280)
     old = {"reference": "old", "label": "Давний", "principal": "claude", "account": None, "runtime": "CLI",
            "machine": "Asus", "status": "offline", "status_source": "report", "last_seen_at": "2026-11-01T10:00:00",
-           "claimed_projects": [], "verified_projects": [], "quota_report": None}
+           "claimed_projects": [], "verified_projects": [], "quota_report": None, **mark}
     await page.route(re.compile(r"/api/overview$"), lambda route: route.fulfill(json={
         "generated_at": "2026-12-16T10:00:00", "flow": [], "sla_days": [], "executors": [], "registrations": [old]}))
     await page.reload()

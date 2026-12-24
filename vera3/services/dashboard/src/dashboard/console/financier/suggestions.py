@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -77,16 +78,36 @@ async def apply(write: dict[str, Any]) -> None:
         await suggest(**write)
 
 
-async def reject(suggestion_id: int, by: str = "owner") -> bool | Unavailable:
-    """Решение владельца «нет»: строка остаётся с `rejected`, поэтому её не предложат снова."""
+class Changed(LookupError):
+    """Решение относилось бы не к тому, что владелец прочитал."""
+
+
+def content_mark(row: dict[str, Any]) -> str:
+    """Отпечаток всего, что владелец видит в предложении: о чём оно и что в нём сказано."""
+    return fingerprint(*(row[name] for name in ("kind", "key", "tx_id", "target_id", "payload")))
+
+
+async def reject(suggestion_id: int, by: str = "owner", *, seen: str | None = None,
+                 check: Callable[[dict[str, Any]], Awaitable[None]] | None = None) -> bool | Unavailable:
+    """Решение владельца «нет»: строка остаётся с `rejected`, поэтому её не предложат снова.
+
+    `check` и сверка с `seen` (`content_mark` прочитанного) идут под блокировкой строки: ошибка — строка открыта."""
     if not await has_table("financier_suggestions"):
         return NO_JOURNAL
+    t = suggestions_table.c
     async with get_session() as s:
-        result = await s.execute(update(suggestions_table).where(
-            suggestions_table.c.id == suggestion_id, suggestions_table.c.status == "open").values(
+        row = (await s.execute(select(suggestions_table).where(
+            t.id == suggestion_id, t.status == "open").with_for_update())).mappings().first()
+        if row is None:
+            return False
+        if check is not None:
+            await check(dict(row))
+        if seen is not None and content_mark(dict(row)) != seen:
+            raise Changed(suggestion_id)
+        await s.execute(update(suggestions_table).where(t.id == suggestion_id).values(
             status="rejected", decided_at=utc_naive_now(), decided_by=by[:64]))
         await s.commit()
-    return result.rowcount == 1
+    return True
 
 
 async def ask_owner(tx_id: int, payload: dict[str, Any]) -> bool | Unavailable:

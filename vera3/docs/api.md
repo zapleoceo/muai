@@ -175,7 +175,7 @@ score, excerpt}], degraded}`. Скрытое событие для `/context/eve
 | `/api/slack/start` | POST | owner cookie | Проверка токена через `auth.test` и сохранение в `slack_auth` под шифрованием (`slack_start`). Токен не логируется и в ответ не возвращается |
 | `/api/sources/{key}/disconnect` | GET | owner cookie | Подтверждение отключения (`disconnect_confirm`): что именно погаснет и что события останутся |
 | `/api/sources/{key}/disconnect` | POST | owner cookie + same-origin | Погасить строки доступа источника (`disconnect_apply`). Секрет НЕ удаляется — шаг обратим. Требует `Sec-Fetch-Site: same-origin` или `Origin` = `Host` (`csrf.same_origin_or_403`); после гашения ведёт на `/sources#open={key}` |
-| `/entities/roster-sync` | POST | owner cookie + same-origin | Молчуны проектных групп → граф (`entities_roster_sync`): команда `sync_project_rosters` юзерботу. Экрана нет |
+| `/entities/roster-sync` | POST | owner cookie + same-origin | Молчуны проектных групп → граф (`entities_roster_sync`): команда `sync_project_rosters` юзерботу. Кнопка — в пульте, «Дубли» |
 | `/office/hourly`, `/office/hourly/detail/{room}/{id}`, `/office/hourly/apply-cancellations` | GET, GET, POST | owner cookie (POST + same-origin) | Почасовая доска Офиса, см. `office-hourly.md` |
 | `/tasks/{room}/{id}/{pause,resume,move/{action},broker-run/close,recover,start}` | POST | owner cookie + same-origin | Действия владельца (`tasks_owner_routes.py`): кнопки `/office/hourly` и ручное восстановление, см. `agent-room.md` |
 | `/ui/vera.css`, `/ui/vera.js` | GET | none | Статика дизайн-системы (`vera_css`, `vera_js`): адрес с `?v=<хэш>`, `Cache-Control: immutable`. Данных в них нет, поэтому без входа — ими оформлена и страница входа |
@@ -268,6 +268,8 @@ X-Internal-Secret required on all `/tools/*`.
 | `/tools/get_participants` | POST | `{chat_query, limit?}` |
 | `/tools/get_dialog_history` | POST | `{chat_query, limit?}` |
 | `/tools/find_user` | POST | `{q}` |
+| `/tools/sync_project_rosters` | POST | start the roster sync: `{started, last}` |
+| `/tools/sync_project_rosters` | GET | read only: `{running, last}`; `last` has `finished_at`, null if no run finished |
 
 ### `/actions/send_message` — отправка ОТ ИМЕНИ ДИМЫ (не tool)
 

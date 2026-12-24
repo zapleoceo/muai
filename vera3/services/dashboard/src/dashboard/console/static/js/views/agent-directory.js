@@ -4,7 +4,7 @@ import { icon, sub } from "../kit.js";
 import { patchChildren } from "../patch.js";
 import { linkedExecutors } from "../shell/accounts.js";
 import { agentName, executorLabels } from "../ui.js";
-import { ARCHIVE_DAYS, archived, utc } from "./agent-data.js";
+import { archived, utc } from "./agent-data.js";
 import { identity, profileId, registeredId } from "./agents-participants.js";
 import { registryStatus, weekChart } from "./executors.js";
 
@@ -24,7 +24,7 @@ function worker(registration, person) {
       .sort((a, b) => utc(b) - utc(a))[0],
     stateName: busy ? "В работе" : online ? registryStatus[r?.status] || "На связи" : passive || "Вне сети",
     states: new Set([busy && "busy", online && "online", !online && !busy && "offline", r?.status]),
-    detail: [agentName(r?.principal || e.agent), r?.runtime || e?.runtime, r?.machine || e?.machine,
+    detail: [agentName(r?.principal || e?.agent), r?.runtime || e?.runtime, r?.machine || e?.machine,
       tasks.length && "Задач · " + tasks.length],
     words: [r?.label, r?.raw_label, r?.session_name, r?.principal, r?.reference, r?.account, r?.machine, r?.runtime,
       ...(r?.claimed_projects || []), ...(r?.verified_projects || []),
@@ -54,8 +54,8 @@ function studio({profiles, local = []}) {
 export function agentDirectory(pick) {
   const state = {open:false, term:"", scope:"", status:"", archive:false};
   let data = {};
-  const stale = item => !item.tasks.length &&
-    archived(item.registration ? item.registration.raw_label || item.label : item.person.session, item.last, utc(data.officeAt));
+  const stale = item => !item.tasks.length && (item.registration?.archived ||
+    archived(item.registration ? item.registration.raw_label || item.label : item.person.session, item.last, utc(data.officeAt)));
 
   function row(item) {
     return h("button", {type:"button", class:"ag-found", "data-key":item.id, onclick:() => pick(item)},
@@ -114,7 +114,7 @@ export function agentDirectory(pick) {
       choice("Команда или отдел", "scope", scopes), choice("Статус участника", "status", STATES),
       h("label", {}, h("input", {type:"checkbox", checked:state.archive,
         onchange(event) { state.archive = event.target.checked; paint(event.target); }}),
-      "Показать архив: тестовые и без отметок дольше " + ARCHIVE_DAYS + " дней")),
+      "Показать архив: неактивные и тестовые регистрации")),
     h("div", {class:"ag-directory-results"}, ...(state.open ? results() : [])));
   }
   /** Open the list in place. A null term keeps what the owner typed. */

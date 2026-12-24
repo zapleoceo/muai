@@ -1,4 +1,4 @@
-import { api, box, button, h, sub, tool } from "../kit.js";
+import { api, box, button, fill, h, sub, tool } from "../kit.js";
 import { accountingSection } from "./office-accounting.js";
 import { ganttChart, volumeChart } from "./office-telemetry-charts.js";
 
@@ -71,7 +71,7 @@ export function telemetryView(root) {
   const stamp = h("p", {class:"od-meta",role:"status"});
   const refreshButton = tool("Обновить дашборд", "refresh", refresh);
   const periodControls = PERIODS.map(([id,label]) => button(label, () => {period=id; refresh(); accounting.load();}));
-  root.replaceChildren(box("page od-page", box("od-hero",
+  fill(root, box("page od-page", box("od-hero",
     box("od-head", sub("ОФИС / НАБЛЮДЕНИЕ"), h("h1", {}, "Дашборд Офиса"), stamp),
     box("od-controls", h("div", {class:"od-periods",role:"group","aria-label":"Период"}, ...periodControls),
       refreshButton)), body, accounting.node));
@@ -85,7 +85,7 @@ export function telemetryView(root) {
       const d = await api("office/telemetry?period="+period);
       if (mine !== run) return;
       stamp.textContent = "Замер " + local.format(new Date(d.now)) + " · " + local.resolvedOptions().timeZone;
-      body.replaceChildren(
+      fill(body,
         pane("Входящие", d.current.inbox, INBOX, volumeChart(d,"inbox"), periodMetrics(d.period_metrics,"inbox")),
         h("section", {class:"od-card od-flow"}, box("od-chart-main", h("h2", {}, "Задачи"), volumeChart(d,"tasks")),
           priorityPane(d.current.tasks, periodMetrics(d.period_metrics,"tasks"))),
@@ -105,7 +105,7 @@ export function telemetryView(root) {
     } catch {
       if (mine !== run) return;
       stamp.textContent = "Данные временно недоступны";
-      body.replaceChildren(box("od-card od-empty", h("p", {}, "Не удалось получить наблюдения Офиса."),
+      fill(body, box("od-card od-empty", h("p", {}, "Не удалось получить наблюдения Офиса."),
         button("Повторить", refresh)));
     } finally {
       if (mine === run) refreshButton.disabled = false;

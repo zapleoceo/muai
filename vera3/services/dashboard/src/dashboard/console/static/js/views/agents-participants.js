@@ -1,3 +1,4 @@
+import { AGENTS, sessionKey } from "../portraits.js";
 import { actorName } from "../ui.js";
 
 export const identity = ({ agent, session }) => JSON.stringify([agent, session ?? null]);
@@ -146,6 +147,19 @@ export function participants(data, people) {
   }
   events.sort((a,b) => Date.parse(b.at) - Date.parse(a.at));
   return {actors, events};
+}
+
+const GROUP_FACE = {"Разработка":"developer", "ОТК":"otk"};
+/** Id портрета участника карты. У служб, подключений и сборных групп лица нет. */
+export function faceOf(actor) {
+  if (actor.person) return sessionKey(actor.person);
+  if (actor.profile) return actor.profile.agent_def_id;
+  if (actor.role) return actor.role.id;
+  if (actor.kind === "coordinator") return "vera";
+  if (actor.kind === "dispatcher") return "dispatcher";
+  if (actor.kind === "financier") return "finance";
+  if (actor.kind === "group") return GROUP_FACE[actor.label] ?? null;
+  return Object.hasOwn(AGENTS, actor.service?.id ?? "") ? actor.service.id : null;
 }
 
 export function orderedNodes(actors) {

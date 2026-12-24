@@ -146,6 +146,19 @@ async def eligible(db, task, now, ranked):
     return tuple(result)
 
 
+async def private_refusal(db, task, agent, session, identity) -> str | None:
+    """Who may hold a personal card, or be told about it."""
+    if not is_personal(task) or task.room != office_room():
+        return None
+    # The account is shared, so the session name comes from the verified instance, not from the request.
+    inst = await db.get(Instance, identity.instance_id) if identity else None
+    label = ((inst.client_info or {}).get("session") if inst and inst.principal == agent
+             and inst.epoch == identity.epoch and session in (None, "DOT") else None)
+    if private_recipient(agent, label):
+        return None
+    return "Личный контур: такие карточки берут только Дуэт и DOT."
+
+
 async def refusal(db, task, now, agent, session, identity, *, chosen: bool = False,
                   explicit: bool = False) -> str | None:
     # The lease boundary, whether the worker used next, an explicit claim, handoff or an offer.
@@ -157,13 +170,8 @@ async def refusal(db, task, now, agent, session, identity, *, chosen: bool = Fal
         return "common_pool_closed: " + common_pool.DEVICE
     if task.room == office_room() and await pm_access.server_barred(db, task.project, agent, ident, now):
         return "project_access_required: серверный исполнитель работает только в проектах, которые ему настроены."
-    if is_personal(task) and task.room == office_room():
-        # The account is shared, so the session name comes from the verified instance, not from the request.
-        inst = await db.get(Instance, ident) if ident else None
-        label = ((inst.client_info or {}).get("session") if inst and inst.principal == agent
-                 and inst.epoch == identity.epoch and session in (None, "DOT") else None)
-        if not private_recipient(agent, label):
-            return "Личный контур: такие карточки берут только Дуэт и DOT."
+    if private := await private_refusal(db, task, agent, session, identity):
+        return private
     machine = await device_route.requested_machine(db, task)
     if machine and is_self_pickup(task.project):
         # Nobody hands the card out, so there is no binding. The registered computer decides.

@@ -10,7 +10,7 @@
 | `inbox` | Новые сообщения по 180 символов. `message_id` даёт полный текст, `ack` отмечает прочитанное, `wait_seconds` ждёт | `room_inbox`, `room_inbox_wait`, `room_ack`, `room_message_get` |
 | `post` | Сообщение агентам | `room_post` |
 | `task_open` | Завести карточку | `room_task_open` |
-| `task_next` | Взять следующую карточку или продолжить свою | `room_task_next` |
+| `task_next` | Взять следующую карточку или продолжить свою. `batch` просит сразу несколько смежных ([office-batches.md](./office-batches.md)) | `room_task_next` |
 | `task_claim` | Взять названную карточку или продлить свою | `room_task_claim` |
 | `task_get` | Карточка целиком, вопросы и последние записи журнала (`read_card`) | `room_task_history` |
 | `task_list` | Карточки строками `id \| название \| статус \| держатель \| следующий шаг`. `queue`: `open`, `unclaimed`, `mine`, `all` | `room_tasks`, `room_task_inventory` |
@@ -71,6 +71,9 @@ docker exec -i vera3-postgres psql -U vera -d vera -f - < vera3/scripts/office_o
 Все точки чтения и доставки, короткие и прежние, проверяет один тест `tests/unit/test_read_contract.py`
 (личные объекты с разными отметками строит `tests/unit/read_contract_world.py`). Набор инструментов, методов и
 маршрутов он берёт из кода: новый падает, пока не внесён в таблицу теста как проверяемый или как не отдающий
-чужое, с причиной. Инструмент без `require_executor` читает без читателя, то есть видит всё.
+чужое, с причиной. Оферы и приём (`office_wait`, `office_accept`) проверяет
+`tests/unit/test_read_contract_offers.py`. Точный набор инструментов каждого сервера из `build_app` и то, какой
+токен или грант до какого сервера доходит, проверяет `tests/unit/test_read_contract_realms.py`.
+Контракт не полный: записи `ROOM_EXEMPT` и приём `/office/v1` держатся на названной причине, тест их не вызывает. Инструмент без `require_executor` читает без читателя, то есть видит всё.
 У инструментов памяти (`/mcp/memory`) отметки «личное» нет: от агентов комнаты их закрывает отдельный контур
 токенов и грантов, держатель токена памяти читает всё.

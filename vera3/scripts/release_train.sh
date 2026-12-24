@@ -46,6 +46,18 @@ if [ -n "$MIGRATIONS" ]; then
 fi
 [ "${TRAIN_DRY_RUN:-0}" != 1 ] || exit 0
 
+# Замечания DOT приходят в ревью GitHub, а не в комнату: #636 вышел через три минуты после непрочитанного BLOCK.
+echo "Все ревью проверенных SHA, прочитайте до слияния и ещё раз перед ним:"
+for item in "$@"; do
+  gh pr view "${item%%:*}" --json number,reviews -q "\"#\(.number): ревью \" + ([.reviews[] | select(.commit.oid == \"${item#*:}\")
+    | \"\(.submittedAt) \(.body)\"] | if . == [] then \"этого SHA нет\" else join(\"\n\") end)"
+done
+
+# Гейт имён сравнивает весь пакет: PR мог пройти свой CI, а в пакете #637 упал.
+GATES="$(bash "$(dirname "${BASH_SOURCE[0]}")/preflight.sh" --quick --base "$BASE" 2>&1)" || {
+  grep -E 'error|FAIL' <<< "$GATES" || tail -n 20 <<< "$GATES"
+  echo "быстрые проверки не прошли, ветка $BRANCH не отправлена"; exit 1; }
+
 git push -q "$REMOTE" "HEAD:refs/heads/$BRANCH"
 gh pr create --base master --head "$BRANCH" --title "release: пакет ${BRANCH#release/}" \
   --body "Общий выпуск проверенных PR. Сливать только merge-коммитом, не squash.$TAKEN"

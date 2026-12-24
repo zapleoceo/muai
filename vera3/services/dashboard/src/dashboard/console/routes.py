@@ -60,8 +60,11 @@ api.include_router(projects.router)
 api.include_router(prompt_proposals.router)
 # nginx и прокси не должны копить поток: событие уходит в браузер сразу
 STREAM_HEADERS = {"X-Accel-Buffering": "no", "Cache-Control": "no-store"}
-UNAVAILABLE_PAGE = ("<!doctype html><meta charset=utf-8><title>Пульт</title>"
-                    "<p>Проверка входа сейчас недоступна. Обнови страницу через минуту.</p>")
+UNAVAILABLE_PAGE = ("<!doctype html><html lang=ru><meta charset=utf-8><title>Пульт</title>"
+                    '<meta name=viewport content="width=device-width, initial-scale=1">'
+                    "<link rel=stylesheet href=static/css/desk.css>"
+                    "<link rel=stylesheet href=static/css/glass.css><body class='signin dark'>"
+                    "<main><p>Проверка входа сейчас недоступна. Обнови страницу через минуту.</p></main>")
 
 
 @router.get("/console/", response_class=HTMLResponse)

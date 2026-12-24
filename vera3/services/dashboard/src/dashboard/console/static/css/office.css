@@ -1,10 +1,10 @@
 .ov { padding: 16px 20px 24px; }
 .inspector .body.ov { padding: 18px 20px 24px; }
-.ov h1 { font-size: 24px; }
-.ov h2 { font-size: 17px; font-weight: 620; }
+.ov h1 { font-size: var(--fs-2xl); }
+.ov h2 { font-size: var(--fs-l); font-weight: var(--fw-semibold); }
 .ov p { margin: 0; }
 .ov .muted { color: var(--text-2); }
-.ov .faint { color: var(--text-3); font-size: 13px; }
+.ov .faint { color: var(--text-3); font-size: var(--fs-m); }
 .ov a { color: var(--accent); }
 
 .ov button.ghost { background: transparent; border-color: transparent; padding-inline: 4px; color: var(--accent); }
@@ -19,5 +19,5 @@
   .ov, .inspector .body.ov { padding: 12px 14px 18px; }
 }
 @media (max-width: 485px) {
-  .ov input, .ov select, .ov textarea { font-size: 16px; }
+  .ov input, .ov select, .ov textarea { font-size: var(--fs-l); }
 }

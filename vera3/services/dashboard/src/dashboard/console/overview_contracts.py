@@ -88,6 +88,8 @@ class RegisteredExecutor(BaseModel):
     """Один экземпляр, включая неактивные. Не ключ для назначения или доступа."""
     reference: str
     alive: bool = False
+    archived: bool = False
+    recovery_bound: bool = False  # есть ключ самовосстановления; сам ключ и его хеш не отдаются
     activity: list[TimelinePoint] = []
     next_sync_at: datetime | None = None
     presence_until: datetime | None = None
@@ -117,8 +119,10 @@ class SlaDay(BaseModel):
 
 
 class RoleActivity(BaseModel):
+    """`model` — модель, которую провайдер назвал в последней квитанции роли."""
     role: str
     label: str
+    model: str | None = None
     activity: list[TimelinePoint] = []
 
 

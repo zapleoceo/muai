@@ -11,6 +11,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.office.batch_claims import BATCH, held_batch
+from vera_shared.office.batches import batch_mode
 from vera_shared.office.dispatch.delivery import deliverable_offers
 from vera_shared.office.pm_presence import PULSE_INTERVAL_S, listening_at
 from vera_shared.office.registry.rows import readiness_of
@@ -25,6 +27,7 @@ from vera_shared.timeutil import utc_naive_now
 
 log = logging.getLogger(__name__)
 NOT_CONSENT = "Это не согласие владельца."
+IN_TURN = "Вместе с ней выданы смежные карточки, их порядок и номера захвата в batch.cards."
 
 
 async def _held(s, room, agent, identity, project, now):
@@ -83,26 +86,39 @@ class Visit:
         return identity
 
 
+async def _with_batch(s, visit: Visit, batch: int | None) -> dict:
+    """The same request again: the batch in hand is shown once more, nothing new is taken."""
+    result = visit.result
+    if not batch or batch_mode() != "on" or result["action"] != "continue":
+        return result
+    row = await s.get(Task, (visit.room, result["task"]["task_id"]))
+    given = row and await held_batch(s, row, utc_naive_now())
+    return {**result, **({BATCH: given} if given else {})}
+
+
 async def visit_work(*, room: str, agent: str, instance: str, project: str | None,
-                     lease_seconds: int, session: str | None, account: str | None) -> dict:
+                     lease_seconds: int, session: str | None, account: str | None,
+                     batch: int | None = None) -> dict:
     visit = Visit(room, agent, instance, project)
     async with get_session() as s:
         await visit.check(s)
         if visit.result:
-            return visit.result
+            return await _with_batch(s, visit, batch)
     task = await task_queue.next_task(room=room, agent=agent, project=project, instance=instance,
                                       session=session, account=account, lease_seconds=lease_seconds,
-                                      visit=visit)
+                                      visit=visit, batch=batch)
     if task:
+        given = task.pop(BATCH, None)
         answers = task.get("answered_questions")
         instead = answered_instead(answers or [])
-        return {"action": "claimed", "task": task,
-                "reason": "Задача принята. " + (
+        return {"action": "claimed", "task": task, **({BATCH: given} if given else {}),
+                "reason": "Задача принята. " + (f"{IN_TURN} " if given and given["tasks"] else "") + (
                     f"Прочитайте ответ {instead or 'владельца'} в answered_questions и подтвердите его "
                     "через room_task_answer_ack." + (f" {NOT_CONSENT}" if instead else "") if answers
                     else "Проверьте условия и начните работу.")}
     if visit.result:
-        return visit.result
+        async with get_session() as s:
+            return await _with_batch(s, visit, batch)
     reason = "Нет свободных задач для автоматической выдачи в выбранной очереди."
     if visit.reasons:
         reason = "Выдачу ограничивают " + ", ".join(sorted(visit.reasons)) + "."

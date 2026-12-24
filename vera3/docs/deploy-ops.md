@@ -89,7 +89,11 @@ Production releases run one at a time, so ready pull requests ship together.
    checkout merges the reviewed commits into a new `release/<UTC time>` branch and
    opens one pull request. A pull request whose head moved or that conflicts is
    left out and named. The script never writes to `master`. `TRAIN_DRY_RUN=1`
-   only shows the result.
+   only shows the result. Before pushing it runs `preflight.sh --quick` on the whole batch and
+   stops on a failure: the docs name check compares the whole batch, so a pull request that
+   passed alone can fail in it. It also prints every GitHub review of each reviewed SHA:
+   read them before the merge, and once more on the batch itself, because a review can say BLOCK
+   without any status check.
 2. The batch passes the full CI once, with every affected image.
 3. The deploy applies no migrations. The script lists the new ones in the pull request:
    apply each on the server with `scripts/apply_migration.sh` **before** the merge, after
@@ -631,15 +635,16 @@ lower key now clears quietly via `recover ... quiet`.
   схемы ротации, удалять вручную; для бэкапов есть per-project дерево.
 Recovery messages on flip back to healthy.
 
-## Runtime settings (`/settings` dashboard page)
+## Runtime settings (Пульт: «Вера» → «Оповещения и очередь»)
 
 Monitor thresholds and the backfill rate limit are editable at runtime
-from `/settings` — no redeploy needed. Registry: `vera_shared.control.SETTINGS`.
+in the Pult, «Вера» → «Оповещения и очередь» (`studio/settings`) — no redeploy needed. Registry: `vera_shared.control.SETTINGS`.
 Values live in `app_control` (same KV table as `backfill_paused`); the
 Bash monitor script reads them directly via `psql` on each tick.
 
 | Setting | Default | What it does |
 |---|---|---|
+| `registration_archive` | 0 | Архив неактивных регистраций Офиса: 0 выключен, 1 одна проверочная пачка, 2 раз в час ([office-lease-identity.md](./office-lease-identity.md)) |
 | `monitor_throttle_min` | 30 min | Repeat-alert cooldown per alert key |
 | `monitor_fail_streak` | 2 проверки | Сколько провалов ПОДРЯД до алерта (монитор раз в 5 мин → авария видна через ~10 мин, моргнувшая проверка молчит) |
 | `monitor_ok_streak` | 3 проверки | Сколько успехов ПОДРЯД до «восстановлено» (симметрично fail_streak; без него мигающая авария давала пару сообщений на каждый скачок) |
@@ -865,7 +870,7 @@ Server `.env` at `/var/www/vera3/infra/.env` (mode 600):
 | `GMAIL_CLIENT_ID` / `_SECRET` | OAuth app |
 | `BROKER_URL` | `https://aib.zapleo.com` |
 | `BROKER_PROJECT_KEY` | one-shot from broker `/admin/projects` |
-| `VERA_DAILY_GLOBAL_CAP_USD` | hard global LLM spend cap |
+| `VERA_DAILY_GLOBAL_CAP_USD` | daily LLM spend for the monitor alert (sent at 90%); no service stops at it |
 | `TG_SEND_SECRET` | `X-Send-Secret` для `/actions/send_message` (отправка от имени Димы); пусто = выключено |
 | `TG_SEND_ALLOWED_CHATS` | allowlist чатов для той же отправки, marked id через запятую |
 | `BANYA_REPORT_SECRET` | `X-Report-Secret` к `veranda.my/internal/banya-month-summary` (тот же ключ в .env veranda) |

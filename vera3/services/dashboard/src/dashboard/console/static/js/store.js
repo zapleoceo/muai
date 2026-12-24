@@ -211,6 +211,8 @@ store.define("tasks", {
   keyOf: taskKey,
   async load() {
     const data = await api.boardQueue();
+    // без списка ответ неполный: пустая доска означала бы «карточек нет»
+    if (!Array.isArray(data?.items)) throw new Error("Неполный ответ доски");
     return { items: data.items, cursor: data.cursor, meta: queueMeta(data) };
   },
   async changes(cursor) {

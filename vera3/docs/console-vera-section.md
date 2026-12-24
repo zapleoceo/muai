@@ -28,7 +28,11 @@
 | `/hub` (запись) | «Настройка хаба» | `vera_hub_admin`, `vera_hub_upstream`, `vera_hub_agent`, `vera_hub_rotate` (`UpstreamBody`, `AgentBody`, `RotateBody`) |
 | `/api/slack/start` | «Подключить источник» | `vera_connect_slack` (`SlackToken`) |
 
-Ключи разделов в адресе: `#vera-search`, `#vera-events`, `#vera-people`, `#vera-dupes`, `#vera-approvals`, `#vera-progress`, `#vera-connect`, `#vera-hub-edit`. Тела запросов: `PairBody` (дубли), `RolePair` (отклонить выведенную роль), `UndoBody` (откат последней правки). Пакетные `merge-email-dupes`, `merge-collisions`, `roster-sync` остаются машинными адресами, кнопок для них нет.
+Ключи разделов в адресе: `#vera-search`, `#vera-events`, `#vera-people`, `#vera-dupes`, `#vera-approvals`, `#vera-progress`, `#vera-connect`, `#vera-hub-edit`. Тела запросов: `PairBody` (дубли), `RolePair` (отклонить выведенную роль), `UndoBody` (откат последней правки). Пакетные `merge-email-dupes`, `merge-collisions` остаются машинными адресами, кнопок для них нет.
+
+«Подтянуть участников групп» в «Дублях» после подтверждения вызывает `POST duplicates/roster-sync` (`vera_roster_sync`) и запускает опрос. «Состояние опроса» только читает (`GET` того же адреса, `vera_roster_sync_status`): идёт ли опрос и числа последнего. Нет итога, он старше суток, неполон или юзербот не ответил — «Состояние опроса неизвестно», без нулей. Непонятный ответ юзербота (`RosterSyncUnavailable`) — ошибка 502, а не успех. Обе команды — `start_roster_sync` и `roster_sync_status` в `roster_sync.py`.
+
+«Параметры развёртывания» в «Оповещениях и очереди» (`GET deploy-params`, `vera_deploy_params`) показывают без правки числа из закрытого списка `ENV_PARAMS` и `CONTROL_PARAMS`. Не число — «Не задано». Compose передаёт пульту те же переменные, что `brain-triage` и `ingestor-gmail`.
 
 Кнопка «Обновить раздел» перечитывает События, Людей, Дубли и Настройку хаба.
 Текущие фильтры, выбранная пара в Дублях и открытый черновик настроек хаба сохраняются.
@@ -47,7 +51,6 @@
 ## Что ещё не перенесено
 
 - Вход по коду для Telegram и Instagram остаётся на `/api/telegram/start` и `/api/instagram/start`: он держит в памяти процесса живой клиент и ждёт защиты сессией пульта (часть L1). Экран «Подключить источник» говорит об этом прямо.
-- `POST /entities/roster-sync` (молчуны проектных групп → граф) экрана не имеет.
 - Пороги `TRIAGE_BACKLOG_*`, `CLUSTER_LABEL_*`, `MEDIA_MIN_OWN_MESSAGES`, `GRAPH_HUB_PERCENTILE` меняются только в `app_control`.
 
 ## Код

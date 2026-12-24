@@ -13,7 +13,10 @@ from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import device_route
+from vera_shared.office.batch_claims import untouched_fences
+from vera_shared.office.batches import URGENT
 from vera_shared.office.executors.broker_returns import RETURNED
+from vera_shared.office.files_in_work import files_free_since, files_wait
 from vera_shared.office.self_pickup import in_self_pickup, is_self_pickup
 from vera_shared.room.claim_gate import answered_questions, broker_run_refusal, check_new_lease
 from vera_shared.room.owner_block import snooze_until
@@ -31,6 +34,7 @@ from vera_shared.voice_help.attest_state import attestation_for
 URGENT_AFTER, NORMAL_AFTER = timedelta(hours=1), timedelta(hours=4)
 SELF_PICKUP_AFTER = timedelta(minutes=15)  # nobody hands these cards out, so there is nothing to wait for
 _URGENT = 1
+FILES_BUSY = "срочная, но её файлы сейчас меняет другая карточка"  # nobody else would tell the owner
 PER_PASS = 50  # each card takes several queries
 # After these the card is free again. Updates of the row do not count: every pickup request makes one.
 _FREED = ("claimed", "handoff_accept", "offer_accepted", "released", "lease_expired", "unblocked", "resumed",
@@ -47,7 +51,7 @@ class WaitingCard:
     reason: str | None
 
 
-async def _available_since(db: AsyncSession, task: Task) -> datetime:
+async def _available_since(db: AsyncSession, task: Task, now: datetime) -> datetime:
     own = (Event.room == task.room, Event.task_id == task.task_id)
     marks = [task.created_at, task.lease_until, task.waiting_until, await snooze_until(db, task.room, task.task_id),
              await db.scalar(select(func.max(Event.at)).where(*own, or_(
@@ -55,7 +59,8 @@ async def _available_since(db: AsyncSession, task: Task) -> datetime:
     if task.depends_on:
         marks.append(await db.scalar(select(func.max(Event.at)).where(
             Event.room == task.room, Event.task_id.in_(task.depends_on), Event.kind == "done")))
-    return max(mark for mark in marks if mark)
+    since = max(mark for mark in marks if mark)
+    return await files_free_since(db, task, since, now) or since
 
 
 async def _free(db: AsyncSession, task: Task, now: datetime) -> bool:
@@ -113,14 +118,15 @@ def _patience(task: Task) -> timedelta:
 
 
 async def _same_free_period(db: AsyncSession, task: Task, fence: int | None) -> bool:
-    """Since the announcement only server executors held the card, and each gave it back at once."""
+    """Since the announcement nobody worked on the card: server executors gave it back at once, a session
+    declined it from its batch."""
     if fence is None or not is_self_pickup(task.project):
         return False
     own = (Event.room == task.room, Event.task_id == task.task_id, Event.fencing_token > fence)
     taken = set(await db.scalars(select(Event.fencing_token).where(*own, Event.kind == "claimed")))
     returned = set(await db.scalars(select(Event.fencing_token).where(
         *own, Event.kind == "watchdog_action", Event.data["action"].as_string() == RETURNED)))
-    return taken <= returned
+    return taken <= returned or taken <= returned | await untouched_fences(db, task.room, task.task_id, fence)
 
 
 def _question(status: str):
@@ -152,11 +158,14 @@ async def waiting_cards(db: AsyncSession, room: str, now: datetime, *, told: Map
         task = await db.get(Task, (room, key))
         if off_board(key, task.project, task.refs, projects) or not await _free(db, task, now):
             continue
-        since = await _available_since(db, task)
+        waits = await files_wait(db, task, now, lambda s, other: _free(s, other, now))
+        if waits and task.priority != URGENT:
+            continue
+        since = await _available_since(db, task, now)
         if now - since < _patience(task) or await _same_free_period(db, task, told.get(key)):
             continue
         found.append((task.priority > _URGENT, since, WaitingCard(
             key, task.fencing_token, _title(task), is_personal(task),
-            since, await _reason(db, task, replied))))
+            since, FILES_BUSY if waits else await _reason(db, task, replied))))
     cards = [card for *_, card in sorted(found, key=lambda entry: entry[:2])]
     return cards, fresh[PER_PASS - 1][0] if len(fresh) > PER_PASS else ""

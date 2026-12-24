@@ -1,5 +1,4 @@
 """Депозит Poster: вымышленные аккаунт, клиент и чеки, без сети."""
-import os
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -741,8 +740,6 @@ async def test_owner_confirms_a_candidate_in_the_console(served, chromium, cafe,
             for button in (yes, no):
                 assert button["height"] >= 44 and button["border"] >= 1 and button["color"] != "rgba(0, 0, 0, 0)"
             assert await browser.no_sideways_scroll(page)
-            if os.getenv("POSTER_SHOTS"):
-                await row.screenshot(path=os.environ["POSTER_SHOTS"] + f"/row-{width}-{dark}.png")
         await row.get_by_role("button", name="Моя операция", exact=True).click()
         await row.wait_for(state="detached")
         await view.get_by_role("button", name="История", exact=True).click()
