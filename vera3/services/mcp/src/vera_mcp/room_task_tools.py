@@ -28,6 +28,7 @@ from vera_mcp.auth import client_of
 from vera_mcp.room_common import (
     DEFAULT_LEASE_S,
     MAX_LEASE_S,
+    Batch,
     Ident,
     Instance,
     Paths,
@@ -181,8 +182,9 @@ async def room_task_next(
     account: Annotated[str | None, Field(max_length=64)] = None,
     instance: Instance = None,
     additional: bool = False,
+    batch: Batch = None,
 ) -> dict[str, Any]:
-    """После отчёта продолжи свою задачу или прими новую. Для action=accept_offer вызови office_accept с offer_id и offer_epoch. При wait ожидай через room_inbox_wait. additional=true только для явной параллельной работы. Отбор: open, без живой аренды, auto_pickup, все depends_on done, нет вопроса владельцу в open; карточка с ответом владельца без ack выдаётся, если её вернул в очередь сам ответ (прочти answered_questions и подтверди через room_task_answer_ack), иначе только явным room_task_claim, нет recovery_hold после recover владельца, нет ожидания владельца, не на паузе; сперва priority (0 срочнее), затем created_at. task=null, если подходящей нет. Claim the next eligible task."""
+    """После отчёта продолжи свою задачу или прими новую. Для action=accept_offer вызови office_accept с offer_id и offer_epoch. При wait ожидай через room_inbox_wait. additional=true только для явной параллельной работы. batch — сколько смежных карточек готов взять сразу (сервер даёт не больше 4, нужен instance, с additional не действует). batch.cards — номера захвата и порядок: карточку с непустым after начинай только после названных в нём. batch.tasks — тексты остальных. Отбор: open, без живой аренды, auto_pickup, все depends_on done, нет вопроса владельцу в open; карточка с ответом владельца без ack выдаётся, если её вернул в очередь сам ответ (прочти answered_questions и подтверди через room_task_answer_ack), иначе только явным room_task_claim, нет recovery_hold после recover владельца, нет ожидания владельца, не на паузе; сперва priority (0 срочнее), затем created_at. task=null, если подходящей нет. Claim the next eligible task."""
     if required := await registration_gate(client_of(ctx), instance):
         return required
     actor = client_of(ctx)
@@ -191,7 +193,7 @@ async def room_task_next(
         from vera_shared.room.visit import visit_work
 
         result = await visit_work(room=target_room, agent=actor, project=project, lease_seconds=lease_seconds,
-                                  session=label, account=account, instance=instance)
+                                  session=label, account=account, instance=instance, batch=batch)
     else:
         result = {"task": await task_queue.next_task(
             room=target_room, agent=actor, project=project, lease_seconds=lease_seconds,
@@ -199,6 +201,8 @@ async def room_task_next(
     task = await assignment_view(task_view(result["task"]), actor)
     unestimated = task and task.get("estimate_hours") is None
     hint = estimate.hint_field(estimate.HINT_TAKE if unestimated else None)
+    if given := result.get("batch"):
+        result = {**result, "batch": {**given, "tasks": tasks_view(given["tasks"])}}
     return {"ok": True, **result, "task": task, **hint, **rules_reminder()}
 
 

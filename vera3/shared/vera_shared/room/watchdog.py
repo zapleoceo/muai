@@ -5,7 +5,8 @@
 `watchdog_rules.decide`. Сторож ничего не удаляет и не трогает паузу, вопрос
 владельцу, готовые и отменённые задачи (attention их не пропускает в правила).
 В проектах OFFICE_SELF_PICKUP вышедший срок освобождает карточку молча, а живая аренда
-без прогресса получает один запрос держателю без эскалации.
+без прогресса получает один запрос держателю без эскалации. Из пачки спрашивается одна карточка:
+та, которую сессия ведёт сейчас (`batch_claims.turn`).
 """
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow, WatchdogStateRow
+from vera_shared.office import batch_claims
 from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.room.answer_requeue import requeue_answered
 from vera_shared.room.attention import (
@@ -56,12 +58,12 @@ async def _candidates(s: AsyncSession) -> list[tuple[str, str]]:
 
 
 async def _context(s: AsyncSession, row: RoomTaskRow,
-                   ) -> tuple[datetime | None, bool, dict[str, datetime | None]]:
+                   ) -> tuple[datetime | None, str | None, bool, dict[str, datetime | None]]:
     ev = RoomTaskEventRow
     base = (ev.room == row.room, ev.task_id == row.task_id, ev.fencing_token == row.fencing_token)
-    claimed = (await s.execute(select(ev.at).where(
+    taken = (await s.execute(select(ev.at, ev.data).where(
         *base, ev.kind.in_(("claimed", "handoff_accept", "rebind"))).order_by(ev.id.desc()).limit(1)
-    )).scalar_one_or_none()
+    )).first()
     expired = (await s.execute(select(ev.id).where(*base, ev.kind == "lease_expired")
                                .limit(1))).scalar_one_or_none()
     acts = await s.execute(select(ev.at, ev.data).where(*base, ev.kind == "watchdog_action")
@@ -73,7 +75,8 @@ async def _context(s: AsyncSession, row: RoomTaskRow,
                 notices[mark] = None
             else:
                 notices[mark] = datetime.fromisoformat(data["sent_at"]) if "sent_at" in data else at
-    return claimed, expired is not None, notices
+    claimed, data = taken or (None, None)
+    return claimed, (data or {}).get(batch_claims.BATCH), expired is not None, notices
 
 
 async def _apply(s: AsyncSession, row: RoomTaskRow, a: Action, now: datetime) -> None:
@@ -125,7 +128,10 @@ async def check_task(room: str, task_id: str, now: datetime) -> list[Action]:
         own = is_self_pickup(row.project) and row.lease_holder != VOICE_DISPATCHER
         if own and att.state not in (IN_PROGRESS, STALE_PROGRESS):
             return await _free_expired(s, row, att, now)
-        claimed, expired, notices = await _context(s, row)
+        claimed, batch, expired, notices = await _context(s, row)
+        if (batch and att.state in (IN_PROGRESS, STALE_PROGRESS)
+                and (claimed := await batch_claims.turn(s, row, batch, now)) is None):
+            return []
         actions = decide(row, att, now=now, claimed_at=claimed, expired_seen=expired,
                          notices=notices, mode=single_executor_mode(),
                          # дисциплина O1 самоподбор не ведёт, поэтому точки остаются сторожу

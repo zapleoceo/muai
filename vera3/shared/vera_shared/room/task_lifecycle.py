@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office import file_barrier, fitness, pm_models
+from vera_shared.office.batch_claims import BATCH, batch_id, keep_waiting, not_its_turn
 from vera_shared.office.batches import Card, batch_mode, clean_files, new_files
 from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.room import estimate
@@ -90,7 +91,7 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
             warning = (await fitness.claim_warning(s, row, identity.instance_id if identity else None)
                        if new_binding else None)
             answered = await answered_questions(s, row)
-            prev_instance = row.holder_instance
+            prev_instance, prev_fence = row.holder_instance, row.fencing_token
             previous_until = row.lease_until
             renewal = renewal_note(row, now, session=session, account=account)
             outcome = apply_claim(row, agent=agent, now=now, lease_seconds=lease_seconds,
@@ -110,6 +111,9 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
                           ("heartbeat", renewal)]
             else:
                 data = _claim_data(outcome, prev_instance, row, answered)
+                if (outcome != "claimed" and batch_mode() == "on"
+                        and (batch := await batch_id(s, room, task_id, prev_fence))):
+                    data = {**(data or {}), BATCH: batch}  # a reconnect does not break up the batch
                 events = [(claim_event(outcome), {**(data or {}), **estimated,
                                                   **({"warning": warning} if warning else {})})]
             for kind, data in events:
@@ -117,6 +121,7 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
                     await record_event(s, room=room, task_id=task_id, kind=kind, agent=agent,
                                        session=row.holder_session, account=row.holder_account,
                                        fencing_token=row.fencing_token, data=data or None)
+            await keep_waiting(s, row, now)
             await s.flush()  # an empty renewal writes no event, so nothing else flushes it
             await s.refresh(row)
             return {**task_dict(row), **({"answered_questions": answered} if answered else {}),
@@ -193,6 +198,9 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
                                                     card=replace(Card.of(row), project=key)):
                 raise TaskBusy(reason)
         now = utc_naive_now()
+        if (note is not None or status is not None) and status != "blocked" and (
+                reason := await not_its_turn(s, row, now)):
+            raise TaskBusy(reason)
         prev_status = row.status
         renewal = renewal_note(row, now)
         # The first request must stay known: the choice of a device does not follow notes of the holder.
@@ -263,6 +271,7 @@ async def update(*, room: str, task_id: str, agent: str, fencing_token: int,
             await record_event(s, room=room, task_id=task_id, kind="heartbeat", agent=agent,
                                session=row.holder_session, account=row.holder_account,
                                fencing_token=fencing_token, data=renewal)
+        await keep_waiting(s, row, now)
         await s.flush()
         await s.refresh(row)
         return task_dict(row)
@@ -289,6 +298,8 @@ async def release(*, room: str, task_id: str, agent: str, fencing_token: int,
         if status == "done":
             from vera_shared.room.qa import require_review
             await require_review(s, row)
+            if reason := await not_its_turn(s, row, utc_naive_now()):
+                raise TaskBusy(reason)
         row.status = status
         row.lease_holder = None
         row.lease_until = None
@@ -302,5 +313,6 @@ async def release(*, room: str, task_id: str, agent: str, fencing_token: int,
             agent=agent, session=row.holder_session, account=row.holder_account,
             fencing_token=fencing_token, text=note, data=delivery,
         )
+        await keep_waiting(s, row, row.updated_at)
         await s.refresh(row)
         return task_dict(row)

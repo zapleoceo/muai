@@ -54,11 +54,11 @@ class Waiting:
     async def before(self, s: AsyncSession, card: Card, busy: list[Card]) -> bool:
         """An earlier card waits for the same files, so this one must not take them first."""
         for other in ahead(card, self.cards, busy):
-            if await self._is_ready(s, other.task_id):
+            if await self.is_ready(s, other.task_id):
                 return True
         return False
 
-    async def _is_ready(self, s: AsyncSession, task_id: str) -> bool:
+    async def is_ready(self, s: AsyncSession, task_id: str) -> bool:
         if task_id not in self._ready:
             if len(self._ready) >= MAX_LOOKS:
                 return False
