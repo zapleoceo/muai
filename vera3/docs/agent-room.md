@@ -720,7 +720,7 @@ refs=None)`, `room_task_answer_ack(task_id, fencing_token, qid, withdraw=False)`
 Диаграмма фактического выполнения на рабочем столе пульта (`console/desktop_gantt.py`), только чтение.
 Вывод отрезков — чистая функция `vera_shared/room/intervals.py`: `build_segments(events, now=,
 lease_until=)` → список `Segment` (agent, session, kind, start, end); виды `SEGMENT_KINDS`:
-`WORK`, `PAUSED`, `REVIEW`, `BLOCKED`, `WAITING`, `UNKNOWN`. Дорожка — агент+сессия. Берутся только
+`WORK`, `PAUSED`, `REVIEW`, `BLOCKED`, `WAITING`, `UNKNOWN`, `RESERVED`. Дорожка — агент+сессия. Берутся только
 метки событий, `lease_until` и `now`, прошлое не достраивается. Правила: `claimed`/`resumed`/
 `unblocked`/`handoff_accept`/`ack_answer` → работа; `paused`, `review`, `blocked`/`question`,
 `waiting` → свои виды; `progress`/`heartbeat`/`rebind` открывают работу только на пустой дорожке (или после
@@ -728,7 +728,8 @@ lease_until=)` → список `Segment` (agent, session, kind, start, end); в
 (`lease_expired` без агента — все дорожки); `claimed` и `handoff_accept` закрывают чужие открытые
 дорожки. Открытый отрезок: аренда жива — до `now`, иначе до `lease_until`, иначе до последнего
 события. `waiting` обрезается по `data.until_seconds`; провал между этим сроком и следующим
-событием той же дорожки — `unknown` (больше нигде не рисуется). Нет событий — нет полос.
+событием той же дорожки — `unknown`. У карточки, выданной вместе с другими, до подтверждённого начала идёт `reserved`, а после
+молча кончившейся аренды `unknown` ([office-batches.md](office-batches.md#что-видно-в-пульте)). Нет событий — нет полос.
 
 Тесты: `tests/unit/test_room_intervals.py`.
 

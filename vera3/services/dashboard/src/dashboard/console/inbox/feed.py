@@ -11,12 +11,13 @@ from fastapi import HTTPException
 from sqlalchemy.exc import SQLAlchemyError
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.inbox import owner_actions
+from vera_shared.office.batch_stages import NOT_STARTED
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.areas import AreaRules, area_of, load_rules
-from dashboard.console.contracts import QueueItem
+from dashboard.console.contracts import BatchStage, QueueItem
 from dashboard.console.financier.event_queue import event_results
 from dashboard.console.inbox import (
     ci,
@@ -47,6 +48,7 @@ from dashboard.console.project_filter import DisplayScope, display_scope
 from dashboard.console.queue_view import queue_item
 from dashboard.console.repo import prior_claims
 from dashboard.console.studio_team import state as st
+from dashboard.console.waits import item_stages
 from dashboard.tasks_service import TaskItem, load_tabs
 
 PAGE = 30
@@ -145,7 +147,8 @@ def _cursor(before: str) -> tuple[datetime, int] | None:
         raise HTTPException(422, "Неверная граница страницы") from exc
 
 
-def _summary(raw: TaskItem, now: datetime, rules: AreaRules, tab: str) -> tuple[QueueItem, dict]:
+def _summary(raw: TaskItem, now: datetime, rules: AreaRules, tab: str,
+             batch: BatchStage | None = None) -> tuple[QueueItem, dict]:
     row = raw.row
     item = queue_item(raw, now, rules)
     key = item.task_id
@@ -157,6 +160,11 @@ def _summary(raw: TaskItem, now: datetime, rules: AreaRules, tab: str) -> tuple[
         group = "waiting"
     elif group and item.state == "answered" and not holder:
         group = "unclaimed"
+    state, label = item.state, item.state_label
+    wait = redact_view(row.waiting_reason) if row.waiting_reason and not delivery else None
+    if batch and batch.stage in NOT_STARTED and not batch.overdue and state in ("in_progress", "stale_progress"):
+        group, state, label = "waiting", "waiting", "выдана, не начата"
+        wait = "Выдана вместе с другими, начало работы ещё не подтверждено"
     checkpoint = row.waiting_until if delivery or item.state == "waiting" else row.next_checkpoint_at
     task = {"task_id": key, "room": item.room, "title": item.title,
             "owner_signal": item.owner_signal,
@@ -164,12 +172,12 @@ def _summary(raw: TaskItem, now: datetime, rules: AreaRules, tab: str) -> tuple[
             "next_checkpoint_at": _iso(item.next_checkpoint_at) if item.next_checkpoint_at else None,
             "holder": holder, "delivery": delivery, "group": group,
             "next": item.next_step, "progress": item.progress_text,
-            "wait": redact_view(row.waiting_reason) if row.waiting_reason and not delivery else None,
+            "wait": wait,
             "checkpoint": _iso(checkpoint) if checkpoint else None,
             "waiting_until": _iso(item.waiting_until) if item.waiting_until else None,
             "wait_elapsed": item.wait_elapsed,
             "handoff": bool(row.pending_handoff_to),
-            "state": item.state, "state_label": item.state_label, "attention_reason": item.attention_reason,
+            "state": state, "state_label": label, "attention_reason": item.attention_reason,
             "responsible": item.responsible, "progress_at": _iso(raw.row.last_progress_at)
             if raw.row.last_progress_at else None}
     return item, task
@@ -178,6 +186,7 @@ def _summary(raw: TaskItem, now: datetime, rules: AreaRules, tab: str) -> tuple[
 async def _office(now: datetime, count: Counter, last: dict, scope: DisplayScope, *,
                   include_archive: bool, link_messages: bool, cards: bool = True) -> tuple[list, dict]:
     tabs = await load_tabs(now, archive_filter=scope.predicate(RoomTaskRow.project))
+    stages = await item_stages([*tabs["me"], *tabs["work"]], now)
     decisions = await repo.direct_decisions()
     rows, lookup, problems, free = [], {}, {}, {}
     rules = load_rules()
@@ -202,7 +211,7 @@ async def _office(now: datetime, count: Counter, last: dict, scope: DisplayScope
                 if link_messages and row.room == room:
                     lookup[key] = partial(_summary, raw, now, rules, tab)
                 continue
-            item, task = _summary(raw, now, rules, tab)
+            item, task = _summary(raw, now, rules, tab, stages.get((row.room, key)))
             group = task["group"]
             if item.owner_signal:
                 task["checkpoint"] = None

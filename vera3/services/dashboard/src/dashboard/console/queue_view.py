@@ -43,7 +43,7 @@ from dashboard.console.contracts import (
 )
 from dashboard.console.project_filter import display_scope
 from dashboard.console.registrations import registration_reference
-from dashboard.console.waits import Waits, asks_owner, board_waits
+from dashboard.console.waits import Waits, asks_owner, board_waits, card_batch
 from dashboard.tasks_questions_view import Questions
 from dashboard.tasks_service import (
     TABS,
@@ -113,7 +113,8 @@ def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None,
         janitor=JanitorNote(**{**janitor, "reason": redact_view(janitor["reason"])})
         if janitor else None,
         waits_for=waits.waits_for.get((row.room, row.task_id)) if waits else None,
-        held_since=waits.held_since.get((row.room, row.task_id)) if waits else None)
+        held_since=waits.held_since.get((row.room, row.task_id)) if waits else None,
+        batch=waits.batch.get((row.room, row.task_id)) if waits else None)
 
 
 async def queue_view(tab: str, now: datetime | None = None,
@@ -282,6 +283,7 @@ async def task_card(room: str, task_id: str, now: datetime | None = None) -> Tas
         effort = await task_effort.task_effort(s, room, task_id, now)
         estimate = await task_estimate.task_estimate(s, row, now)
     notes = await janitor_notes([(room, task_id)], now)
+    batch = await card_batch(row, events, now)
     live = row.lease_holder and row.lease_until and row.lease_until > now
     can_close = not live and row.status not in (DONE, CANCELLED)
     return TaskCard(
@@ -290,7 +292,7 @@ async def task_card(room: str, task_id: str, now: datetime | None = None) -> Tas
         handoff=None if item.attention.owner_paused or any(q.status in ("open", "answered") for q, _ in questions)
         else pm_handoff.options(row, now),
         question_close_version=row.fencing_token if can_close else None,
-        item=queue_item(item, now, janitor=notes.get((room, task_id))), note=_text(row.note),
+        item=queue_item(item, now, janitor=notes.get((room, task_id)), waits=batch), note=_text(row.note),
         responsible=_text(row.responsible),
         owner=row.owner, personal=is_personal(row), created_by=row.created_by, created_at=row.created_at,
         waiting_until=row.waiting_until, waiting_reason=_text(row.waiting_reason),

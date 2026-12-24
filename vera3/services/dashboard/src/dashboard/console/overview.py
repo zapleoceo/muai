@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter, defaultdict
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from datetime import datetime, timedelta
 from typing import Any
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.office.batch_stages import Key, reserved
 from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
 
@@ -69,14 +70,17 @@ def _names(key: Actor) -> tuple[str, str | None]:
 def executors(leases: list[tuple[Actor, ActiveTask]], done: list[tuple[Actor | None, datetime]],
               seen: dict[Actor, datetime], now: datetime,
               kinds: dict[str, frozenset[str]] | None = None,
-              assignments: list[ActiveTask] | None = None) -> list[Executor]:
+              assignments: list[ActiveTask] | None = None,
+              waiting: Collection[Key] = ()) -> list[Executor]:
+    """waiting: карточки из leases, работа по которым ещё не началась."""
     kinds = kinds or {}
     held: dict[Actor, list[ActiveTask]] = defaultdict(list)
+    later: dict[Actor, list[ActiveTask]] = defaultdict(list)
     for key, task in leases:
-        held[key].append(task)
+        (later if (task.room, task.task_id) in waiting else held)[key].append(task)
     week = now - timedelta(days=7)
     done_7d = Counter(key for key, at in done if key and week <= at <= now)
-    actors = {k for k in set(held) | set(done_7d) | set(seen)
+    actors = {k for k in set(held) | set(later) | set(done_7d) | set(seen)
               if is_executor(_names(k)[0], kinds.get(_names(k)[0]))}
     # responsible — свободная метка. Не создавать по ней фиктивную сессию
     # и не приписывать задачу сразу нескольким одноимённым участникам.
@@ -101,7 +105,7 @@ def executors(leases: list[tuple[Actor, ActiveTask]], done: list[tuple[Actor | N
         online = last is not None and now - ONLINE <= last <= now
         state = "busy" if key in held else "online" if online else "offline"
         result.append(Executor(agent=agent, session=session, state=state, online=online,
-                               last_seen_at=last, tasks=held[key], assigned=assigned[key],
+                               last_seen_at=last, tasks=held[key], reserved=later[key], assigned=assigned[key],
                                done_7d=done_7d[key]))
     order = {"busy": 0, "online": 1, "offline": 2}
     return sorted(result, key=lambda e: (order[e.state], -e.done_7d, e.agent, e.session or ""))
@@ -113,10 +117,12 @@ async def _read[T](query: Callable[..., Awaitable[T]], *args: Any) -> T:
 
 
 async def _tasks(now: datetime) -> tuple[list[RoomTaskRow], dict[Actor, tuple[str, str, str]],
-                                         list[RoomTaskRow]]:
+                                         list[RoomTaskRow], set[Key]]:
     async with get_session() as s:
-        live = await repo.live_leases(s, now)
-        return live, await overview_repo.environments(s, live), await overview_repo.assigned_tasks(s)
+        leases = await repo.live_leases(s, now)
+        live = [row for row, _ in leases]
+        return (live, await overview_repo.environments(s, live), await overview_repo.assigned_tasks(s),
+                await reserved(s, leases, now))
 
 
 async def overview() -> Overview:
@@ -125,7 +131,7 @@ async def overview() -> Overview:
     # Чтения не зависят друг от друга: на своих соединениях они идут одновременно,
     # и ответ ждёт самое долгое из них, а не сумму.
     (created, done, seen, kinds, registered, pairs, names, sessions, receipts,
-     (live, environments, assigned_rows)) = await asyncio.gather(
+     (live, environments, assigned_rows, waiting)) = await asyncio.gather(
         _read(overview_repo.created_since, day), _read(overview_repo.done_since, week),
         _read(overview_repo.last_seen, week), _read(overview_repo.writer_kinds, now - KIND_WINDOW),
         _read(registrations, now), _read(repo.created_and_first_claim, now - timedelta(days=SLA_DAYS)),
@@ -140,7 +146,7 @@ async def overview() -> Overview:
     assigned = [ActiveTask(room=r.room, task_id=r.task_id, title=redact_view(r.title or r.task_id),
                            responsible=redact_view(r.responsible))
                 for r in assigned_rows]
-    people = executors(leases, done, seen, now, kinds, assigned)
+    people = executors(leases, done, seen, now, kinds, assigned, waiting)
     alive = {r.reference: r for r in registered if r.alive}
     for person in people:
         person.name = names.get(overview_repo.name_key(person.agent, person.session))

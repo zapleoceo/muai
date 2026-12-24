@@ -1,6 +1,7 @@
 /** Доска без переключателей и без перерисовки: старая задача сверху, новая — внизу колонки.
  * Данные — ресурс `tasks` хранилища; сигнал меняет только карточки с другой подписью
  * (docs/console-live-store.md). */
+import { batchText, waitingTitle } from "../batch-stage.js";
 import { h } from "../dom.js";
 import { duration, hoursLabel, parseUtc, when } from "../format.js";
 import { reconcile } from "../keyed.js";
@@ -28,7 +29,7 @@ function janitorLine(item) {
 // Возраст в подписи — уже округлённым текстом: секунды не должны трогать карточку.
 const cardSig = item => JSON.stringify([item.title, statusText(item), item.state_label, item.project, item.area,
   item.holder, item.responsible, item.attention_reason, checkpointText(item), item.age_s == null ? null : duration(item.age_s), item.janitor,
-  item.remaining_hours]);
+  item.remaining_hours, batchText(item)]);
 
 const remainingText = item => item.remaining_hours != null ? `Осталось ≈ ${hoursLabel(item.remaining_hours)}`
   : item.holder ? "без оценки" : null;
@@ -52,13 +53,14 @@ function card(item, open) {
     "data-task": item.task_id, "data-area": item.area, onclick: go,
     onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } },
   }, h("p", { class: "title" }, item.title), h("p", { class: "kmeta" }, ...facts),
+    batchText(item) ? h("p", { class: "kmeta", "data-batch": item.batch.stage }, batchText(item)) : null,
     item.attention_reason ? h("p", { class: "kmeta", title: item.attention_reason },
       firstSentence(item.attention_reason, 160)) : null, janitorLine(item)));
 }
 
 function column([id, title]) {
   return h("section", { class: "kcol", "data-column": id, "aria-label": title },
-    h("h2", { class: "kcol-head" }, title, h("span", { class: "count" }, "0")),
+    h("h2", { class: "kcol-head" }, h("span", { class: "kcol-title" }, title), h("span", { class: "count" }, "0")),
     h("ul", { class: "kcards" }));
 }
 
@@ -129,6 +131,9 @@ export function kanbanBoard({ firstColumn = null, open, loadCompleted }) {
         { key: taskKey, sig: cardSig, create: (item) => card(item, open) });
       held ||= stats.held;
     });
+    const waiting = columns[COLUMNS.findIndex(([id]) => id === "waiting")], title = waitingTitle(groups.waiting);
+    setText(waiting.querySelector(".kcol-title"), title);
+    if (waiting.getAttribute("aria-label") !== title) waiting.setAttribute("aria-label", title);
     counts(completed);
     archiveControls(completed);
     reveal();

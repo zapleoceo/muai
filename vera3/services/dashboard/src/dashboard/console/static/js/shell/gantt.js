@@ -8,7 +8,7 @@ const PERIODS = [
   ["month","30 дней","30 д"], ["quarter","90 дней","90 д"], ["year","Год","Год"]
 ];
 const LEGEND = { work:"Работа", review:"Проверка", blocked:"Блок",
-  waiting:"Ожидание", paused:"Пауза", unknown:"Нет данных", plan:"План" };
+  waiting:"Ожидание", paused:"Пауза", unknown:"Нет данных", reserved:"Выдана, не начата", plan:"План" };
 const clock = new Intl.DateTimeFormat("ru-RU", {hour:"2-digit",minute:"2-digit"});
 const date = new Intl.DateTimeFormat("ru-RU", {day:"2-digit",month:"2-digit"});
 const month = new Intl.DateTimeFormat("ru-RU", {month:"2-digit",year:"2-digit"});
