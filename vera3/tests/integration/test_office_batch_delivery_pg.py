@@ -20,7 +20,10 @@ from test_office_batches_pg import (  # noqa: E402
     _start_together,
 )
 from test_room_pg import pg_db, pytestmark  # noqa: E402, F401
-from vera_shared.db import models_agents, models_console  # noqa: E402, F401 - their tables are read here
+from vera_shared.db import (  # noqa: E402, F401 - their tables are read here
+    models_agents,
+    models_console,
+)
 
 
 def _cards(name, count, **fields):
