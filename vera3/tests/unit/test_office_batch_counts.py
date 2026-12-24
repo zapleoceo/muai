@@ -39,8 +39,8 @@ from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
 HOUR = timedelta(hours=1)
-# queries of one request, counted on commit b5da4e59, before this rule
-PLAIN = {"overview": 16, "agents": 19, "stuck": 7, "office/telemetry": 18, "desktop/gantt": 3}
+# queries of one request, counted on master c3639435, without this rule
+PLAIN = {"overview": 16, "agents": 19, "stuck": 8, "office/telemetry": 18, "desktop/gantt": 3}
 
 
 async def _run(db, key, state="start", **fields):
