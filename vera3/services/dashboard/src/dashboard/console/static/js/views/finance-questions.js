@@ -105,13 +105,13 @@ export function questionsPanel({finance, presets, onAnswered}) {
     const free = h("input", {type:"text", maxLength:LIMIT, placeholder:"Свой вариант", "aria-label":"Свой ответ",
       value:st.draft.get(item.id) || "", oninput:ev => st.draft.set(item.id, ev.target.value)});
     return h("div", {class:"fin-feed-choose", role:"group", "aria-label":"Ответ Финансисту"},
-      item.kind === "explanation" ? h("button", {type:"button", class:"fin-chip", "data-focus":"take-" + item.id, disabled:st.busy, onclick:() => {
+      item.kind === "explanation" ? h("button", {type:"button", class:"plain fin-chip", "data-focus":"take-" + item.id, disabled:st.busy, onclick:() => {
         st.draft.set(item.id, item.text.slice(0, LIMIT));
         render();
       }}, "Взять его объяснение") : null,
-      ...presets().map(p => h("button", {type:"button", class:"fin-chip", disabled:off, onclick:() => answer(item, p)}, p)),
+      ...presets().map(p => h("button", {type:"button", class:"plain fin-chip", disabled:off, onclick:() => answer(item, p)}, p)),
       h("span", {class:"fin-feed-free"}, free,
-        h("button", {type:"button", disabled:off, onclick:() => answer(item, free.value)}, "Ответить · " + count)));
+        h("button", {type:"button", class:"plain", disabled:off, onclick:() => answer(item, free.value)}, "Ответить · " + count)));
   }
 
   function card(item) {
@@ -130,7 +130,7 @@ export function questionsPanel({finance, presets, onAnswered}) {
       answerable.length ? reply(item) : null,
       item.hidden ? null : st.refuse === item.id
         ? h("span", {class:"fin-question-refuse"}, "Финансист больше не вернётся к этому.",
-          h("button", {type:"button", disabled:st.busy, onclick:() => refuse(item)}, "Закрыть без ответа"),
+          h("button", {type:"button", class:"plain", disabled:st.busy, onclick:() => refuse(item)}, "Закрыть без ответа"),
           h("button", {type:"button", class:"ghost", "data-focus":"refuse-" + item.id, onclick:() => {st.refuse = null; render();}}, "Оставить"))
         : h("button", {type:"button", class:"ghost", "data-focus":"refuse-" + item.id, disabled:st.busy, onclick:() => {st.refuse = item.id; render();}},
           item.kind === "question" ? "Не отвечать" : "Не подходит"));

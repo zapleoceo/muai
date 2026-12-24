@@ -15,6 +15,8 @@ from vera_shared.redact_view import redact_tree
 VIA_MCP: ContextVar[bool] = ContextVar("via_pult_mcp", default=False)
 #: Name of the calling agent. Only the signed envelope sets it, never the request itself. None: the owner's own login.
 ACTOR: ContextVar[str | None] = ContextVar("pult_actor", default=None)
+#: The verified Room seat of the agent: `session` and `instance`. MCP checks the handle, the caller cannot write it.
+SEAT: ContextVar[dict[str, str] | None] = ContextVar("pult_seat", default=None)
 PATH = "/internal/pult-mcp"
 MAX_BYTES = 384 * 1024
 WINDOW = 30
@@ -34,11 +36,13 @@ def _signature(raw: bytes) -> str:
     return hmac.digest(bytes.fromhex(key), b"pult-v1\n" + raw, "sha256").hex()
 
 
-def encode_call(actor: str, payload: dict[str, Any]) -> tuple[bytes, str]:
+def encode_call(actor: str, payload: dict[str, Any], seat: dict[str, str] | None = None) -> tuple[bytes, str]:
     if not permitted(actor):
         raise PermissionError
     if redact_tree(payload) != payload:
         raise ValueError("Credentials are not accepted.")
+    if seat:
+        payload = {**payload, "seat": seat}
     raw = json.dumps({"actor": actor, "payload": payload, "nonce": secrets.token_hex(16),
                       "time": int(time.time())}, ensure_ascii=False, allow_nan=False).encode()
     if len(raw) > MAX_BYTES:

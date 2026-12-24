@@ -20,6 +20,7 @@ from vera_shared.room.attention import (
     ANSWERED,
     CANCELLED,
     DONE,
+    JIRA,
     NEEDS_OWNER,
     RECOVERY_HOLD,
 )
@@ -52,7 +53,7 @@ def asks_owner(item: TaskItem) -> bool:
     # Older clients recorded a decision request as wait(owner). It has a dedicated
     # wait_resolve action and must not trigger a second Telegram message.
     legacy = (row.status not in FINAL and row.waiting_decision_owner == "owner"
-              and row.waiting_until is not None and bool(row.waiting_reason))
+              and row.waiting_until is not None and bool(row.waiting_reason) and item.attention.question_with != JIRA)
     return (item.attention.state == NEEDS_OWNER or legacy) and item.voice_delivery is None
 
 

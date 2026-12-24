@@ -6,6 +6,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
+from vera_shared.office import agent_answer
 from vera_shared.room import privacy
 from vera_shared.room.handoff import HandoffError
 from vera_shared.room.questions import QuestionNotFound, QuestionState
@@ -13,7 +14,6 @@ from vera_shared.room.source_kind import HUMAN
 from vera_shared.room.tasks import StaleLease, TaskBusy, TaskNotFound
 
 from dashboard.console import (
-    agent_answer,
     deps,
     pm_handoff,
     protected,

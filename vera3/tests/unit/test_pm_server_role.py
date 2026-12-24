@@ -100,7 +100,7 @@ def _rules(monkeypatch, text=RULES):
     office_pm._policy.return_value.project_rules = text
 
 
-async def test_pm_sends_a_fact_once_and_leaves_the_question_to_the_owner(sqlite_db, engine, monkeypatch):
+async def test_pm_sends_a_fact_once_and_leaves_the_question_open(sqlite_db, engine, monkeypatch):
     _rules(monkeypatch)
     qid = await _ask(priority=1)
     await pm_questions.intake()
@@ -112,23 +112,48 @@ async def test_pm_sends_a_fact_once_and_leaves_the_question_to_the_owner(sqlite_
     await _finish(done)
     hint, = await _hints()
     assert hint.to_agent == "claude" and "«ДД.ММ.ГГГГ»" in hint.body and "Удалите" not in hint.body
-    mark = await st.require(pm_engine.MARK, str(qid))
-    assert await _answers() == [] and (mark["state"], mark["owner_only"]) == ("owner", True)
+    assert await _answers() == [] and await _state(qid) == "private"
     assert isinstance(await pm_server_role.prepare(event), roles.Done)
 
 
 @pytest.mark.parametrize("fields", [
-    {"text": "Удалить старую базу?"}, {"text": "Оплатить хостинг?"}, {"project": "itstep"},
-    {"refs": [{"kind": "jira", "ref": "X-1"}]}, {"waiting_decision_owner": "owner"}])
+    {"text": "Оплатить печать обложки?"},
+    {"text": "Надо оплатить печать обложки.", "waiting_decision_owner": "owner"}])
 async def test_owner_matters_are_not_queued(sqlite_db, engine, fields):
     qid = await _ask(**fields)
     await pm_questions.intake()
     assert not engine and await _state(qid) == "owner"
 
 
-@pytest.mark.parametrize("card", [{"project": "Семья"}, {"personal": True}])
-async def test_a_private_matter_goes_to_duet_and_dot_with_a_stored_deadline(sqlite_db, engine, card):
-    qid = await _ask("Какой цвет обложки выбрать?", **card)
+@pytest.mark.parametrize("fields", [{"project": "itstep"}, {"refs": [{"kind": "jira", "ref": "X-1"}]}])
+async def test_a_work_question_is_given_to_nobody(sqlite_db, engine, fields):
+    qid = await _ask(**fields)
+    await pm_questions.intake()
+    assert not engine and await st.find(pm_engine.MARK, str(qid)) is None and await _hints() == []
+
+
+@pytest.mark.parametrize("failures", [0, 1])
+async def test_a_card_that_became_work_while_pm_had_it(sqlite_db, engine, monkeypatch, failures):
+    _rules(monkeypatch)
+    qid = await _ask()
+    await pm_questions.intake()
+    event, = engine.values()
+    async with get_session() as db:
+        question = await db.get(RoomTaskQuestionRow, qid)
+        (await db.get(RoomTaskRow, (question.room, question.task_id))).refs = [{"kind": "jira", "ref": "X-1"}]
+    result = await pm_server_role.prepare({**event, "failures": failures, "error": "limit"})
+    await _finish(result, roles.Fail)
+    assert "DOT" not in result.reason
+    async with get_session() as db:
+        assert not [m for m in await db.scalars(select(RoomMessageRow)) if m.from_agent == "pm"]
+
+
+@pytest.mark.parametrize("card", [
+    {"project": "Семья"}, {"personal": True}, {"text": "Закрываем карточку обложки или доделываем?"},
+    {"text": "Нет доступа к системе с обложки, кто возьмёт?", "personal": True},
+    {"waiting_decision_owner": "owner"}])
+async def test_duet_and_dot_get_the_question_before_the_owner(sqlite_db, engine, card):
+    qid = await _ask(**{"text": "Какой цвет обложки выбрать?"} | card)
     await pm_questions.intake()
     mark = await st.require(pm_engine.MARK, str(qid))
     left = st.datetime.fromisoformat(mark["until"]) - utc_naive_now()
@@ -138,35 +163,35 @@ async def test_a_private_matter_goes_to_duet_and_dot_with_a_stored_deadline(sqli
     assert {m.to_agent for m in sent} == {"claude-duet", "dot"} and not any("обложки" in m.body for m in sent)
 
 
-@pytest.mark.parametrize("answer,state", [
-    ("не JSON", "owner"), (json.dumps({"kind": "work", "answer": "Да", "basis": "ТЗ"}), "owner"),
-    (json.dumps({"kind": "owner", "basis": "выбор цели"}), "owner"),
-    (json.dumps({"kind": "dispute", "basis": "спор о формате"}), "private")])
-async def test_other_verdicts_pass_the_question_on(sqlite_db, engine, monkeypatch, answer, state):
+@pytest.mark.parametrize("answer,owner_only", [
+    ("не JSON", False), (json.dumps({"kind": "work", "answer": "Да", "basis": "ТЗ"}), False),
+    (json.dumps({"kind": "owner", "basis": "выбор цели"}), True),
+    (json.dumps({"kind": "dispute", "basis": "спор о формате"}), False)])
+async def test_other_verdicts_pass_the_question_on(sqlite_db, engine, monkeypatch, answer, owner_only):
     _rules(monkeypatch)
     qid = await _ask()
     await pm_questions.intake()
     await _finish(await _run(next(iter(engine.values())), answer), roles.Fail)
-    assert await _state(qid) == state and await _answers() == []
-    assert (await st.require(pm_engine.MARK, str(qid))).get("owner_only", False) == (state == "owner")
+    assert await _state(qid) == "private" and await _answers() == []
+    assert (await st.require(pm_engine.MARK, str(qid)))["owner_only"] == owner_only
 
 
-async def test_an_outage_passes_the_question_to_the_owner(sqlite_db, engine, monkeypatch):
+async def test_an_outage_passes_the_question_on(sqlite_db, engine, monkeypatch):
     _rules(monkeypatch)
     qid = await _ask()
     await pm_questions.intake()
     event = next(iter(engine.values())) | {"failures": 1, "error": "Лимит"}
     await _finish(await pm_server_role.prepare(event), roles.Fail)
-    assert await _state(qid) == "owner" and not (await st.require(pm_engine.MARK, str(qid)))["owner_only"]
+    assert await _state(qid) == "private"
 
 
-async def test_no_project_rules_pass_the_question_to_the_owner(sqlite_db, engine, monkeypatch):
+async def test_no_project_rules_pass_the_question_on(sqlite_db, engine, monkeypatch):
     _rules(monkeypatch)
     office_pm._policy.return_value.allowed = False
     qid = await _ask()
     await pm_questions.intake()
     await _finish(await pm_server_role.prepare(next(iter(engine.values()))), roles.Fail)
-    assert await _state(qid) == "owner"
+    assert await _state(qid) == "private"
 
 
 async def test_rules_without_facts_do_not_reach_the_model(sqlite_db, engine, monkeypatch):
@@ -174,11 +199,11 @@ async def test_rules_without_facts_do_not_reach_the_model(sqlite_db, engine, mon
     qid = await _ask()
     await pm_questions.intake()
     await _finish(await pm_server_role.prepare(next(iter(engine.values()))), roles.Fail)
-    assert await _state(qid) == "owner"
+    assert await _state(qid) == "private"
 
 
 @pytest.mark.parametrize("late", [False, True])
-async def test_rules_changed_after_the_request_pass_the_question_to_the_owner(sqlite_db, engine, monkeypatch, late):
+async def test_rules_changed_after_the_request_pass_the_question_on(sqlite_db, engine, monkeypatch, late):
     _rules(monkeypatch)
     qid = await _ask()
     await pm_questions.intake()
@@ -191,18 +216,17 @@ async def test_rules_changed_after_the_request_pass_the_question_to_the_owner(sq
         await _finish(done)
     else:
         await _finish(await pm_server_role.apply(event, roles.Answer(WORK, {})), roles.Fail)
-    assert await _state(qid) == "owner" and await _answers() == [] and await _hints() == []
+    assert await _state(qid) == "private" and await _answers() == [] and await _hints() == []
 
 
-@pytest.mark.parametrize("question", ["Связаться с Анной и уточнить у неё сроки?", "Берём платный Gemini на неделю?",
+@pytest.mark.parametrize("question", ["Связаться с Анной и уточнить у неё сроки?", "Берём Gemini Pro на неделю?",
                                       "Слить ветку в master и выложить на прод сейчас?"])
 async def test_a_real_fact_never_closes_an_unrelated_question(sqlite_db, engine, monkeypatch, question):
     _rules(monkeypatch)
     qid = await _ask(question)
     await pm_questions.intake()
     await _finish(await _run(next(iter(engine.values())), WORK))
-    mark = await st.require(pm_engine.MARK, str(qid))
-    assert await _answers() == [] and (mark["state"], mark["owner_only"]) == ("owner", True)
+    assert await _answers() == [] and await _state(qid) == "private"
     async with get_session() as db:
         assert (await db.get(RoomTaskQuestionRow, qid)).status == "open"
 
@@ -215,7 +239,7 @@ async def test_a_changed_card_gets_no_hint(sqlite_db, engine, monkeypatch):
     async with get_session() as db:
         (await db.get(RoomTaskRow, ("main", "t"))).next_action = "Удалить архив писем"
     await _finish(done)
-    assert await _state(qid) == "owner" and await _hints() == [] and await _answers() == []
+    assert await _state(qid) == "private" and await _hints() == [] and await _answers() == []
 
 
 @pytest.mark.parametrize("change", ["claimed", "wait", "answered"])

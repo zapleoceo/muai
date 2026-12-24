@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_voice import VoiceCommandRow
+from vera_shared.office.question_route import jira_only
 from vera_shared.voice_help.policy import (
     AGENT,
     SOURCE_ATTESTED,
@@ -109,7 +110,8 @@ async def load_voice_delivery(s: AsyncSession, rows: list[RoomTaskRow],
         refs = [r.get("ref") for r in (row.refs or [])
                 if isinstance(r, dict) and r.get("kind") == "voice_command"]
         if (len(refs) == 1 and isinstance(refs[0], str)
-                and refs[0] and help_task_id(refs[0]) == row.task_id):
+                and refs[0] and help_task_id(refs[0]) == row.task_id
+                and not jira_only(row)):  # результат рабочей карточки в Telegram не уходит
             expected[refs[0]] = row
     if not expected:
         return {}
