@@ -6,7 +6,7 @@ from typing import Any
 
 import httpx
 from vera_shared.office.mail_intake import ci_github
-from vera_shared.room import qa_source
+from vera_shared.room import qa_landing, qa_source
 
 Row = dict[str, Any]
 DIFFS = 4
@@ -69,7 +69,9 @@ async def runs_of(repo: str, sha: str) -> list[Row]:
 
 
 async def pull(repo: str, number: int) -> Row:
-    return dict((await _get(f"/repos/zapleoceo/{repo}/pulls/{number}")).json())
+    async def read(path: str, params: Row) -> Any:
+        return (await _get(path, params)).json()
+    return await qa_landing.with_landing(read, repo, (await _get(f"/repos/zapleoceo/{repo}/pulls/{number}")).json())
 
 
 async def diff(repo: str, base: str, sha: str) -> str:
