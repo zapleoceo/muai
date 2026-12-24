@@ -8,7 +8,10 @@ import pytest_asyncio
 from knowledge_pg_kit import DSN, add_event, drain, knowledge_base, queue_rows
 from vera_shared.knowledge import intake_repo
 from vera_shared.knowledge.cleanup import drop_expired
+from vera_shared.knowledge.facts import Fact
 from vera_shared.knowledge.intake import run_pass
+from vera_shared.knowledge.processing import claim_items, finish_item
+from vera_shared.knowledge.queue import Change
 from vera_shared.knowledge.stats import read_stats
 
 pytestmark = [
@@ -58,6 +61,47 @@ async def test_a_dropped_row_does_not_come_back(db):
     await db.execute("UPDATE events SET content_text = 'Решили перенести встречу' WHERE source_event_id = 'a'")
     await run_pass(10)
     assert await queue_rows(db) == [("a", 2, "changed", "pending")]
+
+
+async def _done_row_with_a_fact_is_dropped(db) -> int:
+    row = await add_event(db, "a")
+    await run_pass(10)
+    item, = await claim_items(10)
+    assert await finish_item(item, [Fact("person:1", "place", "old", "author", item.mutation.ref)])
+    await age(db, "a", "done", 31)
+    assert await drop_expired(100) == 1
+    assert await queue_rows(db) == []
+    assert await _facts(db) == [(1, "old", "proposed", True)]
+    assert [tuple(r) for r in await db.fetch("SELECT seq, processed_seq, retracted FROM knowledge_events")] == [
+        (1, 1, False)]
+    return row
+
+
+async def _facts(db) -> list[tuple]:
+    return [tuple(r) for r in await db.fetch(
+        "SELECT version, value, status, current FROM knowledge_facts ORDER BY version")]
+
+
+@pytest.mark.parametrize("withdraw", ["UPDATE events SET triage_status = 'hidden' WHERE id = $1",
+                                      "DELETE FROM events WHERE id = $1"])
+async def test_a_fact_outlives_its_row_and_is_still_retracted(db, withdraw):
+    row = await _done_row_with_a_fact_is_dropped(db)
+    await db.execute(withdraw, row)
+    await run_pass(10)
+    assert await queue_rows(db) == [("a", 2, "retracted", "pending")]
+    item, = await claim_items(10)
+    assert item.mutation.change is Change.RETRACTED and await finish_item(item)
+    assert await _facts(db) == [(1, "old", "retracted", True)]
+
+
+async def test_a_new_revision_after_cleanup_replaces_the_fact(db):
+    row = await _done_row_with_a_fact_is_dropped(db)
+    await db.execute("UPDATE events SET content_text = 'Решили перенести встречу' WHERE id = $1", row)
+    await run_pass(10)
+    assert await queue_rows(db) == [("a", 2, "changed", "pending")]
+    item, = await claim_items(10)
+    assert await finish_item(item, [Fact("person:1", "place", "new", "author", item.mutation.ref)])
+    assert await _facts(db) == [(1, "old", "superseded", False), (2, "new", "proposed", True)]
 
 
 async def test_portions_run_until_nothing_is_left_and_then_wait(db):
