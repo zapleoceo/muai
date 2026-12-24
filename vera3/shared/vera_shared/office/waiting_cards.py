@@ -13,6 +13,7 @@ from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import device_route
+from vera_shared.office.batch_claims import untouched_fences
 from vera_shared.office.batches import URGENT
 from vera_shared.office.executors.broker_returns import RETURNED
 from vera_shared.office.files_in_work import files_free_since, files_wait
@@ -117,14 +118,15 @@ def _patience(task: Task) -> timedelta:
 
 
 async def _same_free_period(db: AsyncSession, task: Task, fence: int | None) -> bool:
-    """Since the announcement only server executors held the card, and each gave it back at once."""
+    """Since the announcement nobody worked on the card: server executors gave it back at once, a session
+    declined it from its batch."""
     if fence is None or not is_self_pickup(task.project):
         return False
     own = (Event.room == task.room, Event.task_id == task.task_id, Event.fencing_token > fence)
     taken = set(await db.scalars(select(Event.fencing_token).where(*own, Event.kind == "claimed")))
     returned = set(await db.scalars(select(Event.fencing_token).where(
         *own, Event.kind == "watchdog_action", Event.data["action"].as_string() == RETURNED)))
-    return taken <= returned
+    return taken <= returned or taken <= returned | await untouched_fences(db, task.room, task.task_id, fence)
 
 
 def _question(status: str):
