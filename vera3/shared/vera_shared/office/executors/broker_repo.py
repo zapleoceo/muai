@@ -14,6 +14,7 @@ from vera_shared.office.executors.broker_marks import (
     BROKER_PREFIX,
     open_mark,
     submitted_card,
+    submitted_model,
     submitter_of,
 )
 from vera_shared.office.executors.broker_run_state import ModelPick
@@ -85,8 +86,7 @@ async def open_submission(s: AsyncSession, task: OfferedTask) -> Submission | No
     mark = row.data["broker_run"]
     card = await submitted_card(s, row)
     submitter = submitter_of(row)
-    # след мог продолжить другой исполнитель: его модель автору постановки не подходит
-    model = mark.get("model") if row.agent == submitter else None
+    model = await submitted_model(s, row)
     return Submission(mark["state"], mark["key"], mark.get("run_id"), mark.get("repo"), card,
                       changed=not await _same_text(s, task, card),
                       retaken=bool(mark.get("retaken")) or await _taken_since(s, row),

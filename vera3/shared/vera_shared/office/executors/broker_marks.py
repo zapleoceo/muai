@@ -25,6 +25,7 @@ CHECKED = "checked"
 _CLOSED = ("refused", CHECKED)
 _STATE = ("broker_run", "state")
 _KEY = ("broker_run", "key")
+_MODEL = ("broker_run", "model", "launched")
 
 
 def mark_state(event: Any) -> Any:
@@ -97,3 +98,15 @@ async def submitted_card(s: AsyncSession, mark: RoomTaskEventRow) -> dict[str, A
         ev.data[_KEY].as_string() == run["key"]).order_by(ev.id.desc()).limit(1))
     card = data["broker_run"].get("card") if data else None
     return card if card_sha(card) == run.get("card_sha") else None
+
+
+async def submitted_model(s: AsyncSession, mark: RoomTaskEventRow) -> dict[str, Any] | None:
+    """Модель из последней записи самого автора постановки. След мог продолжить другой исполнитель:
+    его модель автору не подходит, а со своей он найдёт уже идущий прогон."""
+    ev = RoomTaskEventRow
+    data = await s.scalar(select(ev.data).where(
+        ev.room == mark.room, ev.task_id == mark.task_id, ev.id <= mark.id,
+        ev.kind == "progress", ev.agent == submitter_of(mark),
+        ev.data[_KEY].as_string() == (mark.data or {})["broker_run"]["key"],
+        ev.data[_MODEL].as_string().is_not(None)).order_by(ev.id.desc()).limit(1))
+    return data["broker_run"]["model"] if data else None
