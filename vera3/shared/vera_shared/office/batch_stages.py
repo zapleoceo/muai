@@ -1,7 +1,8 @@
 """What really happens to each card of a batch, for people who look at the board (docs/office-batches.md).
 
-All cards of a batch are leased at once, and a lease is not the start of work. The stage says which of them has
-a report, which one only waits and which one went back to the queue. Order and turn come from `batch_claims`."""
+All cards of a batch are leased at once, and a lease is not the start of work. The stage says which of them has been
+started, which one only waits and which one went back to the queue. Order and turn come from `batch_claims`,
+the proof of a start from `work_start`."""
 from __future__ import annotations
 
 from collections import defaultdict
@@ -10,7 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -28,10 +29,13 @@ from vera_shared.office.batch_claims import (
     led,
     turn_began,
 )
+from vera_shared.room.attention import DEFAULT_STALE_WINDOW
 from vera_shared.room.privacy import reading_as
+from vera_shared.room.work_start import REPORT, RUN_NOTE, confirms_start
 
 StageName = Literal["given", "next", "active", "waiting", "parked", "blocked", "returned"]
 Key = tuple[str, str]
+NOT_STARTED: tuple[StageName, ...] = ("given", "next", "waiting")
 _STOPS = ("blocked", "question")
 
 
@@ -42,6 +46,8 @@ class Stage:
     since: datetime | None
     reported: bool = False  # the session has written a report while it held this batch
     after: tuple[str, ...] = ()  # cards that go first, batch_claims.HIDDEN instead of a personal one
+    started: bool = False  # a report or a start of a run: only such a card is counted as work
+    overdue: bool = False  # its turn came long ago, but nothing confirms the start
 
 
 @dataclass(frozen=True)
@@ -84,7 +90,7 @@ async def _journal(s: AsyncSession, cards: list[_Card]) -> dict[str, list[tuple[
         claim.room == event.room, claim.task_id == event.task_id, claim.fencing_token == event.fencing_token,
         claim.kind.in_(CLAIMS))).where(
             batch.in_({card.batch for card in cards}), event.room.in_({card.row.room for card in cards}),
-            event.kind.in_((*CLAIMS, *_ENDS, *_STOPS, "progress", "waiting")),
+            or_(event.kind.in_((*CLAIMS, *_ENDS, *_STOPS, "waiting")), confirms_start(event)),
             or_(event.task_id.in_({card.row.task_id for card in cards}), *turns)).order_by(event.at, event.id))
     found = defaultdict(list)
     for ident, room, task_id, kind, at in rows:
@@ -92,25 +98,33 @@ async def _journal(s: AsyncSession, cards: list[_Card]) -> dict[str, list[tuple[
     return found
 
 
+def _deadline(card: _Card, since: datetime) -> datetime:
+    """As in `attention`, but the silence is counted from the turn of the card and not from the moment it was given."""
+    checkpoint = card.row.next_checkpoint_at
+    return checkpoint if checkpoint and checkpoint > card.at else since + DEFAULT_STALE_WINDOW
+
+
 def _stage(card: _Card, session: list[_Card], journal: list[tuple[Key, str, datetime]], now: datetime) -> Stage:
     """session: cards of batches in the same hands, in the order they were given."""
     def times(*kinds: str) -> list[datetime]:
         return [at for key, kind, at in journal if key == card.key and kind in kinds]
 
-    reports = times("progress")
-    reported, given = bool(reports), min(times(*CLAIMS), default=card.at)
+    marks = times(REPORT, RUN_NOTE)
+    reported, started, given = bool(times(REPORT)), bool(marks), min(times(*CLAIMS), default=card.at)
     if card.returned:
-        return Stage("returned", max(times("released"), default=None), reported)
+        return Stage("returned", max(times("released"), default=None), reported, started=started)
     if _parked(card, now):
-        return Stage("parked", max(times("waiting"), default=None), reported)
+        return Stage("parked", max(times("waiting"), default=None), reported, started=started)
     if card.row.status == "blocked":
-        return Stage("blocked", max(times(*_STOPS), default=None), reported)
-    if after := _before(card.row, [mate.row for mate in session[:session.index(card)]], now):
-        return Stage("waiting", given, reported, tuple(after))
-    if reported:
-        return Stage("active", reports[0], reported)
+        return Stage("blocked", max(times(*_STOPS), default=None), reported, started=started)
+    after = tuple(_before(card.row, [mate.row for mate in session[:session.index(card)]], now))
+    if started:  # a fact, even when the card was started out of turn
+        return Stage("active", marks[0], reported, after, started=True)
+    if after:
+        return Stage("waiting", given, after=after)
     if led([mate for mate in session if mate.batch == card.batch and mate.row.status == "in_progress"], now) is card:
-        return Stage("next", turn_began(card.at, [(kind, at) for key, kind, at in journal if key != card.key]))
+        since = turn_began(card.at, [(kind, at) for key, kind, at in journal if key != card.key])
+        return Stage("next", since, overdue=_deadline(card, since) <= now)
     return Stage("given", given)
 
 
@@ -131,6 +145,20 @@ async def batch_stages(s: AsyncSession, keys: Collection[Key], now: datetime) ->
     with reading_as(personal=False):
         return {card.key: _stage(card, hands[card.row.room, card.row.holder_instance, card.row.lease_holder],
                                  journal[card.batch], now) for card in cards if card.key in keys}
+
+
+async def reserved(s: AsyncSession, held: Iterable[tuple[Any, str | None]], now: datetime) -> set[Key]:
+    """Held cards whose work has not begun. held: cards with the batch of their lease (`batch_now`).
+    Without batches there is no query."""
+    keys = {(task.room, task.task_id) for task, batch in held if batch}
+    found = await batch_stages(s, keys, now) if keys else {}
+    return {key for key, stage in found.items() if stage.name != "returned" and not stage.started}
+
+
+def batch_now(task: Any) -> Any:
+    """SQL column: the batch of the present lease of a card, NULL without a holder."""
+    batch = _batch_query(task.room, task.task_id, task.fencing_token).scalar_subquery()
+    return case((task.lease_holder.is_not(None), batch))
 
 
 async def batch_mates(s: AsyncSession, batches: Iterable[str], now: datetime) -> set[Key]:

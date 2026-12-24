@@ -16,9 +16,8 @@ from vera_shared.office.batches import Card, batch_mode, bonds, one_after_anothe
 from vera_shared.room.claim_gate import answered_questions
 from vera_shared.room.privacy import may_name
 from vera_shared.room.task_view import task_dict
+from vera_shared.room.work_start import BATCH, CLAIMS
 
-BATCH = "batch"
-CLAIMS = ("claimed", "rebind")
 #: a waiting card is free again this long after the last sign of life of its session
 WAIT_LEASE = timedelta(minutes=30)
 RULE = ("Карточку с непустым after начинайте только после названных в нём: их файлы общие или не указаны. Не отдавайте "

@@ -1,5 +1,4 @@
 import { inArea } from "../area.js";
-import { queued } from "../batch-stage.js";
 import { statusOf } from "../ui.js";
 import { cardKey, utcMs } from "../views/agents-now-model.js";
 
@@ -33,7 +32,7 @@ export function flowStage(item) {
   const {group} = statusOf(item);
   if (group === "new") return "new";
   if (group === "stuck") return "problems";
-  if (group === "waiting" || queued(item) || ["waiting","handoff_pending","paused"].includes(item.state)) return "wait";
+  if (group === "waiting" || ["waiting","handoff_pending","paused"].includes(item.state)) return "wait";
   return group === "work" && item.state === "in_progress" && item.holder ? "work" : null;
 }
 
@@ -106,7 +105,7 @@ const STAGE_OF_GROUP = {work:"work", stuck:"stuck", done:"done"};
 export function cardView(item) {
   const status = statusOf(item);
   return {room:item.room, id:item.task_id, title:item.title, word:status.word,
-    stage:queued(item) || item.state === "waiting" || item.state === "paused" ? "waiting" : STAGE_OF_GROUP[status.group] ?? "waiting"};
+    stage:item.state === "waiting" || item.state === "paused" ? "waiting" : STAGE_OF_GROUP[status.group] ?? "waiting"};
 }
 export const openCards = board => (board?.items ?? []).filter(i => !["done","cancelled"].includes(i.state));
 

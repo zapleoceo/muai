@@ -1,6 +1,6 @@
 /** Модель раздела «Сейчас» (docs/agents-now.md): склейка ответов API по комнате и номеру карточки.
  * Чистые функции: ни DOM, ни сети, ни часов — время приходит параметром. */
-import { queued } from "../batch-stage.js";
+import { mayBeSilent, notStarted } from "../batch-stage.js";
 import { parseUtc } from "../format.js";
 import { actorName, executorName, statusOf } from "../ui.js";
 import { archived } from "./agent-data.js";
@@ -52,7 +52,7 @@ function people(agents, overview) {
   for (const person of executors) {
     // Одна ссылка у двоих не доказывает, кто из них держит карточку.
     const ref = uses.get(person.registration_reference) === 1 ? person.registration_reference : null;
-    for (const task of person.tasks ?? []) {
+    for (const task of [...(person.tasks ?? []), ...(person.reserved ?? [])]) {
       const key = cardKey(task.room, task.task_id);
       byCard.set(key, { ref: byCard.get(key)?.ref ?? ref, name: executorName(person), person, task });
     }
@@ -69,9 +69,10 @@ function cards({ board, stuck, overview }, now) {
     return found;
   }
   for (const person of overview?.executors ?? []) {
-    for (const t of person.tasks ?? []) {
-      const step = utcMs(t.last_progress_at);
-      found.set(cardKey(t.room, t.task_id), { base: now, item: { room: t.room, task_id: t.task_id, title: t.title,
+    const held = [...(person.tasks ?? []).map(t => [t]), ...(person.reserved ?? []).map(t => [t, {stage: "given", after: []}])];
+    for (const [t, batch] of held) {
+      const step = batch ? null : utcMs(t.last_progress_at);
+      found.set(cardKey(t.room, t.task_id), { base: now, item: { batch, room: t.room, task_id: t.task_id, title: t.title,
         state: "in_progress", holder: { agent: person.agent, session: person.session },
         progress_age_s: step === null ? null : (now - step) / 1000 } });
     }
@@ -94,8 +95,9 @@ function journal(activity) {
 
 const named = (actor) => (actor?.agent ? actorName(actor) : null);
 
-/** Открытое ожидание карточки или null. `since` — с какого времени, `until` — до какого. */
-function waitOf(item, titles, offer) {
+/** Открытое ожидание карточки или null. `since` — с какого времени, `until` — до какого.
+ * `late` — очередь карточки давно подошла, а начала нет: это уже не ожидание. */
+function waitOf(item, titles, offer, late) {
   const w = item.waits_for;
   const since = utcMs(w?.since);
   if (item.asks_owner) {
@@ -112,9 +114,10 @@ function waitOf(item, titles, offer) {
       reason: handoff ? "передача не принята" : "ждёт ответа", since: since ?? (handoff ? utcMs(offer?.at) : null) };
   }
   const titled = (id) => "карточку «" + (titles.get(cardKey(item.room, id)) || id) + "»";
-  if (queued(item)) {
+  if (mayBeSilent(item) && !late) {
     const { stage, since: given, after } = item.batch;
-    return { kind: "task", target: stage === "given" ? "свою очередь" : after.length ? titled(after[0]) : "другую карточку",
+    return { kind: "task", target: stage === "given" ? "свою очередь" : stage === "next" ? "начало работы"
+      : after.length ? titled(after[0]) : "другую карточку",
       reason: statusOf(item).word, since: utcMs(given) };
   }
   if (w?.kind === "task") {
@@ -132,7 +135,8 @@ function waitOf(item, titles, offer) {
 /** Почему карточка застряла, или null. `weight` ставит пропавших первыми. */
 function stuckOf(item, session, step, listed, afterMs, now) {
   const state = utcMs(item.state_since);
-  const still = step ?? utcMs(item.held_since);
+  // Первую на очереди ждут с её очереди, а не с выдачи: до этого исполнитель вёл другую.
+  const still = notStarted(item) ? utcMs(item.batch.since) : step ?? utcMs(item.held_since);
   if (item.state === "lease_expired") return { reason: "исполнитель пропал", since: state, weight: 0 };
   // Живая аренда и свежий шаг важнее молчания связи: длинная работа без опроса — не пропажа.
   const quiet = still === null || now - still > STEP_WARN_S * 1000;
@@ -184,10 +188,12 @@ export function buildNow(data, { now, failed = [] }) {
     };
     if (link?.ref) seen.add(link.ref);
     // Идущую работу не прячем в ожидания из-за незакрытой зависимости: шаги важнее связи карточек.
-    const moving = !queued(item) && item.waits_for?.kind === "task" && item.state === "in_progress" && item.holder
+    const moving = !notStarted(item) && item.waits_for?.kind === "task" && item.state === "in_progress" && item.holder
       && step !== null && now - step <= afterMs;
     const free = !item.holder && ["unassigned", "answered"].includes(item.state);
-    const wait = moving ? null : waitOf(item, titles, offers.get(key));
+    const turn = notStarted(item) && item.batch.stage === "next" ? utcMs(item.batch.since) : null;
+    const late = turn !== null && (item.batch.overdue || now - turn > afterMs);
+    const wait = moving ? null : waitOf(item, titles, offers.get(key), late);
     const stuck = wait || free ? null : stuckOf(item, session, step, listed.has(key), afterMs, now);
     if (wait) rows.wait.push({ ...row, ...wait });
     else if (stuck) rows.stuck.push({ ...row, ...stuck });

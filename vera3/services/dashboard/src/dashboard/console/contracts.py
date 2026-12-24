@@ -49,6 +49,7 @@ class BatchStage(BaseModel):
     reported: bool = False
     after: list[str] = []
     after_hidden: bool = False  # впереди есть карточка, номер которой не называем
+    overdue: bool = False  # очередь подошла давно, а начало ничем не подтверждено
 
 
 class QueueItem(BaseModel):

@@ -1,7 +1,7 @@
 /** Доска без переключателей и без перерисовки: старая задача сверху, новая — внизу колонки.
  * Данные — ресурс `tasks` хранилища; сигнал меняет только карточки с другой подписью
  * (docs/console-live-store.md). */
-import { batchText } from "../batch-stage.js";
+import { batchText, waitingTitle } from "../batch-stage.js";
 import { h } from "../dom.js";
 import { duration, hoursLabel, parseUtc, when } from "../format.js";
 import { reconcile } from "../keyed.js";
@@ -60,7 +60,7 @@ function card(item, open) {
 
 function column([id, title]) {
   return h("section", { class: "kcol", "data-column": id, "aria-label": title },
-    h("h2", { class: "kcol-head" }, title, h("span", { class: "count" }, "0")),
+    h("h2", { class: "kcol-head" }, h("span", { class: "kcol-title" }, title), h("span", { class: "count" }, "0")),
     h("ul", { class: "kcards" }));
 }
 
@@ -131,6 +131,9 @@ export function kanbanBoard({ firstColumn = null, open, loadCompleted }) {
         { key: taskKey, sig: cardSig, create: (item) => card(item, open) });
       held ||= stats.held;
     });
+    const waiting = columns[COLUMNS.findIndex(([id]) => id === "waiting")], title = waitingTitle(groups.waiting);
+    setText(waiting.querySelector(".kcol-title"), title);
+    if (waiting.getAttribute("aria-label") !== title) waiting.setAttribute("aria-label", title);
     counts(completed);
     archiveControls(completed);
     reveal();

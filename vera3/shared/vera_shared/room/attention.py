@@ -34,6 +34,7 @@ class Attention:
     owner_paused: bool = False
     snoozed_until: datetime | None = None
     question_with: str | None = None  # кто отвечает вместо владельца: PM либо Duet и Dot
+    batched: bool = False  # взята вместе с другими: начата ли она, скажет office.batch_stages
 
 
 def humanize(delta: timedelta) -> str:

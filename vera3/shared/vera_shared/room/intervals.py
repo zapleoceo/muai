@@ -10,6 +10,9 @@ paused, review, blocked/question, waiting; progress/heartbeat/rebind лишь о
 если он позже начала, иначе последнее событие (нулевой отрезок отбрасывается). `waiting`
 режется по `until_seconds` из `data`; провал между этим сроком и следующим событием той же
 дорожки — `unknown` (единственное место, где он рисуется).
+Карточка, выданная вместе с другими (`batch` у события взятия), сначала `reserved`: аренда не начало работы. `work` у неё
+начинается с подтверждённой отметки под этой арендой (`work_start`), а если аренда кончилась молча, `work` длится до
+последнего события исполнителя, дальше `unknown`. Без колонок `start_marks` в событиях правило не действует.
 Пустые продления аренды в журнал не пишутся, `heartbeat` есть только у продления, которое меняет
 сессию держателя или приходит первым после срока waiting (`task_lease.renewal_note`).
 """
@@ -20,9 +23,11 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-WORK, PAUSED, REVIEW, BLOCKED, WAITING, UNKNOWN = (
-    "work", "paused", "review", "blocked", "waiting", "unknown")
-SEGMENT_KINDS = (WORK, PAUSED, REVIEW, BLOCKED, WAITING, UNKNOWN)
+from vera_shared.room.work_start import CLAIMS
+
+WORK, PAUSED, REVIEW, BLOCKED, WAITING, UNKNOWN, RESERVED = (
+    "work", "paused", "review", "blocked", "waiting", "unknown", "reserved")
+SEGMENT_KINDS = (WORK, PAUSED, REVIEW, BLOCKED, WAITING, UNKNOWN, RESERVED)
 
 _TO_WORK = {"claimed", "resumed", "unblocked", "handoff_accept", "ack_answer"}
 _OPEN_WORK = {"progress", "heartbeat", "rebind"}
@@ -30,6 +35,7 @@ _STATE = {"paused": PAUSED, "review": REVIEW, "blocked": BLOCKED, "question": BL
           "waiting": WAITING}
 _CLOSE = {"released", "done", "lease_expired"}
 _EXCLUSIVE = {"claimed", "handoff_accept"}
+_LEASES = {*CLAIMS, "handoff_accept"}
 
 _Lane = tuple[str, str]
 
@@ -62,6 +68,33 @@ class _Builder:
         self.out: list[Segment] = []
         self.open: dict[_Lane, _Open] = {}
         self.gap_from: dict[_Lane, datetime] = {}
+        # the lease in force, if it belongs to a batch
+        self.batch: str | None = None
+        self.fence: int | None = None
+        self.holder: str | None = None
+        self.seen: datetime | None = None  # the last event of the holder
+        self.begun: set[str] = set()  # batches in which the start is confirmed
+
+    def lease(self, lane: _Lane, e: Any) -> None:
+        self.batch, self.fence, self.holder = getattr(e, "batch", None), getattr(e, "fencing_token", None), e.agent
+        if self.batch and e.kind == "rebind":
+            # the same work goes on under a new session, a pause included
+            for other in [x for x in self.open if x != lane]:
+                cur = self.open[other]
+                self.close(other, e.at)
+                self.open.setdefault(lane, _Open(cur.kind, e.at, cur.cap))
+
+    def confirms(self, e: Any) -> bool:
+        return bool(self.batch and getattr(e, "confirmed", False) and e.fencing_token == self.fence)
+
+    def lost(self, lane: _Lane, at: datetime) -> None:
+        """The lease ran out in silence. In a batch the end of the work is known only up to the last sign of it."""
+        cur = self.open.get(lane)
+        if cur and self.batch and cur.kind == WORK and self.seen and self.seen < at:
+            self.close(lane, max(self.seen, cur.start))
+            self.add(lane, UNKNOWN, max(self.seen, cur.start), at)
+        else:
+            self.close(lane, at)
 
     def add(self, lane: _Lane, kind: str, start: datetime, end: datetime) -> None:
         if end > start:
@@ -86,19 +119,32 @@ class _Builder:
 def _apply(b: _Builder, e: Any) -> None:
     if e.kind in _CLOSE:
         for lane in ([(e.agent, e.session or "")] if e.agent else list(b.open)):
-            b.close(lane, e.at)
+            (b.lost if e.kind == "lease_expired" else b.close)(lane, e.at)
+        b.batch = None
         return
     if not e.agent:
         return
     lane = (e.agent, e.session or "")
     if e.kind in _EXCLUSIVE:
         for other in [x for x in b.open if x != lane]:
-            b.close(other, e.at)
+            (b.lost if e.kind == "claimed" else b.close)(other, e.at)
+    if e.kind in _LEASES:
+        b.lease(lane, e)
+    if e.agent == b.holder:
+        b.seen = e.at
+    if confirmed := b.confirms(e):
+        b.begun.add(b.batch)
     cur = b.open.get(lane)
     target = WORK if e.kind in _TO_WORK else _STATE.get(e.kind)
-    if target is None and e.kind in _OPEN_WORK and (
-            cur is None or (cur.kind == WAITING and cur.cap and e.at >= cur.cap)):
+    if target is None and (e.kind in _OPEN_WORK or confirmed) and (
+            cur is None or cur.kind == RESERVED or (cur.kind == WAITING and cur.cap and e.at >= cur.cap)):
         target = WORK
+    if target == WORK and b.batch:
+        if e.agent != b.holder:  # the owner lets the card go on, he does not do the work
+            b.close(lane, e.at)
+            return
+        if b.batch not in b.begun:
+            target = RESERVED
     if target is None or (cur and cur.kind == target and target != WAITING):
         return
     if cur:
@@ -117,10 +163,9 @@ def build_segments(events: Iterable[Any], *, now: datetime,
     live = lease_until is not None and lease_until > now
     for lane, cur in list(b.open.items()):
         if live:
-            end = now
+            b.close(lane, now)
         elif lease_until is not None and lease_until > cur.start:
-            end = lease_until
+            b.lost(lane, lease_until)
         else:
-            end = last or cur.start
-        b.close(lane, end)
+            b.close(lane, last or cur.start)
     return sorted(b.out, key=lambda s: (s.start, s.agent, s.session))

@@ -3,22 +3,27 @@
 import { when } from "./format.js";
 
 const WORDS = {
-  given: { word: "выдана, не начата", tone: "neutral", group: "work" },
-  next: { word: "начало не подтверждено", tone: "neutral", group: "work" },
-  waiting: { word: "ждёт очереди", tone: "neutral", group: "work" },
+  given: { word: "выдана, не начата", tone: "neutral", group: "waiting" },
+  next: { word: "начало не подтверждено", tone: "neutral", group: "waiting" },
+  waiting: { word: "ждёт очереди", tone: "neutral", group: "waiting" },
   returned: { word: "вернули в очередь", tone: "warning", group: "new", since: true },
 };
 const HELD = ["in_progress", "stale_progress"];
 
-/** Ждёт у исполнителя, пока он занят другой карточкой. Молчание о ней не застой. */
-export const queued = (item) => ["given", "waiting"].includes(item.batch?.stage)
+/** Держатель есть, а начало работы ничем не подтверждено. Ни одно число не считает такую карточку работой. */
+export const notStarted = (item) => ["given", "next", "waiting"].includes(item.batch?.stage)
   && HELD.includes(item.state) && !item.waiting_until;
+
+/** Другой вопрос: молчание о карточке ещё не застой. У той, чья очередь давно подошла, это уже проблема. */
+export const mayBeSilent = (item) => notStarted(item) && !item.batch.overdue;
+
+/** Название столбца со ждущими: срока у выданных и не начатых нет. */
+export const waitingTitle = (items = []) => (items.some(notStarted) ? "Ждут" : "Ждут срока");
 
 /** Подпись вместо «в работе», «нет движения» и «никто не взял» или null, если обычная подпись верна. */
 export function batchStatus(item) {
   const stage = item.batch?.stage;
-  const fits = queued(item) || (stage === "next" && item.state === "in_progress")
-    || (stage === "returned" && item.state === "unassigned" && !item.waiting_until);
+  const fits = mayBeSilent(item) || (stage === "returned" && item.state === "unassigned" && !item.waiting_until);
   return fits ? { ...WORDS[stage], at: item.batch.since } : null;
 }
 
@@ -35,7 +40,8 @@ export function batchText(item) {
   switch (b.stage) {
     case "given": return `Выдана${at} вместе с другими, отчётов ещё нет`;
     case "next": return `Первая на очереди у исполнителя${at && " с" + at}, отчётов ещё нет`;
-    case "active": return `Начата, первый отчёт${at}`;
+    case "active": return `Начата${at}` + (b.reported ? "" : ", отчётов ещё нет")
+      + (b.after.length || b.after_hidden ? `, но сначала нужно закончить ${ahead(b)}` : "");
     case "waiting": return `Выдана${at}, ждёт ${ahead(b)}`;
     case "parked": return `Отложена исполнителем${at}`;
     case "blocked": return `Остановлена${at}`;

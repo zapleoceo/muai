@@ -6,7 +6,7 @@ const fmt = new Intl.NumberFormat("ru-RU");
 const count = n => fmt.format(n || 0);
 const local = new Intl.DateTimeFormat("ru-RU", {day:"numeric", month:"short", hour:"2-digit", minute:"2-digit", second:"2-digit"});
 const INBOX = [["waiting","Ждут разбора"],["review","Разбираются"],["owner","Нужен ответ"],["answered","Ответ получен"]];
-const TASKS = [["waiting","Без взятия"],["working","В работе"],["blocked","Блокеры"],["owner","Ждут владельца"],
+const TASKS = [["waiting","Без взятия"],["working","В работе"],["reserved","Выданы, не начаты"],["blocked","Блокеры"],["owner","Ждут владельца"],
   ["answered","Ответ получен"],["paused","На паузе"],["deferred","Отложены до срока"]];
 const PRIORITIES = [["0","Срочные"],["1","Высокий"],["2","Обычные"],["3","Пауза (приоритет)"]];
 const PERIODS = [["24h","24 ч"],["7d","7 дней"],["30d","30 дней"]];
@@ -46,7 +46,7 @@ function pane(title, group, keys, chart, period) {
 function priorityPane(group, period) {
   return box("od-side", sub("Состояние сейчас"),
     h("strong", {class:"od-big","data-total":"Задачи"}, count(group.total)),
-    stats(group.states,TASKS), h("h3", {}, "Приоритеты отдельно от статусов"),
+    stats(group.states, TASKS.filter(([id])=>id!=="reserved" || group.states.reserved)), h("h3", {}, "Приоритеты отдельно от статусов"),
     stats(group.priorities, PRIORITIES.map(([id,label])=>[id,id+" · "+label])),
     group.priorities.unknown ? sub("Неизвестный приоритет · "+count(group.priorities.unknown)) : null, period);
 }

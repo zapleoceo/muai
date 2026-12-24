@@ -195,11 +195,20 @@ def _wait(item: TaskItem, now: datetime, rules: AreaRules, marks: Marks,
 def _batch(stage: Stage) -> BatchStage:
     named = [name for key in stage.after if key != HIDDEN and (name := _name(key))]
     return BatchStage(stage=stage.name, since=stage.since, reported=stage.reported, after=named,
-                      after_hidden=len(named) < len(stage.after))
+                      after_hidden=len(named) < len(stage.after), overdue=stage.overdue)
 
 
 async def _stages(s: AsyncSession, keys: set[Key], now: datetime) -> dict[Key, BatchStage]:
     return {key: _batch(stage) for key, stage in (await batch_stages(s, keys, now)).items()} if keys else {}
+
+
+async def item_stages(items: list[TaskItem], now: datetime) -> dict[Key, BatchStage]:
+    """Этапы карточек из общего списка. Ни одной выданной вместе с другими нет — нет и запроса."""
+    keys = {_key(item.row) for item in items if item.attention.batched and item.row.status not in FINAL}
+    if not keys:
+        return {}
+    async with get_session() as s:
+        return await _stages(s, keys, now)
 
 
 async def card_batch(row: RoomTaskRow, events: list[RoomTaskEventRow], now: datetime) -> Waits | None:

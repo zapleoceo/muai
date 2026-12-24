@@ -16,6 +16,7 @@ from vera_shared.room.owner_block import (
     SNOOZE_ACTION,
     parse_snooze,
 )
+from vera_shared.room.work_start import start_marks
 
 from dashboard.console import card_accounting_repo as repo
 
@@ -88,7 +89,7 @@ async def load_events(db: AsyncSession, room: str, task_id: str, now: datetime):
             Event.data["until_seconds"].label("wait_s"),
             Event.data["estimate_hours"].label("estimate_hours"),
             Event.data["previous_estimate_hours"].label("previous_hours"),
-            Event.data["estimate_reason"].as_string().label("estimate_reason"),
+            Event.data["estimate_reason"].as_string().label("estimate_reason"), *start_marks(Event),
         ).where(Event.room == room, Event.task_id == task_id, Event.at <= now).order_by(Event.id)
     )
 

@@ -7,8 +7,10 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Mapping
 from datetime import datetime, timedelta
 
+from vera_shared.office.batch_stages import NOT_STARTED
 from vera_shared.room.attention import (
     ANSWERED,
     BLOCKED,
@@ -24,14 +26,16 @@ from vera_shared.room.attention import (
     UNASSIGNED,
 )
 
+from dashboard.console.contracts import BatchStage
 from dashboard.tasks_service import TaskItem
 
 STUCK_AFTER = timedelta(hours=1)
-STUCK = "stuck"
+STUCK, RESERVED = "stuck", "reserved"
 # Порядок и подписи групп на дашборде; «stuck» первой, остальное — то, что в неё не входит.
 GROUPS: tuple[tuple[str, str], ...] = (
     (STUCK, "застряли"), ("fresh", "в работе, свежие"), ("owner", "ждут владельца"),
     ("progress", "проверить прогресс"),
+    (RESERVED, "выданы, не начаты"),
     ("until", "ждут срока"), ("card", "ждут другую карточку"), ("paused", "на паузе"),
     ("blocked", "заблокированы"), ("handoff", "ждут приёма"), ("answered", "ответ получен"))
 _CANDIDATES = {UNASSIGNED, IN_PROGRESS, STALE_PROGRESS, LEASE_EXPIRED}
@@ -55,8 +59,9 @@ def open_ids(items: list[TaskItem]) -> dict[str, set[str]]:
     return found
 
 
-def bucket(item: TaskItem, open_cards: dict[str, set[str]], now: datetime) -> str | None:
-    """Группа карточки или None для закрытой."""
+def bucket(item: TaskItem, open_cards: dict[str, set[str]], now: datetime,
+           batch: BatchStage | None = None) -> str | None:
+    """Группа карточки или None для закрытой. batch: её этап, если её выдали вместе с другими."""
     row, att = item.row, item.attention
     if att.state in (DONE, CANCELLED):
         return None
@@ -74,6 +79,10 @@ def bucket(item: TaskItem, open_cards: dict[str, set[str]], now: datetime) -> st
         return "card"
     if att.state not in _CANDIDATES:
         return "fresh"
+    if batch and batch.stage in NOT_STARTED and att.state in (IN_PROGRESS, STALE_PROGRESS):
+        # молчание первой на очереди считается с её очереди, у остальных оно законно
+        late = batch.stage == "next" and batch.since is not None and now - batch.since >= STUCK_AFTER
+        return "progress" if late else RESERVED
     last = _last_event(item)
     if last is None or now - last < STUCK_AFTER:
         return "fresh"
@@ -81,11 +90,13 @@ def bucket(item: TaskItem, open_cards: dict[str, set[str]], now: datetime) -> st
     return "progress" if att.state in (IN_PROGRESS, STALE_PROGRESS) else STUCK
 
 
-def assign(items: list[TaskItem], now: datetime) -> list[tuple[TaskItem, str]]:
+def assign(items: list[TaskItem], now: datetime,
+           batches: Mapping[tuple[str, str], BatchStage] | None = None) -> list[tuple[TaskItem, str]]:
     """Открытые карточки с группой. Зависимости считаются по всем карточкам сразу,
     поэтому разбивать по областям нужно после, а не до."""
     open_cards = open_ids(items)
-    pairs = [(item, bucket(item, open_cards, now)) for item in items]
+    pairs = [(item, bucket(item, open_cards, now, (batches or {}).get((item.row.room, item.row.task_id))))
+             for item in items]
     return [(item, group) for item, group in pairs if group is not None]
 
 

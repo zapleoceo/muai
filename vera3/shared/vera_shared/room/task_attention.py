@@ -1,6 +1,7 @@
 """Внимание для набора задач: подтягивает вопросы, паузы и время захвата одним заходом."""
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
@@ -19,6 +20,7 @@ from vera_shared.office import pm_engine
 from vera_shared.room.attention import Attention, attention, attention_dict
 from vera_shared.room.owner_block import BY_OWNER, fold_pauses, parse_snooze, snooze_event
 from vera_shared.room.task_view import task_dict
+from vera_shared.room.work_start import BATCH
 
 
 async def _question_helpers(s: AsyncSession, rooms: set[str], ids: list[str],
@@ -66,10 +68,12 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
         .order_by(RoomTaskEventRow.id))).all()
     pauses: dict[tuple[str, str], list[tuple[str, dict[str, Any] | None]]] = {}
     claimed: dict[tuple[str, str], datetime] = {}
+    batched: set[tuple[str, str]] = set()
     snoozed: dict[tuple[str, str], datetime | None] = {}
     for room, tid, kind, at, data in events:
         if kind == "claimed":
             claimed[(room, tid)] = at
+            (batched.add if (data or {}).get(BATCH) else batched.discard)((room, tid))
         elif kind == "unblocked":
             snoozed.pop((room, tid), None)
         elif kind == "watchdog_action":
@@ -79,7 +83,7 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
             pauses.setdefault((room, tid), []).append((kind, data))
     folded = {key: fold_pauses(evs) for key, evs in pauses.items()}
     paused = {key: any(st.values()) for key, st in folded.items()}
-    return {(r.room, r.task_id): attention(
+    found = {(r.room, r.task_id): attention(
         r, now, open_question_at=asked.get((r.room, r.task_id)),
         question_with=helpers.get((r.room, r.task_id)),
         paused=paused.get((r.room, r.task_id), False),
@@ -87,6 +91,7 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
         snoozed_until=snoozed.get((r.room, r.task_id)),
         claimed_at=claimed.get((r.room, r.task_id)),
         answered_at=answered.get((r.room, r.task_id))) for r in rows}
+    return found | {key: replace(found[key], batched=True) for key in batched & found.keys()}
 
 
 async def tasks_with_attention(s: AsyncSession, rows: list[RoomTaskRow],

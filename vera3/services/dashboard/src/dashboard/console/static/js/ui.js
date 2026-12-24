@@ -1,5 +1,5 @@
 /** Как задача выглядит для человека: статус словами, кто делает, проект, короткая фраза. */
-import { batchStatus, batchText, queued } from "./batch-stage.js";
+import { batchStatus, batchText, mayBeSilent } from "./batch-stage.js";
 import { h } from "./dom.js";
 import { duration, parseUtc, when } from "./format.js";
 
@@ -40,7 +40,7 @@ const CHECK = { word: "нужна проверка", tone: "warning", group: "st
 export function checkpointText(item) {
   if (item.owner_signal || !["blocked", "stale_progress", "lease_expired", "recovery_hold", "paused"].includes(item.state)) return "";
   const at = item.next_checkpoint_at || item.checkpoint;
-  if (!at && queued(item)) return "";  // о ждущей карточке никого не спрашивают
+  if (!at && mayBeSilent(item)) return "";  // о ждущей карточке никого не спрашивают
   return at ? "Контроль " + when(at) : "Контроль не назначен";
 }
 
