@@ -54,7 +54,7 @@ function evidenceLabel(row) {
 }
 
 export function unifiedHistory(report, state, {edit, review, redraw, loadOlder, decide}) {
-  const verdict=(row,label,mine)=>h("button",{type:"button",class:"ghost",onclick:async event=>{
+  const verdict=(row,label,mine)=>h("button",{type:"button",class:"plain",onclick:async event=>{
     event.target.disabled=true;
     try { await decide(row,mine); }
     catch(err) { event.target.disabled=false;event.target.parentElement.append(h("small",{class:"fin-row-warning"},err.message)); }
@@ -90,8 +90,8 @@ export function unifiedHistory(report, state, {edit, review, redraw, loadOlder, 
     if (row.origin==="statement") group.append(h("details",props,h("summary",{},label),
       note(`Источник: выписка ${row.account_source || "банка"}. ${account}, ${row.movement_day}, ${amount}.`)));
     else if (row.origin==="deposit") group.append(h("div",props,label,
-      row.review==="pending" ? h("div",{class:"fin-pair"},verdict(row,"Моя операция",true),verdict(row,"Не моя",false)) :
-      row.review==="decided" ? h("div",{class:"fin-pair"},verdict(row,"Вернуть на проверку",null)) : null));
+      row.review==="pending" ? h("div",{class:"fin-feed-choose"},verdict(row,"Моя операция",true),verdict(row,"Не моя",false)) :
+      row.review==="decided" ? h("div",{class:"fin-feed-choose"},verdict(row,"Вернуть на проверку",null)) : null));
     else group.append(h("button",{...props,type:"button",onclick:()=>row.origin==="ledger"?edit(row):review(row)},label));
   }
   if (!rows.length) body.append(note("Нет записей по этому отбору. Это не подтверждает отсутствие операций в банке."));

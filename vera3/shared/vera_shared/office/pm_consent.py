@@ -26,10 +26,13 @@ _MONEY_PAIRS = (
     (r"перевод|переве[дс]|переказ|возврат|верн[иуё]|средств|\bсч[её]т(?:а|у|е|ом|ов)?\b",
      r"сумм|карт[ауеы]\b|картой|хостинг|домен|клиент|заказчик|подрядчик|поставщик|\d{3}"),
     (r"перевод|переве[дс]|возврат|верн[иуё]|выстав", r"средств|\bсч[её]т(?:а|у|е|ом|ов)?\b"),
-    (r"\bснять|\bснима|\bсним[еу]", r"средств"), (r"оформ", r"возврат"),
+    (r"\bснять|\bснима|\bсним[еу]", r"средств"), (r"оформ", r"возврат(?!ом\b)"),
     (r"перевод|переве[дс]|переказ|перекаж", r"\b(?:ему|ей|им|мам[еі]|пап[еі]|брату|сестр[еі]|жене|другу|коллеге|сотруднику)\b"),
-    (r"продл|продовж|\bextend|\brenew|\bзака(?:зать|зыва|ж)|\bзамов(?:ити|ля|им)|\border (?:a|the|new)\b",
-     r"домен|сервер|\bплан|хостинг|лиценз|ліценз|domain|server|\bplan|hosting|licen[sc]e"))
+    (r"продл|продовж|\bextend|\brenew|\bзака(?:зать|зыва|ж)|\bзамов(?:ити|ля|им)",
+     r"домен|сервер|\bплан|хостинг|лиценз|ліценз|domain|server|\bplan|hosting|licen[sc]e"),
+    # "Order a list on the server" sorts, so what is ordered stands right after the verb.
+    (r"\border (?=(?:an?|the|new)\b)(?:(?!(?:by|on|in|from|list)\b)\S+ ){1,4}(?:domain|server|plan|hosting|licen[sc]e)s?\b"
+     r"(?! by (?:id|name|date|time|size|load|priority)\b)", r"\border"))
 #: A transfer to a person: his name stands in the dative, with a capital letter. «Перевести Веру на …» is not about money.
 _TRANSFER = re.compile(r"\b(?:перевод|переве[дс]|переказ|перекаж)", re.I)
 _TO_PERSON = re.compile(r"(?<!\bв )(?<!\bо )(?<!\bк )(?<!\bна )(?<!\bпо )(?<!\bоб )(?<!\bпри )"
@@ -59,7 +62,9 @@ _STEP_PAIRS = (
      r"\bсдела(?:ть|ем)|\bзроб|\bgrant|\brevoke|\bgive",
      r"(?<!нет )(?<!без )(?<!немає )доступ(?!\w* нет)|\bправ(?:а|о)?\b|полномоч|повноважен|\bадм[иі]н|\bрол[ьи]\b|"
      r"\baccess\b|permission|\badmin|\brole\b"),
-    (r"\badd\b|\bдобав|\bдода",
+    # The role of a test is not a right of a person.
+    (r"\badd\b(?! (?:(?:the|an?) )?(?:admin role|role admin) (?:to|in) (?:(?:the|a) )?(?:tests?|fixtures?)\b)|"
+     r"\bдобав(?!\w* роль admin в (?:тест(?:ы|е|ах)?|фикстур\w*)\b)|\bдода",
      r"\badmin(?:s|istrators?)?\b(?! (?:page|panel|button|menu|tab|route|api|ui)\b)|\bадм[иі]н(?:ом|ы|и|[іи]стратор\w*)\b"),
     (r"удал|видал|\bстере|\bстира|\bсотр|\bстерт|уничтож|знищ|очист|очища|\bснес|\bснос|"
      r"\bdelet|\bremov|\bdrop\b|\bwipe|\bpurge|\btruncat|\berase",
@@ -69,7 +74,8 @@ _STEP_PAIRS = (
     (r"отправ|\bпосла|\bпосыла|\bпошл|перешл|\bнапи(?:са|ш)|\bпиш[еу]м|\bответ(?:ить|им)|отвеча|сообщ(?:ить|а|им)|уведом|"
      r"позвон|надісл|надсила|відправ|повідом|подзвон",
      r"\b(?:клиент|клієнт)(?:у|а|ам|ов|[иі]в|к[аеуи])\b|заказчик|замовник|партн[её]р"),
-    (r"\b(?:reply|respond|write|send|message|e-?mail|notify|tell|answer|call|contact)\b (?:\S+ ){0,6}?(?:client|customer)s?\b"
+    (r"\b(?:reply|respond|write(?! (?:an? |the )?(?:unit )?(?:tests?|code|docs?|mock|stub|wrapper|adapter)\b)|send|message|e-?mail|notify|tell|answer|call|contact)\b (?:\S+ ){0,6}?"
+     r"(?<!\bmcp )(?<!\bapi )(?<!\bhttp )(?:client|customer)s?\b"
      r"(?!\.\w| (?:librar|code|class|id\b|side|tests?\b|in (?:python|typescript|go|rust|java)))", r"client|customer"))
 #: The question names only the choice, so what is chosen stands in the card.
 _CHOICE = re.compile(r"вариант|вар[иі]ант|\boption|\bвыбер|\bвыбир|\bвыбра|\bобра(?:ти|ть)\b|\bобира|\bchoose|\bwhich\b|"
@@ -151,7 +157,7 @@ def owner_decides(question: str, title: str | None, next_action: str | None) -> 
     parts = _sentences(_plain(question))
     step = any(_pair(part, _STEP_PAIRS) and (re.search(_ASKS, part) or part.endswith("?") and not _HOW.match(part))
                for part in parts)
-    if step or names_money(question) or asks_approval(question):
+    if step or names_money(question) or _asks_step(parts):
         return True
     if not _CHOICE.search(_plain(question)):
         return False
@@ -159,12 +165,17 @@ def owner_decides(question: str, title: str | None, next_action: str | None) -> 
         _pair(part, _STEP_PAIRS) for text in (question, title, next_action) for part in _sentences(_plain(text)))
 
 
+def _asks_step(sentences: list[str], *, named: bool = False) -> bool:
+    return any((step := _STEP.search(part)) and (named or re.search(_ASKS, part)
+                                                 or (step.start() == 0 and part.endswith("?")))
+               for part in sentences)
+
+
 def asks_approval(question: str, *, named: bool = False) -> bool:
     """A sentence asks to approve a payment, rights, a message to a person or an irreversible step.
 
     Asking is a word of consent, a question that starts with the step, or `named`: the card waits for the owner.
-    What it misses is not lost, Duet and DOT read every other question.
+    What it misses is not lost, Duet and DOT read every other question. So a numbered choice is not put together here:
+    «Удалить таблицу: А. сейчас, Б. потом?» goes to them first.
     """
-    return any((step := _STEP.search(part)) and (named or re.search(_ASKS, part)
-                                                 or (step.start() == 0 and part.endswith("?")))
-               for part in _sentences(_plain(question)))
+    return _asks_step(_SENTENCE.split(_plain(question)), named=named)
