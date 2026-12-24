@@ -15,6 +15,7 @@ from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 
 from dashboard.console.activity import LABELS
+from dashboard.console.agent_usage import public_label
 from dashboard.console.areas import PERSONAL, area_of, load_rules
 from dashboard.console.overview_contracts import RoleActivity, TimelinePoint
 
@@ -50,18 +51,19 @@ async def populate_timeline(registered, sessions, now: datetime) -> None:
 
 async def role_activity(db, now: datetime) -> list[RoleActivity]:
     """Read bounded, recent broker receipts, separate from connected developers."""
-    query = (select(Call.created_at, Call.meter["agent"].as_string(), Call.success)
+    query = (select(Call.created_at, Call.meter["agent"].as_string(), Call.success,
+                    Call.meter["served"].as_string())
              .order_by(Call.id.desc()).limit(512))
     groups = {}
     since = now - timedelta(hours=1)
-    for at, tool, success in await db.execute(query):
+    for at, tool, success, served in await db.execute(query):
         if not since <= at <= now or tool not in CATALOG:
             continue
         role = role_for_tool(tool)
         if role not in ROLES:
             continue
         if role not in groups:
-            groups[role] = RoleActivity(role=role, label=ROLES[role][0])
+            groups[role] = RoleActivity(role=role, label=ROLES[role][0], model=public_label(served) or None)
         points = groups[role].activity
         if len(points) < 40:
             points.append(TimelinePoint(

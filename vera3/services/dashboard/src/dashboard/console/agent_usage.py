@@ -38,7 +38,7 @@ _AGENTS = {
 Row = dict[str, Any]
 
 
-def _label(value: str | None) -> str:
+def public_label(value: str | None) -> str:
     if not value or not re.fullmatch(r"[\w./:+-]{1,128}", value):
         return ""
     return "" if re.search(r"[0-9a-fA-F]{24}|\d{12}", value) else value
@@ -78,7 +78,7 @@ def _bucket(key: tuple[str, ...], billing: str = "unknown") -> Row:
 class _Report:
     def __init__(self, offset: timedelta):
         self.offset = offset
-        self.label = lru_cache(maxsize=2048)(_label)
+        self.label = lru_cache(maxsize=2048)(public_label)
         self.rows: dict[tuple[str, ...], Row] = {}
         self.seen: set[tuple[str, str, str, str, int]] = set()
 

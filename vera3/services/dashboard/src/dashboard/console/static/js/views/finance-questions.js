@@ -76,7 +76,7 @@ export function questionsPanel({finance, presets, onAnswered}) {
 
   const refuse = item => run(async () => {
     st.refuse = null;
-    await finance("/financier/suggestions/" + item.id + "/reject", {});
+    await finance("/financier/suggestions/" + item.id + "/reject", {seen:item.seen});
     st.said = "Закрыто без ответа";
   });
 

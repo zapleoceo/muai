@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from dashboard.console.library import has_icons
+
 STATIC_DIR = Path(__file__).parent / "static"
 
 SECURITY_HEADERS = {
@@ -14,7 +16,9 @@ SECURITY_HEADERS = {
 
 
 def shell_page() -> str:
-    return (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    """`data-icons` разрешает брать значки из библиотеки: без папки браузер её не запрашивает."""
+    page = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    return page.replace('<body class="dark">', '<body class="dark" data-icons>') if has_icons() else page
 
 
 def login_page() -> str:

@@ -80,3 +80,28 @@ async def test_missing_journal_is_not_shown_as_no_questions(served, chromium, sq
         assert not errors
     finally:
         await page.close()
+
+
+@pytest.mark.asyncio
+async def test_question_that_changed_on_the_server_is_not_closed_from_an_old_screen(
+        served, chromium, sqlite_db, monkeypatch):
+    monkeypatch.setenv("FINANCE_FEED", "on")
+    monkeypatch.setattr(scope, "confirmed_refs", refs)
+    await seed(sqlite_db, ROWS)
+    await create_tables()
+    await suggestions.ask_owner(2, {"question": "Прежний вопрос"})
+    page, errors = await browser.open_console(chromium, served, 375, "#finance")
+    try:
+        view = browser.window(page, "finance").locator(".fin-page")
+        await view.get_by_role("button", name="Транзакции").click()
+        panel = view.locator(".fin-questions")
+        await panel.get_by_text("Прежний вопрос").wait_for()
+        await suggestions.ask_owner(2, {"question": "Новый вопрос"})
+        await panel.get_by_role("button", name="Не отвечать").click()
+        await panel.get_by_role("button", name="Закрыть без ответа").click()
+        await panel.get_by_text("Новый вопрос").wait_for()
+        await panel.get_by_text("изменился, пока вы его читали").wait_for()
+        assert await suggestions.count("question") == 1
+        assert len(errors) <= 1  # сам ответ 409 браузер пишет в консоль
+    finally:
+        await page.close()

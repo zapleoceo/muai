@@ -80,7 +80,7 @@ export function brokerQueues(root, ctx) {
       showArchive = !showArchive;
       if (!showArchive && current && archived(current)) void select(visible.find(q => !archived(q))?.name);
       else renderList();
-    }, "bq-archive"));
+    }, "plain bq-archive"));
   }
   async function load(keep = current?.name) {
     await run("Загружаем цепочки…", async () => {
@@ -207,7 +207,7 @@ export function brokerQueues(root, ctx) {
         }
       } else draft.steps.push({ provider: "", timeout_ms: 8000 });
       drawSteps();
-    }, "bq-add", "plus");
+    }, "plain bq-add", "plus");
     const concurrencyField = h("label", {}, "Параллельность", conc, h("small", {}, "Сколько запросов выполняются одновременно."));
     const budgetField = h("label", {}, "Дневной бюджет, USD", budget);
     const formatField = h("label", {}, "Формат ответа", output);
@@ -350,7 +350,7 @@ export function brokerQueues(root, ctx) {
         saveButton.disabled = false;
       }
     };
-    const saveButton = h("button", { type: "submit", class: "bq-save" }, icon("check"), "Сохранить цепочку");
+    const saveButton = h("button", { type: "submit", class: "primary bq-save" }, icon("check"), "Сохранить цепочку");
     return h("form", { class: "bq-edit", onsubmit: save },
       existing ? null : h("h4", {}, "Новая цепочка"),
       existing ? null : box("bq-edit-top", h("label", {}, "Имя", nameInput), h("label", {}, "Тип", kindSelect)),
