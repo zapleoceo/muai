@@ -22,6 +22,7 @@ from dashboard.console.finance import (
     overview,
     poster_review,
     poster_sync,
+    queue_api,
     sources,
 )
 from dashboard.console.financier import api as financier_api
@@ -33,6 +34,7 @@ router.include_router(mono_api.router)
 router.include_router(calendar_api.router)
 router.include_router(fx_api.router)
 router.include_router(feed_api.router)
+router.include_router(queue_api.router)
 router.include_router(obligations_api.router)
 router.include_router(financier_api.router)
 Month = Annotated[str, Query(pattern=r"^(?:[0-9]{4}-[0-9]{2})?$")]
