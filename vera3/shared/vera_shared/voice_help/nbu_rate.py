@@ -11,6 +11,7 @@ import httpx
 from vera_shared.voice_help.fact_route import PREFIX
 
 NBU_URL = "https://bank.gov.ua/NBUStatService/v1/statdirectory/exchangeNew"
+NBU_PUBLIC_SOURCE = "https://bank.gov.ua/en/markets/exchangerates"
 KYIV = ZoneInfo("Europe/Kyiv")
 
 
@@ -28,10 +29,9 @@ def _parse(rows: object, checked: datetime) -> tuple[str, str] | None:
     except (InvalidOperation, KeyError, ValueError):
         return None
     text = f"Официальный курс НБУ на {day:%d.%m.%Y}: {format(rate, 'f').replace('.', ',')} грн за 1 доллар США."
-    source = f"{NBU_URL}?valcode=USD&date={day:%Y%m%d}&json"
     as_of = datetime.combine(day, datetime.min.time(), tzinfo=KYIV).astimezone(UTC)
     body = {"answer": text, "available": True, "checked_at": checked.isoformat(),
-            "as_of": as_of.isoformat(), "source_url": source, "rate_type": "official NBU"}
+            "as_of": as_of.isoformat(), "source_url": NBU_PUBLIC_SOURCE, "rate_type": "official NBU"}
     return PREFIX + json.dumps(body, ensure_ascii=False), text
 
 
