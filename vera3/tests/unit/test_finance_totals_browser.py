@@ -67,6 +67,7 @@ async def test_all_currencies_open_on_one_honest_scale(served, chromium, width):
         assert await browser.no_sideways_scroll(page)
         bar = await view.get_by_role("group", name="Период графика").evaluate("e => e.scrollWidth <= e.clientWidth")
         assert bar
+        await browser.shot(page, f"fin-totals-{width}")
         assert not errors
     finally:
         await page.context.close()
