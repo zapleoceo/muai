@@ -37,9 +37,7 @@
 .desktop .desk-kanban,.desktop .desk-actions { background:var(--surface); border:1px solid var(--line);
   border-radius:var(--radius-widget); padding:var(--space-3); min-width:0; }
 .desktop .desk-kanban { grid-row:3; grid-column:1/-1; }
-.desktop .desk-actions,.desktop .pending-cancel { grid-column:1/-1; min-width:0; }
-.desktop .pending-cancel { background:var(--surface); border:1px solid var(--line); border-radius:var(--radius-card); padding:4px var(--space-3); }
-.desktop .desk-actions { overflow:hidden; container-type:inline-size; }
+.desktop .desk-actions { grid-column:1/-1; min-width:0; overflow:hidden; container-type:inline-size; }
 .desktop .inbox-feed { grid-column:2; grid-row:4; min-width:0; min-height:0; gap:0;
   border:1px solid var(--line); border-radius:var(--radius-widget); background:var(--surface); overflow:hidden; }
 .desktop .inbox-feed header { display:flex; align-items:center; justify-content:space-between;

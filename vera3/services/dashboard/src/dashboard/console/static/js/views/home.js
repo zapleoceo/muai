@@ -6,7 +6,7 @@ import { h } from "../dom.js";
 import { hoursLabel } from "../format.js";
 import { icon, svg } from "../kit.js";
 import { inboxFeedWidget } from "./inbox-feed.js";
-import { invalidate, pendingCancelData, snapshot, stuckData, taskData } from "../store.js";
+import { invalidate, snapshot, stuckData, taskData } from "../store.js";
 import { agentName, actorName, plural } from "../ui.js";
 import { liveView, reasonForm } from "../view.js";
 
@@ -41,33 +41,6 @@ function askRows(asks, reload) {
     h("li", { class: "ask-author", "data-key": `author:${author}` }, h("h3", {}, agentName(author))),
     ...asks.filter(({ q }) => q.asked_by === author).map((a) => ask(a, reload)),
   ]);
-}
-
-/** «Неприменённые отмены: N» — решения об отмене, записанные в Room, но не исполненные; «Применить» отменяет их от имени владельца. */
-function pendingCancel(pending, reload) {
-  if (!pending) return null;
-  const shown = Object.fromEntries(pending.items.map(i => [i.task_id, i.updated_at]));
-  const apply = async (event) => {
-    if (!confirm(`Отменить задач: ${pending.items.length}? История сохранится.`)) return;
-    const button = event.currentTarget;
-    button.disabled = true;
-    try {
-      await api.applyCancellations(pending.scope_id, shown);
-    } catch (error) {
-      alert(error.message);
-      button.disabled = false;
-    } finally {
-      invalidate();
-      await reload();
-    }
-  };
-  return h("details", { class: "pending-cancel", "data-key": "pending-cancel", "data-pending": String(pending.count) },
-    h("summary", {}, `Неприменённые отмены: ${pending.count}`),
-    !pending.scope_id ? h("p", { class: "faint" }, "Сверка решений об отмене не загружена: полнота неизвестна.")
-      : !pending.count ? h("p", { class: "faint" }, "Все решения об отмене применены.")
-        : h("div", {}, h("ul", { class: "bare pending-list" }, ...pending.items.map((i) => h("li", { "data-key": JSON.stringify([i.room, i.task_id]) },
-          h("strong", {}, i.title), " ", h("small", { class: "faint" }, `${i.project || "Без проекта"} · в комнате: ${i.status} · ${i.source} · ${i.task_id}`)))),
-        h("button", { type: "button", class: "danger", "data-act": "apply-cancellations", onclick: apply }, "Применить")));
 }
 
 const NOT_STUCK = ["owner", "card", "paused", "blocked", "handoff", "progress", "reserved"];
@@ -123,23 +96,20 @@ function only(groups, area) {
 
 export function homeView(root, ctx) {
   return liveView(root, async () => {
-    const [data, stuck, pending] = await Promise.all([
-      snapshot(), stuckData().catch(() => null),
-      pendingCancelData().catch(() => null)]);
+    const [data, stuck] = await Promise.all([snapshot(), stuckData().catch(() => null)]);
     const area = loadArea();
     const groups = only(data.groups, area);
     // «Застряли» считает сервер по честному правилу (1 ч, без ждущих), числа и список — по области.
     // Без ответа сервера прежнее правило не подставляем: колонка пишет «Нет данных».
     groups.stuck = stuck ? stuck.areas[area].items : [];
-    return { ...data, area, groups, stuck, pending, asks: await questions(groups.me) };
-  }, ({ groups, asks, area, doneDay, stuck, pending }, reload) => {
+    return { ...data, area, groups, stuck, asks: await questions(groups.me) };
+  }, ({ groups, asks, area, doneDay, stuck }, reload) => {
     const closed = doneDay?.[area] ?? groups.done.length;
     return [h("div", { class: "home" },
       board(groups, closed, ctx.open, area, stuck),
       inboxFeedWidget(),
       asks.length > 0 && h("section", { class: "desk-actions", "data-key": "questions" },
         headline(asks),
-        h("ul", { class: "bare asks" }, ...askRows(asks, reload))),
-      pendingCancel(pending, reload))];
+        h("ul", { class: "bare asks" }, ...askRows(asks, reload))))];
   });
 }

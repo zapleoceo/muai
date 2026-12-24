@@ -319,7 +319,6 @@
 "tests/unit/test_office_mail_ci_rules.py": 4.0,
 "tests/unit/test_office_mail_ci_service.py": 0.0,
 "tests/unit/test_office_owner_actions_view.py": 0.0,
-"tests/unit/test_office_owner_cancel.py": 2.1,
 "tests/unit/test_office_passport.py": 1.9,
 "tests/unit/test_office_passport_gate.py": 0.3,
 "tests/unit/test_office_pick.py": 0.2,
