@@ -15,6 +15,7 @@ from vera_mcp.auth import client_of
 from vera_mcp.room_common import DisplayName, Ident, Instance, check_session
 from vera_mcp.room_enrollment import room_executor_register, room_rules_ack
 from vera_mcp.room_passport import room_executor_report
+from vera_mcp.session_probe import session_probe
 from vera_mcp.tool_errors import contract_refusals
 
 
@@ -29,5 +30,5 @@ async def room_instance_hello(
     return {"ok": True, **issued, **await after_write(principal, issued["instance"])}
 
 
-INSTANCE_TOOLS = tuple(contract_refusals(fn) for fn in (
-    room_instance_hello, room_executor_register, room_executor_report, room_rules_ack))
+INSTANCE_TOOLS = (*(session_probe(contract_refusals(fn)) for fn in (room_instance_hello, room_executor_register)),
+                  *(contract_refusals(fn) for fn in (room_executor_report, room_rules_ack)))
