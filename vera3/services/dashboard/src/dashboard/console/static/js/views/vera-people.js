@@ -20,55 +20,81 @@ export function peopleView(root) {
   const note = box("vera-map-note");
   const map = createMap({ pick: id => pick(id), center: id => go({ center: id, selected: null, circle: null }), back: () => goBack() });
   const search = peopleSearch(person => pick(person.id));
-  let state = { center: null, selected: null, circle: null }, data, period = "0", asked = 0, drawn;
-  const trail = [];
+  /* Шаг помнит предыдущий (`prev`). `state` — куда идём, `shown` — что на экране: пока карта в пути, они
+     расходятся. `loaded` — чей центр лежит в `data`; undefined — ещё ничей. */
+  let state = { center: null, selected: null, circle: null, prev: null }, shown, data, loaded;
+  let period = "0", asked = 0, drawn, coming;
 
   const person = id => data?.people.find(p => p.id === id);
   const same = (a, b) => a.center === b.center && a.selected === b.selected && a.circle === b.circle;
 
+  /** Новый шаг от того, что человек видит, а не от карты, которая ещё грузится. */
   function go(next) {
     if (next.center === data?.owner_id) next = { ...next, center: null };
-    if (same(next, state)) return;
-    trail.push(state);
-    apply(next);
+    const seen = shown ?? state;
+    if (same(next, seen)) { if (state !== seen) apply(seen); return; }
+    apply({ ...next, prev: seen });
   }
 
   /** @returns {boolean} было ли куда возвращаться */
   function goBack() {
-    if (!trail.length) return false;
-    apply(trail.pop());
+    if (!state.prev) return false;
+    apply(state.prev);
     return true;
   }
 
   /** Сосед есть на карте — показываем его здесь; нет — карта строится вокруг него. */
   function pick(id) {
     if (!Number.isSafeInteger(id) || id < 1) return;
-    if (id === data?.center?.id) go({ ...state, selected: null });
+    const seen = shown ?? state;
+    if (id === data?.center?.id) go({ ...seen, selected: null });
     else if (person(id)) {
-      const circle = state.circle === null || person(id).circle === state.circle ? state.circle : null;
-      go({ ...state, circle, selected: id });
+      const circle = seen.circle === null || person(id).circle === seen.circle ? seen.circle : null;
+      go({ ...seen, circle, selected: id });
     } else go({ center: id, selected: null, circle: null });
   }
 
+  function paintSteps() {
+    back.hidden = !state.prev;
+    home.hidden = state.center === null;
+  }
+
+  /** Карта того же центра уже в пути — ждём её, а не просим вторую; `again` просит заново. */
+  function fetchMap(center, again) {
+    if (!again && coming?.center === center) return coming.answer;
+    const answer = api("vera/people/map" + (center ? "?center=" + center : ""));
+    const clear = () => { if (coming?.answer === answer) coming = undefined; };
+    coming = { center, answer };
+    answer.then(clear, clear);
+    return answer;
+  }
+
   async function apply(next, { reload = false } = {}) {
-    const mine = ++asked, before = state;
+    const mine = ++asked;
     state = next;
-    back.hidden = !trail.length;
-    home.hidden = next.center === null;
-    if (reload || !data || before.center !== next.center) {
+    paintSteps();
+    if (reload) loaded = undefined; // после правки прежние данные устарели, даже если этот запрос обгонит другой шаг
+    if (loaded !== next.center) {
       status.textContent = "Загрузка…";
       try {
-        const fresh = await api("vera/people/map" + (next.center ? "?center=" + next.center : ""));
+        const fresh = await fetchMap(next.center, reload);
         if (mine !== asked || !root.isConnected) return;
         data = fresh;
-        drawn = undefined;
+        loaded = next.center;
       } catch (error) {
-        if (mine === asked) status.textContent = error.message;
+        if (mine !== asked) return;
+        // На экране прежняя карта: шаг не состоялся, повторное нажатие попробует снова.
+        // Человека больше нет (карточки объединили) — «Назад» его пропускает.
+        if (error.status === 404 && shown?.prev === next) shown = { ...shown, prev: next.prev };
+        state = shown ?? state;
+        paintSteps();
+        status.textContent = error.message;
         return;
       }
     }
-    if (next.selected && !person(next.selected)) state = next = { ...next, selected: null };
-    if (next.circle !== null && !data.circles[next.circle]) state = next = { ...next, circle: null };
+    if (next.selected && !person(next.selected)) next = { ...next, selected: null };
+    if (next.circle !== null && !data.circles[next.circle]) next = { ...next, circle: null };
+    state = shown = next;
     paintMap(next);
     paintPanel(next);
   }
@@ -93,7 +119,7 @@ export function peopleView(root) {
   function paintCircles(next) {
     const tokens = circleTokens(data.circles);
     circles.replaceChildren(...(data.circles.length > 1 ? data.circles.map((c, i) => {
-      const chip = button("", () => go({ ...state, circle: state.circle === i ? null : i, selected: null }), "plain vera-map-chip");
+      const chip = button("", () => go({ ...next, circle: next.circle === i ? null : i, selected: null }), "plain vera-map-chip");
       chip.append(h("i", { "aria-hidden": "true" }), h("span", {}, c.name), sub(String(c.count)));
       chip.style.setProperty("--chip", `var(${tokens[i]})`);
       chip.setAttribute("aria-pressed", String(next.circle === i));
@@ -112,18 +138,19 @@ export function peopleView(root) {
   }
 
   /** Никто не выбран: те же близкие словами — ответ без карты и для чтения с экрана. */
-  function overview() {
-    const shown = data.people.filter(p => state.circle === null || p.circle === state.circle).slice(0, NEAREST_SHOWN);
+  function overview({ circle }) {
+    const shown = data.people.filter(p => circle === null || p.circle === circle).slice(0, NEAREST_SHOWN);
     const parts = RING_NAMES.flatMap((name, ring) => {
       const near = shown.filter(p => p.ring === ring);
       return near.length ? [h("h3", {}, name), h("ul", { class: "rows" }, ...near.map(personButton))] : [];
     });
-    return box("vera-person", h("h2", {}, state.circle === null ? "Кто ближе всех" : data.circles[state.circle].name), ...parts);
+    return box("vera-person", h("h2", {}, circle === null ? "Кто ближе всех" : data.circles[circle].name), ...parts);
   }
 
-  function paintPanel({ selected, center }) {
+  function paintPanel(next) {
+    const { selected, center } = next;
     const id = selected ?? center;
-    if (id === null) { panel.replaceChildren(overview()); return; }
+    if (id === null) { panel.replaceChildren(overview(next)); return; }
     const card = box("vera-person"), known = person(id);
     panel.replaceChildren(card);
     panel.scrollTop = 0;
@@ -132,7 +159,7 @@ export function peopleView(root) {
       around: center === id ? null : () => go({ center: id, selected: null, circle: null }),
       focus: pick,
       connected: connections => {
-        if (state.selected !== id) return;
+        if (shown.selected !== id) return;
         map.select(id, connections.map(c => [c.other_id, Math.max(0, Math.min(1, c.weight ?? 0))]));
       },
       done: () => apply(state, { reload: true }),
@@ -146,7 +173,6 @@ export function peopleView(root) {
   const blank = box("vera-map-empty", "Здесь появятся люди, с которыми есть переписка или записанная связь.");
   blank.hidden = true;
   note.append(periods, h("span", {}, "Чем ближе к центру, тем чаще и недавнее общение. Бледные точки — давно не общались."));
-  back.hidden = home.hidden = true;
   root.replaceChildren(h("div", { class: "page vera-map-page" },
     box("vera-map-header", back, box("vera-map-title", title, status), home, search),
     circles,

@@ -31,7 +31,11 @@ export function createMap(actions) {
     cursor: null, circles: [], appear: 1, linked: 0, recent: () => true, center: null, layout: null };
   let frame = 0, moving, glide, palette, theme, linkedAt = 0, placed = false;
 
-  const draw = () => { if (!frame) frame = requestAnimationFrame(render); };
+  const draw = () => {
+    if (frame) return;
+    viewport.dataset.still = ""; // до кадра прежние масштаб и сдвиг в data-атрибутах уже неверны
+    frame = requestAnimationFrame(render);
+  };
 
   function photoOf(node, px) {
     const { id, has_avatar: has } = node.person || node.about;
