@@ -69,9 +69,9 @@ async def _merge(refs: set[str], rows: list[Row], members: dict[int, Row], held:
 
 
 async def _release(refs: set[str], now: datetime) -> None:
-    """Операция с открытым объяснением выходит из вопроса. О парах переводов то же решает `pair_questions`."""
+    """Операция с открытым объяснением выходит из вопроса. О парах переводов то же решает `pair_questions`, о тексте банка `bank_offers`."""
     rows = await _opened()
-    offered = _named([row for row in rows if row["kind"] == "explanation" and not row["key"].startswith("transfer:")])
+    offered = _named([row for row in rows if row["kind"] == "explanation" and not row["key"].startswith(("transfer:", "bank:"))])
     for row in rows:
         if row["kind"] == "question" and (twice := named_in(row) & offered):
             left = await pair_questions.operations(refs, named_in(row) - twice)

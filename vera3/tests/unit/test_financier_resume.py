@@ -39,7 +39,8 @@ def broker(monkeypatch):
 
 
 async def _ledger(db, monkeypatch):
-    await _sim(db, monkeypatch)
+    f7 = await _sim(db, monkeypatch)
+    f7.feed.clear()  # объяснение по плану и вопрос рядом не стоят
     await sql(db, "DELETE FROM fin_transactions WHERE id<>1")
     await sql(db, "INSERT INTO inbox_items (source_kind,source_ref,status,reaction,tx_id,steps)"
                   " VALUES ('transaction','1','decided','to_finance',1,'[]')")

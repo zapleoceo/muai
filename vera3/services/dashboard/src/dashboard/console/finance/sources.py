@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Mapping
 from datetime import UTC, date, datetime, time
 from decimal import Decimal
@@ -544,12 +544,14 @@ def place_quotes(items: list[dict]) -> list[dict]:
     """
     items = [{**i} for i in items]
     direct = [i for i in items if not i["cited"] and not i["inner"]]
-    first = {}
+    first, times = {}, Counter()
     for item in (i for i in items if i["cited"]):
         same = [i for i in direct if _proven(i, item)]
         home = same[0] if len(same) == 1 and same[0]["classification"] in ("receipt", "refund", "transfer") else None
         if not home and item["issuer"] and CLOCK.search(item["header"]):  # та же цитата — та же шапка с днём, временем и автором, тот же текст и место в нём
-            home = first.setdefault((*_money(item), item["kind"], item["header"], *item["quote"]), item)
+            key = (*_money(item), item["kind"], item["header"], *item["quote"])
+            times[item["id"].rpartition("-")[0], key] += 1  # две одинаковые строки одного письма — две оплаты
+            home = first.setdefault((key, times[item["id"].rpartition("-")[0], key]), item)
         home = home or item
         if not home["lead"]:
             home.update(group=home["id"], lead=True)

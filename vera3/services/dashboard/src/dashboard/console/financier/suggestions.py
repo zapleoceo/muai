@@ -72,11 +72,14 @@ async def available(kind: str, key: str, *, tx_id: int | None = None, target_id:
 
 
 async def spoken_for(kind: str, tx_id: int | None) -> bool:
-    """Об операции уже открыто объяснение, а предлагается вопрос, или наоборот, либо она уже в общем вопросе."""
+    """Об операции уже открыто объяснение, а предлагается вопрос, или наоборот, либо она уже в общем вопросе.
+
+    Предложение по тексту банка (`bank:`) не считается: его и вопрос рядом сверяет `bank_offers`, снять могут и его."""
     if kind not in ("question", "explanation") or tx_id is None:
         return False
     return any(row["kind"] != kind or row["key"] != str(tx_id) and "similar" in row["payload"]
-               for row in await naming([tx_id]) if row["status"] == "open" and row["kind"] in ("question", "explanation"))
+               for row in await naming([tx_id]) if row["status"] == "open" and row["kind"] in ("question", "explanation")
+               and not row["key"].startswith("bank:"))
 
 
 async def apply(write: dict[str, Any]) -> None:
