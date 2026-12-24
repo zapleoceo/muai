@@ -1,6 +1,7 @@
 """Репетиция наката 129 на Postgres: приём до, с журналом без обработчика, тень, откат, приём снова. Пределы и отказы."""
 from __future__ import annotations
 
+import asyncio
 import os
 import time
 from typing import Any
@@ -20,6 +21,7 @@ from knowledge_pg_kit import (
     recover_journal,
     run_sql,
 )
+from vera_shared.knowledge import journal
 from vera_shared.knowledge.intake import run_pass
 from vera_shared.knowledge.stats import format_stats, read_stats
 
@@ -93,7 +95,7 @@ async def test_a_forgotten_journal_stops_growing_and_recovers(db):
 async def test_a_failure_of_the_journal_and_its_counter_is_seen(db):
     row = await add_event(db, "a")
     await db.execute("SELECT nextval('knowledge_change_losses')")
-    await db.execute("ALTER SEQUENCE knowledge_change_losses MAXVALUE 1")
+    await db.execute("ALTER SEQUENCE knowledge_change_losses MINVALUE 0 MAXVALUE 1")
     await recover_journal()
     await break_journal(db)
     await db.execute("DELETE FROM events WHERE id = $1", row)
@@ -106,6 +108,24 @@ async def test_a_failure_of_the_journal_and_its_counter_is_seen(db):
     await recover_journal()
     assert (await run_pass(10)).journal_ok
     assert [item[:3] for item in await queue_rows(db)] == [("a", 1, "new"), ("a", 2, "retracted")]
+
+
+async def test_lost_deletions_come_back_in_portions(db, monkeypatch):
+    monkeypatch.setattr(journal, "REQUEUE_ROWS", 2)
+    rows = [await add_event(db, f"e{n}") for n in range(5)]
+    await run_pass(10)
+    await db.execute("ALTER TABLE events DISABLE TRIGGER knowledge_event_removed")
+    await db.execute("DELETE FROM events WHERE id = ANY($1::bigint[])", rows)
+    await db.execute("ALTER TABLE events ENABLE TRIGGER knowledge_event_removed")
+    await db.execute("SELECT nextval('knowledge_change_losses')")
+    taken: list[int] = []
+    for _ in range(100):  # восстановление ждёт и транзакций соседних тестов
+        taken.append((await run_pass(10)).changes)
+        if sum(taken) == 5:
+            break
+        await asyncio.sleep(0.1)
+    assert [n for n in taken if n] == [2, 2, 1]
+    assert (await read_stats()).missed == 0
 
 
 async def test_a_disabled_trigger_is_seen(db):
