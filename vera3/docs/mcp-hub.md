@@ -65,8 +65,13 @@ stateless, JSON-ответы), за которым стоят все серве�
 - Права (`normalize_allow`, `allowed`): `*` (`ALL`) — все коннекторы, включая
   будущие (так по ТЗ владельца #12805 заведены Duet и DOT, T1 §18.2 п.2);
   `проект` — все апстримы проекта, `проект/апстрим` — один. `*` поглощает
-  остальные записи. Чтение и запись хаб не разделяет: что умеет коннектор, то
-  агенту и доступно.
+  остальные записи. Обычно чтение и запись хаб не разделяет: что умеет коннектор, то
+  агенту и доступно. Исключение — коннекторы из `WRITE_GRANT_UPSTREAMS`, сейчас это
+  `aib/broker`: там `*`, `aib` и `aib/broker` дают только чтение, а запись и запуск —
+  только отдельная строка `aib/broker:write` (`WRITE`) у самого агента. `*` её не
+  заменяет и не поглощает. Решает сервер хаба (`needs_write`, `tool_allowed`) по своему
+  списку инструментов чтения, а не по пометкам коннектора: новый инструмент без записи
+  в списке считается записью.
 - `tools_mode` (миграция 102): `full` — `tools/list` отдаёт все инструменты (как
   раньше, для Claude Code и Codex со своим поиском); `catalog` — три инструмента
   каталога для серверных агентов (ленивая загрузка, T1 §18.2 п.4).
@@ -608,7 +613,12 @@ MCP поверх AIbroker `/management/*`: агент читает и меняе
   запросов. Своих лимитов коннектор не добавляет.
 - **Длинный ответ** приходит частями: `shape` отдаёт `json_part`, `length` и `next_offset`; следующую
   часть читает тот же вызов с `offset`. Ролик и картинка — ссылка `result_url` на один час.
-- **Доступ.** Инструменты видят агенты, у кого в `allow` есть `*`, `aib` или `aib/broker`.
+- **Доступ.** `catalog` и `read` видят агенты, у кого в `allow` есть `*`, `aib` или `aib/broker`.
+  `write` и `run` видит и может вызвать только агент со строкой `aib/broker:write`. Остальным хаб
+  отвечает `unknown tool`, до Брокера вызов не доходит. Право сверяется с БД перед каждой записью,
+  без 30 с кэша входа: снятая строка действует со следующего вызова. Если БД недоступна — отказ.
+- **Журнал хаба.** В `hub_calls` у этого коннектора рядом с инструментом стоит операция:
+  `aib__broker__write:projects.delete`, в том числе у отказов.
 
 #### Выпуск ключа
 
@@ -653,6 +663,18 @@ for path in projects models; do
 done
 )
 ```
+
+Потом один раз выдать право записи. По решению владельца («и для чтения и для полного доступа») его
+получают Claude Duet и DOT, остальные агенты только читают. Прежние права обоих остаются:
+
+```bash
+for agent in claude-duet dot; do
+  docker exec vera3-mcp-hub python -m vera_hub.cli agent-set "$agent" --add aib/broker:write
+done
+```
+
+Это отдельный шаг: при смене ключа его не повторяют, иначе вернулось бы снятое руками право. Снять
+право — убрать `aib/broker:write` из списка серверов агента в админке хаба.
 
 Код `503` — скоуп не знает выложенная версия Брокера, `401` — хеш не подхвачен. Затем Duet вызывает
 `read` с `usage` и любую безвредную запись; в `audit.list` она должна стоять как `hub:claude-duet`.
@@ -814,7 +836,7 @@ bearer_token_env_var = "VERA_HUB_TOKEN"
   выкладки один раз `nginx -t && systemctl reload nginx`.
 - CLI в контейнере: `secret <проект/апстрим>` (секрет из stdin),
   `agent-create <имя> [права…]` (печатает токен один раз),
-  `agent-set <имя> [--allow …] [--disable|--enable]` (`set_agent`).
+  `agent-set <имя> [--allow …] [--add …] [--disable|--enable]` (`set_agent`; `--allow` заменяет все права, `--add` добавляет).
 - Монитор подхватывает контейнер сам (список берётся из `compose config`),
   `/healthz` открыт.
 
@@ -831,7 +853,7 @@ bearer_token_env_var = "VERA_HUB_TOKEN"
 | `services/dashboard/src/dashboard/console/vera/hub_login.py` | `vera_hub_login`, `vera_hub_login_return`, `LoginBody`, `redirect_uri` |
 | `shared/vera_shared/hub/status.py` | `hub_status`, `build_status`, `connector_state`, `connector_view`, `public_error` |
 | `services/dashboard/src/dashboard/console/hub_api.py` | `status` — `GET /console/api/hub/status`; `put_category` (тело `Category`) — `POST /console/api/hub/categories` |
-| `shared/vera_shared/hub/names.py` | `PROJECTS`, `ALL`, `HubNameError`, `valid_slug`, `valid_category`, `valid_agent_name`, `tool_name`, `split_tool_name`, `normalize_allow`, `allowed` |
+| `shared/vera_shared/hub/names.py` | `PROJECTS`, `ALL`, `HubNameError`, `valid_slug`, `valid_category`, `valid_agent_name`, `tool_name`, `split_tool_name`, `normalize_allow`, `allowed`, `needs_write`, `tool_allowed`, `WRITE`, `WRITE_GRANT_UPSTREAMS` |
 | `shared/vera_shared/hub/secrets.py` | `hub_key`, `HubKeyMissing`, `seal`, `unseal`, `new_agent_token`, `token_hash` |
 | `shared/vera_shared/hub/spec.py` | `UpstreamSpec` (`validate`), `needs_secret`, `takes_key` |
 | `shared/vera_shared/hub/repo_upstreams.py` | `list_upstreams`, `save_upstream`, `set_health` |
@@ -842,7 +864,7 @@ bearer_token_env_var = "VERA_HUB_TOKEN"
 | `services/mcp-hub/src/vera_hub/upstreams.py` | `Registry` (`upstreams`, `find`, `call`, `close`), `Upstream` (`of`, `blocker`, `secret`), `Client`, `internal_hosts` |
 | `services/mcp-hub/src/vera_hub/upstream_http.py` | `HttpUpstream` (`request`), `missing_scopes` |
 | `services/mcp-hub/src/vera_hub/upstream_stdio.py` | `StdioUpstream` (`request`) |
-| `services/mcp-hub/src/vera_hub/catalog.py` | `Catalog` (`refresh`, `cached`, `tool_spec`, `ensure`, `tools_for`), `prefixed` |
+| `services/mcp-hub/src/vera_hub/catalog.py` | `Catalog` (`refresh`, `cached`, `tool_spec`, `ensure`, `tools_for`), `visible`, `prefixed` |
 | `services/mcp-hub/src/vera_hub/lazy.py` | `META_TOOLS`, `catalog_mode_on`, `catalog_view` |
 | `services/mcp-hub/src/vera_hub/meta.py` | `MetaTools` (`fresh`, `hub_catalog`, `hub_tools`), `tool_result` |
 | `shared/vera_shared/hub/repo_sources.py` | `record_source_call`, `report_useful`, `helps_with` (миграция 104) |

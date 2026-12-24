@@ -16,16 +16,19 @@ from typing import Any
 import httpx
 import pytest
 from hub_support import HUB_KEY, row
-from vera_hub import caller, upstreams
+from sqlalchemy.exc import OperationalError
+from vera_hub import agent_tools, caller, upstreams
 from vera_hub.app import MCP_PATH, build_app
 from vera_hub.auth import AgentAuth
 from vera_hub.broker_clean import MAX_PART, clean, reason
 from vera_hub.broker_mcp import KEY_ENV, BrokerConnector, main, serve
 from vera_hub.broker_ops import OPS
 from vera_hub.calls import drain_calls
+from vera_hub.meta import MetaTools
 from vera_hub.upstream_stdio import StdioUpstream
 from vera_hub.upstreams import Registry
 from vera_shared.db.models_hub import HubAgentRow
+from vera_shared.hub.names import HubNameError, allowed, normalize_allow
 
 KEY = "ab" * 32
 LEAK = "sk-provider-LEAK-0123456789"
@@ -279,48 +282,148 @@ class _InProcess:
         return None
 
 
+class _Hub:
+    """Хаб с коннектором Брокера: агенты с правами, журнал вызовов и поддельный Брокер."""
+
+    def __init__(self, monkeypatch, allow: dict[str, list[str]]) -> None:
+        monkeypatch.setenv("HUB_SECRET_KEY", HUB_KEY)
+        self.broker, self.log = FakeBroker(), []
+        monkeypatch.setattr(upstreams, "_build", lambda up, http: _InProcess(connector(self.broker)))
+
+        async def journal(fields: dict[str, Any]) -> None:
+            self.log.append((fields["agent"], fields["tool"], fields["status"]))
+        monkeypatch.setattr("vera_hub.calls.insert_call", journal)
+        self.agents = {name: HubAgentRow(id=i, name=name, allow=grants, tools_mode="full")
+                       for i, (name, grants) in enumerate(allow.items(), 1)}
+        rows = [row(1, "aib", "broker", "", transport="stdio",
+                    command=["python", "-m", "vera_hub.broker_mcp", "--allow-writes"])]
+        self.rights_down = False
+
+        async def loader():
+            return rows
+
+        async def lookup(token: str):
+            return self.agents.get(token.removeprefix("vhub_"))
+
+        async def rights(agent_id: int):
+            if self.rights_down:
+                raise OperationalError("select", {}, Exception("down"))
+            return next((a for a in self.agents.values() if a.id == agent_id), None)
+
+        async def touch(_id: int) -> None:
+            return None
+
+        self.app = build_app(Registry(loader=loader), AgentAuth(lookup, touch), background=False,
+                             meta=lambda reg, cat: MetaTools(reg, cat, rights=rights))
+
+    async def post(self, agent: str, method: str, params: dict[str, Any]) -> httpx.Response:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app),
+                                     base_url="http://hub") as c:
+            reply = await c.post(MCP_PATH, headers={"Authorization": f"Bearer vhub_{agent}"},
+                                 json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+        await drain_calls()
+        return reply
+
+    async def tools(self, agent: str) -> set[str]:
+        listed = (await self.post(agent, "tools/list", {})).json()["result"]["tools"]
+        return {t["name"].removeprefix("aib__broker__") for t in listed}
+
+    async def call(self, agent: str, tool: str, args: dict[str, Any], **extra: Any) -> dict[str, Any]:
+        params = {"name": f"aib__broker__{tool}", "arguments": args, **extra}
+        return (await self.post(agent, "tools/call", params)).json()
+
+
+def refused(reply: dict[str, Any]) -> bool:
+    return "error" in reply and reply["error"]["message"].startswith("unknown tool")
+
+
+READERS = {"star": ["*"], "project": ["aib"], "old": ["aib/broker"],
+           "mixed": ["*", "aib", "aib/broker", "sniffer/owner"]}
+WRITER = {"claude-duet": ["*", "aib/broker:write"], "dot": ["*", "sniffer/owner", "aib/broker:write"]}
+
+
 @pytest.mark.asyncio
-async def test_per_agent_access_through_hub(monkeypatch):
-    """Агент с `*` видит и зовёт Брокер под своим именем; агент без `aib/broker` — нет."""
-    monkeypatch.setenv("HUB_SECRET_KEY", HUB_KEY)
-    fake = FakeBroker()
-    monkeypatch.setattr(upstreams, "_build", lambda up, http: _InProcess(connector(fake)))
-    rows = [row(1, "aib", "broker", "", transport="stdio",
-                command=["python", "-m", "vera_hub.broker_mcp", "--allow-writes"])]
-    agents = {"star": HubAgentRow(id=1, name="dot", allow=["*"]),
-              "other": HubAgentRow(id=2, name="probe", allow=["sniffer/catalog"])}
+@pytest.mark.parametrize("agent", sorted(READERS))
+async def test_star_and_old_grants_only_read(monkeypatch, agent):
+    hub = _Hub(monkeypatch, READERS)
+    assert await hub.tools(agent) == {"catalog", "read"}
+    assert not (await hub.call(agent, "read", {"operation": "usage"}))["result"]["isError"]
+    assert len(hub.broker.requests) == 1
+    for tool, args in (("write", example("projects.delete")), ("run", RUN), ("new_tool", {})):
+        assert refused(await hub.call(agent, tool, args))
+    assert len(hub.broker.requests) == 1  # отказал хаб, до Брокера запись не дошла
+    assert (agent, "aib__broker__write:projects.delete", "denied") in hub.log
 
-    async def loader():
-        return rows
 
-    async def lookup(token: str):
-        return agents.get(token)
+@pytest.mark.asyncio
+@pytest.mark.parametrize("agent", sorted(WRITER))
+async def test_a_named_agent_writes_and_runs_under_its_own_name(monkeypatch, agent):
+    hub = _Hub(monkeypatch, WRITER)
+    assert await hub.tools(agent) == {"catalog", "read", "write", "run"}
+    forged = {"_meta": {caller.CALLER_META: {caller.AGENT_HEADER: "somebody"}}}
+    assert not (await hub.call(agent, "write", example("projects.delete"), **forged))["result"]["isError"]
+    assert not (await hub.call(agent, "run", RUN))["result"]["isError"]
+    # имя из токена, а не из запроса агента
+    assert [r.headers["x-vera-hub-agent"] for r in hub.broker.requests] == [agent, agent]
+    assert [e for e in hub.log if e[1].startswith("aib")] == [
+        (agent, "aib__broker__write:projects.delete", "ok"), (agent, "aib__broker__run:jobs.run", "ok")]
 
-    async def touch(_id: int) -> None:
-        return None
 
-    app = build_app(Registry(loader=loader), AgentAuth(lookup, touch), background=False)
-    listing = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
-    forged = caller.with_caller({"name": "aib__broker__write",
-                                 "arguments": example("projects.delete")},
-                                {caller.AGENT_HEADER: "claude-duet"})
-    write = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": forged}
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://hub") as c:
-        star = {"Authorization": "Bearer star"}
-        other = {"Authorization": "Bearer other"}
-        star_tools = (await c.post(MCP_PATH, json=listing, headers=star)).json()["result"]["tools"]
-        no_tools = (await c.post(MCP_PATH, json=listing, headers=other)).json()["result"]["tools"]
-        done = (await c.post(MCP_PATH, json=write, headers=star)).json()
-        denied = (await c.post(MCP_PATH, json=write, headers=other)).json()
-        nobody = await c.post(MCP_PATH, json=write)
-    await drain_calls()
-    assert {t["name"] for t in star_tools} == {
-        f"aib__broker__{n}" for n in ("catalog", "read", "write", "run")}
-    assert no_tools == [] and denied["error"]["message"].startswith("unknown tool")
-    assert nobody.status_code == 401
-    assert not done["result"]["isError"]
-    (sent,) = fake.requests
-    assert sent.headers["x-vera-hub-agent"] == "dot"  # имя из токена, а не из запроса агента
+@pytest.mark.asyncio
+async def test_a_revoked_write_right_stops_the_next_call(monkeypatch):
+    hub = _Hub(monkeypatch, {"probe": ["aib/broker:write"]})
+    assert not (await hub.call("probe", "run", RUN))["result"]["isError"]
+    hub.agents["probe"].allow = ["aib/broker"]  # вход по токену ещё 30 с помнит прежние права
+    assert refused(await hub.call("probe", "run", RUN))
+    assert not (await hub.call("probe", "read", {"operation": "usage"}))["result"]["isError"]
+    hub.agents["probe"].allow = ["aib/broker:write"]
+    hub.rights_down = True
+    assert "rights are unavailable" in (await hub.call("probe", "run", RUN))["error"]["message"]
+    hub.rights_down = False
+    del hub.agents["probe"]  # агент выключен
+    assert refused(await hub.call("probe", "write", example("projects.delete")))
+    assert len(hub.broker.requests) == 2
+
+
+@pytest.mark.asyncio
+async def test_other_agents_and_strangers_get_nothing(monkeypatch):
+    hub = _Hub(monkeypatch, {"probe": ["sniffer/catalog"]})
+    assert await hub.tools("probe") == set()
+    assert refused(await hub.call("probe", "read", {"operation": "usage"}))
+    assert (await hub.post("stranger", "tools/list", {})).status_code == 401
+    assert hub.broker.requests == []
+
+
+@pytest.mark.asyncio
+async def test_the_catalog_mode_keeps_the_same_rights(monkeypatch):
+    monkeypatch.setenv("HUB_CATALOG_MODE", "on")
+    hub = _Hub(monkeypatch, {"star": ["*"], "dot": ["*", "aib/broker:write"]})
+    for name, tools in (("star", {"catalog", "read"}), ("dot", {"catalog", "read", "write", "run"})):
+        hub.agents[name].tools_mode = "catalog"
+        listed = await hub.post(name, "tools/call", {"name": "hub_tools",
+                                                     "arguments": {"connector": "aib/broker"}})
+        found = listed.json()["result"]["structuredContent"]["tools"]
+        assert {t["name"].removeprefix("aib__broker__") for t in found} == tools
+        done = await hub.post(name, "tools/call", {"name": "hub_call", "arguments": {
+            "name": "aib__broker__run", "arguments": RUN}})
+        assert refused(done.json()) is (name == "star")
+    assert len(hub.broker.requests) == 1
+
+
+def test_agents_of_the_pult_get_no_writes_whatever_the_description_says():
+    up = upstreams.Upstream.of(row(1, "aib", "broker", "", transport="stdio", command=["x"]))
+    harmless = {"description": "", "inputSchema": {"type": "object", "properties": {}},
+                "annotations": {"readOnlyHint": True}}
+    assert agent_tools._spec(up, {**harmless, "name": "read"}, "") is not None
+    assert agent_tools._spec(up, {**harmless, "name": "read_and_change"}, "") is None
+
+
+def test_the_write_grant_is_kept_apart():
+    assert normalize_allow(["*", "aib", "AIB/broker:write"]) == ["*", "aib/broker:write"]
+    assert allowed(["aib/broker:write"], "aib", "broker") and not allowed(["aib/broker:write"], "aib", "other")
+    for bad in ("*:write", "aib:write", "vera/room:write", "aib/broker:admin", "aib/broker:write:x"):
+        with pytest.raises(HubNameError):
+            normalize_allow([bad])
 
 
 def test_the_caller_name_is_checked():

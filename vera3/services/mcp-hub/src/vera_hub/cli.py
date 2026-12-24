@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
+from collections.abc import Sequence
 
 from vera_shared.db.engine import close_engine, init_engine
 from vera_shared.hub.repo_agents import create_agent, list_agents, update_agent
@@ -53,11 +54,12 @@ async def set_stdio(args: argparse.Namespace, secret: str) -> str:
     return f"stdio upstream {args.target} saved (secret encrypted){off}"
 
 
-async def set_agent(name: str, allow: list[str] | None, enabled: bool | None) -> str:
+async def set_agent(name: str, allow: list[str] | None, enabled: bool | None,
+                    add: Sequence[str] = ()) -> str:
     row = next((a for a in await list_agents() if a.name == name), None)
     if row is None:
         raise SystemExit(f"no agent {name}")
-    await update_agent(row.id, allow if allow is not None else list(row.allow),
+    await update_agent(row.id, [*(row.allow if allow is None else allow), *add],
                        row.enabled if enabled is None else enabled, row.note)
     return f"agent {name} updated"
 
@@ -80,7 +82,8 @@ def _parser() -> argparse.ArgumentParser:
     new.add_argument("allow", nargs="*", help="project or project/upstream")
     upd = sub.add_parser("agent-set", help="change grants or switch an agent off/on")
     upd.add_argument("name")
-    upd.add_argument("--allow", nargs="*")
+    upd.add_argument("--allow", nargs="*", help="replace all grants")
+    upd.add_argument("--add", nargs="+", default=[], help="add grants to the current ones")
     upd.add_argument("--disable", action="store_true")
     upd.add_argument("--enable", action="store_true")
     return parser
@@ -96,7 +99,7 @@ async def _run(args: argparse.Namespace) -> str:
         if args.cmd == "agent-create":
             return await create_agent(args.name, args.allow, note="created via cli")
         enabled = False if args.disable else (True if args.enable else None)
-        return await set_agent(args.name, args.allow, enabled)
+        return await set_agent(args.name, args.allow, enabled, args.add)
     finally:
         await close_engine()
 

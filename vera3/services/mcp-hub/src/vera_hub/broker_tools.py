@@ -126,7 +126,8 @@ _BODY = {"type": "object", "description": "fields from catalog"}
 READ_TOOLS = (
     Tool(CATALOG, "Broker: operations",
          "AI Broker of the owner: list of operations. Pass search (part of a name, e.g. queues, "
-         "projects.limits) to see parameters and body before a call.",
+         "projects.limits) to see parameters and body before a call. Operations of write and run "
+         "need a separate right of the agent: without it these tools are not listed.",
          {"search": {"type": "string"}}, (), {"readOnlyHint": True, "openWorldHint": False}),
     Tool("read", "Broker: read",
          "Read the Broker: spend, calls, health, projects, model chains, models, providers, "

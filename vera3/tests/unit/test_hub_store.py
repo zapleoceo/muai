@@ -185,6 +185,8 @@ async def test_cli_stores_secret_from_stdin_and_manages_agents(sqlite_db, monkey
     assert (await list_agents())[0].enabled is False
     await cli._run(cli._parser().parse_args(["agent-set", "probe", "--enable", "--allow", "vera"]))
     assert (await list_agents())[0].allow == ["vera"]
+    await cli._run(cli._parser().parse_args(["agent-set", "probe", "--add", "aib/broker:write"]))
+    assert (await list_agents())[0].allow == ["aib/broker:write", "vera"]
     with pytest.raises(SystemExit):
         await cli._run(cli._parser().parse_args(["agent-set", "ghost"]))
     with pytest.raises(SystemExit):
