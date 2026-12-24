@@ -74,9 +74,10 @@ async def test_a_run_settled_by_the_next_holder_is_not_his_work(sqlite_db):
     late, end = _run(60, "settled", "codex", 2, (2, 60)), (60, "released", "codex", 2)
     gantt, usage, card = await _screens(sqlite_db, *FIRST, (40, "released", "dot", 1), taken, late, end)
     assert gantt == usage == {"dot": 38} and card["marked"] == 38 * 60
-    # the lease ended in silence: still nothing for the next holder
-    gantt, usage, _ = await _screens(sqlite_db, *FIRST, taken, late, end)
-    assert gantt == usage == {"dot": 38}
+    # the lease ended in silence, or the start is not recorded: still nothing for the next holder
+    for first in (FIRST, FIRST[:1]):
+        gantt, usage, _ = await _screens(sqlite_db, *first, taken, late, end)
+        assert gantt == usage == {"dot": 38}
 
 
 @pytest.mark.parametrize("again", [

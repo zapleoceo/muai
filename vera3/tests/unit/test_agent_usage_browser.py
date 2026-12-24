@@ -45,7 +45,8 @@ async def test_agent_usage_filters_and_charts(served, chromium, width, height):
                     "repeat_tokens": 270,
                 }
             )
-    rows.append({**_bucket((days[-1], "Review", "sample-15", "office-work", "")), "work_ms": 4500000, "held_ms": 9000000})
+    rows.append({**_bucket((days[-1], "Review", "sample-15", "office-work", "")), "work_ms": 4500000, "held_ms": 9000000,
+                 "unknown_ms": 600000})
     for billing, tokens, agent, op in [
         ("free", 216, "Сортировка", "triage"),
         ("subscription", 380, "Embedding", "embed"),
@@ -78,6 +79,7 @@ async def test_agent_usage_filters_and_charts(served, chromium, width, height):
         values = [v.replace("\u00a0", "") for v in await tiles.locator("strong").all_text_contents()]
         assert values == ["6,20 $*", "67027", "216", "380", "92*", "253"]
         await expect(view.locator(".au-coverage")).to_contain_text("Платных запросов без суммы · 1")
+        await expect(view.locator(".au-coverage")).to_contain_text("Неизвестно, чем были заняты карточки: исполнитель молчал · ")
         assert "876,54" not in await view.inner_text()
         assert await view.evaluate("e=>e.scrollWidth<=e.clientWidth+1")
         assert len(requests) == 1

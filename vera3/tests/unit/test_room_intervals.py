@@ -313,6 +313,9 @@ def test_a_run_counts_only_for_the_holding_in_which_it_began():
     # sent in the first holding, begun by the clock of the Broker in the second: the first is over, so nothing is painted
     queued = sent(mark(60, fence=2), "settled", "claude", work=[(52, 60)])
     assert work_of(build_segments([*first, *again, queued, end], now=NOW)) == []
+    # the clock of the Broker is behind: a run sent in the second holding is no work of the first
+    behind = [sent(mark(51, fence=2), "started", "claude"), sent(mark(60, fence=2), "settled", "claude", work=[(25, 60)])]
+    assert work_of(build_segments([first[0], *again, *behind, end], now=NOW)) == [("claude", 50, 60)]
     # another registration of the same agent is another holding, a reconnect of the same one is not
     for taker, until in (("li-2", 30), ("li-1", 60)):
         moved = via(given(30, "rebind", 2, None), taker)
