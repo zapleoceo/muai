@@ -22,6 +22,7 @@ from vera_shared.office.executors.broker_port import (
     BrokerQuotaWindow,
 )
 from vera_shared.office.executors.broker_quota import CAPACITY_FRESH, CLOCK_SKEW, Login
+from vera_shared.office.pm_presence import is_archived
 from vera_shared.room.lease_instances import verified_for_update
 
 #: есть в `_SERVER_KEYS` (lease_instances.py)
@@ -54,19 +55,21 @@ async def read_broker_accounts(s: AsyncSession,
                                now: datetime | None = None) -> dict[str, StoredAccount]:
     """Принципал → последний ответ о его учётке, только чтение, без блокировок.
 
-    Берётся самая новая регистрация принципала. Нет принципала в ответе — о нём ничего не известно.
+    Берётся самая новая регистрация принципала. Она в архиве или их две с одним временем — старые не
+    подменяют её: принципала нет в ответе, о нём ничего не известно.
     Устаревший ответ остаётся записью без учётки: его прогоны держат долю всех имён провайдера."""
     row, now = RoomLeaseInstanceRow, now or datetime.now(UTC)
     newest = select(row.principal, func.max(row.created_at).label("at")).where(
         row.principal.startswith(BROKER_PREFIX)).group_by(row.principal).subquery()
-    rows = await s.execute(select(row.principal, row.instance_id, row.epoch, row.client_info).join(
+    rows = await s.execute(select(
+        row.principal, row.instance_id, row.epoch, row.client_info, row.last_seen_at).join(
         newest, (newest.c.principal == row.principal) & (newest.c.at == row.created_at)))
-    found: dict[str, StoredAccount] = {}
-    for principal, instance_id, epoch, info in rows:
-        stored = _stored(principal, instance_id, epoch, (info or {}).get(ACCOUNT_KEY), now)
-        if stored is not None:
-            found[principal] = stored
-    return found
+    latest: dict[str, list[StoredAccount | None]] = {}
+    for principal, instance_id, epoch, info, seen in rows:
+        latest.setdefault(principal, []).append(None if is_archived(info, seen) else _stored(
+            principal, instance_id, epoch, (info or {}).get(ACCOUNT_KEY), now))
+    return {principal: accounts[0] for principal, accounts in latest.items()
+            if len(accounts) == 1 and accounts[0] is not None}
 
 
 def _stored(principal: str, instance_id: str, epoch: int, raw: Any,
