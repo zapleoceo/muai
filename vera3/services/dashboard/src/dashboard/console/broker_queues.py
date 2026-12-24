@@ -21,6 +21,8 @@ _NAME = Path(pattern=_NAME_PATTERN)
 _UNAVAILABLE = "Цепочки пока недоступны. Попробуйте позже."
 _READ_PENDING = "Просмотр цепочек ещё не подключён."
 _EDIT_PENDING = "Редактирование цепочек включится после выпуска."
+_OLD_BROKER = ("Цепочка не сохранена: Брокер ещё не обновлён и требует тип запроса и дедлайн. "
+               "Повторите после его выпуска.")
 _ERRORS = {404: "Цепочка не найдена. Обновите список.",
            409: "Настройки уже изменились или цепочка закрыта для правок. Обновите список."}
 
@@ -39,9 +41,10 @@ class _Save(BaseModel):
     expected_current: int | None = Field(ge=0, le=2**31 - 1)
     op: str = Field(pattern=r"^[0-9a-f]{32}$")
     kind: Literal["request_type", "agent", "system"] | None = None
-    capability: str = Field(min_length=1, max_length=30)
+    # An agent chain leaves both out: the Broker derives them from its steps.
+    capability: str | None = Field(default=None, min_length=1, max_length=30)
     steps: list[_Step] = Field(min_length=1, max_length=20)
-    deadline_ms: int = Field(gt=0, le=3_600_000)
+    deadline_ms: int | None = Field(default=None, gt=0, le=3_600_000)
     max_concurrency: int | None = Field(default=None, gt=0, le=1000)
     budget_usd_day: float | None = Field(default=None, ge=0)
     data_policy: Literal["personal_ok", "no_personal"] = "personal_ok"
@@ -58,6 +61,8 @@ async def _call(method: str, path: str, json: Any = None, params: dict | None = 
     except httpx.HTTPError:
         raise HTTPException(503, _UNAVAILABLE) from None
     if reply.status_code == 422:
+        if _needs_newer_broker(reply):
+            raise HTTPException(422, _OLD_BROKER)
         found = _problems(reply)
         raise HTTPException(422, "Цепочка не прошла проверку: " + "; ".join(found) if found
                             else "Проверьте поля цепочки.")
@@ -79,6 +84,16 @@ def _problems(reply: httpx.Response) -> list[str]:
         return [str(p) for p in detail["problems"]] if isinstance(detail, dict) else []
     except (ValueError, AttributeError, KeyError, TypeError):
         return []
+
+
+def _needs_newer_broker(reply: httpx.Response) -> bool:
+    """An older Broker requires the two fields an agent chain no longer sends."""
+    try:
+        detail = reply.json().get("detail")
+        return isinstance(detail, list) and any(
+            e.get("type") == "missing" and e["loc"][-1] in ("capability", "deadline_ms") for e in detail)
+    except (ValueError, AttributeError, KeyError, TypeError, IndexError):
+        return False
 
 
 async def queue_detail(name: str) -> Any:

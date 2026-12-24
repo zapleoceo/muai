@@ -245,7 +245,8 @@ async def chat_async_via_broker(
 
     `poll_deadline_s` — per-call ceiling override (default env
     BROKER_JOB_DEADLINE_S): фоновые задачи (ярлыки кластеров) могут ждать
-    занятый free-пул дольше интерактивных.
+    занятый free-пул дольше интерактивных. Не задан — ждём не меньше `wait_s`, который
+    Брокер называет для цепочки агента при постановке.
     `long_poll` — ждать ответ внутри запроса; приоритет задания, в отличие от `interactive`, не меняет.
     `resume_job_id` — джоба, оставшаяся у брокера после прошлого
     BrokerJobPending: опросить её, а не отправлять payload заново.
@@ -306,6 +307,9 @@ async def chat_async_via_broker(
             {"idempotency_key": idempotency_key} if idempotency_key else {}))
     if on_submitted is not None:
         await on_submitted(job["job_id"], payload["labels"]["prompt_version"])
+    if not poll_deadline_s:
+        # Цепочка агента может идти дольше общего потолка: уйти раньше значит потерять ответ последней модели.
+        ceiling = max(ceiling, float(job.get("wait_s") or 0))
     return await _poll_job(c, job["job_id"], ceiling=ceiling,
                            poll_after_s=float(job.get("poll_after_s") or 2), interactive=interactive,
                            long_poll=long_poll,

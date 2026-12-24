@@ -25,6 +25,7 @@ sys.path.insert(0, os.path.join(
 from brain_triage.postprocess import PROJECT_VOCAB  # noqa: E402
 from brain_triage.schemas import TRIAGE_JSON_SCHEMA  # noqa: E402
 from brain_triage.triage_calls import triage_group_batch, triage_one  # noqa: E402
+from vera_shared.llm.broker_client import JOB_POLL_DEADLINE_S  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -157,3 +158,5 @@ async def test_triage_one_passes_schema_not_json_object():
 
     assert captured["response_format"] == TRIAGE_JSON_SCHEMA
     assert captured["response_format"]["type"] != "json_object"
+    # свой срок ожидания: внешний предел на событие не должен сработать раньше и потерять номер задания
+    assert captured["poll_deadline_s"] == JOB_POLL_DEADLINE_S

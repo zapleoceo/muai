@@ -128,3 +128,19 @@ async def test_missing_permission_explains_which_chain_feature_is_unavailable(sq
         saved = await owner.post(BASE + "/agent.t/save", json=SETTINGS)
         assert saved.status_code == 403
         assert saved.json()["detail"] == "Редактирование цепочек включится после выпуска."
+
+
+async def test_an_agent_chain_is_saved_without_a_request_type_and_a_deadline(sqlite_db, broker):
+    settings = {k: v for k, v in SETTINGS.items() if k not in ("capability", "deadline_ms")}
+    async with client(console_app()) as owner:
+        assert (await owner.post(BASE + "/agent.t/save", json=settings)).status_code == 200
+        assert not {"capability", "deadline_ms"} & json.loads(broker["seen"][-1].content).keys()
+        # an older Broker still requires both: the refusal says why nothing was saved
+        broker["reply"] = httpx.Response(422, json={"detail": [
+            {"type": "missing", "loc": ["body", "capability"], "msg": "Field required"}]})
+        reply = await owner.post(BASE + "/agent.t/save", json=settings)
+        assert reply.status_code == 422 and "Брокер ещё не обновлён" in reply.json()["detail"]
+        for detail in ([{"type": "missing", "loc": ["body", "op"]}], ["odd"], [{"type": "missing", "loc": []}], "text"):
+            broker["reply"] = httpx.Response(422, json={"detail": detail})
+            reply = await owner.post(BASE + "/agent.t/save", json=settings)
+            assert reply.status_code == 422 and "не обновлён" not in reply.json()["detail"]
