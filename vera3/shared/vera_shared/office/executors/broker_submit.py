@@ -202,9 +202,11 @@ async def submit_run(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, task
                                   f", verify broker key {run.key}{CLOSE_HINT}" if prior else ""))
             return "policy_unavailable", None
         run.repo = await registered_repo(who, project)
-        # повтор идёт с прежней моделью: другой запрос с тем же ключом брокер отвергнет
-        run.pick = (await pick_model(w, broker, task.room, task.task_id) if prior is None
-                    else prior.pick or ModelPick(w.model))
+        # свой повтор идёт с прежней моделью: другой запрос с тем же ключом брокер отвергнет.
+        # Модель другого исполнителя может быть чужой подписки, поэтому после него выбор новый
+        own = prior is not None and prior.principal == w.principal
+        run.pick = (prior.pick or ModelPick(w.model) if own
+                    else await pick_model(w, broker, task.room, task.task_id))
         if recheck is not None and (
                 why := await recheck(task, project, prior is not None)) is not None:
             return await _no_room(who, run, prior, why)
@@ -215,7 +217,7 @@ async def submit_run(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, task
             capability=w.capability, account_id=w.account_id, project_key=project,
             task_id=task.task_id, prompt="\n\n".join(p for p in parts if p),
             idempotency_key=run.key, model=run.pick.launched,
-            publish_message=publish_message(task.task_id)), again=prior is not None)
+            publish_message=publish_message(task.task_id)), again=own)
     except (StaleLease, TaskNotFound):
         return "lost", None
     except BrokerRefused as exc:

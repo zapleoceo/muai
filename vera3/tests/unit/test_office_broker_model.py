@@ -12,7 +12,8 @@ from test_office_broker_executor import (  # noqa: F401 - env is a fixture
     _ready,
     env,
 )
-from test_office_broker_recovery import _next_executor
+from test_office_broker_recovery import _crash, _grant, _next_executor, _reopen, _task
+from test_office_broker_resume import OTHER, _other
 from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
@@ -119,6 +120,33 @@ async def test_a_repeated_submission_keeps_the_model(sqlite_db, env, chosen):  #
     broker.catalog, broker.lose_answer = (), False
     run = (await _next_executor(sqlite_db, broker)).runs[("main", "t1")]
     assert (run.run_id, run.pick.launched) == (101, OPUS) and [r.model for r in broker.submitted] == [OPUS]
+
+
+@pytest.mark.parametrize(("models", "launched"), [
+    (("opus", "astra"), "gpt-6.1-sol"), (("astra", "opus"), "gpt-6.2-astra")])
+async def test_another_executor_chooses_the_model_again(
+        sqlite_db, env, chosen, monkeypatch, models, launched):  # noqa: F811
+    """The request of broker-claude has not reached the Broker, broker-codex takes the card."""
+    from office_e4_synthetic import router
+    from vera_shared.office.dispatch import live
+
+    monkeypatch.setenv("OFFICE_EXECUTOR_TIERS", f"{PRINCIPAL}:primary,{OTHER}:primary")
+    chosen(*models)
+    broker = FakeBroker()
+    broker.catalog, broker.refuse_submit = CATALOG, "unavailable"
+    ex = await _ready(sqlite_db, broker)
+    await _grant(PRINCIPAL, OTHER)
+    await _offered(sqlite_db, ex)
+    assert (await _task(sqlite_db)).status == "blocked" and not broker.submitted
+    broker.refuse_submit, broker.forbidden_models = None, {MODEL, OPUS}  # not for the Codex profile
+    await _crash(sqlite_db)
+    await _reopen(sqlite_db)
+    other = await _other(broker)
+    assert await live.offer_due(router(), "main", "t1") == 1
+    await other.tick()
+    task = await _task(sqlite_db)
+    assert [r.model for r in broker.submitted] == [launched], task.note
+    assert (task.lease_holder, other.runs[("main", "t1")].run_id) == (OTHER, 101)
 
 
 async def test_only_working_subscription_models_are_read_from_the_catalog():
