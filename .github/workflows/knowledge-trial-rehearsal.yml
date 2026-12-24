@@ -1,0 +1,40 @@
+name: Knowledge trial rehearsal
+# Весь путь пробы на отдельной машине: настоящий compose, Postgres, две копии brain-triage и cron.
+on:
+  push:
+    branches: ["rehearsal/knowledge-trial*"]
+permissions:
+  contents: read
+jobs:
+  trial:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: vera3/scripts/ci_install.sh
+      - name: Install
+        run: bash vera3/scripts/ci_install.sh test
+      - name: Stack
+        working-directory: vera3
+        run: |
+          echo "127.0.0.1 api.telegram.org" | sudo tee -a /etc/hosts
+          printf '%s=test\n' POSTGRES_PASSWORD TOKEN_SECRET INTERNAL_SECRET TELEGRAM_BOT_TOKEN > infra/.env
+          echo OWNER_TELEGRAM_ID=1 >> infra/.env
+          cd infra && docker compose build --quiet brain-triage && docker compose up -d --wait postgres && cd ..
+          cd tests/integration && TELEGRAM_API_ID=1 TELEGRAM_API_HASH=x TELEGRAM_PHONE=+1 PYTHONPATH=.:.. python - <<'PY'
+          import asyncio
+          from sqlalchemy.ext.asyncio import create_async_engine
+          from conftest import reset_schema
+          async def main():
+              async with create_async_engine("postgresql+asyncpg://vera:test@localhost:5433/vera").begin() as c:
+                  await reset_schema(c)
+          asyncio.run(main())
+          PY
+          cd ../.. && docker exec -i vera3-postgres psql -U vera -d vera -q -v ON_ERROR_STOP=1 < infra/migrations/021_schema_migrations.sql
+          cd infra && docker compose up -d --no-build --no-deps brain-triage && sudo systemctl start cron
+      - name: Trial
+        run: sudo ROOT="$PWD/vera3" bash vera3/tests/knowledge_trial_rehearsal.sh
