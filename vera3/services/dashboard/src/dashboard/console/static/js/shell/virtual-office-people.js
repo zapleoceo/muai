@@ -10,7 +10,7 @@ import { cardLoad, cardView, keysOf, leased, openCards, zoneOf } from "./virtual
 
 const HOUR = 3600_000, BINS = 12;
 const LOW_LIMIT = 85;
-const ORDER = ["stuck", "work", "waiting", "free", "unknown"];
+const ORDER = ["stuck", "asks", "work", "waiting", "free", "unknown"];
 const ROLE_ZONE = {secretary:"dispatch", pm:"pm", developer:"dev", otk:"otk", finance:"finance",
   transcriber:"vera", investigator:"vera", translator:"vera", analyst:"vera"};
 const SENT = new Set(["handoff_offer", "offer_sent"]), ACCEPTED = new Set(["handoff_accept", "offer_accepted"]);
@@ -74,8 +74,8 @@ export function stateOf({cards, alive, reported, busy, status, sources}) {
   return alive && reported ? {state:"free", word:"свободен"} : {state:"unknown", word:"неизвестно"};
 }
 
-/** Главная карточка: сначала работа, затем проблема, затем ожидание. */
-export const mainCard = cards => cards.find(c => c.stage === "work") ?? cards.find(c => c.stage === "stuck") ?? cards[0];
+/** Главная карточка: сначала работа, затем вопрос владельцу, проблема и ожидание. */
+export const mainCard = cards => cards.find(c => c.stage === "work") ?? cards.find(c => c.stage === "asks") ?? cards.find(c => c.stage === "stuck") ?? cards[0];
 
 function sessionsOf(agents) {
   return new Map((agents?.accounts ?? []).flatMap(account =>
