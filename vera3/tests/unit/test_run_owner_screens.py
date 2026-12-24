@@ -1,13 +1,11 @@
 """Whose work a Broker run is: the card, the Gantt and the usage give one number. All data is synthetic."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 import pytest
 from dashboard.console.agent_usage import agent_usage
-from dashboard.console.card_coverage import Holding, cover
 from dashboard.console.desktop_gantt import desktop_gantt
-from dashboard.console.office_telemetry_work import WorkRun
 from dashboard.console.task_effort import task_effort
 from sqlalchemy import delete
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
@@ -60,12 +58,6 @@ def _run(minute, state, writer, fence, *work):
     return minute, "progress", writer, fence, {"broker_run": {**mark, "work": list(work)} if work else mark}
 
 
-def _card_counts_by_start() -> bool:
-    """`cover` gives a run only to the holding in which it began. Its own tests are in test_card_coverage."""
-    a, b, c = (datetime(2026, 1, 1, hour) for hour in (1, 2, 3))
-    return not cover(Holding("DOT", "li-1", b, c), [WorkRun("DOT", "office_broker", a, ((a, c),))], []).reported
-
-
 FIRST = (_claim(0, "dot", 1, "li-1"), _run(1, "started", "dot", 1))
 
 
@@ -86,10 +78,7 @@ async def test_a_late_result_counts_for_the_holding_of_its_start(sqlite_db, agai
     """The same agent returns the card and takes it again, or another registration of it goes on."""
     gantt, usage, card = await _screens(
         sqlite_db, *FIRST, *again, _run(60, "settled", "dot", 2, (2, 60)), (60, "released", "dot", 2))
-    assert gantt == usage == {"dot": 28}
-    if not _card_counts_by_start():
-        pytest.skip("the card gets the same rule from PR 686")
-    assert card["marked"] == 28 * 60
+    assert gantt == usage == {"dot": 28} and card["marked"] == 28 * 60
 
 
 async def test_a_reconnect_of_the_same_registration_goes_on(sqlite_db):
