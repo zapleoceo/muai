@@ -1,7 +1,8 @@
-"""The event a wait is tied to: a finished card or an answered question.
+"""The event a wait is tied to: a finished card, an answered question or a finished CI check.
 
 Only an exact mark at the start of the reason proves the link: `depends_on=<id>` (one or several) or
-`question=<qid>`. A number inside the free text may be context or a negation, so it proves nothing."""
+`question=<qid>`. A number inside the free text may be context or a negation, so it proves nothing.
+The check has no mark: the server stores it in the data of the `waiting` event."""
 from __future__ import annotations
 
 import re
@@ -14,6 +15,7 @@ from vera_shared.db.models_room import (
     RoomTaskQuestionRow,
     RoomTaskRow,
 )
+from vera_shared.room.ci_wait import CiCheck
 from vera_shared.room.privacy import visible
 
 DEPENDS, QUESTION = "depends_on", "question"
@@ -31,6 +33,10 @@ def _marked(reason: str | None, kind: str) -> list[str]:
     if _LATE.search(text, at) or any(name != kind for name, _ in found):
         return []
     return [value for _, value in found]
+
+
+def has_mark(reason: str) -> bool:
+    return bool(_LATE.search(reason))
 
 
 def awaited_cards(row: RoomTaskRow) -> set[str]:
@@ -77,6 +83,13 @@ async def awaited_answered(s: AsyncSession, row: RoomTaskRow) -> bool:
                                        event.fencing_token == wait.fencing_token))
     answered = await s.scalar(about.where(event.kind == "answered"))
     return asked is not None and answered is not None and asked < wait.id < answered
+
+
+async def awaited_ci(s: AsyncSession, row: RoomTaskRow) -> CiCheck | None:
+    """The check that the server tied to the wait the card has now."""
+    wait = await _wait_event(s, row)
+    stored = (wait.data or {}).get("ci") if wait else None
+    return CiCheck(**stored) if stored else None
 
 
 async def _named(s: AsyncSession, row: RoomTaskRow, words: set[str]) -> dict[str, str]:

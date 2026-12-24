@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -18,6 +19,7 @@ API = "https://api.github.com"
 TIMEOUT_S = 10.0
 FAILED = ("failure", "timed_out")
 MAX_JOBS = 5
+SHA = re.compile("[0-9a-f]{40}")
 
 
 class GithubUnavailable(Exception):
@@ -121,3 +123,26 @@ async def failed_jobs(http: httpx.AsyncClient, run: RunFacts) -> tuple[str, ...]
     jobs = body.get("jobs") if isinstance(body, dict) else None
     return tuple(str(j.get("name"))[:120] for j in jobs or ()
                  if isinstance(j, dict) and j.get("conclusion") in FAILED)[:MAX_JOBS]
+
+
+async def pull_head(http: httpx.AsyncClient, repo: str, number: int) -> str:
+    """Полный SHA последнего коммита PR."""
+    try:
+        sha = str((await _get(http, f"/repos/{repo}/pulls/{number}"))["head"]["sha"]).lower()
+    except (KeyError, TypeError, ValueError) as e:
+        raise GithubUnavailable(f"pull {repo}#{number}: unexpected body") from e
+    if not SHA.fullmatch(sha):
+        raise GithubUnavailable(f"pull {repo}#{number}: unexpected head")
+    return sha
+
+
+async def check_conclusion(http: httpx.AsyncClient, repo: str, sha: str, name: str) -> str | None:
+    """Итог последней попытки проверки на этом коммите. None: её ещё нет или она не закончена."""
+    try:
+        body = await _get(http, f"/repos/{repo}/commits/{sha}/check-runs",
+                          {"check_name": name, "filter": "latest", "per_page": 100})
+        last = max((run for run in body["check_runs"] if run["name"] == name),
+                   key=lambda run: int(run["id"]), default=None)
+        return last["conclusion"] if last and last["status"] == "completed" else None
+    except (KeyError, TypeError, ValueError) as e:
+        raise GithubUnavailable(f"checks of {repo}@{sha}: unexpected body") from e
