@@ -17,6 +17,7 @@ from vera_shared.timeutil import utc_naive_now
 
 from ingestor_gmail.html_text import has_diff_markup, is_jira_sender
 from ingestor_gmail.html_text import html_to_text as _html_to_text
+from ingestor_gmail.sender_proof import verified_sender
 
 log = logging.getLogger("gmail")
 
@@ -180,6 +181,7 @@ def _format_event(account_email: str, msg: dict) -> dict[str, Any]:
             "from": from_,
             "to": to_,
             **extra,
+            **({"sender_verified": domain} if (domain := verified_sender(msg.get("payload", {}))) else {}),
             **thread_fields(msg),
             **({"bulk": bulk} if (bulk := bulk_markers(headers, msg.get("labelIds"))) else {}),
         },

@@ -139,7 +139,8 @@ export function widgets(ctx, open) {
   function connectorRows() {
     patchChildren(connectorDetails, connectorGroups.map(([title, items]) => h("section", {"data-key": title},
       h("b", {}, title), h("ul", {class: "bare", "aria-label": title}, ...items.map(c => h("li",
-        {"data-key": c.id}, h("b", {}, c.title), " · ", c.state === "off" && c.enabled ? "не настроен" : STATE_WORD[c.state],
+        {"data-key": c.id}, h("b", {}, c.title), " · ", c.state === "off" && c.enabled ? "не настроен"
+          : c.login && c.state === "no_secret" ? "вход через браузер" : STATE_WORD[c.state],
         c.error && c.state !== "pending" ? " — " + c.error : ""))))), true);
   }
   function showConnectorDetails() {

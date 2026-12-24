@@ -24,7 +24,7 @@ from vera_shared.hub.agent_tools import (
     sign_agent_request,
 )
 from vera_shared.hub.names import split_tool_name
-from vera_shared.hub.secrets import hub_key, unseal
+from vera_shared.hub.secrets import hub_key
 from vera_shared.redact_view import redact_tree, redact_view
 
 from vera_hub.calls import record_call
@@ -124,7 +124,7 @@ async def _specs(catalog: Catalog, up: Upstream) -> list[dict]:
     await catalog.ensure(up)
     tools = catalog.cached(up) or []
     names = Counter(t.get("name") for t in tools if isinstance(t.get("name"), str))
-    secret = unseal(up.secret_enc) if up.secret_enc else ""
+    secret = up.secret()
     result = []
     for tool in tools:
         try:
@@ -138,7 +138,7 @@ async def _specs(catalog: Catalog, up: Upstream) -> list[dict]:
 def _output(reply, up: Upstream) -> dict:
     if reply.get("isError"):
         return _ERROR
-    secret = unseal(up.secret_enc) if up.secret_enc else ""
+    secret = up.secret()
     texts = [_clean(c["text"], secret) for c in reply.get("content", [])
              if c.get("type") == "text" and isinstance(c.get("text"), str)]
     if not texts:

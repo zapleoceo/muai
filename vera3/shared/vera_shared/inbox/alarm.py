@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.inbox.owner_actions import LOGIN_SYSTEMS
 
 KIND = "inbox_alarm"
 ATTEMPTS = 6
@@ -27,6 +28,7 @@ class Alarm:
     event_id: int
     title: str
     task_id: str | None
+    login: bool = False
 
 
 async def raise_alarm(db: AsyncSession, event_id: int, *, channel: str, system: str | None = None,
@@ -35,7 +37,7 @@ async def raise_alarm(db: AsyncSession, event_id: int, *, channel: str, system: 
     title = f"{system}: {ACTION_NAMES.get(action or '', 'уведомление безопасности')}" if system else channel
     insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
     made = await db.scalar(insert(Item).values(kind=KIND, id=str(event_id), body={
-        "state": "pending", "title": title, "task_id": task_id, "attempts": 0,
+        "state": "pending", "title": title, "task_id": task_id, "attempts": 0, "login": system in LOGIN_SYSTEMS,
     }).on_conflict_do_nothing(index_elements=["kind", "id"]).returning(Item.id))
     return made is not None
 
@@ -52,7 +54,15 @@ async def claim_alarm(now: datetime) -> Alarm | None:
         if item is None:
             return None
         item.body = {**item.body, "state": "sending", "attempts": item.body["attempts"] + 1, "at": now.isoformat()}
-        return Alarm(int(item.id), item.body["title"], item.body["task_id"])
+        return Alarm(int(item.id), item.body["title"], item.body["task_id"], item.body.get("login") is True)
+
+
+async def alarm_event(message_id: int) -> int | None:
+    """The event of the alarm sent as this Telegram message."""
+    async with get_session() as db:
+        found = await db.scalar(select(Item.id).where(
+            Item.kind == KIND, Item.body["message_id"].as_integer() == message_id).limit(1))
+        return int(found) if found else None
 
 
 async def settle_alarm(event_id: int, state: str, now: datetime, *, receipt: int | None = None,
