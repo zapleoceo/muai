@@ -13,7 +13,7 @@ from vera_shared.office.file_repository import prune_expired
 from vera_shared.room.event_outbox import prune_outbox
 from vera_shared.room.passport_poll import queue_due
 
-from vera_mcp import room_wake
+from vera_mcp import duet_wake, room_wake
 from vera_mcp.events_deliver import deliver_due
 
 log = logging.getLogger(__name__)
@@ -50,6 +50,10 @@ async def run_delivery_loop(*, poll_s: float = POLL_S) -> None:
         except Exception:
             # сбой БД не должен ронять сервис: следующий виток повторит
             log.exception("mcp events: delivery loop iteration failed")
+        try:
+            await duet_wake.wake_for_voice()
+        except Exception as exc:  # noqa: BLE001 — the hourly round still finds the request
+            log.warning("duet wake: voice requests unavailable: %s", type(exc).__name__)
         if time.monotonic() >= next_passport:
             next_passport = time.monotonic() + 30
             try:

@@ -19,7 +19,7 @@ from server_dispatcher.context_client import ContextResult
 from server_dispatcher.owner_rules import OwnerRules
 from server_dispatcher.prompt import build_prompt, has_text
 from server_dispatcher.queue_client import QueueResult
-from server_dispatcher.rules import FALLBACK, NO_TEXT, by_rule
+from server_dispatcher.rules import FALLBACK, NO_CONTEXT, NO_TEXT, by_rule
 from server_dispatcher.trace import SLA_MS, Trace, sla_state
 from server_dispatcher.verdict import BadVerdict, Verdict, parse_verdict
 
@@ -93,14 +93,15 @@ def _decided_by(queue: str, result: QueueResult) -> str:
     return f"queue:{route.get('queue') or queue}@{version if version is not None else '?'}/{len(tried) or '?'}"[:128]
 
 
-async def _context(item: InboxItem, trace: Trace, ports: Ports) -> dict[str, Any] | None:
+async def _context(item: InboxItem, trace: Trace, ports: Ports) -> tuple[dict[str, Any] | None, bool]:
+    """The context, and whether it is complete. A failed or partial read says nothing about an empty input."""
     if item.source_kind != "event" or not item.source_ref.isdecimal():
         trace.add("context", "skip", "no_event")
-        return None
+        return None, True
     budget_ms = int(trace.left_s(CONTEXT_UNTIL_MS) * 1000)
     found = await ports.context.event(int(item.source_ref), budget_ms)
     trace.add("context", "ok" if found.outcome in ("ok", "degraded") else "fail", found.outcome)
-    return found.context
+    return found.context, found.outcome == "ok"
 
 
 def _sure(verdict: Verdict) -> bool:
@@ -166,8 +167,11 @@ async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str, live: bool 
     rules = (OwnerRules(BOTH + "\nПравила агента dispatcher:\n" + policy.agent_rules,
                         str(policy.receipt["agent_version"]), "policy") if policy else await ports.owner_rules())
     trace.add("owner_rules", "ok", f"{rules.origin}:{rules.version}")
-    context = await _context(item, budget, ports)
+    context, complete = await _context(item, budget, ports)
     if not has_text(item, context):
+        if not complete:
+            trace.add("model", "skip", "no_context")
+            return done(NO_CONTEXT.reaction, f"rule:{NO_CONTEXT.rule}", "breach_model", rules_version=rules.version)
         trace.add("model", "skip", "no_text")
         return done(NO_TEXT.reaction, f"rule:{NO_TEXT.rule}", rules_version=rules.version)
     profile = (policy.project_rules if policy else

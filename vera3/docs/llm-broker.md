@@ -73,7 +73,12 @@ out a stuck job to `error` after ~20 min server-side).
 `JOB_POLL_DEADLINE_S` (env `BROKER_JOB_DEADLINE_S`, default **120s** —
 matches the old sync `BROKER_TIMEOUT_S` so callers get the same latency
 ceiling they had before) bounds the poll loop client-side, independent
-of the broker's own ~20-min stale-job timeout.
+of the broker's own ~20-min stale-job timeout. For an agent chain the broker
+answers the submit with `wait_s`, the longest the chain may run; a caller
+without its own `poll_deadline_s` waits at least that long, so the answer of
+the last model is not lost. The job is still submitted once. brain-triage passes
+`poll_deadline_s=JOB_POLL_DEADLINE_S` itself: it has an outer limit per event and
+returns for the waiting job later.
 
 **Every chat-capability call site in Vera is on `chat_async()`** (migrated
 2026-07-10, ahead of the broker disabling sync `/v1/chat`): brain-triage's
@@ -102,8 +107,10 @@ which catches both "missing" and "present but null/empty".
 Plain polling sleeps 5–10 s between polls (`poll_after_s` of the broker), so a finished answer waited for the
 next one. `chat_async(long_poll=True)` holds the poll open instead (`?wait=`, `LONG_POLL_S` = 10 s) and gets the
 answer as soon as the job ends. A job that is still pending, a network error or a 429 is polled again after
-`LONG_POLL_RETRY_S` = 2 s. The job priority does not change, unlike `interactive=True`, which is only for a first
-decision. brain-triage uses it for both its calls, media-worker for photos: the dispatcher waits for their text.
+`LONG_POLL_RETRY_S` = 2 s. The job priority does not change, unlike `interactive=True`. brain-triage uses it for both
+its calls, media-worker for photos: the dispatcher waits for their text. brain-triage adds `interactive=True` for live
+messages (`claim.is_live`), so the Broker claims them before mailings and the archive; with both flags the pause
+between polls stays 2 s.
 
 ### Resuming a job the broker is still working on (2026-09-12)
 

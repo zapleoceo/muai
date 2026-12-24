@@ -24,5 +24,7 @@ def by_rule(item: InboxItem, now: datetime) -> RuleHit | None:
 
 # Модель не ответила: показать владельцу, ничего не терять (T1 §4.3, «реакция по правилу»).
 FALLBACK = RuleHit("needs_owner", "model_unavailable")
+# Служба контекста не ответила, читать нечего: разбор повторится, пустым входящее не считается.
+NO_CONTEXT = RuleHit("needs_owner", "context_unavailable")
 # Ни переписки, ни сути: модели нечего читать, входящее показывается владельцу.
 NO_TEXT = RuleHit("needs_owner", "no_text")

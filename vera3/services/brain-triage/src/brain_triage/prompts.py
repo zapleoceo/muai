@@ -6,11 +6,10 @@ from vera_shared.llm.templates_core import TEMPLATES
 from vera_shared.projects.rules import PROJECTS
 from vera_shared.text_chunks import llm_excerpt
 
-_PROJECT_ENUM = "|".join(PROJECTS)
+from brain_triage.claim import is_bulk
+from brain_triage.config import BATCH_EVENT_CHARS
 
-#: Потолок одного сообщения в групповой пачке. Голова и хвост, а не начало:
-#: итог длинного сообщения (сумма, срок, просьба) обычно стоит в конце.
-BATCH_EVENT_CHARS = 4_000
+_PROJECT_ENUM = "|".join(PROJECTS)
 
 _TRIAGE_CONTEXT = (
     "Контекст Димы: Branch Director IT STEP Academy Jakarta (апрель 2026, "
@@ -65,6 +64,9 @@ TRIAGE_BATCH_PROMPT_HEADER = (
 )
 
 
+_BULK_NOTE = "Здесь не чат, а отдельные письма рассылок. Между собой они не связаны."
+
+
 def _event_block(row: EventRow) -> str:
     """Один блок в батч-промпте — event_id явно в заголовке, чтобы LLM могла
     привязать свой результат к правильному событию."""
@@ -78,4 +80,6 @@ def _event_block(row: EventRow) -> str:
 
 def build_batch_prompt(rows: list[EventRow]) -> str:
     events_block = "\n\n".join(_event_block(r) for r in rows)
+    if all(is_bulk(r) for r in rows):
+        events_block = f"{_BULK_NOTE}\n{events_block}"
     return TRIAGE_BATCH_PROMPT_HEADER.format(n=len(rows), events_block=events_block)

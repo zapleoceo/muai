@@ -508,7 +508,8 @@ async def test_interactive_wait_no_resubmit(monkeypatch, terminal):
 
 
 @pytest.mark.asyncio
-async def test_long_poll_takes_the_answer_at_once_and_keeps_the_priority(monkeypatch):
+@pytest.mark.parametrize("extra,priority", [({}, None), ({"interactive": True}, "interactive")])
+async def test_long_poll_takes_the_answer_at_once_with_a_calm_retry(monkeypatch, extra, priority):
     client = AsyncMock()
     busy = _fake_poll("pending", poll_after_s=30)
     limited = AsyncMock(status_code=429)
@@ -520,10 +521,10 @@ async def test_long_poll_takes_the_answer_at_once_and_keeps_the_priority(monkeyp
     pause = AsyncMock()
     monkeypatch.setattr(bc.asyncio, "sleep", pause)
     text, _ = await bc.chat_async_via_broker(
-        agent="studio", messages=[{"role": "user", "content": "x"}], long_poll=True)
+        agent="studio", messages=[{"role": "user", "content": "x"}], long_poll=True, **extra)
     assert text == "ok"
     post.assert_awaited_once()
-    assert "priority" not in post.await_args.args[-1]
+    assert post.await_args.args[-1].get("priority") == priority
     assert [call.args[0] for call in pause.await_args_list] == [0, 2.0, 2.0]
     assert all(call.kwargs["params"] == {"wait": 10.0} for call in client.get.await_args_list)
 
@@ -587,3 +588,21 @@ async def test_cancelled_job_is_not_replaced_for_other_callers(monkeypatch, opti
                                        capability="chat:fast", resume_job_id=7, **options)
     assert not isinstance(exc.value, bc.BrokerJobErrored)
     post.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wait_s,own,ceiling", [
+    (300, None, 300.0), (None, None, 120.0), (40, None, 120.0), (300, 15.0, 15.0)])
+async def test_an_agent_chain_is_awaited_as_long_as_the_broker_says(monkeypatch, wait_s, own, ceiling):
+    """24.12: цепочка 90+60+30 с дольше общего потолка 120 с — ответ последней модели терялся."""
+    monkeypatch.setattr(bc, "JOB_POLL_DEADLINE_S", 120.0)
+    monkeypatch.setattr(bc, "prepare_payload", AsyncMock(return_value={"labels": {"prompt_version": "1"}}))
+    monkeypatch.setattr(bc, "_client", AsyncMock())
+    post = AsyncMock(return_value={"job_id": 1, "wait_s": wait_s})
+    monkeypatch.setattr(bc, "_post", post)
+    poll = AsyncMock(return_value=("ok", {}))
+    monkeypatch.setattr(bc, "_poll_job", poll)
+    await bc.chat_async_via_broker(agent="memory-judge", messages=[{"role": "user", "content": "x"}],
+                                   queue="agent.memory", poll_deadline_s=own)
+    post.assert_awaited_once()
+    assert ceiling in [*poll.await_args.args, *poll.await_args.kwargs.values()]

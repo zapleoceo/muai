@@ -245,6 +245,18 @@ async def get_message(*, room: str, id: int, task_id: str | None = None,
         return message_dict(row)
 
 
+async def latest_reply(*, room: str, asked: dict[str, str], status: str,
+                       after_id: int = 0) -> tuple[int, str] | None:
+    """Номер и автор последнего ответа. `asked`: номер обращения → агент, которого спросили."""
+    async with get_session() as s:
+        found = (await s.execute(select(RoomMessageRow.id, RoomMessageRow.from_agent).where(
+            RoomMessageRow.room == room, RoomMessageRow.id > after_id, RoomMessageRow.status == status,
+            or_(*(and_(RoomMessageRow.in_reply_to == request, RoomMessageRow.from_agent == agent)
+                  for request, agent in asked.items())),
+        ).order_by(RoomMessageRow.id.desc()).limit(1))).first()
+    return (found[0], found[1]) if found else None
+
+
 async def has_reply(*, room: str, in_reply_to: str, from_agent: str, status: str) -> bool:
     """Есть ли ответ `from_agent` со статусом `status` именно на сообщение `in_reply_to`."""
     async with get_session() as s:

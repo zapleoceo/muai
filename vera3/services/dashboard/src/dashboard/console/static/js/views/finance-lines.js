@@ -1,88 +1,41 @@
 /**
- * Остатки счетов линиями: один график на валюту, общая ось дат, итог отдельной линией.
- * Серии и разрывы готовит сервер (`lines`); курсы не применяются, пропуски не дорисовываются.
+ * Вкладка «История», верх: общий баланс всех валют одним графиком, период, а по кнопке — счета каждой валюты.
+ * Серии и разрывы готовит сервер (`lines`); пропуски не дорисовываются.
  */
 import { h } from "../dom.js";
+import { SLOTS, carriedOn, carriedText, clipRuns, compact, dateTicks, day, mark, money, niceTicks, runPath, svg,
+  valueAt as pointAt } from "./finance-chart-kit.js";
+import { periodBar, visible } from "./finance-period.js";
+import { totalsChart, totalsTable } from "./finance-totals.js";
 
-const SLOTS = 8;
 const W = 1000, H = 200, PAD = 10;
 const hidden = new Set();
 // Day the user picked, per currency (ISO): survives refreshes and filter redraws.
 const picked = new Map();
-const money = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:2});
-const compact = new Intl.NumberFormat("ru-RU", {notation:"compact", maximumFractionDigits:1});
-const day = iso => new Date(iso+"T12:00:00Z").toLocaleDateString("ru-RU",
-  {day:"numeric", month:"short", year:"numeric", timeZone:"UTC"});
-const monthName = (iso, year) => new Date(iso+"T12:00:00Z").toLocaleDateString("ru-RU",
-  {month:"short", ...(year ? {year:"2-digit"} : {}), timeZone:"UTC"}).replace(/\.| г\./g, "");
-
-function svg(tag, props) {
-  const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
-  for (const [k, v] of Object.entries(props)) el.setAttribute(k, String(v));
-  return el;
-}
-
-/** Метка ряда: цвет и форма, чтобы линии различались и без цвета. */
-const mark = (slot, color) => {
-  const el = h("i", {class:"fin-lines-mark", "data-slot":slot < 0 ? "total" : String(slot % SLOTS),
-    "data-shape":slot < 0 ? "line" : String(slot % SLOTS), "aria-hidden":"true"});
-  if (color) el.style.setProperty("--c", color);
-  return el;
-};
-
-function niceTicks(lo, hi) {
-  if (lo === hi) return [lo];
-  const raw = (hi - lo) / 4, power = 10 ** Math.floor(Math.log10(raw));
-  const step = [1, 2, 2.5, 5, 10].map(f => f*power).find(s => s >= raw);
-  const out = [];
-  for (let v = Math.floor(lo/step)*step; v < hi + step*(1-1e-9); v += step) out.push(Math.abs(v) < step*1e-9 ? 0 : v);
-  return out;
-}
-
-function dateTicks(days) {
-  const n = days.length;
-  if (n <= 45) {
-    const every = Math.max(1, Math.ceil(n/6));
-    return days.map((iso, i) => [i, String(Number(iso.slice(8)))]).filter(([i]) => i % every === 0);
-  }
-  const starts = days.map((iso, i) => [i, iso]).filter(([i, iso]) => i === 0 || iso.endsWith("-01"));
-  const every = Math.max(1, Math.ceil(starts.length/6));
-  const kept = starts.filter((_, k) => k % every === 0);
-  if (kept.length > 1 && kept[1][0] < n*.07) kept.splice(1, 1);
-  return kept.map(([i, iso], k) => [i, monthName(iso, k === 0 || iso.slice(5, 7) === "01")]);
-}
 
 function chart(code, days, group, ctx = {}) {
   const n = days.length;
   const x = i => n > 1 ? W*i/(n-1) : W/2;
   const series = [
     ...group.lines.accounts.map((a, i) => ({key:a.account, name:a.account, slot:i, runs:a.runs, inTotal:a.in_total,
-      color:a.color, off:Boolean(a.hidden), ref:a}))
+      color:a.color, off:Boolean(a.hidden), ref:a.source || a}))
       .filter(s => s.runs.length),
     ...(group.lines.total.length ? [{key:"\u0000total", name:"Итог", slot:-1, runs:group.lines.total, inTotal:true}] : []),
   ];
   const id = s => code+"\u0000"+s.key;
   // Account visibility lives on the server (any browser); the total's switch is local.
   const isOff = s => s.slot < 0 ? hidden.has(id(s)) : s.off;
-  const valueAt = (s, d) => {
-    for (const r of s.runs) if (d >= r.start && d < r.start + r.values.length) return [Number(r.values[d-r.start]), r.estimated];
-    return null;
-  };
+  const valueAt = (s, d) => pointAt(s.runs, d);
   const figure = h("figure", {class:"fin-lines-chart", "aria-label":"Остатки счетов в "+code});
   const balance = h("span", {class:"fin-lines-total"});
   const displayedDay = h("time", {class:"fin-lines-day"});
   const head = h("div", {class:"fin-lines-head"},
-    h("div", {class:"fin-lines-balance"}, balance, h("span", {class:"fin-lines-unit"}, code === USD ? "USD" : code)),
+    h("div", {class:"fin-lines-balance"}, balance, h("span", {class:"fin-lines-unit"}, code)),
     displayedDay);
   const plot = h("div", {class:"fin-lines-plot", tabIndex:0, role:"slider", "aria-label":"Остатки в "+code+" по дням",
     "aria-valuemin":"1", "aria-valuemax":String(n)});
   const scale = h("div", {class:"fin-lines-scale", "aria-hidden":"true"});
-  const ticks = h("div", {class:"fin-lines-ticks", "aria-hidden":"true"},
-    ...dateTicks(days).map(([i, text], k) => {
-      const t = h("small", {class:k % 2 ? "minor" : ""}, text);
-      t.style.left = x(i)/W*100+"%";
-      return t;
-    }));
+  const ticks = dateTicks(days, i => x(i)/W);
   const tip = h("div", {class:"fin-lines-tip", role:"status"});
   const legend = h("div", {class:"fin-lines-legend"});
   const carried = h("p", {class:"fin-note fin-lines-carried", role:"status"});
@@ -108,11 +61,7 @@ function chart(code, days, group, ctx = {}) {
     for (const s of shown) {
       let previous = null;
       for (const r of s.runs) {
-        // A run that continues the previous one (estimate flag changed) stays joined.
-        const pts = r.values.map((v, k) => [x(r.start+k), y(Number(v))]);
-        if (previous && previous.start + previous.values.length === r.start)
-          pts.unshift([x(r.start-1), y(Number(previous.values.at(-1)))]);
-        const d = pts.map(([px, py], k) => (k ? "L" : "M")+px.toFixed(2)+" "+py.toFixed(2)).join(" ")+(pts.length === 1 ? " h.1" : "");
+        const d = runPath(r, previous, x, y);
         const path = svg("path", {d, class:"fin-lines-path"+(r.estimated ? " estimated" : "")+(s.inTotal ? "" : " outside"),
           "data-slot":s.slot < 0 ? "total" : String(s.slot % SLOTS), "vector-effect":"non-scaling-stroke"});
         if (s.color) path.style.setProperty("--c", s.color);  // CSSOM: атрибут style закрыт CSP
@@ -151,7 +100,7 @@ function chart(code, days, group, ctx = {}) {
       const total = series.find(s => s.slot < 0);
       const sum = total && valueAt(total, current);
       balance.textContent = sum ? (sum[1] ? "≈ " : "")+money.format(sum[0]) : "—";
-      carried.textContent = sum && sum[1] ? carriedText(ctx.missing || [], days[current], code) : "";
+      carried.textContent = sum && sum[1] ? carriedText(carriedOn(ctx.missing || [], days[current]), false) : "";
       carried.hidden = !carried.textContent;
       displayedDay.dateTime = days[current];
       displayedDay.textContent = day(days[current]);
@@ -229,72 +178,49 @@ function chart(code, days, group, ctx = {}) {
 }
 
 let chosen = "";
-const USD = "Общий $";
-const rateFmt = new Intl.NumberFormat("ru-RU", {maximumSignificantDigits:6});
-const stamp = v => v ? v.slice(8, 10)+"."+v.slice(5, 7)+"."+v.slice(0, 4)+" "+v.slice(11, 16)+" UTC" : "";
+let opened = "";  // раскрытая часть под графиком: "accounts", "table" или ничего
 
-/** Runs of known values; a null day breaks the line, nothing is interpolated. */
-function runsOf(values, carried = []) {
-  const runs = [];
-  values.forEach((v, i) => {
-    if (v == null) return;
-    const last = runs.at(-1), estimated = Boolean(carried[i]);
-    if (last && last.start+last.values.length === i && last.estimated === estimated) last.values.push(v);
-    else runs.push({start:i, values:[v], estimated});
-  });
-  return runs;
-}
-
-/** Accounts that entered this day's total without an actual balance: the last confirmed one, or zero when there never was any. */
-function carriedText(missing, iso, code) {
-  const items = missing.filter(m => !m.last_known || m.last_known < iso);
-  return items.length ? "≈ "+items.map(m => (code === USD ? m.currency+" " : "")+"«"+m.account+"» — "+
-    (m.last_known ? "остаток от "+day(m.last_known) : "данных нет, считается 0")).join("; ") : "";
-}
-
-/** Combined view: the same confirmed personal totals as the per-currency charts, in USD at today's rate. */
-function usdPanel(report, days) {
-  const usd = report.balances.usd;
-  const box = h("div", {class:"fin-lines-usd"});
-  const lines = Object.entries(usd.rates).map(([c, v]) => v.gap ? c+": "+v.reason :
-    c+" → USD "+rateFmt.format(v.rate)+" · "+v.source+" · "+stamp(v.quoted_at)+(v.stale ? " · курс не обновился" : "")+(v.approximate ? " · приблизительно" : ""));
-  const known = usd.totals.some(v => v != null);
-  if (known) box.append(chart(USD, days, {lines:{accounts:[], total:runsOf(usd.totals, usd.carried)}}, {missing:usd.missing}));
-  else {
-    const first = Object.entries(usd.since || {}).map(([c, d]) => c+": "+(d ? day(d) : "остатка нет"));
-    box.append(h("p", {class:"fin-note", role:"status"},
-      "Общий итог пока не посчитать: нет дня, на который известны остатки сразу во всех валютах"+
-      (usd.gaps.length ? " с курсом." : ".")+(first.length ? " Первый известный день — "+first.join("; ")+"." : "")));
-  }
-  box.append(h("p", {class:"fin-note"}, "Итог в USD по сегодняшнему курсу; для прошлых дат он приблизительный, истории курсов нет."),
-    ...lines.map(t => h("small", {class:"fin-lines-rate"}, t)));
-  if (usd.gaps.length) box.append(h("div", {class:"fin-warning", role:"alert"},
-    "Нет курса: "+usd.gaps.map(g => g.currency).join(", ")+". Линия разорвана, суммы не подставлены."));
+/** Счета одной валюты за тот же период; ось обрезана по данным этой валюты. */
+function accountCharts(report, period, ctx) {
+  const {days, currencies, usd} = report.balances;
+  const codes = Object.keys(currencies).filter(code => currencies[code].lines?.accounts.some(a => a.runs.length));
+  const box = h("div", {class:"fin-lines-accounts"});
+  if (!codes.includes(chosen)) chosen = codes[0];
+  const switcher = h("div", {class:"fin-lines-codes", role:"group", "aria-label":"Валюта счетов"});
+  const show = () => {
+    for (const b of switcher.children) b.setAttribute("aria-pressed", String(b.dataset.key === chosen));
+    const group = currencies[chosen], {accounts, total} = group.lines;
+    const view = visible(period, days, [...accounts.flatMap(a => a.runs), ...total]);
+    if (!view) { box.replaceChildren(switcher, h("p", {class:"fin-note", role:"status"}, "За этот период остатков в "+chosen+" нет.")); return; }
+    const cut = runs => clipRuns(runs, view.a, view.b);
+    box.replaceChildren(switcher, chart(chosen, days.slice(view.a, view.b+1),
+      {...group, lines:{accounts:accounts.map(a => ({...a, runs:cut(a.runs), source:a})), total:cut(total)}},
+      {...ctx, month:(report.balances.today || "").slice(0, 7), missing:(usd?.missing || []).filter(m => m.currency === chosen)}));
+  };
+  switcher.append(...codes.map(code => h("button", {type:"button", "data-key":code, onclick:() => { chosen = code; show(); }}, code)));
+  show();
   return box;
 }
 
 export function balanceLines(report, ctx = {}) {
-  const {days = [], currencies = {}, usd} = report?.balances || {};
-  const codes = Object.keys(currencies).filter(code => currencies[code].lines &&
-    [...currencies[code].lines.accounts.flatMap(a => a.runs), ...currencies[code].lines.total].length);
+  const {days = [], currencies = {}} = report?.balances || {};
   const root = h("section", {class:"fin-card fin-lines", "aria-label":"Остатки счетов"});
-  const title = h("h2", {}, "Баланс по счетам");
-  if (!codes.length) {
+  const title = h("h2", {}, "Общий баланс");
+  if (!Object.values(currencies).some(c => c.lines && [...c.lines.accounts.flatMap(a => a.runs), ...c.lines.total].length)) {
     root.append(title, h("p", {class:"fin-note"}, "Остатков пока нет."));
     return root;
   }
-  const names = usd ? [...codes, USD] : codes;  // вкладка есть всегда; без общего дня она объясняет причину
-  const context = {...ctx, month:(report.balances.today || "").slice(0, 7)};
-  if (!names.includes(chosen)) chosen = codes[0];
-  // Per-currency charts are never mixed; the combined USD view is a separate, labelled switch.
-  const switcher = h("div", {class:"fin-lines-codes", role:"group", "aria-label":"Валюта графика"});
-  const toolbar = h("header", {class:"fin-balance-header"}, title, names.length > 1 ? switcher : null);
-  const show = () => {
-    for (const b of switcher.children) b.setAttribute("aria-pressed", String(b.textContent === chosen));
-    root.replaceChildren(toolbar, chosen === USD ? usdPanel(report, days) : chart(chosen, days, currencies[chosen],
-      {...context, missing:(usd?.missing || []).filter(m => m.currency === chosen)}));
-  };
-  switcher.append(...names.map(code => h("button", {type:"button", onclick:() => { chosen = code; show(); }}, code)));
-  show();
+  const main = h("div", {class:"fin-totals"}), extra = h("div", {class:"fin-totals-extra"});
+  const bar = periodBar(days.at(-1), () => { main.replaceChildren(totalsChart(report, bar.period())); showExtra(); });
+  const more = h("div", {class:"fin-totals-more"}, ...[["accounts", "По счетам"], ["table", "Таблица и курсы"]].map(([id, text]) =>
+    h("button", {type:"button", class:"plain", "data-key":id, onclick:() => { opened = opened === id ? "" : id; showExtra(); }}, text)));
+  function showExtra() {
+    for (const b of more.children) b.setAttribute("aria-expanded", String(b.dataset.key === opened));
+    extra.replaceChildren(...(opened === "accounts" ? [accountCharts(report, bar.period(), ctx)] :
+      opened === "table" ? [totalsTable(report, bar.period())] : []));
+  }
+  main.append(totalsChart(report, bar.period()));
+  showExtra();
+  root.append(h("header", {class:"fin-balance-header"}, title, bar.group), bar.range, main, more, extra);
   return root;
 }

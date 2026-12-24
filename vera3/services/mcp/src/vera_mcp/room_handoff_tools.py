@@ -9,6 +9,7 @@ from pydantic import Field, StrictFloat
 from vera_shared.office.access_library import assignment_view
 from vera_shared.room import handoff
 from vera_shared.voice_help.fast_receive import receive_state
+from vera_shared.voice_help.policy import VOICE_FALLBACK_TO, voice_dispatch_id
 
 from vera_mcp.auth import client_of
 from vera_mcp.room_common import Instance, check_session
@@ -41,7 +42,7 @@ async def room_task_handoff_accept(
     receive_voice_dispatch: bool = False, offer_id: Ident | None = None,
     instance: Instance = None,
 ) -> dict[str, Any]:
-    """Accept an offered handoff. For an authenticated Dot on a verified help-vc ready event,
+    """Accept an offered handoff. For an authenticated Dot, or Claude Duet once Vera has asked her too, on a verified help-vc event,
     receive_voice_dispatch=true (or session='voice-dispatch-fast' on older clients)
     acknowledges the actual Vera dispatch, waits up to 6 seconds
     for Vera's normal offer and accepts it. Only an accepted task with a fence authorizes work.
@@ -69,7 +70,8 @@ async def room_task_handoff_accept(
             await asyncio.sleep(min(0.4, remaining))
     try:
         # Dispatch тоже адресован получателю: его номер берут вместо номера предложения.
-        if receive_voice_dispatch and offer_id in (None, f"dispatch-{task_id}"):
+        dispatch = voice_dispatch_id(task_id, fallback=actor == VOICE_FALLBACK_TO)
+        if receive_voice_dispatch and offer_id in (None, dispatch):
             offer_id = await handoff.active_offer_id(room, task_id, actor)
         task = await handoff.accept(room=room, task_id=task_id, agent=actor, session=session,
                                     account=account, lease_seconds=lease_seconds, offer_id=offer_id,

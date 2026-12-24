@@ -39,13 +39,21 @@ from brain_triage.background_loops import (
     track,
 )
 from brain_triage.chunks import embed_event_chunks
-from brain_triage.claim import _chunk_group_rows, _claim_batch, chat_kind
+from brain_triage.claim import (
+    _claim_batch,
+    chat_kind,
+    chunk_bulk_rows,
+    chunk_by_job,
+    is_bulk,
+    is_live,
+)
 from brain_triage.concurrency import (
     BATCH_MISS_ERROR,
     _process_group_chunk_with_sem,
     _process_one_with_sem,
 )
 from brain_triage.config import (
+    BATCH_EVENT_CHARS,
     BATCH_SIZE,
     CONCURRENCY,
     PACE_BETWEEN_S,
@@ -107,13 +115,22 @@ async def process_pending() -> int:
                  if r.source == "telegram" and chat_kind(r) == "group"
                  and (r.triage_error or "") != BATCH_MISS_ERROR}
     group_rows = [r for r in rows if r.id in group_ids]
+    # Письма рассылок — тоже пачками, но отдельно от чатов и живых сообщений.
+    # Письмо длиннее BATCH_EVENT_CHARS пачка обрезала бы сильнее, поэтому оно идёт одно.
+    bulk_chunks = chunk_bulk_rows([
+        r for r in rows if is_bulk(r) and (r.triage_error or "") != BATCH_MISS_ERROR
+        and len(r.content_text or "") <= BATCH_EVENT_CHARS])
+    bulk_chunks = [chunk for chunk in bulk_chunks if len(chunk) > 1]
+    group_ids |= {r.id for chunk in bulk_chunks for r in chunk}
     single_rows = [r for r in rows if r.id not in group_ids]
 
     sem = asyncio.Semaphore(CONCURRENCY)
-    tasks = [_process_one_with_sem(sem, row) for row in single_rows]
-    tasks += [_process_group_chunk_with_sem(sem, chunk)
-              for chunk in _chunk_group_rows(group_rows)]
-    nested_results = await asyncio.gather(*tasks, return_exceptions=False)
+    # Семафор пускает в порядке постановки: сначала всё живое, и одиночное, и пачками, потом остальное.
+    units = [(is_live(row), _process_one_with_sem(sem, row)) for row in single_rows]
+    units += [(any(map(is_live, chunk)), _process_group_chunk_with_sem(sem, chunk))
+              for chunk in chunk_by_job(group_rows) + bulk_chunks]
+    units.sort(key=lambda unit: not unit[0])
+    nested_results = await asyncio.gather(*(task for _, task in units), return_exceptions=False)
     results = [item for sub in nested_results for item in sub]
 
     src_by_id = {r.id: r.source for r in rows}

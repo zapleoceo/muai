@@ -9,15 +9,18 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections import Counter
 from typing import Any
 
 from vera_shared.db.models import EventRow
+from vera_shared.llm.broker_client import JOB_POLL_DEADLINE_S
 from vera_shared.llm.circuit import llm_cooldown_remaining_s
 from vera_shared.llm.client import chat_async, embed
 from vera_shared.llm.queue_route import TRIAGE_QUEUE
 from vera_shared.text_chunks import llm_excerpt
 from vera_shared.timeutil import utc_naive_now
 
+from brain_triage.claim import is_live
 from brain_triage.postprocess import postprocess_triage
 from brain_triage.prompts import TRIAGE_PROMPT_TEMPLATE, build_batch_prompt
 from brain_triage.schemas import TRIAGE_BATCH_JSON_SCHEMA, TRIAGE_JSON_SCHEMA
@@ -74,9 +77,11 @@ async def triage_one(event_row: EventRow) -> dict[str, Any] | None:
         capability=await resolve_triage_capability() or "chat:fast",
         queue=TRIAGE_QUEUE,
         long_poll=True,
+        poll_deadline_s=JOB_POLL_DEADLINE_S,  # раньше внешнего предела: номер ждущего задания не теряется
         response_format=TRIAGE_JSON_SCHEMA,
         max_tokens=1500,
         temperature=0.3,
+        interactive=is_live(event_row),   # очередь Брокера: живое раньше рассылок и архива
         workflow="triage", agent="triage",
         event_id=event_row.id,
     )
@@ -113,9 +118,11 @@ async def triage_group_batch(rows: list[EventRow]) -> dict[int, dict[str, Any] |
         capability=await resolve_triage_capability() or "chat:fast",
         queue=TRIAGE_QUEUE,
         long_poll=True,
+        poll_deadline_s=JOB_POLL_DEADLINE_S,  # раньше внешнего предела: номер ждущего задания не теряется
         response_format=TRIAGE_BATCH_JSON_SCHEMA,
         max_tokens=350 * len(rows) + 500,
         temperature=0.3,
+        interactive=any(is_live(r) for r in rows),
         workflow="triage", agent="triage-batch", template_vars={"n": len(rows)},
         event_id=rows[0].id,
     )
@@ -127,12 +134,17 @@ async def triage_group_batch(rows: list[EventRow]) -> dict[int, dict[str, Any] |
 
     by_id: dict[int, dict[str, Any]] = {}
     row_by_id = {r.id: r for r in rows}
+    # Номер повторился: к какому событию относится запись, неизвестно. Оно разберётся одно.
+    ids = Counter(item["event_id"] for item in parsed["results"]
+                  if isinstance(item, dict) and type(item.get("event_id")) is int)
     for item in parsed["results"]:
         if not isinstance(item, dict):
             continue
         eid = item.get("event_id")
-        if not isinstance(eid, int) or eid not in row_by_id:
-            continue  # LLM выдумала event_id — игнорируем, не наше событие
+        if type(eid) is not int or eid not in row_by_id or ids[eid] > 1:
+            continue  # LLM выдумала или повторила event_id
+        if type(item.get("importance")) is not int:
+            continue  # негодная запись: событие разберётся одно, остальные из пачки не страдают
         item.pop("event_id", None)
         item = postprocess_triage(item, row_by_id[eid].source, row_by_id[eid].metadata_)
         item["triaged_by_provider"] = meta.get("provider")

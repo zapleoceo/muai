@@ -16,6 +16,7 @@ from vera_shared.db.models_voice import VoiceCommandRow
 from vera_shared.redact import redact_secrets
 from vera_shared.room.jira_only import JIRA_NOTICE
 from vera_shared.room.task_number import task_number
+from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.delivery_claim import classify_send_error, settle
 from vera_shared.voice_help.fact_route import PREFIX as FRESH_PREFIX
 from vera_shared.voice_help.fact_route import external_facts, fresh_result
@@ -144,7 +145,9 @@ async def deliver_result(send: Send, row: VoiceCommandRow, now: datetime) -> boo
     # всё (06.12.2026 «что сегодня на веранде» ушло владельцу сырым JSON).
     fresh = body.startswith(FRESH_PREFIX) or external_facts(row.instruction)
     if fresh:
-        checked = fresh_result(body, now)
+        # The done event may have been committed after the polling pass started.
+        # Validate against a fresh clock, not the earlier scheduler snapshot.
+        checked = fresh_result(body, utc_naive_now())
         if checked is None:
             await review_result(row.command_id, "unverified_external_result", now)
             return False

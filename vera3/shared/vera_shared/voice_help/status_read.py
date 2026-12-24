@@ -8,9 +8,9 @@ from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.db.models_voice import VoiceCommandRow
-from vera_shared.room.messages import has_reply
+from vera_shared.room.messages import latest_reply
 from vera_shared.voice_help.fact_route import external_facts
-from vera_shared.voice_help.policy import help_room, source_trusted
+from vera_shared.voice_help.policy import help_room, source_trusted, voice_dispatches
 from vera_shared.voice_help.preliminary import ANSWER, CONFIRMED_OUTCOME, HANDOFF, PRELIMINARY_KEY
 from vera_shared.voice_help.result_state import executor_result, parse_since
 from vera_shared.voice_help.timings import timings_for
@@ -87,7 +87,7 @@ async def voice_status_for_task(room: str, task_id: str) -> dict[str, Any] | Non
     final = await executor_result(room, task_id)
     result["prepared_executor"] = final[0] if final else None
     result["result_ready"] = final is not None
-    result["dispatch_ack"] = await has_reply(
-        room=room, in_reply_to=f"dispatch-{task_id}", from_agent=recipient, status="ack")
+    result["dispatch_ack"] = await latest_reply(
+        room=room, asked=voice_dispatches(task_id, recipient), status="ack") is not None
     result["timings"] = await timings_for(row, room, recipient)
     return result

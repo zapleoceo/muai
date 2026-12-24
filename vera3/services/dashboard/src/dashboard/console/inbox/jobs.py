@@ -24,7 +24,18 @@ DUE = literal_column("body->>'due'")
 DUE_NOW = literal_column(
     """to_char(statement_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US')"""
 )
+# 0 is a new input, 1 a quick recheck, 2 a slow one or a replay of history.
+RANK = literal_column("""CASE
+    WHEN CAST(body->>'manual_review' AS text) IN ('true', '1') OR CAST(body->>'tail' AS text) IN ('true', '1')
+         OR body->>'revisit' IS NOT NULL THEN 2
+    WHEN coalesce(body->>'rechecks', body->>'failures', body->>'second_pass') IS NOT NULL THEN 1
+    ELSE 0 END""")
+OLDEST_EVERY = 4  # each fourth input is the longest overdue one, so repeats never wait forever
+_by_rank = 0
 LEASE = timedelta(seconds=12)
+# After the quick rechecks. Not longer: an input must not wait for hours once the models answer again.
+SLOW_RECHECK = timedelta(minutes=15)
+QUICK_FAILURES = 5
 
 
 def stamp(at: datetime) -> str:
@@ -72,13 +83,17 @@ async def ensure_cutover() -> None:
 
 
 async def reserve(kind: str) -> Row | None:
-    """Never hold a row lock or a database connection while waiting for a model."""
+    """Never hold a row lock or a database connection while waiting for a model.
+
+    New inputs go before repeats: after a long outage the repeats alone could fill every place."""
+    global _by_rank
     now = utc_naive_now()
+    ranked = kind == INPUT and _by_rank < OLDEST_EVERY - 1
     async with get_session() as db:
         job = await db.scalar(
             select(Item)
             .where(Item.kind == kind, DUE <= DUE_NOW)
-            .order_by(DUE, Item.id)
+            .order_by(*([RANK] if ranked else []), DUE, Item.id)
             .limit(1)
             .with_for_update(skip_locked=True)
         )
@@ -87,10 +102,27 @@ async def reserve(kind: str) -> Row | None:
         if kind == INPUT and job.body.get("tail") and await history_scope.excluded(db, [int(job.id)]):
             finish(job, "manual", manual_review=True)
             return None
+        if kind == INPUT and job.body.get("fence"):
+            # The lease ran out, so the process died during the attempt. The lease itself was the short pause.
+            failures = job.body.get("failures", 0) + 1
+            if failures >= QUICK_FAILURES:
+                _slow_down(job, now, failures, "LeaseExpired")
+                return None
+            job.body = {**job.body, "failures": failures, "error": "LeaseExpired"}
         job.body = {**job.body, "fence": uuid4().hex, "due": stamp(now + LEASE)}
         if kind == INPUT and job.body.get("state") in {"specialist", "fallback"}:
             job.body = {**job.body, "state": "rechecking"}
+        if kind == INPUT:
+            _by_rank = _by_rank + 1 if ranked else 0
         return dict(job.body)
+
+
+async def give_back(ticket: Row) -> None:
+    """A planned stop of an attempt is not a failure: the input is due again at once, its counters stay."""
+    async with get_session() as db:
+        item = await db.get(Item, (INPUT, ticket["id"]), with_for_update=True)
+        if item and item.body.get("fence") == ticket["fence"]:
+            finish(item, item.body["state"], due=utc_naive_now())
 
 
 async def held(db: AsyncSession, kind: str, ticket: Row) -> Item | None:
@@ -155,7 +187,7 @@ def finish_input(item: Item, state: str, **facts: object) -> None:
                    rechecks=count + 1, **facts)
             return
         # A slow lane survives persistent handler failures and process restarts.
-        finish(item, state, due=utc_naive_now() + timedelta(minutes=min(120, 15 * 2 ** min(count - 2, 3))),
+        finish(item, state, due=utc_naive_now() + SLOW_RECHECK,
                rechecks=count + 1, manual_review=True, **facts)
         return
     item.body = {k: v for k, v in item.body.items() if k not in {"manual_review", "error", "failures"}}
@@ -169,6 +201,11 @@ async def settle(ident: int, outcome: tuple[str, str]) -> None:
         await st.put(RECEIPT, str(ident), {**receipt, "decision": outcome[0], "reason": outcome[1]})
 
 
+def _slow_down(item: Item, now: datetime, failures: int, error: str) -> None:
+    finish(item, "fallback", failures=failures, error=error, manual_review=True,
+           due=now + SLOW_RECHECK, rechecks=max(2, item.body.get("rechecks", 0)))
+
+
 async def retry(kind: str, ticket: Row, error: Exception) -> None:
     async with get_session() as db:
         item = await held(db, kind, ticket)
@@ -176,10 +213,8 @@ async def retry(kind: str, ticket: Row, error: Exception) -> None:
             return
         now = utc_naive_now()
         failures = item.body.get("failures", 0) + 1
-        if kind == INPUT and failures >= 5:
-            finish(item, "fallback", failures=failures, error=type(error).__name__, manual_review=True,
-                   due=now + timedelta(minutes=min(120, 15 * 2 ** min(failures - 5, 3))),
-                   rechecks=max(2, item.body.get("rechecks", 0)))
+        if kind == INPUT and failures >= QUICK_FAILURES:
+            _slow_down(item, now, failures, type(error).__name__)
             return
         finish(
             item,

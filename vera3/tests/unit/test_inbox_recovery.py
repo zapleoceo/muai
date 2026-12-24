@@ -1,12 +1,14 @@
 """End-to-end dispatcher cases on synthetic local events. No external channels."""
-from datetime import timedelta
+import asyncio
+from datetime import datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
 from dashboard.console.inbox import dispatch, jobs, rapid, recovery, repo, worker
 from dashboard.console.studio_team import state as st
 from fastapi import HTTPException
-from sqlalchemy import select
+from server_dispatcher import live
+from sqlalchemy import literal, select
 from test_inbox_dispatch import add, event
 from vera_shared.db.models_inbox import InboxItemRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
@@ -329,3 +331,92 @@ async def test_backlog_candidates_cover_exact_window_and_keys_outside_it(sqlite_
     assert [x["event_id"] for x in (await recovery.backlog())["items"]] == [6, 5, 4, 2]
     assert [x["event_id"] for x in (await recovery.backlog(before=5))["items"]] == [4, 2]
     assert [x["event_id"] for x in (await recovery.backlog(historical=True))["items"]] == [4, 2]
+
+
+async def test_a_long_outage_never_pauses_an_input_for_more_than_a_quarter_of_an_hour(sqlite_db):
+    await configure()
+    await add(sqlite_db, event(1, action=False, status="error"))
+    failed = AsyncMock(side_effect=TimeoutError)
+    pauses, rechecks = [], 0
+    for _ in range(7):
+        started = utc_naive_now()
+        await rapid.process_event(await lease(1, rechecks=rechecks), agent=failed, target_s=60)
+        saved = await st.find(jobs.INPUT, "1")
+        pauses.append(round((datetime.fromisoformat(saved["due"]) - started).total_seconds() / 60))
+        rechecks = saved["rechecks"]
+    assert pauses == [1, 5, 15, 15, 15, 15, 15] and rechecks == 7
+    for failures in (4, 9):
+        ticket = await lease(1, at=jobs.stamp(utc_naive_now()), failures=failures)
+        await jobs.retry(jobs.INPUT, ticket, TimeoutError())
+        due = datetime.fromisoformat((await st.find(jobs.INPUT, "1"))["due"])
+        assert timedelta(minutes=14) < due - utc_naive_now() <= timedelta(minutes=15)
+
+
+async def test_a_process_that_dies_in_every_attempt_spends_the_attempts(sqlite_db, monkeypatch):
+    await configure()
+    monkeypatch.setattr(jobs, "DUE_NOW", literal("9999"))
+    await st.put(jobs.INPUT, "1", {"id": "1", "state": "queued", "due": jobs.stamp(utc_naive_now())})
+    # Nobody finishes the ticket: each reserve finds the expired lease of a dead process.
+    assert "failures" not in await jobs.reserve(jobs.INPUT)
+    for failures in range(1, 5):
+        ticket = await jobs.reserve(jobs.INPUT)
+        assert ticket["failures"] == failures and ticket["fence"] and ticket["state"] == "queued"
+    for failures in (5, 6):
+        assert await jobs.reserve(jobs.INPUT) is None
+        saved = await st.find(jobs.INPUT, "1")
+        assert (saved["state"], saved["failures"], saved["error"]) == ("fallback", failures, "LeaseExpired")
+        assert "fence" not in saved and saved["manual_review"]
+        pause = datetime.fromisoformat(saved["due"]) - utc_naive_now()
+        assert timedelta(minutes=14) < pause <= timedelta(minutes=15)
+        # A calm pause is not a failure: the next attempt starts and dies again.
+        assert (await jobs.reserve(jobs.INPUT))["failures"] == failures
+
+
+async def _due(ident, minutes_ago, **fields):
+    due = jobs.stamp(utc_naive_now() - timedelta(minutes=minutes_ago))
+    await st.put(jobs.INPUT, str(ident), {"id": str(ident), "state": "queued", "due": due, **fields})
+
+
+async def test_new_inputs_go_before_repeats_and_repeats_still_advance(sqlite_db, monkeypatch):
+    await configure()
+    monkeypatch.setattr(jobs, "DUE_NOW", literal("9999"))
+    monkeypatch.setattr(jobs, "_by_rank", 0, raising=False)
+    for ident in range(1, 6):
+        await _due(ident, 60 - ident, state="fallback", rechecks=4, manual_review=True)
+    await _due(20, 10, state="specialist", rechecks=1)
+    for ident in range(30, 36):
+        await _due(ident, 1, tail=False)
+    picked = []
+    for _ in range(12):
+        picked.append((await jobs.reserve(jobs.INPUT))["id"])
+        await st.put(jobs.INPUT, picked[-1], {"state": "existing"})
+    assert picked == ["30", "31", "32", "1", "33", "34", "35", "2", "20", "3", "4", "5"]
+
+
+async def test_a_planned_stop_spends_no_attempt(sqlite_db, monkeypatch):
+    await configure()
+    monkeypatch.setattr(jobs, "DUE_NOW", literal("9999"))
+    await add(sqlite_db, event(1))
+    await _due(1, 0, at=jobs.stamp(utc_naive_now()))
+
+    async def blinking(ports, ticket, row, budget):
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(live, "decide_row", blinking)
+    for _ in range(jobs.QUICK_FAILURES + 1):
+        started = asyncio.Event()
+        ticket = await jobs.reserve(jobs.INPUT)
+        attempt = asyncio.create_task(live._handle(None, ticket))
+        async with asyncio.timeout(5):
+            await started.wait()
+        attempt.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await attempt
+        saved = await st.find(jobs.INPUT, "1")
+        assert saved["state"] == "queued" and saved["due"] <= jobs.stamp(utc_naive_now())
+        assert "fence" not in saved and "failures" not in saved
+    # A stop never touches the lease of the next attempt.
+    current = await jobs.reserve(jobs.INPUT)
+    await jobs.give_back(ticket)
+    assert (await st.find(jobs.INPUT, "1"))["fence"] == current["fence"]

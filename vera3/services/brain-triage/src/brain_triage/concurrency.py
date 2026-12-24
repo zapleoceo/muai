@@ -12,7 +12,9 @@ import asyncio
 import logging
 
 from vera_shared.db.models import EventRow
-from vera_shared.llm.client import LLMCallFailed
+from vera_shared.llm.circuit import classify_broker_error
+from vera_shared.llm.client import LLMCallFailed, LLMCoolingDown, LLMJobPending
+from vera_shared.llm.outage import is_outage_error
 
 from brain_triage.triage_calls import triage_group_batch, triage_one
 
@@ -30,18 +32,29 @@ async def _process_one_with_sem(
     """Triage под семафором. Возвращает [(event_id, status, metadata, error)] —
     список из ОДНОГО элемента, чтобы форма результата совпадала с
     _process_group_chunk_with_sem() и обе ветки flatten'ились одним кодом
-    в process_pending()."""
+    в process_pending().
+
+    Пропущенное пачкой событие остаётся одиночным, пока не получит ответ: иначе ждущее задание
+    на него бросили бы и отправили событие снова в составе пачки."""
+    missed = BATCH_MISS_ERROR if row.triage_error == BATCH_MISS_ERROR else None
     async with sem:
         try:
-            metadata = await asyncio.wait_for(triage_one(row), timeout=120)
+            # Дольше, чем опрос Брокера (120 с): номер ждущего задания приходит с его ошибкой.
+            metadata = await asyncio.wait_for(triage_one(row), timeout=180)
             return [(row.id, "done", metadata, None)]
         except asyncio.TimeoutError:
-            return [(row.id, "pending", None, "timeout")]
+            return [(row.id, "pending", None, missed or "timeout")]
         except LLMCallFailed as e:
-            return [(row.id, "pending", None, str(e)[:200])]
+            return [(row.id, "pending", None, missed or str(e)[:200])]
         except Exception as e:
             log.warning("Triage failed for event %s: %s", row.id, e)
             return [(row.id, "error", None, str(e)[:500])]
+
+
+def _no_capacity(e: LLMCallFailed) -> bool:
+    """Сейчас некому ответить. Тогда пачка повторяется целиком: поодиночке вызовов было бы вдесятеро больше."""
+    return (isinstance(e, (LLMJobPending, LLMCoolingDown)) or is_outage_error(str(e)) or "broker 429" in str(e)
+            or classify_broker_error(str(e)) != "other")
 
 
 async def _process_group_chunk_with_sem(
@@ -50,7 +63,8 @@ async def _process_group_chunk_with_sem(
     """Один групповой batch (≤TRIAGE_GROUP_BATCH_SIZE событий) под семафором —
     ОДИН LLM-вызов на весь chunk. Возвращает список результатов, по одному
     на событие — событие которое LLM не вернула (partial response) идёт
-    обратно в pending на одиночный ретрай, не теряется."""
+    обратно в pending на одиночный ретрай, не теряется. Негодный ответ на всю
+    пачку — то же самое для каждого её события."""
     async with sem:
         try:
             by_id = await asyncio.wait_for(
@@ -67,7 +81,11 @@ async def _process_group_chunk_with_sem(
         except asyncio.TimeoutError:
             return [(row.id, "pending", None, "timeout") for row in chunk]
         except LLMCallFailed as e:
-            return [(row.id, "pending", None, str(e)[:200]) for row in chunk]
+            error = str(e)[:200] if _no_capacity(e) else BATCH_MISS_ERROR
+            return [(row.id, "pending", None, error) for row in chunk]
+        except ValueError as e:   # не JSON или не та форма
+            log.warning("Group batch answer unusable (%d events, retry one by one): %s", len(chunk), e)
+            return [(row.id, "pending", None, BATCH_MISS_ERROR) for row in chunk]
         except Exception as e:
             log.warning("Group batch triage failed (%d events): %s",
                         len(chunk), e)

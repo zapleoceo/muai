@@ -328,7 +328,8 @@ body.dark {
 .fin-lines-row.total { border-top: 1px solid var(--line); padding-top: 2px; font-weight: var(--fw-semibold); }
 .fin-lines-ticks { position: relative; height: 16px; margin-left: 50px; }
 .fin-lines-ticks small { position: absolute; transform: translateX(-50%); font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; }
-.fin-lines-ticks small:first-child { transform: none; }
+.fin-lines-ticks small.start { transform: none; }
+.fin-lines-ticks small.end { transform: translateX(-100%); }
 .fin-lines-legend { display: flex; flex-wrap: wrap; gap: 4px 6px; padding-block-start: 5px; border-block-start: 1px solid var(--separator); }
 @container (max-width:520px) { .fin-lines-ticks small.minor { display: none; } }
 .ov .fin-page .fin-lines-key { color: var(--ink); border-color: var(--line); background: var(--control); display: inline-flex; align-items: center;
@@ -349,7 +350,53 @@ body.dark {
 .fin-centres-mode { display: flex; gap: 6px; flex-wrap: wrap; }
 .fin-centres-mode button[aria-pressed="true"] { font-weight: var(--fw-semibold); border-color: currentColor; }
 .fin-lines-keywrap { display: inline-flex; align-items: center; min-width: 0; max-width: 100%; gap: 2px; }
-.fin-lines-rate { display: block; }
+.fin-lines-rate { display: block; color: var(--muted); }
+/* All currencies on one chart. The slot order passes the dataviz validator between neighbours in both themes;
+   shapes, end labels and the legend carry identity for the pairs colour alone cannot separate. */
+.fin-totals [data-slot="0"] { --c: var(--s2); } .fin-totals [data-slot="1"] { --c: var(--s1); }
+.fin-totals [data-slot="2"] { --c: var(--s3); } .fin-totals [data-slot="3"] { --c: var(--s4); }
+.fin-totals [data-slot="4"] { --c: var(--s6); } .fin-totals [data-slot="5"] { --c: var(--s7); }
+.fin-totals [data-slot="6"] { --c: var(--s5); } .fin-totals [data-slot="7"] { --c: var(--s8); }
+.fin-totals .fin-lines-path { stroke-width: 2; }
+.fin-totals .fin-lines-path.lone { stroke-width: 7; stroke-dasharray: none; }
+.fin-totals, .fin-totals-extra, .fin-totals-details, .fin-lines-accounts { display: grid; gap: var(--space-2); min-width: 0; }
+.fin-lines-accounts .fin-lines-codes { justify-self: start; }
+.fin-totals-notes { display: grid; gap: 2px; }
+.fin-totals-notes:empty { display: none; }
+.fin-totals-caption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px var(--space-3); color: var(--muted); }
+.fin-totals-caption small { font-size: var(--fs-s); }
+.fin-totals-body { grid-template-columns: 48px minmax(0,1fr) 28px; }
+.fin-totals .fin-lines-ticks { margin-inline: 54px 34px; }
+.fin-totals-ends { position: relative; }
+.fin-totals-ends small { position: absolute; left: 0; transform: translateY(-50%); font-size: var(--fs-xs); color: var(--muted); }
+.fin-totals-tip { max-width: none; }
+.fin-totals-tip .fin-lines-row { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.fin-totals-tip .fin-lines-row span { color: var(--muted); }
+.fin-totals-tip .fin-lines-row.total { grid-template-columns: 1fr auto; }
+.fin-totals-legend { display: grid; grid-template-columns: repeat(auto-fit,minmax(140px,1fr)); gap: var(--space-2); }
+.ov .fin-page .fin-totals-key { display: grid; gap: 2px; justify-items: start; min-width: 0; min-height: var(--target); padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line); border-radius: var(--radius-control); background: none; color: var(--ink); text-align: start; white-space: normal; }
+.ov .fin-page .fin-totals-key:hover:enabled { background: var(--hover); }
+.fin-totals-key span { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-s); color: var(--muted); }
+.fin-totals-key strong { font-size: var(--fs-l); font-weight: var(--fw-semibold); overflow-wrap: anywhere; }
+.fin-totals-key small { font-size: var(--fs-s); color: var(--muted); }
+.fin-totals-key[aria-pressed="false"]:enabled { opacity: .55; }
+.fin-totals-key[aria-pressed="false"]:enabled span { text-decoration: line-through; }
+@container (max-width:520px) {
+  .fin-period { width: 100%; gap: 0; }
+  .ov .fin-page .fin-period button { flex: 1 1 auto; justify-content: center; min-width: 0; padding-inline: 1px; text-align: center; }
+}
+.fin-period-range { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: var(--space-2) var(--space-3); }
+.fin-period-range[hidden] { display: none; }
+.fin-period-range label { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-s); color: var(--muted); }
+.fin-page .fin-period-range input { width: auto; min-width: 0; }
+.fin-period-range .fin-warning { flex-basis: 100%; }
+.fin-totals-more { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); }
+.fin-totals-scroll { max-height: 280px; overflow: auto; }
+.fin-totals-scroll table { width: 100%; border-collapse: collapse; font-size: var(--fs-s); font-variant-numeric: tabular-nums; }
+.fin-totals-scroll :is(th,td) { padding: 6px 8px; border-block-end: 1px solid var(--line); text-align: end; white-space: nowrap; }
+.fin-totals-scroll tr > th:first-child { text-align: start; font-weight: var(--fw-regular); color: var(--muted); }
+.fin-totals-scroll thead th { position: sticky; top: 0; background: var(--elevated); font-weight: var(--fw-semibold); }
 .fin-feed-bar { display: flex; gap: 6px; flex-wrap: wrap; }
 .fin-feed-bar :is(select,button) { width: auto; min-width: 0; max-width: 100%; }
 .fin-feed-bar button[aria-pressed="true"] { font-weight: var(--fw-semibold); border-color: currentColor; }

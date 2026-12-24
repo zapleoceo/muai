@@ -26,6 +26,8 @@
 .bq-edit-steps { display: grid; gap: 7px; }
 .bq-edit-step { display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
   gap: 6px; align-items: center; padding: 4px; border-radius: var(--radius-control); background: var(--surface); outline: 1px solid var(--line); }
+.bq-agent-steps > .bq-edit-step { grid-template-columns: auto minmax(0, 1fr) 6rem auto; align-items: end; }
+.bq-edit .bq-total { margin: 0; font-variant-numeric: tabular-nums; }
 .bq-edit-step > .bq-model-picker { appearance: auto; min-height: 40px; padding: 5px 10px; }
 .bq-help { color: var(--muted); }
 .bq-manual-step { padding: 5px 0; }
@@ -49,6 +51,9 @@
   .bq-bar { gap: 6px; padding-inline: 8px; }
   .bq-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr);
     gap: 6px; padding: 6px 8px 8px; }
+  .bq-agent-steps > .bq-edit-step { grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; }
+  .bq-agent-steps .bq-step-time { grid-column: 2; grid-row: 2; }
+  .bq-agent-steps .bq-step-time label { grid-template-columns: auto minmax(0, 6rem); align-items: center; gap: 8px; }
   .bq-list { max-height: 11rem; border-bottom: 1px solid var(--separator); }
 }
 

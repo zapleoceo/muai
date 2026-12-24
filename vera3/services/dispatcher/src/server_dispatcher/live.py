@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import logging
 import os
 from contextlib import suppress
@@ -159,14 +158,10 @@ async def decide_row(ports: Ports, ticket: Row, row: Row, budget: float) -> tupl
         project = PRIVATE if unplaced else choice.project
         policy = (None if unplaced else row.get("_policy")) or await load_policy(project, "dispatcher")
         answer = row.get("owner_answer")
-        prefix = "d1-live"
-        if answer or row.get("_renew_budget"):
-            revision = (answer, ticket.get("clarification"), ticket.get("manual_retry"),
-                        ticket.get("rechecks"), policy.receipt, ticket.get("second_pass"))
-            prefix += "-" + hashlib.sha256(str(revision).encode()).hexdigest()[:16]
+        # A new lease is a new attempt. With the key of an earlier one the Broker returns its old answer, or 409.
+        prefix = f"d1-live-{ticket['fence']}"
         extra = {}
         if example := row.get("_related_example"):
-            prefix += "-related-" + ticket["revisit"]["key"][:16]
             extra["related_example"] = example
         decision = await decide(item, ports, idem_prefix=prefix, live=True, project=project, unplaced=unplaced,
                                 policy=policy, owner_answer=answer, renew_budget=bool(row.get("_renew_budget")), **extra)
@@ -197,6 +192,10 @@ async def _handle(ports: Ports, ticket: Row) -> tuple[rapid.DispatcherReceipt | 
     try:
         async with asyncio.timeout(TARGET_S + 1):
             receipt = await _process(ticket, agent)
+    except asyncio.CancelledError:
+        with suppress(Exception):
+            await jobs.give_back(ticket)
+        raise
     except Exception as exc:
         log.warning("live pass failed: %s", type(exc).__name__)
         with suppress(Exception):
