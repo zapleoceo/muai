@@ -2,7 +2,7 @@
 
 Копирует три файла в ~/.vera/presence и дописывает хуки в ~/.claude/settings.json и в hooks.json каждой папки
 Codex. Чужие настройки не трогает, прежний файл кладёт рядом с окончанием .before-vera. Повтор обновляет свои
-записи, `--uninstall` убирает их. Ключей не спрашивает и не пишет: наблюдатель берёт уже настроенный."""
+записи, `--uninstall` убирает их, останавливает наблюдателя и удаляет его папку. Ключей не спрашивает и не пишет: наблюдатель берёт уже настроенный."""
 from __future__ import annotations
 
 import argparse
@@ -10,12 +10,17 @@ import json
 import os
 import shutil
 import sys
+import time
 from pathlib import Path
+
+from office_presence import STOP, start_watcher
+from office_presence_watch import only_one
 
 SCRIPT = "office_presence.py"
 FILES = (SCRIPT, "office_presence_state.py", "office_presence_watch.py")
 OFFICE_TOOLS = "mcp__.*__(hello|inbox|post|ask_owner|event_get|room_.*|office_.*|task_.*)"
 CLAUDE = ("SessionStart", "UserPromptSubmit", "PostToolUse", "Stop", "SubagentStop", "SessionEnd")
+STOP_S = 20  # наблюдатель может ждать ответа сервера и списка процессов
 CODEX = ("SessionStart", "UserPromptSubmit", "PostToolUse", "Stop", "Interrupt", "SubagentStop", "SessionEnd")
 
 
@@ -89,6 +94,24 @@ def update(path: Path, events: tuple[str, ...], hook: dict | None) -> bool:
     return True
 
 
+def stop_watcher(folder: Path) -> bool:
+    """Просит наблюдателя выйти и ждёт этого. True: он работал."""
+    if not folder.is_dir():
+        return False
+    ran, until = False, time.monotonic() + STOP_S
+    (folder / STOP).touch()
+    try:
+        while (lock := only_one(folder)) is None:
+            ran = True
+            if time.monotonic() > until:
+                raise SystemExit(f"Наблюдатель не остановился за {STOP_S} с, повторите команду")
+            time.sleep(0.2)
+        lock.close()
+    finally:
+        (folder / STOP).unlink(missing_ok=True)
+    return ran
+
+
 def codex_homes(extra: list[str]) -> list[Path]:
     named = [*extra, os.environ.get("CODEX_HOME") or "", str(Path.home() / ".codex")]
     return list(dict.fromkeys(Path(one).resolve() for one in named if one and Path(one).is_dir()))
@@ -100,10 +123,13 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--codex-home", action="append", default=[], help="ещё одна папка Codex")
     options = parser.parse_args(argv)
     target = Path.home() / ".vera" / "presence"
+    ran = stop_watcher(target)
     if not options.uninstall:
         target.mkdir(parents=True, exist_ok=True)
         for name in FILES:
             shutil.copyfile(Path(__file__).with_name(name), target / name)
+        if ran:  # открытые сессии не должны пропасть до своего следующего события
+            start_watcher(target, interpreter())
     script = target / SCRIPT
     claude = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "settings.json"
     changed = update(claude, CLAUDE, None if options.uninstall else claude_hook(script))
@@ -113,6 +139,10 @@ def main(argv: list[str] | None = None) -> None:
         print(f"Codex: {'обновлено' if changed else 'без изменений'}, {home / 'hooks.json'}")
         if changed and not options.uninstall:
             print("  Откройте Codex и один раз подтвердите новые хуки: до этого он их не запускает.")
+    if options.uninstall:
+        shutil.rmtree(target, ignore_errors=True)
+        print(f"Наблюдатель остановлен, папка удалена: {target}")
+        print("  Перезапустите открытые Claude Code и Codex: они могут помнить прежние хуки.")
 
 
 if __name__ == "__main__":

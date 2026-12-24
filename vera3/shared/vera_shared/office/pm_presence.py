@@ -124,4 +124,4 @@ def detached(info: dict, epoch: int, seen: datetime, now: datetime | None = None
     if not isinstance(state, dict) or state.get("epoch") != epoch:
         return False
     return state.get("status") == "archived" or (
-        state.get("status") == "offline" and seen.isoformat() <= state.get("seen", ""))
+        state.get("status") == "offline" and last_heard(info, seen).isoformat() <= state.get("seen", ""))

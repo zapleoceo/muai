@@ -42,6 +42,17 @@ def test_the_signal_beats_the_contact():
     assert _state(_mark("working", now), now, now, status="disabled") == "offline"
 
 
+def test_a_signal_lifts_the_silence_mark_of_the_watchdog():
+    now = utc_naive_now()
+    seen = now - 60 * MIN
+    lost = {pulse.KEY: {"epoch": 1, "status": "offline", "reason": "timeout", "seen": seen.isoformat()}}
+    assert _state(lost, seen, now, lease_until=now + MIN) == "offline"
+    for state in ("free", "working"):
+        assert _state(_mark(state, now, **lost), seen, now) == state
+        assert not pulse.detached(_mark(state, now, **lost), 1, seen, now)
+    assert _state(_mark("closed", now, **lost), seen, now) == "offline"
+
+
 def test_without_a_signal_only_contact_counts():
     now = utc_naive_now()
     assert _state({}, now - 2 * MIN, now) == "working"

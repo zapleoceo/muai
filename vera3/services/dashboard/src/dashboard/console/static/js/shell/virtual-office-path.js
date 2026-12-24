@@ -1,5 +1,5 @@
 /** Путь карточки только по её журналу: этап без записи не дорисовывается, а называется недостающим. */
-import { utcMs } from "../views/agents-now-model.js";
+import { utcMs } from "../format.js";
 
 const TAKEN = new Set(["claimed","handoff_accept","offer_accepted"]);
 const STAGES = {

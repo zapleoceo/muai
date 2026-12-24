@@ -18,7 +18,8 @@ from dashboard.console.areas import AreaRules, load_rules
 from dashboard.event_text import describe, one_line, parse_content
 
 NAMES = {"office": "Офис", "vera": "Вера", "telegram": "Telegram", "gmail": "Почта · Gmail",
-         "whatsapp": "WhatsApp", "slack": "Slack", "instagram": "Instagram", "trello": "Trello",
+         "whatsapp": "WhatsApp", "slack": "Slack", "instagram": "Instagram", "zalo": "Zalo",
+         "trello": "Trello",
          "voice": "Голос", "voice_command": "Голосовые команды", "claude": "Claude",
          "claude_chat": "Чаты Claude", "dot": "Dot", "perplexity": "Perplexity", "system": "Система"}
 VERA = ("manual", "vera_memory", "vera_chat", "vera")
@@ -26,7 +27,9 @@ VERA = ("manual", "vera_memory", "vera_chat", "vera")
 SYSTEM = ("deploy", "health", "monitor")
 CHANNELS = (*VERA, *(k for k in NAMES if k not in ("office", "vera", "system")))
 STEP = re.compile(r"(?<!\w)(?:it[ ._-]?step|sintegrum|sinhrm|sintos|sinos|sin-\d+|step-\d+)(?!\w)", re.I)
-MESSENGERS = ("telegram", "whatsapp", "instagram", "slack", "gmail")
+MESSENGERS = ("telegram", "whatsapp", "zalo", "instagram", "slack", "gmail")
+# Приёмники, которые при подключении отдают прежнюю переписку с пометкой history.
+LINKED = ("whatsapp", "zalo")
 Row = dict[str, Any]
 VERANDA_REASON = "Письмо сохранено в проекте Веранда"
 
@@ -81,7 +84,7 @@ def signals(row: Row) -> list[Row]:
 
 
 def linked_history(row: Row) -> bool:
-    return bool(row["source"] == "whatsapp" and (row["meta"] or {}).get("history"))
+    return bool(row["source"] in LINKED and (row["meta"] or {}).get("history"))
 
 
 def skip_outcome(row: Row | None, chats: set[str]) -> tuple[str, str] | None:
@@ -91,7 +94,7 @@ def skip_outcome(row: Row | None, chats: set[str]) -> tuple[str, str] | None:
     if work(row, chats):
         return "work", "IT STEP · рабочие поручения ведутся в Jira"
     if linked_history(row):
-        return "memory", "История WhatsApp · без автоматического поручения"
+        return "memory", f"История {NAMES[row['source']]} · без автоматического поручения"
     if not visible(row):
         return "memory", "Исходящее или служебное сообщение · без разбора"
     return None
@@ -101,7 +104,7 @@ def classify(row: Row, chats: set[str], rules: AreaRules | None = None) -> tuple
     if work(row, chats, rules):
         return "work", "IT STEP · рабочие поручения ведутся в Jira"
     if linked_history(row):
-        return "memory", "История WhatsApp · без автоматического поручения"
+        return "memory", f"История {NAMES[row['source']]} · без автоматического поручения"
     if row["source"] in SYSTEM:
         return "memory", "Системное событие · без автоматического поручения"
     if row.get("receipt"):

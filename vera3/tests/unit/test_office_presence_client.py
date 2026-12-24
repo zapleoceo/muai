@@ -1,9 +1,12 @@
 """Хуки присутствия на компьютере: что уходит, когда и как они ставятся."""
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -34,7 +37,8 @@ def _session_file(folder: Path, status: str, session: str = "s1", pid: int | Non
 def test_the_record_has_no_content_and_no_secret(reply):
     record = hook.note("claude", {"session_id": "s1", "hook_event_name": "PostToolUse", "cwd": "D:/private",
                                   "prompt": "личное", "tool_input": {"text": "письмо"}, "tool_response": reply})
-    assert record["instance"] == IDENT and set(record) == {"kind", "session", "agent", "event", "instance", "folder"}
+    assert record["instance"] == IDENT and set(record) == {
+        "kind", "session", "agent", "event", "instance", "folder", "pid"}
     assert not any(word in json.dumps(record, ensure_ascii=False) for word in ("SECRET", "личное", "письмо", "private"))
 
 
@@ -83,6 +87,51 @@ def test_a_subagent_ends_apart_from_its_session(tmp_path):
     assert known.states() == {IDENT: "working", other: "closed"}
 
 
+@pytest.mark.parametrize("kind", ["claude", "codex"])
+def test_without_a_session_file_the_client_process_decides(kind, monkeypatch):
+    known, alive = state.Sessions(), [True]
+    monkeypatch.setattr(state, "process_alive", lambda pid, _since: pid == 7 and alive[0])
+    known.apply(_event("UserPromptSubmit", kind=kind, instance=IDENT, pid=7), 0)
+    known.refresh(3600, True)
+    assert known.states() == {IDENT: "working"}  # долгий ход без событий
+    alive[0] = False
+    known.refresh(3601, True)
+    assert known.states() == {IDENT: "closed"}
+
+
+@pytest.mark.parametrize("kind", ["claude", "codex"])
+def test_a_session_nobody_sees_is_trusted_for_ninety_seconds(kind):
+    known = state.Sessions()
+    known.apply(_event("UserPromptSubmit", kind=kind, instance=IDENT), 0)
+    known.refresh(90, True)
+    assert known.states() == {IDENT: "working"}
+    known.refresh(91, True)
+    assert known.states() == {IDENT: "closed"}
+
+
+def test_the_client_is_found_behind_a_shell(monkeypatch):
+    monkeypatch.setattr(hook.os, "getppid", lambda: 3)
+    monkeypatch.setattr(hook, "_processes", lambda: {3: (2, "pwsh.exe"), 2: (1, "Codex.exe"), 1: (0, "explorer.exe")})
+    assert hook.program() == 2
+    monkeypatch.setattr(hook, "_processes", lambda: {3: (1, "pwsh.exe"), 1: (0, "explorer.exe")})
+    assert hook.program() is None
+
+
+def test_the_process_table_is_real():
+    known = hook._processes()
+    assert known[os.getpid()][0] == os.getppid()
+
+
+@pytest.mark.parametrize("error", [http.client.BadStatusLine("мусор"), http.client.IncompleteRead(b""), OSError()])
+def test_a_broken_answer_does_not_stop_the_watcher(monkeypatch, error):
+    def fail(*_, **__):
+        raise error
+
+    monkeypatch.setattr(watch, "access", lambda _home: ("https://x.test/mcp", "Bearer one"))
+    monkeypatch.setattr(watch.urllib.request, "urlopen", fail)
+    assert watch.send({IDENT: "free"}) is False
+
+
 def test_codex_has_no_process_of_its_own():
     known = state.Sessions()
     known.apply(_event("Stop", kind="codex", instance=IDENT), 0)
@@ -93,8 +142,6 @@ def test_codex_has_no_process_of_its_own():
 
 
 def test_process_alive_knows_a_reused_number():
-    import time
-
     assert state.process_alive(os.getpid(), time.time())
     if os.name == "nt":
         assert not state.process_alive(os.getpid(), 0)
@@ -161,6 +208,31 @@ def test_install_keeps_foreign_settings_and_repeats_cleanly(tmp_path, monkeypatc
     assert settings.read_text(encoding="utf-8") == first
     assert json.loads(settings.with_name("settings.json.before-vera").read_text(encoding="utf-8")) == mine
     assert all((tmp_path / ".vera" / "presence" / name).is_file() for name in install.FILES)
+    folder, started = tmp_path / ".vera" / "presence", []
+    monkeypatch.setattr(install, "start_watcher", lambda *args: started.append(args[0]))
+
+    def run_watcher():
+        ready = threading.Event()
+
+        def work():
+            with watch.only_one(folder):
+                ready.set()
+                watcher = watch.Watcher(folder)
+                while watcher.tick():
+                    time.sleep(0.05)
+
+        thread = threading.Thread(target=work, daemon=True)
+        thread.start()
+        assert ready.wait(5)
+        return thread
+
+    old = run_watcher()
+    install.main([])
+    old.join(5)
+    assert not old.is_alive() and started == [folder]  # обновление перезапускает наблюдателя
+    last = run_watcher()
     install.main(["--uninstall"])
+    last.join(5)
+    assert not last.is_alive() and not folder.exists() and started == [folder]
     assert json.loads(settings.read_text(encoding="utf-8")) == mine
     assert json.loads((codex / "hooks.json").read_text(encoding="utf-8")) == {}

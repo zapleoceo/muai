@@ -49,6 +49,13 @@ def test_connector_states_follow_the_contract():
 def test_visible_error_never_carries_addresses_or_provider_text():
     assert public_error("down: upstream refused credentials (401)") \
         == "отказал в доступе: проверьте ключ (HTTP 401)"
+    lacks = "down: upstream needs scopes (403): user:read, account:read"
+    assert public_error(lacks) == "ключ верный, не хватает прав: user:read, account:read (HTTP 403)"
+    assert public_error("down: upstream needs scopes (403): ") == "ключ верный, не хватает прав (HTTP 403)"
+    signed = row(1, "vera", "cloudflare", "https://c", auth_kind="oauth", secret_enc="x", health="down",
+                 health_at=CHECKED, health_error=lacks)
+    assert connector_state(signed)[1] \
+        == "вход выполнен, не хватает прав: user:read, account:read (HTTP 403)"
     assert public_error("down: upstream HTTP 503") == "недоступен (HTTP 503)"
     leaky = ("rpc: token https://u:p@crm.example/mcp?key=SECRET rejected 403",
              "down: upstream unreachable: ConnectError https://x.example/?t=SECRET",

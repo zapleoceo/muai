@@ -12,6 +12,7 @@ from dashboard.console.finance import (
     bybit_sync,
     ledger,
     mono_sync,
+    own_transfers,
     poster,
     poster_sync,
 )
@@ -49,7 +50,7 @@ def account_options(operations: list[dict]) -> list[dict]:
             key = f"{field}_id"
             ident = row.setdefault(key, account_id("ledger", f"{owner}:{unit}:{name.strip().casefold()}"))
             options[ident] = {"id": ident, "name": name, "currency": unit, "owner": owner,
-                              "source": row.get("account_source", "Журнал") if field == "account" else "Журнал"}
+                              "source": row.get("account_source", "Журнал") if field == "account" or row.get("status") == own_transfers.STATUS else "Журнал"}
     return sorted(options.values(), key=lambda x: (x["name"].casefold(), x["currency"], x["source"], x["id"]))
 
 
@@ -62,7 +63,7 @@ def matches_statement(row: dict, key: str, account: dict, tx: dict) -> bool:
             and Decimal(row["amount"]) == abs(Decimal(tx["amount"])))
 
 
-async def read(before_day: str = "", before_id: str = "") -> dict:
+async def read(before_day: str = "", before_id: str = "", *, limit: int | None = 500) -> dict:
     rows = [row for row in await fr.rows(ledger.STORE) if row.get("kind")]
     settings = await st.rows(balances.STORE)
     today = ledger.today()
@@ -71,12 +72,12 @@ async def read(before_day: str = "", before_id: str = "") -> dict:
     posted_ids = {row["id"] for row in rows}
     mono_docs = await st.rows(mono_sync.STORE)
     # Archive keys are derived only from registered self-owned accounts.
-    non_owned = {key for doc in mono_docs if doc["id"] != "self" for key in doc.get("accounts", {})}
+    non_owned = {key for doc in mono_docs if not personal.is_own(doc) for key in doc.get("accounts", {})}
     settings = [{**doc, "snapshots": [p for p in doc.get("snapshots", []) if p.get("mono") not in non_owned]}
                 for doc in settings]
     confirmed = personal.confirmed_refs(mono_docs, "")  # тот же контур, что у Входящих (F4)
     owned = {
-        key: account for doc in mono_docs if doc["id"] == "self"
+        key: account for doc in mono_docs if personal.is_own(doc)
         for key, account in doc.get("accounts", {}).items() if "mono:" + key in confirmed
     }
     connections = []
@@ -84,25 +85,26 @@ async def read(before_day: str = "", before_id: str = "") -> dict:
     if owned:
         connections.extend({"account": account["account"], "currency": account["currency"], "connection": "Mono",
                             "contact": doc.get("last") or doc.get("profile")}
-                           for doc in mono_docs if doc["id"] == "self"
+                           for doc in mono_docs if personal.is_own(doc)
                            for account in doc.get("accounts", {}).values())
         coverage = [
             {"source": account["account"], "status": (
                 "Загружено от заданной даты подключения; ранее история не проверена."
                 if account.get("cursor", 0) < doc.get("since", 0) else "Выписка догружается; возможны пропуски."
             ), "last": account.get("recent")}
-            for doc in mono_docs if doc["id"] == "self"
+            for doc in mono_docs if personal.is_own(doc)
             for account in doc.get("accounts", {}).values()
         ]
     registered = {
-        key: (doc["id"], account) for doc in mono_docs for key, account in doc.get("accounts", {}).items()
+        key: (personal.is_own(doc), account) for doc in mono_docs for key, account in doc.get("accounts", {}).items()
     }
     proven = {row["proof"]: row for row in operations if row.get("proof", "").startswith("mono:v1:")}
+    legs = []
     for doc in await st.rows(mono_sync.CACHE):
         key, _, _ = doc["id"].rpartition(":")
         if key not in registered:
             continue
-        owner, account = registered[key]
+        own, account = registered[key]
         for native, tx in doc.get("items", {}).items():
             if tx["day"] > through:
                 continue
@@ -114,12 +116,15 @@ async def read(before_day: str = "", before_id: str = "") -> dict:
             operations.append({
                 "id": "statement:" + stamp, "movement_day": tx["day"], "day": tx["day"],
                 "account": account["account"], "currency": account["currency"],
-                "account_id": account_id("mono", key), "account_source": "Mono", "account_owner": "self" if owner == "self" else "other",
+                "account_id": account_id("mono", key), "account_source": "Mono", "account_owner": "self" if own else "other",
                 "amount": tx["amount"].lstrip("-+"), "kind": "expense" if tx["amount"].startswith("-") else "income",
-                "title": "Операция из выписки Mono", "origin": "statement", "outside_owner": owner != "self",
+                "title": "Операция из выписки Mono", "origin": "statement", "outside_owner": not own,
                 "status": "hold" if tx.get("hold") else "transfer_hint" if tx.get("transfer") else "bank",
             })
-    if any(owner != "self" for owner, _ in registered.values()):
+            if own and tx.get("at") and not tx.get("hold"):
+                legs.append(own_transfers.Leg(operations[-1], "mono:" + native, tx))
+    operations = await own_transfers.fold(operations, legs)
+    if not all(own for own, _ in registered.values()):
         coverage.append({"source": "Mono · другой владелец",
                          "status": "Выписка доступна в истории, но не входит в ваш баланс."})
     coverage.append({"source": "BIDV", "status": (
@@ -136,15 +141,15 @@ async def read(before_day: str = "", before_id: str = "") -> dict:
         connections.append({"account": "Bybit", "currency": "USD", "connection": "Bybit",
                             "contact": status.get("last_sync") if status.get("scope") == "all"
                             and not status.get("errors") else None})
-        for doc in await st.rows(bybit_sync.STORE):
-            if not doc["id"].startswith(scope + "/"):
-                continue
+        months = [doc for doc in await st.rows(bybit_sync.STORE) if doc["id"].startswith(scope + "/")]
+        answered = await bybit_sync.confirmed(tx for doc in months for tx in doc.get("items", {}).values())
+        for doc in months:
             for key, tx in doc.get("items", {}).items():
                 if key in posted_ids or tx["day"] > through:
                     continue
                 operations.append({**{k: tx[k] for k in ("id", "day", "amount", "currency", "kind", "title")},
                                    "account": "Bybit", "account_id": account_id("bybit", scope), "account_source": "Bybit",
-                                   "movement_day": tx["day"], "origin": "candidate"})
+                                   "movement_day": tx["day"], "origin": "candidate", **answered.get(key, {})})
 
     if poster.requested():
         charges, connected, reading = await poster_sync.overview(through)
@@ -170,7 +175,6 @@ async def read(before_day: str = "", before_id: str = "") -> dict:
                 connections.append({"account": account["account"], "currency": currency,
                                     "connection": None, "contact": None})
                 seen.add(key)
-    limit = 500
     names = sorted({r[k] for r in operations for k in ("account", "target") if r.get(k)})
     choices = account_options(operations)
     if before_day and before_id:
@@ -179,4 +183,4 @@ async def read(before_day: str = "", before_id: str = "") -> dict:
     return {"balances": chart, "items": page, "coverage": coverage,
             "connections": connections, "accounts": names, "account_options": choices,
             "next": {"before_day": page[-1]["movement_day"], "before_id": page[-1]["id"]}
-            if len(operations) > limit else None}
+            if limit and len(operations) > limit else None}

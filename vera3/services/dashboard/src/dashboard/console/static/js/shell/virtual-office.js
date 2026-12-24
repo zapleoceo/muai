@@ -2,13 +2,13 @@
 import { api } from "../api.js";
 import { AREAS, loadArea, saveArea } from "../area.js";
 import { fill, h } from "../dom.js";
+import { utcMs } from "../format.js";
 import { svg } from "../kit.js";
 import { patchChildren } from "../patch.js";
 import { avatar, claimPortraits } from "../portraits.js";
 import { hubData, overviewData, store } from "../store.js";
-import { cardKey, utcMs } from "../views/agents-now-model.js";
 import { identity } from "../views/agents-participants.js";
-import { agentCards, cardLoad, dataState, keysOf, mapData, permitsOfficeSource, routeTracker } from "./virtual-office-model.js";
+import { agentCards, cardKey, cardLoad, dataState, keysOf, mapData, permitsOfficeSource, routeTracker } from "./virtual-office-model.js";
 import { cardsPanel } from "./virtual-office-cards.js";
 import { actorLabel, chart, loadDots, personFacts, personRow, toolOf, ZONE_FACE, zoneFacts, zoneName }
   from "./virtual-office-details.js";
@@ -28,12 +28,12 @@ const QUIET_AT_ZERO = new Set(["inbox","new","wait","problems"]);
 const ZONES = {
   owner:{open:["office","tasks",{group:"me"}],x:50,y:10},
   dispatch:{open:["office","inbox"],x:74.7,y:16.9},
-  pm:{open:["office","agents-now"],x:89.9,y:31},
+  pm:{open:["office","tasks"],x:89.9,y:31},
   dev:{open:["office","tasks"],x:89.9,y:59},
   otk:{open:["team","agents-live",{agent:"otk",routeKey:"agents-live"}],x:74.7,y:79},
   finance:{open:["finance","finance"],x:50,y:82},
   vera:{open:["vera","sources"],x:25.3,y:79},
-  watch:{open:["office","agents-now"],x:10.1,y:59},
+  watch:{open:["office","tasks",{group:"stuck"}],x:10.1,y:59},
   duet:{open:["team","agents-live"],x:10.1,y:31},
   dot:{open:["team","agents-live"],x:25.3,y:16.9},
 };
@@ -109,7 +109,6 @@ export function virtualOffice(ctx,visible) {
     }
     if (section==="tasks") return [app,section,{...options,area}];
     if (area==="all") return ZONES[key].open;
-    if (key==="watch") return ["office","tasks",{group:"stuck",area}];
     if (key==="finance" && area==="personal") return ZONES[key].open;
     return null;
   }

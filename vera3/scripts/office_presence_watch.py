@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import contextlib
+import http.client
 import json
 import os
 import subprocess
@@ -15,7 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from office_presence import HOME
+from office_presence import HOME, STOP
 from office_presence_state import CLOSED, Sessions
 
 TICK_S = 1.0
@@ -51,7 +52,7 @@ def send(states: dict[str, str]) -> bool:
     try:
         with urllib.request.urlopen(request, timeout=TIMEOUT_S):
             return True
-    except (OSError, ValueError):
+    except (OSError, ValueError, http.client.HTTPException):
         return False
 
 
@@ -110,7 +111,9 @@ class Watcher:
         return changed
 
     def tick(self) -> bool:
-        """False: живых сессий давно нет, пора выйти."""
+        """False: живых сессий давно нет или установщик просит выйти."""
+        if (self.home / STOP).exists():
+            return False
         now = time.monotonic()
         (self.home / "alive").touch()
         fresh = self._collect()
