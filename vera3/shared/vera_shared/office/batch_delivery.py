@@ -14,7 +14,7 @@ from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 from vera_shared.office import fitness
 from vera_shared.office.batch_queue import BatchQueue
-from vera_shared.office.batch_quota import Why, cards_left
+from vera_shared.office.batch_quota import Left, Why
 from vera_shared.office.batches import URGENT, Card, related, waits_for_files
 from vera_shared.office.file_barrier import Work
 from vera_shared.office.files_in_work import MAX_LOOKS
@@ -29,7 +29,7 @@ Take = Callable[[str, Fits], Awaitable[Any]]
 
 
 def batch_limit(asked: int, left: int = MAX_CARDS) -> int:
-    """The only place that limits a batch. left: what the subscription of the session still carries."""
+    """The only place that limits a batch, its first card included. left: what the subscription still carries."""
     return max(1, min(asked, MAX_CARDS, left))
 
 
@@ -46,12 +46,12 @@ class BatchDelivery:
         self._joined = frozenset(joined)
         self.limited: Why | None = None  # why the last batch is smaller than the session asked for
 
-    async def fill(self, s: AsyncSession, first: str, take: Take) -> list[Card]:
-        """take: the same checks and the same lease as for a single card."""
+    async def fill(self, s: AsyncSession, first: str, take: Take, left: Left) -> list[Card]:
+        """take: the same checks and the same lease as for a single card. left: counted before the first one."""
         batch = [card for card in self._queue.plan if card.task_id == first]
         tried, now = {first}, utc_naive_now()
         if self._limit > 1 and any(self._mates(batch, [], tried)):
-            if (limit := await self._allowed(s, first)) < 2:
+            if (limit := self._allowed(left)) < 2:
                 return batch
             work = await self._queue.work(s, now)  # the lock is ours, so nobody adds to it meanwhile
             others = [card for card in work.others if card.task_id not in self._joined]
@@ -72,8 +72,7 @@ class BatchDelivery:
                     batch.append(fresh[0])
         return batch
 
-    async def _allowed(self, s: AsyncSession, first: str) -> int:
-        left = await cards_left(s, self._me, (self._room, first))
+    def _allowed(self, left: Left) -> int:
         limit = batch_limit(self._limit, left.cards)
         self.limited = left.why if limit < self._limit else None
         if self.limited:

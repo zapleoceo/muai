@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
@@ -24,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_offers import OfficeOfferRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+from vera_shared.office.batches import batch_mode
 from vera_shared.office.executors.broker_marks import (
     BROKER_PREFIX,
     CHECKED,
@@ -119,10 +121,31 @@ async def offered_mark(executor_id: str, offer_id: str) -> RoomTaskEventRow | No
         return await open_mark(s, *where) if where is not None else None
 
 
+#: this task is inside `one_at_a_time`, whose session keeps the lock
+_admitted: ContextVar[bool] = ContextVar("broker_admitted", default=False)
+
+
+async def take_turn(s: AsyncSession) -> None:
+    """The same queue for whoever counts the quota of a subscription and leases a card in one transaction.
+
+    The very first thing in it, before `file_barrier.enter`: the admission waits for the file barrier too, so
+    the reverse order would be a deadlock. Inside the admission the lock is already ours in another session."""
+    if batch_mode() == "on" and not _admitted.get():
+        await _lock(s)
+
+
+async def _lock(s: AsyncSession) -> None:
+    if s.get_bind().dialect.name == "postgresql":
+        await s.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": ADMISSION_LOCK_KEY})
+
+
 @asynccontextmanager
 async def one_at_a_time() -> AsyncIterator[None]:
     """Очередь допуска между процессами; отпускается вместе с транзакцией."""
     async with get_session() as s:
-        if s.get_bind().dialect.name == "postgresql":
-            await s.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": ADMISSION_LOCK_KEY})
-        yield
+        await _lock(s)
+        _admitted.set(True)
+        try:
+            yield
+        finally:
+            _admitted.set(False)

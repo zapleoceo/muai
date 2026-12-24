@@ -13,7 +13,7 @@ from test_office_self_pickup import _card, _join, _next
 from test_office_self_pickup_broker import pickup  # noqa: F401
 from vera_shared.db import engine as engine_module
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
-from vera_shared.office import batch_delivery, batch_queue, fitness
+from vera_shared.office import batch_queue, batch_quota, fitness
 from vera_shared.office.batch_queue import BatchQueue
 from vera_shared.office.batch_quota import Left
 from vera_shared.office.files_in_work import MAX_LOOKS, RUN_LIMIT
@@ -33,7 +33,7 @@ def on(monkeypatch):
     async def _plenty(*_args):
         return Left(100, "reserve")
 
-    monkeypatch.setattr(batch_delivery, "cards_left", _plenty)
+    monkeypatch.setattr(batch_quota, "cards_left", _plenty)
     monkeypatch.setenv("OFFICE_PM_BATCHES", "on")
 
 

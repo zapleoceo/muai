@@ -97,6 +97,10 @@ class OfferLost(RuntimeError):
     или у задачи уже есть живая аренда."""
 
 
+class NoQuota(OfferLost):
+    """Подписка исполнителя не выдержит карточку (batch_quota.Why): офер не принят, карточка в очереди."""
+
+
 class NotAllowed(PermissionError):
     """Переход статуса, который исполнитель не может сделать сам (ready, выход из disabled)."""
 

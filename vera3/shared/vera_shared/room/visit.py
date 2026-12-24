@@ -111,9 +111,10 @@ async def visit_work(*, room: str, agent: str, instance: str, project: str | Non
         if visit.result:
             return await _with_batch(s, visit, batch)
     told = str if batch else batch_capacity.invited
+    held_back: dict[str, str] = {}
     task = await task_queue.next_task(room=room, agent=agent, project=project, instance=instance,
                                       session=session, account=account, lease_seconds=lease_seconds,
-                                      visit=visit, batch=batch)
+                                      visit=visit, batch=batch, held_back=held_back)
     if task:
         given = task.pop(BATCH, None)
         answers = task.get("answered_questions")
@@ -126,6 +127,8 @@ async def visit_work(*, room: str, agent: str, instance: str, project: str | Non
     if visit.result:
         async with get_session() as s:
             return await _with_batch(s, visit, batch)
+    if held_back:
+        return {"action": "wait", "task": None, **held_back}
     reason = "Нет свободных задач для автоматической выдачи в выбранной очереди."
     if visit.reasons:
         reason = "Выдачу ограничивают " + ", ".join(sorted(visit.reasons)) + "."
