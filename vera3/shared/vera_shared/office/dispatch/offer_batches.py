@@ -5,7 +5,7 @@ picked again inside `office_accept`, by the same rules and the same `BatchDelive
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -79,23 +79,36 @@ class OfferBatch:
         return [card.priority for card in await self._pick.delivery.fill(s, self._lead, look)]
 
     async def fill(self, s: AsyncSession, room: str) -> None:
-        """After the lease of the lead."""
+        """After the lease of the lead, which stays whatever happens here."""
         async def take(key: str, fits: Fits) -> Any:
             taken = await self._pick.take(s, key, self._ident, int(WAIT_LEASE.total_seconds()), fits)
             if taken:
                 await offers_repo.withdraw_open(s, room, key, utc_naive_now(), "accepted")
             return taken
 
-        await self._pick.delivery.fill(s, self._lead, take)
+        await _or_alone(s, lambda: self._pick.delivery.fill(s, self._lead, take))
+
+
+async def _or_alone(s: AsyncSession, step: Callable[[], Awaitable[Any]]) -> Any:
+    """A failure of the batch never costs the lead: the savepoint takes back all that is half done."""
+    try:
+        async with s.begin_nested():
+            return await step()
+    except Exception as exc:
+        log.warning("offer without its batch: %s", type(exc).__name__)
+        return None
 
 
 async def on_accept(s: AsyncSession, task: RoomTaskRow, offer: OfficeOfferRow, principal: str, ident: LeaseIdentity,
                     asked: int | None) -> OfferBatch | None:
     """Never more cards than the offer announced. asked: fewer this time, the number the session named stays."""
-    most = await capacity(s, ident.instance_id)
-    if most < 2 or not (found := (await _announced(s, [offer])).get(offer.offer_id)):
-        return None
-    return await OfferBatch.of(s, task, principal, ident, min(most, len(found), asked or most), accepting=True)
+    async def plan() -> OfferBatch | None:
+        most = await capacity(s, ident.instance_id)
+        if most < 2 or not (found := (await _announced(s, [offer])).get(offer.offer_id)):
+            return None
+        return await OfferBatch.of(s, task, principal, ident, min(most, len(found), asked or most), accepting=True)
+
+    return await _or_alone(s, plan) if batch_mode() == "on" else None
 
 
 async def _holds_work(s: AsyncSession, lead: RoomTaskRow, ident: LeaseIdentity) -> bool:
@@ -122,18 +135,16 @@ async def _offered_to_others(s: AsyncSession, room: str, instance_id: str) -> se
 
 
 async def announce(s: AsyncSession, task: RoomTaskRow, target: str) -> dict[str, Any]:
-    """What the journal of the offer keeps about the batch. A failure here must not cost the offer."""
-    if (most := await capacity(s, target)) < 2:
-        return {}
-    try:
-        async with s.begin_nested():
-            row = await s.get_one(RoomLeaseInstanceRow, target)
-            batch = await OfferBatch.of(s, task, row.principal, LeaseIdentity(target, row.epoch), most)
-            found = await batch.priorities(s) if batch else []
-    except Exception as exc:
-        log.warning("offer without its batch: %s", type(exc).__name__)
-        return {}
-    return {KEY: found} if len(found) > 1 else {}
+    """What the journal of the offer keeps about the batch."""
+    async def look() -> list[int]:
+        if (most := await capacity(s, target)) < 2:
+            return []
+        row = await s.get_one(RoomLeaseInstanceRow, target)
+        batch = await OfferBatch.of(s, task, row.principal, LeaseIdentity(target, row.epoch), most)
+        return await batch.priorities(s) if batch else []
+
+    found = await _or_alone(s, look) if batch_mode() == "on" else None
+    return {KEY: found} if found and len(found) > 1 else {}
 
 
 async def _announced(s: AsyncSession, offers: Iterable[OfficeOfferRow]) -> dict[str, list[int]]:
@@ -155,7 +166,7 @@ async def shown(s: AsyncSession, executor_id: str, offers: Sequence[OfficeOfferR
 
 
 async def goes_with_another(s: AsyncSession, row: RoomTaskRow, now: datetime) -> bool:
-    """The card belongs to a batch that is on offer now. Until the answer it gets no offer of its own,
+    """The card belongs to a batch that is on offer now. In its first round it gets no offer of its own,
     otherwise related cards would go to several sessions. A P0 never waits for that."""
     card, task, offer = Card.of(row), RoomTaskRow, OfficeOfferRow
     if batch_mode() != "on" or card.area is None or card.priority == URGENT:

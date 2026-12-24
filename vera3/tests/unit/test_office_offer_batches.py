@@ -35,8 +35,8 @@ SECOND = timedelta(seconds=1)
 
 
 def _family(count=3, name="a", refs=PR, **fields):
-    return [_card(f"{name}{n}", "Office", refs=refs, created_at=utc_naive_now() - SECOND,
-                  **{"paths": [f"{name}/{n}.py"]} | fields) for n in range(1, count + 1)]
+    return [_card(f"{name}{n}", "Office", refs=refs,
+                  **{"paths": [f"{name}/{n}.py"], "created_at": utc_naive_now() - SECOND} | fields) for n in range(1, count + 1)]
 
 
 async def _ask(handle, batch=None):
@@ -260,8 +260,8 @@ async def test_a_card_changed_after_the_offer_is_left_out_alone(sqlite_db, canar
 async def test_only_a_card_taken_since_the_offer_is_forgiven(sqlite_db, canary, on) -> None:  # noqa: F811
     """a3 continues work that another session led before the offer, so it stays with that session."""
     one, = await _sessions(sqlite_db, 4)
-    await _add(sqlite_db, _card("old", "Office", refs=OTHER_PR, paths=["old.py"], status="in_progress",
-                                lease_holder="dot", lease_until=FAR), *_family(4))
+    await _add(sqlite_db, _card("old", "Office", refs=OTHER_PR, paths=["old.py"]), *_family(4))
+    await tasks.claim(room="main", task_id="old", agent="dot", lease_seconds=900)
     await _set(sqlite_db, "a3", refs=[*PR, *OTHER_PR])
     offer = await _offer(sqlite_db)
     assert (await _events(sqlite_db, "offer_sent"))["a1"].data[KEY] == [2, 2, 2]
@@ -363,11 +363,12 @@ async def test_a_failed_preview_does_not_cost_the_offer(sqlite_db, canary, on, m
 
 async def test_only_projects_with_a_common_queue_or_offers_have_batches(monkeypatch) -> None:
     monkeypatch.setenv("OFFICE_DISPATCH_CANARY", "Office,sinos")
-    areas = {name: Card.of(_card("x", name)).area for name in ("muai", "Office", "sinos", "vera")}
+    areas = {name: Card.of(_card("x", name, paths=["a.py"])).area for name in ("muai", "Office", "sinos", "vera")}
     assert areas["muai"] and areas["Office"] and areas["vera"] is None
-    assert Card.of(_card("x", "Office", personal=True)).area is None
+    assert Card.of(_card("x", "Office", personal=True, paths=["a.py"])).area is None
+    assert Card.of(_card("x", "Office")).area is None and Card.of(_card("x")).area  # no files: only the common queue
     monkeypatch.setenv("OFFICE_DISPATCH_CANARY", "")
-    assert Card.of(_card("x", "Office")).area is None
+    assert Card.of(_card("x", "Office", paths=["a.py"])).area is None
 
 
 async def test_the_tool_returns_the_manifest(sqlite_db, canary, on, monkeypatch) -> None:  # noqa: F811
@@ -388,3 +389,116 @@ async def test_the_tool_returns_the_manifest(sqlite_db, canary, on, monkeypatch)
     answer = await server.call_tool("office_accept", {
         "instance": one, "offer_id": offer.offer_id, "offer_epoch": offer.offer_epoch, "batch": 2})
     assert all(f'"{key}"' in str(answer) for key in ("a1", "a2", "cards", "fencing_token")) and '"a3"' not in str(answer)
+
+
+class _Clock:
+    """The rounds are counted from the creation of a card, so a test moves the time itself."""
+
+    def __init__(self, monkeypatch):
+        from vera_shared.office.dispatch import offers_repo
+
+        self.now = utc_naive_now()
+        for module in (live, offer_batches, offers_repo):
+            if hasattr(module, "utc_naive_now"):
+                monkeypatch.setattr(module, "utc_naive_now", lambda: self.now)
+
+
+async def test_companions_get_their_own_rounds_when_nobody_answers(sqlite_db, canary, on, monkeypatch) -> None:  # noqa: F811
+    """60 seconds, two silent sessions. Nothing is kept in memory, so a restart between two passes changes nothing."""
+    await _sessions(sqlite_db, 4, 4)
+    clock = _Clock(monkeypatch)
+    await _add(sqlite_db, *_family(4, created_at=clock.now))
+    for _ in range(61):
+        await live.live_pass(router())
+        clock.now += SECOND
+    rounds = {}
+    for offer in await _offers(sqlite_db):
+        rounds.setdefault(offer.task_id, []).append(offer.round)
+    assert {key: sorted(found) for key, found in rounds.items()} == {
+        "a1": [1, 2, 3, 4], "a2": [2, 3, 4], "a3": [2, 3, 4], "a4": [2, 3, 4]}
+
+
+async def test_offered_cards_without_files_do_not_wait_for_each_other(sqlite_db, canary, on) -> None:  # noqa: F811
+    named = await _sessions(sqlite_db, 4, 4)
+    await _add(sqlite_db, *_family(2, paths=[]))
+    assert await live.live_pass(router()) == 2
+    for offer in await _offers(sqlite_db):
+        one, _ = _who(offer, *named)
+        assert (await _accept(one, offer))[1] is None
+        assert await _held(sqlite_db, one) == [offer.task_id]
+
+
+async def test_the_manifest_belongs_to_the_lease_that_was_accepted(sqlite_db, canary, on) -> None:  # noqa: F811
+    """A late reader must not get the numbers of the next lease of the card, not even its own next lease."""
+    named = await _sessions(sqlite_db, 4, 4)
+    await _add(sqlite_db, *_family(2))
+    offer = await _offer(sqlite_db)
+    one, two = _who(offer, *named)
+    got, _ = await _accept(one, offer)
+    for key in ("a1", "a2"):
+        await _give_back(sqlite_db, one, key)
+    assert _keys((await _ask(two))["batch"]) == ["a1", "a2"]
+    assert await accepted_batch(offer.offer_id, got) is None
+    await _set(sqlite_db, "a1", holder_instance=got.instance_id)
+    assert await accepted_batch(offer.offer_id, got) is None
+
+
+@pytest.mark.parametrize("broken", ["capacity", "picker", "_announced"])
+async def test_a_failed_plan_leaves_the_lead_accepted(sqlite_db, canary, on, monkeypatch, caplog, broken) -> None:  # noqa: F811
+    async def _broken(*_args, **_kwargs):
+        raise RuntimeError("secret")
+
+    one, = await _sessions(sqlite_db, 4)
+    await _add(sqlite_db, *_family(3))
+    offer = await _offer(sqlite_db)
+    monkeypatch.setattr(offer_batches, broken, _broken)
+    got, given = await _accept(one, offer)
+    assert got.task_id == "a1" and given is None and await _held(sqlite_db) == ["a1"]
+    assert "offer without its batch: RuntimeError" in caplog.text and "secret" not in caplog.text
+
+
+async def test_a_failure_among_companions_takes_back_all_of_them(sqlite_db, canary, on, monkeypatch) -> None:  # noqa: F811
+    fill = BatchDelivery.fill
+
+    async def _late(self, *args):
+        assert len(await fill(self, *args)) == 3
+        raise RuntimeError
+
+    one, = await _sessions(sqlite_db, 4)
+    await _add(sqlite_db, *_family(3))
+    offer = await _offer(sqlite_db)
+    monkeypatch.setattr(BatchDelivery, "fill", _late)
+    first = await _accept(one, offer)
+    assert _keys(first[1]) == ["a1"] == await _held(sqlite_db) == list(await _events(sqlite_db))
+    assert (await _row(sqlite_db, "a2")).fencing_token == 0 and await _accept(one, offer) == first
+
+
+@pytest.mark.parametrize("mode", ["", "on"])
+async def test_a_visit_reads_its_instance_once(sqlite_db, canary, monkeypatch, mode) -> None:  # noqa: F811
+    from sqlalchemy import event
+    from vera_shared.db import engine as engine_module
+    from vera_shared.room.visit import Visit
+
+    one, = await _sessions(sqlite_db, None)
+    monkeypatch.setenv("OFFICE_PM_BATCHES", mode)
+    seen = []
+
+    def _count(*args):
+        seen.append(args[2])
+
+    engine = engine_module._engine.sync_engine
+    event.listen(engine, "before_cursor_execute", _count)
+    try:
+        async with engine_module.get_session() as s:
+            await Visit("main", "claude", one, None).check(s)
+        check = len(seen)
+        seen.clear()
+        monkeypatch.setattr("vera_shared.room.task_queue.next_task", _nothing)
+        assert (await _ask(one))["action"] == "wait"
+    finally:
+        event.remove(engine, "before_cursor_execute", _count)
+    assert len(seen) == check  # the number of the session costs no query of its own
+
+
+async def _nothing(**_kwargs):
+    return None

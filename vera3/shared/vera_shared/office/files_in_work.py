@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -21,6 +22,7 @@ RUN_LIMIT = timedelta(seconds=UNREAD_MAX_S)
 #: one request looks this far for a waiting card that is really ready: each look takes several queries
 MAX_LOOKS = 10
 _ENDS = ("done", "released", "lease_expired", "cancelled")
+_WAIT = "waiting"  # ends the work on a card without files for the others, but not on files that are named
 
 
 def _mark(event: Any) -> tuple[Any, Any]:
@@ -38,8 +40,14 @@ async def in_work(s: AsyncSession, room: str, now: datetime, project: str | None
         event.room == task.room, event.task_id == task.task_id, *_mark(event), event.at > now - RUN_LIMIT))
     return list((await s.execute(select(
         *FIELDS, task.lease_holder, task.holder_instance, task.holder_session, running.label("running"),
+        and_(task.waiting_until > now, ~running).label("parked"),
     ).where(task.room == room, _in_project(project), task.status.not_in(("done", "cancelled")),
             or_(task.lease_until > now, running)))).all())
+
+
+def held_card(row: Any) -> Card:
+    """The card of a row of `in_work`."""
+    return replace(Card.of(row), parked=bool(row.parked))
 
 
 class Waiting:
@@ -86,7 +94,7 @@ async def files_busy(s: AsyncSession, row: RoomTaskRow, now: datetime) -> bool:
 
 
 async def _busy(s: AsyncSession, row: RoomTaskRow, now: datetime) -> list[Card]:
-    return [Card.of(other) for other in await in_work(s, row.room, now, Card.of(row).project)
+    return [held_card(other) for other in await in_work(s, row.room, now, Card.of(row).project)
             if other.task_id != row.task_id]
 
 
@@ -100,10 +108,11 @@ async def files_free_since(s: AsyncSession, row: RoomTaskRow, after: datetime, n
     ended = await s.execute(select(*FIELDS, event.kind, event.at).join(event, and_(
         event.room == task.room, event.task_id == task.task_id)).where(
             task.room == row.room, task.task_id != row.task_id, _in_project(card.project),
-            or_(and_(event.kind.in_(_ENDS), event.at > after),
+            or_(and_(event.kind.in_((*_ENDS, _WAIT)), event.at > after),
                 and_(*_mark(event), event.at > after - RUN_LIMIT, has_live_mark()))))
     times = [at for other in ended
-             if (at := other.at if other.kind in _ENDS else other.at + RUN_LIMIT) <= now
+             if (at := other.at if other.kind in (*_ENDS, _WAIT) else other.at + RUN_LIMIT) <= now
+             and not (other.kind == _WAIT and Card.of(other).names_files)
              and any(collide(one, Card.of(other)) for one in wanted)]
     return max(times, default=None)
 

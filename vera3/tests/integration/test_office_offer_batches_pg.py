@@ -99,8 +99,8 @@ async def test_two_sessions_accept_two_batches_at_once(pg_db, monkeypatch, attem
     assert await _held(pg_db) == {offers[0].executor_id: set(one[1]), offers[1].executor_id: set(two[1])}
 
 
-async def test_companions_without_files_never_go_to_two_sessions(pg_db, monkeypatch):  # noqa: F811
-    """a1 and b1 do not say what they change. Only the common lock shows the lease of one to the other."""
+async def test_companions_with_one_file_never_go_to_two_sessions(pg_db, monkeypatch):  # noqa: F811
+    """a1 and b1 change the same file. Only the common lock shows the lease of one to the other."""
     from vera_shared.db.models_room import RoomTaskRow
     from vera_shared.office.dispatch.offer_batches import OfferBatch
 
@@ -111,12 +111,51 @@ async def test_companions_without_files_never_go_to_two_sessions(pg_db, monkeypa
         with contextlib.suppress(TimeoutError, asyncio.BrokenBarrierError):
             await asyncio.wait_for(both.wait(), 1)  # nobody else gets this far while the lock is ours
 
-    monkeypatch.setattr(OfferBatch, "fill", _hold)
     who = await _setup(pg_db, monkeypatch, [4, 4], a=2, b=2)
+    offers = await _offers(pg_db, 2)
+    monkeypatch.setattr(OfferBatch, "fill", _hold)
     async with pg_db() as s:
-        await s.execute(update(RoomTaskRow).where(RoomTaskRow.task_id.in_(("a1", "b1"))).values(paths=[]))
-    got = await _gather(*(_accept(who, offer) for offer in await _offers(pg_db, 2)))
+        await s.execute(update(RoomTaskRow).where(RoomTaskRow.task_id.in_(("a1", "b1"))).values(paths=["same.py"]))
+    got = await _gather(*(_accept(who, offer) for offer in offers))
     assert sorted(len(cards) for _, cards in got) == [1, 2], got
+
+
+async def test_the_preview_neither_waits_for_locks_nor_minds_them(pg_db, monkeypatch):  # noqa: F811
+    """Somebody holds the common lock and the row of a companion. The offer counts the card and is sent at once."""
+    from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+    from vera_shared.office import file_barrier
+    from vera_shared.office.dispatch import live
+
+    await _setup(pg_db, monkeypatch, [4], a=3)
+    async with pg_db() as s:
+        await file_barrier.enter(s)
+        await s.execute(select(RoomTaskRow).where(RoomTaskRow.task_id == "a2").with_for_update())
+        assert await asyncio.wait_for(live.offer_due(router(), "main", "a0"), 10) == 1
+    async with pg_db() as s:
+        sent = await s.scalar(select(RoomTaskEventRow.data).where(RoomTaskEventRow.kind == "offer_sent"))
+    assert sent["batch_offer"] == [2, 2, 2]
+
+
+@pytest.mark.parametrize("where", ["prepare", "fill"])
+async def test_a_database_error_among_companions_leaves_the_lead(pg_db, monkeypatch, where):  # noqa: F811
+    """PostgreSQL stops the whole transaction after an error, unless a savepoint takes it back."""
+    from sqlalchemy import text
+    from vera_shared.office.batch_delivery import BatchDelivery
+    from vera_shared.room.task_queue import Picker
+
+    who = await _setup(pg_db, monkeypatch, [4], a=3)
+    (offer,) = await _offers(pg_db, 1)
+    owner = Picker if where == "prepare" else BatchDelivery
+    real = getattr(owner, where)
+
+    async def _broken(self, s, *args):
+        await real(self, s, *args)
+        await s.execute(text("SELECT 1 / 0"))
+
+    monkeypatch.setattr(owner, where, _broken)
+    given = await _accept(who, offer)
+    assert given is None if where == "prepare" else given[1] == {"a0": 1}
+    assert await _held(pg_db) == {offer.executor_id: {"a0"}} and await _claims(pg_db) == ["a0"]
 
 
 @pytest.mark.parametrize("attempt", range(6))

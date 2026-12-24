@@ -363,6 +363,63 @@ async def test_cards_without_files_go_one_after_another_in_their_project(sqlite_
     assert (await _claim("blank"))["lease_holder"]  # a renewal is never refused
 
 
+async def _park(db, key, agent="claude"):
+    from vera_shared.room.task_wait import wait
+
+    await wait(room="main", task_id=key, agent=agent, until_seconds=600, reason="ждёт ответа",
+               fencing_token=(await _row(db, key)).fencing_token)
+
+
+async def _report(db, key, agent, instance=None):
+    return await tasks.update(room="main", task_id=key, agent=agent, instance=instance, note="готов шаг",
+                              fencing_token=(await _row(db, key)).fencing_token)
+
+
+async def test_a_waiting_card_without_files_lets_the_next_one_go(sqlite_db) -> None:
+    """The wait ends or the holder is back while the other works: both go on, only a third one waits for them."""
+    await _add(sqlite_db, _card("blank"), _card("blank2"), _card("blank3"))
+    await _claim("blank")
+    two = await _join("Two")
+    assert (await _visit(two))["action"] == "wait"
+    await _park(sqlite_db, "blank")
+    assert (await _visit(two))["task"]["task_id"] == "blank2"
+    assert await _report(sqlite_db, "blank", "claude")
+    await _set(sqlite_db, "blank", waiting_until=utc_naive_now() - timedelta(seconds=1))
+    assert (await _claim("blank"))["fencing_token"] == 1  # a renewal
+    for key, agent, instance in (("blank", "claude", None), ("blank2", "dot", two)):
+        assert await _report(sqlite_db, key, agent, instance)
+    for key, agent, instance in (("blank2", "dot", two), ("blank", "claude", None)):
+        with pytest.raises(TaskBusy, match="не указаны файлы"):
+            await _claim("blank3", "codex")
+        await tasks.release(room="main", task_id=key, agent=agent, instance=instance, status="done", note="готово",
+                            fencing_token=(await _row(sqlite_db, key)).fencing_token)
+    assert await _claim("blank3", "codex")
+
+
+async def test_a_waiting_card_keeps_the_files_it_names(sqlite_db) -> None:
+    await _add(sqlite_db, _card("first", **FILES), _card("second", **FILES))
+    await _claim("first")
+    await _park(sqlite_db, "first")
+    assert (await _visit(await _join("Two")))["action"] == "wait"
+    with pytest.raises(TaskBusy, match="сейчас меняет карточка first"):
+        await _claim("second", "codex")
+
+
+@pytest.mark.parametrize("fields", [{}, FILES])
+async def test_the_guard_counts_from_the_wait_of_the_holder(sqlite_db, fields) -> None:
+    """Only a wait without files frees anything. Otherwise the owner would hear at once that nobody takes the card."""
+    from vera_shared.office.files_in_work import files_free_since
+
+    await _add(sqlite_db, _card("first", **fields), _card("second", **fields))
+    await _claim("first")
+    await _park(sqlite_db, "first")
+    now = utc_naive_now()
+    async with sqlite_db() as s:
+        row = await s.get(RoomTaskRow, ("main", "second"))
+        since = await files_free_since(s, row, now - timedelta(hours=1), now + timedelta(seconds=2))
+        assert (since is None) == bool(fields) == await files_busy(s, row, now)
+
+
 async def test_the_queue_passes_over_a_second_card_without_files(sqlite_db) -> None:
     await _add(sqlite_db, _card("p2", priority=2))
     assert (await _visit(await _join("One")))["task"]["task_id"] == "p2"

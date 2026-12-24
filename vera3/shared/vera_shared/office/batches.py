@@ -45,10 +45,12 @@ def clean_files(paths: Iterable[Any] | None) -> frozenset[str]:
     return frozenset(filter(None, map(clean_path, paths or ())))
 
 
-def _area(row: Any) -> str | None:
+def _area(row: Any, files: Collection[str]) -> str | None:
     """Cards of one access area may share a batch. None: the card always stays alone.
-    Cards of a project are either taken by the sessions themselves or offered to them."""
-    if (not (is_self_pickup(row.project) or accepts_offers(row.project)) or is_personal(row) or is_jira_only(row.project, row.task_id)
+    Cards of a project are either taken by the sessions themselves or offered to them. An offered card
+    that names no files is left alone: often it is not about code, and a common queue would stop it for nothing."""
+    common = is_self_pickup(row.project) or files and accepts_offers(row.project)
+    if (not common or is_personal(row) or is_jira_only(row.project, row.task_id)
             or jira_tracked(row.task_id, row.refs)):
         return None
     return project_key_or_none(row.project)
@@ -63,6 +65,7 @@ class Card:
     files: frozenset[str] = frozenset()
     links: frozenset[str] = frozenset()
     project: str | None = None  # files collide inside one project, whoever may see the card
+    parked: bool = False  # held, but the holder only waits for something: known of cards in work alone
 
     @classmethod
     def of(cls, row: Any) -> Card:
@@ -70,8 +73,9 @@ class Card:
         urls = {f"url:{ref['ref'].rstrip('/')}" for ref in row.refs or ()
                 if isinstance(ref, dict) and ref.get("kind") == "url" and isinstance(ref.get("ref"), str)}
         cards = {f"card:{key}" for key in (row.task_id, *(row.depends_on or ()))}
-        return cls(row.task_id, _area(row), row.priority, row.created_at,
-                   clean_files(row.paths), frozenset(urls | cards), project_key_or_none(row.project))
+        files = clean_files(row.paths)
+        return cls(row.task_id, _area(row, files), row.priority, row.created_at,
+                   files, frozenset(urls | cards), project_key_or_none(row.project))
 
     @property
     def queue_key(self) -> tuple[int, datetime, str]:
@@ -83,8 +87,9 @@ class Card:
 
     @property
     def in_unknown_group(self) -> bool:
-        """Nobody said what the card changes. Only where cards are taken by themselves, so not personal or Jira ones."""
-        return self.area is not None and not self.files
+        """Nobody said what the card changes. Only where cards are taken by themselves, so not personal or Jira ones.
+        A card whose holder waits stops nobody: a guess about its files is no reason to stand still for days."""
+        return self.area is not None and not self.files and not self.parked
 
     @property
     def may_wait(self) -> bool:

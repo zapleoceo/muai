@@ -122,7 +122,8 @@ async def _send(room: str, task_id: str, epoch: int, round_no: int, start: datet
                 or current_round(start, now) != round_no
                 or any(o.round == round_no or o.state == "sent" for o in offers)):
             return 0  # пока решали: задачу взяли, канарейку сняли, окно раунда прошло
-        if await offer_batches.goes_with_another(s, row, now):
+        # only in the first round: silence about the batch must not cost the companions all their offers
+        if round_no == 1 and await offer_batches.goes_with_another(s, row, now):
             return 0
         # Кто уже принимал задачу и вернул её в open, в новой эпохе её не получает:
         # иначе тот же отказ (нет сессии, нет workspace) крутился бы каждый проход.
