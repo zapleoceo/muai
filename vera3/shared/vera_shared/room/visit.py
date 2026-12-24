@@ -11,6 +11,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
+from vera_shared.office import batch_capacity
 from vera_shared.office.batch_claims import BATCH, held_batch
 from vera_shared.office.batches import batch_mode
 from vera_shared.office.dispatch.delivery import deliverable_offers
@@ -101,9 +103,12 @@ async def visit_work(*, room: str, agent: str, instance: str, project: str | Non
                      batch: int | None = None) -> dict:
     visit = Visit(room, agent, instance, project)
     async with get_session() as s:
-        await visit.check(s)
+        identity = await visit.check(s)
+        # locked by the check above, so two requests at once agree on the number
+        batch = batch_capacity.settle(await s.get_one(RoomLeaseInstanceRow, identity.instance_id), batch)
         if visit.result:
             return await _with_batch(s, visit, batch)
+    told = str if batch else batch_capacity.invited
     task = await task_queue.next_task(room=room, agent=agent, project=project, instance=instance,
                                       session=session, account=account, lease_seconds=lease_seconds,
                                       visit=visit, batch=batch)
@@ -112,17 +117,17 @@ async def visit_work(*, room: str, agent: str, instance: str, project: str | Non
         answers = task.get("answered_questions")
         instead = answered_instead(answers or [])
         return {"action": "claimed", "task": task, **({BATCH: given} if given else {}),
-                "reason": "Задача принята. " + (f"{IN_TURN} " if given and given["tasks"] else "") + (
+                "reason": told("Задача принята. " + (f"{IN_TURN} " if given and given["tasks"] else "") + (
                     f"Прочитайте ответ {instead or 'владельца'} в answered_questions и подтвердите его "
                     "через room_task_answer_ack." + (f" {NOT_CONSENT}" if instead else "") if answers
-                    else "Проверьте условия и начните работу.")}
+                    else "Проверьте условия и начните работу."))}
     if visit.result:
         async with get_session() as s:
             return await _with_batch(s, visit, batch)
     reason = "Нет свободных задач для автоматической выдачи в выбранной очереди."
     if visit.reasons:
         reason = "Выдачу ограничивают " + ", ".join(sorted(visit.reasons)) + "."
-    return {"action": "wait", "task": None, "reason": reason}
+    return {"action": "wait", "task": None, "reason": told(reason)}
 
 
 async def idle_hint(room, actor, instance, session) -> bool:

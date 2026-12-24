@@ -10,7 +10,6 @@ from typing import Any
 
 from dashboard.console.card_clock import Span, total, union, without
 from dashboard.console.card_tokens import Receipt
-from dashboard.console.office_telemetry_timing import STARTS, agent_label
 from dashboard.console.office_telemetry_work import WorkRun
 
 SOURCE = "office_session"
@@ -73,30 +72,6 @@ def session_runs(events: Iterable[Any]) -> list[SessionRun]:
         elif (run := runs.get(mark["run_id"])) and run.end is None:
             runs[run.number] = replace(run, end=event.at, parts=len(mark["usage"]))
     return list(runs.values())
-
-
-def silent_agents(events: Iterable[Any], runs: Iterable[SessionRun], brokers: set[str]) -> list[str]:
-    """Agents with an unfinished run or with a holding of the card in which no finished run began.
-
-    A session may take the card again after a return, so one report never covers its other holdings.
-    `events` are in the order of time. A rebind of the same instance goes on with its holding."""
-    by_number = {run.number: run for run in runs}
-    silent = {agent_label(run.agent) for run in by_number.values() if run.end is None}
-    held: tuple[str, str] | None = None
-    reported = True
-    for event in events:
-        if event.kind in STARTS and event.agent:
-            taker = agent_label(event.agent), event.taker or ""
-            if event.kind == "rebind" and taker == held:
-                continue
-            if held and not reported:
-                silent.add(held[0])
-            held, reported = taker, agent_label(event.agent) in brokers
-        elif (run := by_number.get(event.id)) and (agent_label(run.agent), run.instance) == held:
-            reported = reported or run.end is not None
-    if held and not reported:
-        silent.add(held[0])
-    return sorted(silent)
 
 
 def dated(receipts: Iterable[Receipt], runs: Iterable[SessionRun]) -> list[Receipt]:

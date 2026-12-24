@@ -75,6 +75,7 @@
 .desk-gantt [data-kind=blocked] { --gantt-color:var(--red) }
 .desk-gantt [data-kind=waiting] { --gantt-color:var(--serious) }
 .desk-gantt [data-kind=paused] { --gantt-color:var(--muted) }
+.desk-gantt [data-kind=reserved] { background:none; border:1px solid var(--muted) }
 .desk-gantt [data-kind=unknown] { --gantt-color:var(--line) }
 .desk-gantt [data-kind=plan] { background:none; border:1px dashed var(--muted) }
 .gantt-bar[data-kind=plan] { top:22px; height:5px }

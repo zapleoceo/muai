@@ -4,7 +4,8 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, SerializerFunctionWrapHandler, model_serializer
+from vera_shared.office.batch_stages import StageName
 
 
 class Availability(BaseModel):
@@ -39,6 +40,16 @@ class WaitsFor(BaseModel):
     session: str | None = None
     task_id: str | None = None
     since: datetime | None = None
+
+
+class BatchStage(BaseModel):
+    """Что происходит с карточкой, которую выдали вместе с другими (docs/office-batches.md)."""
+    stage: StageName
+    since: datetime | None = None
+    reported: bool = False
+    after: list[str] = []
+    after_hidden: bool = False  # впереди есть карточка, номер которой не называем
+    overdue: bool = False  # очередь подошла давно, а начало ничем не подтверждено
 
 
 class QueueItem(BaseModel):
@@ -76,6 +87,15 @@ class QueueItem(BaseModel):
     waits_for: WaitsFor | None = None
     # когда карточку взял нынешний держатель
     held_since: datetime | None = None
+    # Только у карточек, выданных вместе с другими. У остальных поля в ответе нет.
+    batch: BatchStage | None = None
+
+    @model_serializer(mode="wrap")
+    def _without_empty_batch(self, dump: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data = dump(self)
+        if data.get("batch") is None:
+            data.pop("batch", None)
+        return data
 
 
 class QueueView(BaseModel):

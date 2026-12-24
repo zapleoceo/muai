@@ -32,7 +32,8 @@ MAX_CLIENT_INFO_KEYS = 20
 RECOVERY_AUDIT = "session_recovered"
 #: One item per withdrawn key, id = its sha256. Such a key is never bound or accepted again, for any session.
 REVOKED_KEY = "recovery_key_revoked"
-_SERVER_KEYS = (SESSION_KEY, RECOVERY_KEY, "_archived", "_passport_poll", "_pm_presence", "_office_listener")
+_SERVER_KEYS = (SESSION_KEY, RECOVERY_KEY, "_archived", "_passport_poll", "_pm_presence", "_office_listener",
+                "_broker_account")
 _HEX = frozenset("0123456789abcdef")
 
 

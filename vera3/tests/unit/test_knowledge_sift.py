@@ -1,6 +1,7 @@
 """vera_shared.knowledge.sift — явные признаки раньше шума, сомнительное не теряется."""
 from __future__ import annotations
 
+import time
 from typing import Any
 
 import pytest
@@ -84,3 +85,21 @@ def test_model_only_for_significant_and_complex():
     assert _sift(long_text, importance=1).route is Route.RULES
     assert _sift(long_text, importance=4) == Verdict(Route.MODEL, "important")
     assert _sift("Решили так. " + long_text) == Verdict(Route.MODEL, "decision", decision=True)
+
+
+@pytest.mark.parametrize("piece", [
+    "1", " ", "1 ", "1 ,.", "1k ", "$ ", "$", "руб", "ок ", "👍", "скидка 1", "sale 1 ", "да ", "no-", "решил"])
+@pytest.mark.parametrize("tail", ["", "x", "\n!"])
+def test_long_hostile_text_does_not_hold_the_worker(piece, tail):
+    """До предела длины 8000 цифр разбирались 4–5 с. Обычное время — миллисекунды, предел с запасом на CI."""
+    body = piece * (8000 // len(piece)) + tail
+    started = time.perf_counter()
+    for text in (body, "1" + body):
+        _sift(text, sender=text)
+    assert time.perf_counter() - started < 2
+
+
+@pytest.mark.parametrize("text", [
+    "1 500 000 ₫", "15 млн. VND", "12345678901234567890123456789012 usd", "100   usd", "от 20 до 30 тыс. руб"])
+def test_bounded_amounts_are_still_money(text):
+    assert _sift(text).reason == "money"
