@@ -47,7 +47,7 @@ async def receive_state(*, room: str, task_id: str, actor: str) -> State:
         if cmd.task_id != task_id:
             raise HandoffError("voice command is not linked to this task")
         fallback = any(r.get("ref") == VOICE_FALLBACK_REF for r in task.refs or [])
-        if actor == VOICE_FALLBACK_TO and (not fallback or cmd.kind != "help" or not can_fallback_public_voice(
+        if actor == VOICE_FALLBACK_TO and (not fallback or cmd.kind != "command" or not can_fallback_public_voice(
                 instruction=cmd.instruction, confidence=cmd.confidence, source=cmd.source,
                 refs=task.refs, command_id=command_id)):
             raise HandoffError("not an eligible addressed voice fallback")
