@@ -46,7 +46,8 @@ KIND_NAME, KIND_NICKNAME, KIND_USERNAME = "name", "nickname", "username"
 CONF_FULL, CONF_SURNAME, CONF_FIRST = 0.95, 0.8, 0.6
 MIN_SURNAME_CHARS = 5
 MIN_FIRST_CHARS = 3
-_STEM = 4
+#: Общее начало всех падежей у ключа из 4 букв: «Юра» и «Юрой» совпадают только тремя.
+_STEM = 3
 
 
 @dataclass(frozen=True)
@@ -90,8 +91,9 @@ class MentionMatcher:
             if eid not in ambiguous and len(words) >= 2 and len(words[-1]) >= MIN_SURNAME_CHARS:
                 surnames.setdefault(words[-1], []).append(eid)
         self._surnames = {k: v[0] for k, v in surnames.items() if len(v) == 1}
-        self._full = {eid: slots for eid, words in self._name_words.items()
-                      if len(slots := full_name_slots(words)) >= 2}
+        names = {eid: full_name_slots(words) for eid, words in self._name_words.items()}
+        self._full = {eid: slots for eid, (slots, _) in names.items() if len(slots) >= 2}
+        self._distinct = {eid for eid, (_, distinct) in names.items() if distinct}
         self._by_stem: dict[str, list[int]] = {}
         for eid, slots in self._full.items():
             for key in {w[:_STEM] for slot in slots for w in slot}:
@@ -143,7 +145,8 @@ class MentionMatcher:
     def _full_names_in(self, words: list[tuple[str, str]], gaps: list[str],
                        circle: frozenset[int]) -> list[Mention]:
         """Имя целиком. Одно место текста называет одного человека: подошли двое — решает круг,
-        а не решил — оба кандидаты. Строчными («доброе утро») имя тоже подтверждает только круг."""
+        а не решил — оба кандидаты. Строчными («доброе утро») и имя с отчеством без фамилии тоже
+        подтверждает только круг."""
         out = []
         for start, (key, _) in enumerate(words):
             ends = {eid: end for eid in self._by_stem.get(key[:_STEM], ())
@@ -153,7 +156,7 @@ class MentionMatcher:
             inside = ends.keys() & circle
             for eid, end in ends.items():
                 proper = all(not raw[0].islower() for _, raw in words[start:end])
-                ok = inside == {eid} or (len(ends) == 1 and proper)
+                ok = inside == {eid} or (len(ends) == 1 and proper and eid in self._distinct)
                 out.append(Mention(eid, self._persons[eid].name, KIND_NAME, CONF_FULL, ok))
         return out
 

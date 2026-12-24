@@ -8,8 +8,10 @@ from vera_shared.links.name_forms import name_group
 
 #: Падежное окончание не длиннее этого: «Марк» — не «Маркетинг».
 _MAX_ENDING = 2
-#: Отчество в ключах `word_key` (ч → k), любой падеж: -ович, -евич, Ильич, -овна, -івна, -инична.
-_PATRONYMIC = re.compile(r"(?:[oe]vik|^ilik|[oei]vn|inikn)\w{0,3}$")
+#: Отчество в ключах `word_key` (ч → k): -ович, -евич, Ильич, -овна, -івна, -инична и только их
+#: падежные окончания («Новиков», «Боровикова» — фамилии).
+_PATRONYMIC = re.compile(
+    r"(?:(?:[oe]vik|^ilik)(?:a|u|e|em|om|i)?|(?:[oei]vn|inikn)(?:a|i|e|u|oi|oiu))$")
 _BREAK = re.compile(r"[\n,.;:!?()|/]")
 WORD = re.compile(r"[^\W\d_]{2,}", re.UNICODE)
 USERNAME = re.compile(r"@([A-Za-z0-9_]{4,32})")
@@ -38,15 +40,28 @@ def sentence_initial(text: str, offset: int) -> bool:
     return not before or before[-1] in _SENTENCE_END
 
 
-def full_name_slots(words: list[str]) -> list[set[str]]:
-    """Что должно встретиться, чтобы имя было названо целиком: все слова, кроме отчества;
-    формы одного имени («Dima … Dmytro») — одно место."""
+def full_name_slots(words: list[str]) -> tuple[list[set[str]], bool]:
+    """(что должно встретиться, чтобы имя было названо целиком; хватает ли этого вне круга).
+
+    Формы одного имени («Dima … Dmytro») — одно место. Отчество не обязательно, если без него
+    остаются две части. В «Имя …ович» отчество от фамилии не отличить: нужны оба слова и круг."""
     slots: dict[object, set[str]] = {}
     for word in words:
-        if not _PATRONYMIC.search(word):
-            group = name_group(word)
-            slots.setdefault(word if group is None else group, set()).add(word)
-    return list(slots.values())
+        group = name_group(word)
+        slots.setdefault(word if group is None else group, set()).add(word)
+    parts = list(slots.values())
+    needed = parts[:1]
+    spare = len(parts) - 2
+    for slot in parts[1:]:
+        if spare > 0 and _is_patronymic(slot):
+            spare -= 1
+        else:
+            needed.append(slot)
+    return needed, len(needed) < len(parts) or not any(map(_is_patronymic, parts))
+
+
+def _is_patronymic(slot: set[str]) -> bool:
+    return any(_PATRONYMIC.search(word) for word in slot)
 
 
 def name_end(slots: list[set[str]], words: list[tuple[str, str]], gaps: list[str],
