@@ -81,9 +81,10 @@ async def awaited_answered(s: AsyncSession, row: RoomTaskRow) -> bool:
 
 async def _named(s: AsyncSession, row: RoomTaskRow, words: set[str]) -> dict[str, str]:
     task = RoomTaskRow
-    return {key: status for key, status in (await s.execute(select(task.task_id, task.status).where(
+    found = await s.execute(select(task.task_id, task.status).where(
         task.room == row.room, task.task_id.in_(words - {row.task_id}), visible(task.room, task.task_id),
-    ).order_by(task.task_id))).all()}
+    ).order_by(task.task_id))
+    return {card.task_id: card.status for card in found}
 
 
 async def wait_hint(s: AsyncSession, row: RoomTaskRow) -> str | None:
