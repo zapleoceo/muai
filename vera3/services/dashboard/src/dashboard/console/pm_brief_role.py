@@ -88,8 +88,7 @@ async def _follow(row: Row) -> None:
 
 async def _quota_to_pool(row: Row, event: Row) -> bool:
     """Trusted work of any project must not be held for one PM account."""
-    if (not pm_engine.takes_new() or common_pool.device_closed(row["project"], row["title"], row["goal"])
-            or not (ready := await _unprepared(row, "PM недоступен по квоте"))):
+    if not (ready := await _unprepared(row, "PM недоступен по квоте")):
         return False
     if not (current := await store.current(event)) or not office_pm.waits_quota(current):
         return False
@@ -103,11 +102,13 @@ async def _quota_to_pool(row: Row, event: Row) -> bool:
 
 
 async def _unprepared(row: Row, why: str) -> Row | None:
-    """The card without a brief: the owner's own words. None: the text came from outsiders or PM is barred here.
+    """The card without a brief: the owner's own words. None: it must not go to the common pool, because the text
+    came from outsiders or names a device, the engine takes nothing new or PM is barred in the project.
 
     Do not invent implementation details or discard any part of the goal. Without the PM's assessment, select
     the conservative tier and QA."""
-    if not row.get("trusted"):
+    if (not row.get("trusted") or not pm_engine.takes_new()
+            or common_pool.device_closed(row["project"], row["title"], row["goal"])):
         return None
     policy, basis = await _basis(row["project"])
     if not policy.allowed:

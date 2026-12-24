@@ -373,6 +373,76 @@ async def test_a_trusted_order_without_a_brief_becomes_one_card(broker, fault, t
     assert (await brief_doc())["qa_required"] and await receipt_reason() == office_pm.UNPREPARED
 
 
+async def _no_card():
+    async with get_session() as db:
+        assert not list(await db.scalars(select(RoomTaskRow)))
+
+
+@pytest.mark.parametrize("fault,turns", [("answer", 6), ("broker", 3), ("refusal", 1)])
+async def test_a_failed_order_that_names_a_device_stays_out_of_the_pool(broker, fault, turns):
+    broker.replies = [FAULTS[fault]]
+    await order(title="Пульт на Acer")
+    assert (await drive())["state"] == "failed" and len(broker.bodies) == turns
+    await _no_card()
+    assert (await brief_doc())["state"] == "failed"
+    async with get_session() as db:
+        assert [m.to_agent for m in await db.scalars(select(RoomMessageRow).order_by(RoomMessageRow.id))] == [
+            "claude-duet", "dot"]
+
+
+async def test_six_bad_answers_in_drain_open_no_card(broker, monkeypatch):
+    broker.replies = [FAULTS["answer"]]
+    await order()
+    await worker.tick(schedule=False)
+    monkeypatch.setenv("PM_ENGINE", "drain")
+    assert (await drive())["state"] == "failed" and len(broker.bodies) == 6
+    await _no_card()
+    assert (await brief_doc())["state"] == "failed"
+
+
+@pytest.mark.parametrize("fault", ["broker", "refusal"])
+@pytest.mark.parametrize("mode", ["drain", "off"])
+async def test_a_refusal_seen_after_the_switch_opens_no_card(broker, monkeypatch, mode, fault):
+    broker.replies = [FAULTS[fault]]
+    await order()
+    while (await store.rows() or [{"state": ""}])[0]["state"] not in ENDED:
+        await worker.tick(schedule=False)
+        for event in await store.rows():
+            await store.save({**event, "due": None})
+    assert (await brief_doc())["state"] in office_pm.ACTIVE  # the role has not seen the end yet
+    monkeypatch.setenv("PM_ENGINE", mode)
+    await pm_brief_role.intake()
+    await _no_card()
+    assert (await brief_doc())["state"] == "failed"
+
+
+async def test_six_bad_answers_when_switched_off_open_no_card(broker, monkeypatch):
+    broker.replies = [FAULTS["answer"]]
+    await order()
+    while (await store.rows() or [{}])[0].get("failures", 0) < pm_brief_role.FAILURES:
+        await worker.tick(schedule=False)
+        for event in await store.rows():
+            await store.save({**event, "due": None})
+    monkeypatch.setenv("PM_ENGINE", "off")
+    for _ in range(3):
+        await worker.tick(schedule=False)
+    await _no_card()
+    event, = await store.rows()
+    assert isinstance(await pm_brief_role._stop(event, await brief_doc()), roles.Fail)
+
+
+async def test_an_order_stopped_by_the_owner_opens_no_card(broker):
+    await order()
+    await worker.tick(schedule=False)
+    event, = await store.rows()
+    await store.save({**event, "state": "queued"})
+    await department_api.stop_event(event["id"])
+    for _ in range(3):
+        await worker.tick(schedule=False)
+    await _no_card()
+    assert (await brief_doc())["state"] == "failed"
+
+
 @pytest.mark.parametrize("fault", ["answer", "broker"])
 async def test_a_failed_brief_does_not_touch_an_existing_card(broker, fault):
     broker.replies = [FAULTS[fault]]
