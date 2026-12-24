@@ -9,7 +9,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from vera_shared.knowledge import processing  # noqa: F401  регистрирует модели до create_all
+# Регистрирует модели до create_all.
+from vera_shared.knowledge import processing  # noqa: F401
 
 TEST_DB_URL = os.environ.get(
     "TEST_DATABASE_URL", "postgresql+asyncpg://vera:test@localhost:5433/vera_test")
