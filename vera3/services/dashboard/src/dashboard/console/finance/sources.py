@@ -521,14 +521,16 @@ def _money(item: dict) -> tuple[str, Decimal]:
     return item["currency"], Decimal(str(item["amount"]))
 
 
-def _another(item: dict, quote: dict) -> bool:
-    """Дата или номер цитаты прямо говорят о другой оплате."""
-    return (bool(quote["named"]) and quote["named"] not in (item["day"], item["received_at"][:10])
-            or any(item["numbers"][k] and found and not item["numbers"][k] & found for k, found in quote["numbers"].items()))
+def _proven(item: dict, quote: dict) -> bool:
+    """Та же оплата: единственный номер чека или операции и день совпали, другие номера не спорят. Суммы и дня мало."""
+    pairs = {k: (item["numbers"][k], quote["numbers"][k]) for k in quote["numbers"]}
+    return (bool(quote["named"]) and quote["named"] in (item["day"], item["received_at"][:10])
+            and any(len(a) == 1 and a == b for a, b in (pairs["receipt"], pairs["payment"]))
+            and all(a & b for a, b in pairs.values() if a and b))
 
 
 def place_quotes(items: list[dict]) -> list[dict]:
-    """Цитата лежит внутри подтверждённой строки переписки с той же суммой или внутри первой такой же цитаты, иначе она своя строка.
+    """Цитата лежит внутри подтверждённой строки той же оплаты (`_proven`) или внутри первой такой же цитаты, иначе она своя строка.
 
     Решения владельца на место не влияют. Счёт и неподтверждённая сумма цитату не забирают.
     """
@@ -536,7 +538,7 @@ def place_quotes(items: list[dict]) -> list[dict]:
     sure = [i for i in items if not i["cited"] and not i["inner"] and i["classification"] in ("receipt", "refund", "transfer")]
     first = {}
     for item in (i for i in items if i["cited"]):
-        home = next((i for i in sure if _money(i) == _money(item) and not _another(i, item)), None)
+        home = next((i for i in sure if _money(i) == _money(item) and _proven(i, item)), None)
         if not home and item["named"]:  # без даты нельзя сказать, что это та же цитата
             key = (*_money(item), item["named"], *item["quote"], *(tuple(sorted(n)) for n in item["numbers"].values()))
             home = first.setdefault(key, item)
