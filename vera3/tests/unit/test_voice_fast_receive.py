@@ -35,7 +35,7 @@ async def open_voice(suffix: str, *, guard: str = "own", instruction: str = "",
     async with get_session() as s:
         s.add(VoiceCommandRow(command_id=cmd, task_id=task, spoken_at=utc_naive_now(),
                               source={"guard": guard, "guard_version": 2}, confidence=0.99,
-                              instruction=instruction, kind="help"))
+                              instruction=instruction, kind="command"))
     return task
 
 
