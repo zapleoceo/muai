@@ -158,7 +158,7 @@ async def _offer(task: dict[str, Any]) -> bool:
     room, task_id, token = task["room"], task["task_id"], task["fencing_token"]
     if await is_attested(room, task_id):  # передача запрещена; берёт только dot
         await tasks.release(room=room, task_id=task_id, agent=AGENT, fencing_token=token,
-                            status="open")
+                            status="open", keep_wait=False)
         log.info("dispatcher: %s доставлена (аттестована) — отпущена без передачи", task_id)
         return True
     to = recipient_of(task["refs"])
@@ -241,7 +241,7 @@ async def _settle(task: dict[str, Any]) -> bool:
             office = await db.get(RoomTaskOriginRow, (room, task_id)) is not None
         if office:
             await tasks.release(room=room, task_id=task_id, agent=AGENT, fencing_token=token,
-                                status="open")
+                                status="open", keep_wait=False)
             return True
     if utc_naive_now() < due:
         return False
