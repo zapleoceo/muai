@@ -146,17 +146,23 @@ async def history(s: AsyncSession, room: str, task_id: str) -> RetryHistory:
     since: datetime | None = None
     epoch = reopened_epoch = 0
     ended = no_quota = False
+    # A later human claim or explicit quota-window closure supersedes an old refusal.
+    quota_cleared_epoch = 0
     for at, kind, raw in events:
         data = raw or {}
         if kind == "progress" or kind in HUMAN_REOPEN:
             counted, since, ended = set(), at, False
+            quota_cleared_epoch = epoch
             if kind in HUMAN_REOPEN or data["broker_run"]["state"] == CHECKED:
                 reopened_epoch = epoch
         elif kind == "claimed":  # работу вёл другой держатель: это время — не ожидание
             since = None
+            quota_cleared_epoch = epoch
         elif kind == "watchdog_action":
             ended = ended or data.get("action") == EXHAUSTED
             no_quota = no_quota or data.get("action") == NO_QUOTA
+            if data.get("action") == NO_QUOTA and data.get("waits") is False:
+                quota_cleared_epoch = epoch
         else:
             epoch, since = max(epoch, int(data["offer_epoch"])), since or at
             if kind == "offer_sent" and data.get("retry") is not None:
@@ -175,7 +181,7 @@ async def history(s: AsyncSession, room: str, task_id: str) -> RetryHistory:
                    or (state == "accepted" and reason not in RETURNED))}
     if barred and await unresolved(s, room, task_id):
         barred = set()  # прежний прогон разберёт только исполнитель брокера, хоть тот же самый
-    latest = [reason for _, at_epoch, _, reason in offers if at_epoch == epoch and at_epoch > reopened_epoch]
+    latest = [reason for _, at_epoch, _, reason in offers if at_epoch == epoch and at_epoch > max(reopened_epoch, quota_cleared_epoch)]
     last_quota = bool(latest) and all(reason in QUOTA_RETURNS for reason in latest)
     return RetryHistory(len(counted - busy), len(counted), since, frozenset(retries),
                         frozenset(skipped), frozenset(barred), ended, reopened_epoch,

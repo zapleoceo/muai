@@ -30,11 +30,11 @@ pytestmark = pytest.mark.asyncio
 EMPTY = [Left(0, "reserve"), Left(0, "shared"), UNKNOWN]
 
 
-async def _refused_once(db):
+async def _refused_once(db, reason: str = "quota"):
     """The executor had the offer and gave it back for a reason that passes."""
     broker = FakeBroker()
     ex = await _ready(db, broker)
-    broker.capacity_refusal = "quota"
+    broker.capacity_refusal = reason
     await _offered(db, ex)
     broker.capacity_refusal = None
     ex._claim_at = 0.0
@@ -106,7 +106,7 @@ async def test_a_card_never_offered_for_lack_of_quota_gets_its_offer(sqlite_db, 
 
 
 @pytest.mark.parametrize("mode", ["off", "shadow"])
-async def test_without_the_mode_nothing_is_written(sqlite_db, env, quota, monkeypatch, mode) -> None:  # noqa: F811
+async def test_quota_refusal_stays_queued_even_without_the_mode(sqlite_db, env, quota, monkeypatch, mode) -> None:  # noqa: F811
     monkeypatch.setenv("OFFICE_PM_BATCHES", mode)
     ex = await _refused_once(sqlite_db)
     quota[ex.holder.instance_id] = UNKNOWN
@@ -116,6 +116,21 @@ async def test_without_the_mode_nothing_is_written(sqlite_db, env, quota, monkey
     await _age(sqlite_db, timedelta(hours=30))
     assert await retry.retry_pass(router()) == 0
     assert await _waits(sqlite_db) == []
+    assert (await _row(sqlite_db, RoomTaskRow, KEY)).note is None
+    async with sqlite_db() as s:
+        (await s.get(retry_repo.OfficeExecutorRow, ex.holder.instance_id)).projects_available = ["office"]
+    quota.clear()
+    assert await retry.retry_pass(router()) == 1
+
+
+@pytest.mark.parametrize("mode", ["off", "shadow"])
+async def test_nonquota_refusal_still_has_ordinary_offer_limit(sqlite_db, env, quota, monkeypatch, mode) -> None:  # noqa: F811
+    monkeypatch.setenv("OFFICE_PM_BATCHES", mode)
+    ex = await _refused_once(sqlite_db, reason="disabled")
+    async with sqlite_db() as s:
+        (await s.get(retry_repo.OfficeExecutorRow, ex.holder.instance_id)).projects_available = []
+    await _age(sqlite_db, timedelta(hours=30))
+    assert await retry.retry_pass(router()) == 0
     assert (await _row(sqlite_db, RoomTaskRow, KEY)).note.startswith(retry_repo.GAVE_UP)
 
 
