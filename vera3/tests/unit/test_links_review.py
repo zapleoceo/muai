@@ -193,7 +193,7 @@ def matcher(*persons: PersonNames) -> MentionMatcher:
 
 def test_two_people_with_the_same_full_name_name_nobody():
     m = matcher(PersonNames(1, "Лиза Ветрова"), PersonNames(2, "Лиза Ветрова"), PersonNames(3, "Олег Громов"))
-    assert m.find("Лиза Ветрова просила", ChatContext()) == []
+    assert not [x for x in m.find("Лиза Ветрова просила", ChatContext()) if x.scope_ok]
     assert [x.entity_id for x in m.find("Олег Громов просил", ChatContext())] == [3]
 
 

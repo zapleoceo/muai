@@ -7,7 +7,7 @@ from datetime import datetime
 
 from vera_shared.db.engine import get_session
 from vera_shared.office.pick.rank import PickCandidate
-from vera_shared.office.ports.executor_directory import ProjectAccess
+from vera_shared.office.ports.executor_directory import ProvenProjects
 from vera_shared.office.registry import registry_repo as repo
 from vera_shared.office.registry.pg_project_access import PgProjectAccess
 from vera_shared.office.registry.rows import naive_at
@@ -16,7 +16,7 @@ from vera_shared.office.routing.project_key import project_key_or_none
 
 
 class PgPickDirectory:
-    def __init__(self, room: str, access: ProjectAccess | None = None) -> None:
+    def __init__(self, room: str, access: ProvenProjects | None = None) -> None:
         self._access = access or PgProjectAccess(room)
 
     async def candidates(self, now: datetime) -> tuple[PickCandidate, ...]:
@@ -24,9 +24,10 @@ class PgPickDirectory:
         async with get_session() as s:
             rows = await repo.current_executors(s)
             leases = await repo.live_leases(s, [r.executor_id for r in rows], at)
+        proven = await self._access.proven({r.executor_id: r.epoch for r in rows}, now)
         out: list[PickCandidate] = []
         for r in rows:
-            projects = await self._access.verified(r.executor_id, r.epoch, now)
+            projects = proven.get(r.executor_id, frozenset())
             out.append(PickCandidate(
                 executor_id=r.executor_id, tier=tier_of(r.principal), status=r.status,
                 ready_until=r.ready_until, quota_state=r.quota_state, runtime=r.runtime,

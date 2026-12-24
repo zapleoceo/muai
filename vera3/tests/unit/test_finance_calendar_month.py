@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime
+from decimal import Decimal
 
 import pytest
 from console_kit import client, console_app
@@ -122,9 +123,17 @@ async def test_feed_names_the_statement_row_and_adds_the_missing_one(sqlite_db, 
     assert day["fact"]["out"]["by"] == {"UAH": "25"}  # строка только из ленты в суммы не входит
 
 
-async def test_transfers_holds_and_foreign_accounts_are_not_spending():
-    base = {"origin": "statement", "status": "bank", "kind": "expense", "account_owner": "self", "amount": "1", "currency": "USD"}
-    assert calendar_facts.state(base) == "fact"
-    for change in ({"status": "hold"}, {"status": "transfer_hint"}, {"kind": "transfer"}, {"account_owner": "other"},
-                   {"origin": "feed"}, {"origin": "deposit", "status": "deposit"}):
-        assert calendar_facts.state({**base, **change}) == "other", change
+async def test_only_confirmed_personal_movements_are_counted():
+    def op(kind, amount, origin="ledger", **kw):
+        return {"id": f"{origin}-{kind}-{amount}", "movement_day": "2026-12-10", "kind": kind, "amount": amount,
+                "currency": kw.pop("currency", "USD"), "origin": origin, **kw}
+
+    counted = [op("income", "100"), op("expense", "30"), op("bill", "20", settled="2026-12-10"), op("income", "50000", currency="VND"),
+               op("expense", "2.50", "statement", status="bank", account_owner="self")]
+    shown = [op("income", "5", "statement", status="hold"), op("expense", "7", "statement", status="transfer_hint"),
+             op("expense", "9", "statement", status="bank", outside_owner=True, account_owner="other"),
+             op("expense", "11", "candidate"), op("deposit_charge", "13", "deposit"), op("transfer", "17"),
+             op("income", "40", payer="other"), op("expense", "3", "feed")]
+    rows = calendar_facts.month_rows([*counted, *shown, {**op("income", "1"), "movement_day": "2027-01-01"}], [], "2026-12")
+    assert len(rows) == len(counted) + len(shown)
+    assert calendar_facts.totals(rows, "fact") == {"in": {"USD": 100, "VND": 50000}, "out": {"USD": Decimal("52.50")}}

@@ -54,11 +54,12 @@ def server(monkeypatch):
         room_instance_tools,
         room_passport,
         room_task_tools,
+        session_probe,
     )
     from vera_shared.office.dispatch import accept
 
     for module in (office_executor_tools, room_admission, room_enrollment, room_instance_tools,
-                   room_passport, room_task_tools):
+                   room_passport, room_task_tools, session_probe):
         monkeypatch.setattr(module, "client_of", lambda ctx: "claude")
     monkeypatch.setattr(accept, "office_accept",
                         functools.partial(accept.office_accept, access=SyntheticAccess()))

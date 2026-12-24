@@ -12,10 +12,12 @@ from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import pm_models
 from vera_shared.office.dispatch.offers_repo import withdraw_open
+from vera_shared.office.executors.broker_marks import unresolved
 from vera_shared.office.intake_common import auto_pickup
 from vera_shared.room.answer_requeue import PAUSE_PRIORITY
 from vera_shared.room.attention import Attention
 from vera_shared.room.ci_wait import CiVerdict
+from vera_shared.room.executor_capacity import quota_only
 from vera_shared.room.personal import is_personal
 from vera_shared.room.review_guard import under_review
 from vera_shared.room.single_executor import single_executor_mode
@@ -78,12 +80,12 @@ def _early(row: Task, now: datetime) -> bool:
     return bool(row.waiting_until and row.waiting_until > now)
 
 
-def _held_back(row: Task, label: Attention, now: datetime) -> bool:
+def _held_back(row: Task, label: Attention, now: datetime, *, quota_parked: bool = False) -> bool:
     states = {"lease_expired", "blocked", "unassigned"} | ({"waiting"} if _early(row, now) else set())
     return bool(label.owner_paused or label.state not in states
                 or row.recovery_hold or row.waiting_decision_owner in {"owner", "dima"}
                 or single_executor_mode() != "off" or _unconfirmed_voice(row.refs)
-                or (row.lease_holder and (not row.lease_until or row.lease_until > now))
+                or (not quota_parked and row.lease_holder and (not row.lease_until or row.lease_until > now))
                 or (row.next_checkpoint_at and row.next_checkpoint_at > now and not row.waiting_until))
 
 
@@ -114,13 +116,44 @@ async def _event_came(db: AsyncSession, row: Task, label: Attention, ci: CiVerdi
         return None
     if ci:  # the wait may have been replaced while GitHub was answering
         return ci.text if await awaited_ci(db, row) == ci.awaited else None
+    # Legacy capacity-only wait; a real CI link always wins.
+    if (quota_only(row.waiting_reason) and not row.waiting_decision_owner and row.auto_pickup
+            and not await awaited_ci(db, row) and not await unresolved(db, row.room, row.task_id)):
+        return "Лимит исполнителя не блокирует задачу: возврат в общий пул"
     return "Карточка, которую ждали, закончена" if await awaited_finished(db, row) else None
+
+
+async def _parked_for_quota(db: AsyncSession, row: Task, label: Attention, now: datetime) -> bool:
+    """A legacy holder explicitly stopped work for its own quota, on this exact fence."""
+    if (not _event_counts(row, label) or label.state != "waiting" or not row.auto_pickup
+            or not row.lease_holder or not row.lease_until or row.lease_until <= now
+            or row.pending_handoff_to or row.waiting_decision_owner or not quota_only(row.waiting_reason)
+            or await pm_models.owner_assigned(db, row) or await awaited_ci(db, row)
+            or await unresolved(db, row.room, row.task_id)):
+        return False
+    events = select(Event).where(Event.room == row.room, Event.task_id == row.task_id)
+    wait = await db.scalar(events.where(Event.kind == "waiting").order_by(Event.id.desc()).limit(1))
+    seconds = (wait.data or {}).get("until_seconds") if wait else None
+    if (not wait or wait.source_kind == "human"
+            or (wait.fencing_token, wait.agent, wait.session, wait.text) != (
+                row.fencing_token, row.lease_holder, row.holder_session, row.waiting_reason)
+            or not isinstance(seconds, int) or not 60 <= seconds <= 604800
+            or abs((row.waiting_until - wait.at).total_seconds() - seconds) > 5
+            or (row.holder_seen_at and row.holder_seen_at > wait.at + timedelta(seconds=5))
+            or (row.last_progress_at and row.last_progress_at > wait.at + timedelta(seconds=5))):
+        return False
+    # Any later substantive event/renewal means we can no longer prove the worker
+    # is parked; allow only watchdog observations, never a competing lease.
+    return not bool(await db.scalar(select(Event.id).where(
+        Event.room == row.room, Event.task_id == row.task_id, Event.id > wait.id,
+        Event.kind != "watchdog_action").limit(1)))
 
 
 async def recover(db: AsyncSession, row: Task, label: Attention, now: datetime, *,
                   disconnected: bool = False, ci: CiVerdict | None = None) -> str | None:
     """Only resolve a proven blocker. A return to the pool never grants a lease."""
-    if _held_back(row, label, now):
+    parked = await _parked_for_quota(db, row, label, now)
+    if _held_back(row, label, now, quota_parked=parked):
         return None
     early = await _event_came(db, row, label, ci) if _early(row, now) else None
     if _early(row, now) and not early:
@@ -143,6 +176,8 @@ async def recover(db: AsyncSession, row: Task, label: Attention, now: datetime, 
     if await _busy_elsewhere(db, row, now):
         return None
     previous = row.lease_holder
+    if parked:
+        row.fencing_token += 1  # the earlier parked worker cannot resume this lease
     if (expired or early) and not row.auto_pickup and await _scheduled_return(db, row):
         row.auto_pickup = True
         reason += ". Возврат в автоматический подбор после наблюдения"
@@ -156,6 +191,7 @@ async def recover(db: AsyncSession, row: Task, label: Attention, now: datetime, 
                        fencing_token=row.fencing_token, data={
                            "action": "pm_requeue", "previous_holder": previous,
                            "auto_pickup": row.auto_pickup, "from": label.state,
+                           **({"parked_quota": True} if parked else {}),
                            **({"ci": {**asdict(ci.awaited), "outcome": ci.outcome,
                                       "conclusion": ci.conclusion}} if ci and early else {})})
     return reason
