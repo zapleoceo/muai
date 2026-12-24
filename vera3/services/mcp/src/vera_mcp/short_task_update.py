@@ -85,7 +85,8 @@ async def task_update(
     if grown:
         hint = estimate.HINT_REASON
     return {"ok": True, "status": task["status"], "lease_until": task["lease_until"],
-            **filled({"waiting_until": task["waiting_until"], "estimate": hint, "run": marked.get("run")}),
+            **filled({"waiting_until": task["waiting_until"], "estimate": hint, "run": marked.get("run"),
+                      "wait_hint": task.get("wait_hint")}),
             **passport_hint(await after_write(client_of(ctx), instance))}
 
 

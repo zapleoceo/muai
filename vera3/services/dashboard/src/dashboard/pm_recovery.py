@@ -12,14 +12,19 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import pm_models
 from vera_shared.office.dispatch.offers_repo import withdraw_open
 from vera_shared.office.intake_common import auto_pickup
+from vera_shared.room.answer_requeue import PAUSE_PRIORITY
 from vera_shared.room.attention import Attention
+from vera_shared.room.personal import is_personal
 from vera_shared.room.review_guard import under_review
 from vera_shared.room.single_executor import single_executor_mode
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import _unconfirmed_voice, clear_holder_wait
 from vera_shared.room.task_queue import _deps_done
+from vera_shared.room.wait_link import awaited_finished
 from vera_shared.voice_help.attest_state import attestation_for
+
+from dashboard.console.areas import PERSONAL, area_of, load_rules
 
 
 async def _dependency_block(db: AsyncSession, row: Task) -> bool:
@@ -62,21 +67,36 @@ async def _scheduled_return(db, row):
     return True
 
 
+def is_external(row: Task) -> bool:
+    return area_of(row, load_rules()) != PERSONAL or any(
+        isinstance(ref, dict) and ref.get("kind") == "jira" for ref in row.refs or ())
+
+
+async def _event_came(db: AsyncSession, row: Task, label: Attention) -> bool:
+    """The awaited card is done, so the rest of the timer means nothing. A question is another wait."""
+    return bool(not label.question_with and row.priority < PAUSE_PRIORITY and not is_personal(row)
+                and not is_external(row) and await awaited_finished(db, row))
+
+
 async def recover(db: AsyncSession, row: Task, label: Attention, now: datetime, *,
                   disconnected: bool = False) -> str | None:
     """Only resolve a proven blocker. A return to the pool never grants a lease."""
-    if (label.owner_paused or label.state not in {"lease_expired", "blocked", "unassigned"}
+    early = bool(row.waiting_until and row.waiting_until > now)
+    states = {"lease_expired", "blocked", "unassigned"} | ({"waiting"} if early else set())
+    if (label.owner_paused or label.state not in states
             or row.recovery_hold or row.waiting_decision_owner in {"owner", "dima"}
             or single_executor_mode() != "off" or _unconfirmed_voice(row.refs)
             or (row.lease_holder and (not row.lease_until or row.lease_until > now))
-            or (row.waiting_until and row.waiting_until > now)
-            or (row.next_checkpoint_at and row.next_checkpoint_at > now and not row.waiting_until)):
+            or (row.next_checkpoint_at and row.next_checkpoint_at > now and not row.waiting_until)
+            or early and not await _event_came(db, row, label)):
         return None
     expired = bool(row.waiting_until and row.waiting_until <= now)
     if row.status == "blocked":
         if not await _dependency_block(db, row):
             return None
         reason = "Все указанные зависимости выполнены"
+    elif early:
+        reason = "Карточка, которую ждали, закончена"
     elif row.pending_handoff_to and row.lease_holder:
         reason = "Срок аренды отправителя истёк до подтверждения передачи"
     elif disconnected and label.state == "lease_expired":
@@ -93,7 +113,7 @@ async def recover(db: AsyncSession, row: Task, label: Attention, now: datetime, 
             Offer.state == "sent", Offer.expires_at > now).limit(1)):
         return None
     previous = row.lease_holder
-    if expired and not row.auto_pickup and await _scheduled_return(db, row):
+    if (expired or early) and not row.auto_pickup and await _scheduled_return(db, row):
         row.auto_pickup = True
         reason += ". Возврат в автоматический подбор после наблюдения"
     await withdraw_open(db, row.room, row.task_id, now, "pm_requeue")
