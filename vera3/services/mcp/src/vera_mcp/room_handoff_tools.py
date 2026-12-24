@@ -42,7 +42,7 @@ async def room_task_handoff_accept(
     receive_voice_dispatch: bool = False, offer_id: Ident | None = None,
     instance: Instance = None,
 ) -> dict[str, Any]:
-    """Accept an offered handoff. For an authenticated Dot or addressed Claude Duet fallback on a verified help-vc ready event,
+    """Accept an offered handoff. For an authenticated Dot, or Claude Duet once Vera has asked her too, on a verified help-vc event,
     receive_voice_dispatch=true (or session='voice-dispatch-fast' on older clients)
     acknowledges the actual Vera dispatch, waits up to 6 seconds
     for Vera's normal offer and accepts it. Only an accepted task with a fence authorizes work.
@@ -70,7 +70,8 @@ async def room_task_handoff_accept(
             await asyncio.sleep(min(0.4, remaining))
     try:
         # Dispatch тоже адресован получателю: его номер берут вместо номера предложения.
-        if receive_voice_dispatch and offer_id in (None, voice_dispatch_id(task_id, fallback=actor == VOICE_FALLBACK_TO)):
+        dispatch = voice_dispatch_id(task_id, fallback=actor == VOICE_FALLBACK_TO)
+        if receive_voice_dispatch and offer_id in (None, dispatch):
             offer_id = await handoff.active_offer_id(room, task_id, actor)
         task = await handoff.accept(room=room, task_id=task_id, agent=actor, session=session,
                                     account=account, lease_seconds=lease_seconds, offer_id=offer_id,

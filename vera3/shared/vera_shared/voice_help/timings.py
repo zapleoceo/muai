@@ -11,11 +11,12 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomMessageRow
 from vera_shared.db.models_voice import VoiceCommandRow
+from vera_shared.voice_help.policy import voice_dispatch_id, voice_dispatches
 from vera_shared.voice_help.preliminary import PRELIMINARY_KEY
 
 
@@ -59,15 +60,15 @@ def stage_timings(row: VoiceCommandRow, dispatch_at: datetime | None,
 
 async def dispatch_marks(room: str, task_id: str,
                          executor: str) -> tuple[datetime | None, datetime | None]:
-    """Время `dispatch-<task>` и первого `ack` исполнителя на него."""
-    dispatch_id = f"dispatch-{task_id}"
+    """Время `dispatch-<task>` и первого `ack` на него или на резервное обращение к Duet."""
     async with get_session() as s:
         dispatch_at = (await s.execute(select(RoomMessageRow.created_at).where(
-            RoomMessageRow.room == room, RoomMessageRow.message_id == dispatch_id,
+            RoomMessageRow.room == room, RoomMessageRow.message_id == voice_dispatch_id(task_id),
         ).limit(1))).scalar_one_or_none()
         ack_at = (await s.execute(select(RoomMessageRow.created_at).where(
-            RoomMessageRow.room == room, RoomMessageRow.in_reply_to == dispatch_id,
-            RoomMessageRow.from_agent == executor, RoomMessageRow.status == "ack",
+            RoomMessageRow.room == room, RoomMessageRow.status == "ack",
+            or_(*(and_(RoomMessageRow.in_reply_to == request, RoomMessageRow.from_agent == agent)
+                  for request, agent in voice_dispatches(task_id, executor).items())),
         ).order_by(RoomMessageRow.id).limit(1))).scalar_one_or_none()
     return _at(dispatch_at), _at(ack_at)
 
