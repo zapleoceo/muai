@@ -409,8 +409,8 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         await graph.get_by_label("Участник карты").select_option(value="")
         for historical in ("External_Cloud", "Rare_Cloud", "Rare_Partner", "Seen_"):
             await expect(graph.locator("option").filter(has_text=historical)).to_have_count(0)
-        await expect(graph.locator(".am-history")).to_contain_text("External_Cloud")
-        await expect(graph.locator(".am-history")).to_contain_text("Rare_Partner")
+        await expect(graph.locator(".am-history")).to_contain_text("outside")
+        await expect(graph.locator(".am-history")).to_contain_text("other→outside")
         await graph.get_by_label("Участник карты").select_option(value='["registration","acer_alt",null]')
         await expect(graph.locator(".am-history li")).to_have_count(1)
         await expect(graph.get_by_role("region", name="Выбранный участник")).to_contain_text("backup-fixture")

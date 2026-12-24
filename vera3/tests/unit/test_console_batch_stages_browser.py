@@ -1,6 +1,7 @@
 """Cards given together, in Chromium: the board and the open card tell the real stage."""
 from __future__ import annotations
 
+import re
 from datetime import timedelta
 
 import pytest
@@ -150,11 +151,11 @@ async def test_every_screen_counts_the_same(served, chromium, sqlite_db, on, wid
     page, errors = await browser.open_console(chromium, served, width)
     try:
         gantt = page.get_by_role("region", name="Диаграмма Ганта")
-        for key, kinds in (("st-1", (1, 1)), ("st-2", (1, 0)), ("st-3", (1, 0))):
+        for key, bars, phrase in (("st-1", 2, "получил задачу, но не начал"), ("st-2", 1, "получил задачу, ещё не начал"),
+                                  ("st-3", 1, "получил задачу, ещё не начал")):
             lane = gantt.locator(".gantt-lane", has_text=TITLES[key])
-            for kind, number in zip(("reserved", "held"), kinds, strict=True):
-                await expect(lane.locator(f".gantt-bar[data-kind={kind}]")).to_have_count(number)
-        await expect(gantt.get_by_role("button", name="Выдана, не начата", exact=True)).to_have_count(1)
+            await expect(lane.locator(".gantt-bar[data-kind=held]")).to_have_count(bars)
+            await expect(lane.get_by_role("img")).to_have_attribute("aria-label", re.compile(phrase))
         found = await page.evaluate("""async () => {
           const {api} = await import('./static/js/kit.js');
           const {mapData} = await import('./static/js/shell/virtual-office-model.js');

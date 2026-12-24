@@ -231,6 +231,12 @@ async def test_close_events_merge_into_one_mark_that_opens(served, chromium, wid
         await expect(lane.locator(".executor-pill b")).to_have_text("Дот")
         group = lane.locator('.gantt-mark[data-kind="ask"]')
         await expect(group).to_have_text("4")
+        # Виджеты выше ещё загружаются и сдвигают диаграмму из-под указателя, тогда подсказка гаснет по праву.
+        await panel.evaluate("""async el => {
+          const top = () => el.getBoundingClientRect().top;
+          for (let was = NaN, same = 0; same < 10; await new Promise(done => setTimeout(done, 50)))
+            [same, was] = top() === was ? [same + 1, was] : [0, top()];
+        }""")
         await group.click()
         tip = page.locator(".gantt-tip")
         await expect(tip).to_contain_text("Событий: 4")

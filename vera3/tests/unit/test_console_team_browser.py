@@ -51,8 +51,8 @@ async def test_registry_without_activity(served, chromium, monkeypatch, width):
     await directory.get_by_label("Статус участника").select_option("offline")
     await expect(rows).to_have_count(1)
     assert await fits(page)
-    await rows.filter(has_text="desktop · South").click()
-    await expect(panel.get_by_role("heading", name="desktop · South")).to_be_visible()
+    await rows.click()
+    await expect(panel.get_by_role("heading", name="Fixture, desktop")).to_be_visible()
     copy = await panel.inner_text()
     for expected in ("Вне сети", "Самоотчёт сессии", "По отчёту на исходе", "Нет данных", "Sample",
                      "Нет подтверждения", "меняются в её клиенте"):
@@ -106,6 +106,7 @@ async def test_connected_agent_keeps_registration_in_its_panel(served, chromium,
     page.set_default_timeout(6000)
     await page.route(re.compile(r"/api/agents$"), lambda route: route.fulfill(json=agents))
     await page.route(re.compile(r"/api/overview$"), lambda route: route.fulfill(json=overview))
+    await page.route("**/api/names", lambda route: route.fulfill(json={"claude/acer_office": "Acer_Office"}))
     await page.reload()
     directory = await open_directory(page, "Сверка плана")
     await directory.locator(".ag-found").click()
@@ -291,6 +292,7 @@ async def test_desktop_groups_registry_and_opens_passport(served, chromium):
         person.update(agent="claude", session=("Acer_Office", "Cloud_A", "Cloud_B")[number], online=True, assigned=[])
     page, problems = await open_console(chromium, served, 375)
     page.set_default_timeout(5500)
+    await page.route("**/api/names", lambda route: route.fulfill(json={"claude/acer_office": "Acer_Office"}))
     await page.route(re.compile(r"/api/overview$"), lambda route: route.fulfill(json={
         "executors": work, "registrations": records, "generated_at": at, "flow": [], "sla_days": [],
     }))

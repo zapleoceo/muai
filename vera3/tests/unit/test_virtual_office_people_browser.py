@@ -99,7 +99,7 @@ def _routes(count=len(NAMES), down=(), moves=None, twin=False):
     async def names(route):
         # Книга имён: свои подписи тестовых сессий, как их вернул бы сервер.
         await route.fulfill(json={f"{agent}/{name.lower()}": name for name in (*NAMES, "Новая сессия", "Нет в реестре")
-                                  for agent in ("dot", "claude-duet", "claude", "codex")})
+                                  for agent in ("dot", "claude-duet", "claude", "codex")} | {"claude": "Claude"})
 
     async def failed(route):
         await route.fulfill(status=503, json={"detail": "Синтетический сбой"})

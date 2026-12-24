@@ -44,7 +44,7 @@ def _card(case: str) -> dict:
             "next_step": "Подключить адрес", "asks_owner": False, "owner_signal": None, "attention_reason": None,
             "waiting_until": None, "wait_elapsed": False, "question_with": None, "next_checkpoint_at": None,
             "holder": {"agent": "claude", "session": "Site_Launch", "account": None, "lease_until": _at(hours=1),
-                       "passport": {"name": "Site Launch", "place": "Acer", "model": "Claude Opus 5.6"}}}
+                       "passport": {"name": "Claude, Acer: Запуск сайта", "model": "Claude Opus 5.6"}}}
     card = {"task_number": 64677, "performers": [*TEAM, "Site_Launch"], "performed": _worked([*TEAM, "Site_Launch"]), "responsible": "Site_Launch", "questions": [], "actions": ["pause", "cancel"],
             "work_seconds": 7920, "work_partial": True, "work_paused": 0, "tokens": 1250400, "tokens_partial": True,
             "holding": {"seconds": 21600, "marked": 7920, "waited": 9000, "unmarked": 4680, "at_least": True},
@@ -180,7 +180,7 @@ async def test_people_time_and_open_blocks_survive_live_update(served, chromium)
         await expect(person).to_have_count(3)
         await expect(now).to_have_count(1)
         await expect(now).to_contain_text("Исполнитель")
-        await expect(now.locator(".executor-pill")).to_contain_text("Site Launch Acer · Claude Opus 5.6")
+        await expect(now.locator(".executor-pill")).to_contain_text("Claude, Acer: Запуск сайта Claude Opus 5.6")
         await expect(people.locator("[data-key=Duet_Night]")).to_contain_text("–")
         label = (await card.locator(".task-time [role=img]").get_attribute("aria-label")).replace("\xa0", " ")
         assert label == "Время с карточкой: работа 2 ч 12 мин, ожидание 2 ч 30 мин, нет данных от 1 ч 18 мин"
@@ -206,7 +206,7 @@ async def test_people_time_and_open_blocks_survive_live_update(served, chromium)
             await tasks.update(room="main", task_id="T-held", agent="claude", fencing_token=1, next_action="Новый шаг")
         await expect(card.locator(".task-state .status")).to_have_text("Ждёт")
         await expect(card.locator(".task-bar i")).to_have_count(2)
-        await expect(inner).to_contain_text("ОтвечаетDOT · модель неизвестна")
+        await expect(inner).to_contain_text("ОтвечаетДот · модель неизвестна")
         for key in ("step-done", "performers", "service"):
             assert await card.locator(f"[data-key={key}]").evaluate("e => e.open"), key
         assert errors == []
@@ -258,10 +258,10 @@ def _row(ident: str, state: str, label: str, responsible: str | None = None, hol
 async def test_board_names_the_executor_once(served, chromium, width):
     """На доске одна плашка исполнителя, а ожидание срока отличается цветом от других состояний."""
     me = {"agent": "claude", "session": "Acer_Project_Cleanup", "account": None, "lease_until": _at(hours=1),
-          "passport": {"name": "Project Cleanup", "place": "Acer", "model": "Claude Opus 5.6"}}
+          "passport": {"name": "Claude, Acer: Порядок", "model": "Claude Opus 5.6"}}
     items = [
         _row("same", "in_progress", "в работе", "acer_project_cleanup", me),
-        _row("two", "in_progress", "в работе", "DOT", me, assignee={"name": "Dot", "place": "Hetzner", "model": "GPT-6.1 Sol"}),
+        _row("two", "in_progress", "в работе", "DOT", me, assignee={"name": "Дот", "model": "GPT-6.1 Sol"}),
         _row("until", "waiting", "ждёт до срока", "Codex_Asus", waiting_until=_at(hours=4)),
         _row("free", "unassigned", "никто не взял", "Server_Dispatcher"),
         _row("stop", "blocked", "заблокирована", "owner"),
@@ -273,10 +273,10 @@ async def test_board_names_the_executor_once(served, chromium, width):
         await page.reload()
         board = browser.view(page, "tasks").locator(".board")
         for ident, lines in {
-            "same": ["Исполнитель Project Cleanup Acer · Claude Opus 5.6"],
-            "two": ["Исполнитель Project Cleanup Acer · Claude Opus 5.6"],
+            "same": ["Исполнитель Claude, Acer: Порядок Claude Opus 5.6"],
+            "two": ["Исполнитель Claude, Acer: Порядок Claude Opus 5.6"],
             "until": ["Назначен Codex Asus модель неизвестна"],
-            "free": ["Исполнителя подбирает Диспетчер"], "stop": ["Назначен Дмитрий"],
+            "free": ["Исполнителя подбирает Диспетчер"], "stop": ["Назначен Дима"],
         }.items():
             await expect(board.locator(f"[data-task={ident}] .executor-line")).to_have_text(lines)
         await expect(board).not_to_contain_text("Acer_Project_Cleanup")
