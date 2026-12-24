@@ -74,7 +74,7 @@ button.gantt-label:hover { background:var(--hover) }
 .gantt-now { position:absolute; top:0; bottom:0; width:1px; border-left:1px dashed var(--accent); opacity:.8 }
 .desk-gantt [data-kind=work] { --gantt-color:var(--s1) }
 .desk-gantt [data-kind=held] { background:color-mix(in srgb, var(--s1) 22%, transparent); box-shadow:inset 0 0 0 1px var(--s1) }
-.desk-gantt [data-kind=waiting] { --gantt-color:var(--s4) }
+.desk-gantt [data-kind=waiting] { --gantt-color:var(--s3) }
 .desk-gantt [data-kind=paused] { --gantt-color:var(--muted) }
 .gantt-bar[data-kind=paused] { top:28px; height:6px }
 .desk-gantt [data-kind=unknown] { --gantt-color:var(--control-line) }
@@ -89,7 +89,7 @@ button.gantt-label:hover { background:var(--hover) }
 }
 .desk-gantt [data-kind=take] { --mark:var(--s1) }
 .desk-gantt [data-kind=hand] { --mark:var(--s7) }
-.desk-gantt [data-kind=ask] { --mark:var(--s4) }
+.desk-gantt [data-kind=ask] { --mark:var(--s3) }
 .desk-gantt [data-kind=check] { --mark:var(--s6) }
 .desk-gantt [data-kind=done] { --mark:var(--s2) }
 .desk-gantt [data-kind=note] { --mark:var(--muted) }

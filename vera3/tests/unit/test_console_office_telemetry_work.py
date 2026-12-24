@@ -264,7 +264,7 @@ async def test_work_row_reads_only_recorded_runs(sqlite_db, monkeypatch):
     server = rows["Claude, сервер"]
     assert (server["busy_ms"], server["observed_ms"]) == (60 * MINUTE, 14 * MINUTE)
     assert [s["state"] for s in rows["Claude, сервер"]["spans"]] == ["confirmed", "observed"]
-    old = rows["broker-codex"]  # no boundaries in the journal
+    old = rows["Codex, сервер"]  # no boundaries in the journal
     assert (old["busy_ms"], old["waited_ms"], old["unknown"]) == (None, 40 * MINUTE, 2)
     assert [s["state"] for s in old["spans"]] == ["unknown", "waited"]
     manager, review = rows["Менеджер проекта"], rows["ОТК"]
