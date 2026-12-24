@@ -3,7 +3,15 @@ from __future__ import annotations
 
 import pytest
 from test_card_sessions import claimed, paid, session
-from test_office_accounting import ago, card, event, office, one, run  # noqa: F401
+from test_office_accounting import (  # noqa: F401
+    ago,
+    card,
+    event,
+    office,
+    one,
+    run,
+    usage,
+)
 from vera_shared.db.engine import get_session
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("office")]
@@ -67,6 +75,33 @@ async def test_runs_of_another_session_or_card_cover_nothing():
         db.add_all(session("T-b", 3, 60, 0))
     data = await report(*session("T", 1, 60, 0, instance="li-2"), event("T", 0, "done"))
     assert data["missing"][0] == SESSION and data["holding"] == held(3600, None, 0, 3600)
+
+
+def broker(number: int, began: float, ended: float) -> list:
+    """A run of the Broker names the agent, never the registration that sent it."""
+    return [*run("T", number, began, ended, (began, ended), agent="dot"),
+            usage(f"run:{number}", ended, agent="dot", task="T", counted=True)]
+
+
+def second_registration(released: bool) -> list:
+    """li-2 takes the card over from li-1, or claims it after a return."""
+    if released:
+        return [event("T", 30.5, "released", "dot"), claimed("T", 30, "li-2")]
+    return [event("T", 30, "rebind", "dot", to_instance="li-2")]
+
+
+@pytest.mark.parametrize(("released", "first"), [(False, 1800), (True, 1770)])
+async def test_one_run_without_a_session_never_completes_two_holdings(released, first):
+    """Only the holding in which the run was sent is known to be its own, the other one stays partial."""
+    data = await report(*second_registration(released), *broker(7, 60, 0), event("T", 0, "done"))
+    assert data["missing"] == [UNMARKED] and not full(data)
+    assert data["holding"] == held(first + 1800, first, 0, 1800)
+
+
+@pytest.mark.parametrize("released", [False, True])
+async def test_each_registration_is_covered_by_the_run_sent_in_its_holding(released):
+    data = await report(*second_registration(released), *broker(7, 60, 30.5), *broker(8, 30, 0), event("T", 0, "done"))
+    assert data["missing"] == [] and full(data)
 
 
 async def test_an_open_run_is_not_marked_work():
