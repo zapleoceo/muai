@@ -7,7 +7,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.redact_view import redact_view
-from vera_shared.room.intervals import BLOCKED, PAUSED, REVIEW, WAITING, WORK
+from vera_shared.room.intervals import BLOCKED, PAUSED, REVIEW, WAITING
 
 from dashboard.console.contracts import EstimatePoint, EstimateView, WaitTime
 from dashboard.console.task_effort import active_time, load_events, timeline
@@ -33,7 +33,7 @@ def _ready_at(row: Any, segments: list, holds: list, left: timedelta,
     if row.waiting_until and row.waiting_until > now:
         return row.waiting_until + left
     live = row.lease_until is not None and row.lease_until > now
-    working = any(s.kind == WORK and s.end == now for s in segments)
+    working = any(s.holding and s.end == now for s in segments)
     return now + left if live and working else None
 
 
@@ -56,7 +56,7 @@ async def task_estimate(db: AsyncSession, row: Any, now: datetime) -> EstimateVi
     if not closed and row.estimate_hours is not None:
         since = estimates[-1].at if estimates else None
         spent = sum((active_time(s, holds, since) for s in segments
-                     if since and s.kind == WORK), timedelta())
+                     if since and s.holding), timedelta())
         left = max(timedelta(hours=row.estimate_hours) - spent, timedelta())
         if left:
             ready = _ready_at(row, segments, holds, left, now)

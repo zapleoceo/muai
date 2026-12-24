@@ -14,6 +14,7 @@ from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 from vera_shared.room.intervals import (
     BLOCKED,
+    HELD,
     PAUSED,
     RESERVED,
     REVIEW,
@@ -34,7 +35,8 @@ WINDOW = {
 }
 ROW_LIMIT = 24
 KIND_LABELS = {WORK: "работа", PAUSED: "пауза", REVIEW: "проверка", BLOCKED: "блок",
-               WAITING: "ожидание", UNKNOWN: "неизвестно", RESERVED: "выдана, не начата"}
+               WAITING: "ожидание", UNKNOWN: "неизвестно", RESERVED: "выдана, не начата", HELD: "начата, на руках"}
+UNFINISHED = "прогон начат, конец не записан"
 
 
 class Bar(BaseModel):
@@ -62,7 +64,7 @@ class DesktopGantt(BaseModel):
 
 
 def _lane(row: RoomTaskRow, events: list, start: datetime, end: datetime, now: datetime) -> TaskLane | None:
-    bars = [Bar(start=s.start, end=s.end, kind=s.kind, label=KIND_LABELS[s.kind],
+    bars = [Bar(start=s.start, end=s.end, kind=s.kind, label=UNFINISHED if s.unfinished else KIND_LABELS[s.kind],
                 actor=redact_view(s.session or s.agent))
             for s in segments_of(row, events, now)
             if s.end > start and s.start < end]

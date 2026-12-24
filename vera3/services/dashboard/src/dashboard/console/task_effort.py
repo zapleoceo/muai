@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.room.intervals import WORK, build_segments
+from vera_shared.room.intervals import build_segments
 from vera_shared.room.owner_block import (
     BY_OWNER,
     PAUSE_KINDS,
@@ -71,7 +71,7 @@ def _work(events, lease_until: datetime | None, now: datetime) -> tuple[list[str
     elapsed = timedelta()
     segments, holds = timeline(events, lease_until, now)
     for span in segments:
-        if span.kind != WORK:
+        if not span.holding:
             continue
         active = active_time(span, holds)
         if active:
@@ -108,7 +108,7 @@ async def _tokens(db: AsyncSession, room: str, task_id: str, now: datetime) -> t
 
 
 async def task_effort(db: AsyncSession, room: str, task_id: str, now: datetime) -> dict:
-    """Return actual performers, measured work seconds and exact attributed tokens."""
+    """Return performers, seconds of holding without stops and exact attributed tokens."""
     task = (await db.execute(
         select(Task.lease_until).where(Task.room == room, Task.task_id == task_id)
     )).one_or_none()

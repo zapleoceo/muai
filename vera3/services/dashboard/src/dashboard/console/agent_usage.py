@@ -18,7 +18,7 @@ from vera_shared.inbox.repo import event_task_links
 from vera_shared.llm.employee_roles import ROLES, role_for_tool
 from vera_shared.llm.usage_receipts import billing_evidence
 from vera_shared.office.intake_common import office_room
-from vera_shared.room.intervals import WORK, build_segments
+from vera_shared.room.intervals import build_segments
 from vera_shared.room.work_start import start_marks
 from vera_shared.timeutil import utc_naive_now
 
@@ -136,7 +136,7 @@ class _Report:
     def work(self, task_id: str, events: list[Any], start: datetime, now: datetime,
              lease_until: datetime | None) -> None:
         for span in build_segments(events, now=now, lease_until=lease_until):
-            if span.kind != WORK:
+            if not span.holding:
                 continue
             at, stop = max(span.start, start), min(span.end, now)
             agent = self.label(span.session) or self.label(span.agent) or "Без агента"
@@ -171,14 +171,14 @@ async def _work(db: AsyncSession, report: _Report, start: datetime, now: datetim
     current = None
     lease = None
     async for batch in stream.partitions(2000):
-        for task_id, agent, session, kind, at, wait_s, until, fence, given, confirmed in batch:
+        for task_id, agent, session, kind, at, wait_s, until, fence, given, confirmed, run in batch:
             if group and task_id != current:
                 report.work(current, group, start, now, lease)
                 group = []
             current, lease = task_id, until
             data = {"until_seconds": wait_s} if wait_s is not None else None
             group.append(SimpleNamespace(agent=agent, session=session, kind=kind, at=at, data=data,
-                                         fencing_token=fence, batch=given, confirmed=confirmed))
+                                         fencing_token=fence, batch=given, confirmed=confirmed, run=run))
     if group:
         report.work(current, group, start, now, lease)
 

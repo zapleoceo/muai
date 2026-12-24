@@ -4,7 +4,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
-from vera_shared.room.intervals import build_segments
+import pytest
+from vera_shared.room.intervals import SEGMENT_KINDS, build_segments
 
 T0 = datetime(2026, 10, 9, 8, 0)
 NOW = datetime(2026, 10, 9, 12, 0)
@@ -106,7 +107,7 @@ def test_a_card_of_a_batch_is_in_reserve_until_the_mark():
     assert spans(build_segments([given(0)], **LIVE)) == [("reserved", 0, 240)]
     for kind in ("progress", "metadata_updated"):
         assert spans(build_segments([given(0), ev(5, "heartbeat"), mark(20, kind), mark(50)], **LIVE)) == [
-            ("reserved", 0, 20), ("work", 20, 240)]
+            ("reserved", 0, 20), ("held", 20, 240)]
     # a mark under another lease, and the same events of a card taken alone
     assert spans(build_segments([given(0), mark(20, "metadata_updated", fence=9)], **LIVE)) == [("reserved", 0, 240)]
     assert spans(build_segments([given(0, batch=None), mark(20)], **LIVE)) == [("work", 0, 240)]
@@ -116,14 +117,14 @@ def test_a_pause_of_a_reserved_card_ends_in_reserve_and_of_a_started_one_in_work
     pause = [ev(10, "paused"), ev(30, "resumed")]
     assert spans(build_segments([given(0), *pause], **LIVE)) == [("reserved", 0, 10), ("paused", 10, 30), ("reserved", 30, 240)]
     assert spans(build_segments([given(0), mark(5), *pause], **LIVE)) == [
-        ("reserved", 0, 5), ("work", 5, 10), ("paused", 10, 30), ("work", 30, 240)]
+        ("reserved", 0, 5), ("held", 5, 10), ("paused", 10, 30), ("held", 30, 240)]
     owner = [ev(10, "paused", agent="owner", session=""), ev(30, "resumed", agent="owner", session="")]
-    assert [s.agent for s in build_segments([given(0), mark(5), *owner], **LIVE) if s.kind == "work"] == ["claude"]
+    assert [s.agent for s in build_segments([given(0), mark(5), *owner], **LIVE) if s.kind in ("work", "held")] == ["claude"]
 
 
 def test_a_return_ends_the_bar_and_a_later_lease_is_judged_on_its_own():
     events = [given(0), mark(10), ev(20, "released"), given(60, fence=2, batch="b2", session="s2")]
-    assert spans(build_segments(events, **LIVE)) == [("reserved", 0, 10), ("work", 10, 20), ("reserved", 60, 240)]
+    assert spans(build_segments(events, **LIVE)) == [("reserved", 0, 10), ("held", 10, 20), ("reserved", 60, 240)]
     events[-1] = given(60, fence=2, batch=None, session="s2")
     assert spans(build_segments(events, **LIVE))[-1] == ("work", 60, 240)
 
@@ -132,17 +133,99 @@ def test_a_reconnect_moves_the_card_to_the_new_session():
     again = given(30, "rebind", fence=2, session="s2")
     assert spans(build_segments([given(0), again], **LIVE)) == [("reserved", 0, 30), ("reserved", 30, 240)]
     assert spans(build_segments([given(0), mark(10), again], **LIVE)) == [
-        ("reserved", 0, 10), ("work", 10, 30), ("work", 30, 240)]
+        ("reserved", 0, 10), ("held", 10, 30), ("held", 30, 240)]
     assert spans(build_segments([given(0), mark(10), ev(20, "paused"), again], **LIVE)) == [
-        ("reserved", 0, 10), ("work", 10, 20), ("paused", 20, 30), ("paused", 30, 240)]
+        ("reserved", 0, 10), ("held", 10, 20), ("paused", 20, 30), ("paused", 30, 240)]
 
 
 def test_an_unknown_end_of_work_is_not_drawn_as_work():
     started = [given(0), mark(10), mark(40)]
-    silent = [("reserved", 0, 10), ("work", 10, 40), ("unknown", 40, 60)]
+    silent = [("reserved", 0, 10), ("held", 10, 40), ("unknown", 40, 60)]
     assert spans(build_segments(started, now=NOW, lease_until=T0 + timedelta(minutes=60))) == silent
     lost = ev(60, "lease_expired", agent=None, session=None)
     assert spans(build_segments([*started, lost], now=NOW)) == silent
     assert spans(build_segments([*started, given(60, fence=2, batch="b2", session="s2")], **LIVE))[:3] == silent
     alone = [given(0, batch=None), mark(10), mark(40)]
     assert spans(build_segments(alone, now=NOW, lease_until=T0 + timedelta(minutes=60))) == [("work", 0, 60)]
+
+
+def run(minutes, state, fence=1, session="s1"):
+    """A mark a session leaves about its own run: the start is a proof of work, the end is not."""
+    return SimpleNamespace(**vars(ev(minutes, "metadata_updated", session=session)), batch=None,
+                           confirmed=state == "start", fencing_token=fence, run=state)
+
+
+@pytest.mark.parametrize(("batch", "before"), [("b1", "reserved"), (None, "held")])
+def test_work_is_only_between_the_marks_of_a_run(batch, before):
+    first = [given(0, batch=batch), run(10, "start"), run(20, "stop")]
+    end = ev(60, "released")
+    segs = build_segments([*first, end], now=NOW)
+    assert spans(segs) == [(before, 0, 10), ("work", 10, 20), ("held", 20, 60)]
+    assert sum((s.end - s.start for s in segs if s.kind == "work"), timedelta()) == timedelta(minutes=10)
+    # the gap between two runs is no work, a report in it proves nothing about its length
+    assert spans(build_segments([*first, mark(30), run(40, "start"), run(50, "stop"), end], now=NOW)) == [
+        (before, 0, 10), ("work", 10, 20), ("held", 20, 40), ("work", 40, 50), ("held", 50, 60)]
+    # a stop repeated or without a start changes nothing
+    assert spans(build_segments([*first, run(30, "stop"), end], now=NOW)) == spans(segs)
+
+
+@pytest.mark.parametrize("batch", ["b1", None])
+def test_a_run_without_an_end_is_unknown(batch):
+    first = [given(0, batch=batch), run(10, "start")]
+    segs = build_segments(first, **LIVE)
+    assert spans(segs)[1:] == [("unknown", 10, 240)] and segs[-1].unfinished and segs[-1].holding
+    assert spans(build_segments([*first, ev(60, "released")], now=NOW))[1:] == [("unknown", 10, 60)]
+    # the next lease does not close it, whoever has it
+    for session in ("s1", "s2"):
+        again = given(60, fence=2, batch="b2", session=session)
+        found = spans(build_segments([*first, again, run(70, "start", 2, session), run(80, "stop", 2, session)], **LIVE))
+        assert found[1:] == [("unknown", 10, 60), ("reserved", 60, 70), ("work", 70, 80), ("held", 80, 240)]
+    # a second start: the first run never told its end
+    assert spans(build_segments([*first, run(30, "start"), run(40, "stop")], **LIVE))[1:] == [
+        ("unknown", 10, 30), ("work", 30, 40), ("held", 40, 240)]
+
+
+@pytest.mark.parametrize("batch", ["b1", None])
+def test_a_stop_of_another_lease_ends_nothing(batch):
+    late = [given(0, batch=batch), run(10, "start"), given(30, fence=2, batch=batch), run(40, "start", 2), run(50, "stop", 1)]
+    assert "work" not in {kind for kind, *_ in spans(build_segments(late, **LIVE))}
+    # neither does a foreign mark make a card measured
+    alone = [given(0, batch=None), run(10, "start", 9), run(20, "stop", 9)]
+    assert spans(build_segments(alone, **LIVE)) == [("work", 0, 240)]
+
+
+@pytest.mark.parametrize("batch", ["b1", None])
+def test_a_run_goes_on_through_a_reconnect(batch):
+    events = [given(0, batch=batch), run(10, "start"), given(20, "rebind", 2, batch, "s2"), run(30, "stop", 2, "s2")]
+    assert spans(build_segments(events, **LIVE))[1:] == [("work", 10, 20), ("work", 20, 30), ("held", 30, 240)]
+
+
+def test_the_later_fact_wins_between_a_run_and_a_pause():
+    inside = [given(0), run(10, "start"), ev(20, "paused"), ev(30, "resumed"), run(40, "stop")]
+    assert spans(build_segments(inside, **LIVE)) == [
+        ("reserved", 0, 10), ("work", 10, 20), ("paused", 20, 30), ("work", 30, 40), ("held", 40, 240)]
+    after = [given(0), mark(5), ev(10, "review"), run(20, "start"), run(30, "stop")]
+    assert spans(build_segments(after, **LIVE))[2:] == [("review", 10, 20), ("work", 20, 30), ("review", 30, 240)]
+    # a run opens the lane again after a wait that is over
+    waited = [given(0, batch=None), ev(5, "waiting", data={"until_seconds": 600}), run(60, "start"), run(70, "stop")]
+    assert spans(build_segments(waited, **LIVE)) == [
+        ("held", 0, 5), ("waiting", 5, 15), ("unknown", 15, 60), ("work", 60, 70), ("held", 70, 240)]
+
+
+@pytest.mark.parametrize("kind", ["recovered", "cancelled", "metadata_updated"])
+@pytest.mark.parametrize("begin", [mark, lambda at: run(at, "start")])
+def test_the_owner_does_not_stretch_the_work_of_a_silent_card(kind, begin):
+    owner = [ev(60, kind, agent="owner", session=""), ev(240, "metadata_updated", agent="owner", session="")]
+    for batch in ("b1", None):
+        first = [given(0, batch=batch), begin(10)]
+        if batch or getattr(first[1], "run", None):
+            for events in (owner[:1], owner):
+                segs = build_segments([*first, *events], now=NOW)
+                last = 240 if kind == "metadata_updated" and len(events) == 2 else 60
+                assert spans(segs)[1:] == [("unknown", 10, last)] and not segs[-1].holding
+    # a card without a batch and without runs is as it was
+    assert spans(build_segments([given(0, batch=None), mark(10), *owner], now=NOW)) == [("work", 0, 240)]
+
+
+def test_kinds_are_known():
+    assert len(set(SEGMENT_KINDS)) == 8

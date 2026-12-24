@@ -5,10 +5,10 @@ const dimensions = { agent: "Агенты", task: "Карточки", operation:
 const tiles = { usd:"Списано", paid:"Платные токены", free:"Бесплатные токены",
   subscription:"По подписке", unknown:"Тариф неизвестен", calls:"Запросы" };
 const measures = { ...tiles, subscription:"Токены по подписке", unknown:"Токены без тарифа",
-  cache:"Токены из кэша", tokens:"Все токены", work_ms:"Работа в Офисе", latency_ms:"Время запросов", repeats:"Повторы" };
+  cache:"Токены из кэша", tokens:"Все токены", work_ms:"Владение карточками", latency_ms:"Время запросов", repeats:"Повторы" };
 const tariffs = ["paid","free","subscription","unknown"];
 const operations = {
-  "office.draft":"Подготовка текста", "office.translate":"Перевод", "office.tool-choice":"Выбор инструмента", "office-work": "Работа в Офисе", "office-run": "Запуск исполнителя", "office-session": "Сессия в приложении", "server-dispatcher": "Разбор D1",
+  "office.draft":"Подготовка текста", "office.translate":"Перевод", "office.tool-choice":"Выбор инструмента", "office-work": "Владение карточками", "office-run": "Запуск исполнителя", "office-session": "Сессия в приложении", "server-dispatcher": "Разбор D1",
   "vera-studio": "Запуск Studio", "inbox-dispatch": "Разбор входящих", triage: "Разбор событий Веры",
   embed: "Индексация для поиска по смыслу · Embedding", embedding: "Индексация для поиска по смыслу · Embedding",
   search: "Поиск", agent_loop: "Цикл агента", media_vision: "Распознавание", voice_session: "Голосовая сессия",
@@ -169,7 +169,7 @@ export function agentUsage(root) {
       return h("button",{type:"button",onclick:()=>{selected[field]=r.key;render();}},
         box("au-line",h("b",{},label(field,r.key)),h("strong",{},format(r,metric))),
         box("au-scale",h("i",{style:"width:"+width+"%"})),
-        h("small",{},[format(r,"tokens")+" ток.",format(r,"work_ms")+" работы",format(r,"latency_ms")+" запросов",
+        h("small",{},[format(r,"tokens")+" ток.",format(r,"work_ms")+" владения",format(r,"latency_ms")+" запросов",
           format(r,"usd"),number(r.calls)+" выз."].join(" · ")));
     }));
     const coverage = [];
@@ -191,7 +191,7 @@ export function agentUsage(root) {
         limit < group.length && button("Показать ещё",()=>{limit+=20;render();},"au-link"),
         h("h3",{},"Где проверить расходы"),reviews(rows)),
       h("small",{},"* Частичные данные. Прочерк означает отсутствие измерения. Кэш входит во входные токены. Доля учитывает только запросы с полными счётчиками вне сборных запусков Офиса. "+
-        "Работа учитывает интервалы Офиса без пауз и ожиданий. Время запросов показано отдельно. "+
+        "Владение: начатая карточка у исполнителя, без пауз и ожиданий. Это не доказанная работа. Время запросов показано отдельно. "+
         "Без точной связи с карточкой вызов остаётся в общей статистике. Для сеансов без квитанций токены неизвестны."));
   }
   async function load() {

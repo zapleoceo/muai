@@ -19,6 +19,7 @@ def confirms_start(event: Any) -> Any:
 
 
 def start_marks(event: Any) -> tuple[Any, ...]:
-    """SQL columns `intervals` needs to tell a card in reserve from a card in work."""
+    """SQL columns `intervals` needs to tell reserve, holding and a recorded run apart."""
     return (event.fencing_token, case((event.kind.in_(CLAIMS), event.data[BATCH].as_string())).label("batch"),
-            confirms_start(event).label("confirmed"))
+            confirms_start(event).label("confirmed"),
+            case((event.kind == RUN_NOTE, event.data[RUN]["state"].as_string())).label("run"))

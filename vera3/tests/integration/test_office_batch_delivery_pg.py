@@ -241,5 +241,5 @@ async def test_the_numbers_of_every_screen(pg_db, monkeypatch):  # noqa: F811
         found = [(await task_effort.task_effort(s, "main", key, now))["performers"] for key in ("a1", "a2")]
         assert found[0] == [] and len(found[1]) == 1
     lanes = {lane.task_id: [bar.kind for bar in lane.bars] for lane in (await desktop_gantt.desktop_gantt()).items}
-    assert lanes == {"a0": ["reserved"], "a1": ["reserved"], "a2": ["reserved", "work"], "a3": ["reserved"]}
+    assert lanes == {"a0": ["reserved"], "a1": ["reserved"], "a2": ["reserved", "unknown"], "a3": ["reserved"]}
     assert "a1" not in str(await agent_usage.agent_usage(1, 0))
