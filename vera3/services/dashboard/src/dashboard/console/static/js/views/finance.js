@@ -1,5 +1,5 @@
 /** Книга владельца. Все числа приходят из API. Данные источников остаются предложениями. */
-import { unifiedHistory, unifiedSources } from "./finance-unified.js";
+import { nested, unifiedHistory, unifiedSources } from "./finance-unified.js";
 import { financeCalendar } from "./finance-calendar.js";
 import { obligationsPanel } from "./finance-obligations.js";
 import { balanceChart } from "./finance-balances.js";
@@ -21,7 +21,7 @@ const date = value => value.split("-").reverse().join(".");
 const now = () => new Date(Date.now() + 7*3600000).toISOString().slice(0,10);
 const parties = {unknown:"Неизвестно",self:"Я",other:"Другой"};
 const personal = r => (!r.payer || r.payer==="self") && (!r.account_owner || r.account_owner==="self");
-const stopped = r => ["declined","hold"].includes(r.classification);
+const stopped = r => !r.leftover&&["declined","hold","offer"].includes(r.classification);
 const div = (cls, ...children) => h("div", {class:"fin-" + cls}, ...children);
 const title = text => h("h2", {}, text);
 const note = text => h("p", {class:"fin-note"}, text);
@@ -240,7 +240,7 @@ function editor(record, draft, data, save, back, undo) {
 }
 
 export function financeView(root,ctx) {
-  let month=now().slice(0,7),code="",tab="home",day="",data,broker,drafts=null,next=null;
+  let month=now().slice(0,7),code="",tab="home",day="",data,broker,drafts=null,attached={},next=null;
   let generation=0,editing=false,checked=0,sourceError="",busy=false;
   let report=null,jumpFilter=null,unified=null,forecast=null,staleOverview=false,obligations=null;
   const filters={account:"",direction:"",visible:50};
@@ -331,17 +331,19 @@ export function financeView(root,ctx) {
   const list = (items,empty) => items.length ? div("entries",...items.map(r=>line(r))) : note(empty);
   function review() {
     if (!drafts) return note(sourceError || "Ищем операции в личных источниках…");
-    const repeats=drafts.filter(r=>r.possible_duplicate).length;
-    return card(pair(title("На проверку"),bold(String(drafts.length)+(next?" +":""))),
+    const open=drafts.filter(r=>r.needs_review!==false), quiet=drafts.length-open.length;
+    const repeats=open.filter(r=>r.possible_duplicate).length;
+    return card(pair(title("На проверку"),bold(String(open.length)+(next?" +":""))),
       !data.coverage?.length && note("Бюджет ждёт списка разрешённых личных источников."),
       note("Предложения во всех валютах. В журнал они попадут только после подтверждения. До этого суммы не влияют на остатки."),
       repeats>0 && note("Из них возможных повторов · "+repeats+". Сверьте совпадения перед подтверждением."),
       sourceCoverage(data.coverage),
       !drafts.length && data.coverage?.length>0 && note(next?"Обработана часть месяца.":"Новых предложений за месяц нет."),
-      ...drafts.map(r=>div("draft",line(r,true),note(r.preview),r.reason&&note(r.reason),
+      quiet>0 && note("Отказы и предложения решения не требуют · "+quiet+". Они видны в «Истории»."),
+      ...open.map(r=>div("draft",line(r,true),note(r.preview),r.reason&&note(r.reason),
         r.evidence?.length>1&&bold("Объединено подтверждений · "+r.evidence.length),
         r.monthly_hint&&note("Возможный ежемесячный платёж"),r.possible_duplicate&&div("warning","Возможный повтор"),
-        btn("Проверить",()=>edit(r,true),"ghost"))),
+        btn("Проверить",()=>edit(r,true),"ghost"),...nested(r,o=>edit(o,true)))),
       sourceError && div("warning",sourceError),
       next && !sourceError && note("Проверяем более ранние сообщения…"),
       !data.coverage?.length && note("Доступен ручной журнал."),
@@ -439,7 +441,7 @@ export function financeView(root,ctx) {
   function proposalRow(item) {
     const status=item.classification;
     const kind=stopped(item)?status:item.kind;
-    const label={hold:"Удержание",declined:"Отказ",bill:"К оплате",transfer:"Перевод",
+    const label={hold:"Удержание",declined:"Отказ",offer:"Предложение",bill:"К оплате",transfer:"Перевод",
       refund:"Возврат",income:"Доход",expense:"Расход",unknown:"Уточнить направление"}[kind]||kinds[kind]||"Сверить";
     const outside=item.payer==="other"||item.account_owner==="other";
     const direction=outside||status==="unverified"?"neutral":kind;
@@ -456,7 +458,7 @@ export function financeView(root,ctx) {
     // All currencies remain visible even if the ledger has no entries in the selected currency.
     return div("card fin-proposals",pair(title("Предложения за месяц"),coverage),
       note("До подтверждения не входят в баланс. Выберите операцию для сверки."),
-      div("recent",...drafts.slice(0,4).map(proposalRow)),
+      div("recent",...drafts.filter(r=>r.classification!=="offer").slice(0,4).map(proposalRow)),
       pair(note("Последние операции · все валюты"),firstPass));
   }
   function preview() {
@@ -535,7 +537,7 @@ export function financeView(root,ctx) {
     filters.unresolved=primary==="unresolved";
     const existing=new Set(unified.items.map(item=>item.id));
     const additions=(drafts||[]).filter(r=>!existing.has(r.id)).map(row=>({...row,origin:"candidate",movement_day:row.day}));
-    const combined={...unified,items:[...unified.items,...additions].sort((a,b)=>b.movement_day.localeCompare(a.movement_day))};
+    const combined={...unified,items:[...unified.items.map(r=>({...r,...attached[r.id]})),...additions].sort((a,b)=>b.movement_day.localeCompare(a.movement_day))};
     const sections=[["history","История"],["calendar","Календарь"],["unresolved","На разбор"],
       ...(feedOn?.enabled?[["feed","Транзакции"+(feedOn.review?" · "+feedOn.review:"")]]:[]),["sources","Источники"]];
     const switcher=sectionTabs(sections,primary,key=>{primary=key;filters.visible=50;draw();});
@@ -608,12 +610,17 @@ export function financeView(root,ctx) {
         const r=await finance("/suggestions?"+new URLSearchParams({month,before}));
         if (seq!==generation) return;
         drafts ??= [];
+        for (const [id,found] of Object.entries(r.attached||{})) {
+          const kept=attached[id]??={others:[],evidence:[id]};
+          kept.others.push(...found.others);kept.evidence.push(...found.evidence.slice(1));
+        }
         const first=drafts.length===0;
         for (const item of r.items) {
           if (seen.has(item.id)) continue;
           const merged=item.proof&&drafts.find(d=>d.proof===item.proof);
           if(merged){
             merged.evidence.push(...item.evidence);
+            merged.others.push(...item.others.filter(o=>o.id.split("-")[1]!==item.id.split("-")[1])); // цитаты из других писем
             for(const field of ["payer","account_owner"]) {
               if(merged[field]!==item[field]){
                 merged[field]="unknown";
@@ -628,8 +635,8 @@ export function financeView(root,ctx) {
             seen.add(item.id);continue;
           }
           const key=[item.day,item.currency,Number(item.amount)].join("/");
-          drafts.push({...item,possible_duplicate:item.possible_duplicate||signatures.has(key)});
-          signatures.add(key);seen.add(item.id);
+          drafts.push({...item,possible_duplicate:item.possible_duplicate||signatures.has(key)||Boolean(item.twin)&&signatures.has(item.twin)});
+          signatures.add(key);if(item.twin)signatures.add(item.twin);seen.add(item.id);
         }
         if (before && before===r.next) throw new Error();
         next=r.next;
@@ -664,7 +671,7 @@ export function financeView(root,ctx) {
       staleOverview=!overview&&background&&Boolean(unified);
       unified=overview || (background ? unified : null);
       forecast=calendar || (background ? forecast : null);
-      data={...result,balances,bybit};month=result.month;broker=null;sourceError="";drafts=null;next=null;
+      data={...result,balances,bybit};month=result.month;broker=null;sourceError="";drafts=null;attached={};next=null;
       busy=false;seen.clear();signatures.clear();
       if(!code) code=Object.keys(data.balances?.currencies||{})[0]||Object.keys(data.summaries)[0]||"VND";
       if(background)preserve(page,draw);else draw();
