@@ -14,8 +14,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.knowledge import intake_repo as repo
 from vera_shared.knowledge.accounts import SourceAccounts, load_accounts
+from vera_shared.knowledge.journal import recover_losses
 from vera_shared.knowledge.planner import Plan, plan_batch
-from vera_shared.knowledge.queue import Cursor, advance
+from vera_shared.knowledge.queue import advance
 from vera_shared.timeutil import utc_naive_now
 
 
@@ -24,6 +25,7 @@ class PassReport:
     """Только счётчики: ни текста, ни имён, ни адресов."""
     changes: int = 0
     archive: int = 0
+    lost: int = 0
     counts: Counter[str] = field(default_factory=Counter)
 
     @property
@@ -34,7 +36,7 @@ class PassReport:
 async def _take(s: AsyncSession, row_ids: list[int], accounts: SourceAccounts, now: datetime) -> Plan:
     if not row_ids:
         return Plan()
-    views = await repo.load_views(s, row_ids)
+    views = await repo.load_views(s, row_ids, accounts.is_open)
     plan = plan_batch(row_ids, views, await repo.load_tracked(s, row_ids, views), accounts.is_open, now)
     await repo.write_plan(s, plan, now)
     return plan
@@ -44,7 +46,7 @@ def _reopen(state: repo.ArchiveState, accounts: SourceAccounts) -> bool:
     """Источник, чьи события пропускались, снова открыт: архив проходится заново, повторы ничего не пишут."""
     if not any(accounts.is_open(*pair) for pair in state.closed):
         return False
-    state.cursor, state.closed = Cursor(), Counter()
+    state.restart()
     return True
 
 
@@ -59,6 +61,8 @@ async def run_pass(batch: int, pause_s: float = 0) -> PassReport | None:
         now, state = utc_naive_now(), await repo.load_archive(s)
         if state.updated_at and (now - state.updated_at).total_seconds() < pause_s:
             return None
+        waiting = state.loss_xid
+        lost = await recover_losses(s, state)
         reopened = _reopen(state, accounts)
         changes = await repo.next_changes(s, batch)
         changed = await _take(s, list(dict.fromkeys(row for _, row in changes)), accounts, now)
@@ -69,7 +73,7 @@ async def run_pass(batch: int, pause_s: float = 0) -> PassReport | None:
         old = await _take(s, [row_id for _, row_id in rows], accounts, now)
         state.closed.update(old.closed)
         state.cursor = advance(state.cursor, rows)
-        report = PassReport(len(changes), len(rows), changed.counts + old.counts)
-        if report.busy or reopened:
+        report = PassReport(len(changes), len(rows), lost, changed.counts + old.counts)
+        if report.busy or reopened or state.loss_xid != waiting:
             await repo.save_archive(s, state, now)
     return report

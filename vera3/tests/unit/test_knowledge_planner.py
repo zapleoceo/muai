@@ -7,6 +7,7 @@ from datetime import datetime
 import pytest
 from vera_shared.knowledge.events_view import (
     WITHDRAWN_STATUSES,
+    EventHead,
     EventView,
     event_key,
     sift_input,
@@ -17,10 +18,11 @@ from vera_shared.knowledge.sift import Signal
 from vera_shared.memory.store import SUPERSEDED_STATUS
 
 NOW = datetime(2026, 12, 24)
-VIEW = EventView(7, "telegram", "userbot", "tg:1", "done", NOW, "Давай встретимся завтра у офиса")
+VIEW = EventView(7, "telegram", "userbot", "tg:1", "done", occurred_at=NOW,
+                 text="Давай встретимся завтра у офиса")
 
 
-def _plan(*views: EventView, known: Plan | None = None, rows: list[int] | None = None,
+def _plan(*views: EventHead, known: Plan | None = None, rows: list[int] | None = None,
           is_open: bool = True) -> Plan:
     tracked = list(known.tracked.values()) if known else []
     return plan_batch(rows or [v.row_id for v in views], views, tracked, lambda *_: is_open, NOW)
@@ -71,6 +73,23 @@ def test_a_closed_source_is_counted_and_not_tracked():
     plan = _plan(VIEW, replace(VIEW, row_id=8, event_id="tg:2"), is_open=False)
     assert not plan.items and not plan.tracked
     assert plan.closed == {("telegram", "userbot"): 2}
+
+
+def test_the_decision_needs_no_text():
+    first, head = _plan(VIEW), EventHead(7, "telegram", "userbot", "tg:1", "hidden")
+    assert _changes(_plan(head, known=first, is_open=False)) == [(KEY, Change.RETRACTED, 2)]
+    ready = replace(head, status="done")
+    assert _plan(ready, is_open=False).closed == {("telegram", "userbot"): 1}
+    changed_meanwhile = _plan(ready, known=first)
+    assert not changed_meanwhile.items and changed_meanwhile.counts == {"deferred": 1}
+
+
+def test_trello_is_closed_by_board():
+    cards = [replace(VIEW, row_id=n, source="trello", account="me", event_id=str(n), board=board)
+             for n, board in enumerate(("on", "off", None))]
+    plan = plan_batch([0, 1, 2], cards, [], lambda source, scope: (source, scope) == ("trello", "on"), NOW)
+    assert [i.mutation.ref.event_id for i in plan.items] == ["0"]
+    assert plan.closed == {("trello", "off"): 1, ("trello", ""): 1}
 
 
 def test_a_new_key_retires_the_old_one():

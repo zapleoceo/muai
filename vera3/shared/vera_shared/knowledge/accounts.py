@@ -46,16 +46,13 @@ def _matches(pattern: str, value: str) -> bool:
 
 @dataclass(frozen=True)
 class SourceAccounts:
-    """Снимок подключений на один проход."""
+    """Снимок подключений на один проход. Аккаунт здесь — `events_view.scope_account`, у Trello это доска."""
     links: dict[Pair, Link] = field(default_factory=dict, repr=False)
     work: tuple[str, ...] = field(default=(), repr=False)
-    trello: bool = False
 
     def _link(self, source: str, account: str) -> Link | None:
         if source in OWN_SOURCES:
             return Link(enabled=True)
-        if source == "trello":
-            return Link(enabled=self.trello)
         return self.links.get((source, (account or _DEFAULT_ACCOUNT.get(source, "")).casefold()))
 
     def registry(self, pairs: Iterable[Pair]) -> dict[Pair, SourceScope]:
@@ -86,8 +83,8 @@ async def load_accounts() -> SourceAccounts:
         for team, user, active in await s.execute(select(
                 SlackAuthRow.team_name, SlackAuthRow.username, SlackAuthRow.is_active)):
             links[("slack", f"{team or 'slack'}/{user or 'me'}".casefold())] = Link(active)
-        trello = (await s.scalar(select(TrelloBoardRow.board_id).where(
-            TrelloBoardRow.is_active.is_(True)).limit(1))) is not None
+        for board, active in await s.execute(select(TrelloBoardRow.board_id, TrelloBoardRow.is_active)):
+            links[("trello", board.casefold())] = Link(active)
         members = (await s.scalars(select(ProjectMembershipRow.key).where(
             ProjectMembershipRow.project == WORK_CONTOUR, ProjectMembershipRow.kind == "account"))).all()
-    return SourceAccounts(links, (*ACCOUNT_RULES[WORK_CONTOUR], *members), trello)
+    return SourceAccounts(links, (*ACCOUNT_RULES[WORK_CONTOUR], *members))

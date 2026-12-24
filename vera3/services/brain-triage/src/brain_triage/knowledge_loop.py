@@ -22,7 +22,11 @@ log = logging.getLogger(__name__)
 
 async def run_knowledge_cycle() -> None:
     report = await run_pass(KNOWLEDGE_BATCH, KNOWLEDGE_INTERVAL_S)
-    if report is not None and report.busy:
+    if report is None:
+        return
+    if report.lost:
+        log.warning("knowledge-queue: потеряно записей журнала %d, архив будет перечитан", report.lost)
+    if report.busy:
         log.info("knowledge-queue: изменений %d, архив %d, %s", report.changes, report.archive,
                  dict(report.counts))
 

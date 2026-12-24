@@ -25,13 +25,29 @@ def event_key(source: str, account: str | None, event_id: str) -> str:
     return digest(source.strip(), (account or "").strip() or None, event_id.strip())[:32]
 
 
+def scope_account(source: str, account: str | None, board: str | None) -> str:
+    """Чем источник включают и выключают. У Trello это доска: логин в `account` у всех досок один."""
+    return ((board if source == "trello" else account) or "").strip()
+
+
 @dataclass(frozen=True)
-class EventView:
+class EventHead:
+    """То, что можно прочесть до решения по источнику: ни текста, ни метаданных, ни разбора."""
     row_id: int
     source: str
     account: str | None
     event_id: str
     status: str
+    board: str | None = None
+
+    @property
+    def scope(self) -> str:
+        return scope_account(self.source, self.account, self.board)
+
+
+@dataclass(frozen=True, kw_only=True)
+class EventView(EventHead):
+    """Событие целиком. Собирается только для открытого источника."""
     occurred_at: datetime
     text: str = field(default="", repr=False)
     transcript: str | None = field(default=None, repr=False)

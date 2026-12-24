@@ -9,6 +9,7 @@ DROP TRIGGER IF EXISTS knowledge_event_added ON events;
 DROP TRIGGER IF EXISTS knowledge_event_changed ON events;
 DROP TRIGGER IF EXISTS knowledge_event_removed ON events;
 DROP FUNCTION IF EXISTS knowledge_change_enqueue();
+DROP SEQUENCE IF EXISTS knowledge_change_losses;
 DROP TABLE IF EXISTS knowledge_facts;
 DROP TABLE IF EXISTS knowledge_changes;
 DROP TABLE IF EXISTS knowledge_cursors;

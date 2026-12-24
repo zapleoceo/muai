@@ -8,7 +8,7 @@
 --
 -- Триггеры на events пишут в knowledge_changes один номер строки и только по событиям, разбор которых закончен.
 -- Они работают с момента наката, поэтому накатывать перед включением KNOWLEDGE_QUEUE=shadow, а не заранее:
--- при off журнал никто не разбирает.
+-- при off журнал никто не разбирает. Накат — только вместе с коротким пробным shadow, порядок и пороги в документе.
 --
 -- Накат: scripts/apply_migration.sh infra/migrations/129_knowledge_queue.sql (после 120: проход идёт по её индексу).
 -- Откат: KNOWLEDGE_QUEUE=off, пересоздать brain-triage, затем
@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS knowledge_queue (
     attempts   SMALLINT    NOT NULL DEFAULT 0,
     retry_at   TIMESTAMP,
     started_at TIMESTAMP,
+    lease      VARCHAR(32),                           -- метка выдачи: закрыть строку может только её держатель
     created_at TIMESTAMP   NOT NULL,
     updated_at TIMESTAMP   NOT NULL
 );
@@ -60,6 +61,8 @@ CREATE TABLE IF NOT EXISTS knowledge_cursors (
     received_at TIMESTAMP,
     event_id    BIGINT      NOT NULL DEFAULT 0,       -- events.id
     closed      JSONB       NOT NULL DEFAULT '[]',    -- пропущенное: [источник, аккаунт, число событий]
+    losses      BIGINT      NOT NULL DEFAULT 0,       -- сколько потерь журнала уже замечено
+    loss_xid    BIGINT,                               -- перечитать архив, когда закончатся транзакции до этой
     updated_at  TIMESTAMP   NOT NULL
 );
 
@@ -94,10 +97,24 @@ CREATE INDEX IF NOT EXISTS ix_knowledge_facts_event ON knowledge_facts (event_ke
 CREATE INDEX IF NOT EXISTS ix_knowledge_facts_basis ON knowledge_facts USING gin (derived_from jsonb_path_ops)
     WHERE current;
 
-CREATE OR REPLACE FUNCTION knowledge_change_enqueue() RETURNS trigger LANGUAGE plpgsql AS $$
+-- Сколько записей журнала потеряно. Последовательность растёт, даже когда в таблицу писать нельзя, и не откатывается.
+CREATE SEQUENCE IF NOT EXISTS knowledge_change_losses;
+
+-- Сбой журнала не срывает запись события: событие важнее, а потерю видно по счётчику, и проход её восстановит.
+-- SECURITY DEFINER: пишущей в events роли не нужны права на журнал. lock_timeout: чужой замок не держит приём.
+CREATE OR REPLACE FUNCTION knowledge_change_enqueue() RETURNS trigger LANGUAGE plpgsql
+SECURITY DEFINER SET search_path = public, pg_temp SET lock_timeout = '1s' AS $$
 BEGIN
     INSERT INTO knowledge_changes (event_row_id)
     VALUES (CASE WHEN TG_OP = 'DELETE' THEN OLD.id ELSE NEW.id END);
+    RETURN NULL;
+EXCEPTION WHEN OTHERS THEN
+    RAISE WARNING 'knowledge_changes: запись журнала потеряна, SQLSTATE %', SQLSTATE;
+    BEGIN
+        PERFORM nextval('knowledge_change_losses');
+    EXCEPTION WHEN OTHERS THEN
+        RAISE WARNING 'knowledge_change_losses: потеря не посчитана, SQLSTATE %', SQLSTATE;
+    END;
     RETURN NULL;
 END $$;
 

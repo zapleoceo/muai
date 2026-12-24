@@ -75,3 +75,7 @@ async def queue_rows(db: Any) -> list[tuple[str, int, str, str]]:
     return [tuple(row) for row in await db.fetch(
         "SELECT e.event_id, q.seq, q.change, q.status FROM knowledge_queue q"
         " JOIN knowledge_events e ON e.event_key = q.event_key ORDER BY e.event_id, q.seq")]
+
+
+async def add_board(db: Any, board: str, *, active: bool = True) -> None:
+    await db.execute("INSERT INTO trello_boards (board_id, name, is_active) VALUES ($1, '', $2)", board, active)

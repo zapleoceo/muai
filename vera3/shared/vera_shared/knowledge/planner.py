@@ -9,6 +9,7 @@ from datetime import datetime
 from vera_shared.knowledge.events_view import (
     READY_STATUSES,
     WITHDRAWN_STATUSES,
+    EventHead,
     EventView,
     event_key,
     sift_input,
@@ -61,7 +62,7 @@ class Plan:
 
 
 class _Planner:
-    def __init__(self, known: Iterable[Tracked], is_open: Callable[[str, str | None], bool],
+    def __init__(self, known: Iterable[Tracked], is_open: Callable[[str, str], bool],
                  now: datetime) -> None:
         self.known = {t.key: t for t in known}
         self.by_row = {t.row_id: t.key for t in self.known.values() if t.row_id is not None}
@@ -93,28 +94,29 @@ class _Planner:
         if key := self.by_row.get(row_id):
             self._retract(self.known[key], None)
 
-    def event(self, view: EventView) -> None:
+    def event(self, view: EventHead) -> None:
         withdrawn = view.status in WITHDRAWN_STATUSES
         if not withdrawn and view.status not in READY_STATUSES:
             self.plan.counts["deferred"] += 1
             return
-        try:
-            ref = view.ref
-        except ValueError:
+        if not view.source.strip() or not view.event_id.strip():
             self.plan.counts["invalid"] += 1
             return
-        key = event_key(*ref.event)
+        key = event_key(view.source, view.account, view.event_id)
         if self.by_row.get(view.row_id, key) != key:
             self.gone(view.row_id)
         tracked = self.known.get(key)
         if withdrawn:
             if tracked is not None:
                 self._retract(tracked, view.row_id)
-        elif not self.is_open(ref.source, ref.account):
-            self.plan.closed[(ref.source, ref.account or "")] += 1
+        elif not self.is_open(view.source, view.scope):
+            self.plan.closed[(view.source, view.scope)] += 1
             self.plan.counts["closed"] += 1
+        elif isinstance(view, EventView):
+            self._queue(view, view.ref, tracked)
         else:
-            self._queue(view, ref, tracked)
+            # Изменилось, пока читали: запись об этом уже в журнале, событие придёт следующим проходом.
+            self.plan.counts["deferred"] += 1
 
     def _queue(self, view: EventView, ref: SourceRef, tracked: Tracked | None) -> None:
         mutation = next_mutation(tracked.state if tracked else None, ref, retracted=False)
@@ -134,8 +136,8 @@ class _Planner:
         self.plan.counts["queued" if verdict.keep else "sifted"] += 1
 
 
-def plan_batch(row_ids: Iterable[int], views: Iterable[EventView], known: Iterable[Tracked],
-               is_open: Callable[[str, str | None], bool], now: datetime) -> Plan:
+def plan_batch(row_ids: Iterable[int], views: Iterable[EventHead], known: Iterable[Tracked],
+               is_open: Callable[[str, str], bool], now: datetime) -> Plan:
     """`row_ids` — о каких строках речь; для которых нет `views`, событие удалено.
 
     Закрытый источник ничего не ставит, но отзыв проходит всегда: он только снимает."""

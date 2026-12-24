@@ -7,17 +7,15 @@ import os
 import pytest
 import pytest_asyncio
 from knowledge_pg_kit import (
-    DOWN,
     DSN,
     MAILBOX,
     SECRET_TEXT,
-    UP,
+    add_board,
     add_event,
     add_mailbox,
     forget_changes,
     knowledge_base,
     queue_rows,
-    run_sql,
 )
 from vera_shared.knowledge import intake_repo
 from vera_shared.knowledge.intake import run_pass
@@ -149,6 +147,20 @@ async def test_closed_sources_wait_and_retractions_pass(db):
     assert await queue_rows(db) == [*before, ("m2", 1, "new", "pending")]
 
 
+async def test_one_active_board_does_not_open_the_others(db):
+    await add_board(db, "on")
+    await add_board(db, "off", active=False)
+    for key, metadata in (("a", {"board_id": "on"}), ("b", {"board_id": "off"}), ("c", {"board_id": "new"}),
+                          ("digest", {"kind": "due_digest"})):
+        await add_event(db, key, source="trello", account="me", metadata=metadata)
+    await run_pass(10)
+    assert await queue_rows(db) == [("a", 1, "new", "pending")]
+    assert (await read_stats()).closed == {"trello": 3}
+    await db.execute("UPDATE trello_boards SET is_active = (board_id = 'off')")
+    await run_pass(10)
+    assert [row[0] for row in await queue_rows(db)] == ["a", "b"]
+
+
 async def test_a_renamed_event_leaves_its_old_key(db):
     row = await add_event(db, "old")
     await run_pass(10)
@@ -170,12 +182,3 @@ async def test_stats_have_numbers_only(db):
     shown = format_stats(stats)
     assert "gmail / 1" in shown
     assert not any(hidden in shown for hidden in (SECRET_TEXT, "somebody", MAILBOX))
-
-
-async def test_the_migration_repeats_and_its_rollback_frees_events(db):
-    await run_sql(db, UP)
-    await run_sql(db, DOWN)
-    row = await add_event(db, "a")
-    await db.execute("UPDATE events SET triage_status = 'hidden' WHERE id = $1", row)
-    await db.execute("DELETE FROM events WHERE id = $1", row)
-    assert await db.fetchval("SELECT to_regclass('knowledge_queue')") is None

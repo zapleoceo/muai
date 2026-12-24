@@ -125,6 +125,21 @@ superseded / retracted), `version`, `derived_from` (`Evidence`: факт и ре
 `media_pending`, `error`), и любое удаление. Записывается только номер строки. Смена важности или проекта
 мутацией не считается.
 
+**Сбой журнала не срывает запись события.** Триггеры стоят на приёме всех источников и работают даже при off,
+а очередь — производные данные, их можно построить заново. Потерянное входящее не вернуть. Поэтому функция триггера
+ловит ошибку, событие сохраняется, а потеря остаётся видна:
+
+- растёт последовательность `knowledge_change_losses`: она не откатывается и не зависит от таблицы журнала;
+  в лог Postgres уходит WARNING с кодом ошибки, без данных;
+- проход (`knowledge.journal`: `count_losses`, `recover_losses`) сравнивает её с `knowledge_cursors.losses`, пишет
+  WARNING в лог и перечитывает архив, а исчезнувшие строки `events` ставит в журнал. Счётчик виден раньше коммита
+  события, поэтому перечитывание ждёт конца всех транзакций, начатых до обнаружения (`loss_xid`);
+- счётчик есть в `scripts/knowledge_queue_stats.py`.
+
+Функция работает с правами владельца (`SECURITY DEFINER`): роли, которая пишет события, права на журнал не нужны.
+Занятый журнал держит запись не дольше 1 с. Не ловится одно: если `statement_timeout` самого запроса истёк внутри
+триггера, запрос отменяется, как отменился бы и без него.
+
 ### Проход
 
 `knowledge_loop` в `brain-triage` раз в 10 с зовёт `run_knowledge_cycle` → `run_pass` (`knowledge.intake`).
@@ -142,10 +157,12 @@ superseded / retracted), `version`, `derived_from` (`Evidence`: факт и ре
 Журнал удаляется по разобранным номерам, а не проходится курсором: запись медленной транзакции останется
 до следующего прохода. Поэтому `ChangeCursor` и `advance_changes` этапа 1 здесь не используются.
 
-События переводит `knowledge.events_view`: `EventView`, `event_key`, `sift_input` (текст без шапки, у длинного
+События переводит `knowledge.events_view`: `EventHead`, `EventView`, `event_key`, `sift_input` (текст без шапки, у длинного
 начало и конец). `events.importance` хранится в 0-100, ядро считает в 0-5, поэтому делится на 20: порог 3 — это 60.
 `answers_question` пока всегда `False`, контекст диалога не читается. План — `knowledge.planner`: `Tracked`,
-`QueueItem`, `Plan`. Чтение состояний — `load_views`, `load_tracked`. Отсеянное тоже пишется, со статусом `skipped`
+`QueueItem`, `Plan`. Состояния читает `load_tracked`. `load_views` сначала берёт
+только источник, доску и статус (`EventHead`), а текст, метаданные и разбор — вторым запросом и только у готовых
+событий открытых источников. Отзыву и закрытому источнику текст не нужен. Отсеянное тоже пишется, со статусом `skipped`
 и причиной. `hidden`, `superseded` и удалённая строка — отзыв. Сменился ключ события — отзыв старого и новое.
 
 Нагрузка: до 400 событий за проход. 600 тысяч событий — около 3000 проходов, то есть примерно 8,5 часа при паузе
@@ -157,9 +174,11 @@ superseded / retracted), `version`, `derived_from` (`Evidence`: факт и ре
 `load_accounts` (`knowledge.accounts`) на каждый проход снимает состояние подключений: `SourceAccounts`, `Link`.
 Токены не читаются. Правило то же, что при выдаче, — `origin_allowed`.
 
-- Открыты включённые и не отозванные ящики Gmail, аккаунты Telegram, Instagram, Slack; Trello, пока активна хоть
-  одна доска; собственные записи (`vera_chat`, `vera_memory`, `claude`, `claude_chat`, `dot`, `perplexity`, `voice`,
+- Открыты включённые и не отозванные ящики Gmail, аккаунты Telegram, Instagram, Slack; активные доски Trello;
+  собственные записи (`vera_chat`, `vera_memory`, `claude`, `claude_chat`, `dot`, `perplexity`, `voice`,
   `voice_command`, `manual`).
+- Trello проверяется по доске (`scope_account`, `metadata.board_id`): логин в `events.account` у всех досок один.
+  Неизвестная доска закрыта. Утренний дайджест сроков собран со всех досок и без `board_id`, поэтому тоже закрыт.
 - Остальное закрыто, в том числе WhatsApp: его состояния в Postgres нет.
 - Событие закрытого источника не ставится, а считается. Источник открыли — архив проходится заново.
   Отзыв проходит и у закрытого: он только снимает.
@@ -170,31 +189,50 @@ superseded / retracted), `version`, `derived_from` (`Evidence`: факт и ре
 
 ### Обработка (готова, никем не вызывается)
 
-`knowledge.processing` понадобится этапу 3, сейчас её проверяют только тесты Postgres. `claim_items` выдаёт
-строки (`Claimed`) по приоритету через `SKIP LOCKED`, проверив доступ; закрытое откладывает на час, взятое больше
-15 минут назад возвращает. `finish_item` одной транзакцией пишет факты, `processed_seq` и статус; устаревшее
-закрывает как `skipped`. `fail_item` — повтор с паузой. Факты — `knowledge.facts_repo`: `store_facts` (полный набор
-фактов ревизии), `next_versions`, `load_history`, `retract_facts` (вместе с выведенными).
+`knowledge.processing` понадобится этапу 3, сейчас её проверяют только тесты Postgres.
+
+- `claim_items` выдаёт строки (`Claimed`) по приоритету через `SKIP LOCKED`, проверив доступ. Закрытое откладывает на
+  час, взятое больше 15 минут назад возвращает. Строку, у которой есть мутация новее, закрывает как `skipped`.
+- У каждой выдачи своя метка `lease`. `finish_item` и `fail_item` действуют, только пока она у строки та же: обработчик,
+  которого сочли потерянным, чужую выдачу не закроет.
+- `finish_item` в одной транзакции заново проверяет доступ, `seq` и ревизию текста, затем пишет факты, `processed_seq` и
+  статус. Если событие изменилось, а очередь об этом ещё не знает, строка ждёт минуту: правку могут и вернуть.
+- `fail_item` — повтор с паузой.
+
+Факты — `knowledge.facts_repo`: `store_facts` (полный набор фактов ревизии), `next_versions`, `load_history`, `retract_facts` (вместе с выведенными).
 
 ### Включить, проверить, откатить
 
-1. `bash vera3/scripts/apply_migration.sh vera3/infra/migrations/129_knowledge_queue.sql` — после деплоя кода и прямо
-   перед включением: триггеры пишут журнал сразу, а при off его никто не разбирает.
-2. `KNOWLEDGE_QUEUE=shadow` в `.env`, пересоздать `brain-triage`. Сервису передаётся `TELEGRAM_PHONE`: без него
-   основной аккаунт Telegram не узнаётся и остаётся закрытым.
-3. Счётчики — `scripts/knowledge_queue_stats.py` (`read_stats`, `format_stats`, `QueueStats`): источник, статус, путь,
-   причина, остаток архива, отставание. Только чтение и только числа. В логе — счётчики `PassReport`.
-4. Стоп — `KNOWLEDGE_QUEUE=off` и пересоздать сервис. Если надолго, накатить
-   `infra/migrations/rollback/129_knowledge_queue.down.sql`: он снимает триггеры и таблицы, `events` не трогает.
+Миграция накатывается только вместе с коротким пробным shadow и по согласованию: триггеры начинают писать журнал
+сразу, а при off его никто не разбирает. Сервису передаётся `TELEGRAM_PHONE`: без него основной аккаунт Telegram не
+узнаётся и остаётся закрытым.
+
+1. До наката записать обычные значения: p95 записи события, свободный диск, RAM Postgres и `brain-triage`.
+2. `bash vera3/scripts/apply_migration.sh vera3/infra/migrations/129_knowledge_queue.sql` — после деплоя кода.
+3. Цена триггера: `EXPLAIN (ANALYZE)` для `INSERT` синтетического события со статусом `done` в `events` внутри `BEGIN … ROLLBACK`, строка
+   `Trigger knowledge_event_added`. На проде не измерена.
+4. `KNOWLEDGE_QUEUE=shadow` в `.env`, пересоздать `brain-triage`. Проба — 30–60 минут.
+5. Смотреть p95 приёма, диск, RAM и `scripts/knowledge_queue_stats.py` (`read_stats`, `format_stats`, `QueueStats`):
+   источник, статус, путь, причина, остаток архива, отставание журнала, потери, размер таблиц. Только чтение и
+   только числа. В логе — счётчики `PassReport`.
+6. Остановиться, если p95 приёма заметно вырос, журнал не убывает, появились потери, диск или RAM подходят к пределу.
+   Пороги в числах назначить по значениям из п. 1.
+7. Стоп — `KNOWLEDGE_QUEUE=off`, пересоздать сервис и сразу накатить
+   `infra/migrations/rollback/129_knowledge_queue.down.sql`: он снимает триггеры, функцию, счётчик и таблицы, `events`
+   не трогает. Повторный накат и повторный откат безопасны.
 
 ### Что осталось
 
-Разбор фактов и вызов обработки, `answers_question`, экран Пульта, страницы, контрольные вопросы, перенос фактов
+Разбор фактов и вызов обработки; `answers_question` вместе с синтетической проверкой ответа, связанного и не связанного
+с вопросом (#617): до этого живые факты не включать. Экран Пульта, страницы, контрольные вопросы, перенос фактов
 из архива. Срок хранения строк `skipped` и `done` не задан. Состояние WhatsApp надо взять из его сервиса.
 
 ## Тесты
 
 `tests/unit/test_knowledge_queue.py`, `test_knowledge_sift.py`, `test_knowledge_facts.py`,
-`test_knowledge_scope.py`, `test_knowledge_planner.py`, `test_knowledge_accounts.py`, `test_knowledge_mode.py`.
-Postgres: `tests/integration/test_knowledge_intake_pg.py` (архив, правки, замок, обрыв, закрытые источники, откат),
-`test_knowledge_processing_pg.py` (обратный порядок, отзыв до обработки, правка во время неё, два обработчика, доступ).
+`test_knowledge_scope.py`, `test_knowledge_planner.py`, `test_knowledge_accounts.py`, `test_knowledge_mode.py`,
+`test_knowledge_views.py`.
+Postgres: `tests/integration/test_knowledge_intake_pg.py` (архив, правки, замок, обрыв, закрытые источники),
+`test_knowledge_journal_pg.py` (запись событий при триггерах, сбой журнала, права, откат и повторный накат),
+`test_knowledge_processing_pg.py` (обратный порядок, отзыв до обработки, правка во время неё),
+`test_knowledge_claims_pg.py` (два обработчика, устаревшая метка, доступ).

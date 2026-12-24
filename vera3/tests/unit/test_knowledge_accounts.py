@@ -27,7 +27,8 @@ async def _connect(get_session) -> None:
             TelegramSessionRow(phone="+19999999999", session_string_enc="x"),
             InstagramSessionRow(username="me", session_json_enc="x"),
             SlackAuthRow(team_id="T", team_name="Team", username="me", token_enc="x"),
-            TrelloBoardRow(board_id="b", name="b"),
+            TrelloBoardRow(board_id="Board1", name="on"),
+            TrelloBoardRow(board_id="Board2", name="off", is_active=False),
             ProjectMembershipRow(project="itstep", kind="account", key="Team/%", source="test"),
         ])
 
@@ -38,11 +39,12 @@ async def test_only_connected_and_own_sources_are_open(sqlite_db, monkeypatch):
     await _connect(sqlite_db)
     accounts = await load_accounts()
     opened = [("gmail", "me@example.org"), ("telegram", "userbot"), ("telegram", None), ("instagram", "me"),
-              ("slack", "Team/me"), ("trello", "me"), ("vera_chat", "chat:1"), ("voice", "laptop"),
+              ("slack", "Team/me"), ("trello", "Board1"), ("vera_chat", "chat:1"), ("voice", "laptop"),
               ("claude", None)]
     closed = [("gmail", "off@example.org"), ("gmail", "stale@example.org"), ("gmail", "new@example.org"),
               ("gmail", None), ("telegram", "tg:0123456789abcdef"), ("instagram", "other"),
-              ("slack", "Other/me"), ("whatsapp", "1"), ("unheard_of", None)]
+              ("slack", "Other/me"), ("trello", "Board2"),
+              ("trello", "Board3"), ("trello", "me"), ("trello", ""), ("whatsapp", "1"), ("unheard_of", None)]
     assert [pair for pair in opened if not accounts.is_open(*pair)] == []
     assert [pair for pair in closed if accounts.is_open(*pair)] == []
     pairs = [("gmail", "work@itstep.org"), ("slack", "Team/me"), ("gmail", "me@example.org")]
