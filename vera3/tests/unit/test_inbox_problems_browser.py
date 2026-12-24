@@ -48,7 +48,7 @@ async def test_problem_cause_and_roles_are_distinct_in_summary_and_details(serve
         first = view.locator('[data-id="blocked"]')
         summary = first.locator("summary")
         for phrase in ("Заблокировано", "Автор блокировки · Проверяющий", "Не завершил разбор · Первый",
-                       "Сейчас отвечает · Текущий", "Нет доступа к <архиву>", "Следующий шаг · Запросить выгрузку"):
+                       "Исполнитель · Дежурный", "Нет доступа к <архиву>", "Следующий шаг · Запросить выгрузку"):
             await expect(summary).to_contain_text(phrase)
         assert await summary.locator("time").evaluate_all("ts=>ts.map(t=>t.dateTime)") == [INCIDENT, CHECK]
         assert await view.evaluate("el => el.scrollWidth <= el.clientWidth + 1")

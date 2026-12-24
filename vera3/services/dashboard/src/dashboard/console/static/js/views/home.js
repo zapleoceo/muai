@@ -3,11 +3,12 @@ import { api } from "../api.js";
 import { waitingTitle } from "../batch-stage.js";
 import { areaSwitch, inArea, loadArea, saveArea } from "../area.js";
 import { h } from "../dom.js";
+import { executorOf } from "../executor.js";
 import { hoursLabel } from "../format.js";
 import { icon, svg } from "../kit.js";
 import { inboxFeedWidget } from "./inbox-feed.js";
 import { invalidate, snapshot, stuckData, taskData } from "../store.js";
-import { agentName, actorName, plural } from "../ui.js";
+import { agentName, plural } from "../ui.js";
 import { liveView, reasonForm } from "../view.js";
 
 // answered уже ждёт исполнителя: на главной — только то, что ждёт владельца
@@ -72,7 +73,7 @@ function board(groups, closed, open, area, stuck) {
         svg("rect", { width:(100 * total / peak) + "%", height:4, rx:2 })),
       waiting && h("small", { class: "lane-note", title: "Другие задачи по состояниям" }, waiting),
       ...cards.slice(0, 2).map(item => {
-        const owner = item.holder ? actorName(item.holder) : item.responsible;
+        const owner = executorOf(item)?.name;
         return h("button", { class: "ticket", type: "button", title: item.title,
           "data-key": JSON.stringify([item.room, item.task_id]), onclick: () =>
             open("task", { room: item.room, taskId: item.task_id }) },

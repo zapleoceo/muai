@@ -3,10 +3,10 @@
 import { api } from "../api.js";
 import { AREA_EVENT, loadArea } from "../area.js";
 import { h } from "../dom.js";
+import { humanName } from "../executor.js";
 import { whenFree } from "../keyed.js";
 import { patchChildren } from "../patch.js";
 import { daySla, groupTasks, store, taskKey } from "../store.js";
-import { agentName } from "../ui.js";
 import { kanbanBoard } from "./kanban.js";
 import { projectFilter } from "./project-filter.js";
 import { departmentOfLease } from "../shell/virtual-office-model.js";
@@ -81,7 +81,7 @@ export function tasksView(root, ctx) {
     for (const item of items) totals.set(executorOf(item), (totals.get(executorOf(item)) || 0) + 1);
     const selected = executor.value;
     if (selected && !totals.has(selected)) totals.set(selected, 0);
-    const name = id => id === "-" ? "Не назначен" : agentName(id);
+    const name = id => id === "-" ? "Не назначен" : humanName(id);
     patchChildren(executor, [h("option", {value:""}, "Все исполнители · " + items.length),
       ...[...totals].sort((a, b) => b[1] - a[1]).map(([id, count]) =>
         h("option", {value:id}, name(id) + " · " + count))]);
