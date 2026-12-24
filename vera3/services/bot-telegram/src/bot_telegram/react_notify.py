@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import logging
 from datetime import timedelta
-from html import escape
 
 from aiogram import Bot
 from vera_shared.db import react_feed, react_log
@@ -11,6 +10,8 @@ from vera_shared.db.react_rules import Rule
 from vera_shared.telegram_react import settings, urgent
 from vera_shared.telegram_react.match import Incoming, incoming_from_event
 from vera_shared.timeutil import utc_naive_now
+
+from bot_telegram.message_style import Field, Quote, card
 
 log = logging.getLogger(__name__)
 EXCERPT_CHARS = 200
@@ -27,11 +28,23 @@ def excerpt(text: str, chars: int = EXCERPT_CHARS) -> str:
     return text if len(text) <= chars else text[:chars] + "…"
 
 
+def incoming_fields(item: Incoming) -> list[Field]:
+    return [("От кого", item.sender_name), ("Чат", item.chat_title or item.chat_id)]
+
+
 def notice_html(item: Incoming, rule: Rule) -> str:
-    return (f"<b>Новое сообщение по правилу «{escape(rule.name)}»</b>\n"
-            f"От: {escape(item.sender_name or '—')}\n"
-            f"Чат: {escape(item.chat_title or str(item.chat_id))}\n"
-            f"<pre>{escape(excerpt(item.text))}</pre>")
+    return card(f"Новое сообщение по правилу «{rule.name}»", incoming_fields(item),
+                [Quote(excerpt(item.text))])
+
+
+def urgent_html(item: Incoming, answer: str | None) -> str:
+    """The lines are recognised by the inbox (`own_service_notice`): keep them in step."""
+    return card(settings.QUESTION_ANSWER_TITLE if answer else settings.URGENT_TITLE,
+                [("От кого", " ".join(item.sender_name.split())[:80] or "Собеседник")],
+                [*([answer] if answer else []), Quote(
+                    "Спасибо, время увидел." if answer else urgent.suggestion(item.text),
+                    "Вариант ответа")],
+                note="Собеседнику ничего не отправлено.")
 
 
 async def notify(bot: Bot, owner_id: int, item: Incoming, rule: Rule, *, answer: str | None = None) -> str:
@@ -42,13 +55,7 @@ async def notify(bot: Bot, owner_id: int, item: Incoming, rule: Rule, *, answer:
             await bot.send_message(owner_id, LIMIT_NOTE)
         return RATE_LIMITED
     if rule.instructions == settings.URGENT_PRIVATE:
-        sender = escape(" ".join(item.sender_name.split())[:80] or "Собеседник")
-        title = settings.QUESTION_ANSWER_TITLE if answer else settings.URGENT_TITLE
-        summary = f"{escape(answer)}\n\n" if answer else ""
-        reply = escape("Спасибо, время увидел." if answer else urgent.suggestion(item.text))
-        await bot.send_message(owner_id, f"<b>{title}</b>\nОт кого — {sender}\n\n{summary}"
-                               f"Вариант ответа\n<pre>{reply}</pre>\nСобеседнику ничего не отправлено.",
-                               disable_web_page_preview=True)
+        await bot.send_message(owner_id, urgent_html(item, answer), disable_web_page_preview=True)
     else:
         await bot.send_message(owner_id, notice_html(item, rule))
     return NOTIFIED
@@ -58,16 +65,15 @@ def digest_html(rule: Rule, items: list[Incoming]) -> str:
     chats: dict[int, list[Incoming]] = {}
     for item in items:
         chats.setdefault(item.chat_id, []).append(item)
-    lines = [f"<b>Сводка по правилу «{escape(rule.name)}»</b>: сообщений — {len(items)}, "
-             f"чатов — {len(chats)}"]
+    lines = []
     for chat_items in list(chats.values())[:DIGEST_CHATS]:
         first = chat_items[0]
         opening = excerpt(first.text.partition("\n")[0], DIGEST_LINE_CHARS)
-        lines.append(f"• {escape(first.chat_title or str(first.chat_id))} — {len(chat_items)}: "
-                     f"{escape(opening)}")
-    if len(chats) > DIGEST_CHATS:
-        lines.append(f"…и ещё чатов: {len(chats) - DIGEST_CHATS}")
-    return "\n".join(lines)
+        lines.append(f"{first.chat_title or first.chat_id} — {len(chat_items)}: {opening}")
+    rest = [f"И ещё чатов: {len(chats) - DIGEST_CHATS}"] if len(chats) > DIGEST_CHATS else []
+    return card(f"Сводка по правилу «{rule.name}»",
+                [("Сообщений", len(items)), ("Чатов", len(chats))],
+                [Quote("\n".join(lines)), *rest])
 
 
 async def send_due_digests(bot: Bot, owner_id: int, rules: list[Rule]) -> int:

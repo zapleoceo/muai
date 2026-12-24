@@ -1,7 +1,9 @@
+import { AGENTS, sessionKey } from "../portraits.js";
 import { actorName } from "../ui.js";
 
-const identity = ({ agent, session }) => JSON.stringify([agent, session ?? null]);
-const registeredId = reference => JSON.stringify(["registration", reference, null]);
+export const identity = ({ agent, session }) => JSON.stringify([agent, session ?? null]);
+export const registeredId = reference => JSON.stringify(["registration", reference, null]);
+export const profileId = name => JSON.stringify(["profile", name]);
 const groupId = name => JSON.stringify(["group", name]);
 const serviceId = name => JSON.stringify(["service", name]);
 const dispatcherId = identity({agent:"dispatcher"});
@@ -99,7 +101,7 @@ export function participants(data, people) {
       detail:"Подключение к источникам сообщений"}, "Подключения");
   }
   for (const profile of data.profiles || []) {
-    add({id:JSON.stringify(["profile",profile.agent_def_id]), kind:"profile", symbol:"exec",
+    add({id:profileId(profile.agent_def_id), kind:"profile", symbol:"exec",
       label:profile.name, profile, detail:profile.policy?.role || profile.zone || "Профиль агента"},
       department(profile.policy?.department) || "Настроенные агенты");
   }
@@ -145,6 +147,19 @@ export function participants(data, people) {
   }
   events.sort((a,b) => Date.parse(b.at) - Date.parse(a.at));
   return {actors, events};
+}
+
+const GROUP_FACE = {"Разработка":"developer", "ОТК":"otk"};
+/** Id портрета участника карты. У служб, подключений и сборных групп лица нет. */
+export function faceOf(actor) {
+  if (actor.person) return sessionKey(actor.person);
+  if (actor.profile) return actor.profile.agent_def_id;
+  if (actor.role) return actor.role.id;
+  if (actor.kind === "coordinator") return "vera";
+  if (actor.kind === "dispatcher") return "dispatcher";
+  if (actor.kind === "financier") return "finance";
+  if (actor.kind === "group") return GROUP_FACE[actor.label] ?? null;
+  return Object.hasOwn(AGENTS, actor.service?.id ?? "") ? actor.service.id : null;
 }
 
 export function orderedNodes(actors) {

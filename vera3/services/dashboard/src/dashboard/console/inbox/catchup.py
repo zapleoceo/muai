@@ -14,10 +14,12 @@ from dashboard.console.inbox import (
     answered,
     continuity,
     delivery_recovery,
+    finance_reports,
     jobs,
     recovery,
     repo,
     second_pass,
+    stuck_signal,
 )
 from dashboard.console.inbox.policy import Row, linked_history, visible, work
 from dashboard.console.studio_team import state as st
@@ -108,6 +110,7 @@ async def loop() -> None:
     first = True
     cursor = ""
     replies = ""
+    reports = ""
     pending = 0
     closing = 0
     again = 0
@@ -124,6 +127,11 @@ async def loop() -> None:
             log.warning("pending inbox recovery unavailable: %s", type(exc).__name__)
         try:
             if _since(await st.find("inbox", "config")):
+                await stuck_signal.check()
+        except Exception as exc:
+            log.warning("stuck inbox signal unavailable: %s", type(exc).__name__)
+        try:
+            if _since(await st.find("inbox", "config")):
                 closing = await continuity.close_clear_answers(closing)
         except Exception as exc:
             log.warning("answered inbox closing unavailable: %s", type(exc).__name__)
@@ -132,6 +140,11 @@ async def loop() -> None:
                 replies = await answered.settle_answered(replies)
         except Exception as exc:
             log.warning("answered inbox replies unavailable: %s", type(exc).__name__)
+        try:
+            if _since(await st.find("inbox", "config")):
+                reports = await finance_reports.close_reports(reports)
+        except Exception as exc:
+            log.warning("project report closing unavailable: %s", type(exc).__name__)
         try:
             if _since(await st.find("inbox", "config")):
                 again = await second_pass.requeue_old(again)

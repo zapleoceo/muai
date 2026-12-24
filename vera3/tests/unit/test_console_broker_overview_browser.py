@@ -68,7 +68,7 @@ async def test_overview_monitoring(served, chromium, width, monkeypatch):
         await shared.shot(page, f"broker-overview-light-{width}")
         await theme.click()
         rate = monitor.get_by_role("slider", name="Доля ошибок")
-        chain = monitor.get_by_role("slider", name="chat-smart")
+        chain = monitor.get_by_role("slider", name="Умный чат · chat-smart")
         main = monitor.get_by_role("slider", name="Запросы и ошибки")
         assert await main.locator("rect[rx]").count() > 0
         await monitor.locator(".bm-activity").scroll_into_view_if_needed()

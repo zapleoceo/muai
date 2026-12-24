@@ -54,7 +54,7 @@ async def test_gestures(served, chromium, width):
         assert await p.locator("#bar").evaluate("el => el.scrollWidth <= el.clientWidth")
         await p.screenshot(path=folder/f"{width}-home.png")
         assert await p.locator("#dock").evaluate(
-            "d => getComputedStyle(d).flexDirection") == ("row" if touch else "column")
+            "d => getComputedStyle(d).flexDirection") == "row"
         assert await p.locator("#dock").evaluate("""d => [...d.querySelectorAll('button *:not(svg *)')].every(b =>
           b.getBoundingClientRect().bottom<=d.getBoundingClientRect().bottom+1)""")
         await ans.fill("Мой черновик")
@@ -67,12 +67,13 @@ async def test_gestures(served, chromium, width):
         await p.keyboard.press("Shift+Tab")
         assert await ans.evaluate("e=>e===document.activeElement")
         await p.locator("#dock [data-id='team']").click()
-        directory = p.get_by_role("button", name="Поиск и регистрации")
+        directory = p.locator(".ag-directory > summary")
         if touch:
             await directory.tap()
         else:
             await directory.click()
-        await p.wait_for_url("**/#people")
+        await p.locator(".ag-directory .ag-found").first.wait_for()
+        await p.wait_for_url("**/#agents-live")
         await go(p,"office","summary")
         await ans.wait_for()
         await go(p,"office","inbox")

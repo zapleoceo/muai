@@ -1,15 +1,15 @@
 .route-map {
   container: routes / inline-size;
-  --rail: color-mix(in srgb,var(--accent) 60%,var(--surface));
+  --rail: color-mix(in srgb,var(--accent) 60%,var(--bg));
   color: var(--ink);
   line-height: 1.42;
 }
-.route-map h3 { font-size: 21px; margin: 0; letter-spacing: -.02em; }
+.route-map h3 { font-size: var(--fs-xl); margin: 0; letter-spacing: -.02em; }
 .rm-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
-.rm-head select { max-width: 100%; min-width: 0; color: var(--accent); font-weight: 600; }
-.route-map p { font-size: 14px; margin: 6px 0 12px; }
+.rm-head select { max-width: 100%; min-width: 0; color: var(--accent); font-weight: var(--fw-semibold); }
+.route-map p { font-size: var(--fs-base); margin: 6px 0 12px; }
 .route-map > p { color: var(--muted); }
-.route-map h4 { font-size: 13px; color: var(--accent); margin: 12px 0 4px; }
+.route-map h4 { font-size: var(--fs-m); color: var(--accent); margin: 12px 0 4px; }
 .rm-track { position: relative; padding-left: 24px; }
 .rm-track::before {
   content: ""; position: absolute; inset: 24px auto 0 5px;
@@ -23,17 +23,17 @@
 .route-map summary::-webkit-details-marker, .desk-guide summary::-webkit-details-marker { display: none; }
 .route-map summary::before {
   content: ""; position: absolute; top: 19px; left: -24px; width: 12px; height: 12px;
-  box-sizing: border-box; border-radius: 50%; background: var(--surface); border: 3px solid var(--accent);
+  box-sizing: border-box; border-radius: 50%; background: var(--bg); border: 3px solid var(--accent);
 }
 .rm-track > details:last-child::before {
-  content: ""; position: absolute; left: -19px; top: 25px; bottom: -2px; width: 2px; background: var(--surface);
+  content: ""; position: absolute; left: -19px; top: 25px; bottom: -2px; width: 2px; background: var(--bg);
 }
 .rm-track > details:last-child summary::before { background: var(--accent); }
-.route-map summary strong { font-size: 14px; font-weight: 650; color: var(--ink); }
-.route-map summary span { display: block; font-size: 12px; color: var(--muted); }
+.route-map summary strong { font-size: var(--fs-base); font-weight: var(--fw-semibold); color: var(--ink); }
+.route-map summary span { display: block; font-size: var(--fs-s); color: var(--muted); }
 .route-map summary svg { flex: none; color: var(--muted); }
 .route-map [open] > summary svg { transform: rotate(180deg); }
-.route-map summary:hover, .route-map [open] > summary { background: var(--tint); border-radius: 8px; }
+.route-map summary:hover, .route-map [open] > summary { background: var(--tint); border-radius: var(--radius-control); }
 .route-map summary:focus-visible, .desk-guide summary:focus-visible { outline: 2px solid var(--accent); }
 .rm-forks { position: relative; margin-left: 12px; padding-left: 18px; }
 .rm-forks::before {
@@ -50,7 +50,7 @@
   left: -12px; top: 24px; height: 1px; width: 11px; border: 0; background: var(--rail);
 }
 .rm-links { display: flex; flex-wrap: wrap; gap: 6px; margin: 18px 0; }
-.desk-guide summary { color: var(--accent); font-weight: 600; }
+.desk-guide summary { color: var(--accent); font-weight: var(--fw-semibold); }
 .desk-guide summary::after { content: "+"; }
 .desk-guide[open] summary::after { content: "−"; }
 @container routes (min-width: 630px) {

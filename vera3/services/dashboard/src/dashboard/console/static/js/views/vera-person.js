@@ -1,5 +1,5 @@
 /** Карточка человека: сведения, связи с правкой, события. Правки подтверждает владелец и может вернуть. */
-import { api, box, button, form, h, label, modal, select, span, stamp, sub } from "../kit.js";
+import { api, box, button, fill, form, h, label, modal, select, span, stamp, sub } from "../kit.js";
 import { eventWindow } from "./vera-event.js";
 import { finished, mergeDialog } from "./vera-merge.js";
 import { typeNames } from "./vera-graph.js";
@@ -70,7 +70,7 @@ export async function showPerson(panel, id, { focus, done, topic }) {
   }, "plain");
   const facts = [["Ник", card.username && "@" + card.username], ["Почта", card.email], ["Тема", topic?.()]]
     .filter(([, value]) => value);
-  panel.replaceChildren(
+  fill(panel,
     box("vera-person-hero", h("img", { src: `api/vera/people/${id}/avatar`, alt: "", width: 52, height: 52 }),
       box("vera-person-name", h("h2", {}, card.name), sub(typeNames[card.type] || card.type))),
     facts.length > 0 && h("dl", { class: "facts" }, ...facts.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, String(v))])),

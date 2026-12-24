@@ -96,3 +96,11 @@ def test_every_inbox_process_knows_our_bot_ids() -> None:
     for name in ("dashboard", "dispatcher"):
         assert services[name]["environment"]["OWN_BOT_IDS"] == "${OWN_BOT_IDS:-}"
     assert "TELEGRAM_BOT_TOKEN" not in services["dispatcher"]["environment"]
+
+
+def test_every_service_that_checks_the_telegram_grant_knows_the_client() -> None:
+    """The bot without them answered "access revoked" to the owner's Send while the grant was alive."""
+    services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
+    for key in ("ROOM_OAUTH_ENABLED", "TELEGRAM_DUET_CLIENT_ID"):
+        values = {name: services[name]["environment"].get(key) for name in ("mcp", "bot-telegram", "ingestor-telegram")}
+        assert None not in values.values() and len(set(values.values())) == 1, (key, values)

@@ -65,42 +65,31 @@ this project's own "~200 lines, one responsibility per file" convention):
 
 | Module | Owns |
 |---|---|
-| `render.py` | Shared HTML chrome — `esc()`, `_render()`, page templates, favicon constants, and the auth-gate shortcuts (`owner_or_redirect`/`owner_or_blank_401`/`owner_or_auth_error`) plus small fragment builders (`row_list`, `data_table`, `freshness_pill`, `format_eta`, `local_dt`) used across route modules |
+| `render.py` | Shared HTML chrome of the service pages — `esc()`, `_render()`, favicon constants, `local_dt`, `initials_avatar_svg` and the auth-gate shortcuts (`owner_or_redirect`/`owner_or_blank_401`/`owner_or_auth_error`) |
 | `auth_routes.py` | `/login`, `/api/tg_login`, `/api/logout`, `/healthz` |
-| `home_routes.py` | `/` — «Поиск»: `status_line` (одна строка здоровья) и поле «Спросить Веру» |
-| `health.py` | `assess` / `Health` / `silent_sources` — уровень ok/warn/err для статусной строки из уже посчитанных чисел (очередь разбора, сбои, молчащие источники опроса), без новых запросов в БД |
-| `progress_routes.py` | `/_progress`, `/control/backfill(-rate)` — HTMX live-progress fragment + pause/rate controls. POST-ручки за `same_origin_or_403`. Две очереди показываются РАЗДЕЛЬНО и каждая со своим темпом: триаж считается по `workflow='triage'`, распознавание — по `workflow='media_vision'`. До 02.09.2026 ETA был один и делил весь backlog на темп триажа, хотя backlog почти целиком состоит из фото, идущих через vision в десять раз медленнее: страница показывала «В очереди на триаж 442, ETA ~3.3 ч» при пустой очереди триажа и настоящих 36 часах. Полосы меряют долю сделанного от всего объёма (`done` и `media_backlog_total` из `app_control`); прежний знаменатель — работа за последние сутки — заставлял полосу расти, когда Вера больше работала, и падать, когда крон доливал очередь |
-| `events_routes.py` | `/events` («Входящее»), `/events/{id}` — карточка события. Только маршрутизация: разобрать запрос → `events_service` → разметка |
 | `events_service.py` | `events_filter` — WHERE только из фиксированных фрагментов, всё пользовательское уходит в параметры (ILIKE с экранированием `%`/`_`, курсор `(occurred_at, id)`); `load_events_page` → `EventsPage` (строки, `has_more` по лишней строке, `timed_out`); `load_event_card` — строка события плюс участники, которых граф уже знает (адрес gmail, автор по telegram id) |
 | `events_repo.py` | SQL «Входящего»: `fetch_event_page` (текстовый поиск ограничен `statement_timeout` 5с на Postgres; таймаут — `None`, а не 500) и `get_event_card_row` |
-| `sources_view.py` | `render_block` / `cell` — блоки подробностей источника, `source_level` — цвет точки |
-| `progress_view.py` | `pause_controls`, `rate_controls` — разметка живого прогресса (стили — `PROGRESS_CSS` в `ui/css_pages.py`) |
-| `events_view.py` | Разметка «Входящего»: `day_label`, `day_groups`, `event_row`, `events_table`, `status_cell`, `filter_form`, `more_link`; `PAGE_STEP` = 50, `STATUS_LABEL` — подписи статусов по-русски |
-| `ui/` | Дизайн-система без внешнего CSS-фреймворка (Pico убран: он требовал переопределять половину своих правил и тянул ~80 КБ ради неиспользуемого): `ui/css_base.py` (токены `--bg`, `--surface`, `--accent`, `--r-*`, совместимые `--vera-*`, сброс, типографика, навигация со стеклом, `prefers-reduced-motion`), `ui/css_controls.py` (кнопки primary/secondary/danger, поля, чипы, карточки, таблицы, `dialog.dlg`, тосты, скелетоны, пустые состояния), `ui/css_pages.py` (главная, дубли, источники, прогресс, настройки, журнал), `ui/js_core.py` (`window.VeraUI`: `confirm` на `<dialog>`, `toast`, `post`; подтверждение форм по `data-confirm`; клик по `tr.row-link`; «/» — в поле поиска), `ui/theme.py` (сборка `VERA_CSS`, `HTMX_URL`/`HTMX_SRI`, `CYTOSCAPE_URL`/`CYTOSCAPE_SRI` — закреплённые версии с `integrity` sha384; `CSS_URL`/`JS_URL` с хэшем содержимого), `ui/shell.py` (`head`, `nav`, `page(wide=)`, `standalone_html`, `NAV_ITEMS`), `ui/components.py` (`status_dot`, `chip`, `stat_card`, `collapsible`), `ui/favicon.py`, `ui/tz.py` (включая `DAYS_SCRIPT`). Стили и скрипт отдаёт `assets_routes.py` (`/ui/vera.css`, `/ui/vera.js`, `immutable`-кэш): одна загрузка на сессию вместо трёх килобайт inline на каждой странице. Страницы входа и подключения источников (`telegram_login`, `gmail_oauth`, `instagram_login`, `slack_connect`) собираются через `standalone_html` |
-| `sources_routes.py` | `/sources` — список источников, `/sources/{key}` — подробности. Имён источников не знает: список строится из `source_registry`, блоки — из данных провайдера. Экранирует всё, кроме помеченного `Html` |
-| `source_registry.py` | Каталог источников данными: ключ, название, как получаем, порог свежести, ссылка на подключение, провайдер подробностей. `optional` + `off_label` — источник по желанию (Instagram — compose-профиль, Trello — ключ в `.env`): пока не подключён, он серый «выключен» / «не настроен» (`is_off`, `disabled_optional`), а не красная тревога и не повод для статусной строки |
-| `source_freshness.py` | `Freshness` / `freshness_of` / `silence_limit_min` — один расчёт «живой / тихо / молчит» для точки, плашки и статусной строки. Между `live_min` и `warn_min` из каталога — нейтральное «тихо» (ночь, суббота), тревога только после `warn_min`: telegram 6 ч, gmail/slack/trello/claude_chat 48 ч |
-| `event_text.py` | `parse_content` / `describe` / `clean_name` / `normalize_subject` / `one_line` — `content_text` → заголовок + тело → «кто, где, что» для «Входящего», карточки события и источников под ответом |
-| `event_view.py` | Карточка `/events/{id}`: `event_card`, `header_pairs`, `service_pairs`, `transcript_html` (стенограмма в сворачиваемом блоке) |
-| `graph_page.py` / `graph_css.py` / `graph_script*.py` | Разметка, стили и скрипт «Людей» (`/graph`): `graph_body`, `dupes_label`; скрипт — четыре части в одной области видимости (`graph_script_core`: Cytoscape, стили, подсветка соседей, загрузка; `graph_script_panel`: карточка и разрыв связи; `graph_script_connections`: строка связи; `graph_script_ui`: легенда, поиск, зум). Цвета холста берутся из CSS-переменных темы, карточка рисуется из `/api/graph/entity/{id}` |
+| `events_view.py` | Постраничный курсор событий: `cursor_of`, `parse_cursor` |
+| `ui/` | Тема служебных страниц (вход, подключение источников, `/office/*`) без внешнего CSS-фреймворка: `ui/css_base.py` (токены, сброс, типографика, навигация), `ui/css_controls.py` (кнопки, поля, карточки, таблицы, `dialog.dlg`), `ui/js_core.py` (подтверждение формы с `data-confirm`), `ui/tz.py` (`<time data-utc>` в поясе браузера), `ui/components.py`, `ui/shell.py` (`page`, `standalone_html`, `nav`), `ui/theme.py` (версия статики) |
+| `source_registry.py` | Каталог источников данными: ключ, название, как получаем, порог свежести, ссылка на подключение. `optional` + `off_label` — источник по желанию (Instagram — compose-профиль, Trello — ключ в `.env`) |
+| `event_text.py` | `parse_content` / `describe` / `clean_name` / `one_line` / `snippet_of` — `content_text` → заголовок + тело → «кто, где, что» |
+| `event_view.py` | `mail_addresses` — адреса из From/To/Cc события |
 | `people_undo.py` | Отмена последней правки людей. `remember_edit` выдаёт подписанную cookie на пять минут, `matches_edit` сверяет время, маршрут и весь набор записей. После отмены `forget_edit` удаляет cookie. |
-| `connection_routes.py` / `csrf.py` | Правки связей из карточки: `/api/graph/connection/break`, `/reject`, `/api/graph/undo` — `owner_or_blank_401` + `same_origin_or_403`; логика в `vera_shared.graph.connection_actions` и `vera_shared.journal.undo` |
+| `csrf.py` | `same_origin_or_403`, `owner_gate`, `owner_post_gate` — ворота правок |
 | `ui/icons.py` | `source_icon` — единый набор линейных SVG-значков источников (неизвестный источник — нейтральная точка) |
-| `source_panel.py` / `sources_script.py` | Подробности источника одним куском (`panel_html`, `panel_actions`, `disconnect_form`) для спойлера `/sources` и страницы `/sources/{key}`; скрипт спойлеров (`#open=` в адресе, ленивая подгрузка htmx) |
-| `manual_roles_ui.py` | Подписи ролей диалога «Указать связь» (`ROLE_TEXT`, `manual_roles_json`); ключи — `vera_shared.graph.manual_roles` |
-| `tasks_routes.py` / `tasks_service.py` / `tasks_view.py` / `tasks_repo.py` | `/tasks` — задачи комнаты (чтение), см. agent-room.md «шаг 5a» |
+| `manual_roles_ui.py` | Подписи ролей диалога «Указать связь» (`ROLE_TEXT`); ключи — `vera_shared.graph.manual_roles` |
+| `tasks_service.py` / `tasks_repo.py` | Чтение и действия по задачам комнаты для пульта и `/office/hourly` |
+| `tasks_owner_routes.py` | POST-действия владельца над задачей для `/office/hourly` и ручное восстановление (`recover`, `start`) |
+| `console/legacy_pages.py` | `RetiredPages`: закладки удалённых страниц → разделы пульта (303), таблица — `office-panel.md` |
 | `assets_routes.py` | `/ui/vera.css`, `/ui/vera.js` — статика темы с хэшем в адресе |
-| `search_view.py` | `sources_html` — «На чём основан ответ»: человеческая строка, дедуп по событию и цепочке писем; `headline`, `dedupe_key` |
-| `source_detail.py` | Провайдеры разбивок по источнику — отдают блоки `rows`/`table`, не разметку. `Html` помечает готовую разметку, всё прочее страница экранирует |
+| `search_view.py` | `headline` — человеческая строка источника под ответом поиска |
 | `slack_connect.py` | `/api/slack/start` — ввод user-токена Slack, проверка через `auth.test` ДО сохранения, шифрование в `slack_auth` |
 | `source_state.py` | Подключён источник или нет — из его таблицы доступа, а НЕ из числа событий. `state_of()`, `disconnect()`, `can_disconnect()` |
 | `source_actions.py` | `/api/sources/{key}/disconnect` — один общий маршрут отключения на все источники: подтверждение (GET) и гашение строки (POST) |
 
 Правила вёрстки дашборда (общие для всех страниц): цвета только токенами
 `--vera-*` / `--accent`, `--surface`… из `ui/css_base.py` — разовых `#rrggbb` в разметке страниц
-нет (исключение — палитра тем графа, это данные, а не оформление); таблицы
-(`data_table`) лежат в контейнере `overflow-auto` и скроллятся внутри него, а не
-раздвигают страницу; меню переносится по строкам (≥375 px); подвал с часовым
+нет; меню переносится по строкам (≥375 px); подвал с часовым
 поясом один на страницу (`#tz-note`, `.tz-note`, мелкий) и пишется скриптом один
 раз. Опасные кнопки: `.danger` — контурная (одиночное «Отключить»),
 `.danger-solid` — залитая, только для массовых действий, и они обязаны нести
@@ -109,21 +98,15 @@ this project's own "~200 lines, one responsibility per file" convention):
 
 Функции этого слоя, чтобы не искать глазами: каталог — `resolve_source()` и
 `unlisted()` (источник без записи в каталоге всё равно показывается строкой);
-подключение Slack — `verify()`, затем `save_token()`; страница одного источника
-— `source_page()`; кнопки выбирает `actions()` по состоянию подключения, пилюлю — `connection_pill()`, «сколько молчит» форматирует `ago()` — минуты для двух
-месяцев тишины ничего не сообщают. На стороне ингестора токен достаёт `load_token()`, а
+подключение Slack — `verify()`, затем `save_token()`. На стороне ингестора токен достаёт `load_token()`, а
 `mark_ok()` / `mark_dead()` пишут в `SlackAuthRow`, живой он или отозван.
-| `search_routes.py` | `/search-ui` — proxies to brain-search |
-| `settings_routes.py` | `/settings`, `/control/settings` — SETTINGS registry; POST за `same_origin_or_403`, нечисловое значение не сохраняется и пишется WARNING |
-| `gmail_accounts_repo.py` | `list_gmail_poll_status()` - email и `last_polled_at` Gmail-ящиков для фрагмента `/_progress` (SQL вынесен из `progress_routes.py`) |
-| `entities_routes.py` | Маршруты `/entities/duplicates`, `/entities/merge`, `/entities/suggestion`, массовые кнопки, аватарки. Один путь слияния — `_merge_with_report` → `vera_shared.graph.merge.merge_entities` с отчётом в лог |
+| `gmail_accounts_repo.py` | `list_gmail_poll_status()` - email и `last_polled_at` Gmail-ящиков для «Хода разбора» |
+| `entities_routes.py` | `POST /entities/roster-sync`: молчуны проектных групп → граф |
+| `roster_sync.py` | `start_roster_sync`: команда юзерботу опросить группы, общая для старого адреса и пульта; юзербот не ответил или отказал — `RosterSyncUnavailable`, опрос не запущен |
 | `duplicates_repo.py` | `load_queue` → `QueueItem`, `pair_dossiers`: очередь проверки дублей (предложения Веры + точные совпадения email/@username), досье пары. SQL остаётся в `vera_shared.graph` |
-| `entities_view.py` / `entities_cards.py` | Очередь дублей: `review_body`, `pair_view`, `analysis_status`; карточки `person_card`, `pair_html`, `group_html`, `order_pair`, `msg_count` |
-| `merge_routes.py` / `graph_script_merge.py` | Поиск людей, предпросмотр и слияние, перенос связей из карточки (`/api/graph/people/search`, `/merge/*`, `/move/*`); диалог «Это тот же человек…» / «Связи не про этого человека» |
 | `gmail_oauth_service.py` / `gmail_oauth_repo.py` | Gmail re-connect без HTTP: `gmail_oauth_configured`, `gmail_consent_url`, `complete_gmail_oauth` (code → refresh-токен → email) возвращает `GmailOAuthOutcome` с видом исхода (`exchange_failed`, `no_refresh_token`, `no_gmail_scope`, `userinfo_failed`, `connected`); токен без Gmail-scope не сохраняется. SQL — `save_gmail_refresh_token` (снять `needs_reauth`, сбросить `last_polled_at`). Маршрут `gmail_oauth.py` проверяет `error`/`code`/подписанный `state` и рисует страницу по исходу |
 | `gmail_oauth.py`, `instagram_login.py`, `telegram_login.py` | OAuth/login flows — the pattern the above split follows. `telegram_login.py` re-auths the userbot StringSession when a revoked session crash-loops the ingestor: `telegram_start_form` (GET `/api/telegram/start`) shows the phone form, `telegram_start` (POST) sends the code, `telegram_verify` (POST `/api/telegram/verify`) takes the code and — if cloud 2FA is on — the password, then saves the new encrypted session |
-| `stats.py` | Cached (TTL 60s) DB aggregation feeding home/progress/sources. Темп распознавания берётся из `usage_log` как `COUNT(*) FILTER (WHERE workflow='media_vision' AND success …)`. Колонка именно `success` (boolean): у Веры своя `usage_log`, а у брокера — своя, и там на этом месте текстовый `status`. Перепутанная схема ловится только интеграционным тестом на живом Postgres (`tests/integration/test_postgres_sql.py`), потому что весь этот SQL на SQLite не исполняется |
-| `events_filters.py` | `source_options` / `status_options` — выпадающие фильтры `/events` из данных (выбранное значение из запроса не выпадает из списка): источники — те, у которых есть события (`stats.sources_all`, тот же GROUP BY из кэша), подписи — из `source_registry`, статусы — из `TRIAGE_STATUS_INFO`. До 2026-09-13 список был прибит в HTML (gmail/telegram/instagram/monitor): события слушателя (`voice`), Slack, Trello и Claude в журнале было не отфильтровать, а статусы ограничивались done/pending/error — без `media_pending`, где живёт очередь распознавания |
+| `stats.py` | Cached (TTL 60s) DB aggregation feeding the console progress screen. Темп распознавания берётся из `usage_log` как `COUNT(*) FILTER (WHERE workflow='media_vision' AND success …)`. Колонка именно `success` (boolean): у Веры своя `usage_log`, а у брокера — своя, и там на этом месте текстовый `status`. Перепутанная схема ловится только интеграционным тестом на живом Postgres (`tests/integration/test_postgres_sql.py`), потому что весь этот SQL на SQLite не исполняется |
 | `auth.py` | Telegram Login Widget verification + signed session cookies |
 | `app.py` | Just `FastAPI()` + `lifespan` + favicon routes + `include_router()` for all of the above |
 
@@ -146,7 +129,7 @@ nor `DTZ003` can see that form.
 
 The dashboard
 never `strftime`s a wall-clock time straight into HTML — every displayed
-timestamp goes through `render.local_dt(dt, fmt)`, which emits
+timestamp goes through `render.local_dt(…, fmt)`, which emits
 `<time data-utc="…Z" data-fmt="…">UTC-fallback</time>`. A small script in the
 page footer (`_TZ_SCRIPT`) rewrites every such element into the **viewer's
 browser timezone** on load and after each HTMX swap, and a footer note shows

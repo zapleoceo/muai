@@ -1,4 +1,5 @@
 import { api, box, button, empty, errorPanel, h, input, label, select, stamp, sub, tool } from "../kit.js";
+import { accountModels } from "./broker-account-models.js";
 
 const base = "studio/broker/";
 const accountStates = {
@@ -85,11 +86,12 @@ function accountDetails(slot, accounts, refresh) {
       view(sub("Проверяем вход…"));
       void readStatus();
     };
-    slot.replaceChildren(
+    slot.replaceChildren(...[
       sub([account.app, account.plan, account.email].filter(Boolean).join(" · ")),
       modelEvidence(account),
       account.checked_at && sub("Проверка " + stamp(account.checked_at)),
-      profiles && label("Профиль входа", profiles), content);
+      profiles && label("Профиль входа", profiles), content, accountModels(account),
+    ].filter(Boolean));
   }
 
   function paint(panel) {

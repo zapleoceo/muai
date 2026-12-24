@@ -7,10 +7,10 @@
 .department .row > svg { flex-shrink:0 }
 .department summary > .copy { color:var(--ink) }
 .department summary + * { margin-top:12px }
-.department pre { max-height:22rem; overflow:auto; font-size:13px; margin-bottom:0 }
+.department pre { max-height:22rem; overflow:auto; font-size:var(--fs-m); margin-bottom:0 }
 .department .error, .dept-trace p { white-space:pre-wrap }
 .dept-route { display:flex; gap:10px; align-items:center; flex-wrap:wrap }
-.dept-route > span { background:var(--tint); color:var(--accent); padding:6px 10px; border-radius:9px; font-weight:550 }
+.dept-route > span { background:var(--tint); color:var(--accent); padding:6px 10px; border-radius:var(--radius-control); font-weight:var(--fw-medium) }
 .dept-route .face { width:32px; height:32px; border-radius:10px }
 .dept-route .bot { transform:scale(.72) }
 .dept-agent > .row { flex:1 }
@@ -37,6 +37,6 @@
 .dept-filters select{min-width:0}
 @container(max-width:620px){
   .department .dept-filters{flex-basis:100%;grid-template-columns:repeat(2,minmax(0,1fr))}
-  .dept-filters select{font-size:13px;padding-inline:7px}
+  .dept-filters select{font-size:var(--fs-m);padding-inline:7px}
   .dept-filters button{grid-column:1/-1;justify-self:start}
 }

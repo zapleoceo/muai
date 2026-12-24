@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 
 from dashboard.console import (
     agent_connectors,
@@ -50,6 +50,7 @@ from dashboard.console.sites import DEFAULT_HOST, SiteAnalytics
 from dashboard.console.sites_contracts import SitesView
 from dashboard.console.sla import sla_view
 from dashboard.console.stuck_view import StuckView, stuck_view
+from dashboard.console.task_origin import task_origin
 from dashboard.console.task_source import task_source
 
 router = APIRouter()
@@ -59,8 +60,11 @@ api.include_router(projects.router)
 api.include_router(prompt_proposals.router)
 # nginx и прокси не должны копить поток: событие уходит в браузер сразу
 STREAM_HEADERS = {"X-Accel-Buffering": "no", "Cache-Control": "no-store"}
-UNAVAILABLE_PAGE = ("<!doctype html><meta charset=utf-8><title>Пульт</title>"
-                    "<p>Проверка входа сейчас недоступна. Обнови страницу через минуту.</p>")
+UNAVAILABLE_PAGE = ("<!doctype html><html lang=ru><meta charset=utf-8><title>Пульт</title>"
+                    '<meta name=viewport content="width=device-width, initial-scale=1">'
+                    "<link rel=stylesheet href=static/css/desk.css>"
+                    "<link rel=stylesheet href=static/css/glass.css><body class='signin dark'>"
+                    "<main><p>Проверка входа сейчас недоступна. Обнови страницу через минуту.</p></main>")
 
 
 @router.get("/console/", response_class=HTMLResponse)
@@ -71,6 +75,13 @@ async def console_index(request: Request) -> HTMLResponse:
     except session.SessionCheckUnavailable:
         return HTMLResponse(UNAVAILABLE_PAGE, status_code=503, headers=SECURITY_HEADERS)
     return HTMLResponse(shell_page() if signed_in else login_page(), headers=SECURITY_HEADERS)
+
+
+@router.get("/console/people", include_in_schema=False)
+async def retired_people_page() -> RedirectResponse:
+    """Old address of the participants page. The console itself decides who may see the map."""
+    return RedirectResponse(f"{session.console_base_url()}/#agents-live", status_code=303,
+                            headers={"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer"})
 
 
 @api.get("/activity", response_model=ActivityView)
@@ -118,6 +129,7 @@ async def get_task(room: str, task_id: str) -> TaskCard:
 
 
 api.add_api_route("/tasks/{room}/{task_id}/source", task_source, methods=["GET"])
+api.add_api_route("/tasks/{room}/{task_id}/origin", task_origin, methods=["GET"])
 
 
 @api.get("/executors", response_model=ExecutorsView)

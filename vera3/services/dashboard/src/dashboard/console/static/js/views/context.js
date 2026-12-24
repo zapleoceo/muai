@@ -6,7 +6,7 @@ import { inputSummary, splitAgent, titles } from "./agent-fields.js";
 import { api, toast } from "../kit.js";
 
 const POLL_MS = 4000;
-const LIVE_SECTIONS = ["log", "approvals", "schedule", "jobs", "flows", "people", "org", "dispatch", "department", "disconnected"];
+const LIVE_SECTIONS = ["log", "approvals", "schedule", "jobs", "flows", "org", "dispatch", "department", "disconnected"];
 const STILL_SECTIONS = ["models", "hublog", "access"];
 
 /** Флаг общего планировщика сервера: в `studio/team` или в `studio/settings` (объектом или строкой списка).
@@ -69,16 +69,11 @@ export function studioContext(desk, { task }) {
       return show(import("./office.js"), m => m.newTask(ctx, { title, text }));
     },
     profile: (a, tab) => show(import("./staff.js"), m => m.profile(ctx, a, tab)),
-    openExecutor(person) {
-      ctx.directory = { term: typeof person === "string" ? person : person.label || person.session || person.agent };
-      ctx.open("team", "people");
-      if (typeof person !== "string" && person.reference) {
-        return show(import("./executors.js"), m => m.registrationPassport(person));
-      }
-      if (typeof person !== "string" && person.tasks) {
-        return show(import("./executors.js"), m => m.passport(ctx, person));
-      }
-    },
+    /** Панель участника на карте. `search` — запасной поиск, если его записи уже нет. */
+    openAgent: target => ctx.open("team", "agents-live", { ...target, routeKey: "agents-live" }),
+    openExecutor: person => ctx.openAgent({ reference: person.reference || person.registration_reference,
+      actor: person.agent && { agent: person.agent, session: person.session },
+      search: person.label || person.session || person.agent }),
     reload: async ({keepInput = false} = {}) => {
       cache.clear();
       invalidate();

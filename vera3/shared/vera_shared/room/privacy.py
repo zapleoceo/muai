@@ -54,6 +54,11 @@ def reading_as(personal: bool) -> Iterator[None]:
         _reads_personal.reset(token)
 
 
+def may_name(card: Any) -> bool:
+    """The caller of this moment may learn that the card exists."""
+    return _reads_personal.get() or not is_personal(card)
+
+
 def visible(room: Any, task_id: Any) -> ColumnElement[bool]:
     """The condition of a list query. A message without a card stays visible."""
     if _reads_personal.get():

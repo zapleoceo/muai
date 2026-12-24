@@ -29,13 +29,20 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    - **Monitor smoke** runs all `test_monitor*.py` with only pytest when the
      monitor, its tests or CI configuration change. It covers OOM reports,
      sustained alerts and recovery. A failure blocks both test matrices.
-3. **`test-shard` jobs** — pytest split into six parallel jobs (live
+3. **`test-shard` jobs** — pytest split into three parallel jobs (live
    `pgvector/pgvector:pg16` service each, `RUN_INTEGRATION_TESTS=1`).
    `PYTEST_SHARD=k/n` keeps one shard's files (`tests/conftest.py`, layout in
    `tests/ci_shard.py`: a whole file goes to one shard, greedy by measured file
    time from `tests/ci_shard_timings.json`; a file missing there is estimated
    at 0.05 s per unit test and 0.4 s per Postgres test). Without the variable a local `pytest tests/` runs
-   everything. One process took 15–23 of a 21–30 minute run (20.12.2026).
+   everything. Inside a job pytest-xdist runs one process per runner core
+   (`-n auto --dist loadfile`); `use_worker_database` in `tests/ci_worker_db.py`
+   gives each process its own Postgres database (`worker_database_url`). It
+   connects only with `PYTEST_WORKER_DATABASES=1` and the `vera` / `vera_test`
+   database on localhost, and refuses anything else before connecting. Coverage
+   uses `sys.monitoring` (`COVERAGE_CORE=sysmon`). GitHub Free runs 20 jobs at
+   once across all runs, so speed comes from processes inside a job, not from
+   more jobs.
 3b. **`test` job** — combines the shards' coverage data and feeds it to:
    - **per-package coverage floors** (`scripts/check_coverage.py`);
    - **Diff-cover** — every new/changed line in `vera_shared`, `gateway`,
@@ -45,11 +52,16 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    - informational (`continue-on-error`): whole-tree `ruff`.
 3a. **`typecheck` job** — informational `mypy shared/vera_shared`
    (`continue-on-error`, not in `deploy`'s `needs`).
-3c. **`console-e2e` jobs** — browser tests in Chromium, three shards the same way.
+3c. **`console-e2e` jobs** — browser tests in Chromium, three shards the same way,
+   one process each: under xdist a shard once ran past its 20 minute limit
+   (23.12.2026).
    The docs, quality and typecheck jobs start together. Both test matrices
    begin after docs and quality pass.
 4. **`image-plan` and `build` jobs** — on pull requests only, the exact
    diff selects Docker images for an early build check (`push: false`).
+   A `release/*` branch checks every affected image. Any other branch checks
+   them only when a Dockerfile or a dependency list changed: the images are
+   checked once per batch, not once per pull request.
    Dashboard changes also test the Dispatcher image, which copies Dashboard
    sources. Shared changes affect every Python image. Unknown inputs,
    Dockerfile changes, and an unavailable comparison base check all known
@@ -59,13 +71,50 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    Dashboard Dockerfile and builds when that image changes and its profile
    is active. The release still verifies every running service.
 5. **`deploy` job** — only for a push (or manual run) on `master`;
-   `needs: [docs, quality, test-shard, test, console-e2e]`. SSH to the server
+   `needs: [docs, quality, test-shard, test, console-e2e]`. The tests may be
+   skipped only when `ci_reuse_tests.py` proved the same tree was tested, see
+   [Release batch](#release-batch). SSH to the server
    with a restricted key wired in `/root/.ssh/authorized_keys` to
    `command="/usr/local/bin/vera3-deploy"`. The client sends the tested
    `GITHUB_SHA`, and the job requires the exact `deployed-sha:` after health checks.
 6. **`notify` job** — if ANY job above failed or was cancelled on a
    non-PR run, DMs the owner via the bot (`TELEGRAM_BOT_TOKEN_VERA`,
    `OWNER_TELEGRAM_ID`) with the names of the failed jobs.
+
+### Release batch
+
+Production releases run one at a time, so ready pull requests ship together.
+
+1. `bash vera3/scripts/release_train.sh 585:<full SHA> 593:<full SHA>` in a clean
+   checkout merges the reviewed commits into a new `release/<UTC time>` branch and
+   opens one pull request. A pull request whose head moved or that conflicts is
+   left out and named. The script never writes to `master`. `TRAIN_DRY_RUN=1`
+   only shows the result. Before pushing it runs `preflight.sh --quick` on the whole batch and
+   stops on a failure: the docs name check compares the whole batch, so a pull request that
+   passed alone can fail in it. It also prints every GitHub review of each reviewed SHA:
+   read them before the merge, and once more on the batch itself, because a review can say BLOCK
+   without any status check.
+2. The batch passes the full CI once, with every affected image.
+3. The deploy applies no migrations. The script lists the new ones in the pull request:
+   apply each on the server with `scripts/apply_migration.sh` **before** the merge, after
+   checking that the running code works with it. A migration that breaks the running code
+   does not go into a batch.
+4. Merge it with a merge commit (`gh pr merge <number> --merge --match-head-commit <SHA>`),
+   not with squash. GitHub then marks the included pull requests as merged.
+5. On `master` the `docs` job runs `ci_reuse_tests.py`. `tested_head` requires a merge
+   commit whose first parent is the previous `master` and whose tree equals the branch
+   commit's tree. `already_tested` requires a successful pull request run of
+   `deploy.yml` for that commit, from a `release/*` branch of this repository, not
+   older than 24 hours. Each of the three `test-shard`, three `console-e2e`, `docs`,
+   `quality` and `test` jobs must be listed exactly once and green, in a complete
+   listing. The run must also have recorded the tree it checked out (the
+   `tested-tree-<SHA>` artifact), and that tree must be the one on `master`. Then `test-shard`, `test` and
+   `console-e2e` are skipped; docs, quality, the deploy and its health checks run.
+   Any doubt or API error means the full test run.
+
+If `master` moved while the batch was tested, the full tests run after the merge.
+If the batch fails, build a new one without the pull request that broke it. To roll
+back, revert the merge commit (`git revert -m 1 <SHA>`) through a pull request.
 
 **A job hit its time limit.** Every job has its own `timeout-minutes` in
 `deploy.yml` (`docs` 3, `quality` 10, `test-shard` 25, `test` 10,
@@ -586,15 +635,16 @@ lower key now clears quietly via `recover ... quiet`.
   схемы ротации, удалять вручную; для бэкапов есть per-project дерево.
 Recovery messages on flip back to healthy.
 
-## Runtime settings (`/settings` dashboard page)
+## Runtime settings (Пульт: «Вера» → «Оповещения и очередь»)
 
 Monitor thresholds and the backfill rate limit are editable at runtime
-from `/settings` — no redeploy needed. Registry: `vera_shared.control.SETTINGS`.
+in the Pult, «Вера» → «Оповещения и очередь» (`studio/settings`) — no redeploy needed. Registry: `vera_shared.control.SETTINGS`.
 Values live in `app_control` (same KV table as `backfill_paused`); the
 Bash monitor script reads them directly via `psql` on each tick.
 
 | Setting | Default | What it does |
 |---|---|---|
+| `registration_archive` | 0 | Архив неактивных регистраций Офиса: 0 выключен, 1 одна проверочная пачка, 2 раз в час ([office-lease-identity.md](./office-lease-identity.md)) |
 | `monitor_throttle_min` | 30 min | Repeat-alert cooldown per alert key |
 | `monitor_fail_streak` | 2 проверки | Сколько провалов ПОДРЯД до алерта (монитор раз в 5 мин → авария видна через ~10 мин, моргнувшая проверка молчит) |
 | `monitor_ok_streak` | 3 проверки | Сколько успехов ПОДРЯД до «восстановлено» (симметрично fail_streak; без него мигающая авария давала пару сообщений на каждый скачок) |
@@ -820,7 +870,7 @@ Server `.env` at `/var/www/vera3/infra/.env` (mode 600):
 | `GMAIL_CLIENT_ID` / `_SECRET` | OAuth app |
 | `BROKER_URL` | `https://aib.zapleo.com` |
 | `BROKER_PROJECT_KEY` | one-shot from broker `/admin/projects` |
-| `VERA_DAILY_GLOBAL_CAP_USD` | hard global LLM spend cap |
+| `VERA_DAILY_GLOBAL_CAP_USD` | daily LLM spend for the monitor alert (sent at 90%); no service stops at it |
 | `TG_SEND_SECRET` | `X-Send-Secret` для `/actions/send_message` (отправка от имени Димы); пусто = выключено |
 | `TG_SEND_ALLOWED_CHATS` | allowlist чатов для той же отправки, marked id через запятую |
 | `BANYA_REPORT_SECRET` | `X-Report-Secret` к `veranda.my/internal/banya-month-summary` (тот же ключ в .env veranda) |
@@ -1615,7 +1665,7 @@ Short version:
    пересборку уже ведёт другая реплика, скрипт скажет это и выйдет с кодом 1
    (advisory-замок).
 4. **Проверка** (только чтение): `SELECT count(*), max(computed_at) FROM pair_stats` и
-   карточка человека на `/graph` — у владельца и коллег с общим рабочим доменом
+   карточка человека в «Люди» пульта — у владельца и коллег с общим рабочим доменом
    главная роль «работает с» с пометкой «выведено из общения», если фраз про них нет.
 5. **Мониторинг:** в логе brain-triage строка `pair-stats: пересобрано N пар` раз в шесть
    часов; сбой пересборки — WARNING `pair-stats: пересборка не удалась`, старый кэш
@@ -1663,7 +1713,7 @@ Short version:
    при необходимости `--undo`. Отчёт на диск пишется до коммита; откат возвращает только
    неизменившиеся строки.
 6. **Проверка:** `SELECT role, source_of_link, count(*) FROM event_entities GROUP BY 1, 2`;
-   в MCP `event_participants(<id события-созвона>)`; на `/graph` карточка человека — поле «Обсуждения».
+   в MCP `event_participants(<id события-созвона>)`; в «Люди» пульта карточка человека — поле «Обсуждения».
 7. **Откат:** `DROP TABLE event_entities, link_cursor, entity_nicknames, voice_speaker_map` и
    `DELETE FROM schema_migrations WHERE version IN ('042_event_entities', '043_entity_nicknames',
    '044_voice_speaker_map')`; `links_loop` пишет WARNING и ждёт.
@@ -1697,7 +1747,7 @@ Short version:
    не найдена / слишком короткая, нормализованный вид, авторы A / B / X или «структурная»), вердикт самоутверждения,
    уверенность против порога 0,6, пометку шутки и итоговую причину принятия или отказа.
 6. **Запись** одной пары: тот же вызов без `--dry-run`; очередь целиком (пары владельца первыми):
-   `… python /scripts/infer_pair_roles.py --limit 20`. Карточка человека на `/graph` покажет роль с
+   `… python /scripts/infer_pair_roles.py --limit 20`. Карточка человека в «Люди» пульта покажет роль с
    пометкой «выведено из переписки» и цитатами; «Это неверно» гасит её у этой пары.
 7. **Включить фоновый цикл** после просмотра: `TRIAGE_PAIR_ROLES_ENABLED=1` в `infra/.env`,
    пересоздать `brain-triage`. В логе строка `pair-roles: пар N, ролей M, cost_usd=…` раз в 30 минут; один

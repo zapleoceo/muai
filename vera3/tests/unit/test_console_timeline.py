@@ -46,9 +46,10 @@ async def test_broker_calls_do_not_inflate_developer_count(sqlite_db):
     async with sqlite_db() as db:
         for tool, age in [("finance", 1), ("finance", 65), ("unknown", 1)]:
             db.add(UsageLogRow(provider="broker", model="test", capability="chat", success=False,
-                               created_at=utc_naive_now() - timedelta(minutes=age), meter={"agent": tool}))
+                               created_at=utc_naive_now() - timedelta(minutes=age), meter={"agent": tool, "served": f"{tool}-served"}))
     result = await overview()
     assert not result.registrations
     role, = result.role_activity
     point, = role.activity
+    assert role.model == "finance-served"
     assert role.role == "finance" and point.kind == "error" and point.task_id is None

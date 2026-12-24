@@ -3,6 +3,7 @@
 `submitting` пишется до постановки, `refused` — если брокер точно ничего не создал, `started` —
 с номером прогона, `settled` — перед освобождением карточки с итогом. Текст карточки, с которым
 ставился прогон, пишется один раз, в `submitting`; в остальных событиях — только его отпечаток.
+В `settled` поле `work` — отрезки работы по часам брокера, если известны все их границы.
 После аварии или потери аренды следующий исполнитель находит прежний прогон
 (broker_repo.open_submission) и не ставит второй."""
 from __future__ import annotations
@@ -37,6 +38,8 @@ async def journal(who: LeaseHolder, run: ActiveRun,
             "principal": run.submitter or who.principal}
     if state == "submitting":
         mark["card"] = run.card
+    if state == "settled" and (work := run.work()):
+        mark["work"] = work
     async with get_session() as s:
         await held_row(s, run.room, run.task_id, who.principal, run.fencing, who.instance)
         await record_event(s, room=run.room, task_id=run.task_id, kind="progress",

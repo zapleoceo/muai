@@ -24,7 +24,7 @@ from vera_shared.db.models_room_events import (
     RoomEventOutboxRow,
     RoomEventSubscriptionRow,
 )
-from vera_shared.room.event_outbox import MESSAGE_EVENT
+from vera_shared.room.event_outbox import MESSAGE_CARRIER, MESSAGE_EVENT
 from vera_shared.room.messages import MESSAGE_STATUSES
 from vera_shared.timeutil import utc_naive_now
 
@@ -88,7 +88,8 @@ def canonical_arguments(name: str, raw: dict[str, Any]) -> dict[str, Any]:
         raise _invalid("bad_arguments") from exc
     if args.room not in allowed_rooms():
         raise _invalid("room_not_allowed")
-    allowed = MESSAGE_STATUSES if name == MESSAGE_EVENT else EVENT_KINDS
+    carried = (MESSAGE_EVENT,) if name == MESSAGE_CARRIER else ()
+    allowed = MESSAGE_STATUSES if name == MESSAGE_EVENT else (*EVENT_KINDS, *carried)
     if any(k not in allowed for k in args.kind):
         raise _invalid("unknown_kind")
     return {"room": args.room, "task_id": args.task_id, "kind": sorted(set(args.kind))}

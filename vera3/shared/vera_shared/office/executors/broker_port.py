@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Literal, Protocol, runtime_checkable
 
 PROFILE = "agent-executor"
@@ -85,6 +86,7 @@ class BrokerEvent:
     seq: int
     type: str
     payload: dict[str, Any] = field(default_factory=dict)
+    at: datetime | None = None  # наивный UTC, время события у брокера
 
 
 @dataclass(frozen=True)

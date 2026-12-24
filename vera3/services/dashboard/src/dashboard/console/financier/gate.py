@@ -12,6 +12,7 @@ from vera_shared.timeutil import utc_naive_now
 from dashboard.console.financier import backlog_queue, resume, suggestions
 
 MODEL, KNOWN, ANSWERED, NO_DATA, WAIT = "model", "known_group", "group_answer", "no_data", "wait"
+OWN_TRANSFER = "own_transfer"
 
 
 def rules_version(policy: Policy) -> str:
@@ -30,7 +31,7 @@ def by_code(tx: dict[str, Any], found: Any, answered: set[str]) -> str | None:
         return None
     if not found.searched:
         return WAIT  # источник чеков недоступен: «нет данных» ещё не установлено
-    group = backlog_queue.group_of(tx)
+    group = backlog_queue.account_group(tx)
     if group is None:
         return NO_DATA
     return ANSWERED if group in answered else None
@@ -43,19 +44,21 @@ class Gate:
     failed: bool = False  # модель недоступна или ответила негодно: в этом проходе больше не тратим попытки
     busy: set[str] = field(default_factory=set)  # группы, чей разбор уже ждёт ответа Брокера
     group: str | None = None
+    refused: bool = False  # о прежних операциях этой группы владелец отвечать отказался
 
     async def decide(self, tx: dict[str, Any], refs: set[str], found: Any, *,
                      resumed: bool = False) -> tuple[str, dict[str, Any] | None]:
         """`resumed` — задание уже у Брокера: предел новых разборов его не останавливает, сбой модели откладывает."""
         # Своё основание у операции (платёж плана, чек, кандидат) — разбирается отдельно, не как часть группы.
-        self.group = None if found.evidence else backlog_queue.group_of(tx)
+        self.group = None if found.evidence else backlog_queue.account_group(tx)
         decision = by_code(tx, found, self.answered)
         if decision:
             return decision, None
         if self.group:
             memory = await suggestions.seen(self.group)
             if memory and memory["outcome"] == "done" and memory["fingerprint"] == rules_version(found.policy):
-                return KNOWN, await backlog_queue.similar(refs, tx)
+                rest, self.refused = await backlog_queue.remainder(refs, tx)
+                return KNOWN, rest
             if self.group in self.busy or exhausted(memory):
                 return WAIT, None
         if self.failed or (self.left <= 0 and not resumed):

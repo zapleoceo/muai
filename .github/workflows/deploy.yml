@@ -7,9 +7,10 @@ name: Deploy vera3 to Hetzner
 # Имя воркфлоу "Deploy vera3 to Hetzner" и id job'ов (docs, quality, test,
 # build, deploy, notify) не менять: по ним воркфлоу ищут снаружи.
 #
-# Скорость (20.12.2026): прогон шёл 21–30 мин, из них 15–23 мин — pytest
-# одним процессом (7,5 тыс. тестов). Сначала проходят docs и quality,
-# затем pytest делится на шесть job'ов test-shard (файл целиком в одном шарде,
+# Скорость (23.12.2026): бесплатно GitHub даёт 20 job'ов на все прогоны сразу,
+# поэтому job'ов в прогоне мало, а внутри каждого тесты идут параллельно
+# (pytest-xdist, у раннера 4 ядра). Сначала проходят docs и quality, затем
+# pytest делится на три job'а test-shard (файл целиком в одном шарде,
 # раскладка — vera3/tests/ci_shard.py), job test только сводит покрытие и
 # держит прежние пороги. Деплой по-прежнему ждёт ВСЕ зелёные гейты.
 
@@ -47,9 +48,16 @@ jobs:
   # ─── 1. Docs gate ────────────────────────────────────────────────────────
   # Blocks the run if vera3/services or vera3/shared changed without
   # vera3/docs being updated. Opt-out per commit: `docs-not-needed`.
+  # On master it also asks whether this exact tree already passed the full CI as a
+  # release/* pull request. A step, not a job: a skipped job would skip its dependants.
   docs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tested: ${{ steps.reuse.outputs.tested }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -59,6 +67,30 @@ jobs:
         run: |
           BASE="$(bash vera3/scripts/ci_diff_base.sh)"
           bash vera3/scripts/ci_gate_docs.sh "$BASE" "$CI_HEAD"
+      # The merge commit of a pull request is not its head_sha, so the run names the tree it tests.
+      - name: Record the tree a release branch is tested with
+        id: tree
+        if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/')
+        run: |
+          git rev-parse "HEAD^{tree}" > tested-tree
+          echo "tree=$(cat tested-tree)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        if: steps.tree.outputs.tree
+        with:
+          name: tested-tree-${{ steps.tree.outputs.tree }}
+          path: tested-tree
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 2
+      - name: Reuse the release branch result for the same tree
+        id: reuse
+        if: github.event_name == 'push'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          tested=$(python3 vera3/scripts/ci_reuse_tests.py)
+          echo "tested=$tested" >> "$GITHUB_OUTPUT"
+          echo "::notice::same tree already tested: $tested"
 
   # ─── 2. Quality gate ─────────────────────────────────────────────────────
   # Статические проверки диффа и быстрые проверки монитора перед полным pytest:
@@ -143,18 +175,19 @@ jobs:
         run: python -m pytest --noconftest -q -x tests/unit/test_monitor*.py
 
   # ─── 3. Test gate ────────────────────────────────────────────────────────
-  # pytest в шесть параллельных job'ов: шард берёт свою часть файлов
+  # pytest в три параллельных job'а: шард берёт свою часть файлов
   # (PYTEST_SHARD=k/n, vera3/tests/conftest.py) и отдаёт данные покрытия.
   # Пороги считаются по сводке всех шардов в job `test` — как при одном
   # прогоне: каждый шард пишет и непокрытые файлы пакетов (source в --cov).
   test-shard:
     needs: [docs, quality]
+    if: needs.docs.outputs.tested != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25   # 22.12.2026: на медленных раннерах шард упёрся в 15 минут на 96%
     strategy:
       fail-fast: false          # видеть все упавшие шарды за один прогон
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3]
     # Живой Postgres. Юнит-тесты идут на SQLite (быстро, без сервиса), но
     # весь сырой SQL проекта — Postgres-only и на SQLite физически не
     # исполняется: to_tsvector, FOR UPDATE SKIP LOCKED, FILTER (WHERE …),
@@ -181,7 +214,13 @@ jobs:
       # они молча пропускаются — так они и простояли мёртвыми в CI.
       RUN_INTEGRATION_TESTS: "1"
       TEST_DATABASE_URL: postgresql+asyncpg://vera:test@localhost:5432/vera_test
-      PYTEST_SHARD: ${{ matrix.shard }}/6
+      PYTEST_SHARD: ${{ matrix.shard }}/3
+      # Разрешение создать по базе на процесс (tests/ci_worker_db.py).
+      PYTEST_WORKER_DATABASES: "1"
+      # Все процессы xdist обязаны собрать один и тот же список тестов.
+      PYTHONHASHSEED: "0"
+      # Покрытие через sys.monitoring: заметно быстрее трассировки на 3.12.
+      COVERAGE_CORE: sysmon
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -192,7 +231,7 @@ jobs:
       - name: Install
         run: bash vera3/scripts/ci_install.sh test
 
-      - name: Pytest (shard ${{ matrix.shard }}/6)
+      - name: Pytest (shard ${{ matrix.shard }}/3)
         working-directory: vera3
         run: |
           # PYTHONPATH здесь НЕ задаётся: tests/unit/conftest.py сам кладёт в
@@ -200,7 +239,8 @@ jobs:
           # ВСЕ пакеты под измерением, и порог у каждого свой — см.
           # scripts/check_coverage.py. Один общий процент по двум пакетам из
           # двенадцати описывал 38.8% продового кода.
-          pytest tests/ \
+          # loadfile: файл целиком в одном процессе, фикстуры модуля не рвутся.
+          pytest tests/ -n auto --dist loadfile \
             --cov=vera_shared --cov=gateway --cov=media_worker \
             --cov=brain_search --cov=brain_triage --cov=dashboard \
             --cov=ingestor_gmail --cov=ingestor_slack --cov=ingestor_trello \
@@ -294,9 +334,11 @@ jobs:
         continue-on-error: true  # 115 известных ошибок; зелёный job, ошибки — в аннотациях
 
   # Отдельно от `test`: здесь нужен Chromium. Три шарда по файлам, как у
-  # test-shard: одним job'ом браузерные тесты шли 6–9 мин.
+  # test-shard, но внутри шарда один процесс: с xdist браузерные тесты
+  # 23.12.2026 не уложились в 20 минут (обычно 4–7).
   console-e2e:
     needs: [docs, quality]
+    if: needs.docs.outputs.tested != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -333,6 +375,8 @@ jobs:
           fetch-depth: 0
       - id: changed
         shell: bash
+        env:
+          CI_HEAD_REF: ${{ github.head_ref }}
         run: |
           BASE="$(bash vera3/scripts/ci_diff_base.sh)"
           services=$(python3 vera3/scripts/ci_docker_services.py "$BASE" "$CI_HEAD")
@@ -371,7 +415,13 @@ jobs:
   # ─── 5. Deploy ───────────────────────────────────────────────────────────
   # Только push в master (или ручной запуск на master); needs — все гейты.
   deploy:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+    # Skipped tests are accepted only with the docs job's proof that this tree passed them.
+    if: >-
+      !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+      && needs.docs.result == 'success' && needs.quality.result == 'success'
+      && (needs.docs.outputs.tested == 'true'
+      || (needs['test-shard'].result == 'success' && needs.test.result == 'success'
+      && needs['console-e2e'].result == 'success'))
     needs: [docs, quality, test-shard, test, console-e2e]
     runs-on: ubuntu-latest
     # 25, а не 15: опрос занятого замка до десяти минут плюс сам деплой до

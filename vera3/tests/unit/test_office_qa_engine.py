@@ -38,6 +38,9 @@ class GitHub:
         if path.startswith("/compare/"):
             assert request.headers["accept"] == "application/vnd.github.diff"
             return httpx.Response(200, text=self.diff)
+        if path.startswith("/pulls/") and path.endswith("/files"):
+            names = [line.rpartition(" b/")[2] for line in self.diff.splitlines() if line.startswith("diff --git ")]
+            return httpx.Response(200, json=[{"filename": name} for name in names])
         if path.startswith("/pulls/"):
             return httpx.Response(200, json=self.pull)
         sha = request.url.params.get("head_sha")

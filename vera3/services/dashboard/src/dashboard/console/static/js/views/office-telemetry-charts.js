@@ -2,6 +2,7 @@ import { box, h, sub, svg } from "../kit.js";
 
 const clock = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 const time = value => new Date(value).getTime();
+const count = n => n.toLocaleString("ru-RU");
 const timeLabel = value => clock.format(new Date(value));
 const tracks = {
   inbox: { telegram: ["Telegram", "--s1"], email: ["Почта", "--s7"], voice: ["Голос", "--s3"],
@@ -106,20 +107,84 @@ function lanesFor(spans) {
   return agents;
 }
 
+const SOURCES = { office_broker:"прогоны Брокера, внутри модель и инструменты", department:"запросы агента к модели, время ответа вернул Брокер без очереди",
+  financier:"журнал прогонов Финансиста" };
+const LEASE = "Владение задачей", WORK = "Работа", UNPROVEN = "начало и конец работы не записаны",
+  WAITED = "Интервал от постановки до получения результата (включает очередь)", SEEN = "От постановки до последней отметки (включает очередь)",
+  SENT = "Отправлен запрос к модели",
+  NO_WORK = "нет данных о времени работы";
+const sourceText = row => row.sources.map(id => SOURCES[id] || id).join("; ");
+
+function duration(ms) {
+  if (ms < 1000) return "меньше секунды";
+  const s = Math.round(ms / 1000), hours = Math.floor(s / 3600), minutes = Math.floor(s % 3600 / 60);
+  if (hours) return hours+" ч"+(minutes ? " "+minutes+" мин" : "");
+  return minutes ? minutes+" мин"+(s % 60 ? " "+s % 60+" с" : "") : s+" с";
+}
+
+const bar = (cls, label, style, data) => h("span", {class:cls, role:"img", title:label, "aria-label":label, style, ...data});
+
+function leaseLanes(lanes, pos) {
+  return [sub(LEASE), box("od-lanes", ...lanes.map(rows => box("od-lease-lane", ...rows.map(row => {
+    const from = pos(row.start), to = pos(row.end), live = row.end_kind === "observed";
+    const label = LEASE+": "+timeLabel(row.start)+" → "+timeLabel(row.end)+(live ? " · до замера" : "");
+    return bar("od-lease "+(live ? "od-live-lease" : ""), label, "left:"+from+"%;width:"+(to-from)+"%",
+      {"data-start":row.start, "data-end":row.end});
+  }))))];
+}
+
+function workBar(row, i, rows, pos) {
+  const from = pos(row.start), data = {"data-state":row.state, "data-start":row.start};
+  if (row.state === "unknown") return bar("od-work od-work-unknown",
+    "Поставлен "+timeLabel(row.start)+", "+UNPROVEN+" · "+sourceText(row), "--at:"+from+"%", data);
+  if (row.state === "sent") return bar("od-work od-work-sent", SENT+" "+timeLabel(row.start)+" · "
+    +(row.model_ms === null ? "время ответа неизвестно" : "время ответа "+duration(row.model_ms)+", начало не записано"),
+  "--at:"+from+"%", data);
+  const to = pos(row.end), loose = {waited:WAITED, observed:SEEN}[row.state];
+  // A minimum width only where the neighbours are far: frequent short runs must not look like one long run.
+  const gap = 1, prev = rows[i-1], next = rows[i+1];
+  const alone = (!prev || from-pos(prev.end) > gap) && (!next || pos(next.start)-to > gap);
+  return bar("od-work"+(loose ? " od-work-"+row.state : "")+(alone ? " od-work-alone" : ""),
+    (loose || WORK)+": "+timeLabel(row.start)+" → "+timeLabel(row.end)
+      +" · "+duration(time(row.end)-time(row.start))+(loose ? " · "+UNPROVEN : "")+" · "+sourceText(row),
+    "left:"+from+"%;width:"+(to-from)+"%", {...data, "data-end":row.end});
+}
+
+function workLane(work, pos) {
+  if (!work) return [h("small", {class:"od-work-none"}, "Работа: "+NO_WORK)];
+  const facts = [
+    work.busy_ms === null ? "время неизвестно" : duration(work.busy_ms),
+    "запусков: "+count(work.runs),
+    work.unknown ? "из них без записанных начала и конца: "+count(work.unknown) : "", work.short ? "короче секунды: "+count(work.short) : "",
+  ].filter(Boolean).join(" · ");
+  const bars = work.spans.filter(row => row.end), marks = work.spans.filter(row => !row.end);
+  return [work.runs ? h("small", {class:"od-work-total"}, WORK+": "+facts) : null,
+    work.waited_ms === null ? null : h("small", {class:"od-work-wait"}, WAITED+": "+duration(work.waited_ms)),
+    work.observed_ms ? h("small", {class:"od-work-seen"}, SEEN+": "+duration(work.observed_ms)) : null,
+    work.requests ? h("small", {class:"od-work-model"}, "Время ответа модели: "
+      +(work.model_ms === null ? "неизвестно" : duration(work.model_ms))+", запросов "+count(work.requests)
+      +(work.untimed && work.model_ms !== null ? ", без времени ответа "+count(work.untimed) : "")) : null,
+    box("od-work-lane", ...bars.map((row, i) => workBar(row, i, bars, pos)), ...marks.map(row => workBar(row, 0, [], pos))),
+  h("small", {class:"od-work-source"}, "Источник: "+sourceText(work))];
+}
+
+function ganttLegend() {
+  return box("od-legend od-gantt-legend", ...[["od-lease",LEASE],["od-lease od-live-lease","Владение продолжается"],
+    ["od-work",WORK],["od-work od-work-waited",WAITED],["od-work od-work-observed",SEEN],["od-work od-work-unknown","Поставлен, "+UNPROVEN],
+    ["od-work od-work-sent",SENT]]
+    .map(([cls, label]) => h("span", {}, h("i", {class:"od-key "+cls}), label)));
+}
+
 export function ganttChart(data) {
   const start = time(data.start), now = time(data.now), range = now-start || 1;
   const pos = value => 100*Math.max(0,Math.min(1,(time(value)-start)/range));
-  const entries = lanesFor(data.leases.spans);
-  if (!entries.size) return box("od-empty", sub(data.leases.truncated
-    ? "Слишком много границ аренды. Выберите более короткий период." : "Нет отрезков с подтверждёнными границами."));
+  const leases = lanesFor(data.leases.spans), work = new Map(data.work.agents.map(row => [row.agent, row]));
+  const agents = [...new Set([...leases.keys(), ...work.keys()])].sort((a,b)=>a.localeCompare(b,"ru"));
+  const cut = data.leases.truncated
+    ? h("p", {class:"od-notice"}, "Слишком много границ владения. Выберите более короткий период.") : null;
+  if (!agents.length) return cut || box("od-empty", sub("Нет владений и запусков с подтверждёнными границами."));
   const caption = box("od-gantt-ticks", ...[0,.25,.5,.75,1].map(p=>sub(timeLabel(start+range*p))));
-  return box("od-gantt", caption, ...Array.from(entries, ([agent, lanes]) =>
-    box("od-agent-lane", h("strong", {}, agent), box("od-lanes", ...lanes.map(rows=>
-      box("od-lease-lane", ...rows.map(row=>{
-        const from=pos(row.start), to=pos(row.end);
-        const label=timeLabel(row.start)+" → "+timeLabel(row.end)+(row.end_kind==="observed"?" · до замера":"");
-        return h("span", {class:"od-lease " + (row.end_kind==="observed"?"od-live-lease":""),
-          title:label,"aria-label":label,"data-start":row.start,"data-end":row.end,
-          style:"left:"+from+"%;width:"+(to-from)+"%"});
-      })))))));
+  return box("od-gantt", ganttLegend(), cut, caption, ...agents.map(agent =>
+    h("div", {class:"od-agent-lane", "data-agent":agent}, h("strong", {}, agent),
+      ...(leases.has(agent) ? leaseLanes(leases.get(agent), pos) : []), ...workLane(work.get(agent), pos))));
 }

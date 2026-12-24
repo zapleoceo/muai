@@ -2,12 +2,16 @@
 import { api } from "../api.js";
 import { h } from "../dom.js";
 import { duration, parseUtc, when } from "../format.js";
-import { face, icon } from "../kit.js";
+import { icon } from "../kit.js";
 import { patchChildren } from "../patch.js";
+import { avatar, claimPortraits, sessionKey } from "../portraits.js";
 import { confirmedExecutors, connectedSession, linkedExecutors } from "../shell/accounts.js";
-import { overviewData } from "../store.js";
+import { invalidate, overviewData } from "../store.js";
 import { actorName } from "../ui.js";
 import { liveView } from "../view.js";
+import { agentDirectory } from "./agent-directory.js";
+import { assignedTasks, facts, recordHeading, recordPanel, registrationDetails, searchButton } from "./agent-record.js";
+import { identity, profileId, registeredId } from "./agents-participants.js";
 import { promptRegistry } from "./agent-prompts.js";
 import { staffRegistry } from "./agent-roles.js";
 import { connectorAccess } from "./agent-connectors.js";
@@ -15,6 +19,7 @@ import { accountView, missingLine } from "./agent-accounts.js";
 import { groupPassport, mapData, revealSettings, settingsPanel, systemPassport, staffHeading } from "./agents-settings.js";
 import { agentMap } from "./agents-map.js";
 import { presenceClock, presenceDeadline } from "./agent-presence.js";
+import { chainTitle } from "./broker-labels.js";
 import { connectedAgents, dispatcherRules, queueEditor } from "./agent-management.js";
 
 const POLL_MS = 15000;
@@ -78,7 +83,7 @@ function modelEvidence(d, time = "") {
 export function dispatcherCard(d, now, chain = null) {
   const state = d.alive === true ? "Связь подтверждена" : d.alive === false ? "Пульс не подтверждён" : "Пульса нет";
   const title = d.name || "Диспетчер";
-  const summary = h(d.available ? "summary" : "div", { class: "ag-node-head" }, face("server-dispatcher"),
+  const summary = h(d.available ? "summary" : "div", { class: "ag-node-head" }, avatar("dispatcher"),
     h("span", { class: "ag-node-copy" }, h("strong", {}, title),
       h("small", {}, MODE[d.mode] || "Режим неизвестен"),
       h("small", { class: "ag-state", "data-alive": String(d.alive) },
@@ -96,7 +101,7 @@ export function dispatcherCard(d, now, chain = null) {
     ["Связь с Room", d.room_status === "ready" ? "Запись карточки подтверждена" : "Нет подтверждённой записи"],
     modelEvidence(d, time) || ["Модель ответа", "Для последнего решения модель не подтверждена"],
     ["Последнее решение", d.last_result_at ? when(d.last_result_at) : "Нет отметки"],
-    ["Очередь", d.queue_name ? `${d.queue_name} · ждут обработки ${d.queue}` : `Ждут обработки ${d.queue}`],
+    ["Очередь", d.queue_name ? `${chainTitle(d.queue_name)} · ждут обработки ${d.queue}` : `Ждут обработки ${d.queue}`],
     ["Цепочка Брокера", chain?.length ? h("ol", {class:"ag-chain"}, ...chain.map(step => h("li", {}, step)))
       : "Активная версия не подтверждена"],
     [`SLA за ${d.window_h} ч`, d.share_pct == null ? "Нет решений для расчёта"
@@ -107,13 +112,11 @@ export function dispatcherCard(d, now, chain = null) {
     ...(d.runtime_error ? [["Сбой проверки", ROUTE_PROBLEM[d.runtime_error] || d.runtime_error]] : []),
   ]);
   const errors = d.errors.length ? h("ul", { class: "bare" }, ...d.errors.map(e => h("li", {},
-      `${when(e.at)} · ${e.queue || "—"} · ${e.provider || "—"}/${e.model || "—"} · ${e.error_kind || "ошибка"}`)))
+      `${when(e.at)} · ${e.queue ? chainTitle(e.queue) : "—"} · ${e.provider || "—"}/${e.model || "—"} · ${e.error_kind || "ошибка"}`)))
       : null;
   return h("details", { class: "ag-dispatcher ag-node", "data-key": "dispatcher", "data-mode": d.mode },
     summary, h("div", { class: "ag-node-body" }, evidence, errors));
 }
-
-const facts = rows => h("dl", { class: "ag-facts" }, ...rows.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]));
 
 const BACKLOG_WHY = {new:"ещё не разбирались", error:"повтор после сбоя", retry_later:"пауза после сбоев", changed:"изменились данные",
   explained:"появилось объяснение", owner_rule:"новое правило", receipt:"подтверждён чек", document:"новый документ", rules:"сменились правила"};
@@ -125,10 +128,15 @@ function backlogFacts(b) {
   const failure = b?.failed_at ? [["Сбой очереди", `${when(b.failed_at)} · ${b.error_kind}`]] : [];
   if (!b?.at) return failure;
   return [["Объяснено операций", `${b.done} из ${b.total}`],
-    ["Проверено, объяснения нет", String(b.unknown ?? 0)],
+    ["Проверено, объяснения нет", b.asked == null ? String(b.unknown ?? 0)
+      : `${b.unknown} · ждут вашего решения: ${b.asked} · пока ничего: ${b.unknown - b.asked}`],
     ["Осталось", b.left ? `${b.left} · ${counts(BACKLOG_WHY, b.reasons)}` : "0"],
     ["Последний проход очереди", `${when(b.at)} · ${counts(BACKLOG_RESULT, b.result) || "нечего разбирать"}`],
     ...(b.events?.total ? [["Финансовые события", `решено ${b.events.done} из ${b.events.total} · ждут вашего ответа ${b.events.waiting_owner} · осталось ${b.events.left}`]] : []),
+    ...(b.events?.closed_reports ? [["Вопросы закрыты как отчёты проекта", String(b.events.closed_reports)]] : []),
+    ...(b.events?.no_operation ? [["Нет связанной операции, вопрос не задан", `${b.events.no_operation} · из них закрыто старых вопросов ${b.events.closed_no_operation}`]] : []),
+    ...(b.events?.waiting_recognition ? [["Фото сотрудников ждут распознавания", String(b.events.waiting_recognition)]] : []),
+    ...(b.events?.unread_media ? [["Фото сотрудников не распознаны", String(b.events.unread_media)]] : []),
     ["Версия правил", b.rules_version],
     ...failure];
 }
@@ -153,7 +161,7 @@ function financierCard(financier, open, saved, inline = false) {
     ]), !inline && queueEditor("agent.office", saved), h("button", { class: "text", type: "button", onclick: () => open("finance") }, "Открыть Финансы"));
   if (inline) return content;
   return h("details", { class: "ag-node", "data-key": "financier" },
-    h("summary", { class: "ag-node-head" }, face("financier"),
+    h("summary", { class: "ag-node-head" }, avatar("finance"),
       h("span", { class: "ag-node-copy" }, h("strong", {}, "Финансист"), h("small", {}, state)), icon("next", 14)),
     content);
 }
@@ -206,7 +214,7 @@ function sessionCard(s, now, open) {
   const g = s.account;
   const environment = [s.runtime, s.machine].filter(Boolean).join(" · ");
   return h("details", { class: "ag-node ag-session", "data-key": s.reference, "data-alive": String(s.alive) },
-    h("summary", { class: "ag-node-head" }, face(s.reference),
+    h("summary", { class: "ag-node-head" }, avatar(sessionKey(s), s.label),
       h("span", { class: "ag-node-copy" }, h("strong", {}, s.label),
         s.currentTask && h("small", {}, s.currentTask.label),
         h("small", {}, environment || "Окружение не указано"),
@@ -295,11 +303,10 @@ function agentFlow(data, active, now, open, reload, saved, registry) {
       h("h2", {}, "Исполнители"),
       !data.managed?.some(a => a.id === "finance") && financierCard(data.financier, open, saved),
       data.roomAvailable ? null : h("p", { class: "muted" }, "Активность Room недоступна"),
-      active.length ? cards(active) : data.roomAvailable && h("p", { class: "muted" }, "Нет сессий на связи"),
-      h("button", { class: "text", type: "button", onclick: () => open("people") }, "Поиск и регистрации")));
+      active.length ? cards(active) : data.roomAvailable && h("p", { class: "muted" }, "Нет сессий на связи")));
 }
 
-function developerInfo(person, now, open) {
+function developerInfo(person, now, open, registration, changed) {
   const p=person, account=p.account;
   const report=p.reported_at && (p.stale ? "Устаревший отчёт · " : "Отчёт · ")+ago(p.reported_at,now);
   const brand={openai:"OpenAI",anthropic:"Anthropic",claude:"Claude",codex:"Codex",chatgpt:"ChatGPT"};
@@ -327,23 +334,23 @@ function developerInfo(person, now, open) {
           ["Инструменты", local[runtime.tools] || local.unknown],
           ["Коннекторы", local[runtime.connectors] || local.unknown],
         ]) : h("small", {}, p.stale ? "Нет свежего отчёта о промпте, инструментах и коннекторах." : "Сессия не сообщила о промпте, инструментах и коннекторах."),
-        h("small", {}, "Пульт показывает отчёт сессии. Редактирование настроек внешнего клиента здесь недоступно."),
-        h("button", {class:"text",type:"button",onclick:()=>open("people")}, "Управление регистрациями")),
+        h("small", {}, "Пульт показывает отчёт сессии. Редактирование настроек внешнего клиента здесь недоступно.")),
+      registrationDetails(registration, changed),
       h("h3",{},accountLine || "Аккаунт не подтверждён"),
       ...(account?.windows?.length ? account.windows.map(bar) : [h("small",{},"Нет данных о лимитах")]),
       account?.limits_source && h("small",{},SOURCE[account.limits_source] || "Источник неизвестен"),
       h("h3",{},"В работе · "+(p.cards_in_work || 0)),
       p.currentTask && h("button",{class:"text",type:"button","data-key":"current-task",
         onclick:()=>open("task",{room:p.currentTask.room,taskId:p.currentTask.task_id})},p.currentTask.label),
-      ...(p.work || []).map(t=>h("button",{class:"text",type:"button","data-key":JSON.stringify([t.room,t.task_id]),
-        onclick:()=>open("task",{room:t.room,taskId:t.task_id})},t.title || t.task_id)),
+      ...assignedTasks({tasks:p.work, assigned:p.actor?.assigned},open),
+      p.actor?.done_7d != null && h("small",{},"Закрыто за 7 дней · "+p.actor.done_7d),
       p.room_at && h("small",{},"Активность в Офисе · "+ago(p.room_at,now)),
       report && h("small",{},report),
       !p.stale && p.subagents!=null && h("small",{},"Субагенты · "+p.subagents),
       missingLine(p)));
 }
 
-function selectedPassport(actor, data, open, choose, actors, items) {
+function selectedPassport(actor, data, open, choose, actors, items, search) {
   const d = data.dispatcher;
   const person = actor.person;
   const dispatcher = actor.kind === "dispatcher";
@@ -353,17 +360,18 @@ function selectedPassport(actor, data, open, choose, actors, items) {
     return systemPassport(actor, data, actors, items, choose, open, MODE);
   }
   const group = actor.kind === "group" && groupPassport(actor, data, choose, open, STATUS);
+  if (group && ["Разработка", "ОТК"].includes(actor.label)) group.append(searchButton(search));
   if (actor.role) return staffHeading(actor, group);
   if (group) return group;
   if (actor.profile || actor.hub || actor.kind === "financier") return null;
   if (actor.kind === "service") {
     const service = actor.service;
     return h("div", { class: "am-passport" },
-      facts([["Цепочка", service.queue_name || "Не указана"],
+      facts([["Цепочка", service.queue_name ? chainTitle(service.queue_name) : "Не указана"],
         ...(service.id === "sniffer" && data.sniffer.last_served_model ? [["Модель ответа", data.sniffer.last_served_model]] : [])]));
   }
   if (!person && !dispatcher) return h("small", { class: "muted" }, "Паспорт не подтверждён");
-  if (person) return h("div",{class:"am-person am-worker"},face(person.reference),
+  if (person) return h("div",{class:"am-person am-worker"},avatar(sessionKey(person), person.label),
     h("div",{},h("h2",{},actor.label),
       h("small",{},[STATUS[person.status] || "На связи",person.model || "Модель не сообщена",person.effort]
         .filter(Boolean).join(" · ")),
@@ -384,20 +392,38 @@ export function agentsView(root, ctx) {
   const registry = promptRegistry(redraw);
   const staff = staffRegistry(redraw);
   const access = connectorAccess(redraw);
-  let pendingAgent = ctx.params?.agent;
+  let pending = ctx.params;
   let actors;
+  const finder = agentDirectory(item => item.local ? open("finance") : choose(item.id, true));
+  finder.back = () => search();
+  function search(term) {
+    selection = null;
+    redraw();
+    finder.reveal(root, term);
+  }
   function go(params) {
-    pendingAgent = params?.agent;
-    const candidates = pendingAgent && actors && [...actors.values()];
-    const target = candidates && (candidates.find(a => a.kind === pendingAgent || a.service?.id === pendingAgent ||
-      a.role?.id === pendingAgent) || candidates.find(a => a.role?.tools.some(tool=>tool.id===pendingAgent)));
-    if (!target) return;
-    pendingAgent = null;
-    choose(target.id, true);
+    pending = params;
+    if (!pending || !actors) return;
+    const {agent, reference, profile, actor, search:term} = pending;
+    const id = reference ? registeredId(reference) : profile ? profileId(profile) : actor ? identity(actor) : null;
+    if (id && (actors.has(id) || finder.find(id))) {
+      pending = null;
+      return choose(id, true);
+    }
+    if (term) {
+      pending = null;
+      return search(term);
+    }
+    const candidates = agent ? [...actors.values()] : [];
+    const target = candidates.find(a => a.kind === agent || a.service?.id === agent || a.role?.id === agent) ||
+      candidates.find(a => a.role?.tools.some(tool=>tool.id===agent));
+    if (!agent || target) pending = null;
+    if (target) choose(target.id, true);
   }
   let hub;
   const refreshAgents = () => { hub = null; return view.refresh({keepInput:true}); };
   const saved = () => { cached = sniffer = null; return refreshAgents(); };
+  const freed = () => { invalidate(); return refreshAgents(); };
   let cached = null, sniffer = null, selection = null;
   const choose = (id, force = false) => {
     const previous = root.querySelector(".am-panel [data-selected-editor]");
@@ -431,14 +457,16 @@ export function agentsView(root, ctx) {
     }
     const room = await overview;
     await positions;
-    return {...data, pulseReceivedAt, financier:await financier, profiles:(await team)?.agents ?? null, hubs:(await hubData)?.agents ?? null, activity: await activity ?? null, people: room?.executors || [], roomAvailable: room !== null,
+    return {...data, pulseReceivedAt, financier:await financier, profiles:(await team)?.agents ?? null, local:(await team)?.local_agents ?? [], hubs:(await hubData)?.agents ?? null, activity: await activity ?? null, people: room?.executors || [], registrations: room?.registrations || [], officeAt: room?.generated_at, roomAvailable: room !== null,
       dispatcherChain:cached && cached.name === name ? cached.chain : null, sniffer: await sniffer.data};
   }, draw);
   function draw(data, reload) {
     latest = { data, reload };
-    if (pendingAgent) queueMicrotask(() => go({agent:pendingAgent}));
+    finder.update(data);
+    if (pending) queueMicrotask(() => go(pending));
     const now = parseUtc(data.generated_at);
     const people = roster(data);
+    claimPortraits(people.map(sessionKey));
     const deadline = Math.min(...people.map(person =>
       Math.min(person.pulseDeadline ?? Infinity, person.currentTask?.deadline ?? Infinity)));
     clearTimeout(expiryTimer);
@@ -450,11 +478,14 @@ export function agentsView(root, ctx) {
       h("div",{class:"role-heading"},h("h1", {}, "Работа агентов"),staff.actions(actors?.get(selection)?.role)),
       counters(present),
       agentMap(directory, people, selection, choose, open,
-        (actor, all, items) => selectedPassport(actor, data, open, choose, all, items),
+        (actor, all, items) => actor.stateName ? recordHeading(actor)
+          : selectedPassport(actor, data, open, choose, all, items, () => search()),
         (actor, all) => {
           actors = all;
           if (actor?.kind === "coordinator") return null;
-          if (actor?.person) return developerInfo(actor.person,now,open);
+          if (actor?.stateName) return recordPanel(actor, open, freed);
+          if (actor?.person) return developerInfo(actor.person,now,open,
+            data.registrations.find(r => r.reference === actor.person.reference), freed);
           const flow = agentFlow(data, people, now, open, () => view.refresh({keepInput:true}), saved, registry);
           const finance = financierCard(data.financier, open, saved, true);
           const dispatcherRole = actor?.kind === "dispatcher" && directory.roles.find(role=>
@@ -479,7 +510,7 @@ export function agentsView(root, ctx) {
           const hubs = data.hubs?.filter(hub=>!directory.managed.some(s=>s.hub_name===hub.name && !managed.includes(s)));
           return settingsPanel(actor,flow,connectedAgents({...data,managed,roles:directory.roles,hubs},
             ctx,refreshAgents,saved,mounted,finance,registry),access.forActor(actor));
-        }))];
+        }, finder))];
   }
   // Следующий опрос приносит новые сигналы. Локальный таймер снимает просроченные сессии между опросами.
   const timer = setInterval(() => {

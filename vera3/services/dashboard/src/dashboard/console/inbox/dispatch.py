@@ -7,7 +7,7 @@ import os
 
 from fastapi import HTTPException
 from vera_shared.db.models import EventRow
-from vera_shared.inbox import live_dispatcher
+from vera_shared.inbox import business, live_dispatcher
 from vera_shared.inbox.clarification import KIND as CLARIFICATION
 from vera_shared.inbox.clarification import is_answered
 from vera_shared.inbox.policy import confidence_threshold
@@ -257,12 +257,12 @@ async def save_decision(ident: int, decision: str, reason: str, task_id: str | N
                   if previous and k in previous}
         if facts.get("review") or facts.get("reaction") == "finance" or timing.get("reaction") == "payment_notice":
             timing.pop("reaction", None)
-        if facts.get("project_rule") == "veranda_mail":
+        if facts.get("project_rule") in ("veranda_mail", business.RULE):
             timing.pop("reaction", None)
             async with st._use() as db:
                 event = await db.get(EventRow, ident, with_for_update=True)
                 if event is not None:
-                    event.project = "veranda"
+                    event.project = str(facts.get("project") or "veranda")
         now = st.clock()
         return await st.put(repo.RECEIPT, str(ident), {"decision": decision, "reason": reason,
                                                       "task_id": task_id, "at": now, **facts, **timing,
@@ -380,6 +380,12 @@ async def process(rows: list[Row], job: int | str | None = None, lock: str | Non
             if item.get("project") in {"itstep", "sinos"}:
                 route = "work"
             if route == "to_finance":
+                async with st._use() as db:
+                    report = await business.keep_in_project(db, row, item)
+                if report:
+                    await save_decision(ident, "memory", business.REASON, reaction="memory", project_rule=business.RULE,
+                                        dispatcher_reaction="no_action", summary=business.REASON, **facts)
+                    continue
                 await save_decision(ident, "memory", "Передано Финансисту", reaction="finance",
                                     dispatcher_reaction="to_finance", summary="Передано Финансисту", **facts)
                 continue

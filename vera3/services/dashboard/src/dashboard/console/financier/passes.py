@@ -11,10 +11,12 @@ from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.financier import (
     agent,
+    bank_offers,
     deps_io,
     deps_ledger,
     deps_plan,
     event_review,
+    owner_rules,
     resume,
     runs,
     suggestions,
@@ -101,6 +103,7 @@ async def _inbox(ctx: Ctx, ask: agent.Ask | None, done: dict[int, Any]) -> tuple
 async def daily_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]:
     """Новые операции после курсора и финансовые входящие от диспетчера (reaction=to_finance)."""
     started, missing = utc_naive_now(), set[str]()
+    await owner_rules.learn_quietly(ctx.refs)  # ответ владельца — правило уже для операций этого прохода
     cursor = await runs.last_value("daily", "cursor")
     found = await deps_ledger.transactions(ctx.refs, after_id=cursor, since=started - FRESH,
                                            limit=DAILY_LIMIT)
@@ -138,6 +141,7 @@ async def daily_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]:
     pending = sum(1 for r in done.values() if r and r.get("pending")) + len(waiting)
     summary = {**_tally(results, missing, failed), "inbox": handled + events, "events": events,
                 "pending": pending, "cursor": cursor, "inbox_cursor": inbox_cursor}
+    summary["suggested"] += await bank_offers.refresh(ctx.refs)
     return await _finish("daily", started, summary, missing)
 
 

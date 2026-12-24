@@ -132,6 +132,16 @@ async def events(*, since: datetime | None = None, before: tuple[datetime, int] 
         return [dict(r) for r in result.mappings()]
 
 
+async def first_origin(ids: list[int]) -> tuple[str, datetime] | None:
+    """Канал и время самого раннего видимого события, без содержимого."""
+    if not ids:
+        return None
+    async with get_session() as s:
+        row = (await s.execute(select(E.source, E.occurred_at).where(
+            E.id.in_(ids), E.triage_status != HIDDEN_STATUS).order_by(E.occurred_at, E.id).limit(1))).first()
+    return (row.source, row.occurred_at) if row else None
+
+
 async def details(ids: list[int], keys: list[str]) -> tuple[set[int], dict, dict]:
     indexed, context, tasks = set(), {}, {}
     async with get_session() as s:
@@ -177,6 +187,18 @@ async def existing(ids: list[int]) -> dict[int, str]:
                 linked[key] = tasks[0]
     refs = await obligation_refs(ids)
     return {**{n: next(iter(items)) for n, items in refs.items() if len(items) == 1}, **linked}
+
+
+async def finished(ids: list[int]) -> set[int]:
+    """События, по которым карточка уже закрыта или отменена: владельцу по ним решать нечего."""
+    linked = await existing(ids)
+    keys = {ident: linked.get(ident, f"vera-inbox-{ident}") for ident in ids}
+    if not keys:
+        return set()
+    async with get_session() as s:
+        over = set(await s.scalars(select(Task.task_id).where(
+            Task.room == office_room(), Task.task_id.in_(keys.values()), Task.status.in_(("done", "cancelled")))))
+    return {ident for ident, key in keys.items() if key in over}
 
 
 async def voice_owned(ident: int) -> bool:

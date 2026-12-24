@@ -21,17 +21,23 @@ Code layout (one responsibility per file):
    resolves rare peers only after seeing them once — without the warm-up,
    `/media/download` on such peers fails with "Could not find the input
    entity". Best-effort: the worker starts either way.
-3. media-worker polls pending events (batch of 3, every 10s), **voice/audio
+3. media-worker polls pending events (every 3s, one row per free lane), **voice/audio
    first, then newest** (`ORDER BY (media_kind IN ('voice','audio')) DESC,
    id DESC`). Speech goes through the fast, cheap whisper pool and is the
-   most valuable content, so it is never stuck behind slow free-tier vision;
+   most valuable content, so a free lane takes it before any photo;
    within each class, live media (highest id) is claimed ahead of re-processed
    backlog (lower id), so a bulk requeue of old recognition failures can't
    starve fresh incoming messages — see "Re-recognising the backlog" below.
    While the **vision** circuit is open (budget cap / no provider), the loop
    claims `voice_only=True` — photos wait for vision to recover, but voice/audio
    keep transcribing through the separate whisper pool (which isn't capped), so
-   a vision cap no longer stalls speech. `_claim_batch`
+   a vision cap no longer stalls speech. An idle lane polls every `MEDIA_POLL_S`
+   during the cooldown too: until 2026-12-24 it slept up to 60 s of it, and a
+   voice message received meanwhile waited. This covers only the wait for a free
+   lane's next poll: two slow rows can still hold both lanes (step 4), and with a
+   `backfill_max_per_hour` cap a spent minute budget holds voice as well. With such
+   a cap every idle poll reserves one unit of the budget shared with triage,
+   in a cooldown as at any other time. `_claim_batch`
    does the claim as ONE atomic `UPDATE ... FOR UPDATE SKIP LOCKED ...
    RETURNING` that stamps a `MEDIA_LEASE_MIN`-minute (default 50)
    `media_next_retry_at` lease on the
@@ -40,26 +46,24 @@ Code layout (one responsibility per file):
    actually processed, so a second worker instance (or the next poll
    tick, if finalize crashed) could re-claim and double-process the same
    event.
-4. The claimed batch is processed **concurrently** (`asyncio.gather` over
-   `_handle_row`), not row by row. Sequential processing capped throughput at
-   one photo at a time — 145 s each, so 24/hour — while the broker's single
-   local-vision slot sat idle 88% of the time (measured 2026-09-12 over 5 h:
-   local 75 ok @150 s, gemini 27 ok @3.3 s, openrouter 0 ok / 42
-   rate-limited). The queue was waiting on us, not on the broker.
+4. Rows are processed in `MEDIA_BATCH` **lanes** (`_lane`). A lane claims its next
+   row as soon as it has finished the previous one and never waits for its
+   neighbour. Until 2026-12-24 two rows were claimed together, and the next claim
+   waited for the slower one: on 2026-12-23 one photo ran into the 900 s ceiling,
+   and three voices received meanwhile were claimed after 635, 803 and 877 s. The
+   dispatcher waits for the text, so that wait makes the input late. That photo
+   was slow on the broker's local model, which is gone since AIbroker #327
+   (2026-12-23). Two slow rows can still hold both lanes.
    `_handle_row` swallows its own exceptions so one bad row cannot sink its
    neighbours and leave them claimed until the lease expires.
-   **`MEDIA_BATCH` is therefore also the concurrency limit**, and it was
-   lowered 3 → 2 when concurrency landed, for two independent reasons:
+   **`MEDIA_BATCH` is the concurrency limit**: two lanes, not three, for two reasons:
    *memory* — the per-photo peak (raw 25 + b64 33 + data-URI in the JSON 33 +
-   httpx body 33 ≈ 124 MB at the 25 MB download cap) is now simultaneous, so
+   httpx body 33 ≈ 124 MB at the 25 MB download cap) is simultaneous, so
    `BATCH × 124 + 50 MB runtime` must fit `mem_limit` (2 × 124 + 50 = 298 MB
    under 384m; three would be 422 MB, over it — asserted by
-   `test_batch_fits_the_container_memory_ceiling`); and *pressure* — the
-   broker has ONE local-vision slot, so a third stream would only queue
-   behind the other two and then spill onto cloud keys that already answered
-   429 even under one-at-a-time submission. Two streams are what it takes to
-   keep the local slot from idling. The lease also stops scaling with the
-   batch: it now only has to cover the worst single row.
+   `test_batch_fits_the_container_memory_ceiling`); and *pressure* — free cloud
+   keys answered 429 even under one-at-a-time submission. The lease does not
+   scale with the number of lanes: it has to cover the worst single row.
 5. For each: POST to ingestor-telegram `/media/download` → bytes + mime.
    That endpoint downloads through `ingestor_telegram.media_download.
    download_capped()`, which enforces the 25 MB cap **before** any bytes
@@ -76,18 +80,16 @@ Code layout (one responsibility per file):
 6. Photo → **broker `POST /v1/chat?capability=vision`** with OpenAI-style
    multimodal content (`text` block + `image_url` data-URI) and an
    OCR/caption prompt (Russian, 1-3 sentences + verbatim text under
-   `Текст:` if readable). The broker picks a vision key (gemini →
-   anthropic → openai) — no provider keys live in media-worker.
+   `Текст:` if readable). The broker picks a vision key: free cloud
+   keys first (gemini, then the other pools), a paid key only on the final retry
+   (AIbroker #327) — no provider keys live in media-worker.
    The poll deadline for one photo is `MEDIA_VISION_DEADLINE_S`
-   (default 900 s), not the client-wide 120 s: the broker can serve vision
-   from a **local** model (`local/qwen3vl`), which is unlimited but slow —
-   measured 42 s min / 117 s avg / 222 s max on 2026-09-01, so 5 of 8 local
-   jobs used to overrun the 120 s ceiling. The broker still finished them;
-   Vera had already given up, and the photo burned a retry and degraded
-   after three rounds. The 420 s ceiling set that day stopped fitting within
-   a week: by 2026-09-12 the model's median was 120–180 s and **57 jobs a
-   day (16% of the work) hit 420 s and were abandoned** — 6.6 worker-hours
-   thrown away. An abandoned job is worse than a slow one, hence 900 s.
+   (default 900 s), not the client-wide 120 s: while the free keys are busy, the
+   job waits in the broker's queue, and an abandoned job is worse than a slow one:
+   the work is lost and the photo burns a retry. The value was measured in
+   September 2026 for the broker's local model (median 120–180 s, 57 jobs a day
+   over the earlier 420 s ceiling). That model was removed on 2026-12-23
+   (AIbroker #327), and the ceiling has not been measured again since.
    And even past 900 s the job is no longer lost: the deadline surfaces as
    `LLMJobPending(job_id)`, `_process_one` hands the id back as
    `carry_meta={"media_job_id": …}`, `_on_failure` persists it on the retry
@@ -99,7 +101,7 @@ Code layout (one responsibility per file):
    jobs waited 1 500 s in the broker's queue, were abandoned at 900 s and
    recomputed from scratch on retry.
    **Invariant:** `MEDIA_LEASE_MIN * 60 >= MEDIA_BATCH *
-   MEDIA_VISION_DEADLINE_S` — the batch is processed sequentially, so a
+   MEDIA_VISION_DEADLINE_S` — a margin over the worst single row. A
    shorter lease would let a sibling replica re-claim the last row while
    it is still being recognised (`test_lease_covers_worst_case_batch`).
 7. Voice/audio → **broker `POST /v1/transcribe`** (multipart upload).
@@ -115,6 +117,10 @@ Code layout (one responsibility per file):
    `metadata.media_recognition='ok_broker'`. Finalize SQL guards on
    `triage_status='media_pending'` so a worker that outlived its lease
    can't append the text a second time.
+9. After a final result (text or degrade, not a retry) `try_wake()` from
+   `vera_shared.inbox.wake` makes the waiting inbox job due at once, so the
+   dispatcher judges the photo by its text. A failed wake-up only logs a warning:
+   the job keeps its own check time. See [server-dispatcher.md](server-dispatcher.md).
 
 ## Retry + degrade (no more queue stalls)
 
@@ -147,7 +153,7 @@ lost. When keys are added later, re-seed degraded events if desired.
 - `BROKER_URL` — broker base, e.g. `https://aib.zapleo.com`
 - `BROKER_PROJECT_KEY` — `aib_prj_…`; project must hold `llm:vision` +
   `llm:audio` scopes (set on the `vera` project)
-- `MEDIA_POLL_S` (default 10), `MEDIA_BATCH` (default 3)
+- `MEDIA_POLL_S` (default 3), `MEDIA_BATCH` (default 2, lanes)
 - `MEDIA_VISION_DEADLINE_S` (default 900) — per-photo broker poll ceiling
 - `MEDIA_LEASE_MIN` (default 50) — claim lease; must cover
   `MEDIA_BATCH * MEDIA_VISION_DEADLINE_S`
@@ -158,7 +164,7 @@ audio is capped at 25 MB (mirrors the broker's limit); larger files degrade.
 ## Cost
 
 Goes through the broker's free-first chains:
-- Vision: gemini free → anthropic → openai
+- Vision: free keys first (gemini, then the other pools), a paid key only on the final retry
 - Whisper: broker-hosted whisper → provider fallback (см. конфиг брокера)
 
 ## Media kinds

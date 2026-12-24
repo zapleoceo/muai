@@ -78,13 +78,16 @@ def request_key(client_id: str, request_id: str) -> str:
 
 
 async def claim(client_id: str, grant_family: str, request_id: str, chat_id: int,
-                reply_to: int | None, text: str) -> Claim:
-    """Atomically own this request_id, or report what an earlier attempt left."""
+                reply_to: int | None, text: str, *, whole: bool = False) -> Claim:
+    """Atomically own this request_id, or report what an earlier attempt left.
+
+    `whole` keeps the full text: a message to the owner himself is delivered by the bot.
+    """
     key, fingerprint, now = request_key(client_id, request_id), \
         pending.payload_hash(chat_id, reply_to, text), utc_naive_now()
     row = DuetPendingSend(id=key, client_id=client_id, grant_family=grant_family,
                           chat_id=chat_id, chat_title="", reply_to=reply_to,
-                          text=crypto.encrypt(preview(text), secret=pending._key()),
+                          text=crypto.encrypt(text if whole else preview(text), secret=pending._key()),
                           payload_hash=fingerprint, status=CLAIMED, created_at=now,
                           expires_at=now, decided_at=now)
     try:

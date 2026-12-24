@@ -20,6 +20,8 @@ from vera_shared.timeutil import utc_naive_now
 
 KINDS = ", ".join(f"'{k}'" for k in POSTING_KINDS)
 STATUSES = ("explained", "unknown", "pending")  # unknown — вся очередь разбора; pending — ещё не разбиралась
+# На что владелец может ответить. Не разбиравшаяся тоже: автоматический разбор может быть выключен
+ANSWERABLE = ("unknown", "needs_owner", "pending")
 SIGNS = {"in": "t.amount > 0", "out": "t.amount < 0"}
 MAX_LIMIT = 200
 MAX_EXPLANATION = 300
@@ -57,6 +59,10 @@ _CONTOUR = f"a.provider_ref IN :refs AND t.op_type IN ({KINDS})"
 
 def _open(status: str) -> str:
     return f"({status}) IN ('unknown', 'needs_owner')"
+
+
+def _answerable(status: str) -> str:
+    return f"COALESCE({status}, 'pending') IN ({', '.join(repr(s) for s in ANSWERABLE)})"
 
 
 def _aware(s, moment: datetime) -> datetime:
@@ -111,6 +117,27 @@ async def review_count(refs: set[str]) -> int:
         return int(await s.scalar(stmt, {"refs": sorted(refs)}) or 0)
 
 
+def _rows(f5: bool, where: list[str], tail: str = ""):
+    fields = ", ".join(f"{explain_repo.explanation_field(k, f5)} AS {k}"
+                       for k in ("status", "explanation", "explained_by", "confidence"))
+    return text(
+        "SELECT t.id, t.account_id, t.at, t.amount, t.currency, t.counterparty_raw, t.description, t.category,"
+        f" {fields}, a.name AS account_name, a.source{_POSTINGS}{explain_repo.explanation_join(f5)}"
+        f" WHERE {' AND '.join(where)} ORDER BY t.at DESC, t.id DESC{tail}"
+    ).columns(at=DateTime(timezone=True))
+
+
+async def named(refs: set[str], ids: set[int]) -> dict[int, dict[str, Any]]:
+    """Названные операции личного контура по номеру. Чужих и удалённых в ответе нет."""
+    if not refs or not ids:
+        return {}
+    async with get_session() as s:
+        stmt = _rows(await _f5_available(s), [_CONTOUR, "t.id IN :ids"]).bindparams(
+            bindparam("refs", expanding=True), bindparam("ids", expanding=True))
+        rows = (await s.execute(stmt, {"refs": sorted(refs), "ids": sorted(ids)})).all()
+    return {r.id: _view(r, {}) for r in rows}
+
+
 async def page(refs: set[str], *, account_id: int | None = None, sign: str = "", status: str = "",
                before: str = "", limit: int = 50) -> dict[str, Any]:
     """Одна страница ленты, новые сверху; `next` — курсор следующей страницы или None."""
@@ -137,13 +164,7 @@ async def page(refs: set[str], *, account_id: int | None = None, sign: str = "",
             where.append(f"({effective_status}) = 'explained'")
         elif status == "pending":
             where.append(f"({effective_status}) IS NULL")
-        fields = ", ".join(f"{explain_repo.explanation_field(k, f5)} AS {k}"
-                           for k in ("status", "explanation", "explained_by", "confidence"))
-        stmt = text(
-            "SELECT t.id, t.account_id, t.at, t.amount, t.currency, t.counterparty_raw, t.description, t.category,"
-            f" {fields}, a.name AS account_name, a.source{_POSTINGS}{explain_repo.explanation_join(f5)}"
-            f" WHERE {' AND '.join(where)} ORDER BY t.at DESC, t.id DESC LIMIT :limit"
-        ).columns(at=DateTime(timezone=True)).bindparams(bindparam("refs", expanding=True))
+        stmt = _rows(f5, where, " LIMIT :limit").bindparams(bindparam("refs", expanding=True))
         if cur:
             args["before_at"] = _aware(s, cur[0])
         rows = (await s.execute(stmt, args)).all()
@@ -175,7 +196,7 @@ class AlreadyDecided(LookupError):
 
 async def classify(refs: set[str], tx_id: int, explanation: str) -> None:
     """Владелец разобрал одну операцию: explained/owner/1.0. Проверка состояния и UPDATE — в одной транзакции:
-    границы (личный контур, статус unknown|needs_owner) стоят в самом UPDATE, поэтому ответ из устаревшей вкладки
+    границы (личный контур, статус из ANSWERABLE) стоят в самом UPDATE, поэтому ответ из устаревшей вкладки
     не затирает уже разобранную запись. Нет такой в контуре — NotFound, уже разобрана — AlreadyDecided
     (транзакция откатывается, ничего не меняется). Пакетный разбор «похожих» здесь намеренно отсутствует."""
     explanation = " ".join(explanation.split())[:MAX_EXPLANATION]
@@ -192,7 +213,7 @@ async def classify(refs: set[str], tx_id: int, explanation: str) -> None:
         done = await s.scalar(text(
             "UPDATE fin_transactions AS t SET status = 'explained', explanation = :text, explained_by = 'owner',"
             " confidence = 1.0, explained_at = :now, updated_at = :now"
-            f" WHERE t.id IN ({scoped} AND {_open(effective_status)})"
+            f" WHERE t.id IN ({scoped} AND {_answerable(effective_status)})"
             f" AND NOT COALESCE(({explain_repo.OWNER_ANSWER}), false) RETURNING id"
         ).bindparams(bindparam("refs", expanding=True)), args)
         if done:

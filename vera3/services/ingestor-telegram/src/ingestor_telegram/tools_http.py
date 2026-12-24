@@ -179,4 +179,13 @@ def build_app(client: TelegramClient | None, *, media_client=None) -> FastAPI:
         t.add_done_callback(_bg_tasks.discard)
         return {"started": True, "last": state["last"]}
 
+    @app.get("/tools/sync_project_rosters")
+    async def project_rosters_status(
+        x_internal_secret: str | None = Header(None, alias="X-Internal-Secret"),
+    ) -> dict[str, Any]:
+        """Идёт ли опрос и чем кончился прошлый; сам ничего не запускает."""
+        _check_secret(x_internal_secret)
+        from ingestor_telegram.roster_sync import state
+        return {"running": state["running"], "last": state["last"]}
+
     return app

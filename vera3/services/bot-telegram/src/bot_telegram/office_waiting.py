@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from html import escape
 from typing import Any
 
@@ -12,7 +12,6 @@ from sqlalchemy import select
 from vera_shared.control import OFFICE_WAITING_SIGNAL, get_control
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
-from vera_shared.db.models_react import DEFAULT_TZ
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.waiting_cards import WaitingCard, waiting_cards
@@ -20,9 +19,11 @@ from vera_shared.redact_view import redact_view
 from vera_shared.room.attention import humanize
 from vera_shared.room.office_report import task_link
 from vera_shared.room.stall_rules import short
-from vera_shared.timeutil import utc_naive_now
+from vera_shared.timeutil import owner_local, utc_naive_now
 from vera_shared.voice_help.delivery_claim import classify_send_error
-from zoneinfo import ZoneInfo
+
+from bot_telegram.message_style import card as styled
+from bot_telegram.message_style import link
 
 log = logging.getLogger(__name__)
 KIND = "office_tg_waiting"
@@ -37,13 +38,12 @@ Send = Callable[[str, str], Awaitable[int]]
 def _message(cards: list[WaitingCard], room: str, now: datetime) -> tuple[str, str]:
     """HTML with links and the same text without them. Private cards are only counted."""
     named = [card for card in cards if not card.private]
-    head = [f"Никто не берёт задачи Офиса: {len(cards)}", ""]
-    html, plain = list(head), list(head)
+    headline = f"Никто не берёт задачи Офиса: {len(cards)}"
+    html, plain = [styled(headline), ""], [headline, ""]
     for card in named[:SHOWN]:
         title = short(redact_view(card.title), 84)
         tail = f" (ждёт {humanize(now - card.since)}{', ' + card.reason if card.reason else ''})"
-        html.append(f'• <a href="{escape(task_link(card.task_id, room))}">{escape(title, quote=False)}</a>'
-                    + escape(tail, quote=False))
+        html.append(f"• {link(title, task_link(card.task_id, room))}{escape(tail, quote=False)}")
         plain.append(f"• {title}{tail}")
     rest = []
     if len(named) > SHOWN:
@@ -56,7 +56,7 @@ def _message(cards: list[WaitingCard], room: str, now: datetime) -> tuple[str, s
 
 
 def awake(now: datetime) -> bool:
-    return now.replace(tzinfo=UTC).astimezone(ZoneInfo(DEFAULT_TZ)).hour in DAY
+    return owner_local(now).hour in DAY
 
 
 def _general(state: dict[str, Any], now: datetime) -> bool:

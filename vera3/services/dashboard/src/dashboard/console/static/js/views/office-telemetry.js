@@ -1,4 +1,5 @@
-import { api, box, button, h, sub, tool } from "../kit.js";
+import { api, box, button, fill, h, sub, tool } from "../kit.js";
+import { accountingSection } from "./office-accounting.js";
 import { ganttChart, volumeChart } from "./office-telemetry-charts.js";
 
 const fmt = new Intl.NumberFormat("ru-RU");
@@ -66,13 +67,14 @@ function questions(rows) {
 export function telemetryView(root) {
   let period = "24h", run = 0;
   const body = box("od-body");
+  const accounting = accountingSection(() => period);
   const stamp = h("p", {class:"od-meta",role:"status"});
   const refreshButton = tool("Обновить дашборд", "refresh", refresh);
-  const periodControls = PERIODS.map(([id,label]) => button(label, () => {period=id; refresh();}));
-  root.replaceChildren(box("page od-page", box("od-hero",
+  const periodControls = PERIODS.map(([id,label]) => button(label, () => {period=id; refresh(); accounting.load();}));
+  fill(root, box("page od-page", box("od-hero",
     box("od-head", sub("ОФИС / НАБЛЮДЕНИЕ"), h("h1", {}, "Дашборд Офиса"), stamp),
     box("od-controls", h("div", {class:"od-periods",role:"group","aria-label":"Период"}, ...periodControls),
-      refreshButton)), body));
+      refreshButton)), body, accounting.node));
 
   async function refresh() {
     const mine = ++run;
@@ -83,21 +85,27 @@ export function telemetryView(root) {
       const d = await api("office/telemetry?period="+period);
       if (mine !== run) return;
       stamp.textContent = "Замер " + local.format(new Date(d.now)) + " · " + local.resolvedOptions().timeZone;
-      body.replaceChildren(
+      fill(body,
         pane("Входящие", d.current.inbox, INBOX, volumeChart(d,"inbox"), periodMetrics(d.period_metrics,"inbox")),
         h("section", {class:"od-card od-flow"}, box("od-chart-main", h("h2", {}, "Задачи"), volumeChart(d,"tasks")),
           priorityPane(d.current.tasks, periodMetrics(d.period_metrics,"tasks"))),
         d.flow_truncated ? h("p", {class:"od-notice",role:"status"}, "Не весь поток поместился в выборку. Выберите меньший период.") : null,
         h("section", {class:"od-card od-gantt-card"}, box("od-section-title", h("h2", {}, "Гант исполнителей"),
-          h("span", {class:"od-tag"}, "Только подтверждённая аренда")),
+          h("span", {class:"od-tag"}, "Владение и работа отдельно")),
           ganttChart(d), h("p", {class:"od-footnote"},
-            "Точки — фактическое время. Активная аренда показана только до замера, не до будущего срока.",
-            d.leases.gaps ? " Пропуски журнала: "+count(d.leases.gaps)+". Они не дорисованы." : "")),
+            "Владение — карточка закреплена за исполнителем, внутри могут быть простои. Работа — от записанного начала до "
+            + "записанного конца запуска: внутри модель и инструменты, это не чистое время модели. Пересечения запусков одного "
+            + "исполнителя считаются один раз. Если границы не записаны, виден только интервал от постановки до получения "
+            + "результата: в него входит очередь, и работой он не считается. Запрос к модели отмечен моментом отправки: "
+            + "начало ответа не записано. Время ответа складывается по всем запросам, в том числе параллельным.",
+            d.leases.gaps ? " Пропуски в журнале владения: "+count(d.leases.gaps)+". Они не дорисованы." : "",
+            d.work.missing_starts ? " Запусков без записи о начале: "+count(d.work.missing_starts)+". Они не показаны." : "",
+            d.work.truncated ? " Запусков слишком много: показаны последние, время неполное." : "")),
         questions(d.current.questions));
     } catch {
       if (mine !== run) return;
       stamp.textContent = "Данные временно недоступны";
-      body.replaceChildren(box("od-card od-empty", h("p", {}, "Не удалось получить наблюдения Офиса."),
+      fill(body, box("od-card od-empty", h("p", {}, "Не удалось получить наблюдения Офиса."),
         button("Повторить", refresh)));
     } finally {
       if (mine === run) refreshButton.disabled = false;

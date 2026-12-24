@@ -17,6 +17,7 @@ in the commit message (for cosmetic refactors only).
 | [voice-preliminary.md](./voice-preliminary.md) | Предварительный ответ Веры сразу и проверка/дополнение исполнителем (`VERA_PRELIMINARY_CONFIRMED`) |
 | [model-pilots.md](./model-pilots.md) | Замер 09.2026: PaddleOCR-VL против vision-моделей, parakeet против whisper — цифры, выводы, скрипты пилота |
 | [brain.md](./brain.md) | Triage worker, agent loop, search synthesis, memory |
+| [knowledge-wiki.md](./knowledge-wiki.md) | Единый слой знаний (LLM Wiki): очередь фактов, отсев, факты и версии, доступ по источникам — этап 1 (чистое ядро) |
 | [api.md](./api.md) | Gateway endpoints, dashboard routes |
 | [deploy-ops.md](./deploy-ops.md) | rsync deploy, secrets, monitor, runbook |
 | [domain-model.md](./domain-model.md) | Postgres schema (events, usage_log, gmail_accounts, …) |
@@ -24,10 +25,12 @@ in the commit message (for cosmetic refactors only).
 | [conventions.md](./conventions.md) | File layout, async, types, comments |
 | [links.md](./links.md) | Связи событий с людьми (`event_entities`): автор, получатель, участники созвона, упомянутые; прозвища в области; круг разговора; фильтры поиска и MCP |
 | [office-panel.md](./office-panel.md) | Пульт my.zapleo.com: вход, API, экраны, что настоящее и что ждёт этапов Офиса v2 |
+| [console-library.md](./console-library.md) | Значки и портреты Пульта вне git: адрес, папка на сервере, список соответствий |
 | [mcp-hub.md](./mcp-hub.md) | MCP-хаб: один вход `/hub/mcp` для агентов, апстримы по проектам, токен и права на агента, зашифрованные секреты, журнал вызовов, админка `/hub` |
 | [mcp-inventory-2026-11-27.md](./mcp-inventory-2026-11-27.md) | Инвентаризация MCP-соединений владельца на 27.11.2026 (исходные данные хаба) |
 | [office-lease-identity.md](./office-lease-identity.md) | Аренда задач по экземплярам: principal × instance × epoch, `room_instance_hello`, rebind/takeover, legacy и канарейка (миграция 067) |
 | [office-self-pickup.md](./office-self-pickup.md) | Исполнители берут карточки сами: `OFFICE_SELF_PICKUP`, серверные исполнители, правила сторожа, откат |
+| [office-batches.md](./office-batches.md) | Смежные готовые карточки выдаются пачкой, разным исполнителям разные пачки: `OFFICE_PM_BATCHES`, порядок, файлы, ограничения |
 | [office-dispatch.md](./office-dispatch.md) | Офис v2, E1: диспетчер раундов 0/5/10/15 с в тени (`OFFICE_DISPATCH`), порт Router, SLA захвата (миграция 068) |
 | [office-pick-discipline.md](./office-pick-discipline.md) | Офис с нуля, O1: выбор исполнителя `agents.pick` v2 (доступ → качество → цена → загрузка) и дисциплина 30 мин / «ленивый» 15 мин (`OFFICE_DISCIPLINE`, миграция 099) |
 | [office-registry-adapter.md](./office-registry-adapter.md) | Офис v2, E1: реестр исполнителей для тени — `office_hello`/`office_wait`/пробы за `OFFICE_EXECUTOR_TOOLS`, повтор и утеря пробы, снимок `ExecutorDirectory` без непроверенных проектов, tier из конфига (миграция 075) |

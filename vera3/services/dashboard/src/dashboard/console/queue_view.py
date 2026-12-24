@@ -27,6 +27,7 @@ from vera_shared.room.personal import is_personal
 from vera_shared.room.task_number import task_number
 from vera_shared.timeutil import utc_naive_now
 
+from dashboard import tasks_repo
 from dashboard.console import live_repo, pm_handoff, task_effort, task_estimate
 from dashboard.console.areas import Area, AreaRules, area_of, load_rules
 from dashboard.console.contracts import (
@@ -41,6 +42,7 @@ from dashboard.console.contracts import (
     TaskCard,
 )
 from dashboard.console.project_filter import display_scope
+from dashboard.console.registrations import registration_reference
 from dashboard.console.waits import Waits, asks_owner, board_waits
 from dashboard.tasks_questions_view import Questions
 from dashboard.tasks_service import (
@@ -78,7 +80,9 @@ def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None,
     row = item.row
     live = row.lease_holder and row.lease_until is not None and row.lease_until > now
     holder = Holder(agent=row.lease_holder, session=row.holder_session,
-                    account=row.holder_account, lease_until=row.lease_until) if live else None
+                    account=row.holder_account, lease_until=row.lease_until,
+                    reference=registration_reference(row.holder_instance, row.holder_epoch)
+                    if row.holder_instance and row.holder_epoch else None) if live else None
     state, label, since = item.attention.state, item.attention.label_ru, item.attention.since
     asks = asks_owner(item)
     if (state == BLOCKED and not asks and not item.attention.owner_paused
@@ -254,6 +258,13 @@ def _actions(item: TaskItem, owner_paused: bool) -> list[str]:
     pause = "resume" if owner_paused else "pause"
     wait = ["wait_resolve"] if item.row.waiting_until is not None else []
     return ["continue", "snooze", pause, *wait, "cancel"]
+
+
+async def task_journal(room: str, task_id: str, limit: int, before_id: int | None) -> tuple[list[EventView], int]:
+    """One page of the card journal, oldest first, and the size of the whole journal."""
+    async with get_session() as s:
+        page = await tasks_repo.story_page(s, room, task_id, limit=limit, before_id=before_id)
+        return [_event(e) for e in page], await tasks_repo.story_size(s, room, task_id)
 
 
 async def task_card(room: str, task_id: str, now: datetime | None = None) -> TaskCard | None:

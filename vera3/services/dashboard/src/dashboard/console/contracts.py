@@ -18,6 +18,8 @@ class Holder(BaseModel):
     session: str | None
     account: str | None
     lease_until: datetime | None
+    #: регистрация держателя, та же метка, что в сводке; None — аренда без экземпляра
+    reference: str | None = None
 
 
 class JanitorNote(BaseModel):

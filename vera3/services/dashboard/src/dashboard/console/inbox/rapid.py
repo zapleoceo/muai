@@ -14,10 +14,11 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
-from vera_shared.inbox import attempts, policy
+from vera_shared.inbox import attempts, business, policy
 from vera_shared.inbox.answer_intent import NO_TASK_REASON, is_no_task_answer
 from vera_shared.inbox.clarification import owner_answer
 from vera_shared.inbox.sla import DECISION_SLA_MS
+from vera_shared.inbox.wake import MEDIA, TRIAGE
 from vera_shared.office.intake_common import office_room
 from vera_shared.room import task_open
 from vera_shared.room.task_events import record_event
@@ -65,6 +66,8 @@ MODEL_OUTAGE = "rule:model_unavailable"
 DOUBTS = ("rule:low_confidence", "rule:no_text")
 DOUBT_RECHECKS = 2
 WAITING_TEXT = ("pending", "processing", "media_pending")
+# The media worker always ends with a text or a refusal and wakes the job. This check covers a lost wake-up.
+MEDIA_CHECK = timedelta(minutes=5)
 DecisionAgent = Callable[[Row, float], Awaitable[Row]]
 
 
@@ -131,11 +134,16 @@ async def _ci(row: Row) -> Row:
 def _textless(row: Row) -> Row | None:
     """Wait while the media is being read. What stays empty and carries no signal needs nobody."""
     if row.get("status") in WAITING_TEXT:
-        return {"route": "specialist", "reaction": "media"}
+        return {"route": "specialist", "reaction": MEDIA}
     if (row.get("status") == "done" and not signals(row) and not row.get("owner_answer")
             and (row.get("triage") or {}).get("needs_action") is not True):
-        return {"route": "memory", "reaction": "media"}
+        return {"route": "memory", "reaction": MEDIA}
     return None
+
+
+def _triaged_meanwhile(row: Row, result: Row, status: str) -> bool:
+    """The triage ended during this pass, when its wake-up found nothing to wake."""
+    return result.get("reaction") == TRIAGE and row.get("status") in ("pending", "processing") and status == "done"
 
 
 def _recheck(ticket: Row, result: Row, *, fallback: bool) -> Row:
@@ -144,7 +152,7 @@ def _recheck(ticket: Row, result: Row, *, fallback: bool) -> Row:
     doubt = fallback and audit.get("by") in DOUBTS and ticket.get("rechecks", 0) < DOUBT_RECHECKS
     if audit.get("by") != MODEL_OUTAGE and not doubt:
         return result
-    return {**result, "route": "fallback", "reaction": "verify_after_triage", "review": False, "question": None,
+    return {**result, "route": "fallback", "reaction": TRIAGE, "review": False, "question": None,
             "_dispatcher": {**audit, "reaction": None}}
 
 
@@ -177,6 +185,9 @@ async def _reaction(row: Row, budget: float, agent: DecisionAgent | None = None)
         or meta.get("kind") in ("notification", "digest", "summary")
     ):
         return {"route": "memory", "reaction": "notice"}
+    # The text holds only a placeholder or a caption until the recognition ends.
+    if unified() and row.get("status") == "media_pending":
+        return {"route": "specialist", "reaction": MEDIA}
     if not (row.get("content") or "").strip():
         if not unified():
             return {"route": "specialist", "reaction": "media"}
@@ -213,7 +224,7 @@ def _fallback(row: Row) -> Row:
         or any(signal.get("type") == "task" for signal in signals(row))
     ):
         return {"route": "ops", "reaction": "internal_review"}
-    return {"route": "fallback", "reaction": "verify_after_triage"}
+    return {"route": "fallback", "reaction": TRIAGE}
 
 
 async def _prepare(row: Row, result: Row) -> None:
@@ -370,6 +381,11 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
                               else ("memory", "Источник скрыт или недоступен · без разбора"))
             jobs.finish(job, "excluded")
             return None
+        if result["route"] == "to_finance" and not result.get("review"):
+            # The locked event: a repeated triage may have found a request after the model was asked.
+            await business.keep_in_project(db, {
+                **row, "triage": fresh.triage_metadata, "status": fresh.triage_status, "nature": fresh.nature,
+                "meta": fresh.metadata_ or {}, "content": fresh.content_text}, result)
         route = "ask" if result.get("review") else result["route"]
         task = None
         level = result.get("importance")
@@ -379,13 +395,16 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
         one = unified()
         settled = result.get("_settled")
         check = result.get("own") or route in (*dispatch.ROLES, "to_finance") or (route == "linked" and row.get("_project_choice"))
+        check = check or result.get("project_rule") == business.RULE
         if route == "to_finance" and row.get("_unplaced"):
             check = False  # Finance finds the project of a payment itself.
         outdated = False
         if check and not await gate.current(db, row, result):
             outdated = await gate.changed(db, row)
+            if result.get("project_rule") == business.RULE:
+                result.pop("project_rule")
             if one and outdated:
-                result.update(review=False, reaction="verify_after_triage", _dispatcher=None)
+                result.update(review=False, reaction=TRIAGE, _dispatcher=None)
                 route = "fallback"
             else:
                 result.update(review=True, question="Изменились правила или проект. Как поступить с входящим?")
@@ -423,6 +442,9 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
         elif result.get("project_rule") == "veranda_mail":
             fresh.project = "veranda"
             reason = VERANDA_REASON
+        elif result.get("project_rule") == business.RULE and not hand:
+            fresh.project = result["project"]
+            reason = business.REASON
         extra = {k: result[k] for k in ("policy", "evidence", "pm_preparing") if k in result}
         if settled:
             extra.update({k: settled[k] for k in ("ci_key", "task_ids") if k in settled})
@@ -483,7 +505,7 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             extra["clarification"] = True
             reason = "Ответ получен. Диспетчер повторит разбор."
         now = utc_naive_now()
-        facts = jobs.receipt_time(fresh.received_at, now, target_ms)
+        facts = {**jobs.receipt_time(fresh.received_at, now, target_ms), **jobs.first_clock(ticket, previous)}
         if "_issued" in result:
             facts["delivery_ms"] = jobs.elapsed(fresh.received_at, result["_issued"])
         audit = result.get("_dispatcher")
@@ -514,7 +536,7 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
                     "archive",
                     "notice",
                     "internal_review",
-                    "verify_after_triage",
+                    TRIAGE,
                 )
                 else "assign" if route == "finance" else route,
                 "importance": result["importance"],
@@ -537,7 +559,14 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             if decision == "pending"
             else "decided"
         )
-        jobs.finish_input(job, state, task=task, **facts)
+        if state == "specialist" and result.get("reaction") == MEDIA and row.get("status") == "media_pending":
+            # The text may have arrived during this pass, when its wake-up found nothing to wake.
+            wait = MEDIA_CHECK if fresh.triage_status == "media_pending" else timedelta(0)
+            jobs.finish(job, state, due=now + wait, rechecks=1, task=task, **facts)
+        elif decision == "pending" and _triaged_meanwhile(row, result, fresh.triage_status):
+            jobs.finish(job, state, due=now, rechecks=job.body.get("rechecks", 0) + 1, task=task, **facts)
+        else:
+            jobs.finish_input(job, state, task=task, **facts)
         if audit:
             return DispatcherReceipt(audit["item_id"], "ready" if task else None, task)
     return None

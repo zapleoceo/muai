@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from vera_mcp.tool_names import new_names
+
 TITLE_CHARS, NEXT_CHARS, MESSAGE_CHARS = 80, 100, 180
 PASSPORT_DUE = "Обнови паспорт через room_executor_report: модель, компьютер, лимиты."
 
@@ -36,6 +38,12 @@ def taken_card(task: dict[str, Any]) -> dict[str, Any]:
         "next_step": task["next_action"], "estimate_hours": task.get("estimate_hours"),
         "answers": [short_question(q) for q in task.get("answered_questions") or []],
         "access": (task.get("access_guide") or {}).get("url")})
+
+
+def taken_batch(batch: dict[str, Any] | None) -> dict[str, Any]:
+    if not batch:
+        return {}
+    return {"batch": {**batch, "rule": new_names(batch["rule"]), "tasks": [taken_card(task) for task in batch["tasks"]]}}
 
 
 def short_message(message: dict[str, Any]) -> dict[str, Any]:

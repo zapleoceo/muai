@@ -24,6 +24,7 @@ GET finance/evidence/{key}
 GET finance/feed
 GET finance/feed/state
 GET finance/financier
+GET finance/financier/questions
 GET finance/financier/suggestions
 GET finance/fx
 GET finance/history
@@ -37,6 +38,7 @@ GET hub/status
 GET inbox
 GET inbox/dispatcher-route
 GET inbox/feed
+GET inbox/flow
 GET inbox/owner-actions
 GET inbox/recovery
 GET inbox/rules

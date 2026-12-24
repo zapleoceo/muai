@@ -19,14 +19,19 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.pult_bridge import VIA_MCP
-from vera_shared.room.lease_instances import SESSION_KEY, lock_names
+from vera_shared.room.lease_instances import (
+    NAME_FREED,
+    SESSION_KEY,
+    lock_names,
+    revoke_key,
+)
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console import session
 from dashboard.console.actions import require_same_origin
 from dashboard.console.registrations import registration_reference
 
-AUDIT = "session_freed"
+AUDIT = NAME_FREED
 _GONE = "Регистрация изменилась или имя уже освобождено. Обновите данные."
 
 
@@ -80,6 +85,7 @@ async def free_session(reference: str, *, live_lease_confirmed: bool = False, by
             until = max(task.lease_until for task in leases if task.lease_until)
             raise HTTPException(409, f"Сессия держит задачи: {len(leases)}. Аренда действует до {until:%d.%m %H:%M} UTC. "
                                      "Дождитесь срока или подтвердите освобождение отдельно.")
+        recovery_revoked = await revoke_key(db, info)
         changed = await db.execute(update(Instance).where(
             Instance.instance_id == ident, Instance.epoch == epoch).values(
                 client_info=info, label=None, epoch=epoch + 1,
@@ -95,6 +101,7 @@ async def free_session(reference: str, *, live_lease_confirmed: bool = False, by
         db.add(Item(kind=AUDIT, id=f"{ident}:{epoch}", body={
             "at": now.isoformat(), "by": by, "instance_id": ident, "epoch": epoch, "principal": row.principal,
             "session": name, "label": label, "live_lease_confirmed": bool(leases),
+            "recovery_revoked": recovery_revoked,
             "leases": [{"room": t.room, "task_id": t.task_id, "until": t.lease_until.isoformat()}
                        for t in leases if t.lease_until]}))
         await db.commit()
@@ -106,3 +113,43 @@ async def free(body: Release) -> dict[str, Any]:
     if not body.confirmed:
         raise HTTPException(400, "Подтвердите освобождение имени")
     return await free_session(body.reference, live_lease_confirmed=body.live_lease_confirmed)
+
+
+REVOKE_AUDIT = "recovery_revoked"
+
+
+class Revoke(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reference: str = Field(pattern=r"^[0-9a-f]{10}$")
+    confirmed: StrictBool
+
+
+async def revoke_recovery(reference: str, *, by: str = "owner") -> dict[str, Any]:
+    """Withdraw the self-recovery key of one session. The live handle, names and leases stay as they are."""
+    async with get_session() as db:
+        found = [ident for ident, epoch in await db.execute(select(Instance.instance_id, Instance.epoch))
+                 if registration_reference(ident, epoch) == reference]
+        if len(found) != 1:
+            raise HTTPException(409, _GONE)
+        row = await db.scalar(select(Instance).where(Instance.instance_id == found[0])
+                              .with_for_update().execution_options(populate_existing=True))
+        if row is None or registration_reference(row.instance_id, row.epoch) != reference:
+            raise HTTPException(409, _GONE)
+        info = dict(row.client_info or {})
+        if not await revoke_key(db, info):
+            return {"revoked": False}
+        row.client_info = info
+        now = utc_naive_now()
+        db.add(Item(kind=REVOKE_AUDIT, id=f"{row.instance_id}:{row.epoch}:{now:%Y%m%d%H%M%S%f}", body={
+            "at": now.isoformat(), "by": by, "instance_id": row.instance_id, "epoch": row.epoch,
+            "principal": row.principal, "session": info.get(SESSION_KEY)}))
+        await db.commit()
+    return {"revoked": True}
+
+
+@router.post("/registrations/revoke-recovery")
+async def revoke(body: Revoke) -> dict[str, Any]:
+    if not body.confirmed:
+        raise HTTPException(400, "Подтвердите отзыв ключа восстановления")
+    return await revoke_recovery(body.reference)

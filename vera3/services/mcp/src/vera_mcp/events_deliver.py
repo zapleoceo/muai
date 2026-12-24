@@ -20,7 +20,7 @@ from vera_shared.db.models_room_events import (
     RoomEventOutboxRow,
     RoomEventSubscriptionRow,
 )
-from vera_shared.room.event_outbox import may_notify
+from vera_shared.room.event_outbox import announces_message, may_notify
 from vera_shared.timeutil import utc_naive_now
 
 from vera_mcp.auth import allowed_rooms
@@ -103,7 +103,8 @@ async def _attempt(row_id: int, now: datetime) -> None:
                 RoomEventOutboxRow.subscription_id == sub.id, RoomEventOutboxRow.status == "pending",
                 RoomEventOutboxRow.id != row.id).values(status="revoked"))
             return
-        if not await may_notify(s, sub.principal, sub.room, row.task_id):
+        if not await may_notify(s, sub.principal, sub.room, row.task_id,
+                                message=announces_message(row, sub.room)):
             _close(row, "dropped", "personal_card", now)
             return
         try:

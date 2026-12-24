@@ -101,10 +101,10 @@ async def test_service_records_failed_pass(sqlite_db, monkeypatch):
 
 async def test_suggestions_api_lists_and_rejects(sqlite_db):
     await create_tables()
-    await suggestions.suggest("question", "1", {"question": "что это?"}, tx_id=1)
+    await suggestions.suggest("question", "1", {"question": "что это?"})
     items = (await financier_api.get_suggestions())["items"]
     assert [i["kind"] for i in items] == ["question"]
-    assert await financier_api.reject_suggestion(items[0]["id"]) == {"ok": True}
+    assert await financier_api.reject_suggestion(financier_api.Refusal(seen=items[0]["seen"]), items[0]["id"]) == {"ok": True}
     with pytest.raises(HTTPException):
-        await financier_api.reject_suggestion(items[0]["id"])
+        await financier_api.reject_suggestion(financier_api.Refusal(seen=items[0]["seen"]), items[0]["id"])
     assert (await card.financier_card(NOW)).open_suggestions == 0

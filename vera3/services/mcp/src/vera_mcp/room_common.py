@@ -17,6 +17,8 @@ Project = Annotated[str, Field(pattern=r"^[A-Za-z0-9_.-]{1,64}$")]
 Paths = Annotated[list[Annotated[str, Field(max_length=500)]], Field(max_length=50)]
 # handle экземпляра из room_instance_hello; без него — старый режим аренды (legacy)
 Instance = Annotated[str | None, Field(max_length=200)]
+# сколько карточек исполнитель готов взять сразу; больше своего предела сервер не даёт
+Batch = Annotated[int | None, Field(ge=1, le=100)]
 # имя, которое владелец дал исполнителю; пульт показывает его вместо составного
 DisplayName = Annotated[str | None, Field(max_length=128)]
 
