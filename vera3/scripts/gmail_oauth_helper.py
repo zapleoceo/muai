@@ -30,7 +30,6 @@ REDIRECT_URI = f"{BASE_URL}/api/gmail/oauth/callback"
 
 SCOPES = " ".join([
     "https://www.googleapis.com/auth/gmail.modify",
-    "https://www.googleapis.com/auth/gmail.send",
     "https://www.googleapis.com/auth/userinfo.email",
     "openid",
 ])
@@ -55,7 +54,7 @@ async def start():
         "scope": SCOPES,
         "access_type": "offline",
         "prompt": "consent",  # форсируем refresh_token каждый раз
-        "include_granted_scopes": "true",
+        "include_granted_scopes": "false",
         "state": state,
     }
     url = "https://accounts.google.com/o/oauth2/v2/auth?" + urlencode(params)

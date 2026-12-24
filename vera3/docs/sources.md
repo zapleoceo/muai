@@ -212,9 +212,21 @@ FROM sample
 - По самому письму `ingestor-gmail` отказывает: `labels_unknown` (нет `labelIds`, в нём не строки или `id` другого письма),
   `kept_for_owner` (`STARRED` или `IMPORTANT`), `has_attachments` (часть с именем файла или
   `Content-Disposition: attachment`, и встроенные картинки тоже), `attachments_unknown`.
-- `on` требует scope `gmail.modify` у токена, иначе 403 `no_modify_scope`. Сейчас
-  `gmail_oauth_service.SCOPES` запрашивает только `gmail.readonly`; расширять доступ и заново
-  подключать ящики решает владелец.
+- `on` требует scope `gmail.modify` у токена, иначе 403 `no_modify_scope`. Право
+  выдаёт владелец, переподключая каждый ящик в пульте.
+- Переподключение: «Офис → Коннекторы → Gmail → Переподключить» у нужного ящика, путь
+  `gmail_connect` (`/sources/gmail/connect/{id}`) → `/api/gmail/start?mailbox={id}`. Номер ящика
+  лежит в подписанном `state` (`oauth_state_mailbox`). `gmail_scope_for` просит `gmail.modify`
+  (чтение в него входит), рабочему ящику IT STEP только `gmail.readonly`; прежние права к новому
+  токену не добавляются. `complete_gmail_oauth` меняет токен последним шагом: отказ на экране Google,
+  снятая галка, другой ящик (`wrong_mailbox`), рабочий ящик с лишним правом (`work_mailbox`) и сбой
+  Google (`google_unavailable`) оставляют старый токен, и приём идёт дальше. У живого ящика курсор
+  истории сохраняется. Рабочему ящику кнопка видна, только если старый доступ перестал действовать.
+  «Добавить ящик» новый рабочий ящик не подключает.
+- Право в пульте: `save_gmail_refresh_token` в одной транзакции с токеном пишет в
+  `console_studio_items` (`gmail_grant`) отпечаток токена, выданного с `gmail.modify`. Токен заменён
+  в обход этого пути — `list_gmail_mailboxes` показывает «только чтение». Это только подпись:
+  перед записью `ingestor-gmail` сам сверяет права токена у Google.
 - Журнал `mcp_audit` (`target_kind=gmail_mark_read`): `message_id`, номер ящика в
   `gmail_accounts`, `event_id`, результат, был ли `UNREAD` до и после (`null` — неизвестно).
   Без текста, темы и адресов.

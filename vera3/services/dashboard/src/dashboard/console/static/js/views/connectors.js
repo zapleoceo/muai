@@ -6,6 +6,7 @@ import { icon } from "../kit.js";
 
 import { deviceActions, deviceForm, deviceInfo } from "./connectorDevices.js";
 import { zaloDetails, zaloForm } from "./connectorZalo.js";
+import { gmailMailboxes } from "./connectorGmail.js";
 import { telegramAccounts } from "./connectorTelegram.js";
 import { duetWakeSection } from "./duetWake.js";
 import { whatsappAccounts, whatsappForm } from "./connectorWhatsApp.js";
@@ -97,13 +98,14 @@ function entry(s, view) {
     if (actions) panel.append(actions);
     return panel;
   }
+  if (s.mailboxes?.length) panel.append(gmailMailboxes(s, view));
   const actions = line();
   if (s.key === "whatsapp" && s.server && !s.linked && s.state !== "unknown") {
     actions.append(btn("Подключить WhatsApp", () => view.edit("whatsapp", s), "primary"));
   }
   const showForm = s.connect && s.state !== "unknown";
   if (showForm) {
-    const title = s.state === "new" ? "Подключить" : "Переподключить";
+    const title = s.mailboxes?.length ? "Добавить ящик" : s.state === "new" ? "Подключить" : "Переподключить";
     const link = h("a", {href:s.connect, target:"_blank", rel:"noreferrer", class:"connector-start",
       onclick:() => {
         view.pending = view.key = s.key;

@@ -59,7 +59,7 @@ async def test_owner_link_and_calendar_state_are_isolated(configured, monkeypatc
         assert "accounts.google.com" not in (await browser.get(LINK)).text
         params = await _start(browser)
         gmail_start = httpx.URL((await browser.get("/api/gmail/start")).headers["location"])
-        assert "gmail.readonly" in gmail_start.params["scope"] and "calendar" not in gmail_start.params["scope"]
+        assert "gmail.modify" in gmail_start.params["scope"] and "calendar" not in gmail_start.params["scope"]
         assert auth.verify_oauth_state(gmail_start.params["state"])
         state = params["state"]
         assert (await browser.get(CALLBACK, params={"state": state, "error": "denied"})).status_code == 400
@@ -107,7 +107,7 @@ async def test_calendar_never_changes_gmail_or_installs_unverified_grants(config
     disabled = {"error": {"details": [{"reason": "SERVICE_DISABLED", "message": "secret-provider-detail"}]}}
     async with configured as browser:
         for case in (
-            (gmail.SCOPES, "denied", EMAIL, 200, 200, {}, 400, "calendar_scope_missing"),
+            (gmail.MODIFY, "denied", EMAIL, 200, 200, {}, 400, "calendar_scope_missing"),
             (allowed + " https://www.googleapis.com/auth/calendar", "wide", EMAIL,
              200, 200, {}, 400, "unexpected_scopes"),
             (allowed, "", EMAIL, 200, 200, {}, 400, "offline_grant_missing"),

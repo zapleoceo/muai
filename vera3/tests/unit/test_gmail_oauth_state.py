@@ -24,6 +24,8 @@ def auth(monkeypatch):
 
 def test_state_round_trip(auth):
     assert auth.verify_oauth_state(auth.issue_oauth_state()) is True
+    state = auth.issue_oauth_state(12)
+    assert auth.verify_oauth_state(state) and auth.oauth_state_mailbox(state) == 12
 
 
 def test_state_tampered_rejected(auth):
@@ -45,7 +47,7 @@ def test_state_wrong_prefix_rejected(auth):
 def test_state_expired_rejected(auth):
     import hashlib
     import hmac
-    old = f"gmailoauth:{int(time.time()) - 700}"  # > 600s TTL
+    old = f"gmailoauth:{int(time.time()) - 700}:0"  # > 600s TTL
     sig = hmac.new(b"oauth-state-test-secret", old.encode(), hashlib.sha256).hexdigest()
     assert auth.verify_oauth_state(f"{old}.{sig}") is False
 
