@@ -6,7 +6,7 @@ from vera_shared.finance import explain_repo
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console import actions
-from dashboard.console.financier import suggestions
+from dashboard.console.financier import open_questions, suggestions
 from dashboard.console.financier.card import FinancierCard, financier_card
 from dashboard.console.financier.deps import Unavailable, has_table
 
@@ -24,8 +24,19 @@ async def get_suggestions() -> dict:
     return found.as_dict() if isinstance(found, Unavailable) else {"items": found}
 
 
+@router.get("/financier/questions")
+async def get_questions() -> dict:
+    """Что Финансист спрашивает и предлагает: полный текст и каждая названная операция."""
+    found = await open_questions.open_questions()
+    if isinstance(found, Unavailable):
+        return {"items": [], "has_more": False, "available": False}
+    return {**found, "available": True}
+
+
 @router.post("/financier/suggestions/{suggestion_id}/reject", dependencies=[Depends(actions.require_same_origin)])
 async def reject_suggestion(suggestion_id: int = Path(ge=1)) -> dict:
+    if await open_questions.names_hidden(suggestion_id):
+        raise HTTPException(409, "Предложение касается и операций вне личных счетов, здесь его закрыть нельзя")
     result = await suggestions.reject(suggestion_id)
     if isinstance(result, Unavailable):
         raise HTTPException(503, "Отклонение предложений будет доступно после обновления хранилища")

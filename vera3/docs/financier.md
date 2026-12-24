@@ -617,6 +617,14 @@ WHERE q.kind='inbox_clarification' AND f.body->>'project'='veranda' GROUP BY 1, 
   Ответ также включает ошибки (`FinancierError`) и `card.dependencies`. Карточка Финансиста на экране
   «Агенты» показывает период и итог плана, если доступен ночной прогноз.
 - `GET /console/api/finance/financier/suggestions` (`api.get_suggestions`) — открытые предложения.
+- `GET /console/api/finance/financier/questions` (`api.get_questions` → `open_questions.open_questions`) — то же для
+  экрана: полный текст и каждая названная операция личного контура (`feed.named`), вне личных счетов только число `hidden`.
+  При `hidden` вместо текста и пометки стоит нейтральная фраза, а отказ отвечает 409 (`open_questions.names_hidden`,
+  `suggestions.open_one`). Больше 200 строк: `has_more=true`.
+  `open` у операции значит, что её ещё можно объяснить. Вопрос, где объяснено всё, не показывается: строку закроет
+  ближайший проход. Без журнала `available=false`, это не «вопросов нет».
+  Экран: «Финансы» → «Транзакции», `finance-questions.js`. Владелец отмечает операции сам, заранее выбрана только
+  единственная. Каждая уходит отдельным `POST feed/{tx_id}/classify`, проводки не меняются. Отказ в два нажатия.
 - `POST /console/api/finance/financier/suggestions/{id}/reject` (`api.reject_suggestion`) — отказ владельца.
   До миграции 108 возвращает HTTP 503 с объяснением, что хранилище ещё не обновлено.
 
