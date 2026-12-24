@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from dataclasses import asdict
 from typing import Literal
 
 from vera_shared.db.engine import get_session
@@ -36,6 +37,8 @@ async def journal(who: LeaseHolder, run: ActiveRun,
     mark = {"state": state, "key": run.key, "run_id": run.run_id or None, "repo": run.repo,
             "card_sha": card_sha(run.card), "retaken": run.retaken,
             "principal": run.submitter or who.principal}
+    if run.pick:
+        mark["model"] = asdict(run.pick)
     if state == "submitting":
         mark["card"] = run.card
     if state == "settled" and (work := run.work()):

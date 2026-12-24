@@ -456,7 +456,8 @@ class BrokerExecutor:
         else:
             self.runs[(task.room, task.task_id)] = run
             try:
-                await report(h, run, f"broker: прогон {run.run_id} поставлен ({w.capability})")
+                await report(h, run, f"broker: прогон {run.run_id} поставлен ({w.capability})"
+                                    f"{run.pick.note if run.pick else ''}")
             except Exception as exc:  # прогон учтён: такт сам сверит аренду
                 log.warning("start of run %s not reported: %s", run.run_id, type(exc).__name__)
         return result

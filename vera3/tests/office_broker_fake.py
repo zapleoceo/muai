@@ -35,6 +35,8 @@ class FakeBroker:
         #: None — как старый брокер без поля account
         self.account: BrokerAccount | None = None
         self.capacity_calls = 0
+        self.catalog: tuple[str, ...] | None = ()  # None: не отвечает
+        self.forbidden_models: set[str] = set()
 
     async def capacity(self, capability: str) -> BrokerCapacity:
         self.capacity_calls += 1
@@ -45,7 +47,14 @@ class FakeBroker:
         return BrokerCapacity(capability, self.enabled, 2, 2 - self.free, self.waiting_quota,
                               self.free, self.projects, self.account)
 
+    async def models(self) -> tuple[str, ...]:
+        if self.catalog is None:
+            raise BrokerRefused("unavailable")
+        return self.catalog
+
     async def submit(self, req: BrokerRunRequest) -> int:
+        if req.model in self.forbidden_models:
+            raise BrokerRefused("not_allowed")
         if self.refuse_submit:
             raise BrokerRefused(self.refuse_submit)  # type: ignore[arg-type]
         if req.idempotency_key in self._keys:  # как брокер: тот же ключ и текст — тот же прогон
