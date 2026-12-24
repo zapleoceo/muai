@@ -118,6 +118,7 @@ ChatGPT по документации OpenAI передаёт с вызовом 
 | `codex` | есть ли `Codex` в User-Agent (подсказка для сравнения) |
 
 Сам номер не хранится и в лог не пишется. Сбой записи оставляет в логе только тип ошибки, вход продолжается.
+Запись ждёт базу не дольше 3 секунд (`WRITE_TIMEOUT_S`), потом отменяется, и вход проходит без замера.
 Вход через хаб (`hub/dot`) и вызов с неверными параметрами в замер не попадают.
 
 Замер отвечает на три вопроса:
@@ -127,7 +128,7 @@ ChatGPT по документации OpenAI передаёт с вызовом 
 3. другой ли он у Codex и других чатов (`mark` у остальных входов).
 
 После ответов убрать: `session_probe.py`, его вызовы в `room_instance_tools.py` и `short_tools.py`,
-`test_session_probe.py`, этот раздел и строки `DELETE FROM console_studio_items WHERE kind = 'openai_session_probe'`.
+`test_session_probe.py`, `test_session_probe_pg.py`, этот раздел и строки `DELETE FROM console_studio_items WHERE kind = 'openai_session_probe'`.
 Смена `ROOM_OAUTH_KEY` меняет все отпечатки, сравнивать можно только записи с одной солью.
 
 ### Архив неактивных регистраций

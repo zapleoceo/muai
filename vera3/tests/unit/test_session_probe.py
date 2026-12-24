@@ -1,7 +1,9 @@
 """The temporary openai/session measurement: it records sign-ins of `dot` and changes none of them."""
 from __future__ import annotations
 
+import asyncio
 import logging
+from contextlib import asynccontextmanager
 
 import httpx
 import pytest
@@ -98,3 +100,25 @@ async def test_a_failed_record_does_not_refuse_the_sign_in(sqlite_db, monkeypatc
     result = await _enter(session="DOT")
     assert not result.get("isError"), result
     assert "probe not recorded: RuntimeError" in caplog.text and CHAT not in caplog.text
+
+
+@pytest.mark.parametrize("refused", [False, True])
+async def test_a_hanging_record_is_cancelled_and_the_answer_goes_out(sqlite_db, monkeypatch, caplog, refused):
+    if refused:
+        await _enter(session="DOT")
+    closed = []
+
+    @asynccontextmanager
+    async def hanging():
+        try:
+            await asyncio.Event().wait()
+            yield
+        finally:
+            closed.append(True)
+
+    monkeypatch.setattr(session_probe, "get_session", hanging)
+    monkeypatch.setattr(session_probe, "WRITE_TIMEOUT_S", 0.05)
+    result = await asyncio.wait_for(_enter(session="DOT"), 10)
+    assert bool(result.get("isError")) is refused
+    assert ("registration_conflict" in str(result["content"])) is refused
+    assert closed == [True] and "probe not recorded: TimeoutError" in caplog.text

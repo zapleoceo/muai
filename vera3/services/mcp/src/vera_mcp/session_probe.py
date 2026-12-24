@@ -4,6 +4,7 @@ Only a record. No right and no decision reads it. Remove with docs/office-lease-
 """
 from __future__ import annotations
 
+import asyncio
 import functools
 import hashlib
 import hmac
@@ -25,6 +26,7 @@ Tool = Callable[..., Awaitable[Any]]
 PRINCIPAL = "dot"
 PROBE_KIND = "openai_session_probe"
 META_KEY = "openai/session"
+WRITE_TIMEOUT_S = 3.0  # The sign-in waits for this write: a busy table or pool must not hold it longer.
 
 
 def _mark(value: Any) -> str | None:
@@ -42,7 +44,7 @@ async def _record(ctx: Any, tool: str, session: str | None, outcome: str) -> Non
         agent = ctx.request_context.request.headers.get("user-agent", "")
         body = {"at": utc_naive_now().isoformat(), "tool": tool, "session": session, "outcome": outcome,
                 "present": bool(value), "mark": _mark(value), "codex": "codex" in agent.lower()}
-        async with get_session() as s:
+        async with asyncio.timeout(WRITE_TIMEOUT_S), get_session() as s:
             s.add(ConsoleStudioItemRow(kind=PROBE_KIND, id=uuid.uuid4().hex, body=body))
             await s.commit()
     except Exception as exc:  # noqa: BLE001 — a lost measurement must not refuse a sign-in
