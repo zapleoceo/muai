@@ -165,10 +165,10 @@ export function historyView(data, actions) {
           try { await actions.forget(r.id,month,data.rev); }catch(err){error.textContent=err.message;}
         }),
         r.alias&&note("Псевдоним объединён"),
-        r.reason&&(needsConfirmation(r)?box("warning",r.reason):note("В журнале · для правила: "+r.reason)),
+        r.reason&&(needsConfirmation(r)?box("warning",r.reason):note((r.posted?"В журнале":"Подтверждено вами")+" · для правила: "+r.reason)),
         !r.reason&&selector(rows,"Выбрать группу "+(index+1)),
         ...rows.map(item=>box("pair",(!item.reason||item.posted)&&selector([item],"Выбрать "+item.day+" · "+item.source),
-          note(item.name+" · "+item.day+" · "+totals([item])+" · "+(item.posted?"В журнале":"На проверку")),
+          note(item.name+" · "+item.day+" · "+totals([item])+" · "+(item.posted?"В журнале":item.confirmed?"Подтверждено вами":needsConfirmation(item)?"На проверку":"Не операция")),
           button("Сверить запись",()=>actions.open(item)))),
         (!r.reason||r.posted)&&button("К выбору",()=>{if(selected.size)form.scrollIntoView({block:"start"});else{
           error.textContent="Выберите хотя бы одну операцию.";error.scrollIntoView({block:"center"});}
