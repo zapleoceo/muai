@@ -13,6 +13,7 @@ from vera_mcp.auth import client_of
 from vera_mcp.room_common import (
     DEFAULT_LEASE_S,
     MAX_LEASE_S,
+    Batch,
     Ident,
     Instance,
     Project,
@@ -32,7 +33,7 @@ from vera_mcp.room_task_tools import (
 )
 from vera_mcp.short_access import short_tool
 from vera_mcp.short_tools import session_of
-from vera_mcp.short_views import card_line, filled, short_question, taken_card
+from vera_mcp.short_views import card_line, filled, short_question, taken_batch, taken_card
 from vera_mcp.tool_names import new_names
 
 Lease = Annotated[int, Field(ge=60, le=MAX_LEASE_S)]
@@ -61,16 +62,18 @@ async def task_open(
 async def task_next(
     ctx: Context, instance: Instance = None, project: Project | None = None,
     lease_seconds: Lease = DEFAULT_LEASE_S, additional: bool = False,
+    batch: Batch = None,
 ) -> dict[str, Any]:
-    """Взять следующую карточку из очереди или продолжить свою. additional=true берёт ещё одну для параллельной работы."""
+    """Взять следующую карточку из очереди или продолжить свою. additional=true берёт ещё одну для параллельной работы. batch=<сколько карточек> берёт сразу несколько смежных: остальные ждут в batch.waiting, веди их по очереди, ненужную верни через task_finish(status=open)."""
     result = await room_task_next(ctx, project=project, lease_seconds=lease_seconds, instance=instance,
-                                  session=await session_of(client_of(ctx), instance), additional=additional)
+                                  session=await session_of(client_of(ctx), instance), additional=additional,
+                                  batch=batch)
     if not result["ok"]:
         return result
     offer = {key: result.get(key) for key in ("task_id", "offer_id", "offer_epoch")}
     answer = {"ok": True, **filled({"reason": new_names(result.get("reason") or ""), **offer})}
     if result["task"]:
-        return {**answer, "task": taken_card(result["task"]), "next": START}
+        return {**answer, "task": taken_card(result["task"]), **taken_batch(result.get("batch")), "next": START}
     return {**answer, "task": None,
             "next": WITHOUT_CARD.get(result.get("action") or "", "inbox(wait_seconds=80)")}
 

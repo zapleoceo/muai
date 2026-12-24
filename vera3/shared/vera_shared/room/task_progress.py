@@ -5,8 +5,10 @@ from datetime import timedelta
 from typing import Any
 
 from vera_shared.db.engine import get_session
+from vera_shared.office.batch_claims import keep_waiting, not_its_turn
 from vera_shared.room import estimate
 from vera_shared.room.owner_block import BY_HOLDER, PAUSE_KINDS, OwnerBlock, owner_block
+from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_events import list_events, record_event
 from vera_shared.room.task_lease import held_row
 from vera_shared.room.tasks import clear_holder_wait, task_dict
@@ -33,6 +35,8 @@ async def progress(*, room: str, task_id: str, agent: str, fencing_token: int, r
         if await attestation_for(s, room, task_id):
             raise ValueError("attested task permits only receipt completion")
         now = utc_naive_now()
+        if reason := await not_its_turn(s, row, now):
+            raise TaskBusy(reason)
         row.last_progress_at, row.last_progress_text, row.updated_at = now, result, now
         clear_holder_wait(row)  # результат закрывает ожидание держателя, не владельца
         if next_checkpoint_seconds is not None:
@@ -42,6 +46,7 @@ async def progress(*, room: str, task_id: str, agent: str, fencing_token: int, r
                            session=row.holder_session, account=row.holder_account,
                            fencing_token=fencing_token, text=result,
                            data={"next_checkpoint_seconds": next_checkpoint_seconds, **estimated})
+        await keep_waiting(s, row, now)
         await s.refresh(row)
         return {**task_dict(row), **estimate.hint_field(
             estimate.progress_hint(row, remaining_hours, estimated))}

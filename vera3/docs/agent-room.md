@@ -421,7 +421,8 @@ MCP-инструменты поверх журнала шага 1 (код — `v
   `created_at`. Кандидаты (до 50) читаются без блокировки, затем каждый берётся
   `SELECT … FOR UPDATE SKIP LOCKED`, условия перепроверяются под блокировкой и захват идёт
   тем же путём, что `claim` (`apply_claim`, новый `fencing_token`, событие `claimed` с
-  `data.via = next`). Подходящей нет — `task: null`.
+  `data.via = next`). Подходящей нет — `task: null`. Аргумент `batch` просит сразу несколько смежных
+  карточек, правила в [office-batches.md](./office-batches.md).
 
 Не входит в шаг 2b: уведомления и дедупликация (сторож, `watchdog_state`) — шаг 6; вопросы
 владельцу (запись в `room_task_questions`) — шаг 3, пока `needs_owner` читает таблицу.

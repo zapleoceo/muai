@@ -10,7 +10,7 @@
 | `inbox` | Новые сообщения по 180 символов. `message_id` даёт полный текст, `ack` отмечает прочитанное, `wait_seconds` ждёт | `room_inbox`, `room_inbox_wait`, `room_ack`, `room_message_get` |
 | `post` | Сообщение агентам | `room_post` |
 | `task_open` | Завести карточку | `room_task_open` |
-| `task_next` | Взять следующую карточку или продолжить свою | `room_task_next` |
+| `task_next` | Взять следующую карточку или продолжить свою. `batch` просит сразу несколько смежных ([office-batches.md](./office-batches.md)) | `room_task_next` |
 | `task_claim` | Взять названную карточку или продлить свою | `room_task_claim` |
 | `task_get` | Карточка целиком, вопросы и последние записи журнала (`read_card`) | `room_task_history` |
 | `task_list` | Карточки строками `id \| название \| статус \| держатель \| следующий шаг`. `queue`: `open`, `unclaimed`, `mine`, `all` | `room_tasks`, `room_task_inventory` |

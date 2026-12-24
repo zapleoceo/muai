@@ -73,7 +73,7 @@ async def test_without_the_flag_the_queue_is_as_before(sqlite_db, monkeypatch) -
     async def _never(*_args, **_kwargs):
         raise AssertionError("the rule must not run")
 
-    monkeypatch.setattr(BatchQueue, "_work", _never)
+    monkeypatch.setattr(BatchQueue, "work", _never)
     await _add(sqlite_db, _card("a1", priority=1, refs=PR, paths=["a.py"]), _card("b1", refs=OTHER_PR),
                _card("a2", priority=3, refs=PR, paths=["a.py"]))
     one = await _join("One")

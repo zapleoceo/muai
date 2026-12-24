@@ -1,0 +1,179 @@
+"""Batches in one answer on PostgreSQL: simultaneous requests, repeated requests, locks and cost."""
+from __future__ import annotations
+
+import asyncio
+import statistics
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parents[1] / "unit")]
+
+from sqlalchemy import event, select, update  # noqa: E402
+from test_office_batches_pg import LINKS, _rule_on, _setup, _start_together  # noqa: E402
+from test_room_pg import pg_db, pytestmark  # noqa: E402, F401
+
+
+def _cards(name, count, **fields):
+    return [{"task_id": f"{name}{n}", "refs": [{"kind": "url", "ref": LINKS[name]}],
+             "paths": [f"{name}/{n}.py"]} | fields for n in range(count)]
+
+
+async def _ask(instance, batch=4):
+    from vera_shared.room.visit import visit_work
+
+    return await visit_work(room="main", agent="dot", instance=instance, project=None, session=None, account=None,
+                            lease_seconds=900, batch=batch)
+
+
+def _tokens(result):
+    return {card["task_id"]: card["fencing_token"] for card in (result.get("batch") or {}).get("cards", ())}
+
+
+async def _claims(db):
+    from vera_shared.db.models_room import RoomTaskEventRow
+
+    async with db() as s:
+        return [(row.task_id, row.fencing_token, row.data["batch"]) for row in await s.scalars(
+            select(RoomTaskEventRow).where(RoomTaskEventRow.kind == "claimed"))]
+
+
+@pytest.mark.parametrize("attempt", range(5))
+async def test_simultaneous_requests_get_different_batches(pg_db, monkeypatch, attempt):  # noqa: F811
+    _rule_on(monkeypatch)
+    who = await _setup(pg_db, [*_cards("a", 3, priority=1), *_cards("b", 3)], 2)
+    _start_together(monkeypatch, 2)
+    got = [_tokens(result) for result in await asyncio.wait_for(asyncio.gather(*map(_ask, who)), 30)]
+    assert sorted(map(sorted, got)) == [["a0", "a1", "a2"], ["b0", "b1", "b2"]]
+    assert len({batch for *_, batch in await _claims(pg_db)}) == 2
+
+
+@pytest.mark.parametrize("attempt", range(3))
+async def test_five_at_once_share_no_card_and_no_file(pg_db, monkeypatch, attempt):  # noqa: F811
+    """Cards of two results that also collide by files across the results."""
+    _rule_on(monkeypatch)
+    cards = [*_cards("a", 6), *_cards("b", 6)]
+    for n, card in enumerate(cards):
+        card["paths"] = [f"src/{n % 4}"]
+    who = await _setup(pg_db, cards, 5)
+    _start_together(monkeypatch, 5)
+    got = [_tokens(result) for result in await asyncio.wait_for(asyncio.gather(*map(_ask, who)), 30)]
+    taken = [key for tokens in got for key in tokens]
+    assert taken and len(taken) == len(set(taken)) == len(await _claims(pg_db))
+    files = {card["task_id"]: card["paths"][0] for card in cards}
+    places = [{files[key] for key in tokens} for tokens in got]
+    assert all(not one & two for n, one in enumerate(places) for two in places[:n])
+
+
+@pytest.mark.parametrize("attempt", range(5))
+async def test_the_same_request_twice_at_once_is_one_batch(pg_db, monkeypatch, attempt):  # noqa: F811
+    _rule_on(monkeypatch)
+    (one,) = await _setup(pg_db, [*_cards("a", 3), *_cards("b", 3)], 1)
+    _start_together(monkeypatch, 2)
+    got = await asyncio.wait_for(asyncio.gather(_ask(one), _ask(one)), 30)
+    assert sorted(result["action"] for result in got) == ["claimed", "continue"]
+    assert got[0]["batch"] == got[1]["batch"] and len(await _claims(pg_db)) == 3
+
+
+async def test_a_card_locked_by_somebody_is_left_out(pg_db, monkeypatch):  # noqa: F811
+    from vera_shared.db.models_room import RoomTaskRow
+
+    _rule_on(monkeypatch)
+    (one,) = await _setup(pg_db, _cards("a", 3), 1)
+    async with pg_db() as s:
+        await s.execute(select(RoomTaskRow).where(RoomTaskRow.task_id == "a1").with_for_update())
+        assert sorted(_tokens(await asyncio.wait_for(_ask(one), 10))) == ["a0", "a2"]
+
+
+async def test_a_database_error_on_one_card_spares_the_rest(pg_db, monkeypatch):  # noqa: F811
+    from sqlalchemy import text
+    from vera_shared.room import task_queue
+
+    record = task_queue.record_event
+
+    async def _broken(s, **fields):
+        if fields["task_id"] == "a1":
+            await s.execute(text("SELECT 1 / 0"))
+        return await record(s, **fields)
+
+    monkeypatch.setattr(task_queue, "record_event", _broken)
+    _rule_on(monkeypatch)
+    (one,) = await _setup(pg_db, _cards("a", 3), 1)
+    assert sorted(_tokens(await _ask(one))) == ["a0", "a2"] == sorted(key for key, *_ in await _claims(pg_db))
+
+
+async def test_reports_on_two_cards_at_once_do_not_block_each_other(pg_db, monkeypatch):  # noqa: F811
+    """Each report also prolongs the other card, so the two transactions want both rows."""
+    from vera_shared.room import task_progress
+
+    _rule_on(monkeypatch)
+    (one,) = await _setup(pg_db, _cards("a", 4), 1)
+    tokens = _tokens(await _ask(one))
+    for _ in range(10):
+        await asyncio.wait_for(asyncio.gather(*(task_progress.progress(
+            room="main", task_id=key, agent="dot", instance=one, fencing_token=fence, result="шаг")
+            for key, fence in tokens.items())), 20)
+
+
+async def test_a_released_card_is_free_for_the_next_one_at_once(pg_db, monkeypatch):  # noqa: F811
+    from vera_shared.room import tasks
+
+    _rule_on(monkeypatch)
+    one, two = await _setup(pg_db, _cards("a", 3), 2)
+    await _ask(one)
+    await tasks.release(room="main", task_id="a1", agent="dot", instance=one, status="open", fencing_token=1)
+    assert _tokens(await _ask(two)) == {"a1": 2}
+    assert sorted(_tokens(await _ask(one))) == ["a0", "a2"]
+
+
+async def test_the_cost_on_300_cards(pg_db, monkeypatch):  # noqa: F811
+    """The numbers are printed (pytest -s). idle: ten other sessions wait for work and each of them is checked."""
+    from vera_shared.db import engine as engine_module
+    from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+    from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
+    from vera_shared.office import fitness
+    from vera_shared.timeutil import utc_naive_now
+
+    withheld = fitness.withheld
+
+    async def _asked_for_real(*args):
+        await withheld(*args)
+        return fitness.Needs()
+
+    _rule_on(monkeypatch)
+    monkeypatch.setattr(fitness, "withheld", _asked_for_real)
+    who = await _setup(pg_db, [*_cards("a", 6, priority=1), *(
+        {"task_id": f"c{n:03}", "paths": [f"lib/{n}.py"]} for n in range(294))], 11)
+    seen, found = [], {}
+    engine = engine_module._engine.sync_engine
+
+    def _count(*_args):
+        seen.append(1)
+
+    event.listen(engine, "before_cursor_execute", _count)
+    for name, mode, batch in (("off", "off", None), ("off, asked", "off", 4), ("on", "on", None),
+                              ("on, batch", "on", 4), ("on, batch, idle", "on", 4)):
+        monkeypatch.setenv("OFFICE_PM_BATCHES", mode)
+        if "idle" in name:
+            async with pg_db() as s:
+                for row in await s.scalars(select(RoomLeaseInstanceRow)):
+                    row.client_info = {**row.client_info, "_office_listener": {
+                        "epoch": row.epoch, "session": row.client_info["session"], "room": "main", "pool": True,
+                        "at": utc_naive_now().isoformat()}}
+        times = []
+        for _ in range(7):
+            async with pg_db() as s:
+                await s.execute(update(RoomTaskRow).values(status="open", lease_holder=None, lease_until=None))
+                await s.execute(RoomTaskEventRow.__table__.delete())
+            seen.clear()
+            start = time.perf_counter()
+            result = await _ask(who[0], batch=batch)
+            times.append(time.perf_counter() - start)
+            assert len(_tokens(result)) == (4 if "batch" in name else 0)
+        found[name] = (round(statistics.median(times) * 1000), len(seen))
+    event.remove(engine, "before_cursor_execute", _count)
+    print(f"ms and queries: {found}")
+    assert found["off"][1] == found["off, asked"][1]
+    assert found["on"][1] <= found["off"][1] + 8 and found["on, batch"][1] <= found["on"][1] * 5
