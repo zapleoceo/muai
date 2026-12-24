@@ -10,7 +10,7 @@ import httpx
 
 from vera_shared.voice_help.fact_route import PREFIX
 
-NBU_URL = "https://bank.gov.ua/NBUStatService/v1/statdirectory/exchange"
+NBU_URL = "https://bank.gov.ua/NBUStatService/v1/statdirectory/exchangeNew"
 KYIV = ZoneInfo("Europe/Kyiv")
 
 
