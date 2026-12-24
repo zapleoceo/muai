@@ -148,10 +148,10 @@ def _review(sha: str, body: str, state: str = "COMMENTED", by: str = "OWNER") ->
 
 def _gh(tools: Path, heads: dict[int, str], reviews: dict[int, list[dict[str, str]] | None] | None = None,
         cut: int = 0) -> dict[str, str]:
-    """Подставной gh: последний коммит PR из `heads`, ревью через настоящий jq, по умолчанию «CODE PASS».
+    """Подставной gh: последний коммит PR из `heads`, ревью через настоящий jq, по умолчанию «VERDICT: PASS».
 
     None вместо ревью — GitHub отказал; `cut` — номер PR, чей список оборвался после первой страницы."""
-    known = {pr: [_review(sha, "CODE PASS")] for pr, sha in heads.items()} | (reviews or {})
+    known = {pr: [_review(sha, "VERDICT: PASS")] for pr, sha in heads.items()} | (reviews or {})
     for pr, found in known.items():
         if found is not None:
             (tools / f"reviews-{pr}.json").write_text(json.dumps(found), encoding="utf-8")
@@ -203,7 +203,7 @@ def test_release_train_shows_reviews_and_pushes_nothing_when_a_gate_fails(repo, 
         ["bash", (VERA / "scripts/release_train.sh").as_posix(), f"1:{topic}"], text=True, capture_output=True,
         env=dict(env, TRAIN_REMOTE=str(remote)))
     assert done.returncode == 1
-    assert "PASS 2026-12-24 CODE PASS" in done.stdout and "не отправлена" in done.stdout
+    assert "PASS 2026-12-24 VERDICT: PASS" in done.stdout and "не отправлена" in done.stdout
     calls = (tools / "calls").read_text().splitlines()
     assert len(calls) == 2 and calls[0].endswith("pulls/1 --jq .head.sha") and "pulls/1/reviews" in calls[1]
     assert topic in calls[1]
@@ -215,17 +215,21 @@ def test_release_train_takes_nothing_without_an_exact_pass(repo, tmp_path_factor
     _, _, before, topic = repo
     remote = tmp_path_factory.mktemp("remote") / "origin.git"
     subprocess.check_call(["git", "clone", "-q", "--bare", ".", str(remote)])
-    passed = _review(topic, "CODE PASS")
+    passed = _review(topic, "VERDICT: PASS")
     reviews = {
         1: None,
         2: [passed],
         3: [],
-        4: [_review(before, "CODE PASS")],
+        4: [_review(before, "VERDICT: PASS")],
         5: [passed, _review(topic, "Docs are fine.\nBLOCK release-train change")],
-        6: [_review(topic, "CODE PASS", by="NONE")],
+        6: [_review(topic, "VERDICT: PASS", by="NONE")],
         7: [passed, _review(topic, "", state="CHANGES_REQUESTED")],
-        8: [_review(topic, "CODE PASS", state="DISMISSED")],
-        9: [_review(topic, "BLOCK"), passed, _review(topic, "CI is green")],
+        8: [_review(topic, "VERDICT: PASS", state="DISMISSED")],
+        9: [_review(topic, "VERDICT: BLOCK"), _review(topic, "Прежний BLOCK снят.\r\nVERDICT: PASS\r\n"),
+            _review(topic, "CI is green")],
+        10: [_review(topic, "not CODE PASS yet, waiting for VERDICT: PASS")],
+        11: [_review(topic, "> VERDICT: PASS\nthis was for the old commit")],
+        12: [_review(topic, "VERDICT: PASS\nVERDICT: BLOCK")],
     }
     env = _gh(tmp_path_factory.mktemp("tools"), dict.fromkeys(reviews, topic), reviews, cut=2)
     out = subprocess.check_output(
@@ -233,9 +237,9 @@ def test_release_train_takes_nothing_without_an_exact_pass(repo, tmp_path_factor
         env=dict(env, TRAIN_REMOTE=str(remote), TRAIN_DRY_RUN="1"), text=True)
     skipped, taken = out.split("Вошли:")
     assert "#1: ревью не прочитаны" in skipped and "#2: ревью не прочитаны" in skipped
-    for pr in (3, 4, 6, 8):
+    for pr in (3, 4, 6, 8, 10, 11):
         assert f"#{pr}: последнее решение по {topic} — нет" in skipped
-    for pr in (5, 7):
+    for pr in (5, 7, 12):
         assert f"#{pr}: последнее решение по {topic} — BLOCK" in skipped
     assert "BLOCK 2026-12-24 Docs are fine. BLOCK release-train change" in skipped
     assert [line for line in taken.splitlines() if line.startswith("- #")] == [f"- #9 @ {topic}"]

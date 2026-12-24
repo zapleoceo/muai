@@ -2,7 +2,7 @@
 # Собирает готовые PR в одну ветку release/* и открывает общий PR. Ничего не сливает в master.
 #   bash vera3/scripts/release_train.sh 585:<полный SHA> 593:<полный SHA> …
 # Каждый SHA — тот, что прошёл проверку. Сдвинулась ветка или есть конфликт — PR пропускается.
-# Без «CODE PASS» на этом SHA в ревью GitHub, с BLOCK или без ответа GitHub PR тоже не входит.
+# Без отдельной строки «VERDICT: PASS» на этом SHA в ревью GitHub, с BLOCK или без ответа GitHub PR тоже не входит.
 # Весь пакет один раз проходит CI. Дальше общий PR сливается ТОЛЬКО merge-коммитом:
 # тогда выкладка узнаёт проверенный код и не гоняет тесты заново (ci_reuse_tests.py).
 set -euo pipefail
@@ -21,10 +21,13 @@ git switch -q --no-track -c "$BRANCH" "$BASE"
 
 # Замечания DOT приходят в ревью GitHub, а не в комнату: #636 вышел через три минуты после непрочитанного BLOCK.
 # Строка на ревью проверенного SHA: решение, время, текст. Репозиторий открытый, чужие ревью не считаются.
+# PASS — только целая строка: «not CODE PASS yet» и цитата не решение. BLOCK снимает лишь более поздний такой PASS.
 REVIEW_LINES='.[] | select(.commit_id == "SHA" and .state != "DISMISSED"
     and (.author_association | IN("OWNER", "MEMBER", "COLLABORATOR"))) | (.body // "") as $text
-  | (if .state == "CHANGES_REQUESTED" or ($text | test("BLOCK")) then "BLOCK"
-     elif ($text | test("CODE PASS")) then "PASS" else "NOTE" end)
+  | [$text | split("\n")[] | rtrimstr("\r")] as $rows
+  | (if .state == "CHANGES_REQUESTED" or any($rows[]; . == "VERDICT: BLOCK") then "BLOCK"
+     elif any($rows[]; . == "VERDICT: PASS") then "PASS"
+     elif ($text | test("BLOCK")) then "BLOCK" else "NOTE" end)
     + " \(.submitted_at) " + ($text | gsub("\\s+"; " "))'
 
 TAKEN=""
