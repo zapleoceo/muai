@@ -23,7 +23,7 @@ from vera_shared.telegram_accounts import telegram_account
 from vera_shared.telegram_peer import marked_chat_id, stored_chat_ids
 
 from dashboard.console.areas import area_of, load_rules
-from dashboard.console.inbox.policy import CHANNELS, Row
+from dashboard.console.inbox.policy import CHANNELS, LINKED, Row
 from dashboard.console.inbox.selection import presence
 from dashboard.console.inbox.store import (
     JOB,
@@ -114,7 +114,7 @@ async def events(*, since: datetime | None = None, before: tuple[datetime, int] 
                               receipt.body["decision"].as_string() == "pending"))
     if dispatch:
         # Linked-device history is for context, even when triage detects a request.
-        stmt = stmt.where(or_(E.source != "whatsapp", E.metadata_["history"].as_boolean().is_not(True)))
+        stmt = stmt.where(or_(E.source.not_in(LINKED), E.metadata_["history"].as_boolean().is_not(True)))
         # Расширяем охват только для новых сообщений. Ранее выбранные задания не теряются.
         # A fast job owns the event until it delegates to a specialist or finishes.
         cfg = aliased(Item)

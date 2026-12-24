@@ -45,7 +45,6 @@ GET inbox/rules/projects
 GET inbox/{event_id}/message
 GET office-projects
 GET overview
-GET pending-cancellations
 GET prefs
 GET queue
 GET queue/board
@@ -143,7 +142,6 @@ POST inbox/{event_id}/clarification
 POST inbox/{event_id}/expected
 POST inbox/{event_id}/retry
 POST inbox/{event_id}/task
-POST pending-cancellations/apply
 POST sniffer/agent-settings
 POST sniffer/reject-retry
 POST studio/agents/{agent_id}

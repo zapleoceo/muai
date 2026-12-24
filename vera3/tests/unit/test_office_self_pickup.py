@@ -19,7 +19,6 @@ from vera_shared.db.models_room import (
 from vera_shared.office import self_pickup
 from vera_shared.office.dispatch import canary
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
-from vera_shared.office.pick import discipline
 from vera_shared.room import questions, task_progress, task_queue, tasks, watchdog
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.owner_actions import pause_by_owner
@@ -163,7 +162,6 @@ async def test_old_supervision_is_silent_and_a_finished_dependency_frees(sqlite_
     late = utc_naive_now() + 5 * HOUR
     assert not await pm_supervision.reconcile_office(late)
     assert not await pm_supervision._signal("main", "stuck", late)
-    assert not await discipline._check(None, "main", "stuck", late, "on")
     assert (await _get(sqlite_db, "dep")).status == "open"
     assert (await _get(sqlite_db, "stuck")).status == "blocked"
     await _held(sqlite_db, "silent", holder_session="Acer_Panel")

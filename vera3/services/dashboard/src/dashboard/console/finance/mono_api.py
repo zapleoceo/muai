@@ -5,6 +5,7 @@ import re
 from datetime import date, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from vera_shared.finance.scope import is_own
 
 from dashboard.console import actions
 from dashboard.console.finance import ledger, mono, mono_sync
@@ -50,7 +51,7 @@ async def mono_month(month: str = "") -> dict:
                              "since": datetime.fromtimestamp(row["cursor"] + 1, st.TZ).date().isoformat()
                              if row["recent"] else None, "complete": row["cursor"] < doc["since"],
                              "last": row["recent"], "items": entries})
-        result.append({"owner": owner, "title": title, "accounts": accounts, "retry": doc.get("retry", False),
+        result.append({"owner": owner, "own": is_own({**doc, "id": owner}), "title": title, "accounts": accounts, "retry": doc.get("retry", False),
                        "profile": doc.get("profile"), "connected": bool(doc.get("encrypted"))})
     # Partial statement extracts are evidence only, never ledger movements or balances.
     evidence = []

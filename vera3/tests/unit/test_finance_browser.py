@@ -128,7 +128,8 @@ async def test_budget_on_team_and_finance(served, chromium, monkeypatch, width):
         for n in range(2):
             db.add(EventRow(source="gmail", account="fixture", source_event_id=str(n), project="personal",
                             occurred_at=utc_naive_now(), triage_status="done",
-                            content_text="Receipt charged 12 USD transaction ID C500"))
+                            content_text="Receipt charged 12 USD transaction ID C5000000",
+                            metadata_={"from": "Shop <pay@shop.example>"}))
     page, errors = await browser.open_console(chromium, served, width, "#summary")
     try:
         await page.route("**/api/studio/team", lambda route: route.continue_())
@@ -261,13 +262,14 @@ async def test_finance_review_distinguishes_gaps_repeats_and_empty_ledger(served
     monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["gmail","fixture"]]')
     async with get_session() as db:
         for n, (text, state) in enumerate([
-            ("Receipt charged 11 USD transaction ID TEST001", "done"),
-            ("Receipt charged 11 USD transaction ID TEST001", "done"),
-            ("Receipt charged 11 USD transaction ID TEST002", "done"),
+            ("Receipt charged 11 USD transaction ID TEST0001", "done"),
+            ("Receipt charged 11 USD transaction ID TEST0001", "done"),
+            ("Receipt charged 11 USD transaction ID TEST0002", "done"),
             ("Payment due", "pending"), ("Receipt", "done"),
         ]):
             db.add(EventRow(source="gmail", account="fixture", source_event_id=str(n), project="personal",
-                            occurred_at=utc_naive_now(), triage_status=state, content_text=text))
+                            occurred_at=utc_naive_now(), triage_status=state, content_text=text,
+                            metadata_={"from": "Shop <pay@shop.example>"}))
     page, errors = await browser.open_console(chromium, served, width, "#finance")
     view = browser.window(page, "finance").locator(".fin-page")
     await view.get_by_role("button", name="Ручной журнал и исключения").click()

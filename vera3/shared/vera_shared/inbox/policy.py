@@ -148,7 +148,7 @@ class ProjectChoice:
 def source_identity(source: str, account: str, meta: dict[str, Any]) -> str | None:
     # Never learn the whole mailbox from one correspondent. No raw identities in the journal.
     chat = meta.get("chat_id")
-    if source in {"telegram", "whatsapp"} and chat:
+    if source in {"telegram", "whatsapp", "zalo"} and chat:
         identity = str(chat)
     elif source == "gmail" and isinstance(meta.get("from"), str):
         identity = parseaddr(meta["from"])[1].strip().casefold()

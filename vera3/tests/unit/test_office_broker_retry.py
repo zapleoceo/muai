@@ -235,10 +235,11 @@ async def test_declines_are_repeated_with_growing_delay_up_to_the_limit(
 
     broker = FakeBroker()
     ex = await _ready(sqlite_db, broker)
-    broker.capacity_refusal = "quota"
+    broker.capacity_refusal = "disabled"
     await _offered(sqlite_db, ex)
     assert list(retry.RETRY_DELAYS) == sorted(retry.RETRY_DELAYS)
     for delay in retry.RETRY_DELAYS:
+        await ex._hello(frozenset({"office"}))  # the executor announces readiness again
         await _age(sqlite_db, delay + timedelta(seconds=5))
         assert await retry.retry_pass(router()) == 0
         await _age(sqlite_db, WINDOW)
@@ -264,6 +265,7 @@ async def test_declines_are_repeated_with_growing_delay_up_to_the_limit(
         await s.commit()
     await continue_by_owner(room="main", task_id="t1", reason="Попробовать ещё раз")
     broker.capacity_refusal = None
+    await ex._hello(frozenset({"office"}))
     assert await retry.retry_pass(router()) == 1  # возврат человеком начинает счёт заново
     await ex.tick()
     assert len(broker.submitted) == 1
@@ -459,8 +461,12 @@ async def test_named_quota_pause_is_not_counted_as_waiting(sqlite_db, env) -> No
     assert retry_repo.GAVE_UP not in (await _row(sqlite_db, RoomTaskRow, KEY)).note
     await pass_time(timedelta(hours=2))
     assert await retry.retry_pass(router()) == 0
-    note = (await _row(sqlite_db, RoomTaskRow, KEY)).note
-    assert "нет уже 25 ч, не считая пауз до сброса лимита" in note
+    card = await _row(sqlite_db, RoomTaskRow, KEY)
+    assert card.status == "open" and retry_repo.GAVE_UP not in card.note
+    ex._quota_until = None
+    ex._claim_at = 0.0
+    await ex.tick()
+    assert await retry.retry_pass(router()) == 1
 
 
 async def test_overlapping_pauses_are_subtracted_once() -> None:

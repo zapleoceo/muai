@@ -17,7 +17,8 @@ from vera_shared.office.executors.broker_config import configured_access, config
 from vera_shared.office.executors.broker_evidence import WorkspaceEvidenceSink
 from vera_shared.office.executors.broker_port import BrokerJobs
 from vera_shared.office.executors.broker_scale import ScaleBoard
-from vera_shared.office.registry.directory import NoVerifiedAccess, ProjectAccess
+from vera_shared.office.ports.executor_directory import ProjectAccess
+from vera_shared.office.registry.directory import NoVerifiedAccess
 
 log = logging.getLogger(__name__)
 

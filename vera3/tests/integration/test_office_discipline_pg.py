@@ -46,7 +46,7 @@ async def pg_db(monkeypatch, pg_schema_reset):
 
 async def test_migration_099_is_idempotent_and_keeps_one_step_per_anchor(pg_db):
     from vera_shared.db.engine import get_engine
-    from vera_shared.room import discipline_repo
+    from vera_shared.db.models_office_discipline import OfficeDisciplineLogRow as Row
 
     async with get_engine().begin() as conn:
         await conn.execute(sa_text("DROP TABLE IF EXISTS office_discipline_log"))
@@ -66,11 +66,12 @@ async def test_migration_099_is_idempotent_and_keeps_one_step_per_anchor(pg_db):
                     " decided_at) VALUES ('main', 't', 'lazy', 'ping', now(), 'on', now())"))
     anchor = datetime(2026, 12, 19, 10, 0)
     values = {"room": "main", "task_id": "t", "rule": "lazy", "step": "nudge", "anchor": anchor,
-                  "mode": "shadow", "decided_at": anchor, "data": {}}
+              "mode": "shadow", "decided_at": anchor, "data": {}}
     async with pg_db() as s:
-        assert await discipline_repo.record_step(s, **values) is True
-        assert await discipline_repo.record_step(s, **values) is False
-        assert await discipline_repo.done_steps(s, "main", "t", "lazy", anchor, "shadow") == {
-            "nudge": anchor}
-        assert await discipline_repo.done_steps(s, "main", "t", "lazy", anchor, "on") == {}
-        assert await discipline_repo.record_step(s, **{**values, "mode": "on"}) is True
+        s.add(Row(**values))
+        await s.flush()
+        with pytest.raises(IntegrityError, match="uq_office_discipline_step"):
+            async with s.begin_nested():
+                s.add(Row(**values))
+        s.add(Row(**{**values, "mode": "on"}))
+        await s.flush()

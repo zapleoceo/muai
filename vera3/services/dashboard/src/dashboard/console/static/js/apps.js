@@ -54,12 +54,9 @@ const proposalsView = lazy(() => import("./views/prompt-proposals.js"), "proposa
 const guardLogView = lazy(() => import("./views/settings.js"), "guardLogView");
 const agentUsageView = lazy(() => import("./views/agent-usage.js"), "agentUsage", "agent-usage");
 const agentsScreenView = lazy(() => import("./views/agents-screen.js"), "agentsView", ["agents-screen", "agents-orbit", "agents-settings"]);
-const agentsNowView = lazy(() => import("./views/agents-now.js"), "agentsNowView", "agents-now");
-const sitesView = lazy(() => import("./views/sites.js"), "sitesView");
 const slaView = lazy(() => import("./views/sla.js"), "slaView");
 const projectsView = lazy(() => import("./views/office-projects.js"), "projectsView", "office-projects");
 const tasksView = lazy(() => import("./views/tasks.js"), "tasksView", "kanban");
-const telemetryView = lazy(() => import("./views/office-telemetry.js"), "telemetryView", "office-telemetry");
 const officeJournalView = lazy(() => import("./views/office-journal.js"), "officeJournalView", "office-journal");
 const financeView = lazy(() => import("./views/finance.js"), "financeView", "finance");
 const teamView = async (...args) => {
@@ -92,15 +89,12 @@ export const APPS = {
     sections: [
       ["inbox", "Входящие", "jobs", inboxView],
       ["tasks", "Задачи", "tasks", tasksView],
-      ["agents-now", "Сейчас", "gauge", agentsNowView],
       ["projects", "Проекты", "zones", projectsView],
       ["prompt-proposals", "Предложения правил", "edit", proposalsView],
       ["connectors", "Коннекторы", "links", connectorsView],
       ["sla", "SLA", "gauge", slaView],
-      ["office-telemetry", "Дашборд", "gauge", telemetryView],
       ["office-journal", "Журнал работы", "clock", officeJournalView],
       ["events", "Журнал правил", "jobs", guardLogView],
-      ["sites", "Сайты", "globe", sitesView],
     ],
   },
   team: {
@@ -163,7 +157,8 @@ const PARENT = {
 export const parentOf = key => PARENT[key] ?? key;
 
 // Удалённые разделы. Сохранённые ссылки открывают их замену.
-export const MOVED = new Map([["people", "agents-live"], ["executors", "agents-live"], ["cloudflare", "sites"]]);
+export const MOVED = new Map([["people", "agents-live"], ["executors", "agents-live"], ["agents-now", "tasks"],
+  ["office-telemetry", "sla"], ["cloudflare", "connectors"], ["sites", "connectors"]]);
 
 // Старые ссылки и переходы из профилей Studio продолжают работать вне общего меню.
 const legacyTeam = [
@@ -184,6 +179,8 @@ export const appOf = (section) => Object.keys(APPS).find(id => sectionOf(id, sec
 /** Разбор `#hash`: `task:комната:id` — карточка задачи; ключ раздела; имя приложения; старые адреса сохраняются. */
 export function parseRoute(key) {
   if (["home", "summary", "desktop"].includes(key)) return { desktop: true };
+  // «Сайты» — блок внутри «Коннекторов»: ссылка ведёт прямо к нему.
+  if (key === "sites" || key === "cloudflare") return { app: "office", section: "connectors", params: { key: "sites" } };
   key = MOVED.get(key) ?? key;
   if (key === "settings") key = "events";
   if (["broker-holds", "broker-audit", "broker-settings", "jobs"].includes(key)) key = "broker-requests";

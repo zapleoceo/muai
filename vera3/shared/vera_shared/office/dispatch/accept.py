@@ -46,9 +46,9 @@ from vera_shared.office.ports.executor import (
     NotAllowed,
     OfferLost,
 )
+from vera_shared.office.ports.executor_directory import ProjectAccess
 from vera_shared.office.ports.router import DEFAULT_TASK_TYPE
 from vera_shared.office.registry import registry_repo
-from vera_shared.office.registry.directory import ProjectAccess
 from vera_shared.office.registry.pg_project_access import PgProjectAccess
 from vera_shared.office.registry.refusals import HelloRequired
 from vera_shared.office.registry.tiers import tier_of

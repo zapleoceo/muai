@@ -2,7 +2,7 @@
 import { api, button, h, icon, label, toast } from "../kit.js";
 import { store } from "../store.js";
 
-export const channels = {gmail:"Почта", telegram:"Telegram", whatsapp:"WhatsApp", office:"Офис"};
+export const channels = {gmail:"Почта", telegram:"Telegram", whatsapp:"WhatsApp", zalo:"Zalo", office:"Офис"};
 const line = value => h("span", {class:"iq-title"}, value);
 
 function plural(n, forms) {

@@ -63,7 +63,7 @@ async def telegram_allowed(db: AsyncSession, event: EventRow, question: str, pro
             or any(unicodedata.category(c) == "Cf" for c in normalized)):
         return False
     if (not project or project in {"other", "unknown", "news"}
-            or event.source not in {"telegram", "whatsapp", "gmail"}
+            or event.source not in {"telegram", "whatsapp", "zalo", "gmail"}
             or event.triage_status != "done" or (event.importance or 0) < 70
             or (event.triage_metadata or {}).get("needs_action") is not True
             or event.nature in ("noise", "derived_fact")

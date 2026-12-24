@@ -132,17 +132,3 @@ def test_unknown_move_is_rejected_before_the_service():
                         data={"reason": "r"})
         assert r.status_code == 422
         op.assert_not_called()
-
-
-def test_apply_pending_cancellations_is_owner_only_and_redirects():
-    target = "dashboard.office_hourly_routes.apply_pending_cancellations"
-    with patch(target, AsyncMock(return_value={"cancelled": 2, "failed": 0})) as op:
-        client = TestClient(app, follow_redirects=False)
-        path = "/office/hourly/apply-cancellations"
-        assert client.post(path, headers=SAME).status_code == 401
-        assert client.post(path, headers={"origin": "https://evil.example"},
-                           cookies=cookie()).status_code == 403
-        op.assert_not_called()
-        r = client.post(path, headers=SAME, cookies=cookie())
-        assert r.status_code == 303 and r.headers["location"] == "/office/hourly"
-        op.assert_awaited_once()

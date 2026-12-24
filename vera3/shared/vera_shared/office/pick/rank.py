@@ -94,14 +94,13 @@ def price_class(runtime: str) -> int:
 
 
 def pick(project: str | None, candidates: Iterable[PickCandidate], rule: RoutingRule | None,
-         *, now: datetime, exclude: frozenset[str] = frozenset()) -> Pick:
-    """Упорядоченные подходящие исполнители; первый — выбранный. exclude — кого не брать
-    (держатель, у которого карточку забирают)."""
+         *, now: datetime) -> Pick:
+    """Упорядоченные подходящие исполнители; первый — выбранный."""
     now = _aware(now)
     version = rule.version if rule else None
     if not project:
         return Pick("no_project", rule_version=version)
-    with_access = [c for c in candidates if project in c.projects and c.executor_id not in exclude]
+    with_access = [c for c in candidates if project in c.projects]
     if not with_access:
         return Pick("no_access", rule_version=version)
     free = [c for c in with_access if _free(c, now)]

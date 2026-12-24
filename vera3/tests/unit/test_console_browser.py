@@ -71,7 +71,7 @@ STUDIO_SECTIONS = {
     "vera": ["sources", "processing", "hub", "hublog", "connected"],
     "team": ["agents-live", "schedule", "approvals", "access", "policy", "log"],
 }
-OFFICE_SECTIONS = ["inbox", "tasks", "connectors", "events", "sites"]
+OFFICE_SECTIONS = ["inbox", "tasks", "connectors", "events"]
 
 
 @pytest_asyncio.fixture
@@ -675,8 +675,8 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
     await view(page, "tasks").get_by_role("button", name=re.compile("^SLA")).click()
     await view(page, "sla").get_by_role("heading", name="Все задачи Офиса по дням").wait_for()
 
-    await go(page, "office", "sites")
-    sites = view(page, "sites")
+    await go(page, "office", "connectors")
+    sites = view(page, "connectors").locator("[data-section='sites']")
     await sites.get_by_text("Cloudflare не подключён").wait_for()
     connect = sites.locator("form[data-cloudflare='connect']")
     field = connect.get_by_label("Токен Cloudflare")
@@ -690,8 +690,8 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
     await shot(page, f"{width}-sites")
 
     await page.evaluate("location.hash = 'cloudflare'")
-    await page.wait_for_url("**/#sites")
-    await view(page, "sites").locator("form[data-cloudflare='connect']").wait_for()
+    await page.wait_for_url("**/#connectors")
+    await sites.get_by_role("heading", name="Сайты и Cloudflare").wait_for()
 
     await go(page, "office", "events")
     rules = view(page, "events")
@@ -739,7 +739,7 @@ async def test_studio_apps_render_their_sections(served, chromium, width):
     # задача уходит в очередь и открывается наша карточка
     await go(page, "office", "tasks")
     await view(page, "tasks").locator("[data-new-task]").click()
-    form = page.locator(".win[data-win='office'] .inspector")
+    form = page.locator("dialog.sheet")
     await form.get_by_placeholder("Что нужно сделать?").fill("Офис")
     await form.locator("textarea").fill("Тестовый результат")
     await form.locator("button[type='submit']").click()
@@ -979,10 +979,10 @@ async def test_desktop_window_minimizes_maximizes_moves_and_remembers(served, ch
 
     await page.keyboard.press("Control+k")
     search = office.locator(".inspector")
-    await search.get_by_role("searchbox").fill("Сайты")
-    await search.get_by_role("button", name="Офис · Сайты").click()
-    await view(page, "sites").wait_for()
-    assert page.url.endswith("#sites")
+    await search.get_by_role("searchbox").fill("Коннекторы")
+    await search.get_by_role("button", name="Офис · Коннекторы").click()
+    await view(page, "connectors").wait_for()
+    assert page.url.endswith("#connectors")
     await shot(page, "1280-desktop")
 
     await page.locator("#bar .brand").click()
@@ -1029,8 +1029,8 @@ async def test_phone_layout_full_screen_window_and_scrolling_sections(served, ch
     assert await side.evaluate("e => e.scrollWidth > e.clientWidth")
     for app in ["office", "team", "broker", "finance", "vera"]:
         assert await page.locator(f"#dock [data-id='{app}']").is_visible()
-    await side.locator("[data-section='sites']").click()
-    await view(page, "sites").locator("form[data-cloudflare='connect']").wait_for()
+    await side.locator("[data-section='connectors']").click()
+    await view(page, "connectors").locator("form[data-cloudflare='connect']").wait_for()
     assert await no_sideways_scroll(page)
     await shot(page, "375-phone")
     assert problems == []
@@ -1189,7 +1189,7 @@ async def test_late_agent_save_does_not_close_the_new_task_draft(served, chromiu
     # пока сохранение агента в пути — в Офисе начат черновик новой задачи
     await go(page, "office", "tasks")
     await view(page, "tasks").locator("[data-new-task]").click()
-    draft = window(page, "office").locator(".inspector")
+    draft = page.locator("dialog.sheet")
     await draft.get_by_placeholder("Что нужно сделать?").fill("Черновик")
     await page.wait_for_function("() => !document.querySelector('.win[data-win=team] .inspector[open]')", timeout=5000)
     assert await draft.get_by_placeholder("Что нужно сделать?").input_value() == "Черновик"
