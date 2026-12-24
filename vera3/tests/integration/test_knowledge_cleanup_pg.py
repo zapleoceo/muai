@@ -91,7 +91,7 @@ async def test_a_fact_outlives_its_row_and_is_still_retracted(db, withdraw):
     assert await queue_rows(db) == [("a", 2, "retracted", "pending")]
     item, = await claim_items(10)
     assert item.mutation.change is Change.RETRACTED and await finish_item(item)
-    assert await _facts(db) == [(1, "old", "retracted", True)]
+    assert await _facts(db) == [(1, "old", "proposed", False), (2, "old", "retracted", True)]
 
 
 async def test_a_new_revision_after_cleanup_replaces_the_fact(db):
