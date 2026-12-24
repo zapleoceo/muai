@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 
 from vera_shared.inbox.policy import load_policy
@@ -42,6 +43,7 @@ from vera_shared.office.executors.broker_run_state import (
     with_publication,
 )
 from vera_shared.office.executors.broker_runs import release_run
+from vera_shared.office.ports.executor import DeclineReason
 from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.room.task_errors import StaleLease, TaskNotFound
 
@@ -50,6 +52,8 @@ log = logging.getLogger(__name__)
 #: прогон кончился ничем: можно ставить новый, если он не оставил ветку
 DEAD = frozenset({"failed", "cancelled", "timed_out"})
 Result = tuple[str, ActiveRun | None]
+#: карточка, проект, это повтор прежней постановки → причина не ставить
+Recheck = Callable[[OfferedTask, str, bool], Awaitable[DeclineReason | None]]
 
 
 def _of_another(who: LeaseHolder, submitter: str | None) -> str:
@@ -143,9 +147,22 @@ async def _refused(who: LeaseHolder, run: ActiveRun, exc: BrokerRefused, again: 
     return f"refused:{exc.code}", None
 
 
+async def _no_room(who: LeaseHolder, run: ActiveRun, prior: Submission | None,
+                   why: DeclineReason) -> Result:
+    note = f"checkpoint: no room for a new broker run on this server or subscription ({why})"
+    if prior is not None:
+        await release_run(who, run, "blocked", f"{note}, verify broker key {run.key}{CLOSE_HINT}")
+    else:
+        await release_run(who, run, "open", note, why)
+    return "no_room", None
+
+
 async def submit_run(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, task: OfferedTask,
-                     fencing: int, prior: Submission | None = None) -> Result:
-    """(исход, прогон); прогона нет — карточка уже освобождена или аренда потеряна."""
+                     fencing: int, prior: Submission | None = None, *,
+                     may_start: bool = True, recheck: Recheck | None = None) -> Result:
+    """(исход, прогон); прогона нет — карточка уже освобождена или аренда потеряна.
+    may_start=False — места новому прогону нет (broker_scale): прежний ещё можно довести.
+    recheck — последняя проверка перед постановкой: причина её не делать или None."""
     project = project_key_or_none(task.project) or ""
     run = ActiveRun(task.room, task.task_id, fencing, 0, project,
                     f"office:{task.room}:{task.task_id}:{fencing}", card=card_of(task))
@@ -161,6 +178,8 @@ async def submit_run(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, task
             if prior.card and not prior.changed and not prior.retaken:
                 run.card = {name: prior.card.get(name) for name in CARD_FIELDS}
                 task = replace(task, **run.card)
+        if not may_start:
+            return await _no_room(who, run, prior, "busy")
         policy = await load_policy(task.project, w.principal)
         if not policy.allowed:
             await release_run(who, run, "blocked" if prior else "open", "checkpoint: project or "
@@ -168,6 +187,9 @@ async def submit_run(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, task
                                   f", verify broker key {run.key}{CLOSE_HINT}" if prior else ""))
             return "policy_unavailable", None
         run.repo = await registered_repo(who, project)
+        if recheck is not None and (
+                why := await recheck(task, project, prior is not None)) is not None:
+            return await _no_room(who, run, prior, why)
         await journal(who, run, "submitting")
         placed = True
         parts = (policy.prompt, RETAKEN if run.retaken else "", task_prompt(task))

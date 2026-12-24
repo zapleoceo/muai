@@ -36,6 +36,13 @@ class BrokerQuotaWindow:
 
 
 @dataclass(frozen=True)
+class BrokerAbsentWindow:
+    """Провайдер подтвердил, что такого окна у подписки нет. Это не «не измерено»."""
+    window: Literal["5h", "week"]
+    measured_at: str
+
+
+@dataclass(frozen=True)
 class BrokerAccount:
     """Учётка брокера из capacity: короткое имя (owner, claude-2), не email."""
     account_id: str
@@ -43,6 +50,10 @@ class BrokerAccount:
     quota_windows: tuple[BrokerQuotaWindow, ...] = ()
     #: почему окон нет (QUOTA_UNKNOWN); None — окна есть или брокер причину не назвал
     quota_unknown: str | None = None
+    #: окна, которых у подписки нет по прямому ответу провайдера
+    absent_windows: tuple[BrokerAbsentWindow, ...] = ()
+    #: одинаков у всех имён одной подписки, не раскрывает её; None — брокер её не опознал
+    fingerprint: str | None = None
 
 
 @dataclass(frozen=True)
