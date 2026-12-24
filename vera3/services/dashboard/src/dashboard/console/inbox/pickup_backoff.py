@@ -265,6 +265,8 @@ async def settle(db: AsyncSession, task: Task, body: Row, exhausted: list[str]) 
     # The coordinator shares the developer account. The owner sees the reason of a private card in Office.
     if fresh and not is_personal(task):
         pick = await coordinator.choose(db, utc_naive_now(), selection.PM)
+        if not pick.recipient:
+            return {**body, EXHAUSTED: exhausted}  # nobody is told yet, the next pass tries again
         request = selection.pickup_request(task.room, task.task_id, pick.name, pick.recipient,
                                            attempt=body.get("attempt", 0), reserve=True)
         request["message_id"] += "-exhausted"

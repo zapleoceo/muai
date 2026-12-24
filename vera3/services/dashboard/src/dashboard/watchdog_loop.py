@@ -20,6 +20,7 @@ from vera_shared.room.registration_cleanup import cleanup_step
 from vera_shared.room.watchdog import run_once
 from vera_shared.voice_clip_retention import purge_expired_clips
 
+from dashboard.absent_responsible import replace_absent
 from dashboard.console.inbox.mark_read import after_ci
 from dashboard.console.inbox.mark_read_later import ask_later
 from dashboard.pm_presence import check_presence
@@ -48,6 +49,10 @@ async def watchdog_loop(interval_s: float = INTERVAL_S,
         except Exception:
             log.exception("watchdog pass crashed")
         await discipline_step()
+        try:
+            await replace_absent()
+        except Exception:
+            log.exception("absent responsible pass failed")
         try:
             await dispatch_blocked()
         except Exception:

@@ -234,6 +234,8 @@ async def _request_review(db: AsyncSession, row: Task, now: datetime, external: 
                           prior: dict[str, Any]) -> bool:
     """Ask for a decision review without granting authority or changing the lease."""
     pick = await coordinator.choose(db, now, _MANAGER)
+    if not pick.recipient:
+        return False  # every coordinator is gone, the review waits for the first one to return
     target, live = pick.name, pick.live
     checked, (_, changed) = prior.get("checked"), prior.get("change", (None, None))
     if checked and not live and not (changed and changed > checked):
@@ -326,7 +328,7 @@ async def _signal(room: str, key: str, now: datetime) -> bool:
                       and not await pm_models.owner_assigned(db, row))
         pick = await coordinator.choose(db, now, _MANAGER if pickup or attempt == 1 else DISPATCHER)
         target, live = pick.name, pick.live
-        if not row.responsible and not external and not recovered and label.state != "answered":
+        if not row.responsible and pick.owner and not external and not recovered and label.state != "answered":
             row.responsible = pick.owner
         parked = reviewer = None
         private = (row.status == "blocked" and stage == "blocked" and not external
@@ -378,7 +380,7 @@ async def _signal(room: str, key: str, now: datetime) -> bool:
                           "подтвердить его. Подбери замену по правилам проекта.")
         silent = parked is not None
         if not (silent or reviewer or addressed or live):
-            parked = pm_waiting.COORDINATOR
+            parked = pm_waiting.COORDINATOR if recipient else pm_waiting.NOBODY
         if not recovered and pm_waiting.unchanged(prior, parked, label.state):
             return False
         body = f"{target}, до {due:%d.%m %H:%M} UTC проверь карточку. {action}"
@@ -398,6 +400,8 @@ async def _signal(room: str, key: str, now: datetime) -> bool:
         text = pm_waiting.REASONS[parked] if silent else body
         if parked == pm_waiting.COORDINATOR:
             text = f"{action} {pm_waiting.ABSENT}"
+        elif parked == pm_waiting.NOBODY:
+            text, silent = f"{action} {pm_waiting.GONE}", True
         event = await record_event(db, room=room, task_id=key, kind="watchdog_action", agent="watchdog",
                                    source_kind=SERVICE, text=text, data=data, fencing_token=row.fencing_token)
         if silent:
