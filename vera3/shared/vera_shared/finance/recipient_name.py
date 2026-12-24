@@ -18,9 +18,17 @@ _NUMBER = re.compile(r"\d{4,}")
 _LONG_CODE = 5  # столько цифр вместе с буквами: номер документа, а не имя
 
 
+# Facebook ставит после звёздочки новый код при каждом списании. У других (PAYPAL *SHOP) там стоит сам магазин.
+_CHARGE_CODE = re.compile(r"(facebk) ?\* ?(?=[a-z]*\d)[a-z\d]{8,12}")
+
+
 def recipient(name: str | None) -> str:
-    """Получатель для сравнения целиком: без различия регистра и пробелов, как группа похожих у Финансиста."""
-    return " ".join((name or "").split()).casefold()
+    """Получатель для сравнения целиком: без различия регистра и пробелов и без кода отдельного списания.
+
+    Одна функция и для правил владельца, и для групп похожих у Финансиста."""
+    said = " ".join((name or "").split()).casefold()
+    charge = _CHARGE_CODE.fullmatch(said)
+    return charge[1] if charge else said
 
 
 def _fold(said: str) -> str:

@@ -18,7 +18,7 @@ from test_financier_text_questions import (  # noqa: F401 — фикстура c
     clock,
 )
 from vera_shared.finance import explain_repo
-from vera_shared.finance.explain_rules import identifies
+from vera_shared.finance.explain_rules import identifies, recipient
 
 pytestmark = pytest.mark.asyncio
 HOUR = timedelta(hours=1)
@@ -186,3 +186,11 @@ async def test_offers_of_a_rule_that_no_longer_fits_become_one_question(rules_db
     for _ in range(2):
         assert await _pass(clock, ask) == {}
     assert await sql(rules_db, "SELECT * FROM financier_suggestions ORDER BY id") == before
+
+
+@pytest.mark.parametrize("name, expected", [
+    ("FACEBK *AB1CD2EF42", "facebk"), ("facebk*XYZKLMNP42", "facebk"), ("FACEBK * 7Q8W9ERT42", "facebk"),
+    ("facebk", "facebk"), ("FACEBK *SHOPNAME", "facebk *shopname"), ("FACEBK *AB1CD2EF42 fb.me/ads", "facebk *ab1cd2ef42 fb.me/ads"),
+    ("PAYPAL *SHOP12345", "paypal *shop12345"), ("Shop  ONE ", "shop one"), (None, "")])
+def test_only_the_facebook_charge_code_is_dropped(name, expected):
+    assert recipient(name) == expected and recipient(expected) == expected

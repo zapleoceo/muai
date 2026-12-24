@@ -6,6 +6,8 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
+from vera_shared.finance.recipient_name import recipient
+
 from dashboard.console.financier.suggestions import fingerprint
 
 WINDOW = timedelta(days=7)
@@ -55,7 +57,7 @@ def plan_item_for(tx: Mapping[str, Any], items: Iterable[Mapping[str, Any]]) -> 
 
 def group_of(tx: Mapping[str, Any]) -> str | None:
     """Похожие — тот же контрагент, валюта и направление. Без контрагента группы нет."""
-    name = " ".join((tx.get("counterparty_raw") or "").split()).casefold()
+    name = recipient(tx.get("counterparty_raw"))
     if not name:
         return None
     side = "in" if float(tx["amount"]) > 0 else "out"
