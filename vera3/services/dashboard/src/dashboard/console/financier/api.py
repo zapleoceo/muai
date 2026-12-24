@@ -6,7 +6,7 @@ from vera_shared.finance import explain_repo
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console import actions
-from dashboard.console.financier import suggestions
+from dashboard.console.financier import open_questions, suggestions
 from dashboard.console.financier.card import FinancierCard, financier_card
 from dashboard.console.financier.deps import Unavailable, has_table
 
@@ -22,6 +22,13 @@ async def get_financier() -> FinancierCard:
 async def get_suggestions() -> dict:
     found = await suggestions.open_list()
     return found.as_dict() if isinstance(found, Unavailable) else {"items": found}
+
+
+@router.get("/financier/questions")
+async def get_questions() -> dict:
+    """Что Финансист спрашивает и предлагает: полный текст и каждая названная операция."""
+    found = await open_questions.open_questions()
+    return {"items": [], "available": False} if isinstance(found, Unavailable) else {"items": found, "available": True}
 
 
 @router.post("/financier/suggestions/{suggestion_id}/reject", dependencies=[Depends(actions.require_same_origin)])
