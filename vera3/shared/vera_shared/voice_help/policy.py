@@ -197,6 +197,11 @@ def voice_dispatch_id(task_id: str, *, fallback: bool = False) -> str:
     return f"dispatch-{task_id}{suffix}"
 
 
+def voice_dispatches(task_id: str, recipient: str) -> dict[str, str]:
+    """Both request ids and the agent asked by each. The second one exists only after the switch to the fallback."""
+    return {voice_dispatch_id(task_id): recipient, voice_dispatch_id(task_id, fallback=True): VOICE_FALLBACK_TO}
+
+
 # Positive, full-command allowlist. The general external-facts heuristic is intentionally
 # broader and must not authorize rerouting a mixed or personal request.
 _PUBLIC_USD_UAH_RATE = re.compile(

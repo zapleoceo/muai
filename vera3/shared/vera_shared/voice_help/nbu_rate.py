@@ -29,9 +29,10 @@ def _parse(rows: object, checked: datetime) -> tuple[str, str] | None:
     except (InvalidOperation, KeyError, ValueError):
         return None
     text = f"Официальный курс НБУ на {day:%d.%m.%Y}: {format(rate, 'f').replace('.', ',')} грн за 1 доллар США."
-    as_of = datetime.combine(day, datetime.min.time(), tzinfo=KYIV).astimezone(UTC)
+    # The rate is in force at the moment of the check, its day is in the text. Counting from the start of the
+    # day would drop a rate received just before midnight.
     body = {"answer": text, "available": True, "checked_at": checked.isoformat(),
-            "as_of": as_of.isoformat(), "source_url": NBU_PUBLIC_SOURCE, "rate_type": "official NBU"}
+            "as_of": checked.isoformat(), "source_url": NBU_PUBLIC_SOURCE, "rate_type": "official NBU"}
     return PREFIX + json.dumps(body, ensure_ascii=False), text
 
 
