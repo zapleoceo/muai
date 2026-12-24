@@ -331,7 +331,7 @@ export function financeView(root,ctx) {
   const list = (items,empty) => items.length ? div("entries",...items.map(r=>line(r))) : note(empty);
   function review() {
     if (!drafts) return note(sourceError || "Ищем операции в личных источниках…");
-    const open=drafts.filter(r=>r.needs_review!==false), quiet=drafts.length-open.length;
+    const open=drafts.filter(r=>r.needs_review!==false), quiet=drafts.filter(r=>r.needs_review===false&&!r.confirmed).length;
     const repeats=open.filter(r=>r.possible_duplicate).length;
     return card(pair(title("На проверку"),bold(String(open.length)+(next?" +":""))),
       !data.coverage?.length && note("Бюджет ждёт списка разрешённых личных источников."),

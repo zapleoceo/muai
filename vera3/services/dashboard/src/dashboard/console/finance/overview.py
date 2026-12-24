@@ -136,15 +136,15 @@ async def read(before_day: str = "", before_id: str = "") -> dict:
         connections.append({"account": "Bybit", "currency": "USD", "connection": "Bybit",
                             "contact": status.get("last_sync") if status.get("scope") == "all"
                             and not status.get("errors") else None})
-        for doc in await st.rows(bybit_sync.STORE):
-            if not doc["id"].startswith(scope + "/"):
-                continue
+        months = [doc for doc in await st.rows(bybit_sync.STORE) if doc["id"].startswith(scope + "/")]
+        answered = await bybit_sync.confirmed(tx for doc in months for tx in doc.get("items", {}).values())
+        for doc in months:
             for key, tx in doc.get("items", {}).items():
                 if key in posted_ids or tx["day"] > through:
                     continue
                 operations.append({**{k: tx[k] for k in ("id", "day", "amount", "currency", "kind", "title")},
                                    "account": "Bybit", "account_id": account_id("bybit", scope), "account_source": "Bybit",
-                                   "movement_day": tx["day"], "origin": "candidate"})
+                                   "movement_day": tx["day"], "origin": "candidate", **answered.get(key, {})})
 
     if poster.requested():
         charges, connected, reading = await poster_sync.overview(through)

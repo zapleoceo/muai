@@ -7,7 +7,9 @@ const note = text => h("p", {class:"fin-note"}, text);
 const POSTER = {deposit_charge:"deposit", deposit_topup:"deposit", cafe_order:"expense", dividend:"income"};
 const nonMovement = row => row.origin==="candidate" && ["declined","hold","bill","offer"].includes(row.classification);
 // The server says which proposals need no decision: a refusal or an advert moved no money.
-const settled = row => row.origin==="candidate" && row.needs_review===false;
+const settled = row => row.origin==="candidate" && row.needs_review===false && !row.confirmed;
+// Confirmed by the owner is not the same as complete: a missing field is a note, not one more question.
+const confirmed = row => row.origin==="ledger" ? !unknown(row.payer||"self") && !unknown(row.account_owner||"self") : Boolean(row.confirmed);
 const direction = row => nonMovement(row) ? "unknown" : row.review==="pending" || row.origin==="deposit" && row.status==="unknown" ? "unknown" : POSTER[row.kind] ? POSTER[row.kind] : row.origin!=="ledger" && row.classification==="unverified" ? "unknown" :
   ["income","refund","receivable"].includes(row.kind) ? "income" :
   ["expense","bill","payable"].includes(row.kind) ? "expense" : row.kind==="transfer" ? "transfer" : "unknown";
@@ -53,6 +55,7 @@ function evidenceLabel(row) {
   if(nonMovement(row)) return {declined:"Отклонено · деньги не списаны",hold:"Удержание · списание не подтверждено",bill:"Счёт к оплате · не расход",offer:"Предложение или условие · не операция"}[row.classification];
   if(row.possible_duplicate) return "Возможный повтор";
   if(direction(row)==="unknown") return "Направление не подтверждено";
+  if(row.confirmed) return ["Подтверждено вами",row.explanation].filter(Boolean).join(" · ");
   if(row.origin==="candidate") return "Требует подтверждения";
   return row.statement_verified ? "В журнале · сверено с выпиской" : "В журнале";
 }
@@ -71,7 +74,7 @@ export function unifiedHistory(report, state, {edit, review, redraw, loadOlder, 
     ["transfer","Перевод"],["deposit","С депозита"],["unknown","Не подтверждено"],["settled","Отказы и предложения"]],
     state.direction,value=>{state.direction=value;state.visible=50;redraw();});
   const rows=items.filter(row=>accountOf(row,state.account)&&(state.direction==="settled" ? settled(row) :
-    (!state.unresolved || !settled(row)&&(missingFields(row).length || row.origin==="candidate" || row.review==="pending"))
+    (!state.unresolved || !settled(row)&&!confirmed(row)&&(missingFields(row).length || row.origin==="candidate" || row.review==="pending"))
     &&row.classification!=="offer"&&(!state.direction || direction(row)===state.direction)));
   const quiet=state.unresolved&&!state.direction ? items.filter(row=>settled(row)&&accountOf(row,state.account)).length : 0;
   let group, lastDay;
@@ -93,7 +96,8 @@ export function unifiedHistory(report, state, {edit, review, redraw, loadOlder, 
         h("small",{},evidenceLabel(row)+(row.outside_owner||row.account_owner==="other" ? " · Другой владелец" : "")),
         row.evidence?.length>1||row.parts?.length?h("small",{},[row.evidence?.length>1&&"Подтверждений · "+row.evidence.length,
           row.parts?.length&&"Частей чека · "+row.parts.length].filter(Boolean).join(" · ")):null,
-        missing.length>0?h("small",{class:"fin-row-warning"},"Уточнить: "+missing.join(", ")):null),
+        missing.length>0?confirmed(row)?h("small",{},"Назначение неполное: "+missing.join(", ")):
+          h("small",{class:"fin-row-warning"},"Уточнить: "+missing.join(", ")):null),
       h("div",{class:"fin-value"},amount));
     const props={class:"fin-entry","data-key":row.id,"data-kind":type,"data-direction":type};
     if (row.origin==="statement") group.append(h("details",props,h("summary",{},label),

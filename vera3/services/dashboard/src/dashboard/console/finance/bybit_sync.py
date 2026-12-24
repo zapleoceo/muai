@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from collections.abc import Iterable
 from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 
@@ -171,6 +172,16 @@ async def proposal(key: str) -> dict | None:
     return {**item, "excerpt": item["title"] + " · " + item["amount"] + " " + item["currency"]}
 
 
+async def confirmed(items: Iterable[dict]) -> dict[str, dict]:
+    """Card operations the owner has already explained in the feed: proposal id -> marks for the screens.
+
+    The link is the operation number of the exchange and the account of the active key, never a name or an amount.
+    """
+    hashes = {HASH + item["proof"]: item["id"] for item in items}
+    said = await repo.owner_explanations({"bybit:" + bybit.account_scope()}, list(hashes))
+    return {hashes[key]: {"confirmed": True, "explanation": words, "needs_review": False} for key, words in said.items()}
+
+
 async def append_review(page: dict, month: str) -> dict:
     scope = bybit.account_scope()
     if not scope:
@@ -181,6 +192,7 @@ async def append_review(page: dict, month: str) -> dict:
         return page
     through = min(datetime.combine(last, time(), st.TZ), datetime.now(UTC) - READ_LAG)
     rows = await st.rows(ledger.STORE)
+    answered = await confirmed(cache["items"].values())
     known = sources.known_signatures(rows) | {sources.signature(r) for r in page["items"]}
     existing = {r["id"]: r for r in rows}
     for key, item in cache["items"].items():
@@ -188,7 +200,7 @@ async def append_review(page: dict, month: str) -> dict:
         if old and not old.get("reopened"):
             continue
         signature = sources.signature(item)
-        page["items"].append({**item, "possible_duplicate": signature in known,
+        page["items"].append({**item, **answered.get(key, {}), "possible_duplicate": signature in known,
                               "rev": old["rev"] if old else 0})
         known.add(signature)
     page["items"].sort(key=lambda item: item["day"], reverse=True)
