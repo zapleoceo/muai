@@ -400,7 +400,8 @@ async def _sales_chain(served, chromium, steps, *, refusals=0):
         elif path.endswith("/save"):
             requests.append(route.request.post_data_json)
             if len(requests) <= refusals:
-                return await route.fulfill(status=409, json={"detail": "Цепочку уже изменили."})
+                await route.fulfill(status=409, json={"detail": "Цепочку уже изменили."})
+                return
             sent = {k: requests[-1][k] for k in ("steps", "deadline_ms")}
             payload = {**queue, "active_version": 6, "versions": [version(6, "active", **sent, **config)]}
         await route.fulfill(json=payload)
@@ -422,7 +423,8 @@ FREE = {"provider": "gemini", "model": "gemini/fixture", "tier": "free", "timeou
 
 async def test_a_timeout_set_by_a_person_stays_eight_seconds(served, chromium):
     """Сохранённые 8 с и 8 с, введённые руками, не поднимает ни правка модели, ни смена поставщика."""
-    async with _sales_chain(served, chromium, [{**HAIKU, "timeout_ms": 8000}, {**FREE, "timeout_ms": 8000}]) as (view, _):
+    steps = [{**HAIKU, "timeout_ms": 8000}, {**FREE, "timeout_ms": 8000}]
+    async with _sales_chain(served, chromium, steps) as (view, _):
         first, second = (view.get_by_label(f"Таймаут шага {n}, с") for n in (1, 2))
         saved, plain = (view.locator(".bq-manual-step").nth(n) for n in (0, 1))
         await saved.get_by_label("ID модели").press_sequentially("x")
