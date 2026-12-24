@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import UTC, datetime, time
 from decimal import Decimal
 from typing import Literal
@@ -148,10 +148,11 @@ async def _month(month: str, state: dict, rows=st.rows) -> tuple[list[dict], dic
                     sources.merge_evidence(candidates[identity], item)
                 else:
                     candidates[identity] = item
-    fresh = sources.fold_invoices([item for item in candidates.values() if item["id"] not in existing])
-    candidates = {item["id"]: item for item in (*fresh, *(i for i in candidates.values() if i["id"] in existing))}
+    stored = [item for item in candidates.values() if item["id"] in existing]
+    fresh = sources.fold_invoices([item for item in candidates.values() if item["id"] not in existing], stored)
+    candidates = {item["id"]: item for item in (*fresh, *stored)}
     candidates.update(await _card_candidates(month, existing))
-    counts = defaultdict(int)
+    counts, twins = defaultdict(int), Counter(item.get("twin") for item in candidates.values() if sources.moved(item))
     for item in candidates.values():
         if item["id"] not in existing and sources.moved(item):
             counts[sources.signature(item)] += 1
@@ -160,7 +161,8 @@ async def _month(month: str, state: dict, rows=st.rows) -> tuple[list[dict], dic
         key = item["id"]
         saved = existing.get(key)
         sig = sources.signature(item)
-        report.append(_classify(saved or item, item, state, sig in known or counts[sig] > 1))
+        report.append(_classify(saved or item, item, state, sig in known or counts[sig] > 1
+                                or bool(item.get("twin")) and twins[item["twin"]] > 1))
         originals[key] = item
     categories = defaultdict(set)
     for row in report:
