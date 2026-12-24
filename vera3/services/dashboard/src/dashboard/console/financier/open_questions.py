@@ -13,6 +13,7 @@ from dashboard.console.financier.journal import named_in
 LIMIT = 200
 ANSWERED = ("question", "explanation")  # на них отвечают объяснением операции, на остальные только отказом
 OPEN = ("unknown", "needs_owner")  # что принимает `feed.classify`
+PARTLY_HIDDEN = "Предложение касается и операций вне личных счетов, поэтому его текст здесь не показан."
 Row = dict[str, Any]
 
 
@@ -27,8 +28,10 @@ def _view(row: Row, known: dict[int, Row]) -> Row:
                                             "description", "explanation")}
                   | {"open": row["kind"] in ANSWERED and tx["status"] in OPEN}
                   for ident, tx in known.items() if ident in named]
-    return {"id": row["id"], "kind": row["kind"], "text": _text(row), "note": row["payload"].get("note"),
-            "operations": operations, "hidden": len(named) - len(operations)}
+    hidden = len(named) - len(operations)
+    # Текст писался обо всей группе: при скрытых операциях он выдал бы их суммы и получателей
+    return {"id": row["id"], "kind": row["kind"], "text": PARTLY_HIDDEN if hidden else _text(row),
+            "note": None if hidden else row["payload"].get("note"), "operations": operations, "hidden": hidden}
 
 
 def _settled(item: Row) -> bool:
@@ -37,9 +40,18 @@ def _settled(item: Row) -> bool:
             and not any(tx["open"] for tx in item["operations"]))
 
 
-async def open_questions() -> list[Row] | Unavailable:
-    rows = await suggestions.open_list(LIMIT)
+async def open_questions() -> Row | Unavailable:
+    rows = await suggestions.open_list(LIMIT + 1)
     if isinstance(rows, Unavailable):
         return rows
-    known = await feed.named(await scope.confirmed_refs(), {ident for row in rows for ident in named_in(row)})
-    return [item for row in rows if not _settled(item := _view(row, known))]
+    shown = rows[:LIMIT]
+    known = await feed.named(await scope.confirmed_refs(), {ident for row in shown for ident in named_in(row)})
+    return {"items": [item for row in shown if not _settled(item := _view(row, known))],
+            "has_more": len(rows) > LIMIT}
+
+
+async def names_hidden(suggestion_id: int) -> bool:
+    """Названа ли операция вне личных счетов: отказ закрыл бы и то, чего владелец не видел."""
+    row = await suggestions.open_one(suggestion_id)
+    named = named_in(row) if row else set()
+    return bool(named) and bool(named - set(await feed.named(await scope.confirmed_refs(), named)))

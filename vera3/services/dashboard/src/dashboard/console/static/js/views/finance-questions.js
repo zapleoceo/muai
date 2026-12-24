@@ -4,7 +4,7 @@ import { h } from "../dom.js";
 const KIND = {question:"Вопрос", explanation:"Предлагает объяснение", event_link:"Нашёл событие Веры",
   plan_paid:"Нашёл оплату по плану"};
 const LIMIT = 300;
-const st = {items:null, available:true, error:"", said:"", busy:false, picked:new Map(), draft:new Map(), refuse:null};
+const st = {items:null, available:true, more:false, error:"", said:"", busy:false, picked:new Map(), draft:new Map(), refuse:null};
 const money = (x, c) => Number(x).toLocaleString("ru-RU", {maximumFractionDigits:8}) + " " + (c || "");
 const when = iso => new Date(iso).toLocaleString("ru-RU", {timeZone:"Asia/Ho_Chi_Minh", day:"numeric", month:"short",
   year:"numeric", hour:"2-digit", minute:"2-digit"});
@@ -13,7 +13,7 @@ const open = item => item.operations.filter(tx => tx.open);
 /** Выбор владельца. Единственная операция выбрана сразу, из нескольких он отмечает сам. */
 function picked(item) {
   if (!st.picked.has(item.id)) {
-    const only = open(item);
+    const only = item.hidden ? [] : open(item);
     st.picked.set(item.id, new Set(only.length === 1 ? [only[0].id] : []));
   }
   return st.picked.get(item.id);
@@ -25,7 +25,7 @@ export function questionsPanel({finance, presets, onAnswered}) {
   async function load() {
     try {
       const r = await finance("/financier/questions");
-      st.items = r.items; st.available = r.available;
+      st.items = r.items; st.available = r.available; st.more = r.has_more;
       for (const item of st.items) {
         const now = new Set(open(item).map(tx => tx.id));
         const kept = st.picked.get(item.id);
@@ -128,7 +128,7 @@ export function questionsPanel({finance, presets, onAnswered}) {
         render();
       }}, "Выбрать все · " + answerable.length) : null,
       answerable.length ? reply(item) : null,
-      st.refuse === item.id
+      item.hidden ? null : st.refuse === item.id
         ? h("span", {class:"fin-question-refuse"}, "Финансист больше не вернётся к этому.",
           h("button", {type:"button", disabled:st.busy, onclick:() => refuse(item)}, "Закрыть без ответа"),
           h("button", {type:"button", class:"ghost", "data-focus":"refuse-" + item.id, onclick:() => {st.refuse = null; render();}}, "Оставить"))
@@ -140,7 +140,7 @@ export function questionsPanel({finance, presets, onAnswered}) {
     const items = st.items || [];
     const focused = root.contains(document.activeElement) ? document.activeElement.dataset.focus : null;
     root.replaceChildren(...[
-      h("header", {class:"fin-panel-header"}, h("h2", {}, "Вопросы Финансиста" + (items.length ? " · " + items.length : ""))),
+      h("header", {class:"fin-panel-header"}, h("h2", {}, "Вопросы Финансиста" + (items.length ? " · " + items.length + (st.more ? "+" : "") : ""))),
       st.error ? h("div", {class:"fin-warning", role:"alert"}, st.error) : null,
       st.said ? h("p", {class:"fin-note", role:"status"}, st.said) : null,
       st.items === null ? (st.error ? h("button", {type:"button", class:"ghost", onclick:() => {st.error = ""; load();}},
@@ -148,6 +148,7 @@ export function questionsPanel({finance, presets, onAnswered}) {
         : !st.available ? h("p", {class:"fin-note"}, "Журнал Финансиста недоступен, вопросы неизвестны.")
         : items.length ? h("ul", {class:"fin-question-list"}, ...items.map(card))
         : h("p", {class:"fin-note"}, "Открытых вопросов нет."),
+      st.more ? h("p", {class:"fin-note"}, "Показаны последние вопросы, более ранние откроются после ответов.") : null,
     ].filter(Boolean));
     // Перерисовка не должна уводить с клавиатуры: фокус возвращается на тот же элемент
     if (focused) root.querySelector(`[data-focus="${focused}"]`)?.focus();

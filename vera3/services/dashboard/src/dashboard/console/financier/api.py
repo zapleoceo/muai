@@ -28,11 +28,15 @@ async def get_suggestions() -> dict:
 async def get_questions() -> dict:
     """Что Финансист спрашивает и предлагает: полный текст и каждая названная операция."""
     found = await open_questions.open_questions()
-    return {"items": [], "available": False} if isinstance(found, Unavailable) else {"items": found, "available": True}
+    if isinstance(found, Unavailable):
+        return {"items": [], "has_more": False, "available": False}
+    return {**found, "available": True}
 
 
 @router.post("/financier/suggestions/{suggestion_id}/reject", dependencies=[Depends(actions.require_same_origin)])
 async def reject_suggestion(suggestion_id: int = Path(ge=1)) -> dict:
+    if await open_questions.names_hidden(suggestion_id):
+        raise HTTPException(409, "Предложение касается и операций вне личных счетов, здесь его закрыть нельзя")
     result = await suggestions.reject(suggestion_id)
     if isinstance(result, Unavailable):
         raise HTTPException(503, "Отклонение предложений будет доступно после обновления хранилища")
