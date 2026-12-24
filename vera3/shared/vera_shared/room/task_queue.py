@@ -361,7 +361,8 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
                 await delivery.fill(s, task_id, lambda key, fits, s=s, who=identity: take(
                     s, key, who, int(WAIT_LEASE.total_seconds()), fits))
                 if row := await s.get(RoomTaskRow, (room, task_id)):
-                    taken[BATCH] = await held_batch(s, row, utc_naive_now())
+                    given = await held_batch(s, row, utc_naive_now())
+                    taken[BATCH] = given and {**given, **({"limited": delivery.limited} if delivery.limited else {})}
             if taken:
                 return taken
     if visit and batches.files_busy:

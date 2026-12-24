@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import or_, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_offers import OfficeOfferRow
@@ -80,28 +81,33 @@ NO_ROOM_LEFT = Admission(False, frozenset())
 
 
 async def read_load(finished_since: datetime) -> Load:
+    """`load_in` в своей сессии."""
+    async with get_session() as s:
+        return await load_in(s, finished_since)
+
+
+async def load_in(s: AsyncSession, finished_since: datetime) -> Load:
     """Одним чтением: аренды `broker-*`, незакрытые следы и концы прогонов после finished_since."""
     task, ev, now = RoomTaskRow, RoomTaskEventRow, utc_naive_now()
     since = finished_since.astimezone(UTC).replace(tzinfo=None)
-    async with get_session() as s:
-        leases = (await s.execute(select(task.room, task.task_id, task.lease_holder).where(
-            task.lease_holder.startswith(BROKER_PREFIX), task.lease_until > now))).all()
-        marks = (await s.execute(select(ev, task.status, task.lease_until).join(
-            task, (task.room == ev.room) & (task.task_id == ev.task_id)).where(
-            or_(task.status.not_in(("done", "cancelled")), task.updated_at >= now - CLOSED_CARD),
-            last_open(ev)))).all()
-        ended = list(await s.scalars(select(ev).where(
-            ev.kind == "progress", ev.at > since, mark_state(ev).in_(("settled", CHECKED)))))
-        held: dict[CardKey, str] = {(room, task_id): holder for room, task_id, holder in leases}
-        resumable = set()
-        for mark, status, lease_until in marks:
-            owner = submitter_of(mark) or ""
-            held[mark.room, mark.task_id] = owner
-            if status == "open" and (lease_until is None or lease_until <= now):
-                resumable.add(owner)
-        return Load(tuple(held.values()),
-                    tuple((submitter_of(mark) or "", mark.at.replace(tzinfo=UTC)) for mark in ended),
-                    frozenset(resumable), held)
+    leases = (await s.execute(select(task.room, task.task_id, task.lease_holder).where(
+        task.lease_holder.startswith(BROKER_PREFIX), task.lease_until > now))).all()
+    marks = (await s.execute(select(ev, task.status, task.lease_until).join(
+        task, (task.room == ev.room) & (task.task_id == ev.task_id)).where(
+        or_(task.status.not_in(("done", "cancelled")), task.updated_at >= now - CLOSED_CARD),
+        last_open(ev)))).all()
+    ended = list(await s.scalars(select(ev).where(
+        ev.kind == "progress", ev.at > since, mark_state(ev).in_(("settled", CHECKED)))))
+    held: dict[CardKey, str] = {(room, task_id): holder for room, task_id, holder in leases}
+    resumable = set()
+    for mark, status, lease_until in marks:
+        owner = submitter_of(mark) or ""
+        held[mark.room, mark.task_id] = owner
+        if status == "open" and (lease_until is None or lease_until <= now):
+            resumable.add(owner)
+    return Load(tuple(held.values()),
+                tuple((submitter_of(mark) or "", mark.at.replace(tzinfo=UTC)) for mark in ended),
+                frozenset(resumable), held)
 
 
 async def offered_mark(executor_id: str, offer_id: str) -> RoomTaskEventRow | None:

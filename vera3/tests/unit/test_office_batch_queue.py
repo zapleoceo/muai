@@ -13,8 +13,9 @@ from test_office_self_pickup import _card, _join, _next
 from test_office_self_pickup_broker import pickup  # noqa: F401
 from vera_shared.db import engine as engine_module
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
-from vera_shared.office import batch_queue, fitness
+from vera_shared.office import batch_delivery, batch_queue, fitness
 from vera_shared.office.batch_queue import BatchQueue
+from vera_shared.office.batch_quota import Left
 from vera_shared.office.files_in_work import MAX_LOOKS, RUN_LIMIT
 from vera_shared.office.waiting_cards import waiting_cards
 from vera_shared.room import task_queue, tasks
@@ -28,6 +29,11 @@ OTHER_PR = [{"kind": "url", "ref": "https://github.com/o/r/pull/2"}]
 
 @pytest.fixture
 def on(monkeypatch):
+    """The subscription has room for every batch. What it has is the subject of test_office_batch_quota."""
+    async def _plenty(*_args):
+        return Left(100, "reserve")
+
+    monkeypatch.setattr(batch_delivery, "cards_left", _plenty)
     monkeypatch.setenv("OFFICE_PM_BATCHES", "on")
 
 
