@@ -1310,8 +1310,8 @@ async def test_phone_lands_on_real_cards_and_labels_blockers(served, chromium):
     assert await board.locator("[data-task='T-0']").evaluate("e=>e.getBoundingClientRect().width > 300")
     await shot(page, "390-queue")
     work = board.locator("[data-column='work']")
-    assert "Держит Acer (Dot)" in await work.inner_text()
-    assert "Отвечает Cloud" in await work.inner_text()
+    await playwright.expect(work.locator(".executor-line")).to_have_text(
+        ["Исполнитель Acer Dot · модель неизвестна"])
     blocked = board.locator("[data-column='stuck']")
     assert await blocked.get_by_text("заблокирована", exact=True).count() == 9
     assert await no_sideways_scroll(page)
@@ -1352,7 +1352,7 @@ async def test_executors_distinguish_two_sessions_and_responsibility(served, chr
     assert "Устройство или облако" in await panel.inner_text()
     await panel.get_by_role("button", name="К поиску").click()
     await rows.filter(has=page.get_by_text("Dot", exact=True)).click()
-    assert "Задача Dot · Отвечает" in await panel.inner_text()
+    assert "Задача Dot · Назначена" in await panel.inner_text()
     assert "без сессии" not in await panel.inner_text()
     await shot(page, "375-explicit-dot")
     await panel.get_by_role("button", name="К поиску").click()
@@ -1366,10 +1366,10 @@ async def test_executors_distinguish_two_sessions_and_responsibility(served, chr
     await shot(page, "375-sessions")
     await work.click()
     detail = page.locator("[data-card='task:main:session-live']")
-    people = detail.locator(".task-person")
-    await playwright.expect(people).to_have_count(2)
-    await playwright.expect(people.nth(0)).to_contain_text("ОтветственныйFixture_Remote")
-    await playwright.expect(people.nth(1)).to_contain_text("В работе уFixture_LocalDot · с ")
+    people = detail.locator(".task-now")
+    await playwright.expect(people).to_have_count(1)
+    await playwright.expect(people).to_contain_text("ИсполнительFixture Local")
+    await playwright.expect(detail.locator("[data-key=service]")).to_contain_text("ОтвечаетFixture Remote")
     assert problems == []
 
 
@@ -1417,8 +1417,8 @@ async def test_office_people_structure_and_studio_templates(served, chromium, wi
     await open_legacy_team(page, "org")
     await content.get_by_role("heading", name="Структура по проектам").wait_for(timeout=5000)
     row = content.get_by_role("button").filter(has_text="Проверить отчёт")
-    assert "Ответственный · Remote" in await row.inner_text(timeout=4000)
-    assert "Исполнитель · Local" in await row.inner_text()
+    assert "Исполнитель Local" in " ".join((await row.inner_text(timeout=4000)).split())
+    assert "Remote" not in " ".join((await row.inner_text()).split())
     assert "Атлас" not in await content.inner_text()
     assert await content.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
     await shot(page, f"{width}-office-projects")

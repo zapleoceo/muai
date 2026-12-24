@@ -41,6 +41,7 @@ from dashboard.console.contracts import (
     QueueView,
     TaskCard,
 )
+from dashboard.console.executor_passports import with_passports
 from dashboard.console.project_filter import display_scope
 from dashboard.console.registrations import registration_reference
 from dashboard.console.waits import Waits, asks_owner, board_waits, card_batch
@@ -157,8 +158,8 @@ async def queue_view(tab: str, now: datetime | None = None,
                      counts={k: len(v) for k, v in tabs.items()},
                      done_day=done_day(projects),
                      done_projects=projects,
-                     items=[queue_item(i, now, rules, notes.get((i.row.room, i.row.task_id)))
-                            for i in items])
+                     items=await with_passports([queue_item(i, now, rules, notes.get((i.row.room, i.row.task_id)))
+                                                 for i in items], items))
 
 
 def is_closed_24h(item: TaskItem, now: datetime) -> bool:
@@ -180,7 +181,8 @@ async def board_view(now: datetime | None = None) -> QueueView:
         generated_at=now, tab="active", cursor=cursor,
         counts={"me": len(tabs["me"]), "work": len(tabs["work"]), "done": total},
         done_day=done_day(projects), done_projects=projects, completed_count=total,
-        items=[queue_item(i, now, rules, notes.get((i.row.room, i.row.task_id)), waits) for i in items],
+        items=await with_passports(
+            [queue_item(i, now, rules, notes.get((i.row.room, i.row.task_id)), waits) for i in items], items),
     )
 
 
@@ -217,7 +219,8 @@ async def completed_view(before: str | None, now: datetime | None = None, *,
         value = json.dumps([tail.updated_at.isoformat(), tail.room, tail.task_id], ensure_ascii=False)
         following = base64.urlsafe_b64encode(value.encode()).decode()
     return CompletedQueue(
-        items=[queue_item(item, now, rules, notes.get((item.row.room, item.row.task_id))) for item in items],
+        items=await with_passports(
+            [queue_item(item, now, rules, notes.get((item.row.room, item.row.task_id))) for item in items], items),
         next=following, total=total,
     )
 
@@ -286,6 +289,7 @@ async def task_card(room: str, task_id: str, now: datetime | None = None) -> Tas
     notes = await janitor_notes([(room, task_id)], now)
     batch = await card_batch(row, events, now)
     live = row.lease_holder and row.lease_until and row.lease_until > now
+    shown = await with_passports([queue_item(item, now, janitor=notes.get((room, task_id)), waits=batch)], [item])
     can_close = not live and row.status not in (DONE, CANCELLED)
     return TaskCard(
         task_number=number, **effort,
@@ -293,7 +297,7 @@ async def task_card(room: str, task_id: str, now: datetime | None = None) -> Tas
         handoff=None if item.attention.owner_paused or any(q.status in ("open", "answered") for q, _ in questions)
         else pm_handoff.options(row, now),
         question_close_version=row.fencing_token if can_close else None,
-        item=queue_item(item, now, janitor=notes.get((room, task_id)), waits=batch), note=_text(row.note),
+        item=shown[0], note=_text(row.note),
         responsible=_text(row.responsible),
         owner=row.owner, personal=is_personal(row), created_by=row.created_by, created_at=row.created_at,
         waiting_until=row.waiting_until, waiting_reason=_text(row.waiting_reason),

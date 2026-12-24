@@ -1,12 +1,13 @@
 /** Что с карточкой сейчас и какие этапы записаны в её журнале. Чистые функции, без DOM. */
 import { batchStatus, batchText } from "../batch-stage.js";
 import { duration, parseUtc, when } from "../format.js";
-import { agentName, plain, since, statusOf } from "../ui.js";
+import { humanName } from "../executor.js";
+import { plain, since, statusOf } from "../ui.js";
 import { gist, lead } from "./task-words.js";
 
 const FINAL = ["done", "cancelled"];
 const EXPLAINED = ["answered", "handoff_pending", "needs_owner", "recovery_hold"];
-export const DISPATCHER = "Server_Dispatcher";
+const DISPATCHER = "Server_Dispatcher";
 const UNCLEAR = "Причина записана технически, полный текст внутри";
 
 export const finished = (item) => FINAL.includes(item.state);
@@ -41,7 +42,7 @@ function why(card, item, ...texts) {
 
 /** Кто и когда записал причину. Чужой записи автора не приписываем. */
 function author(event) {
-  return event?.agent ? `Записал ${event.session || agentName(event.agent)}, ${moment(event.at)}` : null;
+  return event?.agent ? `Записал ${humanName(event.session || event.agent)}, ${moment(event.at)}` : null;
 }
 
 function blockedBy(card) {

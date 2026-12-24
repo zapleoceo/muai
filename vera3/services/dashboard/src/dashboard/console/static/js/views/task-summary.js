@@ -1,11 +1,12 @@
 /** Верх карточки задачи: только то, из чего можно сделать вывод. Остальное лежит в «Служебном». */
-import { batchText } from "../batch-stage.js";
+import { batchText, notStarted } from "../batch-stage.js";
 import { h } from "../dom.js";
+import { aboutExecutor, executorOf, executorPill, humanName, otherResponsible } from "../executor.js";
 import { duration, parseUtc, when } from "../format.js";
-import { AGENTS, avatar, claimPortraits, sessionKey } from "../portraits.js";
-import { agentName, checkpointText, executorName, plain, since } from "../ui.js";
+import { avatar, claimPortraits } from "../portraits.js";
+import { agentName, checkpointText, plain, since } from "../ui.js";
 import { estimateFacts, pauseFact, timeBlock } from "./task-estimate.js";
-import { DISPATCHER, finished, headline, path } from "./task-state.js";
+import { finished, headline, path } from "./task-state.js";
 import { gist, lastDone, lead, repeats } from "./task-words.js";
 
 const LONG = 120, RECENT = 3;
@@ -58,49 +59,44 @@ function worked(span, holding) {
   return parseUtc(span.since).toDateString() === parseUtc(span.until).toDateString() ? `${from} – ${to.slice(6)}` : `${from.slice(0, 5)} – ${to.slice(0, 5)}`;
 }
 
-function person({key, name, face, program, roles, time}) {
-  return h("div", {class: "task-person", "data-key": key},
-    h("span", {"data-local": face}, avatar(face, name)),
-    h("span", {}, roles.length ? h("small", {}, roles.join(" и ")) : null, h("b", {}, name),
-      h("small", {}, [program !== name && program, time].filter(Boolean).join(" · "))));
+const portrait = (face, name) => h("span", {"data-local": face}, avatar(face, name));
+
+/** Кто за карточкой сейчас: роль, плашка и с какого времени карточка на руках. */
+function current(who, time) {
+  return h("div", {class: "task-now", "data-key": who.id}, label(who.role), executorPill(who, portrait(who.face, who.name)),
+    time ? h("small", {}, time) : null);
 }
 
-/** Один человек стоит в списке один раз. Кто держал карточку раньше, показан без роли. */
+/** Кто держал карточку раньше. Модель тех дней не записана, поэтому названа только программа. */
+function former(span) {
+  const name = humanName(span.name), program = span.agent && agentName(span.agent);
+  return h("div", {class: "task-person", "data-key": span.name}, portrait(span.name.toLowerCase(), name),
+    h("span", {}, h("b", {}, name), h("small", {}, [program !== name && program, worked(span)].filter(Boolean).join(" · "))));
+}
+
 function people(card, item) {
-  const {holder} = item, spans = new Map((card.performed ?? []).map((span) => [span.name, span]));
-  const live = holder && (holder.session || holder.agent), shown = new Map();
-  const add = (key, role) => {
-    const span = spans.get(key), agent = key === live ? holder.agent : span?.agent;
-    const entry = shown.get(key) ?? {key, name: key === live ? executorName(holder) : agentName(key),
-      face: key === live ? sessionKey(holder) : key.toLowerCase(), program: agent && agentName(agent), roles: [], time: worked(span, key === live)};
-    if (role) entry.roles.push(role);
-    shown.set(key, entry);
-  };
-  if (card.responsible === DISPATCHER) {
-    shown.set(DISPATCHER, {key: DISPATCHER, name: AGENTS.dispatcher.name, face: "dispatcher", roles: ["Ответственный"]});
-  } else if (card.responsible) add(card.responsible, "Ответственный");
-  if (live) add(live, shown.has(live) ? "исполнитель" : "В работе у");
-  const main = [...shown.values()];
-  const past = [...spans.values()].filter((span) => !shown.has(span.name)).sort((a, b) => parseUtc(b.until) - parseUtc(a.until));
-  for (const span of past) add(span.name);
-  if (!shown.size) return null;
-  claimPortraits([...shown.values()].map(({face}) => face));
-  const cards = past.map((span) => person(shown.get(span.name))), rest = cards.splice(RECENT);
+  const now = executorOf({...item, responsible: card.responsible}), spans = new Map((card.performed ?? []).map((span) => [span.name, span]));
+  const past = [...spans.values()].filter(({name}) => now?.id !== name).sort((a, b) => parseUtc(b.until) - parseUtc(a.until));
+  if (!now && !past.length) return null;
+  claimPortraits([...(now ? [now.face] : []), ...past.map(({name}) => name.toLowerCase())]);
+  const cards = past.map(former), rest = cards.splice(RECENT);
   return h("div", {class: "task-people", "data-key": "people"},
-    ...main.map(person), past.length ? label("Выполняли") : null, ...cards,
+    now && current(now, notStarted(item) ? null : worked(spans.get(now.id), Boolean(now.agent))),
+    past.length ? label(now ? "Выполняли раньше" : "Выполняли") : null, ...cards,
     rest.length ? h("details", {"data-key": "performers"}, h("summary", {}, "ещё " + rest.length), h("div", {class: "task-people"}, ...rest)) : null);
 }
 
 /** Факты для «Служебного»: ничего не теряется, но и вывода из них не сделать. */
 export function serviceFacts(card, item) {
-  const {text, full} = headline(card, item);
+  const {text, full} = headline(card, item), other = otherResponsible({...item, responsible: card.responsible});
   const unseen = (value) => value && !repeats(value, text) && !repeats(value, full) && value;
   return [
     ["Этап", unseen(batchText(item))],
     ["Причина ожидания", item.waiting_until && unseen(card.waiting_reason)],
     ["Причина", unseen(item.attention_reason)],
     ["Последняя запись", unseen(item.progress_text)],
-    ["Ответственный", checkpointText(item) && !card.responsible && "Не назначен"],
+    ["Отвечает", other && [other.name, aboutExecutor(other)].filter(Boolean).join(" · ")],
+    ["Ответственный", card.responsible || (checkpointText(item) && "Не назначен")],
     ["Следующая проверка", checkpointText(item) && (item.next_checkpoint_at ? when(item.next_checkpoint_at) : "Не назначена")],
     pauseFact(card),
     ...estimateFacts(card),

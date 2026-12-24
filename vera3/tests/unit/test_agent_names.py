@@ -1,6 +1,6 @@
 """Единое видимое имя агента: «модель · место · подпись»."""
 import pytest
-from vera_shared.office.agent_names import agent_name, model_title, place_title
+from vera_shared.office.agent_names import agent_name, agent_parts, model_title, place_title
 
 
 @pytest.mark.parametrize(("model", "title"), [
@@ -44,3 +44,8 @@ def test_a_recognized_place_wins_over_an_unfamiliar_text():
 ])
 def test_agent_name(label, model, place, name):
     assert agent_name(label, model, place) == name
+
+
+def test_parts_keep_the_unknown_empty():
+    assert agent_parts("Claude Acer Project Cleanup", "claude-opus-5-6", "Acer") == ("Claude Opus 5.6", "Acer", "Project Cleanup")
+    assert agent_parts("Site Launch", None, None) == ("", "", "Site Launch")
