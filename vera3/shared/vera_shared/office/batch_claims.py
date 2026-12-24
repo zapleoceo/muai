@@ -7,7 +7,7 @@ from collections.abc import Iterable, Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, exists, func, or_, select
+from sqlalchemy import and_, exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -56,14 +56,17 @@ async def batch_id(s: AsyncSession, room: str, task_id: str, fence: int) -> str 
     return await s.scalar(_batch_query(room, task_id, fence))
 
 
+def _leased(task: Any, now: datetime) -> Any:
+    return and_(task.lease_until > now, task.lease_holder.is_not(None), task.status.not_in(("done", "cancelled")))
+
+
 def _in_hand(row: RoomTaskRow, batch: Any, now: datetime, *columns: Any) -> Any:
     """Cards of the batch (None: of any batch) that the session of this one still holds, in the order they were given."""
     task, claim = RoomTaskRow, aliased(RoomTaskEventRow)
     return select(*(columns or (task,)), *((claim.at,) if columns else ())).join(claim, _claim_of(claim, task)).where(
-        task.room == row.room, task.holder_instance == row.holder_instance, task.lease_until > now,
-        task.lease_holder == row.lease_holder if row.lease_holder else task.lease_holder.is_not(None),
-        task.status.not_in(("done", "cancelled")), claim.data[BATCH].as_string().is_not(None) if batch is None
-        else claim.data[BATCH].as_string() == batch).order_by(claim.id)
+        task.room == row.room, task.holder_instance == row.holder_instance, _leased(task, now),
+        *([task.lease_holder == row.lease_holder] if row.lease_holder else []),
+        claim.data[BATCH].as_string().is_not(None) if batch is None else claim.data[BATCH].as_string() == batch).order_by(claim.id)
 
 
 def _parked(card: Any, now: datetime) -> bool:
@@ -82,28 +85,39 @@ async def keep_waiting(s: AsyncSession, row: RoomTaskRow, now: datetime) -> None
         mate.lease_until = max(mate.lease_until, now + WAIT_LEASE)
 
 
-async def turn(s: AsyncSession, row: RoomTaskRow, batch: str, now: datetime) -> datetime | None:
-    """Since when the session leads this card of its batch. None: the card waits, so nobody asks about it.
+def led(held: Sequence[Any], now: datetime) -> Any | None:
+    """The one card the session leads out of the cards in work of its batch, in the order they were given.
 
-    One card at a time is led: the one with the latest report, without reports the first one given.
+    The one with the latest report, without reports the first one given.
     A parked card is led only when all are parked, otherwise the rest would be held in silence."""
+    held = [card for card in held if not _parked(card, now)] or held
+    reported = [card for card in held if card.last_progress_at and card.last_progress_at >= card.at]
+    return max(reported, key=lambda card: card.last_progress_at) if reported else next(iter(held), None)
+
+
+def turn_began(at: datetime, mates: Iterable[tuple[str, datetime]]) -> datetime:
+    """Since when a card given at this moment is led. mates: kinds and times of the events of the other cards."""
+    later = [(kind, when) for kind, when in mates if when >= at]
+    # the first parking counts, not the last: parking one card again and again must not silence the others
+    parked = min((when for kind, when in later if kind == "waiting"), default=at)
+    return max([at, parked, *(when for kind, when in later if kind in _ENDS)])
+
+
+async def turn(s: AsyncSession, row: RoomTaskRow, batch: str, now: datetime) -> datetime | None:
+    """Since when the session leads this card of its batch. None: the card waits, so nobody asks about it."""
     task, event = RoomTaskRow, RoomTaskEventRow
     held = (await s.execute(_in_hand(row, batch, now, task.task_id, task.last_progress_at, task.waiting_until).where(
         task.status == "in_progress"))).all()
-    held = [card for card in held if not _parked(card, now)] or held
-    reported = [card for card in held if card.last_progress_at and card.last_progress_at >= card.at]
-    current = max(reported, key=lambda card: card.last_progress_at) if reported else next(iter(held), None)
+    current = led(held, now)
     if current is None or current.task_id != row.task_id:
         return None
     claim = aliased(event)
-    # the first parking counts, not the last: parking one card again and again must not silence the others
-    ended, parked = (await s.execute(select(
-        func.max(event.at).filter(event.kind.in_(_ENDS)), func.min(event.at).filter(event.kind == "waiting"),
-    ).join(claim, and_(
+    mates = await s.execute(select(event.kind, event.at).join(claim, and_(
         claim.room == event.room, claim.task_id == event.task_id, claim.fencing_token == event.fencing_token,
         claim.kind.in_(CLAIMS), claim.data[BATCH].as_string() == batch)).where(
-            event.room == row.room, event.task_id != row.task_id, event.at >= current.at))).one()
-    return max(filter(None, (current.at, ended, parked)))
+            event.room == row.room, event.task_id != row.task_id, event.at >= current.at,
+            event.kind.in_((*_ENDS, "waiting"))))
+    return turn_began(current.at, mates.all())
 
 
 async def declined_by(s: AsyncSession, room: str, instance_id: str, after: datetime) -> set[str]:

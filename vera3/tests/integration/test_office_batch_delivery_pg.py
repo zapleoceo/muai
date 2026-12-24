@@ -11,7 +11,7 @@ import pytest
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parents[1] / "unit")]
 
-from sqlalchemy import event, select, update  # noqa: E402
+from sqlalchemy import event, func, select, update  # noqa: E402
 from test_office_batches_pg import (  # noqa: E402
     LINKS,
     _rule_on,
@@ -182,3 +182,27 @@ async def test_the_cost_on_300_cards(pg_db, monkeypatch):  # noqa: F811
     print(f"ms and queries: {found}")
     assert found["off"][1] == found["off, asked"][1]
     assert found["on"][1] <= found["off"][1] + 8 and found["on, batch"][1] <= found["on"][1] * 5
+
+
+async def test_stages_for_the_board(pg_db, monkeypatch):  # noqa: F811
+    """The same SQL reads JSON and picks the lease of an event on PostgreSQL."""
+    from dashboard.console.live_repo import changed_tasks
+    from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+    from vera_shared.office.batch_stages import batch_stages
+    from vera_shared.room import tasks
+    from vera_shared.timeutil import utc_naive_now
+
+    _rule_on(monkeypatch)
+    (one,) = await _setup(pg_db, _cards("a", 3, paths=["a.py"]), 1)
+    tokens = _tokens(await _ask(one))
+    await tasks.release(room="main", task_id="a0", agent="dot", instance=one, status="open",
+                        fencing_token=tokens["a0"])
+    async with pg_db() as s:
+        await s.execute(update(RoomTaskRow).where(RoomTaskRow.task_id == "a1").values(personal=True))
+        last = await s.scalar(select(func.max(RoomTaskEventRow.id)))
+    keys, now = {("main", key) for key in tokens}, utc_naive_now()
+    async with pg_db() as s:
+        found = {key: (stage.name, stage.after) for (_, key), stage in (await batch_stages(s, keys, now)).items()}
+        assert found == {"a0": ("returned", ()), "a1": ("next", ()), "a2": ("waiting", ("другая карточка",))}
+        # only the release of a0 is new, the other two get new stages from it
+        assert await changed_tasks(s, last - 1, 500, now) == (last, sorted(keys))

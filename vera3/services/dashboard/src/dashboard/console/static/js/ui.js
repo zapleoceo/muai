@@ -1,4 +1,5 @@
 /** Как задача выглядит для человека: статус словами, кто делает, проект, короткая фраза. */
+import { batchStatus, batchText, queued } from "./batch-stage.js";
 import { h } from "./dom.js";
 import { duration, parseUtc, when } from "./format.js";
 
@@ -39,6 +40,7 @@ const CHECK = { word: "нужна проверка", tone: "warning", group: "st
 export function checkpointText(item) {
   if (item.owner_signal || !["blocked", "stale_progress", "lease_expired", "recovery_hold", "paused"].includes(item.state)) return "";
   const at = item.next_checkpoint_at || item.checkpoint;
+  if (!at && queued(item)) return "";  // о ждущей карточке никого не спрашивают
   return at ? "Контроль " + when(at) : "Контроль не назначен";
 }
 
@@ -54,7 +56,7 @@ export function statusOf(item) {
   if (["waiting","unassigned","lease_expired"].includes(item.state) && item.waiting_until && !item.wait_elapsed) {
     return { ...STATUS.waiting, group:"waiting" };
   }
-  return STATUS[item.state] ?? { word: item.state_label, tone: "neutral", group: "work" };
+  return batchStatus(item) ?? STATUS[item.state] ?? { word: item.state_label, tone: "neutral", group: "work" };
 }
 export const agentName = (agent) => NAMES[agent] ?? agent;
 export const actorName = ({ agent, session }) => session && session.toLowerCase() !== agent.toLowerCase()
@@ -94,7 +96,7 @@ function waitStatus(item) {
 }
 
 export function statusTitle(item) {
-  return item.owner_signal ? statusText(item) : waitStatus(item) || item.state_label;
+  return item.owner_signal ? statusText(item) : waitStatus(item) || (batchStatus(item) ? batchText(item) : item.state_label);
 }
 
 export function statusText(item) {
@@ -103,7 +105,7 @@ export function statusText(item) {
   const wait = waitStatus(item);
   if (wait) return wait;
   const s = statusOf(item);
-  const age = s.since ? since(item.state_since) : null;
+  const age = s.since ? since(s.at ?? item.state_since) : null;
   return age !== null ? `${s.word} ${duration(age)}` : s.word;
 }
 

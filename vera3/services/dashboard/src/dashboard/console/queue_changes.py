@@ -28,7 +28,7 @@ async def queue_changes(since: int, now: datetime | None = None, *, active_only:
     now = now or utc_naive_now()
     # id журнала выдаётся до коммита: окно ниже курсора перечитывается, повтор задачи безвреден
     async with get_session() as s:
-        cursor, keys = await live_repo.changed_tasks(s, max(since - LOOKBACK, 0), MAX_EVENTS)
+        cursor, keys = await live_repo.changed_tasks(s, max(since - LOOKBACK, 0), MAX_EVENTS, now)
     if keys is None:
         return QueueChanges(generated_at=now, cursor=cursor, full=True)
     rules = load_rules()

@@ -1,5 +1,6 @@
 /** Модель раздела «Сейчас» (docs/agents-now.md): склейка ответов API по комнате и номеру карточки.
  * Чистые функции: ни DOM, ни сети, ни часов — время приходит параметром. */
+import { queued } from "../batch-stage.js";
 import { parseUtc } from "../format.js";
 import { actorName, executorName, statusOf } from "../ui.js";
 import { archived } from "./agent-data.js";
@@ -110,9 +111,14 @@ function waitOf(item, titles, offer) {
     return { kind: "agent", target: named(w ?? offer?.target) ?? "другого агента",
       reason: handoff ? "передача не принята" : "ждёт ответа", since: since ?? (handoff ? utcMs(offer?.at) : null) };
   }
+  const titled = (id) => "карточку «" + (titles.get(cardKey(item.room, id)) || id) + "»";
+  if (queued(item)) {
+    const { stage, since: given, after } = item.batch;
+    return { kind: "task", target: stage === "given" ? "свою очередь" : after.length ? titled(after[0]) : "другую карточку",
+      reason: statusOf(item).word, since: utcMs(given) };
+  }
   if (w?.kind === "task") {
-    const title = w.task_id && titles.get(cardKey(item.room, w.task_id));
-    return { kind: "task", target: w.task_id ? "карточку «" + (title || w.task_id) + "»" : "другую карточку",
+    return { kind: "task", target: w.task_id ? titled(w.task_id) : "другую карточку",
       reason: w.agent ? "её ведёт " + named(w) : "ещё не закрыта", since: since ?? utcMs(item.state_since) };
   }
   if (w?.kind === "time" || (item.waiting_until && !item.wait_elapsed)) {
@@ -178,7 +184,7 @@ export function buildNow(data, { now, failed = [] }) {
     };
     if (link?.ref) seen.add(link.ref);
     // Идущую работу не прячем в ожидания из-за незакрытой зависимости: шаги важнее связи карточек.
-    const moving = item.waits_for?.kind === "task" && item.state === "in_progress" && item.holder
+    const moving = !queued(item) && item.waits_for?.kind === "task" && item.state === "in_progress" && item.holder
       && step !== null && now - step <= afterMs;
     const free = !item.holder && ["unassigned", "answered"].includes(item.state);
     const wait = moving ? null : waitOf(item, titles, offers.get(key));
@@ -187,7 +193,7 @@ export function buildNow(data, { now, failed = [] }) {
     else if (stuck) rows.stuck.push({ ...row, ...stuck });
     else if (free) {
       rows.none.push({ ...row, reason: row.status, since: utcMs(item.state_since) });
-    } else rows.work.push({ ...row, reason: row.status, since: utcMs(item.held_since) });
+    } else rows.work.push({ ...row, reason: row.status, since: utcMs(item.batch?.since ?? item.held_since) });
   }
 
   rows.work = byHolder(rows.work, sessions);
