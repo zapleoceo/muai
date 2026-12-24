@@ -1,4 +1,4 @@
-"""Единое видимое имя агента: «модель · место · подпись»."""
+"""Единое видимое имя исполнителя: «кто, где: чем занят»."""
 import pytest
 from vera_shared.office.agent_names import agent_name, model_title, place_title
 
@@ -27,20 +27,30 @@ def test_a_recognized_place_wins_over_an_unfamiliar_text():
     assert place_title("DESKTOP-1", "asus") == "Asus"
 
 
-@pytest.mark.parametrize(("label", "model", "place", "name"), [
-    ("ревью Офиса", "claude-opus-5-6", "Asus", "Claude Opus 5.6 · Asus · ревью Офиса"),
-    ("Claude Acer · помощник A3", "claude-opus-5-6", "AcerDZ", "Claude Opus 5.6 · Acer · помощник A3"),
-    ("Claude Acer · помощник A3", None, "Acer", "Acer · помощник A3"),
-    ("Claude Duet", "claude-opus-5-6", "cloud", "Claude Opus 5.6 · Облако · Claude Duet"),
-    ("DOT", "GPT6", "Acer", "GPT-6 · Acer · DOT"),
-    ("Codex", "GPT-6", None, "GPT-6 · Codex"),
-    ("Asus astra", "gpt-6.3-astra", "Asus", "GPT-6.3 Astra · Asus"),
-    ("Asus Office Status", "GPT-6", "Asus", "GPT-6 · Asus · Office Status"),
-    ("Acer Broker", None, "acer", "Acer · Acer Broker"),
-    ("GPT-6.1 Sol · Hetzner", "gpt-6.1-sol", "server", "GPT-6.1 Sol · Hetzner"),
-    ("6 задач", "GPT-6", None, "GPT-6 · 6 задач"),
-    ("Acer Broker", None, None, "Acer Broker"),
-    (None, None, None, ""),
+@pytest.mark.parametrize(("principal", "session", "label", "place", "name"), [
+    ("claude-duet", "claude-code-office-review-2026-12-22", "Claude Code: ревью Офиса", "ASUS ZenBook DESKTOP-916PLED",
+     "Claude, Asus: Ревью Офиса"),
+    ("claude", "claude-acer-d-411f4c74", None, None, "Claude, Acer"),
+    ("dot", "PM_Astra_Acer_finance", None, None, "Codex, Acer: Финансы"),
+    ("dot", "6b13f907-8f0c-4a57-9b43-0a4f3f1f7a11", None, None, "Codex"),
+    ("codex", "gpt-6.1-sol-server", "GPT-6.1 Sol · Hetzner", "server", "Codex, сервер"),
+    ("claude", "claude-acer-2-20261222", "Claude, облачный контейнер (не Acer)", None, "Claude, облако"),
+    ("claude", "s1", "Финансы", "AcerDZ", "Claude, Acer: Финансы"),
+    ("claude", "s1", "Laptop 7 review_2026-12-22", "DESKTOP-916PLED", "Claude"),
+    ("broker-claude", None, None, None, "Claude, сервер"),
+    ("dot", None, None, None, "Дот"),
+    ("dot", "DOT", None, None, "Дот"),
+    ("claude-duet", None, None, None, "Дуэт"),
+    ("owner", None, None, None, "Дима"),
+    ("", "vera", None, None, "Вера"),
+    ("", "", None, None, "Исполнитель"),
 ])
-def test_agent_name(label, model, place, name):
-    assert agent_name(label, model, place) == name
+def test_agent_name(principal, session, label, place, name):
+    assert agent_name(principal, session, label, place) == name
+
+
+@pytest.mark.parametrize("session", ["claude_x_2026-12-22", "a1b2c3d4", "asus-office-status-1797864387691", "x@y_z-77"])
+def test_codes_dates_and_ids_never_become_a_name(session):
+    name = agent_name("claude", session)
+    assert name.startswith("Claude")
+    assert not any(char.isdigit() or char in "_@" for char in name)

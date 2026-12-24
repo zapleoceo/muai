@@ -3,7 +3,7 @@ import { api } from "../api.js";
 import { h } from "../dom.js";
 import { duration, when } from "../format.js";
 import { invalidate, taskData } from "../store.js";
-import { agentName, plain } from "../ui.js";
+import { actorName, agentName, plain } from "../ui.js";
 import { liveView, reasonForm } from "../view.js";
 import { personalMark } from "./personal-mark.js";
 import { taskAccounting } from "./task-accounting.js";
@@ -176,7 +176,7 @@ const isNote = (e) => e.kind === "metadata_updated" && e.agent === "owner" && e.
 function story(events) {
   const shown = [...events].reverse().filter((e) => STORY.has(e.kind) || isNote(e)).slice(0, 30);
   return h("ul", { class: "timeline" }, ...shown.map((e) => h("li", { "data-key": e.id, class: ["done", "question", "claimed"].includes(e.kind) ? "key" : "" },
-    h("div", { class: "when" }, `${when(e.at)} · ${isNote(e) ? "замечание" : eventLabel(e)} · ${e.agent ? agentName(e.agent) : "система"}`),
+    h("div", { class: "when" }, `${when(e.at)} · ${isNote(e) ? "замечание" : eventLabel(e)} · ${e.agent ? actorName(e) : "система"}`),
     handoffDetail(e),
     e.text ? h("div", { class: "story-text" }, isNote(e) ? e.text : plain(e.text)) : null)));
 }

@@ -3,7 +3,7 @@ import { h } from "../dom.js";
 import { duration, when } from "../format.js";
 import { svg } from "../kit.js";
 import { AGENTS, avatar } from "../portraits.js";
-import { agentName, plural } from "../ui.js";
+import { actorName, agentName, plural } from "../ui.js";
 import { utcMs } from "../views/agents-now-model.js";
 import { cardLoad, zoneOf } from "./virtual-office-model.js";
 import { ago, brief, eventText, exchanged, mainCard } from "./virtual-office-people.js";
@@ -12,7 +12,7 @@ export const LOAD = [["work","в работе"],["waiting","ждут"],["stuck",
 export const ZONE_FACE = {owner:"owner", dispatch:"dispatcher", pm:"pm", dev:"developer", otk:"otk", finance:"finance",
   vera:"vera", watch:"watch", duet:"duet", dot:"dot"};
 export const zoneName = id => AGENTS[ZONE_FACE[id]]?.name;
-export const actorLabel = actor => actor.session || zoneName(zoneOf(actor)) || agentName(actor.agent);
+export const actorLabel = actor => (actor.session && actorName(actor)) || zoneName(zoneOf(actor)) || agentName(actor.agent);
 
 const time = at => at === null || at === undefined ? "нет отметки" : when(new Date(at).toISOString());
 const joined = (...parts) => parts.filter(Boolean).join(" · ");

@@ -2,7 +2,7 @@
  * Чистые функции: ни DOM, ни сети, ни часов — время приходит параметром. */
 import { mayBeSilent, notStarted } from "../batch-stage.js";
 import { parseUtc } from "../format.js";
-import { actorName, executorName, statusOf } from "../ui.js";
+import { actorName, agentName, executorName, statusOf } from "../ui.js";
 import { archived } from "./agent-data.js";
 
 export const LANES = ["stuck", "wait", "work", "none"];
@@ -181,7 +181,7 @@ export function buildNow(data, { now, failed = [] }) {
     const former = item.state === "lease_expired" ? named(last.get(key)) : null;
     const row = {
       key, room: item.room, taskId: item.task_id, title: item.title || item.task_id,
-      ref: session ? link.ref : null, name: session?.label || link?.name || holder || former || item.responsible || null,
+      ref: session ? link.ref : null, name: session?.label || link?.name || holder || former || (item.responsible && agentName(item.responsible)) || null,
       holder: link?.ref || holder, status: statusOf(item).word, step, stepLate: step !== null && now - step > STEP_WARN_S * 1000,
       control: utcMs(item.next_checkpoint_at), model: session?.model ?? null, limit: limitOf(session),
       // Нет ни одного отчёта — не «устарел»: такие сессии работают без самоотчёта.

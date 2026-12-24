@@ -1310,7 +1310,7 @@ async def test_phone_lands_on_real_cards_and_labels_blockers(served, chromium):
     assert await board.locator("[data-task='T-0']").evaluate("e=>e.getBoundingClientRect().width > 300")
     await shot(page, "390-queue")
     work = board.locator("[data-column='work']")
-    assert "Держит Acer (Dot)" in await work.inner_text()
+    assert "Держит Codex, Acer" in await work.inner_text()
     assert "Отвечает Cloud" in await work.inner_text()
     blocked = board.locator("[data-column='stuck']")
     assert await blocked.get_by_text("заблокирована", exact=True).count() == 9

@@ -5,10 +5,9 @@ import { spending } from "../views/owner-usage.js";
 import { openSpending } from "../views/broker-usage.js";
 import { patchChildren } from "../patch.js";
 import { daySla, hubData, overviewData } from "../store.js";
-import { agentName } from "../ui.js";
+import { actorName } from "../ui.js";
 import { duration, when } from "../format.js";
 import { virtualOffice } from "./virtual-office.js";
-import { timeline } from "./timeline.js";
 import { gantt } from "./gantt.js";
 import { homeView } from "../views/home.js";
 import { suspendInboxFeed } from "../views/inbox-feed.js";
@@ -40,7 +39,7 @@ function entry(event, ctx) {
   const time = stamp(event.at);
   const recent = time.toDateString() === new Date().toDateString();
   const day = time.toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit" });
-  const name = event.session || agentName(event.agent || "") || "Офис";
+  const name = (event.agent && actorName(event)) || "Офис";
   return h("li", { "data-key": String(event.id), "data-event":event.kind },
     h("button", { type: "button", onclick: () => ctx.task(event.room, event.task_id) },
       h("time", { dateTime: time.toISOString(), title: time.toLocaleString("ru-RU") }, recent ? clock.format(time) : day),
@@ -95,10 +94,7 @@ export function widgets(ctx, open) {
   const cost = metric(scope, "wallet", () => openSpending(ctx));
   const inboxSla = metric("SLA · Входящие", "gauge", () => ctx.open("sla"));
   const devSla = metric("SLA · Разработка", "exec", () => ctx.open("sla"));
-  const history = timeline(ctx);
   const schedule = gantt(ctx);
-  schedule.root.append(h("details", {class:"desk-agent-history"},
-    h("summary", {}, "События агентов"), history));
   const people = metric("Исполнители", "team", () => {
     names.hidden = !names.hidden;
     people.node.setAttribute("aria-expanded", String(!names.hidden));
@@ -196,7 +192,6 @@ export function widgets(ctx, open) {
     if (data) people.set(String(entries.length), "На связи", "", null, "На связи. Показать аккаунты и лимиты");
     else people.fail();
     if (!names.hidden) renderAccounts();
-    history.update(data);
   }
   function renderAccounts() {
     if (!rosterData) return patchChildren(groups, [h("p", {}, "Реестр недоступен")]);

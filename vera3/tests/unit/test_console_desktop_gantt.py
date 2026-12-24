@@ -1,11 +1,14 @@
 """The desktop uses real Room transitions and opens the source card."""
-from datetime import timedelta
+from datetime import datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 import test_console_browser as browser
 from console_kit import client, console_app
 from dashboard.console.desktop_gantt import desktop_gantt
+from dashboard.console.gantt_marks import marks_of
 from playwright.async_api import expect
+from vera_shared.db.models import UsageLogRow
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.timeutil import utc_naive_now
@@ -33,6 +36,14 @@ async def test_gantt_uses_intervals_and_plan(sqlite_db):
     assert lane.task_id == "personal-task"
     assert [(bar.kind, bar.end - bar.start) for bar in lane.bars] == [
         ("held", timedelta(minutes=15)), ("review", timedelta(minutes=15)), ("plan", timedelta(hours=1))]
+    assert [(bar.label, bar.agent, bar.session) for bar in lane.bars[:2]] == [
+        ("держал задачу, о работе не отметился", "codex", "Acer"), ("ждал проверки", "codex", "Acer")]
+    assert [(mark.kind, mark.label, mark.count) for mark in lane.marks] == [
+        ("take", "взял задачу", 1), ("check", "отдал на проверку", 1), ("done", "закончил задачу", 1)]
+    # события рабочей карточки стоят отдельной строкой без её названия
+    assert [mark.label for mark in view.loose] == [
+        "взял задачу (рабочая задача)", "отдал на проверку (рабочая задача)", "закончил задачу (рабочая задача)"]
+    assert "SIN-123" not in view.model_dump_json()
     assert view.end > view.now and "private body" not in view.model_dump_json()
     async with client(console_app()) as api:
         response = await api.get("/console/api/desktop/gantt", params={"period": "week"})
@@ -54,11 +65,14 @@ async def test_gantt_layout_period_and_card(served, chromium):
             await expect(panel.get_by_role("button", name=label, exact=True)).to_have_attribute("aria-pressed", "true")
         sample = {
             "start":"2026-12-15T00:00:00Z", "now":"2026-12-20T00:00:00Z", "end":"2026-12-21T00:00:00Z",
-            "items":[{"room":"main", "task_id":"T-held", "title":"Выкатить пульт", "status":"in_progress", "bars":[
-                {"kind":"work", "label":"работа", "actor":"Acer",
+            "loose":[], "items":[{"room":"main", "task_id":"T-held", "title":"Выкатить пульт", "status":"in_progress", "marks":[], "bars":[
+                {"kind":"work", "label":"делал", "agent":"claude", "session":"acer-finance",
                  "start":"2026-12-16T00:00:00Z", "end":"2026-12-19T00:00:00Z"},
-                {"kind":"plan", "label":"план", "actor":"",
+                {"kind":"plan", "label":"план", "agent":"", "session":None,
                  "start":"2026-12-19T00:00:00Z", "end":"2026-12-21T00:00:00Z"}]}]}
+        await page.route("**/api/names", lambda route: route.fulfill(
+            json={"claude": "Claude", "claude/acer-finance": "Claude, Acer: Финансы"}))
+        await page.reload()
         await page.route("**/api/desktop/gantt?period=week", lambda route: route.fulfill(
             json={**sample, "next_offset": 24}))
         await page.route("**/api/desktop/gantt?period=week&offset=24", lambda route: route.fulfill(
@@ -74,16 +88,31 @@ async def test_gantt_layout_period_and_card(served, chromium):
             assert await panel.evaluate("""el => [el, ...el.querySelectorAll('.gantt-track,.gantt-rows,.gantt-period,header')].every(
                 item => item.scrollWidth <= item.clientWidth + 1)""")
             await browser.shot(page, f"gantt-{width}")
-        legend = panel.get_by_role("group", name="Цвета интервалов")
+        lane = panel.locator(".gantt-lane")
+        await expect(lane.locator(".task-person b")).to_have_text("Claude, Acer: Финансы")
+        tip = page.locator(".gantt-tip")
+        await work.hover()
+        await expect(tip).to_contain_text("Claude, Acer: Финансы: делал, с")
+        await browser.shot(page, "gantt-tip-375")
+        await panel.get_by_role("heading", name="Задачи и события").hover()
+        await expect(tip).to_have_count(0)
+        await lane.locator(".gantt-track").focus()
+        await page.keyboard.press("ArrowLeft")
+        await expect(tip).to_contain_text("делал")
+        await page.keyboard.press("ArrowRight")
+        await expect(tip).to_contain_text("по плану")
+        await page.keyboard.press("Escape")
+        await expect(tip).to_have_count(0)
+        legend = panel.get_by_role("group", name="Полосы и отметки")
         plan = legend.get_by_role("button", name="План", exact=True)
-        activity = legend.get_by_role("button", name="Работа", exact=True)
+        activity = legend.get_by_role("button", name="Делает", exact=True)
         await plan.locator("i").click()
         await expect(plan).to_have_attribute("aria-pressed", "false")
         await expect(panel.locator(".gantt-bar[data-kind=plan]")).to_have_count(0)
         await expect(work).to_have_count(1)
         await activity.press("Space")
         await expect(panel.locator(".gantt-lane")).to_have_count(0)
-        await expect(panel.get_by_text("Все интервалы скрыты.", exact=False)).to_be_visible()
+        await expect(panel.get_by_text("Всё скрыто.", exact=False)).to_be_visible()
         await expect(activity).to_be_focused()
         await activity.press("Enter")
         await expect(work).to_have_count(1)
@@ -130,26 +159,91 @@ async def test_gantt_history_windows_and_paging(sqlite_db):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("width", [375, 1280])
 async def test_work_and_holding_look_different(served, chromium, width):
-    """Recorded work, a run that goes on, a card in hand and the unknown each have a name and a look."""
+    """Каждая строка легенды выглядит по-своему, а близкие состояния сведены в одну."""
     page, errors = await browser.open_console(chromium, served, width)
     try:
-        names = {"held": "На руках", "work": "Работа", "unknown": "Нет данных", "running": "Идёт, не завершён"}
-        bars = [{"kind": kind, "label": name, "actor": "Acer", "start": f"2026-12-1{day}T00:00:00Z",
-                 "end": f"2026-12-1{day + 1}T00:00:00Z"} for day, (kind, name) in enumerate(names.items(), 5)]
-        sample = {"start": "2026-12-15T00:00:00Z", "now": "2026-12-19T00:00:00Z", "end": "2026-12-19T00:00:00Z",
-                  "items": [{"room": "main", "task_id": "T-held", "title": "Выкатить пульт", "status": "in_progress", "bars": bars}]}
+        names = {"work": "Делает", "held": "Держит", "waiting": "Ждёт", "paused": "Перерыв", "unknown": "Нет сведений"}
+        kinds = [*names, "running", "reserved", "review", "blocked"]
+        bars = [{"kind": kind, "label": kind, "agent": "claude", "session": "acer-finance", "start": f"2026-12-15T{hour:02}:00:00Z",
+                 "end": f"2026-12-15T{hour + 1:02}:00:00Z"} for hour, kind in enumerate(kinds)]
+        sample = {"start": "2026-12-15T00:00:00Z", "now": "2026-12-15T09:00:00Z", "end": "2026-12-15T09:00:00Z",
+                  "items": [{"room": "main", "task_id": "T-held", "title": "Выкатить пульт", "status": "in_progress", "bars": bars, "marks": []}], "loose": []}
         await page.route("**/api/desktop/gantt?period=week", lambda route: route.fulfill(json=sample))
         panel = page.get_by_role("region", name="Диаграмма Ганта")
         await panel.get_by_role("button", name="7 дней").click()
-        looks = set()
-        for kind, name in names.items():
-            await expect(panel.get_by_role("group", name="Цвета интервалов").get_by_role("button", name=name, exact=True)).to_be_visible()
-            looks.add(await panel.locator(f".gantt-bar[data-kind={kind}]").evaluate(
-                "el => { const s = getComputedStyle(el); return s.backgroundColor + s.backgroundImage; }"))
+        await expect(panel.get_by_role("group", name="Полосы и отметки").get_by_role("button")).to_have_text(list(names.values()))
+        looks = {await panel.locator(f".gantt-bar[data-kind={kind}]").first.evaluate(
+            "el => { const s = getComputedStyle(el); return s.backgroundColor + s.height + s.boxShadow; }") for kind in names}
         assert len(looks) == len(names)
+        await expect(panel.locator(".gantt-bar[data-kind=waiting]")).to_have_count(3)
         assert await browser.no_sideways_scroll(page)
         await panel.scroll_into_view_if_needed()
         await browser.shot(page, f"gantt-kinds-{width}")
+        assert errors == []
+    finally:
+        await page.context.close()
+
+
+def test_repeated_events_become_one_mark_with_a_count():
+    start = datetime(2026, 12, 25)
+    events = [SimpleNamespace(kind=kind, at=start + timedelta(minutes=minute), agent=agent, session=None)
+              for kind, minute, agent in [("progress", 1, "codex"), ("progress", 2, "codex"), ("heartbeat", 3, "codex"),
+                                          ("progress", 4, "dot"), ("progress", 90, "dot"), ("done", 2000, "dot")]]
+    marks = marks_of(events, start, start + timedelta(days=1))
+    assert [(m.agent, m.count, m.until - m.at) for m in marks] == [
+        ("codex", 2, timedelta(minutes=1)), ("dot", 1, timedelta()), ("dot", 1, timedelta())]
+
+
+@pytest.mark.asyncio
+async def test_requests_without_a_card_stay_on_the_chart(sqlite_db):
+    now = utc_naive_now()
+    async with sqlite_db() as db:
+        for tool, minutes, success in [("finance", 2, True), ("finance", 1, True), ("pm", 3, False), ("unknown", 1, True), ("finance", 3000, True)]:
+            db.add(UsageLogRow(provider="broker", model="test", capability="chat", success=success,
+                               created_at=now - timedelta(minutes=minutes), meter={"agent": tool}))
+    view = await desktop_gantt()
+    found = {(mark.kind, mark.label): 0 for mark in view.loose}
+    for mark in view.loose:
+        found[mark.kind, mark.label] += mark.count
+    assert found == {("note", "Финансист: ответ готов"): 2, ("ask", "Менеджер проекта: ошибка запроса"): 1}
+    assert not view.items
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_close_events_merge_into_one_mark_that_opens(served, chromium, width):
+    page, errors = await browser.open_console(chromium, served, width)
+    try:
+        def mark(kind, label, minute, count=1):
+            at = f"2026-12-15T{minute // 60:02}:{minute % 60:02}:00Z"
+            return {"at": at, "until": at, "kind": kind, "label": label, "agent": "dot", "session": None, "count": count}
+
+        marks = [mark("take", "взял задачу", 60), mark("note", "написал о ходе работы", 700, 3), mark("ask", "задал вопрос", 702),
+                 mark("done", "закончил задачу", 1300)]
+        sample = {"start": "2026-12-15T00:00:00Z", "now": "2026-12-16T00:00:00Z", "end": "2026-12-16T00:00:00Z",
+                  "loose": [mark("note", "Финансист: ответ готов", 100, 12)],
+                  "items": [{"room": "main", "task_id": "T-held", "title": "Выкатить пульт", "status": "done", "bars": [], "marks": marks}]}
+        await page.route("**/api/desktop/gantt?period=week", lambda route: route.fulfill(json=sample))
+        panel = page.get_by_role("region", name="Диаграмма Ганта")
+        await panel.get_by_role("button", name="7 дней").click()
+        lane, loose = panel.locator(".gantt-lane").first, panel.locator(".gantt-lane").nth(1)
+        await expect(lane.locator(".gantt-mark")).to_have_count(3)
+        await expect(lane.locator(".task-person b")).to_have_text("Дот")
+        group = lane.locator('.gantt-mark[data-kind="ask"]')
+        await expect(group).to_have_text("4")
+        await group.click()
+        tip = page.locator(".gantt-tip")
+        await expect(tip).to_contain_text("Событий: 4")
+        await expect(tip).to_contain_text("Дот: написал о ходе работы ×3")
+        await expect(tip).to_contain_text("Дот: задал вопрос")
+        await browser.shot(page, f"gantt-events-{width}")
+        await expect(loose).to_contain_text("Без задачи")
+        await expect(loose.locator(".gantt-mark")).to_have_text("12")
+        await expect(page.get_by_text("События агентов")).to_have_count(0)
+        await panel.get_by_role("group", name="Полосы и отметки").get_by_role("button", name="Сообщение").click()
+        await expect(loose).to_have_count(0)
+        await expect(group).to_have_count(1)
+        assert await browser.no_sideways_scroll(page)
         assert errors == []
     finally:
         await page.context.close()

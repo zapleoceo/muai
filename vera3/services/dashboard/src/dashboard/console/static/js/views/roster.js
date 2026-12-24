@@ -1,5 +1,5 @@
 /** Офис сообщает о сессиях и захватах. Профили Studio настраиваются отдельно. */
-import { actorName, statusOf } from "../ui.js";
+import { actorName, agentName, statusOf } from "../ui.js";
 import { box, button, empty, h, icon, input, span, sub } from "../kit.js";
 
 function search(ctx, key, placeholder, paint) {
@@ -26,7 +26,7 @@ export function structure(ctx, data) {
     const groups = new Map();
     for (const item of data.items) {
       const project = projectTitle(item.project);
-      const owner = item.responsible || "Не назначен";
+      const owner = item.responsible ? agentName(item.responsible) : "Не назначен";
       const worker = item.holder ? actorName(item.holder) : "Нет захвата";
       if (![project || "Без проекта", item.project, item.task_id, item.title, owner, worker].join(" ").toLowerCase().includes(query)) continue;
       const key = project?.toLowerCase() ?? null;

@@ -7,7 +7,9 @@ from typing import Annotated, Any
 
 from mcp.server.mcpserver import Context
 from pydantic import Field
+from vera_shared.db.engine import get_session
 from vera_shared.office.batch_capacity import invited
+from vera_shared.office.name_book import registered_name
 from vera_shared.room.lease_instances import instance_profile, register_instance
 from vera_shared.room.passport_poll import FIELDS, INTERVAL, KEY, QUESTION, after_write
 
@@ -66,6 +68,11 @@ def briefing(info: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+async def shown(principal: str, session: str | None, label: str | None) -> str:
+    async with get_session() as s:
+        return await registered_name(s, principal, session, label)
+
+
 async def room_executor_register(
     ctx: Context,
     model: Model,
@@ -76,7 +83,7 @@ async def room_executor_register(
     recovery: RecoveryKey = None,
     issue_recovery: bool = False,
 ) -> dict[str, Any]:
-    """Первый вход в Офис Веры. Сохрани выданный instance и используй его во всех вызовах Room. При переподключении укажи resume со своим последним instance и прежнюю session. Проверка папки для регистрации не нужна. Параметры: label — имя от владельца, session — метка из room_post, model — точная версия модели. Фоновая служба передаёт своё имя, метку процесса и, если модели нет, версию клиента. Сверь label с названием чата или именем из инструкции владельца. Сохрани instance, прочти rules и вызови room_rules_ack. При входе и каждые 30 минут сообщай известный email подписки приватно через room_executor_report в provider_account.label. Не угадывай и не передавай секреты. issue_recovery=true передавай, только если у тебя есть закрытое хранилище секретов: ответ один раз содержит recovery_key. Не пиши его в чат, инструкции проекта, Git и журналы; без такого хранилища ключ не запрашивай. Если instance потерян, вызови регистрацию с прежней session и recovery=<recovery_key> без resume, вернётся твоя же запись. Клиент с файловым хранилищем может создать ключ сам и передать только recovery_sha256 (hex)."""
+    """Первый вход в Офис Веры. Сохрани выданный instance и используй его во всех вызовах Room. При переподключении укажи resume со своим последним instance и прежнюю session. Проверка папки для регистрации не нужна. Параметры: label — имя от владельца, session — метка из room_post, model — точная версия модели. Фоновая служба передаёт своё имя, метку процесса и, если модели нет, версию клиента. label: коротко по-русски, чем занят, имя «Claude, Acer: Финансы» сервер соберёт сам. Сохрани instance, прочти rules и вызови room_rules_ack. При входе и каждые 30 минут сообщай известный email подписки приватно через room_executor_report в provider_account.label. Не угадывай и не передавай секреты. issue_recovery=true передавай, только если у тебя есть закрытое хранилище секретов: ответ один раз содержит recovery_key. Не пиши его в чат, инструкции проекта, Git и журналы; без такого хранилища ключ не запрашивай. Если instance потерян, вызови регистрацию с прежней session и recovery=<recovery_key> без resume, вернётся твоя же запись. Клиент с файловым хранилищем может создать ключ сам и передать только recovery_sha256 (hex)."""
     model = model.strip()
     if not any(c.isalpha() for c in model) or not any(c.isdigit() for c in model):
         raise ValueError("Provide the actual model or background client ID with its version")
@@ -101,7 +108,7 @@ async def room_executor_register(
         "rules_outdated": True,
         "next_step": "room_rules_ack",
         "introduction": {
-            "name": issued["label"] or session or principal,
+            "name": await shown(principal, session, issued["label"]),
             "message": "Добро пожаловать в Офис. Подтверди правила, затем обнови свою карточку через room_executor_report.",
         },
     }

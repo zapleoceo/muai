@@ -6,7 +6,7 @@ import { h } from "../dom.js";
 import { duration, hoursLabel, parseUtc, when } from "../format.js";
 import { reconcile } from "../keyed.js";
 import { taskKey } from "../store.js";
-import { actorName, checkpointText, firstSentence, GROUPS, statusPill, statusText, statusTitle } from "../ui.js";
+import { actorName, agentName, checkpointText, firstSentence, GROUPS, statusPill, statusText, statusTitle } from "../ui.js";
 
 const TITLES = { me:"Ждут ответа", new:"Новые", work:"В работе", waiting:"Ждут срока", stuck:"Проблемы", done:"Готово" };
 const COLUMNS = GROUPS.map(([id]) => [id, TITLES[id]]);
@@ -28,7 +28,7 @@ function janitorLine(item) {
 
 // Возраст в подписи — уже округлённым текстом: секунды не должны трогать карточку.
 const cardSig = item => JSON.stringify([item.title, statusText(item), item.state_label, item.project, item.area,
-  item.holder, item.responsible, item.attention_reason, checkpointText(item), item.age_s == null ? null : duration(item.age_s), item.janitor,
+  item.holder, item.holder && actorName(item.holder), item.responsible && agentName(item.responsible), item.attention_reason, checkpointText(item), item.age_s == null ? null : duration(item.age_s), item.janitor,
   item.remaining_hours, batchText(item)]);
 
 const remainingText = item => item.remaining_hours != null ? `Осталось ≈ ${hoursLabel(item.remaining_hours)}`
@@ -42,7 +42,7 @@ function card(item, open) {
     item.holder ? h("span", {}, `Держит ${actorName(item.holder)}`) : null,
     item.responsible === "Server_Dispatcher" && !item.holder
       ? h("span", {}, item.waiting_until && !item.wait_elapsed ? "Отвечает диспетчер" : "Подбирает диспетчер")
-      : item.responsible ? h("span", {}, `Отвечает ${item.responsible}`) : null,
+      : item.responsible ? h("span", {}, `Отвечает ${agentName(item.responsible)}`) : null,
     checkpointText(item) && !item.holder && !item.responsible ? h("span", {}, "Ответственный не назначен") : null,
     checkpointText(item) ? h("span", {}, checkpointText(item)) : null,
     remainingText(item) && h("span", {}, remainingText(item)),

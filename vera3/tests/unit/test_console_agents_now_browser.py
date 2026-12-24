@@ -89,7 +89,7 @@ async def test_who_works_waits_and_is_stuck(served, chromium, sqlite_db, width, 
         waiting = root.locator(".an-section[data-lane=wait] .an-row")
         await expect(waiting.nth(0)).to_contain_text("ждёт → владельца")
         await expect(waiting.nth(0)).to_contain_text("вопрос")
-        await expect(waiting.nth(1)).to_contain_text("ждёт → Dot")
+        await expect(waiting.nth(1)).to_contain_text("ждёт → Дот")
         await expect(waiting.nth(1)).to_contain_text(re.compile(r"передача не принята · 1[2-4]\s+мин"))
 
         work = _row(root, LONG)
@@ -246,7 +246,7 @@ async def test_model_without_dom(served, chromium):
         assert result["blocked"] == ["stuck"] and result["free"] == ["none"]
         assert result["offline"] == "исполнитель пропал" and result["busyOffline"] == ["work"]
         assert result["owner"] == "владельца"
-        assert result["handoff"] == result["agent"] == "Dot"
+        assert result["handoff"] == result["agent"] == "Дот"
         assert result["hidden"] == "другую карточку" and result["named"] == "карточку «Другая»"
         assert result["time"] == 3600_000
         assert result["grouped"] == [["B", 1]]

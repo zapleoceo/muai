@@ -3,7 +3,7 @@ import { batchText } from "../batch-stage.js";
 import { h } from "../dom.js";
 import { duration, parseUtc, when } from "../format.js";
 import { AGENTS, avatar, claimPortraits, sessionKey } from "../portraits.js";
-import { agentName, checkpointText, executorName, plain, since } from "../ui.js";
+import { actorName, agentName, checkpointText, executorName, plain, since } from "../ui.js";
 import { estimateFacts, pauseFact, timeBlock } from "./task-estimate.js";
 import { DISPATCHER, finished, headline, path } from "./task-state.js";
 import { gist, lastDone, lead, repeats } from "./task-words.js";
@@ -58,11 +58,11 @@ function worked(span, holding) {
   return parseUtc(span.since).toDateString() === parseUtc(span.until).toDateString() ? `${from} – ${to.slice(6)}` : `${from.slice(0, 5)} – ${to.slice(0, 5)}`;
 }
 
-function person({key, name, face, program, roles, time}) {
+export function person({key, name, face, roles, time}) {
   return h("div", {class: "task-person", "data-key": key},
     h("span", {"data-local": face}, avatar(face, name)),
     h("span", {}, roles.length ? h("small", {}, roles.join(" и ")) : null, h("b", {}, name),
-      h("small", {}, [program !== name && program, time].filter(Boolean).join(" · "))));
+      time ? h("small", {}, time) : null));
 }
 
 /** Один человек стоит в списке один раз. Кто держал карточку раньше, показан без роли. */
@@ -70,9 +70,9 @@ function people(card, item) {
   const {holder} = item, spans = new Map((card.performed ?? []).map((span) => [span.name, span]));
   const live = holder && (holder.session || holder.agent), shown = new Map();
   const add = (key, role) => {
-    const span = spans.get(key), agent = key === live ? holder.agent : span?.agent;
-    const entry = shown.get(key) ?? {key, name: key === live ? executorName(holder) : agentName(key),
-      face: key === live ? sessionKey(holder) : key.toLowerCase(), program: agent && agentName(agent), roles: [], time: worked(span, key === live)};
+    const span = spans.get(key);
+    const entry = shown.get(key) ?? {key, name: key === live ? executorName(holder) : span ? actorName({agent: span.agent, session: key}) : agentName(key),
+      face: key === live ? sessionKey(holder) : key.toLowerCase(), roles: [], time: worked(span, key === live)};
     if (role) entry.roles.push(role);
     shown.set(key, entry);
   };

@@ -5,6 +5,9 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
+from vera_shared.db.engine import get_session
+from vera_shared.office.name_book import executor_names
+from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console import (
     agent_connectors,
@@ -85,6 +88,13 @@ async def retired_people_page() -> RedirectResponse:
 @api.get("/activity", response_model=ActivityView)
 async def get_activity() -> ActivityView:
     return await activity_view()
+
+
+@api.get("/names")
+async def get_names() -> dict[str, str]:
+    """Человеческие имена исполнителей по учётке, метке сессии или подписи в карточке."""
+    async with get_session() as s:
+        return await executor_names(s, utc_naive_now())
 
 
 @api.get("/desktop/gantt", response_model=DesktopGantt)

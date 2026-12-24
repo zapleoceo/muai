@@ -370,7 +370,7 @@ async def test_virtual_office_shows_the_finish_of_a_card_that_left_the_board(ser
         await refresh.click()
         await expect(office.locator("[data-vo-room=duet][data-pulse]")).to_have_count(1)
         await expect(total).to_have_text("4")
-        await expect(office.locator(".vo-route-info")).to_contain_text("Duet · Задача выполнена")
+        await expect(office.locator(".vo-route-info")).to_contain_text("Дуэт · Задача выполнена")
         assert not errors
     finally:
         await page.context.close()

@@ -99,7 +99,7 @@ function board(groups, closed, open, area, stuck) {
         svg("rect", { width:(100 * total / peak) + "%", height:4, rx:2 })),
       waiting && h("small", { class: "lane-note", title: "Другие задачи по состояниям" }, waiting),
       ...cards.slice(0, 2).map(item => {
-        const owner = item.holder ? actorName(item.holder) : item.responsible;
+        const owner = item.holder ? actorName(item.holder) : item.responsible && agentName(item.responsible);
         return h("button", { class: "ticket", type: "button", title: item.title,
           "data-key": JSON.stringify([item.room, item.task_id]), onclick: () =>
             open("task", { room: item.room, taskId: item.task_id }) },

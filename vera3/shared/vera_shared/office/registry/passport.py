@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_registry import OfficeExecutorRow
+from vera_shared.office.name_book import remember_place
 from vera_shared.office.registry import registry_repo as repo
 from vera_shared.office.registry.refusals import HelloRequired
 from vera_shared.office.registry.rows import naive_at
@@ -138,6 +139,7 @@ async def office_report(principal: str, instance: str, report: UsageReport, *,
             ident.last_seen_at = at
         schedule(ident, at, reported=True)
         apply_profile(row, report.profile)
+        await remember_place(s, row)
         row.limits, row.limits_source = report.limits, report.limits_source
         row.limits_measured_at = _measured_at(report.limits, now) if report.limits else None
         row.work, row.last_seen_at = report.work, at
