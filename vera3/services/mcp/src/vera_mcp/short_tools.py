@@ -10,6 +10,7 @@ from typing import Annotated, Any, Literal
 
 from mcp.server.mcpserver import Context
 from pydantic import Field
+from vera_shared.office.batch_capacity import invited
 from vera_shared.office.registry.refusals import HelloRequired
 from vera_shared.room import messages, privacy, task_queue
 from vera_shared.room.lease_instances import SEPARATOR, instance_profile
@@ -105,7 +106,7 @@ async def hello(
     return {"ok": True, "instance": instance, **filled({"recovery_key": issued.get("recovery_key")}),
             "rules_version": office_rules.VERSION,
             **({} if known else {"rules": office_rules.TEXT}), "my_tasks": [card_line(card) for card in cards],
-            **passport, "next": "task_claim по своим карточкам" if cards else "inbox, затем task_next"}
+            **passport, "next": "task_claim по своим карточкам" if cards else new_names(invited("inbox, затем task_next"))}
 
 
 async def inbox(

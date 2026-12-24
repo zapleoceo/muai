@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,8 +19,9 @@ from vera_shared.office import fitness, pm_models
 from vera_shared.office.batch_queue import BatchQueue
 from vera_shared.office.dispatch import offers_repo
 from vera_shared.office.dispatch.accept import ACCEPT_LEASE_S, _check_eligible
-from vera_shared.office.executors.broker_marks import has_live_mark, unresolved
+from vera_shared.office.executors.broker_marks import has_live_mark, open_mark
 from vera_shared.office.executors.broker_repo import OfferedTask, Submission, open_submission
+from vera_shared.office.executors.broker_reservations import UNGATED, Admission
 from vera_shared.office.executors.broker_returns import pickup_returns
 from vera_shared.office.executors.broker_run_state import LeaseHolder
 from vera_shared.office.ports.executor import NotAllowed
@@ -56,6 +58,18 @@ async def _granted(s: AsyncSession, room: str, principal: str) -> frozenset[str]
     return frozenset(found)
 
 
+async def still_allowed(who: LeaseHolder, room: str, project: str, access: ProjectAccess) -> bool:
+    """Допуск и доказанный доступ к проекту на сейчас: после взятия карточки их могли снять."""
+    async with get_session() as s:
+        ident = await resolve_instance(s, who.principal, who.instance)
+        grant = await policy_repo.current_grant(s, room, project)
+        if ident is None or who.principal not in policy_repo.principals_of(grant):
+            return False
+        verified = await access.verified(ident.instance_id, ident.epoch, datetime.now(UTC),
+                                         session=s)
+        return project in {project_key_or_none(p) for p in verified}
+
+
 async def _candidates(s: AsyncSession, room: str, granted: frozenset[str],
                       free: frozenset[str]) -> list[str]:
     task, now = RoomTaskRow, utc_naive_now()
@@ -72,7 +86,7 @@ async def _candidates(s: AsyncSession, room: str, granted: frozenset[str],
 
 
 async def _suits(s: AsyncSession, task: RoomTaskRow, who: LeaseHolder, ident: LeaseIdentity,
-                 free: frozenset[str], access: ProjectAccess) -> bool:
+                 free: frozenset[str], access: ProjectAccess, room: Admission) -> bool:
     await hold_policy(s, exclusive=False)
     executor = await registry_repo.executor_for_update(s, ident.instance_id)
     now = utc_naive_now()  # после блокировок: ожидание лока могло быть долгим
@@ -80,7 +94,10 @@ async def _suits(s: AsyncSession, task: RoomTaskRow, who: LeaseHolder, ident: Le
             or not await offers_repo.can_receive_offer(s, task, now, who.principal)
             or await pm_models.owner_assigned(s, task)):
         return False
-    if await unresolved(s, task.room, task.task_id):
+    mark = await open_mark(s, task.room, task.task_id)
+    if not room.admits(mark):
+        return False
+    if mark is not None:
         if not await offers_repo.submitter_first(s, task.room, task.task_id, (ident.instance_id,)):
             return False
     elif (project_key_or_none(task.project) not in free
@@ -95,14 +112,16 @@ async def _suits(s: AsyncSession, task: RoomTaskRow, who: LeaseHolder, ident: Le
 
 
 async def _take(room: str, task_id: str, who: LeaseHolder, free: frozenset[str],
-                access: ProjectAccess, batches: BatchQueue) -> PickedTask | None:
+                access: ProjectAccess, batches: BatchQueue,
+                admission: Admission) -> PickedTask | None:
     async with get_session() as s:
         await batches.enter(s)
         ident = await resolve_instance(s, who.principal, who.instance)
         task = await s.scalar(select(RoomTaskRow).where(
             RoomTaskRow.room == room, RoomTaskRow.task_id == task_id,
         ).with_for_update(skip_locked=True))
-        if ident is None or task is None or not await _suits(s, task, who, ident, free, access):
+        if ident is None or task is None or not await _suits(s, task, who, ident, free, access,
+                                                                   admission):
             return None
         if not await batches.allows(s, task):
             return None
@@ -120,9 +139,10 @@ async def _take(room: str, task_id: str, who: LeaseHolder, free: frozenset[str],
 
 
 async def pick_task(who: LeaseHolder, free: frozenset[str], access: ProjectAccess, *,
-                    room: str = "main") -> PickedTask | None:
+                    room: str = "main", admission: Admission = UNGATED) -> PickedTask | None:
     """Первая по приоритету карточка, которую этот исполнитель вправе вести прямо сейчас.
-    free — проекты, чей каталог у брокера свободен."""
+    free — проекты, чей каталог у брокера свободен.
+    admission — есть ли место новому прогону; без него берутся только карточки со своим прогоном."""
     async with get_session() as s:
         granted = await _granted(s, room, who.principal)
         waiting = await _candidates(s, room, granted, free) if granted else []
@@ -137,6 +157,7 @@ async def pick_task(who: LeaseHolder, free: frozenset[str], access: ProjectAcces
         return await offers_repo.can_receive_offer(s, task, utc_naive_now(), who.principal)
 
     async for task_id in batches.walk(queue(), ready):
-        if (picked := await _take(room, task_id, who, free, access, batches)) is not None:
+        if (picked := await _take(room, task_id, who, free, access, batches,
+                                  admission)) is not None:
             return picked
     return None
