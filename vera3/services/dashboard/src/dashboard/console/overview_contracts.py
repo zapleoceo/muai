@@ -119,8 +119,10 @@ class SlaDay(BaseModel):
 
 
 class RoleActivity(BaseModel):
+    """`model` — модель, которую провайдер назвал в последней квитанции роли."""
     role: str
     label: str
+    model: str | None = None
     activity: list[TimelinePoint] = []
 
 

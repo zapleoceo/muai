@@ -1,6 +1,7 @@
 /** Map and editor share identities. Keep each form under one stable parent across selections. */
 import { h } from "../dom.js";
 import { icon } from "../kit.js";
+import { avatar } from "../portraits.js";
 import { developmentGroups, limits, missingLine } from "./agent-accounts.js";
 
 const responsibilities = {
@@ -18,7 +19,7 @@ const responsibilities = {
 export function staffHeading(actor, group) {
   return h("div", {class:"am-staff"},
     h("div", {class:"am-person"},
-      h("span", {class:"am-badge"}, icon(actor.symbol || "team", 19)),
+      avatar(actor.role.id, actor.label),
       h("div", {}, h("h2", {}, actor.label), h("small", {}, responsibilities[actor.role.id] || actor.detail))),
     group);
 }
@@ -38,7 +39,7 @@ export function systemPassport(actor, data, actors = new Map(), items = [], choo
     {type:"button", class:"am-link", "data-key":key, onclick:action},
     icon(symbol,16), h("span", {}, label), note && h("small", {}, note), icon("next",14));
   return h("div", {class:"am-system"},
-    h("div", {class:"am-identity"}, h("span", {class:"am-star"}, icon("vera",29)),
+    h("div", {class:"am-identity"}, avatar("vera"),
       h("div", {}, h("h2", {}, actor.label), h("small", {}, "Центр управления Офисом"))),
     h("dl", {class:"am-signals"},
       h("dt", {}, "Задачи Room"), h("dd", {}, data.roomAvailable ? "Данные получены" : "Нет данных"),

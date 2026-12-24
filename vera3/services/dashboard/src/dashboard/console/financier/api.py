@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Path
+from pydantic import BaseModel, Field
 from vera_shared.finance import explain_repo
 from vera_shared.timeutil import utc_naive_now
 
@@ -11,6 +12,11 @@ from dashboard.console.financier.card import FinancierCard, financier_card
 from dashboard.console.financier.deps import Unavailable, has_table
 
 router = APIRouter()
+
+
+class Refusal(BaseModel):
+    """`seen` из ответа со списком: отказ относится только к прочитанному содержанию."""
+    seen: str = Field(min_length=1, max_length=64)
 
 
 @router.get("/financier")
@@ -34,13 +40,13 @@ async def get_questions() -> dict:
 
 
 @router.post("/financier/suggestions/{suggestion_id}/reject", dependencies=[Depends(actions.require_same_origin)])
-async def reject_suggestion(suggestion_id: int = Path(ge=1)) -> dict:
+async def reject_suggestion(body: Refusal, suggestion_id: int = Path(ge=1)) -> dict:
     try:
-        result = await open_questions.refuse(suggestion_id)
+        result = await open_questions.refuse(suggestion_id, body.seen)
     except open_questions.NamesHidden:
         raise HTTPException(409, "Предложение касается и операций вне личных счетов, здесь его закрыть нельзя") from None
     except suggestions.Changed:
-        raise HTTPException(409, "Вопрос только что изменился. Обновите список") from None
+        raise HTTPException(409, "Вопрос изменился, пока вы его читали. Прочитайте новый и решите ещё раз") from None
     if isinstance(result, Unavailable):
         raise HTTPException(503, "Отклонение предложений будет доступно после обновления хранилища")
     if not result:

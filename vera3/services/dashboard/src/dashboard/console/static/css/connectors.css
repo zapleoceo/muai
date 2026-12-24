@@ -11,18 +11,18 @@
 .connector-grid article.chosen { border-color:var(--accent); box-shadow:inset 0 0 0 1px var(--accent) }
 .connector-grid article > .connector-line:first-child { justify-content:space-between; margin:0 }
 .connector-grid article > .connector-line:last-child { margin-top:auto; padding-top:4px }
-.connector-state { font-weight:600; font-size:12px; padding:4px 9px; border-radius:var(--radius-control);
+.connector-state { font-weight:var(--fw-semibold); font-size:var(--fs-s); padding:4px 9px; border-radius:var(--radius-control);
   background:var(--control); color:var(--muted) }
 [data-tone=ok] .connector-state { color:var(--good); background:color-mix(in srgb,currentColor 9%,transparent) }
 [data-tone=warn] .connector-state, .ov .connector-alerts button { color:var(--warning);
   background:color-mix(in srgb,currentColor 9%,transparent) }
-.ov .connector-start { color:var(--on-accent); border-radius:var(--radius-control); min-height:var(--target);
-  padding:7px 12px; font-size:13px; font-weight:620; display:inline-flex; gap:7px;
+.ov .connector-start { color:var(--on-accent); border-radius:var(--radius-pill); min-height:var(--target);
+  padding:7px 12px; font-size:var(--fs-m); font-weight:var(--fw-semibold); display:inline-flex; gap:7px;
   align-items:center; background:var(--accent-fill) }
 .ov .connector-start:hover { filter:brightness(.94) }
-.connector-confirm, .connector-notice { display:grid; gap:10px; background:var(--bg); padding:12px; border-radius:var(--radius-card) }
-.connector-device summary { color:var(--accent); font-size:14px; line-height:1.5 }
-.connector-device dl { display:grid; grid-template-columns:auto minmax(0,1fr); gap:6px 12px; font-size:13px }
+.connector-confirm, .connector-notice { display:grid; gap:10px; background:var(--pane); padding:12px; border-radius:var(--radius-card) }
+.connector-device summary { color:var(--accent); font-size:var(--fs-base); line-height:1.5 }
+.connector-device dl { display:grid; grid-template-columns:auto minmax(0,1fr); gap:6px 12px; font-size:var(--fs-m) }
 .connector-device dt { color:var(--muted) }
 .connector-device dd { margin:0 }
 .connector-form { max-width:480px; background:var(--surface); padding:var(--space-4) }
@@ -31,14 +31,14 @@
 .wa-account { border-top:1px solid var(--line); padding-top:10px; min-width:0 }
 .wa-account [hidden] { display:none }
 .wa-account summary { color:var(--ink); margin:0 }
-.wa-account summary span:last-child { display:block; margin-left:16px; color:var(--muted); font-size:13px }
+.wa-account summary span:last-child { display:block; margin-left:16px; color:var(--muted); font-size:var(--fs-m) }
 .wa-account[data-tone=ok] summary span:last-child { color:var(--good) }
 .wa-account dl { grid-template-columns:minmax(0,1fr) minmax(0,1fr) }
 .wa-account .connector-confirm { margin-top:8px }
 .wa-scanning > p:not([role]), .wa-scanning > label, .wa-code:empty, .connector-form [role=status]:empty { display:none }
 .wa-code canvas { display:block; width:min(100%, 310px, 36vh); height:auto; margin:auto; image-rendering:pixelated }
 .connector-form button[hidden] { display:none }
-.connector-page summary { cursor:pointer; font-weight:600; margin-bottom:8px }
+.connector-page summary { cursor:pointer; font-weight:var(--fw-semibold); margin-bottom:8px }
 .ov .inbox-heading { flex-wrap:wrap }
 @media(max-width:520px) {
   .connector-grid article { padding:14px }
@@ -51,16 +51,17 @@
 }
 .connector-page .connector-grid article.chosen { box-shadow: inset 0 0 0 1px var(--accent); }
 .connector-page .connector-filters {
-  padding: 3px; gap: 2px; background: var(--glass-track, var(--control)); border-radius: var(--radius-card);
+  padding: 3px; gap: 2px; background: var(--glass-track); border-radius: var(--radius-pill);
 }
+.connector-page .connector-filters button { padding: 4px 12px; min-height: calc(var(--target) - 4px); border-radius: var(--radius-pill); }
 .ov .connector-filters button[aria-pressed=true] {
   background: var(--thumb); box-shadow: var(--glass-shine),var(--shadow-control); color: var(--ink);
 }
 @container (max-width: 480px) {
   .connector-tools .connector-filters { display: grid; width: 100%; grid-template-columns: .75fr 1fr 1.15fr; }
   .ov .connector-page .connector-filters button {
-    border-radius: var(--radius-control); justify-content: center; text-align: center;
-    padding-inline: 3px; white-space: normal; min-width: 0; font-size: 12px; line-height: 1.3;
+    border-radius: var(--radius-pill); justify-content: center; text-align: center;
+    padding-inline: 3px; white-space: normal; min-width: 0; font-size: var(--fs-s); line-height: 1.3;
   }
   .connector-page .connector-line > button { max-width: 100%; white-space: normal; }
   .connector-page .connector-grid article { padding: 12px; }

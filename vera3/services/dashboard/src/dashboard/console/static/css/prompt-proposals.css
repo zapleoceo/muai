@@ -2,7 +2,7 @@
 .pp-page .pp-header,.pp-actions {display:flex; align-items:center; gap:8px; flex-wrap:wrap}
 .pp-header h1 {margin:0}
 .pp-header button {margin-left:auto}
-.pp-count {font-variant-numeric:tabular-nums; font-size:13px; color:var(--muted)}
+.pp-count {font-variant-numeric:tabular-nums; font-size:var(--fs-m); color:var(--muted)}
 .pp-notice:empty {display:none}
 .pp-notice,.pp-conflict {color:var(--serious); margin-block:12px}
 .pp-notice[data-result=ok] {color:var(--green)}
@@ -12,18 +12,18 @@
 .pp-body,.pp-input {display:grid; gap:14px; grid-template-columns:minmax(0,1fr)}
 .pp-body {margin-top:14px}
 .pp-body select {max-width:100%; min-width:0; width:100%; text-overflow:ellipsis}
-.pp-context h2 {margin:0 0 2px; font-size:17px}
+.pp-context h2 {margin:0 0 2px; font-size:var(--fs-l)}
 .pp-context p {line-height:1.5; margin:8px 0; white-space:pre-wrap}
 .pp-context small,.pp-context summary {color:var(--muted)}
 .pp-context summary {cursor:pointer}
 .pp-context li {margin-block:5px; white-space:pre-wrap}
-.pp-input {gap:6px; font-weight:600}
-.pp-input textarea {font:inherit; font-weight:400; line-height:1.5; resize:vertical; min-height:100px; width:100%; max-width:100%; padding:12px}
-.pp-diff {background:var(--surface); border:1px solid var(--line); border-radius:12px; overflow:hidden}
+.pp-input {gap:6px; font-weight:var(--fw-semibold)}
+.pp-input textarea {font:inherit; font-weight:var(--fw-regular); line-height:1.5; resize:vertical; min-height:100px; width:100%; max-width:100%; padding:12px}
+.pp-diff {background:var(--surface); border:1px solid var(--line); border-radius:var(--radius-card); overflow:hidden}
 .pp-diff-head,.pp-row {display:grid; grid-template-columns:repeat(2,minmax(0,1fr))}
-.pp-diff-head {background:var(--pane); border-bottom:1px solid var(--line); padding-block:9px; font-size:13px; font-weight:600}
+.pp-diff-head {background:var(--pane); border-bottom:1px solid var(--line); padding-block:9px; font-size:var(--fs-m); font-weight:var(--fw-semibold)}
 .pp-diff-head span {display:flex; align-items:center; gap:12px; padding-left:14px}
-.pp-diff-head b {font-weight:500; font-variant-numeric:tabular-nums}
+.pp-diff-head b {font-weight:var(--fw-medium); font-variant-numeric:tabular-nums}
 .pp-diff-head span:first-child b,.pp-cell[data-side=before] {--tone:var(--red)}
 .pp-diff-head span:last-child b,.pp-cell[data-side=after] {--tone:var(--green)}
 .pp-diff-head b,.pp-sign {color:var(--tone)}
@@ -31,7 +31,7 @@
 .pp-cell {display:grid; grid-template-columns:3ch 2ch minmax(0,1fr); column-gap:3px; white-space:pre-wrap; padding:4px 9px 4px 5px;
   font:13px/1.55 ui-monospace,Consolas,monospace; tab-size:2}
 .pp-cell[data-side=after],.pp-gap:last-child {border-left:1px solid var(--line)}
-.pp-number {text-align:end; user-select:none; color:var(--muted); font-size:11px}
+.pp-number {text-align:end; user-select:none; color:var(--muted); font-size:var(--fs-xs)}
 .pp-sign {text-align:center; user-select:none; font-weight:bold}
 .pp-changed .pp-cell {background:color-mix(in srgb,var(--tone) 11%,transparent)}
 .pp-changed mark {background:color-mix(in srgb,var(--tone) 23%,transparent); color:inherit; border-radius:2px}
@@ -41,7 +41,7 @@
   .pp-row {grid-template-columns:minmax(0,1fr)}
   .pp-row:not(.pp-changed) [data-side=after],.pp-gap {display:none}
   .pp-cell[data-side=after] {border-left:0}
-  .pp-actions button {flex:1; font-size:13px; min-height:42px; padding-inline:10px}
+  .pp-actions button {flex:1; font-size:var(--fs-m); min-height:42px; padding-inline:10px}
   .pp-actions .primary {flex-basis:100%}
-  .pp-header h1 {font-size:18px}
+  .pp-header h1 {font-size:var(--fs-l)}
 }

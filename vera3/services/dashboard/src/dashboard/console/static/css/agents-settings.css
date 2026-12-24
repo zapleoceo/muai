@@ -3,17 +3,17 @@
 .role-heading,.role-actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between }
 .role-heading h1 { margin:0 }
 .role-actions button { min-height:38px; padding:8px 12px }
-.role-settings .role-edit label { display:grid; gap:6px; font-weight:600 }
-.role-settings .role-edit textarea { padding:9px; line-height:1.45; font-weight:400 }
+.role-settings .role-edit label { display:grid; gap:6px; font-weight:var(--fw-semibold) }
+.role-settings .role-edit textarea { padding:9px; line-height:1.45; font-weight:var(--fw-regular) }
 .role-tool[open] > summary { color:var(--accent) }
 .role-settings .role-tool > .stack,.role-settings .ag-dispatch { display:grid; min-width:0; grid-template-columns:minmax(0,1fr); gap:9px }
 .role-result p { white-space:pre-wrap; overflow-wrap:anywhere }
 @container (max-width:690px) {
-  .role-heading h1 {font-size:16px}
-  .role-actions button {font-size:12px; padding:6px 8px}
+  .role-heading h1 {font-size:var(--fs-l)}
+  .role-actions button {font-size:var(--fs-s); padding:6px 8px}
   .ag-screen:has([data-staff=true]) .ag-counters {gap:4px}
-  .ag-screen:has([data-staff=true]) .ag-count {font-size:11px; padding:3px 5px}
-  .ag-screen:has([data-staff=true]) .ag-count strong {font-size:13px}
+  .ag-screen:has([data-staff=true]) .ag-count {font-size:var(--fs-xs); padding:3px 5px}
+  .ag-screen:has([data-staff=true]) .ag-count strong {font-size:var(--fs-m)}
 }
 .ag-settings {
   display:grid;
@@ -41,7 +41,7 @@
 .am-panel .ag-team-summary button {text-align:start; justify-self:start; overflow-wrap:anywhere}
 .ag-settings[data-active=true] .ag-managed > summary {padding-block:6px}
 .ag-settings[data-active=true] .ag-managed > summary .ag-route-icon {display:none}
-.ag-settings[data-active=true] .ag-managed > summary strong {font-size:13px}
+.ag-settings[data-active=true] .ag-managed > summary strong {font-size:var(--fs-m)}
 @container agent-settings (max-width:355px) {
   .ag-settings .ag-facts {grid-template-columns:minmax(0,1fr); gap:3px}
   .ag-settings .ag-facts dd {margin-bottom:5px}
@@ -51,65 +51,60 @@
 
 .am-panel .am-selection {min-width:0; grid-template-columns:minmax(0,1fr); overflow-wrap:anywhere}
 .am-identity,.am-person {display:flex; gap:11px; align-items:center}
-.am-identity h2,.am-person h2 {margin:0 0 2px; font-size:17px; line-height:1.2; letter-spacing:-.02em}
-.am-identity h2 {font-size:21px}
-.am-star,.am-badge {display:grid; place-items:center; flex:none; color:var(--accent)}
-.am-star {
-  width:48px; height:48px; border-radius:50%; color:#e7ebff;
-  background:var(--am-sphere); box-shadow:var(--am-glow); border:1px solid #d2eaffca;
-}
-.am-badge {width:35px; height:35px; border-radius:10px; background:var(--tint)}
-.am-panel :is(.am-staff,.am-system) small {color:var(--muted); text-align:left; font-size:12px}
+.am-identity h2,.am-person h2 {margin:0 0 2px; font-size:var(--fs-l); line-height:1.2; letter-spacing:-.02em}
+.am-identity h2 {font-size:var(--fs-xl)}
+.am-identity > .portrait {--portrait:48px; box-shadow:0 0 0 1px #d2eaffca,0 0 18px #65aeff74}
+.am-panel :is(.am-staff,.am-system) small {color:var(--muted); text-align:left; font-size:var(--fs-s)}
 .am-system {display:grid; grid-template-columns:minmax(0,1fr); padding-block:3px}
 .am-system .am-signals {
   display:grid; grid-template-columns:auto minmax(0,1fr); gap:6px 10px;
-  font-size:12px; margin:14px 0 2px; padding-bottom:12px; border-bottom:1px solid var(--line);
+  font-size:var(--fs-s); margin:14px 0 2px; padding-bottom:12px; border-bottom:1px solid var(--line);
 }
 .am-signals dt {color:var(--muted)}
-.am-signals dd {margin:0; text-align:end; font-weight:500}
+.am-signals dd {margin:0; text-align:end; font-weight:var(--fw-medium)}
 .am-system nav {display:grid; grid-template-columns:minmax(0,1fr)}
 .am-system .am-link {
   color:var(--ink); display:flex; align-items:center; gap:8px; text-align:left;
-  padding:7px 3px; min-height:38px; font-size:13px; background:transparent; border:0; box-shadow:none;
+  padding:7px 3px; min-height:38px; font-size:var(--fs-m); background:transparent; border:0; box-shadow:none;
 }
 .am-link span {flex:1; min-width:0}
 .am-link small {max-width:45%}
 .am-link svg {flex:none; color:var(--accent)}
 .am-link svg:last-child {color:var(--muted)}
 .am-system .am-link:hover {background:var(--hover)}
-.am-system h3,.role-settings h3 {font-size:13px; margin:10px 0 4px; font-weight:600}
+.am-system h3,.role-settings h3 {font-size:var(--fs-m); margin:10px 0 4px; font-weight:var(--fw-semibold)}
 .am-system h3 {border-top:1px solid var(--line); padding-top:12px; margin-top:3px}
 .am-panel .role-settings {gap:0; padding:12px 14px}
 .role-settings .role-edit {gap:8px}
 .role-edit [role=status]:empty {display:none}
 .role-settings .role-tool {border:0; border-top:1px solid var(--line); background:transparent; border-radius:0; min-width:0}
-.role-settings .role-tool > summary {cursor:pointer; font-size:13px; padding:10px 0; min-height:38px}
+.role-settings .role-tool > summary {cursor:pointer; font-size:var(--fs-m); padding:10px 0; min-height:38px}
 .role-tool > summary::marker {color:var(--muted)}
 .role-tool > .stack {padding:0 0 12px}
-.role-edit .toolbar button {font-size:12px; min-height:32px; padding:6px 11px}
+.role-edit .toolbar button {font-size:var(--fs-s); min-height:32px; padding:6px 11px}
 @media (pointer:coarse) {
   .am-system .am-link,.role-settings .role-tool > summary,.role-edit .toolbar button {min-height:44px}
 }
 
 /* Search over agents, including those without a node on the map. */
 .ag-directory { border-bottom:1px solid var(--line); min-width:0; overflow-wrap:anywhere }
-.ag-directory > summary, .ag-registration > summary { cursor:pointer; font-size:14px; font-weight:600; min-height:var(--target); align-content:center }
+.ag-directory > summary, .ag-registration > summary { cursor:pointer; font-size:var(--fs-base); font-weight:var(--fw-semibold); min-height:var(--target); align-content:center }
 .ag-directory > summary { padding:4px 14px }
 .ag-directory-filters { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; padding:4px 14px 10px }
 .ag-directory-filters > * { min-width:0; width:100% }
 .ag-directory-filters > :is(input,label) { grid-column:1/-1 }
-.ag-directory-filters label { display:flex; align-items:center; gap:8px; min-height:var(--target); font-size:12px; color:var(--muted); line-height:1.4 }
+.ag-directory-filters label { display:flex; align-items:center; gap:8px; min-height:var(--target); font-size:var(--fs-s); color:var(--muted); line-height:1.4 }
 .ag-directory-filters input[type=checkbox] { flex:none; margin:0 }
 .ag-directory-results { display:grid; grid-template-columns:minmax(0,1fr); gap:10px; padding:0 14px 12px }
-.ag-directory-results h3 { margin:0 0 4px; font-size:13px }
+.ag-directory-results h3 { margin:0 0 4px; font-size:var(--fs-m) }
 .ag-found {
   display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:8px; width:100%;
   padding:8px 4px; min-height:var(--target); text-align:left; color:var(--ink); border-top:1px solid var(--line); border-radius:0;
 }
 .ag-found:hover { background:var(--hover) }
 .ag-found > span { display:grid; gap:2px; min-width:0 }
-.ag-found strong { font-size:13px }
+.ag-found strong { font-size:var(--fs-m) }
 .ag-found small { color:var(--muted); line-height:1.35 }
 .ag-registration { border-block:1px solid var(--line); padding-block:2px; min-width:0 }
 .ag-registration[open] { padding-bottom:12px }
-.am-orbit .am-return-search { display:block; justify-self:start; font-size:12px }
+.am-orbit .am-return-search { display:block; justify-self:start; font-size:var(--fs-s) }

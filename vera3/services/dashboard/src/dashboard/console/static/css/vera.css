@@ -1,6 +1,6 @@
 /* Раздел «Вера»: только раскладка. Цвета, шрифты и поверхности — из общей темы пульта. */
 .vera-split { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 12px; align-items: start; }
-.figure-big { font-size: 24px; font-weight: 700; }
+.figure-big { font-size: var(--fs-2xl); font-weight: var(--fw-semibold); }
 @container (max-width: 700px) { .vera-split { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 850px) { .vera-split { grid-template-columns: minmax(0, 1fr); } }
 
