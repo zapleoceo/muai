@@ -91,11 +91,17 @@ def _routes(count=len(NAMES), down=(), moves=None, twin=False):
         await route.fulfill(json={"generated_at": _iso(), "items": cards, "cursor": 0, "completed_count": 0,
                                   "done_day": {"all": 0}, "done_projects": {}})
 
+    async def no_changes(route):
+        # Без подмены изменения доски отвечает настоящий сервер, и к людям добавляется держатель карточки из общих данных.
+        await route.fulfill(json={"generated_at": _iso(), "items": [], "removed": [], "cursor": 0,
+                                  "completed_count": 0, "done_day": {}, "done_projects": {}})
+
     async def failed(route):
         await route.fulfill(status=503, json={"detail": "Синтетический сбой"})
 
     answers = {"**/console/api/agents": agents, "**/console/api/overview": overview,
-               "**/console/api/agents/activity": activity, "**/console/api/queue/board": board}
+               "**/console/api/agents/activity": activity, "**/console/api/queue/board": board,
+               "**/console/api/queue/changes*": no_changes}
     return {pattern: failed if pattern.rsplit("/", 1)[1] in down else answer for pattern, answer in answers.items()}
 
 
