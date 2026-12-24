@@ -7,13 +7,10 @@ from __future__ import annotations
 
 import logging
 import os
-import re
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from hashlib import sha256
-from math import isfinite
-from typing import Any, Literal
+from typing import Literal
 
 from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,10 +21,8 @@ from vera_shared.office import pm_access
 from vera_shared.office.batches import batch_mode
 from vera_shared.office.executors.broker_account_store import StoredAccount, read_broker_accounts
 from vera_shared.office.executors.broker_marks import open_mark
-from vera_shared.office.executors.broker_port import BrokerAccount, BrokerQuotaWindow
 from vera_shared.office.executors.broker_quota import (
     QUOTA_STALE,
-    Login,
     QuotaView,
     quota_room,
     quota_view,
@@ -37,6 +32,7 @@ from vera_shared.office.executors.broker_reservations import NO_ROOM_LEFT, CardK
 from vera_shared.office.executors.broker_scale import RUN_QUOTA_ENV, parse_run_quota
 from vera_shared.office.pm_presence import is_archived
 from vera_shared.office.quota_spending import broker_runs, session_cards
+from vera_shared.office.session_quota import provider_of, quota_user, subscription_of
 
 log = logging.getLogger(__name__)
 #: reserve: less than a tenth would be left. shared: it would be, if this is the subscription of the Broker (or of a
@@ -50,9 +46,6 @@ REASONS: dict[Why, str] = {
 #: An offer never gets one
 ON_REQUEST: dict[Why, int] = {"unknown": 1}
 RUNTIME = "aibroker-"  # of a server executor, its provider follows
-_PROVIDERS = {"anthropic": "claude", "claude": "claude", "openai": "codex", "chatgpt": "codex", "codex": "codex"}
-_FIVE_HOURS = re.compile(r"5[\s-]?h(ours?)?( limit)?")
-_WEEK = re.compile(r"(week(ly)?|7[\s-]?d(ays?)?)( limit)?( · all models)?")
 
 
 @dataclass(frozen=True)
@@ -63,14 +56,6 @@ class Left:
 
 
 UNKNOWN = Left(0, "unknown")
-
-
-@dataclass(frozen=True)
-class _Session:
-    """A session by its own report, in the shape of `QuotaUser`."""
-    login: Login
-    last_account: BrokerAccount | None
-    capacity_at: datetime
 
 
 @dataclass(frozen=True)
@@ -163,7 +148,7 @@ async def _server(s: AsyncSession, instance_id: str, first: CardKey, now: dateti
     if view.measured_at is None:
         return None
     runs, cards = await broker_runs(s, first, view.measured_at), await session_cards(s, view.measured_at)
-    providers = [_provider(card.provider) for card in cards]
+    providers = [provider_of(card.provider) for card in cards]
     return _Known(view, view, sum(shares_quota(me, accounts.get(run.principal, me), now) for run in runs),
                   providers.count(me.login[0]), providers.count(None))
 
@@ -173,24 +158,24 @@ async def _own_report(s: AsyncSession, instance_id: str, first: CardKey, now: da
     row, inst = OfficeExecutorRow, RoomLeaseInstanceRow
     current = select(row).join(inst, and_(inst.instance_id == row.executor_id, inst.epoch == row.epoch))
     mine = await s.scalar(current.where(row.executor_id == instance_id))
-    key = _subscription(mine.account_provider, mine.account_label) if mine else None
+    key = subscription_of(mine.account_provider, mine.account_label) if mine else None
     if mine is None or key is None:
         return None
     same = [mine, *(one for one in await s.scalars(current.where(
         row.executor_id != instance_id, func.lower(func.trim(row.account_label)) == mine.account_label.strip().lower(),
         row.limits_measured_at >= now.replace(tzinfo=None) - QUOTA_STALE))  # an old passport may name an old plan
-        if _subscription(one.account_provider, one.account_label) == key)]
+        if subscription_of(one.account_provider, one.account_label) == key)]
     if len({one.plan.strip().casefold() for one in same if one.plan}) > 1:
         return None  # one address may have a personal and a team subscription
-    sessions = [_session(one, key, now) for one in same]
+    sessions = [quota_user(one, key, now) for one in same]
     view = quota_view(sessions[0], sessions, now)
     if view.measured_at is None:
         return None
     accounts = await read_broker_accounts(s, now)
     runs, cards = await broker_runs(s, first, view.measured_at), await session_cards(s, view.measured_at)
-    whose = [_subscription(card.provider, card.address) for card in cards]
+    whose = [subscription_of(card.provider, card.address) for card in cards]
     # another address of the same provider is no proof either: nobody has checked it
-    others = [_provider(card.provider) in (None, key[0]) for card, sub in zip(cards, whose, strict=True) if sub != key]
+    others = [provider_of(card.provider) in (None, key[0]) for card, sub in zip(cards, whose, strict=True) if sub != key]
     served = [accounts[run.principal].login[0] if run.principal in accounts else None for run in runs]
     return _Known(view, await _with_broker(s, view, key[0], accounts, now),
                   whose.count(key), served.count(key[0]), sum(others) + served.count(None))
@@ -214,40 +199,3 @@ async def _with_broker(s: AsyncSession, view: QuotaView, provider: str, accounts
 
 def _fullest(windows: Collection[dict[str, float]]) -> dict[str, float]:
     return {name: max(used.get(name, 0.0) for used in windows) for name in {name for used in windows for name in used}}
-
-
-def _provider(name: str | None) -> str | None:
-    return _PROVIDERS.get((name or "").strip().casefold())
-
-
-def _subscription(provider: str | None, address: str | None) -> tuple[str, str] | None:
-    """The address stays inside as a digest: it is only compared."""
-    name = _provider(provider)
-    address = (address or "").strip().lower()
-    return (name, sha256(address.encode()).hexdigest()) if name and address else None
-
-
-def _session(row: OfficeExecutorRow, key: tuple[str, str], now: datetime) -> _Session:
-    windows = _windows(row.limits or ()) if row.limits_source == "get_usage" else None
-    account = BrokerAccount(row.executor_id, quota_windows=windows, fingerprint=key[1]) if windows else None
-    return _Session((key[0], row.executor_id), account, now)
-
-
-def _windows(limits: Iterable[Any]) -> tuple[BrokerQuotaWindow, ...] | None:
-    """A window of one model has no estimate of its own, so the fullest of them stands for the week.
-    None: the report cannot be read, so nothing is known."""
-    main: list[tuple[Literal["5h", "week"], float, str, str]] = []
-    others = [0.0]
-    for item in limits:
-        label, used = str(item["window"]).strip().casefold(), item.get("percent_used")
-        name: Literal["5h", "week"] | None = (
-            "5h" if _FIVE_HOURS.fullmatch(label) else "week" if _WEEK.fullmatch(label) else None)
-        known = isinstance(used, int | float) and isfinite(used) and 0 <= used <= 100
-        if name is None:
-            others += [float(used)] if known else []
-        elif not known or not item.get("resets_at") or not item.get("measured_at"):
-            return None
-        else:
-            main.append((name, float(used), item["resets_at"], item["measured_at"]))
-    return tuple(BrokerQuotaWindow(name, max(used, *others) if name == "week" else used, resets, measured)
-                 for name, used, resets, measured in main)

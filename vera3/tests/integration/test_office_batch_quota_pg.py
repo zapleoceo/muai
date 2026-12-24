@@ -65,7 +65,10 @@ async def _broker(db, used):
     from vera_shared.db.models_office_registry import OfficeExecutorRow
     from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
     from vera_shared.office.executors.broker_account_store import ACCOUNT_KEY
-    from vera_shared.office.executors.broker_port import BrokerAccount, BrokerQuotaWindow
+    from vera_shared.office.executors.broker_port import (
+        BrokerAccount,
+        BrokerQuotaWindow,
+    )
     from vera_shared.office.executors.broker_run_state import LeaseHolder
 
     handle, now = await ready_executor(BROKER), datetime.now(UTC)
