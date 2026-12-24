@@ -122,7 +122,7 @@ async def _month(month: str, state: dict, rows=st.rows) -> tuple[list[dict], dic
     month = start.strftime("%Y-%m")
     book = await rows(ledger.STORE)
     existing = {r["id"]: r for r in book if not r.get("reopened")}
-    confirmed = {r["proof"] for r in existing.values() if r.get("proof")}
+    confirmed = await sources.posted_proofs(book)
     known = sources.known_signatures(book)
     left, right = (datetime.combine(d, time(), st.TZ).astimezone(UTC).replace(tzinfo=None) for d in (start, end))
     ids = {int(r["id"].split("-")[1]) for r in existing.values()
