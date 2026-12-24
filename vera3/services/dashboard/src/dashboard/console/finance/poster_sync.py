@@ -22,7 +22,13 @@ from vera_shared.finance.deposit_repo import (
 )
 from vera_shared.finance.repo import SyncResult
 
-from dashboard.console.finance import balances, ledger, poster, poster_review
+from dashboard.console.finance import (
+    balances,
+    ledger,
+    poster,
+    poster_owner,
+    poster_review,
+)
 from dashboard.console.studio_team import state as st
 
 log = logging.getLogger(__name__)
@@ -40,8 +46,6 @@ PAUSE = 1  # между шагами загрузки истории
 RETRIES = 10  # дней с неразобранными чеками за проход; каждый — не чаще раза в сутки
 # Правила принадлежности меняются только с перезапуском, поэтому после него движение денег читается с начала.
 _flow_cursor: dict[str, int] = {}
-_REASONS = {poster.BY_CLIENT: "имя совпало с карточкой клиента", poster.BY_PAYEE: "получатель записан вашим именем",
-            poster.BY_MENTION: "в комментарии есть ваше имя", poster.BY_ID: "номер указан в настройках"}
 _METHODS = {"cash": "наличными", "card": "картой", "cash+card": "наличными и картой", "account": "по безналу"}
 
 
@@ -101,7 +105,7 @@ async def _cashflow(start: date, end: date, scope: str) -> SyncResult:
     stored = {TOPUP: await deposit_repo.active(ref, TOPUP), DIVIDEND: await deposit_repo.active(ref + CAFE, DIVIDEND)}
     decisions = (await poster_review.load(scope)).get("decisions", {})
     asked = {(op, n) for op, rows in stored.items() for n in rows
-            if (d := decisions.get(poster_review.key(op, n))) and d["mine"]}
+            if (d := decisions.get(poster_owner.key(op, n))) and d["mine"]}
     flow = await poster.cashflow(start, end, stored, asked)
     known, everywhere = {(c.op, c.number) for c in flow.found}, set().union(*flow.seen.values())
     for op, rows in stored.items():
@@ -191,16 +195,14 @@ def _has(rows: list[dict], *ops: str) -> bool:
     return any(r["op"] in ops for r in rows)
 
 
-def _note(op: str, row: dict, mine: bool | None, changed: bool) -> str:
+def _note(op: str, row: dict, mine: bool | None) -> str:
     if row["state"] == MISSING:
         return "Неизвестно: Poster больше не показывает эту операцию, но и не отметил её удалённой"
     if row["state"] != CHARGED:
         return "Чек отменён или изменён, списания нет" if op == OP_TYPE else "Отменено или изменено в Poster"
     how = _METHODS.get(row["method"] or "", "способ неизвестен")
     if mine is None:
-        what = "Дивиденды" if op == DIVIDEND else "Депозит"
-        why = "запись в Poster изменилась после вашего решения" if changed else _REASONS.get(row["proof"], "основание неизвестно")
-        return f"Нужно подтвердить: {why} · {what}: {how} · нигде не учтено"
+        return "Нужно подтвердить"
     if not mine:
         return "Не ваша операция · нигде не учтена"
     return {OP_TYPE: "Оплата с депозита · в расходы не входит",
@@ -209,17 +211,28 @@ def _note(op: str, row: dict, mine: bool | None, changed: bool) -> str:
             DIVIDEND: f"Дивиденды: {how} · справочно, в доходы не входит"}[op]
 
 
-def _item(row: dict, decisions: dict) -> dict:
-    op, amount, mine = row["op"], Decimal(str(row["amount"])), poster_review.is_mine(row, decisions)
+def _review(row: dict, owner: poster_owner.Owner) -> str:
+    """Какие кнопки нужны: pending — вопрос, auto — своя по правилу, rejected — отказ против правила, decided — решение."""
+    if row["op"] not in (TOPUP, DIVIDEND):
+        return ""
+    if owner.rule and owner.mine:
+        return "auto" if row["state"] == CHARGED else ""
+    if owner.mine is None:
+        return "pending" if row["state"] == CHARGED else ""
+    return "rejected" if owner.rule else "decided"
+
+
+def _item(row: dict, owner: poster_owner.Owner) -> dict:
+    op, amount, mine = row["op"], Decimal(str(row["amount"])), owner.mine
     live, unknown = row["state"] == CHARGED, row["state"] == MISSING or row["state"] == CHARGED and mine is None
     cafe = op in (TOPUP, DIVIDEND)
     return {"id": f"deposit:{row['id']}", "movement_day": str(row["day"]), "day": str(row["day"]),
             "account": ACCOUNT if op in (OP_TYPE, TOPUP) else CAFE_ACCOUNT, "currency": row["currency"],
             "amount": format(abs(amount), "f"),
             "sign": "" if not (live and mine and amount) else "+" if amount > 0 else "−",
-            "kind": op, "title": row["description"], "note": _note(op, row, mine, poster_review.key(op, row["number"]) in decisions),
-            "review": "" if not cafe else "decided" if mine is not None else "pending" if live else "",
-            "seen": poster_review.fingerprint(row) if cafe else "",
+            "kind": op, "title": row["description"], "note": _note(op, row, mine),
+            "review": _review(row, owner),
+            "seen": poster_owner.fingerprint(row) if cafe else "",
             "account_source": "Poster", "account_owner": "self" if mine else "unknown", "origin": "deposit",
             "status": "unknown" if unknown else "cancelled" if not (live and mine)
             else "funding_unknown" if op == OP_TYPE else "reference"}
@@ -251,16 +264,20 @@ def propose(items: list[dict], others: list[dict]) -> None:
             row["note"] += f" · возможно, та же операция: {other['title']}, {other['movement_day']}"
 
 
-async def _reconciled(rows: list[dict], doc: dict, state: dict[str, dict], through: str) -> str:
-    """Остаток на начало и конец одного срока против операций за этот же срок. Чего-то не знаем — не сверяем."""
+async def _points(through: str = "9999") -> list[poster_owner.Point]:
+    """Прочитанные остатки депозита по времени чтения."""
     saved = await st.find(balances.STORE, poster.CURRENCY) or {}
-    points = sorted((datetime.fromisoformat(p["observed_at"]), Decimal(p["balance"])) for p in saved.get("snapshots", [])
-                    if p["account"] == ACCOUNT and p.get("provider") == SOURCE and p["day"] <= through)
+    return sorted((datetime.fromisoformat(p["observed_at"]), Decimal(p["balance"])) for p in saved.get("snapshots", [])
+                  if p["account"] == ACCOUNT and p.get("provider") == SOURCE and p["day"] <= through)
+
+
+async def _reconciled(rows: list[dict], doc: dict, owners: dict, state: dict[str, dict], through: str) -> str:
+    """Остаток на начало и конец одного срока против операций за этот же срок. Чего-то не знаем — не сверяем."""
+    points = await _points(through)
     if len(points) < 2:
         return " Сверка депозита: неизвестно, нужен остаток хотя бы за два дня."
     (start, opening), (end, closing) = points[0], points[-1]
-    decisions = doc.get("decisions", {})
-    inside = [(r, poster_review.is_mine(r, decisions)) for r in rows if r["op"] in (OP_TYPE, TOPUP) and start < r["at"] <= end]
+    inside = [(r, owners[r["id"]].mine) for r in rows if r["op"] in (OP_TYPE, TOPUP) and start < r["at"] <= end]
     read = {name: state.get(name) for name in (poster.CLIENT, CHECKS, poster.CASHFLOW)}
     gaps = [text for text, missing in (
         ("остаток давно не читался", not _fresh(read[poster.CLIENT])),
@@ -286,16 +303,18 @@ def _covers(row: dict | None, end: datetime) -> bool:
     return _fresh(row) and row["last_ok_at"].replace(tzinfo=UTC) >= end
 
 
-def _flow_status(op: str, row: dict | None, rows: list[dict], decisions: dict) -> str:
+def _flow_status(op: str, row: dict | None, rows: list[dict], owners: dict) -> str:
     text = _status(row, rows, op) if poster.reads(op) else "неизвестно, чтение не настроено"
-    waiting = sum(r["op"] == op and r["state"] == CHARGED and poster_review.is_mine(r, decisions) is None for r in rows)
+    waiting = sum(r["op"] == op and r["state"] == CHARGED and owners[r["id"]].mine is None for r in rows)
     return text + (f", нужно подтвердить: {waiting}" if waiting else "")
 
 
 async def decide(change: poster_review.Decision) -> dict:
     scope = poster.account_scope()
     row = await poster_review.decide(scope, change)
-    return _item(row, (await poster_review.load(scope)).get("decisions", {}))
+    decisions = (await poster_review.load(scope)).get("decisions", {})
+    rows = await deposit_repo.entries(SOURCE + ":" + scope)
+    return _item(row, poster_owner.owners([*(r for r in rows if r["id"] != row["id"]), row], decisions, await _points())[row["id"]])
 
 
 async def overview(through: str) -> tuple[list[dict], list[dict], dict]:
@@ -306,13 +325,14 @@ async def overview(through: str) -> tuple[list[dict], list[dict], dict]:
     state = {r["endpoint"]: r for r in await repo.scope_report(SOURCE, scope)}
     contact = (state.get(poster.CLIENT) or {}).get("last_ok_at")
     doc = await poster_review.load(scope)
-    rows = [r for r in await deposit_repo.entries(SOURCE + ":" + scope) if str(r["day"]) <= through]
-    decisions, flow = doc.get("decisions", {}), state.get(poster.CASHFLOW)
+    history, flow = await deposit_repo.entries(SOURCE + ":" + scope), state.get(poster.CASHFLOW)
+    owners = poster_owner.owners(history, doc.get("decisions", {}), await _points())
+    rows = [r for r in history if str(r["day"]) <= through]
     connection = {"account": ACCOUNT, "currency": poster.CURRENCY, "connection": "Poster",
                   "contact": contact.replace(tzinfo=UTC).isoformat() if contact else None}
     coverage = {"source": ACCOUNT, "status": (
         f"Остаток: {_status(state.get(poster.CLIENT))}. Списания по чекам и заказы: {_status(state.get(CHECKS), rows, OP_TYPE, ORDER)}. "
-        f"Пополнения: {_flow_status(TOPUP, flow, rows, decisions)}. Дивиденды: {_flow_status(DIVIDEND, flow, rows, decisions)}. "
+        f"Пополнения: {_flow_status(TOPUP, flow, rows, owners)}. Дивиденды: {_flow_status(DIVIDEND, flow, rows, owners)}. "
         "Записи Poster показаны справочно, в доходы и в расходы не входят."
-        + await _reconciled(rows, doc, state, through))}
-    return [_item(r, decisions) for r in rows], [connection], coverage
+        + await _reconciled(rows, doc, owners, state, through))}
+    return [_item(r, owners[r["id"]]) for r in rows], [connection], coverage
