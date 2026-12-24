@@ -188,8 +188,9 @@ circuit early via `reset_llm_cooldown()`.
 
 Workers additionally gate their claim loops so events aren't claimed
 into guaranteed failure: brain-triage `worker.py` checks
-`llm_cooldown_remaining_s("chat:fast")`, media-worker checks `"vision"`;
-both sleep in ≤60s slices and log «LLM circuit open».
+`llm_cooldown_remaining_s("chat:fast")` and sleeps in ≤60s slices, logging
+«LLM circuit open»; media-worker checks `"vision"` and keeps polling for
+voice only (see [`media-worker.md`](media-worker.md)).
 
 ### Broker-outage breaker (`vera_shared/llm/outage.py`)
 

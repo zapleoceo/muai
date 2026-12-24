@@ -806,14 +806,52 @@ async def test_slow_row_does_not_hold_the_other_lane(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cooldown,voice_only,pause", [(0, False, mw.POLL_S), (30, True, 30), (500, True, 60)])
-async def test_idle_lane_claims_what_it_may(monkeypatch, cooldown, voice_only, pause):
+@pytest.mark.parametrize("cooldown,voice_only", [(0, False), (30, True), (500, True)])
+async def test_idle_lane_claims_what_it_may(monkeypatch, cooldown, voice_only):
     claim = AsyncMock(return_value=[])
     monkeypatch.setattr(mw, "_claim_batch", claim)
     monkeypatch.setattr(mw, "_claim_limit", AsyncMock(return_value=1))
     monkeypatch.setattr(mw, "llm_cooldown_remaining_s", AsyncMock(return_value=cooldown))
-    assert await mw._turn() == pause
+    assert await mw._turn() == mw.POLL_S
     claim.assert_awaited_once_with(1, voice_only=voice_only)
+
+
+@pytest.mark.asyncio
+async def test_voice_arriving_during_vision_cooldown_is_claimed_on_the_next_poll(monkeypatch):
+    """An idle lane slept up to 60 s of the cooldown, and a voice message received meanwhile waited."""
+    import asyncio
+
+    clock, cooldown_ends = 0.0, 500.0
+    queue = [{"id": 1, "kind": "photo", "at": 0.0}, {"id": 2, "kind": "voice", "at": 1.0}]
+    claimed: dict[int, float] = {}
+
+    async def cooldown(_capability):
+        return max(0.0, cooldown_ends - clock)
+
+    async def claim(_limit, *, voice_only):
+        for row in queue:
+            if row["at"] <= clock and (row["kind"] == "voice" or not voice_only):
+                queue.remove(row)
+                claimed[row["id"]] = clock
+                return [{"id": row["id"], "metadata": {}}]
+        return []
+
+    async def sleep(seconds):
+        nonlocal clock
+        clock += seconds
+        if not queue:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(mw, "llm_cooldown_remaining_s", cooldown)
+    monkeypatch.setattr(mw, "_claim_limit", AsyncMock(return_value=1))
+    monkeypatch.setattr(mw, "_claim_batch", claim)
+    monkeypatch.setattr(mw, "_handle_row", AsyncMock())
+    monkeypatch.setattr(mw.asyncio, "sleep", sleep)
+    with pytest.raises(asyncio.CancelledError):
+        await mw._lane()
+
+    assert claimed[2] == mw.POLL_S, "the voice message waited for the vision cooldown"
+    assert cooldown_ends <= claimed[1] < cooldown_ends + mw.POLL_S, "the photo was claimed outside its time"
 
 
 @pytest.mark.asyncio

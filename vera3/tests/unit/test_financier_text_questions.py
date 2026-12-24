@@ -334,11 +334,43 @@ async def test_a_long_journal_is_asked_about_in_bounded_parts(queue, monkeypatch
                 return count
         raise AssertionError("круг не закончен")
     assert await circle() > 5
+    await circle()  # покупки разных сумм, которым не хватило места, находят свою группу на втором круге
     found = await suggestions.open_list(1000)
     assert sorted(ident for row in found for ident in _ids(row)) == list(range(1, size + 1)) and len(found) == 60
     await circle()
     assert await suggestions.open_list(1000) == found  # второй круг ничего не меняет
     assert checked and all(only is not None and len(only) <= 400 for only in checked)
+
+
+async def test_a_question_names_every_operation_it_covers(queue):  # noqa: F811
+    for ident in range(1, 26):
+        await _text(queue, ident, amount=f"-{ident}")
+    await _pass()
+    row, = await _open()
+    assert len(_ids(row)) == text_questions.SIZE and "и ещё" not in row["payload"]["question"]
+    assert all(f": {ident} USD" in row["payload"]["question"] for ident in _ids(row))
+    assert ": 21 USD" not in row["payload"]["question"]  # не названа, значит и не входит
+
+
+@pytest.mark.parametrize("text", [CARD, "Переказ Зразок"])
+async def test_a_question_about_one_operation_names_its_day_and_amount(queue, text):  # noqa: F811
+    await _text(queue, 1, text, amount="-7", at="2026-01-05 09:00:00")
+    await _pass()
+    row, = await _open()
+    assert "2026-01-05: 7 USD" in row["payload"]["question"]
+
+
+async def test_an_open_question_with_a_shorter_text_is_replaced_once(queue):  # noqa: F811
+    for ident in (1, 2):
+        await _text(queue, ident)
+    await _pass()
+    row, = await _open()
+    await sql(queue, "UPDATE financier_suggestions SET payload = json_set(payload, '$.question', 'Старый текст')")
+    await _pass()
+    fresh, = await _open()
+    assert fresh["payload"] == row["payload"] and fresh["key"] == f"{row['key']}#2"
+    await _pass()
+    assert await _open() == [fresh]
 
 
 async def test_an_unavailable_ledger_keeps_the_place_of_questions(queue, monkeypatch):  # noqa: F811
