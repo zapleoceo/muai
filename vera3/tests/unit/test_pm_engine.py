@@ -193,13 +193,25 @@ async def test_one_of_two_questions_does_not_free_the_card(broker):
 
 @pytest.mark.parametrize("reply,reason", [
     (json.dumps({"kind": "owner", "basis": "выбор цели"}), "выбор цели"), ("не JSON", "не разобран"),
-    ({"status": "error", "error_code": "quota_exhausted"}, "quota_exhausted")])
+    ({"status": "error", "error_code": "cli_error"}, "cli_error")])
 async def test_a_question_pm_cannot_answer_is_passed_on(broker, reply, reason):
     broker.replies = [reply]
     qid = await ask()
     event = await drive()
     assert event["state"] == "failed" and reason in event["error"] and len(broker.bodies) == 1
     assert not await answers()
+    assert await to_owner_when_confirmed(qid)
+
+
+async def test_a_question_does_not_wait_for_the_quota(broker):
+    broker.replies = [{"status": "error", "error_code": "quota_exhausted", "retry_at": None}]
+    qid = await ask()
+    for _ in range(3):
+        await worker.tick(schedule=False)
+    row, = await store.rows()
+    assert row["state"] == "queued" and row["due"] and not row.get("error")
+    assert (await st.require(pm_engine.MARK, str(qid)))["state"] == "private"
+    assert (await drive())["state"] == "done" and len(broker.bodies) == 1 and not await answers()
     assert await to_owner_when_confirmed(qid)
 
 

@@ -127,7 +127,7 @@ async def test_the_text_of_an_exception_is_never_recorded(sqlite_db, broker, cap
 
 
 @pytest.mark.parametrize(("code", "shown"), [
-    ("quota_exhausted", "quota_exhausted"), (f"cli_error: {SECRET}", "неизвестный код"),
+    ("cli_error", "cli_error"), (f"cli_error: {SECRET}", "неизвестный код"),
     ("ivan_shop", "неизвестный код"), ([SECRET], "неизвестный код")])
 async def test_only_a_known_broker_code_is_recorded(sqlite_db, broker, caplog, code, shown):  # noqa: F811
     caplog.set_level("INFO")

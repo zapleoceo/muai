@@ -357,10 +357,10 @@ async def test_wait_keeps_the_answer(broker, role):
 async def test_broker_error_starts_a_new_turn_after_a_pause(broker, role):
     event = await add()
     await tick()
-    broker.jobs[1].update(status="error", error_code="quota_exhausted")
+    broker.jobs[1].update(status="error", error_code="cli_error")
     await tick()
     row = await store.require(event["id"])
-    assert row["state"] == "queued" and "quota_exhausted" in row["error"] and not role.applied
+    assert row["state"] == "queued" and "cli_error" in row["error"] and not role.applied
     await tick(2, wait=True)
     row = await store.require(event["id"])
     assert row["state"] == "done" and row["jobs"] == [1, 2] and row["spend"]["turns"] == 2

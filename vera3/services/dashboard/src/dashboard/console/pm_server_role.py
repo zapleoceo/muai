@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import datetime
 from typing import Any, TypeVar
 
 from vera_shared.llm.agent_registry import CATALOG
@@ -38,6 +39,11 @@ async def apply(event: dict[str, Any], answer: roles.Answer) -> roles.Done | rol
     return _while_on(await _WORK[event["kind"]].apply(event, answer))
 
 
+async def _on_quota(event: dict[str, Any], _until: datetime) -> None:
+    if event["kind"] == pm_questions.QUESTION and pm_engine.enabled():
+        await pm_questions.on_quota(event)
+
+
 async def intake() -> None:
     """Questions first: an executor is blocked until the answer."""
     await pm_questions.intake()
@@ -45,4 +51,5 @@ async def intake() -> None:
 
 
 ROLE = roles.Role(id=pm_engine.PM, title=CATALOG[pm_engine.PM][0], queue=CATALOG[pm_engine.PM][2],
-                  prepare=prepare, apply=apply, enabled=pm_engine.enabled, intake=intake)
+                  prepare=prepare, apply=apply, enabled=pm_engine.enabled, intake=intake,
+                  on_quota=_on_quota)
