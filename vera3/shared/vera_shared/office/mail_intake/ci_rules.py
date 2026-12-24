@@ -5,11 +5,14 @@ import re
 from collections.abc import Iterable, Mapping
 from datetime import datetime
 from typing import Any
+from urllib.parse import quote
 
 from vera_shared.office.mail_intake.ci_github import FAILED, RunFacts
 
 PROJECTS = {"zapleoceo/muai": "Vera", "zapleoceo/sim": "SIM", "zapleoceo/aibroker": "AIbroker"}
-# Итог, после которого по письму о сбое делать нечего. Остальные итоги вне FAILED — `not_failure`.
+# Итог, после которого по письму о сбое делать нечего. Остальные итоги вне FAILED — `not_failure`:
+# cancelled и stale — прогон снят (новым коммитом, человеком, GitHub), код не проверен и не сломан;
+# action_required ждёт разрешения владельца репозитория; neutral и skipped — не сбой.
 SUCCEEDED, SUPERSEDED = "succeeded", "superseded_by_green"
 LIVE_STATUSES = ("open", "in_progress", "blocked")
 
@@ -51,6 +54,22 @@ def refers_to(refs: Iterable[Mapping[str, Any]] | None, wanted: set[str]) -> boo
     return False
 
 
+def start_ref(run: RunFacts) -> str | None:
+    """Где не запускается: workflow и ветка. Новый коммит с той же поломкой идёт в ту же карточку."""
+    if not run.never_started or not run.head_branch:
+        return None
+    workflow = run.path.rsplit("/", 1)[-1] or run.workflow_id
+    return (f"https://github.com/{run.repo}/actions/workflows/{workflow}"
+            f"?query={quote(f'branch:{run.head_branch}', safe='')}")
+
+
+def concerns(refs: Iterable[Mapping[str, Any]] | None, run: RunFacts, wanted: set[str]) -> bool:
+    """Карточка об этом падении: общая ссылка или тот же незапускающийся workflow на той же ветке."""
+    refs, start = list(refs or ()), start_ref(run)
+    return refers_to(refs, wanted) or start is not None and any(
+        isinstance(ref, Mapping) and ref.get("ref") == start for ref in refs)
+
+
 def live_holder(holder: str | None, lease_until: datetime | None, now: datetime) -> str | None:
     return holder if holder and lease_until and lease_until > now else None
 
@@ -66,17 +85,30 @@ def task_id_for(run: RunFacts, prs: tuple[int, ...]) -> str:
     return f"ci-{name}-{where}-{run.run_id}"
 
 
+def _headline(run: RunFacts) -> str:
+    return "CI не запустился" if run.never_started else "Упал CI"
+
+
+def next_action(run: RunFacts) -> str:
+    if run.never_started:
+        return ("Открыть прогон по ссылке: GitHub пишет там причину. Проверить файл workflow, вызываемые "
+                "общие workflow, раннеры и оплату Actions, починить и добиться запуска.")
+    return "Разобрать падение CI по ссылке на прогон и починить."
+
+
 def summary(run: RunFacts, prs: tuple[int, ...], jobs: tuple[str, ...]) -> str:
     """Только факты GitHub API: репозиторий, PR, workflow, SHA, упавшие задания, ссылка."""
     where = ", ".join(f"PR #{n}" for n in prs) or (run.head_branch or run.event)
-    return (f"Упал CI · {run.repo} · {where} · {run.name or run.event} · {run.head_sha[:12]} · "
-            f"{run.conclusion}\nУпавшие задания: {', '.join(jobs) or '—'}\n"
+    detail = (f"Ни одно задание не создано, журнала нет. Файл: {run.path or '—'}" if run.never_started
+              else f"Упавшие задания: {', '.join(jobs) or '—'}")
+    return (f"{_headline(run)} · {run.repo} · {where} · {run.name or run.event} · {run.head_sha[:12]} · "
+            f"{run.conclusion}\n{detail}\n"
             f"{run.url}/attempts/{run.run_attempt}")
 
 
 def card_title(run: RunFacts, prs: tuple[int, ...]) -> str:
     where = f"PR #{prs[0]}" if prs else (run.head_branch or run.event)
-    return f"Упал CI: {run.repo} {where} — {run.name or run.event}"[:500]
+    return f"{_headline(run)}: {run.repo} {where} — {run.name or run.event}"[:500]
 
 
 def card_refs(run: RunFacts, prs: tuple[int, ...]) -> list[dict[str, str]]:
@@ -84,4 +116,6 @@ def card_refs(run: RunFacts, prs: tuple[int, ...]) -> list[dict[str, str]]:
     refs = [{"kind": "url", "ref": f"{base}/pull/{n}"} for n in prs]
     refs.append({"kind": "url", "ref": f"{run.url}/attempts/{run.run_attempt}"})
     refs.append({"kind": "url", "ref": f"{base}/commit/{run.head_sha}"})
+    if start := start_ref(run):
+        refs.append({"kind": "url", "ref": start})
     return refs

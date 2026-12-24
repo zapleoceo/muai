@@ -34,7 +34,6 @@ CONSUMER = "office-mail-ci"
 BATCH = 20
 MAX_CARDS = 5
 MAX_ATTEMPTS = 3
-NEXT_ACTION = "Разобрать падение CI по ссылке на прогон и починить."
 JIRA_ONLY_REASON = "jira_only"
 _attempts: dict[int, int] = {}  # письмо → неудачные сверки; сбрасывается рестартом, не копится
 
@@ -74,7 +73,7 @@ async def _route(s: AsyncSession, v: Verified, key: str, now: datetime, dry: boo
     data = {"repo": v.run.repo, "run_id": v.run.run_id, "run_attempt": v.run.run_attempt,
             "head_sha": v.run.head_sha, "prs": list(v.prs), "jobs": list(v.jobs)}
     wanted = ci_rules.targets(v.run, v.prs)
-    hits = [c.task_id for c in await repo.live_cards(s) if ci_rules.refers_to(c.refs, wanted)]
+    hits = [c.task_id for c in await repo.live_cards(s) if ci_rules.concerns(c.refs, v.run, wanted)]
     if dry:
         if hits:
             return "would_notify", hits[:MAX_CARDS], None
@@ -96,7 +95,7 @@ async def _route(s: AsyncSession, v: Verified, key: str, now: datetime, dry: boo
     row = await repo.open_card(
         s, task_id=ci_rules.task_id_for(v.run, v.prs), title=ci_rules.card_title(v.run, v.prs),
         project=ci_rules.project_of(v.run.repo), refs=ci_rules.card_refs(v.run, v.prs),
-        next_action=NEXT_ACTION, now=now)
+        next_action=ci_rules.next_action(v.run), now=now)
     if row is None:  # IT STEP ведётся только в Jira: письмо обработано без карточки
         return "ignored", [], JIRA_ONLY_REASON
     await repo.mark_failure(s, row, key=key, text=text, data=data, to_agent=None)
