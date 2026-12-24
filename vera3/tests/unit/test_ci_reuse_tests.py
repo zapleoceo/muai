@@ -166,6 +166,22 @@ def test_release_train_takes_reviewed_commits_and_names_the_rest(repo, tmp_path_
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="bash required")
+def test_release_train_trusts_the_api_when_the_pull_ref_is_late(repo, tmp_path_factory):
+    git, _, before, topic = repo
+    remote = tmp_path_factory.mktemp("remote") / "origin.git"
+    subprocess.check_call(["git", "clone", "-q", "--bare", ".", str(remote)])
+    git("--git-dir", str(remote), "update-ref", "refs/pull/1/head", before)
+    gh = tmp_path_factory.mktemp("tools") / "gh"
+    gh.write_text(f"#!/usr/bin/env bash\necho {topic}\n")
+    gh.chmod(0o755)
+    out = subprocess.check_output(
+        ["bash", (VERA / "scripts/release_train.sh").as_posix(), f"1:{topic}"],
+        env=dict(os.environ, TRAIN_REMOTE=str(remote), TRAIN_DRY_RUN="1",
+                 PATH=f"{gh.parent}{os.pathsep}{os.environ['PATH']}"), text=True)
+    assert "Не вошли" not in out and f"#1 @ {topic}" in out
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash required")
 def test_release_train_shows_reviews_and_pushes_nothing_when_a_gate_fails(repo, tmp_path_factory):
     git, _, _, topic = repo
     remote = tmp_path_factory.mktemp("remote") / "origin.git"
