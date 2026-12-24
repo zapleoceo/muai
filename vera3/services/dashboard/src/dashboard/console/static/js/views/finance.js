@@ -631,8 +631,8 @@ export function financeView(root,ctx) {
             seen.add(item.id);continue;
           }
           const key=[item.day,item.currency,Number(item.amount)].join("/");
-          drafts.push({...item,possible_duplicate:item.possible_duplicate||signatures.has(key)});
-          signatures.add(key);seen.add(item.id);
+          drafts.push({...item,possible_duplicate:item.possible_duplicate||signatures.has(key)||Boolean(item.twin)&&signatures.has(item.twin)});
+          signatures.add(key);if(item.twin)signatures.add(item.twin);seen.add(item.id);
         }
         if (before && before===r.next) throw new Error();
         next=r.next;

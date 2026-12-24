@@ -33,6 +33,7 @@ STATED = re.compile(
     r"(?:date paid|paid on|paid|payment date|дата оплаты|оплачено|tanggal \| waktu)\s*:?\s*(?:"
     rf"(?P<m1>{WORD})\s+(?P<d1>\d\d?),?\s+(?P<y1>\d{{4}})|(?P<d2>\d\d?)\s+(?P<m2>{WORD})\s+(?P<y2>\d{{4}}|\d\d)(?!\d)"
     r"|(?P<y3>\d{4})-(?P<m3>\d\d)-(?P<d3>\d\d)|(?P<d4>\d\d)\.(?P<m4>\d\d)\.(?P<y4>\d{4}))", re.I)
+STRONG, UNIQUE = ("receipt", "payment"), 8
 EARLY, LATE = timedelta(days=1), timedelta(days=31)
 
 
@@ -44,8 +45,21 @@ class Receipt:
     same: frozenset[int] = frozenset()
     parts: frozenset[int] = frozenset()
     number: str = ""
+    kind: str = ""  # receipt | payment | order | invoice
     invoice: str = ""
     when: datetime | None = None
+
+    def identity(self, seller: str) -> str:
+        """Чем доказано, что другое письмо — о той же оплате. Пусто — ничем, письма остаются отдельными строками.
+
+        По одному заказу, брони или счёту платят несколько раз, а «Order #1001» есть у многих магазинов.
+        """
+        day = self.when.date().isoformat() if self.when else ""
+        if self.kind == "payment" and len(self.number) >= UNIQUE:
+            return self.number  # тот же номер пишет банк
+        if self.number and (self.kind in STRONG or seller and day):
+            return ":".join((self.kind, seller, self.number, day))
+        return ""
 
 
 @dataclass
@@ -73,9 +87,7 @@ def _numbers(kind: str, text: str) -> dict[str, str]:
     return found if kind == "payment" else {key: key for key in found}
 
 
-def _when(body: str) -> datetime | None:
-    if not (m := STATED.search(body)):
-        return None
+def _when(m: re.Match) -> datetime | None:
     g = m.groupdict()
     n = next(n for n in "1234" if g["d" + n])
     month, year = g["m" + n], int(g["y" + n])
@@ -101,24 +113,30 @@ def read(body: str, subject: str, matches: list[re.Match], quoted: set[int]) -> 
     # Две оплаты в одном письме: у каждой свой номер.
     if any(len(numbers[kind]) > 1 for kind in ("receipt", "payment")):
         return None
-    number = next((min(numbers[k].values()) for k in ("receipt", "payment", "order", "invoice") if len(numbers[k]) == 1), "")
+    days = {when for m in STATED.finditer(text) if (when := _when(m))}
+    if len(days) > 1:
+        return None
+    kind = next((k for k in (*STRONG, "order", "invoice") if len(numbers[k]) == 1), "")
+    number = min(numbers[kind].values()) if kind else ""
     invoice = min(numbers["invoice"]) if len(numbers["invoice"]) == 1 else ""
     found, paid = _find(PAID, body, matches, active), True
-    if not found.values and not found.zero:
+    repeats = kind in STRONG
+    if not found.values:
         due = _find(DUE, body, matches, active)
         if due.values:
-            found, paid = due, False
-        elif PAID_SUBJECT.search(head):
-            found = _find(TOTAL, body, matches, active)
-    if found.zero and not found.values:
+            found, paid, repeats = due, False, bool(number)
+        elif not found.zero and PAID_SUBJECT.search(head):
+            found, repeats = _find(TOTAL, body, matches, active), bool(number)
+    moved = _find(MOVED, body, matches, active).values
+    if found.zero and not found.values and not moved:
         return Receipt(paid, None, parts=frozenset(active))
     if len(found.values) != 1:
         return None
     (total, places), = found.values.items()
-    if len(places) > 1 and not number:
-        return None  # без номера не доказать, что это повтор, а не вторая такая же оплата
-    moved = _find(MOVED, body, matches, active).values
+    if len(places) > 1 and not repeats:
+        return None  # без номера чека не доказать, что это повтор, а не вторая такая же оплата
     if any(money[0] == total[0] and i not in places for money, hits in moved.items() for i in hits):
         return None  # другая валюта — это та же оплата, пересчитанная банком
     same = {i for i in active if parse_money(matches[i]) == total}
-    return Receipt(paid, places[0], frozenset(same), frozenset(active) - same, number, invoice, _when(text))
+    return Receipt(paid, places[0], frozenset(same), frozenset(active) - same, number, kind, invoice,
+                   min(days, default=None))
