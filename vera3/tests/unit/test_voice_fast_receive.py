@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -23,15 +24,18 @@ def _env(monkeypatch):
     monkeypatch.setenv("VOICE_HELP_ROOM", ROOM)
 
 
-async def open_voice(suffix: str, *, guard: str = "own") -> str:
+async def open_voice(suffix: str, *, guard: str = "own", instruction: str = "",
+                     explicit: bool = False) -> str:
     cmd = f"vc-{suffix}"
     task = f"help-{cmd}"
     await tasks.open_task(room=ROOM, task_id=task, agent="vera", title="synthetic",
                           project="Vera", priority=0, paths=None, auto_pickup=True,
-                          refs=[{"kind": "voice_command", "ref": cmd}])
+                          refs=[{"kind": "voice_command", "ref": cmd}, *(
+                              [{"kind": "source", "ref": "result_recipient: dot"}] if explicit else [])])
     async with get_session() as s:
         s.add(VoiceCommandRow(command_id=cmd, task_id=task, spoken_at=utc_naive_now(),
-                              source={"guard": guard, "guard_version": 2}, confidence=0.99))
+                              source={"guard": guard, "guard_version": 2}, confidence=0.99,
+                              instruction=instruction, kind="help"))
     return task
 
 
@@ -164,3 +168,68 @@ async def test_winner_releases_between_offer_read_and_accept(sqlite_db, monkeypa
     assert await receive(tid) == {"ok": False, "state": "already_completed"}
     ack = [m for m in await messages_in(ROOM) if m.status == "ack"]
     assert len(ack) == 1 and ack[0].in_reply_to == f"dispatch-{tid}"
+
+
+PUBLIC_QUESTION = "Какой сегодня актуальный курс гривны к доллару?"
+
+
+def _voice_clock(monkeypatch):
+    now = [utc_naive_now()]
+    monkeypatch.setattr(dispatcher, "utc_naive_now", lambda: now[0])
+    monkeypatch.setattr(dispatcher.random, "uniform", lambda a, b: 1.0)
+    return now
+
+
+async def test_public_voice_without_dot_ack_switches_to_duet_and_accepts_once(sqlite_db, monkeypatch):
+    now = _voice_clock(monkeypatch)
+    task = await open_voice("public", instruction=PUBLIC_QUESTION)
+    assert await dispatcher.dispatch_one()
+    with pytest.raises(handoff.HandoffError):
+        await receive_state(room=ROOM, task_id=task, actor="claude-duet")
+    now[0] += timedelta(seconds=31)
+    assert await dispatcher.dispatch_one()
+    msgs = await messages_in(ROOM)
+    assert [(m.message_id, m.to_agent) for m in msgs if m.message_id.startswith("dispatch-")] == [
+        (f"dispatch-{task}", "dot"), (f"dispatch-{task}-claude-duet", "claude-duet")]
+    assert await receive_state(room=ROOM, task_id=task, actor="dot") == "not_runnable"
+    from vera_shared.room.messages import post_message
+
+    await post_message(room=ROOM, task_id=task, message_id="late-primary-ack",
+                       from_agent="dot", to_agent="vera", status="ack",
+                       in_reply_to=f"dispatch-{task}", body="late")
+    assert not await dispatcher.dispatch_one()
+    assert await receive_state(room=ROOM, task_id=task, actor="claude-duet") == "waiting_for_offer"
+    assert await dispatcher.dispatch_one()
+    result = await receive(task, "claude-duet")
+    assert result["ok"] and result["task"]["lease_holder"] == "claude-duet"
+    assert await receive(task, "claude-duet") == {"ok": False, "state": "already_taken"}
+    assert await receive(task, "dot") == {"ok": False, "state": "not_runnable"}
+    assert len([m for m in await messages_in(ROOM) if m.status == "ack" and m.from_agent == "claude-duet"]) == 1
+
+
+@pytest.mark.parametrize(("guard", "instruction", "explicit"), [
+    ("unknown", PUBLIC_QUESTION, False), ("own", "Прочитай мою историю", False),
+    ("own", PUBLIC_QUESTION, True),
+])
+async def test_only_trusted_public_voice_without_explicit_recipient_uses_fallback(
+        sqlite_db, monkeypatch, guard, instruction, explicit):
+    now = _voice_clock(monkeypatch)
+    task = await open_voice("not-fallback", guard=guard, instruction=instruction, explicit=explicit)
+    assert await dispatcher.dispatch_one()
+    now[0] += timedelta(seconds=31)
+    assert not await dispatcher.dispatch_one()
+    assert [m.to_agent for m in await messages_in(ROOM) if m.message_id.startswith("dispatch-")] == ["dot"]
+    with pytest.raises(handoff.HandoffError):
+        await receive_state(room=ROOM, task_id=task, actor="claude-duet")
+
+
+async def test_live_dot_handoff_is_not_recalled(sqlite_db, monkeypatch):
+    now = _voice_clock(monkeypatch)
+    task = await open_voice("dot-live", instruction=PUBLIC_QUESTION)
+    assert await dispatcher.dispatch_one()
+    assert await receive_state(room=ROOM, task_id=task, actor="dot") == "waiting_for_offer"
+    assert await dispatcher.dispatch_one()
+    assert (await receive(task))["ok"]
+    now[0] += timedelta(seconds=31)
+    assert not await dispatcher.dispatch_one()
+    assert not [m for m in await messages_in(ROOM) if m.to_agent == "claude-duet"]
