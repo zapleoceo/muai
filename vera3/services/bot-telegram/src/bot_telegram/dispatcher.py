@@ -111,7 +111,7 @@ async def _fast_public_voice(task: dict[str, Any]) -> bool:
     command_id = task_id.removeprefix("help-")
     async with get_session() as db:
         cmd = await db.get(VoiceCommandRow, command_id)
-        return bool(cmd and cmd.kind == "help" and cmd.task_id == task_id and can_fallback_public_voice(
+        return bool(cmd and cmd.kind == "command" and cmd.task_id == task_id and can_fallback_public_voice(
             instruction=cmd.instruction, confidence=cmd.confidence, source=cmd.source,
             refs=task["refs"], command_id=command_id))
 
