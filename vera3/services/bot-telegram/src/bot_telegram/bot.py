@@ -113,7 +113,8 @@ async def on_message(message: Message):
     if not query.strip():
         return
 
-    if message.reply_to_message and await office_questions.handle_reply(message, OWNER_ID, bot.id):
+    if message.reply_to_message and (await office_alarms.handle_reply(message, OWNER_ID, bot.id)
+                                     or await office_questions.handle_reply(message, OWNER_ID, bot.id)):
         return
 
     chat_id = message.chat.id

@@ -3,7 +3,7 @@ import { api } from "../api.js";
 import { h } from "../dom.js";
 import { icon } from "../kit.js";
 import { inboxFeedWidget } from "./inbox-feed.js";
-import { invalidate, pendingCancelData, snapshot, taskData } from "../store.js";
+import { invalidate, snapshot, taskData } from "../store.js";
 import { agentName, plural } from "../ui.js";
 import { liveView, reasonForm } from "../view.js";
 
@@ -40,41 +40,11 @@ function askRows(asks, reload) {
   ]);
 }
 
-/** «Неприменённые отмены: N» — решения об отмене, записанные в Room, но не исполненные; «Применить» отменяет их от имени владельца. */
-function pendingCancel(pending, reload) {
-  if (!pending) return null;
-  const shown = Object.fromEntries(pending.items.map(i => [i.task_id, i.updated_at]));
-  const apply = async (event) => {
-    if (!confirm(`Отменить задач: ${pending.items.length}? История сохранится.`)) return;
-    const button = event.currentTarget;
-    button.disabled = true;
-    try {
-      await api.applyCancellations(pending.scope_id, shown);
-    } catch (error) {
-      alert(error.message);
-      button.disabled = false;
-    } finally {
-      invalidate();
-      await reload();
-    }
-  };
-  return h("details", { class: "pending-cancel", "data-key": "pending-cancel", "data-pending": String(pending.count) },
-    h("summary", {}, `Неприменённые отмены: ${pending.count}`),
-    !pending.scope_id ? h("p", { class: "faint" }, "Сверка решений об отмене не загружена: полнота неизвестна.")
-      : !pending.count ? h("p", { class: "faint" }, "Все решения об отмене применены.")
-        : h("div", {}, h("ul", { class: "bare pending-list" }, ...pending.items.map((i) => h("li", { "data-key": JSON.stringify([i.room, i.task_id]) },
-          h("strong", {}, i.title), " ", h("small", { class: "faint" }, `${i.project || "Без проекта"} · в комнате: ${i.status} · ${i.source} · ${i.task_id}`)))),
-        h("button", { type: "button", class: "danger", "data-act": "apply-cancellations", onclick: apply }, "Применить")));
-}
-
 export function homeView(root) {
-  return liveView(root, async () => {
-    const [{ groups }, pending] = await Promise.all([snapshot(), pendingCancelData().catch(() => null)]);
-    return { pending, asks: await questions(groups.me) };
-  }, ({ asks, pending }, reload) => [h("div", { class: "home" },
-    inboxFeedWidget(),
-    asks.length > 0 && h("section", { class: "desk-actions", "data-key": "questions" },
-      headline(asks),
-      h("ul", { class: "bare asks" }, ...askRows(asks, reload))),
-    pendingCancel(pending, reload))]);
+  return liveView(root, async () => ({ asks: await questions((await snapshot()).groups.me) }),
+    ({ asks }, reload) => [h("div", { class: "home" },
+      inboxFeedWidget(),
+      asks.length > 0 && h("section", { class: "desk-actions", "data-key": "questions" },
+        headline(asks),
+        h("ul", { class: "bare asks" }, ...askRows(asks, reload))))]);
 }

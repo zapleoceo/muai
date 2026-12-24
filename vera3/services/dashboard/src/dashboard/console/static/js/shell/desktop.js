@@ -1,4 +1,5 @@
 /** Стол пользуется тем же потоком событий и кэшем, что и открытые окна. */
+import { arrange } from "./arrange.js";
 import { api, h, icon, usd } from "../kit.js";
 import { spending } from "../views/owner-usage.js";
 import { openSpending } from "../views/broker-usage.js";
@@ -121,6 +122,9 @@ export function widgets(ctx) {
   const officeMap = virtualOffice(ctx, () => visible() && !ctx.focus());
   const unified=h("div", { id: "vo-unified-dashboard", class: "desk-grid" },
     h("div", { class: "desk-metrics" }, inboxSla.node, devSla.node, cost.node, people.node, health.node, names, connectorDetails), feed, side);
+  arrange({ name: "desk", container: unified, key: el => el.classList[0],
+    handle: "header, .lead, summary, .desk-metric", halves: ".now, .inbox-feed",
+    items: () => [...unified.querySelectorAll(".desk-metrics, .inbox-feed, .desk-actions, .now")] });
   root.append(officeMap.root, unified);
 
   let version = 0;
@@ -132,7 +136,8 @@ export function widgets(ctx) {
   function connectorRows() {
     patchChildren(connectorDetails, connectorGroups.map(([title, items]) => h("section", {"data-key": title},
       h("b", {}, title), h("ul", {class: "bare", "aria-label": title}, ...items.map(c => h("li",
-        {"data-key": c.id}, h("b", {}, c.title), " · ", c.state === "off" && c.enabled ? "не настроен" : STATE_WORD[c.state],
+        {"data-key": c.id}, h("b", {}, c.title), " · ", c.state === "off" && c.enabled ? "не настроен"
+          : c.login && c.state === "no_secret" ? "вход через браузер" : STATE_WORD[c.state],
         c.error && c.state !== "pending" ? " — " + c.error : ""))))), true);
   }
   function showConnectorDetails() {

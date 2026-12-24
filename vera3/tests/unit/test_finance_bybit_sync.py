@@ -267,3 +267,50 @@ async def test_history_state_is_unknown_when_it_cannot_be_read(sqlite_db, exchan
         assert (await c.get(BASE + "/bybit/history")).json() == {"endpoints": None}  # таблиц в SQLite нет
         monkeypatch.setattr(bybit, "account_scope", lambda: "")
         assert (await c.get(BASE + "/bybit/history")).json() == {"endpoints": []}
+
+
+ACCOUNTS = "CREATE TABLE fin_accounts (id INTEGER PRIMARY KEY, name TEXT, provider_ref TEXT)"
+FEED = ("CREATE TABLE fin_transactions (id INTEGER PRIMARY KEY, account_id INTEGER, external_hash TEXT, counterparty_raw TEXT,"
+        " status TEXT, explained_by TEXT, explanation TEXT, explained_at TIMESTAMP, updated_at TIMESTAMP)")
+EDITS = ("CREATE TABLE fin_explanations (tx_id INTEGER PRIMARY KEY, edited_by_owner BOOLEAN, explanation TEXT,"
+         " explained_at TIMESTAMP)")
+
+
+async def _card_rows(c):
+    overview = {r["id"]: r for r in (await c.get(BASE + "/overview")).json()["items"] if r["origin"] == "candidate"}
+    waiting = {r["id"]: r for r in (await c.get(URL)).json()["items"]}
+    month = {r["id"]: r for r in (await c.get(BASE + "/history?month=2026-01")).json()["items"]}
+    assert overview.keys() == waiting.keys() == month.keys()
+    return [(overview[k].get("explanation"), overview[k].get("needs_review", True), waiting[k].get("needs_review", True),
+             month[k]["confirmation_required"]) for k in sorted(month, key=lambda k: month[k]["kind"])]
+
+
+@pytest.mark.parametrize("answer", [
+    "UPDATE fin_transactions SET status='explained', explained_by='owner', explanation='Еда' WHERE id=1",
+    "INSERT INTO fin_explanations VALUES (1, 1, 'Еда', NULL)"])
+async def test_operation_explained_in_the_feed_is_not_asked_again(sqlite_db, exchange, answer):
+    await ddl(sqlite_db, (ACCOUNTS, FEED, EDITS))
+    await sql(sqlite_db, "INSERT INTO fin_accounts VALUES (1, 'Bybit', :r), (2, 'Чужой', :o)",
+              {"r": "bybit:" + "a"*64, "o": "bybit:" + "b"*64})
+    for n, letter in enumerate("cd", start=1):  # покупка и возврат: у обоих нет получателя
+        await sql(sqlite_db, "INSERT INTO fin_transactions (id, account_id, external_hash) VALUES (:n, 1, :h)",
+                  {"n": n, "h": bybit_sync.HASH + letter*64})
+    async with client(console_app()) as c:
+        await bybit_sync.sync("2026-01")
+        asked = (None, True, True, True)
+        assert await _card_rows(c) == [asked, asked]
+        await sql(sqlite_db, answer)
+        assert await _card_rows(c) == [("Еда", False, False, False), asked]
+        assert not await st.rows(ledger.STORE)  # ответ в ленте проводкой не становится
+        await sql(sqlite_db, "UPDATE fin_transactions SET account_id = 2")  # тот же номер на счёте другого пользователя
+        assert await _card_rows(c) == [asked, asked]
+
+
+async def test_explanation_by_a_rule_is_not_the_owners_word(sqlite_db, exchange):
+    await ddl(sqlite_db, (ACCOUNTS, FEED))
+    await sql(sqlite_db, "INSERT INTO fin_accounts VALUES (1, 'Bybit', :r)", {"r": "bybit:" + "a"*64})
+    await sql(sqlite_db, "INSERT INTO fin_transactions (id, account_id, external_hash, status, explained_by, explanation)"
+              " VALUES (1, 1, :h, 'explained', 'rule', 'Еда')", {"h": bybit_sync.HASH + "c"*64})
+    async with client(console_app()) as c:
+        await bybit_sync.sync("2026-01")
+        assert all(row == (None, True, True, True) for row in await _card_rows(c))

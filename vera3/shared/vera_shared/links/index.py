@@ -63,7 +63,8 @@ def links_for(view: EventView, facts: EventFacts, owner: int | None, res: Resour
     """Все связи одного события (чистая сборка; `guessed` — ASR-угадывания для созвона)."""
     if view.source == "voice":
         return voice_links_for(view, owner, res, guessed or [])
-    found = res.matcher.find(view.text, facts.ctx, facts.author)
+    known = frozenset(e for e in (facts.author, *facts.recipients) if e is not None)
+    found = res.matcher.find(view.text, facts.ctx, facts.author, known=known)
     return base_links(view, facts) + mention_links(view, found)
 
 

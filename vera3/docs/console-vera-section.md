@@ -25,7 +25,7 @@
 | `/entities/duplicates` | «Дубли» | `vera_duplicates`, `vera_duplicate_pair`, `vera_duplicate_merge`, `vera_duplicate_reject`, `vera_duplicates_analyze` |
 | `/approvals` | «Согласования» | `vera_approvals`, `vera_decide` |
 | `/_progress` | «Ход разбора» (рядом с «Оповещениями и очередью») | `vera_progress`; пауза и лимит — прежние `studio/backfill` и `studio/settings` |
-| `/hub` (запись) | «Настройка хаба» | `vera_hub_admin`, `vera_hub_upstream`, `vera_hub_agent`, `vera_hub_rotate` (`UpstreamBody`, `AgentBody`, `RotateBody`) |
+| `/hub` (запись) | «Настройка хаба» | `vera_hub_admin`, `vera_hub_upstream`, `vera_hub_forget` (стереть ключ), `vera_hub_agent`, `vera_hub_rotate`, `vera_hub_login` (вход коннектора через браузер, `mcp-hub.md`) (`UpstreamBody`, `ForgetBody`, `AgentBody`, `RotateBody`) |
 | `/api/slack/start` | «Подключить источник» | `vera_connect_slack` (`SlackToken`) |
 
 Ключи разделов в адресе: `#vera-search`, `#vera-events`, `#vera-people`, `#vera-dupes`, `#vera-approvals`, `#vera-progress`, `#vera-connect`, `#vera-hub-edit`. Тела запросов: `PairBody` (дубли), `RolePair` (отклонить выведенную роль), `UndoBody` (откат последней правки). Пакетные `merge-email-dupes`, `merge-collisions` остаются машинными адресами, кнопок для них нет.

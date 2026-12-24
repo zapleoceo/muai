@@ -60,11 +60,11 @@ function body(state, render, onChange) {
 
 /** Секция «Cloudflare»; onChange — перерисовать окно после подключения или отключения. */
 export function cloudflareSection(onChange) {
-  const section = h("section", { "data-section": "cloudflare" }, h("h2", {}, "Cloudflare"));
+  const section = h("section", { "data-section": "cloudflare" }, h("h3", {}, "Подключение Cloudflare"));
   let version = 0;
   function render(state) {
     version++;
-    section.replaceChildren(h("h2", {}, "Cloudflare"), ...body(state, render, onChange).filter(Boolean));
+    section.replaceChildren(h("h3", {}, "Подключение Cloudflare"), ...body(state, render, onChange).filter(Boolean));
   }
   section.refresh = async ({ keepInput } = {}) => {
     const current = ++version;

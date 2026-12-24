@@ -86,6 +86,8 @@ async def test_unified_finance_history_keeps_filters(served, chromium, monkeypat
         await history.get_by_text("Списано тогда", exact=True).wait_for()
         assert await account_filter.input_value()==account_id
         assert await view.get_by_label("Направление", exact=True).input_value()=="expense"
+        await view.get_by_role("button", name="По счетам").click()
+        await view.get_by_role("group", name="Валюта счетов").get_by_role("button", name="USD").click()
         usd = view.get_by_role("figure", name="Остатки счетов в USD")
         await usd.locator(".fin-lines-plot").press("End")
         assert await usd.locator(".fin-lines-total").inner_text()=="89"

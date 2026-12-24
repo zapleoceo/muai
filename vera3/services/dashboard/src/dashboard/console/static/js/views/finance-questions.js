@@ -4,7 +4,7 @@ import { h } from "../dom.js";
 const KIND = {question:"Вопрос", explanation:"Предлагает объяснение", event_link:"Нашёл событие Веры",
   plan_paid:"Нашёл оплату по плану"};
 const LIMIT = 300;
-const st = {items:null, available:true, more:false, error:"", said:"", busy:false, picked:new Map(), draft:new Map(), refuse:null};
+const st = {proposals:null, items:null, available:true, more:false, error:"", said:"", busy:false, picked:new Map(), draft:new Map(), refuse:null};
 const money = (x, c) => Number(x).toLocaleString("ru-RU", {maximumFractionDigits:8}) + " " + (c || "");
 const when = iso => new Date(iso).toLocaleString("ru-RU", {timeZone:"Asia/Ho_Chi_Minh", day:"numeric", month:"short",
   year:"numeric", hour:"2-digit", minute:"2-digit"});
@@ -19,13 +19,15 @@ function picked(item) {
   return st.picked.get(item.id);
 }
 
-export function questionsPanel({finance, presets, onAnswered}) {
-  const root = h("section", {class:"fin-card fin-questions", "aria-label":"Вопросы Финансиста"});
+/** Вопросы и предложения — разные пункты меню с одной вёрсткой; `onShown` получает число строк на экране. */
+export function questionsPanel({finance, presets, onAnswered, onShown, proposals = false}) {
+  const heading = proposals ? "Предложения Финансиста" : "Вопросы Финансиста";
+  const root = h("section", {class:"fin-card fin-questions", "aria-label":heading});
 
   async function load() {
     try {
       const r = await finance("/financier/questions");
-      st.items = r.items; st.available = r.available; st.more = r.has_more;
+      st.items = r.items.filter(item => (item.kind !== "question") === proposals); st.available = r.available; st.more = r.has_more;
       for (const item of st.items) {
         const now = new Set(open(item).map(tx => tx.id));
         const kept = st.picked.get(item.id);
@@ -34,7 +36,9 @@ export function questionsPanel({finance, presets, onAnswered}) {
     } catch (err) {
       st.error = err.message;
     }
+    if (!root.isConnected) return;
     render();
+    if (st.items && st.available) onShown(st.items.length);
   }
 
   async function run(work) {
@@ -140,22 +144,24 @@ export function questionsPanel({finance, presets, onAnswered}) {
     const items = st.items || [];
     const focused = root.contains(document.activeElement) ? document.activeElement.dataset.focus : null;
     root.replaceChildren(...[
-      h("header", {class:"fin-panel-header"}, h("h2", {}, "Вопросы Финансиста" + (items.length ? " · " + items.length + (st.more ? "+" : "") : ""))),
+      h("header", {class:"fin-panel-header"}, h("h2", {}, heading + (items.length ? " · " + items.length + (st.more ? "+" : "") : ""))),
       st.error ? h("div", {class:"fin-warning", role:"alert"}, st.error) : null,
       st.said ? h("p", {class:"fin-note", role:"status"}, st.said) : null,
       st.items === null ? (st.error ? h("button", {type:"button", class:"ghost", onclick:() => {st.error = ""; load();}},
-        "Повторить") : h("p", {class:"fin-note"}, "Загружаем вопросы…"))
-        : !st.available ? h("p", {class:"fin-note"}, "Журнал Финансиста недоступен, вопросы неизвестны.")
+        "Повторить") : h("p", {class:"fin-note"}, proposals ? "Загружаем предложения…" : "Загружаем вопросы…"))
+        : !st.available ? h("p", {class:"fin-note"}, "Журнал Финансиста недоступен, " + (proposals ? "предложения" : "вопросы") + " неизвестны.")
         : items.length ? h("ul", {class:"fin-question-list"}, ...items.map(card))
-        : h("p", {class:"fin-note"}, "Открытых вопросов нет."),
-      st.more ? h("p", {class:"fin-note"}, "Показаны последние вопросы, более ранние откроются после ответов.") : null,
+        : h("p", {class:"fin-note"}, proposals ? "Открытых предложений нет." : "Открытых вопросов нет."),
+      st.more ? h("p", {class:"fin-note"}, "Показаны последние " + (proposals ? "предложения" : "вопросы") + ", более ранние откроются после ответов.") : null,
     ].filter(Boolean));
     // Перерисовка не должна уводить с клавиатуры: фокус возвращается на тот же элемент
     if (focused) root.querySelector(`[data-focus="${focused}"]`)?.focus();
   }
 
+  if (st.proposals !== proposals) st.items = null;
+  st.proposals = proposals;
   st.error = ""; st.said = "";
   render();
-  load();
-  return root;
+  queueMicrotask(load); // после вставки на страницу: ответ для снятой панели не нужен
+  return Object.assign(root, {reload:load});
 }

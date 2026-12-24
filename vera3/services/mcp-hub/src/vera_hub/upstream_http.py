@@ -10,17 +10,20 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
+import re
 from dataclasses import dataclass
 from typing import Any
 
 import httpx
 
 from vera_hub.errors import UpstreamError
+from vera_hub.upstream_token import OAuthToken
 
 PROTOCOL_VERSION = "2025-06-18"
 CLIENT_INFO = {"name": "vera-hub", "version": "1.0"}
 MAX_BODY = 8 * 1024 * 1024
 _ids = itertools.count(1)
+_SCOPE = re.compile(r"(?<![\w:/.-])[a-z][a-z0-9_-]{0,30}(?::[a-z][a-z0-9_-]{0,30}){1,3}(?![\w:/@-])")
 
 
 def is_reply(msg: Any, rid: int) -> bool:
@@ -43,6 +46,10 @@ def _message_from_sse(text: str, rid: int) -> dict[str, Any] | None:
     return None
 
 
+def _bearer(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
 @dataclass
 class _Reply:
     status: int
@@ -50,10 +57,22 @@ class _Reply:
     body: bytes
 
 
+def missing_scopes(reply: _Reply, sent: str) -> str | None:
+    """Каких прав не хватает ключу; None — сервер о правах не говорил.
+
+    Из чужого ответа берутся только имена прав: сам текст может нести что угодно, даже наш ключ.
+    """
+    text = f"{reply.headers.get('www-authenticate', '')} {reply.body[:4096].decode('utf-8', 'replace')}"
+    if reply.status != 403 or "insufficient_scope" not in text:
+        return None
+    found = [name for name in dict.fromkeys(_SCOPE.findall(text)) if name not in sent]
+    return ", ".join(found[:4])
+
+
 class HttpUpstream:
     def __init__(self, client: httpx.AsyncClient, url: str, headers: dict[str, str],
-                 internal: bool = False) -> None:
-        self._client, self._url, self._headers = client, url, headers
+                 internal: bool = False, token: OAuthToken | None = None) -> None:
+        self._client, self._url, self._headers, self._token = client, url, headers, token
         # имя агента уходит только внутренним апстримам (vera3-mcp), не чужим сервисам
         self._internal = internal
         self._session: str | None = None
@@ -73,9 +92,19 @@ class HttpUpstream:
 
     async def _post(self, payload: dict[str, Any],
                     extra: dict[str, str] | None = None) -> _Reply:
+        if self._token is None:
+            return await self._send(payload, self._request_headers(extra))
+        token = await self._token.get()
+        reply = await self._send(payload, self._request_headers(extra) | _bearer(token))
+        if reply.status == 401:  # вызов не выполнен, повтор безопасен и для записи
+            token = await self._token.replace(token)
+            reply = await self._send(payload, self._request_headers(extra) | _bearer(token))
+        return reply
+
+    async def _send(self, payload: dict[str, Any], headers: dict[str, str]) -> _Reply:
         try:
             async with self._client.stream("POST", self._url, json=payload,
-                                           headers=self._request_headers(extra)) as resp:
+                                           headers=headers) as resp:
                 body = bytearray()
                 async for chunk in resp.aiter_bytes():
                     body.extend(chunk)
@@ -98,6 +127,9 @@ class HttpUpstream:
             raise _SessionExpired
         if 300 <= resp.status < 400:
             raise UpstreamError("down", f"upstream redirected (HTTP {resp.status}): set the final URL")
+        sent = f"{self._url} {self._headers}"
+        if (scopes := missing_scopes(resp, sent)) is not None:
+            raise UpstreamError("down", f"upstream needs scopes ({resp.status}): {scopes}")
         if resp.status in (401, 403):
             raise UpstreamError("down", f"upstream refused credentials ({resp.status})")
         if resp.status >= 400:
@@ -151,6 +183,8 @@ class HttpUpstream:
 
     async def close(self) -> None:
         self._ready = False
+        if self._token is not None:
+            await self._token.close()
 
 
 class _SessionExpired(Exception):

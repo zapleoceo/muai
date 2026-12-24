@@ -122,6 +122,33 @@ async def test_no_secrets_in_hub_admin_list_and_token_is_shown_once(hub_key, sql
         assert rotated.json()["token"] != token and rotated.headers["cache-control"] == "no-store"
 
 
+async def test_new_key_always_wins_and_only_forget_erases_it(hub_key, sqlite_db):
+    from vera_shared.hub.repo_upstreams import list_upstreams
+    from vera_shared.hub.secrets import unseal
+
+    async def key() -> str | None:
+        sealed = (await list_upstreams())[0].secret_enc
+        return unseal(sealed) if sealed else None
+
+    path = f"{PREFIX}/hub/upstream"
+    async with client(console_app()) as owner:
+        body = {"project": "aib", "slug": "video", "url": "https://aib.example/mcp", "auth_kind": "bearer",
+                "secret": "old-key"}
+        assert (await owner.post(path, json=body)).status_code == 200
+        body["id"] = (await list_upstreams())[0].id
+        assert (await owner.post(path, json={**body, "secret": "new-key"})).status_code == 200
+        assert await key() == "new-key"
+        # страница, открытая до обновления, ещё шлёт галочку: ключ не теряется
+        assert (await owner.post(path, json={**body, "clear_secret": True})).status_code == 422
+        for kind in ("none", "oauth"):
+            refused = await owner.post(path, json={**body, "secret": "typed", "auth_kind": kind})
+            assert refused.status_code == 422 and "ключ" in refused.json()["detail"]
+        assert await key() == "new-key"
+        assert (await owner.post(f"{path}/forget", json={"id": body["id"]})).status_code == 200
+        assert await key() is None and (await list_upstreams())[0].url == body["url"]
+        assert (await owner.post(f"{path}/forget", json={"id": 999})).status_code == 404
+
+
 async def test_personal_hub_switch_keeps_credentials_and_hides_retired_rows(hub_key, sqlite_db):
     from vera_shared.hub.repo_upstreams import list_upstreams, set_health
 
@@ -130,7 +157,7 @@ async def test_personal_hub_switch_keeps_credentials_and_hides_retired_rows(hub_
          "url": f"https://aib.example/mcp?token={SECRET}", "auth_kind": "bearer", "secret": SECRET},
         {"project": "stepan", "slug": "stepan", "title": "Степан 2", "url": "https://archive.example/mcp"},
         {"project": "itstep", "slug": "crm", "title": "IT STEP CRM", "url": "https://crm.example/mcp"},
-        {"project": "itstep", "slug": "sintos", "title": "Sintos Stage", "url": "https://stage.example/mcp"},
+        {"project": "itstep", "slug": "atlassian", "title": "Atlassian", "url": "https://jira.example/mcp"},
     ]
     async with client(console_app()) as owner:
         for body in bodies:
@@ -149,7 +176,7 @@ async def test_personal_hub_switch_keeps_credentials_and_hides_retired_rows(hub_
         assert SECRET not in listing.text
         rows = {x["slug"]: x for x in listing.json()["upstreams"]}
         assert rows["video"]["enabled"] and rows["video"]["state"] == "pending"
-        assert rows["sintos"]["personal_hub"] and rows["video"]["personal_hub"]
+        assert rows["atlassian"]["personal_hub"] and rows["video"]["personal_hub"]
         assert all(rows[key]["enabled"] and not rows[key]["personal_hub"] for key in ("stepan", "crm"))
 
 

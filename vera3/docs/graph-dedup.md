@@ -62,7 +62,7 @@ is the separate *fuzzy* (`ILIKE %..%`) one used by the MCP entity lookup.
 
 Dedup: the `(subject, predicate, object)` soft-upsert is
 `repo.upsert_relationship` — the single source of truth (rel_extract used
-to inline a near-identical raw-SQL copy that, unlike repo, never
+to inline a nearly identical raw-SQL copy that, unlike repo, never
 back-filled a missing `fact`; that duplication was removed). Existing →
 bump `last_seen_at` + `confidence = max(old, new)` (+ fill `fact` if it
 was empty), returns False. Else INSERT with `derived_from_event_id` for

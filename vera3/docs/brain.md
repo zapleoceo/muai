@@ -601,7 +601,7 @@ processing is paused/paced.
   попадают в переписку и недавнее. Права доступа не меняются: вызов под тем же
   `X-Internal-Secret`, что и `/search`.
 - **Переписка** (`thread`) — `vera_shared/events/neighbours.py` (`chat_scope`,
-  `side_query`): тот же чат Telegram/Slack/WhatsApp в пределах суток, та же цепочка
+  `side_query`): тот же чат Telegram/Slack/WhatsApp/Zalo в пределах суток, та же цепочка
   письма Gmail (`metadata.thread_id`) в пределах 90 дней. Тот же аккаунт, скрытое не
   попадает. Источник без чата (запись голоса, письмо без `thread_id`) — только само событие.
 - **Автор** — связь `author` из `event_entities`; `role` — самая уверенная текущая связь
