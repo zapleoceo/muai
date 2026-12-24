@@ -94,6 +94,38 @@ async def test_answer_becomes_rule_and_old_operation_is_explained_without_model(
     assert await sql(rules_db, "SELECT count(*) FROM fin_explanations") == [(0,)]
 
 
+async def _shop_named_later(db, *ids):
+    """Как bybit_sync после повторного чтения: магазин в описании и получателе той же строки."""
+    for ident in ids:
+        await sql(db, "UPDATE fin_transactions SET counterparty_raw='Shop One', updated_at=:at,"
+                      " description='Покупка по карте · Shop One' WHERE id=:i", {"i": ident, "at": NOW + HOUR})
+
+
+async def test_shop_named_later_replaces_the_questions_and_an_answer_becomes_a_rule(rules_db, clock):  # noqa: F811
+    for ident in (1, 2, 3):
+        await _add(rules_db, ident, name=None, amount="-7", at=f"2026-01-0{ident} 09:00:00")
+        await sql(rules_db, "UPDATE fin_transactions SET description='Покупка по карте · Bybit' WHERE id=:i", {"i": ident})
+    await suggestions.ask_owner(3, {"question": "Что это?"})  # прежний вопрос об одной операции
+    question = '{"tool": "owner.ask", "args": {"question": "Что за магазин?"}}'
+    ask, calls = _model(question, DONE)
+    await backlog.backlog_pass(CTX, ask)
+    assert len(await suggestions.open_list()) == 2 and not calls  # общий без магазина и отдельный
+    clock.now = NOW + 2 * HOUR
+    await _shop_named_later(rules_db, 1, 2, 3)
+    await backlog.backlog_pass(CTX, ask)
+    asked, = await suggestions.open_list()  # один вопрос на магазин, прежние закрыты кодом и остались в истории
+    assert asked["payload"]["similar"]["tx_ids"] == [1, 2, 3] and len(calls) == 2
+    closed = await sql(rules_db, "SELECT decided_by FROM financier_suggestions WHERE status='rejected'")
+    assert closed == [("financier:revision",)] * 2
+    clock.now = NOW + 3 * HOUR
+    await _answer(rules_db, 1, "Продукты", clock.now)
+    clock.now = NOW + 4 * HOUR
+    assert (await backlog.backlog_pass(CTX, ask))["owner_rules"] == 1 and len(calls) == 2
+    (rule, pattern, words, *_), = await _rules(rules_db)
+    assert (pattern, words) == ("shop one", "Продукты")
+    assert sorted(await _offers()) == [(f"owner_rule:{rule}:{i}", i, "Продукты", 1) for i in (2, 3)]
+
+
 async def test_revoked_rule_returns_its_operations_once_and_explains_nothing_new(rules_db, clock):  # noqa: F811
     await _seed_shop(rules_db, clock)
     await backlog.backlog_pass(CTX, _model(DONE)[0])

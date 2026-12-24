@@ -21,6 +21,7 @@ import httpx
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from vera_shared.redact import MASK, redact_secrets
 from vera_shared.redact_view import redact_view
 
 log = logging.getLogger(__name__)
@@ -184,6 +185,12 @@ def _amount(value: object) -> str:
     return format(amount.quantize(Decimal("0.00000001")), "f").rstrip("0").rstrip(".") or "0"
 
 
+def _merchant(value: object) -> str:
+    """Shop name without card numbers and secrets; empty when nothing but the mask is left."""
+    name = redact_secrets(redact_view(" ".join(str(value or "").split())))
+    return name[:160].strip() if re.search(r"\w", name.replace(MASK, "")) else ""
+
+
 def _classify(row: dict, auth: bool) -> str:
     trade, status = str(row.get("tradeStatus")), str(row.get("status"))
     if trade == "3":
@@ -193,7 +200,7 @@ def _classify(row: dict, auth: bool) -> str:
     if trade == "0" or status in ("-1", "0"):
         return "pending"
     if auth:
-        return "authorization"
+        return "hold"
     if trade == status == "1":
         return {"3": "expense", "7": "expense", "5": "refund"}.get(str(row.get("side")), "ignored")
     return "ignored"
@@ -207,8 +214,6 @@ def _collect(result: dict, scope: str, groups: list[list[dict] | None], start: i
             continue
         for row in rows:
             kind = _classify(row, source == "authorizations")
-            if kind == "authorization":  # An approved hold is never proof of spending.
-                continue
             try:
                 when = int(row["txnCreate"])
                 if not start <= when < end:
@@ -221,16 +226,16 @@ def _collect(result: dict, scope: str, groups: list[list[dict] | None], start: i
                 if key in seen:
                     continue
                 seen.add(key)
-                if kind in ("pending", "declined", "ignored"):
+                # An approved hold is counted, settled later or not, and is never proof of spending.
+                if kind in ("hold", "pending", "declined", "ignored"):
                     result[kind] += 1
                     continue
                 amount = _amount(row["basicAmount"]).lstrip("-")
                 currency = str(row["basicCurrency"]).upper()
                 if not re.fullmatch("[A-Z]{3}", currency) or not Decimal(amount):
                     raise ValueError
-                merchant = redact_view(str(row.get("merchName") or "")).strip()
                 result["transactions"].append({"id": key, "at": when, "kind": kind, "amount": amount,
-                                               "currency": currency, "title": merchant[:160] or "Bybit Card"})
+                                               "currency": currency, "merchant": _merchant(row.get("merchName"))})
             except (ValueError, KeyError, TypeError, InvalidOperation, OverflowError):
                 result["ignored"] += 1
     result["transactions"].sort(key=lambda item: item["at"], reverse=True)
@@ -245,7 +250,7 @@ async def reader() -> AsyncIterator[_Reader]:
 async def snapshot(start_ms: int, end_ms: int) -> dict:
     """Current USD equity and proposals for [start_ms, end_ms). No raw provider errors or IDs."""
     result: dict = {"configured": configured(), "total_usd": None, "scope": None, "transactions": [],
-                    "pending": 0, "declined": 0, "ignored": 0, "errors": []}
+                    "hold": 0, "pending": 0, "declined": 0, "ignored": 0, "errors": []}
     if not result["configured"]:
         if any(_options()):
             result["errors"].append("config")

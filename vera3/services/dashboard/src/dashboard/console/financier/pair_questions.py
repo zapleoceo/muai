@@ -74,10 +74,17 @@ async def _revise(row: Row, found: dict[int, Row], moved: set[int], now: datetim
 
 
 async def close_single(tx_ids: list[int], now: datetime) -> None:
-    """Пара предложена: вопросы о самих её операциях закрываются сразу, общие сверяет проход очереди."""
+    """Вопросы о самих операциях закрываются сразу, общие сверяет проход очереди."""
     for row in await _questions(suggestions_table.c.status == "open", suggestions_table.c.tx_id.in_(tx_ids)):
         if "similar" not in row["payload"]:
             await _revise(row, {}, named_in(row), now)
+
+
+async def close_covered(tx_id: int, now: datetime) -> None:
+    """Операция вошла в открытый вопрос или объяснение на всю группу: её прежний отдельный вопрос закрывается."""
+    if any(row["status"] == "open" and tx_id in (row["payload"].get("similar") or {}).get("tx_ids", ())
+           for row in await naming([tx_id])):
+        await close_single([tx_id], now)
 
 
 async def _release(refs: set[str], now: datetime) -> None:

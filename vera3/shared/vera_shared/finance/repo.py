@@ -8,9 +8,11 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import bindparam, inspect, text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
+from vera_shared.finance.explain_repo import OWNER_ANSWER
 from vera_shared.timeutil import utc_naive_now
 
 
@@ -74,6 +76,35 @@ async def upsert_operations(account_id: int, operations: list[Operation]) -> int
                 "raw": json.dumps(op.raw, ensure_ascii=False, default=str),
             })
     return len(operations)
+
+
+async def _has(s: AsyncSession, table: str) -> bool:
+    return await (await s.connection()).run_sync(lambda c: inspect(c).has_table(table))
+
+
+async def owner_answered(s: AsyncSession, hashes: list[str]) -> set[str]:
+    """Какие из операций владелец уже объяснил сам: их строки повторное чтение источника не меняет."""
+    if not hashes or not await _has(s, "fin_transactions"):
+        return set()
+    said = f"({OWNER_ANSWER})"
+    if await _has(s, "fin_explanations"):
+        said += " OR EXISTS (SELECT 1 FROM fin_explanations e WHERE e.tx_id = t.id AND e.edited_by_owner)"
+    return set((await s.execute(text(
+        f"SELECT t.external_hash FROM fin_transactions t WHERE t.external_hash IN :hashes AND ({said})"
+    ).bindparams(bindparam("hashes", expanding=True)), {"hashes": hashes})).scalars())
+
+
+async def fill_counterparty(s: AsyncSession, names: dict[str, str]) -> int:
+    """Получатель от источника для строк, где его ещё нет: `external_hash` -> имя. Записанное имя не меняется."""
+    if not names or not await _has(s, "fin_transactions"):
+        return 0
+    filled = 0
+    for key, name in names.items():
+        filled += (await s.execute(text(
+            "UPDATE fin_transactions SET counterparty_raw = :name, updated_at = :now"
+            " WHERE external_hash = :key AND coalesce(trim(counterparty_raw), '') = ''"),
+            {"name": name, "key": key, "now": utc_naive_now()})).rowcount
+    return filled
 
 
 async def sync_position(source: str, scope: str, endpoint: str) -> SyncPosition:

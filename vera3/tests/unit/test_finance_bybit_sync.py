@@ -14,6 +14,7 @@ from dashboard.console.finance import (
     ledger,
 )
 from dashboard.console.studio_team import state as st
+from financier_support import ddl, sql
 
 BASE = "/console/api/finance"
 SYNC = BASE + "/bybit/sync"
@@ -35,7 +36,7 @@ def exchange(monkeypatch):
     result = {"configured": True, "scope": "all", "total_usd": "100.40",
               "transactions": [card, card, {**card, "kind": "refund", "id": "d"*64, "amount": "9"},
                                {**card, "kind": "pending"}, {**card, "at": at-1}],
-              "pending": 1, "declined": 1, "ignored": 0, "errors": []}
+              "hold": 3, "pending": 1, "declined": 1, "ignored": 0, "errors": []}
     calls = []
 
     async def snapshot(left, right):
@@ -60,7 +61,7 @@ async def test_authenticated_sync_without_automatic_posting(sqlite_db, exchange,
         assert not calls
         first = (await c.post(SYNC, json=MONTH)).json()
         assert first["snapshot_saved"] and first["scope"] == "all"
-        assert first["counts"] == {"received": 5, "added": 2, "pending": 1, "declined": 1, "ignored": 2}
+        assert first["counts"] == {"received": 5, "added": 2, "hold": 3, "pending": 1, "declined": 1, "ignored": 2}
         assert first == (await c.get(STATUS)).json()
         assert (await c.post(SYNC, json=MONTH)).json()["counts"]["added"] == 0
         report = (await c.get(BALANCES)).json()["currencies"]["USD"]
@@ -98,6 +99,56 @@ async def test_authenticated_sync_without_automatic_posting(sqlite_db, exchange,
         assert (await c.post(SYNC, json=MONTH)).json()["errors"] == ["config"]
         assert (await c.get(BASE + "/evidence/" + key)).status_code == 404
         assert len(calls) == 2
+
+
+async def _ledger(db):
+    await ddl(db, ("CREATE TABLE fin_transactions (id INTEGER PRIMARY KEY, external_hash TEXT, counterparty_raw TEXT,"
+                   " status TEXT, explained_by TEXT, explanation TEXT, updated_at TIMESTAMP)",
+                   "CREATE TABLE fin_explanations (tx_id INTEGER PRIMARY KEY, edited_by_owner BOOLEAN)"))
+    for n, letter in enumerate("cde", start=1):
+        await sql(db, "INSERT INTO fin_transactions (id, external_hash) VALUES (:n, :h)",
+                  {"n": n, "h": bybit_sync.HASH + letter*64})
+
+
+async def _items():
+    return (await st.find(bybit_sync.STORE, "a"*64 + "/2026-01"))["items"]
+
+
+async def test_reread_adds_the_shop_to_the_same_operation(sqlite_db, exchange):
+    result, _ = exchange
+    await _ledger(sqlite_db)
+    first = result["transactions"][0]
+    result["transactions"] = [first, {**first, "id": "d"*64}, {**first, "id": "e"*64}]
+    await bybit_sync.sync("2026-01")
+    before = await _items()
+    assert {i["title"] for i in before.values()} == {"Покупка по карте · Bybit"}
+    await sql(sqlite_db, "UPDATE fin_transactions SET status='explained', explained_by='owner', explanation='Еда' WHERE id=2")
+    await sql(sqlite_db, "INSERT INTO fin_explanations VALUES (3, 1)")
+    # Другая сумма в повторном ответе сохранённую операцию не меняет
+    result["transactions"] = [{**tx, "merchant": "Shop One", "amount": "99"} for tx in result["transactions"]]
+    assert (await bybit_sync.sync("2026-01"))["counts"]["added"] == 0
+    after = await _items()
+    named, *decided = sorted(after, key=lambda key: after[key]["proof"])
+    assert after.keys() == before.keys() and all(after[key] == before[key] for key in decided)
+    assert after[named] == {**before[named], "title": "Покупка по карте · Shop One",
+                            "merchant": {**before[named]["merchant"], "name": "Shop One"}}
+    ledger_rows = "SELECT id, counterparty_raw, status, explanation, updated_at IS NOT NULL FROM fin_transactions ORDER BY id"
+    kept = [(1, "Shop One", None, None, 1), (2, None, "explained", "Еда", 0), (3, None, None, None, 0)]
+    assert await sql(sqlite_db, ledger_rows) == kept
+    for name in ("", "Shop Two"):  # биржа не назвала магазин или назвала иначе: записанное остаётся
+        result["transactions"] = [{**tx, "merchant": name} for tx in result["transactions"]]
+        await bybit_sync.sync("2026-01")
+        assert await _items() == after and await sql(sqlite_db, ledger_rows) == kept
+
+
+async def test_a_number_instead_of_a_shop_is_shown_but_is_no_recipient(sqlite_db, exchange):
+    result, _ = exchange
+    await _ledger(sqlite_db)
+    result["transactions"] = [{**result["transactions"][0], "merchant": "Card *1234"}]
+    await bybit_sync.sync("2026-01")
+    item, = (await _items()).values()
+    assert item["title"] == "Покупка по карте · Card *1234"
+    assert await sql(sqlite_db, "SELECT count(*) FROM fin_transactions WHERE counterparty_raw IS NOT NULL") == [(0,)]
 
 
 async def test_partial_scope_and_manual_balance_not_overwritten(sqlite_db, exchange):
