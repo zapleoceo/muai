@@ -11,6 +11,7 @@ from vera_shared.room.task_events import record_event
 from vera_shared.room.task_fields import clean_decision_owner
 from vera_shared.room.task_lease import held_row
 from vera_shared.room.tasks import task_dict
+from vera_shared.room.wait_link import wait_hint
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
@@ -41,4 +42,5 @@ async def wait(*, room: str, task_id: str, agent: str, fencing_token: int,
                            data={"until_seconds": until_seconds,
                                  **({"decision_owner": owner} if owner else {})})
         await s.refresh(row)
-        return task_dict(row)
+        hint = await wait_hint(s, row)
+        return {**task_dict(row), **({"wait_hint": hint} if hint else {})}

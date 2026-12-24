@@ -10,7 +10,7 @@ from vera_shared.room import estimate
 from vera_shared.room.owner_block import BY_HOLDER, PAUSE_KINDS, OwnerBlock, owner_block
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_events import list_events, record_event
-from vera_shared.room.task_lease import held_row
+from vera_shared.room.task_lease import ended_wait, held_row
 from vera_shared.room.tasks import clear_holder_wait, task_dict
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
@@ -38,7 +38,7 @@ async def progress(*, room: str, task_id: str, agent: str, fencing_token: int, r
         if reason := await not_its_turn(s, row, now):
             raise TaskBusy(reason)
         row.last_progress_at, row.last_progress_text, row.updated_at = now, result, now
-        clear_holder_wait(row)  # результат закрывает ожидание держателя, не владельца
+        ended = ended_wait(clear_holder_wait(row), now)  # результат закрывает ожидание держателя, не владельца
         if next_checkpoint_seconds is not None:
             row.next_checkpoint_at = now + timedelta(seconds=next_checkpoint_seconds)
         estimated = estimate.record(row, remaining_hours, estimate_reason)
@@ -48,7 +48,7 @@ async def progress(*, room: str, task_id: str, agent: str, fencing_token: int, r
                            data={"next_checkpoint_seconds": next_checkpoint_seconds, **estimated})
         await keep_waiting(s, row, now)
         await s.refresh(row)
-        return {**task_dict(row), **estimate.hint_field(
+        return {**task_dict(row), **ended, **estimate.hint_field(
             estimate.progress_hint(row, remaining_hours, estimated))}
 
 

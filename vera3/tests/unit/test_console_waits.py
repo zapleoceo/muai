@@ -241,3 +241,15 @@ async def test_board_query_count_does_not_grow_with_cards(sqlite_db):
     small = await count()
     await _seed(sqlite_db, *(row for n in range(1, 12) for row in kinds(n)))
     assert await count() == small
+
+
+async def test_wait_for_a_named_card_shows_the_card_and_the_deadline(sqlite_db):
+    now = utc_naive_now()
+    until, since = now + timedelta(days=1), now - timedelta(minutes=30)
+    wait = {"waiting_until": until, "depends_on": ["dep-1"]}
+    await _seed(sqlite_db, _card("dep-1", now, lease_holder=None, lease_until=None),
+                _card("T", now, waiting_reason="жду dep-1", **wait), _event("T", "waiting", since),
+                _card("other", now, waiting_reason="жду окно", **wait))
+    board = await _board(now)
+    assert _wait(board["T"]) == {"kind": "task", "task_id": "dep-1", "since": since}
+    assert board["T"].waiting_until == until and _wait(board["other"]) == {"kind": "time"}
