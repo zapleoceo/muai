@@ -111,22 +111,4 @@ def get_bot_username() -> str:
     return os.environ.get("TELEGRAM_BOT_USERNAME", "Dimondra_Ai_Bot")
 
 
-# ─── OAuth state (anti-CSRF для Gmail re-auth) ───────────────────────────────
-# Stateless: подписываем timestamp тем же секретом. Не зависит от памяти
-# процесса (переживает рестарт dashboard, работает при нескольких воркерах).
 OAUTH_STATE_TTL_S = 600  # 10 минут на прохождение consent
-
-
-def issue_oauth_state() -> str:
-    return _sign(f"gmailoauth:{int(time.time())}")
-
-
-def verify_oauth_state(state: str | None) -> bool:
-    parts = (read_signed(state) or "").split(":")
-    if len(parts) != 2 or parts[0] != "gmailoauth":
-        return False
-    try:
-        issued = int(parts[1])
-    except ValueError:
-        return False
-    return time.time() - issued <= OAUTH_STATE_TTL_S
