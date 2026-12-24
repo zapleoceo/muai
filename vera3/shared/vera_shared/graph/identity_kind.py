@@ -22,6 +22,18 @@ _SERVICE_SUBDOMAINS = ("mail.", "email.", "alert.", "alerts.", "notification.",
                        "notifications.", "update.", "updates.", "reply.",
                        "newsletter.", "communication.", "communications.",
                        "mailing.", "notificationmail.")
+#: Общие ящики уведомлений трекеров Atlassian: local-part → название инструмента.
+_TRACKERS = {"jira": "Jira", "confluence": "Confluence"}
+
+
+def tracker_brand(addr: str | None) -> str | None:
+    """«Jira» для `jira@<сайт>.atlassian.net`; None — это не общий ящик трекера.
+
+    Совпадение точное: с одного такого адреса пишут уведомления за всех коллег
+    («Имя Фамилия (JIRA)»), и первый из них давал своё имя «человеку» в графе.
+    """
+    local, _, domain = (addr or "").strip().lower().partition("@")
+    return _TRACKERS.get(local) if domain.endswith(".atlassian.net") else None
 
 
 def entity_kind_for_email(addr: str | None) -> str:
@@ -35,6 +47,8 @@ def entity_kind_for_email(addr: str | None) -> str:
     """
     if not addr or "@" not in addr:
         return "person"
+    if tracker_brand(addr):
+        return "organization"
     local, _, domain = addr.strip().lower().partition("@")
     if domain in FREE_MAIL:
         return "person"
