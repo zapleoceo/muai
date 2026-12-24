@@ -1,6 +1,5 @@
 """PickRouter — порт Router теневого и боевого диспетчера поверх agents.pick (O1).
 
-`pick_executor` — контракт D1 → O1 из T1 §11: `agents.pick(task) -> executor | none`.
 Ответ Router тот же, что у SolRouter: причина, версия правила, упорядоченный список."""
 from __future__ import annotations
 
@@ -22,15 +21,14 @@ class PickRouter:
         self._room, self._rules, self._directory = room, rules, directory
 
     async def choose(self, project: str | None, now: datetime, *,
-                     task_type: str = DEFAULT_TASK_TYPE,
-                     exclude: frozenset[str] = frozenset()) -> Pick:
+                     task_type: str = DEFAULT_TASK_TYPE) -> Pick:
         # Room timestamps are naive UTC. Normalize before the directory reads leases and proofs.
         now = now.replace(tzinfo=UTC) if now.tzinfo is None else now.astimezone(UTC)
         key = project_key_or_none(project)
         rule = current_rule(await self._rules.rules(task_type), task_type)
         if key is None:
             return pick(None, (), rule, now=now)
-        return pick(key, await self._directory.candidates(now), rule, now=now, exclude=exclude)
+        return pick(key, await self._directory.candidates(now), rule, now=now)
 
     async def decide(self, ctx: RouteContext, now: datetime) -> RouteOutcome:
         if ctx.room != self._room:
@@ -40,8 +38,3 @@ class PickRouter:
         except ValueError:
             return RouteOutcome("routing_invalid")
         return RouteOutcome(result.reason, result.rule_version, result.ranked)
-
-
-async def pick_executor(router: PickRouter, project: str | None, now: datetime, *,
-                        exclude: frozenset[str] = frozenset()) -> str | None:
-    return (await router.choose(project, now, exclude=exclude)).executor_id

@@ -54,6 +54,7 @@
 | `vera3-ingestor-instagram` | instagrapi inbox polling. Profile `optional`: off since 2026-08-28, not started by the deploy |
 | `vera3-ingestor-trello` | Trello actions-фид всех досок + суточный дайджест сроков. Профиль `optional`: ключей нет, деплой не поднимает |
 | `vera3-ingestor-slack` | Slack: сообщения каналов, личек и тредов (треды опрашиваются отдельно — history их не отдаёт) |
+| `vera3-ingestor-zalo` | Личный Zalo через zca-js: приём и отправка по проверенной карточке (`zalo-personal.md`). Без входа владельца по QR бездействует |
 | `vera3-dashboard` | HTMX UI on :8003 |
 | `vera3-prune` | daily `image prune -f` (dangling only) + `builder prune --filter until=72h`. Never `system prune -a` — the daemon is shared with aibroker/stepan2 and `-a` would delete their tagged images |
 
@@ -104,7 +105,7 @@ this project's own "~200 lines, one responsibility per file" convention):
 | `entities_routes.py` | `POST /entities/roster-sync`: молчуны проектных групп → граф |
 | `roster_sync.py` | `start_roster_sync`: команда юзерботу опросить группы, общая для старого адреса и пульта; юзербот не ответил или отказал — `RosterSyncUnavailable`, опрос не запущен |
 | `duplicates_repo.py` | `load_queue` → `QueueItem`, `pair_dossiers`: очередь проверки дублей (предложения Веры + точные совпадения email/@username), досье пары. SQL остаётся в `vera_shared.graph` |
-| `gmail_oauth_service.py` / `gmail_oauth_repo.py` | Gmail re-connect без HTTP: `gmail_oauth_configured`, `gmail_consent_url`, `complete_gmail_oauth` (code → refresh-токен → email) возвращает `GmailOAuthOutcome` с видом исхода (`exchange_failed`, `no_refresh_token`, `no_gmail_scope`, `userinfo_failed`, `connected`); токен без Gmail-scope не сохраняется. SQL — `save_gmail_refresh_token` (снять `needs_reauth`, сбросить `last_polled_at`). Маршрут `gmail_oauth.py` проверяет `error`/`code`/подписанный `state` и рисует страницу по исходу |
+| `gmail_oauth_service.py` / `gmail_oauth_repo.py` | Gmail re-connect без HTTP: `gmail_oauth_configured`, `gmail_scopes`, `complete_gmail_oauth` (code → refresh-токен → email) возвращает `GmailOAuthOutcome` с видом исхода (`exchange_failed`, `no_refresh_token`, `no_gmail_scope`, `userinfo_failed`, `google_unavailable`, `wrong_mailbox`, `work_mailbox`, `superseded`, `connected`); токен без нужного Gmail-scope не сохраняется, `gmail_scope_for` выбирает право по ящику. SQL — `save_gmail_refresh_token` (токен и его право вместе, снять `needs_reauth`), `load_gmail_mailbox`, `list_gmail_mailboxes` (адрес сокращает `mask_address`). Маршрут `gmail_oauth.py` принимает ответ через `google_consent` (сессия, PKCE, одноразовый `state`: класс `Consent`, `forget_consent`) и рисует страницу по исходу |
 | `gmail_oauth.py`, `instagram_login.py`, `telegram_login.py` | OAuth/login flows — the pattern the above split follows. `telegram_login.py` re-auths the userbot StringSession when a revoked session crash-loops the ingestor: `telegram_start_form` (GET `/api/telegram/start`) shows the phone form, `telegram_start` (POST) sends the code, `telegram_verify` (POST `/api/telegram/verify`) takes the code and — if cloud 2FA is on — the password, then saves the new encrypted session |
 | `stats.py` | Cached (TTL 60s) DB aggregation feeding the console progress screen. Темп распознавания берётся из `usage_log` как `COUNT(*) FILTER (WHERE workflow='media_vision' AND success …)`. Колонка именно `success` (boolean): у Веры своя `usage_log`, а у брокера — своя, и там на этом месте текстовый `status`. Перепутанная схема ловится только интеграционным тестом на живом Postgres (`tests/integration/test_postgres_sql.py`), потому что весь этот SQL на SQLite не исполняется |
 | `auth.py` | Telegram Login Widget verification + signed session cookies |
@@ -172,7 +173,7 @@ until 2026-07-11 — split for the same reason as the dashboard above):
 | Module | Owns |
 |---|---|
 | `config.py` | Env-configurable tuning constants (poll/batch/concurrency/pace, group-batch size/char cap, canonical chat_id SQL fragment) |
-| `prompts.py` | Single-event + group-batch prompt templates; the project enum is built from `vera_shared.projects.rules.PROJECTS` |
+| `prompts.py` | Single-event + group-batch prompt templates; `build_single_prompt()` adds the microphone project note for `voice`, `build_batch_prompt()` builds groups; the project enum is built from `vera_shared.projects.rules.PROJECTS` |
 | `schemas.py` | `TRIAGE_JSON_SCHEMA` / `TRIAGE_BATCH_JSON_SCHEMA` (strict json_schema defs) |
 | `postprocess.py` | `NATURE_BY_SOURCE`/`PROJECT_VOCAB`/`postprocess_triage()` — validates the LLM's output against the closed vocab. `PROJECT_VOCAB` is `vera_shared.projects.rules.VALID_PROJECTS` (one project vocabulary for triage, search and the voice route); the project is normalised with `project_key()`. The model's `ready_subtype` is dropped - nothing read it, the `events.ready_subtype` column stays NULL |
 | `claim.py` | `_claim_batch()` (the `FOR UPDATE SKIP LOCKED` query), `chat_kind()`, group-batch chunking |

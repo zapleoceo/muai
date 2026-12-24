@@ -1,6 +1,6 @@
 import { inArea } from "../area.js";
+import { utcMs } from "../format.js";
 import { statusOf } from "../ui.js";
-import { cardKey, utcMs } from "../views/agents-now-model.js";
 
 const held = i => i.holder && (i.holder.agent !== "vera" || i.holder.session) && !["done","cancelled"].includes(i.state);
 const ROUTED = new Set(["handoff_offer","handoff_accept","offer_sent","offer_accepted"]);
@@ -12,6 +12,7 @@ const ACTOR = new Map([
   ["dot","dot"],["duet","duet"],["claude-duet","duet"],["janitor","watch"],["watchdog","watch"],
 ]);
 export const zoneOf = actor => ACTOR.get(actor?.agent);
+export const cardKey = (room, id) => JSON.stringify([room, id]);
 export const keysOf = board => new Set((board?.items ?? []).map(i => cardKey(i.room,i.task_id)));
 
 // Без этих полей ответ неполный: пустой список из него означал бы «ничего нет».

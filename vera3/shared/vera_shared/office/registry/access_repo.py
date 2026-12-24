@@ -109,6 +109,14 @@ async def results_of(s: AsyncSession, room: str, instance_id: str, epoch: int, n
     return (await s.execute(q)).scalars().all()
 
 
+async def live_results(s: AsyncSession, room: str, now: datetime
+                       ) -> Sequence[OfficeAccessResultRow]:
+    """Неистёкшие результаты всей комнаты одним запросом."""
+    return (await s.execute(select(OfficeAccessResultRow).where(
+        OfficeAccessResultRow.room == room, OfficeAccessResultRow.expires_at > now,
+    ))).scalars().all()
+
+
 async def forget_project_result(s: AsyncSession, room: str, instance_id: str,
                                 project: str) -> None:
     await s.execute(delete(OfficeAccessResultRow).where(

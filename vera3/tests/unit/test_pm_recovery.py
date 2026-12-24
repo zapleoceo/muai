@@ -9,7 +9,6 @@ from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.dispatcher_names import DISPATCHER
-from vera_shared.office.pick import discipline
 from vera_shared.room import task_progress, task_queue, task_wait, tasks, watchdog
 from vera_shared.room.owner_task_actions import snooze_by_owner
 from vera_shared.room.task_events import record_event
@@ -106,7 +105,7 @@ async def test_review_followup_then_dispatch_no_reissue(sqlite_db, stage):
         assert not await task_queue._still_eligible(db, row, start + 180 * MIN, "dot")
 
 
-async def test_owner_deferral_survives_every_loop_and_expired_handoff(sqlite_db, monkeypatch):
+async def test_owner_deferral_survives_every_loop_and_expired_handoff(sqlite_db):
     await claim("later")
     await snooze_by_owner(room="main", task_id="later", reason="private", span=timedelta(hours=5))
     await claim("handoff")
@@ -117,9 +116,7 @@ async def test_owner_deferral_survives_every_loop_and_expired_handoff(sqlite_db,
     assert await pm.reconcile_office(now) == ["handoff"]
     row = await get("handoff")
     assert row.status == "open" and not row.pending_handoff_to
-    monkeypatch.setenv("OFFICE_DISCIPLINE", "on")
     assert not await watchdog.check_task("main", "later", now)
-    assert not await discipline._check(None, "main", "later", now, "on")
     assert (await get("later")).lease_holder == "claude"
 
 

@@ -86,7 +86,7 @@ export function studioContext(desk, { task }) {
     const id = ctx.focus();
     const w = ctx.windows.get(id);
     if (!w || w.refreshing || id === "office" || document.hidden || w.panel.open || !document.getElementById("popover").hidden
-      || w.body.contains(document.activeElement) || w.body.querySelector("details[open]")) return;
+      || w.body.contains(document.activeElement) || w.body.querySelector("details[open], [data-picking]")) return;
     const live = LIVE_SECTIONS.includes(w.section);
     if (Date.now() - w.updated < (live ? 7000 : 44000) || STILL_SECTIONS.includes(w.section)) return;
     if (id === "team") {

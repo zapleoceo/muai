@@ -39,7 +39,16 @@ async def free_ready_cards(now: datetime) -> list[str]:
     async with get_session() as db:
         keys = list(await db.scalars(select(Task.task_id).where(
             Task.room == room, Task.status.in_(("open", "in_progress", "blocked")),
-            or_(Task.lease_until.is_(None), Task.lease_until <= now),
+            or_(Task.lease_until.is_(None), Task.lease_until <= now,
+                Task.waiting_reason.ilike("сброс лимита%"),
+                Task.waiting_reason.like("Сброс лимита%"),
+                Task.waiting_reason.ilike("ждёт сброса лимита%"),
+                Task.waiting_reason.like("Ждёт сброса лимита%"),
+                Task.waiting_reason.ilike("жду сброса лимита%"),
+                Task.waiting_reason.like("Жду сброса лимита%"),
+                Task.waiting_reason.ilike("ждёт лимита подписки%"),
+                Task.waiting_reason.like("Ждёт лимита подписки%"),
+                Task.waiting_reason.in_(("executor_quota", "the limit of the session"))),
             or_(in_self_pickup(Task.project) & or_(Task.status == "blocked", Task.waiting_until <= now),
                 Task.waiting_until > now),
         ).order_by(Task.task_id)))

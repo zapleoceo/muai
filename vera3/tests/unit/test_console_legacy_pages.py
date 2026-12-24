@@ -102,7 +102,7 @@ def test_preserved_routes_still_exist():
                  "/api/sources/{key}/disconnect", "/voice/commands/{command_id}",
                  "/room/oauth/consent", "/office/agents", "/office/guards", "/office/files",
                  "/office/hourly", "/office/hourly/detail/{room}/{task_id}",
-                 "/office/hourly/apply-cancellations", "/entities/roster-sync",
+                 "/entities/roster-sync",
                  "/tasks/{room}/{task_id}/pause", "/tasks/{room}/{task_id}/resume",
                  "/tasks/{room}/{task_id}/move/{action}", "/tasks/{room}/{task_id}/broker-run/close",
                  "/tasks/{room}/{task_id}/recover", "/tasks/{room}/{task_id}/start",

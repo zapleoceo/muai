@@ -8,6 +8,8 @@
 доставки передаёт PgProjectAccess(room) в PgExecutorDirectory для той же проверки."""
 from __future__ import annotations
 
+from collections import defaultdict
+from collections.abc import Mapping
 from datetime import datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -29,6 +31,17 @@ class PgProjectAccess:
             return await self._verified(session, executor_id, epoch, now, for_share=True)
         async with get_session() as s:
             return await self._verified(s, executor_id, epoch, now, for_share=False)
+
+    async def proven(self, epochs: Mapping[str, int], now: datetime
+                     ) -> dict[str, frozenset[str]]:
+        """Один запрос на всех: в реестре сотни старых экземпляров, живых результатов единицы."""
+        found: defaultdict[str, set[str]] = defaultdict(set)
+        async with get_session() as s:
+            for row in await repo.live_results(s, self._room, naive_at(now)):
+                if (epochs.get(row.instance_id) == row.epoch
+                        and await binding_holds(s, binding_of(row))):
+                    found[row.instance_id].add(row.project_key)
+        return {executor_id: frozenset(projects) for executor_id, projects in found.items()}
 
     async def _verified(self, s: AsyncSession, executor_id: str, epoch: int, now: datetime, *,
                         for_share: bool) -> frozenset[str]:

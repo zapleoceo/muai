@@ -65,12 +65,13 @@ def notice(row: Row) -> Notice | None:
 HINT_SECONDS = 1.5
 
 
-async def annotate(row: Row, result: Row, budget: float = HINT_SECONDS) -> None:
+async def annotate(row: Row, result: Row, budget: float = HINT_SECONDS, login: Notice | None = None) -> None:
     """Добавить к результату разбора пометку security; маршрут и решение остаются как были.
 
     `budget` — сколько секунд из общего срока решения можно потратить на журнал и документ.
+    `login` — вход, по которому диспетчер уже поднял тревогу: пометка даёт кнопку «Это ожидаемо».
     """
-    found = notice(row)
+    found = notice(row) or login
     if not found:
         return
     mark = {"system": found.system, "account": found.account, "action": found.action,

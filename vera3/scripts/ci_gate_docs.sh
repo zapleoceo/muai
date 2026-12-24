@@ -7,7 +7,7 @@ BASE="${1:?BASE}"; HEAD="${2:?HEAD}"
 CHANGED="$(git diff --name-only "$BASE" "$HEAD")"
 echo "changed files:"; echo "$CHANGED"
 
-if git log --format=%B "${BASE}..${HEAD}" 2>/dev/null | grep -qiF "docs-not-needed"; then
+if git log --format=%B "${BASE}..${HEAD}" 2>/dev/null | grep -iF "docs-not-needed" >/dev/null; then
   echo "::notice::'docs-not-needed' marker found, skipping docs gate"
   exit 0
 fi

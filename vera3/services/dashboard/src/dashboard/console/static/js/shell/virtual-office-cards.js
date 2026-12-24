@@ -5,7 +5,7 @@ import { when } from "../format.js";
 import { patchChildren } from "../patch.js";
 import { taskData } from "../store.js";
 import { agentName } from "../ui.js";
-import { cardKey } from "../views/agents-now-model.js";
+import { cardKey } from "./virtual-office-model.js";
 import { cardPath } from "./virtual-office-path.js";
 
 const SHOWN = 8, STEP = 20, REREAD = 15_000;

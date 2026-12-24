@@ -1,4 +1,4 @@
-/** Только OA. Личный вход Zalo Social не открывает доступ к переписке. */
+/** Только OA. Личный вход: connectorZaloPersonal.js. */
 import { api } from "../api.js";
 import { h } from "../dom.js";
 
@@ -39,7 +39,8 @@ export function zaloDetails(s, view) {
     if (s.stored) actions.append(button("Отозвать в Вере", start("revoke"), "danger"));
   }
   return [
-    h("div", {}, h("strong", {}, "Личный Zalo"), note("Личные чаты подключить нельзя. Вход через Zalo Social не открывает переписку.")),
+    h("div", {}, h("strong", {}, "Личный Zalo"), note(s.personal === "separate" ? "Личные чаты подключаются отдельно, в соседней карточке «Личный Zalo»." :
+      "Личные чаты подключить нельзя. Вход через Zalo Social не открывает переписку.")),
     h("div", {}, h("strong", {}, "Zalo Official Account (OA)"), note("Только проверка доступа. Сообщения не загружаются и не отправляются.")),
     h("p", {}, hint),
     ...(s.last_seen ? [note("Последняя успешная проверка · " + new Date(s.last_seen).toLocaleString("ru-RU"))] : []),

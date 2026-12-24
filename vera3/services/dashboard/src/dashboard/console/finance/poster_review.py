@@ -1,18 +1,16 @@
 """Решения владельца по операциям кафе и чеки, которые пока не удалось разобрать: один документ на подключение."""
 from __future__ import annotations
 
-import hashlib
-import json
 from collections.abc import Iterable, Mapping
-from datetime import UTC, date
-from decimal import Decimal
+from datetime import date
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from vera_shared.finance import deposit_repo
-from vera_shared.finance.deposit_repo import DIVIDEND, OP_TYPE, ORDER, TOPUP
+from vera_shared.finance.deposit_repo import DIVIDEND, TOPUP
 
 from dashboard.console.finance import ledger
+from dashboard.console.finance.poster_owner import fingerprint, key
 from dashboard.console.studio_team import state as st
 
 STORE = "finance_poster"
@@ -20,7 +18,7 @@ Span = tuple[date, date]
 
 
 class Decision(BaseModel):
-    """mine: true — моя операция, false — не моя, null — вернуть на проверку. seen — отпечаток строки на экране."""
+    """mine: true — моя операция, false — не моя, null — отменить решение. seen — отпечаток строки на экране."""
 
     model_config = ConfigDict(extra="forbid")
     id: str = Field(max_length=64)
@@ -34,28 +32,6 @@ async def load(scope: str) -> dict:
 
 async def _save(scope: str, doc: dict, **fields: dict | list) -> None:
     await st.edit(STORE, scope, doc.get("rev", 0), {**doc, **fields})
-
-
-def key(op: str, number: str) -> str:
-    return f"{op}:{number}"
-
-
-def fingerprint(row: dict) -> str:
-    """Что именно видел владелец: операция, категория, хеш комментария, сумма, время и способ оплаты."""
-    facts = (row["op"], row["number"], row["category"], row["comment"], format(Decimal(str(row["amount"])), ".2f"),
-             row["at"].astimezone(UTC).isoformat(), row["method"])
-    return hashlib.sha256(json.dumps(facts).encode()).hexdigest()
-
-
-def decided(row: dict, decisions: Mapping[str, dict]) -> bool | None:
-    """Решение владельца, пока строка та же, что он видел."""
-    decision = decisions.get(key(row["op"], row["number"]))
-    return decision["mine"] if decision and decision["seen"] == fingerprint(row) else None
-
-
-def is_mine(row: dict, decisions: Mapping[str, dict]) -> bool | None:
-    """Чеки Poster отдаёт по id клиента. Операцию кафе своей делает только решение владельца."""
-    return True if row["op"] in (OP_TYPE, ORDER) else decided(row, decisions)
 
 
 async def _row(scope: str, ident: str) -> dict:
@@ -73,7 +49,8 @@ async def decide(scope: str, change: Decision) -> dict:
         doc = await load(scope)
         decisions = {k: v for k, v in doc.get("decisions", {}).items() if k != key(row["op"], row["number"])}
         if change.mine is not None:
-            decisions[key(row["op"], row["number"])] = {"mine": change.mine, "seen": change.seen, "at": st.clock()}
+            decisions[key(row["op"], row["number"])] = {
+                "mine": change.mine, "seen": change.seen, "comment": row["comment"], "at": st.clock()}
         await _save(scope, doc, decisions=decisions)
     return await _row(scope, change.id)  # пока решение сохранялось, чтение Poster могло изменить строку
 

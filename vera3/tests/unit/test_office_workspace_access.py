@@ -8,9 +8,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from vera_shared.office.ports.executor_directory import ProjectAccess
 from vera_shared.office.registry.access_contract import AttestationRejected
 from vera_shared.office.registry.access_probes import PgAccessProbes, ProbeAnswer
-from vera_shared.office.registry.directory import ProjectAccess
 from vera_shared.office.registry.pg_project_access import PgProjectAccess
 from vera_shared.office.registry.refusals import HelloRequired
 from vera_shared.room.lease_instances import StaleInstance, register_instance
@@ -48,6 +48,27 @@ async def test_the_runners_answer_puts_the_project_into_the_snapshot(sqlite_db) 
     assert await access.verified(executor_id, b.epoch, now) == {"vera"}
     assert await _nothing(executor_id, b.epoch + 1, now)
     assert await PgProjectAccess("other").verified(executor_id, b.epoch, now) == frozenset()
+
+
+async def test_the_snapshot_asks_once_for_all_executors(sqlite_db) -> None:
+    from sqlalchemy import event
+    from vera_shared.db.engine import get_engine
+
+    executor_id, handle, probe, now = await world()
+    await PgAccessProbes("main").answer("claude", handle, answer(probe), now)
+    access, epoch = PgProjectAccess("main"), probe.challenge.binding.epoch
+    seen: list[str] = []
+    event.listen(get_engine().sync_engine, "before_cursor_execute",
+                 lambda *args: seen.append(args[2]))
+    alone = await access.proven({executor_id: epoch}, now)
+    single = len(seen)
+    crowd = {executor_id: epoch, **{f"li_old{i}": 1 for i in range(200)}}
+    assert await access.proven(crowd, now) == alone == {executor_id: frozenset({"vera"})}
+    assert len(seen) == 2 * single
+    assert await access.proven({executor_id: epoch + 1}, now) == {}
+    assert await access.proven({executor_id: epoch}, now + timedelta(hours=1)) == {}
+    await grant()
+    assert await access.proven(crowd, now) == {}
 
 
 async def test_a_probe_is_single_use_even_after_a_failed_answer(sqlite_db) -> None:

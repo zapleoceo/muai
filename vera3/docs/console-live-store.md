@@ -50,7 +50,7 @@ store.topic(topic, cursor);         // зовёт live.js; "*" — все рес
 - Подписчик вызывается только при настоящей правке: одинаковый ответ — ноль мутаций DOM.
 
 Объявленные ресурсы: `tasks` (очередь Офиса, `store.js`; `snapshot()` и `groupTasks()` для
-доски и сводки), `inbox` (страница входящих, `views/inbox.js`).
+доски и сводки), `inbox` (страница входящих, `views/inbox.js`), `finance-menu` (числа в меню Финансов, `views/finance-menu.js`).
 
 ## Клиент: `keyed.js`
 
