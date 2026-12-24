@@ -7,6 +7,7 @@ from typing import Annotated, Any
 
 from mcp.server.mcpserver import Context
 from pydantic import Field
+from vera_shared.office.batch_capacity import invited
 from vera_shared.room.lease_instances import instance_profile, register_instance
 from vera_shared.room.passport_poll import FIELDS, INTERVAL, KEY, QUESTION, after_write
 
@@ -51,7 +52,7 @@ def briefing(info: dict[str, Any]) -> dict[str, Any]:
             "session": info.get("session"),
             "model": info.get("executor_model"),
             "epoch": info["epoch"],
-            "instruction": (
+            "instruction": invited(
                 "Паспорт принят. Для работы вызови room_task_next с этим instance и своей session. "
                 "Сначала продолжи свою задачу. Если её нет, проверь предложение или получи новую. "
                 "Сверь историю, подтверди прочитанные ответы и запиши следующий шаг в карточке. "

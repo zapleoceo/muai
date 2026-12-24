@@ -55,6 +55,46 @@ async def test_simultaneous_requests_get_different_batches(pg_db, monkeypatch, a
     assert len({batch for *_, batch in await _claims(pg_db)}) == 2
 
 
+async def _named_earlier(db, cards, named, silent=0):
+    """Sessions that named their number while the queue was empty, and sessions that never did."""
+    from vera_shared.db.models_room import RoomTaskRow
+
+    who = await _setup(db, [], named + silent)
+    for one in who[:named]:
+        assert (await _ask(one, 3))["action"] == "wait"
+    async with db() as s:
+        s.add_all([RoomTaskRow(room="main", created_by="dima", project="muai", auto_pickup=True, **card)
+                   for card in cards])
+    return who
+
+
+@pytest.mark.parametrize("attempt", range(5))
+async def test_simultaneous_requests_without_the_argument_get_batches(pg_db, monkeypatch, attempt):  # noqa: F811
+    _rule_on(monkeypatch)
+    who = await _named_earlier(pg_db, [*_cards("a", 3, priority=1), *_cards("b", 3)], 2)
+    _start_together(monkeypatch, 2)
+    got = [_tokens(result) for result in await asyncio.wait_for(
+        asyncio.gather(*(_ask(one, None) for one in who)), 30)]
+    assert sorted(map(sorted, got)) == [["a0", "a1", "a2"], ["b0", "b1", "b2"]]
+    assert len({batch for *_, batch in await _claims(pg_db)}) == 2
+
+
+@pytest.mark.parametrize("attempt", range(5))
+async def test_nobody_holds_a_card_it_was_not_shown(pg_db, monkeypatch, attempt):  # noqa: F811
+    """The third session knows nothing about batches and asks at the same moment."""
+    from vera_shared.db.models_room import RoomTaskRow
+
+    _rule_on(monkeypatch)
+    who = await _named_earlier(pg_db, [*_cards("a", 4), *_cards("b", 4)], 2, silent=1)
+    _start_together(monkeypatch, 3)
+    got = await asyncio.wait_for(asyncio.gather(*(_ask(one, None) for one in who)), 30)
+    shown = [set(_tokens(result)) or {result["task"]["task_id"]} for result in got]
+    async with pg_db() as s:
+        held = [set(await s.scalars(select(RoomTaskRow.task_id).where(
+            RoomTaskRow.holder_instance == one.split("~")[0]))) for one in who]
+    assert held == shown and "batch" not in got[2] and len(held[2]) == 1
+
+
 @pytest.mark.parametrize("attempt", range(3))
 async def test_five_at_once_share_no_card_and_no_file(pg_db, monkeypatch, attempt):  # noqa: F811
     """Cards of two results that also collide by files across the results."""
