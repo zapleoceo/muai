@@ -56,9 +56,7 @@ async def test_blocked_card_gets_one_signal(sqlite_db):
     assert row.status == "blocked" and row.responsible is None and row.next_checkpoint_at is None
 
 
-@pytest.mark.parametrize("discipline", ["shadow", "on"])
-async def test_live_lease_without_progress_gets_one_signal(sqlite_db, monkeypatch, discipline):
-    monkeypatch.setenv("OFFICE_DISCIPLINE", discipline)
+async def test_live_lease_without_progress_gets_one_signal(sqlite_db):
     await _held(sqlite_db)
     (action,) = await _silent_passes((5, 20, 40, 60, 100))
     assert action.data["action"] == "checkpoint"

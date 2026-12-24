@@ -298,7 +298,6 @@
 "tests/unit/test_office_canary_a_e2e.py": 0.0,
 "tests/unit/test_office_card_details.py": 0.0,
 "tests/unit/test_office_closure_report.py": 3.0,
-"tests/unit/test_office_discipline.py": 10.0,
 "tests/unit/test_office_dispatch.py": 0.1,
 "tests/unit/test_office_executor_client.py": 1.2,
 "tests/unit/test_office_executor_client_contract.py": 0.3,

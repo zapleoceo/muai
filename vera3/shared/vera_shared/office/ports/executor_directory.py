@@ -5,6 +5,7 @@
 Тип элемента — `ExecutorSnapshot` маршрутизации SOL A (office/routing/policy.py)."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Any, Protocol, runtime_checkable
 
@@ -31,3 +32,11 @@ class ProjectAccess(Protocol):
 
     async def verified(self, executor_id: str, epoch: int, now: datetime, *,
                        session: AsyncSession | None = None) -> frozenset[str]: ...
+
+
+class ProvenProjects(Protocol):
+    """То же доказательство сразу для снимка: epochs — экземпляр и его эпоха. Кого нет в
+    ответе, у того доказанных проектов нет."""
+
+    async def proven(self, epochs: Mapping[str, int], now: datetime
+                     ) -> dict[str, frozenset[str]]: ...
