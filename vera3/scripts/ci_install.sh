@@ -44,6 +44,8 @@ case "$MODE" in
   e2e)
     pip install -e "$ROOT/shared[dev]" aiosqlite
     pip install -e "$ROOT/services/dashboard" playwright==1.66.0
+    # Машина GitHub после старта сама обновляет пакеты: ждём её apt, а не падаем с кодом 100.
+    echo 'DPkg::Lock::Timeout "120";' | sudo tee /etc/apt/apt.conf.d/99-ci-lock-wait >/dev/null
     python -m playwright install --with-deps chromium
     ;;
   *)
