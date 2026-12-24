@@ -43,17 +43,18 @@ async def test_receipt_with_invoice_tax_and_positions_is_one_payment(sqlite_db):
         assert (await c.get(URL + MONTH)).json()["summaries"]["USD"]["expense"] == "12"
 
 
-async def test_invoice_and_receipt_letters_and_a_repeat_are_evidence_of_one_payment(sqlite_db):
+async def test_repeated_receipt_is_evidence_and_a_separate_invoice_is_a_marked_bill(sqlite_db):
     await seed_receipts([
         {"content_text": PDF, "metadata_": {"subject": "Invoice from Shop", "from": SHOP}, "occurred_at": datetime(2026, 1, 1, 2)},
         {"content_text": LETTER, "metadata_": MAIL},
         {"content_text": LETTER, "metadata_": MAIL, "occurred_at": datetime(2026, 1, 9, 2)},
     ])
     async with client(console_app()) as c:
-        item, = await _items(c)
-        assert item["classification"] == "receipt" and len(item["evidence"]) == 3 and item["day"] == "2026-01-02"
-        row, = (await c.get(URL + "/history" + MONTH)).json()["items"]
-        assert row["amount"] == "12.00"
+        items = {i["classification"]: i for i in await _items(c)}
+        assert set(items) == {"receipt", "bill"} and items["bill"]["possible_duplicate"]
+        assert len(items["receipt"]["evidence"]) == 2 and items["receipt"]["day"] == "2026-01-02"
+        rows = (await c.get(URL + "/history" + MONTH)).json()["items"]
+        assert sorted(r["kind"] for r in rows) == ["bill", "expense"]
 
 
 async def test_two_payments_of_one_amount_stay_apart(sqlite_db):
@@ -131,37 +132,70 @@ async def test_order_or_invoice_number_does_not_swallow_the_second_payment(sqlit
         assert (await c.get(URL + MONTH)).json()["summaries"]["USD"]["expense"] == str(2 * int(amount))
 
 
-async def test_repeat_of_an_order_letter_needs_the_same_seller_and_day(sqlite_db):
-    await seed_receipts([_paid("Order #1001", 40, 3), {**_paid("Order #1001", 40, 3), "occurred_at": datetime(2026, 1, 8, 5)}])
+def _letter(text, day=3, subject="Payment confirmation", shop=SHOP, **meta):
+    return {"content_text": text, "metadata_": {"subject": subject, "from": shop, "payer": "self", "account_owner": "self", **meta},
+            "occurred_at": datetime(2026, 1, day, 5)}
+
+
+NOTE = {"subject": "Notice"}
+INVOICE = "Invoice number IN-300 Paid January 3, 2026 Amount paid $30.00 "
+REAL = {
+    "two instalments of one invoice in one day": (2, [_letter(INVOICE + "installment 1 of 2"), _letter(INVOICE + "2 of 2")]),
+    "one order paid twice in one day": (2, [_paid("Order #1001", 30, 3), _paid("Order #1001", 30, 3)]),
+    "one booking on two days": (2, [_paid("Booking code BK-7001", 30, 3), _paid("Booking code BK-7001", 30, 9)]),
+    "short receipt number without a day": (2, [_letter("Receipt number 0001 Amount paid $30.00", 3),
+                                               _letter("Receipt number 0001 Amount paid $30.00", 4)]),
+    "short receipt number on two days": (2, [_paid("Receipt number 0001", 30, 3), _paid("Receipt number 0001", 30, 4)]),
+    "short receipt number of two shops": (2, [_paid("Receipt number 0001", 30, 3),
+                                              _paid("Receipt number 0001", 30, 3, "Other <pay@other.example>")]),
+    "short receipt number, unknown shop": (2, [_paid("Receipt number 0001", 30, 3, ""), _paid("Receipt number 0001", 30, 3, "")]),
+    "short payment number of two shops": (2, [_letter("Charged 30 USD payment #1001", **NOTE),
+                                              _letter("Charged 30 USD payment #1001", **NOTE, shop="Other <pay@other.example>")]),
+    "short payment number on two days": (2, [_letter("Charged 30 USD payment #1001", 3, **NOTE),
+                                             _letter("Charged 30 USD payment #1001", 4, **NOTE)]),
+    "short payment number, unknown shop": (2, [_letter("Charged 30 USD payment #1001", **NOTE, shop=""),
+                                               _letter("Charged 30 USD payment #1001", **NOTE, shop="")]),
+    "number of the neighbour amount": (2, [_letter("Charged 30 USD transaction ID OP-12345678, charged 30 USD", **NOTE)]),
+    "two parts under one order": (2, [_letter("Order #1001\nПредоплата\nИтого: $30.00\nОстаток оплаты\nИтого: $30.00")]),
+    "total repeated in one order letter": (1, [_letter("Order #1001\nTotal: $30.00\nThank you\nTotal: $30.00")]),
+    "two receipt numbers": (2, [_paid("Receipt number 1111-2222", 30, 3), _paid("Receipt number 1111-3333", 30, 3)]),
+    "two paid lines of one booking": (2, [_letter("Booking code BK-7001\nPaid: $30.00\nPaid: $30.00")]),
+    "two instalments in one numbered receipt": (2, [_letter(
+        "Receipt number 1111-2222\nInstallment 1 of 2. Amount paid $30.00\nInstallment 2 of 2. Amount paid $30.00")]),
+    "one id over two equal charges": (2, [_letter("Charged 30 USD\nCharged 30 USD", **NOTE, transaction_id="OP-12345678")]),
+    "two files without numbers": (2, [{**_letter("Files attached"), "content_extra": {"attachments": [
+        {"text": "Receipt. Amount paid $30.00"}, {"text": "Receipt. Amount paid $30.00"}]}}]),
+    "repeated receipt letter": (1, [_paid("Receipt number 1111-2222", 30, 3), _paid("Receipt number 1111-2222", 30, 3)]),
+    "repeated short receipt of one day": (1, [_paid("Receipt number 0001", 30, 3), _paid("Receipt number 0001", 30, 3)]),
+    "bank and shop name one operation": (1, [_letter("Receipt. Transaction ID OP-12345678 Amount paid $30.00"),
+                                             _letter("Charged 30 USD transaction ID OP-12345678", **NOTE, shop="Bank <b@bank.example>")]),
+}
+
+
+@pytest.mark.parametrize(("payments", "letters"), REAL.values(), ids=REAL)
+async def test_every_payment_is_either_waiting_or_posted(sqlite_db, payments, letters):
+    """Проведение или отклонение одной строки не убирает другую ни из разбора, ни из истории."""
+    await seed_receipts(letters)
     async with client(console_app()) as c:
-        item, = await _items(c)
-        assert len(item["evidence"]) == 2
+        for done in range(payments + 1):
+            waiting = await _items(c)
+            history = (await c.get(URL + "/history" + MONTH)).json()["items"]
+            assert len(waiting) + done == payments
+            assert (len([r for r in history if not r["posted"]]), len([r for r in history if r["posted"]])) == (payments-done, done)
+            if waiting:
+                await write(c, entry(amount="30", day=waiting[0]["day"], account="Карта", separate=True), waiting[0]["id"])
+        assert (await c.get(URL + MONTH)).json()["summaries"]["USD"]["expense"] == str(30 * payments)
 
 
-async def test_two_payments_inside_one_letter_are_not_one(sqlite_db):
-    await seed_receipts([{"content_text": "Booking code BK-7001\nPaid: $50.00\nPaid: $50.00", "metadata_": {
-        "subject": "Payment confirmation", "from": SHOP}}])
+async def test_rejecting_one_instalment_keeps_the_other_and_the_bill(sqlite_db):
+    bill = _letter("Invoice number IN-300 Amount due $30.00", 2, "Invoice")
+    await seed_receipts([bill, *REAL["two instalments of one invoice in one day"][1]])
     async with client(console_app()) as c:
-        assert len(await _items(c)) == 2
-
-
-async def test_invoice_after_the_receipt_or_between_two_payments_stays(sqlite_db):
-    bill = {"content_text": "Invoice number IN-300 Amount due $300.00", "metadata_": {"subject": "Invoice", "from": SHOP}}
-    await seed_receipts([_paid("Invoice number IN-300", 300, 3), {**bill, "occurred_at": datetime(2026, 1, 6, 5)}])
-    async with client(console_app()) as c:
-        assert sorted(i["classification"] for i in await _items(c)) == ["bill", "receipt"]
-
-
-async def test_paid_invoice_does_not_come_back_after_posting(sqlite_db):
-    bill = {"content_text": "Invoice number IN-300 Amount due $300.00", "metadata_": {"subject": "Invoice", "from": SHOP}}
-    await seed_receipts([{**bill, "occurred_at": datetime(2026, 1, 2, 5)}, _paid("Invoice number IN-300", 300, 3)])
-    async with client(console_app()) as c:
-        item, = await _items(c)
-        assert item["classification"] == "receipt"
-        await write(c, entry(amount="300", account="Карта"), item["id"])
-        assert not await _items(c)
-        row, = (await c.get(URL + "/history" + MONTH)).json()["items"]
-        assert row["posted"]
+        items = await _items(c)
+        assert sorted(i["classification"] for i in items) == ["bill", "receipt", "receipt"]
+        gone = next(i for i in items if i["classification"] == "receipt")
+        await write(c, entry(amount="30", archived=True), gone["id"])
+        assert {i["id"] for i in await _items(c)} == {i["id"] for i in items} - {gone["id"]}
 
 
 @pytest.mark.parametrize(("text", "status"), [

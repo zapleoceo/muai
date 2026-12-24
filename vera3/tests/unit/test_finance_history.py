@@ -232,7 +232,7 @@ async def test_protected_categories_mask_and_explicit_rule_conflicts(sqlite_db):
 
 
 async def test_reimport_after_owner_code_preserves_one_operation_and_isolates_rule(sqlite_db):
-    await _receipt("op-701", None, "27")
+    await _receipt("op-00701", None, "27")
     async with client(console_app()) as c:
         before = (await c.get(VIEW)).json()
         row, = before["items"]
@@ -244,12 +244,12 @@ async def test_reimport_after_owner_code_preserves_one_operation_and_isolates_ru
         assert (await c.post(APPLY, json=_choice(view, view["items"], remember=True))).status_code == 200
         # The provider can enrich the original event, then send another notification for the same payment.
         async with get_session() as db:
-            event = await db.scalar(select(EventRow).where(EventRow.source_event_id == "op-701"))
+            event = await db.scalar(select(EventRow).where(EventRow.source_event_id == "op-00701"))
             event.metadata_ = {**event.metadata_, "merchant_id": "stable-id"}
-        await _receipt("op-702", "stable-id", "27", transaction_id="op-701")
-        await _receipt("op-703", "stable-id", "28")
-        await _receipt("op-704", "different-id", "29")
-        await _receipt("op-705", None, "30")
+        await _receipt("op-00702", "stable-id", "27", transaction_id="op-00701")
+        await _receipt("op-00703", "stable-id", "28")
+        await _receipt("op-00704", "different-id", "29")
+        await _receipt("op-00705", None, "30")
         for _ in range(2):
             after = (await c.get(VIEW)).json()
             assert len(after["items"]) == 4

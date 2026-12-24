@@ -18,7 +18,8 @@ PAID = re.compile(r"(?:(?<!\w)(?:amount paid|total paid|total charged|total paym
                   r"|(?<!\w)paid\s*:)\s*$", re.I)
 TOTAL = re.compile(r"(?<![\w-])(?<!sub )(?:grand total|total|итого|всего|усього|tổng cộng)(?:\s*\([^()\n]{1,30}\))?\s*[:=]?\s*$", re.I)
 DUE = re.compile(r"(?:amount due|total due|balance due|сумма к оплате|итого к оплате|cần thanh toán)\s*[:=]?\s*$", re.I)
-MOVED = re.compile(r"(?:charged|debited|refunded|списан[оаы]?|оплачен[оаы]?|возврат)\s*[:=]?\s*$", re.I)
+MOVED = re.compile(r"(?:charged|debited|refunded|received|payment(?: of)?|instal?lment(?: \d+(?: of \d+)?)?|взнос|предоплата|списан[оаы]?|оплачен[оаы]?|возврат)\s*[:=]?\s*$", re.I)
+SEVERAL = re.compile(r"instal?lment|взнос|рассрочк|предоплат|partial payment|\bdeposit\b|\bbalance paid\b|\b\d+ of \d+ payments", re.I)
 MARK = r"(?:number|no\.|no(?!\w)|id(?!\w)|code|номер|#|№)"
 NUMBERS = {kind: re.compile(rf"(?<!\w)(?:{words})\s*[:#№]?\s*(?=[\w.‐-―-]*\d)([a-z0-9][a-z0-9.‐-―-]{{3,40}})(?<!\.)", re.I)
            for kind, words in (("receipt", rf"(?:receipt|чека?|квитанци[ия])\s*{MARK}|номер чека"),
@@ -50,16 +51,16 @@ class Receipt:
     when: datetime | None = None
 
     def identity(self, seller: str) -> str:
-        """Чем доказано, что другое письмо — о той же оплате. Пусто — ничем, письма остаются отдельными строками.
+        """Доказанный номер оплаты для склейки писем. Пусто — письма остаются отдельными строками.
 
-        По одному заказу, брони или счёту платят несколько раз, а «Order #1001» есть у многих магазинов.
+        По одному заказу, брони или счёту платят несколько раз, даже в один день: их номер оплату не доказывает.
         """
+        if self.kind not in STRONG:
+            return ""
         day = self.when.date().isoformat() if self.when else ""
-        if self.kind == "payment" and len(self.number) >= UNIQUE:
-            return self.number  # тот же номер пишет банк
-        if self.number and (self.kind in STRONG or seller and day):
-            return ":".join((self.kind, seller, self.number, day))
-        return ""
+        if len(self.number) < UNIQUE:
+            return ":".join((self.kind, seller, self.number, day)) if seller and day else ""
+        return self.number if self.kind == "payment" else ":".join((self.kind, seller, self.number))
 
 
 @dataclass
@@ -133,7 +134,7 @@ def read(body: str, subject: str, matches: list[re.Match], quoted: set[int]) -> 
     if len(found.values) != 1:
         return None
     (total, places), = found.values.items()
-    if len(places) > 1 and not repeats:
+    if len(places) > 1 and (not repeats or SEVERAL.search(text)):
         return None  # без номера чека не доказать, что это повтор, а не вторая такая же оплата
     if any(money[0] == total[0] and i not in places for money, hits in moved.items() for i in hits):
         return None  # другая валюта — это та же оплата, пересчитанная банком

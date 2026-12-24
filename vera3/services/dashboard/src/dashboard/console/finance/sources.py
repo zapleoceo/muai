@@ -371,15 +371,25 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset(), *,
             tail = body[match.end():match.end()+90].split("\n")[0]
             following = MONEY.search(tail)
             ref = REFERENCE.search(tail[:following.start()] if following else tail)
-            if not ref:
+            if ref:
+                proven[(money, match.end() + ref.end())] = ref[1]
+            else:
                 ref = REFERENCE.search(before.split("\n")[-1])
+                if ref and (money, match.start() - len(before.split("\n")[-1]) + ref.end()) in proven:
+                    ref = None  # the number belongs to the equal amount before it
             reference = bank.reference if bank else ref[1] if ref else str(meta.get("transaction_id") or "").strip()
             twin = ""
             if document:
-                # A file inside the letter is the same payment, though it may not repeat the number or the date.
-                known, name = proven.setdefault((money, document.paid), (document.number, document.identity(seller)))
-                reference = name if document.number in ("", known) else document.identity(seller)
-                twin = _proof(document.number or known, "twin", cur, amount)
+                # A file inside the letter may repeat the number of the payment without its date.
+                reference = proven.setdefault((money, document.kind, document.number), document.identity(seller))
+                twin = _proof(document.invoice or document.number, "twin", cur, amount)
+            elif not bank and reference:
+                # One id of the whole letter cannot stand for two equal amounts in its text.
+                if not ref and (money, kind, base) in proven:
+                    reference = ""
+                elif len(reference) < receipt.UNIQUE:
+                    reference = f"{reference}:{seller}:{when.date()}" if seller else ""
+                proven[(money, kind, base)] = ""
             status = kind if kind in ("bill", "transfer", "refund") else "receipt" if CONFIRM.search(context) else "unverified"
             if kind == "unknown":
                 status = "unverified"
@@ -449,8 +459,6 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset(), *,
                           "parts": [f"evt-{row['id']}-{base+i}" for i in sorted(slip.parts | slip.same - {chosen})]
                           if document else [],
                           "twin": twin,
-                          "invoice": _proof(f"{seller}:{document.invoice}", "invoice", cur, amount)
-                          if document and seller and document.invoice else "",
                           "received_at": when.isoformat(), "fee": str(fee[1]) if fee else "",
                           "account_key": account_key,
                           "excerpt": _shown(nearby)[:180]})
@@ -525,27 +533,6 @@ def saved_ids(rows: list[dict]) -> dict[str, bool]:
     return {r["id"]: not r["archived"] for r in rows if not r.get("reopened")}
 
 
-def fold_invoices(items: list[dict], posted: list[dict]) -> list[dict]:
-    """Счёт того же продавца, после которого пришёл ровно один чек с тем же номером счёта и суммой, — часть этой оплаты.
-
-    Два взноса по одному счёту или счёт, пришедший после чека, остаются строкой. `posted` — оплаты, уже записанные в журнал.
-    """
-    paid: dict[str, dict[str, dict]] = {}
-    for item in (*posted, *items):
-        if item.get("invoice") and item["classification"] == "receipt":
-            paid.setdefault(item["invoice"], {}).setdefault(item["proof"] or item["id"], item)
-    recorded = {item["id"] for item in posted}
-    kept = []
-    for item in items:
-        payments = list(paid.get(item.get("invoice"), {}).values())
-        if (item["classification"] != "bill" or item.get("rev") or len(payments) != 1
-                or item["received_at"] > payments[0]["received_at"]):
-            kept.append(item)
-        elif payments[0]["id"] not in recorded:
-            merge_evidence(payments[0], item)
-    return kept
-
-
 def known_signatures(rows: list[dict]) -> set[tuple]:
     known = {signature(r) for r in rows if not r["archived"] and not r.get("reopened")}
     known.update((paid, r["currency"], Decimal(r["amount"])) for r in rows if not r["archived"]
@@ -602,7 +589,7 @@ class BudgetAgent:
         posted = {r["proof"] for r in rows if r.get("proof") and not r.get("reopened")}
         known = known_signatures(rows)
         state = await st.find("finance_review", "groups") or {}
-        groups, twins, recorded = {}, set(), []
+        groups, twins = {}, set()
         for row in batch[:200]:
             records = [r for r in extract(dict(row), chats, own, saved=saved) if start.isoformat() <= r["day"] < end.isoformat()]
             if not records:
@@ -613,12 +600,10 @@ class BudgetAgent:
             for item in records:
                 old = seen.get(item["id"])
                 # Another payment of the same order or invoice is not hidden, only marked.
-                twin = moved(item) and item["twin"]
-                again = bool(twin) and twin in twins
-                twins.add(twin)
+                again = bool(item["twin"]) and item["twin"] in twins
+                if moved(item):
+                    twins.add(item["twin"])
                 if (old and not old.get("reopened")) or item["proof"] in posted:
-                    if saved.get(item["id"]):
-                        recorded.append(item)
                     continue
                 item.pop("excerpt")
                 item.pop("account_key")
@@ -631,7 +616,7 @@ class BudgetAgent:
                 if moved(item):
                     known.add(signature(item))
                 groups[ident] = item
-        items = fold_invoices(list(groups.values()), recorded)
+        items = list(groups.values())
         for item in items:
             rule = rule_for(item, item, state)
             if rule and not item["possible_duplicate"]:
