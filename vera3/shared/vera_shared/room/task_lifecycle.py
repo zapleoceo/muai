@@ -313,7 +313,8 @@ async def release(*, room: str, task_id: str, agent: str, fencing_token: int,
         row.status = status
         row.lease_holder = None
         row.lease_until = None
-        clear_holder_wait(row)
+        if status != "open" or not row.waiting_until or row.waiting_until <= utc_naive_now():
+            clear_holder_wait(row)  # иначе карточку из очереди взяли бы раньше, чем наступит то, чего ждут
         row.pending_handoff_to = None
         if note is not None:
             row.note = note
