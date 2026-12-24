@@ -79,7 +79,7 @@ async def _send(room: str, key: str, now: datetime) -> bool:
         due = now + _CONTROL
         # Self-pickup: the signal must not name an owner or delay a dependency recovery.
         own = is_self_pickup(row.project)
-        if not own and not (row.responsible or "").strip():
+        if not own and pick.owner and not (row.responsible or "").strip():
             row.responsible = pick.owner
         if is_personal(row):
             # The coordinators share the developer account. The card keeps one visible reason instead.
@@ -89,6 +89,8 @@ async def _send(room: str, key: str, now: datetime) -> bool:
                                data={"action": "blocked_dispatch", "state": "blocked", "due": due.isoformat(),
                                      "parked": pm_waiting.PRIVATE, "responsible": row.responsible})
             return True
+        if not pick.recipient:
+            return False  # every coordinator is gone, the signal waits for the first one to return
         if not own:
             if not row.next_checkpoint_at or row.next_checkpoint_at <= now:
                 row.next_checkpoint_at = due
