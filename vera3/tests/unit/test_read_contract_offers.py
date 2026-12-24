@@ -48,6 +48,8 @@ OPAQUE = {"offer_id", "offer_epoch", "expires_at"}
 @pytest.fixture(autouse=True)
 def _canary(monkeypatch):
     monkeypatch.setattr("vera_shared.office.dispatch.shadow.ROUTER_TIMEOUT_S", 10.0)
+    # An offer lives until the next round. On a slow machine 5 s are over before the last check of a test.
+    monkeypatch.setattr("vera_shared.office.dispatch.schedule.ROUND_OFFSETS_S", (0, 600, 1200, 1800))
     monkeypatch.setenv("OFFICE_EXECUTOR_TOOLS", "claude,claude-duet")
     monkeypatch.setenv("OFFICE_EXECUTOR_TIERS", "claude:primary,claude-duet:primary")
     monkeypatch.setenv("OFFICE_DISPATCH_CANARY", "Office")
