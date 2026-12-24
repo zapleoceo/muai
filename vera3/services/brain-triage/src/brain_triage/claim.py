@@ -23,6 +23,11 @@ from brain_triage.config import (
 # иначе при большом архиве в очереди каждый claim сортировал бы её целиком.
 _LIVE_SQL = "AND occurred_at > :live_since AND NOT COALESCE(metadata ? 'bulk', FALSE)"
 
+# Ошибка BrokerJobPending: Брокер ещё считает задание, его номер стоит в тексте. Прежнее задание
+# находится только по тому же составу пачки, поэтому такие события забираются все вместе.
+_WAITING_MARK = "still pending after"
+_CLAIM_LOCK_KEY = 716522401126
+
 
 def is_bulk(row: EventRow) -> bool:
     """Письмо рассылки: признак ставит ingestor_gmail.message_parse.bulk_markers."""
@@ -35,7 +40,8 @@ def is_live(row: EventRow) -> bool:
             and row.occurred_at > utc_naive_now() - timedelta(seconds=LIVE_WINDOW_S))
 
 
-def _claim_sql(only: str = "") -> str:
+def _claim_sql(only: str = "", *, limited: bool = True) -> str:
+    limit = "ORDER BY occurred_at DESC LIMIT :batch FOR UPDATE SKIP LOCKED" if limited else "FOR UPDATE"
     return f"""
             UPDATE events
             SET triage_status = 'processing',
@@ -43,9 +49,7 @@ def _claim_sql(only: str = "") -> str:
             WHERE id IN (
               SELECT id FROM events
               WHERE triage_status = 'pending' AND content_text != '' {only}
-              ORDER BY occurred_at DESC
-              LIMIT :batch
-              FOR UPDATE SKIP LOCKED
+              {limit}
             )
             RETURNING id, source, source_event_id, account, category,
                       content_text, occurred_at, importance, metadata,
@@ -59,15 +63,25 @@ async def _claim_batch(limit: int = BATCH_SIZE) -> list[EventRow]:
     Старый код делал UPDATE + второй SELECT — между ними окно для гонки/потери
     видимости. Теперь всё в одной сессии, и `triage_started_at = NOW()` ставится
     атомарно вместе с claim'ом. `limit` урезается rate-лимитером бэкфилла.
+
+    События одного ждущего задания Брокера забираются целиком, даже сверх `limit`: это один вызов,
+    а часть пачки создала бы второе задание. Блокировка на время захвата не даёт двум репликам
+    поделить такую пачку между собой.
     """
     if limit <= 0:
         return []
     async with get_session() as s:
+        await s.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _CLAIM_LOCK_KEY})
         since = utc_naive_now() - timedelta(seconds=LIVE_WINDOW_S)
         rs = await s.execute(text(_claim_sql(_LIVE_SQL)), {"batch": limit, "live_since": since})
         mappings = list(rs.mappings().all())
         if len(mappings) < limit:
             rs = await s.execute(text(_claim_sql()), {"batch": limit - len(mappings)})
+            mappings += rs.mappings().all()
+        waiting = {m["triage_error"] for m in mappings if _WAITING_MARK in (m["triage_error"] or "")}
+        if waiting:
+            rs = await s.execute(text(_claim_sql("AND triage_error = ANY(:waiting)", limited=False)),
+                                 {"waiting": sorted(waiting)})
             mappings += rs.mappings().all()
 
     if not mappings:
@@ -134,11 +148,15 @@ def _chunk_group_rows(
     return chunks
 
 
+def chunk_by_job(rows: list[EventRow], **caps: int) -> list[list[EventRow]]:
+    """Пачки, живые события первыми. События с одной прошлой ошибкой идут вместе и по порядку id:
+    в ошибке стоит номер ждущей джобы, и тот же состав вернёт её ответ вместо нового вызова."""
+    ordered = sorted(rows, key=lambda r: (r.triage_error or "", not is_live(r), r.id))
+    return [sorted(chunk, key=lambda r: r.id)
+            for _, same in groupby(ordered, key=lambda r: r.triage_error or "")
+            for chunk in _chunk_group_rows(list(same), **caps)]
+
+
 def chunk_bulk_rows(rows: list[EventRow]) -> list[list[EventRow]]:
-    """Пачки писем рассылки. Письма с одной прошлой ошибкой идут вместе и по порядку id: в ошибке
-    стоит номер ждущей джобы, и тот же состав вернёт её ответ вместо нового вызова. Что не вошло
-    в размер (BULK_BATCH_CHARS), идёт следующей пачкой."""
-    ordered = sorted(rows, key=lambda r: (r.triage_error or "", r.id))
-    return [chunk for _, same in groupby(ordered, key=lambda r: r.triage_error or "")
-            for chunk in _chunk_group_rows(
-                list(same), max_chars=BULK_BATCH_CHARS, overhead=BULK_EVENT_OVERHEAD_CHARS)]
+    """Пачки писем рассылки. Что не вошло в размер (BULK_BATCH_CHARS), идёт следующей пачкой."""
+    return chunk_by_job(rows, max_chars=BULK_BATCH_CHARS, overhead=BULK_EVENT_OVERHEAD_CHARS)

@@ -158,6 +158,45 @@ async def test_live_messages_are_claimed_before_a_newer_mailing(pg_db):
     assert await _claim_batch(50) == []
 
 
+async def _seed_waiting_batch(size: int, *, newer: int) -> str:
+    """Пачка, которую Брокер ещё считает, а перед ней `newer` более свежих событий."""
+    from vera_shared.llm.broker_errors import BrokerJobPending
+
+    error = f"broker async call failed: {BrokerJobPending(7, 120)}"
+    now = utc_naive_now()
+    await _seed(newer, source="new")
+    await _seed(size, source="gmail", metadata_={"bulk": ["precedence"]}, triage_error=error,
+                occurred_at=now - timedelta(days=2))
+    await _seed(3, source="other", triage_error="timeout", occurred_at=now - timedelta(days=3))
+    return error
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_batch_is_not_cut_by_the_limit(pg_db):
+    """LIMIT пришёлся на середину ждущей пачки: она забирается целиком, и повтор находит то же задание."""
+    from brain_triage.claim import _claim_batch, chunk_bulk_rows
+
+    error = await _seed_waiting_batch(6, newer=2)
+
+    rows = await _claim_batch(4)
+    waiting = [r for r in rows if r.triage_error == error]
+    assert (len(rows), len(waiting), len({r.id for r in rows})) == (8, 6, 8)
+    assert [len(chunk) for chunk in chunk_bulk_rows(waiting)] == [6]
+    assert sorted(r.source for r in await _claim_batch(50)) == ["other"] * 3
+
+
+@pytest.mark.asyncio
+async def test_two_workers_do_not_share_a_waiting_batch(pg_db):
+    from brain_triage.claim import _claim_batch
+
+    error = await _seed_waiting_batch(6, newer=0)
+
+    claims = await asyncio.gather(_claim_batch(3), _claim_batch(3))
+    assert sorted(sum(r.triage_error == error for r in rows) for rows in claims) == [0, 6]
+    ids = [r.id for rows in claims for r in rows]
+    assert len(ids) == len(set(ids)) == 9
+
+
 @pytest.mark.asyncio
 async def test_claim_returns_fields_the_worker_needs(pg_db):
     """RETURNING отдаёт все одиннадцать колонок и маппится в EventRow. Копия
