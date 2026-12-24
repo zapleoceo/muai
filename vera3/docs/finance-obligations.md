@@ -42,7 +42,7 @@
 Запись календаря переносится, только если в ней явно `payer = self` и
 `account_owner = self` (`record_scope`). Если счёт записи — счёт Mono или
 Bybit из `fin_accounts` (`repo.account_refs()`), его `provider_ref` должен быть
-в `confirmed_refs`. Так счета матери (`mono:<ключ>` под владельцем `mother`)
+в `confirmed_refs`. Так счета чужого подключения (`mono:<ключ>` под другим владельцем)
 не попадают. Счёт без провайдера или пустой — `manual:self`.
 
 ## Правила плана — `vera_shared.finance.plan_rules`

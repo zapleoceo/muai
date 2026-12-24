@@ -12,6 +12,7 @@ from dashboard.console.finance import (
     bybit_sync,
     ledger,
     mono_sync,
+    own_transfers,
     poster,
     poster_sync,
 )
@@ -49,7 +50,7 @@ def account_options(operations: list[dict]) -> list[dict]:
             key = f"{field}_id"
             ident = row.setdefault(key, account_id("ledger", f"{owner}:{unit}:{name.strip().casefold()}"))
             options[ident] = {"id": ident, "name": name, "currency": unit, "owner": owner,
-                              "source": row.get("account_source", "Журнал") if field == "account" else "Журнал"}
+                              "source": row.get("account_source", "Журнал") if field == "account" or row.get("status") == own_transfers.STATUS else "Журнал"}
     return sorted(options.values(), key=lambda x: (x["name"].casefold(), x["currency"], x["source"], x["id"]))
 
 
@@ -71,12 +72,12 @@ async def read(before_day: str = "", before_id: str = "", *, limit: int | None =
     posted_ids = {row["id"] for row in rows}
     mono_docs = await st.rows(mono_sync.STORE)
     # Archive keys are derived only from registered self-owned accounts.
-    non_owned = {key for doc in mono_docs if doc["id"] != "self" for key in doc.get("accounts", {})}
+    non_owned = {key for doc in mono_docs if not personal.is_own(doc) for key in doc.get("accounts", {})}
     settings = [{**doc, "snapshots": [p for p in doc.get("snapshots", []) if p.get("mono") not in non_owned]}
                 for doc in settings]
     confirmed = personal.confirmed_refs(mono_docs, "")  # тот же контур, что у Входящих (F4)
     owned = {
-        key: account for doc in mono_docs if doc["id"] == "self"
+        key: account for doc in mono_docs if personal.is_own(doc)
         for key, account in doc.get("accounts", {}).items() if "mono:" + key in confirmed
     }
     connections = []
@@ -84,25 +85,26 @@ async def read(before_day: str = "", before_id: str = "", *, limit: int | None =
     if owned:
         connections.extend({"account": account["account"], "currency": account["currency"], "connection": "Mono",
                             "contact": doc.get("last") or doc.get("profile")}
-                           for doc in mono_docs if doc["id"] == "self"
+                           for doc in mono_docs if personal.is_own(doc)
                            for account in doc.get("accounts", {}).values())
         coverage = [
             {"source": account["account"], "status": (
                 "Загружено от заданной даты подключения; ранее история не проверена."
                 if account.get("cursor", 0) < doc.get("since", 0) else "Выписка догружается; возможны пропуски."
             ), "last": account.get("recent")}
-            for doc in mono_docs if doc["id"] == "self"
+            for doc in mono_docs if personal.is_own(doc)
             for account in doc.get("accounts", {}).values()
         ]
     registered = {
-        key: (doc["id"], account) for doc in mono_docs for key, account in doc.get("accounts", {}).items()
+        key: (personal.is_own(doc), account) for doc in mono_docs for key, account in doc.get("accounts", {}).items()
     }
     proven = {row["proof"]: row for row in operations if row.get("proof", "").startswith("mono:v1:")}
+    legs = []
     for doc in await st.rows(mono_sync.CACHE):
         key, _, _ = doc["id"].rpartition(":")
         if key not in registered:
             continue
-        owner, account = registered[key]
+        own, account = registered[key]
         for native, tx in doc.get("items", {}).items():
             if tx["day"] > through:
                 continue
@@ -114,12 +116,15 @@ async def read(before_day: str = "", before_id: str = "", *, limit: int | None =
             operations.append({
                 "id": "statement:" + stamp, "movement_day": tx["day"], "day": tx["day"],
                 "account": account["account"], "currency": account["currency"],
-                "account_id": account_id("mono", key), "account_source": "Mono", "account_owner": "self" if owner == "self" else "other",
+                "account_id": account_id("mono", key), "account_source": "Mono", "account_owner": "self" if own else "other",
                 "amount": tx["amount"].lstrip("-+"), "kind": "expense" if tx["amount"].startswith("-") else "income",
-                "title": "Операция из выписки Mono", "origin": "statement", "outside_owner": owner != "self",
+                "title": "Операция из выписки Mono", "origin": "statement", "outside_owner": not own,
                 "status": "hold" if tx.get("hold") else "transfer_hint" if tx.get("transfer") else "bank",
             })
-    if any(owner != "self" for owner, _ in registered.values()):
+            if own and tx.get("at") and not tx.get("hold"):
+                legs.append(own_transfers.Leg(operations[-1], "mono:" + native, tx))
+    operations = await own_transfers.fold(operations, legs)
+    if not all(own for own, _ in registered.values()):
         coverage.append({"source": "Mono · другой владелец",
                          "status": "Выписка доступна в истории, но не входит в ваш баланс."})
     coverage.append({"source": "BIDV", "status": (
