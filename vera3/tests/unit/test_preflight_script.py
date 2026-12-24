@@ -18,12 +18,13 @@ BASH = shutil.which("bash")
 pytestmark = pytest.mark.skipif(BASH is None, reason="нужен bash")
 
 STUB_PY = """#!/usr/bin/env bash
-# Заглушка python: STUB_MISSING — список через запятую: pytest_cov, diff_cover.
+# Заглушка python: STUB_MISSING — список через запятую: pytest_cov, diff_cover, ruff.
 case "$1" in
   -c) [[ ",${STUB_MISSING:-}," == *,pytest_cov,* ]] && exit 1; exit 0 ;;
   -m)
     case "$2" in
       diff_cover.diff_cover_tool) [[ ",${STUB_MISSING:-}," == *,diff_cover,* ]] && exit 1; exit 0 ;;
+      ruff) [[ ",${STUB_MISSING:-}," == *,ruff,* ]] && exit 1; exit 0 ;;
       pytest) for a in "$@"; do [[ "$a" == --cov-report=xml:* ]] && : > coverage.xml; done; exit 0 ;;
       *) exit 0 ;;
     esac ;;
@@ -151,3 +152,20 @@ def test_quick_fails_on_a_symbol_missing_from_docs(repo: Path, stub_py: Path) ->
     assert done.returncode == 1
     assert "'Backoff' not mentioned" in done.stdout
     assert "RESULT: FAIL" in done.stdout
+
+
+@pytest.mark.parametrize(("folder", "spare", "code"), [
+    ("services", 0, 0), ("services", 1, 1), ("shared", 12, 0), ("shared", 13, 1),
+])
+def test_long_import_fails_without_ruff(repo: Path, stub_py: Path, folder: str, spare: int, code: int) -> None:
+    line = "from package import "
+    line += "n" * (88 + spare - len(line))
+    module = repo / "vera3" / folder / "module.py"
+    module.parent.mkdir()
+    module.write_text(f"{line}\n", encoding="utf-8", newline="\n")
+    (repo / "vera3" / "docs" / "b.md").write_text("module\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "module")
+    r = _run(repo, stub_py, "--quick", STUB_MISSING="ruff")
+    assert r.returncode == code, r.stdout + r.stderr
+    assert ("module.py:1:" in r.stdout) is bool(code)
