@@ -104,6 +104,7 @@ NO_PROVIDER_COOLDOWN_MIN = "no_provider_cooldown_min"
 BUDGET_CAP_COOLDOWN_MIN = "budget_cap_cooldown_min"
 MEDIA_MIN_OWN_MESSAGES = "media_min_own_messages"
 OFFICE_WAITING_SIGNAL = "office_waiting_signal"
+REGISTRATION_ARCHIVE = "registration_archive"
 
 
 class Setting:
@@ -123,6 +124,9 @@ SETTINGS: list[Setting] = [
     Setting(OFFICE_WAITING_SIGNAL, "Задачи Офиса без исполнителя", "1", "",
             "Писать ли в Telegram, когда задачи Офиса долго никто не берёт. Не чаще раза "
             "в 2 часа и не ночью.", kind="bool"),
+    Setting(REGISTRATION_ARCHIVE, "Архив неактивных регистраций Офиса", "0", "",
+            "0 — выключен. 1 — одна проверочная пачка до 50 записей, потом остановка. "
+            "2 — раз в час по пачке, действует только после проверочной. Ничего не удаляется."),
     Setting(MONITOR_THROTTLE_MIN, "Пауза между повторами алерта", "30", "мин",
             "Как часто монитор повторяет ОДИН И ТОТ ЖЕ алерт (напр. «backlog "
             "HUGE»). Было захардкожено 30 мин — отсюда сообщение каждые полчаса. "

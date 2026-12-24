@@ -131,8 +131,7 @@ async def pick_task(who: LeaseHolder, free: frozenset[str], access: ProjectAcces
         for task_id in waiting:
             yield task_id
 
-    batches = BatchQueue(room=room, agent=who.principal, instance_id=who.instance_id,
-                         parallel=True)
+    batches = BatchQueue(room=room, agent=who.principal, instance_id=who.instance_id)
 
     async def ready(s: AsyncSession, task: RoomTaskRow) -> bool:
         return await offers_repo.can_receive_offer(s, task, utc_naive_now(), who.principal)

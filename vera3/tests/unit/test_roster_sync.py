@@ -115,3 +115,15 @@ async def test_run_roster_sync_survives_chat_failure(db):
     assert stats["chats"] == 1 and stats["people"] == 1
     assert len(stats["skipped"]) == 1
     assert roster_sync.state["running"] is False
+
+
+@pytest.mark.asyncio
+async def test_failed_run_leaves_no_zero_result():
+    from ingestor_telegram import roster_sync
+    with patch.object(roster_sync, "project_chats", AsyncMock(side_effect=OSError("db"))), pytest.raises(OSError):
+        await roster_sync.run_roster_sync(object())
+    assert roster_sync.state == {"running": False, "last": None}
+    with patch.object(roster_sync, "project_chats", AsyncMock(return_value=[])):
+        await roster_sync.run_roster_sync(object())
+    assert roster_sync.state["last"]["finished_at"]
+    roster_sync.state["last"] = None

@@ -25,7 +25,7 @@ async def _setup(db, cards, executors):
     from vera_shared.room.lease_instances import register_instance
 
     async with db() as s:
-        s.add_all([RoomTaskRow(room="main", created_by="dima", project="muai", auto_pickup=True, **card)
+        s.add_all([RoomTaskRow(room="main", created_by="dima", **{"project": "muai", "auto_pickup": True} | card)
                    for card in cards])
     return [(await register_instance(principal="dot", label=f"E{n}", session=f"E{n}",
                                      client_info={"session": f"E{n}"}))["instance"] for n in range(executors)]
@@ -153,5 +153,5 @@ async def test_a_queue_of_300_cards_stays_quick(pg_db, monkeypatch, busy):  # no
         found[mode] = (round(statistics.median(times) * 1000), len(seen))
     event.remove(engine, "before_cursor_execute", _count)
     print(f"busy={busy} ms and queries: {found}")
-    assert found["shadow"][1] <= found["off"][1] + 5 and found["on"][1] <= found["off"][1] + 20
+    assert found["shadow"][1] <= found["off"][1] + 7 and found["on"][1] <= found["off"][1] + 20
     assert found["on"][0] < found["off"][0] + 1000

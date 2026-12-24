@@ -13,6 +13,7 @@ from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import device_route
+from vera_shared.office.batches import URGENT
 from vera_shared.office.executors.broker_returns import RETURNED
 from vera_shared.office.files_in_work import files_free_since, files_wait
 from vera_shared.office.self_pickup import in_self_pickup, is_self_pickup
@@ -32,6 +33,7 @@ from vera_shared.voice_help.attest_state import attestation_for
 URGENT_AFTER, NORMAL_AFTER = timedelta(hours=1), timedelta(hours=4)
 SELF_PICKUP_AFTER = timedelta(minutes=15)  # nobody hands these cards out, so there is nothing to wait for
 _URGENT = 1
+FILES_BUSY = "срочная, но её файлы сейчас меняет другая карточка"  # nobody else would tell the owner
 PER_PASS = 50  # each card takes several queries
 # After these the card is free again. Updates of the row do not count: every pickup request makes one.
 _FREED = ("claimed", "handoff_accept", "offer_accepted", "released", "lease_expired", "unblocked", "resumed",
@@ -154,13 +156,14 @@ async def waiting_cards(db: AsyncSession, room: str, now: datetime, *, told: Map
         task = await db.get(Task, (room, key))
         if off_board(key, task.project, task.refs, projects) or not await _free(db, task, now):
             continue
-        if await files_wait(db, task, now, lambda s, other: _free(s, other, now)):
+        waits = await files_wait(db, task, now, lambda s, other: _free(s, other, now))
+        if waits and task.priority != URGENT:
             continue
         since = await _available_since(db, task, now)
         if now - since < _patience(task) or await _same_free_period(db, task, told.get(key)):
             continue
         found.append((task.priority > _URGENT, since, WaitingCard(
             key, task.fencing_token, _title(task), is_personal(task),
-            since, await _reason(db, task, replied))))
+            since, FILES_BUSY if waits else await _reason(db, task, replied))))
     cards = [card for *_, card in sorted(found, key=lambda entry: entry[:2])]
     return cards, fresh[PER_PASS - 1][0] if len(fresh) > PER_PASS else ""

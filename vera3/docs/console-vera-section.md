@@ -30,7 +30,7 @@
 
 Ключи разделов в адресе: `#vera-search`, `#vera-events`, `#vera-people`, `#vera-dupes`, `#vera-approvals`, `#vera-progress`, `#vera-connect`, `#vera-hub-edit`. Тела запросов: `PairBody` (дубли), `RolePair` (отклонить выведенную роль), `UndoBody` (откат последней правки). Пакетные `merge-email-dupes`, `merge-collisions` остаются машинными адресами, кнопок для них нет.
 
-«Подтянуть участников групп» в «Дублях» после подтверждения вызывает `POST duplicates/roster-sync` (`vera_roster_sync`): запускает опрос и показывает числа прошлого.
+«Подтянуть участников групп» в «Дублях» после подтверждения вызывает `POST duplicates/roster-sync` (`vera_roster_sync`) и запускает опрос. «Состояние опроса» только читает (`GET` того же адреса, `vera_roster_sync_status`): идёт ли опрос и числа последнего. Нет итога, он старше суток, неполон или юзербот не ответил — «Состояние опроса неизвестно», без нулей. Непонятный ответ юзербота (`RosterSyncUnavailable`) — ошибка 502, а не успех. Обе команды — `start_roster_sync` и `roster_sync_status` в `roster_sync.py`.
 
 «Параметры развёртывания» в «Оповещениях и очереди» (`GET deploy-params`, `vera_deploy_params`) показывают без правки числа из закрытого списка `ENV_PARAMS` и `CONTROL_PARAMS`. Не число — «Не задано». Compose передаёт пульту те же переменные, что `brain-triage` и `ingestor-gmail`.
 

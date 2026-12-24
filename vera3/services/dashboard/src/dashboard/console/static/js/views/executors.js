@@ -98,6 +98,15 @@ export function freeSession(r, done) {
   h("label", {}, lease, " Освободить, даже если сессия держит задачу. Аренда закончится в свой срок.")));
 }
 
+export function revokeKey(r, done) {
+  modal("Отозвать ключ возврата", form("Отозвать ключ", async close => {
+    await api("registrations/revoke-recovery", { reference: r.reference, confirmed: true });
+    if (close()) toast("Ключ отозван и больше не подойдёт.");
+    await done?.();
+  }, h("p", {}, `Прежним ключом сессию ${r.session_name || r.label} больше не вернуть. Текущий вход останется. `
+    + "Новый ключ сессия получит при следующем входе.")));
+}
+
 export function registrationRows(r) {
   return [["Экземпляр", r.reference], ["Сессия", r.session_name || "Не передана"],
     ["Статус", registryStatus[r.status] || "Нет данных"], ["Окружение", r.runtime],
