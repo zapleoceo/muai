@@ -143,10 +143,10 @@ def test_deploy_needs_the_proof_or_every_green_test():
 
 def _gh(tools: Path, heads: dict[int, str]) -> dict[str, str]:
     """Подставной gh: последний коммит PR из `heads`, на остальное — «review BLOCK». Возвращает окружение."""
-    gh, cases = tools / "gh", "".join(f"  {pr}) echo {sha};;\n" for pr, sha in heads.items())
-    gh.write_text(f'#!/usr/bin/env bash\necho "$1 $2 $3 $5" >> "{(tools / "calls").as_posix()}"\n'
-                  '[ "$5" = headRefOid ] || exec echo "review BLOCK"\n'
-                  f'case "$3" in\n{cases}  *) exit 1;;\nesac\n')
+    gh, cases = tools / "gh", "".join(f"  */pulls/{pr}) echo {sha};;\n" for pr, sha in heads.items())
+    gh.write_text(f'#!/usr/bin/env bash\necho "$*" >> "{(tools / "calls").as_posix()}"\n'
+                  'case "$*" in *reviews*) exec echo "review BLOCK";; esac\n'
+                  f'case "$2" in\n{cases}  *) exit 1;;\nesac\n')
     gh.chmod(0o755)
     return dict(os.environ, PATH=f"{tools}{os.pathsep}{os.environ['PATH']}")
 
@@ -189,7 +189,9 @@ def test_release_train_shows_reviews_and_pushes_nothing_when_a_gate_fails(repo, 
         env=dict(env, TRAIN_REMOTE=str(remote)))
     assert done.returncode == 1
     assert "review BLOCK" in done.stdout and "не отправлена" in done.stdout
-    assert (tools / "calls").read_text().splitlines() == ["pr view 1 headRefOid", "pr view 1 number,reviews"]
+    calls = (tools / "calls").read_text().splitlines()
+    assert len(calls) == 2 and calls[0].endswith("pulls/1 --jq .head.sha") and "pulls/1/reviews" in calls[1]
+    assert topic in calls[1]
     assert git("--git-dir", str(remote), "branch", "--list") == branches
 
 

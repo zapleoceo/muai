@@ -23,7 +23,8 @@ SKIPPED=""
 for item in "$@"; do
   pr="${item%%:*}"; sha="${item#*:}"
   # Последний коммит называет только API: refs/pull отстаёт на десятки минут (#581). Нет ответа — PR не берётся.
-  head="$(gh pr view "$pr" --json headRefOid -q .headRefOid 2>/dev/null)" || head=""
+  # REST, а не gh pr view: GraphQL в облачной сессии закрыт.
+  head="$(gh api "repos/{owner}/{repo}/pulls/$pr" --jq .head.sha 2>/dev/null)" || head=""
   if [ "$head" != "$sha" ]; then
     SKIPPED="$SKIPPED"$'\n'"- #$pr: ветка сдвинулась или GitHub не ответил, проверенный $sha не подтверждён"
   elif ! git fetch -q "$REMOTE" "$sha"; then
@@ -67,8 +68,9 @@ fi
 # Замечания DOT приходят в ревью GitHub, а не в комнату: #636 вышел через три минуты после непрочитанного BLOCK.
 echo "Все ревью проверенных SHA, прочитайте до слияния и ещё раз перед ним:"
 for item in "$@"; do
-  gh pr view "${item%%:*}" --json number,reviews -q "\"#\(.number): ревью \" + ([.reviews[] | select(.commit.oid == \"${item#*:}\")
-    | \"\(.submittedAt) \(.body)\"] | if . == [] then \"этого SHA нет\" else join(\"\n\") end)"
+  echo "#${item%%:*}:"
+  gh api --paginate "repos/{owner}/{repo}/pulls/${item%%:*}/reviews" \
+    --jq ".[] | select(.commit_id == \"${item#*:}\") | \"\(.submitted_at) \(.body)\"" || echo "ревью не прочитаны"
 done
 
 # Гейт имён сравнивает весь пакет: PR мог пройти свой CI, а в пакете #637 упал.
