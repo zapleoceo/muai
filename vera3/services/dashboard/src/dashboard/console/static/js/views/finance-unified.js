@@ -52,9 +52,22 @@ function evidenceLabel(row) {
   }
   if(nonMovement(row)) return {declined:"Отклонено · деньги не списаны",hold:"Удержание · списание не подтверждено",bill:"Счёт к оплате · не расход",offer:"Предложение или условие · не операция"}[row.classification];
   if(row.possible_duplicate) return "Возможный повтор";
+  if(row.origin==="candidate"&&row.preview?.startsWith("Из цитаты")) return "Из цитаты · требует подтверждения";
   if(direction(row)==="unknown") return "Направление не подтверждено";
   if(row.origin==="candidate") return "Требует подтверждения";
   return row.statement_verified ? "В журнале · сверено с выпиской" : "В журнале";
+}
+
+/** Every other amount of the same letter: nothing is dropped, any of them can become its own operation. */
+export function nested(row, open) {
+  const same=r=>r.currency===row.currency&&Number(r.amount)===Number(row.amount)&&r.id!==row.id;
+  const list=(title,rows)=>rows.length>0&&h("details",{class:"fin-nested","data-key":title+row.id},
+    h("summary",{},title+" · "+rows.length),
+    ...rows.map(r=>h("button",{type:"button",class:"plain","data-key":"nested:"+r.id,
+      "aria-label":"Отдельной операцией · "+money.format(r.amount)+" "+r.currency,onclick:()=>open(r)},
+      h("span",{},money.format(r.amount)+" "+r.currency),h("small",{},"Отдельной операцией ›"))));
+  const others=row.others||[];
+  return [list("Другие суммы в письме",others.filter(r=>!same(r))),list("Копии",others.filter(same))].filter(Boolean);
 }
 
 export function unifiedHistory(report, state, {edit, review, redraw, loadOlder, decide}) {
@@ -91,8 +104,7 @@ export function unifiedHistory(report, state, {edit, review, redraw, loadOlder, 
     const label=h("div",{class:"fin-line"},
       h("div",{class:"fin-label"},h("strong",{},row.title),h("small",{},[row.movement_day,account,row.account_source||row.source].filter(Boolean).join(" · ")),
         h("small",{},evidenceLabel(row)+(row.outside_owner||row.account_owner==="other" ? " · Другой владелец" : "")),
-        row.evidence?.length>1||row.parts?.length?h("small",{},[row.evidence?.length>1&&"Подтверждений · "+row.evidence.length,
-          row.parts?.length&&"Частей чека · "+row.parts.length].filter(Boolean).join(" · ")):null,
+        row.evidence?.length>1?h("small",{},"Подтверждений · "+row.evidence.length):null,
         missing.length>0?h("small",{class:"fin-row-warning"},"Уточнить: "+missing.join(", ")):null),
       h("div",{class:"fin-value"},amount));
     const props={class:"fin-entry","data-key":row.id,"data-kind":type,"data-direction":type};
@@ -101,7 +113,7 @@ export function unifiedHistory(report, state, {edit, review, redraw, loadOlder, 
     else if (row.origin==="deposit") group.append(h("div",props,label,
       row.review==="pending" ? h("div",{class:"fin-feed-choose"},verdict(row,"Моя операция",true),verdict(row,"Не моя",false)) :
       row.review==="decided" ? h("div",{class:"fin-feed-choose"},verdict(row,"Вернуть на проверку",null)) : null));
-    else group.append(h("button",{...props,type:"button",onclick:()=>row.origin==="ledger"?edit(row):review(row)},label));
+    else group.append(h("button",{...props,type:"button",onclick:()=>row.origin==="ledger"?edit(row):review(row)},label),...nested(row,review));
   }
   if (quiet) body.append(note("Отказы и предложения решения не требуют · "+quiet+". Они в отборе «Отказы и предложения»."));
   if (!rows.length) body.append(note("Нет записей по этому отбору. Это не подтверждает отсутствие операций в банке."));

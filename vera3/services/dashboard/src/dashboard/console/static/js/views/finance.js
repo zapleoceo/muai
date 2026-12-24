@@ -1,5 +1,5 @@
 /** Книга владельца. Все числа приходят из API. Данные источников остаются предложениями. */
-import { unifiedHistory, unifiedSources } from "./finance-unified.js";
+import { nested, unifiedHistory, unifiedSources } from "./finance-unified.js";
 import { financeCalendar } from "./finance-calendar.js";
 import { obligationsPanel } from "./finance-obligations.js";
 import { balanceChart } from "./finance-balances.js";
@@ -240,7 +240,7 @@ function editor(record, draft, data, save, back, undo) {
 }
 
 export function financeView(root,ctx) {
-  let month=now().slice(0,7),code="",tab="home",day="",data,broker,drafts=null,next=null;
+  let month=now().slice(0,7),code="",tab="home",day="",data,broker,drafts=null,attached={},next=null;
   let generation=0,editing=false,checked=0,sourceError="",busy=false;
   let report=null,jumpFilter=null,unified=null,forecast=null,staleOverview=false,obligations=null;
   const filters={account:"",direction:"",visible:50};
@@ -343,7 +343,7 @@ export function financeView(root,ctx) {
       ...open.map(r=>div("draft",line(r,true),note(r.preview),r.reason&&note(r.reason),
         r.evidence?.length>1&&bold("Объединено подтверждений · "+r.evidence.length),
         r.monthly_hint&&note("Возможный ежемесячный платёж"),r.possible_duplicate&&div("warning","Возможный повтор"),
-        btn("Проверить",()=>edit(r,true),"ghost"))),
+        btn("Проверить",()=>edit(r,true),"ghost"),...nested(r,o=>edit(o,true)))),
       sourceError && div("warning",sourceError),
       next && !sourceError && note("Проверяем более ранние сообщения…"),
       !data.coverage?.length && note("Доступен ручной журнал."),
@@ -537,7 +537,7 @@ export function financeView(root,ctx) {
     filters.unresolved=primary==="unresolved";
     const existing=new Set(unified.items.map(item=>item.id));
     const additions=(drafts||[]).filter(r=>!existing.has(r.id)).map(row=>({...row,origin:"candidate",movement_day:row.day}));
-    const combined={...unified,items:[...unified.items,...additions].sort((a,b)=>b.movement_day.localeCompare(a.movement_day))};
+    const combined={...unified,items:[...unified.items.map(r=>({...r,...attached[r.id]})),...additions].sort((a,b)=>b.movement_day.localeCompare(a.movement_day))};
     const sections=[["history","История"],["calendar","Календарь"],["unresolved","На разбор"],
       ...(feedOn?.enabled?[["feed","Транзакции"+(feedOn.review?" · "+feedOn.review:"")]]:[]),["sources","Источники"]];
     const switcher=sectionTabs(sections,primary,key=>{primary=key;filters.visible=50;draw();});
@@ -610,13 +610,16 @@ export function financeView(root,ctx) {
         const r=await finance("/suggestions?"+new URLSearchParams({month,before}));
         if (seq!==generation) return;
         drafts ??= [];
+        for (const [id,found] of Object.entries(r.attached||{})) {
+          const kept=attached[id]??={others:[],evidence:[id]};
+          kept.others.push(...found.others);kept.evidence.push(...found.evidence.slice(1));
+        }
         const first=drafts.length===0;
         for (const item of r.items) {
           if (seen.has(item.id)) continue;
           const merged=item.proof&&drafts.find(d=>d.proof===item.proof);
           if(merged){
             merged.evidence.push(...item.evidence);
-            merged.parts=[...merged.parts||[],...item.parts||[]];
             for(const field of ["payer","account_owner"]) {
               if(merged[field]!==item[field]){
                 merged[field]="unknown";
@@ -667,7 +670,7 @@ export function financeView(root,ctx) {
       staleOverview=!overview&&background&&Boolean(unified);
       unified=overview || (background ? unified : null);
       forecast=calendar || (background ? forecast : null);
-      data={...result,balances,bybit};month=result.month;broker=null;sourceError="";drafts=null;next=null;
+      data={...result,balances,bybit};month=result.month;broker=null;sourceError="";drafts=null;attached={};next=null;
       busy=false;seen.clear();signatures.clear();
       if(!code) code=Object.keys(data.balances?.currencies||{})[0]||Object.keys(data.summaries)[0]||"VND";
       if(background)preserve(page,draw);else draw();

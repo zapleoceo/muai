@@ -4,13 +4,11 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter, defaultdict
-from datetime import UTC, datetime, time
 from decimal import Decimal
 from typing import Literal
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import or_
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow as E
 from vera_shared.redact_view import redact_view
@@ -89,7 +87,7 @@ def _classify(entry: dict, candidate: dict, state: dict, duplicate: bool) -> dic
             "payer": role[1], "account_owner": role[2], "reason": reason, "rule": rule, "key": key,
             "confirmation_required": candidate.get("needs_review", True) and not posted or posted and "unknown" in role[1:],
             "group": group if not reason else ident, "alias": bool(key and group != key),
-            "receipt_category": profile["category"],
+            "receipt_category": profile["category"], "others": candidate.get("others", []),
             "stamp": _stamp(ident, entry["rev"], role, key, profile, candidate["proof"], entry["day"],
                             entry["currency"], entry["amount"], reason)}
 
@@ -124,23 +122,16 @@ async def _month(month: str, state: dict, rows=st.rows) -> tuple[list[dict], dic
     existing = {r["id"]: r for r in book if not r.get("reopened")}
     confirmed = await sources.posted_proofs(book)
     known = sources.known_signatures(book)
-    left, right = (datetime.combine(d, time(), st.TZ).astimezone(UTC).replace(tzinfo=None) for d in (start, end))
-    ids = {int(r["id"].split("-")[1]) for r in existing.values()
-           if r["id"].startswith("evt-") and not r["archived"] and r["day"].startswith(month)}
-    stmt = sources.query().where(or_(sources.received(left, right), E.id.in_(ids)))
+    stmt = sources.month_letters(start, end, book)
     chats, own = await repo.work_chats(), bidv.owned(book)
     candidates = {}
     saved = sources.saved_ids(list(existing.values()))
     async with get_session() as db:
         result = await db.stream(stmt.order_by(E.occurred_at.desc(), E.id.desc()).execution_options(yield_per=200))
         async for row in result.mappings():
-            for item in await sources.entries(dict(row), chats, own, saved=saved):
-                item.pop("excerpt")
+            for item in sources.fold(await sources.entries(dict(row), chats, own, book), saved):
                 stored = existing.get(item["id"])
-                if stored:
-                    if stored["archived"] or not stored["day"].startswith(month):
-                        continue
-                elif item["proof"] in confirmed or not item["day"].startswith(month):
+                if not (stored or item)["day"].startswith(month) or not stored and item["proof"] in confirmed:
                     continue
                 identity = item["id"] if stored else item["proof"] or item["id"]
                 if identity in candidates:

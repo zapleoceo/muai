@@ -1,4 +1,4 @@
-"""Чек или счёт целиком: одна оплата, её номер и дата факта. Налог, позиции, скидка и копия в PDF — части. Без модели."""
+"""Главная сумма чека или счёта, её номер и день оплаты. Остальные суммы письма не теряются, их складывает `sources.fold`."""
 from __future__ import annotations
 
 import re
@@ -9,17 +9,13 @@ from vera_shared.money.amounts import parse_money
 
 from dashboard.console.studio_team import state as st
 
-#: Письма о платеже ищем с запасом: месяц определяет дата факта, а не дата письма.
-SUBJECT = r"receipt|payment confirmation|invoice|чек|квитанц|сч[её]т|h[oó][aá] đơn"
-DOCUMENT = re.compile(SUBJECT, re.I)
+DOCUMENT = re.compile(r"receipt|payment confirmation|invoice|чек|квитанц|сч[её]т|h[oó][aá] đơn", re.I)
 PAID_SUBJECT = re.compile(r"receipt|payment confirmation|чек|квитанц", re.I)
 OTHER_SUBJECT = re.compile(r"refund|возврат|unsuccessful|declined|failed|отклон|statement|выписк", re.I)
 PAID = re.compile(r"(?:(?<!\w)(?:amount paid|total paid|total charged|total payment amount|итого оплачено|всего оплачено|bạn trả)\s*[:=]?"
                   r"|(?<!\w)paid\s*:)\s*$", re.I)
 TOTAL = re.compile(r"(?<![\w-])(?<!sub )(?:grand total|total|итого|всего|усього|tổng cộng)(?:\s*\([^()\n]{1,30}\))?\s*[:=]?\s*$", re.I)
 DUE = re.compile(r"(?:amount due|total due|balance due|сумма к оплате|итого к оплате|cần thanh toán)\s*[:=]?\s*$", re.I)
-MOVED = re.compile(r"(?:charged|debited|refunded|received|payment(?: of)?|instal?lment(?: \d+(?: of \d+)?)?|взнос|предоплата|списан[оаы]?|оплачен[оаы]?|возврат)\s*[:=]?\s*$", re.I)
-SEVERAL = re.compile(r"instal?lment|взнос|рассрочк|предоплат|partial payment|\bdeposit\b|\bbalance paid\b|\b\d+ of \d+ payments", re.I)
 _MOVE = (r"(?:paid|charged|debited|spent|credited|refunded|received|списан[оаы]?|оплачен[оаы]?|зачислен[оаы]?|возвращен[оаы]?|"
          r"оплатил[аи]?|заплатил[аи]?|потратил[аи]?|отдал[аи]?|перев[её]л[аи]?|đã thanh toán|bạn trả|ghi nợ|ghi có)")
 _LINK = (r"(?:you|us|your|the|a|total|of|only|just|exactly|card|account|balance|from|with|using|to|sum|amount|"
@@ -28,47 +24,35 @@ BEFORE = re.compile(rf"(?<!\w){_MOVE}(?:\s+{_LINK}(?!\w)){{0,5}}\s*[:=+−–—
 AFTER = re.compile(rf"\s*(?:(?:was|were|has been|have been|is|успешно)\s+)?{_MOVE}(?!\w)(?!\s+(?:monthly|per|every|each|ежемесячно))", re.I)
 NOT_YET = re.compile(r"(?:(?<!\w)(?:will|would|may|can|could|might|must|should|to|not|never|if|unless|until|get|gets|getting|earn|"
                      r"не|если|буд[уе]т)|n['’]t|['’]ll)(?:\s+(?:you|we|вы|be|been|have|has|already|get|уже))*\s*$", re.I)
-MARK = r"(?:number|no\.|no(?!\w)|id(?!\w)|code|номер|#|№)"
+MARK = r"(?:number|no\.|no(?!\w)|id(?!\w)|номер|#|№)"
 NUMBERS = {kind: re.compile(rf"(?<!\w)(?:{words})\s*[:#№]?\s*(?=[\w.‐-―-]*\d)([a-z0-9][a-z0-9.‐-―-]{{3,40}})(?<!\.)", re.I)
            for kind, words in (("receipt", rf"(?:receipt|чека?|квитанци[ия])\s*{MARK}|номер чека"),
                                ("payment", rf"(?:transaction|payment|операци[ия]|транзакци[ия]|платежа?)\s*{MARK}|номер (?:операции|платежа)"),
-                               ("order", rf"(?:booking|order|pesanan|заказа?)\s*{MARK}|номер (?:заказа|замовлення)|mã đơn hàng|kode booking"),
+                               ("order", rf"(?:booking|order|pesanan|заказа?)\s*(?:code|{MARK})|номер (?:заказа|замовлення)|mã đơn hàng|kode booking"),
                                ("invoice", rf"(?:invoice|сч[её]та?)\s*{MARK}"))}
 MONTHS = {name: i for i, names in enumerate((
     "jan|янв", "feb|фев", "mar|мар", "apr|апр", "may|mei|мая|май", "jun|июн", "jul|июл", "aug|agu|авг", "sep|сен",
     "oct|okt|окт", "nov|ноя", "dec|des|дек"), 1) for name in names.split("|")}
 WORD = "(" + "|".join(MONTHS) + r")[a-zа-я]*\.?"
-STATED = re.compile(
-    r"(?:date paid|paid on|paid|payment date|дата оплаты|оплачено|tanggal \| waktu)\s*:?\s*(?:"
-    rf"(?P<m1>{WORD})\s+(?P<d1>\d\d?),?\s+(?P<y1>\d{{4}})|(?P<d2>\d\d?)\s+(?P<m2>{WORD})\s+(?P<y2>\d{{4}}|\d\d)(?!\d)"
-    r"|(?P<y3>\d{4})-(?P<m3>\d\d)-(?P<d3>\d\d)|(?P<d4>\d\d)\.(?P<m4>\d\d)\.(?P<y4>\d{4}))", re.I)
-STRONG, UNIQUE = ("receipt", "payment"), 8
+_DATE = (
+    rf"(?:(?P<m1>{WORD})\s+(?P<d1>\d\d?),?\s+(?P<y1>\d{{4}})|(?P<d2>\d\d?)\s+(?P<m2>{WORD})\s+(?P<y2>\d{{4}}|\d\d)(?!\d)"
+    r"|(?P<y3>\d{4})-(?P<m3>\d\d)-(?P<d3>\d\d)|(?P<d4>\d\d)\.(?P<m4>\d\d)\.(?P<y4>\d{4}))")
+PAID_ON = r"date paid|paid on|paid|payment date|дата оплаты|оплачено|tanggal \| waktu"
+STATED = re.compile(rf"(?:{PAID_ON})\s*:?\s*" + _DATE, re.I)
+DATED = re.compile(r"(?<!\d)" + _DATE, re.I)
+#: Письмо может назвать день оплаты в соседнем месяце: такие письма ищем с запасом.
+DAYS = rf"(?i){PAID_ON}|(^|\n)[ \t]*>"
 EARLY, LATE = timedelta(days=1), timedelta(days=31)
 
 
 @dataclass(frozen=True)
 class Receipt:
-    """`index` — сумма оплаты среди найденных в тексте, None — денег не двигалось; `same` — её повторы, `parts` — остальные."""
+    """`index` — главная сумма среди найденных в тексте, None — денег не двигалось. `number` — только чека или операции."""
     paid: bool
     index: int | None
-    same: frozenset[int] = frozenset()
-    parts: frozenset[int] = frozenset()
     number: str = ""
-    kind: str = ""  # receipt | payment | order | invoice
-    invoice: str = ""
+    known: str = ""  # любой номер, в том числе заказа или счёта: для пометки о повторе
     when: datetime | None = None
-
-    def identity(self, seller: str) -> str:
-        """Доказанный номер оплаты для склейки писем одного отправителя. Пусто — письма остаются отдельными строками.
-
-        По одному заказу, брони или счёту платят несколько раз, даже в один день: их номер оплату не доказывает.
-        """
-        if self.kind not in STRONG or not seller:
-            return ""
-        day = self.when.date().isoformat() if self.when else ""
-        if len(self.number) < UNIQUE:
-            return ":".join((self.kind, seller, self.number, day)) if day else ""
-        return ":".join((self.kind, seller, self.number))
 
 
 def stated(line: str, after: str) -> bool:
@@ -98,10 +82,9 @@ def _find(label: re.Pattern, body: str, matches: list[re.Match], active: list[in
     return found
 
 
-def _numbers(kind: str, text: str) -> dict[str, str]:
-    """В письме номер с дефисами, в приложенном PDF без них. Номер операции остаётся как есть: им же подписаны уведомления."""
-    found = {re.sub(r"[^a-z0-9]", "", m[1].casefold()): m[1] for m in NUMBERS[kind].finditer(text)}
-    return found if kind == "payment" else {key: key for key in found}
+def _numbers(kind: str, text: str) -> set[str]:
+    """В письме номер с дефисами, в приложенном PDF без них."""
+    return {re.sub(r"[^a-z0-9]", "", m[1].casefold()) for m in NUMBERS[kind].finditer(text)}
 
 
 def _when(m: re.Match) -> datetime | None:
@@ -115,49 +98,43 @@ def _when(m: re.Match) -> datetime | None:
         return None
 
 
+def quoted_on(body: str, start: int) -> datetime | None:
+    """День из шапки цитаты («On Mon, Dec 1, 2025 … wrote:»): она стоит над цитатой и на один «>» мельче."""
+    def depth(line: str) -> int:
+        return re.match(r"[ \t>]*", line)[0].count(">")
+
+    lines = body[:start].split("\n")
+    above = [line.strip(" \t\r>") for line in lines[:-1] if line.strip(" \t\r>") and depth(line) == depth(lines[-1]) - 1]
+    for i in range(len(above) - 1, -1, -1):
+        if above[i].endswith(":") and (m := DATED.search(" ".join(above[max(0, i-2):i+1]))):
+            return _when(m)
+    return None
+
+
 def trusted(when: datetime, received: datetime) -> bool:
     return -EARLY <= received - when <= LATE
 
 
 def read(body: str, subject: str, matches: list[re.Match], quoted: set[int]) -> Receipt | None:
-    """None — не чек одной оплаты: такие суммы разбираются по одной, как раньше."""
+    """None — главной суммы нет, каждая сумма письма остаётся своей строкой."""
     head = subject + "\n" + body[:300]
-    if not DOCUMENT.search(head) or OTHER_SUBJECT.search(subject):
+    if OTHER_SUBJECT.search(subject):
         return None
     active = [i for i in range(len(matches)) if i not in quoted]
     text = subject + "\n" + (body[:matches[min(quoted)].start()] if quoted else body)
-    numbers = {kind: _numbers(kind, text) for kind in NUMBERS}
-    # Две оплаты в одном письме: у каждой свой номер.
-    if any(len(numbers[kind]) > 1 for kind in ("receipt", "payment")):
-        return None
-    days = {when for m in STATED.finditer(text) if (when := _when(m))}
-    if len(days) > 1:
-        return None
-    kind = next((k for k in (*STRONG, "order", "invoice") if len(numbers[k]) == 1), "")
-    number = min(numbers[kind].values()) if kind else ""
-    invoice = min(numbers["invoice"]) if len(numbers["invoice"]) == 1 else ""
+    names = {kind: _numbers(kind, text) for kind in NUMBERS}
+    known = next((min(names[k]) for k in ("invoice", "receipt", "payment", "order") if len(names[k]) == 1), "")
     found, paid = _find(PAID, body, matches, active), True
-    repeats = kind in STRONG
-    if not found.values:
-        due = _find(DUE, body, matches, active)
-        if due.values:
-            found, paid, repeats = due, False, bool(number)
+    if not found.values and DOCUMENT.search(head):
+        if (due := _find(DUE, body, matches, active)).values:
+            found, paid = due, False
         elif not found.zero and PAID_SUBJECT.search(head):
-            found, repeats = _find(TOTAL, body, matches, active), bool(number)
-    moved = _find(MOVED, body, matches, active).values
-    if found.zero and not found.values and not moved:
-        return Receipt(paid, None, parts=frozenset(active))
-    if len(found.values) != 1:
-        return None
-    (total, places), = found.values.items()
-    if len(places) > 1 and (not repeats or SEVERAL.search(text)):
-        return None  # без номера чека не доказать, что это повтор, а не вторая такая же оплата
-    told = {i for i in active if parse_money(matches[i]) and stated(
-        body[max(matches[i-1].end() if i else 0, matches[i].start()-95):matches[i].start()].rstrip().split("\n")[-1], "")}
-    for i in told:
-        moved.setdefault(parse_money(matches[i]), []).append(i)
-    if any(money[0] == total[0] and i not in places for money, hits in moved.items() for i in hits):
-        return None  # другая валюта — это та же оплата, пересчитанная банком
-    same = {i for i in active if parse_money(matches[i]) == total}
-    return Receipt(paid, places[0], frozenset(same), frozenset(active) - same, number, kind, invoice,
-                   min(days, default=None))
+            found = _find(TOTAL, body, matches, active)
+            if not known and any(len(places) > 1 for places in found.values.values()):
+                return None  # «Билет А, итого 30. Билет Б, итого 30»: без номера это не повтор одного итога
+    days = {when for m in STATED.finditer(text) if (when := _when(m))}
+    number = next((min(names[k]) for k in ("receipt", "payment") if len(names[k]) == 1), "")
+    facts = {"number": number, "known": known, "when": min(days) if len(days) == 1 else None}
+    if found.zero and not found.values:
+        return Receipt(paid, None, **facts)
+    return Receipt(paid, next(iter(found.values.values()))[0], **facts) if len(found.values) == 1 else None
