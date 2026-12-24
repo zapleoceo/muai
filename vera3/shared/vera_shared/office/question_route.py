@@ -10,6 +10,7 @@ from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox.project_rules import inbox_project_key
 from vera_shared.office.areas import PERSONAL, area_of, load_rules
+from vera_shared.office.full_brief import whole_step
 from vera_shared.office.pm_consent import asks_approval, question_needs_owner
 from vera_shared.office.pm_engine import WITH_JIRA, WITH_OWNER, WITH_PM, WITH_PRIVATE
 from vera_shared.room.jira_only import is_jira_only
@@ -33,7 +34,7 @@ async def in_jira(db: AsyncSession) -> list[int]:
     return [row.qid for row in rows if jira_only(row)]
 
 
-def first_responder(task: Task, question: Question) -> str:
+async def first_responder(db: AsyncSession, task: Task, question: Question) -> str:
     """Only a plain project question may reach the PM model.
 
     A word about money or access only keeps the question from the model. Duet and DOT read it first, and
@@ -45,5 +46,6 @@ def first_responder(task: Task, question: Question) -> str:
     named = owner_wait(task)
     if question.asked_by == VOICE or asks_approval(question.question, named=named):
         return WITH_OWNER
-    ours = is_personal(task) or named or question_needs_owner(question.question, task.title, task.next_action)
+    ours = is_personal(task) or named or question_needs_owner(
+        question.question, task.title, await whole_step(db, task.task_id, task.next_action))
     return WITH_PRIVATE if ours else WITH_PM

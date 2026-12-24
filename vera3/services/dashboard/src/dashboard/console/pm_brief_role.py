@@ -197,8 +197,8 @@ async def prepare(event: Row) -> roles.Request | roles.Done | roles.Fail | roles
     if row.get("brief") and row.get("models") and all(row.get(k) == v for k, v in basis.items()):
         return await _issue(event, row, {"brief": row["brief"]})  # the old PM wrote it, no model call
     correction = event.get("correction")
-    call = await store.last_call(event["id"]) if correction and correction.startswith(REFUSED) else None
-    return pm_role.brief_request(row, policy.prompt, basis, correction, ((call or {}).get("reply") or {}).get("text"))
+    previous = await store.last_answer(event["id"]) if correction and correction.startswith(REFUSED) else None
+    return pm_role.brief_request(row, policy.prompt, basis, correction, previous)
 
 
 async def apply(event: Row, answer: roles.Answer) -> roles.Done | roles.Fail | roles.Again | roles.Wait:

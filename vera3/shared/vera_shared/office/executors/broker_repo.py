@@ -1,7 +1,7 @@
 """SQL серверного исполнителя брокера: офер с задачей и незакрытая постановка прогона."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from sqlalchemy import exists, select
@@ -18,6 +18,7 @@ from vera_shared.office.executors.broker_marks import (
     submitter_of,
 )
 from vera_shared.office.executors.broker_run_state import ModelPick
+from vera_shared.office.full_brief import whole_step
 
 #: текст карточки, с которым ставился прогон: по нему видно правку, и им повторяется постановка
 CARD_FIELDS = ("project", "title", "next_action", "note")
@@ -105,4 +106,5 @@ async def offered_task(s: AsyncSession, executor_id: str, offer_id: str) -> Offe
                OfficeOfferRow.executor_id == executor_id))).one_or_none()
     if row is None:
         return None
-    return OfferedTask(offer_id, *row)
+    found = OfferedTask(offer_id, *row)
+    return replace(found, next_action=await whole_step(s, found.task_id, found.next_action))

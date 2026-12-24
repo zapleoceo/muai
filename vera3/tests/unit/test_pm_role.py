@@ -1,4 +1,5 @@
 """Who answers an executor's question, and the split of cards between the old PM and the role."""
+import asyncio
 import json
 import re
 
@@ -21,7 +22,7 @@ def first(card, question, asker, *, work, private, owner_wait):
     row = RoomTaskRow(room="main", **card, personal=private, waiting_decision_owner="owner" if owner_wait else None)
     if work:
         row.refs = [{"kind": "jira", "ref": "X-1"}]
-    return question_route.first_responder(row, RoomTaskQuestionRow(question=question, asked_by=asker))
+    return asyncio.run(question_route.first_responder(None, row, RoomTaskQuestionRow(question=question, asked_by=asker)))
 
 
 def reply(**data):

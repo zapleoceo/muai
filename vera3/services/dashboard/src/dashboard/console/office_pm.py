@@ -262,7 +262,6 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
         raise ValueError("room task id conflict")
     task = await db.get(Task, (room, key), with_for_update=True)
     if step != live["brief"]:
-        task.note = live["brief"]
         await record_event(db, room=room, task_id=key, kind="metadata_updated", agent="office_dashboard",
                            source_kind="service", text=live["brief"], data={"action": "full_brief"})
     if live["qa_required"]:

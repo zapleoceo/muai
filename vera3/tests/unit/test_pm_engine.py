@@ -22,19 +22,22 @@ from dashboard.console.department import role_worker, roles, sending, store, wor
 from dashboard.console.inbox import repo
 from dashboard.console.studio_team import state as st
 from sqlalchemy import func, select
+from vera_mcp.room_redact import task_view
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import UsageLogRow
 from vera_shared.db.models_room import (
     RoomMessageRow,
     RoomTaskAnswerRow,
     RoomTaskEventRow,
+    RoomTaskQuestionRow,
     RoomTaskRow,
 )
 from vera_shared.llm.agent_registry import TEMPLATES
-from vera_shared.office import agent_answer, full_brief, pm_engine
+from vera_shared.office import agent_answer, full_brief, pm_engine, question_route
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.room import messages, questions, task_queue, tasks
 from vera_shared.room.lease_instances import register_instance
+from vera_shared.room.task_card import read_card
 
 pytestmark = pytest.mark.asyncio
 ENDED = ("done", "failed", "cancelled")
@@ -342,11 +345,37 @@ async def test_a_long_brief_in_a_code_fence_is_issued_whole_at_once(broker):
         card = await db.get(RoomTaskRow, ("main", "c"))
         history = await db.scalar(select(RoomTaskEventRow.text).where(RoomTaskEventRow.kind == "metadata_updated"))
         assert len(card.next_action) == full_brief.NEXT_ACTION_MAX and card.next_action.startswith(full_brief.HEAD)
-        assert "я" * 2500 in card.note and "Проверка в проде" in card.note and history == card.note
-        whole, card.note = card.note, "Начал"
-        assert await full_brief.whole_step(db, card) == whole  # the reviewer sees all of it
-        card.next_action = "Свой шаг"
-        assert await full_brief.whole_step(db, card) == "Свой шаг"
+        assert "я" * 2500 in history and "Проверка в проде" in history and card.note is None
+        assert await full_brief.whole_step(db, "c", card.next_action) == history  # the reviewer sees all of it
+        assert await full_brief.whole_step(db, "c", "Свой шаг") == "Свой шаг"
+        card.note = "Начал"  # the executor writes its own notes, the brief does not depend on them
+    read = task_view((await read_card(room="main", task_id="c", events=1))["task"])
+    assert read["full_brief"] == history and read["note"] == "Начал"
+
+
+async def test_the_draft_survives_a_failure_of_the_broker(broker):
+    bad = json.dumps({**json.loads(BRIEF), "Тесты": ""})
+    broker.replies = [bad, {"status": "error", "error_code": "host_fault"}, BRIEF]
+    await order()
+    assert (await drive())["state"] == "done"
+    assert [json.loads(body["messages"][1]["content"]).get("previous_answer") for body in broker.bodies] == [None, bad, bad]
+
+
+async def test_money_after_the_beginning_of_a_brief_is_still_a_matter_of_the_owner(broker):
+    text = "Показать поле. " * 200 + "Оплатить хостинг 50 $."
+    qid = await ask("Какой вариант взять, А или Б?")
+    async with get_session() as db:
+        task = await db.get(RoomTaskRow, ("main", "t"))
+        task.next_action = full_brief.card_step(text)
+        question = await db.get(RoomTaskQuestionRow, qid)
+        assert await question_route.first_responder(db, task, question) == pm_engine.WITH_PM
+    async with st.atomic():
+        await st.put(office_pm.KIND, "t", {"brief": text, "state": "ready"})
+    async with get_session() as db:
+        task, question = await db.get(RoomTaskRow, ("main", "t")), await db.get(RoomTaskQuestionRow, qid)
+        assert await question_route.first_responder(db, task, question) == pm_engine.WITH_PRIVATE
+    with pytest.raises(questions.QuestionState):
+        await agent_answer.submit("main", "t", qid, "А", "dot")
 
 
 FAULTS = {"answer": "{}", "broker": {"status": "error", "error_code": "host_fault"},
@@ -369,7 +398,7 @@ async def test_a_trusted_order_without_a_brief_becomes_one_card(broker, fault, t
         assert not list(await db.scalars(select(RoomMessageRow)))  # nobody has to repeat the assignment
         assert (await db.scalar(select(func.count()).where(RoomTaskEventRow.kind == "created"))) == 1
     assert (card.task_id, card.status, card.auto_pickup, card.responsible) == ("c", "open", True, SERVER_DISPATCHER)
-    assert goal in card.note and pm_brief_role.FAILED in card.next_action
+    assert pm_brief_role.FAILED in card.next_action and goal in (await brief_doc())["brief"]
     assert (await brief_doc())["qa_required"] and await receipt_reason() == office_pm.UNPREPARED
 
 
