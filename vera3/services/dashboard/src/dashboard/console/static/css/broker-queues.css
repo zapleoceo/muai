@@ -38,7 +38,7 @@
 .bq-timeouts { grid-template-columns: repeat(auto-fit, minmax(min(100%, 6rem), 1fr)); }
 .bq-help { margin: 5px 0; font-size: var(--fs-m); }
 .bq-add, .bq-save { justify-self: start; }
-.bq-edit-step > :is(.bq-grip, .bq-del), .bq-bar > .bq-reload { min-width: 40px; min-height: 40px; padding: 0 8px; }
+.bq-edit-step > :is(.bq-grip, .bq-del) { min-width: 40px; min-height: 40px; padding: 0 8px; }
 .bq-edit [hidden] { display: none; }
 .bq-video-state {grid-column:1 / -1; padding:0 6px 4px; color:var(--muted); overflow-wrap:anywhere}
 .bq-grip { display: flex; align-items: center; justify-content: center; gap: 3px; cursor: grab; touch-action: none; }

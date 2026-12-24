@@ -2,6 +2,8 @@
 # ruff: noqa: F811
 from __future__ import annotations
 
+import re
+
 import pytest
 from test_console_browser import (  # noqa: F401
     chromium,
@@ -24,6 +26,18 @@ async def test_controls_share_height_and_radius(served, chromium, app, route):
         "all => all.map(e => [Math.round(e.getBoundingClientRect().height), getComputedStyle(e).borderTopLeftRadius])")
     assert shapes and all(shape == [24, "6px"] for shape in shapes), shapes
     assert problems == []
+    await page.context.close()
+
+
+@pytest.mark.parametrize(("app", "route"), [("broker", "pool"), ("broker", "queues"), ("vera", "vera-events"),
+                                            ("office", "prompt-proposals")])
+async def test_section_titles_and_refresh_look_the_same(served, chromium, app, route):
+    page, _ = await open_console(chromium, served, 1280, f"#{route}")
+    title = window(page, app).locator(":is(h1, .bq-bar h2):visible").first
+    await title.wait_for()
+    assert await title.evaluate("e => getComputedStyle(e).fontSize") == "22px"
+    words = window(page, app).locator("button:visible", has_text=re.compile("^Обновить$"))
+    assert await words.count() == 0  # обновление — значок, подпись остаётся для мыши и диктора
     await page.context.close()
 
 
