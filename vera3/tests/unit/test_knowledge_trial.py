@@ -17,7 +17,8 @@ STATS = ("потеряно записей журнала: 0\nотозвано, �
 DOCKER = r"""#!/usr/bin/env bash
 R=$WORLD/replicas; fail(){ [ -e "$WORLD/fail-$1" ]; }
 case "$*" in
-  "ps -a"*) ls "$R";;
+  "ps -a"*) fail ps && exit 1; ls "$R";;
+  "compose config"*) printf '      replicas: 2\n';;
   "ps "*) echo vera3-postgres; ls "$R";;
   inspect*) [ -e "$R/${!#}" ] || exit 1; printf 'true healthy\nKNOWLEDGE_QUEUE=%s\n' "$(cat "$R/${!#}")";;
   *shadow.yml\ up*) fail shadow && exit 1
@@ -32,7 +33,7 @@ case "$*" in
     *pg_trigger*) fail sql || cat "$WORLD/left";;
     *baseline-probe*) cat "$WORLD/p95";;
     *pg_stat_activity*) cat "$WORLD/age";;
-    *to_regclass*) [ "$(cat "$WORLD/left")" = 0 ] && echo f || echo t;;
+    *to_regclass*) fail regclass && exit 1; [ "$(cat "$WORLD/left")" = 0 ] && echo f || echo t;;
     *"from knowledge_facts"*) cat "$WORLD/facts";;
     *"from knowledge_changes"*) echo "3|1";;
   esac;;
@@ -154,6 +155,31 @@ def test_a_failed_rollback_is_not_a_success(world: World, fault: str) -> None:
     assert world.modes() == ["off", "off"] and world.read("left") == "9" and world.cron.exists()
     world.put("facts", "0")
     (world.base / "fail-rollback").unlink(missing_ok=True)
+    assert world.guarded()
+
+
+def test_silence_about_facts_does_not_allow_the_rollback(world: World) -> None:
+    world.put("fail-regclass", "")
+    world.put("facts", "4")
+    assert world.run().returncode == 1 and world.read("left") == "9"
+    (world.base / "fail-regclass").unlink()
+    assert not world.guarded() and world.read("left") == "9", "факты есть, откат их сотрёт"
+    world.put("facts", "0")
+    assert world.guarded()
+
+
+def test_a_copy_missing_before_the_start_is_noticed(world: World) -> None:
+    (world.base / "replicas/t-2").unlink()
+    assert world.run().returncode == 1
+    assert world.read("left") == "0" and not world.cron.exists()
+
+
+def test_losing_the_list_of_copies_stops_the_trial_and_keeps_the_guard(world: World) -> None:
+    process = world.begin()
+    world.put("fail-ps", "")
+    assert process.wait(30) == 1
+    assert world.read("left") == "9" and world.cron.exists()
+    (world.base / "fail-ps").unlink()
     assert world.guarded()
 
 

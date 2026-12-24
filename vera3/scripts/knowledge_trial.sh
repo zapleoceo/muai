@@ -29,6 +29,8 @@ sql(){ psql_in 20 <<< "$1"; }
 compose(){ (cd "$ROOT/infra" && timeout -k 10 180 docker compose "$@" </dev/null); }
 replicas(){ timeout 20 docker ps -a --filter label=com.docker.compose.project=vera3 \
   --filter label=com.docker.compose.service=brain-triage --filter label=com.docker.compose.oneoff=False --format '{{.Names}}'; }
+# Сколько копий задано в compose; сколько запущено — ещё не ответ.
+wanted(){ compose config brain-triage 2>/dev/null | sed -nE 's/^ +replicas: "?([0-9]+)"?$/\1/p'; }
 # running, здоровье, режим
 replica(){ timeout 20 docker inspect -f '{{.State.Running}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}{{range .Config.Env}}
 {{.}}{{end}}' "$1" | awk 'NR==1{s=$0} /^KNOWLEDGE_QUEUE=/{sub(/^[^=]*=/,""); m=$0} END{print s, m}'; }
@@ -79,16 +81,20 @@ alarm(){ say "ТРЕВОГА: $1"
   curl -s -m 10 -o /dev/null -K - --data-urlencode "text=Проба Wiki не убралась сама: $1. Сторож повторяет каждую минуту." <<< "url=https://api.telegram.org/bot$token/sendMessage
 data=chat_id=$owner" || true; }
 
-restore(){ local i left facts
+restore(){ local i left facts table
   [ -e "$STATE/owned" ] || { say "пробы нет, убирать нечего"; return 0; }
   for i in 1 2 3; do compose up -d --no-build --no-deps brain-triage >/dev/null 2>&1 && break; sleep "$PAUSE_S"; done
   wait_in off || { alarm "не все копии brain-triage выключены"; return 1; }
   say "выключена на всех копиях"
   stats > "$STATE/final-stats" || say "итоговых счётчиков нет"
-  if [ "$(sql "select to_regclass('public.knowledge_facts') is not null")" = t ]; then
-    facts=$(sql "select count(*) from knowledge_facts")
-    [ "$facts" = 0 ] || { alarm "в knowledge_facts не пусто (${facts:-нет ответа}), откат не делаю"; return 1; }
-  fi
+  # Только явное «таблицы нет» или «фактов ноль»: молчание базы откат не разрешает.
+  table=$(sql "select to_regclass('public.knowledge_facts') is not null") || table=""
+  case "$table" in
+    f) ;;
+    t) facts=$(sql "select count(*) from knowledge_facts") || facts=""
+      [ "$facts" = 0 ] || { alarm "в knowledge_facts не пусто (${facts:-нет ответа}), откат не делаю"; return 1; };;
+    *) alarm "база не ответила, есть ли knowledge_facts, откат не делаю"; return 1;;
+  esac
   for i in 1 2 3 4 5; do psql_in 60 < "$STATE/rollback.sql" && break; sleep "$PAUSE_S"; done
   left=$(leftovers); [ "$left" = 0 ] || { alarm "откат 129 не прошёл, осталось: ${left:-нет ответа}"; return 1; }
   say "129 откачена, остатков 0"
@@ -104,14 +110,15 @@ finish(){ trap - EXIT; trap '' INT TERM HUP
 take_locks(){ exec 8>"$STATE/run.lock" 9>"$DEPLOY_LOCK" || return 1
   flock -n 8 || return 2; echo $$ > "$STATE/pid"; flock -w "$1" 9 || return 3; }
 
-check_minute(){ local names name n bad pg
+check_minute(){ local copies names name n bad pg
   while [ "$(date +%s)" -lt "$1" ]; do
     n=$(pass_age); need "длительность прохода" "$n"; over "$n" "$LONGEST" && LONGEST=$n
     over "$n" 3 && stop "проход дольше 3 с: $n"; sleep 1
   done
   all_in shadow || stop "копии brain-triage не все на месте, здоровы и в тени"
   MEMORY=""
-  for name in $(replicas); do
+  copies=$(replicas) && [ "$(wc -w <<< "$copies")" -eq "$(cat "$STATE/replicas")" ] || stop "нет полного списка brain-triage"
+  for name in $copies; do
     n=$(memory "$name"); need "память $name" "$n"; MEMORY+="$name=$n "; over "$n" 200 && stop "память $name $n МБ"
     bad=$(log_errors "$name" "$SINCE" "$QUEUE_ERRORS"); need "журнал $name" "$bad"; [ "$bad" = 0 ] || { queue_errors "$name"; stop "ошибки очереди: $bad"; }
   done
@@ -147,7 +154,9 @@ start(){ local names name base end minute=0 next
   [ ! -e "$STATE/owned" ] || refuse "прошлая проба не убрана"
   take_locks 0 || refuse "идёт выкладка или другая проба"
   rm -f "${STATE:?}/alarmed" "${STATE:?}/final-stats" "${STATE:?}/reason"
-  names=$(replicas) || refuse "нет списка brain-triage"; wc -w <<< "$names" | tr -d ' ' > "$STATE/replicas"
+  names=$(replicas) || refuse "нет списка brain-triage"
+  base=$(wanted); [[ "$base" =~ ^[1-9][0-9]*$ ]] || refuse "неизвестно, сколько копий brain-triage задано"
+  echo "$base" > "$STATE/replicas"
   all_in off || refuse "brain-triage не весь здоров и выключен"
   for name in $names; do timeout 60 docker exec "$name" python -c 'from vera_shared.knowledge.sift import _has_money' </dev/null || refuse "в $name старый код"; done
   [ "$(leftovers)" = 0 ] || refuse "129 уже в базе или база не ответила"
