@@ -1,6 +1,7 @@
 /** Стол Vera OS: дашборд, независимые окна и док снизу. На узком экране
  * окно занимает весь рабочий стол. Положение окон хранится на сервере (`layout.js`).
  * Карточки и формы открываются в рабочей области окна (`dialog.inspector`, см. `modal`). */
+import { resetArrangement } from "./arrange.js";
 import { box, button, empty, errorPanel, h, hide, icon, span, tool } from "../kit.js";
 import { APPS, MOVED, appOf, menuSections, parentOf, sectionOf } from "../apps.js";
 import { patchChildren } from "../patch.js";
@@ -165,6 +166,7 @@ export function desktop({ render, mount, onChange, layout }) {
       bounds(w);
     }
     layout.reset();
+    resetArrangement();
     if (!active) open("office");
   }
 

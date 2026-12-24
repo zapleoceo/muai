@@ -1,8 +1,11 @@
 # Дашборд Офиса по фактам
 
-Раздел «Офис → Дашборд» (`#office-telemetry`) использует защищённый маршрут
-`GET /console/api/office/telemetry?period=24h|7d|30d` (`office_telemetry`).
-Время хранится в UTC и подписывается в локальном часовом поясе браузера.
+Экрана «Офис → Дашборд» сейчас нет: владелец убрал его 25.12.2026, страницу нарисуют заново. Ссылка `#office-telemetry` открывает SLA.
+Сбор замеров, таблицы, расчёты и маршруты остались. Маршруты `GET /console/api/office/telemetry` и `GET /console/api/office/accounting`
+пока не зовёт ни один экран. Описания подписей, полос и линий ниже говорят, что означают данные, и пригодятся новому экрану.
+
+Данные отдаёт защищённый маршрут `GET /console/api/office/telemetry?period=24h|7d|30d` (`office_telemetry`).
+Время хранится в UTC.
 Маршрут read-only; заголовки, тела, причины, вопросы и ответы не отдаёт.
 
 - Входящие: столбики зарегистрированных поступлений из `inbox_items.received_at` по каналам.
@@ -78,8 +81,7 @@
 
 ## План и факт закрытых карточек
 
-Раскрытие под дашбордом читает `GET /console/api/office/accounting?period=&agent=&stage=&project=`
-(`office_accounting_report`, `office_accounting`) при открытии, смене периода или фильтра. Живых обновлений у него нет.
+Сводку отдаёт `GET /console/api/office/accounting?period=&agent=&stage=&project=` (`office_accounting_report`, `office_accounting`).
 В выборку входят завершённые карточки комнаты Офиса, последний раз закрытые в периоде, не больше 500 последних
 (`closed_cards`). Правила одной карточки описаны в `task-effort.md`.
 

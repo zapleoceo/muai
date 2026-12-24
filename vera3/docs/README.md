@@ -28,6 +28,7 @@ in the commit message (for cosmetic refactors only).
 | [console-library.md](./console-library.md) | Значки и портреты Пульта вне git: адрес, папка на сервере, список соответствий |
 | [console-controls.md](./console-controls.md) | Общие элементы Пульта: список, календарь, окно с формой |
 | [mcp-hub.md](./mcp-hub.md) | MCP-хаб: один вход `/hub/mcp` для агентов, апстримы по проектам, токен и права на агента, зашифрованные секреты, журнал вызовов, админка `/hub` |
+| [console-arrange.md](./console-arrange.md) | Перестановка значков дока и блоков рабочего стола мышью и касанием |
 | [mcp-inventory-2026-11-27.md](./mcp-inventory-2026-11-27.md) | Инвентаризация MCP-соединений владельца на 27.11.2026 (исходные данные хаба) |
 | [office-lease-identity.md](./office-lease-identity.md) | Аренда задач по экземплярам: principal × instance × epoch, `room_instance_hello`, rebind/takeover, legacy и канарейка (миграция 067) |
 | [office-self-pickup.md](./office-self-pickup.md) | Исполнители берут карточки сами: `OFFICE_SELF_PICKUP`, серверные исполнители, правила сторожа, откат |

@@ -63,7 +63,7 @@ def matches_statement(row: dict, key: str, account: dict, tx: dict) -> bool:
             and Decimal(row["amount"]) == abs(Decimal(tx["amount"])))
 
 
-async def read(before_day: str = "", before_id: str = "") -> dict:
+async def read(before_day: str = "", before_id: str = "", *, limit: int | None = 500) -> dict:
     rows = [row for row in await fr.rows(ledger.STORE) if row.get("kind")]
     settings = await st.rows(balances.STORE)
     today = ledger.today()
@@ -141,15 +141,15 @@ async def read(before_day: str = "", before_id: str = "") -> dict:
         connections.append({"account": "Bybit", "currency": "USD", "connection": "Bybit",
                             "contact": status.get("last_sync") if status.get("scope") == "all"
                             and not status.get("errors") else None})
-        for doc in await st.rows(bybit_sync.STORE):
-            if not doc["id"].startswith(scope + "/"):
-                continue
+        months = [doc for doc in await st.rows(bybit_sync.STORE) if doc["id"].startswith(scope + "/")]
+        answered = await bybit_sync.confirmed(tx for doc in months for tx in doc.get("items", {}).values())
+        for doc in months:
             for key, tx in doc.get("items", {}).items():
                 if key in posted_ids or tx["day"] > through:
                     continue
                 operations.append({**{k: tx[k] for k in ("id", "day", "amount", "currency", "kind", "title")},
                                    "account": "Bybit", "account_id": account_id("bybit", scope), "account_source": "Bybit",
-                                   "movement_day": tx["day"], "origin": "candidate"})
+                                   "movement_day": tx["day"], "origin": "candidate", **answered.get(key, {})})
 
     if poster.requested():
         charges, connected, reading = await poster_sync.overview(through)
@@ -175,7 +175,6 @@ async def read(before_day: str = "", before_id: str = "") -> dict:
                 connections.append({"account": account["account"], "currency": currency,
                                     "connection": None, "contact": None})
                 seen.add(key)
-    limit = 500
     names = sorted({r[k] for r in operations for k in ("account", "target") if r.get(k)})
     choices = account_options(operations)
     if before_day and before_id:
@@ -184,4 +183,4 @@ async def read(before_day: str = "", before_id: str = "") -> dict:
     return {"balances": chart, "items": page, "coverage": coverage,
             "connections": connections, "accounts": names, "account_options": choices,
             "next": {"before_day": page[-1]["movement_day"], "before_id": page[-1]["id"]}
-            if len(operations) > limit else None}
+            if limit and len(operations) > limit else None}

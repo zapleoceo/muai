@@ -10,6 +10,7 @@ import { widgets } from "./shell/desktop.js";
 import { desktop } from "./shell/desk.js";
 import { api } from "./api.js";
 import { createLayout } from "./shell/layout.js";
+import { arrange, reloadArrangement } from "./shell/arrange.js";
 import { watchSignOut } from "./signout.js";
 import { refreshNames } from "./names.js";
 import { invalidate, store } from "./store.js";
@@ -121,7 +122,11 @@ const desk = desktop({
 });
 const ctx = studioContext(desk, { task: openTask });
 topBar(ctx);
+const dock = document.getElementById("dock");
+arrange({ name: "dock", container: dock, items: () => [...dock.querySelectorAll(":scope > button[data-id]")],
+  key: (el) => el.dataset.id, fail: toast });
 const board = widgets(ctx, officeOpen);
+reloadArrangement();
 desk.onReveal = board.show;
 const loginDestination = returnCard();
 if (!route(location.hash || loginDestination)) desk.reveal();
@@ -136,7 +141,7 @@ addEventListener(AREA_EVENT, () => {
 startLive(async (topics) => {
   if (topics === null || topics.has("tasks")) await refreshNames();
   const jobs = topics === null ? [store.topic("*")] : [...topics].map(([topic, cursor]) => store.topic(topic, cursor));
-  if (topics === null || topics.has("prefs")) jobs.push(layout.remote());
+  if (topics === null || topics.has("prefs")) jobs.push(layout.remote(), reloadArrangement());
   if (topics === null || topics.has("hub")) {
     invalidate();
     jobs.push(board.refreshHub());

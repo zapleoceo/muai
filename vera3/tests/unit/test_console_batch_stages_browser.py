@@ -1,4 +1,4 @@
-"""Cards given together, in Chromium: the board, the section of executors and the open card tell the real stage."""
+"""Cards given together, in Chromium: the board and the open card tell the real stage."""
 from __future__ import annotations
 
 from datetime import timedelta
@@ -97,30 +97,6 @@ async def test_every_stage_is_named(served, chromium, sqlite_db, on, width) -> N
         await page.context.close()
 
 
-@pytest.mark.parametrize("width", [375, 1280])
-async def test_only_a_started_card_is_shown_as_work(served, chromium, sqlite_db, on, width) -> None:  # noqa: F811
-    await _seed(sqlite_db)
-    page, errors = await browser.open_console(chromium, served, width, "#agents-now")
-    try:
-        root = browser.view(page, "agents-now")
-
-        def row(lane: str, title: str):
-            return root.locator(f".an-section[data-lane={lane}] .an-row",
-                                has=page.get_by_role("button", name=f"«{title}»", exact=True))
-
-        await expect(row("work", TITLES["st-1"])).to_contain_text("в работе")
-        await expect(row("work", TITLES["st-1"]).locator(".an-more")).to_have_count(0)
-        await expect(row("wait", TITLES["st-2"])).to_contain_text(f"ждёт → карточку «{TITLES['st-1']}»")
-        await expect(row("wait", TITLES["st-3"])).to_contain_text("ждёт → свою очередь")
-        await expect(row("wait", TITLES["st-3"])).to_contain_text("выдана, не начата · 3")
-        await expect(root.locator(".an-section[data-lane=stuck]")).to_have_count(0)
-        assert await browser.no_sideways_scroll(page)
-        await browser.shot(page, f"{width}-batch-now")
-        assert errors == []
-    finally:
-        await page.context.close()
-
-
 async def test_words_of_a_stage(served, chromium) -> None:
     page, errors = await browser.open_console(chromium, served, 1280)
     try:
@@ -129,13 +105,8 @@ async def test_words_of_a_stage(served, chromium) -> None:
           const {statusOf} = await import('./static/js/ui.js');
           const {flowStage, cardView} = await import('./static/js/shell/virtual-office-model.js');
           const {cardPath} = await import('./static/js/shell/virtual-office-path.js');
-          const {buildNow} = await import('./static/js/views/agents-now-model.js');
           const {workers} = await import('./static/js/views/agent-directory.js');
           const {assignments} = await import('./static/js/views/executors.js');
-          const now = Date.parse('2026-12-24T12:00:00Z'), hours = n => new Date(now - n * 3600e3).toISOString();
-          const lane = (stage, extra, more) => { const {counts} = buildNow({board:{generated_at:hours(0),
-              items:[{...item(stage, extra, more), room:'main', task_id:'x', held_since:hours(5)}]}}, {now});
-            return Object.keys(counts).find(key => counts[key]); };
           const person = {agent:'dot', session:'One', tasks:[], assigned:[], reserved:[{room:'main', task_id:'x', title:'X'}]};
           const item = (stage, extra = {}, more = {}) => ({state:'in_progress', holder:{agent:'dot'},
             batch:{stage, since:null, reported:false, after:[], after_hidden:false, overdue:false, ...extra}, ...more});
@@ -151,9 +122,6 @@ async def test_words_of_a_stage(served, chromium) -> None:
             silent: [['next', {overdue:true}], ['next'], ['given'], ['active']]
               .map(([s, more]) => statusOf(item(s, more, {state:'stale_progress'})).group),
             late: flowStage(item('next', {overdue:true}, {state:'stale_progress'})),
-            now: [lane('next', {since:hours(.2)}), lane('next', {since:hours(1.5)}), lane('next', {since:hours(3), overdue:true},
-              {state:'stale_progress'}), lane('given', {since:hours(5)}), lane('active', {since:hours(.2)}, {progress_age_s:60})],
-            alone: buildNow({overview:{executors:[person]}}, {now}).counts,
             person: [workers({people:[person]})[0].stateName, assignments(person)[0][1]],
             flow: ['next', 'given', 'waiting', 'active'].map(s => flowStage(item(s))),
             view: ['given', 'active'].map(s => cardView(item(s)).stage),
@@ -168,8 +136,6 @@ async def test_words_of_a_stage(served, chromium) -> None:
         assert found["asks"] == "? Нужен ваш ответ" and found["paused"] == "На паузе"
         assert found["silent"] == ["stuck", "waiting", "waiting", "stuck"] and found["late"] == "problems"
         assert found["flow"] == ["wait", "wait", "wait", "work"] and found["view"] == ["waiting", "work"]
-        assert found["now"] == ["wait", "stuck", "stuck", "wait", "work"]
-        assert found["alone"] == {"stuck": 0, "wait": 1, "work": 0, "none": 0}
         assert found["person"] == ["Вне сети", "Выдана, не начата"]
         assert found["path"] == ["Взята", "Выдана"]
         assert errors == []
@@ -193,27 +159,20 @@ async def test_every_screen_counts_the_same(served, chromium, sqlite_db, on, wid
           const {api} = await import('./static/js/kit.js');
           const {mapData} = await import('./static/js/shell/virtual-office-model.js');
           const {groupTasks} = await import('./static/js/store.js');
-          const {buildNow} = await import('./static/js/views/agents-now-model.js');
           const [board, overview, telemetry] = await Promise.all(['queue/board', 'overview', 'office/telemetry'].map(p => api(p)));
           const mine = board.items.filter(i => i.task_id.startsWith('st-'));
           const only = {...board, items:mine}, groups = groupTasks(mine);
           const {metrics} = mapData(only, null, 'all');
-          const now = buildNow({board:only, overview}, {now:Date.parse(board.generated_at + 'Z')}).rows;
           const total = key => overview.executors.reduce((n, e) => n + (e[key] ?? []).filter(t => t.task_id.startsWith('st-')).length, 0);
           return {
             board: [groups.work.length, groups.waiting.length], map: [metrics.work, metrics.wait],
-            now: [now.work.reduce((n, row) => n + 1 + row.more.length, 0), now.wait.length],
             header: [total('tasks'), total('reserved')],
             telemetry: [telemetry.current.tasks.states.working, telemetry.current.tasks.states.reserved],
           };
         }""")
-        assert found == dict.fromkeys(("board", "map", "now", "header", "telemetry"), [1, 2])
+        assert found == dict.fromkeys(("board", "map", "header", "telemetry"), [1, 2])
         await gantt.scroll_into_view_if_needed()
         await browser.shot(page, f"{width}-batch-desk")
-        await page.evaluate("location.hash = '#office-telemetry'")
-        states = page.locator("dl.od-states", has=page.locator("[data-state=reserved]"))
-        await expect(states.locator("[data-state=reserved]")).to_have_text("2")
-        await expect(states).to_contain_text("Выданы, не начаты")
         assert await browser.no_sideways_scroll(page)
         assert errors == []
     finally:

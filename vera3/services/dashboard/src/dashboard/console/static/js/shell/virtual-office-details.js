@@ -1,10 +1,9 @@
 /** Как участник выглядит в списке и в правой панели. Неизвестное названо словами, а не пустым местом. */
 import { h } from "../dom.js";
-import { duration, when } from "../format.js";
+import { duration, utcMs, when } from "../format.js";
 import { svg } from "../kit.js";
 import { AGENTS, avatar } from "../portraits.js";
 import { actorName, agentName, plural } from "../ui.js";
-import { utcMs } from "../views/agents-now-model.js";
 import { cardLoad, zoneOf } from "./virtual-office-model.js";
 import { ago, brief, eventText, exchanged, mainCard } from "./virtual-office-people.js";
 
