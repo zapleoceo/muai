@@ -145,7 +145,7 @@ def _gh(tools: Path, heads: dict[int, str]) -> dict[str, str]:
     """Подставной gh: последний коммит PR из `heads`, на остальное — «review BLOCK». Возвращает окружение."""
     gh, cases = tools / "gh", "".join(f"  {pr}) echo {sha};;\n" for pr, sha in heads.items())
     gh.write_text(f'#!/usr/bin/env bash\necho "$1 $2 $3 $5" >> "{(tools / "calls").as_posix()}"\n'
-                  f'[ "$5" = headRefOid ] || exec echo "review BLOCK"\n'
+                  '[ "$5" = headRefOid ] || exec echo "review BLOCK"\n'
                   f'case "$3" in\n{cases}  *) exit 1;;\nesac\n')
     gh.chmod(0o755)
     return dict(os.environ, PATH=f"{tools}{os.pathsep}{os.environ['PATH']}")
