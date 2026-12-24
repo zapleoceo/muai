@@ -1,12 +1,16 @@
-"""Текстовые помощники сопоставления имён: слова, падежные окончания, окно рядом, начало предложения."""
+"""Текстовые помощники сопоставления имён: слова, падежные окончания, имя целиком, начало предложения."""
 from __future__ import annotations
 
 import re
 
 from vera_shared.graph.dupe_keys import word_key
+from vera_shared.links.name_forms import name_group
 
-#: Слова полного имени должны стоять рядом: «Иван ... Петров» через абзац — не имя.
-NAME_WINDOW = 5
+#: Падежное окончание не длиннее этого: «Марк» — не «Маркетинг».
+_MAX_ENDING = 2
+#: Отчество в ключах `word_key` (ч → k), любой падеж: -ович, -евич, Ильич, -овна, -івна, -инична.
+_PATRONYMIC = re.compile(r"(?:[oe]vik|^ilik|[oei]vn|inikn)\w{0,3}$")
+_BREAK = re.compile(r"[\n,.;:!?()|/]")
 WORD = re.compile(r"[^\W\d_]{2,}", re.UNICODE)
 USERNAME = re.compile(r"@([A-Za-z0-9_]{4,32})")
 #: Перед словом стоит это (или начало текста) — слово открывает предложение: заглавная буква
@@ -22,7 +26,7 @@ def same_word(key: str, word: str) -> bool:
     """Тот же слово с точностью до падежного окончания."""
     if word == key:
         return True
-    return len(key) > 3 and word.startswith(key[:-1])
+    return len(key) > 3 and word.startswith(key[:-1]) and len(word) <= len(key) + _MAX_ENDING
 
 
 def text_words(text: str) -> list[tuple[str, str]]:
@@ -34,13 +38,31 @@ def sentence_initial(text: str, offset: int) -> bool:
     return not before or before[-1] in _SENTENCE_END
 
 
-def find_word(words: list[tuple[str, str]], key: str) -> list[int]:
-    return [i for i, (k, _) in enumerate(words) if same_word(key, k)]
+def full_name_slots(words: list[str]) -> list[set[str]]:
+    """Что должно встретиться, чтобы имя было названо целиком: все слова, кроме отчества;
+    формы одного имени («Dima … Dmytro») — одно место."""
+    slots: dict[object, set[str]] = {}
+    for word in words:
+        if not _PATRONYMIC.search(word):
+            group = name_group(word)
+            slots.setdefault(word if group is None else group, set()).add(word)
+    return list(slots.values())
 
 
-def near(positions: list[list[int]]) -> bool:
-    """Есть ли выбор по одной позиции из каждого списка, где соседние слова в окне."""
-    def chain(last: int, rest: list[list[int]]) -> bool:
-        return not rest or any(abs(p - last) <= NAME_WINDOW and chain(p, rest[1:])
-                               for p in rest[0])
-    return any(chain(p, positions[1:]) for p in positions[0])
+def name_end(slots: list[set[str]], words: list[tuple[str, str]], gaps: list[str],
+             start: int) -> int | None:
+    """Конец имени, начатого словом `start`: все его слова подряд в любом порядке, между ними
+    допустимо отчество; запятая, точка или новая строка имя обрывают. None — имени тут нет."""
+    left = list(slots)
+    for i in range(start, len(words)):
+        if i > start and _BREAK.search(gaps[i - 1]):
+            return None
+        key = words[i][0]
+        slot = next((s for s in left if any(same_word(w, key) for w in s)), None)
+        if slot is not None:
+            left.remove(slot)
+            if not left:
+                return i + 1
+        elif i == start or not _PATRONYMIC.search(key):
+            return None
+    return None

@@ -190,7 +190,7 @@ async def mentioning_events(entity_id: int, limit: int = MENTIONS_SHOWN, *,
 
 
 async def mention_counts(entity_id: int) -> dict[str, int]:
-    """События с упоминанием в области и прозвищные упоминания, отброшенные как «вне области»."""
+    """События с упоминанием в области и неподтверждённые: прозвище вне области, имя-кандидат."""
     async with get_session() as s:
         try:
             rows = (await s.execute(text(
