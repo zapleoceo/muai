@@ -86,9 +86,10 @@ def after_ci(ident: int) -> asyncio.Task | None:
     return _start(ident) if enabled() else None
 
 
+def in_flight() -> set[int]:
+    return {int(task.get_name()) for task in _running}
+
+
 def ask_again(idents: list[int]) -> None:
-    """A letter whose request is still on its way is not asked about twice."""
-    busy = {task.get_name() for task in _running}
     for ident in idents:
-        if str(ident) not in busy:
-            _start(ident)
+        _start(ident)

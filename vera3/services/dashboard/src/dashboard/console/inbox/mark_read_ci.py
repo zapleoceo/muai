@@ -7,7 +7,6 @@ from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_mail import OfficeMailItemRow as Signal
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.mail_intake import trust
 from vera_shared.office.mail_intake.ci_green import is_green
 from vera_shared.office.mail_intake.ci_mail import failure_repo, run_links
@@ -28,7 +27,7 @@ from dashboard.console.inbox.policy import Row, visible, work
 from dashboard.console.waits import OWNER_NAMES
 
 # Why a checked run needs nobody: it is green now. Cancelled, startup failure and the rest are not here.
-_NOTHING_TO_DO = (SUCCEEDED, SUPERSEDED)
+NOTHING_TO_DO = (SUCCEEDED, SUPERSEDED)
 # "Run failed: workflow - branch (sha)". A title written by a person ends with "(Issue #N)" and the like.
 _RUN_SUBJECT = re.compile(r"\[[^\]]+\] (?:PR )?[Rr]un failed: .+ - .+ \([0-9a-f]{7}\)")
 _HOLDERS = ("responsible", "lease_holder", "owner", "waiting_decision_owner", "pending_handoff_to")
@@ -63,9 +62,9 @@ def _owners(card: Task) -> bool:
     return is_personal(card) or bool(names & OWNER_NAMES)
 
 
-def _taken(card: Task) -> bool:
-    """Done, or somebody has it. The server dispatcher in `responsible` means it still looks for one."""
-    return (card.status == "done" or (card.responsible or "").strip() not in ("", SERVER_DISPATCHER)
+def taken(card: Task) -> bool:
+    """Done, or a live lease. `responsible` proves nothing: the PM supervision writes a name there itself."""
+    return (card.status == "done"
             or live_holder(card.lease_holder, card.lease_until, utc_naive_now()) is not None)
 
 
@@ -77,7 +76,7 @@ async def _with_developer(keys: list[str], green: bool) -> bool:
             return False
         for card in cards:
             if (card.status not in (*LIVE_STATUSES, "done") or card.recovery_hold
-                    or not (green or _taken(card)) or _owners(card) or (await owner_block(s, card)).active):
+                    or not (green or taken(card)) or _owners(card) or (await owner_block(s, card)).active):
                 return False
     return True
 
@@ -92,7 +91,7 @@ async def _settled(row: Row, receipt: Row) -> bool:
         return False
     decision, tasks = receipt.get("decision"), receipt.get("task_ids")
     if item.decision == "ignored":
-        return (item.reason in _NOTHING_TO_DO and decision == "memory"
+        return (item.reason in NOTHING_TO_DO and decision == "memory"
                 and not tasks and not receipt.get("task_id"))
     return (item.decision in LINKED and decision == "action" and bool(tasks)
             and tasks == item.task_ids and receipt.get("task_id") == tasks[0]

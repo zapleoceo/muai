@@ -6,12 +6,14 @@ No mail text, subject or address reaches the audit row.
 """
 from __future__ import annotations
 
+import asyncio
 import os
 from typing import Any
 
 import httpx
 from fastapi import APIRouter, HTTPException
 from fastapi import Request as HttpRequest
+from sqlalchemy import select
 from vera_shared.auth import internal_secret_ok
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_mcp import McpAuditRow
@@ -25,6 +27,7 @@ MODIFY_SCOPES = frozenset({"https://www.googleapis.com/auth/gmail.modify", "http
 UNREAD = "UNREAD"
 # Gmail's own marks that the owner may want this letter.
 _KEPT = frozenset({"STARRED", "IMPORTANT"})
+_auditing = asyncio.Lock()
 
 
 def permit_client() -> httpx.AsyncClient:
@@ -75,10 +78,19 @@ def _keep_reason(message: dict[str, Any]) -> str | None:
 
 
 async def _audit(message_id: str, facts: dict[str, Any]) -> None:
+    """One row per letter and answer. This service is one process, so the lock covers every caller."""
     before, after = facts.get("before"), facts.get("after")
-    async with get_session() as db:
+    async with _auditing, get_session() as db:
+        same = await db.scalar(select(McpAuditRow).where(
+            McpAuditRow.target_kind == gmail_mark_read.AUDIT_KIND,
+            McpAuditRow.target_id == facts["event_id"],
+            McpAuditRow.args["result"].as_string() == facts["result"]).limit(1))
+        if same is not None:
+            same.args = {**same.args, "tries": same.args.get("tries", 1) + 1}
+            return
         db.add(McpAuditRow(
-            client="internal/inbox", tool="mark_read", target_kind=gmail_mark_read.AUDIT_KIND, target_id=None,
+            client="internal/inbox", tool="mark_read", target_kind=gmail_mark_read.AUDIT_KIND,
+            target_id=facts["event_id"],
             args={"message_id": message_id, "account_id": facts.get("account_id"),
                   "event_id": facts["event_id"], "result": facts["result"]},
             before=None if before is None else {"unread": before},
@@ -131,7 +143,7 @@ async def _perform(body: MarkRead, mode: str, facts: dict[str, Any]) -> str:
 
 
 async def mark_read(body: MarkRead) -> dict[str, Any]:
-    """Repeatable: a message that is already read is left alone. Every attempt is audited."""
+    """Repeatable: a message that is already read is left alone. Every answer is audited."""
     facts: dict[str, Any] = {"result": "error", "event_id": body.event_id}
     try:
         facts["result"] = await _perform(body, gmail_mark_read.mode(), facts)

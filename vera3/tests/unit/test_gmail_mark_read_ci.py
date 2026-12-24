@@ -134,13 +134,12 @@ async def test_general_rule_still_refuses_a_ci_text():
 
 @pytest.mark.parametrize("status", ["open", "in_progress", "blocked"])
 @pytest.mark.parametrize("held,expected", [
-    ({}, False), ({"responsible": "Server_Dispatcher"}, False), ({"responsible": " "}, False),
-    ({"responsible": "author"}, True),
+    ({}, False), ({"responsible": "PM_Astra_Acer"}, False), ({"responsible": "author"}, False),
     ({"lease_holder": "dot", "lease_until": utc_naive_now() + timedelta(hours=1)}, True),
     ({"lease_holder": "dot", "lease_until": utc_naive_now() - timedelta(minutes=1)}, False),
     ({"lease_holder": "dot", "lease_until": None}, False)])
 async def test_unfinished_card_needs_somebody(sqlite_db, status, held, expected):
-    await card(**{"status": status, "responsible": None, **held})
+    await card(**{"status": status, "lease_holder": None, **held})
     await journal()
     assert await admitted(*ci_letter()) is expected
 
@@ -150,7 +149,7 @@ async def test_unfinished_card_needs_somebody(sqlite_db, status, held, expected)
     ("pending", {}, False), (None, {}, False), ("succeeded", {"recovery_hold": True}, False),
     ("succeeded", {"waiting_decision_owner": "owner"}, False)])
 async def test_green_run_needs_no_holder(sqlite_db, later, changes, expected):
-    await card(responsible=None, **changes)
+    await card(lease_holder=None, **changes)
     await journal()
     async with get_session() as db:
         (await db.get(OfficeMailItemRow, KEY)).data = {"later": later}

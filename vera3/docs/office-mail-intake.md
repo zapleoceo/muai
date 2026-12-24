@@ -116,6 +116,8 @@ GitHub. Копия письма с тем же ключом даёт `duplicate`
 - `office_mail_cursor` (`OfficeMailCursorRow`) хранит `consumer`, `last_event_id` и
   `updated_at`. Внутренний номер события нужен для последовательного чтения.
   `set_cursor` двигает курсор только вперёд.
+  У потребителя `office-mail-ci-green` там не событие, а время последнего повторного вопроса к GitHub
+  в секундах: предел общий для всех писем и процессов.
 - В `office_mail_items` (`OfficeMailItemRow`) маршрут CI сохраняет `key`, `kind = ci`,
   `decision` (`notified`, `card_opened`, `ignored`, `would_notify`, `would_open_card`),
   `reason`, `task_ids` и `created_at`. Поля `event_id`, `source_key` и `data` остаются

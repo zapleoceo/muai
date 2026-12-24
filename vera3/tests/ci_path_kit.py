@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import httpx
-from ci_mail_kit import PAYLOAD, RUN
+from ci_mail_kit import HELD, PAYLOAD, RUN
 from dashboard import watchdog_loop
 from dashboard.console.inbox import mark_read as caller
 from dashboard.console.inbox.mark_read_later import ask_later
@@ -11,6 +11,7 @@ from office_mail_fake import MAILBOX, PR_URL, FakeGithub, run_body
 from test_inbox_recovery import configure
 from vera_shared.crypto import encrypt
 from vera_shared.db.engine import get_session
+from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.db.models_sources import GmailAccountRow
 from vera_shared.office.mail_intake import ci_service
 from vera_shared.room.task_open import open_task
@@ -50,7 +51,16 @@ async def settle():
         await task
 
 
-async def pr_card(responsible="author"):
+async def pr_card(held=True):
     """The card of the pull request the run belongs to."""
     await open_task(room="main", task_id="active-pr", agent="author", title="Fix", paths=None,
-                    refs=[{"kind": "url", "ref": PR_URL}], responsible=responsible)
+                    refs=[{"kind": "url", "ref": PR_URL}])
+    if held:
+        await change(RoomTaskRow, ("main", "active-pr"), **HELD)
+
+
+async def change(model, key, **values):
+    async with get_session() as db:
+        row = await db.get(model, key)
+        for name, value in values.items():
+            setattr(row, name, value)
