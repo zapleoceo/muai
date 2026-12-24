@@ -1,0 +1,56 @@
+/* Верх карточки задачи: состояние, путь, время, люди. Цвет состояния даёт класс tone-*, слово стоит рядом. */
+.task-state { margin-top: 6px; padding: 12px 14px; border-radius: var(--radius-card); background: color-mix(in srgb, currentColor 11%, transparent); }
+.task-state-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; }
+.task-state .status { font-size: var(--fs-l); white-space: normal; }
+.task-state .status::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-inline-end: 8px; border-radius: 50%; background: currentColor; }
+.task-side { color: var(--ink); font-size: var(--fs-m); font-variant-numeric: tabular-nums; }
+.task-state .task-text { margin-top: 4px; font-size: var(--fs-l); font-weight: var(--fw-medium); }
+
+.task-summary { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.task-label { display: flex; justify-content: space-between; gap: 12px; color: var(--text-2); font-size: var(--fs-s); }
+.task-text { display: block; color: var(--ink); max-width: 72ch; overflow-wrap: anywhere; }
+.page details.task-fold { padding-block: 0; }
+.page details.task-state { padding-block: 12px; }
+.task-fold > summary { list-style: none; color: inherit; border-radius: var(--radius-xs); }
+.task-fold > summary::-webkit-details-marker { display: none; }
+.task-fold > summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+.task-fold > summary::after { content: "Показать целиком"; color: var(--accent); font-size: var(--fs-s); }
+.task-fold[open] > summary::after { content: "Свернуть"; }
+.task-fold:not([open]) .task-text { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+
+/* Путь: заполненная точка пройдена по записи, пустая впереди, пунктирная без записи. */
+.task-path { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); margin: 0; padding: 0; list-style: none; font-size: var(--fs-xs); }
+.task-path li { position: relative; padding-top: 18px; color: var(--text-3); text-align: center; }
+.task-path li::before { content: ""; position: absolute; top: 5px; left: calc(50% - 5px); box-sizing: border-box;
+  width: 10px; height: 10px; border: 1.5px solid var(--line-strong); border-radius: 50%; }
+.task-path li + li::after { content: ""; position: absolute; top: 9px; right: calc(50% + 9px); left: calc(-50% + 9px); height: 2px; background: var(--line); }
+.task-path li:is([data-mark=past], [data-mark=now]) + li:is([data-mark=past], [data-mark=now])::after { background: var(--line-strong); }
+.task-path [data-mark=past]::before { background: var(--line-strong); }
+.task-path [data-mark=unknown]::before { border-style: dashed; }
+.task-path [data-mark=now] { color: var(--ink); font-weight: var(--fw-semibold); }
+.task-path.tone-accent [data-mark=now]::before { --now: var(--accent); }
+.task-path.tone-good [data-mark=now]::before { --now: var(--good); }
+.task-path:is(.tone-warning, .tone-serious) [data-mark=now]::before { --now: var(--serious); }
+.task-path.tone-critical [data-mark=now]::before { --now: var(--critical); }
+.task-path [data-mark=now]::before { top: 3px; left: calc(50% - 7px); width: 14px; height: 14px; border: 4px solid var(--now, var(--ink)); }
+.task-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+.task-time { display: grid; gap: 4px; }
+.task-time small { color: var(--text-2); font-size: var(--fs-s); }
+.task-bar { display: flex; gap: 2px; height: 8px; margin-block: 6px; overflow: hidden; border-radius: var(--radius-pill); }
+.task-bar i { flex: 1 1 0; min-width: 4px; }
+.task-legend { display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: var(--fs-s); color: var(--text-2); }
+.task-legend b { color: var(--ink); font-weight: var(--fw-medium); }
+.task-legend i { display: inline-block; width: 8px; height: 8px; margin-inline-end: 5px; border-radius: 2px; }
+.task-time [data-part=work] { background: var(--s1); }
+.task-time [data-part=wait] { background: var(--s3); }
+.task-time [data-part=rest] { background: var(--control-line); }
+
+.task-people { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; --portrait: 32px; }
+.task-person { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.task-person > span:last-child { display: grid; min-width: 0; line-height: 1.3; }
+.task-person b { font-size: var(--fs-m); font-weight: var(--fw-semibold); overflow-wrap: anywhere; }
+.task-person small { color: var(--text-2); font-size: var(--fs-s); }
+.task-people > details { padding: 0; font-size: var(--fs-m); }
+.task-people > details[open] { flex-basis: 100%; }
+.task-summary dl.facts { margin-top: 10px; }

@@ -1366,8 +1366,9 @@ async def test_executors_distinguish_two_sessions_and_responsibility(served, chr
     await shot(page, "375-sessions")
     await work.click()
     detail = page.locator("[data-card='task:main:session-live']")
-    assert "Держит Fixture_Local (Dot)" in await detail.locator(".meta").inner_text()
-    assert "Fixture_Remote" in await detail.locator(".facts").first.inner_text()
+    people = detail.locator(".task-person")
+    assert [" ".join((await people.nth(i).locator("span").last.inner_text()).split()) for i in range(2)] == [
+        "Fixture_Local держит · Dot", "Fixture_Remote отвечает"]
     assert problems == []
 
 

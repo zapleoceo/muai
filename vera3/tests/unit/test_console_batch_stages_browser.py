@@ -84,8 +84,9 @@ async def test_every_stage_is_named(served, chromium, sqlite_db, on, width) -> N
         await expect(card("st-2", "waiting")).not_to_contain_text("st-1")
 
         await card("st-3", "waiting").click()
-        facts = page.locator('[data-card="task:main:st-3"] dl.facts').first
-        await expect(facts).to_contain_text("отчётов ещё нет")
+        state = page.locator('[data-card="task:main:st-3"] .task-state')
+        await expect(state.locator(".status")).to_have_text("Выдана, не начата")
+        await expect(state).to_contain_text("отчётов ещё нет")
         await browser.shot(page, f"{width}-batch-card")
         assert errors == []
     finally:

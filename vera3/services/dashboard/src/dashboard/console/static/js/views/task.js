@@ -1,16 +1,15 @@
 /** Карточка задачи: суть сверху, решения владельца, вопросы, ход работы; служебное — в раскрытии. */
 import { api } from "../api.js";
-import { batchText } from "../batch-stage.js";
 import { h } from "../dom.js";
 import { duration, when } from "../format.js";
 import { invalidate, taskData } from "../store.js";
-import { actorName, agentName, checkpointText, firstSentence, plain, statusPill } from "../ui.js";
+import { agentName, plain } from "../ui.js";
 import { liveView, reasonForm } from "../view.js";
-import { estimateFacts, workFacts, estimateHistory } from "./task-estimate.js";
-import { amount } from "./accounting-parts.js";
+import { estimateHistory } from "./task-estimate.js";
 import { taskAccounting } from "./task-accounting.js";
 import { personalMark } from "./personal-mark.js";
 import { taskSource } from "./task-source.js";
+import { stateLine, taskSummary } from "./task-summary.js";
 
 const ACTIONS = {
   continue: "Вернуть в очередь", snooze: "Отложить", pause: "Пауза",
@@ -70,28 +69,6 @@ function handoff(card, reload) {
   return h("details", {"data-key": "handoff", "data-local": JSON.stringify([options, card.estimate_hours])},
     h("summary", {}, "Передать задачу"),
     h("p", {class: "muted"}, "Укажите, сколько времени потребуется выбранному агенту. Прогноз не меняет срок задачи. До приёма задача остаётся у PM."), form);
-}
-
-function facts(card) {
-  const item = card.item;
-  const pairs = [
-    ["Этап", batchText(item)],
-    // целиком текст прогресса есть в ходе работы; здесь — первая фраза
-    ["Что сделано", item.progress_text && `${duration(item.progress_age_s)} назад: ${firstSentence(item.progress_text, 240)}`],
-    ["Дальше", item.next_step && firstSentence(item.next_step, 200)],
-    ["Причина ожидания", item.waiting_until && (card.waiting_reason || item.attention_reason)],
-    ["Причина", item.attention_reason && !item.waiting_until && item.attention_reason],
-    ["Выполняли", card.performers?.length > 1 && card.performers.join(", ")],
-    ["Исполнитель", card.performers?.length === 1 && card.performers[0]],
-    ...workFacts(card),
-    ["Токены по квитанциям", card.tokens != null && amount(card.tokens, card.tokens_uncertain, card.tokens_partial)],
-    ["Отвечает", card.responsible === "Server_Dispatcher" && !item.holder
-      ? (item.waiting_until && !item.wait_elapsed ? "Диспетчер" : "Диспетчер подбирает исполнителя")
-      : !card.performers?.includes(card.responsible) && (card.responsible || (checkpointText(item) && (item.holder ? actorName(item.holder) : "Не назначен")))],
-    ["Контроль", checkpointText(item) && (item.next_checkpoint_at ? when(item.next_checkpoint_at) : "Не назначен")],
-    ...estimateFacts(card),
-  ];
-  return h("dl", { class: "facts" }, ...pairs.filter(([, v]) => v).flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]));
 }
 
 function actions(card, reload) {
@@ -225,16 +202,14 @@ export function taskView(root, { params }) {
       panel.setAttribute("aria-label", heading.textContent);
     }
     const open = card.questions.filter((q) => ANSWERABLE.includes(q.status));
-    // «никто не взял» уже сказано статусом
-    const who = item.holder ? ` · Держит ${actorName(item.holder)}` : "";
     return [h("div", { class: "page" },
       h("header", { class: "task-head" },
         h("h1", {}, item.title),
-        h("p", { class: "meta" }, card.task_number && !heading ? "№" + card.task_number + " · " : "", statusPill(item), ` · ${item.project || "без проекта"}${who} · поставлена ${duration(item.age_s)} назад`),
-        item.asks_owner === false && item.state === "needs_owner" ? h("p", { class: "tone-accent" }, item.state_label) : null),
+        h("p", { class: "meta" }, `${card.task_number && !heading ? "№" + card.task_number + " · " : ""}${item.project || "без проекта"} · поставлена ${duration(item.age_s)} назад`),
+        stateLine(card, item)),
       open.length ? h("ul", { class: "bare asks" }, ...open.map((q) => question(card, q, reload))) : null,
+      taskSummary(card, item),
       taskSource(card),
-      facts({...card, item}),
       estimateHistory(card),
       taskAccounting(item),
       handoff(card, reload),
