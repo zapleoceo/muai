@@ -282,10 +282,9 @@ control-событие `waiting`, raw `waiting`) само по себе не д�
 
 Слои (с 2026-11-12): весь SQL часового отчёта — в `office_hourly_repo.py`:
 `load_hourly_inputs(now, window)` читает задачи, вопросы, результаты, последние
-контрольные события и следующее за блокером, runtime- и scope-записи dot и
+контрольные события и следующее за блокером, runtime-записи dot и
 переходы окна одной сессией и возвращает `HourlyInputs`; там же
-`load_recent_task_events` для модалки. Разбор scope-записи dot
-(`SCOPE_PREFIX`, `parse_scope_decisions`) — в `office_scope_record.py`.
+`load_recent_task_events` для модалки.
 `office_hourly_service.py` оставляет сборку отчёта (`build_report`,
 `load_report`) и реэкспортирует перенесённые имена, так что
 `dashboard.office_hourly_service.load_report`, `HourlyReport`, `HourlyCard`,
@@ -334,4 +333,4 @@ MCP теперь запускает тот же парсер до записи �
 
 ## Кнопки владельца
 
-Карточка задачи больше не только для чтения: Продолжить, Ждать, Пауза, Отменить и массовое применение отмен владельца. Подробно - [stall-board.md](stall-board.md).
+Карточка задачи больше не только для чтения: Продолжить, Ждать, Пауза, Отменить. Подробно - [stall-board.md](stall-board.md).

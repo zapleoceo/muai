@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
+from vera_shared.knowledge.cleanup import drop_expired
 from vera_shared.knowledge.intake import run_pass
 from vera_shared.knowledge.mode import QueueMode, queue_mode
 
@@ -31,6 +32,18 @@ async def run_knowledge_cycle() -> None:
     if report.busy:
         log.info("knowledge-queue: изменений %d, архив %d, %s", report.changes, report.archive,
                  dict(report.counts))
+    await _clean()
+
+
+async def _clean() -> None:
+    """Проход уже зафиксирован: сбой уборки его не отменяет и в логе назван отдельно."""
+    try:
+        dropped = await drop_expired(KNOWLEDGE_BATCH)
+    except Exception as e:
+        log.error("knowledge-queue: уборка не удалась, %s", type(e).__name__)
+        return
+    if dropped:
+        log.info("knowledge-queue: убрано строк по сроку %d", dropped)
 
 
 async def knowledge_loop() -> None:

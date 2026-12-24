@@ -20,6 +20,10 @@ async def opened(chromium, served, width):
     """Открывает «Финансы» и ждёт, пока закончатся первые фоновые чтения: они перерисовывают график."""
     page, errors = await browser.open_console(chromium, served, width, "#finance")
     await page.wait_for_load_state("networkidle")
+    view = browser.window(page, "finance").locator(".fin-page")
+    await view.get_by_role("button", name="За год").click()
+    await view.get_by_role("button", name="По счетам").click()
+    await view.get_by_role("group", name="Валюта счетов").get_by_role("button", name="USD", exact=True).click()
     return page, errors
 
 
@@ -49,10 +53,10 @@ async def test_balance_lines_per_account(served, chromium, width):
     page, errors = await opened(chromium, served, width)
     try:
         view = browser.window(page, "finance").locator(".fin-page")
-        charts = view.locator(".fin-lines-chart")
+        charts = view.locator(".fin-lines-accounts .fin-lines-chart")
         await charts.first.wait_for()
         assert await charts.count() == 1
-        codes = view.get_by_role("group", name="Валюта графика")
+        codes = view.get_by_role("group", name="Валюта счетов")
         await codes.get_by_role("button", name="VND").click()
         vnd = view.get_by_role("figure", name="Остатки счетов в VND")
         assert [await k.inner_text() for k in await vnd.locator(".fin-lines-key span").all()] == \
@@ -113,9 +117,9 @@ async def test_balance_lines_per_account(served, chromium, width):
 
 async def redrawn(view, act) -> None:
     """Runs act and waits until the chart element has been rebuilt."""
-    await view.locator(".fin-lines-chart").first.evaluate("el => el.dataset.probe = '1'")
+    await view.locator(".fin-lines-accounts .fin-lines-chart").first.evaluate("el => el.dataset.probe = '1'")
     await act()
-    await view.locator(".fin-lines-chart:not([data-probe])").first.wait_for()
+    await view.locator(".fin-lines-accounts .fin-lines-chart:not([data-probe])").first.wait_for()
 
 
 @pytest.mark.asyncio
@@ -129,14 +133,14 @@ async def test_balance_lines_keep_picked_day(served, chromium):
         await plot.wait_for()
         box = await plot.bounding_box()
         assert box
-        await page.mouse.click(box["x"] + box["width"]*.3, box["y"] + box["height"]/2)
+        await plot.click(position={"x": box["width"]*.3, "y": box["height"]/2})
         await usd.get_by_role("button", name="Карта A").click()
         await page.wait_for_load_state("networkidle")
         head = usd.locator(".fin-lines-head")
         picked = await head.inner_text()
         await plot.press("End")
         latest = await head.inner_text()
-        await page.mouse.click(box["x"] + box["width"]*.3, box["y"] + box["height"]/2)
+        await plot.click(position={"x": box["width"]*.3, "y": box["height"]/2})
         assert await head.inner_text() == picked != latest
 
         async def same() -> None:
@@ -167,23 +171,26 @@ async def rates(vnd_age_hours: float | None) -> None:
 
 @pytest.mark.asyncio
 async def test_main_screen_usd_total_gap_stale_and_other_accounts(served, chromium):
-    """«Финансы → История»: общий вид в USD из тех же личных счетов; нет курса — разрыв; старый курс подписан."""
+    """Сумма над графиком — в USD из тех же личных счетов; нет курса — суммы нет; старый курс подписан."""
     await seed()
     page, errors = await opened(chromium, served, 1280)
     try:
         view = browser.window(page, "finance").locator(".fin-page")
-        await view.get_by_role("group", name="Валюта графика").get_by_role("button", name="Общий $").click()
-        assert "Нет курса: VND" in await view.inner_text()
-        assert await view.locator('.fin-lines-path[data-slot="total"]').count() == 0
+        figure = view.get_by_role("figure", name="Общий баланс по валютам")
+        assert "Нет курса: VND" in await figure.inner_text()
+        assert await figure.locator(".fin-lines-total").inner_text() == "—"
+        assert await figure.locator(".fin-lines-path").count() == 3  # линиям валют курс не нужен; у USD разрыв
         await rates(3)
         await view.get_by_role("button", name="Обновить финансы").click()
-        await view.get_by_role("group", name="Валюта графика").get_by_role("button", name="Общий $").click()
-        total = view.get_by_role("figure", name="Остатки счетов в Общий $")
-        await total.locator(".fin-lines-plot").press("End")
-        text = (await total.locator(".fin-lines-total").inner_text()).replace("\xa0", " ")
+        await figure.locator(".fin-lines-total", has_text="126").wait_for()
+        text = (await figure.locator(".fin-lines-total").inner_text()).replace("\xa0", " ")
         assert text.startswith("6 126")  # 5 052 USD + 27,9 млн VND по 26 000; «Счёт мамы» не входит
+        assert "старый" not in await figure.inner_text()
+        await figure.locator(".fin-lines-plot").press("ArrowLeft")
+        assert "по последнему курсу" in await figure.inner_text()
+        await view.get_by_role("button", name="Таблица и курсы").click()
         shown = await view.inner_text()
-        assert "приблизительный" in shown and "currency-api" in shown and "не обновился" not in shown
+        assert "currency-api" in shown and "не обновился" not in shown
         assert not errors
     finally:
         await page.context.close()
@@ -214,25 +221,25 @@ async def test_main_screen_colour_and_visibility_survive_another_browser(served,
 
 
 @pytest.mark.asyncio
-async def test_main_screen_picked_day_and_filters_survive_total_round_trip(served, chromium):
-    """Регрессия #290: выбранный день и фильтры живут после История → «Общий $» → исходная валюта и обновления."""
+async def test_main_screen_picked_day_and_filters_survive_currency_round_trip(served, chromium):
+    """Регрессия #290: выбранный день и фильтры живут после смены валюты счетов, обновления и возврата."""
     await seed()
     await rates(3)
     page, errors = await opened(chromium, served, 1280)
     try:
         view = browser.window(page, "finance").locator(".fin-page")
-        codes = view.get_by_role("group", name="Валюта графика")
+        codes = view.get_by_role("group", name="Валюта счетов")
         usd = view.get_by_role("figure", name="Остатки счетов в USD")
         plot = usd.locator(".fin-lines-plot")
         await plot.wait_for()
         box = await plot.bounding_box()
         assert box
-        await page.mouse.click(box["x"] + box["width"]*.3, box["y"] + box["height"]/2)
+        await plot.click(position={"x": box["width"]*.3, "y": box["height"]/2})
         head = usd.locator(".fin-lines-head")
         picked = await head.inner_text()
         await plot.press("End")
         latest = await head.inner_text()
-        await page.mouse.click(box["x"] + box["width"]*.3, box["y"] + box["height"]/2)
+        await plot.click(position={"x": box["width"]*.3, "y": box["height"]/2})
         assert await head.inner_text() == picked != latest
         await view.get_by_label("Направление", exact=True).select_option("expense")
         await view.get_by_label("Счёт", exact=True).select_option("")
@@ -242,20 +249,10 @@ async def test_main_screen_picked_day_and_filters_survive_total_round_trip(serve
             assert await chart.locator(".fin-lines-head").inner_text() == picked
             assert await view.get_by_label("Направление", exact=True).input_value() == "expense"
 
-        await codes.get_by_role("button", name="Общий $").click()
-        total = view.get_by_role("figure", name="Остатки счетов в Общий $")
-        await total.locator(".fin-lines-plot").wait_for()
-        # Обновление на «Общем $» не сбрасывает ни день, ни фильтры.
-        await total.locator(".fin-lines-plot").press("End")
-        total_day = await total.locator(".fin-lines-head").inner_text()
-        await view.get_by_role("button", name="Обновить финансы").click()
-        await total.locator(".fin-lines-plot").wait_for()
-        assert await view.get_by_label("Направление", exact=True).input_value() == "expense"
-        await codes.get_by_role("button", name="USD", exact=True).click()
-        await same_usd()
-        await codes.get_by_role("button", name="Общий $").click()
-        assert await view.get_by_role("figure", name="Остатки счетов в Общий $").locator(
-            ".fin-lines-head").inner_text() == total_day
+        await codes.get_by_role("button", name="VND").click()
+        await view.get_by_role("figure", name="Остатки счетов в VND").locator(".fin-lines-plot").wait_for()
+        await redrawn(view, lambda: view.get_by_role("button", name="Обновить финансы").click())
+        await view.get_by_role("figure", name="Остатки счетов в VND").wait_for()
         await codes.get_by_role("button", name="USD", exact=True).click()
         await same_usd()
         await view.get_by_label("Направление", exact=True).select_option("")
@@ -277,7 +274,7 @@ async def test_failed_save_restores_line_and_keeps_picked_day(served, chromium):
         await page.wait_for_load_state("networkidle")  # первое фоновое чтение перерисовывает график
         box = await plot.bounding_box()
         assert box
-        await page.mouse.click(box["x"] + box["width"]*.3, box["y"] + box["height"]/2)
+        await plot.click(position={"x": box["width"]*.3, "y": box["height"]/2})
         head = usd.locator(".fin-lines-head")
         picked = await head.inner_text()
         await page.route("**/balances/shown", lambda route: route.fulfill(
@@ -319,22 +316,22 @@ async def test_total_counts_an_account_without_data_as_zero(served, chromium):
     page, errors = await opened(chromium, served, 1280)
     try:
         view = browser.window(page, "finance").locator(".fin-page")
-        await view.get_by_role("group", name="Валюта графика").get_by_role("button", name="Общий $").click()
-        total = view.get_by_role("figure", name="Остатки счетов в Общий $")
+        total = view.get_by_role("figure", name="Общий баланс по валютам")
         await total.locator(".fin-lines-plot").press("End")
         value = total.locator(".fin-lines-total")
         assert (await value.inner_text()).replace("\xa0", " ").startswith("≈ 6 236")
-        note = total.locator(".fin-lines-carried")
-        text = await note.inner_text()
+        text = await total.inner_text()
+        assert "≈ 1 счёт с последним известным остатком." in text and "≈ 1 счёт без данных, считается 0." in text
+        await view.get_by_role("button", name="Таблица и курсы").click()
+        text = await view.locator(".fin-lines-carried").inner_text()
         assert "EUR «Евро-карта» — данных нет, считается 0" in text and "EUR «Конверт» — остаток от" in text
         for _ in range(3):
             await total.locator(".fin-lines-plot").press("ArrowLeft")
-        text = await note.inner_text()
-        assert "Евро-карта" in text and "Конверт" not in text
-        await total.locator(".fin-lines-plot").press("End")
+        text = await total.inner_text()
+        assert "без данных" in text and "последним известным остатком" not in text
         assert await browser.no_sideways_scroll(page)
-        await browser.shot(page, "fin-lines-carried")
-        await view.get_by_role("group", name="Валюта графика").get_by_role("button", name="USD", exact=True).click()
+        await view.get_by_role("button", name="По счетам").click()
+        await view.get_by_role("group", name="Валюта счетов").get_by_role("button", name="USD", exact=True).click()
         usd = view.get_by_role("figure", name="Остатки счетов в USD")
         await usd.locator(".fin-lines-plot").press("End")
         assert "≈" not in await usd.locator(".fin-lines-total").inner_text()
@@ -351,7 +348,8 @@ async def test_main_screen_stale_rate_is_labelled(served, chromium):
     page, errors = await opened(chromium, served, 1280)
     try:
         view = browser.window(page, "finance").locator(".fin-page")
-        await view.get_by_role("group", name="Валюта графика").get_by_role("button", name="Общий $").click()
+        assert "Курс VND старый: от" in await view.get_by_role("figure", name="Общий баланс по валютам").inner_text()
+        await view.get_by_role("button", name="Таблица и курсы").click()
         assert "курс не обновился" in await view.inner_text()
         assert not errors
     finally:

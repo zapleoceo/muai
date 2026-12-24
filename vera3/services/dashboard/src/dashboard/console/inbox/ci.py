@@ -23,7 +23,7 @@ def ci_notice(row: Row) -> bool:
     if row["source"] == "gmail":
         return bool(failure_repo(meta.get("from"), meta.get("subject")))
     text = row["content"] or ""
-    return (row["source"] in ("telegram", "whatsapp") and bool(_RUN.search(text))
+    return (row["source"] in ("telegram", "whatsapp", "zalo") and bool(_RUN.search(text))
             and bool(_FAILURE.search(text) or "/attempts/" in text))
 
 

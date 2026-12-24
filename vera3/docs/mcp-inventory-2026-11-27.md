@@ -13,9 +13,6 @@
 | `vera-room` — комната агентов | http `https://dima.veranda.my/mcp` | `~/.claude.json`, токен в заголовке | 401 | это и есть основа хаба |
 | `vera` — личная память | stdio `uv run …\vera-mcp\server.py` → VERA_URL + внутренний секрет | `~/.claude.json`, `~/.claude/settings.json` | — | хаб (сервер уже рядом) |
 
-## AIbroker
-| `broker-video` — видео-MCP (PR #174) | http `https://aib.zapleo.com/mcp/video` | нигде у клиентов не подключён | 401 | хаб |
-
 ## SnifferBot
 | `sniffer-catalog` — публичный каталог | http `https://lbot.zapleo.com/mcp` | — | 307 (редирект, жив) | хаб |
 | `sniffer-personal` — личные рассылки | http `https://lbot.zapleo.com/mcp/personal` | — | 401 | хаб |
@@ -26,10 +23,9 @@
 ## Stepan2
 | `stepan` | stdio, скрипт в локальном checkout stepan2 | `~/.claude/settings.json` | локальный процесс | хаб только если поднять его на сервере (stepan2 уже на hetzner) |
 
-## IT STEP / SintOS
-| `sintos` | http, адрес IT STEP (в админке хаба) | конфиг проекта SintOS на ноутбуке | 401 | хаб, токен выдаёт IT STEP |
+## IT STEP
 | `itstep-crm` | http, адрес IT STEP (токен прямо в URL) | `~/.claude/settings.json` | 401 | хаб; токен заносит Дима, не агенты |
-| Atlassian (Jira/Confluence) | коннектор claude.ai, OAuth | аккаунт Claude | — | нет: OAuth аккаунта, для хаба нужен свой API-токен Atlassian |
+| Atlassian (Jira/Confluence) | коннектор claude.ai, OAuth | аккаунт Claude | — | хаб: OAuth аккаунта не переносится, хаб входит сам через браузер (`mcp-hub.md`) |
 
 ## Личное и общее
 | `telegram` — личный аккаунт Димы | stdio, локальный запуск (MTProto-сессия на ноутбуке) | `~/.claude/settings.json` | локально | решение Димы: перенос = личная Telegram-сессия на сервере |

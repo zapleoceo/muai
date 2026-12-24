@@ -75,7 +75,7 @@ async def test_the_scan_gives_the_same_pairs_as_the_whole_journal(queue, monkeyp
         everything |= {tx["id"]: as_tx(explain_rules, tx) for tx in page}
     mutual = explain_rules.transfer_pairs(everything.values())
     whole = {one: other for one, other in mutual.items()
-             if abs(everything[one].at - everything[other].at) <= own_transfer.CLOSE}
+             if abs(everything[one].at - everything[other].at) <= explain_rules.CLOSE}
     assert whole and len(mutual) > len(whole)  # есть и далёкие пары
     monkeypatch.setattr(transfer_scan, "PAGE", 37)
     found, scan = set(), await transfer_scan.advance(CTX.refs, {})
