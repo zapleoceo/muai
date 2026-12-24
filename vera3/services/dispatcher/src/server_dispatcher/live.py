@@ -197,6 +197,10 @@ async def _handle(ports: Ports, ticket: Row) -> tuple[rapid.DispatcherReceipt | 
     try:
         async with asyncio.timeout(TARGET_S + 1):
             receipt = await _process(ticket, agent)
+    except asyncio.CancelledError:
+        with suppress(Exception):
+            await jobs.give_back(ticket)
+        raise
     except Exception as exc:
         log.warning("live pass failed: %s", type(exc).__name__)
         with suppress(Exception):

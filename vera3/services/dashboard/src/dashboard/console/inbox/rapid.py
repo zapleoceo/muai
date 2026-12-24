@@ -17,6 +17,7 @@ from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.inbox import attempts, business, policy
 from vera_shared.inbox.answer_intent import NO_TASK_REASON, is_no_task_answer
 from vera_shared.inbox.clarification import owner_answer
+from vera_shared.inbox.routing import MODEL_OUTAGE, OUTAGES
 from vera_shared.inbox.sla import DECISION_SLA_MS
 from vera_shared.inbox.wake import MEDIA, TRIAGE
 from vera_shared.office.intake_common import office_room
@@ -61,7 +62,6 @@ from dashboard.console.studio_team import state as st
 
 MODEL_SECONDS = 6.0
 ANSWER_ATTEMPTS = 3
-MODEL_OUTAGE = "rule:model_unavailable"
 # The free fallback model has nobody stronger to ask, so the service looks again on the next checks.
 DOUBTS = ("rule:low_confidence", "rule:no_text")
 DOUBT_RECHECKS = 2
@@ -150,7 +150,7 @@ def _recheck(ticket: Row, result: Row, *, fallback: bool) -> Row:
     """An outage says nothing about the input: look again later instead of asking the owner."""
     audit = result.get("_dispatcher") or {}
     doubt = fallback and audit.get("by") in DOUBTS and ticket.get("rechecks", 0) < DOUBT_RECHECKS
-    if audit.get("by") != MODEL_OUTAGE and not doubt:
+    if audit.get("by") not in OUTAGES and not doubt:
         return result
     return {**result, "route": "fallback", "reaction": TRIAGE, "review": False, "question": None,
             "_dispatcher": {**audit, "reaction": None}}
@@ -483,10 +483,12 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
                           else "диспетчер уточняет маршрут")
                 # A model outage or a rule change says nothing about the answer. Only an unusable answer
                 # spends an attempt.
-                outage = (result.get("_dispatcher") or {}).get("by") == MODEL_OUTAGE
+                by = (result.get("_dispatcher") or {}).get("by")
+                outage = by in OUTAGES
                 tried = job.body.get("answer_attempts", 0) + (not outage and not outdated)
                 if outage or outdated:
-                    cause = "Модель временно недоступна" if outage else "Правила или проект изменились"
+                    cause = ("Модель временно недоступна" if by == MODEL_OUTAGE else
+                             "Переписку не удалось прочитать" if outage else "Правила или проект изменились")
                     decision, reason = "pending", f"Ответ получен. {cause}, разбор повторится."
                     extra.update(clarification=True, review=False)
                 elif tried < ANSWER_ATTEMPTS:

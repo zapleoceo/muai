@@ -19,7 +19,7 @@ from server_dispatcher.context_client import ContextResult
 from server_dispatcher.owner_rules import OwnerRules
 from server_dispatcher.prompt import build_prompt, has_text
 from server_dispatcher.queue_client import QueueResult
-from server_dispatcher.rules import FALLBACK, NO_TEXT, by_rule
+from server_dispatcher.rules import FALLBACK, NO_CONTEXT, NO_TEXT, by_rule
 from server_dispatcher.trace import SLA_MS, Trace, sla_state
 from server_dispatcher.verdict import BadVerdict, Verdict, parse_verdict
 
@@ -171,7 +171,7 @@ async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str, live: bool 
     if not has_text(item, context):
         if not complete:
             trace.add("model", "skip", "no_context")
-            return done(FALLBACK.reaction, f"rule:{FALLBACK.rule}", "breach_model", rules_version=rules.version)
+            return done(NO_CONTEXT.reaction, f"rule:{NO_CONTEXT.rule}", "breach_model", rules_version=rules.version)
         trace.add("model", "skip", "no_text")
         return done(NO_TEXT.reaction, f"rule:{NO_TEXT.rule}", rules_version=rules.version)
     profile = (policy.project_rules if policy else

@@ -11,6 +11,7 @@ from vera_shared.db.models import EventRow as Event
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.inbox import attempts, business, live_dispatcher, policy
 from vera_shared.inbox.clarification import KIND
+from vera_shared.inbox.routing import OUTAGES
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
@@ -176,7 +177,7 @@ async def complete(ticket, row, result, commit):
                 and not result.get("question") and not result.get("linked") and not result.get("same"))
         handoff = safe and route in (*dispatch.ROLES, "to_finance")
         quiet = safe and route in ("memory", "noise")
-        failed = audit.get("by") == "rule:model_unavailable"
+        failed = audit.get("by") in OUTAGES
         state = "resolved" if quiet or handoff else "needs_owner" if valid and not failed else "skipped"
         item.body = {**item.body, "revisit": {**marker, "state": state, "at": jobs.stamp(utc_naive_now())}}
         if handoff:
