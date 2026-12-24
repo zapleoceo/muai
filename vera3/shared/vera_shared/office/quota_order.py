@@ -11,10 +11,9 @@ from typing import Any
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
-from vera_shared.office import batch_quota, pm_access
+from vera_shared.office import batch_quota
 from vera_shared.office.batch_quota import REASONS, UNKNOWN
 from vera_shared.office.batches import batch_mode
 from vera_shared.room.lease_instances import LeaseIdentity
@@ -30,7 +29,7 @@ _DUET = "claude-duet"
 
 @dataclass(frozen=True)
 class Verdict:
-    """refusal: the card stays where it is. note: what the journal says about a card taken without room for it."""
+    """refusal: the card stays where it is. note: what the journal says about a card taken by order without room."""
     refusal: str | None = None
     note: Mapping[str, Any] | None = None
 
@@ -38,17 +37,14 @@ class Verdict:
     def text(self) -> str | None:
         if not self.note:
             return None
-        if by := self.note["by"]:
-            return f"Взята сверх остатка подписки, распорядился {by}. Причина: {self.note['why']}"
-        return "Взята по номеру, остаток подписки не подтверждён"
+        return f"Взята сверх остатка подписки, распорядился {self.note['by']}. Причина: {self.note['why']}"
 
 
 async def named_card(s: AsyncSession, row: RoomTaskRow, agent: str, identity: LeaseIdentity | None,
                      *, ordered: str | None = None) -> Verdict:
     """Asked before the lease, under the locks of `take_turn` and `file_barrier.enter`.
 
-    A session that names a card is refused if its numbers are known and too low. A request of the server or
-    an executor of the Broker is automatic, so the numbers have to be proved as in the queue."""
+    The rest has to be proved as in the queue: too low and unknown are both a refusal, unless it is an order."""
     if batch_mode() != "on" or agent == VOICE_RELAY:
         return Verdict()
     ident = identity.instance_id if identity else None
@@ -56,7 +52,7 @@ async def named_card(s: AsyncSession, row: RoomTaskRow, agent: str, identity: Le
     if left.cards:
         return Verdict()
     by = ordered or await _assigned_by(s, row, agent, identity)
-    if not by and (left.why != "unknown" or pm_access.is_server(agent) or await _requested(s, row)):
+    if not by:
         return Verdict(f"no_quota: {REASONS[left.why]}")
     return Verdict(note={"why": left.why, "by": by})
 
@@ -96,11 +92,3 @@ async def _assigned_by(s: AsyncSession, row: RoomTaskRow, agent: str, identity: 
     if last.source_kind == "human":
         return OWNER
     return DUET if last.agent == _DUET else None
-
-
-async def _requested(s: AsyncSession, row: RoomTaskRow) -> bool:
-    """The Office itself has asked for this card to be taken by its number (`console.inbox.delivery`)."""
-    body = ConsoleStudioItemRow.body
-    return await s.scalar(select(ConsoleStudioItemRow.id).where(
-        ConsoleStudioItemRow.kind == "inbox_delivery", body["room"].as_string() == row.room,
-        body["task"].as_string() == row.task_id, body["state"].as_string() == "sent").limit(1)) is not None

@@ -19,7 +19,7 @@ from sqlalchemy import select, update
 from test_office_broker_executor import _ready, env  # noqa: F401
 from test_office_self_pickup import _card, _join, _next
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
-from vera_shared.office import batch_quota, file_barrier, fitness
+from vera_shared.office import batch_quota, file_barrier, fitness, quota_order
 from vera_shared.office.files_in_work import files_busy
 from vera_shared.office.ports.executor import OfferLost
 from vera_shared.office.waiting_cards import FILES_BUSY, waiting_cards
@@ -42,7 +42,11 @@ def coder(monkeypatch):
         gate.left = batch_quota.Left(9, "reserve")
         return True
 
+    async def _allowed(*_args, **_fields):
+        return quota_order.Verdict()
+
     monkeypatch.setattr(batch_quota.Gate, "opens", _opens)
+    monkeypatch.setattr(quota_order, "named_card", _allowed)
     monkeypatch.setattr(fitness, "withheld", _fits)
     monkeypatch.setenv("OFFICE_PM_BATCHES", "on")
 
