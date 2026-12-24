@@ -262,16 +262,15 @@ def _quoted(body: str, matches: list[re.Match]) -> tuple[set[int], set[int]]:
     return marked, {i for i, m in enumerate(matches) if boundary and m.start() >= boundary.start()} - marked
 
 
-def _issuer(row: dict, meta: dict, subject: str) -> str:
-    """Who numbered the payment. A forwarded or answered letter names its sender in the text, the header names a person."""
+def _issuer(row: dict, meta: dict, subject: str) -> tuple[str, str]:
+    """The mailbox that numbered the payment, and the one a forwarded or answered letter only claims in its text."""
     if row["source"] != "gmail":
-        return ""
+        return "", ""
     body, sender = row["content"] or "", str(meta.get("from") or "")
     if RELAYED.match(subject) or REPLY.search(body):
-        inner = {m[1].strip() for m in ORIGIN.finditer(body)}
-        sender = inner.pop() if len(inner) == 1 else ""
-    name, address = parseaddr(sender)
-    return f"{name} <{address}>".casefold() if address else ""
+        inner = {parseaddr(m[1].strip())[1].casefold() for m in ORIGIN.finditer(body)}
+        return "", inner.pop() if len(inner) == 1 else ""
+    return parseaddr(sender)[1].casefold(), ""
 
 
 def _document(body: str, subject: str, matches: list[re.Match], marked: set[int], after: set[int]) -> receipt.Receipt | None:
@@ -341,7 +340,7 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset(), *,
     found = []
     pos = -1
     public, proven = _public_chat(row, meta), {}
-    seller, bulk = _issuer(row, meta, subject), SKIP.search(combined)
+    (seller, claim), bulk = _issuer(row, meta, subject), SKIP.search(combined)
     for body, attachment in _parts(row):
         unsafe = SENSITIVE.search(body) or OUTSIDE.search(body) or policy.STEP.search(body)
         matches = list(MONEY.finditer(body))
@@ -404,7 +403,7 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset(), *,
                 if ref and (money, match.start() - len(before.split("\n")[-1]) + ref.end()) in proven:
                     ref = None  # the number belongs to the equal amount before it
             reference = f"bank:bidv:{bank.reference}" if bank and bank.reference else "" if bank else ref[1] if ref else str(meta.get("transaction_id") or "").strip()
-            twin = ""
+            twin, numbered = "", bool(document and document.number or ref)
             if document:
                 # A file inside the letter may repeat the number of the payment without its date.
                 reference = proven.setdefault((money, document.kind, document.number), document.identity(seller))
@@ -490,7 +489,7 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset(), *,
                           "proof": proof, "evidence": [key], "needs_review": status not in SETTLED,
                           "parts": [f"evt-{row['id']}-{base+i}" for i in sorted(slip.parts | slip.same - {chosen})]
                           if document else [],
-                          "twin": twin,
+                          "twin": twin, "claim": claim if numbered and not bank else "",
                           "received_at": when.isoformat(), "fee": str(fee[1]) if fee else "",
                           "account_key": account_key,
                           "excerpt": _shown(nearby)[:180]})
@@ -547,9 +546,39 @@ async def proposal(key: str) -> dict | None:
         row = (await db.execute(query().where(E.id == ident))).mappings().first()
     if row:
         book = await st.rows(STORE)
-        return next((r for r in extract(dict(row), await repo.work_chats(), bidv.owned(book), saved=saved_ids(book))
+        return next((r for r in await entries(dict(row), await repo.work_chats(), bidv.owned(book), saved=saved_ids(book))
                      if r["id"] == key), None)
     return None
+
+
+def _plain(text: str) -> str:
+    return " ".join(re.sub(r"(?m)^[ \t>]+", "", text).split()).casefold()
+
+
+async def _original(row: dict, item: dict, claim: str, chats: set[str], own: frozenset[str]) -> str:
+    """«From:» в пересланном тексте может написать кто угодно. Доказывает само первое письмо: его текст стоит здесь целиком."""
+    text, proofs = _plain(row["content"] or ""), set()
+    stmt = query().where(E.source == "gmail", E.id != row["id"], E.occurred_at <= row["at"],
+                         func.lower(E.metadata_["from"].as_string()).contains(claim, autoescape=True))
+    async with get_session() as db:
+        events = (await db.execute(stmt.order_by(E.occurred_at.desc()).limit(200))).mappings().all()
+    for event in events:
+        meta = event["meta"] or {}
+        if (_issuer(dict(event), meta, str(meta.get("subject") or ""))[0] == claim
+                and (first := _plain(event["content"] or "")) and first in text):
+            proofs |= {i["proof"] for i in extract(dict(event), chats, own) if i["proof"]
+                       and (i["kind"], i["currency"], i["amount"]) == (item["kind"], item["currency"], item["amount"])}
+    return proofs.pop() if len(proofs) == 1 else ""
+
+
+async def entries(row: dict, chats: set[str], own: frozenset[str] = frozenset(), *,
+                  saved: Mapping[str, bool] = MappingProxyType({})) -> list[dict]:
+    """`extract`, где пересланное письмо сверено с первым письмом из той же почты."""
+    items = extract(row, chats, own, saved=saved)
+    for item in items:
+        if (claim := item.pop("claim")) and not item["proof"]:
+            item["proof"] = await _original(row, item, claim, chats, own)
+    return items
 
 
 async def posted_proofs(rows: list[dict]) -> set[str]:
@@ -561,7 +590,8 @@ async def posted_proofs(rows: list[dict]) -> set[str]:
         async with get_session() as db:
             events = (await db.execute(query().where(E.id.in_({int(i.split("-")[1]) for i in old})))).mappings().all()
         chats, own, saved = await repo.work_chats(), bidv.owned(rows), saved_ids(rows)
-        proofs |= {i["proof"] for e in events for i in extract(dict(e), chats, own, saved=saved) if i["id"] in old and i["proof"]}
+        for event in events:
+            proofs |= {i["proof"] for i in await entries(dict(event), chats, own, saved=saved) if i["id"] in old and i["proof"]}
     return proofs
 
 
@@ -636,7 +666,7 @@ class BudgetAgent:
         state = await st.find("finance_review", "groups") or {}
         groups, twins = {}, set()
         for row in batch[:200]:
-            records = [r for r in extract(dict(row), chats, own, saved=saved) if start.isoformat() <= r["day"] < end.isoformat()]
+            records = [r for r in await entries(dict(row), chats, own, saved=saved) if start.isoformat() <= r["day"] < end.isoformat()]
             if not records:
                 continue
             channel = coverage[_name(row["source"])]
