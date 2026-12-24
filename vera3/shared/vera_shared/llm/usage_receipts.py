@@ -6,6 +6,7 @@ import asyncio
 import logging
 import math
 import re
+from collections.abc import Mapping
 from typing import Any
 
 from sqlalchemy.exc import IntegrityError
@@ -20,16 +21,22 @@ def _counter(value: Any) -> int | None:
     return value if type(value) is int and 0 <= value < 2**31 else None
 
 
-def cache_apart(tokens_in: int, cache: Any) -> bool:
-    """The Claude CLI counts cache reads outside the input, and the Broker passes them on as they are.
+def whole_input(tokens_in: int, provider: str | None, meter: Mapping[str, Any]) -> tuple[int, bool]:
+    """The input with all of its cache, and whether it is only a lower bound. The one rule for every reader.
 
-    A part cannot exceed the whole, so a cache above the input proves it. Cache writes are not reported."""
-    return type(cache) is int and cache > tokens_in
-
-
-def full_input(tokens_in: int, cache: Any) -> int:
-    """The input together with the cache reads, whichever way the provider counted them."""
-    return tokens_in + cache if cache_apart(tokens_in, cache) else tokens_in
+    `cache_in_input` of the Broker decides. Its null means a sum of attempts that counted differently.
+    Without the field the Claude CLI is known by its provider: it counts the cache outside the input.
+    Older receipts name no provider. There a cache above the input proves the same: a part cannot exceed the whole."""
+    read, write = _counter(meter.get("cache")), _counter(meter.get("cache_write"))
+    short = bool(meter.get("input_min"))
+    inside = meter.get("cache_in_input")
+    if not isinstance(inside, bool):
+        if "cache_in_input" in meter:
+            return max(tokens_in, read or 0), True
+        inside = provider != "claude-sub" and (read or 0) <= tokens_in
+    if inside:
+        return tokens_in, short
+    return tokens_in + (read or 0) + (write or 0), short or read is None or write is None
 
 
 def _name(value: Any, size: int) -> str | None:
@@ -78,11 +85,20 @@ def usage_fields(data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def cache_fields(data: Mapping[str, Any]) -> dict[str, Any]:
+    """How the Broker counted the cache. A null mark is kept only for a subscription job: API jobs have none."""
+    write, inside = _counter(data.get("cache_write_tokens")), data.get("cache_in_input")
+    marked = isinstance(inside, bool) or (
+        "cache_in_input" in data and billing_evidence(dict(data))[0] == "subscription")
+    return {**({"cache_write_tokens": write} if write is not None else {}),
+            **({"cache_in_input": inside if isinstance(inside, bool) else None} if marked else {})}
+
+
 def usage_meter(
     data: dict[str, Any], *, agent: str | None = None, task_id: str | None = None, item: int | None = None,
     room: str | None = None,
 ) -> dict[str, Any]:
-    values = usage_fields(data)
+    values, cache = usage_fields(data), cache_fields(data)
     return {
         **({"room": _name(room, 64)} if room else {}),
         "agent": _name(agent, 128),
@@ -90,6 +106,8 @@ def usage_meter(
         "item": item,
         "served": values["model_served"],
         "cache": values["cache_read_tokens"],
+        **({"cache_write": cache["cache_write_tokens"]} if "cache_write_tokens" in cache else {}),
+        **({"cache_in_input": cache["cache_in_input"]} if "cache_in_input" in cache else {}),
         "billing_type": values["billing_type"],
         "billed_usd": values["billed_usd"],
         "priced": values["billed_usd"] is not None,
@@ -133,7 +151,7 @@ async def save_receipt(
                     tokens_out=fields["tokens_out"] or 0,
                     cost_usd=fields["cost_usd"] or 0,
                     latency_ms=fields["latency_ms"],
-                    meter={**usage_meter(fields, agent=agent, task_id=task_id, item=item, room=room), **(note or {})},
+                    meter={**usage_meter(data, agent=agent, task_id=task_id, item=item, room=room), **(note or {})},
                     key_label=account if isinstance(account, str) and 0 < len(account) <= 64 else None,
                 )
             )
