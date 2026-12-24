@@ -20,7 +20,7 @@ async def get_financier() -> FinancierCard:
 
 @router.get("/financier/suggestions")
 async def get_suggestions() -> dict:
-    found = await suggestions.open_list()
+    found = await open_questions.scoped_suggestions()
     return found.as_dict() if isinstance(found, Unavailable) else {"items": found}
 
 
@@ -35,9 +35,12 @@ async def get_questions() -> dict:
 
 @router.post("/financier/suggestions/{suggestion_id}/reject", dependencies=[Depends(actions.require_same_origin)])
 async def reject_suggestion(suggestion_id: int = Path(ge=1)) -> dict:
-    if await open_questions.names_hidden(suggestion_id):
-        raise HTTPException(409, "Предложение касается и операций вне личных счетов, здесь его закрыть нельзя")
-    result = await suggestions.reject(suggestion_id)
+    try:
+        result = await open_questions.refuse(suggestion_id)
+    except open_questions.NamesHidden:
+        raise HTTPException(409, "Предложение касается и операций вне личных счетов, здесь его закрыть нельзя") from None
+    except suggestions.Changed:
+        raise HTTPException(409, "Вопрос только что изменился. Обновите список") from None
     if isinstance(result, Unavailable):
         raise HTTPException(503, "Отклонение предложений будет доступно после обновления хранилища")
     if not result:

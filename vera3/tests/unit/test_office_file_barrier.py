@@ -358,14 +358,13 @@ async def test_a_refusal_leaves_no_trace_in_the_journal(sqlite_db) -> None:
 
 
 async def test_no_code_writes_a_holder_past_the_barrier() -> None:
-    """A new path to a lease must call the barrier: both `enter` and the check, in the same function."""
+    """A new path to a lease must call the barrier: both `enter` and the check, in the same function.
+    A function inside a function runs in the transaction of the outer one, so it is judged with it."""
     checks = {"refusal", "allows"}
     takes = {}
     root = SHARED.parents[1]
     for path in (*SHARED.rglob("*.py"), *root.glob("services/*/src/**/*.py")):
-        for fn in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if not isinstance(fn, ast.AsyncFunctionDef | ast.FunctionDef):
-                continue
+        for fn in _outer_functions(ast.parse(path.read_text(encoding="utf-8"))):
             calls = {node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
                      for node in ast.walk(fn) if isinstance(node, ast.Call)}
             writes = any(
@@ -378,6 +377,14 @@ async def test_no_code_writes_a_holder_past_the_barrier() -> None:
     assert takes == dict.fromkeys(
         ("task_lifecycle.claim", "task_queue.next_task", "broker_pickup._take", "accept.office_accept",
          "handoff.accept"), True)
+
+
+def _outer_functions(node: ast.AST):
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, ast.AsyncFunctionDef | ast.FunctionDef):
+            yield child
+        else:
+            yield from _outer_functions(child)
 
 
 def _clears(node: ast.Assign) -> bool:

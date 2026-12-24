@@ -91,6 +91,11 @@ def share_files(one: Card, two: Card) -> bool:
     return any(_inside(a, b) or _inside(b, a) for a in one.files for b in two.files)
 
 
+def one_after_another(one: Card, two: Card) -> bool:
+    """Even one session must not do these two at the same time. Files nobody named may be the same files."""
+    return one.project == two.project and (not (one.names_files and two.names_files) or share_files(one, two))
+
+
 def new_files(files: Iterable[str], known: Collection[str]) -> frozenset[str]:
     return frozenset(path for path in files if not any(_inside(path, old) for old in known))
 
@@ -98,6 +103,23 @@ def new_files(files: Iterable[str], known: Collection[str]) -> frozenset[str]:
 def related(one: Card, two: Card) -> bool:
     return one.area is not None and one.area == two.area and (
         bool(one.links & two.links) or share_files(one, two))
+
+
+def bonds(card: Card, others: Iterable[Card]) -> list[str]:
+    """In words for the executor: what binds this card to the others of its batch."""
+    found: list[str] = []
+    for other in others:
+        for link in sorted(card.links & other.links):
+            kind, _, name = link.partition(":")
+            if kind == "url":
+                found.append(f"общая ссылка {name}")
+            elif name == card.task_id:
+                found.append(f"от неё зависит {other.task_id}")
+            else:
+                found.append(f"зависит от {name}" if name == other.task_id else f"общая зависимость {name}")
+        if share_files(card, other):
+            found.append(f"общие файлы с {other.task_id}")
+    return list(dict.fromkeys(found))
 
 
 def waits_for_files(card: Card, busy: Iterable[Card]) -> bool:
