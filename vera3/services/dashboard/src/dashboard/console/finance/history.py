@@ -147,9 +147,6 @@ async def _month(month: str, state: dict, rows=st.rows) -> tuple[list[dict], dic
                     sources.merge_evidence(candidates[identity], item)
                 else:
                     candidates[identity] = item
-    stored = [item for item in candidates.values() if item["id"] in existing]
-    fresh = sources.fold_invoices([item for item in candidates.values() if item["id"] not in existing], stored)
-    candidates = {item["id"]: item for item in (*fresh, *stored)}
     candidates.update(await _card_candidates(month, existing))
     counts, twins = defaultdict(int), Counter(item.get("twin") for item in candidates.values() if sources.moved(item))
     for item in candidates.values():

@@ -215,11 +215,11 @@ async def test_budget_agent_exact_scope_and_revocation(sqlite_db, monkeypatch):
 async def test_budget_agent_receipts_merge_without_losing_equal_payments(sqlite_db, monkeypatch):
     monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["gmail","fixture"],["telegram","fixture"]]')
     await seed_receipts([
-        {"content_text": "Receipt: charged 15 USD transaction ID A100"},
-        {"source": "telegram", "content_text": "Списано 15 USD", "metadata_": {"transaction_id": "A100"}},
+        {"content_text": "Receipt: charged 15 USD transaction ID A1000000"},
+        {"source": "telegram", "content_text": "Списано 15 USD", "metadata_": {"transaction_id": "A1000000"}},
         {"content_text": "", "content_extra": {"attachments": [
-            {"ocr_text": "Receipt: charged 15 USD transaction ID A100"}]}},
-        {"content_text": "Receipt: charged 15 USD transaction ID B200"},
+            {"ocr_text": "Receipt: charged 15 USD transaction ID A1000000"}]}},
+        {"content_text": "Receipt: charged 15 USD transaction ID B2000000"},
         {"content_text": "Списано 15 USD"},
         {"content_text": "Списано 11 USD", "metadata_": {"media_kind": "photo"}},
     ])
@@ -227,7 +227,7 @@ async def test_budget_agent_receipts_merge_without_losing_equal_payments(sqlite_
         url = URL + "/suggestions" + MONTH
         items = (await c.get(url)).json()["items"]
         assert len(items) == 4
-        assert "A100" not in str(items)
+        assert "A1000000" not in str(items)
         merged = next(r for r in items if len(r["evidence"]) == 3)
         assert merged["preview"].startswith("Вложение")
         second = next(r for r in items if r["proof"] and r != merged)
@@ -305,7 +305,7 @@ async def test_source_scope_is_not_a_cartesian_product(sqlite_db, monkeypatch):
     monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["gmail","one"],["telegram","two"]]')
     await seed_receipts([
         {"source": channel, "account": account, "content_extra": {
-            "attachments": [{"text": "Receipt charged 11 USD transaction ID R123"}]}}
+            "attachments": [{"text": "Receipt charged 11 USD transaction ID R1230000"}]}}
         for channel in ("gmail", "telegram") for account in ("one", "two")
     ])
     processed = []
