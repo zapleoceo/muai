@@ -8,6 +8,7 @@ from typing import Any
 from vera_shared.db.engine import get_session
 from vera_shared.office.batch_claims import keep_waiting
 from vera_shared.room.ci_wait import pin
+from vera_shared.room.executor_capacity import quota_only
 from vera_shared.room.owner_block import OWNER_LABELS, OwnerBlock, owner_wait
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_fields import clean_decision_owner
@@ -32,6 +33,24 @@ async def wait(*, room: str, task_id: str, agent: str, fencing_token: int,
     owner = clean_decision_owner(decision_owner)
     if ci and (owner or has_mark(reason)):
         raise ValueError("a wait ends with one event: ci excludes decision_owner and the marks in reason")
+    transferable_quota = False
+    if not ci and not owner and not has_mark(reason) and quota_only(reason):
+        async with get_session() as s:
+            row = await held_row(s, room, task_id, agent, fencing_token, instance)
+            transferable_quota = row.auto_pickup
+    if transferable_quota:
+        # The current holder is the only party that may cooperatively release
+        # this live lease; the existing release gate checks its fence.
+        from vera_shared.room.task_lifecycle import release
+
+        result = await release(room=room, task_id=task_id, agent=agent, fencing_token=fencing_token,
+                               status="open", instance=instance,
+                               executor_quota_seconds=until_seconds,
+                               pause_self=reason.strip().casefold() in {"executor_quota", "the limit of the session"})
+        hint = ("Лимит относится к исполнителю; прежнее ожидание задачи сохранено."
+                if result.get("waiting_until") else
+                "Лимит относится к исполнителю; карточка возвращена в очередь.")
+        return {**result, "wait_hint": hint}
     check = None
     if ci:  # GitHub may take seconds, so it answers outside the lock, and only to the holder
         async with get_session() as s:
