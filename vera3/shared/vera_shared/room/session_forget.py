@@ -1,5 +1,7 @@
 """Система забывает исполнителя, который давно молчит: его регистрация удаляется, а не копится.
 
+Удаление включает OFFICE_FORGET_SESSIONS: off (по умолчанию), dry_run (только числа в журнал) или on.
+
 Срок один, SILENT_AFTER: от последнего обращения, сообщения в Room или конца последней аренды, что позже. Живая аренда и
 неотвеченный офер держат запись. Открытая карточка не держит: она уходит в общую очередь (forgotten_cards.py).
 Прежние записи серверного исполнителя (`broker-*`) удаляются, как только его сменила новая и они ничего не держат.
@@ -11,8 +13,9 @@
 from __future__ import annotations
 
 import logging
+import os
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import and_, delete, exists, func, or_, select, union
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -32,8 +35,9 @@ from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office.absence import not_writing_since
 from vera_shared.office.executors.broker_account_store import ACCOUNT_KEY
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX
+from vera_shared.office.live_signal import beat_column
 from vera_shared.office.pm_presence import PULSE_TTL_S
-from vera_shared.room.forgotten_cards import FINAL, held_by, return_cards
+from vera_shared.room.forgotten_cards import FINAL, count_cards, held_by, return_cards
 from vera_shared.room.lease_instances import SESSION_KEY, lock_names
 from vera_shared.room.personal import PERMANENT_NAMES
 from vera_shared.timeutil import utc_naive_now
@@ -43,7 +47,18 @@ SILENT_AFTER = timedelta(hours=48)
 #: два процесса бота при перезапуске могут недолго работать вместе: живую запись соседа не трогаем
 REPLACED_AFTER = timedelta(seconds=PULSE_TTL_S)
 BATCH = 20
-CHILDREN = (OfficeExecutorEventRow, OfficeExecutorReportRow, OfficeProbeRow, Offer)
+ENV = "OFFICE_FORGET_SESSIONS"
+#: всё, что удаляется с записью, в порядке внешних ключей: сначала зависимые
+TRACES = tuple((model, model.executor_id) for model in (
+    OfficeExecutorEventRow, OfficeExecutorReportRow, OfficeProbeRow, Offer)) + tuple(
+    (model, model.instance_id) for model in (OfficeAccessProbeRow, OfficeAccessResultRow)) + (
+    (Reg, Reg.executor_id), (Instance, Instance.instance_id))
+
+
+def forget_mode() -> Literal["off", "dry_run", "on"]:
+    """Незнакомое значение равно off: опечатка не должна включить удаление."""
+    value = (os.environ.get(ENV) or "").strip().lower()
+    return value if value in ("dry_run", "on") else "off"  # type: ignore[return-value]
 
 
 def _held() -> Any:
@@ -54,6 +69,7 @@ def _held() -> Any:
 def _quiet_since(cut: datetime) -> Any:
     return and_(
         Instance.last_seen_at < cut,
+        beat_column() < cut.isoformat(),  # программа жива: долгая работа без вызовов Офиса не молчание
         ~exists().where(Reg.executor_id == Instance.instance_id, Reg.last_seen_at >= cut),
         ~exists().where(_held(), Task.lease_until >= cut),
         not_writing_since(cut))  # старый клиент пишет в Room без instance, и время его записи не двигается
@@ -88,7 +104,7 @@ def forgettable(now: datetime) -> Any:
     return and_(_allowed(now), or_(_quiet_since(now - SILENT_AFTER), _replaced(now)))
 
 
-def candidates(now: datetime, limit: int) -> Any:
+def candidates(now: datetime, limit: int | None = None) -> Any:
     """Отбор по всей таблице. Два условия идут отдельными запросами: их «или» Postgres считает в разы дольше."""
     row = select(Instance.instance_id, Instance.last_seen_at)
     found = union(row.where(_allowed(now), _quiet_since(now - SILENT_AFTER)),
@@ -113,12 +129,8 @@ async def _forget(s: AsyncSession, ident: str) -> int | None:
     cards = await return_cards(s, row, now)
     if cards is None:
         return None
-    for model in CHILDREN:
-        await s.execute(delete(model).where(model.executor_id == ident))
-    for access in (OfficeAccessProbeRow, OfficeAccessResultRow):
-        await s.execute(delete(access).where(access.instance_id == ident))
-    await s.execute(delete(Reg).where(Reg.executor_id == ident))
-    await s.execute(delete(Instance).where(Instance.instance_id == ident))
+    for model, key in TRACES:
+        await s.execute(delete(model).where(key == ident))
     return cards
 
 
@@ -141,3 +153,25 @@ async def forget_silent(limit: int = BATCH) -> dict[str, int]:
         done["sessions"] += 1
         done["cards"] += cards
     return done if done["sessions"] else {}
+
+
+async def count_silent() -> dict[str, int]:
+    """Что удалили бы все проходы подряд: строк по таблицам, карточек к возврату и сколько записей останется."""
+    async with get_session() as s:
+        now = utc_naive_now()
+        gone = list(await s.scalars(candidates(now)))
+        found = {model.__tablename__: await s.scalar(select(func.count()).select_from(model).where(key.in_(gone))) or 0
+                 for model, key in TRACES}
+        total = await s.scalar(select(func.count()).select_from(Instance)) or 0
+        return {**found, "cards": await count_cards(s, gone, now), "kept": total - len(gone)}
+
+
+async def forget_step() -> dict[str, int]:
+    """Проход сторожа по настройке OFFICE_FORGET_SESSIONS."""
+    mode = forget_mode()
+    if mode == "off":
+        return {}
+    done = await count_silent() if mode == "dry_run" else await forget_silent()
+    if done:
+        log.info("%s=%s: %s", ENV, mode, done)
+    return done

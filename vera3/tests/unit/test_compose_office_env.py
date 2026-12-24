@@ -44,6 +44,13 @@ def test_offering_missed_cards_is_off_by_default_and_only_on_the_dispatching_bot
     assert found == {"bot-telegram": "${OFFICE_OFFER_MISSED:-off}"}
 
 
+def test_forgetting_sessions_is_off_by_default_and_only_on_the_dashboard() -> None:
+    services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
+    found = {name: cfg["environment"]["OFFICE_FORGET_SESSIONS"] for name, cfg in services.items()
+             if "OFFICE_FORGET_SESSIONS" in (cfg.get("environment") or {})}
+    assert found == {"dashboard": "${OFFICE_FORGET_SESSIONS:-off}"}
+
+
 def test_broker_executor_settings_are_opt_in_and_only_on_bot():
     services = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
     for key in ("EXECUTORS", "PROJECT_ACCESS", "URL", "EXECUTOR_KEY", "RELEASE_OWNER"):

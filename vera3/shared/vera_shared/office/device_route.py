@@ -151,7 +151,7 @@ async def machine_access(db, task, machine, ident, epoch, label, now):
         return False
     info = inst.client_info or {}
     return bool(info.get("session") == label
-                and not pm_presence.detached(info, epoch, max(inst.last_seen_at, reg.last_seen_at))
+                and not pm_presence.detached(info, epoch, max(inst.last_seen_at, reg.last_seen_at), now)
                 and pm_presence.listening_at(info, epoch, task.room, now))
 
 

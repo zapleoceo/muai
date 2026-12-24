@@ -25,7 +25,7 @@ async def test_janitor_runs_every_nth_tick_and_its_crash_is_contained(monkeypatc
     monkeypatch.setattr(watchdog_loop, "run_once", watchdog_once)
     monkeypatch.setattr(watchdog_loop, "janitor_once", janitor_once)
     monkeypatch.setattr(watchdog_loop, "purge_expired_clips", AsyncMock())
-    monkeypatch.setattr(watchdog_loop, "forget_silent", AsyncMock(return_value={}))
+    monkeypatch.setattr(watchdog_loop, "forget_step", AsyncMock(return_value={}))
     with pytest.raises(asyncio.CancelledError):
         await watchdog_loop.watchdog_loop(interval_s=0, janitor_every=2)
     assert "".join(ticks) == "wjwwjww"  # проходы 0 и 2, падение сторожа не мешает
@@ -49,7 +49,7 @@ async def test_clip_retention_runs_every_nth_tick_and_its_crash_is_contained(mon
     monkeypatch.setattr(watchdog_loop, "run_once", watchdog_once)
     monkeypatch.setattr(watchdog_loop, "janitor_once", janitor_once)
     monkeypatch.setattr(watchdog_loop, "purge_expired_clips", purge)
-    monkeypatch.setattr(watchdog_loop, "forget_silent", AsyncMock(return_value={}))
+    monkeypatch.setattr(watchdog_loop, "forget_step", AsyncMock(return_value={}))
     with pytest.raises(asyncio.CancelledError):
         await watchdog_loop.watchdog_loop(interval_s=0, janitor_every=99,
                                           clip_retention_every=3)

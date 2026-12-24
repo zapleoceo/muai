@@ -13,7 +13,7 @@ from contextlib import suppress
 
 from vera_shared.office.janitor.service import run_once as janitor_once
 from vera_shared.office.mail_intake.ci_service import run_once as mail_intake_once
-from vera_shared.room.session_forget import forget_silent
+from vera_shared.room.session_forget import forget_step
 from vera_shared.room.watchdog import run_once
 from vera_shared.voice_clip_retention import purge_expired_clips
 
@@ -98,10 +98,9 @@ async def clip_retention_pass() -> None:
 
 
 async def forget_pass() -> None:
-    """Давно молчащие исполнители удаляются, их карточки возвращаются в очередь."""
+    """Давно молчащие исполнители удаляются, их карточки возвращаются в очередь (OFFICE_FORGET_SESSIONS)."""
     try:
-        if done := await forget_silent():
-            log.info("silent sessions forgotten: %s", done)
+        await forget_step()
     except asyncio.CancelledError:
         raise
     except Exception:

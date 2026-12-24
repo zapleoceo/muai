@@ -42,7 +42,8 @@ def _routes(count=len(NAMES), down=(), moves=None, twin=False):
 
     def registration(n):
         known = n != 6
-        return {"reference": f"ref-{n}", "alive": True, "label": NAMES[n], "raw_label": NAMES[n], "session_name": NAMES[n],
+        return {"reference": f"ref-{n}", "alive": True, "presence": "working" if n in (1, 4, 7) else "free",
+                "label": NAMES[n], "raw_label": NAMES[n], "session_name": NAMES[n],
                 "principal": AGENTS[n], "account": None, "runtime": "claude-code" if known else None,
                 "machine": "Синтетика" if known else None, "status": "quota" if n == 5 else "ready", "status_source": "probe",
                 "last_seen_at": _iso(seconds=20), "ready_until": None, "claimed_projects": [], "verified_projects": [],
@@ -51,7 +52,7 @@ def _routes(count=len(NAMES), down=(), moves=None, twin=False):
                               "task_id": "T-1", "title": "Сверка"} for m in (50, 18, 17, 3)] if n == 4 else []}
 
     async def agents(route):
-        sessions = [{"reference": f"ref-{n}", "label": NAMES[n], "session_name": NAMES[n], "alive": True,
+        sessions = [{"reference": f"ref-{n}", "label": NAMES[n], "session_name": NAMES[n], "alive": True, "presence": "free",
                      "model": None if n == 6 else "claude-opus-5-6", "effort": None if n == 6 else "high",
                      "status": "quota" if n == 5 else "ready", "stale": False, "reported_at": _iso(minutes=2),
                      "machine": "Синтетика", "runtime": "claude-code", "cards_in_work": 0, "subagents": 0,
@@ -315,6 +316,7 @@ async def test_board_moves_a_card_while_the_overview_is_still_old(served, chromi
 
     async def overview(route):
         async def answer(json):
+            json["registrations"] = [{**r, "presence": "free"} for r in json["registrations"]]
             json["executors"] = [{
                 "agent": before[0], "session": before[1], "online": True, "confirmed": True, "assigned": [], "state": "busy",
                 "last_seen_at": _iso(seconds=9), "done_7d": 0, "registration_reference": "ref-4",
@@ -480,7 +482,7 @@ async def test_open_panel_follows_the_holder_when_the_registry_answers(served, c
         panel = office.locator("#vo-dept-detail")
         await expect(panel.locator("dt:text-is('Связь') + dd")).to_have_text("неизвестно")
         answered.set()
-        await expect(panel.locator("dt:text-is('Связь') + dd")).to_contain_text("на связи")
+        await expect(panel.locator("dt:text-is('Связь') + dd")).to_contain_text("работает")
         await expect(panel).not_to_contain_text("больше не на связи")
         await expect(office.locator(".vo-floor .vo-person[aria-expanded=true]")).to_contain_text("Claude-A")
         assert not errors

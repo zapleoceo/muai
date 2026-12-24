@@ -76,7 +76,5 @@ export function confirmedExecutors(people = []) {
 }
 
 export function connectedSession(s) {
-  return s.alive === true && !!s.reference &&
-    !["disabled", "offline", "sleeping", "reconnect", "archived"].includes(s.status) &&
-    (s.status !== "expired" || !!s.next_sync_at);
+  return s.alive === true && !!s.reference;
 }

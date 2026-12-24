@@ -133,15 +133,24 @@ ChatGPT по документации OpenAI передаёт с вызовом 
 
 ### Архив неактивных регистраций
 
-Архива больше нет: давно молчащая регистрация удаляется.
+Архива больше нет: давно молчащая регистрация удаляется, когда удаление включено.
 
 ### Удаление молчащих сессий
 
-Отработавшая сессия не хранится. Сторож дашборда раз в минуту (`forget_pass` → `forget_silent`,
-`room/session_forget.py`) удаляет регистрацию, которая молчит дольше `SILENT_AFTER` (48 часов). Настройки,
-ручного шага и архива нет.
+Отработавшая сессия не хранится. Сторож дашборда раз в минуту (`forget_pass` → `forget_step` → `forget_silent`,
+`room/session_forget.py`) удаляет регистрацию, которая молчит дольше `SILENT_AFTER` (48 часов).
 
-**Срок.** Считается от последнего обращения экземпляра, последнего отчёта исполнителя, последнего сообщения
+**Переключатель.** `OFFICE_FORGET_SESSIONS` у `dashboard`, читает `forget_mode`:
+
+- `off` (по умолчанию и при незнакомом значении): ничего не удаляется;
+- `dry_run`: каждый проход пишет в журнал одну строку с числами (`count_silent`): сколько строк ушло бы из каждой
+  таблицы, сколько карточек вернулось бы в очередь (`cards`, считает `count_cards`) и сколько регистраций осталось бы
+  (`kept`). База не меняется;
+- `on`: удаление.
+
+Он касается только удаления. Правила присутствия и ответственного (`presence_of`, `replace_absent`) работают всегда.
+
+**Срок.** Считается от последнего обращения экземпляра, последнего сигнала его программы, отчёта исполнителя, сообщения
 в Room или конца его последней аренды, что позже. Живая аренда, неотвеченный офер и карточка, предложенная другому
 (`pending_handoff_to`), держат запись. 48 часов взяты из журнала 24.12.2026: ежедневные сессии молчат чуть больше
 суток, а дольше двух суток молчал и вернулся один экземпляр из 303.
@@ -156,7 +165,7 @@ ChatGPT по документации OpenAI передаёт с вызовом 
 
 **Кто не удаляется** (условие `forgettable`, такие записи не попадают в выборку):
 
-- имена с правами `PERMANENT_NAMES` (`room/personal.py`): DOT, Duet, claude-duet, owner, dima. Имя остаётся занятым,
+- имена с правами `PERMANENT_NAMES` (`room/personal.py`): DOT, Duet, claude-duet, Claude Duet, owner, dima. Имя остаётся занятым,
   чужая сессия его не получает;
 - `disabled`, решение владельца.
 
@@ -182,20 +191,25 @@ ChatGPT по документации OpenAI передаёт с вызовом 
 `recovery_key`. Старые handle, ключ и fencing не открывают ничего. Если запись есть, а секрет не тот, отказ прежний;
 отозванный ключ и ключ к свободному имени с правами тоже не принимаются.
 
-**Копия перед выпуском и восстановление.** Удаление начинается само с первым проходом, копию снимают до выкладки:
+**Копия и включение.** Порядок: выпуск с `off`, копия девяти таблиц, репетиция восстановления на временной базе,
+`dry_run` и сверка чисел, потом `on`. Команды этого раздела целиком проходит `test_session_forget_restore_pg.py`.
 
 ```bash
 D=/var/backups/vera-adhoc/office-sessions-pre761-$(date +%F).dump
 (umask 077; docker exec vera3-postgres pg_dump -U vera -d vera -Fc -t room_lease_instances -t office_executors \
   -t office_executor_events -t office_executor_reports -t office_probes -t office_offers -t office_access_probes \
   -t office_access_results -t room_tasks > "$D")
-docker exec -i vera3-postgres pg_restore --list < "$D" | grep -c 'TABLE DATA'   # 9
+test "$(docker exec -i vera3-postgres pg_restore --list < "$D" | grep -c 'TABLE DATA')" = 9
 ```
 
-Обычно восстанавливать нечего: вернувшийся получает регистрацию одним `hello`. Если строки всё же нужны:
+**Восстановление.** Обычно не нужно: вернувшийся получает регистрацию одним `hello`. Если строки всё же нужны:
 
-1. Выложить версию без `forget_pass` или остановить сторожа: `docker stop vera3-dashboard`. Иначе он удалит
-   восстановленное с первым проходом.
+1. `OFFICE_FORGET_SESSIONS=off` в `.env` и перезапуск пульта. Иначе первый же проход удалит восстановленное:
+
+   ```bash
+   docker compose up -d --no-deps dashboard
+   ```
+
 2. Загрузить копию в отдельную базу. Рабочие таблицы эта команда не меняет:
 
    ```bash
@@ -203,28 +217,46 @@ docker exec -i vera3-postgres pg_restore --list < "$D" | grep -c 'TABLE DATA'   
    docker exec -i vera3-postgres pg_restore -U vera -d vera_restore --section=pre-data --section=data --no-owner < "$D"
    ```
 
-3. Дописать недостающие строки в порядке внешних ключей: `room_lease_instances`, `office_executors`, затем
-   `office_executor_events`, `office_executor_reports`, `office_probes`, `office_offers`, `office_access_probes`,
-   `office_access_results`. Строки, которые есть сейчас, не меняются. Всё идёт одной транзакцией.
-   `setval` убирается нарочно: он откатил бы счётчики событий и отчётов назад:
+3. Дописать недостающие строки одной транзакцией. Порядок задан внешними ключами. Строки, которые есть сейчас, не
+   меняются. `setval` убирается нарочно: он откатил бы счётчики событий и отчётов назад:
 
    ```bash
-   (echo 'BEGIN;'; for T in room_lease_instances office_executors office_executor_events office_executor_reports \
+   (set -e; echo 'BEGIN;'; for T in room_lease_instances office_executors office_executor_events office_executor_reports \
       office_probes office_offers office_access_probes office_access_results; do
      docker exec vera3-postgres pg_dump -U vera -d vera_restore -a -t $T --column-inserts --on-conflict-do-nothing
-   done; echo 'COMMIT;') | grep -v '^SELECT pg_catalog.setval(' | docker exec -i vera3-postgres psql -U vera -d vera -v ON_ERROR_STOP=1 -q
+   done; echo 'COMMIT;') | grep -av '^SELECT pg_catalog.setval(' \
+     | docker exec -i vera3-postgres psql -U vera -d vera -v ON_ERROR_STOP=1 -q
    ```
 
-4. Найти сессии, которые успели вернуться под тем же именем, и удалить у них восстановленную старую строку:
+4. Сессия могла успеть вернуться под тем же именем. Тогда её старая строка лишняя: с двумя строками на одно имя
+   самовосстановление отказывает. Удалить старые, зависимые таблицы раньше:
 
-   ```sql
-   SELECT principal, lower(client_info->>'session'), array_agg(instance_id ORDER BY created_at)
-   FROM room_lease_instances WHERE client_info->>'session' IS NOT NULL GROUP BY 1, 2 HAVING count(*) > 1;
+   ```bash
+   docker exec -i vera3-postgres psql -U vera -d vera -v ON_ERROR_STOP=1 <<'SQL'
+   BEGIN;
+   CREATE TEMP TABLE doubles ON COMMIT DROP AS
+     SELECT old.instance_id FROM room_lease_instances old WHERE EXISTS (
+       SELECT 1 FROM room_lease_instances new WHERE new.principal = old.principal AND new.created_at > old.created_at
+         AND lower(new.client_info->>'session') = lower(old.client_info->>'session'));
+   DELETE FROM office_executor_events WHERE executor_id IN (SELECT instance_id FROM doubles);
+   DELETE FROM office_executor_reports WHERE executor_id IN (SELECT instance_id FROM doubles);
+   DELETE FROM office_probes WHERE executor_id IN (SELECT instance_id FROM doubles);
+   DELETE FROM office_offers WHERE executor_id IN (SELECT instance_id FROM doubles);
+   DELETE FROM office_access_probes WHERE instance_id IN (SELECT instance_id FROM doubles);
+   DELETE FROM office_access_results WHERE instance_id IN (SELECT instance_id FROM doubles);
+   DELETE FROM office_executors WHERE executor_id IN (SELECT instance_id FROM doubles);
+   DELETE FROM room_lease_instances WHERE instance_id IN (SELECT instance_id FROM doubles);
+   COMMIT;
+   SQL
    ```
 
 5. `room_tasks` целиком не возвращать: карточки за это время изменились. Прежнего держателя показывает событие
-   `executor_forgotten`, остальные поля смотреть в `vera_restore.room_tasks` и править по одной карточке.
-6. `docker start vera3-dashboard`, затем `docker exec vera3-postgres dropdb -U vera vera_restore`.
+   `executor_forgotten`, остальные поля смотреть в `room_tasks` базы `vera_restore` и править по одной карточке.
+6. Убрать временную базу:
+
+   ```bash
+   docker exec vera3-postgres dropdb -U vera vera_restore
+   ```
 
 - **principal** — имя токена (как раньше, `client_of(ctx)`).
 - **instance** — экземпляр клиента. Выдаёт сервер (`register_instance` в

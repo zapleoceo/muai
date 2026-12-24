@@ -92,7 +92,6 @@ button.ag-node:hover, button.ag-node:focus-visible { background:var(--hover); }
 .ag-presence, .ag-reading, .ag-limit { font-size:var(--fs-s); font-variant-numeric:tabular-nums; }
 .ag-presence { margin-left:auto; max-width:35%; }
 [data-pulse=live] .ag-presence { color:var(--green); }
-[data-pulse=lost] .ag-presence { color:var(--warning); }
 .ag-spec { display:grid; gap:6px; margin:0; padding-top:12px; border-top:1px solid var(--line); }
 .ag-spec > div { display:grid; grid-template-columns:minmax(0,1.2fr) minmax(0,1fr); gap:6px; }
 .ag-spec dd { margin:0; font-weight:var(--fw-medium); text-align:right; }

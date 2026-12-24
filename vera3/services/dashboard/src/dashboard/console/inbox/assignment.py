@@ -87,7 +87,7 @@ async def _alive(db: AsyncSession, task: Task, name: str, now: datetime) -> list
         reg = reg if reg and reg.epoch == inst.epoch and reg.principal == inst.principal else None
         label = info.get("session") or inst.label
         seen = max(inst.last_seen_at, reg.last_seen_at) if reg and reg.last_seen_at else inst.last_seen_at
-        if (pm_presence.detached(info, inst.epoch, seen)
+        if (pm_presence.detached(info, inst.epoch, seen, now)
                 or is_personal(task) and not private_recipient(inst.principal, label)
                 or label == name and name in common_pool.DIRECTORY and not common_pool.in_directory(inst.principal, label)):
             continue

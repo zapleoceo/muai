@@ -180,7 +180,7 @@
 
 | Элемент | Источник и поля | Есть в API? |
 |---|---|---|
-| Кто на связи, статус | `GET api/agents` → `accounts[].sessions[]`: `reference`, `label`, `status`, `alive`, `stale`, `active_until`, `reported_at`, `machine`, `runtime`, `model` | да |
+| Кто на связи, статус | `GET api/agents` → `accounts[].sessions[]`: `reference`, `label`, `status`, `alive`, `stale`, `presence_until`, `reported_at`, `machine`, `runtime`, `model` | да |
 | На какой карточке | `sessions[].current_task{room,task_id,label,lease_until}`, `cards_in_work`; `GET api/overview` → `executors[].tasks[]{room,task_id,title,last_progress_at}` (связь по `registration_reference`) | да |
 | С какого времени, давность шага | `GET api/queue/board` → `items[]`: `state_since`, `progress_age_s`, `progress_text`; склейка по `room+task_id` | да (нужна склейка на клиенте) |
 | Состояние карточки словами | `items[].state`, `state_label`, `attention_reason`; словарь `STATUS` в `ui.js` | да |

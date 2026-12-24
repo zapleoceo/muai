@@ -13,6 +13,7 @@ from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
+from vera_shared.office.live_signal import last_heard
 from vera_shared.office.pm_presence import KEY
 from vera_shared.room.personal import PERMANENT_NAMES
 
@@ -66,7 +67,7 @@ async def presence_of(db: AsyncSession, names: Collection[str], now: datetime) -
             .execution_options(populate_existing=True)):
         current = reg and reg.epoch == inst.epoch
         seen = max(inst.last_seen_at, reg.last_seen_at) if current else inst.last_seen_at
-        here = (seen > since or not quiet) and not _archived(inst)
+        here = (last_heard(inst.client_info, seen) > since or not quiet) and not _archived(inst)
         for name in {(inst.client_info or {}).get("session"), inst.label, inst.principal}.intersection(names):
             found[name] = found.get(name, False) or here
     found.update(dict.fromkeys(await _former(db, set(names) - found.keys()), False))

@@ -692,6 +692,8 @@ services:
       OFFICE_AUTO_PICKUP: ${OFFICE_AUTO_PICKUP:-1}
       # ОТК: 0 — цикл в mcp, 1 — роль движка в dashboard. Один ключ на обе службы.
       OFFICE_QA_ENGINE: ${OFFICE_QA_ENGINE:-0}
+      # Удаление молчащих регистраций (docs/office-lease-identity.md): off | dry_run (только числа в журнал) | on.
+      OFFICE_FORGET_SESSIONS: "${OFFICE_FORGET_SESSIONS:-off}"
       PM_ENGINE: "${PM_ENGINE:-off}"
       DISPATCHER_NAME: ${DISPATCHER_NAME:-Acer_Dispatcher}
       # Пусто — по INBOX_TRIAGE: one читает inbox_items, legacy читает KV (docs/inbox-store.md).

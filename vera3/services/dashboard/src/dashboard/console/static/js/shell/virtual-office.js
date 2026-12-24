@@ -535,5 +535,17 @@ export function virtualOffice(ctx,visible) {
     }else if(shown())refresh();
     else tracker.reset();
   },INTERVAL);
-  return {root,refresh,areaChanged:()=>refresh(true)};
+  /** Присутствие меняется чаще карточек: читаются только сессии, общая пауза между обновлениями не мешает. */
+  async function presenceChanged() {
+    if (!shown() || area==="work") return;
+    const read=async(key,load)=>{
+      try {
+        const value=await withDeadline(load());
+        if(permitsOfficeSource(key,area))data[key]={data:value,at:utcMs(value?.generated_at),readAt:Date.now()};
+      }catch{/* прежний ответ остаётся, его возраст видно на экране */}
+    };
+    await Promise.all([read("agents",()=>api.agents(AbortSignal.timeout(WAIT))),read("overview",overviewData)]);
+    if (shown())draw();
+  }
+  return {root,refresh,presenceChanged,areaChanged:()=>refresh(true)};
 }

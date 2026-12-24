@@ -74,7 +74,7 @@ async def check_desktop(page, width):
 
     def sample(label, times):
         return {
-            "alive": True, "reference": label, "label": label, "status": "busy", "last_seen_at": ago(1),
+            "alive": True, "presence": "working", "reference": label, "label": label, "status": "busy", "last_seen_at": ago(1),
             "activity": [{"at": ago(n), "kind": "progress", "label": "Отчёт о работе"} for n in times],
         }
 

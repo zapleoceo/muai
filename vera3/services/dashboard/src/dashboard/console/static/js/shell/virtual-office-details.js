@@ -36,7 +36,7 @@ export const loadDots = cards => {
 export function doingOf(person, area) {
   if (person.cards.length) return brief(mainCard(person.cards).title);
   if (!person.known.board) return "Карточки: " + UNKNOWN;
-  if (person.word === "занят") return area === "all" ? "Карточка на доске не найдена" : "Карточка вне текущей области";
+  if (person.busy) return area === "all" ? "Карточка на доске не найдена" : "Карточка вне текущей области";
   return "Карточек нет";
 }
 
@@ -80,7 +80,7 @@ export function personFacts(person, {area, now, events}) {
       person.reportedAt ? "по отчёту сессии от " + time(person.reportedAt) : "указана при входе") : person.known.agents ? "сессия не сообщила" : UNKNOWN],
     ["Среда", private_ ? HIDDEN : joined(person.runtime, person.machine) || (person.known.overview ? "сессия не сообщила" : UNKNOWN)],
     ["Связь", private_ ? HIDDEN : !person.known.overview ? UNKNOWN : person.alive === null ? "сессия не найдена в реестре"
-      : joined(person.alive ? "на связи" : "нет сигнала", "отметка " + time(person.seenAt))],
+      : joined(person.word, "последнее обращение " + time(person.seenAt))],
     !events && !private_ ? ["Передачи за час", UNKNOWN] : movesFact(sent, got),
     person.limit ? ["Лимит аккаунта", h("span", {}, h("progress", {max:100, value:Math.round(person.limit.percent_used)}),
       ` ${person.limit.window}: использовано ${Math.round(person.limit.percent_used)}%`)] : null,

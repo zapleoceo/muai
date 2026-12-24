@@ -30,6 +30,7 @@ in the commit message (for cosmetic refactors only).
 | [mcp-hub.md](./mcp-hub.md) | MCP-хаб: один вход `/hub/mcp` для агентов, апстримы по проектам, токен и права на агента, зашифрованные секреты, журнал вызовов, админка `/hub` |
 | [mcp-inventory-2026-11-27.md](./mcp-inventory-2026-11-27.md) | Инвентаризация MCP-соединений владельца на 27.11.2026 (исходные данные хаба) |
 | [office-lease-identity.md](./office-lease-identity.md) | Аренда задач по экземплярам: principal × instance × epoch, `room_instance_hello`, rebind/takeover, legacy и канарейка (миграция 067) |
+| [live-presence.md](./live-presence.md) | «Работает», «Свободен», «Не на связи»: сигнал программы исполнителя, установка хуков на компьютер одной командой, `POST /mcp/presence` |
 | [office-self-pickup.md](./office-self-pickup.md) | Исполнители берут карточки сами: `OFFICE_SELF_PICKUP`, серверные исполнители, правила сторожа, откат |
 | [office-batches.md](./office-batches.md) | Смежные готовые карточки выдаются пачкой, разным исполнителям разные пачки: `OFFICE_PM_BATCHES`, порядок, файлы, ограничения |
 | [office-dispatch.md](./office-dispatch.md) | Офис v2, E1: диспетчер раундов 0/5/10/15 с в тени (`OFFICE_DISPATCH`), порт Router, SLA захвата (миграция 068) |

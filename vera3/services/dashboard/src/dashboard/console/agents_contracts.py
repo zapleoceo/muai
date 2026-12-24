@@ -72,8 +72,8 @@ class AgentSession(BaseModel):
     effort: str | None = None
     status: str
     alive: bool
-    active_until: datetime | None = None
-    next_sync_at: datetime | None = None
+    presence: str = "offline"  # working | free | offline
+    presence_until: datetime | None = None
     reported_at: datetime | None = None
     runtime_settings: RuntimeSettings | None = None
     stale: bool = True
@@ -118,8 +118,6 @@ class ManagedAgent(BaseModel):
 
 class AgentsScreen(BaseModel):
     generated_at: datetime
-    pulse_ttl_s: int
-    pulse_interval_s: int
     stale_after_s: int
     counters: AgentCounters
     dispatcher: DispatcherCard

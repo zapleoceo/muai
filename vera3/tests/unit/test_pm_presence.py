@@ -12,7 +12,7 @@ from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import pm_models
-from vera_shared.office.pm_presence import KEY, active_until, connected
+from vera_shared.office.pm_presence import KEY
 from vera_shared.room import tasks
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.messages import add_message
@@ -122,10 +122,9 @@ async def test_fresh_bound_session_only_without_tasks(sqlite_db):
     assert (await overview.overview()).registrations[0].alive
     screen = await agents_screen()
     assert screen.counters.alive == 1
-    assert (screen.pulse_interval_s, screen.pulse_ttl_s) == (30, 180)
     session, = (s for account in screen.accounts for s in account.sessions)
     registration, = (await overview.overview()).registrations
-    assert session.active_until == registration.last_seen_at + 3 * MIN
+    assert session.presence_until == registration.last_seen_at + 3 * MIN
     now = utc_naive_now()
     async with sqlite_db() as db:
         (await db.get(Instance, client["instance_id"])).last_seen_at = now - 2 * MIN
@@ -136,11 +135,6 @@ async def test_fresh_bound_session_only_without_tasks(sqlite_db):
     assert not (await overview.overview()).registrations[0].alive
     assert not (await agents_screen()).counters.alive
     assert not await presence.check_presence(now + 16 * MIN)
-    for status in ("disabled", "sleeping", "expired", "reconnect", "offline"):
-        assert not connected(status, now, now)
-    assert not connected("busy", now + MIN, now)
-    assert not connected("busy", now - 3 * MIN, now)
-    assert active_until("ready", now - MIN, now, now + MIN) == now + MIN
 
 @pytest.mark.parametrize("with_task", [True, False])
 async def test_registered_developer_without_pm_task(sqlite_db, with_task):

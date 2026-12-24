@@ -105,6 +105,21 @@ async def _return(s: AsyncSession, row: Task, gone: Instance, session: str | Non
               "auto_pickup": row.auto_pickup})
 
 
+def _may_return(now: datetime) -> Any:
+    return and_(Task.status.not_in(FINAL), Task.personal.is_not(True), Task.pending_handoff_to.is_(None),
+                or_(Task.lease_until.is_(None), Task.lease_until <= now))
+
+
+async def count_cards(s: AsyncSession, gone: list[str], now: datetime) -> int:
+    """Сколько карточек вернул бы уход всех этих экземпляров. Только чтение."""
+    name = func.lower(Instance.client_info[SESSION_KEY].as_string())
+    named = name == func.lower(Task.responsible)
+    mine = or_(exists().where(Instance.instance_id.in_(gone), held_by(Instance.instance_id, Instance.principal, name)),
+               and_(exists().where(Instance.instance_id.in_(gone), named),
+                    ~exists().where(Instance.instance_id.not_in(gone), named)))
+    return sum(not is_personal(row) for row in await s.scalars(select(Task).where(_may_return(now), mine)))
+
+
 async def return_cards(s: AsyncSession, gone: Instance, now: datetime) -> int | None:
     """Число возвращённых карточек. None: карточка занята другой операцией, забывать ещё рано."""
     session = (gone.client_info or {}).get(SESSION_KEY)
@@ -114,9 +129,7 @@ async def return_cards(s: AsyncSession, gone: Instance, now: datetime) -> int | 
             Instance.instance_id != gone.instance_id,
             func.lower(Instance.client_info[SESSION_KEY].as_string()) == name))):
         mine = or_(mine, func.lower(Task.responsible) == name)
-    query = select(Task).where(
-        Task.status.not_in(FINAL), Task.personal.is_not(True), Task.pending_handoff_to.is_(None), mine,
-        or_(Task.lease_until.is_(None), Task.lease_until <= now)).order_by(Task.room, Task.task_id)
+    query = select(Task).where(_may_return(now), mine).order_by(Task.room, Task.task_id)
     expected = await s.scalar(select(func.count()).select_from(query.order_by(None).subquery()))
     rows = list(await s.scalars(query.with_for_update(skip_locked=True).execution_options(populate_existing=True)))
     if len(rows) != expected:

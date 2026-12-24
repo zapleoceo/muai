@@ -2,6 +2,7 @@
 import { h, icon } from "../kit.js";
 import { parseUtc } from "../format.js";
 import { patchChildren } from "../patch.js";
+import { presenceWord } from "../views/agent-presence.js";
 import { confirmedExecutors, connectedSession, linkedExecutors } from "./accounts.js";
 
 const HOUR = 3600000;
@@ -44,7 +45,7 @@ function track(ctx, {record,marks,tasks,key,broker}, end, expanded, toggle) {
     h("button",{type:"button",class:"tl-person",title:[name,work].filter(Boolean).join(" · "),
       onclick:()=>broker ? ctx.open("team","agents-live",{agent:record.role,routeKey:"agents-live"}) : ctx.openExecutor(record)},
       h("strong",{},name),
-      h("small",{},broker ? "Брокер" : work || (record.status==="quota" ? "Пауза по квоте" : "На связи"))),
+      h("small",{},broker ? "Брокер" : work || (record.status==="quota" ? "Пауза по квоте" : presenceWord(record)))),
     line,
     expanded && h("div",{class:"tl-detail"},
       ...tasks.map(task=>h("button",{type:"button",class:"tl-task", onclick:()=>ctx.task(task.room,task.task_id)},

@@ -34,7 +34,7 @@ RECOVERY_AUDIT = "session_recovered"
 #: One item per withdrawn key, id = its sha256. Such a key is never bound or accepted again, for any session.
 REVOKED_KEY = "recovery_key_revoked"
 _SERVER_KEYS = (SESSION_KEY, RECOVERY_KEY, "_passport_poll", "_pm_presence", "_office_listener",
-                "_broker_account")
+                "_broker_account", "_signal")
 _HEX = frozenset("0123456789abcdef")
 
 
@@ -106,7 +106,7 @@ async def _check_name(s, principal, label, own=None, *, legacy=False):
             info = row.client_info or {}
             seen = max(row.last_seen_at, registered_at) if registered_at else row.last_seen_at
             due = sync_due(info, row.epoch, seen)
-            if due and now < due + SYNC_GRACE and not detached(info, row.epoch, seen):
+            if due and now < due + SYNC_GRACE and not detached(info, row.epoch, seen, now):
                 raise RegistrationConflict("executor name already bound to a live instance")
     if matches and await s.scalar(select(i.instance_id).where(i.instance_id.in_(matches), live).limit(1)):
         raise RegistrationConflict("executor name already bound to a live instance")

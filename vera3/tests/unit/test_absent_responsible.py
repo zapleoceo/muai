@@ -140,11 +140,12 @@ async def test_presence_counts_the_day_the_archive_and_unregistered_writers(sqli
     await _register(sqlite_db, "Answered", silent=2 * hour, **{KEY: {"epoch": 1, "status": "archived"}})
     await _register(sqlite_db, "Quiet", silent=2 * hour, **{KEY: {"epoch": 1, "status": "offline"}})
     await _register(sqlite_db, "Writer")
+    await _message(sqlite_db, "Claude Duet", agent="claude-duet", ago=DAYS)  # A signature, never a registration.
     async with sqlite_db() as db:
         db.add(RoomMessageRow(room="main", message_id="m", from_agent="dot", from_session="Writer", body="b",
                               status="info", created_at=now - hour))
     async with sqlite_db() as db:
-        found = await presence_of(db, ["Day", "Old", "Answered", "Quiet", "Writer", "Nobody"], now)
+        found = await presence_of(db, ["Day", "Old", "Answered", "Quiet", "Writer", "Nobody", "Claude Duet"], now)
     assert found == {"Day": True, "Old": False, "Answered": False, "Quiet": True, "Writer": True}
 
 

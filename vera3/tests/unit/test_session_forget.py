@@ -47,7 +47,7 @@ from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
 LONG = SILENT_AFTER.total_seconds() / 3600 + 1
-TRACES = (OfficeExecutorEventRow, OfficeExecutorReportRow, OfficeProbeRow, Offer)
+ROWS = (OfficeExecutorEventRow, OfficeExecutorReportRow, OfficeProbeRow, Offer)
 
 
 async def _quiet(sqlite_db, issued, hours=LONG):
@@ -90,7 +90,7 @@ async def _task(sqlite_db, task="work"):
         return await db.get(Task, ("main", task))
 
 
-async def test_a_silent_session_goes_with_all_its_traces_and_the_card_history_stays(sqlite_db):
+async def test_a_silent_session_goes_with_all_its_traces_and_the_card_history_stays(sqlite_db, monkeypatch):
     gone = await _enter(sqlite_db, session="Dev", label="Acer Dev", status="offline")
     ident, now = gone["instance_id"], utc_naive_now()
     await _claim(sqlite_db, gone, status="done")
@@ -107,9 +107,10 @@ async def test_a_silent_session_goes_with_all_its_traces_and_the_card_history_st
             OfficeAccessResultRow(**binding, nonce_sha256="n", verified_at=now, expires_at=now)])
         await db.commit()
         events = await db.scalar(select(func.count()).select_from(Event))
-    await watchdog_loop.forget_pass()  # No switch and no manual step.
+    monkeypatch.setenv("OFFICE_FORGET_SESSIONS", "on")
+    await watchdog_loop.forget_pass()
     async with sqlite_db() as db:
-        for model in (Instance, Reg, *TRACES, OfficeAccessProbeRow, OfficeAccessResultRow):
+        for model in (Instance, Reg, *ROWS, OfficeAccessProbeRow, OfficeAccessResultRow):
             assert await db.scalar(select(func.count()).select_from(model)) == 0, model
         assert await db.scalar(select(func.count()).select_from(Event)) == events
         claimed = await db.scalar(select(Event).where(Event.kind == "claimed"))
@@ -138,7 +139,7 @@ async def test_only_long_silence_counts_and_a_lease_moves_its_start(sqlite_db):
     assert (await _task(sqlite_db, "a")).holder_instance == live["instance_id"]
 
 
-@pytest.mark.parametrize("name", ["DOT", "dot", "claude-duet", "Duet", "owner", "Dima"])
+@pytest.mark.parametrize("name", ["DOT", "dot", "claude-duet", "Claude Duet", "Duet", "owner", "Dima"])
 async def test_names_with_rights_never_expire(sqlite_db, name):
     await _enter(sqlite_db, "dot", hours=1000, session=name, label=name)
     assert await forget_silent() == {}
@@ -404,3 +405,42 @@ async def test_one_pass_is_bounded_and_one_failure_does_not_stop_it(sqlite_db, m
     assert await forget_silent(limit=2) == {"sessions": 1, "cards": 0}
     assert await forget_silent() == {"sessions": 2, "cards": 0}
     assert await _left(sqlite_db) == {first["instance_id"]}
+
+
+@pytest.mark.parametrize("mode", [None, "off", "true", "dry_run"])
+async def test_nothing_is_removed_until_the_switch_is_on(sqlite_db, monkeypatch, caplog, mode):
+    monkeypatch.setattr(session_forget, "BATCH", 1)
+    if mode is None:
+        monkeypatch.delenv("OFFICE_FORGET_SESSIONS", raising=False)
+    else:
+        monkeypatch.setenv("OFFICE_FORGET_SESSIONS", mode)
+    gone, named = await _enter(sqlite_db, session="Dev", status="offline"), await _enter(sqlite_db, session="Named")
+    live = await _enter(sqlite_db, session="Live", hours=0)
+    await _claim(sqlite_db, gone, task="held")
+    async with sqlite_db() as db:
+        db.add_all([OfficeExecutorEventRow(executor_id=gone["instance_id"], kind="hello"),
+                    Task(room="main", task_id="assigned", title="t", created_by="owner", status="open",
+                         responsible="Named"),
+                    Task(room="main", task_id="private", title="t", created_by="owner", status="open",
+                         responsible="Named", project="family"),
+                    Task(room="main", task_id="busy", title="t", created_by="owner", status="in_progress",
+                         responsible="Dev", lease_holder="claude", lease_until=utc_naive_now() + timedelta(hours=1))])
+        await db.commit()
+
+    async def state():
+        async with sqlite_db() as db:
+            return {model: sorted(str([getattr(row, column.name) for column in model.__table__.columns])
+                                  for row in await db.scalars(select(model))) for model in (Instance, Reg, Task, Event)}
+
+    before = await state()
+    with caplog.at_level("INFO", logger=session_forget.__name__):
+        await watchdog_loop.forget_pass()
+    assert await state() == before
+    counted = await session_forget.count_silent()
+    assert {name: number for name, number in counted.items() if number} == {
+        "room_lease_instances": 2, "office_executors": 1, "office_executor_events": 1, "cards": 2, "kept": 1}
+    assert ([str(counted) in line for line in caplog.messages] == [True]) is (mode == "dry_run")
+    monkeypatch.setattr(session_forget, "BATCH", 20)
+    done = await forget_silent()
+    assert done == {"sessions": 2, "cards": counted["cards"]} and await _left(sqlite_db) == {live["instance_id"]}
+    assert named["instance_id"] != live["instance_id"]

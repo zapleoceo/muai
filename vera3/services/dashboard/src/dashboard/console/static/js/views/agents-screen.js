@@ -18,7 +18,7 @@ import { connectorAccess } from "./agent-connectors.js";
 import { accountView, missingLine } from "./agent-accounts.js";
 import { groupPassport, mapData, revealSettings, settingsPanel, systemPassport, staffHeading } from "./agents-settings.js";
 import { agentMap } from "./agents-map.js";
-import { presenceClock, presenceDeadline } from "./agent-presence.js";
+import { PRESENCE_EVENT, presenceDeadline, presenceWord } from "./agent-presence.js";
 import { chainTitle } from "./broker-labels.js";
 import { connectedAgents, dispatcherRules, queueEditor } from "./agent-management.js";
 
@@ -26,11 +26,6 @@ const POLL_MS = 15000;
 const CHAIN_TTL_MS = 60000;
 const MODE = { legacy:"Прежний разбор", live:"Рабочий режим", shadow:"Теневой расчёт", off:"Выключен",
   paused:"На паузе", fallback:"Резервный разбор" };
-const STATUS = {
-  ready: "Готов", busy: "Занят", sleeping: "Приостановлен", quota: "Пауза по квоте", offline: "Вне сети",
-  enrolling: "Ожидает пробы", expired: "Проба устарела", reconnect: "Нужна повторная регистрация",
-  instance_only: "Только в комнате", disabled: "Отключён", stale: "Отчёт устарел",
-};
 const SOURCE = { get_usage: "Использовано по данным подписки", mixed: "Разные источники лимитов", broker_spend: "Использовано по замеру Брокера", unknown: "источник неизвестен",
   broker_unread: "Лимиты неизвестны: Брокер ещё не получил свежий замер", broker_no_data: "Лимиты неизвестны: провайдер не сообщил ни одного окна",
   broker_login: "Лимиты неизвестны: вход в подписку на сервере не подтверждён" };
@@ -175,7 +170,7 @@ function bar(w) {
       + (w.mismatch ? " · сбросы у сессий расходятся" : "")));
 }
 
-function roster({accounts, people, generated_at, pulse_ttl_s, pulseReceivedAt, stale_after_s}) {
+function roster({accounts, people, generated_at, pulseReceivedAt}) {
   // Recent Room activity alone does not prove that the session still owns a live instance.
   const current = confirmedExecutors(people);
   const byReference = linkedExecutors(current);
@@ -188,19 +183,17 @@ function roster({accounts, people, generated_at, pulse_ttl_s, pulseReceivedAt, s
     const person = byReference.get(s.reference);
     const cards = person?.tasks?.length || (!s.stale && s.cards_in_work) || 0;
     const status = cards > 0 ? "busy" : s.status;
-    const pulseDeadline = presenceDeadline(s.active_until, generated_at, pulseReceivedAt);
     return { ...s, account, label: person?.name || s.label, work: person?.tasks, actor: person, registration: s.reference,
       currentTask:activeWork(s.current_task),
-      cards_in_work: cards, status, pulseDeadline, pulseWindow: s.next_sync_at && stale_after_s
-        ? stale_after_s * 1000 + (parseUtc(s.active_until) - parseUtc(s.next_sync_at)) : pulse_ttl_s * 1000,
+      cards_in_work: cards, status,
       room_at: person?.last_seen_at };
-  })).filter(s => s.pulseDeadline == null || s.pulseDeadline > performance.now());
+  }));
   const roomOnly = current.filter(p => !registered.has(p.registration_reference) &&
     byReference.get(p.registration_reference) === p);
   return [...agents, ...roomOnly.map(p => ({
     reference:p.registration_reference, registration:p.registration_reference, label:p.name || actorName(p),
     session_name:p.session,
-    machine: p.machine, runtime: p.runtime, alive: p.online, status: p.state === "busy" ? "busy" : "instance_only",
+    machine: p.machine, runtime: p.runtime, alive: p.online, presence:"working", status: p.state === "busy" ? "busy" : "instance_only",
     work: p.tasks, cards_in_work: p.tasks?.length, room_at: p.last_seen_at, actor: p,
     currentTask:activeWork(p.tasks?.find(t=>t.brief)?.brief),
   }))].sort((a, b) => a.label.localeCompare(b.label, "ru"));
@@ -219,13 +212,10 @@ function sessionCard(s, now, open) {
         s.currentTask && h("small", {}, s.currentTask.label),
         h("small", {}, environment || "Окружение не указано"),
         h("small", { class: "ag-state", "data-alive": String(s.alive) },
-          s.alive ? (STATUS[s.status] || "На связи") : "Вне сети"),
-        g && h("small", { class: s.stale ? "ag-report muted" : "ag-report" },
-          !s.reported_at ? "Нет самоотчёта" : (s.stale ? "Устаревший отчёт · " : "Отчёт · ") + ago(s.reported_at, now))),
+          presenceWord(s))),
       icon("next", 14)),
     h("div", { class: "ag-node-body" }, facts([
       ["Сессия", s.session_name || "Не передана"],
-      ...(s.next_sync_at ? [["Плановый отчёт", when(s.next_sync_at)]] : []),
       ["Модель или версия клиента", s.model ? [s.model, s.effort].filter(Boolean).join(" · ") : "Не передана"],
       ["Машина", s.machine || "Не указана"],
       ["Среда", s.runtime || "Не указана"],
@@ -233,7 +223,7 @@ function sessionCard(s, now, open) {
       ...(!g?.windows?.length ? [["Остаток лимита", "Нет данных"]] : []),
       ["Карточки в работе", String(s.cards_in_work ?? 0)],
       ...(s.room_at ? [["Активность в Офисе", ago(s.room_at, now)]] : []),
-      ...(g ? [["Субагенты", s.stale || s.subagents == null ? "Нет свежих данных" : String(s.subagents)]] : []),
+      ...(g ? [["Субагенты", s.stale || s.subagents == null ? "Не сообщены" : String(s.subagents)]] : []),
     ]),
     s.work?.length ? h("ul", { class: "bare ag-work" }, ...s.work.map(t => h("li", { "data-key": `${t.room}:${t.task_id}` },
       h("button", { class: "text", type: "button", onclick: () => open("task", { room: t.room, taskId: t.task_id }) }, t.title)))) : null,
@@ -308,7 +298,7 @@ function agentFlow(data, active, now, open, reload, saved, registry) {
 
 function developerInfo(person, now, open, registration, changed) {
   const p=person, account=p.account;
-  const report=p.reported_at && (p.stale ? "Устаревший отчёт · " : "Отчёт · ")+ago(p.reported_at,now);
+  const report=p.reported_at && "Паспорт обновлён · "+ago(p.reported_at,now);
   const brand={openai:"OpenAI",anthropic:"Anthropic",claude:"Claude",codex:"Codex",chatgpt:"ChatGPT"};
   const accountLine=[brand[account?.provider?.toLowerCase()] || account?.provider,account?.plan,account?.label,
     account?.broker_account && "Брокер · "+account.broker_account].filter(Boolean).join(" · ");
@@ -333,7 +323,7 @@ function developerInfo(person, now, open, registration, changed) {
           ["Промпт", local[runtime.prompt] || local.unknown],
           ["Инструменты", local[runtime.tools] || local.unknown],
           ["Коннекторы", local[runtime.connectors] || local.unknown],
-        ]) : h("small", {}, p.stale ? "Нет свежего отчёта о промпте, инструментах и коннекторах." : "Сессия не сообщила о промпте, инструментах и коннекторах."),
+        ]) : h("small", {}, "Сессия не сообщила о промпте, инструментах и коннекторах."),
         h("small", {}, "Пульт показывает отчёт сессии. Редактирование настроек внешнего клиента здесь недоступно.")),
       registrationDetails(registration, changed),
       h("h3",{},accountLine || "Аккаунт не подтверждён"),
@@ -359,7 +349,7 @@ function selectedPassport(actor, data, open, choose, actors, items, search) {
   if (actor.kind === "coordinator") {
     return systemPassport(actor, data, actors, items, choose, open, MODE);
   }
-  const group = actor.kind === "group" && groupPassport(actor, data, choose, open, STATUS);
+  const group = actor.kind === "group" && groupPassport(actor, data, choose, open);
   if (group && ["Разработка", "ОТК"].includes(actor.label)) group.append(searchButton(search));
   if (actor.role) return staffHeading(actor, group);
   if (group) return group;
@@ -373,10 +363,8 @@ function selectedPassport(actor, data, open, choose, actors, items, search) {
   if (!person && !dispatcher) return h("small", { class: "muted" }, "Паспорт не подтверждён");
   if (person) return h("div",{class:"am-person am-worker"},avatar(sessionKey(person), person.label),
     h("div",{},h("h2",{},actor.label),
-      h("small",{},[STATUS[person.status] || "На связи",person.model || "Модель не сообщена",person.effort]
-        .filter(Boolean).join(" · ")),
-      person.next_sync_at && h("div", {}, h("small", {}, "Плановый отчёт · " + when(person.next_sync_at))),
-      presenceClock(person, true)));
+      h("small",{},[presenceWord(person),person.model || "Модель не сообщена",person.effort]
+        .filter(Boolean).join(" · "))));
   return h("div", {class:"am-passport"},
     facts([["Имя", d.name || "Не подтверждён"], ["Сервер", d.host || "Не подтверждён"], ["Режим", MODE[d.mode] || "Режим неизвестен"],
       modelEvidence(d) || ["Модель ответа", "Не подтверждена"]]));
@@ -467,13 +455,12 @@ export function agentsView(root, ctx) {
     const now = parseUtc(data.generated_at);
     const people = roster(data);
     claimPortraits(people.map(sessionKey));
-    const deadline = Math.min(...people.map(person =>
-      Math.min(person.pulseDeadline ?? Infinity, person.currentTask?.deadline ?? Infinity)));
+    const deadline = Math.min(...people.map(person => person.currentTask?.deadline ?? Infinity));
     clearTimeout(expiryTimer);
     if (Number.isFinite(deadline)) expiryTimer = setTimeout(redraw, Math.max(1, deadline - performance.now()));
     const directory = mapData(data, registry);
     directory.roles = staff.items();
-    const present = { ...data.counters, alive: people.length, busy: people.filter(p => p.status === "busy").length };
+    const present = { ...data.counters, alive: people.length, busy: people.filter(p => p.presence === "working").length };
     return [h("div", { class: "page ag-screen" },
       h("div",{class:"role-heading"},h("h1", {}, "Работа агентов"),staff.actions(actors?.get(selection)?.role)),
       counters(present),
@@ -512,7 +499,11 @@ export function agentsView(root, ctx) {
             ctx,refreshAgents,saved,mounted,finance,registry),access.forActor(actor));
         }, finder))];
   }
-  // Следующий опрос приносит новые сигналы. Локальный таймер снимает просроченные сессии между опросами.
+  const presenceChanged = () => {
+    if (!root.isConnected) removeEventListener(PRESENCE_EVENT, presenceChanged);
+    else if (!document.hidden && !root.closest("[hidden]")) view.refresh({ keepInput: true });
+  };
+  addEventListener(PRESENCE_EVENT, presenceChanged);
   const timer = setInterval(() => {
     for (const [node, control] of mounted) {
       if (!node.isConnected) { control?.destroy?.(); mounted.delete(node); }
