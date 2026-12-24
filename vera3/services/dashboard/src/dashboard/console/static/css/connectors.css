@@ -1,5 +1,8 @@
 .connector-page { display:grid; gap:16px; grid-template-columns:minmax(0,1fr); overflow-wrap:anywhere }
 .connector-page > .connector-line:first-child { justify-content:space-between }
+.connector-page[data-section=sites] { margin-block:var(--space-4) }
+.ov .connector-page[data-section=sites] > h2 { font-size:var(--fs-xl) }
+.ov .connector-page[data-section=sites] h3 { font-size:var(--fs-l) }
 .connector-line, .connector-alerts { display:flex; flex-wrap:wrap; align-items:center; gap:8px }
 .connector-alerts:empty { display:none }
 .connector-tools { display:flex; flex-wrap:wrap; gap:10px; justify-content:space-between }
