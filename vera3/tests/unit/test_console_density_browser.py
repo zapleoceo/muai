@@ -70,7 +70,7 @@ async def test_waiting_text_is_readable_in_light(served, chromium, route, host, 
       const el = box.appendChild(document.createElement(tag));
       for (const [name, value] of Object.entries(attrs)) el.setAttribute(name, value);
       el.textContent = "12";
-      const light = color => color.match(/[\d.]+/g).slice(0, 3).map(v => v / 255)
+      const light = color => color.match(/[0-9.]+/g).slice(0, 3).map(v => v / 255)
         .map(v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4)
         .reduce((sum, v, i) => sum + v * [.2126, .7152, .0722][i], 0);
       // Самый тёмный фон стекла, на котором замечен слабый текст.
