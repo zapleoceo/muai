@@ -24,6 +24,7 @@ from vera_shared.office.executors.broker_faults import card_faults, card_limit, 
 from vera_shared.office.executors.broker_guard import handover_problem
 from vera_shared.office.executors.broker_instructions import UNCHECKED
 from vera_shared.office.executors.broker_journal import journal
+from vera_shared.office.executors.broker_marks import UNREAD_MAX_S
 from vera_shared.office.executors.broker_port import BrokerEvent, BrokerJobs, BrokerRefused
 from vera_shared.office.executors.broker_pr import PullRequest, open_pull_request
 from vera_shared.office.executors.broker_progress import (
@@ -53,9 +54,6 @@ log = logging.getLogger(__name__)
 
 LEASE_S = 900
 EXTEND_EVERY_S = LEASE_S / 3
-#: столько без единого ответа о событиях — прогон давно кончился по своему сроку (час,
-#: BrokerRunRequest.wall_timeout_s): аренда не продлевается, чтобы карточка не висела вечно
-UNREAD_MAX_S = 4500
 
 
 async def report(who: LeaseHolder, run: ActiveRun, text: str) -> None:

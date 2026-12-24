@@ -14,6 +14,7 @@ from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import device_route
 from vera_shared.office.executors.broker_returns import RETURNED
+from vera_shared.office.files_in_work import files_free_since, files_wait
 from vera_shared.office.self_pickup import in_self_pickup, is_self_pickup
 from vera_shared.room.claim_gate import answered_questions, broker_run_refusal, check_new_lease
 from vera_shared.room.owner_block import snooze_until
@@ -47,7 +48,7 @@ class WaitingCard:
     reason: str | None
 
 
-async def _available_since(db: AsyncSession, task: Task) -> datetime:
+async def _available_since(db: AsyncSession, task: Task, now: datetime) -> datetime:
     own = (Event.room == task.room, Event.task_id == task.task_id)
     marks = [task.created_at, task.lease_until, task.waiting_until, await snooze_until(db, task.room, task.task_id),
              await db.scalar(select(func.max(Event.at)).where(*own, or_(
@@ -55,7 +56,8 @@ async def _available_since(db: AsyncSession, task: Task) -> datetime:
     if task.depends_on:
         marks.append(await db.scalar(select(func.max(Event.at)).where(
             Event.room == task.room, Event.task_id.in_(task.depends_on), Event.kind == "done")))
-    return max(mark for mark in marks if mark)
+    since = max(mark for mark in marks if mark)
+    return await files_free_since(db, task, since, now) or since
 
 
 async def _free(db: AsyncSession, task: Task, now: datetime) -> bool:
@@ -152,7 +154,9 @@ async def waiting_cards(db: AsyncSession, room: str, now: datetime, *, told: Map
         task = await db.get(Task, (room, key))
         if off_board(key, task.project, task.refs, projects) or not await _free(db, task, now):
             continue
-        since = await _available_since(db, task)
+        if await files_wait(db, task, now, lambda s, other: _free(s, other, now)):
+            continue
+        since = await _available_since(db, task, now)
         if now - since < _patience(task) or await _same_free_period(db, task, told.get(key)):
             continue
         found.append((task.priority > _URGENT, since, WaitingCard(

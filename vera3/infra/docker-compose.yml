@@ -147,6 +147,8 @@ services:
       OFFICE_DISPATCH_CANARY: ${OFFICE_DISPATCH_CANARY:-}
       # projects whose executors take cards themselves; an empty value returns the old hand-out
       OFFICE_SELF_PICKUP: ${OFFICE_SELF_PICKUP-muai}
+      # related ready cards are offered together (docs/office-batches.md): off | shadow | on
+      OFFICE_PM_BATCHES: ${OFFICE_PM_BATCHES:-off}
       ROOM_OAUTH_REDIRECT_HOSTS: ${ROOM_OAUTH_REDIRECT_HOSTS:-chatgpt.com}
       ROOM_OAUTH_KEY: ${ROOM_OAUTH_KEY:-}
       # Кому владелец может выдать ЛИЧНУЮ ПАМЯТЬ по OAuth (ресурс /mcp/memory). Пусто — никому.
@@ -361,6 +363,8 @@ services:
       OFFICE_DISPATCH_CANARY: ${OFFICE_DISPATCH_CANARY:-}
       # projects whose executors take cards themselves; an empty value returns the old hand-out
       OFFICE_SELF_PICKUP: ${OFFICE_SELF_PICKUP-muai}
+      # related ready cards are offered together (docs/office-batches.md): off | shadow | on
+      OFFICE_PM_BATCHES: ${OFFICE_PM_BATCHES:-off}
       # Dedicated Office executor profile, disabled until explicitly provisioned.
       # broker-claude=claude:<model>@<account>[/n]: the exact model is required.
       OFFICE_BROKER_EXECUTORS: ${OFFICE_BROKER_EXECUTORS:-}
@@ -691,6 +695,13 @@ services:
       OFFICE_SELF_PICKUP: ${OFFICE_SELF_PICKUP-muai}
       GMAIL_CLIENT_ID: ${GMAIL_CLIENT_ID}
       GMAIL_CLIENT_SECRET: ${GMAIL_CLIENT_SECRET}
+      # «Параметры развёртывания» пульта (только показ): те же значения, что у brain-triage и ingestor-gmail
+      BRAIN_TRIAGE_REPLICAS: ${BRAIN_TRIAGE_REPLICAS:-2}
+      TRIAGE_CONCURRENCY: ${TRIAGE_CONCURRENCY:-10}
+      TRIAGE_BATCH_SIZE: ${TRIAGE_BATCH_SIZE:-16}
+      TRIAGE_POLL_INTERVAL_S: ${TRIAGE_POLL_INTERVAL_S:-5}
+      GMAIL_POLL_S: ${GMAIL_POLL_S:-10}
+      VERA_DAILY_GLOBAL_CAP_USD: ${VERA_DAILY_GLOBAL_CAP_USD:-2.0}
       DASHBOARD_BASE_URL: https://dima.veranda.my
       # пульт (docs/office-panel.md): сюда дашборд возвращает код входа
       CONSOLE_BASE_URL: https://my.zapleo.com

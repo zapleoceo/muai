@@ -163,3 +163,24 @@ def test_release_train_takes_reviewed_commits_and_names_the_rest(repo, tmp_path_
     assert git("rev-parse", "--abbrev-ref", "HEAD").startswith("release/")
     assert git("status", "--porcelain") == ""
     assert (Path.cwd() / "second").exists() and (Path.cwd() / "feature").read_text() == "x"
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash required")
+def test_release_train_shows_reviews_and_pushes_nothing_when_a_gate_fails(repo, tmp_path_factory):
+    git, _, _, topic = repo
+    remote = tmp_path_factory.mktemp("remote") / "origin.git"
+    subprocess.check_call(["git", "clone", "-q", "--bare", ".", str(remote)])
+    git("--git-dir", str(remote), "update-ref", "refs/pull/1/head", topic)
+    branches = git("--git-dir", str(remote), "branch", "--list")
+    tools = tmp_path_factory.mktemp("tools")
+    gh = tools / "gh"
+    gh.write_text(f'#!/usr/bin/env bash\necho "$1 $2 $3" >> "{(tools / "calls").as_posix()}"\necho "review BLOCK"\n')
+    gh.chmod(0o755)
+    # В пробном репозитории нет vera3/scripts/ci_gate_*.sh, поэтому быстрые проверки падают.
+    done = subprocess.run(
+        ["bash", (VERA / "scripts/release_train.sh").as_posix(), f"1:{topic}"], text=True, capture_output=True,
+        env=dict(os.environ, TRAIN_REMOTE=str(remote), PATH=f"{tools}{os.pathsep}{os.environ['PATH']}"))
+    assert done.returncode == 1
+    assert "review BLOCK" in done.stdout and "не отправлена" in done.stdout
+    assert (tools / "calls").read_text().splitlines() == ["pr view 1"]
+    assert git("--git-dir", str(remote), "branch", "--list") == branches
