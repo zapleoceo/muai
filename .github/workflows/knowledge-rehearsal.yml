@@ -1,7 +1,7 @@
 name: Knowledge queue rehearsal
 on:
   push:
-    branches: ["rehearsal/**"]
+    branches: ["rehearsal/knowledge-volume*"]
 permissions:
   contents: read
 jobs:

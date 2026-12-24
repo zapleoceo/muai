@@ -7,7 +7,6 @@ from sqlalchemy import Row, func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
-from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 from vera_shared.office.batch_stages import batch_now
 from vera_shared.office.sla_repo import CAPTURE_KINDS
 from vera_shared.office.sla_service import DISPATCHER_AGENT
@@ -22,12 +21,6 @@ async def live_leases(s: AsyncSession, now: datetime) -> list[Row[tuple[RoomTask
                 RoomTaskRow.status.notin_(("done", "cancelled")))
          .order_by(RoomTaskRow.lease_holder, RoomTaskRow.task_id))
     return list(await s.execute(q))
-
-
-async def recent_instances(s: AsyncSession, since: datetime) -> list[RoomLeaseInstanceRow]:
-    q = (select(RoomLeaseInstanceRow).where(RoomLeaseInstanceRow.last_seen_at >= since)
-         .order_by(RoomLeaseInstanceRow.last_seen_at.desc()).limit(100))
-    return list((await s.execute(q)).scalars().all())
 
 
 def _capture():

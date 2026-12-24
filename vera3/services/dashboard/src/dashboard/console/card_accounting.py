@@ -9,17 +9,16 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.room.personal import is_personal
+from vera_shared.room.run_spans import pause_spans
+from vera_shared.room.work_law import clip, split, total, union, without
 
 from dashboard.console import card_accounting_repo as repo
 from dashboard.console.card_clock import (
     FINAL,
     Span,
     card_spans,
-    clip,
     first_plan,
     partition,
-    union,
-    without,
 )
 from dashboard.console.card_coverage import (
     WAITS,
@@ -27,6 +26,7 @@ from dashboard.console.card_coverage import (
     cover,
     holding_row,
     holdings,
+    within,
 )
 from dashboard.console.card_sessions import (
     SessionRun,
@@ -133,9 +133,10 @@ def measure(card: Any, events: list[Any], received: datetime | None, receipts: l
     end = ended if card.status in FINAL else now
     start = min(received or card.created_at, card.created_at)
     broker, sessions, since = _runs(events), session_runs(events), _rework_since(events, receipts)
-    runs = [*broker, *(session.work for session in sessions)]
     receipts = dated(receipts, sessions)
     known_end = end if end is not None and end >= start else None
+    held = holdings(events, known_end or now, card.lease_until if known_end else None)
+    runs = [within(run, held) for run in [*broker, *(session.work for session in sessions)]]
     parts: Row = {}
     waits: list[Span] = []
     if known_end is not None:
@@ -149,7 +150,7 @@ def measure(card: Any, events: list[Any], received: datetime | None, receipts: l
             parts["intake"] = intake
     done = _work(runs, since, start, known_end or now)
     work = _work_rows(done)
-    held = holdings(events, known_end or now, card.lease_until if known_end else None)
+    paused = split(((s.start, s.end) for s in done), pause_spans(events, known_end or now)).conflict
     covers = [cover(holding, runs, waits) for holding in held]
     missing = _missing(card, events, broker, sessions, receipts, turns, shared, covers)
     kinds = {m["kind"] for m in missing}
@@ -166,6 +167,7 @@ def measure(card: Any, events: list[Any], received: datetime | None, receipts: l
         "term_seconds": None if known_end is None else round((known_end - start).total_seconds()),
         "parts": [{"id": name, "seconds": value} for name, value in parts.items() if value],
         "work": {"seconds": seconds, "partial": partial, "rows": work},
+        "paused_seconds": round(total(paused).total_seconds()),
         "holding": holding_row(covers),
         "deviation_seconds": (seconds - round(plan.hours * 3600)
                               if plan and seconds is not None and not partial and card.status == "done" else None),

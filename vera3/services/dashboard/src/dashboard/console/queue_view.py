@@ -280,8 +280,9 @@ async def task_card(room: str, task_id: str, now: datetime | None = None) -> Tas
     async with get_session() as s:
         owner_paused = (await pause_state(s, room, task_id))[BY_OWNER]
         number = await task_number(s, room, task_id)
-        effort = await task_effort.task_effort(s, room, task_id, now)
-        estimate = await task_estimate.task_estimate(s, row, now)
+        journal = list(await task_effort.load_events(s, room, task_id, now))
+        effort = await task_effort.task_effort(s, room, task_id, now, journal)
+        estimate = await task_estimate.task_estimate(s, row, now, journal)
     notes = await janitor_notes([(room, task_id)], now)
     batch = await card_batch(row, events, now)
     live = row.lease_holder and row.lease_until and row.lease_until > now

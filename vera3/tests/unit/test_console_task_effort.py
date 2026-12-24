@@ -8,6 +8,8 @@ from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 
 pytestmark = pytest.mark.asyncio
 NOW = datetime(2026, 12, 21, 12)
+NOTHING = {"performers": [], "work_seconds": None, "work_partial": False, "work_paused": 0, "holding": None,
+           "tokens": None, "tokens_uncertain": False}
 
 
 def ago(seconds):
@@ -15,7 +17,7 @@ def ago(seconds):
 
 
 def card(room="main", **fields):
-    return RoomTaskRow(room=room, task_id="T", created_by="creator", responsible="assigned", **fields)
+    return RoomTaskRow(room=room, task_id="T", created_by="creator", responsible="assigned", created_at=ago(100), **fields)
 
 
 def event(seconds, kind, session="runner", agent="dot", room="main", **data):
@@ -43,9 +45,11 @@ async def test_work_intervals_without_pauses_or_waits(sqlite_db):
         ])
         await db.flush()
         assert await task_effort(db, "main", "T", NOW) == {
-            "performers": ["runner", "helper"], "work_seconds": 30, "tokens": None, "tokens_uncertain": False,
+            "performers": ["runner", "helper"], "work_seconds": None, "work_partial": True, "work_paused": 0,
+            "holding": {"seconds": 80, "marked": None, "waited": 10, "unmarked": 70, "at_least": False},
+            "tokens": None, "tokens_uncertain": False,
         }
-        assert (await task_effort(db, "other", "T", NOW))["work_seconds"] == 3
+        assert (await task_effort(db, "other", "T", NOW))["holding"]["seconds"] == 3
 
 
 async def test_owner_controls_are_global_and_lease_caps_work(sqlite_db):
@@ -60,7 +64,7 @@ async def test_owner_controls_are_global_and_lease_caps_work(sqlite_db):
         await db.flush()
         result = await task_effort(db, "main", "T", NOW)
         assert result["performers"] == ["runner"]
-        assert result["work_seconds"] == 45
+        assert result["work_seconds"] is None and result["holding"]["seconds"] == 95
 
 
 async def test_tokens_match_exact_task_and_proven_single_event_workflows(sqlite_db, monkeypatch):
@@ -79,7 +83,7 @@ async def test_tokens_match_exact_task_and_proven_single_event_workflows(sqlite_
         ])
         await db.flush()
         assert await task_effort(db, "main", "T", NOW) == {
-            "performers": [], "work_seconds": None, "tokens": 24, "tokens_uncertain": False,
+            **NOTHING, "tokens": 24,
         }
         assert (await task_effort(db, "other", "T", NOW))["tokens"] == 300
         db.add(usage(2, task="T", counted=False))
@@ -92,8 +96,7 @@ async def test_known_zero_and_active_lease(sqlite_db):
         db.add_all([card(lease_until=ago(-10)), event(10, "claimed"), usage(0, task="T", counted=True)])
         await db.flush()
         assert await task_effort(db, "main", "T", NOW) == {
-            "performers": ["runner"], "work_seconds": 10, "tokens": 0, "tokens_uncertain": False,
+            **NOTHING, "performers": ["runner"], "work_partial": True, "work_paused": 0, "tokens": 0,
+            "holding": {"seconds": 10, "marked": None, "waited": 0, "unmarked": 10, "at_least": False},
         }
-        assert await task_effort(db, "other", "T", NOW) == {
-            "performers": [], "work_seconds": None, "tokens": None, "tokens_uncertain": False,
-        }
+        assert await task_effort(db, "other", "T", NOW) == NOTHING

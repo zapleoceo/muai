@@ -8,7 +8,7 @@ from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import BigInteger, and_, case, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from vera_shared.db.models import UsageLogRow as Call
@@ -20,13 +20,13 @@ from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.intake_common import office_room
 from vera_shared.room.owner_block import SNOOZE_ACTION
+from vera_shared.room.run_spans import run_number, work_spans
 from vera_shared.room.session_runs import FIELD as SESSION_RUN
 from vera_shared.room.session_runs import KIND as RUN_KIND
 
 from dashboard.console.card_clock import FINAL
 from dashboard.console.card_sessions import SpentRun, session_runs, shared_runs
 from dashboard.console.card_tokens import OPERATIONS, RUN, Receipt
-from dashboard.console.office_telemetry_work_repo import work_spans
 
 _CARD = (Task.room, Task.task_id, Task.status, Task.project, Task.personal, Task.refs, Task.created_at,
          Task.lease_until, Task.estimate_hours)
@@ -61,7 +61,7 @@ async def read_marks(db: AsyncSession, room: str, ids: Iterable[str], now: datet
                data["decision_owner"].as_string().label("decision_owner"), data["qid"].label("qid"),
                data["status"].as_string().label("status"), data["estimate_hours"].label("estimate_hours"),
                data["previous_estimate_hours"].label("previous_hours"), data["ci_span"].label("ci_span"),
-               run["state"].as_string().label("run_state"), run["run_id"].as_integer().label("run_id"),
+               run["state"].as_string().label("run_state"), run["run_id"].as_string().label("run_id"),
                run["principal"].as_string().label("principal"), run["work"].label("work"),
                session_run.label("session_run"),
                func.coalesce(data["to_instance"].as_string(), data["instance_id"].as_string(),
@@ -74,7 +74,7 @@ async def read_marks(db: AsyncSession, room: str, ids: Iterable[str], now: datet
     marks: dict[str, list[Any]] = defaultdict(list)
     for row in rows:
         mark = SimpleNamespace(**row._mapping)
-        mark.work = work_spans(mark.work)
+        mark.work, mark.run_id = work_spans(mark.work), run_number(mark.run_id)
         mark.ci = next(iter(work_spans([mark.ci_span] if mark.ci_span else None)), None)
         marks[row.task_id].append(mark)
     return marks
@@ -84,10 +84,13 @@ async def read_spent_runs(db: AsyncSession, room: str, agents: Iterable[str], si
                           now: datetime) -> list[SpentRun]:
     """Finished runs with tokens on every card of the room, the personal ones too: a neighbour may be one."""
     began, mark = aliased(Event), Event.data[SESSION_RUN]
+    named = mark["run_id"].as_string()
+    # A spoiled number is no run. Without the check the cast fails the whole query on PostgreSQL.
+    whole = case((named.regexp_match("^[0-9]{1,18}$"), cast(named, BigInteger)))
     rows = await db.execute(
         select(began.id, Event.task_id, Event.agent, mark["instance"].as_string().label("instance"),
                began.at.label("start"), Event.at.label("end"), mark["usage"].label("usage"))
-        .join(began, began.id == mark["run_id"].as_integer())
+        .join(began, began.id == whole)
         .where(Event.room == room, Event.kind == RUN_KIND, Event.agent.in_(tuple(agents)),
                mark["state"].as_string() == "stop", Event.at.between(since, now)))
     return [SpentRun(row.id, row.task_id, row.agent, row.instance, row.start, row.end) for row in rows if row.usage]

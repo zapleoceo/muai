@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import and_, case, or_
+from sqlalchemy import and_, case, func, or_
 
 BATCH = "batch"
 CLAIMS = ("claimed", "rebind")  # the events that give a lease and carry the id of its batch
@@ -19,6 +19,16 @@ def confirms_start(event: Any) -> Any:
 
 
 def start_marks(event: Any) -> tuple[Any, ...]:
-    """SQL columns `intervals` needs to tell a card in reserve from a card in work."""
+    """SQL columns `intervals` needs to tell reserve, holding and a recorded run apart, and whose run it was."""
+    data, sent = event.data, event.data["broker_run"]
     return (event.fencing_token, case((event.kind.in_(CLAIMS), event.data[BATCH].as_string())).label("batch"),
-            confirms_start(event).label("confirmed"))
+            confirms_start(event).label("confirmed"),
+            case((event.kind == RUN_NOTE, event.data[RUN]["state"].as_string())).label("run"),
+            event.id.label("mark_id"), case((event.kind == RUN_NOTE, data[RUN]["run_id"].as_string())).label("stops"),
+            case((event.kind == REPORT, sent["work"])).label("work"),
+            case((event.kind == REPORT, sent["state"].as_string())).label("sent_state"),
+            case((event.kind == REPORT, sent["run_id"].as_string())).label("sent_id"),
+            case((event.kind == REPORT, sent["principal"].as_string())).label("sent_by"),
+            case((event.kind.in_((*CLAIMS, "handoff_accept")), func.coalesce(
+                data["to_instance"].as_string(), data["instance_id"].as_string(),
+                data["executor_id"].as_string()))).label("taker"))

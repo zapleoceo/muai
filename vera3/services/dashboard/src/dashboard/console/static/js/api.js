@@ -120,7 +120,6 @@ export const api = {
   addNote: (room, id, text, client_id) => post(`${taskPath(room, id)}/notes`, { text, client_id }),
   personalTask: (room, id, personal) => post(`${taskPath(room, id)}/personal`, { personal }),
   personalEvent: (id, personal) => post("api/inbox/" + enc(id) + "/personal", { personal }),
-  executors: () => request("api/executors"),
   overview: () => request("api/overview"),
   desktopGantt: (period,offset) => request("api/desktop/gantt?" + new URLSearchParams(offset ? {period,offset} : {period}),
     {signal:AbortSignal.timeout(10000)}),

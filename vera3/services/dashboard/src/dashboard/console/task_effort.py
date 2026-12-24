@@ -8,7 +8,6 @@ from types import SimpleNamespace
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_room import RoomTaskEventRow as Event
-from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.room.intervals import WORK, build_segments
 from vera_shared.room.owner_block import (
     BY_OWNER,
@@ -19,6 +18,7 @@ from vera_shared.room.owner_block import (
 from vera_shared.room.work_start import start_marks
 
 from dashboard.console import card_accounting_repo as repo
+from dashboard.console.card_accounting import measure
 from dashboard.console.card_tokens import SESSION
 
 
@@ -54,6 +54,8 @@ def timeline(events, lease_until: datetime | None, now: datetime) -> tuple[list,
 
 
 def active_time(span, holds, since: datetime | None = None) -> timedelta:
+    """Time without the pauses of the owner. Confirmed work stays whole (`work_law`)."""
+    holds = () if span.kind == WORK else holds
     cursor = max(span.start, since) if since else span.start
     active = max(span.end - cursor, timedelta())
     for start, end in holds:
@@ -66,18 +68,10 @@ def active_time(span, holds, since: datetime | None = None) -> timedelta:
     return active
 
 
-def _work(events, lease_until: datetime | None, now: datetime) -> tuple[list[str], int | None]:
-    performers = {}
-    elapsed = timedelta()
+def _performers(events, lease_until: datetime | None, now: datetime) -> list[str]:
+    """Who had the started card in hand, in the order of time. Not a proof of work."""
     segments, holds = timeline(events, lease_until, now)
-    for span in segments:
-        if span.kind != WORK:
-            continue
-        active = active_time(span, holds)
-        if active:
-            performers[span.session or span.agent] = None
-            elapsed += active
-    return list(performers), int(elapsed.total_seconds()) if performers else None
+    return list(dict.fromkeys(s.session or s.agent for s in segments if s.holding and active_time(s, holds)))
 
 
 async def load_events(db: AsyncSession, room: str, task_id: str, now: datetime):
@@ -95,7 +89,8 @@ async def load_events(db: AsyncSession, room: str, task_id: str, now: datetime):
     )
 
 
-async def _tokens(db: AsyncSession, room: str, task_id: str, now: datetime) -> tuple[int | None, bool]:
+async def _tokens(db: AsyncSession, room: str, task_id: str, marks: dict[str, list],
+                  now: datetime) -> tuple[int | None, bool]:
     """The sum and whether a part of it may be in the tokens of another card too."""
     inputs = await repo.read_inputs(db, room, [task_id])
     receipts = (await repo.read_receipts(db, room, [task_id], inputs, now)).get(task_id, [])
@@ -103,18 +98,23 @@ async def _tokens(db: AsyncSession, room: str, task_id: str, now: datetime) -> t
         return None, False
     shared: set[str] = set()
     if any(r.operation == SESSION for r in receipts):
-        shared = await repo.read_shared_receipts(db, room, await repo.read_marks(db, room, [task_id], now), now)
+        shared = await repo.read_shared_receipts(db, room, marks, now)
     return sum(r.tokens_in + r.tokens_out for r in receipts), any(r.key in shared for r in receipts)
 
 
-async def task_effort(db: AsyncSession, room: str, task_id: str, now: datetime) -> dict:
-    """Return actual performers, measured work seconds and exact attributed tokens."""
-    task = (await db.execute(
-        select(Task.lease_until).where(Task.room == room, Task.task_id == task_id)
-    )).one_or_none()
-    if task is None:
-        return {"performers": [], "work_seconds": None, "tokens": None, "tokens_uncertain": False}
-    events = await load_events(db, room, task_id, now)
-    performers, seconds = _work(events, task.lease_until, now)
-    tokens, uncertain = await _tokens(db, room, task_id, now)
-    return {"performers": performers, "work_seconds": seconds, "tokens": tokens, "tokens_uncertain": uncertain}
+async def task_effort(db: AsyncSession, room: str, task_id: str, now: datetime, events: list | None = None) -> dict:
+    """Recorded work, the time in hand apart from it, who had the card and exact attributed tokens.
+
+    Work and its coverage come from the accounting of the card (`measure`), so both places say the same."""
+    card = await repo.read_card(db, room, task_id)
+    if card is None:
+        return {"performers": [], "work_seconds": None, "work_partial": False, "work_paused": 0, "holding": None,
+                "tokens": None, "tokens_uncertain": False}
+    events = list(await load_events(db, room, task_id, now)) if events is None else events
+    marks = await repo.read_marks(db, room, [task_id], now)
+    measured = measure(card, marks.get(task_id, []), None, [], [], now, set())
+    tokens, uncertain = await _tokens(db, room, task_id, marks, now)
+    return {"performers": _performers(events, card.lease_until, now), "work_seconds": measured["work"]["seconds"],
+            "work_partial": measured["work"]["partial"], "work_paused": measured["paused_seconds"],
+            "holding": measured["holding"],
+            "tokens": tokens, "tokens_uncertain": uncertain}
