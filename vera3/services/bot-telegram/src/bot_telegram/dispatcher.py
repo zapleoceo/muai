@@ -220,9 +220,6 @@ async def _switch_to_voice_fallback(task: dict[str, Any]) -> bool:
                             note=note, owner_result=owner_result, keep_wait=False)
         return True
     refs = task["refs"]
-    # A receipt that DOT left unused does not hold Duet back. A new one from either of them counts.
-    if used := await _newest_reply(task):
-        refs = _with(refs, REPLY_SEEN_PREFIX, str(used[0]))
     for prefix in (DISPATCHED_PREFIX, OFFERED_PREFIX, OFFER_ID_PREFIX, OFFER_RETRY_PREFIX):
         refs = _without(refs, prefix)
     refs = _with(refs, ATTEMPTS_PREFIX, "0")
@@ -350,6 +347,9 @@ async def _settle(task: dict[str, Any]) -> bool:
     retry_wait = _ref_value(task["refs"], OFFER_RETRY_PREFIX) and utc_naive_now() < due
     if (_ref_value(task["refs"], DISPATCHED_PREFIX) and not retry_wait
             and await _delivered(task)):
+        # Only a receipt that led to an offer is used. One that comes later, even while NBU is asked, gets its own.
+        if used := await _newest_reply(task):
+            task = {**task, "refs": _with(task["refs"], REPLY_SEEN_PREFIX, str(used[0]))}
         return await _offer(task)
     # Return only our own unanswered fallback. Never recall a real handoff or an ACK.
     if (task.get("project") == DEFAULT_PROJECT and task.get("responsible") == SERVER_DISPATCHER

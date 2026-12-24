@@ -17,7 +17,8 @@ from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.db.models_voice import VoiceCommandRow
 from vera_shared.room import handoff, tasks
 from vera_shared.timeutil import utc_naive_now
-from vera_shared.voice_help import fast_receive
+from vera_shared.voice_help import fast_receive, nbu_rate
+from vera_shared.voice_help.fact_route import fresh_result
 from vera_shared.voice_help.fast_receive import receive_state
 from vera_shared.voice_help.nbu_rate import KYIV, _parse
 from vera_shared.voice_help.status_read import voice_status_for_task
@@ -456,3 +457,42 @@ async def test_ack_after_the_end_does_not_revive_the_card(sqlite_db, monkeypatch
         assert await receive_state(room=ROOM, task_id=task, actor=actor) == "not_runnable"
     assert not await dispatcher.dispatch_one()
     assert (await _card(task)).status == "blocked"
+
+
+@pytest.mark.parametrize(("checked", "day"), [
+    (datetime(2026, 12, 24, 23, 59, 50, tzinfo=KYIV), "24.12.2026"),
+    (datetime(2026, 10, 25, 23, 30, tzinfo=KYIV), "25.10.2026"),  # the last hour of a 25-hour day
+])
+async def test_rate_received_before_midnight_still_reaches_the_owner(checked, day):
+    checked = checked.astimezone(UTC)
+    note, _ = _parse([{"cc": "USD", "rate": 45.1234, "exchangedate": day}], checked)
+    shown = fresh_result(note, checked + timedelta(seconds=20))
+    assert shown is not None and f"на {day}: 45,1234" in shown
+    assert fresh_result(note, checked + timedelta(minutes=31)) is None
+
+
+async def test_receipt_during_the_rate_request_gets_an_offer(sqlite_db, monkeypatch):
+    now = _voice_clock(monkeypatch)
+    task = await open_voice("ack-during-nbu", instruction=PUBLIC_QUESTION)
+
+    async def first_receipt_then_failure(*_args, **_kwargs):
+        assert not [m for m in await messages_in(ROOM) if m.status == "ack"]
+        assert await receive_state(room=ROOM, task_id=task, actor="dot") == "waiting_for_offer"
+        raise httpx.ConnectError("down")
+
+    monkeypatch.setattr(nbu_rate.httpx.AsyncClient, "get", first_receipt_then_failure)
+    assert await dispatcher.dispatch_one()
+    now[0] += timedelta(seconds=31)
+    assert await dispatcher.dispatch_one()
+    assert await dispatcher.dispatch_one()
+    assert (await _card(task)).pending_handoff_to == "dot"
+    result = await receive(task)
+    assert result["ok"] and result["task"]["lease_holder"] == "dot"
+    assert await receive(task) == {"ok": False, "state": "already_taken"}
+    with pytest.raises(handoff.HandoffError):
+        await receive(task, "claude-duet")
+    assert not await dispatcher.dispatch_one()
+    assert (await _card(task)).lease_holder == "dot"
+    room = await messages_in(ROOM)
+    assert len([m for m in room if m.message_id.startswith("handoff-")]) == 1
+    assert len([m for m in room if m.status == "ack"]) == 1
