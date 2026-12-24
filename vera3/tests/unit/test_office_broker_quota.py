@@ -20,7 +20,11 @@ from test_office_broker_scale import (
     _plan,
 )
 from vera_shared.office.executors.broker_port import BrokerAccount, BrokerQuotaWindow
-from vera_shared.office.executors.broker_quota import quota_key, quota_view, shares_quota
+from vera_shared.office.executors.broker_quota import (
+    quota_key,
+    quota_view,
+    shares_quota,
+)
 from vera_shared.office.executors.broker_reservations import Load
 
 HOST = _calm(**BIG)

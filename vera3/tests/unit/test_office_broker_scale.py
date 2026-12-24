@@ -81,7 +81,7 @@ def _member(**kw) -> Member:
 
 
 def _view(*accounts: BrokerAccount | None) -> QuotaView:
-    me, *others = [_member(principal=f"broker-{n}", account=a) for n, a in enumerate(accounts)]
+    me, *others = (_member(principal=f"broker-{n}", account=a) for n, a in enumerate(accounts))
     return quota_view(me, others, NOW)
 
 
