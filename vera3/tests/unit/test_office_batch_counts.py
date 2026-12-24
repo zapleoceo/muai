@@ -34,6 +34,7 @@ from test_office_self_pickup import _card
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.room import owner_actions, task_progress, tasks
 from vera_shared.room.lease_instances import register_instance
+from vera_shared.room.session_runs import report_run
 from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
 
@@ -44,7 +45,7 @@ PLAIN = {"overview": 16, "agents": 19, "stuck": 8, "office/telemetry": 18, "desk
 
 
 async def _run(db, key, state="start", **fields):
-    """The event a session writes about its own run (PR 661), by hand: this branch has no code for it."""
+    """The event a session writes about its own run (room.session_runs), by hand to be able to spoil it."""
     row = await _row(db, key)
     async with db() as s:
         await record_event(s, **{"room": "main", "task_id": key, "kind": "metadata_updated", "agent": row.lease_holder,
@@ -98,6 +99,14 @@ async def test_every_number_is_the_same(sqlite_db, on, fields, start) -> None:  
     _agree(await _numbers(sqlite_db), 0, 4)
     await (start(sqlite_db, "a1") if start else _progress(sqlite_db, one, "a1"))
     _agree(await _numbers(sqlite_db), 1, 3)
+
+
+async def test_the_mark_the_office_writes_is_a_start_and_its_end_undoes_nothing(sqlite_db, on) -> None:  # noqa: F811
+    one = await _taken(sqlite_db, *_family(4))
+    for state in ("start", "stop"):
+        await report_run(room="main", task_id="a1", agent="dot", instance=one, state=state,
+                         fencing_token=(await _row(sqlite_db, "a1")).fencing_token)
+        _agree(await _numbers(sqlite_db), 1, 3)
 
 
 async def test_a_start_out_of_turn_is_still_a_start(sqlite_db, on) -> None:  # noqa: F811
