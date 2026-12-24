@@ -64,7 +64,7 @@ class World:
                     "PAUSE_S": "0", "LOCK_WAIT_S": "0"}
 
     def put(self, name: str, text: str) -> None:
-        (self.base / name).write_text(text, encoding="utf-8")
+        (self.base / name).write_text(f"{text}\n", encoding="utf-8")
 
     def read(self, name: str) -> str:
         return (self.base / name).read_text(encoding="utf-8").strip()
