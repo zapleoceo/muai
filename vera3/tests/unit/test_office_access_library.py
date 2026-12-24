@@ -10,7 +10,11 @@ from sqlalchemy.exc import SQLAlchemyError
 from vera_mcp import room_handoff_tools as handoff
 from vera_mcp import room_tools as room
 from vera_shared.office.access_library import access_guide, assignment_view
-from vera_shared.office.executors.broker_prompt import CI_RULES, WORKSPACE_RULES, task_prompt
+from vera_shared.office.executors.broker_prompt import (
+    CI_RULES,
+    WORKSPACE_RULES,
+    task_prompt,
+)
 from vera_shared.office.executors.broker_repo import OfferedTask
 from vera_shared.office.routing import policy_repo
 from vera_shared.office.routing.grants_service import set_project_grants
